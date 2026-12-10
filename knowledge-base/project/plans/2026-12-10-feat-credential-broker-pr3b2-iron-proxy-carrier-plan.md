@@ -4,6 +4,13 @@ date: 2026-12-10
 slug: feat-credential-broker-pr3b2-iron-proxy-carrier
 branch: feat-credential-broker-pr3b2-11637
 issue: 11637
+type: feat
+closes: none
+priority: P1
+domain: engineering
+lane: cross-domain
+brand_survival_threshold: single-user incident
+requires_cpo_signoff: true
 ---
 
 ## Overview
@@ -66,14 +73,16 @@ only to the injector. It ships dark: the `credential-broker` flag stays off in d
 
 ### Cut List (Phase 0.6b)
 
-- Scoped mint machinery: `generateInstallationToken` already sends `{permissions, repositories}` and caches per scope
-  (`installationTokenCacheKey`). Only the AC-L15 readback of the response is new; no second mint path in `github-app.ts`.
+- ~~Scoped mint reuse of `generateInstallationToken`~~ (superseded by CTO G7): it returns only the string and caches per
+  scope, which would share one token across sessions and defeat per-chain revoke. PR-3b2 adds one uncached
+  `mintScopedInstallationToken` beside it with the AC-L15 readback; `generateInstallationToken` stays byte-equal (A-1).
 - A new signing mirror dispatch: the pair already ran (above). Covered by recording it.
 - A new emitter for `approval-vend-unshown`: `APPROVAL_OPS.vendUnshown` (`server/approval/ops.ts`) exists and fires from the
   decide route and `ws-handler.ts`; only the per-row fingerprint and the rule are new.
 - A new emitter for `credential-vend-refused`: `reportVendRefusal` exists (tags `reason`, `subreason`, 10 min debounce).
 - A new env golden test: `a1-env-parity.test.ts` exists; it is extended with the flag-on row.
-- A new CI workflow for the measurement: `egress-injector-spike.yml` exists (pull_request on its paths + dispatch).
+- ~~Extending `egress-injector-spike.yml`~~ (superseded by CTO G11): the spike tests spike code that F79c superseded. A new
+  `egress-chain-measure.yml` drives the production bundles and reuses the spike's `lib/` by path; no new pull credential.
 - A new watchdog design: the ppid watchdog in `infra/egress-forwarder.mjs` (5 s `setInterval`) is ported, not reinvented.
 - Already moot, not rebuilt: the `push-not-vended` fallback (AC-L7 admitted discovery), the `compareCommits` fast-forward
   fallback (F86), GraphQL read/write rules (F73: all GraphQL is `graphql-refused`).
@@ -188,11 +197,373 @@ Skipped as a separate fan-out: the high-risk external facts are iron-proxy v0.56
 spike config are the source; Context7 has no iron-proxy entry) and GitHub's installation-token API (already called by
 `github-app.ts`). Unverified carrier facts are measured in the CI row (Phase 6), never assumed.
 
+## Research Reconciliation - Spec vs. Codebase
+
+The chain plan (`2026-12-09-feat-credential-broker-pr3b2-chain-plan.md`) predates PR-3b1's merge. Where it and the merged
+code or a later ruling differ, this plan follows the code and the ruling (CTO G12).
+
+| Chain-plan claim | Reality (merged code or ruling) | This plan |
+|---|---|---|
+| The hook ports `policy.mjs` / `approval-hook.mjs` | F66/F73/F79c: the hook runs PR-3b1's core through `handler.ts`; the spike files are superseded | `main.ts` wraps `handleTransformRequest`; nothing is ported from the spike's policy |
+| The raw-request classifier, push discovery, GraphQL refusal and body cap are build items | Shipped in PR-3b1, wider than written (header-named query keys, three `_method` readings with the `decodePercentRunsLegacy` floor, 16 KiB target cap, upload-pack `Content-Type` once) | Measured on the wire only (Phase 10) |
+| "A closed set of three typed requests" over the socketpair | `InterceptDeps` + `VendDeps` need five calls; AC-L3 puts Sentry outside the hook | G13's closed, versioned set |
+| `generateInstallationToken` gains the AC-L15 readback | It returns only the string and caches per scope | New uncached `mintScopedInstallationToken` (G7) |
+| The measurement extends `egress-injector-spike.yml` | The spike exercises superseded code | New `egress-chain-measure.yml` (G11) |
+| Secrets rules by host and method | iron-proxy rules also take `paths` (`hostmatch/rule.go`) | Path-scoped per repository, two spellings (G16) |
+| AC-B10b: `chain-dead` reaches git as `text/plain` on every leg | A refusal before TLS carries no core-rendered body; the spike router sends `Content-Length: 0` | Router 503 with a best-effort `text/plain` body, plus the F1 notice ruling |
+| AC-B2: the arm denies after the chain dies | The SDK caches a per-host allow for the CLI session (`sandbox-network-access.ts` header) | Kept as defence in depth; the router and B-9 are load-bearing (G15) |
+| Spike `max_request_body_bytes: 3145728` | Equal to the cap, so a cap-sized body cannot be told from a cut one (F71) | Render `VEND_BODY_CAP_BYTES + 1` |
+| Translate passes the header map as-is | Go moves `Host` to `req.Host`; the core needs a `Host` header | Synthesize `Host` only when absent (G8) |
+| `credential-vend-refused` fingerprint per reason, subreason "starting `rpc_error`" | No `sw` match is proven in this repo; throttling is per issue | Fingerprint per (reason, subreason); enumerated `in` list (G9) |
+| "Frame 26" of the approval `.pen` | Frame `03`; `26-...png` is its screenshot | Frame 03 is the AC-B16 base |
+| Decision-challenges at `specs/feat-credential-broker-pr3b-11637/` | Archived at `specs/archive/20261210-132822-feat-credential-broker-pr3b-11637/` | Cited at the archived path |
+| `vend-agent-text.test.ts` asserts `chain-dead` absent | The reason lands here with its emitter | The assertion flips in Phase 5 |
+
+## Problem Statement
+
+PR-3b1 merged a core that decides every request to the four GitHub inject hosts, and an iron-proxy adapter that speaks the
+transform hook's protocol. Nothing runs them. The sandboxed agent still reaches GitHub with the session's unscoped
+installation token in its own environment (`GH_TOKEN`, `GIT_INSTALLATION_TOKEN`), through the forwarder, with the GitHub hosts
+in `NO_PROXY`. Until a per-session chain carries the agent's traffic through the core, with a token the agent cannot read,
+the broker's custody and approval properties (P1-P4) exist only in unit tests. #13871 also found reads that work today and
+would break when the flag goes on; each needs a decided outcome before the flag can go on.
+
+## Proposed Solution
+
+For a session where the broker flag is on, web egress is entitled, the B-1 seam admits the session (it refuses every session
+until PR-3c) and the scoped mint succeeds, the dispatcher spawns one chain at cold dispatch:
+
+```text
+sandboxed git/gh
+  -> SDK Sandbox Runtime in-netns proxy
+  -> CONNECT router (HTTP(S)_PROXY; per-session inbound credential)
+       inject host :443 -> iron-proxy injector (tunnel_listen; router-only credential)
+                              transforms: grpc hook -> allowlist -> secrets (path-scoped, Authorization replaced)
+                              hook: mTLS over a per-session unix socket -> core (intercept.ts) -> socketpair -> dispatcher
+                              upstream_proxy -> forwarder -> egress gateway -> GitHub
+       any other host     -> forwarder (forwarder credential, held only by the router) -> egress gateway
+```
+
+- **Dispatcher side** (`server/egress-chain.ts`): CA and root minting, the scoped mint, config rendering, spawn, the
+  socketpair handler (G13), the watchdog, `markChainDead`, dispose and revoke, the reaper, and the registry.
+- **Hook process** (`infra/egress-hook.mjs`, built from `server/egress-adapters/iron-proxy/main.ts`): the core plus the
+  adapter; every core dependency is a socketpair request; no Sentry, no service-role key, no token.
+- **Router process** (`infra/egress-router.mjs`, from `router.ts` + `router-main.ts`): parses the CONNECT head, refuses an
+  unparseable one, checks the inbound credential, routes by `route.ts`, answers 503 on a dead chain.
+- **Injector**: the iron-proxy v0.56.0 binary baked from the pinned, cosign-verified digest into `/app/bin/egress-injector`.
+- **Env** (`buildAgentEnv`, flag-on row only): `HTTP(S)_PROXY` = the router; the four inject hosts leave `NO_PROXY`;
+  `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` = the session CA certificate; `GH_TOKEN` / `GIT_INSTALLATION_TOKEN` carry the
+  placeholder stand-in (the fixed-body askpass), wired as `InterceptSession.credentialStandIn` (F95).
+- **Alerts**: three Sentry issue alerts beside their emitters (G9), one runbook.
+- **Off switch on the human side (AC-B16)**: a vend approve is refused with `broker_off` on every surface while the flag is off
+  for the row's workspace (G10).
+- **#13871**: refusal sets unchanged; three agent texts that name the cause (G1-G3).
+- **Cause notice (F1)**: a fail-open PostToolUse(Bash) hook in the dispatcher, registered only when a chain was attempted,
+  injects the chain's terminal cause (`chain-dead`, `web-off`, `flag-off`, `refused`) once per chain generation.
+
+With the flag off, unresolvable or the session unentitled, the session's env and process set are byte-equal to today
+(A-1). With the flag on but no chain (B-1 refusing - every session until PR-3c - an empty scope, a failed scoped mint or a
+failed spawn), the session takes today's mint-failed posture exactly: no GitHub credential in the sandbox and sandbox GitHub
+egress closed, never the unscoped token (CTO F2, counsel AC-L15); the dispatcher-side platform tools keep working, and the
+agent gets one `refused` notice (F1).
+
+## Technical Approach
+
+### Implementation Phases
+
+One PR, one merge hold, eleven ordered phases (CTO G4). Each phase starts with its failing tests (cq-write-failing-tests-before),
+then the code, then the phase's affected suites by name. The PR is marked ready after Phase 2's unit suites are green, so CI's
+full battery (`test-webplat`, `test-webplat-mutations`, `test-scripts`, `test-scripts-heavy`, `shard-totality-mutations`)
+runs on every later push. **Marking ready does not arm auto-merge**: the merge hold (Operator Holds) overrides
+`wg-after-marking-a-pr-ready-run-gh-pr-merge` for this PR, and `gh pr merge --auto` is not run until the operator's typed go.
+No local full battery and no `npm ci` under load: node_modules is hard-linked from a worktree with the same
+`package-lock.json`.
+
+**Phase 0 - Preconditions (blocking ship item).** Before PR-3b2 ships, the chain plan's PR-3c section is committed as its own
+plan on a new branch `feat-credential-broker-pr3c-11637` cut from `main`, with a draft PR whose body says `Ref #11637`
+(the F93 precedent: `archive-kb` archives every plan this branch adds or modifies, so the PR-3c text must not live only
+here). The chain plan gets a one-line "Superseded for PR-3b2 by `2026-12-10-...-carrier-plan.md`; PR-3c moved to
+`<new path>`" note. File the pre-flag-on follow-up issue (G4: obligations 9 and 11 if the CLO rules them flag-on, the G1(b)
+uncredentialed-read verdict, the G2 LFS download rule, FR-S2 if no dev credential), milestoned with #13871.
+
+**Phase 1 - Bake, pin, A-5 record.**
+- Tests first: `test/infra/iron-proxy-image-pin.test.ts` gains the Dockerfile stage rows (stage pulls `IMAGE_REF` by digest
+  from zot, cosign-verifies with the test's `COSIGN_IDENTITIES`/`COSIGN_ISSUER`/`TRUSTED_ROOT`, copies only the binary to
+  `/app/bin/egress-injector`, runner stage gains no other file from it); Guard 5 rows.
+- Code: an `iron-proxy` stage in `apps/web-platform/Dockerfile`; `iron-proxy-image.provenance.md` records runs
+  47706845678, 47725888587 and 47901194358 in the fields the CLO names (L4).
+- Check: diff the runner stage before and after (the multistage-esbuild learning); `cron-egress-firewall.test.sh` and the
+  inject-host census by name.
+
+**Phase 2 - Scoped mint and session scope.**
+- Tests first: `test/github-app-scoped-mint.test.ts` (fails closed on `repository_selection !== "selected"`, on any repo
+  outside the allowlist, on any permission above `BROKER_TOKEN_PERMISSIONS`, on an empty allowlist; never reads or writes
+  `tokenCache`; returns `{token, expiresAt, repositorySelection, repositories, permissions}`); `session-scope.test.ts` rows
+  for `tokenRepositoryNames` and the frozen `BROKER_TOKEN_PERMISSIONS` map (the F4 ruling); a manifest test that the map is
+  a subset of `infra/github-app-manifest.json` `default_permissions`; `a1-env-parity.test.ts` unchanged and green.
+- Code: `mintScopedInstallationToken` in `server/github-app.ts`; `revokeInstallationToken` (best-effort
+  `DELETE /installation/token`, Sentry on failure); `session-scope.ts` extension. `generateInstallationToken` byte-equal.
+- Mark the PR ready after this phase's suites are green (no auto-merge).
+
+**Phase 3 - Socketpair protocol, hook entry, build script, closure scan.**
+- Tests first: `test/egress-adapters/iron-proxy/socketpair-protocol.test.ts` (each G13 message validates; an unknown type, an
+  extra field or a schema miss closes the channel and the dispatcher marks the chain dead; `createVend` carries only
+  `{kind, host, fields, bodyBytes}`; `audit.*` re-validated by `safeVendFields`; `fault{op}` carries no error text);
+  `test/egress-adapters/iron-proxy/hook-closure.test.ts` (AC-L13b: esbuild with `metafile: true, write: false` from the same
+  options object the script exports; walks `metafile.inputs`; fails on any input under `server/` outside
+  `server/credential-broker/`, `server/egress-adapters/iron-proxy/` and the named pure helpers, on `github-app.ts`,
+  `observability.ts`, `@sentry/*`, `supabase`, `flagsmith`; a Dockerfile-pins-the-script row); `handler.test.ts` row for F103
+  (the catch sends `fault{op: "handler-catch"}`).
+- Code: `server/egress-adapters/iron-proxy/socketpair.ts` (the message schemas, shared by both sides; no transport type in
+  `server/credential-broker/`), `main.ts` (gRPC server over mTLS on the per-session socket; the proto descriptor embedded at
+  build time), `scripts/build-egress-bundles.mjs`, Dockerfile builder-stage call; `.gitignore` for the built `infra/*.mjs`
+  if they are build outputs (the forwarder's `.mjs` is committed source; the new ones are not).
+
+**Phase 4 - Router.**
+- Tests first: `test/egress-adapters/iron-proxy/router.test.ts` (unparseable head 400/405 before the 407 check, F105; 407
+  without the inbound credential; inject host :443 to `tunnel_listen` with the router-only credential; any other host or port
+  chained to the forwarder with the forwarder credential; no fallback route for an inject host; dead chain -> 503 with the
+  `chain-dead` text as `text/plain`; the forwarder credential never appears in a reply).
+- Code: `router.ts` (reuses `route.ts`), `router-main.ts`.
+
+**Phase 5 - Chain lifecycle (`server/egress-chain.ts`).**
+- Tests first: `test/egress-chain.test.ts`: spawn order (dir, CA, roots, mint, render, injector, hook, router, handshake,
+  probe) and fail-closed at each step with nothing left behind; statfs not tmpfs -> no spawn; dir 0700, files 0600; config
+  renders `max_request_body_bytes = VEND_BODY_CAP_BYTES + 1`, transforms in the order grpc -> allowlist -> secrets, secrets
+  rules path-scoped in both spellings (G16), CA name constraints and every host set from `inject-hosts.ts` (Guard 6);
+  `disposeEgressChain` idempotent and generation-guarded, revokes the token, removes the dir, kills by tracked pid and the
+  chain's own process group after an identity check; watchdog (G6) marks dead on probe timeout, any child exit, or
+  `expiresAt - 60s`, and never respawns; F3 rows (dispose sets `state = "disposing"` and the cause before any signal;
+  web-off gives zero chain-dead and one notice; a live crash gives exactly one; dispose racing exit gives zero; the tombstone
+  holds no secret); `chain-refused` op rows (stage in {b1-refused, scope-empty, mint-failed, spawn-failed});
+  `test/egress-chain-teardown-sites.test.ts` enumerates every teardown call site and asserts each reaches
+  `disposeEgressChain` (Guard 11); reaper rows (`/proc` cmdline match on the constant spawn paths; unregistered dirs removed,
+  token revoked first). `vend-agent-text.test.ts`'s `chain-dead` absence assertion flips to a presence row.
+- Code: `server/egress-chain.ts`; `teardownEgressForwarder` calls `disposeEgressChain` first; `reapOrphanEgressForwarders`
+  calls `reapOrphanEgressChains()`; `chain-dead` joins `VEND_REASONS` (three-pattern grep, cq-union-widening-grep-three-patterns).
+
+**Phase 6 - Env, flag, arm, `brokerLive`, B-1 seam, B-3 scrub.**
+- Tests first: `a1-env-parity.test.ts` gains the flag-on row (the changed-env set exactly: router `HTTP(S)_PROXY`, the four
+  hosts out of `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, the placeholder askpass set) and the F2 rows
+  (B-1 refused, scope empty, mint failed, spawn failed: the existing mint-failed env shape, `ghToken` undefined,
+  `brokerLive` false, `generateInstallationToken` called zero times, `mintScopedInstallationToken` at most once); the flag is
+  read exactly once, at the spawn site, and zero times during option build; the F1 notice hook rows in
+  `agent-runner-query-options.test.ts` (flag off: no extra PostToolUse entry; live chain: nothing injected; dead chain: one
+  injection across two Bash calls; a throw: no output); F5 warm re-resolve rows (off to on: zero spawns, identical env; on
+  to off: dispose with cause `flag-off`, one notice, zero chain-dead); `agent-runner-sandbox-config` census rows for the chain dir in `denyRead`; the B-1 seam test (production
+  seam refuses every session; the CI stub is unreachable from production, Guard 12); B-3 scrub test (injector stdout/stderr
+  passes through a line scrubber that drops path, query and body before the dispatcher logs it; no raw child output at any
+  level).
+- Code: `cc-dispatcher.ts` `realSdkQueryFactory` call site (`brokerLive` = flag on AND entitled AND B-1 admits AND chain
+  live), `agent-env.ts` flag-on row, `agent-runner-query-options.ts` (`brokerLive` plumbing, the F1 notice hook), `server/egress-chain-notice-hook.ts`,
+  `server/credential-broker/b1-seam.ts`, the scrubber in `egress-chain.ts`.
+
+**Phase 7 - Sentry emitters, rules, runbook.**
+- Tests first: three op-contract tests (`test/sentry-credential-vend-refused-alert-op-contract.test.ts`,
+  `test/sentry-egress-chain-dead-alert-op-contract.test.ts`, `test/sentry-approval-vend-unshown-alert-op-contract.test.ts`)
+  binding each emitter's tags and fingerprint to its rule; Guard 3 rows (`VEND_RPC_CODES` generates the (b1) `in` list);
+  `observability.test.ts` row for the optional `fingerprint`; cross-consumer grep of every `SilentFallbackOptions`
+  construction (hr-type-widening-cross-consumer-grep).
+- Code: `vend-audit.ts` fingerprint; `observability.ts` `fingerprint?`; `approval/ops.ts` `fingerprintBy`;
+  `markChainDead` in `egress-chain.ts`; `issue-alerts.tf` three resources (49, 50, 51) and the header count;
+  `alert-reference.json` regenerated by the gate's projection jq; runbook
+  `knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md` (one section per alert, Sentry-only triage,
+  no SSH step).
+
+**Phase 8 - AC-B16 (flag-off approve).**
+- Precondition: the `.pen` frame (CPO P-f) is drawn by `soleur:product:design:ux-design-lead` from frame 03 before any
+  `components/**` edit, and the copy-deck rows land in the same commit as the strings.
+- Tests first: `decide.test.ts` rows (vend approve with flag off -> `broker_off` 403 before the RPC; flag read failure ->
+  `broker_off` + `vendFlagReadFailed`; non-vend approve unaffected; deny and revoke ungated; not-found keeps 404); route and
+  WS rows; `reattach.test.ts` (vend rows skipped with the flag off; zero flag reads with no live vend row); landing render
+  test (Approve absent when `canApprove` is false; Deny present); `DECIDE_OUTCOMES` three-pattern grep.
+- Code: `decide.ts` (`vendGate` required parameter), `app/api/approvals/[id]/decide/route.ts`, `ws-handler.ts`
+  `case "approval_decide"`, `reattach.ts`, `app/(dashboard)/dashboard/approvals/[id]/page.tsx`,
+  `components/approvals/approval-landing.tsx`, `components/chat/approval-request-card.tsx` (the `broker_off` copy), copy deck.
+
+**Phase 9 - #13871 text folds.**
+- Tests first: `vend-agent-text.test.ts` rows for `no-repository`, the `method-override` read and write texts and the
+  read-specific `unclassified` text (exact strings from the copy deck; no request byte interpolated);
+  `intercept.test.ts` row that every refusal's `textCtx` carries `read` from `st.method`; conformance rows (both harnesses)
+  for `/user`, `/search/code?q=payment_method`, `/repos/o/r/archive/main.tar.gz`; `SUBREASONS` three-pattern grep.
+- Code: `vend-agent-text.ts`, `intercept-contract.ts` (`VendAgentTextContext.read?`), `intercept.ts` `textCtx`,
+  `classify.ts` (the `unresolved` route returns subreason `no-repository`; the refusal set is unchanged), copy deck.
+
+**Phase 10 - CI measurement.**
+- `.github/workflows/egress-chain-measure.yml` and `apps/web-platform/test/infra/egress-chain/measure.test.sh` (G11): the
+  digest-equals-Dockerfile-pin test; rows AC-B3, AC-L5b, AC-L6, AC-B11, recorded `TransformRequestRequest`, Host mismatch in a
+  tunnel, no secrets stage on the forwarder, C15, F95, cut at cap + 1, `modified_request` echo, gRPC error and timeout,
+  `type: file` re-read, `paths` scoping, per-chain RSS, and the CPO P-c route rows (`gh api repos/{o}/{r}/tarball/<ref>` and
+  `gh release download` against an own repository, each through its redirect hop; a failing row removes its sentence from
+  the read `unclassified` text before merge). The green run on the reviewed head is cited in the PR body.
+- FR-S2 once against the dev GitHub App installation with a real scoped token (CLO L9 conditions), recorded in the PR body;
+  if no dev credential is reachable by automation, it moves to the follow-up issue.
+
+**Phase 11 - ADR, C4, memo, legal record.**
+- ADR-325 amendment; C4 edits; memo section 15 with the CLO's final text and the `addendum_2026_12_05` frontmatter key;
+  the PR body's "Does not carry to Cloudflare" list (AC-L14b); `c4-code-syntax`, `c4-render`, `c4-count-parity` by name.
+- Then the CLO's L-i diff re-screen on the reviewed head, then the merge block (Operator Holds).
+
+### Files to Create
+
+- `apps/web-platform/server/egress-chain.ts`
+- `apps/web-platform/server/credential-broker/b1-seam.ts`
+- `apps/web-platform/server/egress-chain-notice-hook.ts`
+- `apps/web-platform/server/egress-adapters/iron-proxy/main.ts`
+- `apps/web-platform/server/egress-adapters/iron-proxy/router.ts`
+- `apps/web-platform/server/egress-adapters/iron-proxy/router-main.ts`
+- `apps/web-platform/server/egress-adapters/iron-proxy/socketpair.ts`
+- `apps/web-platform/scripts/build-egress-bundles.mjs`
+- `.github/workflows/egress-chain-measure.yml`
+- `apps/web-platform/test/infra/egress-chain/measure.test.sh`
+- `apps/web-platform/test/egress-chain.test.ts`
+- `apps/web-platform/test/egress-chain-teardown-sites.test.ts`
+- `apps/web-platform/test/github-app-scoped-mint.test.ts`
+- `apps/web-platform/test/egress-adapters/iron-proxy/router.test.ts`
+- `apps/web-platform/test/egress-adapters/iron-proxy/socketpair-protocol.test.ts`
+- `apps/web-platform/test/egress-adapters/iron-proxy/hook-closure.test.ts`
+- `apps/web-platform/test/sentry-credential-vend-refused-alert-op-contract.test.ts`
+- `apps/web-platform/test/sentry-egress-chain-dead-alert-op-contract.test.ts`
+- `apps/web-platform/test/sentry-approval-vend-unshown-alert-op-contract.test.ts`
+- `knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md`
+- `knowledge-base/project/plans/<date>-feat-credential-broker-pr3c-plan.md` (on the PR-3c branch, Phase 0)
+
+### Files to Edit
+
+- `apps/web-platform/Dockerfile` (iron-proxy stage; builder calls the bundle script; runner COPYs the binary and two bundles)
+- `apps/web-platform/infra/iron-proxy-image.provenance.md`
+- `apps/web-platform/server/github-app.ts`
+- `apps/web-platform/server/credential-broker/session-scope.ts`
+- `apps/web-platform/server/credential-broker/intercept.ts`, `intercept-contract.ts`, `classify.ts`, `vend-agent-text.ts`,
+  `vend-audit.ts`, `vend-audit-keys.ts`
+- `apps/web-platform/server/egress-adapters/iron-proxy/handler.ts` (F103 fault notice), `translate.ts` (G8)
+- `apps/web-platform/server/egress-forwarder.ts` (`teardownEgressForwarder` and the reaper call into the chain module only)
+- `apps/web-platform/server/cc-dispatcher.ts` (call sites only)
+- `apps/web-platform/server/agent-env.ts`, `agent-runner-sandbox-config.ts`, `agent-runner-query-options.ts`
+- `apps/web-platform/server/observability.ts` (`fingerprint?`)
+- `apps/web-platform/server/approval/decide.ts`, `reattach.ts`, `ops.ts`
+- `apps/web-platform/server/ws-handler.ts` (`case "approval_decide"` only)
+- `apps/web-platform/app/api/approvals/[id]/decide/route.ts`
+- `apps/web-platform/app/(dashboard)/dashboard/approvals/[id]/page.tsx`
+- `apps/web-platform/components/approvals/approval-landing.tsx`, `components/chat/approval-request-card.tsx`
+- `apps/web-platform/infra/sentry/issue-alerts.tf`, `apps/web-platform/infra/sentry/alert-reference.json`
+- `apps/web-platform/test/credential-broker/a1-env-parity.test.ts`, `vend-agent-text.test.ts`, `intercept.test.ts`,
+  `conformance/cases.ts`, `test/infra/iron-proxy-image-pin.test.ts`, `test/egress-adapters/iron-proxy/handler.test.ts`,
+  `translate.test.ts`, the approval decide/reattach/landing tests, `test/approval-guard1-mutation.test.sh`
+  (`DECLARED_TOTAL` and arms, if a mutant row is added), `test/repo-wide-suites.ts` (tests that read the copy deck, memo or
+  provenance), `test/census-git-push-sites.test.ts` (only if a push literal is added)
+- `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`, `credential-vend-approval.pen` (ux-design-lead)
+- `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md` (section 15, frontmatter)
+- `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`
+- `knowledge-base/engineering/architecture/diagrams/model.c4`, `views.c4`
+- `knowledge-base/project/plans/2026-12-09-feat-credential-broker-pr3b2-chain-plan.md` (supersession note only)
+
+## Alternatives Considered
+
+| Alternative | Why not |
+|---|---|
+| Split PR-3b2 into carrier and infra PRs | Changes the operator's single merge hold and doubles the CLO re-screen (G4) |
+| Forward off-allowlist reads uncredentialed now (G1 b) | Feasible via path-scoped secrets, but forwards more than today; a second CLO subject ahead of PR-3c, which already blocks users |
+| Narrow the `_method` refusal to keys on GET/HEAD | Refuses less; reopens counsel C1 and C2 (G3) |
+| Widen `generateInstallationToken` with the readback | Touches A-1; its cache shares one token across sessions (G7) |
+| Router terminates TLS to deliver `chain-dead` | Puts the CA key in an agent-facing process (G14) |
+| Router merged into the hook process | An agent-facing parser beside the action-hash subkey (G5) |
+| `--packages=external` with gRPC as dependencies | Promotes devDependencies into the runner image; the closure scan would not see the shipped bytes (G5) |
+| `duplicateHeaders: false` | Drops conformance rows 18b, 39f, 40b, 44f, including a second `Authorization` carrying the stand-in (G8) |
+| 409 for the flag-off approve | 409 already means `stale` to clients (G10) |
+| Respawn a dead chain | The sandbox env is fixed at CLI start; a respawned chain would need a new CA the CLI does not trust (G6) |
+
+## User-Brand Impact
+
+**If this lands broken, the user experiences:** while dark, nothing - no session gets a chain until PR-3c and the flag flip.
+If the dark boundary leaks, an agent's `git push` or `gh` call is refused with a text that names a cause, or (worst case) a
+request leaves with a token scoped wider than the session's repositories.
+**If this leaks, the user's workflow is exposed via:** the scoped installation token reaching the sandbox, the hook or the
+logs (custody, P2); a credential attached to a request the core did not decide (`inject` only, B-9); request paths or
+bodies in journald or Better Stack (B-3).
+**Brand-survival threshold:** `single-user incident`. One user's repository written with the Owner's access without an
+approval, or one token readable by an agent, is a trust failure for the whole approval product.
+
+**#13871 outcomes, stated for the user:** with the flag on, reads of other repositories, of public repositories and of
+GitHub dependencies (`npm install github:...`) stay refused with text that says why; `/user`, `/search` and
+`/rate_limit` get their own `no-repository` text; `gh search code payment_method` and any read carrying `_method` stays
+refused with text naming `_method`; archive, release-asset and LFS downloads get text naming the allowed route. Each is
+decided before the flag can go on (#13871 stays open as a flag-on condition).
+
+**Other user-visible outcomes recorded (CPO P-e, P-h):**
+- With the broker off, vend cards leave the chat on reload; deny and revoke stay available from the inbox. A card already on
+  screen keeps its approved text until reload.
+- With the flag on and the chain refused (every session until PR-3c), a public `git clone` from the sandbox fails, which
+  works with the flag off; the agent is told once and uses the platform tools. Flag-on precondition, tracked beside #13871.
+
+requires_cpo_signoff: true
+
+## Observability
+
+```yaml
+liveness_signal:
+  what: per-chain watchdog probe over the socketpair (dispatcher -> hook `probe`, hook answers), in-surface; plus the egress-chain-dead Sentry issue on any miss
+  cadence: every 5 s per live chain; dead after 3 consecutive misses or any child exit or token expiry minus 60 s
+  alert_target: Sentry issue alert egress-chain-dead (frequency_minutes 51) -> on-call email route of the existing issue alerts
+  configured_in: apps/web-platform/server/egress-chain.ts (watchdog, markChainDead); apps/web-platform/infra/sentry/issue-alerts.tf
+error_reporting:
+  destination: Sentry (reportSilentFallback / warnSilentFallback / reportVendRefusal, dispatcher process only; the hook has no Sentry and sends audit and fault notices over the socketpair)
+  fail_loud: true
+failure_modes:
+  - mode: hook, injector or router process exits or stops answering
+    detection: in-surface watchdog probe; event fields session(conversationId in extra), last_ok_ms, pid_alive, stage (probe-timeout | hook-exit | injector-exit | router-exit | token-expiry) discriminate which process and why in one event
+    alert_route: egress-chain-dead issue alert, fingerprint [egress-chain-dead, stage]
+  - mode: flag on but no chain (B-1 refused, empty scope, scoped mint fails closed, spawn fails)
+    detection: reportSilentFallback feature egress-chain op chain-refused, tag stage (b1-refused | scope-empty | mint-failed | spawn-failed), ids in extra; the session takes the mint-failed posture (F2)
+    alert_route: Sentry issue; no rule while B-1 refuses every chain (CTO F2), the mint-failed/spawn-failed rule lands with PR-3c
+  - mode: vend refused for an alerted reason (approval-unavailable, internal, consume-failed rpc_error*/unknown, flag-off read-failed)
+    detection: reportVendRefusal dispatcher-side from the hook's audit.refused notice, fingerprint [credential-vend-refused, reason, subreason]
+    alert_route: credential-vend-refused issue alert (frequency_minutes 49, four disjoint filter groups)
+  - mode: approve carries a hash the user was not shown
+    detection: APPROVAL_OPS.vendUnshown via warnSilentFallback, fingerprint [approval-vend-unshown, approvalId]
+    alert_route: approval-vend-unshown issue alert (frequency_minutes 50)
+  - mode: handler catch inside the hook (F103)
+    detection: fault{op: handler-catch} notice -> reportSilentFallback dispatcher-side
+    alert_route: Sentry issue under feature egress-chain
+  - mode: token revoke fails at dispose or reap
+    detection: reportSilentFallback op token-revoke-failed
+    alert_route: Sentry issue (the token still expires within 60 min)
+  - mode: flag read fails at approve (AC-B16)
+    detection: APPROVAL_OPS.vendFlagReadFailed
+    alert_route: credential-vend-refused group (c) does not cover it; Sentry issue under feature approval-queue
+logs:
+  where: dispatcher pino logs -> journald -> vector (app_container_journald, pii_scrub_*) -> Better Stack; injector output only after the B-3 line scrubber
+  retention: Better Stack source retention (unchanged); Sentry project retention (unchanged)
+discoverability_test:
+  command: jq -r 'has("credential-vend-refused") and has("approval-vend-unshown") and has("egress-chain-dead")' apps/web-platform/infra/sentry/alert-reference.json
+  expected_output: "true"
+```
+
+## Task Design
+
+```yaml
+tasks:
+  - task: egress-chain-measure (GitHub Actions workflow)
+    trigger: pull_request on its paths (the bundles, egress-chain.ts, the adapter, the Dockerfile iron-proxy stage, the spike lib/) and workflow_dispatch
+    services: reads the repo at the PR head and the pinned iron-proxy digest from docker.io anonymously; writes only the job log (decoy credentials, no secrets, contents read)
+    next: nothing; the green run on the reviewed head is cited in the PR body
+    human_reentry: re-run or cancel from the Actions UI; workflow_dispatch on a branch
+    dedupe: one run per head SHA by the pull_request event; the job is read-only and idempotent, and its output is keyed on the head SHA cited in the PR body
+    source_dedupe: not a ticket source
+  - task: egress-chain watchdog (in-process setInterval per live chain)
+    trigger: every 5 s while the chain is registered
+    services: reads the chain registry entry and the hook's probe answer over the socketpair; writes the chain state and one egress-chain-dead Sentry event
+    next: markChainDead -> the router answers 503 and the hook refuses; nothing respawns
+    human_reentry: the user starts a new conversation (new chain at the next cold dispatch); teardown sites stop it
+    dedupe: markChainDead is a one-way state transition guarded by the chain generation; a second miss on a dead chain emits nothing
+    source_dedupe: not a ticket source
+```
+
 ## Encryption Posture
 
 ```yaml
 at_rest:
-  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config), tmpfs in the app container, outside every sandbox mount
+  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config, the router-only injector credential); the registry tombstone left after dispose holds no secret (CTO F3), tmpfs in the app container, outside every sandbox mount
     mechanism: plaintext-exception
     evidence: the chain module's directory creation (mode 0700 dir, 0600 files, owner the app user) and dispose(); the B-10 destruction test (AC-B5) and the AC-L6 probe that the same-uid Read/Grep/Glob/LS tools cannot reach the path
     defends_against: persistence past the session (tmpfs, removed on every teardown site and by the reaper); reads from inside the bwrap sandbox (path not mounted and masked for the file tools)
@@ -224,6 +595,12 @@ in_transit:
     cert_verification: off
     does_not_defend: a process that obtains the inherited descriptor (only the hook is spawned with it)
     disclosed_as: not-publicly-claimed
+  - connection: router -> forwarder (every non-inject-host CONNECT, chained; CTO G5)
+    enforced_at: the router module holds the forwarder's per-session credential (passed at spawn, never in the sandbox env); the forwarder requires it inbound as today
+    tls: none on the CONNECT head (loopback); the tunnelled bytes are the client's TLS to the destination
+    cert_verification: on
+    does_not_defend: another process of the app user that reads the router's memory or environ during the session
+    disclosed_as: not-publicly-claimed
   - connection: injector -> forwarder -> egress gateway -> GitHub
     enforced_at: the rendered iron-proxy config (upstream_proxy = the forwarder only) and iron-proxy's upstream TLS verification
     tls: TLS 1.2+ to GitHub through the CONNECT tunnel
@@ -242,10 +619,10 @@ exception:
 ### Terraform changes
 
 `apps/web-platform/infra/sentry/issue-alerts.tf` (existing root, applied by the existing push-to-main
-`apply-sentry-infra.yml`) gains three `sentry_alert` resources beside their emitters: `credential-vend-refused` (one
-resource per cadence arm, per the CTO ruling below), `egress-chain-dead` and `approval-vend-unshown`. Each takes an
-unused `frequency_minutes` from the resource-level free set (8, 9, 49-59, 64-119 at 87db69acd1; re-derived by grep at
-write time), carries `first_seen_event` / `reappeared_event` / `regression_event` triggers (never `event_frequency_count`
+`apply-sentry-infra.yml`) gains three `sentry_alert` resources beside their emitters (CTO G9): `credential-vend-refused` (one resource,
+`frequency_minutes = 49`, four disjoint `action_filters` groups each `logic_type = "all"`), `approval-vend-unshown`
+(`frequency_minutes = 50`) and `egress-chain-dead` (`frequency_minutes = 51`). The values come from the resource-level free
+set (8, 9, 49-59, 64-119 at 87db69acd1) and are re-derived by grep at write time. Each carries `first_seen_event` / `reappeared_event` / `regression_event` triggers (never `event_frequency_count`
 alone, per the 2026-12-05 Sentry learning) and `lifecycle { ignore_changes = [environment] }`, and gets its
 `alert-reference.json` entry regenerated with the projection jq in the same commit. The file header's resource count
 ("28 + 2" prose and any count it states) moves with them. No new provider, no new variable, no new secret. No host change:
@@ -278,8 +655,8 @@ Open `code-review` issues naming files this plan edits (query run 2026-12-10 ove
 
 - #3242 (tool_use WS event lacks raw name field; `server/cc-dispatcher.ts`): acknowledge - a different concern; this plan adds only call sites to the dispatcher.
 - #3243 (decompose `server/cc-dispatcher.ts`): acknowledge - the chain lifecycle and the socketpair handler get their own modules and the dispatcher gains only call sites, which moves in #3243's direction without taking it on.
-- #2246 (KB polish; names `server/github-app.ts`): acknowledge - this plan only adds the scoped-mint readback beside `generateInstallationToken`.
-- #3739 (extract `reportSilentFallbackWithUser`; `server/observability.ts`): acknowledge - a different helper; this plan touches `SilentFallbackOptions` only if the CTO ruling on the `approval-vend-unshown` fingerprint puts it there.
+- #2246 (KB polish; names `server/github-app.ts`): acknowledge - this plan adds `mintScopedInstallationToken` beside `generateInstallationToken` and leaves the latter unchanged.
+- #3739 (extract `reportSilentFallbackWithUser`; `server/observability.ts`): acknowledge - a different helper; this plan adds one optional `fingerprint` field to `SilentFallbackOptions` (CTO G9) and nothing else there.
 - #2191 and #3374 (`server/ws-handler.ts` timers and `slot_reclaimed`): acknowledge - the AC-B16 edit is inside `case "approval_decide"` only.
 - #2349 and #3740 (`server/index.ts`): acknowledge - the reaper call site gains the chain reaper only.
 
@@ -299,6 +676,379 @@ Gate (CLO, L-i): the PR-3b2 diff re-screen (A-6; A-5 against runs 47706845678 an
 - B-3 / B-4: the injector's output is scrubbed of path, query and body before journald (AC-B6); Sentry events carry only B-4 fields (AC-L3); memo section 15 item 4 names the two new B-4 field sets.
 - Brand-survival threshold `single-user incident` triggers this gate (Phase 2.7 (b)); the outcome is "no new processing while dark" (memo state A), with the processing description for flag-on already in the memo.
 - PR-3c (B-1 personnel list, B-11 notice records) is where the gate's Important findings live; not built here.
+
+## Guard Contract
+
+Guards 1, 2 and 4 are in the PR-3a plan; Guards 8 and 9 shipped in PR-3b1 and stay green unchanged. Carried here from the
+archived PR-3b1 plan (`plans/archive/20261210-132822-2026-12-05-feat-credential-broker-pr3b-topology-plan.md`): Guard 3,
+Guard 5, Guard 6 rows 1-4 and Guard 7 rows 2-3 are PR-3b2's. Guard 4's flag-on rows run here (AC-B1). Guards 10-13 are new.
+
+### Guard 3 — vend alert covers the reason set
+
+**Property.** Every refusal (reason, subreason) the CTO G9 ruling alerts on reaches the `credential-vend-refused` rule, and
+the rule's (b1) list is generated from `VEND_RPC_CODES`, one source.
+
+**Assembly.** `VEND_REASONS` / `SUBREASONS` in `vend-audit-keys.ts`, `VEND_RPC_CODES`, the four `action_filters` groups in
+`issue-alerts.tf`, `alert-reference.json`, `scripts/sentry-alert-reference-gate.sh`, the op-contract test.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | Drop `internal` from group (a) | RED |
+| 2 | Add a code to `VEND_RPC_CODES` without the (b1) list | RED |
+| 3 | Add a second (b1) subreason after a compliant first, misspelled | RED |
+| 4 | Merge groups (b1) and (b2) into one `any` group | RED (disjointness) |
+| 5 | The op-contract test parses zero rules | RED |
+
+**Harness rows.** RED: the suite's parser is pointed at an empty `.tf` and must fail, not pass. Must-PASS: a reason
+outside the alerted set (`no-row`) absent from the rule; the groups in a different order in the file.
+
+### Guard 5 — image reference only in the reviewed file
+
+**Property.** The iron-proxy image and its digest are named in production configuration only in the Dockerfile stage, by
+digest from zot, and the measure workflow pulls the same digest.
+
+**Assembly.** `iron-proxy-image-pin.test.ts` Guard 3 (closed list, carve-out), the cron-egress census, the build-time binary
+check, the G11 digest-equality test.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | Reference the image by tag in the Dockerfile | RED |
+| 2 | Add a second production file naming the digest after the Dockerfile | RED |
+| 3 | Name the GHCR path in `server/` | RED (census) |
+| 4 | Change the digest in `egress-chain-measure.yml` only | RED |
+| 5 | The pin test's grep returns zero files | RED |
+
+**Harness rows.** RED: the test's file walker skips `infra/`. Must-PASS: the digest in a comment of the provenance file.
+
+**Anchor.** The pin equals the provenance digest and the recorded runs 47706845678 / 47725888587 / 47901194358; a weakening
+must edit the provenance file, the pin test and the Dockerfile together, which CODEOWNERS on `apps/web-platform/infra/`
+reviews.
+
+### Guard 6 — one inject set (B-10)
+
+**Property.** The router's inject routing, the injector's `allowlist` and `secrets` hosts, the CA name constraints and the
+arm's allow set are all generated from `inject-hosts.ts` and equal the four hosts; the secrets `paths` come only from the
+session scope.
+
+**Assembly.** Every consumer reads the tuple; `egress-chain.test.ts` parses each rendered artifact.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | Add `gist.github.com` to the router only | RED |
+| 2 | Hard-code the CA constraints | RED |
+| 3 | Add a fifth host to the tuple | RED (four-host pin) |
+| 4 | Render a secrets rule with no `paths` after a compliant first | RED (G16) |
+| 5 | The test finds zero rendered consumers | RED |
+
+**Harness rows.** RED: the renderer is stubbed to return `{}`. Must-PASS: the hosts in a different order.
+
+### Guard 7 — revocation bound
+
+**Property.** After flag-off or web-access-off no vend is decided later than 35 s; after chain loss none is.
+
+**Assembly.** The hook's per-vend `readFlag` / `readWebAccess`, the flag cache, the watchdog, the router's no-fallback rule,
+`disposeEgressChain`.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 2 | Raise the flag cache above 30 s | RED |
+| 3 | Give the router a fallback route for inject hosts | RED |
+| 3b | Reorder: the router reads the chain state after forwarding the CONNECT instead of before | RED (a CONNECT on a dead chain reaches the injector) |
+| 3c | Reorder: `disposeEgressChain` sets `state = "disposing"` after the kill instead of before | RED (a chain-dead event fires on an intentional teardown) |
+
+**Harness rows.** RED: the clock fake never advances. Must-PASS: a flag cache of exactly 30 s.
+
+### Guard 10 — hook closure (AC-L13b)
+
+**Property.** No module that can reach a Sentry DSN, a service-role key, the pepper, a Flagsmith key or an installation
+token is in the bytes the hook process runs.
+
+**Assembly.** The single esbuild options object exported by `scripts/build-egress-bundles.mjs`, used by both the Dockerfile
+and `hook-closure.test.ts`; `metafile.inputs`.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | `main.ts` imports `server/observability.ts` | RED |
+| 2 | A transitively imported core file imports `github-app.ts` after a compliant first import | RED |
+| 3 | The Dockerfile builds the hook with its own inline esbuild call | RED (the Dockerfile-pins-the-script row) |
+| 4 | The scan reads zero inputs | RED |
+
+**Harness rows.** RED: the test builds `router-main.ts` instead of `main.ts`. Must-PASS: a new pure helper under
+`server/credential-broker/`.
+
+### Guard 11 — every teardown reaches the chain
+
+**Property.** Every path that ends a forwarder ends the session's chain first, synchronously marking it `disposing`.
+
+**Assembly.** `teardownEgressForwarder` (the one chokepoint), the reaper; `egress-chain-teardown-sites.test.ts` enumerates
+the call sites of the chokepoint by AST, not by a fixed list.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | A new teardown path calls the forwarder registry's delete directly | RED |
+| 2 | `teardownEgressForwarder` calls `disposeEgressChain` after its own kill (reorder) | RED |
+| 3 | The reaper skips chain directories after a compliant first | RED |
+| 4 | The site enumeration finds zero sites | RED |
+
+**Harness rows.** RED: the AST walk is limited to `cc-dispatcher.ts`. Must-PASS: a teardown call inside a `finally` block.
+
+### Guard 12 — the B-1 seam and the CI stub
+
+**Property.** Production's B-1 seam refuses every session until PR-3c, and the CI stub that admits is unreachable from any
+production entry point.
+
+**Assembly.** `b1-seam.ts`, the measure workflow's stub path, the import graph from `server/index.ts` and the bundles.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | The seam returns admit for one workspace | RED |
+| 2 | `server/` imports the stub | RED |
+| 3 | The stub is selected by an env var the production image can set | RED |
+| 4 | The reachability walk finds zero entry points | RED |
+
+**Harness rows.** RED: the walk starts at the stub. Must-PASS: the stub imported from `test/**`.
+
+### Guard 13 — scoped mint (AC-L15)
+
+**Property.** The token the injector holds is scoped to the session's allowlist and to at most `BROKER_TOKEN_PERMISSIONS`,
+and no failure path mints or reuses an unscoped token.
+
+**Assembly.** `mintScopedInstallationToken` (only caller `egress-chain.ts`), the readback, `BROKER_TOKEN_PERMISSIONS`, the
+manifest.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | Accept `repository_selection === "all"` | RED |
+| 2 | Accept a second repository outside the allowlist after a compliant first | RED |
+| 3 | Fall back to `generateInstallationToken` on mint failure | RED |
+| 4 | Add `administration: "write"` to the map | RED (exact pin + manifest row) |
+| 5 | The readback test asserts on zero repositories | RED |
+
+**Harness rows.** RED: the fake GitHub returns the request body as the response. Must-PASS: a response with permissions at
+a lower level than requested.
+
+**Anchor.** The map is reviewed against `infra/github-app-manifest.json`, which a separate CODEOWNERS path covers; the CLO
+confirmed the six entries (L11).
+
+## Scope Check
+
+- **Ask mapping.** Every item in the ARGUMENTS maps to a phase: hook process (3), scoped mint (2), CA/env/router (4-6),
+  watchdogs and chain-dead (5), three Sentry alerts (7), B-3 scrub (6), bake and pin (1), AC-B16 (8), AC-L13b/L14b/L15 and
+  memo s15 (3, 2, 11), #13871 folds (9), CLO re-screen (11), merge hold (Operator Holds).
+- **Provenance of additions not in the ask.** The F1 notice hook (CTO F1, needed for any cause to reach the agent), the
+  `chain-refused` op (F2), the measure workflow (G11), path-scoped secrets (G16), token revoke (G7).
+- **Moved out.** Obligations 9 and 11 (if the CLO rules them flag-on), G1(b), G2's LFS rule, FR-S2 if no dev credential: one
+  follow-up issue milestoned with #13871 (Phase 0).
+- **Split assessment.** One PR (G4); about 5k lines. A split was weighed and rejected (Alternatives).
+
+## Architecture Decision (ADR/C4)
+
+### ADR
+
+Amend ADR-325 (no new ADR): `## Decision` gains the PR-3b2 carrier shape - the router as `HTTP(S)_PROXY` in front of the
+unchanged forwarder; one chain per session spawned only at cold dispatch and never respawned; the hook as the only
+interception point running the core; path-scoped secrets rules; the scoped, uncached, revoked-at-dispose token; the
+flag-on-no-chain posture (F2); the cause notice (F1). Amendment item 4 ("does the forwarder have a secrets stage") is
+answered by the G11 CI row. `## Alternatives Considered` gains the rows of this plan's Alternatives table that are
+architectural (split, router TLS termination, router-in-hook, respawn).
+
+### C4 views
+
+Read: `model.c4` (the `webapp` system, `api` container, `egressForwarder` component, `engine.claude`, `infra.egressGw`,
+`github`, `sentry`), `views.c4` (the GAP note that the egress path renders in no view), `spec.c4` (element kinds). Changes:
+
+- `model.c4`: three components under `webapp` - `egressRouter` ("Per-Session CONNECT Router"), `egressInjector`
+  ("Per-Session iron-proxy Injector", baked digest), `egressHook` ("Per-Session Transform Hook", runs the broker core). Edges:
+  `engine.claude -> webapp.egressRouter` (when the broker is live), `egressRouter -> egressInjector` (inject hosts),
+  `egressRouter -> egressForwarder` (all other hosts), `egressInjector -> egressHook` (gRPC over mTLS, unix socket),
+  `egressHook -> api` (socketpair: flag, web-access, list-live, consume, create-vend, audit), `egressInjector ->
+  egressForwarder` (upstream). The `engine.claude -> egressForwarder` edge text gains "when the broker is not live". The
+  `egressForwarder` description notes the router fronts it when the broker is live. The `api` container's hook list gains
+  "a PostToolUse(Bash) egress-chain cause notice registered only when a chain was attempted".
+- `views.c4`: the existing GAP note extends to the three new components (same layout trade-off as the forwarder); no view
+  include added.
+- Validation: `apps/web-platform/test/c4-code-syntax.test.ts`, `c4-render.test.ts`, `plugins/soleur/test/c4-count-parity.test.sh`,
+  and the `c4-model-freshness` gate if a view changes.
+
+## Acceptance Criteria
+
+Carried from the chain plan and updated by this plan's rulings. "CI row" means a row of `egress-chain-measure.yml` (G11).
+
+### Pre-merge (PR)
+
+- [ ] AC-P0 The PR-3c section lives on `feat-credential-broker-pr3c-11637` with a draft PR (`Ref #11637`), and the chain
+  plan carries the supersession note; the pre-flag-on follow-up issue exists, milestoned with #13871.
+- [ ] AC-A10a The three rules exist in `issue-alerts.tf` with `frequency_minutes` 49, 50, 51, real triggers (never
+  `event_frequency_count` alone) and `lifecycle { ignore_changes = [environment] }`; `alert-reference.json` matches the
+  gate's projection; the file header's count prose moves.
+- [ ] AC-A10b `credential-vend-refused` fingerprints per (reason, subreason) and its rule has the four disjoint groups of G9,
+  with (b1) generated from `VEND_RPC_CODES`; `approval-vend-unshown` fingerprints per approval id; `egress-chain-dead`
+  per stage; each has an op-contract test and a runbook section.
+- [ ] AC-B1 With the flag off, unresolvable or the session unentitled, env and options are byte-equal to today (A-1
+  golden). With the flag on and a live chain, the env differs only by the router `HTTP(S)_PROXY`, the four inject hosts out
+  of `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` and the placeholder askpass set (wired as
+  `credentialStandIn`). With the flag on and no chain (B-1 refused, scope empty, mint failed, spawn failed) the env equals
+  the existing mint-failed shape, `generateInstallationToken` is called zero times and `mintScopedInstallationToken` at most
+  once (F2). The broker flag is read once, at the spawn site, and never during option build.
+- [ ] AC-B2 The arm allows inject hosts only while the chain is live (defence in depth, G15); the load-bearing rows are
+  AC-B10b's router refusal and B-9.
+- [ ] AC-B3 CI row: an entitled session's `git push` and `gh api` to an allowlisted repository reach the core through the
+  chain; the forwarded request carries exactly one `Authorization`, the injected decoy; the agent's stand-in never reaches
+  upstream.
+- [ ] AC-B4 The hook holds only the action-hash subkey and its mTLS server key; every core dependency is a G13 socketpair
+  message; an unknown message or schema miss closes the channel and marks the chain dead.
+- [ ] AC-B5 (B-10) Dispose and the reaper remove the chain directory, kill by tracked pid and the chain's process group after
+  an identity check, and revoke the token; dispose marks `disposing` with its cause before any signal (F3).
+- [ ] AC-B6 (B-3) Injector output passes through the line scrubber before any log call; no path, query or body of an inject-host
+  request reaches journald (test with a synthesized request carrying a marker in each).
+- [ ] AC-B7 The rendered config has transforms grpc -> allowlist -> secrets, `max_request_body_bytes` = `VEND_BODY_CAP_BYTES +
+  1`, secrets rules path-scoped in both spellings (G16), and `upstream_proxy` = the forwarder only.
+- [ ] AC-B8 Spawn fails closed with nothing left behind at each step; a non-tmpfs root refuses (statfs).
+- [ ] AC-B9 No credential leaves unless the hook decided `inject`; a hook error or timeout gives no credential (CI row records
+  iron-proxy's status); the hook's 5 s deadline beats iron-proxy's caller-context deadline (CI row).
+- [ ] AC-B10b On a dead chain the router answers a CONNECT with 503 and the `chain-dead` text as `text/plain` (best effort,
+  G14); the F1 hook injects the cause text once per chain generation at the next Bash call; hook-timeout refusals stay
+  core-rendered.
+- [ ] AC-B11 CI row: a dead hook, injector or router gives `egress-chain-dead` with the matching `stage` exactly once, and
+  nothing respawns.
+- [ ] AC-B13 Translate synthesizes `Host` only when absent (G8); conformance sub-rows (synthesized, present-unchanged, empty
+  host) pass in both harnesses; CI row: `Host: github.com` inside an api.github.com tunnel gives `host-mismatch`.
+- [ ] AC-B16 With `credential-broker` off for the row's workspace, a vend approve is refused with `broker_off` (403) on the
+  card, the landing page and the decide route, before the RPC; a failed flag read gives the same outcome and
+  `vendFlagReadFailed`; Approve is absent at landing render (`canApprove` false); reattach skips vend rows with the flag off
+  and reads the flag only when a live vend row exists; non-vend approves, deny and revoke are unaffected; the copy-deck rows
+  and the `.pen` frame land with the code.
+- [ ] AC-B20b The classifier's allowlist and the mint's `repositories` come from the same `session-scope.ts` call.
+- [ ] AC-B22 Warm re-resolve: off to on never spawns and leaves the env identical; on to off disposes with cause `flag-off`,
+  one notice, zero chain-dead (F5); web-off disposes with cause `web-off`, one notice, zero chain-dead (F3).
+- [ ] AC-L3 The hook process has no Sentry; audit and fault events are emitted dispatcher-side from G13 notices, re-validated
+  by `safeVendFields`; F103's catch sends `fault{op: "handler-catch"}`.
+- [ ] AC-L4 The scoped token reaches only the injector (secrets file, mode 0600, chain dir 0700, sandbox `denyRead`); never
+  the sandbox env or argv, the hook, the router, or `/proc/<pid>/environ` of any non-injector process.
+- [ ] AC-L5 The latch never resets when the flag comes back on (conformance row 16 green through both harnesses).
+- [ ] AC-L5b CI row: a flag-off re-read inside a live chain refuses the next vend within 35 s.
+- [ ] AC-L6 CI row: the same-uid `Read`, `Grep`, `Glob` and `LS` tools cannot reach the chain directory.
+- [ ] AC-L8 Memo section 15 item 2's custody list matches the code (no service-role key, pepper, Flagsmith key, DSN or token
+  in the hook).
+- [ ] AC-L9 The session CA is name-constrained to the four inject hosts; the hook roots are separate from it.
+- [ ] AC-L12 Memo section 15 (the CLO's final text, items 1-10 plus any amendment) is in the memo, and the frontmatter key
+  `addendum_2026_12_05` ends "items 8-10 added 2026-12-09".
+- [ ] AC-L13b `hook-closure.test.ts` walks the hook's esbuild metafile from the same options the Dockerfile uses (Guard 10).
+- [ ] AC-L14b The PR body's "Does not carry to Cloudflare" list is the CLO's L5 text verbatim.
+- [ ] AC-L15 `mintScopedInstallationToken` sends `repositories` from `session-scope.ts` and `BROKER_TOKEN_PERMISSIONS`; a test
+  reads `repository_selection`, the repositories and the permissions back and fails closed on any excess; an empty
+  allowlist or a failed mint mints nothing, spawns no chain and never falls back to an unscoped or cached token (Guard 13).
+- [ ] AC-13871a `/user`, `/search/*`, `/rate_limit` and `/repositories/<id>` reads are refused with subreason `no-repository`
+  and its copy-deck text; the refused set is unchanged (conformance rows in both harnesses).
+- [ ] AC-13871b A GET or HEAD with `_method` anywhere in the query, or a method-override header, is refused at step 3 exactly
+  as today (the `decodePercentRunsLegacy` floor intact) and gets the read `method-override` text; a write gets the write text.
+- [ ] AC-13871c A GET/HEAD `unclassified` refusal gets the read-specific text naming the tarball API, `gh release download`
+  and "LFS not available"; no request byte is interpolated.
+- [ ] AC-13871d #13871 stays open with its flag-on items (1, 2 and the G1(b)/G2 follow-ups) linked to the follow-up issue.
+- [ ] AC-CI Every CI-only suite named in Research Insights is green at the reviewed head (`gh pr checks`), including
+  `approval-guard1-mutation` arm tiling if `DECLARED_TOTAL` moved, the census, the ESLint test-dirs ratchet, repo-wide
+  containment and fixture-env adoption.
+- [ ] AC-M A green `egress-chain-measure.yml` run on the reviewed head is cited in the PR body, with FR-S2 recorded or moved.
+- [ ] AC-L-i The CLO's diff re-screen (Operator Holds, Gate) is recorded on the reviewed head before the merge block is shown.
+- [ ] AC-ADR ADR-325 amended and the C4 edits made; `c4-code-syntax`, `c4-render` and `c4-count-parity` green.
+- [ ] AC-Dark `FLAG_CREDENTIAL_BROKER` is 0 in dev and prd (read, not assumed); no public or legal wording changed.
+
+### Post-merge (operator)
+
+- [ ] The three Sentry rules exist after `apply-sentry-infra.yml` on the merge commit (read via the Sentry API by the
+  pipeline, not a dashboard).
+- [ ] The release image carries `/app/bin/egress-injector` at the pinned digest's bytes and both bundles; `ci-deploy.sh`
+  verify passed (`IMAGE_VERIFY_MODE=enforce`).
+
+## Test Scenarios
+
+- Flag off: the A-1 golden is unchanged; no chain, no notice hook, zero flag reads during option build.
+- Flag on, B-1 refuses (every session in this PR): mint-failed env, one `chain-refused` (`b1-refused`) event, one `refused`
+  notice at the first Bash call, platform tools still push.
+- Flag on, CI stub admits: a push to the allowlisted repo vends after approval; a push to another repo is refused with the
+  not-allowlisted text; `gh api /user` gets `no-repository`; `gh search code payment_method` gets the read method-override
+  text; a `/archive/` read gets the read `unclassified` text.
+- Hook killed mid-session: one `egress-chain-dead` (`hook-exit`), the router answers 503, one notice at the next Bash call,
+  no respawn.
+- Web access off mid-session: dispose with cause `web-off`, zero chain-dead, one notice.
+- Token at `expiresAt - 60s`: `token-expiry` death; a new conversation gets a new chain.
+- Approve a vend card with the flag off: `broker_off`, Approve absent on the landing page, deny still works.
+
+## Dependencies & Risks
+
+- **Dependencies.** PR-3b1 (merged); the pinned iron-proxy digest on zot (mirrored); the dev GitHub App installation for
+  FR-S2 (else moved); CLO L1-L12 and CPO P-a..P-h rulings (recorded in `decision-challenges.md`).
+- **Risk: iron-proxy behaviour differs from the source read** (Host on the MITM path, `type: file` re-read, gRPC timeout
+  status). Mitigation: each is a CI row before merge; the design does not depend on a refresh (G7).
+- **Risk: three Node processes per session** (RSS). Mitigation: a per-chain RSS row in CI; a budget breach reopens G5.
+- **Risk: a third repository spelling** forwards uncredentialed (404 on private). Mitigation: CI row; G16 flips back to
+  host-only if one is measured.
+- **Risk: sessions longer than 60 min** lose GitHub via the chain at `token-expiry`, as today. Mitigation: documented in the
+  runbook; a re-mint flips only on the CI `type: file` row.
+- **Risk: CI-only suites red at ready time** (8 failures at PR-3b1). Mitigation: mark ready after Phase 2; read
+  `gh pr checks` at every push.
+- **Risk: host contention.** No local full battery; affected suites by name; node_modules hard-linked.
+
+## Domain Review
+
+**Domains relevant:** Engineering, Legal, Product
+
+### Engineering (CTO)
+
+**Status:** reviewed
+**Assessment:** Rulings G1-G16 and F1-F5 (2026-12-10) in `decision-challenges.md`; all applied above.
+
+### Legal (CLO)
+
+**Status:** reviewed
+**Assessment:** see the CLO rows (L1-L12) in `decision-challenges.md`, applied to Operator Holds, memo section 15, AC-L14b
+and the follow-up issue.
+
+### Product/UX Gate
+
+**Tier:** blocking (AC-B16 edits `components/**/*.tsx`; mechanical override)
+**Decision:** reviewed
+**Agents invoked:** spec-flow-analyzer, cpo
+**Skipped specialists:** ux-design-lead (deferred to Phase 8's first task by the planning pass's write scope, which is
+limited to `plans/` and `specs/`; the CPO ruled the layout delta (P-f) precisely enough to wireframe from, and no component
+edit starts before the frame exists); copywriter (per CPO P-g)
+**Pencil available:** N/A (not invoked in planning)
+
+#### Findings
+
+Spec-flow findings A-E are resolved by G10 (AC-B16 mechanism), G14 + F1 (chain-dead delivery), G1-G3 (#13871 ACs), F2 (the
+flag-on-no-chain env row) and F3/F5 (teardown order and mid-session flips). The CPO's strings are in the copy-deck appendix
+below and land in the copy deck in Phases 8 and 9.
+
+## Sharp Edges
+
+- A plan whose `## User-Brand Impact` section is empty, contains only `TBD`/`TODO`/placeholder text, or omits the threshold
+  will fail `deepen-plan` Phase 4.6. This plan's threshold is `single-user incident`.
+- Marking the PR ready is not the merge authorization. Do not run `gh pr merge --auto` after `gh pr ready`; the merge hold
+  stands until the operator's typed go naming the command.
+- `teardownEgressForwarder` is the one chokepoint for chain disposal: a new teardown path that bypasses it leaks a chain
+  (Guard 11).
+- The broker flag is read at the spawn site only; a read during option build breaks A-1's golden.
+- Never copy the spike's `max_request_body_bytes: 3145728`; render cap + 1.
+- `iron-proxy`'s path match is case-sensitive; render both spellings and measure for a third.
+- A new `SUBREASONS`, `VEND_REASONS` or `DECIDE_OUTCOMES` member needs the three-pattern grep across consumers
+  (cq-union-widening-grep-three-patterns), and a new `SilentFallbackOptions` field needs the cross-consumer grep.
 
 ## Appendix: memo section 15 text (CLO 2026-12-05; items 8-10 of 2026-12-09; L-g and L-h applied)
 
@@ -324,3 +1074,32 @@ when the work phase writes it, and the diff re-screen confirms the result.
 > 9. **One core, one interception point.** PR-3b1 of #11637, which merges before PR-3b2, splits the vend decision into a core with no transport types and an iron-proxy adapter, checked against a shared conformance table. PR-3b2 runs that core in the per-session hook. This addendum covers only that adapter on the session's host. Running the core behind any other interception point fires r9 and needs a new re-screen. Passing the conformance table is evidence for no gate in this memo.
 >
 > 10. **Token scope (B-6).** The injector's installation token is minted per session with `repositories` set to the session allowlist. The hook's repository check reads that allowlist from the same source. An empty or unresolved allowlist mints no token. With the flag off, the session token is unchanged (A-1).
+
+## Appendix: copy rows (CPO P-a..P-h, 2026-12-10)
+
+These land in `credential-vend-copy-deck.md` in Phases 5, 8 and 9 with the code that renders them, each marked
+"copywriter sign-off owed (C4)". `{push / request}` is the deck's existing placeholder; `{owner}/{repo}` is literal (gh
+fills it). No string interpolates request bytes. All ASCII (P7).
+
+| Surface | Key | Text |
+|---|---|---|
+| Agent | invalid-action, method-override, read | This read has `_method` in its query, or a method-override header, and Soleur refuses both because they can turn a read into a write. `_method` counts anywhere in the query, including inside a value such as a search term, a branch name or a file path. The Owner's GitHub access was not used for this {push / request}. Do not retry it unchanged: it is refused the same way. Rephrase the query so it does not contain `_method`, or read from the checked-out repository with Grep or Read instead, for example after `git fetch`. |
+| Agent | invalid-action, method-override, write | This request asks GitHub to treat it as a different method, through `_method` in its query or a method-override header. Soleur refuses method overrides. The Owner's GitHub access was not used for this {push / request}. Do not retry it unchanged. To open a pull request, use the `create_pull_request` platform tool; for a push, use the `github_push_branch` platform tool. Otherwise tell the user this change can't be made from here. |
+| Agent | not-allowlisted, no-repository | This request does not name one of this conversation's repositories (for example a `/search`, `/user`, `/rate_limit` or `/repositories/<id>` address), and the Owner's GitHub access can be used only for those repositories. The Owner's GitHub access was not used for this {push / request}. Do not retry it unchanged, and do not retry it as a search limited with `repo:`: that is refused the same way. Name the repository in the address instead, for example `gh api repos/{owner}/{repo}/issues`, search the checked-out repository with Grep or Read, or use a platform tool such as `github_read_issue` or `github_list_pull_requests`. If you need something outside this conversation's repositories, tell the user it can't be reached from here. |
+| Agent | unclassified, read | Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. The Owner's GitHub access was not used for this {push / request}. Do not retry it unchanged. For a source archive, use `gh api repos/{owner}/{repo}/tarball/<ref>` instead of an `/archive/` URL. For a release file, use `gh release download` instead of a `releases/download` URL. Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need them. For anything else, read the checked-out repository with Grep or Read, or use a platform tool such as `github_read_pr`. (Each route sentence stays only if its CI row passes.) |
+| Agent | unclassified, write | Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. The Owner's GitHub access was not used for this {push / request}. Do not retry it unchanged. For a push, use the `github_push_branch` platform tool; to open a pull request, use the `create_pull_request` platform tool. Otherwise tell the user this change can't be made from here. |
+| Agent | chain-dead (router 503 body; supersedes row 108) | The connection this session uses to reach GitHub is down and does not come back in this session. The Owner's GitHub access was not used for this {push / request}. Do not retry in a loop. Tell the user that GitHub can't be reached with the Owner's GitHub access from this conversation right now. For a push, use the `github_push_branch` platform tool; to open a pull request, use the `create_pull_request` platform tool. If the user asks again later, retry the same command unchanged once: an approval the Owner already gave still covers it until 1 hour after it was requested. If that retry is refused the same way, suggest starting a new conversation, where the Owner must approve again. |
+| Agent notice | chain-dead (F1) | Soleur notice: the connection this session uses to reach GitHub is down and does not come back in this session. If a recent `git` or `gh` command failed with a proxy error or HTTP 503, this is why. From now on the Owner's GitHub access can't be used in this session, and `git` and `gh` commands that reach GitHub will fail here, including reads such as `git fetch`. Do not retry them in a loop or try to work around the failure. Tell the user GitHub can't be reached with the Owner's GitHub access from this conversation right now. Use the platform tools instead: `github_push_branch` for a push, `create_pull_request` to open a pull request, and `github_read_pr`, `github_read_issue`, `github_list_pull_requests` or `github_read_ci_status` to read. If the user asks again later, retry the same command unchanged once: an approval the Owner already gave still covers it until 1 hour after it was requested. If that retry fails the same way, suggest starting a new conversation, where the Owner must approve again. |
+| Agent notice | web-off, flag-off (F1) | The existing `session-restart-required` texts, with "The Owner's GitHub access was not used for this {push / request}." replaced by "From now on the Owner's GitHub access can't be used in this session." |
+| Agent notice | refused, default (F1, F2) | Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The Owner's GitHub access can't be used from the command line in this session. Do not retry those commands or try to work around the failure. Use the platform tools instead: `github_push_branch` for a push, `create_pull_request` to open a pull request, and `github_read_pr`, `github_read_issue`, `github_list_pull_requests` or `github_read_ci_status` to read. If the user's request needs something these tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this. |
+| Agent notice | refused, no connected repository | Soleur notice: this conversation is not connected to a GitHub repository, so `git` and `gh` commands that reach GitHub will fail here, including reads such as `git clone` and `gh api`. The Owner's GitHub access can't be used in this session. Do not retry those commands or try to work around the failure. If the user's request needs GitHub, tell the user this conversation is not connected to a GitHub repository; to work on one, they connect it in Soleur and start a new conversation. (Use the product's real name for the connect action, or end at "...not connected to a GitHub repository.") |
+| Human | broker_off alert title (card, landing; role=alert) | Your approval was not recorded |
+| Human | broker_off alert body | Approving requests to use your GitHub access isn't available for this workspace right now. Your GitHub access was not used for this {push / request}. You can still deny it, or it expires on its own. |
+| Human | landing pending note (Approve absent; replaces the info line; not role=alert) | Approving isn't available for this workspace right now, so this page shows only Deny. Your GitHub access was not used for this {push / request}. If you do nothing, the request expires on its own. |
+| Human | landing approved-but-unavailable title | Approved. This {push / request} can't use your GitHub access right now. |
+| Human | landing approved-but-unavailable line (replaces `approvedLine` / `approvedLateNeutral`) | Using your GitHub access isn't available for this workspace right now, so a retry by your agent would be refused. Your GitHub access has not been used for this {push / request}. |
+
+Layout (P-e, P-f): the card shows Deny only (no Approve, no disabled Approve, no Reload, no footer hint); the landing drops
+the "One-time ..." footer hint and keeps the countdown chip; the approved badge stays `Approved · one use` with the revoke
+hint and button. The stale footer "Approve returns after a reload" never renders with `broker_off`. Older client bundles
+get the existing `decideFailed` text (as frame 03B).
