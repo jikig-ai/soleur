@@ -26,9 +26,8 @@ if [[ ! -f "$PREFLIGHT" ]]; then
   exit 1
 fi
 
-# A synthesized "baked host-scripts" seed dir + its BOOT-IDENTICAL recomputed hash
-# (same pipeline as the `GOT=$(cd "$SEED"` line in cloud-init.yml and the script
-# under test).
+# The BOOT-IDENTICAL recomputed hash of a seed dir (same pipeline as the `GOT=$(cd "$SEED"` line in
+# cloud-init.yml and the script under test).
 seed_hash() {
   ( cd "$1" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\n' | sha256sum | awk '{print $1}' )
 }
@@ -37,6 +36,7 @@ seed_hash() {
 # mktemp, so an abort anywhere below (set -euo pipefail) leaks nothing.
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
+# The synthesized "baked host-scripts" seed dir.
 SEED="$(mktemp -d -p "$SCRATCH")"
 printf 'ci-deploy stub\n' > "$SEED/ci-deploy.sh"
 printf 'bootstrap stub\n' > "$SEED/soleur-host-bootstrap.sh"

@@ -1343,7 +1343,7 @@ resources, over the bridge)` step (exported `TF_*`/`TERRAFORM_CONFIG` names outs
 files, a dirty infra dir, a `*.tf` not in the commit (untracked or git-ignored), assume-unchanged/skip-worktree flags, a non-default
 workspace) run twice, and the first copy, at the top of the main `Terraform apply` step before the graded apply, is the one that
 prevents a half-apply (nothing rotates when it refuses); the bridge step's copy is a recheck. A failed git or terraform READ in
-those lines refuses with its own "re-run" message: the read itself failed, so that line checked nothing. Every other file-class refusal says the same
+those lines refuses with its own "re-run" message: the read failed, so the check it feeds did not run. Every other file-class refusal says the same
 commit replays on a re-run, so the fix is a PR; until it merges, each PR merged before it carries `[skip-web-platform-apply]` as a
 body line of one of its commits (the fix PR does not), which skips that merge's apply and does not perform it. Deliveries wait for
 the fix PR's merge. The parity test also pins both apply lines' words, the apply job's key set, env and runner, and the workflow's
