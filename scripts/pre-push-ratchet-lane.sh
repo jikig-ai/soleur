@@ -664,12 +664,14 @@ if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
       # carry a free-text rerun string, not a suite path.
       [[ "$_eline" == "SUITE_COMMAND"$'\t'* ]] || continue
       _erest="${_eline#SUITE_COMMAND$'\t'}"
+      [[ "$_erest" == *$'\t'* ]] || continue
+      _eargv="${_erest#*$'\t'}"
       _is_rows_split=0
-      if [[ "$_grp" == "scripts" && "$_erest" == *$'\t'* ]]; then
-        _eargv="${_erest#*$'\t'}"
+      if [[ "$_grp" == "scripts" ]]; then
         [[ $'\t'"$_eargv" == *$'\t--rows\t'* ]] && _is_rows_split=1
       fi
-      for tok in $_eline; do
+      IFS=$'\t' read -r -a _etoks <<< "$_eargv"
+      for tok in "${_etoks[@]}"; do
         case "$tok" in
           */*.test.sh|*/test_*.sh|*/test-*.sh)
             case "$_grp" in
@@ -705,10 +707,8 @@ while IFS= read -r bf; do
       *.test.sh|test_*.sh|test-*.sh)
         _bname0="${bf##*/}"; _bname0="${_bname0%.sh}"
         if [[ "$MEMBERSHIP_OK" == 1 && "$bf" == */lib/* ]]; then
-          if [[ -n "${ROWS_SPLIT_FILES[$bf]:-}" ]]; then
-            member_line "$_bname0" "branch" SKIP 0 "reason=rows-split"; continue
-          elif [[ -n "${SCRIPTS_FILES[$bf]:-}" ]]; then
-            : # registered lib suite — dispatch below like any other suite
+          if [[ -n "${SCRIPTS_FILES[$bf]:-}" || -n "${ROWS_SPLIT_FILES[$bf]:-}" ]]; then
+            : # registered lib suite — apply unified existence/member/rows-split ladder below
           elif [[ -n "${NONSCRIPTS_FILES[$bf]:-}" ]]; then
             member_line "$_bname0" "branch" SKIP 0 "reason=needs-deps"; continue
           else
