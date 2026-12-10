@@ -428,7 +428,7 @@ bastion_connector_guard() {
     return 1
   fi
   ids="$(census_live_client_ids "$body")" || ids=""
-  [[ -z "$ids" ]] || k="$(grep -c . <<<"$ids")"
+  [[ -z "$ids" ]] || k="$(grep -c . <<<"$ids" || true)"  # ids is non-empty here, so grep -c counts >= 1
   short="$(cut -c1-8 <<<"$ids" | paste -sd, -)"
   echo "${g}: target=${target} live=${n} ids=${short} bastion_id=${bid:0:8} expected=${expected}"
   if [[ "$n" -eq 0 ]]; then
