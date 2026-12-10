@@ -12,7 +12,8 @@
 # exhaustive row/mode grammar remains pinned once in ci-shard-totality-skip.test.sh rather than duplicated per consumer.
 # The real test-webplat-mutations job section in ci.yml is pinned structurally: checkout -> detect -> skip recorder/setup ->
 # battery, base-ref classifier extraction, exact Boolean validation, `!= 'false'` execution gates, explicit SKIP
-# notice/summary, unchanged matrix membership, and no rows matrix key in this issue.
+# notice/summary, the exact five-entry include matrix (#13318: three distinct approval rows arms plus two unsplit
+# batteries), safe rows-array invocation, and the tightened 20-minute timeout.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,6 +76,67 @@ echo "── anti-vacuity"
 if [ "$TRUE_COUNT" -gt 0 ]; then pass "at least one fixture emitted true"; else fail "no fixture emitted true"; fi
 if [ "$FALSE_COUNT" -gt 0 ]; then pass "at least one fixture emitted false"; else fail "no fixture emitted false"; fi
 
+echo "── approval rows argv refusals"
+APPROVAL_BATTERY="$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh"
+argv_reject() { # <desc> <argv...>
+  local desc="$1" out rc; shift
+  out="$(timeout 10 bash "$APPROVAL_BATTERY" "$@" 2>&1)"; rc=$?
+  if [ "$rc" -eq 2 ]; then pass "rows argv rejects $desc"; else fail "rows argv rejects $desc (rc=$rc out=$(printf '%s' "$out" | head -c 120))"; fi
+}
+argv_reject "malformed range" --rows 1x-5
+argv_reject "repeated rows" --rows 1-2 --rows 3-4
+argv_reject "missing rows value" --rows
+argv_reject "equals-shaped rows" --rows=1-2
+argv_reject "reversed range" --rows 5-1
+argv_reject "out-of-bounds range" --rows 1-431
+argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
+argv_reject "rows mixed with --list" --rows 1-2 --list
+argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
+argv_reject "missing --only value" --only
+argv_reject "rows pre-scan leaves a bare --only" --rows 1-2 --only
+argv_reject "unknown argument" --bogus
+
+echo "── approval rows premature-exit floor guard"
+probe="$REPO_ROOT/apps/web-platform/test/.approval-rows-trap-probe.sh"
+probe_out="$REPO_ROOT/apps/web-platform/test/.approval-rows-trap-probe.out"
+vitest_bin="$REPO_ROOT/apps/web-platform/node_modules/.bin/vitest"
+created_vitest=0
+created_bin_dir=0
+created_node_modules_dir=0
+if [ -e "$probe" ] || [ -L "$probe" ]; then
+  fail "rows premature-exit probe path is already occupied"
+else
+  if python3 - "$APPROVAL_BATTERY" "$probe" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+s = open(src).read()
+needle = "trap cleanup EXIT"
+if s.count(needle) != 1:
+    raise SystemExit(f"trap anchor count {s.count(needle)} != 1")
+open(dst, "w").write(s.replace(needle, needle + "\nexit 0", 1))
+PY
+  then
+    if [ ! -x "$vitest_bin" ]; then
+      [ -d "$REPO_ROOT/apps/web-platform/node_modules" ] || { mkdir "$REPO_ROOT/apps/web-platform/node_modules" && created_node_modules_dir=1; }
+      [ -d "$REPO_ROOT/apps/web-platform/node_modules/.bin" ] || { mkdir "$REPO_ROOT/apps/web-platform/node_modules/.bin" && created_bin_dir=1; }
+      printf '#!/usr/bin/env bash\nexit 0\n' > "$vitest_bin" && chmod +x "$vitest_bin" && created_vitest=1
+    fi
+    out="$(timeout 10 bash "$probe" --rows 1-1 >"$probe_out" 2>&1; printf '%s' "$?")"
+    rc="$out"
+    if [ "$rc" = 2 ] && grep -qF 'authoritative rows arm exited before rows_gate_floor completed' "$probe_out"; then
+      pass "rows arm turns a pre-floor exit 0 into exit 2"
+    else
+      fail "rows arm turns a pre-floor exit 0 into exit 2 (rc=$rc out=$(tail -n 3 "$probe_out" 2>/dev/null | tr '\n' ' ' | head -c 160))"
+    fi
+  else
+    fail "rows premature-exit probe construction"
+  fi
+  rm -f "$probe" "$probe_out"
+  if [ "$created_vitest" = 1 ]; then rm -f "$vitest_bin"; fi
+  if [ "$created_bin_dir" = 1 ]; then rmdir "$REPO_ROOT/apps/web-platform/node_modules/.bin" 2>/dev/null || true; fi
+  if [ "$created_node_modules_dir" = 1 ]; then rmdir "$REPO_ROOT/apps/web-platform/node_modules" 2>/dev/null || true; fi
+fi
+
 echo "── ci.yml wiring"
 section="$(awk '/^  test-webplat-mutations:/{f=1} f && !/^  test-webplat-mutations:/ && /^  [a-zA-Z0-9_-]+:/{exit} f{print}' "$CI_YML")"
 if [ -n "$section" ]; then pass "test-webplat-mutations job section extracted"; else fail "test-webplat-mutations job section missing"; fi
@@ -86,19 +148,67 @@ require_line() { # <desc> <exact-or-fixed-text>
 require_line "matrix retains approval battery" 'approval-guard1-mutation'
 require_line "matrix retains destroy battery" 'destroy-ask-mutation'
 require_line "matrix retains home-census battery" 'home-census-mutations'
-require_line "matrix batteries remain one inline list" 'battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]'
+require_line "matrix uses include entries for battery/rows coupling" 'include:'
+require_line "approval rows arm 1-180 is matrixed" 'rows: "1-180"'
+require_line "approval rows arm 181-285 is matrixed" 'rows: "181-285"'
+require_line "approval rows arm 286-430 is matrixed" 'rows: "286-430"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
-if grep -qE '^[[:space:]]+rows:' <<<"$section"; then fail "no rows matrix key is introduced"; else pass "no rows matrix key is introduced"; fi
+require_line "approval job timeout is tightened to forty minutes" 'timeout-minutes: 40'
+require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
+require_line "rows value reaches the battery through env" 'MATRIX_ROWS: ${{ matrix.rows }}'
+require_line "approval without rows fails closed" 'approval-guard1-mutation matrix child carries no --rows arm'
+require_line "unsplit battery with rows fails closed" 'carries rows=$MATRIX_ROWS; refusing partial coverage'
+require_line "rows array appends only a nonempty arm" 'args+=(--rows "$MATRIX_ROWS")'
+require_line "battery invocation consumes the argv array" 'bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"'
+if grep -qF 'bash apps/web-platform/test/${{ matrix.battery }}.test.sh' <<<"$section" || grep -qF 'bash apps/web-platform/test/${MATRIX_BATTERY}.test.sh' <<<"$section"; then fail "unquoted direct battery invocation remains"; else pass "battery invocation never string-concatenates rows"; fi
 if python3 - "$CI_YML" >/dev/null <<'PY'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
-expected = {"battery": ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]}
+expected = {"include": [
+    {"battery": "approval-guard1-mutation", "rows": "1-180"},
+    {"battery": "approval-guard1-mutation", "rows": "181-285"},
+    {"battery": "approval-guard1-mutation", "rows": "286-430"},
+    {"battery": "destroy-ask-mutation"},
+    {"battery": "home-census-mutations"},
+]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
+approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 180), (181, 285), (286, 430)]:
+    raise SystemExit("approval rows arms do not tile 1-430 contiguously")
+unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
+if any("rows" in e for e in unsplit):
+    raise SystemExit("an unsplit battery carries rows")
 steps = doc["jobs"]["test-webplat-mutations"]["steps"]
 names = [s.get("name", "") for s in steps]
+if names.count("Validate mutation matrix shape") != 1:
+    raise SystemExit("Validate mutation matrix shape step missing or duplicated")
+vi = names.index("Validate mutation matrix shape")
 di = names.index("Classify webplat-mutations applicability")
+validate = steps[vi]
+if vi >= di:
+    raise SystemExit("Validate mutation matrix shape does not precede the skip classifier")
+if "if" in validate:
+    raise SystemExit("Validate mutation matrix shape is conditional, so a skipped leg can bypass it")
+validate_run = validate.get("run", "")
+for needle in (
+    'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then',
+    "approval-guard1-mutation matrix child carries no --rows arm",
+    'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then',
+    "refusing partial coverage",
+):
+    if needle not in validate_run:
+        raise SystemExit(f"Validate mutation matrix shape lost fail-closed check: {needle}")
+run_step = steps[names.index("Run mutation battery")]
+if run_step.get("timeout-minutes") != 20:
+    raise SystemExit(f"Run mutation battery timeout drifted: {run_step.get('timeout-minutes')!r}")
+for needle in (
+    'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then',
+    'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then',
+):
+    if needle not in run_step.get("run", ""):
+        raise SystemExit(f"Run mutation battery lost fail-closed check: {needle}")
 run = steps[di]["run"]
 try:
     pr_branch, nonpr_branch = run.split("\nelse\n  # Non-PR events", 1)
@@ -119,15 +229,46 @@ else
   fail "matrix or post-detect step gates drifted from the exact contract"
 fi
 
+validate_script="$(mktemp)"
+cleanup_validate_script() { rm -f "$validate_script"; }
+trap cleanup_validate_script EXIT
+if python3 - "$CI_YML" "$validate_script" <<'PY'
+import sys, yaml
+workflow, out = sys.argv[1], sys.argv[2]
+doc = yaml.safe_load(open(workflow))
+steps = doc["jobs"]["test-webplat-mutations"]["steps"]
+validate = next(s for s in steps if s.get("name") == "Validate mutation matrix shape")
+open(out, "w").write(validate["run"])
+PY
+then
+  matrix_shape_rc() { # <battery> <rows>; prints the shipped validation body's exit status
+    MATRIX_BATTERY="$1" MATRIX_ROWS="$2" bash "$validate_script" >/dev/null 2>&1
+    printf '%s' "$?"
+  }
+  matrix_shape_case() { # <desc> <battery> <rows> <want-rc>
+    local desc="$1" battery="$2" rows="$3" want="$4" rc
+    rc="$(matrix_shape_rc "$battery" "$rows")"
+    if [ "$rc" = "$want" ]; then pass "shipped matrix-shape validation $desc"; else fail "shipped matrix-shape validation $desc (rc=$rc want=$want)"; fi
+  }
+  matrix_shape_case "rejects an approval child with no rows" approval-guard1-mutation "" 2
+  matrix_shape_case "rejects rows on an unsplit battery" destroy-ask-mutation "1-2" 2
+  matrix_shape_case "accepts a valid approval rows arm" approval-guard1-mutation "1-180" 0
+  matrix_shape_case "accepts an unflagged unsplit battery" home-census-mutations "" 0
+else
+  fail "shipped matrix-shape validation body could not be extracted"
+fi
+rm -f "$validate_script"
+
 checkout_line="$(printf '%s\n' "$section" | grep -nF 'uses: actions/checkout@' | head -1 | cut -d: -f1)"
+validate_line="$(printf '%s\n' "$section" | grep -nF 'name: Validate mutation matrix shape' | head -1 | cut -d: -f1)"
 detect_line="$(printf '%s\n' "$section" | grep -nF 'name: Classify webplat-mutations applicability' | head -1 | cut -d: -f1)"
 setup_line="$(printf '%s\n' "$section" | grep -nF 'name: Setup Bun' | head -1 | cut -d: -f1)"
 battery_line="$(printf '%s\n' "$section" | grep -nF 'name: Run mutation battery' | head -1 | cut -d: -f1)"
-if [ -n "$checkout_line" ] && [ -n "$detect_line" ] && [ -n "$setup_line" ] && [ -n "$battery_line" ] \
-  && [ "$checkout_line" -lt "$detect_line" ] && [ "$detect_line" -lt "$setup_line" ] && [ "$setup_line" -lt "$battery_line" ]; then
-  pass "ordering is checkout -> detect -> setup -> battery"
+if [ -n "$checkout_line" ] && [ -n "$validate_line" ] && [ -n "$detect_line" ] && [ -n "$setup_line" ] && [ -n "$battery_line" ] \
+  && [ "$checkout_line" -lt "$validate_line" ] && [ "$validate_line" -lt "$detect_line" ] && [ "$detect_line" -lt "$setup_line" ] && [ "$setup_line" -lt "$battery_line" ]; then
+  pass "ordering is checkout -> validate -> detect -> setup -> battery"
 else
-  fail "ordering is not checkout -> detect -> setup -> battery (checkout=${checkout_line:-none} detect=${detect_line:-none} setup=${setup_line:-none} battery=${battery_line:-none})"
+  fail "ordering is not checkout -> validate -> detect -> setup -> battery (checkout=${checkout_line:-none} validate=${validate_line:-none} detect=${detect_line:-none} setup=${setup_line:-none} battery=${battery_line:-none})"
 fi
 
 require_line "base-ref classifier is the PR judge" 'git show "origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh"'
@@ -139,7 +280,7 @@ require_line "run_battery output is emitted" 'echo "run_battery=$RUN_BATTERY" >>
 require_line "git stderr is captured for fallback diagnostics" 'GIT_ERR'
 require_line "explicit uppercase skip notice exists" '::notice::SKIP webplat-mutations: markdown-only diff'
 require_line "explicit uppercase skip summary exists" '**SKIP webplat-mutations: markdown-only diff**'
-require_line "leg-count contract is documented" "the \`test\` aggregator's leg contract is unchanged"
+require_line "leg-count contract is documented" "battery step carries"
 
 step_block() { # <step name>
   awk -v name="$1" '
@@ -208,6 +349,16 @@ if python3 "$REPO_ROOT/plugins/soleur/test/ci-webplat-mutations-kb-census.py" >/
 else
   fail "mechanical census found live or unclassified allowlisted-markdown reach"
 fi
+for needle in \
+  'MIN_UNCONDITIONAL_CHECKS=425' \
+  'if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then' \
+  'unconditional assertion base: only %s checks ran before the mutant loop'; do
+  if grep -qF "$needle" "$APPROVAL_BATTERY"; then
+    pass "approval rows arms retain the unconditional assertion-base floor: $needle"
+  else
+    fail "approval rows arms retain the unconditional assertion-base floor: $needle"
+  fi
+done
 for harness in approval-guard1-mutation destroy-ask-mutation home-census-mutations; do
   harness_path="$REPO_ROOT/apps/web-platform/test/$harness.test.sh"
   for needle in \

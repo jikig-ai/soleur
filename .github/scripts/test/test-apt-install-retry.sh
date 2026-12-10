@@ -531,7 +531,6 @@ eq "W4 no helper step before its checkout or under a moved cwd" "${w4bad% }" ""
 # budget here instead (the derivations in ci.yml's job comments). A key no job uses is a failure.
 declare -A UNTIMED_BUDGET=(
   ["ci.yml:test-webplat:"]=15             # healthy vitest shard ~10-15 min
-  ["ci.yml:test-webplat-mutations:"]=30   # approval-guard1-mutation measured_max ~30
 )
 declare -A budget_used=()
 w5n=0; w5bad=""
