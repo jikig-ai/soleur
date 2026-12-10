@@ -88,7 +88,7 @@ argv_reject "repeated rows" --rows 1-2 --rows 3-4
 argv_reject "missing rows value" --rows
 argv_reject "equals-shaped rows" --rows=1-2
 argv_reject "reversed range" --rows 5-1
-argv_reject "out-of-bounds range" --rows 1-431
+argv_reject "out-of-bounds range" --rows 1-433
 argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
 argv_reject "rows mixed with --list" --rows 1-2 --list
 argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
@@ -151,7 +151,7 @@ require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix uses include entries for battery/rows coupling" 'include:'
 require_line "approval rows arm 1-180 is matrixed" 'rows: "1-180"'
 require_line "approval rows arm 181-285 is matrixed" 'rows: "181-285"'
-require_line "approval rows arm 286-430 is matrixed" 'rows: "286-430"'
+require_line "approval rows arm 286-432 is matrixed" 'rows: "286-432"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
 require_line "approval job timeout is tightened to forty minutes" 'timeout-minutes: 40'
 require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
@@ -168,15 +168,15 @@ matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
 expected = {"include": [
     {"battery": "approval-guard1-mutation", "rows": "1-180"},
     {"battery": "approval-guard1-mutation", "rows": "181-285"},
-    {"battery": "approval-guard1-mutation", "rows": "286-430"},
+    {"battery": "approval-guard1-mutation", "rows": "286-432"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
 approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
-if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 180), (181, 285), (286, 430)]:
-    raise SystemExit("approval rows arms do not tile 1-430 contiguously")
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 180), (181, 285), (286, 432)]:
+    raise SystemExit("approval rows arms do not tile 1-432 contiguously")
 unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
 if any("rows" in e for e in unsplit):
     raise SystemExit("an unsplit battery carries rows")

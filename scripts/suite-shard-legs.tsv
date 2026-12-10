@@ -33,6 +33,7 @@
 .claude/hooks/incidents.test.sh	8
 .claude/hooks/kb-domain-allowlist-guard.test.sh	7
 .claude/hooks/lib/context-sanitize.test.sh	1
+.claude/hooks/lib/filing-dry-run.test.sh	10
 .claude/hooks/lib/filing-shape.test.sh	9
 .claude/hooks/lib/freeze-lock.test.sh	9
 .claude/hooks/log-rotation.test.sh	3
@@ -183,6 +184,9 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
+plugins/soleur/skills/review/test/seat-brief-base.test.sh	10
+plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	10
+plugins/soleur/skills/review/test/seat-stop-classify.test.sh	10
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	10
 plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	10
 plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	12

@@ -476,10 +476,18 @@ if in_range; then
   # battery's declaration without re-splitting its three CI arms, leaving row
   # 375 assigned nowhere. The battery file is restored before the next mutation.
   extra_row "ROWS-APPROVAL-DECL-DRIFT" "$APPROVAL_BATTERY" \
-    'DECLARED_TOTAL=430' \
+    'DECLARED_TOTAL=432' \
     'DECLARED_TOTAL=375' \
     RED "approval DECLARED_TOTAL drifts without a rows-matrix re-split" \
     'approval rows entries do not tile'
+  # The TAIL gap, the opposite direction (escalated review of #13848, test-design F3): a battery row added without
+  # growing the last arm. The overshoot row above and the gap rows below never reach the tile check's tail branch,
+  # so this row pins that branch by its own words.
+  extra_row "ROWS-APPROVAL-TAIL-GAP" "$APPROVAL_BATTERY" \
+    'DECLARED_TOTAL=432' \
+    'DECLARED_TOTAL=433' \
+    RED "approval DECLARED_TOTAL grows past the last arm" \
+    'execute in no leg'
 fi
 
 # --- Row 5b: the HEAVY job's leg count disagrees with N ----------------------------------------
@@ -837,8 +845,8 @@ if in_range; then
   # between the second and third arms while every arm's own accounting can
   # still be internally consistent.
   extra_row "ROWS-APPROVAL-GAP" "$CI_YML" \
-    '            rows: "286-430"' \
-    '            rows: "287-430"' \
+    '            rows: "286-432"' \
+    '            rows: "287-432"' \
     RED "a gapped approval rows matrix leaves battery row 286 unexecuted in every arm" \
     'approval rows entries do not tile'
 fi
@@ -912,9 +920,9 @@ if in_range; then
   'mutation row ranges do not tile'
   # Duplicating the first approval range in place of the third leaves three
   # include entries and a rows-key count that still looks structurally plausible;
-  # only the distinct-range/tiling reads can see that 286-430 disappeared.
+  # only the distinct-range/tiling reads can see that 286-432 disappeared.
   extra_row "ROWS-APPROVAL-DUPLICATE" "$CI_YML" \
-    '            rows: "286-430"' \
+    '            rows: "286-432"' \
     '            rows: "1-180"' \
     RED "duplicating one approval rows range while dropping another arm" \
     'approval rows ranges are not distinct'
@@ -1030,10 +1038,10 @@ if in_range; then
           - battery: approval-guard1-mutation
             rows: "181-285"
           - battery: approval-guard1-mutation
-            rows: "286-430"' \
+            rows: "286-432"' \
     '        include:
           - battery: approval-guard1-mutation
-            rows: "286-430"' \
+            rows: "286-432"' \
     RED "the include-only approval matrix collapses so only the last rows value survives" \
     'approval-guard1-mutation include entries'
 fi
@@ -1051,10 +1059,10 @@ if in_range; then
   RED "every registration unflagged beside a DECLARED_TOTAL declaration" \
   'carry no --rows'
   # A single missing approval arm is distinct from include-collapse: two
-  # entries remain in the right shape, but 286-430 executes nowhere.
+  # entries remain in the right shape, but 286-432 executes nowhere.
   extra_row "ROWS-APPROVAL-MISSING-ARM" "$CI_YML" \
     '          - battery: approval-guard1-mutation
-            rows: "286-430"
+            rows: "286-432"
           - battery: destroy-ask-mutation' \
     '          - battery: destroy-ask-mutation' \
     RED "one approval rows arm is absent from the include matrix" \

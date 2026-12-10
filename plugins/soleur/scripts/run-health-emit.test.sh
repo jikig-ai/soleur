@@ -371,8 +371,195 @@ else
   fail "failed tally show is reported" "rc=$rc"
 fi
 
+# Cases 28-33: work that resumes after the seal (ja-wf-03, ja-te-02, CTO ruling T3).
+# A post-seal --phase write goes into resumes[-1].phases, never the sealed phases[];
+# a later --seal closes the open entry with resealed_at; unclosed_phases records the
+# phases left non-terminal at the FIRST seal; the first-seal fields (first_seal_fields) never change.
+first_seal_fields() { # <ledger> -> one JSON line of the first-seal fields
+  python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+keys=("sealed","completed_at","status","goto_count","tally_show","unclosed_phases","phases")
+print(json.dumps({k: d.get(k, "<absent>") for k in keys}, sort_keys=True))' "$1"
+}
+R28="$TMP/run-resume"
+bash "$SUT" --run-dir "$R28" --phase work --status started 2>/dev/null
+bash "$SUT" --run-dir "$R28" --phase review --status completed 2>/dev/null
+PATH="$BIN:$PATH" bash "$SUT" --run-dir "$R28" --status completed --seal --session-state "$TMP/session-state.md" --import-tally 2>/dev/null
+first_seal_fields "$R28/run_health.json" > "$TMP/r28.sealed"
+# Case 30: the phase left started at the first seal is named; the completed one is not.
+if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('unclosed_phases')==['work'] and 'resumes' not in d else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "first seal records unclosed_phases"
+else
+  fail "first seal records unclosed_phases" "$(cat "$TMP/r28.sealed")"
+fi
+# Case 28: a post-seal --phase write opens a resume entry; the sealed phases[] is untouched
+# (the old in-place upsert would reopen the sealed completed review row and drop its ended_at).
+bash "$SUT" --run-dir "$R28" --phase review --status started 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes')
+ok = (isinstance(r, list) and len(r)==1 and r[0].get('opened_at')
+      and [p.get('phase') for p in r[0].get('phases', [])]==['review']
+      and r[0]['phases'][0].get('status')=='started' and 'resealed_at' not in r[0])
+sys.exit(0 if ok else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "post-seal phase write opens a resume entry"
+else
+  fail "post-seal phase write opens a resume entry" "$(head -c 600 "$R28/run_health.json")"
+fi
+if [[ "$(first_seal_fields "$R28/run_health.json")" == "$(cat "$TMP/r28.sealed")" ]]; then
+  pass "post-seal phase write leaves the sealed phases untouched"
+else
+  fail "post-seal phase write leaves the sealed phases untouched" "$(first_seal_fields "$R28/run_health.json")"
+fi
+# Case 29: a second seal closes the open entry. One-second timestamps: >= not >.
+bash "$SUT" --run-dir "$R28" --status completed --seal 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes') or [{}]
+ra=r[-1].get('resealed_at'); ca=d.get('completed_at')
+sys.exit(0 if len(r)==1 and isinstance(ra,str) and isinstance(ca,str) and ra>=ca else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "reseal sets resealed_at on the open resume"
+else
+  fail "reseal sets resealed_at on the open resume" "$(head -c 600 "$R28/run_health.json")"
+fi
+# Case 31: the first seal's fields survive the resume and the reseal, and a further
+# --seal --import-tally (with a different tally) changes nothing at all.
+if [[ "$(first_seal_fields "$R28/run_health.json")" == "$(cat "$TMP/r28.sealed")" ]]; then
+  pass "first-seal fields are unchanged by resume and reseal"
+else
+  fail "first-seal fields are unchanged by resume and reseal" "$(first_seal_fields "$R28/run_health.json")"
+fi
+cp "$R28/run_health.json" "$TMP/r28.resealed"
+PATH="$BIN2:/usr/bin:/bin" bash "$SUT" --run-dir "$R28" --status completed --seal --import-tally >/dev/null 2>&1
+if cmp -s "$TMP/r28.resealed" "$R28/run_health.json"; then
+  pass "a repeated seal with --import-tally changes nothing"
+else
+  fail "a repeated seal with --import-tally changes nothing"
+fi
+# Case 32: a write after the reseal opens a second entry.
+bash "$SUT" --run-dir "$R28" --phase ship --status started 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes') or []
+ok = (len(r)==2 and r[0].get('resealed_at') and 'resealed_at' not in r[1]
+      and [p.get('phase') for p in r[1].get('phases', [])]==['ship']
+      and [p.get('phase') for p in r[0].get('phases', [])]==['review'])
+sys.exit(0 if ok else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "a write after a reseal opens a second resume entry"
+else
+  fail "a write after a reseal opens a second resume entry" "$(head -c 800 "$R28/run_health.json")"
+fi
+# Case 33: an unsealed ledger never gains resumes, however often a phase is rewritten.
+R33="$TMP/run-noresume"
+bash "$SUT" --run-dir "$R33" --phase work --status completed 2>/dev/null
+bash "$SUT" --run-dir "$R33" --phase work --status started 2>/dev/null
+bash "$SUT" --run-dir "$R33" --phase review --status started --seal 2>/dev/null
+if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'resumes' not in d and 'unclosed_phases' not in d and d.get('sealed') is False and len(d['phases'])==2 else 1)" "$R33/run_health.json" 2>/dev/null; then
+  pass "an unsealed ledger never gains resumes"
+else
+  fail "an unsealed ledger never gains resumes" "$(head -c 600 "$R33/run_health.json")"
+fi
+# Case 34 (DIG-2): a resume that reseals failed is not lost. The top-level status keeps
+# the first seal's value, so the failure lands in errors[] tagged with its resume index
+# and status (the row triage-session counts) and in the resume entry's own status.
+TRIAGE="$DIR/../skills/session-retrospective-compound/scripts/triage-session.sh"
+R34="$TMP/run-resume-failed"
+bash "$SUT" --run-dir "$R34" --phase work --status completed 2>/dev/null
+bash "$SUT" --run-dir "$R34" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R34" --phase fix --status started 2>/dev/null
+bash "$SUT" --run-dir "$R34" --status failed --error "fix round crashed" --seal 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes') or [{}]; e=d.get('errors') or []
+ok = (d.get('status')=='completed' and r[-1].get('status')=='failed' and r[-1].get('resealed_at')
+      and e==[{'at': e[0].get('at'), 'msg': 'fix round crashed', 'resume': 0, 'status': 'failed'}])
+sys.exit(0 if ok else 1)" "$R34/run_health.json" 2>/dev/null; then
+  pass "a reseal with --status failed is recorded in errors[] and the resume entry"
+else
+  fail "a reseal with --status failed is recorded in errors[] and the resume entry" "$(head -c 800 "$R34/run_health.json")"
+fi
+triage_out="$(bash "$TRIAGE" --run-dir "$R34" 2>&1)"
+if grep -q '^SIGNALS_MATCHED: .*run_health_non_clean' <<<"$triage_out"; then
+  pass "triage-session reports a resume that resealed failed as non-clean"
+else
+  fail "triage-session reports a resume that resealed failed as non-clean" "$(head -c 400 <<<"$triage_out")"
+fi
+# Case 35: a post-seal failed phase write without --error or --seal is still visible.
+R35="$TMP/run-resume-failed-phase"
+bash "$SUT" --run-dir "$R35" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R35" --phase fix --status failed 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); e=d.get('errors') or [{}]
+ok = (len(e)==1 and e[0].get('phase')=='fix' and e[0].get('resume')==0 and e[0].get('status')=='failed'
+      and e[0].get('msg')=='resume ended failed' and d.get('status')=='completed')
+sys.exit(0 if ok else 1)" "$R35/run_health.json" 2>/dev/null; then
+  pass "a post-seal failed phase write without --error appends a resume errors[] row"
+else
+  fail "a post-seal failed phase write without --error appends a resume errors[] row" "$(head -c 800 "$R35/run_health.json")"
+fi
+
+# errors_len <run-dir> -> the number of top-level errors[] rows.
+errors_len() { python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('errors') or []))" "$1/run_health.json" 2>/dev/null; }
+# Case 36 (DIG-E1 repro B): one post-seal failure is one errors[] row. A failed phase write
+# with --error, then a message-less failed reseal of the same resume, adds no second row.
+R36="$TMP/run-resume-one-row"
+bash "$SUT" --run-dir "$R36" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R36" --phase review --status failed --error "review seat crashed" 2>/dev/null
+bash "$SUT" --run-dir "$R36" --status failed --seal 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); e=d.get('errors') or []
+ok = (len(e)==1 and e[0].get('msg')=='review seat crashed' and e[0].get('resume')==0 and e[0].get('status')=='failed')
+sys.exit(0 if ok else 1)" "$R36/run_health.json" 2>/dev/null; then
+  pass "one post-seal failure (phase --error, then a failed reseal) writes one errors[] row"
+else
+  fail "one post-seal failure (phase --error, then a failed reseal) writes one errors[] row" "$(head -c 800 "$R36/run_health.json")"
+fi
+# Case 37 (DIG-E1 repro B2): an identical post-seal re-emit in the same resume adds nothing,
+# with or without --error; a DIFFERENT message in the same resume is still recorded.
+R37="$TMP/run-resume-reemit"
+bash "$SUT" --run-dir "$R37" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R37" --phase review --status failed 2>/dev/null
+bash "$SUT" --run-dir "$R37" --phase review --status failed 2>/dev/null
+if [[ "$(errors_len "$R37")" == 1 ]]; then
+  pass "an identical message-less post-seal failed re-emit adds no second row"
+else
+  fail "an identical message-less post-seal failed re-emit adds no second row" "$(head -c 800 "$R37/run_health.json")"
+fi
+R37b="$TMP/run-resume-reemit-err"
+bash "$SUT" --run-dir "$R37b" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R37b" --phase fix --status failed --error "fix round crashed" 2>/dev/null
+bash "$SUT" --run-dir "$R37b" --phase fix --status failed --error "fix round crashed" 2>/dev/null
+if [[ "$(errors_len "$R37b")" == 1 ]]; then
+  pass "an identical post-seal failed re-emit with --error adds no second row"
+else
+  fail "an identical post-seal failed re-emit with --error adds no second row" "$(head -c 800 "$R37b/run_health.json")"
+fi
+bash "$SUT" --run-dir "$R37b" --phase fix --status failed --error "fix round crashed again" 2>/dev/null
+if [[ "$(errors_len "$R37b")" == 2 ]]; then
+  pass "a different post-seal error message in the same resume is still recorded"
+else
+  fail "a different post-seal error message in the same resume is still recorded" "$(head -c 800 "$R37b/run_health.json")"
+fi
+# Case 38 (PRS-E3 / SS-E6): --error text holding U+2028, U+2029 and U+0085 is stored with
+# each replaced by a space. The characters are built from escapes, never typed literally
+# (cq-regex-unicode-separators-escape-only), and a control proves the input holds them.
+R38="$TMP/run-separators"
+SEP_ERR="$(printf 'a\xe2\x80\xa8b\xe2\x80\xa9c\xc2\x85d')"
+if printf '%s' "$SEP_ERR" | python3 -c "import sys; s=sys.stdin.buffer.read().decode('utf-8'); sys.exit(0 if all(chr(c) in s for c in (0x2028, 0x2029, 0x85)) else 1)"; then
+  pass "control: the separator fixture holds U+2028, U+2029 and U+0085"
+else
+  fail "control: the separator fixture holds U+2028, U+2029 and U+0085"
+fi
+bash "$SUT" --run-dir "$R38" --phase review --status failed --error "$SEP_ERR" 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1], encoding='utf-8')); e=d.get('errors') or [{}]
+m=e[0].get('msg') or ''
+ok = m=='a b c d' and not any(chr(c) in m for c in (0x2028, 0x2029, 0x85))
+sys.exit(0 if ok else 1)" "$R38/run_health.json" 2>/dev/null; then
+  pass "errors[].msg carries no U+2028, U+2029 or U+0085 (each becomes a space)"
+else
+  fail "errors[].msg carries no U+2028, U+2029 or U+0085 (each becomes a space)" "$(head -c 400 "$R38/run_health.json")"
+fi
+
 echo "passes=$passes fails=$fails"
-# 36 is every pass() that remains after instrument_self_test restores its
-# counters: 6 refuse_phase labels plus 30 other sites. Deleting a site fails.
-[[ "$passes" -eq 36 ]]
+# 53 is every pass() that remains after instrument_self_test restores its
+# counters: 6 refuse_phase labels plus 47 other sites (cases 28-33 add 8,
+# cases 34-35 add 3, cases 36-38 add 6). Deleting a site fails.
+[[ "$passes" -eq 53 ]]
 [[ "$fails" -eq 0 ]]

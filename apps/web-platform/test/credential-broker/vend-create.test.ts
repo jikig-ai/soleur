@@ -7,7 +7,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
 import { createVendApprovalRequest, vendLiftsAt } from "@/server/credential-broker/vend-create";
@@ -26,8 +27,11 @@ const REST = {
   fields: { method: "POST", repository: "acme/widgets", path: "/repos/acme/widgets/pulls", query: "", body_sha256: "c".repeat(64) },
   bodyBytes: 120,
 };
-const hashOf = (r: typeof PUSH | typeof REST) =>
-  computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: B.workspaceId, conversationId: B.conversationId, action: canonicalizeVendAction(r.kind, r.host, r.fields) });
+/** The injected action-hash key (CTO R4): the dispatcher passes `deriveApprovalHashKey()`, the hook its subkey. */
+const KEY = deriveApprovalHashKey("vend-create-test-" + "synthesized-pepper");
+const key = () => KEY;
+const hashOf = (r: typeof PUSH | typeof REST, k: Buffer = KEY) =>
+  computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: B.workspaceId, conversationId: B.conversationId, action: canonicalizeVendAction(r.kind, r.host, r.fields) }, k);
 
 function client(answer: (args: Record<string, unknown>) => RpcResult) {
   const calls: Array<[string, Record<string, unknown>]> = [];
@@ -59,13 +63,14 @@ const okAnswer = (args: Record<string, unknown>): RpcResult => ({
   error: null,
 });
 
-beforeEach(() => vi.stubEnv("SENTRY_USERID_PEPPER", "vend-create-test-pepper"));
+// The env pepper is no key source here (CTO R4): stubbed to a value no test hashes with, so a create that read it would diverge.
+beforeEach(() => vi.stubEnv("SENTRY_USERID_PEPPER", "vend-create-test-env-pepper-never-used"));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("the call (task 5.2)", () => {
   it("names the RPC and exactly its five parameters, in the order the migration declares them (no tool name, CTO F56)", async () => {
     const { c, calls } = client(okAnswer);
-    await createVendApprovalRequest(c, B, PUSH);
+    await createVendApprovalRequest(c, B, PUSH, key);
     expect(calls).toHaveLength(1);
     const [fn, args] = calls[0];
     expect(fn).toBe("create_vend_approval_request");
@@ -80,7 +85,7 @@ describe("the call (task 5.2)", () => {
   it("binds the session's workspace, conversation and requester, and the decision's own action and hash", async () => {
     for (const r of [PUSH, REST]) {
       const { c, calls } = client(okAnswer);
-      await createVendApprovalRequest(c, B, r);
+      await createVendApprovalRequest(c, B, r, key);
       expect(calls[0][1]).toEqual({
         p_workspace_id: B.workspaceId,
         p_conversation_id: B.conversationId,
@@ -91,9 +96,9 @@ describe("the call (task 5.2)", () => {
     }
   });
 
-  it("answers the created row", async () => {
+  it("answers the created row, with its status (CTO R4)", async () => {
     const { c } = client(okAnswer);
-    await expect(createVendApprovalRequest(c, B, PUSH)).resolves.toEqual({
+    await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toEqual({
       ok: true,
       approvalId: id(9),
       created: true,
@@ -101,7 +106,25 @@ describe("the call (task 5.2)", () => {
       expiresAt: "2026-12-07T11:00:00Z",
       requestCount: 1,
       afterUsedApproval: false,
+      status: "pending",
     });
+  });
+
+  it("a conflict answers the live row's status: approved stays approved (the hook's hash-divergence signal, CTO R4)", async () => {
+    const { c } = client((a) => {
+      const r = okAnswer(a);
+      const d = r.data as { approval: object };
+      return { ...r, data: { ...d, created: false, approval: { ...d.approval, status: "approved" } } };
+    });
+    await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toMatchObject({ ok: true, created: false, status: "approved" });
+  });
+
+  it("hashes with the injected key, never the env pepper (CTO R4)", async () => {
+    const other = deriveApprovalHashKey("vend-create-test-" + "another-pepper");
+    const { c, calls } = client(okAnswer);
+    await createVendApprovalRequest(c, B, PUSH, () => other);
+    expect(calls[0][1].p_action_sha256).toBe(hashOf(PUSH, other));
+    expect(calls[0][1].p_action_sha256).not.toBe(hashOf(PUSH));
   });
 
   it.each([
@@ -114,7 +137,7 @@ describe("the call (task 5.2)", () => {
       const r = okAnswer(a);
       return { ...r, data: { ...(r.data as object), previous_status: prev } };
     });
-    await expect(createVendApprovalRequest(c, B, PUSH)).resolves.toMatchObject({ ok: true, afterUsedApproval: want });
+    await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toMatchObject({ ok: true, afterUsedApproval: want });
   });
 
   it("a previous_status of the wrong type is bad_payload", async () => {
@@ -122,7 +145,7 @@ describe("the call (task 5.2)", () => {
       const r = okAnswer(a);
       return { ...r, data: { ...(r.data as object), previous_status: 1 } };
     });
-    await expect(createVendApprovalRequest(c, B, PUSH)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "bad_payload" });
+    await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "bad_payload" });
   });
 });
 
@@ -133,32 +156,40 @@ describe("refusals before any RPC", () => {
     ["a graphql request", B, { kind: "graphql", host: "api.github.com", fields: {} }, "invalid-action"],
   ] as const)("%s: %s", async (_n, b, r, reason) => {
     const { c, calls } = client(okAnswer);
-    await expect(createVendApprovalRequest(c, b, r as never)).resolves.toEqual({ ok: false, reason });
+    await expect(createVendApprovalRequest(c, b, r as never, key)).resolves.toEqual({ ok: false, reason });
     expect(calls).toHaveLength(0);
   });
 
   it("a REST request without its body size is invalid-action (CTO F57); a push needs none", async () => {
     const { c, calls } = client(okAnswer);
     const { bodyBytes: _drop, ...noSize } = REST;
-    await expect(createVendApprovalRequest(c, B, noSize)).resolves.toEqual({ ok: false, reason: "invalid-action" });
+    await expect(createVendApprovalRequest(c, B, noSize, key)).resolves.toEqual({ ok: false, reason: "invalid-action" });
     expect(calls).toHaveLength(0);
-    await expect(createVendApprovalRequest(c, B, PUSH)).resolves.toMatchObject({ ok: true });
+    await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toMatchObject({ ok: true });
   });
 
   it("a body over the cap is body-too-large; the cap itself is accepted", async () => {
     const { c, calls } = client(okAnswer);
     for (const bad of [-1, 1.5, Number.NaN]) {
-      await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: bad })).resolves.toEqual({ ok: false, reason: "body-too-large" });
+      await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: bad }, key)).resolves.toEqual({ ok: false, reason: "body-too-large" });
     }
-    await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: VEND_BODY_CAP_BYTES + 1 })).resolves.toEqual({ ok: false, reason: "body-too-large" });
+    await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: VEND_BODY_CAP_BYTES + 1 }, key)).resolves.toEqual({ ok: false, reason: "body-too-large" });
     expect(calls).toHaveLength(0);
-    await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: VEND_BODY_CAP_BYTES })).resolves.toMatchObject({ ok: true });
+    await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: VEND_BODY_CAP_BYTES }, key)).resolves.toMatchObject({ ok: true });
   });
 
-  it("no hash key: approval-unavailable/key-unavailable", async () => {
-    vi.stubEnv("SENTRY_USERID_PEPPER", "");
+  it.each([
+    [
+      "a key source that throws",
+      () => {
+        throw new Error("/private/key");
+      },
+    ],
+    ["a 31-byte key", () => Buffer.alloc(31, 7)],
+    ["an all-zero 32-byte key", () => Buffer.alloc(32, 0)],
+  ])("no usable hash key (%s): approval-unavailable/key-unavailable, no RPC", async (_n, k) => {
     const { c, calls } = client(okAnswer);
-    await expect(createVendApprovalRequest(c, B, PUSH)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "key-unavailable" });
+    await expect(createVendApprovalRequest(c, B, PUSH, k)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "key-unavailable" });
     expect(calls).toHaveLength(0);
   });
 });
@@ -175,17 +206,17 @@ describe("database refusals (AC-A28: a cap or a recent deny never pages)", () =>
     ["P0001", { ok: false, reason: "binding-invalid", subreason: "create-refused:P0001" }],
   ])("%s", async (code, want) => {
     const { c } = client(() => ({ data: null, error: { message: "canary-/repos/acme", code } }));
-    const got = await createVendApprovalRequest(c, B, PUSH);
+    const got = await createVendApprovalRequest(c, B, PUSH, key);
     expect(got).toEqual(want);
     expect(JSON.stringify(got)).not.toContain("canary");
   });
 
   it("AP431's HINT becomes liftsAt, rounded up to the minute; anything but a strict UTC instant is dropped (CTO F57)", async () => {
     const at = (hint: unknown) => client(() => ({ data: null, error: { message: "m", code: "AP431", hint: hint as string } })).c;
-    await expect(createVendApprovalRequest(at("2026-12-07T10:41:05Z"), B, PUSH)).resolves.toEqual({ ok: false, reason: "denied-recently", liftsAt: "10:42 UTC" });
-    await expect(createVendApprovalRequest(at("2026-12-07T10:42:00Z"), B, PUSH)).resolves.toEqual({ ok: false, reason: "denied-recently", liftsAt: "10:42 UTC" });
+    await expect(createVendApprovalRequest(at("2026-12-07T10:41:05Z"), B, PUSH, key)).resolves.toEqual({ ok: false, reason: "denied-recently", liftsAt: "10:42 UTC" });
+    await expect(createVendApprovalRequest(at("2026-12-07T10:42:00Z"), B, PUSH, key)).resolves.toEqual({ ok: false, reason: "denied-recently", liftsAt: "10:42 UTC" });
     for (const bad of [null, "", "2026-12-07 10:42:00", "2026-12-07T10:42:00+01:00", "2026-12-07T10:42:00Z canary", "2026-13-45T99:99:99Z"]) {
-      const got = await createVendApprovalRequest(at(bad), B, PUSH);
+      const got = await createVendApprovalRequest(at(bad), B, PUSH, key);
       expect(got).toEqual({ ok: false, reason: "denied-recently" });
     }
     expect(vendLiftsAt("2026-12-07T23:59:30Z")).toBe("00:00 UTC");
@@ -195,7 +226,7 @@ describe("database refusals (AC-A28: a cap or a recent deny never pages)", () =>
     vi.useFakeTimers();
     try {
       const hung: ApprovalRpcClient = { rpc: () => new Promise<RpcResult>(() => undefined) };
-      const p = createVendApprovalRequest(hung, B, PUSH);
+      const p = createVendApprovalRequest(hung, B, PUSH, key);
       let settled = false;
       void p.then(() => (settled = true));
       // Not a moment early: still pending just before the deadline, settled at it.
@@ -205,7 +236,7 @@ describe("database refusals (AC-A28: a cap or a recent deny never pages)", () =>
       await expect(p).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "create-timeout" });
       // An answer just inside the deadline is used.
       const late: ApprovalRpcClient = { rpc: (_fn, a = {}) => new Promise<RpcResult>((res) => setTimeout(() => res(okAnswer(a)), VEND_CREATE_DEADLINE_MS - 1)) };
-      const q = createVendApprovalRequest(late, B, PUSH);
+      const q = createVendApprovalRequest(late, B, PUSH, key);
       await vi.advanceTimersByTimeAsync(VEND_CREATE_DEADLINE_MS - 1);
       await expect(q).resolves.toMatchObject({ ok: true });
     } finally {
@@ -213,41 +244,41 @@ describe("database refusals (AC-A28: a cap or a recent deny never pages)", () =>
     }
   });
 
-  it("a returned row of another class is bad_payload; one filed for another requester is binding-invalid (CTO F54)", async () => {
+  it("a returned row of another conversation or class is create-mismatch (CTO R4); one filed for another requester is binding-invalid (CTO F54)", async () => {
     const swap = (patch: Record<string, unknown>) =>
       client((a) => {
         const r = okAnswer(a);
         const d = r.data as { approval: object };
         return { ...r, data: { ...d, approval: { ...d.approval, ...patch } } };
       }).c;
-    await expect(createVendApprovalRequest(swap({ conversation_id: id(8) }), B, PUSH)).resolves.toEqual({
+    await expect(createVendApprovalRequest(swap({ conversation_id: id(8) }), B, PUSH, key)).resolves.toEqual({
       ok: false,
       reason: "approval-unavailable",
-      subreason: "bad_payload",
+      subreason: "create-mismatch",
     });
-    await expect(createVendApprovalRequest(swap({ tool_name: "mcp__soleur_platform__send_email" }), B, PUSH)).resolves.toEqual({
+    await expect(createVendApprovalRequest(swap({ tool_name: "mcp__soleur_platform__send_email" }), B, PUSH, key)).resolves.toEqual({
       ok: false,
       reason: "approval-unavailable",
-      subreason: "bad_payload",
+      subreason: "create-mismatch",
     });
-    await expect(createVendApprovalRequest(swap({ requested_by_user_id: id(5) }), B, PUSH)).resolves.toEqual({
+    await expect(createVendApprovalRequest(swap({ requested_by_user_id: id(5) }), B, PUSH, key)).resolves.toEqual({
       ok: false,
       reason: "binding-invalid",
       subreason: "requester-mismatch",
     });
-    await expect(createVendApprovalRequest(swap({ requested_by_user_id: null }), B, PUSH)).resolves.toEqual({
+    await expect(createVendApprovalRequest(swap({ requested_by_user_id: null }), B, PUSH, key)).resolves.toEqual({
       ok: false,
       reason: "binding-invalid",
       subreason: "requester-mismatch",
     });
   });
 
-  it("a thrown client, a malformed answer, or a row for another action is approval-unavailable", async () => {
+  it("a thrown client is rpc_error, a malformed answer bad_payload, a row for another action create-mismatch (CTO R4)", async () => {
     const thrown: ApprovalRpcClient = { rpc: async () => Promise.reject(new Error("canary")) };
-    await expect(createVendApprovalRequest(thrown, B, PUSH)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "rpc_error" });
+    await expect(createVendApprovalRequest(thrown, B, PUSH, key)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "rpc_error" });
     const { c: bad } = client(() => ({ data: { created: "yes" }, error: null }));
-    await expect(createVendApprovalRequest(bad, B, PUSH)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "bad_payload" });
+    await expect(createVendApprovalRequest(bad, B, PUSH, key)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "bad_payload" });
     const { c: other } = client((a) => okAnswer({ ...a, p_action_sha256: "0".repeat(64) }));
-    await expect(createVendApprovalRequest(other, B, PUSH)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "bad_payload" });
+    await expect(createVendApprovalRequest(other, B, PUSH, key)).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "create-mismatch" });
   });
 });
