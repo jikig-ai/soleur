@@ -27,7 +27,7 @@ This is the v1 internal counsel-review attestation under the ship Phase 5.5 gate
 I checked PR #13848 at worktree HEAD `efc64f3d19` (`gh pr view 13848`: OPEN, draft, `headRefOid` equal to HEAD). Code is cited by function, constant or test title, never by line number. `gh issue view` showed #11637, #9859, #13857 and #13871 OPEN on 2026-12-10.
 
 - **Legal-path diff:** `git diff origin/main...HEAD -- knowledge-base/legal/` adds four lines to `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`: the `addendum_2026_12_10` frontmatter key, and a `Superseded 2026-12-10` blockquote under section 14 item 3. Nothing under `docs/legal/`, `plugins/soleur/docs/pages/legal/` or `apps/web-platform/lib/legal/` changes.
-- **Rulings verified:** `knowledge-base/project/specs/feat-credential-broker-pr3b-11637/rulings/review-1-clo-ruling.md`, section "8.1 diff re-screen" (conditions 1 to 5), and `rulings/review-2-clo-ruling.md`, section "8.1 disposition after batch 2" (conditions 1 to 3 and the revised condition 5). Rows L2, 8.1, C1 and C2 are in `decision-challenges.md`.
+- **Rulings verified:** `knowledge-base/project/specs/archive/20261210-132822-feat-credential-broker-pr3b-11637/rulings/review-1-clo-ruling.md`, section "8.1 diff re-screen" (conditions 1 to 5), and `rulings/review-2-clo-ruling.md`, section "8.1 disposition after batch 2" (conditions 1 to 3 and the revised condition 5). Rows L2, 8.1, C1 and C2 are in `decision-challenges.md`.
 - **Tests run at HEAD:** `vitest run` over `test/infra/iron-proxy-image-pin.test.ts`, `test/credential-broker/classify.test.ts`, `dark-boundary.test.ts`, `transport-boundary.test.ts`, `conformance/run.test.ts` and `egress-policy.test.ts`. Result: 6 files, 1,110 tests passed.
 - **Independent checks, run in the session scratchpad, with no tracked file edited:**
   - The approved `IMAGE_REF`, run in node over the five adapter files, clean and with in-memory plants.
@@ -64,7 +64,7 @@ Evidence: `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`, describe 
 
 ### 3.2 Condition 2 (L2): AC-L7 reworded in place — MET
 
-- **The plan.** In `knowledge-base/project/plans/2026-12-05-feat-credential-broker-pr3b-topology-plan.md`, AC-L7 carries the L2 text verbatim, from "or a POST to `…/git-receive-pack` with no content encoding whose whole body is the 4 bytes `0000`" through "it is never pending". It is tagged "[Reworded in place 2026-12-10, CLO L2 citing L-j …]".
+- **The plan.** In `knowledge-base/project/plans/archive/20261210-132822-2026-12-05-feat-credential-broker-pr3b-topology-plan.md`, AC-L7 carries the L2 text verbatim, from "or a POST to `…/git-receive-pack` with no content encoding whose whole body is the 4 bytes `0000`" through "it is never pending". It is tagged "[Reworded in place 2026-12-10, CLO L2 citing L-j …]".
 - **The record.** `decision-challenges.md` has a new L2 row that cites L-j, and the L-j row is not rewritten.
 - **The code.** The code matches the reworded text. In `classifyRequest`, case `receive-pack`, discovery requires `encoding === "identity" && isFlushOnly(input.body)`. A gzipped `0000` is `invalid-action` / `receive-pack`, and `unmatched` is `unclassified` before any approval read.
 
@@ -158,7 +158,7 @@ The 4-line addendum is ACCURATE.
 |---|---|
 | `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md` (`addendum_2026_12_10` + section 14 item 3 blockquote) | APPROVED as written |
 | `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` (Guard 3) | APPROVED (8.1 condition 1; batch-2 condition 2) |
-| `knowledge-base/project/plans/2026-12-05-feat-credential-broker-pr3b-topology-plan.md` AC-L7 | APPROVED (8.1 condition 2) |
+| `knowledge-base/project/plans/archive/20261210-132822-2026-12-05-feat-credential-broker-pr3b-topology-plan.md` AC-L7 | APPROVED (8.1 condition 2) |
 | ADR-325 amendments 2026-12-09 and 2026-12-10 | APPROVED (8.1 condition 3); N1 recommended |
 | PR #13848 body | APPROVED (8.1 condition 4, AC-L14a) |
 | `server/credential-broker/` and `server/egress-adapters/iron-proxy/` production diff after batch 2 | APPROVED under revised condition 5, except `isMethodOverrideQuery` |
