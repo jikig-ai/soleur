@@ -32,3 +32,8 @@ run_health_dir: .soleur/runs/feat-one-shot-keyward-slice-b-host-enroll-13762-202
 - constraint: deploy, window, arm and ack-recovery are typed by the operator.
 - constraint: The first window --label prd --pin-ipv4 git-data IPv4 goes with slice B first git-data replace.
 - ci-is-the-gate: resume brief: "test-all.sh --affected killed for low memory; rely on CI" (transcribed 2026-12-10)
+
+## Review Phase (2026-12-10)
+- Status: complete. Escalated 12-seat panel + targeted 12-seat round + verification pass at 41389998d1: 0 P1/P2, 4 P3 deferred to #13942.
+- Trailer 0e52051c20 (Reviewed-Fix-Round: escalated 12/12); Review-Evidence comment 7601779441 (EVIDENCE_FORMAT ok).
+- Next: soleur:qa -> soleur:compound -> soleur:ship (incl postmerge).
