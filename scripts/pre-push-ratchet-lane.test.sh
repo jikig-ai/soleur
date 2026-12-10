@@ -1062,6 +1062,170 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# (vii) --rows-split suites registered under `scripts` SKIP with reason=rows-split
+# (matching scripts-heavy timeout rationale); non-matching --rows shapes still
+# dispatch, SOLEUR_TEST_FORCE_ALL=1 stays scoped to the enumerate probe, degraded
+# enumerate disables the skip, and MEMBER_FILES retains precedence.
+new_fixture a13g
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts/lib"
+cat > "$F/scripts/test-all.sh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--enumerate-commands" ]]; then
+  case "${2:-}" in
+    scripts)
+      if [[ "${SOLEUR_TEST_FORCE_ALL:-}" == "1" ]]; then
+        printf 'SUITE_COMMAND\tscripts/rowsleaf-a\tbash\tscripts/test-rowsleaf.sh\t--rows\t1-5\n'
+        printf 'SUITE_COMMAND\tscripts/rowsleaf-b\tbash\tscripts/test-rowsleaf.sh\t--rows\t6-10\n'
+        printf 'SUITE_COMMAND\tscripts/lib-rowsleaf-a\tbash\tscripts/lib/test-librows.sh\t--rows\t1-4\n'
+        printf 'SUITE_COMMAND\tscripts/membro-a\tbash\tscripts/test-membro.sh\t--rows\t1-3\n'
+      fi
+      printf 'SUITE_COMMAND\tscripts/boolrows\tbash\tscripts/test-boolrows.sh\t--rows\n'
+      printf 'SUITE_COMMAND\t--rows\tbash\tscripts/test-labelrows.sh\n'
+      printf 'SUITE_COMMAND\tscripts/suffixrows\tbash\tscripts/test-suffixrows.sh\t--foo--rows\t1\n'
+      printf 'SUITE_COMMAND_DECLINED\tscripts/declrows-a\tbash scripts/test-declrows.sh --rows 1-5\n'
+      ;;
+  esac
+  exit 0
+fi
+exit 0
+STUB
+cat > "$F/scripts/test-rowsleaf.sh" <<'LEAF'
+#!/usr/bin/env bash
+echo "SHOULD-NOT-DISPATCH-ROWSLEAF" >&2
+exit 1
+LEAF
+cat > "$F/scripts/lib/test-librows.sh" <<'LEAF'
+#!/usr/bin/env bash
+echo "SHOULD-NOT-DISPATCH-LIBROWS" >&2
+exit 1
+LEAF
+cat > "$F/scripts/test-membro.sh" <<'LEAF'
+#!/usr/bin/env bash
+echo membro-ran
+exit 0
+LEAF
+cat > "$F/scripts/test-boolrows.sh" <<'LEAF'
+#!/usr/bin/env bash
+if [[ -n "${SOLEUR_TEST_FORCE_ALL:-}" ]]; then
+  echo "LEAKED-FORCE-ALL=${SOLEUR_TEST_FORCE_ALL}" >&2
+  exit 1
+fi
+exit 0
+LEAF
+cat > "$F/scripts/test-labelrows.sh" <<'LEAF'
+#!/usr/bin/env bash
+exit 0
+LEAF
+cat > "$F/scripts/test-suffixrows.sh" <<'LEAF'
+#!/usr/bin/env bash
+exit 0
+LEAF
+cat > "$F/scripts/test-declrows.sh" <<'LEAF'
+#!/usr/bin/env bash
+exit 0
+LEAF
+g "$F" add scripts/test-all.sh scripts/test-rowsleaf.sh scripts/lib/test-librows.sh \
+  scripts/test-membro.sh scripts/test-boolrows.sh scripts/test-labelrows.sh \
+  scripts/test-suffixrows.sh scripts/test-declrows.sh
+g "$F" commit -qm rows-split-controls
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+membro-member|fast|bash scripts/test-membro.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] \
+   && has 'member=test-rowsleaf tier=branch verdict=SKIP seconds=0 reason=rows-split' \
+   && has 'verdict=PASS' && ! grep -qF 'SHOULD-NOT-DISPATCH-ROWSLEAF' "$LANE_OUT"; then
+  pass "branch tier skips --rows-split scripts suites with reason=rows-split without dispatching"
+else
+  fail "arm 13g regular rows-split skip: rc=$LANE_RC; out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-librows tier=branch verdict=SKIP seconds=0 reason=rows-split' \
+   && ! grep -qF 'SHOULD-NOT-DISPATCH-LIBROWS' "$LANE_OUT"; then
+  pass "branch tier skips --rows-split lib suites with reason=rows-split"
+else
+  fail "arm 13g lib rows-split skip: out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-membro tier=branch verdict=SKIP seconds=0 reason=in-member-table'; then
+  pass "MEMBER_FILES retains precedence over ROWS_SPLIT_FILES (reason=in-member-table)"
+else
+  fail "arm 13g member-table precedence: out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-boolrows tier=branch verdict=PASS' \
+   && has 'member=test-labelrows tier=branch verdict=PASS' \
+   && has 'member=test-suffixrows tier=branch verdict=PASS' \
+   && has 'member=test-declrows tier=branch verdict=PASS' \
+   && ! grep -qF 'LEAKED-FORCE-ALL' "$LANE_OUT"; then
+  pass "non-matching --rows shapes still dispatch and SOLEUR_TEST_FORCE_ALL does not leak into members"
+else
+  fail "arm 13g non-matching controls: rc=$LANE_RC; out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Degraded enumerate fails toward coverage: a --rows-split suite dispatches when MEMBERSHIP_OK=0.
+new_fixture a13h
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts"
+cat > "$F/scripts/test-all.sh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--enumerate-commands" ]]; then
+  case "${2:-}" in
+    scripts)
+      printf 'SUITE_COMMAND\tscripts/rowsleaf-a\tbash\tscripts/test-rowsleaf.sh\t--rows\t1-5\n'
+      exit 0
+      ;;
+    webplat) exit 1 ;;
+  esac
+  exit 0
+fi
+exit 0
+STUB
+cat > "$F/scripts/test-rowsleaf.sh" <<'LEAF'
+#!/usr/bin/env bash
+echo "DISPATCHED-ON-DEGRADED" >&2
+exit 1
+LEAF
+g "$F" add scripts/test-all.sh scripts/test-rowsleaf.sh
+g "$F" commit -qm rows-degraded
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'membership-probe=degraded' \
+   && has 'member=test-rowsleaf tier=branch verdict=RED'; then
+  pass "degraded enumerate disables --rows-split skipping (fails toward coverage)"
+else
+  fail "arm 13h degraded rows-split: rc=$LANE_RC; out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Live scripts/test-all.sh producer parity: verify both live --rows suites emit
+# SUITE_COMMAND records carrying <TAB>--rows<TAB> under SOLEUR_TEST_FORCE_ALL=1
+# (scrubbing ambient TEST_GROUP/SCRIPTS_SHARD/SOLEUR_SHARD_MANIFEST so sharded CI
+# legs never filter out either battery).
+LIVE_ENUM="$TESTROOT/live-scripts-enum.txt"
+assert_fixture_dir "$LIVE_ENUM"
+LIVE_ENUM_RC=0
+( cd "$REPO_ROOT" && env -u TEST_GROUP -u SCRIPTS_SHARD -u SOLEUR_SHARD_MANIFEST \
+    SOLEUR_TEST_FORCE_ALL=1 bash scripts/test-all.sh --enumerate-commands scripts ) \
+  >"$LIVE_ENUM" 2>/dev/null || LIVE_ENUM_RC=$?
+if [[ $LIVE_ENUM_RC -eq 0 ]] \
+   && grep -qE $'^SUITE_COMMAND\t[^\t]+\t.*scripts/test-all-affected\.test\.sh\t--rows\t' "$LIVE_ENUM" \
+   && grep -qE $'^SUITE_COMMAND\t[^\t]+\t.*scripts/lint-orphan-test-suites\.test\.sh\t--rows\t' "$LIVE_ENUM"; then
+  pass "live test-all.sh --enumerate-commands scripts emits TAB--rowsTAB for live split batteries"
+else
+  fail "arm 13i live producer parity: rc=$LIVE_ENUM_RC lines=$(wc -l < "$LIVE_ENUM"); sample: $(tail -5 "$LIVE_ENUM")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 # --- Arm 14: no-diff early exit --------------------------------------------------
 printf '== arm 14: no-diff early exit\n'
 new_fixture a14
@@ -1105,6 +1269,107 @@ else
   else
     fail "bare-timeout arm: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
   fi
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# --- Arm 15(b): run_bounded() -k 10 argv contract, mutant kill, and rc=137 -------
+printf '== arm 15b: run_bounded -k 10 and rc=137 escalation\n'
+new_fixture a15b
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$FD/bin"
+cat > "$FD/bin/timeout" <<'SHIM'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PREPUSH_TEST_TIMEOUT_LOG"
+if [[ "${1:-}" == "-k" ]]; then shift 2; fi
+shift
+exec "$@"
+SHIM
+chmod +x "$FD/bin/timeout"
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+TO_LOG="$FD/timeout.argv"
+assert_fixture_dir "$TO_LOG"
+: > "$TO_LOG"
+run_lane "$F" "$FD/members.txt" \
+  PREPUSH_LANE_MEMBER_TIMEOUT=7 \
+  PREPUSH_TEST_TIMEOUT_LOG="$TO_LOG" \
+  PATH="$FD/bin:$PATH"
+if [[ $LANE_RC -eq 0 ]] && has 'verdict=PASS' && grep -qE '^-k 10 7 ' "$TO_LOG"; then
+  pass "run_bounded passes -k 10 before duration to timeout binary"
+else
+  fail "arm 15b -k 10 argv: rc=$LANE_RC; argv: $(head -5 "$TO_LOG"); out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Mutant kill: stripping `-k 10 ` from run_bounded() must fail the argv check.
+MUT_NOK="$FD/lane-nok-mutant.sh"
+assert_fixture_dir "$MUT_NOK"
+# shellcheck disable=SC2016
+sed '/^run_bounded()/,/^}/s/"\$TO_BIN" -k 10 "\$_secs"/"\$TO_BIN" "\$_secs"/' "$SUT" > "$MUT_NOK"
+if cmp -s "$SUT" "$MUT_NOK"; then
+  fail "arm 15b mutant splice did not modify SUT (run_bounded -k 10 anchor missing)"
+else
+  mkdir -p "$FD/lib"
+  cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/lib/scratch-root.sh"
+  cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$FD/lib/affected-glob.sh"
+  TO_MUT_LOG="$FD/timeout-mut.argv"
+  assert_fixture_dir "$TO_MUT_LOG"
+  : > "$TO_MUT_LOG"
+  MUT_NOK_OUT="$TESTROOT/mut-nok.out"
+  assert_fixture_dir "$MUT_NOK_OUT"
+  MUT_NOK_RC=0
+  ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" \
+      PREPUSH_LANE_MEMBER_TIMEOUT=7 PREPUSH_TEST_TIMEOUT_LOG="$TO_MUT_LOG" PATH="$FD/bin:$PATH" \
+      bash "$MUT_NOK" ) >"$MUT_NOK_OUT" 2>&1 || MUT_NOK_RC=$?
+  if [[ $MUT_NOK_RC -eq 0 ]] && grep -qF 'verdict=PASS' "$MUT_NOK_OUT" \
+     && grep -qE '^7 ' "$TO_MUT_LOG" && ! grep -qE '^-k 10 7 ' "$TO_MUT_LOG"; then
+    pass "mutant without -k 10 in run_bounded still dispatches member (7 ...) and fails -k 10 check"
+  else
+    fail "arm 15b mutant kill: rc=$MUT_NOK_RC; argv: $(head -5 "$TO_MUT_LOG")"
+  fi
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# SIGKILL escalation (rc=137 from timeout -k 10) scores verdict=TIMEOUT -> lane RED
+# across both member-table and branch-touched dispatches.
+new_fixture a15c
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$FD/bin" "$F/scripts"
+cat > "$FD/bin/timeout" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-k" ]]; then shift 2; fi
+shift
+case " $* " in
+  *slow-kill.sh*|*test-branch-kill.sh*) exit 137 ;;
+esac
+exec "$@"
+SHIM
+chmod +x "$FD/bin/timeout"
+stub "$FD/slow-kill.sh" 'exit 0'
+cat > "$F/scripts/test-branch-kill.sh" <<'LEAF'
+#!/usr/bin/env bash
+exit 0
+LEAF
+g "$F" add scripts/test-branch-kill.sh
+g "$F" commit -qm branch-kill
+write_members "$FD/members.txt" <<EOF
+slow-kill|fast|bash $FD/slow-kill.sh
+EOF
+run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH"
+if [[ $LANE_RC -eq 1 ]] && has 'member=slow-kill tier=fast verdict=TIMEOUT' && has 'verdict=RED'; then
+  pass "SIGKILL escalation (rc=137) scores member verdict=TIMEOUT and terminal verdict=RED"
+else
+  fail "arm 15c member rc=137 escalation: rc=$LANE_RC; out: $(tail -10 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-branch-kill tier=branch verdict=TIMEOUT'; then
+  pass "SIGKILL escalation (rc=137) scores branch-touched verdict=TIMEOUT"
+else
+  fail "arm 15c branch rc=137 escalation: rc=$LANE_RC; out: $(tail -10 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -2240,12 +2505,12 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 180 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
+# 190 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=180
+MIN_ASSERTED=190
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

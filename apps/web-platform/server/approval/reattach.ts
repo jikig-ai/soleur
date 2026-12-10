@@ -21,7 +21,8 @@
 
 import { REQUESTER_SELF } from "@/lib/approval-copy";
 import type { WSMessage } from "@/lib/types";
-import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { isApprovalQueueEnabled } from "./flag";
 import { reportApprovalOp } from "./ops";
 import { renderApprovalView } from "./render";

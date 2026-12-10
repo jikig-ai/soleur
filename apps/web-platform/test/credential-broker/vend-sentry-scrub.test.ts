@@ -57,6 +57,17 @@ describe("scrubSentryEvent on a credential-vend refusal", () => {
     expect(out.extra).toEqual({ host: "other", method: "other", approval_id: UUID, action_sha256: "ab".repeat(6) });
   });
 
+  it("an interceptor refusal (PR-3b1) keeps its reason, subreason, source and class through the rebuild", () => {
+    const out = scrubSentryEvent({
+      ...seeded(),
+      tags: { reason: "session-restart-required", subreason: "flag-off", workspace_id: CANARY },
+      extra: { reason: "session-restart-required", subreason: "flag-off", source: "intercept", class: "push-discovery", outcome: "refused", path: CANARY },
+    }) as Record<string, unknown>;
+    expect(JSON.stringify(out)).not.toContain("canary");
+    expect(out.tags).toEqual({ reason: "session-restart-required", subreason: "flag-off" });
+    expect(out.extra).toEqual({ reason: "session-restart-required", subreason: "flag-off", source: "intercept", class: "push-discovery", outcome: "refused" });
+  });
+
   it("an event with no tags or extra is still rebuilt", () => {
     expect(scrubSentryEvent({ message: VEND_REFUSED_MESSAGE, user: { id: CANARY } })).toEqual({ message: VEND_REFUSED_MESSAGE, tags: {}, extra: {} });
   });
