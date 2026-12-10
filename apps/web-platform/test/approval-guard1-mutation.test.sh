@@ -131,7 +131,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=430
+DECLARED_TOTAL=432
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -1500,7 +1500,7 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 920 = 488 checks before the mutant loop (the unconditional harness/control base) + 430 mutants + 2 after the loop
+# 922 = 488 checks before the mutant loop (the unconditional harness/control base) + 432 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1512,7 +1512,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=920
+  MIN_CHECKS=922
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

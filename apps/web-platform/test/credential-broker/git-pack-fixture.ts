@@ -76,7 +76,6 @@ export function buildPack(entries: readonly PackEntry[], opts: { algo?: Algo; ve
   header.writeUInt32BE(opts.version ?? 2, 4);
   header.writeUInt32BE(opts.count ?? entries.length, 8);
   const parts: Buffer[] = [header];
-  let offset = 12;
   for (const e of entries) {
     let part: Buffer;
     if (e.type === "raw") part = e.bytes;
@@ -84,7 +83,6 @@ export function buildPack(entries: readonly PackEntry[], opts: { algo?: Algo; ve
     else if (e.type === "ref-delta") part = Buffer.concat([typeSizeHeader(7, e.delta.length), Buffer.from(e.baseOid, "hex"), deflateSync(e.delta)]);
     else part = Buffer.concat([typeSizeHeader(TYPE_CODE[e.type], e.content.length), deflateSync(e.content)]);
     parts.push(part);
-    offset += part.length;
   }
   const body = Buffer.concat(parts);
   return Buffer.concat([body, createHash(algo).update(body).digest()]);

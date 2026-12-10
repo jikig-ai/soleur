@@ -170,6 +170,8 @@ const ARGV_ALLOWED: Record<string, string> = {
   "server/inngest/functions/_cron-safe-commit.ts": "cron worker push from its own scratch clone, not a workspace",
   "server/destroy-ask-classifier.ts": "a classifier reading the agent's argv (word lists), never a git invocation",
   "server/permission-callback-bash-batch.ts": "a deny-list of git verbs for the Bash batch gate, never a git invocation",
+  // #11637 PR-3b1: the subreason labels of the vend audit (B-4 fields), never a git invocation; the broker spawns no git.
+  "server/credential-broker/vend-audit-keys.ts": "a closed list of vend refusal subreason labels (`receive-pack` names a body defect), never a git invocation",
 };
 
 /** (file verb context) for every push-verb token. */
@@ -180,6 +182,18 @@ const PUSH_TOKEN_SITES = [
   "server/approval/render.ts push cmp",
   "server/approval/render.ts push cmp",
   "server/credential-broker/vend-agent-text.ts push ConditionalExpression", // the vend agent text's copy selector
+  "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
+  // #11637 PR-3b1: the interception core classifies an agent's HTTPS request to git's smart-HTTP `git-receive-pack`
+  // endpoint (route names, refusal labels, comparisons). It reads the request; it spawns no git and holds no argv.
+  "server/credential-broker/classify.ts receive-pack arg:deny",
+  "server/credential-broker/classify.ts receive-pack arg:refused",
+  "server/credential-broker/classify.ts receive-pack case",
+  "server/credential-broker/classify.ts receive-pack prop:\"receive-pack\"",
+  "server/credential-broker/egress-policy.ts receive-pack prop:route",
+  "server/credential-broker/intercept.ts receive-pack cmp",
+  "server/credential-broker/intercept.ts receive-pack cmp",
+  "server/credential-broker/intercept.ts receive-pack cmp",
+  "server/credential-broker/vend-audit-keys.ts receive-pack argv@var:VEND_INTERCEPT_SUBREASONS", // a label list (ARGV_ALLOWED)
   "server/destroy-ask-classifier.ts push arg:includes",
   "server/destroy-ask-classifier.ts push arg:indexOf",
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_LONG",

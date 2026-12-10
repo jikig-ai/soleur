@@ -15,6 +15,7 @@ export const TransformAction = Object.freeze({
   TRANSFORM_ACTION_CONTINUE: 1,
   TRANSFORM_ACTION_REJECT: 2,
 } as const);
+// eslint-disable-next-line no-redeclare -- the enum idiom: a frozen value object and its union type share one name
 export type TransformAction = (typeof TransformAction)[keyof typeof TransformAction];
 
 /** `google.protobuf.Struct` as proto-loader decodes it (`{fields: {name: Value}}`); the adapter never reads it. */

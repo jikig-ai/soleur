@@ -301,7 +301,7 @@ jobs:
           - battery: approval-guard1-mutation
             rows: "181-285"
           - battery: approval-guard1-mutation
-            rows: "286-430"
+            rows: "286-432"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
     steps:
@@ -844,7 +844,7 @@ jobs:
       # the two singleton legs. The static guard derives this list from the
       # committed manifests' n= lines, the mut matrix literals, and the fixed
       # legs; a matrix resize without an update here is a RED, not a drift.
-      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-180 mut-approval-guard1-mutation-rows-181-285 mut-approval-guard1-mutation-rows-286-430 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
+      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-180 mut-approval-guard1-mutation-rows-181-285 mut-approval-guard1-mutation-rows-286-432 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
     steps:
       # `actions/checkout` is required ONLY for the sentry-heartbeat composite —
       # a local `uses: ./` action resolves from the runner's workspace, which a

@@ -16,22 +16,18 @@ import { createInterceptor, type BrokerReply, type InterceptDeps } from "@/serve
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import type { VendCreateOutcome } from "@/server/credential-broker/vend-create";
 
+import { gitFixtureEnv } from "../helpers/git-fixture-env";
 import { gitShows, isGitResultType } from "./git-client-decode";
 
 const run = promisify(execFile);
 const ROOT = mkdtempSync(join(tmpdir(), "soleur-git-reply-"));
 const BARE = join(ROOT, "widgets.git");
 const WORK = join(ROOT, "work");
+// gitFixtureEnv: the git-location sweep, a discovery ceiling, config hardening and a pinned identity (plugins/soleur/AGENTS.md).
 const ENV = {
-  ...process.env,
+  ...gitFixtureEnv(ROOT),
   HOME: ROOT,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: join(ROOT, "no-gitconfig"),
   GIT_TERMINAL_PROMPT: "0",
-  GIT_AUTHOR_NAME: "Synthesized",
-  GIT_AUTHOR_EMAIL: "synthesized@example.invalid",
-  GIT_COMMITTER_NAME: "Synthesized",
-  GIT_COMMITTER_EMAIL: "synthesized@example.invalid",
   LANG: "C",
   LC_ALL: "C",
 };

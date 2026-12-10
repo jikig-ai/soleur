@@ -145,6 +145,7 @@ describe("receivePackReply", () => {
     for (const r of [receivePackReply(dirty, PENDING, { capabilities: CAPS_64K, refs: ["refs/heads/main"] })!, receivePackReply(dirty, PENDING, null)!, uploadPackReply(dirty)]) {
       const shown = gitShows(r.contentType, r.body)[0].replace(/^(remote: |fatal: remote error: )/, "");
       expect(shown.replace(/ +/g, " ")).toBe(want);
+      // eslint-disable-next-line no-control-regex -- intentional: asserts no control character reaches the agent's terminal
       expect(shown).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
     }
   });
