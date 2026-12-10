@@ -426,7 +426,8 @@ The network-outage checklist applies: SSH and the tunnel, L3 to L7.
   - Lines: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 stage=<s> ...` per stage and one verdict line
     `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=<PASS|FAIL> reason=<word> hops=3 targets=3 ok=<n>`.
   - The probe header's "authenticates to the jump holder only" is restated: true for the holder arm; the rehearsal arm
-    logs in to web-1 and web-2 as forward-only hops and to the bastion as `soleur-jump`.
+    logs in to web-1 and web-2 as root with the CI key (used only to forward the next hop) and to the bastion as
+    `soleur-jump`.
 - **`scripts/jump-flip-preflight.sh` (Ruling B, U3).** Read-only. Acts `jb1-merge`, `jb1-dispatch`, `jb2-merge`,
   `post-flip`, `post-flip-after` (U9), `later-act`. Every item in `## Measurement` is one `item=` line. Unreadable is `result=unverified`,
   never `ok`.
@@ -607,11 +608,22 @@ J-b2 and J-c: as listed in `## Technical Approach`.
   man-in-the-middle CI root sessions, which reach:
   - git-data: founder workspace repositories
   - web hosts: live founder sessions and the runtime secrets in their environment
-  - LUKS cutover/verify: the workspace volumes [at Phase 0: name whether key material crosses the session]
-  - J-b1 adds one: the rehearsal logs in to web-2 as a forward-only hop, through its own pinned alias.
+  - LUKS cutover/verify: the workspace volumes. Key material does cross the session: `workspaces-luks-cutover.yml`
+    sends `WORKSPACES_LUKS_BOOT_TOKEN` (the `prd_workspaces_luks` token that reads `WORKSPACES_LUKS_KEY`) to web-1 in
+    a 0600 `.env` over stdin. After J-b2 that session runs through the bastion, but the SSH session is end to end to
+    web-1 under web-1's own pin (`HostKeyAlias web-1`, `StrictHostKeyChecking yes`), so a wrong bastion pin alone
+    cannot read it; a forged web-1 key would also be needed. (Resolved 2026-12-10, user-impact review.)
+  - J-b1 adds one: the rehearsal logs in to web-2 as root with the CI key, used only to forward the next hop, through
+    its own pinned alias. The CI key already has root on web-2 through the holder path, so this adds no capability.
   - Mitigations: J-a's pin and Guard 1's resolved-value rows; the census (only the probe passes `--rehearsal-via`);
     `ForceCommand nologin`, `PermitTTY no`, `restrict,port-forwarding` and `PermitOpen` on the bastion; J-log as the
     off-host record of every jump use.
+- **J-b1's merge deploys an unchanged app.** Its paths (`apps/web-platform/**`, `plugins/soleur/**`) trigger
+  `web-platform-release.yml`, so the merge runs the normal release and container swap on both web hosts with no app
+  change, the same path every app release takes; J-b1 adds no deploy behaviour of its own.
+- **One runtime-visible change.** `plugins/soleur/skills/ship/references/operator-holds.md` gains a rule that ships
+  with the plugin to founders' Concierge: a hold whose act can only run after the PR merges is named in the same
+  `Operator-authorizes:` go or carried to the next PR's holds. It moves such a hold, never deletes one.
 - **Single point of failure.** After J-b2 every CI SSH path depends on the bastion. `git-data-cutover.yml` and
   `workspaces-luks-cutover.yml` are not dispatched while the holder is the bastion until UF-d has passed.
 - **Founder communications:** none needed. The app path and webhook releases are untouched; the worst founder-visible
