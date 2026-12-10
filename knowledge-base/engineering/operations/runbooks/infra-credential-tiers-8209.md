@@ -1614,15 +1614,25 @@ directory cannot load into a process holding both tokens) and prints names and t
     row 2; `CF_API_TOKEN_R2_SOLEUR`: the RE-MINT block in
     `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`). Every holder of the broad project's read
     token could read the live value.
-  - `=differs`: confirm first that the token is an R2 account token (its policies:
-    `GET /accounts/<account_id>/tokens/{id}`, or `GET /user/tokens/{id}` for a user-owned token, the id
-    from the verify recipe below): a stem key may hold something else. If it is not an R2 token, rename
-    that stem key and keep it; stop. Otherwise the copy may still be a working account token (an
-    unrevoked `_OLD`, a staged `_NEW`). Run the verify recipe on the copy and on each live isolated
-    token. Revoke the copy's token only when the recipe prints `success=true status=active` for it AND
-    its `id=` differs from every live isolated token's `id=`. Equal ids mean it is the live token
-    itself, stored with different bytes: delete the key, do not revoke. Any other output is UNKNOWN,
-    never dead: stop.
+  - `=differs`: the copy may still be a working account token (an unrevoked `_OLD`, a staged `_NEW`),
+    and a stem key may hold something that is not an R2 token. With the verify recipe below, in order:
+    1. Run it on each isolated token (`CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` in
+       `soleur-r2-account-tokens/prd`). If either does not print `success=true status=active` with an
+       id: STOP. The loader's own source is not live: repair it first (§Rotation row 2 / the RE-MINT
+       block), then rerun the sweep. Revoke nothing.
+    2. Run it on the copy (in `soleur-infra-privileged/prd`):
+       - `success=true`, id equal to a live isolated id: the copy is a working credential of that token,
+         readable by every `DOPPLER_TOKEN_INFRA_PRIVILEGED` holder. Delete the key and rotate that
+         token, as for `=equal:<NAME>`.
+       - `success=true`, id differs from both live isolated ids (any status: active, disabled,
+         expired): confirm from its policies (`GET /accounts/<account_id>/tokens/{id}`, or
+         `GET /user/tokens/{id}` for a user-owned token) that it is an R2 account token; if it is not,
+         rename that stem key and keep it; stop. Otherwise revoke that token id (§Revoke recipe in
+         `cloudflare-account-migration.md`), then delete the key.
+       - `success=false` on both endpoints: the value authenticates nowhere and there is no id to
+         revoke. Delete the key.
+       - `verdict=no-read` or `refused: bad shape` on either endpoint: the check did not run. Stop and
+         rerun; never conclude dead.
 - `r2-aliases:` every broad key whose upper-cased name does NOT contain the stem and whose value is in
   the loader's comparison set: the two isolated values plus the non-empty values of the broad stem
   keys. A broad stem key is never itself reported as an alias. An opted-in job refuses such a key as
@@ -1673,14 +1683,17 @@ reaches a header, and the header is fed on stdin (`--header @-`, as in `cloudfla
 §Revoke recipe), so the value never reaches argv or the output:
 
 ```bash
-set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$<KEY>"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/accounts/<account_id>/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
-set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$<KEY>"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
+set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/accounts/<account_id>/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
+doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
 ```
 
 Each line prints `success=<bool> status=<status> id=<id>` (the id is an identifier, not a credential),
-never the value. Only `success=true status=active`, on either endpoint, means live. `success=false`,
-`verdict=no-read`, `refused: bad shape` or no line means UNKNOWN: never conclude the token is dead. An
-account-owned token is unknown to `/user/tokens/verify`; never read that alone as dead. `verify`
+never the value. Only `success=true status=active`, on either endpoint, means live; `success=true` with
+another status still names the token's id. `success=false` on both endpoints means the value
+authenticates nowhere; on one endpoint alone it means nothing (an account-owned token is unknown to
+`/user/tokens/verify`). `verdict=no-read`, `refused: bad shape` or no line means the check did not run:
+never conclude the token is dead. The value is read through `$(printf ...)`, which drops trailing
+newlines as the loader's export does, and never reaches argv. `verify`
 proves only that the token is live, not what it may do: the policies
 (`GET /accounts/<account_id>/tokens/{id}`, or `GET /user/tokens/{id}`) say whether it is an R2 token.
 
