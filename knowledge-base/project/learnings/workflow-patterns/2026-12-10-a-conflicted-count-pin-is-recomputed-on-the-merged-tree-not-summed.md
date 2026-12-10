@@ -69,7 +69,8 @@ never on one particular heading.
    **Prevention:** recurring for every review that follows the documented order; recorded on #13456
    (moving that gate onto `lib/gh-merge-anchor.sh` is the fix for non-merge matches).
 7. **The first R3b scoping fix ended the block at one specific heading.** Recovery: fix-round
-   test-design seat found it; block now ends at any numbered line; four sandbox arms re-run.
+   test-design seat found it; block now ends at any numbered line; a sandbox control (177/0) and three mutation arms re-run,
+   all three red R3b (recorded in commit 4b37b9fb64).
    **Prevention:** the secondary lesson above, routed to the work skill's test-harness sharp edges.
 8. **Glossary entries paraphrased their definers and one cited a term with no definer;** the
    approved learning carried two wrong timings. Recovery: pointers rewritten; timings corrected in an
