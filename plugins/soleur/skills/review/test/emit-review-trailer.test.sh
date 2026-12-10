@@ -409,6 +409,56 @@ for _row in "9 9|escalated 9/9 agents" "8 9|degraded 8/9 agents" "0 9|inline-fal
     '[[ "$rc" -eq 0 && "$frr" == "$_want" ]]' "rc=$rc fr='$frr' out=$out"
 done
 
+# ── #13922: --mode capped (post-cap verification seat) and Reviewed-Fix-Panel ───────────
+# `capped` is fix-round only and survives N/N (else `full 1/1` reads as coverage to
+# COVER_ROUND_RE); 0 seats is `inline-fallback`. An escalation where >=1 seat ran writes
+# `Reviewed-Fix-Panel: escalated` whatever the counts derive; none ran -> no Panel line.
+d="$(new_repo capnofr)"
+assert_fixture_dir "$d"
+before="$(git -C "$d" rev-parse HEAD)"
+out="$(cd "$d" && bash "$SUT" --mode capped --agents-ran 1 --agents-expected 1 2>&1)"; rc=$?
+after="$(git -C "$d" rev-parse HEAD)"
+assert "--mode capped without --fix-round refused, no commit" \
+  '[[ "$rc" -eq 2 && "$out" == *"requires --fix-round"* && "$before" == "$after" ]]' \
+  "rc=$rc out=$out"
+for _row in "1 1|capped 1/1 agents" "0 1|inline-fallback 0/1 agents"; do
+  _counts="${_row%%|*}"; _want="${_row#*|}"
+  read -r _ran _exp <<<"$_counts"
+  d="$(new_repo "cap${_ran}of${_exp}")"
+  base="$(git -C "$d" rev-parse HEAD)"
+  assert_fixture_dir "$d"
+  git -C "$d" commit -q --allow-empty -m "review: post-cap fix (P1)"
+  out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode capped \
+          --agents-ran "$_ran" --agents-expected "$_exp" 2>&1)"; rc=$?
+  frr="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Round,valueonly)' | tr -d '\n')"
+  cov4="$(coverage_of "$d")"
+  assert "--fix-round --mode capped with ${_ran}/${_exp} seats records '${_want}' and no Reviewed-Coverage" \
+    '[[ "$rc" -eq 0 && "$frr" == "$_want" && -z "$cov4" ]]' "rc=$rc fr='$frr' cov='$cov4' out=$out"
+done
+for _row in "9 9|escalated" "8 9|escalated" "0 9|"; do
+  _counts="${_row%%|*}"; _want="${_row#*|}"
+  read -r _ran _exp <<<"$_counts"
+  d="$(new_repo "panel${_ran}of${_exp}")"
+  base="$(git -C "$d" rev-parse HEAD)"
+  assert_fixture_dir "$d"
+  git -C "$d" commit -q --allow-empty -m "review: escalation fix (P1)"
+  out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode escalated \
+          --risk-tier none --agents-ran "$_ran" --agents-expected "$_exp" 2>&1)"; rc=$?
+  fpn="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Panel,valueonly)' | tr -d '\n')"
+  rtier="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Risk-Tier,valueonly)' | tr -d '\n')"
+  assert "--mode escalated with ${_ran}/${_exp} seats writes Reviewed-Fix-Panel '${_want}' in the parsed trailer block" \
+    '[[ "$rc" -eq 0 && "$fpn" == "$_want" && "$rtier" == "none" ]]' "rc=$rc panel='$fpn' tier='$rtier' out=$out"
+done
+# A non-escalated targeted round never writes the Panel key.
+d="$(new_repo panelfull)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: targeted fix (P2)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --agents-ran 3 --agents-expected 3 2>&1)"; rc=$?
+fpn="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Panel,valueonly)' | tr -d '\n')"
+assert "a plain targeted round writes no Reviewed-Fix-Panel" \
+  '[[ "$rc" -eq 0 && -z "$fpn" ]]' "rc=$rc panel='$fpn' out=$out"
+
 # ── Accounting conservation (ADR-193 #3) ─────────────────────────────────────────
 # Ordered BEFORE the floor per ADR-193 #4: a neutered fail() deflates the verdict counts, so
 # a floor reading them would ALSO trip and would report the misleading "arms were deleted".
@@ -440,8 +490,9 @@ fi
 # A floor, not equality: developer-incremented, so `-eq` would redden the suite on every added
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
-# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows.
-TRAILER_MIN_ASSERTIONS=42
+# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows
+# + 7 #13922 rows (3 --mode capped, 4 Reviewed-Fix-Panel).
+TRAILER_MIN_ASSERTIONS=49
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

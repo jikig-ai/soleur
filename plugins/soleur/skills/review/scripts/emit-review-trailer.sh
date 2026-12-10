@@ -87,7 +87,7 @@
 #   emit-review-trailer.sh [--findings <n>] [--summary <text>]
 #                          [--agents-ran <n>] [--agents-expected <n>]
 #                          [--agents-missing <comma-separated-names>]
-#                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated]
+#                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped]
 #                          [--risk-tier 'none|single-user incident|aggregate pattern']
 #
 # `--mode reduced` (ADR-267 addendum 2026-12-08) attests the CI-red REDUCED round
@@ -103,7 +103,16 @@
 # targeted round's `full` and the escalation's `escalated` stay distinguishable
 # (ci-red-reduced-eligible.sh owes an `escalated` attestation before any reduced
 # round). The counts still derive: N/N keeps `escalated`, fewer is `degraded`,
-# 0 is `inline-fallback`. --mode stays optional.
+# 0 is `inline-fallback`. --mode stays optional. Whenever at least one seat ran,
+# an escalation also writes `Reviewed-Fix-Panel: escalated` (the requested mode,
+# captured as MODE_REQ before derivation), so a short escalation that derives to
+# `degraded` is still counted by fix-round-cap.sh (#13922).
+#
+# `--mode capped` (#13922, ADR-267 addendum 2026-12-10) attests the post-cap
+# round: ONE verification seat over the fix diff, after fix-round-cap.sh printed
+# `capped`. --fix-round only; exempt from the full/degraded derivation like
+# `reduced` (a `full 1/1` would read as coverage to ci-red-reduced-eligible.sh),
+# except 0 seats is still `inline-fallback`.
 #
 # `Reviewed-Risk-Tier:` (ADR-267) records the risk tier the review panel was
 # scaled to — the resolved 3-value enum only; `undeclared` is a classifier
@@ -143,7 +152,7 @@ usage() {
 Usage: emit-review-trailer.sh [--findings <n>] [--summary <text>]
                              [--agents-ran <n>] [--agents-expected <n>]
                              [--agents-missing <comma-separated-names>]
-                             [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated]
+                             [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped]
                              [--risk-tier 'none|single-user incident|aggregate pattern']
                              [--fix-round --since <sha>]
 
@@ -154,7 +163,12 @@ rewritten to `full` by the seat counts.
 --mode escalated: the escalation round (a third round, or a fix after the
 verification pass) only — requires --fix-round, records
 `Reviewed-Fix-Round: escalated N/N agents`; fewer seats derive `degraded`,
-none `inline-fallback`.
+none `inline-fallback`. Whenever at least one seat ran it also writes
+`Reviewed-Fix-Panel: escalated`, the label fix-round-cap.sh counts.
+
+--mode capped: the post-cap round only (one verification seat, after
+fix-round-cap.sh printed `capped`) — requires --fix-round, records
+`Reviewed-Fix-Round: capped 1/1 agents`; 0 seats derives `inline-fallback`.
 
 Pass --agents-ran AND --agents-expected or the trailer records
 `Reviewed-Coverage: unknown`, and nothing downstream can distinguish a
@@ -224,8 +238,8 @@ done
 # roles ran sequentially inline, the latter that there was no agent surface at
 # all. Both are degraded coverage, but a consumer weighting review strength can
 # legitimately score them differently.
-if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback|reduced|escalated)$ ]]; then
-  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback|reduced|escalated (got '${MODE}')" >&2
+if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped)$ ]]; then
+  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped (got '${MODE}')" >&2
   exit 2
 fi
 # `reduced` attests the CI-red reduced FIX round (ADR-267 addendum 2026-12-08). On the
@@ -238,6 +252,11 @@ fi
 # `escalated` likewise names a fix round (the escalation), never branch coverage.
 if [[ "$MODE" == "escalated" && "$FIX_ROUND" -ne 1 ]]; then
   echo "emit-review-trailer: --mode escalated requires --fix-round (it attests the escalation fix round only)" >&2
+  exit 2
+fi
+# `capped` names the post-cap verification round (#13922), never branch coverage.
+if [[ "$MODE" == "capped" && "$FIX_ROUND" -ne 1 ]]; then
+  echo "emit-review-trailer: --mode capped requires --fix-round (it attests the post-cap verification round only)" >&2
   exit 2
 fi
 # Only the resolved 3-value enum reaches main's history — `undeclared` is a
@@ -271,7 +290,13 @@ fi
 # `escalated` DOES derive from the counts, except that N/N keeps `escalated`
 # rather than becoming `full` (ruling RV4): fewer seats are `degraded`, none
 # `inline-fallback`, so a short escalation never reads as one.
-if [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" ]]; then
+#
+# `capped` (#13922) is exempt like `reduced` — `full 1/1` would read as coverage
+# to COVER_ROUND_RE — except that 0 seats is still `inline-fallback`.
+MODE_REQ="$MODE"
+if [[ "$MODE" == "capped" && -n "$AGENTS_RAN" && "$AGENTS_RAN" -eq 0 ]]; then
+  MODE="inline-fallback"
+elif [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" && "$MODE" != "capped" ]]; then
   if [[ "$AGENTS_RAN" -eq 0 ]]; then
     MODE="inline-fallback"
   elif [[ "$AGENTS_RAN" -lt "$AGENTS_EXPECTED" ]]; then
@@ -461,6 +486,13 @@ REVIEWED_SHA=$(git rev-parse HEAD)
 RISK_TIER_LINE=""
 if [[ -n "$RISK_TIER" ]]; then
   RISK_TIER_LINE="${RISK_TIER_KEY}: ${RISK_TIER}"$'\n'
+fi
+# The escalation label fix-round-cap.sh counts (#13922): written from the
+# REQUESTED mode whenever a seat ran, so a short escalation that derived to
+# `degraded` still counts; a round where no seat ran never does. Appended to the
+# same final trailer paragraph (no blank line, or git stops parsing the block).
+if [[ "$FIX_ROUND" -eq 1 && "$MODE_REQ" == "escalated" && -n "$AGENTS_RAN" && "$AGENTS_RAN" -ge 1 ]]; then
+  RISK_TIER_LINE="${RISK_TIER_LINE}Reviewed-Fix-Panel: escalated"$'\n'
 fi
 if [[ "$FIX_ROUND" -eq 1 ]]; then
   # Distinct keys, never Reviewed-Coverage — a targeted round covers only the
