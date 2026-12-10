@@ -336,20 +336,20 @@ wording in section 9 step 2, inside the completed 2026-11-29 procedure.
 
 ## Acceptance Criteria
 
-- [ ] AC1: `grep -cF 'soleur-infra-privileged/prd/CF_API_TOKEN_R2)' knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md` prints `0`.
-- [ ] AC2: `grep -cF 'soleur-r2-account-tokens/prd/CF_API_TOKEN_R2) r2="$u" ;;' <remint runbook>` prints `1`;
+- [x] AC1: `grep -cF 'soleur-infra-privileged/prd/CF_API_TOKEN_R2)' knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md` prints `0`.
+- [x] AC2: `grep -cF 'soleur-r2-account-tokens/prd/CF_API_TOKEN_R2) r2="$u" ;;' <remint runbook>` prints `1`;
   `grep -cF 'stop "config not listed soleur-r2-account-tokens/prd"' <remint runbook>` prints `1`;
   `grep -cF '[ "$r2" = bb4a334a:active ] || stop "soleur-r2-account-tokens/prd/CF_API_TOKEN_R2 is $r2"' <remint runbook>` prints `1`.
-- [ ] AC3: Scratch harness (Phase 2): pre-R2-O4 and post-R2-O4 worlds print `verdict=ok ... r2=bb4a334a:active`. The
+- [x] AC3: Scratch harness (Phase 2): pre-R2-O4 and post-R2-O4 worlds print `verdict=ok ... r2=bb4a334a:active`. The
   unlisted-project world prints `verdict=stop` with `config not listed soleur-r2-account-tokens/prd`. The `denied`
   world prints `verdict=stop`. The pre-edit block reproduces `CF_API_TOKEN_R2 is absent` in the post-R2-O4 world.
-- [ ] AC4: `TMPDIR=/var/tmp bash tests/scripts/test-cf-old-login-token-remint-browser.sh` ends `0 failed`.
-- [ ] AC5: `git diff --name-only origin/main...HEAD` lists no file outside the two runbooks, this feature's
+- [x] AC4: `TMPDIR=/var/tmp bash tests/scripts/test-cf-old-login-token-remint-browser.sh` ends `0 failed`.
+- [x] AC5: `git diff --name-only origin/main...HEAD` lists no file outside the two runbooks, this feature's
   `knowledge-base/project/plans/2026-12-10-chore-census-r2-repoint-plan.md`,
   `knowledge-base/project/specs/feat-one-shot-13623-census-r2-repoint/*`, and pipeline-written
   `knowledge-base/project/learnings/**` files. The archived `bootstrap.sh` is untouched:
   `git diff --quiet origin/main...HEAD -- knowledge-base/project/specs/archive/` exits 0.
-- [ ] AC6: The `infra-credential-tiers-8209.md` R2-O4 row carries the `Amended 2026-12-10 (#13873)` sentence.
+- [x] AC6: The `infra-credential-tiers-8209.md` R2-O4 row carries the `Amended 2026-12-10 (#13873)` sentence.
   `r2_o4_precondition` is byte-identical to origin/main: `git diff origin/main...HEAD -- <8209 runbook>` shows only
   the one amended table row.
 - [ ] AC7: No Doppler write, workflow dispatch, apply, secret write or revoke was run. No token value appears in

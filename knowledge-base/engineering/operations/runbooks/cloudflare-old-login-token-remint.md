@@ -138,11 +138,12 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `86aa993e` | soleur-pagerules-read | `CF_API_TOKEN_PAGERULES_READ` in `soleur/prd_terraform` | `pagerules-ssl` -> `unverified - token-lacks-scope` (reads as unknown, not as "no page rules") | Re-mint, then the post-swap fate read (`P5-PAGERULES-FATE`). |
 | `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; v0.415.1 and later load the new value (inferred until a share revoke answers `200`). | Revoked 2026-11-29 after the share-revoke proof; `_PREV` key deleted. Historical procedure: section 8. |
 | `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Revoked 2026-11-29 after the section 9 census and `OCA-REVOKED` record; `_PREV` key deleted. Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20, #12931 comment 7254443759), not re-scoped (comment 7247665496). Historical procedure: section 9. |
-| `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` (a user token, `status=active expires=none`) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
+| `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (a user token, `status=active expires=none`); the same value is in `soleur-infra-privileged/prd` until R2-O4 (#13623) deletes it | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
 Holder search scope: a names-only census of all nine Doppler projects the agent's identity lists. `CF_API_TOKEN*` names
 exist only in `soleur` (16 configs) and in `soleur-infra-privileged/prd` (`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`,
-and since 2026-11-28 `CF_API_TOKEN_ORIGIN_CA_PREV`).
+and since 2026-11-28 `CF_API_TOKEN_ORIGIN_CA_PREV`). Since 2026-12-08 (R2-O3, #13623), `soleur-r2-account-tokens/prd`
+also holds `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR`; R2-O4 deletes both names from `soleur-infra-privileged/prd`.
 A copy of a value under some other key name was not searched for (CTO F2').
 
 Ids (from the migration runbook's `### Ids (not secrets)` table): new account `66d4f93f7397f196544e9fe84c3557c2`, new
@@ -671,23 +672,27 @@ r2=bb4a334a:active`. The procedure below is the historical record, not pending w
         esac
         case "$at" in
           soleur-infra-privileged/prd/CF_API_TOKEN_ORIGIN_CA) ca="$a" ;;
-          soleur-infra-privileged/prd/CF_API_TOKEN_R2) r2="$u" ;;
+          soleur-r2-account-tokens/prd/CF_API_TOKEN_R2) r2="$u" ;;
         esac
       done
     done
   done
   for p in $floor; do case "$seen" in *" $p/"*) ;; *) stop "project not listed $p" ;; esac; done
   case "$seen" in *" soleur-infra-privileged/prd "*) ;; *) stop "config not listed soleur-infra-privileged/prd" ;; esac
+  case "$seen" in *" soleur-r2-account-tokens/prd "*) ;; *) stop "config not listed soleur-r2-account-tokens/prd" ;; esac
   for c in $inv; do case "$seen" in *" soleur/$c "*) ;; *) stop "config not listed soleur/$c" ;; esac; done
   [ "$ca" = 433ca7e7:active ] || stop "CF_API_TOKEN_ORIGIN_CA is $ca"
-  [ "$r2" = bb4a334a:active ] || stop "CF_API_TOKEN_R2 is $r2"
+  [ "$r2" = bb4a334a:active ] || stop "soleur-r2-account-tokens/prd/CF_API_TOKEN_R2 is $r2"
   case "$prev" in 34acd675:active|denied|absent) ;; *) stop "PREV is $prev" ;; esac
   v=ok; [ "$bad" = 0 ] || v=stop
   echo "SOLEUR_OCA_CENSUS verdict=$v prev=$prev origin_ca=$ca r2=$r2 configs=$(wc -w <<<"$seen" | tr -d ' ') keys=$keys" )
   ```
 
   A copy of the value under another key name is not searched for (CTO F2').
-- **R2** (`bb4a334a`): held in `soleur-infra-privileged/prd` as `CF_API_TOKEN_R2`. It stays: the old account keeps R2
+- **R2** (`bb4a334a`): the census reads it as `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (since #13873; that copy
+  exists since R2-O3, 2026-12-08). The `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` is removed at R2-O4 (#13623).
+  While it still exists, the census lists it as a `SOLEUR_OCA_KEY` row and asserts no value for it: a read failure and
+  the `34acd675` scan still apply to it, and its absence after R2-O4 is not a stop. It stays: the old account keeps R2
   (ADR-329).
 
 No stage writes `soleur-infra-privileged`.
