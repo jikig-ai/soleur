@@ -27,7 +27,7 @@ Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner
 - [x] 2.2 Probe `arm` input and the `via-web-2` arm writing `$BRIDGE_SSH_CONFIG.rehearsal`; header text updated.
 - [x] 2.3 `scripts/jump-flip-preflight.sh`, registered by `run_suite` in `scripts/test-all.sh` (U3).
 - [x] 2.4 Docs: ledger rehearsal row and `/13` fix; C4 `hetzner -> bastion` edge (regenerate `model.likec4.json`); one ADR-327 line; `bastion-host.md` and `breach-access-log-investigation.md` (rehearsal windows; "merge J-c" line).
-- [ ] 2.5 Full battery, run detached; read the exit-code files.
+- [ ] 2.5 Local `scripts/test-all.sh --affected`, run detached; read the exit-code file. The full battery is CI's `ready_for_review` run (ci.yml draft-light on drafts; J-a retro: a local full run took 9.5 h after CI had finished).
 
 ## 3. J-b1 revert
 

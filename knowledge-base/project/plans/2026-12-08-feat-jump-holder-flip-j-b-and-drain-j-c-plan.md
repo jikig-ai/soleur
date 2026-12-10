@@ -742,9 +742,17 @@ These bind **J-b1**, this branch's PR. Read-only conditions are not holds; they 
 
 Written into J-b2's plan at Phase 6; not evaluated on this branch.
 
+**Text items J-b2 takes (CTO triage on #13764, 2026-12-10):** the "bridge NATs the holder's public IP" wording in
+C4, the ADR-327 J-a addendum and the ledger; and a re-read of "every web-2 resource is reached through the -L
+forward". The #13786 code PR (bridge reads Tier B, `infra-privileged` on every bridge caller) also waits for J-b1:
+it shares `jump-dial-probe.yml`, `teardown.sh` and `write-ssh-config.sh`.
+
 **Gate lines:**
 
 - `Gate: pr-merged <J-b1 PR>`
+- `Gate: pr-merged <the #13764 P3 sweep PR>` (CTO triage on #13764, 2026-12-10: opened off main after J-b1 merges,
+  merged before J-b2's flip; it fixes `ssh -G | awk exit` under pipefail, J-b1's copy in `jump-dial-probe.sh`
+  included, and the runbook probe fence's `--created`/head-SHA filter. J-b1 does not fix them.)
 - One `Gate: no-inflight-run <file>` per derived F7 file (top-level triggerable only).
 - `Operator-authorizes:` the merge of J-b2 and, after it, the UF-d dispatch, in one typed go naming both:
   `gh pr merge <J-b2 PR> --squash` and `gh workflow run jump-dial-probe.yml --ref main -f arm=holder`. Between them:
