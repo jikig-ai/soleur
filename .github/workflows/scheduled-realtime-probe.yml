@@ -40,16 +40,16 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # Exact patch version, not the floating '22': this job's behaviour depends on
+          # Exact patch version, not the floating '24': this job's behaviour depends on
           # the Node version (the NODE_OPTIONS flag below) and it holds Doppler dev
-          # credentials, and a runner-cached 22.x may predate the CVE-2026-111497
-          # fix (22.23.4); the former EOL 21.7.3 pin was vulnerable too. Move this
-          # together with apps/web-platform/.nvmrc and the Dockerfile base-image digest
-          # (the guard test pins it equal to .nvmrc).
-          # The probe needs Node WITHOUT a global WebSocket; Node 22 ships one, so
+          # credentials, and a runner-cached floating major may lag the pinned
+          # Node 24 LTS patch (24.23.0; formerly 22.23.4 for CVE-2026-111497).
+          # Move this together with apps/web-platform/.nvmrc and the Dockerfile
+          # base-image digest (the guard test pins it equal to .nvmrc).
+          # The probe needs Node WITHOUT a global WebSocket; Node 24 ships one, so
           # the probe step sets NODE_OPTIONS=--no-experimental-websocket to
           # reproduce that condition and fails closed if it ever stops holding.
-          node-version: '22.23.4'
+          node-version: '24.23.0'
 
       # Pinned package-lock.json install is deliberate: when @supabase/supabase-js
       # is bumped via Dependabot/Renovate, the next nightly run is the canary
@@ -71,7 +71,7 @@ jobs:
           # `.environment == "dev"` assertion below before any prod credentials
           # are touched. See `hr-dev-prd-distinct-supabase-projects`.
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_DEV_SCHEDULED }}
-          # Removes the native global WebSocket on Node 22 so the probe's
+          # Removes the native global WebSocket on Node 24 so the probe's
           # `ws` polyfill branch runs, the path this canary exists to cover.
           NODE_OPTIONS: --no-experimental-websocket
         # set -e is forced by GitHub Actions' default `bash -e {0}` shell, so

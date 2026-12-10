@@ -7400,8 +7400,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
-  # #13388 / PR #13821: Better Stack probe verifying post-flip mode=reap across web-1/web-2 x workspaces/worktree.
-  run_suite "scripts/followthroughs/orphan-sweep-reap-13388" bash scripts/followthroughs/orphan-sweep-reap-13388.test.sh
+  # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
@@ -7580,8 +7580,8 @@ if want_webplat; then
   # only, so an unconditional registration ran each battery IN FULL on EVERY shard — the duplicated serial cost
   # that pushed the monitor and CI legs past their step ceilings (#12626). On a VITEST_SHARD leg each registration
   # declines through skip_suite — a decline is a verdict (ADR-181), counted in the denominator — with a reason
-  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (one matrix leg per battery in
-  # ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
+  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (three approval rows legs plus
+  # one leg for each unsplit battery in ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
   # #9776 / ADR-284: the hosted must-ask lane's mutation battery (90 anchor-asserted mutants, one targeted vitest file
   # each, on a COPY of the app tree). EXPLICIT, and in THIS shard: `apps/web-platform/test/*.test.sh` matches no
   # SUITE_GLOBS entry, and the battery needs apps/web-platform/node_modules/.bin/vitest, which the `test-scripts`

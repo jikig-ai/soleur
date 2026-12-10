@@ -245,7 +245,8 @@ jobs:
           # is the oracle's backstop. Every leg the lane can skip must have concluded `success` in that merge_group run: the
           # six heavy legs PLUS shard-totality-mutations. A `skipped`, absent, running or malformed entry fails closed.
           # Matrix children are grouped by their base name (`test-scripts (1/12)` -> `test-scripts`), so the set check is over
-          # the SEVEN lane-skippable legs and every one of their child jobs. The leg-name set is pinned bi-directionally with
+          # the SEVEN lane-skippable legs and every one of their child jobs. test-webplat-mutations additionally
+          # requires exactly five children after the #13318 rows split — a missing arm is not complete coverage. The leg-name set is pinned bi-directionally with
           # the driver's allowlist and the aggregator's six-name regex by the sentinel: a new skippable leg requires editing
           # all three in the same diff.
           reason=legs_incomplete
@@ -254,8 +255,9 @@ jobs:
              | {b: (.name | sub(" \\(.*$"; "")), c: .conclusion}
              | select(.b as $x | ["test-webplat","test-webplat-mutations","test-bun","test-scripts","test-scripts-heavy","web-platform-build","shard-totality-mutations"] | index($x))]
             | group_by(.b)
-            | map(all(.[]; .c == "success"))
-            | (length == 7) and all(.[]; .)' 2>/dev/null) || finish
+            | map({b: .[0].b, n: length, ok: all(.[]; .c == "success")})
+            | (length == 7) and all(.[]; .ok)
+              and (((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' 2>/dev/null) || finish
           [ "$legs_ok" = "true" ] || finish
           would=true
           emit "would_elide=true"
@@ -987,16 +989,14 @@ jobs:
         name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
       - id: lockfile-sync-npm-pin
         if: ${{ !cancelled() }}
         name: Override bundled npm with npm@11
-        # `actions/setup-node@v4.4.0` ships npm 10.9.x with node-version 22 and
-        # has no `npm-version` input — `npm install -g npm@<exact>` is the only
-        # available pin mechanism. Operators on Node 23+ or post-`bun add`
-        # flows produce npm 11 lockfiles; pinning here keeps CI and the
-        # committed lockfile on the same major so the regenerate-and-diff
-        # check below is meaningful. The bundled npm 10.x is discarded
+        # `actions/setup-node@v4.4.0` has no `npm-version` input, so even with
+        # node-version 24 bundling npm 11.x, `npm install -g npm@<exact>` is the
+        # only pin mechanism that keeps CI and the committed lockfile on the
+        # exact same npm 11 patch so the regenerate-and-diff check is meaningful.
         # (the global install replaces it for the rest of this job only).
         run: npm install -g npm@11.21.1
       - id: lockfile-sync-regen-webplat
@@ -1168,11 +1168,11 @@ jobs:
   # the ruleset; a PR can merge with it red).
   #   - sandbox-canary-capture-gate (#5913 / ADR-079 deferral B): creds-gated
   #     canary CAPTURE gate. DARK-LAUNCH. Same-repo PRs only — fork PRs get no
-  #     secrets. The --verify runs INSIDE the node:22-slim deploy base via
+  #     secrets. The --verify runs INSIDE the node:24-trixie-slim deploy base via
   #     sandbox-canary-verify-in-image.sh (capture-env==replay-env invariant).
   #   - plugin-root-propagation-gate (Slice B / AC7a, #6121): proves
   #     CLAUDE_PLUGIN_ROOT reaches the bwrap-SANDBOXED Bash env (in-image,
-  #     node:22-slim). Creds-gated, same-repo PRs only.
+  #     node:24-trixie-slim). Creds-gated, same-repo PRs only.
   #   - harness-discovery (ADR-245): NON-REQUIRED on purpose — it drives three
   #     vendor CLIs over the network; #8574 owns promotion. Its folded job's
   #     `continue-on-error: true` became per-step `continue-on-error` below, so
@@ -1229,7 +1229,7 @@ jobs:
             echo "hit=0" >> "$GITHUB_OUTPUT"
             echo "sandbox-canary-capture-gate: no capture-input change — skipping (nothing to re-verify)."
           fi
-      # No node/bun/npm-ci on the runner: the --verify runs inside a node:22-slim
+      # No node/bun/npm-ci on the runner: the --verify runs inside a node:24-trixie-slim
       # container (the deploy base image) via the helper below, which does its own
       # npm ci. The runner needs only docker (preinstalled) + git.
       - id: sandbox-canary-capture-gate
@@ -1238,7 +1238,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SANDBOX_CANARY_GATE_ENABLED: "1"
-          # --verify runs inside node:22-slim (deploy base) — see helper header.
+          # --verify runs inside node:24-trixie-slim (deploy base) — see helper header.
           SDK_GATE_VERIFY_CMD: bash apps/web-platform/scripts/sandbox-canary-verify-in-image.sh
         run: |
           git fetch --no-tags origin main 2>/dev/null || true  # NOT --depth=1: a shallow base has no merge base, so `git log base..HEAD` exits 128 and the ack scan silently reads empty
@@ -1270,7 +1270,7 @@ jobs:
             echo "hit=0" >> "$GITHUB_OUTPUT"
             echo "plugin-root-propagation-gate: no propagation-input change — skipping."
           fi
-      # Runs entirely inside node:22-slim (deploy base) via the helper, which does
+      # Runs entirely inside node:24-trixie-slim (deploy base) via the helper, which does
       # its own apt (socat) + npm ci. The runner needs only docker + git.
       - id: plugin-root-propagation-gate
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.trigger-propagation.outputs.hit == '1' }}
@@ -1448,7 +1448,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1586,9 +1586,9 @@ jobs:
   # and test-scripts-heavy are shard matrices over the same runner (leg
   # assignment is manifest-driven, positional when the table is absent or
   # stale — see scripts/test-all.sh); test-bun is a single leg, test-webplat
-  # is a 2-way vitest --shard matrix, and test-webplat-mutations is a 3-way
-  # battery-name matrix — the three web-platform mutation batteries that used
-  # to run in FULL on every webplat shard, moved here by #12626.
+  # is a 2-way vitest --shard matrix, and test-webplat-mutations is a five-child
+  # battery/rows matrix — the three web-platform mutation batteries moved here by
+  # #12626, with approval-guard1 split into three duration-balanced rows arms by #13318.
   # The synthetic `test`
   # aggregator (below) is the required status check on branch-protection
   # ruleset 14145388 — its NAME and EXISTENCE are load-bearing for
@@ -1618,7 +1618,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds a HUNG job (#7902). As of #12626 this leg carries vitest + the light webplat suites
     # ONLY — the three mutation batteries that used to run in FULL on BOTH shards
-    # (approval-guard1-mutation ~12-15 min, destroy-ask-mutation ~2 min, home-census-mutations)
+    # (approval-guard1-mutation, destroy-ask-mutation ~2 min, home-census-mutations)
     # moved to the dedicated `test-webplat-mutations` job below, and scripts/test-all.sh
     # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
     # carries the serial re-measure suite, ~4 min locally.) With the batteries
@@ -1660,7 +1660,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1727,6 +1727,8 @@ jobs:
 
   # #12626 — the dedicated home for the three web-platform mutation batteries
   # (approval-guard1-mutation, destroy-ask-mutation, home-census-mutations).
+  # #13318 splits approval-guard1 into three rows arms, so this job has five
+  # matrix children while remaining one logical job for the `test` aggregator.
   # VITEST_SHARD partitions vitest only, so registering them in the webplat
   # group ran each battery IN FULL on EVERY vitest shard — the duplicated
   # serial cost that pushed the legs past their ceilings. The runner now
@@ -1743,21 +1745,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]
-    # Job-level only for the battery step — the shard-totality-mutations shape this job copies; the
-    # apt step carries its own 14-min cap (#13512).
-    # Derived: the worst battery (approval-guard1-mutation) is ~25 min nominal (its own
-    # WALL_BUDGET_S=3000 advisory bounds at 50) and was censored at ~20.7 min still running
-    # on the starved leg that triggered #12626 — measured_max ~30; roundup5(30 x 1.5) = 45.
-    # With the apt step's 690 s worst case (#13512) and ~1.5 min setup the measured-max path is
-    # ~43 of 45; W5 in .github/scripts/test/test-apt-install-retry.sh pins job >= the battery's
-    # 30-min budget (its UNTIMED_BUDGET table) + other step ceilings + 690 s + 180 s, so a lower
-    # ceiling here reds there.
-    timeout-minutes: 45
+        include:
+          - battery: approval-guard1-mutation
+            rows: "1-180"
+          - battery: approval-guard1-mutation
+            rows: "181-285"
+          - battery: approval-guard1-mutation
+            rows: "286-430"
+          - battery: destroy-ask-mutation
+          - battery: home-census-mutations
+    # Job-level ceiling after the #13318 rows split. The battery step carries
+    # a 20-minute ceiling; the apt step's 690s worst case (#13512), untimed
+    # dependency setup, and checkout margin fit inside 40 minutes without
+    # preserving the unsplit battery's 45-minute ceiling.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
+
+      - name: Validate mutation matrix shape
+        env:
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
 
       # In-job applicability classifier (#12717), the shard-totality shape: a pull request whose diff is only
       # markdown under knowledge-base/ or at the repo root cannot reach these batteries' mutation subjects, so the
@@ -1817,7 +1837,7 @@ jobs:
         if: steps.detect.outputs.run_battery != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1851,9 +1871,26 @@ jobs:
 
       - name: Run mutation battery
         if: steps.detect.outputs.run_battery != 'false'
+        timeout-minutes: 20
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash "apps/web-platform/test/${{ matrix.battery }}.test.sh"
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+          if [ -n "$MATRIX_ROWS" ]; then
+            args+=(--rows "$MATRIX_ROWS")
+          fi
+          bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"
 
   test-bun:
     needs: [push-dedupe, oracle-selection]
