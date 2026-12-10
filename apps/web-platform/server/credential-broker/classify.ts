@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { crc32, inflateRawSync } from "node:zlib";
 import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
-import { decodePercent, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
+import { decodePercent, INVISIBLE_CHARS, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
 import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
@@ -84,19 +84,25 @@ export function bindHost(req: Pick<InterceptedRequest, "host" | "connectTarget" 
 
 /**
  * Whether a raw query carries a `_method` override in any spelling (AC-A8): percent-decoded until stable (at most 8 rounds),
- * NFKC-normalized and lowercased, it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), or a key that is
- * `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule). A plain `method=` key passes.
+ * NFKC-normalized and lowercased, it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), or a key that
+ * is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule). Both checks read the text as it is
+ * and again with the invisible characters the host fold removes taken out (CLO C2: a decoded byte-order mark or zero-width
+ * space splitting the name must not hide it; reading both forms means the removal only ever refuses more). A plain
+ * `method=` key passes.
  */
 export function isMethodOverrideQuery(query: string): boolean {
   let s = query.replace(/\+/g, " ");
+  // 8 rounds: a nested encoding deeper than any client or proxy produces still decodes; past it the query is read as it is.
   for (let i = 0; i < 8; i++) {
     const d = decodePercent(s);
     if (d === s) break;
     s = d;
   }
   s = s.normalize("NFKC").toLowerCase();
-  if (s.includes("_method")) return true;
-  return s.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? ""));
+  // Both forms, so removing the invisible characters only ever refuses more: `\u200bmethod` is still a prefixed `method`.
+  return [s, s.replace(INVISIBLE_CHARS, "")].some(
+    (form) => form.includes("_method") || form.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
+  );
 }
 
 export type StructuralRefusal = { reason: "invalid-action"; subreason: Extract<InterceptSubreason, "request-target" | "method-override" | "content-type"> };
@@ -217,7 +223,7 @@ export type Classification =
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
-      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "content-type" | "encoding" | "request-target">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack">;
       /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
       push?: ReceivePackRequest;
     };
@@ -310,15 +316,17 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         if (!d.ok) return gzipFailure(d.tooLarge, cls);
         decoded = d.bytes;
       }
-      // The one parser (F101): any parse failure, a body with no ref update (a gzipped `0000`), or more ref updates than the
-      // canonical push action admits (review of #13848, perf P1: before any walk or approval read) is invalid-action. A body
-      // that parsed carries its request on the refusal, for the git reply's ref lines (CTO R1).
+      // The one parser (F101): any parse failure or a body with no ref update (a gzipped `0000`) is invalid-action /
+      // `receive-pack`; more ref updates than the canonical push action admits (review of #13848, perf P1: before any walk or
+      // approval read) is `too-many-updates`, the one with its own agent text (CPO P6). Each cause its own subreason (obs N2).
+      // A body that parsed carries its request on the refusal, for the git reply's ref lines (CTO R1).
       const parsed = parseReceivePackRequest(decoded ?? input.body);
-      if (!parsed.ok) return deny(cls, "invalid-action");
-      const refused: Deny = { ...deny(cls, "invalid-action"), push: parsed.request };
-      if (parsed.request.updates.length === 0 || parsed.request.updates.length > VEND_PUSH_MAX_UPDATES) return refused;
+      if (!parsed.ok) return deny(cls, "invalid-action", "receive-pack");
+      const refused = (subreason: Deny["subreason"]): Deny => ({ ...deny(cls, "invalid-action", subreason), push: parsed.request });
+      if (parsed.request.updates.length === 0) return refused("receive-pack");
+      if (parsed.request.updates.length > VEND_PUSH_MAX_UPDATES) return refused("too-many-updates");
       // F100: an agent-supplied fast_forward push option is refused, never hashed as sent, dropped or stripped.
-      if (parsed.request.pushOptions.some(isFastForwardPushOption)) return refused;
+      if (parsed.request.pushOptions.some(isFastForwardPushOption)) return refused("push-option");
       return { outcome: "write", class: "git-push", repository, push: parsed.request, ...(decoded ? { decoded } : {}) };
     }
     case "rest-write": {

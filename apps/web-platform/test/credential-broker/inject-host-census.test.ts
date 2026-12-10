@@ -1,6 +1,8 @@
 // #11637 PR-3b1, AC-B12a: the inject-host census. Every string literal that the system's own host matcher reads as an inject
 // host (`normalizeHost(literal).kind !== "other"`: the canonical spelling, and any case, trailing-dot or port spelling of it),
-// in server/, lib/, app/, infra/ and scripts/, sits in a file classified below; anything else lands in the red
+// in source-scan.ts's one production population (`PRODUCTION_TREES` / `PRODUCTION_FILES`, the same one dark-boundary.test.ts
+// and Guard 8 scan 3 walk: server/, lib/, app/, components/, hooks/, scripts/, infra/ and the root files Next loads), sits in a
+// file classified below; anything else lands in the red
 // "unclassified" bucket. The broker core and the adapter ask `isGithubInjectHost` / `normalizeHost` instead of spelling a
 // host, so a new spelling of an inject host is a second, unreviewed definition of where the credential goes.
 //
@@ -9,18 +11,19 @@
 // concatenation or a template with a substitution is not seen, and the cheap prefilter skips a file whose raw text never
 // spells `github` in any case (so a literal that escapes a letter of "github" itself is the named residual, as in
 // dark-boundary.test.ts).
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { MAX_HOST_CHARS, normalizeHost } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 
-import { codeTree, stringLiterals } from "../approval/source-scan";
+import { codeTree, PRODUCTION_FILES, PRODUCTION_TREES, stringLiterals } from "../approval/source-scan";
 
 const ROOT = join(__dirname, "..", "..");
-/** The same production population as dark-boundary.test.ts (infra/ ships into the image; PR-3b2's hook and router land there). */
-const TREES = ["server", "lib", "app", "infra", "scripts"];
+/** The production population dark-boundary.test.ts walks, by the same constant (infra/ ships into the image; PR-3b2's hook and router land there). */
+const TREES = PRODUCTION_TREES;
+const FILES = PRODUCTION_FILES.filter((f) => existsSync(join(ROOT, f)));
 const TEST_FILE = /(\.test\.|\.spec\.|__tests__|(^|\/)test\/)/;
 
 /**
@@ -51,7 +54,7 @@ const ALLOWLIST: Readonly<Record<string, { hosts: readonly string[]; why: string
 };
 
 const sources = new Map(
-  TREES.flatMap((t) => codeTree(ROOT, t))
+  [...TREES.flatMap((t) => codeTree(ROOT, t)), ...FILES]
     .filter((f) => !TEST_FILE.test(f))
     .map((f) => [f, readFileSync(join(ROOT, f), "utf8")] as const),
 );
@@ -77,10 +80,14 @@ function unclassified(found: Record<string, string[]>): Record<string, string[]>
 }
 
 describe("AC-B12a inject-host census", () => {
-  it("the walk read server/, lib/, app/, infra/ and scripts/", () => {
+  it("the walk read source-scan.ts's production population, the one dark-boundary.test.ts walks", () => {
     expect(sources.size).toBeGreaterThan(400);
-    expect([...TREES]).toEqual(expect.arrayContaining(["server", "lib", "app", "infra", "scripts"]));
-    for (const t of TREES) expect([...sources.keys()].some((f) => f.startsWith(`${t}/`)), t).toBe(true);
+    // The population is the shared constant itself, not a copy of it (a copy is what drifted: pattern P3-3).
+    expect(TREES).toBe(PRODUCTION_TREES);
+    expect([...PRODUCTION_TREES]).toEqual(expect.arrayContaining(["server", "lib", "app", "components", "hooks", "scripts", "infra"]));
+    for (const t of PRODUCTION_TREES) expect([...sources.keys()].some((f) => f.startsWith(`${t}/`)), t).toBe(true);
+    for (const f of ["middleware.ts", "next.config.ts", "instrumentation.ts"]) expect(sources.has(f), f).toBe(true);
+    expect(PRODUCTION_FILES.filter((f) => existsSync(join(ROOT, f)) && !sources.has(f))).toEqual([]);
     expect([...GITHUB_INJECT_HOSTS].sort()).toEqual(ALLOWLIST["server/credential-broker/inject-hosts.ts"].hosts);
   });
 
@@ -118,7 +125,9 @@ describe("AC-B12a must-RED rows", () => {
     ["server/credential-broker/zz-escaped.ts", 'export const H = "api\\x2egithub\\x2ecom";'],
     ["infra/egress-hook-probe.mjs", 'export const INJECT = new Set(["github.com", "api.github.com"]);'],
     ["scripts/zz-probe.ts", 'export const H = "API.GITHUB.COM";'],
-  ])("a literal planted in %s lands in the unclassified bucket (escape, infra/, scripts/)", (file, src) => {
+    ["middleware.ts", 'const INJECT = new Set(["github.com", "api.github.com"]);'],
+    ["components/zz-census-probe.ts", 'export const H = "api.github.com";'],
+  ])("a literal planted in %s lands in the unclassified bucket (escape, infra/, scripts/, the root files, components/)", (file, src) => {
     expect(Object.keys(unclassified(census([[file, src]])))).toEqual([file]);
   });
 

@@ -11,6 +11,9 @@
  *   `fatal: the remote end hung up unexpectedly`; band 1 carries the report-status stream, whose `ng <ref> <reason>` lines git
  *   prints as `! [remote rejected] <src> -> <dst> (<reason>)` (here: `! [remote rejected] <ref> (<reason>)`, the ref as the
  *   server named it); any other band is `send-pack: protocol error: bad band #<n>`.
+ * - receive-pack result, no side-band (the push asked for report-status alone; CTO T2): the report-status stream itself, with
+ *   no band byte, each `ng` line printed as above (the agentnative seat's srv2.py measurement). `sideBand` says which the push
+ *   negotiated; unset, it is read from the first pkt-line (a plain stream starts `unpack `, a band frame with its band byte).
  * - upload-pack result: a first pkt-line `ERR <text>` is `fatal: remote error: <text>`.
  *
  * Synthesized data only; no I/O.
@@ -112,8 +115,15 @@ function uploadPack(body: Buffer): string[] {
   return [error ?? `fatal: unexpected upload-pack reply (${pkts.length} pkt-lines)`];
 }
 
-/** The lines git shows for a reply of `contentType` with `body`. */
-export function gitShows(contentType: GitResultType, body: Uint8Array): string[] {
+/** A plain report-status stream starts with the `unpack ` line; a side-band frame starts with its band byte. */
+function looksPlain(b: Buffer): boolean {
+  const first = readPkts(b).pkts[0];
+  return first?.kind === "data" && first.payload.subarray(0, 7).toString("latin1") === "unpack ";
+}
+
+/** The lines git shows for a reply of `contentType` with `body`. `sideBand`: what the push negotiated (receive-pack only). */
+export function gitShows(contentType: GitResultType, body: Uint8Array, opts: { sideBand?: boolean } = {}): string[] {
   const b = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-  return contentType === GIT_RECEIVE_PACK_RESULT ? receivePack(b) : uploadPack(b);
+  if (contentType !== GIT_RECEIVE_PACK_RESULT) return uploadPack(b);
+  return (opts.sideBand ?? !looksPlain(b)) ? receivePack(b) : reportLines(b);
 }

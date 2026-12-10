@@ -7,11 +7,12 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { stripComments } from "../approval/source-scan";
+import { PRODUCTION_FILES, PRODUCTION_TREES, stripComments } from "../approval/source-scan";
 
 const ROOT = join(__dirname, "..", "..");
-const TREES = ["server", "lib", "app", "components", "hooks", "scripts", "infra"];
-const FILES = ["middleware.ts", "instrumentation.ts", "next.config.ts", "sentry.server.config.ts", "sentry.edge.config.ts", "sentry.client.config.ts"];
+/** source-scan.ts's one production population, shared with the inject-host census and Guard 8 scan 3 (review of #13848, pattern P3-3). */
+const TREES = PRODUCTION_TREES;
+const FILES = PRODUCTION_FILES;
 const CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_FILE = /(\.test\.|\.spec\.|__tests__|(^|\/)test\/)/;
 

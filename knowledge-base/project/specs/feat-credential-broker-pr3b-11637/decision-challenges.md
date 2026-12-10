@@ -67,10 +67,10 @@ The plan (`knowledge-base/project/plans/2026-12-05-feat-credential-broker-pr3b-t
 
 ## Review rulings (PR #13848 panel at e3e5bfe31, 2026-12-10)
 
-Full texts: /var/tmp/review-13848-cto-ruling.md, /var/tmp/review-13848-cpo-ruling.md; batch: /var/tmp/review-13848-rulings-batch.md.
+Full texts: rulings/review-1-cto-ruling.md, rulings/review-1-cpo-ruling.md; batch: rulings/review-1-rulings-batch.md.
 
 - R1 Ruled by CTO agent, 2026-12-10: git POST receive-pack/upload-pack refusals render a git-protocol 200 reply (side-band text + `ng`, or `ERR` on upload-pack); outcome, audit and hash unchanged; supersedes the 403-for-git part of F67/F103.
-- R2 Ruled by CTO agent, 2026-12-10: test-side raw-wire capability names tag the 16 Fetch-canonicalized rows; ADR-325 amendment reworded; zlib info/crc32 recorded as unverified for workerd.
+- R2 Ruled by CTO agent, 2026-12-10: test-side raw-wire capability names tag the 16 Fetch-canonicalized rows [Amended 2026-12-10, fix round 1 quality P3-6: 17 rows are tagged]; ADR-325 amendment reworded; zlib info/crc32 recorded as unverified for workerd.
 - R3 Ruled by CTO agent, 2026-12-10: row 12g (CONNECT target vs Host/SNI) tagged with a capability iron-proxy does not declare; ADR-325 records that a CONNECT-routed carrier cannot enforce F84 on forwarded tunnels.
 - R4 Ruled by CTO agent, 2026-12-10: create outcome carries row status; approved conflict after no-approval denies approval-unavailable/hash-divergence; all-zero key refused; vend-create hashes with the injected key.
 - R5 Ruled by CTO agent, 2026-12-10: REST write paths match and hash with owner/repo segments lowercased; forwarded target unchanged.
@@ -81,7 +81,26 @@ Full texts: /var/tmp/review-13848-cto-ruling.md, /var/tmp/review-13848-cpo-rulin
 - P1 Ruled by CPO agent, 2026-12-10: subreason-aware agent texts (outside-allowlist, host-spelling, web-off at start, settings read failed, push body-too-large); requesterIsMember row dropped.
 - P2 Ruled by CPO agent, 2026-12-10: off-allowlist and unruled reads documented in User-Brand Impact; follow-up #13871 blocks turning the flag on.
 - P3 Ruled by CPO agent, 2026-12-10: User-Brand Impact lines for the REST body scope-out (#13872), the 35 s revocation window and the "Used once" inaccuracy.
-- L1 Ruled by CLO agent, 2026-12-10: Guard 3 admits the five iron-proxy adapter server files by exact path only (no server/ prefix), with an assertion that none names the image, registry or pin digest; DPIA memo section 14 item 3 gets a Superseded marker; A-5 scope unchanged. Full text: /var/tmp/review-13848-clo-ruling.md.
+- L1 Ruled by CLO agent, 2026-12-10: Guard 3 admits the five iron-proxy adapter server files by exact path only (no server/ prefix), with an assertion that none names the image, registry or pin digest; DPIA memo section 14 item 3 gets a Superseded marker; A-5 scope unchanged. Full text: rulings/review-1-clo-ruling.md.
 - L2 Ruled by CLO agent, 2026-12-10 (cites L-j): AC-L7 reworded to match the code: discovery is an identity `0000` body only, and a request matching no shape is refused before the approval read, never pending.
 - L3 Ruled by CLO agent, 2026-12-10: R1, R4, R5 and R8 touch no legal wording; cleared on the conditions in the full text.
 - 8.1 Ruled by CLO agent, 2026-12-10: PR-3b1 diff re-screen at e3e5bfe31 discharged on conditions (L1, L2, ADR-325 reword, PR body "Does not carry to Cloudflare" list, inline fixes within L3). The review's fail-closed classification tightenings (update cap, push-option name, compare basehead, receive-pack limits) go back to the CLO for confirmation before ship.
+
+## Fix-round rulings (PR #13848 fix round 1 at e3521bb373, 2026-12-10)
+
+Full texts: rulings/review-2-cto-ruling.md, rulings/review-2-clo-ruling.md, rulings/review-2-cpo-ruling.md; batch: rulings/review-2-rulings-batch.md. Seat reports were in /var/tmp/review-13848-fr1-*.md at the time.
+
+- T1 Ruled by CTO agent, 2026-12-10: the adapter sends `modified_request` on every inject whose body is not empty, not only writes - the stand-in scan of a read body holds only if the forwarded bytes are the scanned bytes.
+- T2 Ruled by CTO agent, 2026-12-10 (amends R1): report-status without side-band gets a plain report-status reply; side-band without report-status, or neither, keeps the 403 - with no status report git takes a band-3 reply as success and moves the tracking ref (measured, git 2.56.1).
+- T3 Ruled by CTO agent, 2026-12-10: one shared `gitLegOf`; the adapter's fault reply uses it, a missing field keeps the 403 - so an adapter fault on a git POST is git-visible.
+- T4 Ruled by CTO agent, 2026-12-10: `FF_MAX_PACK_OBJECTS` 10,000, `FF_MAX_INFLATED_BYTES` 16 MiB, one band-3 message past 100 refs; early parser stop rejected - bounds per-push CPU and memory and the reply size; tests count, never time.
+- T5 Ruled by CTO agent, 2026-12-10: no ffCache eviction, a comment only - the cache is bounded, and partial eviction would let a retry compute a different `fast_forward` and miss its approval.
+- T6 Ruled by CTO agent, 2026-12-10: `write()` handles decideVend's `flag-off`/`off` first, then re-checks the latch on every other outcome (row 41f); the dead `if (flagSeenOn)` goes - keeps "audited once" and makes "after every await" true.
+- T7 Ruled by CTO agent, 2026-12-10: keep the second import walker here, file #13887 with a `SOLEUR-DEBT:` marker - merging walkers rewires the guards' instrument and three unrelated suites.
+- C1 Ruled by CLO agent, 2026-12-10: the A-5 image-reference pattern widened (L1's alternatives kept verbatim); a Go source module path is not a registry path; the server-prefix check refuses a prefix of `apps/web-platform/server/`; the memo sentence corrected in place (not yet merged) to say which spellings the guard checks.
+- C2 Ruled by CLO agent, 2026-12-10: L2 stays; 8.1 condition 5 confirmed in part and denied for the `decodePercent` byte-order-mark change, which narrowed the method-override refusal - restored before merge (`isMethodOverrideQuery` strips invisible characters; rows for U+FEFF and U+200B). From here a change that only refuses more needs no further legal review; one that refuses less or injects more reopens the re-screen.
+- P4 Ruled by CPO agent, 2026-12-10: `hash-divergence` gets its own do-not-retry text.
+- P5 Ruled by CPO agent, 2026-12-10: one `graphql-refused` text for reads and writes, naming the REST way out.
+- P6 Ruled by CPO agent, 2026-12-10: a `too-many-updates` text, used only when updates exceed `VEND_PUSH_MAX_UPDATES`.
+- P7 Ruled by CPO agent, 2026-12-10: agent texts ASCII-only, with a test over every text and context branch.
+- P8 Ruled by CPO agent, 2026-12-10: a User-Brand Impact line for `fast_forward` `unknown` on very large pushes; no text change.

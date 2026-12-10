@@ -11,6 +11,11 @@
  * session history. `not-allowlisted` reads by `outside-allowlist` / `host-spelling`; `session-restart-required` / `web-off`
  * when web access was never seen on in the session says it is off; the three settings read failures share one retry-once
  * text; a push over the body cap has its own text.
+ *
+ * CPO P4-P7 (review of #13848 fix round 2, 2026-12-10): `approval-unavailable` / `hash-divergence` has its own text (it repeats
+ * on every retry); one `graphql-refused` text covers reads and writes; `invalid-action` / `too-many-updates` has its own push
+ * text; every text is printable ASCII (git's GET leg sends no charset). `{owner}/{repo}` in the GraphQL text is literal: gh
+ * fills it in from the current repository.
  */
 import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
 
@@ -47,7 +52,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `This conversation could not be matched to its workspace, so the Owner's GitHub access can't be used here. ${NOT_USED(what)} Tell the user and suggest starting a new conversation.`,
   "not-allowlisted": (c, what) => {
     if (c.subreason === "outside-allowlist") {
-      return `This conversation can use the Owner's GitHub access only for its own repositories, and this ${what} is not for one of them. This includes public repositories and GitHub dependencies such as \`npm install github:\u2026\`. ${NOT_USED(what)} Do not retry it with another URL, tool or command for the same repository: each is refused the same way. Tell the user which repository you needed and that it can't be reached from this conversation.`;
+      return `This conversation can use the Owner's GitHub access only for its own repositories, and this ${what} is not for one of them. This includes public repositories and GitHub dependencies such as \`npm install github:...\`. ${NOT_USED(what)} Do not retry it with another URL, tool or command for the same repository: each is refused the same way. Tell the user which repository you needed and that it can't be reached from this conversation.`;
     }
     if (c.subreason === "host-spelling") {
       return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as \`github.com\`, \`api.github.com\` or \`uploads.github.com\`, with nothing added, and retry once. If it is refused again, tell the user.`;
@@ -55,17 +60,22 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     return `This kind of GitHub request can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change, or tell the user it can't be made from here.`;
   },
   "graphql-refused": (_c, what) =>
-    `GitHub GraphQL requests can't use the Owner's GitHub access, so \`gh pr create\` is refused here. ${NOT_USED(what)} To open a pull request, use the \`create_pull_request\` platform tool.`,
+    `GitHub's GraphQL API can't be used with the Owner's GitHub access in this conversation, for reads or for writes, so commands such as \`gh pr create\`, \`gh pr view\` and \`gh pr list\` are refused here. ${NOT_USED(what)} Do not retry through GraphQL. To read, use the REST API instead, for example \`gh api repos/{owner}/{repo}/pulls\`. To open a pull request, use the \`create_pull_request\` platform tool.`,
   "read-not-supported": (_c, what) =>
     `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a platform tool to read from GitHub.`,
   unclassified: (_c, what) =>
     `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change.`,
-  "invalid-action": (_c, what) =>
-    `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`,
-  "approval-unavailable": (c, what) =>
-    c.subreason === "web-read-failed"
-      ? SETTINGS_READ_FAILED(what)
-      : `The approval check did not answer in time. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`,
+  "invalid-action": (c, what) =>
+    c.subreason === "too-many-updates"
+      ? "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin <branch>` or `git push origin <tag1> <tag2>`, and tell the user each push needs its own approval."
+      : `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`,
+  "approval-unavailable": (c, what) => {
+    if (c.subreason === "web-read-failed") return SETTINGS_READ_FAILED(what);
+    if (c.subreason === "hash-divergence") {
+      return `Soleur could not match this ${what} to the Owner's approval, so the approval was not used, even if the Owner's card shows it as approved. ${NOT_USED(what)} Do not retry it: each retry is refused the same way. Tell the user the approval could not be used and that this needs a fix on Soleur's side. For a push, use the \`github_push_branch\` platform tool.`;
+    }
+    return `The approval check did not answer in time. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`;
+  },
   "no-approval": (c) =>
     c.afterUsedApproval
       ? "The Owner's approval for this exact request was already used once. It does not cover a second attempt. If GitHub rejected the first attempt, do not retry it: tell the user what GitHub said and stop. Otherwise a new approval card is now in this conversation; tell the user it is waiting for the Owner and stop. Retry the same command unchanged only after the Owner decides."

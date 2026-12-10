@@ -22,22 +22,24 @@
  *
  * Rules this file enforces: `toEqual` on complete observations (never a partial match), through the one `assertRow` that the
  * rows AND the constant-deny control share (so deleting or weakening it reds the control); one world per row; rows in a seeded
- * shuffled order (`CONFORMANCE_SEED`); no skip, focus, todo, conditional-run or expected-failure marker in this directory; no
- * harness reaches `cases.ts` through any resolved import edge; the operator's rows 1-7 always present and always required; a
+ * shuffled order (`CONFORMANCE_SEED`); no skip, focus, todo, conditional-run or expected-failure marker in this directory, in
+ * the dot, bracket or options-object form (`it(name, { skip: true }, fn)`); no harness reaches `cases.ts` through any resolved
+ * import edge (`vi.importActual` and `import.meta.glob` included); the operator's rows 1-7 always present and always required; a
  * constant-deny interceptor must fail at least 30 rows (the table discriminates); every reason and subreason literal the core's
- * `refuse(` / `pending(` (intercept.ts) and `deny(` (classify.ts) call sites and `{ reason, subreason }` literals can emit is
- * expected by at least one row (the reason census); executed ids equal applicable ids per harness (F69); every harness declares
- * every test-side name, and a row one it declares false excludes really fails through it (CTO R2, R3).
+ * `refuse(` / `pending(` / `passOn(` / `latched(` (intercept.ts, plus its `Latch` members) and `deny(` (classify.ts) call sites
+ * and `{ reason, subreason }` literals can emit is expected by at least one row (the reason census); executed ids equal
+ * applicable ids per harness (F69); every harness declares every test-side name, and a row one it declares false excludes
+ * really fails through it (CTO R2, R3).
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-import type { CreateInterceptor } from "@/server/credential-broker/intercept";
+import { createInterceptor, type CreateInterceptor, type InterceptedBody } from "@/server/credential-broker/intercept";
 import { safeVendFields, VEND_REASONS } from "@/server/credential-broker/vend-audit-keys";
 
-import { importClosure, parseSource, type SourceReader } from "../../approval/source-scan";
+import { APP_ROOT, diskReader, importClosure, overlay, parseSource, type SourceReader } from "../../approval/source-scan";
 import { CASES, OPERATOR_ROW_IDS, type ConformanceRow } from "./cases";
 import { coreHarness, harness as coreHarnessInstance } from "./harness-core";
 import { harness as ironProxyHarness } from "./harness-iron-proxy";
@@ -51,16 +53,9 @@ const HARNESSES: ReadonlyArray<{ file: string; harness: Harness }> = [
 
 const DIR = path.dirname(new URL(import.meta.url).pathname);
 const SEED = Number(process.env.CONFORMANCE_SEED ?? 11637);
-/** apps/web-platform, and this directory relative to it (the form source-scan's resolver speaks). */
-const APP = path.resolve(DIR, "..", "..", "..");
-const REL_DIR = path.relative(APP, DIR);
+/** This directory relative to apps/web-platform (the form source-scan's resolver and its shared `diskReader` speak). */
+const REL_DIR = path.relative(APP_ROOT, DIR);
 const TABLE_FILE = `${REL_DIR}/cases.ts`;
-
-const diskReader: SourceReader = (file) => {
-  const p = path.join(APP, file);
-  return existsSync(p) && statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
-};
-const overlay = (planted: Record<string, string>): SourceReader => (file) => (Object.hasOwn(planted, file) ? planted[file] : diskReader(file));
 
 /**
  * The runner's ONE assertion. The rows and the constant-deny control both go through it, so deleting or weakening it drops
@@ -76,14 +71,63 @@ function assertRow(observed: HarnessObservation[] | null, row: ConformanceRow): 
  */
 const MARKER_WORDS = ["sk" + "ip", "sk" + "ipIf", "on" + "ly", "to" + "do", "run" + "If", "fa" + "ils"];
 const MARKER = new RegExp(`\\.\\s*(?:${MARKER_WORDS.join("|")})\\s*\\(|\\[\\s*["'\`](?:${MARKER_WORDS.join("|")})["'\`]\\s*\\]`);
+/** The test-registering roots whose options object can carry a marker (vitest `TestOptions`). */
+const TEST_ROOTS = new Set(["it", "test", "describe", "suite", "bench"]);
+
+/** The leftmost identifier of a callee (`it.each([...])` -> `it`, `describe["x"]` -> `describe`), or null. */
+function calleeRoot(e: ts.Expression): string | null {
+  if (ts.isIdentifier(e)) return e.text;
+  if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return calleeRoot(e.expression);
+  if (ts.isCallExpression(e)) return calleeRoot(e.expression);
+  return null;
+}
+
+/** An object literal's property name as written (identifier, string, or a computed string literal), else null. */
+function propName(p: ts.ObjectLiteralElementLike): string | null {
+  const n = p.name;
+  if (n === undefined) return null;
+  if (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) return n.text;
+  if (ts.isComputedPropertyName(n) && (ts.isStringLiteral(n.expression) || ts.isNoSubstitutionTemplateLiteral(n.expression))) return n.expression.text;
+  return null;
+}
 
 /**
- * Every file under test/ that `file` reaches through ANY import edge (static, type, dynamic, require, re-export, transitively),
- * resolved: true when that set holds cases.ts. Edges into the app's own modules are recorded but not followed (cases.ts
- * lives under test/). Named residual: a computed specifier (`import(x)`) cannot be resolved.
+ * Review of #13848 (testdesign F1, pattern P2-1): the options-object form, on the AST. Any call whose callee root is
+ * it/test/describe/suite/bench and that passes an object literal naming a marker key (`{ skip: c }`, `{ "fails": true }`,
+ * `{ only }`), or spreading another object into one (which could carry one), is a marker. Named residual: an options object
+ * passed by a variable name (`it(name, opts, fn)`) is not followed.
+ */
+function optionsMarkers(src: string, file: string): string[] {
+  const hits: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n) && TEST_ROOTS.has(calleeRoot(n.expression) ?? "")) {
+      for (const a of n.arguments) {
+        if (!ts.isObjectLiteralExpression(a)) continue;
+        for (const p of a.properties) {
+          if (ts.isSpreadAssignment(p)) hits.push("...spread");
+          const name = propName(p);
+          if (name !== null && MARKER_WORDS.includes(name)) hits.push(name);
+        }
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(parseSource(src, file));
+  return hits;
+}
+
+/** True when `src` carries a marker in any form: dot or bracket (text), or an options object (AST). */
+const hasMarker = (src: string, file: string): boolean => MARKER.test(src) || optionsMarkers(src, file).length > 0;
+
+/**
+ * Every file under test/ that `file` reaches through ANY import edge (static, type, dynamic, require, re-export,
+ * `vi.importActual` / `vi.importMock`, `import.meta.glob`, transitively), resolved: true when that set holds cases.ts, or when
+ * an edge cannot be resolved (a computed specifier, a wildcard glob: fail closed, it could name the table). Edges into the
+ * app's own modules are recorded but not followed (cases.ts lives under test/).
  */
 function reachesTable(file: string, read: SourceReader): boolean {
-  return importClosure([file], read, { types: true, stopAt: (f) => !f.startsWith("test/") }).files.includes(TABLE_FILE);
+  const c = importClosure([file], read, { types: true, stopAt: (f) => !f.startsWith("test/") });
+  return c.files.includes(TABLE_FILE) || c.unresolved.length > 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -91,12 +135,22 @@ function reachesTable(file: string, read: SourceReader): boolean {
 // by at least one row, so deleting a row family (rows 39a-39k hold F95 alone) reds. Derived from the source on the
 // TypeScript AST (comments are never calls), not a hand list. A conditional argument contributes both branches; a
 // non-literal argument (`out.reason`, `c.reason`, a validated `sub`) is another module's literal or a closed set, and is not
-// read here (named residual: vend-decision.ts's and the flag reader's own emissions are covered by their unit tests).
+// read here (named residual: vend-decision.ts's and the flag reader's own emissions are covered by their unit tests;
+// vend-create.ts's subreason literals are read below, for the audit validator, not for row coverage).
+// Review of #13848 (pattern P3-6): `passOn(` and `latched(` emit too. `latched(st, l)` takes the session's latch, a variable,
+// as its subreason, so the members of intercept.ts's `type Latch` union are read as `session-restart-required` subreasons.
 // ---------------------------------------------------------------------------------------------------------------------
 
-const EMITTERS: ReadonlyArray<{ file: string; calls: readonly string[] }> = [
-  { file: "server/credential-broker/intercept.ts", calls: ["refuse", "pending"] },
-  { file: "server/credential-broker/classify.ts", calls: ["deny"] },
+/** Each emitter call's reason and subreason argument indexes (`latched(st, l)`: no reason argument, the latch at 1). */
+const INTERCEPT_CALLS: Readonly<Record<string, { reason: number | null; subreason: number }>> = {
+  refuse: { reason: 1, subreason: 2 },
+  pending: { reason: 1, subreason: 2 },
+  passOn: { reason: 1, subreason: 2 },
+  latched: { reason: null, subreason: 1 },
+};
+const EMITTERS: ReadonlyArray<{ file: string; calls: Readonly<Record<string, { reason: number | null; subreason: number }>>; latchType?: string }> = [
+  { file: "server/credential-broker/intercept.ts", calls: INTERCEPT_CALLS, latchType: "Latch" },
+  { file: "server/credential-broker/classify.ts", calls: { deny: { reason: 1, subreason: 2 } } },
 ];
 
 /** The string literals an expression can evaluate to, through parentheses, `as` and conditionals. */
@@ -112,13 +166,28 @@ interface Emitted {
   subreasons: Set<string>;
 }
 
-/** The literal reasons / subreasons of one source: argument 1 / 2 of each emitter call, and `reason` / `subreason` object keys. */
-function emittedLiterals(src: string, file: string, calls: readonly string[]): Emitted {
+/**
+ * The literal reasons / subreasons of one source: each emitter call's reason / subreason argument, `reason` / `subreason`
+ * object keys, and the string members of the union type alias `latchType` (subreasons). `seen` collects the emitter names
+ * actually called (anti-vacuity: a renamed emitter must not silently drop out of the census).
+ */
+function emittedLiterals(
+  src: string,
+  file: string,
+  calls: Readonly<Record<string, { reason: number | null; subreason: number }>>,
+  latchType?: string,
+  seen?: Set<string>,
+): Emitted {
   const out: Emitted = { reasons: new Set(), subreasons: new Set() };
   const visit = (n: ts.Node): void => {
-    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && calls.includes(n.expression.text)) {
-      for (const r of literalLeaves(n.arguments[1])) out.reasons.add(r);
-      for (const r of literalLeaves(n.arguments[2])) out.subreasons.add(r);
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && Object.hasOwn(calls, n.expression.text)) {
+      const at = calls[n.expression.text];
+      seen?.add(n.expression.text);
+      if (at.reason !== null) for (const r of literalLeaves(n.arguments[at.reason])) out.reasons.add(r);
+      for (const r of literalLeaves(n.arguments[at.subreason])) out.subreasons.add(r);
+    } else if (latchType !== undefined && ts.isTypeAliasDeclaration(n) && n.name.text === latchType) {
+      const members = ts.isUnionTypeNode(n.type) ? n.type.types : [n.type];
+      for (const m of members) if (ts.isLiteralTypeNode(m) && ts.isStringLiteral(m.literal)) out.subreasons.add(m.literal.text);
     } else if (ts.isObjectLiteralExpression(n)) {
       for (const p of n.properties) {
         if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) continue;
@@ -132,10 +201,10 @@ function emittedLiterals(src: string, file: string, calls: readonly string[]): E
   return out;
 }
 
-const coreEmitted = (read: SourceReader): Emitted => {
+const coreEmitted = (read: SourceReader, seen?: Set<string>): Emitted => {
   const all: Emitted = { reasons: new Set(), subreasons: new Set() };
-  for (const { file, calls } of EMITTERS) {
-    const e = emittedLiterals(read(file) ?? "", file, calls);
+  for (const { file, calls, latchType } of EMITTERS) {
+    const e = emittedLiterals(read(file) ?? "", file, calls, latchType, seen);
     for (const r of e.reasons) all.reasons.add(r);
     for (const r of e.subreasons) all.subreasons.add(r);
   }
@@ -153,8 +222,14 @@ function uncovered(emitted: Emitted, rows: readonly ConformanceRow[]): string[] 
 }
 
 /** Named residual: `body-shape` (a carrier whose body() answers a non-body) cannot be a row, since every harness hands the
- * core bytes; intercept.test.ts "body() answers a non-body" pins it. */
+ * core bytes; the census test below runs that case directly through the core harness (testdesign F2). */
 const CORE_ONLY = ["subreason body-shape"];
+
+/** The core harness over the real interceptor, with every `body()` answering a non-body (the `body-shape` case). */
+const nonBodyCreate: CreateInterceptor = (deps, session, carrier) => {
+  const real = createInterceptor(deps, session, carrier);
+  return { decide: (req) => real.decide({ ...req, body: async () => ({ bytes: "not bytes", complete: true }) as unknown as InterceptedBody }) };
+};
 const tableUncovered = (emitted: Emitted, rows: readonly ConformanceRow[]): string[] => uncovered(emitted, rows).filter((u) => !CORE_ONLY.includes(u));
 
 /** What a harness declares, by table name. The carrier names come from `capabilities` (the adapter's own constant) last, so
@@ -229,7 +304,7 @@ describe("the table and its registry (Guard 9)", () => {
     const files = readdirSync(DIR).filter((n) => n.endsWith(".ts"));
     expect(files).toContain("cases.ts");
     for (const f of files) {
-      expect(MARKER.test(readFileSync(path.join(DIR, f), "utf8")), f).toBe(false);
+      expect(hasMarker(readFileSync(path.join(DIR, f), "utf8"), f), f).toBe(false);
       if (f.startsWith("harness-")) expect(reachesTable(`${REL_DIR}/${f}`, diskReader), f).toBe(false);
     }
     // Instrument control: the runner itself does reach the table.
@@ -246,8 +321,24 @@ describe("the table and its registry (Guard 9)", () => {
     `describe.${only}(\`x\`, () => {});`,
     `it["${only}"](\`row\`, () => {});`,
     `it . ${todo} (\`row\`);`,
+    // The options-object form (vitest TestOptions), on the AST (testdesign F1, pattern P2-1).
+    `it(\`row\`, { ${skip}: row.id === "1" }, async () => {});`,
+    `it("executed ids equal applicable ids", { ${fails}: true }, () => {});`,
+    `describe("x", { "${only}": true }, () => {});`,
+    `test("x", { ["${todo}"]: true });`,
+    `suite("x", { ${skipIf}: true }, () => {});`,
+    `it.each([1])("x", { ${runIf}: false }, () => {});`,
+    `const ${skip} = true; it("x", { ${skip} }, () => {});`,
+    `it("x", { ...opts }, () => {});`,
   ])("the marker scan sees %s", (line) => {
-    expect(MARKER.test(line)).toBe(true);
+    expect(hasMarker(line, "planted.ts")).toBe(true);
+  });
+
+  it("the options-object scan passes a timeout, a non-test call and a marker word as a value (instrument control)", () => {
+    expect(hasMarker('it("x", { timeout: 60_000 }, () => {});', "planted.ts")).toBe(false);
+    expect(hasMarker('it("x", () => {}, 60_000);', "planted.ts")).toBe(false);
+    expect(hasMarker(`const o = { ${skip}: 1 }; run({ ${only}: true });`, "planted.ts")).toBe(false);
+    expect(hasMarker(`it("x", { label: "${skip}" }, () => {});`, "planted.ts")).toBe(false);
   });
 
   it.each([
@@ -258,6 +349,12 @@ describe("the table and its registry (Guard 9)", () => {
     'const m = await import("./cases");',
     'const m = require("./cases");',
     'import { CASES } from "@/test/credential-broker/conformance/cases";',
+    // The test framework's own loaders and the bundler's glob (pattern P2-1).
+    'import { vi } from "vitest"; export const t = () => vi.importActual<{ CASES: unknown }>("./cases");',
+    'import { vi } from "vitest"; export const t = () => vi.importMock("./cases");',
+    'export const t = import.meta.glob("./cases.ts");',
+    'export const t = import.meta.glob(["./world.ts", "./cases.ts"], { eager: true });',
+    'export const t = import.meta.glob("./*.ts");',
   ])("a harness that reaches the table reds: %s", (line) => {
     const file = `${REL_DIR}/harness-core.ts`;
     expect(reachesTable(file, overlay({ [file]: `${line}\n${diskReader(file)}` }))).toBe(true);
@@ -270,13 +367,20 @@ describe("the table and its registry (Guard 9)", () => {
     expect(reachesTable(file, read)).toBe(true);
   });
 
-  it("the reason census: every reason / subreason literal intercept.ts and classify.ts can emit is expected by some row", () => {
-    const emitted = coreEmitted(diskReader);
-    // Anti-vacuity: the scan found the emitters (one per family it must see).
+  it("the reason census: every reason / subreason literal intercept.ts and classify.ts can emit is expected by some row", async () => {
+    const seen = new Set<string>();
+    const emitted = coreEmitted(diskReader, seen);
+    // Anti-vacuity: the scan found the emitters (one per family it must see), and every emitter name is still called.
+    expect([...seen].sort()).toEqual([...Object.keys(INTERCEPT_CALLS), "deny"].sort());
     for (const r of ["session-restart-required", "flag-off", "graphql-refused", "unclassified", "no-approval"]) expect(emitted.reasons, r).toContain(r);
-    for (const r of ["placeholder-position", "framing", "encoding", "host-spelling", "request-target"]) expect(emitted.subreasons, r).toContain(r);
+    for (const r of ["placeholder-position", "framing", "encoding", "host-spelling", "request-target", "web-off"]) expect(emitted.subreasons, r).toContain(r);
     expect(uncovered(emitted, CASES)).toEqual(CORE_ONLY);
-    expect(diskReader("test/credential-broker/intercept.test.ts") ?? "").toMatch(/\[\s*"body\(\) answers a non-body",[^\n]*"body-shape"\s*\]/);
+    // The CORE_ONLY residual, run (testdesign F2): row 1's request through the core harness, every body() a non-body.
+    const row1 = CASES.find((r) => r.id === "1") as ConformanceRow;
+    const [observed] = await coreHarness(nonBodyCreate, "non-body").run(inputOf(row1));
+    expect(observed).toMatchObject({ outcome: "deny", reason: "internal", subreason: "body-shape", upstreamCalled: false, credentialAttached: false });
+    expect(observed.audits).toEqual(["refused:intercept:internal/body-shape"]);
+    expect(CORE_ONLY).toEqual([`subreason ${observed.subreason}`]);
   });
 
   it("the reason census reds when a row family goes (rows 39a-39l hold placeholder-position alone)", () => {
@@ -287,6 +391,45 @@ describe("the table and its registry (Guard 9)", () => {
     const file = "server/credential-broker/classify.ts";
     const grown = overlay({ [file]: `${diskReader(file)}\nexport const zz = (c: AuditClass) => deny(c, "invalid-action", "zz-new-subreason");\n` });
     expect(tableUncovered(coreEmitted(grown), CASES)).toEqual(["subreason zz-new-subreason"]);
+  });
+
+  // Pattern P3-6: a `passOn(` literal, a `latched(` literal and a new `Latch` member are emissions the census must see.
+  // Parse only: the census reads call names on the AST, so a planted call need not sit inside createInterceptor's closure.
+  it.each([
+    ['export const zz = (st: never) => passOn(st, "internal", "zz-passon-subreason");', ["subreason zz-passon-subreason"]],
+    ['export const zz = (st: never) => passOn(st, "zz-passon-reason" as never);', ["reason zz-passon-reason"]],
+    ['export const zz = (st: never) => latched(st, "zz-latched" as never);', ["subreason zz-latched"]],
+  ])("the reason census reds on a new emission in intercept.ts: %s", (line, want) => {
+    const file = "server/credential-broker/intercept.ts";
+    const grown = overlay({ [file]: `${diskReader(file)}\n${line}\n` });
+    expect(tableUncovered(coreEmitted(grown), CASES)).toEqual(want);
+  });
+
+  it("the reason census reds on a new Latch member", () => {
+    const file = "server/credential-broker/intercept.ts";
+    const src = diskReader(file) ?? "";
+    const m = /type Latch = ([^;]+);/.exec(src);
+    expect(m).not.toBeNull();
+    const grown = overlay({ [file]: src.replace(m![0], `type Latch = ${m![1]} | "zz-latch";`) });
+    expect(tableUncovered(coreEmitted(grown), CASES)).toEqual(["subreason zz-latch"]);
+  });
+
+  // Pattern P3-5: vend-create.ts's subreasons reach the verdict through `refuse(st, out.reason, out.subreason)`, so each
+  // literal it can answer must survive the audit validator. Derived from the source, not a hand list.
+  const VEND_CREATE = "server/credential-broker/vend-create.ts";
+  const createSubreasons = (read: SourceReader): string[] => [...emittedLiterals(read(VEND_CREATE) ?? "", VEND_CREATE, {}).subreasons].sort();
+  it("every subreason literal vend-create.ts can answer survives the audit validator (derived from the source)", () => {
+    const subs = createSubreasons(diskReader);
+    // Anti-vacuity: the scan reads the create's object literals (CTO R4's create-mismatch, the binding's requester check).
+    for (const s of ["create-mismatch", "requester-mismatch", "key-unavailable", "bad_payload"]) expect(subs, s).toContain(s);
+    for (const s of subs) expect(safeVendFields({ subreason: s }), s).toEqual({ subreason: s });
+  });
+  it("a renamed vend-create subreason reds (it would collapse to `unknown` on the audit line)", () => {
+    const src = diskReader(VEND_CREATE) ?? "";
+    expect(src.split('subreason: "requester-mismatch"')).toHaveLength(2);
+    const renamed = overlay({ [VEND_CREATE]: src.replace('subreason: "requester-mismatch"', 'subreason: "requester-other-user"') });
+    const lost = createSubreasons(renamed).filter((s) => JSON.stringify(safeVendFields({ subreason: s })) !== JSON.stringify({ subreason: s }));
+    expect(lost).toEqual(["requester-other-user"]);
   });
 
   it("every harness declares every test-side name and only those, as booleans; each name tags some row (rows 1-7 never: see above)", () => {

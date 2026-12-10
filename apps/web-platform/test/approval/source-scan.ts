@@ -8,11 +8,13 @@
  *     a role-classified census of module edges, call sites and frame literals built on the TypeScript parser
  *     (`ts.createSourceFile`, parse only, no program), so comments, strings, templates, JSX text and regexes are whatever the
  *     real grammar says they are.
- *   - `moduleEdges`, `resolveModuleFile`, `importClosure`, `stringLiterals`, `codeTree` (#11637 PR-3b1 guards: transport-boundary,
- *     dark-boundary, inject-host-census, the conformance runner): every module edge of a file in every form, an in-repo
- *     import closure over runtime (and optionally type) edges, every cooked string literal, and the code files of a tree.
+ *   - `moduleEdges`, `resolveModuleFile`, `importClosure`, `stringLiterals`, `codeTree`, `diskReader`, `overlay`,
+ *     `PRODUCTION_TREES` / `PRODUCTION_FILES` (#11637 PR-3b1 guards: transport-boundary, dark-boundary, inject-host-census, the
+ *     conformance runner): every module edge of a file in every form, an in-repo import closure over runtime (and optionally
+ *     type) edges, every cooked string literal, the code files of a tree, the one file reader those guards share (with a
+ *     planted-file overlay), and the one production population they walk.
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import ts from "typescript";
@@ -433,13 +435,29 @@ export function frameLiterals(src: string, file: string, typeText: string): numb
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface ModuleEdge {
-  /** The literal specifier, or null for a dynamic `import()` / `require()` whose argument is not a literal. */
+  /** The literal specifier, or null for a dynamic `import()` / `require()` / `vi.importActual()` whose argument is not a literal. */
   spec: string | null;
   /** False only for an edge the compiler erases: `import type ...`, `export type ... from`, `import type x = require`, `import("x").T`. */
   runtime: boolean;
+  /** True for an `import.meta.glob` pattern: `spec` is a glob, not a specifier (`importClosure` reports one it cannot expand). */
+  glob?: true;
 }
 
-/** Every module edge of a file, in every form (static, type-only, re-export, `import x = require`, dynamic, `require`, `import("x").T`). */
+/** The test framework's own runtime loaders (`vi.importActual("x")`, `vi.importMock("x")`): a module edge like `import()`. */
+const VITEST_LOADERS = new Set(["importActual", "importMock"]);
+
+/** Whether `e` is `import.meta.glob` (or `import.meta.globEager`). */
+const isImportMetaGlob = (e: ts.Expression): boolean =>
+  ts.isPropertyAccessExpression(e) &&
+  /^glob(?:Eager)?$/.test(e.name.text) &&
+  ts.isMetaProperty(e.expression) &&
+  e.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+  e.expression.name.text === "meta";
+
+/**
+ * Every module edge of a file, in every form (static, type-only, re-export, `import x = require`, dynamic, `require`,
+ * `import("x").T`, `vi.importActual` / `vi.importMock`, and each `import.meta.glob` pattern, a string or an array of them).
+ */
 export function moduleEdges(src: string, file: string): ModuleEdge[] {
   const sf = parseSource(src, file);
   const out: ModuleEdge[] = [];
@@ -454,7 +472,13 @@ export function moduleEdges(src: string, file: string): ModuleEdge[] {
     } else if (ts.isCallExpression(node)) {
       const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       const req = ts.isIdentifier(node.expression) && node.expression.text === "require";
-      if (dynamic || req) out.push({ spec: stringValue(node.arguments[0]), runtime: true });
+      const loader = ts.isPropertyAccessExpression(node.expression) && VITEST_LOADERS.has(node.expression.name.text);
+      if (dynamic || req || loader) out.push({ spec: stringValue(node.arguments[0]), runtime: true });
+      else if (isImportMetaGlob(node.expression)) {
+        const arg = node.arguments[0];
+        const patterns = arg !== undefined && ts.isArrayLiteralExpression(arg) ? [...arg.elements] : [arg];
+        for (const p of patterns) out.push({ spec: stringValue(p), runtime: true, glob: true });
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -464,6 +488,24 @@ export function moduleEdges(src: string, file: string): ModuleEdge[] {
 
 /** A path (relative to apps/web-platform) -> its source, or undefined when there is no such file. */
 export type SourceReader = (file: string) => string | undefined;
+
+/** apps/web-platform, the root every `SourceReader` path is relative to. */
+export const APP_ROOT = join(__dirname, "..", "..");
+
+/** The one disk reader of the PR-3b1 guards: a file under apps/web-platform -> its text, or undefined (no such file). */
+export const diskReader: SourceReader = (file) => {
+  const p = join(APP_ROOT, file);
+  return existsSync(p) && statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
+};
+
+/** `diskReader` with synthesized files planted over the tree (a must-red row's mutation, never a write to disk). */
+export const overlay =
+  (planted: Record<string, string>): SourceReader =>
+  (file) =>
+    Object.hasOwn(planted, file) ? planted[file] : diskReader(file);
+
+/** A glob's literal directory part, before its first wildcard (`./a/*.ts` -> `./a/`). */
+export const globPrefix = (glob: string): string => glob.slice(0, glob.search(/[*?[{!]|$/)).replace(/[^/]*$/, "");
 
 const MODULE_SUFFIXES = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
 
@@ -497,8 +539,10 @@ export interface ImportClosure {
 
 /**
  * The in-repo import closure of `entries`, following runtime edges and, when `types` is true, type-only edges too. Packages
- * are not followed. `stopAt(file)` true records the edge into `file` but does not descend into it (a sanctioned seam).
+ * are not followed. `stopAt(file)` true records the edge into `file` but does not descend into it (a sanctioned seam). A
+ * glob with a wildcard is not expanded: it is reported in `unresolved` (fail closed); a glob without one is a path.
  */
+// SOLEUR-DEBT: second import walker; see #13887
 export function importClosure(entries: readonly string[], read: SourceReader, opts: { types: boolean; stopAt?: (file: string) => boolean }): ImportClosure {
   const seen = new Set<string>();
   const edges: Array<[string, string]> = [];
@@ -520,6 +564,10 @@ export function importClosure(entries: readonly string[], read: SourceReader, op
         unresolved.push(`${file}: computed import specifier`);
         continue;
       }
+      if (e.glob && /[*?[{!]/.test(e.spec)) {
+        unresolved.push(`${file}: glob ${e.spec}`);
+        continue;
+      }
       const target = resolveModuleFile(file, e.spec, read);
       if (target === null) continue;
       if (target === undefined) {
@@ -534,6 +582,21 @@ export function importClosure(entries: readonly string[], read: SourceReader, op
 }
 
 const CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/**
+ * The production population every PR-3b1 boundary guard walks (dark-boundary, the inject-host census, Guard 8 scan 3): the
+ * code trees that ship (infra/ ships into the image; scripts/ runs against prod) and the root files Next bundles or loads.
+ * One constant, so no guard's population can drift from another's.
+ */
+export const PRODUCTION_TREES: readonly string[] = Object.freeze(["server", "lib", "app", "components", "hooks", "scripts", "infra"]);
+export const PRODUCTION_FILES: readonly string[] = Object.freeze([
+  "middleware.ts",
+  "instrumentation.ts",
+  "next.config.ts",
+  "sentry.server.config.ts",
+  "sentry.edge.config.ts",
+  "sentry.client.config.ts",
+]);
 
 /** Every code file under `root/dir` (node_modules and dot-directories skipped), as paths relative to `root`. */
 export function codeTree(root: string, dir: string): string[] {

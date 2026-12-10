@@ -93,9 +93,7 @@ function chomp(bytes: Uint8Array): string {
 }
 
 const PRINTABLE = /^[\x21-\x7e]+$/;
-const OID_ANY = COMMIT_SHA_RE;
 const OID_LEN: Record<ObjectFormat, number> = { sha1: 40, sha256: 64 };
-const isZero = isZeroCommitSha;
 
 function objectFormatOf(capabilities: readonly string[]): ObjectFormat | null {
   const formats = capabilities.filter((c) => c.startsWith("object-format="));
@@ -123,7 +121,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
     if (/^push-cert(?:\0|$)/.test(line)) return fail("push-cert");
     if (raw.length === 0 && line.startsWith("shallow ")) {
       const oid = line.slice("shallow ".length);
-      if (!OID_ANY.test(oid)) return fail("command");
+      if (!COMMIT_SHA_RE.test(oid)) return fail("command");
       shallow.push(oid);
       continue;
     }
@@ -139,7 +137,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
     const parts = line.split(" ");
     if (parts.length !== 3) return fail("command");
     const [old, neu, ref] = parts;
-    if (!OID_ANY.test(old) || !OID_ANY.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref)) return fail("command");
+    if (!COMMIT_SHA_RE.test(old) || !COMMIT_SHA_RE.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref)) return fail("command");
     raw.push({ old, new: neu, ref });
   }
 
@@ -169,7 +167,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
   }
 
   const rest = body.subarray(off);
-  const needsPack = raw.some((u) => !isZero(u.new));
+  const needsPack = raw.some((u) => !isZeroCommitSha(u.new));
   let pack: Uint8Array | null = null;
   if (needsPack) {
     if (rest.length === 0) return fail("pack-missing");

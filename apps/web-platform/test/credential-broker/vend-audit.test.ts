@@ -145,6 +145,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "body-shape", "pending-no-id", "create-outcome", "exception",
     // Review of #13848 (CTO R4, R6): the create's conflict answered an approved row the lookup missed; a stand-in that is not ASCII.
     "hash-divergence", "stand-in",
+    // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart.
+    "too-many-updates", "push-option", "receive-pack",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {
@@ -157,7 +159,7 @@ describe("the PR-3b1 widening of the closed sets", () => {
     expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "invalid-action", subreason } });
   });
 
-  it("the vend create's bare bad_payload (CTO F54: the create answered a row for another action) is kept, not `unknown` (review #13848 obs P2-3)", () => {
+  it("the vend create's bare bad_payload (a create payload that did not parse; a row for another action is create-mismatch, CTO R4) is kept, not `unknown` (review #13848 obs P2-3)", () => {
     expect(safeVendFields({ subreason: "bad_payload" })).toEqual({ subreason: "bad_payload" });
     reportVendRefusal({ reason: "approval-unavailable", subreason: "bad_payload" });
     expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "approval-unavailable", subreason: "bad_payload" } });

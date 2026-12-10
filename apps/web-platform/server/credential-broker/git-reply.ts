@@ -1,24 +1,30 @@
 /**
- * The git-protocol replies of the two git POST legs on github.com (#11637 PR-3b1; review of #13848, CTO R1). git drops the
- * body of an error status on a POST, so a 403 text refusal there reaches the agent as a bare `RPC failed; HTTP 403`. These
- * replies are a 200 that git reads as the protocol answer and shows the agent the text:
+ * The git-protocol replies of the two git POST legs on github.com (#11637 PR-3b1; review of #13848, CTO R1 as amended by T2
+ * and T4). git drops the body of an error status on a POST, so a 403 text refusal there reaches the agent as a bare
+ * `RPC failed; HTTP 403`. These replies are a 200 that git reads as the protocol answer:
  *
- * - receive-pack: `application/x-git-receive-pack-result`, the text on side-band 2, then on side-band 1 the report-status
- *   stream `unpack ok` and one `ng <ref> <reason>` per parsed ref update (git prints `remote: <text>` and
- *   `! [remote rejected] <ref> (<reason>)`). When the updates or capabilities were not parsed, or there is no ref update (and
- *   so no capability list), or a ref name is not one to echo, or the push asked for side-band but not report-status: the text
- *   on side-band 3 (git prints `remote: <text>`, then dies).
- *   When the capabilities were parsed and lack side-band: null, and the caller keeps the 403 text reply.
+ * - receive-pack: `application/x-git-receive-pack-result`.
+ *   - Side-band and report-status: the text on side-band 2, then on side-band 1 the report-status stream `unpack ok` and one
+ *     `ng <ref> <reason>` per parsed ref update (git prints `remote: <text>` and `! [remote rejected] <ref> (<reason>)`).
+ *   - Report-status without side-band: a plain report-status reply, no band byte. The deck text is not shown, only the short
+ *     `ng` reason (T2, measured: git prints `! [remote rejected] <ref> (<reason>)`).
+ *   - Side-band without report-status, or neither capability: null, so the caller's 403 text. Any 200 reply there makes git
+ *     assume success and advance the tracking ref, which was measured (T2).
+ *   - More than `VEND_PUSH_MAX_UPDATES` refs, or a ref name that is not one to echo: with side-band, the text alone on
+ *     side-band 3 (git prints `remote: <text>`, then dies); without side-band, null (T4).
+ *   - Not parsed, or no ref update (and so no capability list): side-band 3, assuming git's defaults. Real git always asks
+ *     for report-status, and the flag-off-mid-session real-git run left `origin/main` unchanged.
  * - upload-pack: `application/x-git-upload-pack-result`, one pkt-line `ERR <text>` (git prints `fatal: remote error: <text>`).
  *
  * pkt-line lengths count bytes; side-band frames are split at the packet size the push asked for (`side-band-64k`: 65520,
- * `side-band`: 1000); the `ng` reason is one short printable-ASCII line; only ref names in the shape the receive-pack parser
+ * `side-band`: 1000); the text is one line with no control character (security FR-S5); the `ng` reason is one short
+ * printable-ASCII line, derived from the reason alone (simplicity S6); only ref names in the shape the receive-pack parser
  * validated are echoed (any other and nothing is echoed); receive-pack never carries a bare `ERR` (git: "bad band #69").
  *
  * A leaf of the core: pure, no I/O, no transport type. The verdict's outcome, reason, subreason, approval id, audit lines and
  * hash do not depend on it: only the reply's bytes do.
  */
-import { VEND_REF_MAX_BYTES } from "@/server/approval/canonical";
+import { VEND_PUSH_MAX_UPDATES, VEND_REF_MAX_BYTES } from "@/server/approval/canonical";
 
 import type { BrokerReply } from "./intercept-contract";
 import type { VendReason } from "./vend-audit-keys";
@@ -80,9 +86,16 @@ function concat(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
+/**
+ * Every C0 and C1 control, DEL and the Unicode line and paragraph separators (security FR-S5): git and a terminal would
+ * read each as a line break or an escape, so one text could show as a second `remote:` line.
+ */
+// eslint-disable-next-line no-control-regex
+const LINE_BREAKING = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
 /** The text as one line of UTF-8 bytes, cut to `MAX_TEXT_BYTES`. */
 function textLine(text: string): Uint8Array {
-  const bytes = UTF8.encode(`${text.replace(/[\r\n]+/g, " ")}\n`);
+  const bytes = UTF8.encode(`${text.replace(LINE_BREAKING, " ")}\n`);
   return bytes.length <= MAX_TEXT_BYTES ? bytes : concat([bytes.subarray(0, MAX_TEXT_BYTES), UTF8.encode("\n")]);
 }
 
@@ -94,28 +107,33 @@ function isEchoableRef(ref: string): boolean {
 }
 
 /** The short reason git shows after each rejected ref: printable ASCII, one line, at most 80 characters. */
-export function gitRefReason(outcome: "deny" | "pending", reason: VendReason): string {
-  const why = outcome === "pending" ? PENDING_REASON : `refused by Soleur: ${reason}`;
+export function gitRefReason(reason: VendReason): string {
+  const why = reason === "pending" || reason === "no-approval" ? PENDING_REASON : `refused by Soleur: ${reason}`;
   return why.replace(/[^\x20-\x7e]/g, "?").slice(0, 80);
 }
 
 const reply = (contentType: GitReply["contentType"], parts: readonly Uint8Array[]): GitReply => ({ status: STATUS, contentType, body: concat(parts) });
 
 /**
- * The receive-pack refusal or pending reply. `push`: the parsed request, or null when it was not parsed (git's defaults are
- * assumed then: side-band-64k, and side-band 3). Null when the parsed capabilities lack side-band (the caller's 403 text).
+ * The receive-pack refusal or pending reply for `reason`. `push`: the parsed request, or null when it was not parsed (git's
+ * defaults are assumed then: side-band-64k, and side-band 3). Null when the caller keeps the 403 text (see the header).
  */
-export function receivePackReply(text: string, refReason: string, push: PushReplyShape | null): GitReply | null {
+export function receivePackReply(text: string, reason: VendReason, push: PushReplyShape | null): GitReply | null {
   const fatal = (packetMax: number) => reply(GIT_RECEIVE_PACK_RESULT, [...bandFrames(3, textLine(text), packetMax), FLUSH]);
   // Not parsed, or no ref update (so no capability list either: it rides on the first update): git's defaults.
   if (push === null || push.refs.length === 0) return fatal(PKT_MAX);
   const caps = new Set(push.capabilities);
   const packetMax = caps.has("side-band-64k") ? PKT_MAX : caps.has("side-band") ? SIDE_BAND_MAX : 0;
-  if (packetMax === 0) return null;
-  const report = caps.has("report-status") || caps.has("report-status-v2");
-  if (!report || !push.refs.every(isEchoableRef)) return fatal(packetMax);
-  const why = refReason.replace(/[^\x20-\x7e]/g, "?").slice(0, 80);
+  // T2: without report-status, any 200 (band 3 included) advances the agent's tracking ref; the 403 does not.
+  if (!(caps.has("report-status") || caps.has("report-status-v2"))) return null;
+  // T4: past the update bound, one message, never one `ng` line per ref.
+  const echo = push.refs.length <= VEND_PUSH_MAX_UPDATES && push.refs.every(isEchoableRef);
+  if (packetMax === 0 && !echo) return null;
+  if (!echo) return fatal(packetMax);
+  const why = gitRefReason(reason);
   const status = concat([pktLine(UTF8.encode("unpack ok\n")), ...push.refs.map((ref) => pktLine(UTF8.encode(`ng ${ref} ${why}\n`))), FLUSH]);
+  // T2: report-status without side-band: the plain stream, no band byte.
+  if (packetMax === 0) return reply(GIT_RECEIVE_PACK_RESULT, [status]);
   return reply(GIT_RECEIVE_PACK_RESULT, [...bandFrames(2, textLine(text), packetMax), ...bandFrames(1, status, packetMax), FLUSH]);
 }
 

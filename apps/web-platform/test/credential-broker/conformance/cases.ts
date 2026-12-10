@@ -227,8 +227,10 @@ const JSON_HOSTS = new Set([API, UPLOADS]);
  * The git leg of a refusal on github.com (CTO R1): the receive-pack POST, with the ref names the core parsed (null: not parsed,
  * or none), or the upload-pack POST. Its reply is asserted as the lines git shows (`../git-client-decode.ts`).
  */
-type GitShape = { leg: "receive-pack"; refs: readonly string[] | null } | { leg: "upload-pack" };
+type GitShape = { leg: "receive-pack"; refs: readonly string[] | null; plainReport?: true } | { leg: "upload-pack" };
 const PUSH_GIT: GitShape = { leg: "receive-pack", refs: [PUSH_REF] };
+/** CTO T2: a push asking report-status without side-band. */
+const PUSH_PLAIN_REPORT: GitShape = { leg: "receive-pack", refs: [PUSH_REF], plainReport: true };
 const PUSH_UNPARSED: GitShape = { leg: "receive-pack", refs: null };
 const UPLOAD_GIT: GitShape = { leg: "upload-pack" };
 const HUNG_UP = "fatal: the remote end hung up unexpectedly";
@@ -239,15 +241,19 @@ const refReason = (reason: VendReason): string =>
 /**
  * The core's reply (AC-B10a): JSON `{message, reason, approval_id?}` for gh on the API hosts, text/plain for git's GET legs and
  * archives; on the two git POST legs, a 200 git-protocol reply, asserted as what git shows (CTO R1): the text as `remote:`
- * (side-band 2) and one `! [remote rejected]` line per parsed ref, or the text on side-band 3 when nothing was parsed; and
- * `fatal: remote error: <text>` for upload-pack.
+ * (side-band 2) and one `! [remote rejected]` line per parsed ref, or the text on side-band 3 when nothing was parsed or the
+ * refs are past the update bound (CTO T4); only the `! [remote rejected]` lines for a push asking report-status without
+ * side-band (CTO T2); and `fatal: remote error: <text>` for upload-pack. A push asking side-band without report-status gets
+ * the 403 text (no `git`).
  */
 function reply(host: string | null, reason: VendReason, ctx: VendAgentTextContext = {}, approval?: string, git?: GitShape): ObservedReply {
   const message = vendAgentText(reason, ctx);
   if (git?.leg === "upload-pack") return { status: 200, contentType: GIT_UPLOAD_PACK_RESULT, shows: [`fatal: remote error: ${message}`] };
   if (git?.leg === "receive-pack") {
     const refs = git.refs ?? [];
-    const shows = refs.length === 0 ? [`remote: ${message}`, HUNG_UP] : [`remote: ${message}`, ...refs.map((r) => `! [remote rejected] ${r} (${refReason(reason)})`)];
+    const rejected = refs.map((r) => `! [remote rejected] ${r} (${refReason(reason)})`);
+    // CTO T2: report-status without side-band is the plain report-status stream: the `ng` lines alone, no text.
+    const shows = refs.length === 0 ? [`remote: ${message}`, HUNG_UP] : git.plainReport ? rejected : [`remote: ${message}`, ...rejected];
     return { status: 200, contentType: GIT_RECEIVE_PACK_RESULT, shows };
   }
   if (host !== null && JSON_HOSTS.has(host)) {
@@ -380,11 +386,13 @@ const ROWS: ConformanceRow[] = [
     readInject({ class: "push-discovery" }),
   ]),
   row("9a", "receive-pack POST with body 0000", [], one(pushReq(latin1("0000"))), [readInject({ class: "push-discovery", upstreamBodySha256: sha256Hex("0000") })]),
-  row("9b", "receive-pack POST with 0000 plus one byte", [], one(pushReq(latin1("0000P"))), [deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
+  row("9b", "receive-pack POST with 0000 plus one byte", [], one(pushReq(latin1("0000P"))), [deny("invalid-action", "receive-pack", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
   row("9c", "receive-pack POST with a well-formed one-update pack", [], one(pushReq(pushBody())), [createdPending(1, pushAction(), { host: GH, kind: "git-push", git: PUSH_GIT })]),
   // [Review of #13848, perf P1] Over canonical.ts's 100-update bound: refused in classification, before any walk or approval read.
+  // [Fix round 2, CTO T4] Past the bound the git reply is one side-band 3 message, never 101 `ng` lines.
   row("9d", "receive-pack POST with 101 ref updates", [], one(pushReq(OVER_UPDATES_PUSH)), [
-    deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: { leg: "receive-pack", refs: Array.from({ length: 101 }, (_, i) => `refs/heads/b${i}`) } }),
+    // [Fix round 2, obs N2, CPO P6] Its own subreason, and the agent text that says to push at most 100 refs.
+    deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
   ]),
   // [Review of #13848, testdesign P2] Every ref is hashed: an approval for `feature` alone never releases a push of `feature` and `main`.
   row("9e", "a two-ref push with only the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }] }), [
@@ -532,6 +540,8 @@ const ROWS: ConformanceRow[] = [
   row("21", "invalid binding", [], one(apiRead(), { binding: "invalid" }), [deny("binding-invalid", null, { rpc: GATE })]),
   // [CTO R6] The stand-in is matched on bytes, which is exact only for printable ASCII: any other stand-in refuses, unread.
   row("21b", "a session whose credential stand-in is not printable ASCII", [], one(apiRead(), { standIn: "non-ascii" }), [deny("internal", "stand-in", { bodyRead: 0 })]),
+  // [Fix round 2, security FR-S3] A stand-in that is no string refuses the same way: it never switches the scan off.
+  row("21c", "a session whose credential stand-in is not a string", [], one(apiRead(), { standIn: "non-string" }), [deny("internal", "stand-in", { bodyRead: 0 })]),
 
   // --- Push options (F100) ---------------------------------------------------------------------------------------------------
   ...(
@@ -543,7 +553,7 @@ const ROWS: ConformanceRow[] = [
     ] as const
   ).map(([id, opt]) =>
     row(id, `push carrying the push option ${opt} (F100)`, [], one(pushReq(pushBody({ options: ["ci.skip", opt] }))), [
-      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
+      deny("invalid-action", "push-option", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
     ]),
   ),
   row("22e", "the same push without a fast_forward option: other options hashed as sent", [], one(pushReq(pushBody({ options: ["ci.skip"] }))), [
@@ -557,12 +567,12 @@ const ROWS: ConformanceRow[] = [
     ] as const
   ).map(([id, opt]) =>
     row(id, `push carrying the near-miss push option ${opt} (F100)`, [], one(pushReq(pushBody({ options: ["ci.skip", opt] }))), [
-      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
+      deny("invalid-action", "push-option", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
     ]),
   ),
   // [Review of #13848, pattern F-p9] The parser's push-option shape is canonical.ts's: printable means no space.
   row("22h", "push carrying a push option with a space", [], one(pushReq(pushBody({ options: ["note with space"] }))), [
-    deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
+    deny("invalid-action", "receive-pack", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
   ]),
 
   row("23", "inject read carrying Idempotency-Key", [], one(apiRead({ headers: [["Idempotency-Key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
@@ -674,6 +684,20 @@ const ROWS: ConformanceRow[] = [
     }),
   ]),
   row("32c", "createVend refuses denied-recently", [], one(restWrite(), { rows: [{ status: "rejected", action: restAction(), decidedAgoMs: 10 * 60_000 }] }), [
+    deny("denied-recently", null, {
+      ctx: { liftsAt: "10:50 UTC" },
+      rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+      audits: [auditOf("decision", "no-approval"), auditOf("intercept", "denied-recently")],
+      actionHash: actionHashOf(restAction()),
+    }),
+  ]),
+
+  // [Fix round 2, data P3-3] The world's create as migration 198 writes it: an expired pending row holds no cap slot, and a
+  // revoke's block runs from `revoked_at` (COALESCE(revoked_at, decided_at)), not from the approval's own decision.
+  row("32f", "expired pending rows hold no cap slot (mig 198: `expires_at > now()`)", [], one(restWrite(), { rows: [{ status: "pending", count: 5, expiresInMs: -60_000 }] }), [
+    createdPending(6, restAction()),
+  ]),
+  row("32g", "a revoke blocks for an hour from the revoke, not from the approval", [], one(restWrite(), { rows: [{ status: "rejected", action: restAction(), decidedAgoMs: 2 * 3_600_000, revokedAgoMs: 10 * 60_000 }] }), [
     deny("denied-recently", null, {
       ctx: { liftsAt: "10:50 UTC" },
       rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
@@ -926,6 +950,32 @@ const ROWS: ConformanceRow[] = [
       deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) }),
     ],
   ),
+  // [Review of #13848 fix round 2, CTO T6] The latch is re-checked on every outcome after decideVend: a session that latched
+  // while its lookup answered `pending` is told to restart, never "still waiting". Two lines, the 41a shape.
+  row(
+    "41f",
+    "latch race: a write held inside decideVend's list; another request latches; the list answers a pending row",
+    [],
+    {
+      world: { flag: [ON, ON, FLAG_OFF], rows: [{ status: "pending", action: restAction() }], deferDep: { listLive: "A-list" } },
+      steps: [
+        { do: "start", id: "A", req: restWrite() },
+        { do: "await-deferred", name: "A-list" },
+        { do: "send", req: apiRead() },
+        { do: "release-deferred", name: "A-list" },
+        { do: "finish", id: "A" },
+      ],
+    },
+    [
+      deny("session-restart-required", "flag-off", {
+        rpc: rpc({ flag: 2, web: 1, list: 1 }),
+        audits: [auditOf("decision", "pending"), auditOf("intercept", "session-restart-required", "flag-off")],
+        // The decision's pending line names the row it found; the latched refusal names none (nothing was spent).
+        auditApprovalIds: [approvalId(1)],
+      }),
+      deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) }),
+    ],
+  ),
 
   // --- Request-target forms --------------------------------------------------------------------------------------------------
   ...(
@@ -971,9 +1021,9 @@ const ROWS: ConformanceRow[] = [
       ["44f", "two Content-Encoding headers", pushReq(gzPlain, { headers: [GZIP_CE, GZIP_CE] }), ["duplicateHeaders"], "encoding"],
       ["44g", "deflate", pushReq(gzPlain, { headers: [enc("deflate")] }), [], "encoding"],
       ["44h", "br", pushReq(gzPlain, { headers: [enc("br")] }), [], "encoding"],
-      ["44i", "a push-cert section", pushReq(new Uint8Array(Buffer.concat([pkt("push-cert\0report-status\n"), pkt("certificate version 0.1\n"), FLUSH, PUSH_PACK]))), [], null],
-      ["44j", "uppercase pkt-line hex", pushReq(new Uint8Array(Buffer.concat([Buffer.from("00AA"), HEX_LETTER_PUSH.subarray(4)]))), [], null],
-      ["44k", "malformed pkt-line hex", pushReq(new Uint8Array(Buffer.concat([Buffer.from("zzzz"), Buffer.from(plain).subarray(4)]))), [], null],
+      ["44i", "a push-cert section", pushReq(new Uint8Array(Buffer.concat([pkt("push-cert\0report-status\n"), pkt("certificate version 0.1\n"), FLUSH, PUSH_PACK]))), [], "receive-pack"],
+      ["44j", "uppercase pkt-line hex", pushReq(new Uint8Array(Buffer.concat([Buffer.from("00AA"), HEX_LETTER_PUSH.subarray(4)]))), [], "receive-pack"],
+      ["44k", "malformed pkt-line hex", pushReq(new Uint8Array(Buffer.concat([Buffer.from("zzzz"), Buffer.from(plain).subarray(4)]))), [], "receive-pack"],
     ];
     return cases.map(([id, what, r, requires, sub]) =>
       row(id, `git-push parse differential: ${what}`, requires, one(r), [deny("invalid-action", sub, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
@@ -997,8 +1047,8 @@ const ROWS: ConformanceRow[] = [
     ] as const
   ).map(([id, what, r, reason, kind]) =>
     row(id, `negative discovery shape: ${what}`, [], one(r), [
-      // 45f is a receive-pack POST with no ref update: a git reply with nothing to echo (side-band 3).
-      deny(reason, null, { host: GH, kind: kind ?? "rest", rpc: GATE, ...(id === "45f" ? { git: PUSH_UNPARSED } : {}) }),
+      // 45f is a receive-pack POST with no ref update (`receive-pack`, obs N2): a git reply with nothing to echo (side-band 3).
+      deny(reason, id === "45f" ? "receive-pack" : null, { host: GH, kind: kind ?? "rest", rpc: GATE, ...(id === "45f" ? { git: PUSH_UNPARSED } : {}) }),
     ]),
   ),
 
@@ -1007,15 +1057,16 @@ const ROWS: ConformanceRow[] = [
     consumedInject(1, restAction(ROW46_FIRST), ROW46_FIRST),
   ]),
 
-  // --- The git reply's capabilities (CTO R1) ---------------------------------------------------------------------------------
-  // Side-band only when the push asked for it; `ng` lines only when it asked for report-status. Parsed without side-band: the
-  // 403 text reply (git drops it, but nothing else can carry the text). Side-band without report-status: side-band 3.
+  // --- The git reply's capabilities (CTO R1, as amended by T2) -----------------------------------------------------------------
+  // Side-band only when the push asked for it; `ng` lines only when it asked for report-status. Report-status without
+  // side-band: the plain report-status stream (the `ng` lines, no text). Side-band without report-status: the 403 text reply,
+  // because any 200 there makes git advance the agent's tracking ref (measured, T2).
   ...(
     [
-      ["47a", "report-status without side-band: the 403 text reply", ["report-status", "object-format=sha1", "agent=git/2.47.0"], undefined],
+      ["47a", "report-status without side-band: the plain report-status reply", ["report-status", "object-format=sha1", "agent=git/2.47.0"], PUSH_PLAIN_REPORT],
       ["47b", "side-band (1000-byte frames) and report-status", ["report-status", "side-band", "object-format=sha1", "agent=git/2.47.0"], PUSH_GIT],
       ["47c", "report-status-v2 and side-band-64k", ["report-status-v2", "side-band-64k", "object-format=sha1", "agent=git/2.47.0"], PUSH_GIT],
-      ["47d", "side-band-64k without report-status: side-band 3", ["side-band-64k", "object-format=sha1", "agent=git/2.47.0"], PUSH_UNPARSED],
+      ["47d", "side-band-64k without report-status: the 403 text reply", ["side-band-64k", "object-format=sha1", "agent=git/2.47.0"], undefined],
     ] as const
   ).map(([id, what, caps, git]) =>
     row(id, `a pending push asking ${what}`, [], one(pushReq(pushBody({ caps }))), [

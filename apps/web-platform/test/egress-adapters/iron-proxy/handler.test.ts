@@ -1,20 +1,24 @@
 // #11637 PR-3b1 (F67, F88, F98, F103; CTO R1, R8): a decoded TransformRequestRequest -> TransformRequestResponse, over a fake
-// interceptor (any object with `decide`), so nothing here depends on the real core's decisions. inject -> CONTINUE (a write
-// always with a modified_request carrying the body() bytes; a read only when a stripped header is present); deny and pending ->
-// REJECT with the core's reply, text or git-protocol bytes; a passthrough at the injector, a
-// rejected or throwing decide(), or an unknown outcome -> REJECT with the core's internal reply for `request.host` (F103: the
-// adapter renders no reply of its own).
+// interceptor (any object with `decide`), so nothing here depends on the real core's decisions. inject -> CONTINUE (a write,
+// or any inject with a non-empty body, always with a modified_request carrying the body() bytes, CTO T1; an empty-body read
+// only when a stripped header is present); deny and pending -> REJECT with the core's reply, text or git-protocol bytes; a
+// passthrough at the injector, a rejected or throwing decide(), or an unknown outcome -> REJECT with the core's internal reply
+// for the raw request's host, method and target (F103: the adapter renders no reply of its own; CTO T3: a git POST leg gets
+// the git-protocol reply).
 import { describe, expect, it, vi } from "vitest";
 
 import type { BrokerReply, BrokerVerdict, InjectClass, InterceptedRequest } from "@/server/credential-broker/intercept-contract";
 import { internalReply } from "@/server/credential-broker/intercept";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import * as handlerModule from "@/server/egress-adapters/iron-proxy/handler";
 import { handleTransformRequest, IRON_PROXY_CAPABILITIES } from "@/server/egress-adapters/iron-proxy/handler";
 import { TransformAction, type HttpRequest, type TransformRequestRequest } from "@/server/egress-adapters/iron-proxy/types";
 
+import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT, gitShows } from "../../credential-broker/git-client-decode";
+
 const BODY = new Uint8Array([0x7b, 0x7d]);
-/** The core's internal reply for the test message's host (F103). */
-const INTERNAL = internalReply("api.github.com");
+/** The core's internal reply for the test message's raw host, method and target (F103, CTO T3). */
+const INTERNAL = internalReply({ host: "api.github.com", method: "POST", requestTarget: "/repos/octo-org/widget/pulls" });
 
 function msg(headers: HttpRequest["headers"] = { Host: { values: ["api.github.com"] } }): TransformRequestRequest {
   return {
@@ -66,14 +70,48 @@ describe("handleTransformRequest", () => {
     expect(f.seen[0]).toMatchObject({ method: "POST", host: "api.github.com", connectTarget: "api.github.com:443", sni: "api.github.com", requestTarget: "/repos/octo-org/widget/pulls" });
   });
 
-  it("a read inject (read, push-discovery) with no stripped header present -> CONTINUE with no modified_request", async () => {
+  // CTO T1: a read with an EMPTY body (a GET, push discovery) and no stripped header leaves iron-proxy's original untouched.
+  it("a read inject (read, push-discovery) with an empty body and no stripped header present -> CONTINUE with no modified_request", async () => {
     for (const cls of ["read", "push-discovery"] as const) {
       for (const strip of [[], ["idempotency-key"]]) {
-        const res = await handleTransformRequest(fake(inject(strip, cls)), msg({ Host: { values: ["api.github.com"] }, Accept: { values: ["*/*"] } }));
-        expect(res).toEqual({ action: TransformAction.TRANSFORM_ACTION_CONTINUE });
-        expect("modified_request" in res).toBe(false);
+        for (const body of [undefined, new Uint8Array(0)]) {
+          const m = msg({ Host: { values: ["github.com"] }, Accept: { values: ["*/*"] } });
+          m.request = { ...m.request, method: "GET", url: "/octo-org/widget.git/info/refs?service=git-upload-pack", host: "github.com", body };
+          const res = await handleTransformRequest(fake(inject(strip, cls)), m);
+          expect(res).toEqual({ action: TransformAction.TRANSFORM_ACTION_CONTINUE });
+          expect("modified_request" in res).toBe(false);
+        }
       }
     }
+  });
+
+  // CTO T1 (R6's premise, "what is forwarded is what was scanned"): any inject whose body() bytes are non-empty carries
+  // modified_request, a read included. An approved upload-pack POST forwards exactly the bytes the core scanned.
+  it("a read inject with a non-empty body (an upload-pack POST) -> CONTINUE with modified_request carrying the body() bytes", async () => {
+    let returned: Uint8Array | null = null;
+    const f = {
+      decide: async (req: InterceptedRequest): Promise<BrokerVerdict> => {
+        returned = (await req.body()).bytes;
+        return inject(["idempotency-key"], "read");
+      },
+    };
+    const m = msg({ Host: { values: ["github.com"] }, "Content-Type": { values: ["application/x-git-upload-pack-request"] } });
+    m.request = { ...m.request, url: "/octo-org/widget.git/git-upload-pack", host: "github.com" };
+    let reads = 0;
+    const wants = new TextEncoder().encode("0032want 0123456789012345678901234567890123456789\n00000009done\n");
+    Object.defineProperty(m.request, "body", { enumerable: true, get: () => (reads++, wants.slice()) });
+    const res = await handleTransformRequest(f, m);
+    expect(res.action).toBe(TransformAction.TRANSFORM_ACTION_CONTINUE);
+    expect(res.modified_request).toEqual({
+      method: "POST",
+      url: "/octo-org/widget.git/git-upload-pack",
+      host: "github.com",
+      remote_addr: "10.0.0.2:41000",
+      headers: { Host: { values: ["github.com"] }, "Content-Type": { values: ["application/x-git-upload-pack-request"] } },
+      body: wants,
+    });
+    expect(res.modified_request?.body).toBe(returned);
+    expect(reads).toBe(1);
   });
 
   // CTO R8: F98 by construction. A write's approval covers the bytes body() returned, so those bytes are what iron-proxy forwards,
@@ -185,19 +223,58 @@ describe("handleTransformRequest", () => {
     for (const v of verdicts) expect((await handleTransformRequest(fake(v), msg())).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
   });
 
-  it("the internal reply is the core's internalReply(request.host), never the adapter's own (F103)", async () => {
+  it("the internal reply is the core's internalReply for the raw request, never the adapter's own (F103)", async () => {
     expect("INTERNAL_REPLY" in handlerModule).toBe(false);
     expect(INTERNAL).toMatchObject({ status: 403, contentType: "application/json" });
     const git = msg();
     git.request = { ...git.request, host: "github.com" };
     const res = await handleTransformRequest(fake({ outcome: "passthrough" }), git);
-    expect(res).toEqual(rejectOf(internalReply("github.com")));
-    expect(internalReply("github.com").contentType).toBe("text/plain");
+    const want = internalReply({ host: "github.com", method: "POST", requestTarget: "/repos/octo-org/widget/pulls" });
+    expect(res).toEqual(rejectOf(want));
+    expect(want.contentType).toBe("text/plain");
   });
 
-  it("a message with no request -> REJECT with internalReply(\"\") on both the unknown-outcome and the catch paths", async () => {
+  // CTO T3: a fault on a git POST leg must not bring back R1's bare 403 (git prints `RPC failed` and the agent never sees the
+  // text). The handler hands internalReply the raw wire method and target, so the core renders the git-protocol reply.
+  it.each([
+    ["receive-pack", "/octo-org/widget.git/git-receive-pack", GIT_RECEIVE_PACK_RESULT],
+    ["upload-pack", "/octo-org/widget.git/git-upload-pack", GIT_UPLOAD_PACK_RESULT],
+  ] as const)("a fault on the git %s POST leg -> REJECT 200 with the core's git-protocol internal reply", async (_leg, url, type) => {
+    const m = msg({ Host: { values: ["github.com"] } });
+    m.context = { sni: "github.com", tunnel: { target: "github.com:443" } };
+    m.request = { ...m.request, host: "github.com", url };
+    const first = vendAgentText("internal", {}).split("\n")[0];
+    for (const v of [fake(() => Promise.reject(new Error("boom"))), fake({ outcome: "passthrough" })]) {
+      const res = await handleTransformRequest(v, m);
+      expect(res).toEqual(rejectOf(internalReply({ host: "github.com", method: "POST", requestTarget: url })));
+      expect(res.response?.status_code).toBe(200);
+      expect(res.response?.headers).toEqual({ "content-type": { values: [type] } });
+      const shown = gitShows(type, res.response?.body ?? new Uint8Array(0));
+      expect(shown.some((l) => l.includes(first)), shown.join("\n")).toBe(true);
+    }
+  });
+
+  it("a fault on github.com's GET info/refs leg stays the 403 text reply (not a git POST leg)", async () => {
+    const m = msg({ Host: { values: ["github.com"] } });
+    m.request = { ...m.request, method: "GET", host: "github.com", url: "/octo-org/widget.git/info/refs?service=git-receive-pack", body: undefined };
+    const res = await handleTransformRequest(fake(() => Promise.reject(new Error("boom"))), m);
+    expect(res.response?.status_code).toBe(403);
+    expect(res.response?.headers).toEqual({ "content-type": { values: ["text/plain"] } });
+    expect(res).toEqual(rejectOf(internalReply({ host: "github.com", method: "GET", requestTarget: "/octo-org/widget.git/info/refs?service=git-receive-pack" })));
+  });
+
+  it("a message with no request -> REJECT with the field-less internalReply on both the unknown-outcome and the catch paths", async () => {
     const bare: TransformRequestRequest = { context: null, request: null };
-    expect(await handleTransformRequest(fake({ outcome: "passthrough" }), bare)).toEqual(rejectOf(internalReply("")));
-    expect(await handleTransformRequest(fake(() => Promise.reject(new Error("boom"))), bare)).toEqual(rejectOf(internalReply("")));
+    const none = internalReply({});
+    expect(none).toMatchObject({ status: 403, contentType: "text/plain" });
+    expect(await handleTransformRequest(fake({ outcome: "passthrough" }), bare)).toEqual(rejectOf(none));
+    expect(await handleTransformRequest(fake(() => Promise.reject(new Error("boom"))), bare)).toEqual(rejectOf(none));
+  });
+
+  it("a request whose wire fields are not strings -> REJECT with the field-less internalReply, never a throw (read defensively)", async () => {
+    const odd = msg();
+    odd.request = { ...odd.request, method: 7, url: { x: 1 }, host: null } as unknown as HttpRequest;
+    const res = await handleTransformRequest(fake(() => Promise.reject(new Error("boom"))), odd);
+    expect(res).toEqual(rejectOf(internalReply({})));
   });
 });

@@ -78,6 +78,9 @@ describe("route", () => {
     expect(observed).toHaveLength(1);
     const [o] = observed;
     // Forwarded as sent: the hook never ran (no flag read, no audit, no body read), and the secrets stage never saw it.
+    // testdesign F7: the credential lines below check the HARNESS MODEL (harness-iron-proxy.ts applies `fakeSecrets` only on a
+    // CONTINUE, so a forwarded tunnel carries none by construction). Whether real iron-proxy's secrets stage can touch a
+    // forwarded tunnel keyed on Host is not measured here: that is PR-3b2's real-iron-proxy measurement (#13857).
     expect(o.outcome).toBe("passthrough");
     expect(o.upstreamCalled).toBe(true);
     expect(o.credentialAttached).toBe(false);

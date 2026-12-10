@@ -2,7 +2,7 @@
 // Synthesized repositories only.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isVendRestEndpoint, VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
 import {
@@ -295,11 +295,10 @@ describe("the host normalizer's CPU budget (review #13848 perf P1)", () => {
     ["a colon run", ":".repeat(100_000) + "x"],
     ["`:1` repeated", ":1".repeat(50_000) + "x"],
     ["a long userinfo before an inject host", "x".repeat(100_000) + "@api.github.com"],
-  ])("a 100k-char host (%s) normalizes in under 50 ms, and fails closed as host-spelling", (_name, raw) => {
-    const t0 = performance.now();
-    const n = normalizeHost(raw);
-    expect(performance.now() - t0).toBeLessThan(50);
-    expect(n).toEqual({ kind: "host-spelling" });
+  ])("a 100k-char host (%s) fails closed as host-spelling, unread (the 1,024-char cap)", (_name, raw) => {
+    // testdesign F4: no wall-clock bound. The cap returns before the name is read; the port strip's linearity is the
+    // over-1,024 test's and the port-strip rows' to pin, by value.
+    expect(normalizeHost(raw)).toEqual({ kind: "host-spelling" });
   });
 
   it("a raw name over 1,024 chars is host-spelling, never passthrough; up to 1,024 is read as before", () => {
@@ -382,13 +381,23 @@ describe("decodePercent: one byte-level pass (review #13848 perf P2, security S1
     expect(decodePercent(s)).toBe(s);
   });
 
-  it("3 MiB of `%41a` decodes in one pass in under 400 ms (the regex-callback decoder took about 2 s)", () => {
-    const s = "%41a".repeat((3 * 1024 * 1024) / 4);
-    const t0 = performance.now();
-    const out = decodePercent(s);
-    expect(performance.now() - t0).toBeLessThan(400);
-    expect(out.length).toBe(s.length / 2);
-    expect(out.slice(0, 6)).toBe("AaAaAa");
+  // testdesign F6: the property, not elapsed time (a wall-clock bound failed on the correct decoder under load). One pass is
+  // one UTF-8 decode for the whole text; the regex-callback decoder made one per escape run (about 786k here).
+  it("3 MiB of `%41a` decodes with exactly one TextDecoder.decode call (the regex-callback decoder made one per run)", () => {
+    const spy = vi.spyOn(TextDecoder.prototype, "decode");
+    try {
+      // Control: the pre-review decoder, on a short text of the same shape, decodes once per run, so this count discriminates.
+      decodePercentReference("%41a".repeat(64));
+      expect(spy.mock.calls.length).toBe(64);
+      spy.mockClear();
+      const s = "%41a".repeat((3 * 1024 * 1024) / 4);
+      const out = decodePercent(s);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(out.length).toBe(s.length / 2);
+      expect(out.slice(0, 6)).toBe("AaAaAa");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

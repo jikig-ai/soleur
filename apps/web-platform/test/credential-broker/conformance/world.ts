@@ -77,6 +77,8 @@ const DIVERGENT_PEPPER = "conformance-" + "divergent-pepper-" + "not-a-secret";
 const divergentHashKey = (): Buffer => deriveApprovalHashKey(DIVERGENT_PEPPER);
 /** A non-ASCII stand-in (row 21b): the core refuses a session whose stand-in is not printable ASCII. */
 export const NON_ASCII_STAND_IN = "soleur-stand-in-" + "plac\u00e9holder";
+/** A stand-in that is no string (row 21c): an object whose text is the real stand-in, so a scan that coerced it would match. */
+const NON_STRING_STAND_IN = { toString: () => STAND_IN };
 
 /** A vend action as the classifier would build it: the kind, the bound host and the canonical fields. */
 export interface VendActionSpec {
@@ -131,6 +133,8 @@ export interface SeedRow {
   expiresInMs?: number;
   /** For a settled row: how long before the world's start it was decided. */
   decidedAgoMs?: number;
+  /** For a `rejected` row that was an approval the Owner revoked: how long before the world's start (row 32g). */
+  revokedAgoMs?: number;
   /** This many copies (each its own id and unrelated hash). Default 1. */
   count?: number;
   /** `not-a-string`: the store answers this row with a numeric id (row 14b: a pending row the core cannot name). */
@@ -145,8 +149,11 @@ export interface WorldSpec {
   repositories?: string[];
   /** `invalid`: the requester id is not a UUID (row 21). */
   binding?: "valid" | "invalid";
-  /** Default true: the session has a credential stand-in. `non-ascii`: one that is not printable ASCII (row 21b). */
-  standIn?: boolean | "non-ascii";
+  /**
+   * Default true: the session has a credential stand-in. `non-ascii`: one that is not printable ASCII (row 21b). `non-string`:
+   * a value that is not a string at all, as a mis-wired session could hand the core (row 21c, security FR-S3).
+   */
+  standIn?: boolean | "non-ascii" | "non-string";
   rows?: SeedRow[];
   /** `hang`: the first call never settles (rows 27, 28). */
   listLive?: "hang";
@@ -454,7 +461,9 @@ class WorldImpl implements World {
     this.session = {
       binding,
       repositories: [...(spec.repositories ?? DEFAULT_REPOSITORIES)],
-      ...(spec.standIn === false ? {} : { credentialStandIn: spec.standIn === "non-ascii" ? NON_ASCII_STAND_IN : STAND_IN }),
+      ...(spec.standIn === false
+        ? {}
+        : { credentialStandIn: spec.standIn === "non-ascii" ? NON_ASCII_STAND_IN : spec.standIn === "non-string" ? (NON_STRING_STAND_IN as unknown as string) : STAND_IN }),
     };
     const client: ApprovalRpcClient = { rpc: async (fn, args) => this.rpc(fn, args ?? {}) };
     const createBinding = { workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, requesterUserId: binding.requesterUserId };
@@ -559,6 +568,10 @@ class WorldImpl implements World {
     const decided = s.decidedAgoMs !== undefined ? this.iso(this.now - s.decidedAgoMs) : s.status === "pending" ? null : this.iso(this.now - 60_000);
     const row = this.insert(conversationId, REQUESTER_ID, hash, action, s.status, this.now + (s.expiresInMs ?? 24 * 3_600_000), decided);
     if (s.id === "not-a-string") row.id = 42 as unknown as string;
+    if (s.revokedAgoMs !== undefined) {
+      row.revoked_at = this.iso(this.now - s.revokedAgoMs);
+      row.revoked_by = REQUESTER_ID;
+    }
   }
 
   private insert(conversationId: string, requester: string, hash: string, action: unknown, status: ApprovalStatus, expiresAt: number, decidedAt: string | null): ApprovalRow {
@@ -609,7 +622,12 @@ class WorldImpl implements World {
     return { consumed: true };
   }
 
-  /** The in-memory `create_vend_approval_request` (mig 198), as far as the vend create reads it. */
+  /**
+   * The in-memory `create_vend_approval_request` (mig 198), as far as the vend create reads it (review of #13848 fix round 2,
+   * data P3-3, each read against 198_approval_request_vend_surfaces.sql): an overdue live row of the action is expired first;
+   * a created row expires after 3600 s; deny stickiness runs from `COALESCE(revoked_at, decided_at)`; the caps count only
+   * unexpired pending rows; and both branches answer `previous_status`, the newest settled row of the action.
+   */
   private async rpc(fn: string, args: Record<string, unknown>): Promise<RpcResult> {
     if (fn !== "create_vend_approval_request") return { data: null, error: { message: "unknown function", code: "42883" } };
     const rec = current();
@@ -622,24 +640,45 @@ class WorldImpl implements World {
       return { data: { approval: other, created: true, request_count: 1, notify: true, expires_at: other.expires_at, previous_status: null }, error: null };
     }
     const same = (r: ApprovalRow) => r.conversation_id === conversationId && r.action_sha256 === hash;
-    const live = this.rows.find((r) => same(r) && (r.status === "pending" || r.status === "approved") && Date.parse(r.expires_at) > this.now);
-    if (live) {
-      return { data: { approval: { ...live }, created: false, request_count: this.requestCount(conversationId, hash), notify: false, expires_at: live.expires_at }, error: null };
+    const isLive = (r: ApprovalRow) => r.status === "pending" || r.status === "approved";
+    // "Expire an overdue live request for the same action so it cannot block the unique index."
+    for (const r of this.rows) {
+      if (same(r) && isLive(r) && Date.parse(r.expires_at) <= this.now) {
+        r.status = "expired";
+        r.expired_at = this.iso(this.now);
+      }
     }
-    const block = this.rows.find((r) => same(r) && r.status === "rejected" && r.decided_at !== null && Date.parse(r.decided_at) > this.now - 3_600_000);
-    if (block) {
-      const lifts = this.iso(Date.parse(block.decided_at as string) + 3_600_000).replace(/\.\d{3}Z$/, "Z");
+    // The newest settled request for this exact action (`status NOT IN ('pending', 'approved')`), on both branches.
+    const previousStatus = (): string | null => this.rows.filter((r) => same(r) && !isLive(r)).at(-1)?.status ?? null;
+    const live = this.rows.find((r) => same(r) && isLive(r));
+    if (live) {
+      return {
+        data: { approval: { ...live }, created: false, request_count: this.requestCount(conversationId, hash), notify: false, expires_at: live.expires_at, previous_status: previousStatus() },
+        error: null,
+      };
+    }
+    // Deny stickiness: `max(COALESCE(revoked_at, decided_at))` of a rejected row, within 3600 s.
+    const blockedAt = (r: ApprovalRow): number | null => {
+      const at = r.revoked_at ?? r.decided_at;
+      return at === null ? null : Date.parse(at);
+    };
+    const blocks = this.rows
+      .filter((r) => same(r) && r.tool_name === CREDENTIAL_VEND_TOOL && r.status === "rejected")
+      .map(blockedAt)
+      .filter((at): at is number => at !== null && at > this.now - 3_600_000);
+    if (blocks.length > 0) {
+      const lifts = this.iso(Math.max(...blocks) + 3_600_000).replace(/\.\d{3}Z$/, "Z");
       return { data: null, error: { message: "denied recently", code: "AP431", hint: lifts } };
     }
-    const pendingVend = (r: ApprovalRow) => r.tool_name === CREDENTIAL_VEND_TOOL && r.status === "pending";
+    const pendingVend = (r: ApprovalRow) => r.tool_name === CREDENTIAL_VEND_TOOL && r.status === "pending" && Date.parse(r.expires_at) > this.now;
     if (this.rows.filter((r) => pendingVend(r) && r.conversation_id === conversationId).length >= 5) {
       return { data: null, error: { message: "conversation cap", code: "AP429" } };
     }
     if (this.rows.filter((r) => pendingVend(r) && r.workspace_id === args.p_workspace_id).length >= 20) {
       return { data: null, error: { message: "workspace cap", code: "AP430" } };
     }
-    const previous = this.rows.filter((r) => same(r) && (r.status === "consumed" || r.status === "rejected" || r.status === "expired")).at(-1);
-    const row = this.insert(conversationId, args.p_requested_by as string, hash, args.p_canonical_action, "pending", this.now + 24 * 3_600_000, null);
+    const previous = previousStatus();
+    const row = this.insert(conversationId, args.p_requested_by as string, hash, args.p_canonical_action, "pending", this.now + 3_600_000, null);
     rec.rowsCreated++;
     this.lastCreated = row;
     return {
@@ -649,7 +688,7 @@ class WorldImpl implements World {
         request_count: this.requestCount(conversationId, hash),
         notify: true,
         expires_at: row.expires_at,
-        previous_status: previous?.status ?? null,
+        previous_status: previous,
       },
       error: null,
     };

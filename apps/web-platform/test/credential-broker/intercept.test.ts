@@ -4,7 +4,8 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { gzipSync } from "node:zlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import type { LiveApproval } from "@/server/approval/service";
@@ -18,10 +19,12 @@ import {
   type InterceptDeps,
   type InterceptedRequest,
 } from "@/server/credential-broker/intercept";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import type { VendCreateOutcome, VendCreateRequest } from "@/server/credential-broker/vend-create";
 import { stripComments } from "../approval/source-scan";
 import { coreHarness } from "./conformance/harness-core";
 import { approvalId, STAND_IN, type RequestSpec } from "./conformance/world";
+import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT, gitShows } from "./git-client-decode";
 import { buildPack, chain, commit, DEFAULT_CAPS, receivePackBody } from "./git-pack-fixture";
 
 const OLD = "0123456789abcdef0123456789abcdef01234567";
@@ -72,15 +75,86 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
   });
 
   it("internalReply renders `internal` as the core renders every reply: JSON on the API hosts, text elsewhere", () => {
-    const api = internalReply("api.github.com:443");
+    const api = internalReply({ host: "api.github.com:443", method: "POST", requestTarget: "/repos/acme/widgets/pulls" });
     expect(api).toMatchObject({ status: 403, contentType: "application/json" });
-    // Never a git-protocol reply: internalReply has no request-target, so no git leg (CTO R1).
     expect(typeof api.body).toBe("string");
     const body = typeof api.body === "string" ? api.body : "";
     expect(JSON.parse(body)).toMatchObject({ reason: "internal" });
     expect(Object.keys(JSON.parse(body))).toEqual(["message", "reason"]);
-    expect(internalReply("github.com")).toMatchObject({ status: 403, contentType: "text/plain" });
-    expect(internalReply("example.com").contentType).toBe("text/plain");
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git/info/refs?service=git-upload-pack" })).toMatchObject({
+      status: 403,
+      contentType: "text/plain",
+    });
+    expect(internalReply({ host: "example.com" }).contentType).toBe("text/plain");
+  });
+
+  // CTO T3: a fault-path reply on a git POST leg is the git-protocol reply, so git shows the text instead of a bare
+  // `RPC failed; HTTP 403` (the P1 symptom the core's own replies fixed). The leg test is run()'s own (`gitLegOf`).
+  it("internalReply on the receive-pack POST is the git reply: the internal text on side-band 3 (not parsed: git's defaults)", () => {
+    const r = internalReply({ host: "github.com", method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack" });
+    expect(r).toMatchObject({ status: 200, contentType: GIT_RECEIVE_PACK_RESULT });
+    expect(gitShows(GIT_RECEIVE_PACK_RESULT, r.body as Uint8Array)).toEqual([`remote: ${vendAgentText("internal", {})}`, "fatal: the remote end hung up unexpectedly"]);
+  });
+
+  it("internalReply on the upload-pack POST is one ERR pkt-line", () => {
+    const r = internalReply({ host: "github.com", method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack" });
+    expect(r).toMatchObject({ status: 200, contentType: GIT_UPLOAD_PACK_RESULT });
+    expect(gitShows(GIT_UPLOAD_PACK_RESULT, r.body as Uint8Array)).toEqual([`fatal: remote error: ${vendAgentText("internal", {})}`]);
+  });
+
+  it.each([
+    ["no method", { host: "github.com", requestTarget: "/acme/widgets.git/git-receive-pack" }],
+    ["no request-target", { host: "github.com", method: "POST" }],
+    ["a null request-target", { host: "github.com", method: "POST", requestTarget: null }],
+    ["an unparseable request-target", { host: "github.com", method: "POST", requestTarget: "/acme/widgets.git/../git-receive-pack" }],
+    ["a non-string method", { host: "github.com", method: 7 as unknown as string, requestTarget: "/acme/widgets.git/git-receive-pack" }],
+    ["the git path on another host", { host: "api.github.com", method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack" }],
+    ["a GET of the git path", { host: "github.com", method: "GET", requestTarget: "/acme/widgets.git/git-receive-pack" }],
+  ])("internalReply with %s: no git leg, today's reply", (_n, req) => {
+    const r = internalReply(req);
+    expect(r.status).toBe(403);
+    expect(typeof r.body).toBe("string");
+  });
+
+  it("internalReply never throws on a request the adapter could not read", () => {
+    for (const bad of [{}, { host: null, method: null, requestTarget: null }, null as never, "github.com" as never]) {
+      expect(() => internalReply(bad)).not.toThrow();
+      expect(internalReply(bad)).toMatchObject({ status: 403, contentType: "text/plain" });
+    }
+  });
+});
+
+// Review of #13848 fix round 2 (arch #5): `decodeGzipMember` reads `info` (the engine's consumed length) and `crc32`, which a
+// zlib without them does not have. It must throw, not answer, and decide() must map the throw to internal/exception.
+describe("a node:zlib without `info` or `crc32` fails closed (arch #5)", () => {
+  afterEach(() => {
+    vi.doUnmock("node:zlib");
+    vi.resetModules();
+  });
+
+  it("decodeGzipMember throws, and decide() on a gzip upload-pack POST is deny internal/exception", async () => {
+    vi.resetModules();
+    vi.doMock("node:zlib", async (importOriginal) => {
+      const real = await importOriginal<typeof import("node:zlib")>();
+      // An inflate that ignores `info` (it answers the bare buffer), and no crc32.
+      return { ...real, default: { ...real, crc32: undefined }, crc32: undefined, inflateRawSync: (b: Buffer, o?: { maxOutputLength?: number }) => real.inflateRawSync(b, { maxOutputLength: o?.maxOutputLength }) };
+    });
+    const { decodeGzipMember } = await import("@/server/credential-broker/classify");
+    const gz = new Uint8Array(gzipSync(Buffer.from("0032want 0123456789abcdef0123456789abcdef01234567\n0000")));
+    expect(() => decodeGzipMember(gz, VEND_BODY_CAP_BYTES)).toThrow();
+    const fresh = await import("@/server/credential-broker/intercept");
+    const { d, refused } = writeDeps();
+    const v = await fresh.createInterceptor(d, SESSION, CAPS).decide({
+      method: "POST",
+      host: "github.com",
+      connectTarget: null,
+      sni: null,
+      requestTarget: "/acme/widgets.git/git-upload-pack",
+      headers: [["Host", "github.com"], ["Content-Type", "application/x-git-upload-pack-request"], ["Content-Encoding", "gzip"], ["Content-Length", String(gz.length)]],
+      body: async () => ({ bytes: gz, complete: true }),
+    });
+    expect(v).toMatchObject({ outcome: "deny", reason: "internal", subreason: "exception" });
+    expect(refused.mock.calls.map((c) => c[0])).toMatchObject([{ source: "intercept", reason: "internal", subreason: "exception" }]);
   });
 });
 

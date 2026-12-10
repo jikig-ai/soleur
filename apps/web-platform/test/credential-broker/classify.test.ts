@@ -145,6 +145,17 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
     "%EF%BC%BFmethod=PUT", // fullwidth low line, NFKC to "_"
     "＿method=PUT",
     "a=_method",
+    // CLO C2 (review of #13848 fix round 2): an invisible character splitting the name is removed, as the host fold removes it.
+    "_meth%EF%BB%BFod=DELETE", // a byte-order mark
+    "_meth%E2%80%8Bod=DELETE", // a zero-width space
+    "_meth%C2%ADod=DELETE", // a soft hyphen
+    "_meth%E2%81%A0od=DELETE", // a word joiner
+    "_meth%E2%80%8Fod=DELETE", // a right-to-left mark
+    "%EF%BB%BF_method=x",
+    "_%EF%BB%BFmethod=x",
+    // ... and the removal never refuses less: an invisible character as the only prefix still reads as `[^a-z0-9]+method`.
+    "%E2%80%8Bmethod=PUT",
+    "%EF%BB%BFmethod=PUT",
   ])("%j is an override", (q) => {
     expect(isMethodOverrideQuery(q)).toBe(true);
   });
@@ -459,15 +470,16 @@ describe("classifyRequest: push discovery (AC-L7, rows 8, 9, 45)", () => {
   it("a gzipped 0000 is never push-discovery and never a write: no ref update is invalid-action", () => {
     // It parsed (no update, no capability list), so the refusal carries it for the git reply (CTO R1).
     const out = post(new Uint8Array(gzipSync(Buffer.from("0000"))), { headers: [["Content-Encoding", "gzip"]] });
-    expect(out).toMatchObject({ ...deny("invalid-action"), class: "git-push", push: { updates: [], capabilities: [] } });
+    // obs N2: a receive-pack body that is no push the parser could read, or carries no update, is `receive-pack`.
+    expect(out).toMatchObject({ ...deny("invalid-action", "receive-pack"), class: "git-push", push: { updates: [], capabilities: [] } });
   });
 
   it("0000 plus one byte has no parsed update: invalid-action", () => {
-    expect(post(enc("0000\n"))).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    expect(post(enc("0000\n"))).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
   });
 
   it("an empty receive-pack body is invalid-action", () => {
-    expect(post(EMPTY)).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    expect(post(EMPTY)).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
   });
 });
 
@@ -527,7 +539,8 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
       // A push that parsed carries itself on the refusal, for the git reply's ref lines (CTO R1); an option with a space
       // fails the parser (push options are printable ASCII with no space), so that one carries none.
       const out = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", opt] })));
-      expect(out).toMatchObject({ ...deny("invalid-action"), class: "git-push" });
+      // obs N2: an agent fast_forward option is `push-option`; a body the parser refuses is `receive-pack`.
+      expect(out).toMatchObject({ ...deny("invalid-action", opt.includes(" ") ? "receive-pack" : "push-option"), class: "git-push" });
       expect(out.outcome === "deny" ? out.push?.pushOptions : null).toEqual(opt.includes(" ") ? undefined : ["ci.skip", opt]);
     },
   );
@@ -563,7 +576,8 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
       return enc(`${s}0000${PACK}`);
     };
     const refused = post(many(101));
-    expect(refused).toMatchObject({ ...deny("invalid-action"), class: "git-push" });
+    // obs N2, CPO P6: its own subreason, so the agent is told to push fewer refs, not "a form an approval can't cover".
+    expect(refused).toMatchObject({ ...deny("invalid-action", "too-many-updates"), class: "git-push" });
     expect(refused.outcome === "deny" ? refused.push?.updates.length : null).toBe(101);
     expect(post(many(100))).toMatchObject({ outcome: "write", class: "git-push" });
     expect(VEND_PUSH_MAX_UPDATES).toBe(100);
@@ -651,7 +665,7 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
     ["no flush after the commands", () => pkt(`${SHA("a")} ${SHA("b")} refs/heads/x\0report-status\n`)],
     ["push options unterminated", () => pkt(`${SHA("a")} ${SHA("b")} refs/heads/x\0push-options\n`) + "0000" + pkt("opt\n")],
   ])("a receive-pack body with %s is invalid-action", (_n, make) => {
-    expect(post(enc(make()))).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    expect(post(enc(make()))).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
   });
 });
 

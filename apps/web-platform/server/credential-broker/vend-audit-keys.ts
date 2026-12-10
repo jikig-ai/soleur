@@ -62,9 +62,10 @@ export const VEND_RPC_CODES = [
  * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
  * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
  * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; a web-access read
- * that failed (`approval-unavailable` / `web-read-failed`: denied without latching, F85; conformance row 26); and the four
+ * that failed (`approval-unavailable` / `web-read-failed`: denied without latching, F85; conformance row 26); and the five
  * `internal` sites told apart (review of #13848, obs P2-4): a body the carrier answered in the wrong shape, a pending row
- * with no id, a create outcome no create produces, and an exception inside the core.
+ * with no id, a create outcome no create produces, an exception inside the core, and a credential stand-in the scan cannot
+ * vouch for (`stand-in`).
  */
 export const VEND_INTERCEPT_SUBREASONS = [
   "host-mismatch",
@@ -86,8 +87,15 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // Review of #13848 (CTO R4): after a `no-approval`, the create's conflict answered an APPROVED row, so the lookup's hash and
   // the row's disagree (a hook key that differs from the dispatcher's). Refused, never pending, never consumed.
   "hash-divergence",
-  // Review of #13848 (CTO R6): the session's credential stand-in is not printable ASCII, so the byte-level scan cannot vouch for it.
+  // Review of #13848 (CTO R6, security FR-S3): the session's credential stand-in is not a printable-ASCII string, so the
+  // byte-level scan cannot vouch for it.
   "stand-in",
+  // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart. More ref updates than
+  // one approval covers (its own agent text); an agent-supplied `fast_forward` push option (F100); a receive-pack body the
+  // parser refused, or one with no ref update.
+  "too-many-updates",
+  "push-option",
+  "receive-pack",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;

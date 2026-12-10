@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
 
+import { isZeroCommitSha } from "@/server/approval/canonical";
+
 import { hasPackHeader, type ObjectFormat } from "./receive-pack";
 
 /**
@@ -16,8 +18,8 @@ import { hasPackHeader, type ObjectFormat } from "./receive-pack";
  *
  * The oids are computed here (node:crypto, `<type> <size>\0<content>`), never taken from the pack, so a commit the walk
  * passes through is the commit with that oid. The agent never supplies this value: an agent-sent `fast_forward` (a push
- * option or anything else) is not an input of this module (F86; conformance row 22). Pure: node:zlib and node:crypto only
- * (Guard 8). Caching per (repository, old, new) for the interceptor's lifetime is the interceptor's (AC-B21).
+ * option or anything else) is not an input of this module (F86; conformance row 22). Pure: node:zlib, node:crypto and
+ * canonical.ts's oid predicates only (Guard 8). Caching per (repository, old, new) for the interceptor's lifetime is the interceptor's (AC-B21).
  */
 
 export type ServerFastForward = "yes" | "unknown";
@@ -42,15 +44,19 @@ export interface WalkBudget {
 
 /** A pack under the 3 MiB body cap holds well under this many commits; a longer history is `unknown`. */
 export const FF_MAX_WALK_COMMITS = 10_000;
-/** Inflation budget for one pack (a 3 MiB pack of ordinary source inflates far below this; a zip bomb does not). */
-export const FF_MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+/**
+ * Inflation budget for one pack (CTO T4): about 5x `VEND_BODY_CAP_BYTES`, so one object allocates at most 16 MiB. A 3 MiB pack
+ * of ordinary source inflates far below this; a zip bomb does not. Past it the pack is not indexed: every update is `unknown`.
+ */
+export const FF_MAX_INFLATED_BYTES = 16 * 1024 * 1024;
 /** Parent edges all walks of one request may follow together. */
 export const FF_MAX_WALK_EDGES = 100_000;
 /**
- * Objects one pack may declare (review of #13848, perf P2): a 3 MiB pack of empty objects declares hundreds of thousands, each
- * one an inflate and a hash; an ordinary push is far below this.
+ * Objects one pack may declare (review of #13848, perf P2; CTO T4): a 3 MiB pack of empty objects declares hundreds of
+ * thousands, each one an inflate and a hash (about 35 us each, so 10,000 is about 350 ms); an ordinary push is far below this.
+ * Past it the pack is not indexed: every update is `unknown`.
  */
-export const FF_MAX_PACK_OBJECTS = 50_000;
+export const FF_MAX_PACK_OBJECTS = 10_000;
 
 /** A fresh budget for one request's walks. */
 export const walkBudget = (): WalkBudget => ({ edges: FF_MAX_WALK_EDGES });
@@ -176,7 +182,7 @@ export function packFastForward(
 ): ServerFastForward {
   if (index === null) return "unknown";
   const re = OID_RE[index.objectFormat];
-  if (!re.test(old) || !re.test(neu) || /^0+$/.test(old) || /^0+$/.test(neu)) return "unknown";
+  if (!re.test(old) || !re.test(neu) || isZeroCommitSha(old) || isZeroCommitSha(neu)) return "unknown";
   if (old === neu) return "yes";
   const max = limits.maxWalkCommits ?? FF_MAX_WALK_COMMITS;
   const seen = new Set<string>([neu]);

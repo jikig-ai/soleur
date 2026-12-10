@@ -1,50 +1,51 @@
 // #11637 PR-3b1, Guard 8 (constraint 1; CTO F68, F81, F83; CLO L-f, AC-L13a core half, AC-L14a, AC-B19): the broker core is
-// transport-neutral. Three scans, each over its whole population:
+// transport-neutral. Four scans, each over its whole population:
 //
 //   1. deny scan: every file under server/credential-broker/** and server/approval/**, AND every file in intercept.ts's
 //      import closure over type and runtime edges (lib/ included), names no iron-proxy, gRPC or Cloudflare package or type,
 //      in any import form (static, `import type`, inline `type`, re-export, `import x = require`, dynamic `import()` /
-//      `require()` with a literal, `import("x").T`), comments stripped.
+//      `require()` with a literal, `import("x").T`), comments stripped. The denied names are the literal patterns below
+//      (no word boundary, so `IRON_PROXY_X`, `GRPC_X`, `fromTransformRequest` match) PLUS every identifier any file under
+//      server/egress-adapters/ exports, derived from the adapter's own AST (review of #13848, architecture #2).
 //   2. closure walk: the transitive RUNTIME import closure of intercept.ts. A line starting `import type` / `export type` is
 //      erased at compile time and skipped (depcruise `tsPreCompilationDeps: false`, F81); an inline `type` specifier inside a
 //      value import counts. Only in-repo modules plus a closed package list are admitted; client-bearing and env-reading
 //      modules are denied by exact path; any `process.env` read or `hkdfSync` in a closure file fails.
-//   3. adapter isolation: nothing outside server/egress-adapters/** imports an adapter, except the two test surfaces admitted
-//      by exact name.
-//   4. adapter reach: the closures of the iron-proxy adapter's handler/route/translate (type and runtime edges) reach
+//   3. adapter isolation: nothing outside server/egress-adapters/** imports an adapter (`vi.importActual` / `import.meta.glob`
+//      included), except the admitted test surfaces, over source-scan.ts's one production population plus test/. A file's
+//      escapes are decoded before the cheap text prefilter, so `"egress\x2dadapters"` is parsed, not skipped.
+//   4. adapter reach: the closures of EVERY code file under server/egress-adapters/ (type and runtime edges) reach
 //      server/credential-broker/ and server/approval/ only through intercept.ts or intercept-contract.ts, and never reach
 //      the hash key, the canonical builder or the service-role Supabase client.
 //
 // The allowlist and the denied paths are literals here; widening them is a reviewed edit of this file (CLO L-f binds the
 // closure rule). A guard against accidental wiring, not against an adversary: a computed specifier is invisible to scans 1
 // and 3, and fails scan 2 as unresolvable.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
+  APP_ROOT,
   censusSource,
   codeTree,
+  diskReader,
+  globPrefix,
   importClosure,
   moduleEdges,
+  overlay,
   parseSource,
+  PRODUCTION_FILES,
+  PRODUCTION_TREES,
   resolveModuleFile,
   resolveSpecifier,
   stripComments,
   type SourceReader,
 } from "../approval/source-scan";
 
-const ROOT = join(__dirname, "..", "..");
-const tree = (dir: string): string[] => codeTree(ROOT, dir);
+const tree = (dir: string): string[] => codeTree(APP_ROOT, dir);
 
-/** A path (relative to apps/web-platform) -> its source, or undefined. `overlay` plants a synthesized file over the tree. */
+/** A path (relative to apps/web-platform) -> its source, or undefined. `overlay` (source-scan.ts) plants a synthesized file. */
 type Reader = SourceReader;
-const diskReader: Reader = (file) => {
-  const p = join(ROOT, file);
-  return existsSync(p) && statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
-};
-const overlay = (planted: Record<string, string>): Reader => (file) => (Object.hasOwn(planted, file) ? planted[file] : diskReader(file));
 
 // Module edges (every form, on the TypeScript AST) and their resolution are source-scan.ts's `moduleEdges` /
 // `resolveModuleFile`, shared with the conformance runner and the dark-boundary guard.
@@ -54,15 +55,61 @@ const resolveFile = resolveModuleFile;
 // Scan 1: the deny scan.
 // ---------------------------------------------------------------------------------------------------------------------
 
-const DENIED_SPECIFIERS: readonly RegExp[] = [/egress-adapters/, /iron-?proxy/i, /^@grpc\//, /^grpc(\/|$)/, /\.proto\b/, /^cloudflare:/, /^@cloudflare\//];
-/** Transport names that must not appear in code (comments stripped): the iron-proxy hook types, the gRPC package, Workers. */
-const DENIED_NAMES = /\bTransformRequest\w*|\btransform\.v1\b|\biron-?proxy\b|\bgrpc\b|\bWorkerEntrypoint\b|\binterceptOutboundHttps\b|\bcloudflare\b/i;
+const DENIED_SPECIFIERS: readonly RegExp[] = [/egress-adapters/, /iron[-_]?proxy/i, /^@grpc\//, /^grpc(\/|$)/, /\.proto\b/, /^cloudflare:/, /^@cloudflare\//];
+/**
+ * Transport names that must not appear in code (comments stripped): the iron-proxy hook types, the gRPC package, Workers. No
+ * word boundary on the transport tokens (`_` is a word character, so `\biron-?proxy\b` missed `IRON_PROXY_CAPABILITIES` and
+ * `\bgrpc\b` missed `GRPC_MAX_...`; architecture #2).
+ */
+const DENIED_LITERAL_NAMES = /Transform(?:Request|Response)|\btransform\.v1\b|iron[-_]?proxy|grpc|\bWorkerEntrypoint\b|\binterceptOutboundHttps\b|\bcloudflare\b/i;
 
-function denyScan(src: string, file: string): string[] {
+const ADAPTER_DIR = "server/egress-adapters";
+/**
+ * Adapter exports the core may spell for its own, older meaning, each with why. `route` / `Route`: egress-policy.ts's
+ * `PolicyRoute` rows carry a `route` field (the policy's route name), which predates the adapter's router. Widening this list
+ * is a reviewed edit; every entry must still be an adapter export (no stale entry).
+ */
+const SHARED_WORDS: readonly string[] = ["route", "Route"];
+
+/** Every identifier a code file under server/egress-adapters/ exports (declarations, `export { a as b }`), from the AST. */
+function adapterExports(read: Reader, files: readonly string[] = tree(ADAPTER_DIR)): string[] {
+  const names = new Set<string>();
+  for (const file of files) {
+    const sf = parseSource(read(file) ?? "", file);
+    for (const st of sf.statements) {
+      const exported = ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) {
+        for (const e of st.exportClause.elements) names.add(e.name.text);
+      } else if (exported && ts.isVariableStatement(st)) {
+        for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) names.add(d.name.text);
+      } else if (
+        exported &&
+        (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st) || ts.isEnumDeclaration(st)) &&
+        st.name
+      ) {
+        names.add(st.name.text);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** The derived half of the denied names: each adapter export but the shared words, as a whole identifier (case kept). */
+function derivedNames(read: Reader): RegExp | null {
+  const names = adapterExports(read).filter((n) => !SHARED_WORDS.includes(n));
+  return names.length === 0 ? null : new RegExp(`(?<![\\w$])(?:${names.map(escapeRe).join("|")})(?![\\w$])`);
+}
+
+/** The derived names of the adapter on disk (a must-red row that plants a new adapter export passes its own). */
+const DERIVED_NAMES = derivedNames(diskReader);
+
+function denyScan(src: string, file: string, derived: RegExp | null = DERIVED_NAMES): string[] {
   const problems = moduleEdges(src, file)
     .filter((e) => e.spec !== null && DENIED_SPECIFIERS.some((re) => re.test(e.spec as string)))
     .map((e) => `${file}: imports ${e.spec}`);
-  const name = stripComments(src, file).match(DENIED_NAMES);
+  const code = stripComments(src, file);
+  const name = code.match(DENIED_LITERAL_NAMES) ?? (derived === null ? null : code.match(derived));
   if (name) problems.push(`${file}: names ${name[0]}`);
   return problems;
 }
@@ -74,7 +121,10 @@ function scan1Population(read: Reader): string[] {
   const closure = importClosure([ENTRY], read, { types: true });
   return [...new Set([...CORE_FILES, ...closure.files])].sort();
 }
-const scan1 = (read: Reader): string[] => scan1Population(read).flatMap((f) => denyScan(read(f) ?? "", f));
+const scan1 = (read: Reader): string[] => {
+  const derived = derivedNames(read);
+  return scan1Population(read).flatMap((f) => denyScan(read(f) ?? "", f, derived));
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scan 2: the runtime closure of intercept.ts.
@@ -178,39 +228,87 @@ function oneNormalizer(routeSrc: string, interceptSrc: string): string[] {
   return problems;
 }
 
+/**
+ * Review of #13848 (architecture #3, F-g2): one header-name normalizer. handler.ts imports `normalizeHeaderName` from
+ * intercept.ts and defines none of its own; intercept.ts re-exports classify.ts's, the one every core check folds names with.
+ */
+function oneHeaderNormalizer(handlerSrc: string, interceptSrc: string): string[] {
+  const H = "server/egress-adapters/iron-proxy/handler.ts";
+  const problems: string[] = [];
+  const h = censusSource(handlerSrc, H, "normalizeHeaderName", ["server/credential-broker/intercept"]);
+  if (!h.some((x) => x.kind === "edge" && x.role === "import") || !h.some((x) => x.kind === "id" && x.role === "import")) problems.push("handler.ts does not import normalizeHeaderName from intercept");
+  const local: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if ((ts.isFunctionDeclaration(n) || ts.isVariableDeclaration(n)) && n.name && ts.isIdentifier(n.name) && /normali[sz]e/i.test(n.name.text)) local.push(n.name.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(parseSource(handlerSrc, H));
+  if (local.length > 0) problems.push(`handler.ts defines ${local.join(", ")}`);
+  const i = censusSource(interceptSrc, "server/credential-broker/intercept.ts", "normalizeHeaderName", ["server/credential-broker/classify"]);
+  if (!i.some((x) => x.kind === "edge" && x.role === "reexport") || !i.some((x) => x.kind === "id" && x.role === "reexport")) problems.push("intercept.ts does not re-export normalizeHeaderName from classify");
+  return problems;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Scan 3: adapter isolation.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** dark-boundary.test.ts's roots, plus infra/ and test/ (where the two admitted importers live). */
-const ISOLATION_TREES = ["server", "lib", "app", "components", "hooks", "scripts", "infra", "test"];
-const ISOLATION_FILES = ["middleware.ts", "instrumentation.ts", "sentry.server.config.ts", "sentry.edge.config.ts", "sentry.client.config.ts"];
+/** source-scan.ts's one production population (the same one dark-boundary and the census walk), plus test/ (where the admitted importers live). */
+const ISOLATION_TREES = [...PRODUCTION_TREES, "test"];
+const ISOLATION_FILES = [...PRODUCTION_FILES];
 const ADMITTED_IMPORTERS: readonly string[] = ["test/credential-broker/conformance/harness-iron-proxy.ts"];
 const ADMITTED_TEST = /^test\/egress-adapters\/iron-proxy\/[^/]+\.test\.ts$/;
 
+/** Every JS escape a string literal or identifier can hold, cooked (`\x2d`, `\u002d`, `\u{2d}`, an identity escape, a line continuation). */
+const ESCAPE = /\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|(\r\n|[\n\r\u2028\u2029])|([\s\S]))/g;
+function decodeEscapes(src: string): string {
+  return src.replace(ESCAPE, (_m, x?: string, ub?: string, u?: string, nl?: string, ch?: string) => {
+    if (nl !== undefined) return "";
+    if (ch !== undefined) return ch;
+    const cp = Number.parseInt(x ?? ub ?? u ?? "", 16);
+    return cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+  });
+}
+
+const ADAPTER_PREFIX = "server/egress-adapters/";
+/** Whether an edge can land under server/egress-adapters/: a specifier that resolves there, or a glob whose literal directory part is an ancestor or a descendant of it. */
+function edgeReachesAdapter(file: string, spec: string, glob: boolean): boolean {
+  if (!glob || !/[*?[{!]/.test(spec)) return resolveSpecifier(file, spec)?.startsWith(ADAPTER_PREFIX) === true;
+  const dir = resolveSpecifier(file, globPrefix(spec) || "./");
+  if (dir === null) return false;
+  const d = dir.endsWith("/") ? dir : `${dir}/`;
+  return ADAPTER_PREFIX.startsWith(d) || d.startsWith(ADAPTER_PREFIX);
+}
+
 /** Every in-repo adapter path `file` imports, in any form, unless `file` is admitted. */
 function adapterImports(src: string, file: string, read: Reader): string[] {
-  if (!src.includes("egress-adapters")) return []; // a plain text search finds the candidates; only matches are parsed
-  if (file.startsWith("server/egress-adapters/") || ADMITTED_IMPORTERS.includes(file) || ADMITTED_TEST.test(file)) return [];
+  // A cheap text search finds the candidates (only matches are parsed), on the source with its escapes decoded: an escaped
+  // specifier (`"egress\x2dadapters"`) resolves in TypeScript and esbuild, so it must reach the parse. A glob may name the
+  // adapter by a wildcard, so any file spelling `glob` is parsed too.
+  const cooked = decodeEscapes(src);
+  if (!cooked.includes("egress-adapters") && !cooked.includes("glob")) return [];
+  if (file.startsWith(ADAPTER_PREFIX) || ADMITTED_IMPORTERS.includes(file) || ADMITTED_TEST.test(file)) return [];
   return moduleEdges(src, file)
-    .filter((e) => e.spec !== null && resolveSpecifier(file, e.spec)?.startsWith("server/egress-adapters/"))
-    .map((e) => `${file} -> ${resolveFile(file, e.spec as string, read) ?? e.spec}`);
+    .filter((e) => e.spec !== null && edgeReachesAdapter(file, e.spec, e.glob === true))
+    .map((e) => `${file} -> ${(e.glob ? undefined : resolveFile(file, e.spec as string, read)) ?? e.spec}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scan 4: what the adapter reaches.
 // ---------------------------------------------------------------------------------------------------------------------
 
-const ADAPTER_ENTRIES = ["handler.ts", "route.ts", "translate.ts"].map((f) => `server/egress-adapters/iron-proxy/${f}`);
+/** Every code file under server/egress-adapters/ (review of #13848, architecture #1 / pattern P3-1): a new adapter module is walked too. */
+const adapterEntries = (read: Reader, extra: readonly string[] = []): string[] =>
+  [...new Set([...tree(ADAPTER_DIR), ...extra])].filter((f) => read(f) !== undefined).sort();
 /** The core's two seams; every adapter edge into server/credential-broker/ or server/approval/ must land on one of them. */
 const CORE_SEAMS: readonly string[] = ["server/credential-broker/intercept.ts", "server/credential-broker/intercept-contract.ts"];
 /** Never reachable from the adapter side (constraint 4's single hashing site; the service-role client). */
 const ADAPTER_DENIED: readonly string[] = ["server/approval/hash-key.ts", "server/approval/canonical.ts", "lib/supabase/service.ts"];
 
-function adapterReach(read: Reader): string[] {
+function adapterReach(read: Reader, planted: readonly string[] = []): string[] {
   const inCore = (f: string) => CORE_DIRS.some((d) => f.startsWith(d));
-  // Walk type and runtime edges from the adapter entries; stop at the core (its own closure is scans 1 and 2).
-  const c = importClosure(ADAPTER_ENTRIES, read, { types: true, stopAt: inCore });
+  // Walk type and runtime edges from every adapter file; stop at the core (its own closure is scans 1 and 2).
+  const c = importClosure(adapterEntries(read, planted), read, { types: true, stopAt: inCore });
   const problems = c.unresolved.map((u) => `adapter closure: ${u}`);
   for (const [from, to] of c.edges) {
     if (inCore(to) && !inCore(from) && !CORE_SEAMS.includes(to)) problems.push(`${from} -> ${to}: reaches the core outside intercept.ts / intercept-contract.ts`);
@@ -269,6 +367,10 @@ describe("Guard 8: transport boundary", () => {
   it("row 9: route.ts and intercept.ts share one host normalizer", () => {
     expect(oneNormalizer(read("server/egress-adapters/iron-proxy/route.ts"), read(ENTRY))).toEqual([]);
   });
+
+  it("row 9b: handler.ts and the core share one header-name normalizer (architecture #3)", () => {
+    expect(oneHeaderNormalizer(read("server/egress-adapters/iron-proxy/handler.ts"), read(ENTRY))).toEqual([]);
+  });
 });
 
 describe("Guard 8 must-PASS rows", () => {
@@ -284,6 +386,27 @@ describe("Guard 8 must-PASS rows", () => {
       expect(specs.length, file).toBeGreaterThan(0);
       expect(new Set(specs), file).toEqual(new Set(["@/server/credential-broker/intercept"]));
     }
+  });
+
+  it("scan 1's derived names are the adapter's own exports, read from its AST; every shared word is still one", () => {
+    const names = adapterExports(diskReader);
+    for (const n of ["IRON_PROXY_CAPABILITIES", "handleTransformRequest", "fromTransformRequest", "TransformAction", "TunnelRequestTransform", "TransformContext", "route"]) {
+      expect(names, n).toContain(n);
+    }
+    for (const w of SHARED_WORDS) expect(names, w).toContain(w);
+    expect(DERIVED_NAMES).not.toBeNull();
+  });
+
+  it("scan 3 reads source-scan.ts's production population plus test/ (next.config.ts included)", () => {
+    expect(ISOLATION_TREES).toEqual([...PRODUCTION_TREES, "test"]);
+    expect(ISOLATION_FILES).toEqual([...PRODUCTION_FILES]);
+    expect(ISOLATION_POPULATION).toContain("next.config.ts");
+  });
+
+  it("scan 4 walks every code file under server/egress-adapters/, not a fixed list", () => {
+    const entries = adapterEntries(diskReader);
+    expect(entries).toEqual(tree(ADAPTER_DIR).sort());
+    for (const f of ["handler.ts", "route.ts", "translate.ts", "types.ts"]) expect(entries).toContain(`server/egress-adapters/iron-proxy/${f}`);
   });
 
   it("a comment that mentions @grpc/grpc-js is not an import", () => {
@@ -405,6 +528,12 @@ describe("Guard 8 mutation matrix: each planted violation reds", () => {
     expect(oneNormalizer(read("server/egress-adapters/iron-proxy/route.ts"), split)).toEqual(["intercept.ts does not re-export normalizeHost from egress-policy"]);
   });
 
+  it("row 9c: handler.ts grows its own header-name normalizer again", () => {
+    const H = "server/egress-adapters/iron-proxy/handler.ts";
+    const grown = `${read(H)}\nconst normalizeHeaderNameLocal = (n: string) => n.trim().toLowerCase();\n`;
+    expect(oneHeaderNormalizer(grown, read(ENTRY))).toEqual(["handler.ts defines normalizeHeaderNameLocal"]);
+  });
+
   it("row 10 / scan 1 (plant B): a runtime-closure module outside the core directories names the gRPC service", () => {
     const file = "lib/is-uuid.ts";
     expect(runtimeClosure(ENTRY, diskReader).files).toContain(file);
@@ -442,6 +571,53 @@ describe("Guard 8 mutation matrix: each planted violation reds", () => {
       "lib/zz-adapter-helper.ts": 'export { computeActionHash as h } from "@/server/approval/hash-key";\n',
     });
     expect(adapterReach(read2).some((p) => p.includes("server/approval/hash-key.ts"))).toBe(true);
+  });
+
+  it("row 12c / scan 4: a NEW adapter file reaches the hash key and the service-role client (architecture #1, pattern P3-1)", () => {
+    const file = "server/egress-adapters/iron-proxy/zz-grpc-server.ts";
+    const src = 'import { computeActionHash } from "@/server/approval/hash-key";\nimport { createServiceClient } from "@/lib/supabase/service";\nexport const serve = { computeActionHash, createServiceClient };\n';
+    const problems = adapterReach(overlay({ [file]: src }), [file]);
+    expect(problems.some((p) => p.includes("server/approval/hash-key.ts")), problems.join("; ")).toBe(true);
+    expect(problems.some((p) => p.includes("lib/supabase/service.ts")), problems.join("; ")).toBe(true);
+  });
+
+  // Architecture #2: one name per row, each planted alone in a runtime-closure module outside the core directories.
+  it.each([
+    "export const IRON_PROXY_CAPABILITIES = 1;",
+    "export const IRON_PROXY_ROUTER_PORT = 1;",
+    "export const GRPC_MAX_RECEIVE_MESSAGE_LENGTH = 4 * 1024 * 1024;",
+    "export interface TransformResponseRequest { a: 1 }",
+    "export enum TransformAction { CONTINUE }",
+    "export interface TunnelRequestTransform { a: 1 }",
+    "export type C = { x: TransformContext };",
+    "export const f = (m: unknown) => fromTransformRequest(m);",
+  ])("row 10b / scan 1: lib/is-uuid.ts names %s", (line) => {
+    const file = "lib/is-uuid.ts";
+    expect(scan1(overlay({ [file]: `${read(file)}\n${line}\n` })).filter((p) => p.startsWith(`${file}: `))).toHaveLength(1);
+  });
+
+  it("row 10c / scan 1: a name the adapter newly exports is denied in the core (derived, not listed)", () => {
+    const adapter = "server/egress-adapters/iron-proxy/types.ts";
+    const core = "server/credential-broker/intercept-contract.ts";
+    const use = { [core]: `${read(core)}\nexport type ZzFrame = ZzCarrierFrame;\n` };
+    expect(scan1(overlay(use)).filter((p) => p.startsWith(`${core}: `))).toEqual([]); // control: not an adapter name yet
+    const grown = overlay({ ...use, [adapter]: `${read(adapter)}\nexport interface ZzCarrierFrame { a: 1 }\n` });
+    expect(scan1(grown).filter((p) => p.startsWith(`${core}: `))).toEqual([`${core}: names ZzCarrierFrame`]);
+  });
+
+  it.each([
+    ["server/zz-escaped.ts", 'import { route } from "@/server/egress\\x2dadapters/iron-proxy/route";'],
+    ["server/zz-escaped-u.ts", 'import { route } from "@/server/\\u0065gress-adapters/iron-proxy/route";'],
+    ["next.config.ts", 'import "@/server/egress-adapters/iron-proxy/route";'],
+    ["test/approval/zz-probe.ts", 'import { vi } from "vitest"; export const r = () => vi.importActual("@/server/egress-adapters/iron-proxy/route");'],
+    ["lib/zz-glob.ts", 'export const all = import.meta.glob("@/server/egress-adapters/**/*.ts");'],
+    ["lib/zz-glob-up.ts", 'export const all = import.meta.glob("../server/*/iron-proxy/*.ts");'],
+  ])("row 5b / scan 3: %s imports the adapter (escaped, next.config.ts, a vitest loader, a glob)", (file, line) => {
+    expect(adapterImports(line, file, diskReader), file).toHaveLength(1);
+  });
+
+  it("must-PASS / scan 3: a glob that cannot reach the adapter, and a decoded escape elsewhere, are not adapter imports", () => {
+    expect(adapterImports('export const a = import.meta.glob("./fixtures/*.json"); const s = "a\\x2db";', "lib/zz.ts", diskReader)).toEqual([]);
   });
 
   it("row 13: handler.test.ts stops importing the adapter but keeps a comment naming it", () => {

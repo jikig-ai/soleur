@@ -3,6 +3,7 @@ import { ApprovalServiceError, parseCreateApprovalResult, type ApprovalRpcClient
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
 import { vendCreateRefusalReason } from "./vend-agent-text";
+import { vendSubreason, type VendSubreason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES, VEND_CREATE_DEADLINE_MS } from "./vend-limits";
 import { VendDeadlineError, within, withCode } from "./vend-rpc";
 
@@ -51,7 +52,8 @@ export type VendCreateOutcome =
        */
       status: ApprovalStatus;
     }
-  | { ok: false; reason: "binding-invalid" | "invalid-action" | "body-too-large" | "approval-unavailable"; subreason?: string }
+  /** `subreason`: a member of the audit's closed set (data P3-2: a new one that is not fails to compile). */
+  | { ok: false; reason: "binding-invalid" | "invalid-action" | "body-too-large" | "approval-unavailable"; subreason?: VendSubreason }
   | { ok: false; reason: "denied-recently"; liftsAt?: string }
   | { ok: false; reason: "cap"; capScope: "conversation" | "workspace" };
 
@@ -139,7 +141,8 @@ export async function createVendApprovalRequest(
         return liftsAt ? { ok: false, reason: "denied-recently", liftsAt } : { ok: false, reason: "denied-recently" };
       }
       case "binding-invalid":
-        return { ok: false, reason: "binding-invalid", subreason: `create-refused:${code}` };
+        // vendCreateRefusalReason answered binding-invalid only for a VEND_CREATE_REFUSED_CODES member; filtered all the same.
+        return { ok: false, reason: "binding-invalid", subreason: vendSubreason(`create-refused:${code}`) };
       default:
         return { ok: false, reason: "approval-unavailable", subreason: withCode("rpc_error", code) };
     }
@@ -166,6 +169,7 @@ export async function createVendApprovalRequest(
       status: out.approval.status,
     };
   } catch (e) {
-    return { ok: false, reason: "approval-unavailable", subreason: e instanceof ApprovalServiceError ? (e.code ?? "bad_payload") : "bad_payload" };
+    // A service error's code is free text: kept only when it is a closed-set member (it is `bad_payload` today).
+    return { ok: false, reason: "approval-unavailable", subreason: e instanceof ApprovalServiceError && e.code !== undefined ? vendSubreason(e.code) : "bad_payload" };
   }
 }

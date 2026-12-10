@@ -54,7 +54,8 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
       expect(t.length).toBeGreaterThan(20);
       expect(t, t).not.toMatch(OUTCOME_WORDS);
       expect(t).not.toMatch(/never receives your token/i);
-      expect(t).not.toMatch(/\{|\}/);
+      // No unfilled placeholder. A literal in backticks may hold braces: `gh api repos/{owner}/{repo}/pulls` (CPO P5).
+      expect(t.replace(/`[^`]*`/g, "")).not.toMatch(/\{|\}/);
       if (/was not used/.test(t)) expect(t).toMatch(/was not used for this (push|request)\b/);
     }
   });
@@ -135,7 +136,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["session-restart-required", "session-restart-required", { subreason: "flag-off" }, ["push", "request"]],
     ["session-restart-required", "session-restart-required", { subreason: "web-off" }, ["push", "request"]],
     ["session-restart-required", "session-restart-required", { subreason: "web-off", webAccessSeenOn: true }, ["push", "request"]],
-    ["graphql-refused", "graphql-refused", {}, ["push", "request"]],
+    // CPO P5: the reads-and-writes text; the deck keeps the old row marked superseded (listed below).
+    ["graphql-refused (CPO P5, 2026-12-10)", "graphql-refused", {}, ["push", "request"]],
     ["body-too-large", "body-too-large", {}, ["request"]],
     ["internal", "internal", {}, ["push", "request"]],
     ["not-allowlisted, outside-allowlist", "not-allowlisted", { subreason: "outside-allowlist" }, ["push", "request"]],
@@ -161,6 +163,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       ],
     ),
     ["body-too-large, push", "body-too-large", {}, ["push"]],
+    ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
+    ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
   ];
   /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
   const NOT_PRODUCED = [
@@ -169,6 +173,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     "expired",
     "cap, per-requester limit (AP432; deferred migration, PR-4 precondition)",
     "chain-dead",
+    "graphql-refused",
   ];
 
   it.each(PRODUCED.flatMap(([label, reason, ctx, kinds]) => kinds.map((what) => [label, reason, ctx, what] as const)))(
@@ -186,10 +191,90 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
   });
 
+  it("the pre-P5 graphql-refused row is marked superseded by the CPO P5 row", () => {
+    expect(agentRows.get("graphql-refused")).toMatch(/ Superseded by CPO P5 \(2026-12-10\): see the next row\.$/);
+  });
+
   it("the member row is superseded in place, and the code has no requester-is-member branch or field", () => {
     expect(agentRows.get("pending, requester is a member")).toMatch(/ Superseded \(CPO P1, 2026-12-10\): no producer; the pending row already names the Owner as the decider\.$/);
     const file = resolve(__dirname, "../../server/credential-broker/vend-agent-text.ts");
     expect(stripComments(readFileSync(file, "utf8"), file)).not.toMatch(/requesterIsMember/);
+  });
+});
+
+// CPO P7 (review of #13848 fix round 2): git's GET leg sends no charset, so a non-ASCII agent text shows as mojibake. Every
+// entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
+// legal texts render as UTF-8 and are out of scope.
+describe("every agent text is printable ASCII (CPO P7)", () => {
+  const SUBREASONS = [
+    undefined,
+    "outside-allowlist",
+    "host-spelling",
+    "read-failed",
+    "fell-back",
+    "off",
+    "no-workspace",
+    "web-read-failed",
+    "web-off",
+    "flag-off",
+    "hash-divergence",
+    "too-many-updates",
+    "push-option",
+    "receive-pack",
+  ];
+  const CONTEXTS: VendAgentTextContext[] = [
+    {},
+    { webAccessSeenOn: false },
+    { webAccessSeenOn: true },
+    { afterUsedApproval: true },
+    { capScope: "conversation" },
+    { capScope: "workspace" },
+    { liftsAt: "10:42 UTC" },
+  ];
+  it.each([...VEND_REASONS])("%s", (reason) => {
+    for (const kind of ["git-push", "rest"] as const) {
+      for (const subreason of SUBREASONS) {
+        for (const ctx of CONTEXTS) {
+          const t = vendAgentText(reason, { ...ctx, kind, ...(subreason ? { subreason } : {}) });
+          expect(t, JSON.stringify({ reason, kind, subreason, ctx })).toMatch(/^[\x20-\x7e]+$/);
+        }
+      }
+    }
+  });
+
+  it("the source holds no non-ASCII escape or character in a text (the P7 ellipsis is three dots)", () => {
+    const file = resolve(__dirname, "../../server/credential-broker/vend-agent-text.ts");
+    const code = stripComments(readFileSync(file, "utf8"), file);
+    expect(code.match(/\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}|\\x[89a-fA-F][0-9a-fA-F]|[^\x00-\x7e]/g) ?? []).toEqual([]);
+  });
+});
+
+// CPO P4, P5, P6: the texts each subreason picks, and the reads-and-writes GraphQL text.
+describe("fix round 2 texts (CPO P4, P5, P6)", () => {
+  it("approval-unavailable / hash-divergence: no retry, never the timeout text", () => {
+    const t = vendAgentText("approval-unavailable", { kind: "git-push", subreason: "hash-divergence" });
+    expect(t).toMatch(/^Soleur could not match this push to the Owner's approval/);
+    expect(t).toContain("Do not retry it: each retry is refused the same way.");
+    expect(t).not.toMatch(/did not answer in time/);
+    expect(vendAgentText("approval-unavailable", { kind: "git-push" })).toMatch(/did not answer in time/);
+  });
+
+  it("graphql-refused names a read way out and a write way out, with `{owner}/{repo}` literal", () => {
+    const t = vendAgentText("graphql-refused", { kind: "rest" });
+    expect(t).toContain("for reads or for writes");
+    expect(t).toContain("`gh api repos/{owner}/{repo}/pulls`");
+    expect(t).toContain("`create_pull_request`");
+    expect(t).not.toContain("$");
+  });
+
+  it("invalid-action / too-many-updates has its own text; every other invalid-action keeps the generic one", () => {
+    const over = vendAgentText("invalid-action", { kind: "git-push", subreason: "too-many-updates" });
+    expect(over).toMatch(/^This push updates more than 100 refs at once/);
+    expect(over).toContain("at most 100 refs per push");
+    const generic = vendAgentText("invalid-action", { kind: "git-push" });
+    for (const subreason of ["push-option", "receive-pack", "encoding", "framing"]) {
+      expect(vendAgentText("invalid-action", { kind: "git-push", subreason })).toBe(generic);
+    }
   });
 });
 

@@ -9,7 +9,7 @@
  * to the forwarder (row 6).
  *
  * The router routes on the CONNECT target alone (CTO R3, review of #13848). A carrier that routes on the CONNECT target alone
- * cannot enforce F84 on the tunnels it forwards. That tunnel carries no credential, only the agent's own stand-in. So a
+ * cannot enforce F84 on the tunnels it forwards. That tunnel carries no credential, only the agent's own stand-in, provided the forwarder has no secrets stage (shown here only in the test harness's model; measured on the running proxy in PR-3b2). So a
  * tunnel to `example.com:443` whose Host and SNI name `api.github.com` goes to the forwarder and the core never sees it
  * (conformance row 12g, tagged `connectRoutesBySni`, which iron-proxy does not declare; pinned in route.test.ts).
  *

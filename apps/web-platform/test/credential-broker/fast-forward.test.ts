@@ -7,8 +7,10 @@ import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
 import { COMMIT_SHA_RE, isZeroCommitSha } from "@/server/approval/canonical";
+import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
 import {
   computeFastForward,
+  FF_MAX_INFLATED_BYTES,
   FF_MAX_PACK_OBJECTS,
   FF_MAX_WALK_COMMITS,
   FF_MAX_WALK_EDGES,
@@ -197,9 +199,9 @@ describe("indexPackCommits / packFastForward (one parse per push)", () => {
 
 describe("source guarantees (F86, Guard 8)", () => {
   const src = readFileSync(join(__dirname, "../../server/credential-broker/fast-forward.ts"), "utf8");
-  it("imports only node:zlib, node:crypto and broker-local modules; reads no env, fs or network", () => {
+  it("imports only node:zlib, node:crypto, canonical.ts (the shared oid predicates) and broker-local modules; reads no env, fs or network", () => {
     const specs = [...src.matchAll(/^\s*import\s[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]);
-    for (const s of specs) expect(["node:zlib", "node:crypto"].includes(s) || s.startsWith("./"), s).toBe(true);
+    for (const s of specs) expect(["node:zlib", "node:crypto", "@/server/approval/canonical"].includes(s) || s.startsWith("./"), s).toBe(true);
     expect(src).not.toMatch(/process\.env|require\(|fetch\(|import\(/);
   });
   it("never reads an agent-supplied fast_forward (no push option is an input)", () => {
@@ -245,9 +247,9 @@ describe("the per-request parent-edge budget, shared across every walk of one pu
   });
 });
 
-describe("the pack object-count bound (perf P2, security S1)", () => {
-  it("is 50k objects by default", () => {
-    expect(FF_MAX_PACK_OBJECTS).toBe(50_000);
+describe("the pack object-count bound (perf P2, security S1; CTO T4)", () => {
+  it("is 10k objects by default", () => {
+    expect(FF_MAX_PACK_OBJECTS).toBe(10_000);
   });
 
   it("a pack holding more objects than maxPackObjects indexes to null (unknown); exactly the bound is read", () => {
@@ -259,15 +261,38 @@ describe("the pack object-count bound (perf P2, security S1)", () => {
     expect(yesOrUnknown(OLD, oids[0], pack, { maxPackObjects: 3 })).toBe("unknown");
   });
 
-  it("the default bound applies: 50,001 objects (50,000 empty blobs and the pushed commit) is unknown, and fast", () => {
+  // Counts, never time: the host this runs on is too loaded for a wall-clock bound (CTO T4).
+  it("the default bound applies: FF_MAX_PACK_OBJECTS objects are read (yes); one more is null (unknown)", () => {
     const { oids, objects } = chain(OLD, 1);
-    const blobs: PackEntry[] = Array.from({ length: FF_MAX_PACK_OBJECTS }, () => ({ type: "blob" as const, content: Buffer.alloc(0) }));
-    const pack = buildPack([...blobs, ...objects]);
-    const t0 = performance.now();
-    expect(indexPackCommits(pack, "sha1")).toBeNull();
-    expect(performance.now() - t0).toBeLessThan(500);
-    expect(yesOrUnknown(OLD, oids[0], pack)).toBe("unknown");
-  }, 30_000);
+    const blobs = (n: number): PackEntry[] => Array.from({ length: n }, () => ({ type: "blob" as const, content: Buffer.alloc(0) }));
+    const atBound = buildPack([...blobs(FF_MAX_PACK_OBJECTS - 1), ...objects]);
+    expect(atBound.readUInt32BE(8)).toBe(FF_MAX_PACK_OBJECTS);
+    expect(indexPackCommits(atBound, "sha1")).not.toBeNull();
+    expect(yesOrUnknown(OLD, oids[0], atBound)).toBe("yes");
+    const over = buildPack([...blobs(FF_MAX_PACK_OBJECTS), ...objects]);
+    expect(over.readUInt32BE(8)).toBe(FF_MAX_PACK_OBJECTS + 1);
+    expect(indexPackCommits(over, "sha1")).toBeNull();
+    expect(yesOrUnknown(OLD, oids[0], over)).toBe("unknown");
+  }, 60_000);
+});
+
+describe("the inflation bound (CTO T4)", () => {
+  it("is 16 MiB by default", () => {
+    expect(FF_MAX_INFLATED_BYTES).toBe(16 * 1024 * 1024);
+  });
+
+  it("a blob inflating to exactly FF_MAX_INFLATED_BYTES is read; one byte more is null (unknown)", () => {
+    const { oids, objects } = chain(OLD, 1);
+    const commitBytes = (objects[0] as { content: Buffer }).content.length;
+    // Zeros compress: each pack stays small. The bound counts every object's inflated bytes, the commit's included.
+    const at = buildPack([...objects, { type: "blob", content: Buffer.alloc(FF_MAX_INFLATED_BYTES - commitBytes) }]);
+    expect(indexPackCommits(at, "sha1")).not.toBeNull();
+    expect(yesOrUnknown(OLD, oids[0], at)).toBe("yes");
+    const over = buildPack([...objects, { type: "blob", content: Buffer.alloc(FF_MAX_INFLATED_BYTES - commitBytes + 1) }]);
+    expect(over.length).toBeLessThan(VEND_BODY_CAP_BYTES);
+    expect(indexPackCommits(over, "sha1")).toBeNull();
+    expect(yesOrUnknown(OLD, oids[0], over)).toBe("unknown");
+  }, 60_000);
 });
 
 describe("the oid predicates agree with canonical.ts (pattern F-p1)", () => {

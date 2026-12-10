@@ -37,8 +37,8 @@ function strictName(raw: string): string | null {
 
 const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
-/** The value of one ASCII hex digit byte, or -1. */
-function hexValue(b: number): number {
+/** The value of one ASCII hex digit byte, or -1. The one hex helper (intercept.ts's byte-level stand-in decode uses it too). */
+export function hexValue(b: number): number {
   if (b >= 0x30 && b <= 0x39) return b - 0x30;
   if (b >= 0x41 && b <= 0x46) return b - 0x37;
   if (b >= 0x61 && b <= 0x66) return b - 0x57;
@@ -72,6 +72,13 @@ export function decodePercent(s: string): string {
   return UTF8.decode(out.subarray(0, n));
 }
 
+/**
+ * The invisible characters a resolver, a URL parser or a server may drop from a name (the soft hyphen, the zero-width and
+ * directional marks, the word joiner, the byte-order mark). Written with escapes (cq-regex-unicode-separators-escape-only).
+ * The one list: the host fold and the `_method` query check (classify.ts, CLO C2) both remove it.
+ */
+export const INVISIBLE_CHARS = /[\u00ad\u200b-\u200f\u2060\ufeff]/g;
+
 /** Over this many characters a name is no host a client sends (a DNS name is at most 253, a port 5): `host-spelling`, unread. */
 export const MAX_HOST_CHARS = 1024;
 
@@ -94,13 +101,16 @@ function stripPortSuffix(h: string): string {
  */
 function looseName(raw: string): string {
   let h = raw;
+  // 3 rounds: a name is short and a client or proxy encodes it at most twice; more nesting stays encoded and reads as `other`
+  // only if it never names an inject host, while the strict reading already refused it as non-canonical.
   for (let i = 0; i < 3; i++) h = decodePercent(h);
   h = h
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[\u3002\uff0e\uff61]/g, ".")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x20\x7f\u00ad\u200b-\u200f\u2060\ufeff]/g, "");
+    .replace(/[\x00-\x20\x7f]/g, "")
+    .replace(INVISIBLE_CHARS, "");
   const at = h.lastIndexOf("@");
   if (at !== -1) h = h.slice(at + 1);
   h = stripPortSuffix(h).replace(/^\[|\]$/g, "");

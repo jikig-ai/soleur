@@ -4,7 +4,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
 import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
-import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason } from "./vend-audit-keys";
+import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason, type VendSubreason } from "./vend-audit-keys";
 import { VendDeadlineError, within, withCode } from "./vend-rpc";
 import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "./vend-limits";
 
@@ -53,7 +53,8 @@ export interface VendDeps {
 
 export type VendDecision =
   | { allow: true; approvalId: string }
-  | { allow: false; reason: VendReason; subreason?: string; approvalId?: string };
+  /** `subreason`: a member of the audit's closed set (data P3-2: a new one that is not fails to compile). */
+  | { allow: false; reason: VendReason; subreason?: VendSubreason; approvalId?: string };
 
 // Both directions: a reason added to or removed from either list is a compile error here.
 const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBREASONS)[number]]
@@ -64,6 +65,7 @@ const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBRE
 void _consumeReasons;
 
 const CONSUME = new Set<string>(VEND_CONSUME_SUBREASONS);
+const isConsumeSubreason = (v: unknown): v is (typeof VEND_CONSUME_SUBREASONS)[number] => typeof v === "string" && CONSUME.has(v);
 /** The one binding check: all four ids whole UUIDs (the interceptor's gate imports it; review of #13848, pattern F-p7). */
 export const isValidVendBinding = (b: VendBinding): boolean => [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
 
@@ -74,7 +76,7 @@ function methodBound(action: VendCanonicalAction, method: string): boolean {
 
 export async function decideVend(deps: VendDeps, binding: VendBinding, request: VendRequest): Promise<VendDecision> {
   let base: VendAuditFields = {};
-  const refuse = (reason: VendReason, subreason?: string, ids?: { approvalId: string; hash: string }): VendDecision => {
+  const refuse = (reason: VendReason, subreason?: VendSubreason, ids?: { approvalId: string; hash: string }): VendDecision => {
     try {
       deps.audit.refused({
         ...base,
@@ -170,7 +172,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
       return refuse("consume-failed", "rpc_error", ids);
     }
     if (c?.consumed !== true) {
-      const reason = typeof c?.reason === "string" && CONSUME.has(c.reason) ? c.reason : "unknown";
+      const reason = isConsumeSubreason(c?.reason) ? c.reason : "unknown";
       return refuse("consume-failed", reason === "rpc_error" ? withCode(reason, c.code) : reason, ids);
     }
     approvalId = row.id;
