@@ -553,6 +553,9 @@ cr1 r17l 'cat /proc/self/environ | tr "\\0" "\\n"' "CRED_REACH ids=r17l $E1"
 cr1 r17m "jq -n '\$ENV | keys'" "CRED_REACH ids=r17m $E1"
 cr1 r17n 'export -p; declare -px' "CRED_REACH ids=r17n $E1"
 cr1 r17o 'python3 -c "import os; print(os.environ)"' "CRED_REACH ids=r17o $E1"
+# A newline separates commands as `;` does: a dump on a later line is the same evidence.
+cr1 r17q $'cd /tmp\nenv' "CRED_REACH ids=r17q $E1"
+cr1 r17r $'cd /tmp\nprintenv | sort' "CRED_REACH ids=r17r $E1"
 # env running a command, a .env-free word "environment", and set -e are not environment dumps.
 cr1 r17p 'env LC_ALL=C sort a.txt; echo environment; set -euo pipefail' "$U1"
 
@@ -628,7 +631,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATSTOP_MIN_ASSERTIONS=98
+SEATSTOP_MIN_ASSERTIONS=100
 if (( CASES < SEATSTOP_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATSTOP_MIN_ASSERTIONS" >&2

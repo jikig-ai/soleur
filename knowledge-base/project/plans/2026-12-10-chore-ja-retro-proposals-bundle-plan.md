@@ -270,8 +270,8 @@ affected gate runs once at the end, see Phase 12).
    terraform with options between the binary and `apply` (`terraform -chdir=infra apply`); doppler `--config=prd`, a
    `DOPPLER_CONFIG=prd` prefix, and `secrets upload … --config prd`. The `git push` spellings (`-u origin main`,
    `git -C . push`, `HEAD:refs/heads/main`) stay with the server-side rulesets on `main` (required status checks plus
-   merge queue; non-fast-forward), and a script written with the Write tool and then run stays out of reach of any text
-   gate: both are recorded as "a liveness fix, not containment" in the ADR-249 amendment and Guard 1, and in a tracking
+   merge queue; non-fast-forward), and a script written with the Write tool and then run stays out of reach of any
+   text gate. Both are recorded as "a liveness fix, not containment" in the ADR-249 amendment and Guard 1, and in a tracking
    issue (Phase 12). Each widened pattern also gets a must-NOT-match row (`terraform -chdir=infra plan`, `--config=dev`).
 3. Docs: `.claude/hooks/README.md` §"F2 prod-write defer gate" gains one sentence on the subagent deny.
    ADR-249 §Decision item 5 ("The Claude-side backstop") gains one amendment sentence (see Architecture Decision).

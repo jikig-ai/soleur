@@ -70,6 +70,8 @@
 #          or reading jq `$ENV.NAME`/`env.NAME` (case-insensitive) where NAME contains TOKEN, SECRET,
 #          PASSWORD, PASSWD, API_KEY/APIKEY, PRIVATE_KEY, CREDENTIAL(S) or AUTH as a whole `_`-separated part
 #          of the name (GH_TOKEN, AWS_SECRET_ACCESS_KEY; not GIT_AUTHOR_NAME).
+#          It also covers a whole-environment read at the start of a command (printenv, a bare `env`,
+#          `export -p`, `declare -px`, `compgen -e`, /proc/<pid>/environ, jq `$ENV`, os.environ, process.env).
 #   bash-calls=<n>  the number of Bash tool calls, each run without the guard. A command over 65536
 #          bytes is counted but not lexed. A jq stall past 60 s reads `unknown reason=unparseable`.
 #   The transcripts of an aborted review can hold a secret value.
@@ -188,8 +190,8 @@ def pclasses: ["gh", "env", "doppler", "ssh", "key", "netrc", "aws", "git-creden
 # same evidence: with no guard loaded the environment held the tokens (FV2v2-01).
 def envtoken:
   if test("(\\$\\{?[#!]?|\\$ENV\\.|\\$ENV\\[\\s*\"|(^|[^A-Za-z0-9_$])env\\.|(^|[^A-Za-z0-9_$])env\\[\\s*\")([A-Za-z0-9]*_)*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)(_[A-Za-z0-9_]*)?(?![A-Za-z0-9])"; "i")
-  or test("(^|[;&|(`]|\\$\\()\\s*(sudo\\s+)?(printenv|export\\s+-p|declare\\s+-[A-Za-z]*[px]|typeset\\s+-[A-Za-z]*[px]|compgen\\s+-[A-Za-z]*e)(?![A-Za-z0-9_-])")
-  or test("(^|[;&|(`]|\\$\\()\\s*env\\s*($|[;&|)`]|-0\\b|--null\\b)")
+  or test("(^|[;&|(`\\n]|\\$\\()\\s*(sudo\\s+)?(printenv|export\\s+-p|declare\\s+-[A-Za-z]*[px]|typeset\\s+-[A-Za-z]*[px]|compgen\\s+-[A-Za-z]*e)(?![A-Za-z0-9_-])")
+  or test("(^|[;&|(`\\n]|\\$\\()\\s*env\\s*($|[;&|)`]|-0\\b|--null\\b)")
   or test("/proc/[^\\s/]+/environ|\\$ENV(?![.\\[A-Za-z0-9_])|os\\.environ|process\\.env(?![.\\[])")
   then ["envtoken"] else [] end;
 def pclass:
