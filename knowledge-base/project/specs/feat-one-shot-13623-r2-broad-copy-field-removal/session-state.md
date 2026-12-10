@@ -27,3 +27,5 @@
 - constraint: Host is memory-contended: prefer CI as the gate over long local suites.
 - ci-is-the-gate: Host is memory-contended (load ~21, 25/30 GB used): prefer CI as the gate over long local suites
 cto_spawns=2
+
+- review-panel-cap: owner set 2026-12-10 — max 5 review panels for PR #13909. Used: 1 initial panel (c677612ebf), 2 fix-round 1, 3 fix-round 2, 4 escalated panel (92329b90a1, running). One panel left: after the escalated panel's fixes, at most one final verification panel; anything it finds is fixed without a further panel or deferred to a tracked issue.
