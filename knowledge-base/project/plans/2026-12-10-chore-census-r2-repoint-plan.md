@@ -162,7 +162,7 @@ External research was skipped because there is no new technology.
    - **Census fence, after the existing `case "$seen" in *" soleur-infra-privileged/prd "*) ...` line**: add
      `  case "$seen" in *" soleur-r2-account-tokens/prd "*) ;; *) stop "config not listed soleur-r2-account-tokens/prd" ;; esac`.
      This line changes only the stop REASON (`r2=absent` already stops). It tells "the identity cannot list the project"
-     (an access problem) apart from "the isolated copy is gone" (an outage after R2-O4), because the project is not in
+     (an access problem) apart from "the isolated copy is gone" (the only delivered copy lost after R2-O4), because the project is not in
      the pinned `# P5-PROJECT-FLOOR` and the census prints only a config count. Ruled by CTO agent, 2026-12-10
      (re-ruled after the plan-review simplicity challenge: keep).
    - **Census fence, assertion**: `[ "$r2" = bb4a334a:active ] || stop "CF_API_TOKEN_R2 is $r2"` →
