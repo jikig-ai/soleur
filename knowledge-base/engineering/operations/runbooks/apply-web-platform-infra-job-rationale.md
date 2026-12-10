@@ -1363,19 +1363,31 @@ The `soleur:postmerge` bound for watching this workflow moved with it: it must s
 with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; the watch bound
 and its reasoning now live only in `soleur:postmerge` Phase 5.7 step 2).
 
-Bridge-apply refusals (#13737, ruling E1, 2026-12-09; reshaped by #13684 J-a): the `Terraform apply (SSH-provisioned resources,
+Bridge-apply refusals (#13737, ruling E1, 2026-12-09; reshaped by #12867 J-a): the `Terraform apply (SSH-provisioned resources,
 over the bridge)` step runs outside the per-merge `tfplan` and its destroy guard; since J-a it plans its own targets into
 `ssh-stage.tfplan`, grades that saved plan with the C2 gate (`ci_key_rotation_gate`, `ci_key_rotation_bound`) and applies exactly
-that file. Its refusal lines (exported `TF_*`/`TERRAFORM_CONFIG` names outside the allow-set, auto-loaded tfvars/override
+that file. C2 grades only the CI-key rotation and bastion deletes; the web host stays bounded by the main plan running first. Its
+refusals (exported `TF_*`/`TERRAFORM_CONFIG` names outside the allow-set, auto-loaded tfvars/override
 files, a dirty infra dir, a `*.tf` not in the commit (untracked or git-ignored), assume-unchanged/skip-worktree flags, a non-default
-workspace) run twice, and the first copy, at the top of the main `Terraform apply` step before its C2 bound and the graded apply, is
-the one that prevents a half-apply (nothing rotates when it refuses); the bridge step's copy is a recheck ahead of its plan. A failed git or terraform READ in
-those lines refuses with its own "re-run" message: the read failed, so the check it feeds did not run. Every other file-class refusal says the same
+workspace) live in `tests/scripts/lib/apply-refusals.sh` (extracted 2026-12-10 from two byte-identical inline copies, #13826
+byte budget; CTO ruling A). Both steps `source` it as line 2, right after `set -euo pipefail`: sourced, not run with `bash`,
+so its `exit 1` stops the step, the step gets the `tf_redact_random_ids` it sources last, and `$rec` stays set. It runs no
+Terraform except the read-only `terraform workspace show` and writes nothing. The first call, at the top of the main
+`Terraform apply` step before its C2 bound and the graded apply, is the one that prevents a half-apply (nothing rotates when it
+refuses; ruling E1: refuse before any apply writes); the bridge step's call is a recheck ahead of its plan. A C2 ABORT in the
+bridge step comes after the main apply has written: a half-apply, recovered by its own `::error::` remedy
+(`tests/scripts/lib/jump-holder-gate.sh`), not this paragraph's. A failed git or terraform READ in
+the script refuses with its own "re-run" message: the read failed, so the check it feeds did not run. Every other file-class refusal says the same
 commit replays on a re-run, so the fix is a PR; until it merges, each PR merged before it carries `[skip-web-platform-apply]` as a
 body line of one of its commits (the fix PR does not), which skips that merge's apply and does not perform it. Deliveries wait for
-the fix PR's merge. The parity test also pins the bridge plan's flags and `terraform_data` targets, the bridge apply's exact
-arguments (the saved plan, nothing else), the C2 gate lines between them and at the main step's tail, the words of the bridge plan,
-bridge apply and main apply lines, the apply job's key set, env and runner, and the workflow's keys, env names and INFRA_DIR value.
+the fix PR's merge. `terraform-target-parity.test.ts` pins the script line for line (APPLY_PRELUDE) and the call line in both
+steps (APPLY_CALL; the main step is APPLY_CALL then MAIN_GATE_TAIL then the apply, nothing after), runs the script through that
+call, and also pins the bridge plan's flags and `terraform_data` targets, the bridge apply's exact
+arguments (the saved plan, nothing else), the C2 gate lines between them (BRIDGE_GATE) and at the main step's tail, the words of the bridge plan,
+bridge apply and every graded apply line (each right after `ci_key_rotation_bound tfplan || exit 1`, one per job), the apply job's
+key set, env and runner, and the workflow's keys, env names and INFRA_DIR value. C2's placement and blocking grammar is owned by
+`tests/scripts/test-jump-holder-gate.sh`; the parity test's BRIDGE_GATE and MAIN_GATE_TAIL deliberately freeze J-a's in-step
+shape, so a change to a J-a call line edits both suites.
 
 ## registry-host scoped -replace
 
@@ -1604,7 +1616,16 @@ main): revert the bad commit on main (or re-release from a fixed main), then dis
 web-1's own /health to pick its tag, which is circular (#6964); the birth gate refuses web-1, so the /health read only
 ever pins a host other than the one serving it. Not a safety weakening: the value still passes the
 strict-semver guard, still resolves to an immutable digest, and still faces the coherence
-preflight. Same env:-routed, shape-validated handling as web_host_key.
+preflight. What it removes is the requirement that a HEALTHY SIBLING exist, a precondition the safety argument never
+needed. Same env:-routed, shape-validated handling as web_host_key.
+
+*(Relocated 2026-12-10 from the web-host-create pin step's run comment, #13826 byte budget; the workflow keeps one line
+pointing here.)* The /health read fails when the fleet is down (the birth gate refuses web-1 by name, so web-1 is never
+the host being born; #6964); `image_tag` is the explicit override for that case.
+
+The coherence preflight call in both jobs starts `env -u HOST_SCRIPTS_SEED_DIR` (#13737): the seed variable's name
+cannot reach the preflight from step, job or `$GITHUB_ENV` env. A `$GITHUB_ENV` `BASH_ENV` or `DOCKER_*` still can:
+the #13829 residual. *(Relocated 2026-12-10 from the two preflight steps' comments, #13826 byte budget.)*
 
 ## expected_luks_volume_id
 

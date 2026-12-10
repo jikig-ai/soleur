@@ -126,3 +126,20 @@ committed file, so there is no render step to strip at.
   `scripts/apply-delivery-gap.sh` reads the same token). The repository squashes with the branch's commit messages,
   so the line must be in a commit body, not only in the PR body. `git-data-birth-disclosure.yml` is not in those
   `paths`, like the bastion callees, so an edit to it alone starts no push-apply.
+
+## Addendum — 2026-12-10 (#13826, CTO ruling A): a duplicated prelude moved into a sourced script
+
+- **What moved.** The refusal lines #13737 (ruling E1) put byte-identical in two steps of
+  `apply-web-platform-infra.yml` (the main `Terraform apply` and the bridge step) now live once in
+  `tests/scripts/lib/apply-refusals.sh`. Each step keeps `set -euo pipefail` as line 1 and calls the script with one
+  `source` line as line 2, byte-identical in both. `source`, not `bash`: the script's `exit 1` must stop the step, and
+  the step uses `$rec` and the `tf_redact_random_ids` function the script sources last.
+- **This is not relocation.** Relocation (§2) moves comment prose out and leaves the code. Here the code itself moved:
+  the duplicated logic became one sourced script, which `terraform-target-parity.test.ts` pins line for line
+  (APPLY_PRELUDE) and runs through the call line. The PR's own new comments (the prelude comment block, the copy
+  notes, the `image_tag` and `env -u` notes) moved to the job-rationale runbook in the usual way.
+- **Measured with `wc -c`.** The file is 484,885 bytes: 245 bytes under origin/main's 485,130 (the PR adds no net
+  caller bytes) and 3,115 under the 488,000 ceiling. Before the extraction the branch measured 491,660, 3,660 over.
+- **The #8385 counter stays tripped.** This PR was net-negative only because it removed its own duplicate. The next PR
+  that adds caller bytes to this file still takes a split slice, not a relocation round, an extraction or a raised
+  ceiling.

@@ -278,6 +278,9 @@ on:
       # inngest-luks-sole-copy.test.sh (Guard 1). It sits under tests/scripts/lib/, outside every glob
       # above, so a lexer-ONLY edit (weakening strip_comments, say) would skip both consuming suites.
       - "tests/scripts/lib/hcl-effective-text.sh"
+      # (#13826) The apply refusals both apply-web-platform-infra.yml apply steps source. pr-plan-inert-tfvars.test.sh
+      # exempts its auto-load refusal line by exact text there, so a script-ONLY edit must run that suite.
+      - "tests/scripts/lib/apply-refusals.sh"
       # (#9879) inngest-luks-sole-copy.test.sh (under apps/*/infra/**) asserts that the runbook heading every
       # failure message cites exists (H1b) and that the read-back command it carries matches the postmerge
       # skill's (H2). A docs-only heading rename or runbook command edit would otherwise skip the suite. PR list only:
