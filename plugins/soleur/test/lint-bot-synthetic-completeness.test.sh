@@ -407,4 +407,107 @@ run_case "$WF2"
 assert_eq "0" "$RC" "(zp) read-only graphql query exits green"
 echo ""
 
-print_results 72
+# --- Group 7: branch-coverage fixtures for detection semantics ---
+
+# Test (zq1): template wildcard in NON-command chain positions — the wm()
+# matcher must fill pr/create/api positions, not only command position.
+echo "Test (zq1): template wildcards in pr/create positions fail closed"
+WF=$(setup_wf_dir "zq1")
+write_wf "$WF/tw1.yml" 'gh ${{ format('{0}r', 'p') }} create --title test'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq1) wildcard in pr position exits red"
+WF=$(setup_wf_dir "zq1b")
+write_wf "$WF/tw2.yml" 'gh pr ${{ format('{0}reate', 'c') }} --title test'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq1b) wildcard in create position exits red"
+echo ""
+
+# Test (zq2): POST-shape determination branches
+echo "Test (zq2): POST-shape branches — input/method/glued forms"
+WF=$(setup_wf_dir "zq2")
+write_wf "$WF/input.yml" 'gh api repos/x/y/check-runs --input body.json'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq2a) --input implies POST"
+WF=$(setup_wf_dir "zq2b")
+write_wf "$WF/method.yml" 'gh api --method=POST repos/x/y/check-runs'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq2b) --method=POST glued form"
+WF=$(setup_wf_dir "zq2c")
+write_wf "$WF/xpost.yml" 'gh api -XPOST repos/x/y/check-runs'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq2c) -XPOST glued form"
+WF=$(setup_wf_dir "zq2d")
+write_wf "$WF/fglued.yml" 'gh api repos/x/y/check-runs -fname=x'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq2d) -fname glued shorthand implies POST"
+echo ""
+
+# Test (zq3): curl surface branches
+echo "Test (zq3): curl POST-shape and endpoint branches"
+WF=$(setup_wf_dir "zq3")
+write_wf "$WF/c1.yml" 'curl --data-raw x https://api.github.com/repos/x/y/check-runs'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq3a) curl --data-raw implies POST"
+WF=$(setup_wf_dir "zq3b")
+write_wf "$WF/c2.yml" 'curl -XPOST https://api.github.com/repos/x/y/check-runs'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq3b) curl glued -XPOST"
+WF=$(setup_wf_dir "zq3c")
+write_wf "$WF/c3.yml" 'curl -d x https://api.github.com/repos/x/y/statuses/abc'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq3c) curl statuses endpoint"
+WF=$(setup_wf_dir "zq3d")
+write_wf "$WF/c4.yml" 'curl -d x https://api.github.com/repos/x/y/pulls'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq3d) curl pulls endpoint"
+echo ""
+
+# Test (zq4): eval multi-word concatenation — shell eval joins argv with spaces
+echo "Test (zq4): eval multi-word concatenation"
+WF=$(setup_wf_dir "zq4")
+write_wf "$WF/ev.yml" 'eval gh pr create --title test'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq4) eval multi-word exits red"
+echo ""
+
+# Test (zq5): wrapper chains strip transparently
+echo "Test (zq5): wrapper chains"
+WF=$(setup_wf_dir "zq5")
+write_wf "$WF/wrap.yml" 'env env gh pr create --title test'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq5) double-wrapper chain exits red"
+echo ""
+
+# Test (zq6): heredoc backward attribution — a command FOLLOWS the heredoc,
+# so forward-attribution mutants are discriminated.
+echo "Test (zq6): heredoc backward attribution"
+WF=$(setup_wf_dir "zq6")
+write_wf "$WF/attr.yml" 'bash <<EOF
+gh pr create --title test
+EOF
+echo next'
+run_case "$WF"
+assert_eq "1" "$RC" "(zq6) backward attribution exits red"
+echo ""
+
+# Test (zq7): <<- tab-stripped heredoc terminator
+echo "Test (zq7): <<- tab stripping"
+WF=$(setup_wf_dir "zq7")
+printf 'name: T\non: schedule\njobs:\n  j:\n    steps:\n      - run: |\n' > "$WF/tabs.yml"
+printf "          cat <<-EOF\n          \tdata\n          \tEOF\n          gh pr create --title test\n" >> "$WF/tabs.yml"
+run_case "$WF"
+assert_eq "1" "$RC" "(zq7) tab-stripped delimiter terminates, following command red"
+echo ""
+
+# Test (zq8): duplicate exemption basenames are a loud config error
+echo "Test (zq8): duplicate exemption entries fail loud"
+WF=$(setup_wf_dir "zq8")
+write_wf "$WF/x.yml" 'echo hello'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="$(printf 'aaa  x.yml\nbbb  x.yml\n')" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zq8) duplicate table entries exit 1"
+assert_contains_sanitized "$OUT" "duplicate basename" "(zq8) config-error diagnostic present"
+echo ""
+
+print_results 88

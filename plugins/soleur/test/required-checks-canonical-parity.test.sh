@@ -455,21 +455,26 @@ assert_eq "$ss_v" "$hook_rv" "(5i) secret-scan.yml version == git-commit-secret-
 assert_eq "$ss_v" "$prd_rv"  "(5j) secret-scan.yml version == code-to-prd.sh remediation"
 echo ""
 
-# --- Test 6: parser logic-parity across all four copies ---------------------
-# The leading-`#`-only required-checks.txt parser is replicated in four files:
-# the lint, the ACTION run block (the copy that actually posts checks in CI),
-# the wallclock watch's ingestion copy, and parse_required_population above. A
-# revert of any copy to truncating inline `#` comment stripping re-introduces
-# the #6049 stall on `waiver discipline (issue:#NNN trailer)` silently. The
-# textual checks below are only the recurrence tripwire: the action parser is
-# extracted and executed here, this suite's own parser is behaviorally green on
-# `multi word #hash` in Test 13, the watch has T21e-g, and the lint parser has
-# its own round-trip regression in lint-bot-synthetic-completeness.test.sh.
+# --- Test 6: parser logic-parity across the parser-carrying copies ----------
+# The leading-`#`-only required-checks.txt parser is replicated in the ACTION
+# run block (the copy that actually posts checks in CI), the wallclock watch's
+# ingestion copy, and parse_required_population above — plus the byte-pinned
+# golden, which is a derived copy drift-locked to the action by the Test-6
+# byte binding rather than an independent parser. A revert of any copy to
+# truncating inline `#` comment stripping re-introduces the #6049 stall on
+# `waiver discipline (issue:#NNN trailer)` silently. The textual checks below
+# are only the recurrence tripwire: the action parser is extracted and
+# executed here, this suite's own parser is behaviorally green on
+# `multi word #hash` in Test 13, and the watch has T21e-g.
+# scripts/lint-bot-synthetic-completeness.sh was REMOVED from this list in the
+# round-4 containment contraction: it no longer reads the required-checks
+# population at all — its remaining leading-# regex shape is the exemption
+# table's comment skipping, which vacuously satisfied these greps without
+# evidencing any parser.
 
-echo "Test 6: all 4 required-checks parsers use leading-#-only (no #-truncation)"
+echo "Test 6: all 3 required-checks parsers use leading-#-only (no #-truncation)"
 PARSER_FILES=(
   "$ACTION_YML"
-  "$REPO_ROOT/scripts/lint-bot-synthetic-completeness.sh"
   "$REPO_ROOT/scripts/watch-wallclock-p90-11774.sh"
   "${BASH_SOURCE[0]}"
 )
@@ -3199,4 +3204,4 @@ assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bea
 
 echo ""
 
-print_results 308
+print_results 306

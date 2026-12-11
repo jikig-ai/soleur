@@ -84,7 +84,6 @@ e7637436da00ca5c146ed9fdafe1e83e96dbc9ab317f5af563a01869c33c3ad8  fix-constraint
 52521799befcf3d2aeb6ae3571bd5f6fd6cbad43d3b5e9d999a755ec390e913c  merge-queue-cla-synthetics.yml  # re-posts VERIFIED cla-check/cla-evidence results onto merge-queue candidates (success or failure) — the merge_group event cannot re-run the PR-head verification, and the composite creates PRs rather than re-reporting on group shas. Audit: #5780, #9454
 EXEMPTION_TABLE
 EXEMPTIONS="${EXEMPTIONS_OVERRIDE:-$EMBEDDED_EXEMPTIONS}"
-
 # --- CI-log sanitization ---
 # CI-log output must not re-emit workflow-command introducers or terminal/
 # line-control bytes carried by committer-controlled file names.
@@ -95,6 +94,30 @@ fi
 sanitize_log() {
   printf '%s' "$1" | python3 -c 'import re, sys, unicodedata; raw = sys.stdin.buffer.read(); text = raw.decode("utf-8", "replace"); visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch for ch in text); visible = re.sub(r":(?=:)", ": ", visible); visible = re.sub(r"#(?=#\[)", "# ", visible); sys.stdout.buffer.write(visible.encode("utf-8"))'
 }
+
+# Table hygiene: a basename appearing twice would make exemption semantics
+# order-dependent (a stale duplicate pin quietly exempting drifted content),
+# so duplicates are a loud config error rather than first-match-wins.
+seen_bases=""
+dup_base=""
+while IFS= read -r line; do
+  [[ "$line" =~ ^[[:space:]]*# ]] && continue
+  [[ -z "${line//[[:space:]]/}" ]] && continue
+  _esha=""
+  _ebase=""
+  read -r _esha _ebase _ <<< "$line"
+  [[ -z "$_ebase" ]] && continue
+  if [[ " $seen_bases " == *" $_ebase "* ]]; then
+    dup_base="$_ebase"
+    break
+  fi
+  seen_bases="$seen_bases $_ebase"
+done <<< "$EXEMPTIONS"
+if [[ -n "$dup_base" ]]; then
+  printf 'FAIL: exemption table carries a duplicate basename (%s) — order-dependent exemption semantics are a config error
+' "$(sanitize_log "$dup_base")" >&2
+  exit 1
+fi
 
 # --- YAML-aware scanner ---
 # Output contract: prints one `violation:<kind>` line per detected forbidden
