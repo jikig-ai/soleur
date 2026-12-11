@@ -87,7 +87,9 @@ vi.mock("../server/error-sanitizer", () => ({
   sanitizeErrorForClient: vi.fn(() => "error"),
 }));
 vi.mock("../server/sandbox", () => ({ isPathInWorkspace: vi.fn(() => true) }));
-vi.mock("../server/tool-path-checker", () => ({
+vi.mock("../server/tool-path-checker", async (importOriginal) => ({
+  // Keep the real exports a new helper adds (pathFieldsEscape): a wholesale factory breaks every file-tool test the moment one is added.
+  ...(await importOriginal<typeof import("../server/tool-path-checker")>()),
   UNVERIFIED_PARAM_TOOLS: [],
   extractToolPath: vi.fn(),
   isFileTool: vi.fn(() => false),
@@ -111,7 +113,7 @@ vi.mock("../server/domain-leaders", () => ({
 }));
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-app", () => ({ createPullRequest: vi.fn() }));

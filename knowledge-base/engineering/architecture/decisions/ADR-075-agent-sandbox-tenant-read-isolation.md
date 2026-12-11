@@ -415,6 +415,8 @@ kernel stream it needed.
 
 ## Addendum — 2026-10-16 (#10445): AF_UNIX blocking inside the inner sandbox is deliberately not enforced
 
+> **Partly superseded by the 2026-10-19 addendum below (#10455 a):** the "single `socket(AF_UNIX)` deny in the one filter" follow-up and the "proxy auth is the only remaining AF_UNIX control" assumption no longer hold as written; read that addendum first.
+
 **Context.** The #8752 plan recorded the vendored `apply-seccomp` helper as "inert today (our config sets no
 `allowUnixSockets`)", and the 2026-10-11 addendum above (its "Invariance caveat") recorded that the multicall "dies at
 `unshare(CLONE_NEWUSER)` on every kernel posture measured". The first was false, and the second was measured on a host
@@ -470,3 +472,115 @@ blocking again, the replacement is a single `socket(AF_UNIX)` deny in the one bw
 allowed: libuv child processes need it), tracked in #10455. The vendored-binary pins in
 `test/sandbox-vendored-argv-tail.test.ts` (helper-selection literals and the settings mapping) turn red on an SDK bump
 that changes how the helper is selected, so the premise is re-proved rather than inherited.
+
+## Addendum — 2026-10-19 (#10455 a): AF_UNIX is denied for no-egress sessions by a second seccomp artifact, behind a runtime flag
+
+**This addendum SUPERSEDES three statements of the earlier addenda above.** (1) The "Follow-up" paragraph said the
+replacement for the lost per-command AF_UNIX block is "a single `socket(AF_UNIX)` deny in the one bwrap-level filter". That is not
+buildable: the vendored builder starts in-sandbox `socat TCP-LISTEN:3128/1080 ... UNIX-CONNECT:<sock>` bridges before every user
+command (measured 2026-10-19 from the bwrap argv the real SDK emits, with `allowedDomains: []`, and pinned in
+`test/sandbox-vendored-argv-tail.test.ts`), so a blanket deny breaks the proxy bridge of every egress session. (2) The
+"Load-bearing assumption" said SDK proxy auth is the only remaining AF_UNIX control. For **no-egress sessions with the runtime flag
+on** it is no longer the only control: they cannot create an AF_UNIX socket at all. (3) The 2026-10-06 (#8752) addendum's "one artifact
+(`bwrap-userns-clone3-deny.bpf`) serves both paths" is now two artifacts: the base artifact still serves the C4 render path and every session with egress or the flag OFF, and the unixdeny artifact serves only no-egress sessions with the flag ON.
+
+**Decision (CTO-ruled, 2026-10-19; the flag architecture-reviewed).** A second generated artifact,
+`infra/bwrap-userns-clone3-unixdeny.bpf` (`gen-bwrap-userns-seccomp.mjs --variant unixdeny`): the base rules plus
+`socket(AF_UNIX)` (nr 41 and its x32 twin, the LOW 32 bits of arg0 equal to 1) returning `EPERM`; `socketpair` is untouched (libuv
+and Node IPC); the arch gate is kept; `--check` verifies both artifacts. The base artifact is byte-identical to today's (golden
+bytes pinned by sha256 and compared with `origin/main`), so egress sessions and the C4 render path are provably unchanged.
+
+- **Selection.** `usesUnixDenyArtifact` (`server/agent-sandbox-seccomp.ts`) is the single predicate and `seccompArtifactFor` the single path resolver.
+  `buildAgentEnv` sets `SOLEUR_BWRAP_SECCOMP_BPF` to the variant only for a session with **no egress of any kind** (no GitHub
+  installation token, no web-egress handle) while the runtime flag `agent-sandbox-unix-deny` is ON; otherwise it passes the ambient value
+  through unchanged (the #8752 incident-time override is preserved for non-variant sessions only; the CTO's "always set" is amended because
+  the flag defaults OFF). With the flag ON, an ambient `SOLEUR_BWRAP_SECCOMP_BPF` is IGNORED for no-egress sessions, because the selector is
+  assigned after the allowlist copy; to use the incident override, flip the flag OFF first.
+  `buildAgentSandboxConfig` records the same posture, and `buildAgentQueryOptions` checks at spawn time that env and config agree
+  (CTO-ruled fail-safe, 2026-10-19: a disagreement mirrors to Sentry (`op=seccomp-agreement`) and corrects to base; it never throws, because a
+  throw at query start would turn defense-in-depth into a total tenant outage. The only correction is toward the base artifact: an unixdeny
+  selector on a session that is not variant-eligible, e.g. an ambient `SOLEUR_BWRAP_SECCOMP_BPF` incident override equal to the unixdeny path
+  on an egress session, is reset to the base artifact). Both runners resolve the flag once per query.
+- **Kill switch.** The flag defaults OFF. The resolver (`server/resolve-sandbox-unix-deny.ts`) is fail-closed only for its OWN failures: a throw or a
+  read that exceeds its 300 ms per-read bound resolves OFF with one debounced warning, and that answer is memoised for 30 s. It is NOT true that a
+  failed Flagsmith read resolves OFF: `isAgentSandboxUnixDenyEnabled` falls back to the container's `FLAG_AGENT_SANDBOX_UNIX_DENY` mirror
+  (`runtimeEnvFallback` in `lib/feature-flags/server.ts`), which is `1` after an ON flip. **A rollback is therefore complete only when the Flagsmith flag
+  is OFF, the Doppler mirror is `0` AND the container has restarted** (the flip writes Flagsmith first and exits before the Doppler mirror if that
+  write fails, so with Flagsmith down the mirror stays `1` and the fallback stays ON until a redeploy with Doppler at `0`). With a healthy Flagsmith,
+  flipping it OFF takes effect on new queries after up to about 60 s (that 30 s memo on top of the 30 s flag cache; re-check after 60 s before
+  concluding the flip failed). An active cc-soleur-go conversation keeps the artifact it started with until the idle reaper closes it (the reaper runs every 300 s and
+  closes after 10 min of inactivity, so 10 to 15 minutes after the last activity; a conversation parked on a prompt is skipped), and a conversation
+  in active use never idles, so the user must start a NEW conversation; the legacy runner picks it up on the next message; a restart is the only way to force it and it is not routine. The post-flip check is a real hosted Bash call from a NEW conversation. Turning it ON is a production write, taken only after the deploy SDK Bash smoke has been
+  green on a real deploy and with the operator's explicit authorization at that time (tracker #10548). The deploy smoke runs the
+  no-egress tuple **with the variant selected**, so a variant that breaks Bash start is reported on the deploy that carries it before
+  the flag is ever on. The variant is a strict superset of the base program for FILTER semantics, but the smoke runs the variant artifact under the no-egress shape only: it does not exercise the base file itself (the flag-OFF production artifact; covered by the blocking legacy probe and the canary `base_af_unix_control`) nor the egress shape (pre-merge arm only).
+- **Verified both ways.** `probeAgentSandboxHardening` (boot) checks that both artifacts are present and `sock_filter`-sized (size % 8); the
+  deploy canary hardening probes check the behavior: under the variant `socket(AF_UNIX)` must be `EPERM`, under the base it must still work. Real-SDK arms
+  (`test/sandbox-wrapped-command-runtime.test.ts`): no-egress + flag on, Bash starts, AF_UNIX is `EPERM`, `socketpair` and `AF_INET`
+  sockets work and `curl` fails fast ("Proxy CONNECT aborted"); egress session, base artifact, the bridge reaches the proxy ("CONNECT
+  tunnel failed, response 502"); flag off, today's posture.
+- **io_uring.** `IORING_OP_SOCKET` (kernel 5.19+) would bypass a `socket()` filter, but the production run-tuple profile
+  (`infra/seccomp-bwrap.json`, a default-deny allowlist) names no `io_uring_*` syscall, so a ring cannot be created: measured live on
+  2026-10-19 (`io_uring_setup` returns EPERM under the committed profile and docker's built-in default, rc 3 unconfined as the positive
+  control). The variant therefore needs no ENOSYS rule; a static test fails if the profile ever allowlists an `io_uring_*` name.
+
+**What stays as it was.** Egress sessions (any GitHub installation token or web egress) remain at "per-session proxy auth + masks"
+(the five bounds of the 2026-10-16 addendum) with the base artifact; **proxy auth is still the load-bearing control for them**. Covering
+them needs a per-command wrapper, tracked in #10549. Pre-existing weaker-than-baseline posture for egress sessions is unchanged by this
+addendum.
+
+**Tenant-visible effect (flag on).** A no-egress session can no longer create AF_UNIX sockets: a local Postgres or Redis socket path,
+Node or other runtimes' local IPC listeners and `ssh-agent` or SSH ControlMaster (`openssh-client` is in the image) fail with
+"Operation not permitted". The runner image (`node:22-slim` plus `ca-certificates git bubblewrap socat qpdf jq openssh-client libcap2-bin`, `curl`
+and `gh`) installs no Python, `gpg` or `tmux`; a tenant who installs them into their workspace is affected the same way: Python `multiprocessing`
+Manager/Listener (and `Pool` / `ProcessPoolExecutor` on Python 3.14 and later, whose default start method is forkserver), `gpg-agent`
+(`git commit -S`), `tmux` / `screen` sockets and D-Bus clients. Child processes spawned with `socketpair` (libuv, Node `child_process` IPC) are unaffected. Variant assignment can differ per
+conversation: egress is derived from best-effort handles (a GitHub token mint failure is non-fatal and a web-egress forwarder spawn failure
+proceeds zero-egress), so an entitled tenant can get the AF_UNIX-deny artifact for one conversation and working AF_UNIX in the next. Release-notes and support lines: `knowledge-base/engineering/operations/runbooks/canary-probe-set.md`
+("Tenant-visible: no-egress AF_UNIX deny").
+
+**Residuals.** The deny is by `socket()` family: AF_UNIX use through `socketpair` and fd passing between two processes of the same
+sandbox is allowed by design. The flag is global (anonymous identity), not per organisation (CTO ruling G, 2026-10-19: keep it global and
+enable it through the staged, operator-attended procedure in `canary-probe-set.md`; a per-organisation cohort was deferred, not built). The
+anonymous identity resolves to the `prd` segment, so a dev-only flip is a no-op and flag writes touch both Flagsmith environments. The
+`agent_sandbox_bash_denial` alert and the notice rewrite cover cc-soleur-go sessions only; the legacy runner has no tool_result observer, so a
+variant-induced AF_UNIX EPERM has no signal on either runner (CTO ruling E, 2026-10-19). The Flagsmith outage fallback is the
+`FLAG_AGENT_SANDBOX_UNIX_DENY` env mirror (default `0`, so an outage resolves OFF unless an operator set the mirror to `1`; the ON flip does set it to `1`, so after the enable an outage resolves ON until the mirror is set back to `0` and the container restarts, see the Kill switch bullet).
+
+## Addendum — 2026-10-31 (#10455, PR 1a): the CLI state a sibling tenant can read in the shared HOME is a documented residual, pinned by a test
+
+**Measured** (the G2 test, `test/sandbox-wrapped-command-runtime.test.ts`: the real vendored CLI, two synthesized tenants, one shared HOME, the production sandbox config; outer wrap off is the plan's reading of production events and is not asserted by the test; the measurement runs only where bwrap and socat exist, which CI requires). The first tenant's prompt text and tool output were persisted by the CLI at named host paths (the session transcript under `~/.claude/projects/`, and the per-session temp base) and a sibling tenant's search found neither. The search covers the sibling's HOME, its TMPDIR and the host `/tmp` (files up to 7812 KiB, a wall-clock cap whose expiry fails the test); one canary file per root, plus a NUL-bearing one, proves the search can find them. A sibling CAN read, by file name (the test lists them), in the shared HOME: `~/.claude/sessions/<pid>.json` (working directory, which contains the other tenant's workspace identifier; session identifier; process identifier; status; name; messaging socket path), `~/.claude/sessions/<pid>.<hash>.key` (a peer-protocol key file), `~/.claude/shell-snapshots/*.sh`, `~/.claude.json`, and timing-dependent `~/.claude/.last-cleanup` and `~/.claude/backups/.claude.json.backup.<ts>`. The test reads back only the messaging socket path field of the session metadata; the other fields named for it come from the CLI's writer and are not asserted by the test. No credential or content marker was found in the pinned scan set (the account-state file and the shell-snapshot, backup and session files), which was measured with a decoy key and an API stub, not real credentials.
+
+**Not measured.** `history.jsonl`, `debug/`, `todos/` and `tasks/` were not produced by the CLI in the SDK print mode the test uses, so nothing is claimed about them. The production HOME was not inspected, and no purge of already-persisted shared data has been performed or sized (its scope and window follow the census); a counts-only, metadata-only census of it needs the controller's authorisation (CLO determination of 2026-10-31).
+
+**Decision (CTO ruling, 2026-10-31).** Do not relocate the CLI's config and state directory in PR 1a. The workspace identifier is an identifier, not a capability, and the test shows the sibling cannot see the recorded messaging socket path (it probes that path from the sibling's mount view); the peer key is not demonstrated usable, and its usability is not measured. Relocation (`CLAUDE_CONFIG_DIR` under the per-tenant temp base) breaks session resume and moves auth state, which is the wrong risk for a measurement change. The residual is pinned instead: the test fails when a file outside the reviewed set becomes readable or a required member stops being readable.
+
+**Triggers to relocate** (any one): a readable file shown to hold a credential, prompt text, tool output or another tenant's content; a demonstrated use of the peer key from inside a sandbox; a messaging socket path the sibling can see; the census finding readable prompt text in the production HOME. **Triggers to review only** (not relocation): a changed readable file set after a CLI upgrade.
+
+**File tools, a separate finding addressed in the same PR.** The file tools (Read, Grep, Glob, LS, Notebook) run in the CLI process outside bwrap, so `denyRead` never applied to them; their containment is the PreToolUse hook. The measurement surfaced two holes in it: the hook judged only the first truthy of `file_path`, `path` and `notebook_path`, and a leading `~` (expanded by the CLI to the shared HOME) was anchored under the workspace as a literal directory. The PR changes the hook to judge every path field (`pathFieldsEscape`), to refuse a leading `~`, and to judge a string with surrounding whitespace in its trimmed form too (the CLI trims before it expands `~` or tests for an absolute path), with rows that fail on the old code. The Inngest cron containment hook (`cron-bash-allowlist-hook.mjs`) has the same first-truthy path shape and is not touched here (recorded on #10455). A symlinked directory planted in the workspace and reached through a relative Glob pattern is not handled by the hook (the pattern check is syntactic) and is recorded as an open item, not as covered.
+
+**Records.** The CLO determination `knowledge-base/legal/audits/2026-10-31-clo-determination-10455-shared-home-sibling-read-art-4-12.md` and a provisional breach-register row (reachability only; Art. 33 No, Art. 34 No on present evidence).
+
+## Addendum — 2026-10-31 (#10455, census mechanism): a passive, secret-gated route counts the shared HOME; it may run once, and at most twice, later, under the CLO's conditions
+
+**Mechanism.** `POST /api/internal/home-census` in the web-platform container scans the shared HOME with `lstat` and `opendir`/`read` only, classifies entries in the loop, never retains a name, and emits one object of bucketed counts (`0`, `1-4`, `5-19`, `20-99`, `100-999`, `1000+`) to the caller, one Sentry event and one pino line. The route is registered as an exact public path (Bearer secret, header only) and is removed with the entry in `lib/routes.ts` under #11714. Building and merging it does not run it: nothing arms it, so a deploy cannot start a scan. The exact production command is in `knowledge-base/engineering/operations/runbooks/home-census.md`.
+
+**Why the two Inngest candidates lost (CTO).** A self-armed oneshot re-sends on every deploy and its timestamp is a clock, not an authorization. The reminder primitive's handler posts every check body to a public issue, and its function is declared portable (host-local reads are forbidden there). Inngest also persists whatever a step returns or throws. A passive synchronous route has none of those leak vectors, and "merge and deploy do not run it" becomes structurally true.
+
+**The HOME is the container's writable layer.** `/home/soleur` is wiped when the container is recreated (every deploy; a restart-policy restart keeps it), so the deploy that ships the census also wipes the HOME it measures, and process uptime can understate the age of the counted layer. A zero is therefore "counted in this container's writable layer at the run", never clean. Every response carries `interpretation`, `evidence` (`young` under 24 h of uptime), `uptime_bucket`, per-class `class_result` and `activity_witness`; a zero in the four trigger classes without the witness reads `inconclusive`, because the G2 test showed the CLI in SDK mode does not write those classes.
+
+**Allowlist.** Only bucket labels, booleans, members of closed enums and a small set of constants can reach any sink. Names, paths, sizes, inodes, ids, scanned-entry timestamps, pids, hostnames, container ids, exact counts and exact uptime never leave the scanner. The test compares the real serialized output of all three sinks with an allowlist written in the test, not imported from the module. The Sentry event is built from an allowlist and the pino line comes from a dedicated instance (no `pid` or `hostname`, level `warn` so Vector's `level >= 40` filter ships it).
+
+**Conditions.** The CLO approved the method with C1-C10 (`knowledge-base/project/specs/archive/20261031-224809-feat-one-shot-10455-prod-home-census/decision-challenges.md`): C7 sunset (merge + 30 days, one extension of at most 15 days, under 60 days in total), C8 the CLO re-reads the final diff and a discharge comment from a pinned author names the reviewed commit, C9 a real run needs 24 h of uptime and at most two real runs. The result goes only to the controller and the CLO; the public tracker gets only `home-census run_id=N done`. Dissent-round rulings (CLO D1-D9, recorded in decision-challenges.md): the activity witness is a session artifact (`sessions_json` or `shell_snapshots`), not `account_state`; the headline `trigger_class_nonzero` is four-valued and reads `false` only when every trigger class read `none_counted`; the fixed sunset is the operative hard-disable with an extension rule; C8 binds the sink and gate files and the trigger script as well; governance is self-attested (the script and the pinned account enforce the cap and the discharge, the server enforces only build, maturity, a per-process limiter and an in-flight flag). The bucketed counts also reach Sentry and Better Stack by design, under existing retention.
+
+**Re-open.** A nonzero bucket in `history_jsonl`, `debug`, `todos` or `tasks` starts the re-open procedure (runbook): statement freeze first, a fresh awareness anchor, a G2-style reachability test, and a CLO advice to the CTO on relocation. The relocation trigger "the census finding readable prompt text in the production HOME" is then presumptively met.
+
+**Not measured.** `/workspaces`, `/tmp/.cs`, `CLAUDE_CONFIG_DIR`, the second web host, the canary container and outer-wrap cohorts. Unmeasured is not safe. The purge of already-persisted shared data is not part of this work: it needs a per-command go-ahead after the CLO sizes it.
+
+## Addendum — 2026-11-04 (#12026): SDK 0.3.311 / CLI 2.1.311
+
+The vendored builder carries the same properties this record states at the pinned `@anthropic-ai/claude-agent-sdk@0.3.311` (one binary shared with CLI 2.1.311), re-proved through the real SDK path before any pin moved: credential-deny, the masked `/proc`, the per-command AF_UNIX-deny variant, and the G2 sibling-session reachability test.
+
+- **`allowAllUnixSockets` mapping.** The 2026-10-16 posture now rests on a reshaped mapping: the optional-chain source form is gone and the knob is read through a settings resolver that a managed policy (`required` or `egress` modes) can drop. Our configuration sets neither mode; the wrapped-command arm shows the helper is still skipped. The static needle is a tripwire only.
+- **One more readable CLI state file (G2 residual list).** B can read `.claude/plugins/store/cc-plugin-agents-md_builtin-<hash>.json`, a 92-byte usage-telemetry queue entry (`{"usage-rows-queued": "<cli session id> <instructionFiles setting> <kind>"}`, from a static read of the bundle). The session id is the value already readable in `sessions/<pid>.json` (a transcript is tmpfs-masked, so it resumes nothing), the middle token is a CLI setting, only the trailing kind reflects how the writing tenant's workspace lays out CLAUDE.md / AGENTS.md, and the key is HOME-wide (last writer wins). Reviewed 2026-11-04: it holds no credential, prompt or tool output, so none of the relocation triggers above fires. It is listed as optional in the G2 pin under its reviewed plugin name (a new builtin plugin store file reds the unlisted-file assertion) and its directory is content-scanned like the others.
+- **New hardening, not a new exposure.** `--unsetenv SRT_ALLOW_NESTED_USERNS` follows the masked-`/proc` bind, and the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`; the private git directories of cloud-session uploads) is covered by a `--tmpfs` in the captured per-command argv.

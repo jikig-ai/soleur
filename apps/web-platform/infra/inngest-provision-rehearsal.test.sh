@@ -109,6 +109,14 @@ yes "the environment lives on the soleur-inngest project" \
   "grep -qF 'project = \"soleur-inngest\"' < <(grep -A4 'resource \"doppler_environment\" \"rehearsal\"' '$REH_CODE' )"
 yes "the service token is READ-scoped (the provision path only reads)" \
   "grep -qE 'access[[:space:]]*=[[:space:]]*\"read\"' < <(awk '/resource \"doppler_service_token\" \"rehearsal\"/{f=1} f&&/^}/{print;exit} f' '$REH_CODE' )"
+# Flip-token split (ADR-282 addendum 2026-10-30, #9927 item 4): the template gained `doppler_flip_token`, and
+# this root renders the same template. The rehearsal host never arms the cutover flip, so it carries its
+# READ-only token in both files; the pass-through is pinned to the rehearsal token itself so a rehearsal can
+# never be handed a read/write one (no new rehearsal resource is created, so the plan-shape test is unchanged).
+yes "the template's doppler_flip_token is the REHEARSAL (read) token, never a read/write one" \
+  "grep -qE '^[[:space:]]*doppler_flip_token[[:space:]]*=[[:space:]]*doppler_service_token\.rehearsal\.key[[:space:]]*\$' '$REH_CODE'"
+no "the rehearsal root declares no read/write service token (it has no flip-token resource)" \
+  "grep -qE 'access[[:space:]]*=[[:space:]]*\"read/write\"' '$REH_CODE'"
 yes "INNGEST_REDIS_LUKS_KEY is seeded in the scratch env (the LUKS stage FATALs on an empty key — 'refusing an unencrypted mount', attempt-3)" \
   "grep -qF 'name       = \"INNGEST_REDIS_LUKS_KEY\"' '$REH_CODE'"
 yes "INNGEST_DIAGNOSTIC_BOOT is staged true (the rehearsal can never run a live scheduler)" \
@@ -131,8 +139,8 @@ yes "the zot endpoint literal equals the parent's registry_private_ip operand" \
 
 # ── 5. Render parity: checksums copied from the parent must equal it ──────────
 for pair in \
-  'inngest_cli_sha256:52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5' \
-  'inngest_cli_sha256_arm64:58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5' \
+  'inngest_cli_sha256:9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8' \
+  'inngest_cli_sha256_arm64:71107537849881dc460d526f0850c6fdc63505f4df71006e9c063cbccf97f4b6' \
   'vector_sha256:8a3cc62d18ec88bb8433159d1d3455d3c77fefff73ce46d4f8cc464e100f65f1' \
   'vector_sha256_arm64:365bab73244780083eb95b3e42161a9179f23a0811ffa6180f613c3af06ed8e6' \
   ; do
@@ -243,8 +251,36 @@ yes "the drift sweep knows this prefix" \
   "grep -qF 'soleur-inngest-rehearsal-' '$DRIFT_WF'"
 yes "the drift sweep knows the rehearsal label" \
   "grep -qF 'soleur-inngest-provision-rehearsal' '$DRIFT_WF'"
-yes "the drift sweep enumerates rehearsal_* environments in soleur-inngest" \
-  "grep -qF 'rehearsal_' '$DRIFT_WF' && grep -qF 'soleur-inngest' '$DRIFT_WF'"
+# #9919: the scratch-environment check MOVED to this workflow's always() teardown — the
+# sweep job's token is config-scoped and could never enumerate soleur-inngest (#9919
+# recorded the probe arm failing there, not merely unrun). Both halves of the move are
+# pinned: the sweep carries no Doppler probe arm at all, and the teardown job runs the
+# environments listing with a floor and a rehearsal_* prefix assert.
+# Comment lines are stripped first — the sweep's own run-block comments NAME the moved arm
+# (cq-assert-anchor-not-bare-token).
+SWEEP_JOB="$(awk '/^  inngest-rehearsal-orphan-sweep:/{f=1} f' "$DRIFT_WF" | sed -E 's/^[[:space:]]*#.*$//')"
+yes "the sweep-job extraction is non-empty (else the 'no' rows below are vacuous)" \
+  'test -n "$SWEEP_JOB"'
+no "the orphan sweep no longer probes scratch Doppler environments (#9919 — moved to teardown)" \
+  'grep -q "doppler environments" <<<"$SWEEP_JOB"'
+no "the sweep publishes no scratch_env_* outputs and keeps no blind-probe issue filer" \
+  'grep -q "scratch_env" <<<"$SWEEP_JOB"'
+TEARDOWN_STEP="$(awk '/- name: Assert no scratch Doppler environment remains/{f=1} f' "$WF" | sed -E 's/^[[:space:]]*#.*$//')"
+yes "the teardown-step extraction is non-empty (presence pin)" \
+  'test -n "$TEARDOWN_STEP"'
+yes "the rehearsal teardown asserts on the Doppler environments listing (#9919)" \
+  'grep -qF "doppler environments -p soleur-inngest --json" <<<"$TEARDOWN_STEP"'
+yes "the teardown check fails on a surviving rehearsal_* environment (slug-or-name prefix match)" \
+  'grep -qF "startswith(\"rehearsal_\")" <<<"$TEARDOWN_STEP" && grep -qF "::error::" <<<"$TEARDOWN_STEP"'
+yes "the teardown check runs under always() — a failed destroy/assert must not skip it" \
+  'grep -qE "if: always\(\)" <<<"$TEARDOWN_STEP"'
+HETZ_STEP="$(awk '/- name: Assert no rehearsal orphans remain/{f=1} f&&/- name: Assert no scratch Doppler/{exit} f' "$WF" | sed -E 's/^[[:space:]]*#.*$//')"
+yes "the Hetzner-step extraction is non-empty (presence pin)" \
+  'test -n "$HETZ_STEP"'
+yes "the Hetzner orphan assert also runs under always() — a failed destroy is exactly the case it exists for" \
+  'grep -qE "if: always\(\)" <<<"$HETZ_STEP"'
+yes "the teardown check demands a declared NON-ZERO floor (>=1 env listed — prd — or the verdict measured nothing)" \
+  'grep -qE "ENV_FLOOR: [1-9][0-9]*$" <<<"$TEARDOWN_STEP" && grep -qE "env_total.*-lt.*ENV_FLOOR" <<<"$TEARDOWN_STEP"'
 
 # ── Cross-checks on the sibling artifacts ─────────────────────────────────────
 yes "the capture script is executable and bash-syntax-clean" \
@@ -268,6 +304,10 @@ yes "the plan-shape guard is executable and bash-syntax-clean" \
   "[[ -x '$SHAPE' ]] && bash -n '$SHAPE'"
 yes "the probe script exists and is executable" \
   "[[ -f '$PROBE' ]] && [[ -x '$PROBE' ]] && bash -n '$PROBE'"
+# The passphrase state-loss rehearsal lives in a sibling suite, not in this root (this root's file
+# inventory is closed and it is applied against real state); point at it so it cannot go missing.
+yes "the passphrase import-rehearsal sibling suite exists and is executable" \
+  "[[ -x '$DIR/inngest-redis-luks-import-rehearsal.test.sh' ]] && bash -n '$DIR/inngest-redis-luks-import-rehearsal.test.sh'"
 
 # ── floor (ADR-193) ───────────────────────────────────────────────────────────
 MIN=40

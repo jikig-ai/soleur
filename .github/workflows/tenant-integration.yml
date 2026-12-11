@@ -114,7 +114,7 @@ jobs:
           # A git/checkout error (missing origin/$BASE_REF, etc.) must FAIL the
           # job — never silently emit tenant=false. The gate job treats a
           # detect-changes failure as fail-closed (see tenant-integration-required).
-          if ! CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD"); then
+          if ! CHANGED=$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only "origin/${BASE_REF}...HEAD" | tr '\0' '\n'); then
             echo "::error::git diff against origin/${BASE_REF} failed; failing detect-changes closed." >&2
             exit 1
           fi
@@ -237,7 +237,10 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.tenant == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 19, not 15 (#12905): at 15 the job timed out on 5 of 8 main runs (passes
+    # took 680-868 s). Must stay below DEV_SUITE_MUTEX_HOLD_S (1170 s) in
+    # scripts/dev-suite-mutex.sh; tests/scripts/test-dev-suite-mutex-wiring.sh W5 pins that.
+    timeout-minutes: 19
     # pull-requests: read is for the drift probe's ledger classifier only: it
     # reads each fresh owner branch's pull-request state (closed-grace/closed,
     # ADR-061 amendment for #8605). The repo is public, so this exposes nothing a
@@ -322,9 +325,9 @@ jobs:
       # THE CAPACITY ARITHMETIC, STATED IN THE RIGHT UNITS. Observed run
       # durations were 14-30 min, but that is END-TO-END WALL CLOCK UNDER THE
       # GLOBAL MUTEX -- queue time plus execution -- so using it as service time
-      # measures the symptom as if it were the cause. `timeout-minutes: 15` above
-      # bounds EXECUTION, so serialized service capacity is >= 4 runs/hour against
-      # ~22 arrivals/hour: still ~5x oversubscribed, which is what makes the queue
+      # measures the symptom as if it were the cause. `timeout-minutes: 19` above
+      # bounds EXECUTION, so serialized service capacity is >= 3 runs/hour against
+      # ~22 arrivals/hour: still ~7x oversubscribed, which is what makes the queue
       # unbounded. If you ever re-derive this, derive it from execution time under
       # the job timeout, never from wall clock measured while a queue existed.
       #
@@ -348,7 +351,7 @@ jobs:
       # `failure` (NOT `cancelled`), so it does not even reach the eviction arm's
       # diagnosis. This is the PRE-#7986 baseline, not something #8048 introduces
       # -- but it is a real open hazard and the mutex is the wrong place to fix
-      # it: a repo-wide CI mutex spends 15 minutes of capacity to protect seconds
+      # it: a repo-wide CI mutex spends a full job (19 min) of capacity to protect seconds
       # of DDL. The right fix is a transaction-scoped advisory lock around a
       # re-checked apply inside run-migrations.sh. Tracked in #8049.
       #
@@ -387,6 +390,19 @@ jobs:
         working-directory: apps/web-platform
         run: bash scripts/lint-migration-fk-preconditions.sh --from-pr-diff
 
+      # Api-role grant lint (ADR-303 — the SUBORDINATE static tier of the
+      # two-tier table-grant guard; the rls-authz-fuzz grant gate is the
+      # authoritative tier). Post-2026-10-30, Supabase no longer auto-grants
+      # Data API access to new public tables (changelog 45329): every
+      # diff-touched migration creating a public relation must carry an
+      # in-file api-role GRANT or a soleur:no-data-api sentinel — same
+      # early/no-DB slot as the FK lint so an ungranted create short-circuits
+      # before the costly dev apply. Detection runs on noise-stripped SQL via
+      # a Node/bun/tsx helper (ambient node only — this step precedes setup).
+      - name: Lint migration api-role grants
+        working-directory: apps/web-platform
+        run: bash scripts/lint-migration-api-grants.sh --from-pr-diff
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
         with:
@@ -398,7 +414,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -651,11 +667,12 @@ jobs:
             bash scripts/run-migrations.sh --bootstrap=skip
 
       # WORM-vs-cascade contradiction gate (#5372). Scans the LIVE post-apply
-      # schema for tables with an ON DELETE SET NULL/CASCADE FK to public.users
+      # schema for tables whose FKs point into the erasure delete-cone (any parent reachable from auth.users via CASCADE — users roots included)
       # that ALSO carry a raising BEFORE UPDATE/DELETE trigger — the class that
       # aborts the Art-17 account-delete cascade as an opaque GoTrue 500
-      # (routine_runs / #5342). STATEMENT-level → ::error:: + exit 1 (breaks
-      # deletion for ALL users); ROW-level → ::warning:: (latent). Runs AFTER
+      # (routine_runs / #5342). Owned cone-refuse (FK refusal at any trigger
+      # level) or cone-write-stmt → ::error:: + exit 1; cone-write-row and
+      # out-of-cone dormant anchors → ::warning:: (latent). Runs AFTER
       # apply (scans live schema) and BEFORE the tests so a poisoned schema
       # fails fast with a NAMED relation instead of a 500 three layers deep.
       - name: Preflight WORM-vs-cascade contradiction check

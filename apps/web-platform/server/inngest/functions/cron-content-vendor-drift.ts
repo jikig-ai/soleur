@@ -47,6 +47,7 @@ import {
   warnIfCronWorkspaceLowOnDisk,
   mintInstallationToken,
   postSentryHeartbeat,
+  fetchAllPages,
   type HandlerArgs,
 } from "./_cron-shared";
 import {
@@ -54,6 +55,7 @@ import {
   safeCommitAndPr,
   type SafeCommitResult,
 } from "./_cron-safe-commit";
+import { CRON_GIT_CONFIG_PIN, withCronGitConfigPin } from "@/server/host-git";
 
 // =============================================================================
 // Constants
@@ -345,7 +347,8 @@ export function couldNotMeasure(totals: ComparisonTotals): boolean {
  * a healthy weekly cron with the 21-day write suppression sees ages of 7, 14,
  * 21 (writes, resets to 0), so it never approaches 30. If a write fails to
  * land, the next run sees the age keep climbing, and at 30 the monitor pages —
- * one cadence after the banner would have fired for a human anyway.
+ * one cadence after the banner would have fired for a human anyway (monitor
+ * destroyed by the #6590 PR-B prune — void-posts by design, spec NG4).
  *
  * @param observedAgeDays age of `last-verified` on the default branch as read
  *   BEFORE this run's write, or `null` when it could not be read at all.
@@ -469,26 +472,31 @@ interface HandlerResult {
 /** Host git-config isolation, matching runGit's scrub in
  * `_cron-safe-commit.ts` — merge-file/hash-object are effectively
  * config-insensitive, but the two spawners must not disagree inside one
- * pipeline (#8185 review). */
-const GIT_ISOLATED_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_SYSTEM: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-};
+ * pipeline (#8185 review). Built at call time, never a module-load snapshot of
+ * process.env, so keys deleted at boot (the relay hello keys) cannot be captured
+ * (ADR-323 Decision 9). */
+function gitIsolatedEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+}
 
 function spawnGit(
   args: string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string },
 ): Promise<{
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   stderr: string;
 }> {
   return new Promise((resolve) => {
+    // #12757 (CTO F-A) — the /dev/null pins win by construction: no caller env is merged.
     const child = spawn("git", args, {
       ...opts,
-      env: { ...GIT_ISOLATED_ENV, ...opts?.env },
+      env: gitIsolatedEnv(),
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
@@ -507,13 +515,13 @@ function spawnGit(
 /** Spawn git and capture stdout (rejects on non-zero exit or spawn error). */
 async function spawnGitStdout(
   args: string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, {
       stdio: ["ignore", "pipe", "pipe"],
       ...opts,
-      env: { ...GIT_ISOLATED_ENV, ...opts?.env },
+      env: gitIsolatedEnv(),
     });
     let stdout = "";
     let stderr = "";
@@ -523,7 +531,8 @@ async function spawnGitStdout(
     child.stderr?.on("data", (d: Buffer) => {
       stderr += d.toString();
     });
-    child.on("exit", (exitCode) => {
+    // `close`, not `exit`: `exit` can fire before stdout/stderr have been fully delivered (#10553).
+    child.on("close", (exitCode) => {
       if (exitCode === 0) {
         resolve(stdout.trim());
       } else {
@@ -538,44 +547,9 @@ async function spawnGitStdout(
   });
 }
 
-/**
- * Walk all pages of a paginated octokit list call (`per_page: 100`) up to a
- * defensive cap of 20 pages — the `fetchAllPages` pattern established in
- * `get-workstream-issue-options.ts` (the octokit client here is bare
- * `@octokit/core`; no `paginate` plugin is installed).
- *
- * Any dedup path that ENUMERATES items to decide "does a matching open item
- * exist" must page to completion: a bounded first page makes an existing open
- * item beyond it invisible and the cron files a duplicate — a failure that
- * grows exactly when the repo is busiest (#8182). The enumeration call sites
- * are `listOpenPrHeads` (open-PR dedup for both the drift and attestation
- * arms) and the per-bundle issue scan in `open-drift-issue-<slug>`.
- */
-export async function fetchAllPages<T>(
-  fetchPage: (page: number) => Promise<{ data: T[] }>,
-  opts?: { perPage?: number; maxPages?: number },
-): Promise<T[]> {
-  const perPage = opts?.perPage ?? 100;
-  const maxPages = opts?.maxPages ?? 20;
-  const out: T[] = [];
-  let lastSize = 0;
-  for (let page = 1; page <= maxPages; page++) {
-    const { data } = await fetchPage(page);
-    out.push(...data);
-    lastSize = data.length;
-    if (data.length < perPage) break;
-  }
-  // The cap is a bound on runaway walks, not a silent truncation point: a
-  // full final page means the enumeration is INCOMPLETE and a dedup decided
-  // on it can miss an existing open item — the exact defect #8182 exists to
-  // close. Fail loud rather than dedup on a partial view.
-  if (lastSize === perPage) {
-    throw new Error(
-      `fetchAllPages hit the ${maxPages}-page cap with a full final page — enumeration is incomplete; dedup must not decide on a partial view`,
-    );
-  }
-  return out;
-}
+// `fetchAllPages` moved to `_cron-shared.ts` (#8293) so the compound-promote ledger reader can use it
+// without importing this cron function; re-exported here so existing imports resolve unchanged.
+export { fetchAllPages } from "./_cron-shared";
 
 /**
  * Rewrite ONE lifted-files record in a NOTICE frontmatter body, porting the
@@ -714,7 +688,7 @@ async function spawnScriptCapture(
     const child = spawn("bash", [script, ...args], {
       stdio: [opts.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       cwd: opts.cwd,
-      env: opts.env,
+      env: withCronGitConfigPin(opts.env),
     });
     let stdout = "";
     let stderr = "";
@@ -728,7 +702,7 @@ async function spawnScriptCapture(
       child.stdin.write(opts.stdin);
       child.stdin.end();
     }
-    child.on("exit", (exitCode) => resolve({ exitCode, stdout, stderr }));
+    child.on("close", (exitCode) => resolve({ exitCode, stdout, stderr }));
     child.on("error", () => resolve({ exitCode: -1, stdout, stderr }));
   });
 }
@@ -1066,6 +1040,7 @@ export async function cronContentVendorDriftHandler({
         NODE_ENV: process.env.NODE_ENV,
         HOME: process.env.HOME,
         GH_TOKEN: installationToken,
+        ...CRON_GIT_CONFIG_PIN,
       };
       return discoverBundles(repoRoot, env, logger);
     });
@@ -1277,6 +1252,7 @@ async function runBundleArm(deps: {
       HOME: process.env.HOME,
       GH_TOKEN: installationToken,
       NOTICE_FILE: noticeAbs,
+      ...CRON_GIT_CONFIG_PIN,
     };
 
     const upstream = bundle.upstream;
@@ -2722,12 +2698,10 @@ export const cronContentVendorDrift = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
+    triggers: [
+      { cron: "17 11 * * 1" },
+      { event: "cron/content-vendor-drift.manual-trigger" },
+    ],
   },
-  [
-    { cron: "17 11 * * 1" },
-    { event: "cron/content-vendor-drift.manual-trigger" },
-  ],
-  cronContentVendorDriftHandler as unknown as Parameters<
-    typeof inngest.createFunction
-  >[2],
+  cronContentVendorDriftHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

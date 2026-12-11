@@ -18,7 +18,9 @@
 #   - The embedded shell snippet is `bash -n` AND `dash -n` clean (POSIX-
 #     portable; cloud-init runs `- |` blocks under /bin/sh = dash on Ubuntu).
 #
-# Static grep + AWK only — no docker required.
+# Mostly static grep + AWK. Guard 4 and NIC-G1 (terraform-gated) execute rendered shell and a
+# python checker; the Doppler download block (#12742) runs curl against a local stub and needs
+# python3, curl and coreutils `timeout` on every host. No docker required.
 
 set -euo pipefail
 
@@ -75,8 +77,9 @@ if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 || "$TOTAL" -ne 2 ]]; then
 fi
 PASS=0; FAIL=0; TOTAL=0
 # COND_ASSERTIONS CONTRACT. Four blocks in this suite are gated on a tool being installed
-# (`dash`, `visudo`, `terraform`, and `cloud-init` nested inside terraform), so they contribute
-# assertions on some hosts and none on others. Every such block is bracketed by
+# (`dash`, `visudo`, `terraform`, and `cloud-init` nested inside terraform), and AC6 is gated on
+# a checkout with readable history and vinngest-v* tags (CI; a tagless local checkout SKIPs it),
+# so they contribute assertions on some hosts and none on others. Every such block is bracketed by
 #   _COND_BEFORE=$TOTAL   ...   COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 # and the end-of-run floor subtracts the accumulator, so it measures only what EVERY environment
 # runs. Add a new tool-gated block => bracket it the same way, or the floor becomes host-dependent
@@ -151,8 +154,8 @@ assert "drift comment clarifies pin is bootstrap-image version, not inngest-cli 
 # --- AC4: positional ordering ---
 echo ""
 echo "--- AC4: positioned BEFORE soleur-web-platform docker run ---"
-BOOTSTRAP_LINE=$(grep -nE '^[[:space:]]+IREF=ghcr\.io/jikig-ai/soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$CLOUD_INIT" | head -1 | cut -d: -f1)
-WEBPLATFORM_LINE=$(grep -nE '^[[:space:]]+--name soleur-web-platform' "$CLOUD_INIT" | head -1 | cut -d: -f1)
+BOOTSTRAP_LINE=$(grep -nE '^[[:space:]]+IREF=ghcr\.io/jikig-ai/soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
+WEBPLATFORM_LINE=$(grep -nE '^[[:space:]]+--name soleur-web-platform' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
 assert "bootstrap line found in cloud-init.yml"      "[[ -n '$BOOTSTRAP_LINE' ]]"
 assert "soleur-web-platform run line found"          "[[ -n '$WEBPLATFORM_LINE' ]]"
 assert "bootstrap block precedes web-platform start" "(( BOOTSTRAP_LINE < WEBPLATFORM_LINE ))"
@@ -239,7 +242,7 @@ assert "cloud-init.yml (templatefile directives stripped) parses as valid YAML" 
 echo ""
 echo "--- AC5: sudoers parity (deploy-inngest-bootstrap) ---"
 SUDOERS_SRC="$SCRIPT_DIR/deploy-inngest-bootstrap.sudoers"
-SUDOERS_CONTENT_ONLY=$(grep -vE '^\s*#|^\s*$' "$SUDOERS_SRC")
+SUDOERS_CONTENT_ONLY=$(grep -vE '^\s*#|^\s*$' "$SUDOERS_SRC") || true
 # Extract the inline sudoers body (#4665 fix). The prior version's two real
 # defects: (1) it compared the raw inline block (WITH comments + blanks) against
 # the source's content-only form (`grep -vE '^\s*#|^\s*$'` above) → never matched
@@ -366,6 +369,7 @@ AC6_WALK_ERR=$( (cd "$SCRIPT_DIR" && git tag --merged HEAD --list 'vinngest-v*' 
 LATEST_TAG=$(git -C "$SCRIPT_DIR" tag --merged HEAD --list 'vinngest-v*' 2>/dev/null \
   | sed 's/^vinngest-//' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
   | sort -V | tail -1 || true)
+_COND_BEFORE=$TOTAL
 if [[ "$AC6_SHALLOW" != "false" || -n "$AC6_WALK_ERR" ]]; then
   if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
     assert "vinngest-v* merged set readable in CI (history is not shallow or truncated)" "false"
@@ -456,7 +460,11 @@ else
     echo "        force-replaces regardless of user_data, so a stale pin here means the"
     echo "        rebuild boots a pre-fix image and the dispatch changes nothing (#6536)."
   fi
+  AC6_RAN=$(( TOTAL - _COND_BEFORE ))
+  assert "AC6 anti-vacuity: the tagged arm ran both pin checks (expected 2, ran $AC6_RAN)" \
+    "(( AC6_RAN == 2 ))"
 fi
+COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 
 # --- AC6b: all pin refs present AND share one tag (catches a partial bump) ---
 # #6122: the pin literal now appears in exactly 2 places — the IREF assignment (GHCR
@@ -467,7 +475,7 @@ fi
 echo ""
 echo "--- AC6b: pin-consistency (all soleur-inngest-bootstrap refs present + agree) ---"
 PIN_REF_COUNT=$(grep -coE 'soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$CLOUD_INIT" || true)
-DISTINCT_PINS=$(grep -oE 'soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$CLOUD_INIT" | sort -u | wc -l)
+DISTINCT_PINS=$(grep -oE 'soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$CLOUD_INIT" | sort -u | wc -l) || true
 assert "both soleur-inngest-bootstrap pin refs (IREF + ZIREF) present and share one tag (found $PIN_REF_COUNT refs, $DISTINCT_PINS distinct)" \
   "(( PIN_REF_COUNT == 2 && DISTINCT_PINS == 1 ))"
 
@@ -568,12 +576,12 @@ assert "col-0 '%{ if ~}' / '%{ endif ~}' directives balance" \
 # spaces behind after the `~` trim and corrupts the runcmd: list.
 assert "exactly one col-0 '%{ if web_tunnel_connector ~}' directive (#6425)" \
   "(( \$(grep -cE '^%\{ if web_tunnel_connector ~\}$' '$CLOUD_INIT') == 1 ))"
-IF_LINE=$(grep -nE '^%\{ if web_colocate_inngest ~\}$' "$CLOUD_INIT" | head -1 | cut -d: -f1)
-COMMENT_LINE=$(grep -nE 'Bootstrap Inngest server on first boot' "$CLOUD_INIT" | head -1 | cut -d: -f1)
+IF_LINE=$(grep -nE '^%\{ if web_colocate_inngest ~\}$' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
+COMMENT_LINE=$(grep -nE 'Bootstrap Inngest server on first boot' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
 # The first endif AT OR AFTER this block's if — `head -1` of the file would since #6425 return
 # the web_tunnel_connector pair's endif (which sits earlier) and false-FAIL the ordering assert.
 ENDIF_LINE=$(awk -v s="$IF_LINE" 'NR > s && /^%\{ endif ~\}$/ { print NR; exit }' "$CLOUD_INIT")
-TRAP_DISARM_LINE=$(grep -nE 'disarm, else the composite trap' "$CLOUD_INIT" | head -1 | cut -d: -f1)
+TRAP_DISARM_LINE=$(grep -nE 'disarm, else the composite trap' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
 assert "if-directive precedes the bootstrap comment"        "(( IF_LINE < COMMENT_LINE ))"
 assert "endif-directive follows the block's trap disarm"    "(( ENDIF_LINE > TRAP_DISARM_LINE ))"
 # `type = bool` is LOAD-BEARING: Terraform's `%{ if }` directive HCL-bool-converts its
@@ -598,7 +606,7 @@ if command -v terraform >/dev/null 2>&1; then
   TF_AVAILABLE=1
   RENDER_SCRATCH=$(mktemp -d)
   # Render the web cloud-init into $2. $1 = web_colocate_inngest; $3 = web_tunnel_connector
-  # (defaults true = web-1, the connector host, so AC7's call sites stay two-arg).
+  # (defaults true = web-2, the connector host, so AC7's call sites stay two-arg).
   # All map vars are placeholders EXCEPT the toggles; keep in sync with server.tf's
   # templatefile map — a new map var breaks this render (the intended tripwire).
   # stderr is NOT swallowed: a render error must surface, not present as an empty file
@@ -798,12 +806,18 @@ PY
   # burn the full budget and emit a false private_nic_timeout.
   assert "render web_tunnel_connector=false OMITS the NIC wait entirely (#6441)" \
     "! grep -qF 'soleur-wait-nic' '$CONN_OFF'"
-  # The apt install stays UNGATED — only tunnel REGISTRATION is gated, so a de-pooled host
-  # keeps the binary and stays promotable without an image change.
-  assert "render web_tunnel_connector=false RETAINS ungated 'apt-get install -y cloudflared'" \
-    "grep -qF 'apt-get install -y cloudflared' '$CONN_OFF'"
+  # The binary install stays UNGATED — only tunnel REGISTRATION is gated, so a de-pooled host
+  # keeps the binary and stays promotable without an image change. The install is the pinned
+  # .deb + sha256 fail-closed arm (eMudhra advisory: an unpinned apt install can resurrect a
+  # below-floor binary on the next host birth), so BOTH its tokens must survive the render.
+  assert "render web_tunnel_connector=false RETAINS the ungated pinned cloudflared .deb install" \
+    "grep -qF 'cloudflared-linux-amd64.deb' '$CONN_OFF'"
+  assert "render web_tunnel_connector=false RETAINS the cloudflared checksum fail-closed guard" \
+    "grep -qF 'soleur-boot-emit cloudflared_checksum fatal' '$CONN_OFF'"
+  assert "render web_tunnel_connector=false carries NO unpinned 'apt-get install -y cloudflared' (eMudhra)" \
+    "! grep -qF 'apt-get install -y cloudflared' '$CONN_OFF'"
   # RETENTION TOKENS BELOW THE endif — the assertions above cannot constrain the gate's LOWER
-  # boundary, because the apt-install token sits ABOVE the `%{ if }`. Without these, moving the
+  # boundary, because the .deb-install token sits ABOVE the `%{ if }`. Without these, moving the
   # `%{ endif ~}` DOWN swallows the webhook install + its fail-closed :9000 poll and every
   # assertion here still passes — a de-pooled host would boot permanently undeployable and
   # would not even fail closed (the poll it needs to fail on is inside the swallowed region).
@@ -818,9 +832,14 @@ PY
   assert "render web_tunnel_connector=false is valid YAML (column-0 directive hazard)" \
     "render_yaml_ok '$CONN_OFF'"
   # The render cannot see WHICH host maps to which toggle value — and that mapping is the
-  # risk that darkens web-1 (AC5's inverted-predicate catastrophe). Pin it at the source.
-  assert "server.tf pins the connector predicate to web-1 (each.key == \"web-1\")" \
-    "grep -qE 'web_tunnel_connector[[:space:]]*=[[:space:]]*each\.key[[:space:]]*==[[:space:]]*\"web-1\"' '$SCRIPT_DIR/server.tf'"
+  # risk that darkens the connector host (AC5's inverted-predicate catastrophe). Pin it at
+  # the source: the connector lives on web-2, the replaceable cattle standby — web-1 is
+  # LUKS-pinned and `web-host-replace` refuses it, so it can never carry a binary fix. Since
+  # #9421 Part 2a the predicate is the keyed tunnel_connector field (exactly one, validated).
+  assert "server.tf reads the connector predicate from the keyed tunnel_connector field" \
+    "grep -qE '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*each\.value\.tunnel_connector[[:space:]]*\$' '$SCRIPT_DIR/server.tf'"
+  assert "var.web_hosts gives the connector to web-2" \
+    "grep -qE '^[[:space:]]*\"web-2\"[[:space:]]*=[[:space:]]*\{.*tunnel_connector[[:space:]]*=[[:space:]]*true' '$SCRIPT_DIR/variables.tf'"
 
   rm -rf "$RENDER_SCRATCH"
 else
@@ -1020,7 +1039,7 @@ assert "Row2: the pin carrier and the zot ref pin the SAME digest (crane copy is
   "[[ -n '$ZG_ZOT_DIGEST' && '$ZG_ZOT_DIGEST' == '$ZG_GHCR_DIGEST' ]]"
 
 # --- Row 3: every registry outcome is reported off-box ------------------------------------
-# The Better Stack half. inngest-boot-phone-home.sh's signature is `<stage> [detail]` with NO
+# The Better Stack half. inngest-boot-phone-home.sh's signature is `<stage> [detail] [marker]` with NO
 # severity argument, so the STAGE NAME carries the whole signal. The same outcomes ALSO reach
 # Sentry through a host-local soleur-boot-emit (#6500); that half is Guard 1b below, which pins
 # the call sites per ARM rather than per file. No emitted stage begins with `inngest_zot` other
@@ -1668,6 +1687,71 @@ assert "GuardA3 anti-vacuity: the section ran its full inventory (expected 7, ra
   "(( GUARDA3_ASSERTIONS == 7 ))"
 
 # =========================================================================================
+# Guard A4 (#11602) — the pinned image provably carries the host_metrics trim
+# =========================================================================================
+# Guard A byte-compares every baked carrier at the pinned tag, so the image's
+# vector.toml IS HEAD's — but that is a structural binding, not the content
+# claim #11602 needs. This block names it: the image the NEXT
+# inngest-host-replace boots carries the trim — `scrape_interval_secs = 900`
+# and the EXACT collector set {memory, filesystem} (cpu/disk/load dropped,
+# #7577) — in the baked vector.toml's [sources.host_metrics] block. Asserted
+# at the PINNED TAG's tree — HEAD's vector.toml is not the image, the pinned
+# tag's tree is — and again at HEAD, so a HEAD-side revert reds too. A future
+# pin to a pre-trim tag (e.g. vinngest-v1.1.61) reds HERE, before the bake,
+# instead of shipping the ~17.8k-rows/day untrimmed set #11602 measured.
+#
+# Own counted span, own floor — never folded into the GuardA or GuardA3
+# inventories (a block inside another span is fungible against it).
+GUARDA4_BEFORE="$TOTAL"
+GA4_VEC_TAG=""
+GA4_HM_TAG=""
+if (( GA_TAG_OK == 1 )); then
+  GA4_VEC_TAG="$(git -C "$SCRIPT_DIR" show "$GA_TAG_REF:apps/web-platform/infra/vector.toml" 2>/dev/null || true)"
+  # Same awk-window idiom as Guard A3's HSJ extraction — scope membership to
+  # the host_metrics block, not the whole file. The end pattern stops at the
+  # next section header, so the [sources.host_metrics.filesystem] subtable is
+  # excluded — the excluded-collector check below reads only the block proper.
+  GA4_HM_TAG="$(awk '/^\[sources\.host_metrics\]/{f=1;next} f&&/^\[[a-z]/{f=0} f' <<<"$GA4_VEC_TAG")"
+fi
+# An unresolvable pinned tag (or a vector.toml absent from its tree) yields an
+# EMPTY blob — the named FAIL verdict below, never "nothing to compare, pass".
+assert "GuardA4: vector.toml resolves at the pinned tag $GA_TAG_REF (non-empty blob)" \
+  "[[ -n \"\$GA4_VEC_TAG\" ]]"
+assert "GuardA4: the pinned tag's vector.toml carries the [sources.host_metrics] block" \
+  "[[ -n \"\$GA4_HM_TAG\" ]]"
+assert "GuardA4: the pinned tag scrapes host_metrics at 900s" \
+  "grep -qE '^[[:space:]]*scrape_interval_secs[[:space:]]*=[[:space:]]*900[[:space:]]*\$' <<<\"\$GA4_HM_TAG\""
+assert "GuardA4: the pinned tag collectors include \"memory\"" \
+  "grep -qF '\"memory\"' <<<\"\$GA4_HM_TAG\""
+assert "GuardA4: the pinned tag collectors include \"filesystem\"" \
+  "grep -qF '\"filesystem\"' <<<\"\$GA4_HM_TAG\""
+assert "GuardA4: the pinned tag collectors exclude cpu/disk/load" \
+  "! grep -qE '\"(cpu|disk|load)\"' <<<\"\$GA4_HM_TAG\""
+# Exclusions alone do not bound the set: a future "network" collector would
+# pass them yet trip the #11602 probe's exact-set read. The literal whole-array
+# match is the only assert that pins membership, not just non-membership.
+assert "GuardA4: the pinned tag collectors array is literally [\"memory\", \"filesystem\"] (the exact set — no third member)" \
+  "grep -qE '^[[:space:]]*collectors[[:space:]]*=[[:space:]]*\[\"memory\",[[:space:]]*\"filesystem\"\][[:space:]]*\$' <<<\"\$GA4_HM_TAG\""
+
+GA4_HM_HEAD="$(awk '/^\[sources\.host_metrics\]/{f=1;next} f&&/^\[[a-z]/{f=0} f' "$SCRIPT_DIR/vector.toml")"
+assert "GuardA4: HEAD's vector.toml carries the [sources.host_metrics] block" \
+  "[[ -n \"\$GA4_HM_HEAD\" ]]"
+assert "GuardA4: HEAD scrapes host_metrics at 900s" \
+  "grep -qE '^[[:space:]]*scrape_interval_secs[[:space:]]*=[[:space:]]*900[[:space:]]*\$' <<<\"\$GA4_HM_HEAD\""
+assert "GuardA4: HEAD collectors include \"memory\"" \
+  "grep -qF '\"memory\"' <<<\"\$GA4_HM_HEAD\""
+assert "GuardA4: HEAD collectors include \"filesystem\"" \
+  "grep -qF '\"filesystem\"' <<<\"\$GA4_HM_HEAD\""
+assert "GuardA4: HEAD collectors exclude cpu/disk/load" \
+  "! grep -qE '\"(cpu|disk|load)\"' <<<\"\$GA4_HM_HEAD\""
+assert "GuardA4: HEAD collectors array is literally [\"memory\", \"filesystem\"] (the exact set — no third member)" \
+  "grep -qE '^[[:space:]]*collectors[[:space:]]*=[[:space:]]*\[\"memory\",[[:space:]]*\"filesystem\"\][[:space:]]*\$' <<<\"\$GA4_HM_HEAD\""
+
+GUARDA4_ASSERTIONS=$(( TOTAL - GUARDA4_BEFORE ))
+assert "GuardA4 anti-vacuity: the section ran its full inventory (expected 13, ran $GUARDA4_ASSERTIONS)" \
+  "(( GUARDA4_ASSERTIONS == 13 ))"
+
+# =========================================================================================
 # Guard D (#7695) — quoted delimiters on generated artifacts
 # =========================================================================================
 # PROPERTY. Every heredoc that writes a generated host artifact uses a NON-EXPANDING
@@ -1720,8 +1804,10 @@ assert "GuardD dispatch: the operator count is a positive integer (got '$GD_ALL_
   "[[ '$GD_ALL_PERMISSIVE' =~ ^[0-9]+$ ]] && (( GD_ALL_PERMISSIVE > 0 ))"
 assert "GuardD dispatch: every heredoc operator parsed (parsed $GD_ALL of $GD_ALL_PERMISSIVE)" \
   "(( GD_ALL == GD_ALL_PERMISSIVE ))"
+# #5150: two quoted heredocs (RETENTIONUNITEOF, RETENTIONTIMEREOF) raised the inventory 11 -> 13.
+# #12007: three quoted heredocs (HKMSCRIPTEOF, HKMUNITEOF, HKMTIMEREOF: the byte-copied SOLEUR_HOST_KERNEL collector and its inngest unit pair) raised it 13 -> 16.
 assert "GuardD dispatch: the heredoc scan found the full inventory (found $GD_ALL)" \
-  "(( GD_ALL == 10 ))"
+  "(( GD_ALL == 16 ))"
 # Rows 1-3: the unquoted set. Row 2 (an unquoted delimiter AFTER several compliant ones) is
 # why this counts every match rather than inspecting the first.
 # Unquoted == the delimiter carries neither ' nor ". Derived from the SAME scan as the
@@ -1862,6 +1948,17 @@ NG1_RAW_ASSERTIONS=$(( TOTAL - NG1_BEFORE ))
 assert "NIC-G1 anti-vacuity (raw rows): the section ran its full inventory (expected 9, ran $NG1_RAW_ASSERTIONS)" \
   "(( NG1_RAW_ASSERTIONS == 9 ))"
 
+# The Doppler download checkers (#12742) run from this helper; see the note at the NG1 call site.
+DOPPLER_CHECKS="$SCRIPT_DIR/cloud-init-inngest-doppler-checks.py"
+# Per-call timeouts (seconds). The two helper calls run one after the other, so
+# (NG1_TIMEOUT_S+5) + (DD_TIMEOUT_S+5) plus the rest of this suite must stay under the 360 s
+# per-suite kill (SOLEUR_SUITE_TIMEOUT_DEFAULT in run-registered-suites.sh): a hang then reds a
+# named row, not rc=124. ng1 parses one render in under a second; dd's subprocess worst case is
+# about 200 s. --foreground keeps the helper in this suite's process group, so the runner's own
+# kill still reaches it (dd's own `timeout -k 2 30` children may outlive it by up to 32 s). A completion row's rc of 124 or 137 means killed at the timeout.
+NG1_TIMEOUT_S=20
+DD_TIMEOUT_S=240
+
 # Rendered rows. Tool-gated on terraform (the render is terraform's own templatefile), so the
 # block is bracketed into COND_ASSERTIONS per the contract at the top of this file.
 _COND_BEFORE=$TOTAL
@@ -1876,6 +1973,23 @@ if command -v terraform >/dev/null 2>&1; then
   NG1_RENDER_BYTES=${NG1_RENDER_BYTES:-0}
   assert "NIC-G1 dispatch: the stripped render was produced ($NG1_RENDER_BYTES B)" \
     "(( NG1_RENDER_BYTES > 0 ))"
+  # #12742: the structural half of the Doppler contract (header of the DD block), on what
+  # cloud-init will actually read. Raw-string comparisons only: no strip(), so indentation, trailing
+  # or Unicode whitespace, a `${"\n"}` smuggled through a stripped comment, or a changed strip regex
+  # all show up. The pinned item text is also written in the template (keep the two in step).
+  # The checker lives in cloud-init-inngest-doppler-checks.py: this file names a deploy-channel
+  # credential (the web render's dummy var), and the ADR-241 trio census reads doppler-CLI-shaped
+  # data next to it as a read site. The helper prints DOPPLER_CHECKS_DONE=<mode> last, and its
+  # stderr reaches this log, so a crash shows its traceback next to the red completion row.
+  NG1_RAW=$(timeout --foreground -k 5 "$NG1_TIMEOUT_S" python3 -I "$DOPPLER_CHECKS" ng1 "$NG1_RENDER" </dev/null) && NG1_RC=0 || NG1_RC=$?
+  NG1_DD="${NG1_RAW%$'\n'DOPPLER_CHECKS_DONE=ng1}"
+  [[ "$NG1_RAW" == *$'\n'DOPPLER_CHECKS_DONE=ng1 ]] && NG1_DONE=yes || NG1_DONE=no
+  assert "NIC-G1 render (#12742): the Doppler checker (cloud-init-inngest-doppler-checks.py ng1) ran to completion (got: $NG1_DONE rc=$NG1_RC)" \
+    "[[ \"\$NG1_DONE\" == yes ]]"
+  assert "NIC-G1 render (#12742): top-level keys are the closed set and every runcmd item up to and including the Doppler install is the pinned one (got: ${NG1_DD%% tail=*})" \
+    "[[ \"\${NG1_DD%% tail=*}\" == 'head=ok' ]]"
+  assert "NIC-G1 render (#12742): no later runcmd item names the CLI's install surface, no package names doppler, no write_files path is a pinned command's name on PATH or a listed curl/DNS/loader file, and all 17 SAMPLES in cloud-init-inngest-doppler-checks.py hit through this scan (got: ${NG1_DD})" \
+    "[[ \"\$NG1_DD\" == 'head=ok tail=none surface=hit:17' ]]"
   # The checker emits KEY=VALUE facts (shell-safe tokens only); every assertion below reads one.
   cat > "$NG1_DIR/check.py" <<'PY'
 import re, sys, yaml
@@ -2106,8 +2220,8 @@ PY
     "(( NG1_HELPERS == 1 )) && [[ \"\$NG1_HELPER_OWNER\" == 'root:root' && \"\$NG1_HELPER_MODE\" == '0755' ]]"
 
   NG1_RENDER_ASSERTIONS=$(( TOTAL - _COND_BEFORE ))
-  assert "NIC-G1 anti-vacuity (rendered rows): the section ran its full inventory (expected 16, ran $NG1_RENDER_ASSERTIONS)" \
-    "(( NG1_RENDER_ASSERTIONS == 16 ))"
+  assert "NIC-G1 anti-vacuity (rendered rows): the section ran its full inventory (expected 19, ran $NG1_RENDER_ASSERTIONS)" \
+    "(( NG1_RENDER_ASSERTIONS == 19 ))"
   rm -rf "$NG1_DIR"
 else
   echo "  SKIP: terraform not installed (NIC-G1 rendered rows skipped — CI deploy-script-tests provides it via setup-terraform)"
@@ -2242,13 +2356,16 @@ STUB
   printf '#!/bin/sh\ncat\n' > "$G4_FX/bin/inngest-redact.sh"
   # #8562: the isolation self-check now runs in the same script, BEFORE the pull. The stub runs
   # the check's heredoc for real (`doppler run … -- bash -s`) and answers its name listing with
-  # the dark 5-name set, so the check PASSES and the pull arms are what these rows exercise.
+  # the dark 6-name set (floor raised 5→6 by #10390 defect 3: INNGEST_CONFIG_DIGEST is an
+  # admitted member, so the stub serves it — a 5-name set FATALs under the new floor and the
+  # pull arms would be scored for a reason that is not their row), so the check PASSES and the
+  # pull arms are what these rows exercise.
   cat > "$G4_FX/bin/doppler" <<'STUB'
 #!/bin/sh
-printf 'doppler %s\n' "$1" >> "$G4_LOG"
+printf 'dop''pler %s\n' "$1" >> "$G4_LOG"
 case "$1" in
   run) while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@" ;;
-  secrets) [ "$2" = --only-names ] && printf '{"INNGEST_SIGNING_KEY":{},"INNGEST_EVENT_KEY":{},"INNGEST_REDIS_PASSWORD":{},"INNGEST_POSTGRES_URI":{},"BETTERSTACK_LOGS_TOKEN":{}}\n' ;;
+  secrets) [ "$2" = --only-names ] && printf '{"INNGEST_SIGNING_KEY":{},"INNGEST_EVENT_KEY":{},"INNGEST_REDIS_PASSWORD":{},"INNGEST_POSTGRES_URI":{},"BETTERSTACK_LOGS_TOKEN":{},"INNGEST_CONFIG_DIGEST":{}}\n' ;;
 esac
 exit 0
 STUB
@@ -2410,8 +2527,116 @@ COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 # #10045: 163 -> 173 (the KDENY_KERNEL_STREAM argv-lockstep block added 10 unconditional rows in AC5).
 # #6780: 173 -> 175 (the AC6c cross-file pin-consistency block added 2 unconditional rows).
 # #4699/#7596: -> 192 (the AC6d wiring pins + GuardA3 at-tag block added 17 unconditional rows over 175).
+# #5150: 192 -> 203 (trace retention: 6 bootstrap pins, 3 STAGED words, 2 image-build pins).
+RETENTION_BOOTSTRAP="$SCRIPT_DIR/inngest-bootstrap.sh"
+RETENTION_CLOUD_INIT="$SCRIPT_DIR/cloud-init-inngest.yml"
+RETENTION_IMAGE_YML="$SCRIPT_DIR/../../../.github/workflows/build-inngest-bootstrap-image.yml"
+assert "retention unit is rendered in the bootstrap" \
+  "grep -qF 'inngest-trace-retention.service' '$RETENTION_BOOTSTRAP'"
+assert "retention timer is OnCalendar=daily" \
+  "grep -qF 'OnCalendar=daily' '$RETENTION_BOOTSTRAP'"
+assert "retention timer is Persistent=false" \
+  "grep -qF 'Persistent=false' '$RETENTION_BOOTSTRAP'"
+assert "retention timer sets RandomizedDelaySec" \
+  "grep -qF 'RandomizedDelaySec=30min' '$RETENTION_BOOTSTRAP'"
+assert "retention ExecStart takes the flock lock" \
+  "grep -qF 'flock -n /run/lock/inngest-trace-retention.lock' '$RETENTION_BOOTSTRAP'"
+assert "retention ensure-indexes runs before the timer is enabled" \
+  "awk '/--ensure-indexes/ && !e {e=NR} /systemctl enable --now inngest-trace-retention\\.timer/ && !t {t=NR} END {exit !(e>0 && t>0 && e<t)}' '$RETENTION_BOOTSTRAP'"
+assert "STAGED names inngest-trace-retention.sh as a word" \
+  "grep -qE '^[[:space:]]*STAGED=\"([^\"]*[[:space:]])?inngest-trace-retention\\.sh([[:space:]][^\"]*)?\"' '$RETENTION_CLOUD_INIT'"
+assert "STAGED names inngest-trace-retention.sql as a word" \
+  "grep -qE '^[[:space:]]*STAGED=\"([^\"]*[[:space:]])?inngest-trace-retention\\.sql([[:space:]][^\"]*)?\"' '$RETENTION_CLOUD_INIT'"
+assert "STAGED names inngest-trace-retention.sqlite.sql as a word" \
+  "grep -qE '^[[:space:]]*STAGED=\"([^\"]*[[:space:]])?inngest-trace-retention\\.sqlite\\.sql([[:space:]][^\"]*)?\"' '$RETENTION_CLOUD_INIT'"
+assert "bootstrap image build copies inngest-trace-retention.sh into the build context" \
+  "grep -qF 'cp apps/web-platform/infra/inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
+assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
+  "grep -qF 'COPY inngest-trace-retention.sh /inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
+# --- #12742: the Doppler CLI download on the dedicated host's first boot survives HTTP 618 ---
+# GitHub release downloads answer 618 intermittently. curl does not count 618 as transient, so a
+# plain `--retry 3` gives up after ONE request, AFTER the replace destroyed the old server.
+#
+# CONTRACT. Two layers, split by who owns the parsing:
+#  * Structure is pinned on what cloud-init will actually read: the NIC-G1 rendered rows parse the
+#    terraform render with PyYAML (terraform-gated; CI installs terraform and fails without it). They
+#    compare raw strings, so whitespace, Unicode and comment-strip tricks cannot hide: the top-level
+#    keys are a closed set, every runcmd item up to and including the Doppler item is pinned exactly
+#    (cloud-init joins them into ONE /bin/sh script), no later runcmd item names the install
+#    surface (SURFACE), no package names doppler, and no write_files path is a pinned command's name
+#    in a PATH dir or a listed curl, DNS or loader config file. That is what is checked, not
+#    "nothing can shadow the CLI": see RESIDUALS.
+#  * This block is the terraform-free floor and the behaviour proof. DD-R1: the download line, the
+#    joined checksum-then-extract line and the version line each occur exactly once, byte for byte
+#    with their indentation, and UNIT_PREFIX's hash is the one pinned here. DD-R2: no other source
+#    line names the download or install surface (a second download); on a line starting with
+#    UNIT_PREFIX (the inngest-config-refresh unit) only the text after it is scanned. DD-R3 runs the shipped download line against a local stub that redirects (as
+#    GitHub does) and answers 618 once, and asserts the REQUEST COUNT, because an exit code alone
+#    cannot say who refused. DD-R4 is the control: the old flags give up on the same stub. DD-R5 runs
+#    the joined line: a bad checksum extracts nothing (#10431: runcmd has no errexit). DD-R3..R5
+#    execute the helper's constants, never template text; DD-R3/R4 take only the version from the
+#    template, so a DD-R1 version miscount also shows there as `refused:no-version`.
+#  * DD-R6: the rewrite helper refuses, by name, each escape shape found in review; it is a deny
+#    list over a lockstep edit of those constants, not a sandbox.
+#  * DD-R7: the helper's SAMPLES ride through the same scan as DD-R2 (and ng1's tail scan, in the
+#    NIC-G1 tail row); the fact counts the hits, so a dropped sample or a sampled shape (a narrowed
+#    alternative, a ` run `/`ExecStart=` exemption, a misordered unit-line exemption, a local
+#    SURFACE copy) reds and names what missed. SURFACE matches its literal spellings only.
+# RESIDUALS (accepted): side effects inside scripts the pinned items call (the phone-home helper is
+# a write_files script); write_files content that runs later; a network-reaching argument added in
+# lockstep to the template and the helper's constants (a lockstep edit spans two files; PATH holds
+# only sh/timeout/curl/sha256sum/tar/gzip); SURFACE and SAMPLES edited together; glob, quote,
+# variable or `..` spellings of the CLI's paths in later runcmd items; spellings SURFACE does not
+# list (--target-directory/-t, a bin dir followed by `;`, `/.` or a quote, `local//` in a copy
+# target, `--directory DIR` with a space, ln/rsync/unzip -d/--output-dir, cd then a relative path,
+# -C into a parent of a bin dir, doppler_*.deb, argv-list runcmd items); an exemption keyed on text
+# no sample holds; a scan edited to skip the real lines (the samples prove the shared predicate,
+# not the iteration over the template); a call site constructing Script(). Out of this guard's reach, each needing a reviewed template edit (the SHA-256 pin still
+# holds the download itself; #13408): template variable values (the render uses a stub map,
+# not inngest-host.tf); PATH or env repointing (/etc/default/inngest-doppler); write_files to a
+# non-pinned command name on PATH (e.g. /usr/local/bin/bash) or through a symlink;
+# boot and package hooks (cloud.cfg.d, apt.conf.d, /var/lib/cloud/scripts, systemd drop-ins); the
+# loader and NSS (libcrypto, nsswitch.conf, ld.so.conf.d). A missing python3 or helper, or a helper
+# killed at DD_TIMEOUT_S, reds DD-R0b and leaves every fact at `missing`; a missing curl gives
+# `rc=127 requests=0`; a missing coreutils `timeout` stops the helper call itself: DD-R0b and the
+# NIC-G1 completion row FAIL.
+echo ""
+echo "--- Doppler first-boot download retry (#12742) ---"
+DD_DIR="$(mktemp -d -t doppler-dl-XXXXXX)"
+assert_fixture_dir "$DD_DIR"
+assert "DD-R0a the checker helper exists (cloud-init-inngest-doppler-checks.py, split out per ADR-241)" \
+  "[[ -f \"\$DOPPLER_CHECKS\" ]]"
+DD_RAW="$(timeout --foreground -k 5 "$DD_TIMEOUT_S" python3 -I "$DOPPLER_CHECKS" dd "$SCRIPT_DIR/cloud-init-inngest.yml" "$DD_DIR" </dev/null)" && DD_RC=0 || DD_RC=$?
+DD_OUT="${DD_RAW%$'\n'DOPPLER_CHECKS_DONE=dd}"
+[[ "$DD_RAW" == *$'\n'DOPPLER_CHECKS_DONE=dd ]] && DD_DONE=yes || DD_DONE=no
+assert "DD-R0b the checker ran to completion (got: $DD_DONE rc=$DD_RC)" "[[ \"\$DD_DONE\" == yes ]]"
+rm -rf "$DD_DIR"
+dd_fact() { sed -n "s/^$1=//p" <<<"$DD_OUT"; }
+DD_LINE="$(dd_fact line)"; DD_OUTSIDE="$(dd_fact outside)"; DD_NEW="$(dd_fact new)"
+DD_OLD="$(dd_fact old)"; DD_JOIN="$(dd_fact join)"; DD_SELF="$(dd_fact selftest)"; DD_SURFACE="$(dd_fact surface)"
+DD_PREFIX="$(dd_fact prefix)"
+assert "DD-R1 the download, joined checksum-then-extract and version lines each occur once, byte for byte, and UNIT_PREFIX in cloud-init-inngest-doppler-checks.py hashes to the pinned value (got: ${DD_LINE:-missing} prefix=${DD_PREFIX:-missing})" \
+  "[[ \"\$DD_LINE\" == 'ok' && \"\$DD_PREFIX\" == '6895318e4df9' ]]"
+assert "DD-R2 no other source line names the CLI's download or install surface. On the inngest-config-refresh unit line: (a) it still starts with UNIT_PREFIX: remove the install-surface text after the prefix; (b) its ExecStart path changed: set UNIT_PREFIX in cloud-init-inngest-doppler-checks.py to the new 'ExecStart=<path> run ' and copy the new hash from DD-R1's FAIL into this suite; (c) a hit that installs something other than the CLI into a bin dir: write the full target path (/usr/local/bin/<name>). Add no exemption anywhere: not UNIT_PREFIX beyond ' run ', pinned, SURFACE or a condition in outside() (got: ${DD_OUTSIDE:-missing})" \
+  "[[ \"\$DD_OUTSIDE\" == 'none' ]]"
+assert "DD-R3 the shipped line follows the redirect and gets the served bytes after an HTTP 618 (got: ${DD_NEW:-missing})" \
+  "[[ \"\$DD_NEW\" == 'rc=0 requests=4 paths=ok body=equal' ]]"
+assert "DD-R4 control: --retry 3 gives up after the first 618; if a future curl retries 618 itself, pick a new stub status (got: ${DD_OLD:-missing})" \
+  "[[ \"\$DD_OLD\" == 'rc=22 requests=2 paths=ok body=none' ]]"
+assert "DD-R5 the joined line extracts on a good checksum and extracts NOTHING on a bad one (got: ${DD_JOIN:-missing})" \
+  "[[ \"\$DD_JOIN\" == 'good:rc=0,bin=1 bad:rc=nonzero,bin=0' ]]"
+assert "DD-R6 each rewrite guard is the one that refuses its own escape shape, and a clean line passes (got: ${DD_SELF:-missing})" \
+  "[[ \"\$DD_SELF\" == 'guards=ok bare-slash:refused control:ran path:closed unchecked:refused' ]]"
+assert "DD-R7 all 17 SAMPLES in cloud-init-inngest-doppler-checks.py hit SURFACE through DD-R2's scan; read the comment above each missed sample: miss:unit-* means fix outside()'s ordering, any other miss means restore that alternative in SURFACE; never widen pinned or exempt anything (got: ${DD_SURFACE:-missing})" \
+  "[[ \"\$DD_SURFACE\" == 'hit:17' ]]"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
-BOOTSTRAP_MIN_ASSERTIONS=192
+# 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
+# 215 -> 221 (#12742): the Doppler first-boot download block added 6 unconditional rows, and
+# the 2 AC6 tag rows moved into COND_ASSERTIONS (they were the floor's 2-row slack in CI).
+# 221 -> 223 (#12742): the checkers moved to cloud-init-inngest-doppler-checks.py (ADR-241 census
+# split), and the DD block gained the helper-exists and completion-sentinel rows.
+# 223 -> 224 (#13315): DD-R7, the self-test of the one SURFACE pattern ng1 and dd share.
+BOOTSTRAP_MIN_ASSERTIONS=224
 if [[ "$UNCONDITIONAL_ASSERTIONS" -lt "$BOOTSTRAP_MIN_ASSERTIONS" ]]; then
   printf 'FAIL: assertion-count floor: only %s unconditional assertions ran (%s total, %s from tool-gated blocks), expected >= %s — a block was skipped or emptied.\n' \
     "$UNCONDITIONAL_ASSERTIONS" "$TOTAL" "$COND_ASSERTIONS" "$BOOTSTRAP_MIN_ASSERTIONS" >&2
@@ -2421,7 +2646,7 @@ fi
 if command -v terraform >/dev/null 2>&1; then
   BOOTSTRAP_GATED=ran
 elif [[ -n "${CI:-}" ]]; then
-  printf 'FAIL: terraform is absent under CI, so the rendered NIC-G1 and executed Guard 4 inventories did not run. This job pins the toolchain (setup-terraform); its absence is a broken runner, not a skip — and "OK" here would certify 38 assertions that never executed.\n' >&2
+  printf 'FAIL: terraform is absent under CI, so the rendered NIC-G1 and executed Guard 4 inventories did not run. This job pins the toolchain (setup-terraform); its absence is a broken runner, not a skip — and "OK" here would certify the rendered and Guard 4 assertions that never executed.\n' >&2
   exit 1
 else
   BOOTSTRAP_GATED=SKIPPED-no-terraform

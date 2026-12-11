@@ -30,7 +30,7 @@ DISCORD_SETUP="$HERE/discord-setup.sh"
 BSKY_COMMUNITY="$HERE/bsky-community.sh"
 BSKY_SETUP="$HERE/bsky-setup.sh"
 HMAC_LIB="$HERE/lib/hmac-sha1-b64.sh"
-PINNED_IMAGE='node:22-slim@sha256:4f77a690f2f8946ab16fe1e791a3ac0667ae1c3575c3e4d0d4589e9ed5bfaf3d'
+PINNED_IMAGE='node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143'
 
 # ===================================================================================
 # HMAC-SHA1 oracle (S2, #9597). The plugin signs OAuth 1.0a in bash because the hosted runner
@@ -119,14 +119,9 @@ fi
 # python3: ONLY the test uses it (the independent RFC 5849 percent-encoder of the OAuth oracle); the
 # scripts under test never do, and the hosted runner image has none.
 for dep in jq openssl python3; do
-  if ! command -v "$dep" >/dev/null 2>&1; then
-    if [[ -n "${CI:-}" ]]; then
-      echo "FAIL: $dep is required in CI but not found" >&2
-      exit 1
-    fi
-    echo "SKIP: $dep not installed"
-    exit 0
-  fi
+  # #8773: a missing tool is UNRESOLVED (exit 3) in every environment — honest
+  # both locally and under CI, so the old local-SKIP/CI-FAIL split is gone.
+  command -v "$dep" >/dev/null 2>&1 || { echo "UNRESOLVED: $dep missing — this suite asserted nothing; install $dep"; exit 3; }
 done
 
 SANDBOX="$(mktemp -d -t community-argv.XXXXXXXX)" || { echo "FAIL: mktemp" >&2; exit 1; }
@@ -2867,7 +2862,7 @@ if [[ -n "${COMMUNITY_ARGV_DOCKER:-}" ]] && command -v docker >/dev/null 2>&1; t
 fi
 if [[ "$IMG_STATE" == exercised ]]; then
   if [[ "$B32L_RC" -eq 0 && "$B32L_OUT" == *"bash=3.2."*" bad=0"* ]]; then echo "  note - write-env lock path under bash 3.2: ${B32L_OUT##*$'\n'}"; else bad "write-env lock path under a real bash 3.2 (the bash:3.2 image): ${B32L_OUT}"; fi
-  check "oracle inside the pinned node:22-slim image (the hosted bash 5.2): all 67 comparisons equal the reference" \
+  check "oracle inside the pinned node:24-trixie-slim image (the hosted bash 5.2): all 67 comparisons equal the reference" \
     bash -c '[[ "$1" -eq 0 && "$2" == *" cases=67 "* && "$2" == *" bad=0"* ]]' _ "$IMG_RC" "$IMG_OUT"
   check "oracle under a real bash 3.2 (the bash:3.2 image): the run reports bash=3.2.x and all 67 comparisons equal the reference" \
     bash -c '[[ "$1" -eq 0 && "$2" == *" bash=3.2."* && "$2" == *" cases=67 "* && "$2" == *" bad=0"* ]]' _ "$B32_RC" "$B32_OUT"
@@ -2876,30 +2871,30 @@ else
   check "oracle under a real bash 3.2: not exercised on this host, and the image is still the 3.2 line (a different tag would silently run another bash)" \
     bash -c '[[ "$1" =~ ^bash:3\.2$ ]]' _ "$BASH32_IMAGE"
   check "oracle inside the pinned image: not exercised on this host, and the image reference is still digest-pinned (a floating tag would silently change the bash the oracle runs under)" \
-    bash -c '[[ "$1" =~ ^node:22-slim@sha256:[0-9a-f]{64}$ ]]' _ "$PINNED_IMAGE"
+    bash -c '[[ "$1" =~ ^node:24-trixie-slim@sha256:[0-9a-f]{64}$ ]]' _ "$PINNED_IMAGE"
 fi
 # The image this oracle runs in is the image the repo BUILDS: compare PINNED_IMAGE with the FROM line(s)
 # of apps/web-platform/Dockerfile (read-only here), so a Dockerfile bump cannot leave the oracle on the
 # old image with a green row, and a different 64-hex digest cannot satisfy it.
 DOCKERFILE_REL="../../../../../apps/web-platform/Dockerfile"
-dockerfile_pins_image() { # <Dockerfile>: every `FROM node:22-slim@sha256:...` line carries exactly PINNED_IMAGE, and there is at least one
-  local imgs; imgs="$(awk '/^FROM node:22-slim@sha256:/ { print $2 }' "$1" 2>/dev/null | sort -u)"
+dockerfile_pins_image() { # <Dockerfile>: every `FROM node:24-trixie-slim@sha256:...` line carries exactly PINNED_IMAGE, and there is at least one
+  local imgs; imgs="$(awk '/^FROM node:24-trixie-slim@sha256:/ { print $2 }' "$1" 2>/dev/null | sort -u)"
   [[ -n "$imgs" && "$imgs" == "$PINNED_IMAGE" ]]
 }
-check "pinned image: PINNED_IMAGE equals the node:22-slim digest of every FROM line in apps/web-platform/Dockerfile (not a literal that only this file checks)" \
+check "pinned image: PINNED_IMAGE equals the node:24-trixie-slim digest of every FROM line in apps/web-platform/Dockerfile (not a literal that only this file checks)" \
   dockerfile_pins_image "$HERE/$DOCKERFILE_REL"
 mkdir -p "$SANDBOX/dockerfile"
 # The tamper rewrites the FIRST digest character of every FROM line to a different one, whatever it is
 # (a digest bump changes the leading character, and a tamper keyed on one hard-coded character would then
 # read RED as an instrument error). 0 becomes 1; any other character becomes 0.
 tamper_digest() { # <in> <out>
-  sed -E -e 's/^(FROM node:22-slim@sha256:)0/\11/' -e t -e 's/^(FROM node:22-slim@sha256:)[^0]/\10/' "$1" > "$2"
+  sed -E -e 's/^(FROM node:24-trixie-slim@sha256:)0/\11/' -e t -e 's/^(FROM node:24-trixie-slim@sha256:)[^0]/\10/' "$1" > "$2"
 }
 tamper_digest "$HERE/$DOCKERFILE_REL" "$SANDBOX/dockerfile/Dockerfile.bumped"
 tamper_all_hex() { # every leading hex digit is changed by tamper_digest, on a synthetic one-line Dockerfile
   local c n=0
   for c in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
-    printf 'FROM node:22-slim@sha256:%s%s AS base\n' "$c" "$(printf '%063d' 0)" > "$SANDBOX/dockerfile/lead.in"
+    printf 'FROM node:24-trixie-slim@sha256:%s%s AS base\n' "$c" "$(printf '%063d' 0)" > "$SANDBOX/dockerfile/lead.in"
     tamper_digest "$SANDBOX/dockerfile/lead.in" "$SANDBOX/dockerfile/lead.out"
     cmp -s "$SANDBOX/dockerfile/lead.in" "$SANDBOX/dockerfile/lead.out" && return 1
     n=$((n + 1))
@@ -2909,7 +2904,7 @@ tamper_all_hex() { # every leading hex digit is changed by tamper_digest, on a s
 check "pinned image: the tamper changes the leading digest character for each of the sixteen hex digits (it does not depend on the current digest)" tamper_all_hex
 check "pinned image: the doctored Dockerfile (one digest character changed on every FROM line) differs from the real one" not cmp -s "$HERE/$DOCKERFILE_REL" "$SANDBOX/dockerfile/Dockerfile.bumped"
 check "pinned image: a Dockerfile whose digest moved on is RED (PINNED_IMAGE no longer matches)" not dockerfile_pins_image "$SANDBOX/dockerfile/Dockerfile.bumped"
-check "pinned image: a Dockerfile with no node:22-slim FROM line is RED (an empty comparison cannot pass)" not dockerfile_pins_image /dev/null
+check "pinned image: a Dockerfile with no node:24-trixie-slim FROM line is RED (an empty comparison cannot pass)" not dockerfile_pins_image /dev/null
 echo
 echo "community-argv.test.sh: $PASS passed, $FAIL failed"
 # Exact count, in the pre-existing guard-invisible form: a lower-case `-lt` floor would make this

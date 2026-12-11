@@ -23,11 +23,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { connect as netConnect } from "node:net";
@@ -74,12 +76,89 @@ interface RegistryEntry extends EgressForwarderHandle {
 }
 
 /** conversationId → live forwarder. One forwarder per conversation (a Query
- *  spans many turns; the entitlement is per-session, not per-dispatch). */
-const egressForwarders = new Map<string, RegistryEntry>();
+ *  spans many turns; the entitlement is per-session, not per-dispatch).
+ *  #12585 — held on globalThis under a registered symbol: the custom server
+ *  (esbuild bundle, where cc-dispatcher spawns) and the Next route bundle
+ *  (where the web-access toggle tears down) each get their own copy of this
+ *  module in one process, so a module-level Map would leave the toggle-off
+ *  route looking at an always-empty registry. */
+const REGISTRY_KEY = Symbol.for("soleur.egressForwarders");
+const egressForwarders: Map<string, RegistryEntry> = ((
+  globalThis as unknown as Record<symbol, Map<string, RegistryEntry> | undefined>
+)[REGISTRY_KEY] ??= new Map<string, RegistryEntry>());
+
+/** #12585 (CTO R1/R4) — revocation state, on globalThis for the same two-bundle reason as the registry. `revoked`: the
+ *  conversations a toggle-off tore down (cleared by a later successful spawn for that conversation), read by the
+ *  SandboxNetworkAccess arm for its copy and Sentry tag only. `epoch`: bumped per workspace on every toggle-off, so a
+ *  spawn that was awaiting the gateway probe or the bind when the toggle-off ran cannot register a forwarder afterwards. */
+type Revocation = { revoked: Set<string>; epoch: Map<string, number> };
+const revocation: Revocation = ((globalThis as unknown as Record<symbol, Revocation | undefined>)[
+  Symbol.for("soleur.egressRevocation")
+] ??= { revoked: new Set<string>(), epoch: new Map<string, number>() });
+
+/** #12585 — a spawn lost to a web-access toggle-off: the user's choice, not a failure (pino info, no Sentry). */
+export class EgressRevokedError extends Error {
+  constructor() {
+    super("web access was turned off while the egress forwarder was starting");
+    this.name = "EgressRevokedError";
+  }
+}
+
+/** #12585 (CTO R4) — the workspace's toggle-off counter. cc-dispatcher reads it next to the grant read and passes it to
+ *  spawnEgressForwarder, so a toggle-off anywhere between the grant read and the bind wins. */
+export function egressRevocationEpoch(workspaceId: string): number {
+  return revocation.epoch.get(workspaceId) ?? 0;
+}
+
+/** #12585 (CTO R1) — mark a conversation whose grant was withdrawn (toggle-off here, or the warm re-resolve seeing the
+ *  other web host's toggle-off). Cleared by the next spawn attempt. */
+export function markEgressRevoked(conversationId: string): void {
+  // Bounded: a Set keeps insertion order, so the oldest marks go first (a long-gone conversation's mark is harmless).
+  revocation.revoked.delete(conversationId);
+  revocation.revoked.add(conversationId);
+  while (revocation.revoked.size > MAX_REVOKED_MARKS) {
+    revocation.revoked.delete(revocation.revoked.values().next().value as string);
+  }
+}
+const MAX_REVOKED_MARKS = 10_000;
+
+/** #12585 (CTO R1) — did a web-access toggle-off tear down this conversation's forwarder (and no spawn since)? */
+export function isEgressRevoked(conversationId: string): boolean {
+  return revocation.revoked.has(conversationId);
+}
 
 /** Test/QA hook: is a forwarder registered for this conversation? */
 export function hasEgressForwarder(conversationId: string): boolean {
   return egressForwarders.has(conversationId);
+}
+
+/**
+ * #12585 — is THIS session's forwarder still the registered one? Keyed on the token as handle identity (mirrors the exit
+ * handler's `?.proc === proc` check): after a teardown, an exit, or a re-spawn under the same conversationId with a new
+ * token, the old session's probe answers false for good. The SandboxNetworkAccess arm reads it per request.
+ */
+export function isEgressForwarderLive(conversationId: string, token: string): boolean {
+  return egressForwarders.get(conversationId)?.token === token;
+}
+
+/**
+ * #12585 (CTO D1) — tear down every forwarder THIS process holds for a workspace, right after its owner turns web access
+ * off. Returns how many were torn down. The other web host's forwarders are revoked by the next-dispatch re-resolve.
+ */
+export function teardownEgressForwardersForWorkspace(workspaceId: string): number {
+  revocation.epoch.set(workspaceId, (revocation.epoch.get(workspaceId) ?? 0) + 1);
+  const conversations = [...egressForwarders.entries()]
+    .filter(([, entry]) => entry.workspaceId === workspaceId)
+    .map(([conversationId]) => conversationId);
+  for (const conversationId of conversations) {
+    markEgressRevoked(conversationId);
+    teardownEgressForwarder(conversationId);
+  }
+  log.info(
+    { feature: "egress-forwarder", op: "teardown-revoked", workspaceId, count: conversations.length, cause: "web-egress-off" },
+    "egress-forwarder: web access turned off, forwarders torn down",
+  );
+  return conversations.length;
 }
 
 /** The workspace a live forwarder was minted for (undefined when none). */
@@ -89,12 +168,67 @@ export function egressForwarderWorkspaceId(
   return egressForwarders.get(conversationId)?.workspaceId;
 }
 
+/**
+ * A token file's NAME is a live gateway credential, and a node fs error carries the full path
+ * (`rm returned EISDIR ... /var/lib/soleur/egress-tokens/<token>`). Never hand such an error to
+ * Sentry / logs raw: replace everything under the token dir with a placeholder and drop `path`.
+ * When nothing under the token dir appears in the message, stack or `path`, the ORIGINAL error is
+ * returned so its stack stays useful. @internal exported for tests.
+ */
+export function withoutTokenPath(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  // trailing slashes are normalised away: node prints the join()-normalised path (single slash)
+  const dir = egressTokenDir().replace(/\/+$/, "");
+  const re = new RegExp(`${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[^\\s'"]*`, "g");
+  const errPath = (err as NodeJS.ErrnoException).path;
+  const dirty =
+    new RegExp(re.source).test(err.message) ||
+    new RegExp(re.source).test(err.stack ?? "") ||
+    (typeof errPath === "string" && errPath.startsWith(`${dir}/`));
+  if (!dirty) return err;
+  const clean = new Error(err.message.replace(re, "<token-dir>/<redacted>"));
+  clean.name = err.name;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code) (clean as NodeJS.ErrnoException).code = code;
+  return clean; // a fresh Error: no stack frames or `path` carried over from the original
+}
+
+/**
+ * Write the token file (its existence IS the gateway-side credential validity window) and leave no
+ * file behind if any step fails: the name is a live credential, so a half-created file is an
+ * orphaned credential until the next boot sweep. Mode 0644, NOT 0600: the gateway's auth helper
+ * runs as the squid `proxy` uid (13) and READS the file (it checks that the content equals the
+ * username); measured against the pinned ubuntu/squid image, a 0600 uid-1001 file is
+ * `Permission denied` for it and every session token would be rejected. The content is only the
+ * workspace id. Unlistability comes from the 0711 dir plus the 192-bit name, and tenant sessions
+ * are kept out by denyRead (sandboxed Bash) and the sandbox hooks (in-process file tools) — NOT
+ * by file mode, since every tenant process shares uid 1001. The explicit chmod makes the mode
+ * independent of the umask and of a pre-existing file. @internal exported for tests.
+ */
+export function writeTokenFile(tokenPath: string, workspaceId: string): void {
+  try {
+    writeFileSync(tokenPath, `${workspaceId}\n`, { mode: 0o644 });
+    chmodSync(tokenPath, 0o644);
+  } catch (err) {
+    try {
+      rmSync(tokenPath, { force: true });
+    } catch {
+      /* best effort: the original error is the one to surface */
+    }
+    throw err;
+  }
+}
+
+/** egress-gateway-bootstrap.sh collision-probes exactly these four /24s and always publishes
+ *  `<subnet>.2` (the gateway; `.1` is the host side of the bridge) — nothing else is a gateway. */
+const GW_SUBNET_RE = /^172\.31\.10[0-3]\.2$/;
+
 /** Gateway dial target. The bootstrap collision-probes 172.31.100-103.0/24
  *  and publishes the winner to `<token dir>/.gw-target` ("host:port") — the
  *  shared dir is already the app's rw / gateway's ro channel, so no new mount
  *  is needed. Env vars override (tests); the file beats the hardcoded default
  *  so a fallback-subnet host never dials a phantom. */
-function egressGwTarget(): { host: string; port: number } {
+export function egressGwTarget(): { host: string; port: number } {
   if (process.env.EGRESS_GW_HOST || process.env.EGRESS_GW_PORT) {
     return {
       host: process.env.EGRESS_GW_HOST ?? "172.31.100.2",
@@ -107,7 +241,12 @@ function egressGwTarget(): { host: string; port: number } {
       "utf8",
     ).trim();
     const m = /^([0-9.]+):([0-9]+)$/.exec(line);
-    if (m) return { host: m[1], port: Number(m[2]) };
+    // The bootstrap only ever publishes an address from its 172.31.100-103.0/24
+    // candidates. The file sits in a dir every same-uid process in this container
+    // can write, so anything else is ignored (pinned default) rather than dialled:
+    // a forged target would receive every session's CONNECT head, token included.
+    const port = m ? Number(m[2]) : 0;
+    if (m && GW_SUBNET_RE.test(m[1]) && port >= 1 && port <= 65535) return { host: m[1], port };
   } catch {
     /* absent/unreadable → fall through to the pinned default */
   }
@@ -142,10 +281,39 @@ function assertGatewayReachable(host: string, port: number): Promise<void> {
 export async function spawnEgressForwarder(
   conversationId: string,
   workspaceId: string,
+  epochAtGrant?: number,
+): Promise<EgressForwarderHandle> {
+  try {
+    return await spawnEgressForwarderUnscrubbed(conversationId, workspaceId, epochAtGrant);
+  } catch (err) {
+    // Every throw out of here reaches cc-dispatcher's reportSilentFallback; an fs error from the
+    // token-dir writes/cleanups below carries the token file NAME (a live credential).
+    throw withoutTokenPath(err);
+  }
+}
+
+async function spawnEgressForwarderUnscrubbed(
+  conversationId: string,
+  workspaceId: string,
+  epochAtGrant?: number,
 ): Promise<EgressForwarderHandle> {
   // A second spawn for the same conversation (supersede / stale-resume edge)
   // must not orphan the first child and its still-valid token file.
   teardownEgressForwarder(conversationId);
+  // CTO R4 — a toggle-off since the caller read the grant (epochAtGrant), or while this spawn awaits the gateway probe
+  // or the bind, must win. Every revoked throw also marks the conversation revoked, so its denies read granted=false
+  // with the turned-off copy instead of paging as degraded. A spawn attempt means the caller re-resolved the grant as
+  // true, so an older mark is cleared first: a failed re-granted spawn then pages as degraded (fix round).
+  const epochAtStart = epochAtGrant ?? egressRevocationEpoch(workspaceId);
+  const revokedSinceStart = () => egressRevocationEpoch(workspaceId) !== epochAtStart;
+  // Callers clean up anything this spawn registered or minted first. A newer spawn that now owns the conversation's
+  // registry entry was re-granted, so its session is not marked revoked (verification pass).
+  const failRevoked = (): never => {
+    if (!egressForwarders.has(conversationId)) markEgressRevoked(conversationId);
+    throw new EgressRevokedError();
+  };
+  revocation.revoked.delete(conversationId);
+  if (revokedSinceStart()) failRevoked();
 
   // Dead gateway = fail fast (the caller degrades to zero-egress) instead of
   // logging "forwarder bound" for a session whose every CONNECT dies at the
@@ -154,18 +322,16 @@ export async function spawnEgressForwarder(
   // path only reaches entries that were registered).
   const gw = egressGwTarget();
   await assertGatewayReachable(gw.host, gw.port);
+  if (revokedSinceStart()) failRevoked(); // before a token is minted
 
   // base64url: filename-safe AND header-safe — the token is a token-dir
   // filename on one side and a proxy-URL password on the other.
   const token = randomBytes(24).toString("base64url");
-  mkdirSync(egressTokenDir(), { recursive: true, mode: 0o700 });
-  // The gateway's auth helper checks <dir>/<password> exists — the file's
-  // existence IS the credential validity window. Mode 0600: container-root
-  // only; the sandboxed agent reads neither the dir nor the file
-  // (denyRead covers the mount point on the entitled session).
-  writeFileSync(join(egressTokenDir(), token), `${workspaceId}\n`, {
-    mode: 0o600,
-  });
+  // 0711 to match the provisioned dir (server.tf / the gateway bootstrap): the gateway's auth helper
+  // runs as another uid and needs TRAVERSE on it. Only created here where nothing provisioned it.
+  mkdirSync(egressTokenDir(), { recursive: true, mode: 0o711 });
+  const tokenPath = join(egressTokenDir(), token);
+  writeTokenFile(tokenPath, workspaceId);
 
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
@@ -196,6 +362,8 @@ export async function spawnEgressForwarder(
     workspaceId,
   };
   egressForwarders.set(conversationId, entry);
+  // No re-check here: nothing awaits between the post-probe check and this set, and a throw before the bind promise
+  // below attaches the child's error listener would leave an async spawn error unhandled (fix round).
 
   // Mid-session forwarder death = live egress silently dead for the
   // entitled session. Mirror to Sentry (the session continues zero-egress —
@@ -209,7 +377,7 @@ export async function spawnEgressForwarder(
       try {
         rmSync(join(egressTokenDir(), entry.token), { force: true });
       } catch (err) {
-        reportSilentFallback(err, {
+        reportSilentFallback(withoutTokenPath(err), {
           feature: "egress-forwarder",
           op: "exit-token-cleanup",
           extra: { conversationId },
@@ -292,8 +460,22 @@ export async function spawnEgressForwarder(
     }
     proc.kill();
     rmSync(join(egressTokenDir(), token), { force: true });
+    // A toggle-off during the bind kills this registered child, so the bind fails: report it as the revocation it is.
+    if (revokedSinceStart()) failRevoked();
     throw err;
   }
+  // Defense in depth (not reachable by test: a toggle-off kills the registered child, failing the bind above).
+  if (revokedSinceStart()) {
+    // Identity-guarded: a newer spawn for the same conversation may own the registry entry now.
+    if (egressForwarders.get(conversationId)?.proc === proc) teardownEgressForwarder(conversationId);
+    else {
+      proc.kill();
+      rmSync(join(egressTokenDir(), token), { force: true });
+    }
+    failRevoked();
+  }
+  // A superseded older spawn may have marked the conversation while this one was starting; this one is live.
+  revocation.revoked.delete(conversationId);
 
   return { port: entry.port, token, pid: entry.pid };
 }
@@ -319,11 +501,25 @@ export function teardownEgressForwarder(conversationId: string): void {
   try {
     rmSync(join(egressTokenDir(), entry.token), { force: true });
   } catch (err) {
-    reportSilentFallback(err, {
+    reportSilentFallback(withoutTokenPath(err), {
       feature: "egress-forwarder",
       op: "teardown-token",
       extra: { conversationId },
     });
+  }
+}
+
+/** A host-probe token younger than this is left alone by the boot sweep. */
+const PROBE_TOKEN_GRACE_MS = 10 * 60 * 1_000;
+/** Tolerated clock skew: a file dated further in the future than this is not "fresh", it is forged or the clock jumped. */
+const PROBE_TOKEN_SKEW_MS = 60 * 1_000;
+
+function isFreshProbeToken(path: string): boolean {
+  try {
+    const age = Date.now() - statSync(path).mtimeMs;
+    return age > -PROBE_TOKEN_SKEW_MS && age < PROBE_TOKEN_GRACE_MS;
+  } catch {
+    return false; // vanished or unreadable: treat as not fresh, the rmSync below is force
   }
 }
 
@@ -394,6 +590,12 @@ export function reapOrphanEgressForwarders(): void {
       // Dotfiles are not tokens — `.gw-target` is the bootstrap's published
       // gateway address and must survive the sweep.
       if (f.startsWith(".") || liveTokens.has(f)) continue;
+      // The host cron probes (cron-egress-resolve.sh / cron-egress-enforce-probe.sh)
+      // mint `probe-*` tokens in this same dir every ~5 min. A deploy-boot sweep that
+      // lands between a probe writing its file and its curl authenticating would 407
+      // a healthy gateway and page a false gw_allow_fail. Keep FRESH ones; a leaked
+      // (old) probe file is still swept.
+      if (f.startsWith("probe-") && isFreshProbeToken(join(egressTokenDir(), f))) continue;
       rmSync(join(egressTokenDir(), f), { force: true });
       log.info(
         { feature: "egress-forwarder", op: "reap-token", tokenFile: f.length },
@@ -401,7 +603,7 @@ export function reapOrphanEgressForwarders(): void {
       );
     }
   } catch (err) {
-    reportSilentFallback(err, {
+    reportSilentFallback(withoutTokenPath(err), {
       feature: "egress-forwarder",
       op: "reap-tokens",
     });

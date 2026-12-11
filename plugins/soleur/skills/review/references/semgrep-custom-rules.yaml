@@ -8,6 +8,10 @@
 # Rule numbering: prefix every rule ID with `soleur.` so they are visibly
 # distinct from upstream rules in semgrep output.
 #
+# After any edit run plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh: one
+# rule semgrep cannot load for a language it lists fails the WHOLE config (#13241). Keep
+# code (non-regex) patterns in javascript/typescript-only rules.
+#
 # Starter file — add a new rule any time CodeQL flags a pattern in CI that
 # semgrep didn't catch locally. The rule does not have to be perfect; it
 # only has to catch the exact shape of the real violation so we regress-
@@ -73,6 +77,48 @@ rules:
       mirrors: "CodeQL: js/file-system-race"
       soleur-origin: "PR #2463"
 
+  # Mirrors CodeQL js/file-system-race for the SYNC, named-import, module-scope shape the two rules above miss
+  # (they need the `fs.` namespace, the async API, or an enclosing `function`).
+  # Origin: PR #12536 — `try { st = lstatSync(p) } catch { continue }` then `readFileSync(p)` inside a top-level
+  # `for` loop in a test file; CodeQL flagged it high in CI, local semgrep (custom + p/javascript + p/typescript)
+  # reported 0. Measured when added: 1 finding on the pre-fix file, 0 on the fixed one, 0 across apps/web-platform,
+  # plugins/soleur, scripts and .github (1185 files). `existsSync`/`accessSync` and `createReadStream` were left
+  # out on purpose: including them added 13 hits CodeQL does not raise on main.
+  - id: soleur.js-file-system-race-sync-check-then-read
+    patterns:
+      - pattern: $READ($PATH, ...)
+      - pattern-either:
+          - pattern-inside: |
+              try { ... $X = $CHECK($PATH, ...); ... } catch ($E) { ... }
+              ...
+          - pattern-inside: |
+              try { ... $X = $CHECK($PATH, ...); ... } catch { ... }
+              ...
+          - pattern-inside: |
+              <... $CHECK($PATH, ...) ...>;
+              ...
+          - pattern-inside: |
+              if (<... $CHECK($PATH, ...) ...>) { ... }
+          - pattern-inside: |
+              if (<... $CHECK($PATH, ...) ...>) $S;
+      - metavariable-regex:
+          metavariable: $CHECK
+          regex: ^(fs\.)?l?statSync$
+      - metavariable-regex:
+          metavariable: $READ
+          regex: ^(fs\.)?(readFileSync|openSync)$
+    message: |
+      Possible TOCTOU race: $CHECK($PATH) then $READ($PATH) on the same path (CodeQL js/file-system-race).
+      The file can be swapped between the check and the read. Open once with
+      openSync(path, O_RDONLY | O_NOFOLLOW), then fstatSync and readFileSync on that descriptor.
+    severity: WARNING
+    languages: [javascript, typescript]
+    metadata:
+      category: security
+      cwe: "CWE-367: Time-of-check to Time-of-use"
+      mirrors: "CodeQL: js/file-system-race"
+      soleur-origin: "PR #12536"
+
   # Mirrors CodeQL js/incomplete-url-substring-sanitization.
   # Origin: PR #4573 — a test assertion `html.includes("https://soleur.ai")`
   # tripped CodeQL in CI (local semgrep auto/p-packs did not catch it). Checking
@@ -114,37 +160,66 @@ rules:
   - id: soleur.tls-cert-verification-defeated
     patterns:
       - pattern-either:
-          # AST patterns (TS/JS): both key orders of the object-literal defeat.
+          # AST patterns: both key orders of the object-literal defeat. JS/TS only:
+          # semgrep 1.188.0 rejects the object-literal arms for Bash ("Invalid pattern
+          # for Bash"), and that one rule error made it exit 2 with zero results for the
+          # whole custom config (#13241). The text arms live in the rule below.
           - pattern: $OPTS.rejectUnauthorized = false
           - pattern: |
               {rejectUnauthorized: false, ...}
           - pattern: |
               {..., rejectUnauthorized: false, ...}
-          # Text patterns (cross-language: bash/python/env/CLI shapes that are
-          # not valid TS/JS AST and would otherwise fail --validate).
+    message: |
+      This defeats TLS certificate verification (rejectUnauthorized: false).
+      Encryption in transit without certificate verification lets an attacker on
+      the network path present their own certificate undetected -- "TLS is on" is
+      not "TLS is verified". See the encryption-posture ledger
+      (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
+      in_transit.cert_verification must be "on" with a resolvable anchor, or the
+      row is an exception with a named justification and tracking_issue. Known
+      dev-only exceptions (e.g. the byok-*.tenant-isolation.test.ts fixtures) are
+      test-path-excluded, not silenced here.
+      Fix: remove the override and pass the server's CA instead (the `ca:` TLS
+      option, or NODE_EXTRA_CA_CERTS).
+    severity: ERROR
+    languages: [typescript, javascript]
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      mirrors: "encryption-posture ledger R6 (in-transit)"
+      soleur-origin: "feat-one-shot-encryption-at-rest-in-transit-design-default"
+
+  # The text half of the rule above (#13241): regex arms only, so it parses for every
+  # language it lists, like soleur.postgres-sslmode-unverified. Same defeat class, same
+  # ledger row. review-scan-gate.sh sends .sh files to shellcheck, not semgrep, so the
+  # bash entry applies to direct semgrep runs only (#8398).
+  - id: soleur.tls-cert-verification-defeated-text
+    patterns:
+      - pattern-either:
           - pattern-regex: 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*.?0'
           - pattern-regex: '(^|\s)curl\s[^\n]*(-k\b|--insecure\b)'
           - pattern-regex: '--no-check-certificate\b'
           - pattern-regex: 'verify\s*=\s*False\b'
           - pattern-regex: 'InsecureSkipVerify\s*:\s*true'
     message: |
-      This defeats TLS certificate verification (rejectUnauthorized: false,
-      NODE_TLS_REJECT_UNAUTHORIZED=0, --no-check-certificate, curl -k/--insecure,
-      or verify=False). Encryption in transit without certificate verification lets
-      an attacker on the network path present their own certificate undetected --
-      "TLS is on" is not "TLS is verified". See the encryption-posture ledger
+      This defeats TLS certificate verification (NODE_TLS_REJECT_UNAUTHORIZED=0,
+      --no-check-certificate, curl -k/--insecure, verify=False, or
+      InsecureSkipVerify: true). Encryption in transit without certificate
+      verification lets an attacker on the network path present their own
+      certificate undetected. See the encryption-posture ledger
       (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
-      in_transit.cert_verification must be "on" with a resolvable anchor, or the
-      row is an exception with a named justification and tracking_issue. Known
-      dev-only exceptions (e.g. the byok-*.tenant-isolation.test.ts fixtures) are
-      test-path-excluded, not silenced here.
+      in_transit.cert_verification must be "on" with a resolvable anchor, or the row
+      is an exception with a named justification and tracking_issue.
+      Fix: drop the flag and trust the CA explicitly (curl --cacert,
+      wget --ca-certificate, verify="/path/ca.pem", tls.Config RootCAs,
+      NODE_EXTRA_CA_CERTS).
     severity: ERROR
-    languages: [typescript, javascript, bash, python]
+    languages: [typescript, javascript, bash, python, go]
     metadata:
       category: security
       cwe: "CWE-295: Improper Certificate Validation"
       mirrors: "encryption-posture ledger R6 (in-transit)"
-      soleur-origin: "feat-one-shot-encryption-at-rest-in-transit-design-default"
+      soleur-origin: "#13241"
 
   # Postgres sslmode: `require`/`allow`/`prefer` encrypt the connection but do NOT
   # verify the presented certificate; `disable` skips TLS entirely. This is the

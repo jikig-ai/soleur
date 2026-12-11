@@ -238,7 +238,7 @@ Replace `<category>` with the mapped category and `<filename>` with the generate
 </step>
 
 <step number="7" required="false" depends_on="6">
-### Step 7: Cross-Reference & Critical Pattern Detection
+### Step 7: Cross-Reference & Required-Reading Detection
 
 If similar issues found in Step 3:
 
@@ -251,26 +251,9 @@ Already includes cross-reference from Step 6.
 
 **Update patterns if applicable:**
 
-If this represents a common pattern (3+ similar issues):
+If this repo keeps `knowledge-base/project/patterns/`: extend an existing page, or note it for a new page once 5 or more learnings share the class (a page needs 5+ evidence entries, so one learning cannot create one). Structure pages with [pattern-page-template.md](./assets/pattern-page-template.md). A pattern page is added or extended by a reviewed PR, never written directly. Otherwise emit one line: `skipped: no patterns directory`.
 
-```bash
-# Add to knowledge-base/project/learnings/patterns/common-solutions.md
-cat >> knowledge-base/project/learnings/patterns/common-solutions.md << 'EOF'
-
-## [Pattern Name]
-
-**Common symptom:** [Description]
-**Root cause:** [Technical explanation]
-**Solution pattern:** [General approach]
-
-**Examples:**
-- [Link to doc 1]
-- [Link to doc 2]
-- [Link to doc 3]
-EOF
-```
-
-**Critical Pattern Detection (Optional Proactive Suggestion):**
+**Required-Reading Detection (Optional Proactive Suggestion):**
 
 If this issue has automatic indicators suggesting it might be critical:
 
@@ -286,9 +269,9 @@ Then in the decision menu, add a note:
 
 But **NEVER auto-promote**. User decides via decision menu (Option 2).
 
-**Template for critical pattern addition:**
+**Required-reading entries:**
 
-When user selects Option 3 (Add to Required Reading), use the template from [critical-pattern-template.md](./assets/critical-pattern-template.md) to structure the pattern entry. Number it sequentially based on existing patterns in `knowledge-base/project/learnings/patterns/critical-patterns.md`.
+When user selects Option 2, propose a pattern page with `required_reading: true`. In a repo without a patterns directory, append the entry to `knowledge-base/project/learnings/patterns/required-reading.md`.
 </step>
 
 <step number="8" required="false" depends_on="6">
@@ -353,7 +336,7 @@ This dual-routing ensures session errors feed back into the definitions that cau
 
 **Gated-block guard (proposer-agnostic eval gate).** Before applying, run `node plugins/soleur/skills/eval-harness/scripts/eval-gate.cjs --check <target-file>`. If `gated:false`, apply normally. If `gated:true`, you MUST run the gate for the proposed edit — do NOT eyeball whether the classifier block changed and assume `accept`. Write the proposed-edited file to a temp path and run `eval-gate.cjs --candidate-file <tmp> --target <target> --target-task <synthesized row>`: the SCRIPT (not the agent) decides the identical-block short-circuit (when Step 8.3's bullet lands *outside* the `soleur:go` routing table / triage rubric block — the common case — the script extracts an identical block and returns `accept` with no API spend; when the block did change, the script runs promptfoo and computes the verdict in `verdict.cjs`). Then follow heal-skill step 6.0 (buffer pre-check → accept-applies / reject-logs-to-`.claude/.skill-edit-rejections.jsonl`-and-does-NOT-stamp-`synced_to`). **Headless (`HEADLESS_MODE=true`) — fail CLOSED:** if the gate did not run to an `accept:true` (e.g. unattended, to avoid spending the gate's API budget), DO NOT apply the gated-block edit — DEFER it (record a one-line deferred note; the edit is preserved in the learning context and re-attempted interactively; the #5703 CI backstop re-asserts at PR time). Fail-closed on any gate error. The gate validates a prose-rule change to a classifier surface only; it never displaces a deterministic hook fix.
 
-Apply the proposed edit to the definition file. Filing a GitHub issue is NOT an option in either mode -- the backlog-growth pressure that produced 22 stale `compound: route-to-definition proposal` issues by 2026-05 is the original problem this step exists to avoid. If Step 8.3 produced a draft, it has already cleared the "skip if no suitable section / insight is general knowledge" gate; that gate is the only safety hatch.
+Apply the proposed edit to the definition file, inserting the bullet beside its closest related bullet, never last in its list (#13545). Then run the two checks of compound's route step 3 (the body-budget lint with its 50-byte margin, and the exactly-one-learning-file pointer match), and run them again after an Edit. If either fails, fit the bullet before committing per [route-budget-fit.md](../compound/references/route-budget-fit.md). Filing a GitHub issue is NOT an option in either mode -- the backlog-growth pressure that produced 22 stale `compound: route-to-definition proposal` issues by 2026-05 is the original problem this step exists to avoid. If Step 8.3 produced a draft, it has already cleared the "skip if no suitable section / insight is general knowledge" gate; that gate is the only safety hatch.
 
 **Headless mode (`HEADLESS_MODE=true`):** Before writing, assert the resolved target path is prefixed by `plugins/soleur/skills/`, `plugins/soleur/agents/`, or `plugins/soleur/commands/` — refuse otherwise. Then write the edit to the target file directly without prompting. The prefix check enforces `hr-write-boundary-sentinel-sweep-all-write-sites` for this new write surface; the Step 8.1 path map is the implicit allowlist, this assertion makes it explicit.
 
@@ -538,7 +521,7 @@ File created:
 
 What's next?
 1. Continue workflow (recommended)
-2. Add to Required Reading - Promote to critical patterns (critical-patterns.md)
+2. Add to Required Reading - Propose a pattern page (`required_reading: true`)
 3. Link related issues - Connect to similar problems
 4. Add to existing skill - Add to a learning skill (e.g., hotwire-native)
 5. Create new skill - Extract into new learning skill
@@ -566,10 +549,10 @@ User selects this when:
 Action:
 
 1. Extract pattern from the documentation
-2. Format as ❌ WRONG vs ✅ CORRECT with code examples
-3. Add to `knowledge-base/project/learnings/patterns/critical-patterns.md`
+2. Fill the template sections (root cause, fix with a short wrong-versus-correct example, evidence)
+3. Write the pattern page with `required_reading: true` (or, without a patterns directory, append the entry to `knowledge-base/project/learnings/patterns/required-reading.md`)
 4. Add cross-reference back to this doc
-5. Confirm: "✓ Added to Required Reading. All subagents will see this pattern before code generation."
+5. Only after step 3 wrote the entry or page: confirm "✓ Required-reading entry proposed."
 
 **Option 3: Link related issues**
 
@@ -769,7 +752,7 @@ File created:
 
 What's next?
 1. Continue workflow (recommended)
-2. Add to Required Reading - Promote to critical patterns (critical-patterns.md)
+2. Add to Required Reading - Propose a pattern page (`required_reading: true`)
 3. Link related issues - Connect to similar problems
 4. Add to existing skill - Add to a learning skill (e.g., hotwire-native)
 5. Create new skill - Extract into new learning skill

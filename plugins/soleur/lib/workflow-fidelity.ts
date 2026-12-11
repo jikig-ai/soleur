@@ -88,6 +88,7 @@ export function isHandoffSkill(skill: string): skill is HandoffSkill {
 
 /** Map /go routing labels to soleur skill names (soleur: prefix stripped at dispatch). */
 export const GO_SKILL_ROUTES: Record<string, string> = {
+  "cve-exposure": "cve-exposure",
   fix: "one-shot",
   implement: "one-shot",
   drain: "drain-labeled-backlog",
@@ -146,8 +147,13 @@ export function formatSkillRef(skill: string, harness: Harness): string {
       return `/${skill}`;
     case "devin":
       return `/soleur:${skill}`;
+    case "antigravity":
+      return `/soleur:${skill}`;
     case "cursor":
       return cursorSkillSlash(skill);
+    case "opencode":
+      // The bare id is OpenCode's registration key (measurements §2.3): it has no namespaced form.
+      return skill;
     default:
       return `soleur:${skill}`;
   }
@@ -280,9 +286,13 @@ export function workflowFidelityInstructions(harness: Harness): string {
       ? "skill loading (skills.read when available; otherwise read the installed SKILL.md and execute its full workflow)"
       : harness === "grok"
         ? "slash command (`/brainstorm`, `/one-shot`, `/plan`, `/work`, `/review`, `/ship`, …)"
-        : harness === "claude"
-          ? "Skill tool (`soleur:<skill>`)"
-          : "registered skill invocation";
+        : harness === "antigravity"
+          ? "slash command or reading SKILL.md (`/soleur:brainstorm`, `/soleur:one-shot`, …)"
+          : harness === "claude"
+            ? "Skill tool (`soleur:<skill>`)"
+            : harness === "opencode"
+              ? "**skill** tool with the bare id (`soleur:plan` → `plan`, `soleur:one-shot` → `one-shot`, …)"
+              : "registered skill invocation";
 
   const brainstormNext = formatSkillList(BRAINSTORM_CHILD_SKILLS, harness);
   const workTail = formatSkillList(
@@ -324,8 +334,8 @@ export function workflowFidelityInstructions(harness: Harness): string {
  * Strengthen skill invocation text for pipeline and handoff skills. Every skill named in the
  * suffix is rendered in the ACTIVE harness's form. `harness` is REQUIRED, not defaulted: a
  * default of "grok" would reproduce the pre-ADR-226 strings (`/postmerge`, `/ship`) for any
- * caller that forgot it — the exact defect this function was changed to remove — and would do
- * so silently on three of four harnesses. A required parameter makes forgetting a type error — the grok arm reads exactly as before, and
+ * caller that forgot it — the exact defect this function was changed to remove, and one that
+ * would have recurred silently. A required parameter makes forgetting a type error — the grok arm reads exactly as before, and
  * `invokeSkill("ship")` on Codex names `$soleur:postmerge`, never `/postmerge` (arch F3).
  */
 export function pipelineInvocationSuffix(skill: string, harness: Harness): string {

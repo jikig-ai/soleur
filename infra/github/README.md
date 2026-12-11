@@ -54,8 +54,8 @@ are part of it, because `state pull` talks to the R2 backend:
 
 ```bash
 cd infra/github/
-export AWS_ACCESS_KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)
-export AWS_SECRET_ACCESS_KEY=$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)
+export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --plain)
+export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 terraform init -input=false
 
 umask 077                                  # state holds credentials in plaintext
@@ -88,8 +88,8 @@ read before one.
 > `codeql-1537-revisit-watch.yml` still watches the upstream issue; when it closes,
 > re-tightening is one Terraform diff (see ADR-270).
 
-The ruleset carries two rule types, `required_status_checks` (23 contexts at
-integration id 15368) and `merge_queue`. With `strict_required_status_checks_policy
+The ruleset carries two rule types, `required_status_checks` (10 contexts at
+integration id 15368 — 23 before the #12089 umbrella consolidation) and `merge_queue`. With `strict_required_status_checks_policy
 = true`, a PR's CI cannot converge faster than `main` merges on an active day, so
 under direct merge the PR is flipped `BEHIND` and restarts forever. The queue builds
 each candidate against the projected post-merge state, so "up-to-date" is satisfied
@@ -106,12 +106,12 @@ ADR-032 2026-07-01 and 2026-09-14 rulings.
 | Param | Value | Note |
 | --- | --- | --- |
 | `merge_method` | `SQUASH` | Matches `gh pr merge --squash`. |
-| `grouping_strategy` | `ALLGREEN` | Safe default; every group is one PR at `max_entries_to_merge = 1`. |
-| `max_entries_to_merge` | `1` | One candidate per merged group keeps CLA verification exact (the PR number is in `head_ref`). Raising it needs the ADR-270 raise checklist. |
+| `grouping_strategy` | `ALLGREEN` | A failing member splits/ejects the group; group-atomic ejection assumed by the 3-member sizing. |
+| `max_entries_to_merge` | `3` | Raised 1→3 on #11678 under the ADR-270 raise checklist: batches merge LANDINGS, not `merge_group` builds. `merge-queue-cla-verify.sh` enumerates every member (head_ref names only the deepest). Sanctioned values per Guard 2: {1,3}. |
 | `min_entries_to_merge` | `1` | Merge as soon as a candidate is green. |
 | `min_entries_to_merge_wait_minutes` | `0` | The provider default (5) would add five minutes to every merge. |
-| `max_entries_to_build` | `2` | Speculation with bounded runner contention; raise to 3 only after the canary shows contention is not binding. |
-| `check_response_timeout_minutes` | `75` | **Must exceed the slowest required check on `merge_group` including runner start spread.** Canary item 5 (#9454, 2026-10-11) measured 240 `merge_group` CI runs: p50 25.0 min, p95 44.1, longest success 60.5 (above the previous 60), one `checks_timed_out` ejection. Under-setting it *dequeues a green PR*. The stall probe fires at 45 minutes, below it. Raised 60 to 75 on 2026-10-11; the cost is that a hung entry can hold the queue up to 15 minutes longer. Raise again if a success approaches the timeout. |
+| `max_entries_to_build` | `1` | Sanctioned values per Guard 2: {1,2}. Lowered 2→1 on #12269 (lever E, epic #11556): the 28-day decision window counted 27 cancelled `merge_group` ci.yml runs (FLIP threshold ≥2; clustered on the 2026-11-06/07 congestion burst) — queue-side speculation was discarding real runner-minutes. Revert recipe: restore `2` on all four surfaces (tf, DR skeleton, this table, `merge-queue-stall-check.yml`); soak verdict on #12269 via `scripts/followthroughs/mq-lever-e-verdict-12269.sh`. |
+| `check_response_timeout_minutes` | `120` | **Must exceed the slowest required check on `merge_group` including runner start spread.** Canary item 5 (#9454, 2026-10-11) measured 240 `merge_group` CI runs: p50 25.0 min, p95 44.1, longest success 60.5 (above the previous 60), one `checks_timed_out` ejection. Under-setting it *dequeues a green PR*. The stall probe fires at 45 minutes, below it. Raised 60 to 75 on 2026-10-11; the cost is that a hung entry can hold the queue up to 15 minutes longer. Raise again if a success approaches the timeout. Raised again 75 to 120 on 2026-11-03 (#12030): under hosted-runner saturation a `merge_group` CI run took 79 minutes (shards waited 10-28 minutes for a runner) and the entry was ejected with `checks_timed_out`; a hung entry can now hold the queue 45 minutes longer than at 75. The demand side is #12030. |
 
 ### Sequencing (what landed together)
 
@@ -230,7 +230,7 @@ gh api repos/jikig-ai/soleur/rulesets/14145388 \
 ```
 
 Then verify the queue *functions*: open a trivial human PR, `gh pr merge --squash
---auto`, confirm it ENTERS the queue (not direct-merge), all 25 contexts (23 CI plus
+--auto`, confirm it ENTERS the queue (not direct-merge), all 12 contexts (10 CI plus
 `cla-check` and `cla-evidence`) report on the `merge_group` temp ref, and it merges
 without stalling; record enqueue-to-merge minutes and the observed `mergeStateStatus`.
 Then confirm a `weakness-miner.yml` bot PR flows through (it is the only bot PR
@@ -243,6 +243,267 @@ adds the `schedule`-event gap of the stall probe, the queue entry `state` and
 count of sync pushes per merged PR. The apply workflow's verify step asserts neither
 the `merge_queue` count nor the CI Required count (pre-existing), so the canary
 commands above are the check.
+
+<a id="actions-event-policies"></a>
+
+## Actions event policies
+
+Not Terraform-managed (#13445).
+
+This section is the single source for why these policies exist, why they live outside
+this Terraform root, and how to change them. ADR-032's 2026-12-03 addendum, the learnings
+note and the comment lines in the three workflow files point here.
+
+**What and why.** Since 2026-12-02 GitHub blocks the `pull_request_target` event on public
+repositories that have no applicable Actions event policy. From about 07:54Z on 2026-12-03
+every `pull_request_target` workflow here failed at startup (`startup_failure`, run
+47079195740), and the required CLA checks never started, so no PR could merge. Two
+repository-level policies, both `enforcement: active` and each with one
+`restrict_action_events` rule scoped by `conditions.workflow_path`, fix it (live ids as of
+2026-12-03; the script matches by name, so a re-created policy gets a new id):
+
+| Live id (as of 2026-12-03) | Name | `workflow_path.include` | `allowed_events` |
+|---|---|---|---|
+| 20687 | `allow-pull_request_target-cla` | `.github/workflows/cla.yml`, `.github/workflows/cla-evidence.yml` | `pull_request_target`, `issue_comment` |
+| 20709 | `allow-pull_request_target-dev-ledger-reconcile` | `.github/workflows/dev-ledger-reconcile.yml` | `pull_request_target`, `workflow_dispatch` |
+
+Settings page: `https://github.com/jikig-ai/soleur/settings/actions/rules/<id>`. API:
+`/repos/jikig-ai/soleur/actions/policies[/<id>]` with header
+`X-GitHub-Api-Version: 2026-03-10` (the endpoint may 404 under the default version).
+Writes and reads both need repository Administration: write for a GitHub App token; a repo
+admin's user token works for a local `--check`.
+
+**The committed form.**
+
+- `scripts/actions-event-policy-canonical.json`: the canonical bodies (`name`, `target`,
+  `enforcement`, `conditions`, `rules`), equal to the live policies above.
+- `scripts/apply-actions-event-policy.sh`: `--check` (read-only drift check) or `--apply`
+  (create or update by name). No argument is a usage error (exit 64).
+- `scripts/lint-actions-event-policy.py`: the static guard, a member of the required
+  `guards-ruleset` context in `ci.yml`.
+- No workflow runs `--check` (#13457). The GET needs Administration: write for a GitHub App
+  token, so the read-only Administration mint the drift job held got HTTP 403 on every run
+  (run 47282951228, `unverifiable http=403`). The CTO ruling recorded on #13520 removed that
+  probe rather than mint an admin-write token twice a day for a read with no security
+  impact (any one policy lifts GitHub's default block repo-wide, so the policies are not the
+  boundary; the required lint is).
+- Instead, the `infra/github` leg of `scheduled-terraform-drift.yml` runs
+  `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`).
+  It makes 11 GETs per run. For each of `cla.yml` and `cla-evidence.yml`: the workflow's
+  `state`; its `pull_request_target` runs that ended `startup_failure` in the last 26h; its
+  `pull_request_target` runs that ended `skipped` in the last 26h; its `issue_comment` runs
+  that ended `startup_failure` in the last 26h; and its newest completed
+  `pull_request_target` run. Plus one positive control (below). It returns one verdict:
+  - `drift` when a workflow's state is not `active` (a disabled CLA workflow never starts);
+    when a `pull_request_target` or `issue_comment` run ended `startup_failure` in the last
+    26h (`past`: the finding gives the time it `ages out at`); when the newest completed
+    `pull_request_target` run is a `startup_failure` (`ongoing`: it clears only when a newer
+    completed run is not `startup_failure`); or when a `pull_request_target` run ended
+    `skipped` in the last 26h or the newest completed one did (`skipped`: a skipped required
+    check counts as passing, so a CLA job skipped on some PRs lets unsigned PRs merge; the
+    window catches a skip limited to fork PRs that the next bot run would hide). `issue_comment` is covered by the 26h window only: there is no
+    staleness or newest-run arm for it, because an `issue_comment` run only follows a PR
+    comment.
+  - `no-evidence` when a watched workflow has no completed `pull_request_target` run in 7
+    days (`STALE_DAYS`; quiet gaps of 73h, 96h and 110h with nobody blocked were measured in
+    2026, so a shorter window pages on quiet weeks; a disabled workflow is caught at once by
+    the `state` read instead);
+  - `unverifiable` when a read failed or a response was malformed (never clean);
+  - otherwise `clean`.
+
+  The **positive control** lists `cla.yml`'s `pull_request_target` runs with
+  `status=startup_failure` and no date bound, and expects at least one, whose conclusion is
+  `startup_failure`. It proves GitHub still honours that undocumented `status` filter (if
+  the filter were silently ignored, the window reads would return other runs, or none, and
+  read as clean). It depends on the historical 2026-12-03 `startup_failure` runs: once
+  GitHub's run retention drops them, the control finds none and every run reports
+  `unverifiable` (loud, never a silent clean). How long GitHub keeps those runs listed is
+  unverified; when it happens, the control needs a new reference.
+
+  Any non-clean verdict files or comments on
+  `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)` (label
+  `infra-drift`, verdict on the body's first line), sends the ops email and turns the Sentry
+  check-in to `error`. That Sentry monitor slug is shared by the sibling drift legs, so a
+  sibling leg's `ok` can resolve this leg's `error`; the issue and the email are the durable
+  channels (per-leg liveness is #13538). A later `clean` run closes the
+  open issue with a link to that run. A clean verdict means no refused CLA start in 26h; it
+  does NOT recover PRs blocked earlier (see
+  [CLA startup_failure recovery](#cla-startup-failure-recovery)).
+  What this check protects is availability, not the `pull_request_target` boundary (see the
+  next paragraph but one): a narrowed CLA policy, or removing all of them, makes the CLA
+  runs fail at startup, so merges stop.
+
+**Why not Terraform.** The `integrations/github` provider has no Actions-policy resource:
+not in the locked 6.12.1 (`~> 6.10` in `versions.tf`), not in the latest 6.13.0. The
+upstream PR (integrations/terraform-provider-github#3725) closed unmerged on 2026-11-25.
+Rejected alternatives:
+
+| Alternative | Why rejected |
+|---|---|
+| Generic REST provider (`Mastercard/restapi`) in this root | Third-party code in the process holding the soleur-infra App key (`administration:write` on the rulesets); no App auth, so a token would sit in state and in plan output that the drift leg posts to a public issue; weakens `-lockfile=readonly`. |
+| `terraform_data` + `local-exec` | Runs the write with the apply credential and hides the API call inside HCL. |
+| Auto-apply on merge | Needs a standing `administration:write` token on `soleur`. |
+| One catch-all default-deny policy | Must enumerate every event of every workflow, and relies on an undocumented wildcard. |
+
+**The default block is lifted repo-wide (measured).** `dev-ledger-reconcile.yml` started on
+`pull_request_target` (run 47081720184, 10:00:34Z, queued with a job, not
+`startup_failure`) while only the CLA-scoped policy 20687 existed (created 10:00:22Z).
+Creating any policy lifted the default block for the whole repository, not per path. So
+GitHub no longer stops a new `pull_request_target` workflow here, and
+`scripts/lint-actions-event-policy.py` is the **sole control** that does. It reads the `on:`
+block of the **entry-point workflows**, the top-level files in `.github/workflows/`. It fails
+when:
+
+- an entry-point workflow declares `pull_request_target` and no policy includes its path, or
+  a policy includes a path whose file does not declare it;
+- a covered file's full trigger set differs from its policy's `allowed_events`;
+- a policy is not `active`, is not exact-path scoped, has a non-empty `exclude`, or carries
+  any rule other than one `restrict_action_events`.
+
+It judges triggers, not the code a trigger runs: a covered workflow that calls a reusable
+workflow or a composite action runs code the guard does not see. Review those callees as part
+of the covered workflow.
+
+The 20709 policy is kept even though the lift makes it redundant today: GitHub documents the
+default as running "in evaluate mode", so per-workflow scoping may still arrive.
+
+**Residual paths** (not closed by the guard or the CLA run-outcome check):
+
+- **Admin bypass merge.** The ruleset's bypass actors (`bypass_mode = pull_request`) can merge
+  a PR whose `guards-ruleset` is red, landing an unlisted `pull_request_target` workflow.
+- **Changing the repository default branch.** Since the GitHub changelog of 2025-11-07
+  (effective 2025-12-08), `pull_request_target` always takes the workflow file and the
+  checkout commit from the repository's default branch, whatever the PR's base. Stale
+  branches carrying old workflow copies are therefore inert, but switching the default
+  branch to one the guard never ran on brings its copies live.
+- **Org-level required workflows** run outside this repository's `.github/workflows/` and are
+  not read by the guard.
+- **Policy configuration is not compared by automation.** The outcome check sees refused CLA
+  starts within 26h (about two 12h runs), a disabled CLA workflow at once, and a CLA pair that
+  stopped running for another reason within 7 days. It does not
+  compare the live policies with the canonical, so a narrowed or removed
+  `dev-ledger-reconcile` policy is unseen (that workflow is not watched, #13528), as is any
+  change that leaves the CLA runs starting. A local `--check` shows the configuration
+  (the outcome check replaced the probe in #13457).
+- **Org or enterprise parent policies.** A local `--check` reads them (`has_parents=true`) and
+  classifies each as `parent` drift until it is removed at the org or enterprise level; the
+  script never deletes one. No automation reports them.
+
+**Commands.**
+
+```bash
+# Read-only; prints verdict=clean|drift|unverifiable, exit 0|1|2. Needs a token that can read
+# the policies: a repo admin's `gh auth token`, or an App token with Administration: write.
+GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check
+
+# Read-only; the drift leg's CLA run-outcome check, run locally. Any token with Actions read works.
+GH_TOKEN=$(gh auth token) GH_REPO=jikig-ai/soleur bash scripts/cla-startup-failure-check.sh   # exit 0 clean | 1 drift | 3 no-evidence | 2 unverifiable
+```
+
+`bash scripts/apply-actions-event-policy.sh --apply` is an **operator-authorized live write**.
+No workflow runs it and an agent never runs it on its own. A PR that needs it carries the
+line `- Hold: Operator-authorizes: bash scripts/apply-actions-event-policy.sh --apply`, so
+the ship gate surfaces it. The apply is idempotent and re-checks itself afterwards. It
+never deletes an unmanaged or org-level policy and never writes a name that appears twice.
+
+**Order of operations for a canonical change.**
+
+- **Widening** (a new `pull_request_target` workflow, or a new event on a covered one):
+  run `--apply` after review, before or together with the merge. Otherwise, should GitHub
+  ever scope the lift per workflow, the new trigger is blocked; `--check` reports drift
+  until the merge lands.
+- **Narrowing** (removing a path or an event): merge first, then `--apply`.
+- Either way, a local `--check` confirms it.
+- **Renaming a policy never settles by `--apply` alone.** `--apply` matches by name, so it
+  creates the new name and leaves the old live policy in place, which `--check` then reports
+  as `unmanaged` drift. After renaming, an operator deletes the old live policy id (see
+  Rollback for the command and its effect).
+
+**Rollback.**
+
+```bash
+gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/jikig-ai/soleur/actions/policies/<id>
+```
+
+Deleting one policy only drops its event restriction: while any policy remains, GitHub's
+default `pull_request_target` block stays lifted for the whole repository. Only deleting all
+of them re-blocks `pull_request_target`, which brings the 2026-12-03 `startup_failure` back,
+stops the CLA checks, and so **merges stop again**. This is a deliberate act, not a cleanup.
+Re-create with `--apply`. The CLA startup_failure issue body points here instead of printing
+this command: the drift workflow prints no runnable write (ADR-282 2026-10-15 addendum +
+`plugins/soleur/test/token-drift-workflow-causes.test.sh` R1).
+
+**Revisit when** `integrations/github` ships an Actions-policy resource (move these into
+this root and retire the script), or GitHub ships a deny-list rule type (a repo-wide
+"deny `pull_request_target` except" policy would move the control from the static guard to
+GitHub itself). The follow-up to migrate off `pull_request_target` altogether is tracked
+separately (filed at ship).
+
+<a id="cla-startup-failure-recovery"></a>
+
+### CLA startup_failure recovery
+
+The single source of recovery steps for the
+`infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)` issue and its ops
+email. A `startup_failure` creates no check run, so the PR it belonged to shows `cla-check`
+or `cla-evidence` as absent and can never merge until the CLA pair runs again on it.
+
+0. **Read the verdict first.** A `no-evidence` issue means no completed CLA run in
+   `STALE_DAYS`; check whether any PR was opened in that window
+   (`gh pr list --state all --search "created:>=<since>" -L 100`). None, or only
+   `GITHUB_TOKEN`-created bot PRs (which trigger no workflows), means a quiet period, not an
+   outage. `unverifiable control: no startup_failure run found at all` means the
+   `status=startup_failure` filter stopped working, or every refused `cla.yml` run has left
+   GitHub's retention: change the control in `scripts/cla-startup-failure-check.sh`, and
+   never delete refused `cla.yml` runs (the control depends on them). `unverifiable control:
+   control read failed` or `read shape`, like every other `unverifiable` finding, names a
+   read that failed. Steps 1-2 apply to `past`/`ongoing` findings; a `skipped`
+   finding means unsigned PRs may have MERGED: audit PRs merged since the skip (step 3).
+1. **Enumerate every blocked PR.** The report shows only the newest run per workflow and
+   event; other PRs may be blocked too. Branch names and PR titles are set by whoever opened
+   the PR: never paste them into a shell. Match by commit SHA and title as data instead.
+   Open PRs whose current head commit had a refused `pull_request_target` run:
+
+   ```bash
+   R=jikig-ai/soleur; t=$(mktemp -d)
+   for w in cla.yml cla-evidence.yml; do
+     gh run list -R "$R" -w "$w" -e pull_request_target -s startup_failure -L 1000 --json headSha --jq '.[].headSha'
+   done | sort -u > "$t/shas"
+   gh pr list -R "$R" --state open -L 1000 --json number,headRefOid \
+     | jq -r --rawfile s "$t/shas" '($s | split("\n") | map(select(length > 0))) as $r
+         | .[] | select(.headRefOid | IN($r[])) | .number'
+   ```
+
+   An `issue_comment` run attaches to main's commit (#12821), so its SHA names no PR; its
+   `displayTitle` is the commented PR's title. Match titles as data:
+
+   ```bash
+   for w in cla.yml cla-evidence.yml; do
+     gh run list -R "$R" -w "$w" -e issue_comment -s startup_failure -L 1000 --json displayTitle --jq '.[].displayTitle'
+   done | jq -R . | jq -s 'unique' > "$t/titles.json"
+   gh pr list -R "$R" --state open -L 1000 --json number,title \
+     | jq -r --slurpfile x "$t/titles.json" '.[] | select(.title | IN($x[0][])) | .number'
+   ```
+
+   A listed PR may already have a successful CLA run at the same head (a re-run); step 2's
+   detect command skips those.
+2. **Recover each blocked PR** per `plugins/soleur/skills/ship/references/ready-run-wait.md`,
+   the bullet "**An absent `cla-check` or `cla-evidence` that hit `startup_failure`**": it
+   detects the refused run at the PR's head and re-fires the CLA pair on a PR event once (a PR
+   comment does not re-fire it).
+3. **Find the cause.** Compare the live Actions event policies with the canonical:
+   `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check` (needs an
+   admin-capable token: a repo admin's `gh auth token`, or an App token with Administration:
+   write). For a `disabled` finding, re-enable the workflow: `gh workflow enable cla.yml` (or
+   `cla-evidence.yml`). A `skipped` finding means the CLA job's `if:` skipped a PR run: read
+   that run and the job condition in the workflow file, then list PRs merged since the skip
+   (`gh pr list --state merged --search "merged:>=<time>" -L 100`) and confirm each author
+   signed the CLA. Changing the policies is
+   the operator-authorized `--apply` (see Commands above).
+4. **Re-verify** after the finding's `ages out at` time (an `ongoing` finding has none: it
+   clears only when a newer completed run is not `startup_failure`): run the local command in
+   Commands above, or `gh workflow run scheduled-terraform-drift.yml`. A `clean` verdict
+   closes the issue but does NOT recover PRs blocked earlier; step 2 does that.
 
 ## Phase 0 -- Doppler setup (one-time, App-auth)
 
@@ -274,7 +535,10 @@ log, 2026-10-01. Removing the legacy arm from `main.tf` is tracked in #9361.
 > check reports as non-empty, and the "mirror" block would re-create the branch-readable copy of the
 > soleur-ai key that #8209 exists to delete. The CI key is `GITHUB_INFRA_APP_*` in
 > `soleur-infra-privileged/prd`; the installation to check is soleur-infra's, 166065653. Remedies:
-> knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md.
+> knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md. The same holds for
+> the backend's `AWS_*` leg: `prd_terraform`'s pair is read-only post-O5b — state-WRITING
+> invocations export `AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd`
+> (§Local Terraform invocation there; blocks updated to that form 2026-10-24).
 
 Verify Doppler has both secrets:
 
@@ -330,11 +594,12 @@ manually (mirrors the CI block below), run:
 
 ```bash
 cd infra/github/
-export AWS_ACCESS_KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)
-export AWS_SECRET_ACCESS_KEY=$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)
+export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --plain)
+export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 terraform init -input=false
 
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform import github_repository_ruleset.cla_required soleur:13304872
 ```
 
@@ -348,7 +613,10 @@ transformer is still required — this root needs `TF_VAR_github_app_id` and
 > sentinel, so a terminal run in this shape selects legacy mode and fails. Add a third layer: export
 > `TF_VAR_github_infra_app_id`, `TF_VAR_github_infra_app_installation_id` and
 > `TF_VAR_github_infra_app_private_key` from `soleur-infra-privileged/prd` before `doppler run
-> --preserve-env`, so infra mode wins exactly as it does in CI.
+> --preserve-env`, so infra mode wins exactly as it does in CI. The backend's `AWS_*` pair moved
+> too: `prd_terraform`'s is read-only post-O5b — for `import`/`apply`/`state push` export `AWS_*`
+> from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform invocation); the blocks
+> below carry that form since 2026-10-24.
 
 ### Adopting `jikig-ai/soleur-marketplace` (#7471)
 
@@ -364,11 +632,12 @@ Copying the ruleset's `owner:id` form fails at apply:
 
 ```bash
 cd infra/github/
-export AWS_ACCESS_KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)
-export AWS_SECRET_ACCESS_KEY=$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)
+export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --plain)
+export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 terraform init -input=false
 
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform import github_repository.soleur_marketplace soleur-marketplace
 ```
 
@@ -424,7 +693,7 @@ test-destroy-guard-counter.sh` T8 pins that a replacement counts as a destroy.
 
 | Guard | Where | Runs |
 |---|---|---|
-| `marketplace-manifest-guard` (source validity) | `scripts/marketplace-manifest-validate.sh` | every PR, blocking |
+| `marketplace-manifest-guard` (source validity; member of `guards-ruleset`) | `scripts/marketplace-manifest-validate.sh` | every PR, blocking |
 | ruleset matches its declaration | `scripts/verify-marketplace-ruleset.sh` | post-apply; fixtures on every PR |
 | published bytes match source | `apply-github-infra.yml` verify step | post-apply (cache-busted body poll — the raw CDN caches 300 s) |
 | published manifest still correct | `scheduled-marketplace-drift.yml` | daily; dispatches a reconcile on content drift |
@@ -440,18 +709,20 @@ canonical sequence is:
 
 ```bash
 cd infra/github/
-export AWS_ACCESS_KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)
-export AWS_SECRET_ACCESS_KEY=$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)
+export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --plain)
+export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 terraform init -input=false
 
 # Skip the `terraform import` line below if the CI workflow has already
 # applied at least once — the resource is already in R2 state and
 # re-importing returns `Error: Resource already managed by Terraform`.
 # Run `terraform state list | grep github_repository_ruleset` to check.
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform import github_repository_ruleset.ci_required soleur:14145388
 
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform plan
 # Expected (first apply): 10 required_check additions (9 from #3891 + 1
 # from #4384), no destroys.
@@ -499,7 +770,9 @@ gh api repos/jikig-ai/soleur/rulesets/14145388 \
 
 > **Superseded 2026-10-01 (#9360):** CI applies authenticate as the Tier-B `soleur-infra` App, whose
 > key lives in `soleur-infra-privileged/prd`; rotate it there (ADR-241 D5). The text below describes
-> the soleur-ai key, which `prd_terraform` no longer holds after #8209 O10.
+> the soleur-ai key, which `prd_terraform` no longer holds after #8209 O10. Same for the backend
+> `AWS_*` pair: `prd_terraform`'s is read-only post-O5b — state-WRITING invocations source `AWS_*`
+> from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform invocation).
 
 The provider authenticates as the `soleur-ai` GitHub App. App credentials do
 not rotate operator-side -- the App PEM lives in Doppler indefinitely.
@@ -620,24 +893,30 @@ variables; only `plan`/`import`/`apply` need the `TF_VAR_*` layer.)
 
 > **Superseded 2026-10-01 (#9360):** the same third layer as Phase 1's note applies here: the
 > `prd_terraform` pair is the eviction sentinel after #8209 O10, so `plan`/`import`/`apply` also need
-> the `TF_VAR_github_infra_app_*` exports from `soleur-infra-privileged/prd`.
+> the `TF_VAR_github_infra_app_*` exports from `soleur-infra-privileged/prd`. The `AWS_*` leg moved
+> identically: `prd_terraform`'s pair is read-only post-O5b — for `import`/`apply`/`state push`
+> export `AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform
+> invocation); the blocks below carry that form since 2026-10-24.
 
 ```bash
 cd infra/github/
-export AWS_ACCESS_KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)
-export AWS_SECRET_ACCESS_KEY=$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)
+export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --plain)
+export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 terraform init -input=false
 
 terraform state list | grep github_                      # what is already adopted
 
 # Import only what is missing. Re-importing an adopted resource errors
 # `Resource already managed by Terraform`. Substitute any id the DR script reissued (§5b).
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform import github_repository_ruleset.marketplace_pr_required soleur-marketplace:20802604
 
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform plan -out=tfplan-rollback.binary
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
+doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+  doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- \
   terraform apply tfplan-rollback.binary
 ```
 
@@ -672,8 +951,8 @@ Read all four before running anything.
 
 ```bash
 cd infra/github/
-export AWS_ACCESS_KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)
-export AWS_SECRET_ACCESS_KEY=$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)
+export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --plain)
+export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 terraform init -input=false
 
 SNAP=/path/to/your/snapshot.json          # the file from the §Authorization-model block

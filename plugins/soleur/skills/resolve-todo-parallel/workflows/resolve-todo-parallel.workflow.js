@@ -239,27 +239,112 @@ ${msg}
 // <!-- harness-model-map:start -->
 function resolveWorkflowModel(tier) {
   var env = (typeof process !== 'undefined' && process.env) ? process.env : {}
-  var grok = !env.CLAUDECODE && (env.GROK_HOME || env.GROK_AGENT || env.GROK_DEFAULT_MODEL || env.GROK_SUBAGENTS)
   var claude = !!env.CLAUDECODE
+  var opencode = !claude && !!env.OPENCODE
+  var grok = !claude && !opencode && (env.GROK_HOME || env.GROK_AGENT || env.GROK_DEFAULT_MODEL || env.GROK_SUBAGENTS)
   var map = grok
     ? { cheap: 'grok-4.5', standard: 'grok-4.7', strong: 'grok-4.7', advisor: 'grok-4.7', inherit: 'inherit' }
     : claude
       ? { cheap: 'haiku', standard: 'sonnet', strong: 'opus', advisor: 'fable', inherit: 'inherit' }
-      : { cheap: 'inherit', standard: 'inherit', strong: 'inherit', advisor: 'inherit', inherit: 'inherit' }
+      : opencode
+        ? { cheap: 'opencode/glm-5.3-flash-free', standard: 'opencode/big-pickle', strong: 'opencode/big-pickle', advisor: 'opencode/big-pickle', inherit: 'inherit' }
+        : { cheap: 'inherit', standard: 'inherit', strong: 'inherit', advisor: 'inherit', inherit: 'inherit' }
   var resolved = map[tier]
   if (!resolved) throw new Error('unknown semantic tier: ' + String(tier))
   return resolved
 }
+function resolveWorkflowFallbackTier(tier) {
+  if (tier === 'standard') return 'cheap'
+  if (tier === 'advisor') return 'strong'
+  return null
+}
+function isWorkflowSaturationError(err) {
+  if (!err) return false
+  var status = (typeof err === 'object' && err !== null && ('status' in err || 'statusCode' in err))
+    ? Number(err.status || err.statusCode)
+    : undefined
+  if (status === 429 || status === 529 || status === 503) return true
+  var msg = typeof err === 'string'
+    ? err
+    : (err && err.message) ? String(err.message) : String(err)
+  return /rate[-_ ]?limit|resource[-_ ]?exhausted|overloaded|quota[-_ ]?exceeded|capacity|too many requests/i.test(msg)
+}
 ;(function (hostAgent) {
   agent = function agent(prompt, opts) {
-    if (opts && typeof opts.model === 'string') {
-      opts.model = resolveWorkflowModel(opts.model)
+    var initialTier = (opts && typeof opts['model'] === 'string') ? opts['model'] : null
+    var currentTier = initialTier
+    var callOpts = opts ? Object.assign({}, opts) : {}
+
+    function handleFallback(err) {
+      if (!isWorkflowSaturationError(err)) throw err
+      var fallbackTier = currentTier ? resolveWorkflowFallbackTier(currentTier) : null
+      if (fallbackTier && fallbackTier !== currentTier) {
+        var fallbackModel = resolveWorkflowModel(fallbackTier)
+        console.warn(
+          'SOLEUR_SATURATION_FALLBACK phase=' + ((opts && opts.phase) || 'unknown') +
+          ' label=' + ((opts && opts.label) || 'unknown') +
+          ' from=' + currentTier +
+          ' to=' + fallbackTier +
+          ' model=' + fallbackModel
+        )
+        currentTier = fallbackTier
+        return execute()
+      }
+      throw err
     }
-    return hostAgent(prompt, opts)
+
+    function execute() {
+      if (currentTier) {
+        var resolved = resolveWorkflowModel(currentTier)
+        callOpts['model'] = resolved
+        if (opts) {
+          opts['model'] = resolved
+        }
+      }
+      try {
+        var res = hostAgent(prompt, callOpts)
+        if (res && typeof res.then === 'function') {
+          return res.then(null, function (err) {
+            return handleFallback(err)
+          })
+        }
+        return res
+      } catch (err) {
+        return handleFallback(err)
+      }
+    }
+
+    return execute()
   }
 })(agent)
 // <!-- harness-model-map:end -->
 // ---------------------------------------------------------------------------
+
+// Spawned-agent seat liveness & dirty-diff guard (#12524, ADR-332).
+const escalatedSeats = []
+function safeSeatId(raw) {
+  return String(raw).replace(/[^A-Za-z0-9:._-]/g, '_').slice(0, 128) || 'seat'
+}
+function classifySeatError(err) {
+  if (!err) return 'truncated'
+  return isWorkflowSaturationError(err) ? 'rate_limit' : 'crash'
+}
+async function runWritableTodoResolverSeat(rawSeatId, thunk) {
+  const seatId = safeSeatId(rawSeatId)
+  let res = null
+  let lastErr = null
+  try {
+    res = await thunk()
+  } catch (err) {
+    lastErr = err
+    res = null
+  }
+  if (res) return res
+  const cls = classifySeatError(lastErr)
+  log(`SOLEUR_SEAT_LIVENESS seat=${seatId} status=${cls} action=verify_disk attempt=0 fallback_tier=none reviewed_coverage=degraded`)
+  escalatedSeats.push(seatId)
+  return null
+}
 
 phase('Analyze')
 log('tier pins: analyze→standard, commit→standard (mechanical steps per ADR-053; resolvers inherit the session model)')
@@ -321,7 +406,11 @@ for (let i = 0; i < tiers.length; i++) {
   resolversSpawned += tier.length // #9403: pipeline-tally `counts` surface
   const tierResults = (
     await parallel(
-      tier.map((t) => () => agent(resolvePrompt(t, i), { label: `resolve:${t.issueId}`, phase: 'Resolve', schema: RESOLVE_SCHEMA })),
+      tier.map((t) => () =>
+        runWritableTodoResolverSeat(`resolve:${t.issueId}`, () =>
+          agent(resolvePrompt(t, i), { label: `resolve:${t.issueId}`, phase: 'Resolve', schema: RESOLVE_SCHEMA }),
+        ),
+      ),
     )
   ).filter(Boolean)
   results.push(...tierResults)
@@ -364,6 +453,8 @@ const report = {
   tiers: tiers.length,
   tierPlan: tiers.map((tier, i) => ({ tier: i, ids: tier.map((t) => t.issueId) })),
   fanOutAgents: todos.length,
+  escalatedSeats,
+  reviewedCoverage: escalatedSeats.length ? 'degraded' : 'full',
   // #9403: pipeline-tally bridge — invoking prose posts these via
   // `pipeline-tally.sh incr <dim> <n>`. agent_rounds = resolver agents actually
   // spawned (tiers skipped by the budget floor never dispatched — not counted).

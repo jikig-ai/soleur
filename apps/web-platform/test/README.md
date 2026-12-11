@@ -1,6 +1,6 @@
 # Web Platform Test Suite
 
-This directory holds the unit + integration test files for the web platform. Test runner: `vitest`. Most tests are gated behind their own opt-in env flag because the integration suites mutate the real Supabase `dev` project and require Doppler-provided credentials.
+This directory holds the unit + integration test files for the web platform. Test runner: `vitest`. Most tests are gated behind their own opt-in env flag because the integration suites mutate the real Supabase `dev` project and require Doppler-provided credentials. `feature-map.md` is the user-POV route inventory consumed by navigation skills (`test-browser`, `qa`, `ux-audit`) — keep it in sync with `app/**/page.tsx` (enforced, advisory, by `scripts/lint-feature-map-coverage.sh`).
 
 ## Integration tests (opt-in)
 
@@ -47,7 +47,7 @@ CI without the env flag runs the suite with `it.skipIf(...)` short-circuiting th
 
 ### CI wiring
 
-`.github/workflows/scheduled-integration-suites.yml` runs every env-gated suite in this table nightly at 04:30 UTC (`workflow_dispatch`-able), inside the dev-suite mutex on the **shared dev project**, after applying merged migrations. It exports all eight gates: `SUPABASE_DEV_INTEGRATION`, `WORKTREE_LEASE_INTEGRATION_TEST`, `ACQUIRE_SLOT_WS_INTEGRATION_TEST`, `BYOK_INTEGRATION_TEST`, `SLOT_TRIGGER_INTEGRATION_TEST`, `WORKSPACE_BINDING_INTEGRATION_TEST`, `MU1_INTEGRATION`, and `TENANT_INTEGRATION_TEST` (for `dsar-departed-member` only — the rest of that family runs per-PR in `tenant-integration.yml`). A red leg files or comments a `ci/integration-suites` GitHub issue naming the failing step; a green one auto-closes the stale tracker; a missed run pages the `scheduled-integration-suites` Sentry cron monitor.
+`.github/workflows/scheduled-integration-suites.yml` runs every env-gated suite in this table nightly at 04:30 UTC (`workflow_dispatch`-able), inside the dev-suite mutex on the **shared dev project**, after applying merged migrations. It exports all eight gates: `SUPABASE_DEV_INTEGRATION`, `WORKTREE_LEASE_INTEGRATION_TEST`, `ACQUIRE_SLOT_WS_INTEGRATION_TEST`, `BYOK_INTEGRATION_TEST`, `SLOT_TRIGGER_INTEGRATION_TEST`, `WORKSPACE_BINDING_INTEGRATION_TEST`, `MU1_INTEGRATION`, and `TENANT_INTEGRATION_TEST` (for `dsar-departed-member` only — the rest of that family runs per-PR in `tenant-integration.yml`). A red leg files or comments a `ci/integration-suites` GitHub issue naming the failing step; a green one auto-closes the stale tracker; a missed run void-posts to the destroyed `scheduled-integration-suites` Sentry slug (#6590 PR-B prune — the `ci/integration-suites` issue is the live channel).
 
 **Shared-dev substrate vs. the dedicated-project guidance above.** The dedicated-project paragraph remains the correct advice for *deterministic local full-batch runs*. The scheduled leg deliberately runs on shared dev — the substrate `tenant-integration.yml`'s ~55 suites already use (ADR-061 substrate; ADR-023's Free-tier quota has both projects allocated) — accepting grant/cruft divergence in exchange for exercising the real dev state migrations actually land on. **Revisit trigger:** two consecutive `ci/integration-suites` filings attributable to substrate cruft (not a product defect) → re-evaluate a dedicated project. The dormancy guard `scripts/lint-integration-env-gates.sh` (advisory step in `lint-bot-statuses`, registered in `scripts/test-all.sh`) keeps this table honest: any new `process.env.X === "1"` gate that no workflow sets — or whose file no workflow collects — fails it.
 
@@ -61,9 +61,28 @@ Every suite that creates synthetic auth users MUST tear them down through `tearD
 
 1. Emit emails as `<prefix>-<16 lowercase hex>@soleur.test` (`randomBytes(8).toString("hex")`).
 2. Register the prefix in `SYNTHETIC_PREFIXES` in the helper — it is fail-closed and refuses anything outside the allowlist.
-3. Call `tearDownTenantUser(service, { id, email })` in `afterAll` — it runs the parity-guarded 22-RPC anonymise cascade, verifies the id↔email binding against `auth.users`, then deletes. For a batch of users use `tearDownTenantUsers(service, users)` — a sequential singular loop abandons the remaining users on the first teardown failure (#10249).
+3. Call `tearDownTenantUser(service, { id, email })` in `afterAll` — it runs the parity-guarded 23-RPC anonymise cascade, verifies the id↔email binding against `auth.users`, then deletes. For a batch of users use `tearDownTenantUsers(service, users)` — a sequential singular loop abandons the remaining users on the first teardown failure (#10249).
 
 `test/server/teardown-deleteuser-sentinel.test.ts` censuses every `.ts` file under `test/` for deleteUser call shapes: any carrier outside the canonical helper, the reviewed `MANUAL_TEARDOWN_ALLOWLIST`, or the #10096 legacy drain set fails the always-on shard — and the per-file call counts are pinned, so adding a raw call inside an allowlisted file fails too.
+
+## Test file placement
+
+New tests live under `test/<area>/`, namespaced after the subsystem under test — `test/app/` for `app/` routes and pages, `test/server/` for `server/` modules, `test/api/` for API handlers — mirroring the SUT path rather than collecting flat at the `test/` root. Flat `test/*.test.ts` files are grandfathered: do not mass-move them, but do not add new ones. A `*.integration.test.*` file keeps its suffix and its env-gate table row above wherever it lands.
+
+## Property-based tests
+
+`fast-check` (devDependency) is the sanctioned property-testing library for the `unit` project — see ADR-293 (`knowledge-base/engineering/architecture/decisions/ADR-293-property-based-testing-adoption.md`). Property suites live at `test/<area>/<subject>.property.test.ts` mirroring the SUT path, one `describe` per property, `fc.assert(fc.property(arb, pred))` at default `numRuns`.
+
+Conventions that keep the class honest:
+
+- **Assert a real oracle** — round-trip, invariant, idempotence — never "does not throw" alone (vacuous).
+- **Negative control required**: every property file carries at least one `it` asserting a deliberately-false property throws, so a suite that can only pass is caught.
+- **Regression fixtures**: when a property finds a counterexample, shrink it and pin it as a permanent `it()` labelled `// regression fixture: fast-check seed <seed> path <path>`. Never commit `{ seed }` params or `it.only`/`it.skip` — the stream must keep moving.
+- Shell `.test.sh` suites use the sibling harness: `scripts/lib/property-harness.sh` + `scripts/lib/property-harness.md`.
+
+## Flaky-test policy
+
+Retries exist to absorb infrastructure flake, never to mask a product or test defect: the cap is CI-only (`playwright.config.ts` `retries: process.env.CI ? 1 : 0`) and is never raised per-suite to buy a green. A flaky test gets a filed GitHub issue; `fixme`/`skip` is allowed only with the issue ref inline, so a silenced test is always tracked. The nightly leg in `scheduled-integration-suites.yml` auto-files a `ci/integration-suites` issue on red and auto-closes it on green — a flake that only appears on the schedule is still tracked there.
 
 ## Engine-floor guard (pdfjs-dist)
 

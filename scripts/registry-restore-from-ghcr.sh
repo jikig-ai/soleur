@@ -58,22 +58,43 @@
 # ── EXIT CODES — fully enumerated, each with a distinct operator action ──────────────────────
 # A bare `1` for "something went wrong" is not actionable on the path that follows an
 # irreversible destroy. The runbook carries one operator action per code.
+# For codes 2-6, a failure partway through (after any copy) can leave the sink holding a partial set.
+# crane skips blobs the sink already holds, so a re-run never redoes them and is safe; whether a
+# re-run can succeed is what the RETRYABLE / NOT retryable wording on each row below says.
 #
 #   0  every required reference restored AND verified (blobs + signature)
-#   2  SOURCE unavailable — GHCR could not be read. Classified sub-cause in the message.
-#   3  SINK unavailable — the target registry did not accept or serve the write. RETRYABLE:
+#   1  INPUT or MANIFEST fault — the engine refused its arguments or the pin manifest: an unknown
+#      argument or an option missing its value, the removed `--rehearse`, a missing `--target` or
+#      `--tags-from`, an unreadable manifest, a `--target` that is not a registry host:port, a
+#      manifest with no numeric `.floor`, an `.entries` that is unparseable or not an array, zero
+#      required entries, or duplicated repo:tag pairs. Raised before any network call, so THIS
+#      ATTEMPT wrote nothing. NOT retryable: the same inputs fail identically. A correct refusal,
+#      not an engine defect — the `::error::` line names the check that fired.
+#   2  SOURCE unavailable — GHCR could not be read. Classified sub-cause in the message. Also: the
+#      `crane auth login` command for ghcr.io failed LOCALLY (the message says so; see exit 5).
+#   3  SINK unavailable — the target registry did not accept or serve a request. RETRYABLE:
 #      this is the code the chained restore job retries on, because a host replace can outrun
 #      the Cloudflare Tunnel's re-convergence onto the replaced origin.
 #   4  VERIFICATION failed — digest parity mismatch, missing blob, or missing signature. The
-#      copy "succeeded" and the result is not usable. NOT retryable.
-#   5  CREDENTIAL unusable — absent, empty, or REJECTED by the sink. NOT retryable: retrying an
-#      authorisation failure only wastes the window. Deliberately distinct from 3, mirroring the
+#      copy "succeeded" and the result is not usable. NOT retryable. At the read-back and
+#      signature read/copy sites exit 4 is a MEASURED absence; a read fault the classifier cannot
+#      name, or names as a non-absence class (corruption, layer format), exits 6, not 4.
+#   5  CREDENTIAL unusable — absent, empty, or REJECTED by the sink; or the `crane auth login` COMMAND
+#      failed locally (the message says so: crane login stores the credential and never contacts the
+#      registry, so a wrong credential surfaces later, at `digest`/`copy`). NOT retryable as-is: retrying an
+#      authorisation failure unchanged only wastes the window. Deliberately distinct from 3, mirroring the
 #      abort/degrade boundary the D10 gate's removed A5 predicate used: authorisation and
 #      availability failures are different classes with different verdicts. (A5 itself was
 #      deleted by architecture ruling — ADR-169 — but the boundary it drew was sound, and this
 #      engine is where it still lives, post-destroy, against the host that actually applies.)
-#   6  COULD NOT CLASSIFY — the failure matched no known shape. Loudest arm. An unclassified
-#      failure must never read as either "absent" or "fine".
+#   6  COULD NOT CLASSIFY — the failure matched no known shape, or (at the read-back and signature
+#      read/copy sites) a class those sites do not treat as a measured absence; the message says
+#      `class: …`. Loudest arm. An unclassified
+#      failure must never read as either "absent" or "fine". A re-run is safe and resumable, but
+#      the restore job does not retry 6: read the crane stderr, then re-run the job by hand.
+#  78  TRACED INVOCATION ONLY — run under `bash -x` (or SHELLOPTS=xtrace) with a registry
+#      credential in the environment. Refused before any network call so the token never reaches
+#      THIS engine's trace (a parent shell's own trace is outside this guard). Remove the trace; nothing else is wrong.
 #
 # Usage:
 #   scripts/registry-restore-from-ghcr.sh --target <host:port> --tags-from <manifest.json>
@@ -86,13 +107,31 @@
 
 set -uo pipefail
 
+# Refuse to run traced while a credential this engine expands is in the environment (the three names below;
+# GH_TOKEN_FOR_ENGINE is only unset later, never expanded): `bash -x` would print the token (or any expansion
+# of it) into the CI log. This precedes every other command on
+# purpose (the credential-trace lint's Rule A). Multi-line `case` on purpose: the lint's regexes
+# are line-anchored and the one-line spelling fails it.
+case "$-" in
+  *x*)
+    if [ -n "${DOPPLER_TOKEN:+x}${GHCR_TOKEN:+x}${ZOT_PUSH_TOKEN:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
+
 TARGET=""
 TAGS_FROM=""
 CRANE="${REGISTRY_RESTORE_CRANE_CMD:-crane}"
 
 die() { # $1 = exit code, rest = message
   local code="$1"; shift
-  echo "::error::registry-restore-from-ghcr: $*" >&2
+  # CR/LF flattened HERE, for every die site: GitHub parses workflow commands per line, and several
+  # messages interpolate registry- or manifest-derived text (a `jq -r` value keeps an embedded newline).
+  local msg="$*"
+  msg="${msg//[$'\r\n']/ }"
+  echo "::error::registry-restore-from-ghcr: ${msg}" >&2
   exit "$code"
 }
 
@@ -217,8 +256,10 @@ classify() {
     # not gzip — an uncompressed `…tar` or `…tar+zstd` platform layer produces it on perfectly
     # intact bytes. Measured against a real registry: the identical string comes back for an intact
     # attestation layer. So this arm names TWO causes the engine cannot tell apart, and the message
-    # must say so rather than assert corruption. Exit 4 is still right (verification is unproven
-    # either way); exit 6 stays reserved for shapes the engine genuinely cannot name.
+    # must say so rather than assert corruption. Exit 4 is still right where verify_die reads a
+    # blob (verification is unproven either way); at the four manifest read/copy sites a result
+    # of this class exits 6, because the three digest reads never decompress or hash a blob, and the signature copy matches
+    # the image-copy site, which already exits 6 for these classes (#11667, CTO ruling).
     # Single pattern on purpose: a `*"unexpected EOF reading gzip"*` alternative would be DEAD —
     # the NETWORK arm's `*"unexpected EOF"*` above already matches it.
     *"gzip: invalid header"*)                                          echo LAYERFORMAT ;;
@@ -247,7 +288,7 @@ crane_capture() {
 
 # last_err <errfile> — the classification input, injection-guarded.
 #
-# The `tr '\n' ' '` is a WORKFLOW-COMMAND INJECTION GUARD, not formatting. This is
+# The `tr '\r\n' '  '` is a WORKFLOW-COMMAND INJECTION GUARD, not formatting. This is
 # externally-influenced text from a registry and it is interpolated into `::error::` output
 # below; GitHub parses workflow commands per LINE, so a newline followed by `::add-mask::` or
 # `::error::` inside registry stderr would be EXECUTED. Collapsing newlines makes the whole
@@ -269,7 +310,7 @@ last_err() {
   # (not retryable) instead of 3 (retryable), AFTER the destroy, with the store empty. The
   # suite could not see it because every `.err` fixture is written with `printf '%s'`, i.e.
   # without the terminating newline real crane emits.
-  tail -c 400 "$1" 2>/dev/null | tail -n 1 | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true
+  tail -c 400 "$1" 2>/dev/null | tail -n 1 | tr '\r\n' '  ' | sed 's/[[:space:]]*$//' || true
 }
 
 # digest_of <file> — keep only a bare sha256 token.
@@ -555,20 +596,35 @@ case "$TARGET" in
   *) SINK_TLS_FLAG="" ;;   # a non-loopback sink must use TLS
 esac
 
-if ! $CRANE auth login "$TARGET" -u "$ZOT_PUSH_USER" -p "$ZOT_PUSH_TOKEN" $SINK_TLS_FLAG \
+# The password rides STDIN (`--password-stdin`), fed by the `printf` builtin: it never appears in
+# any argv (`/proc/<pid>/cmdline`, `ps`). A trace of this line WOULD print the expanded token: the
+# exit-78 refusal at the top of the file is what keeps it out of the log. NOT a here-string: on bash
+# older than 5.1 a here-string is a temp file, which would put the secret on disk (a process
+# substitution is also a valid feed; the pipe is chosen because a failed feeder is absorbed below). The pipeline sits inside `if !` and this script runs
+# `set -uo pipefail` WITHOUT `-e`, so a failed (or SIGPIPE'd, 141) login still takes the die arm.
+# A die here means the login COMMAND failed locally (e.g. a crane without --password-stdin, a
+# missing crane, an unwritable DOCKER_CONFIG). Measured against crane v0.20.2 (#9757): login stores the credential and
+# never contacts the registry, so a merely wrong credential is classified later, at `digest`/`copy`.
+if ! printf '%s' "$ZOT_PUSH_TOKEN" | $CRANE auth login "$TARGET" -u "$ZOT_PUSH_USER" --password-stdin $SINK_TLS_FLAG \
      >"$WORK/login.out" 2>"$WORK/login.err"; then
-  die 5 "could not authenticate to the sink ${TARGET} as '${ZOT_PUSH_USER}'. crane: $(tail -c 300 "$WORK/login.err" 2>/dev/null | tr '\n' ' ')"
+  die 5 "the crane login command for the sink ${TARGET} (as '${ZOT_PUSH_USER}') failed locally — e.g. a crane without --password-stdin, a missing crane, or an unwritable DOCKER_CONFIG (crane login stores the credential and does not contact the registry, so a wrong credential surfaces later, at digest/copy). crane: $(tail -c 300 "$WORK/login.err" 2>/dev/null | tr '\r\n' '  ')"
 fi
 
 # GHCR is a PRIVATE package set: an anonymous read 401s. Optional here because the caller may
 # already hold a keychain entry (the release path does), but when the vars are supplied we log
 # in explicitly rather than hoping an ambient one exists.
 if [[ -n "${GHCR_USER:-}" && -n "${GHCR_TOKEN:-}" ]]; then
-  if ! $CRANE auth login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN" \
+  if ! printf '%s' "$GHCR_TOKEN" | $CRANE auth login ghcr.io -u "$GHCR_USER" --password-stdin \
        >"$WORK/ghlogin.out" 2>"$WORK/ghlogin.err"; then
-    die 2 "could not authenticate to ghcr.io as '${GHCR_USER}'. crane: $(tail -c 300 "$WORK/ghlogin.err" 2>/dev/null | tr '\n' ' ')"
+    die 2 "the crane login command for ghcr.io (as '${GHCR_USER}') failed locally — e.g. a crane without --password-stdin, a missing crane, or an unwritable DOCKER_CONFIG (crane login stores the credential and does not contact the registry, so a wrong credential surfaces later, at digest/copy). crane: $(tail -c 300 "$WORK/ghlogin.err" 2>/dev/null | tr '\r\n' '  ')"
   fi
 fi
+
+# The credentials are only needed by the two logins above; the dozens of `crane` children below
+# must not inherit them. (This process's own initial /proc/<pid>/environ still holds them, each login
+# child inherits the other credentials while it runs, and they rest base64 in
+# $DOCKER_CONFIG/config.json until the EXIT trap's rm -rf.)
+unset ZOT_PUSH_TOKEN GHCR_TOKEN DOPPLER_TOKEN GH_TOKEN_FOR_ENGINE
 
 restored=0
 skipped=0
@@ -615,7 +671,7 @@ while (( i < n_entries )); do
       DENIED)
         die 2 "GHCR rejected this credential for ${src}. crane: ${err}" ;;
       NETWORK)
-        die 2 "GHCR was unreachable while resolving ${src} (network/DNS). Nothing was copied. crane: ${err}" ;;
+        die 2 "GHCR was unreachable while resolving ${src} (network/DNS). Nothing was copied for this entry; entries restored earlier in this run stay in the sink and a re-run resumes. crane: ${err}" ;;
       *)
         die 6 "resolving ${src} failed in a way this script cannot classify, so it is neither 'absent' nor 'fine'. crane: ${err}" ;;
     esac
@@ -629,7 +685,7 @@ while (( i < n_entries )); do
     err="$(last_err "$WORK/cp.err")"
     cls="$(classify "$err")"
     case "$cls" in
-      DENIED)  die 5 "the sink REJECTED this credential while copying ${dst}. This is an authorisation failure, not an availability one — retrying will not clear it. crane: ${err}" ;;
+      DENIED)  die 5 "the sink REJECTED this credential while copying ${dst}. This is an authorisation failure, not an availability one — retrying unchanged will not clear it. crane: ${err}" ;;
       NETWORK) die 3 "the sink was unavailable while copying ${dst} (this is the retryable code; a replaced host can outrun the tunnel's re-convergence). crane: ${err}" ;;
       NOTFOUND|BLOBMISSING) die 4 "copying ${dst} reported a missing object. crane: ${err}" ;;
       *)       die 6 "copying ${dst} failed in a way this script cannot classify. crane: ${err}" ;;
@@ -647,7 +703,8 @@ while (( i < n_entries )); do
     case "$cls" in
       NETWORK) die 3 "could not read ${dst} back from the sink (unavailable). crane: ${err}" ;;
       DENIED)  die 5 "the sink rejected this credential reading ${dst} back. crane: ${err}" ;;
-      *)       die 4 "could not read ${dst} back after copying it, so the restore is UNVERIFIED. crane: ${err}" ;;
+      NOTFOUND|BLOBMISSING) die 4 "could not read ${dst} back after copying it, so the restore is UNVERIFIED. crane: ${err}" ;;
+      *)       die 6 "reading ${dst} back after copying it failed with a result this script does not treat as a measured absence (class: ${cls}), so the restore is UNVERIFIED. crane: ${err}" ;;
     esac
   fi
   if [[ "$src_digest" != "$dst_digest" ]]; then
@@ -801,19 +858,25 @@ while (( i < n_entries )); do
     # transient GHCR fault became "the signature is absent, do not deploy" and suppressed the
     # retry that would have cleared it. Source-side faults take 2, matching the source-resolution
     # block above; only a genuine absence stays 4.
+    # Repo visibility is proven by the earlier successful digest read of the same repo with the
+    # same credential, so a NOTFOUND here is the tag's absence, not the repo's.
     err="$(last_err "$WORK/sigsrc.err")"
-    case "$(classify "$err")" in
+    cls="$(classify "$err")"
+    case "$cls" in
       NETWORK) die 2 "GHCR was unreachable reading the signature ${sig_tag} for ${repo} (network/DNS). This does NOT mean the signature is absent. crane: ${err}" ;;
       DENIED)  die 2 "GHCR rejected this credential reading the signature ${sig_tag} for ${repo}. This does NOT mean the signature is absent — check the job's 'packages: read' permission. crane: ${err}" ;;
-      *)       die 4 "no cosign signature (${sig_tag}) found at GHCR for ${repo}@${src_digest}. There is no unsigned-restore arm: a restored image whose signature is absent fails verification on the host. crane: ${err}" ;;
+      NOTFOUND|BLOBMISSING) die 4 "no cosign signature (${sig_tag}) found at GHCR for ${repo}@${src_digest}. There is no unsigned-restore arm: a restored image whose signature is absent fails verification on the host. crane: ${err}" ;;
+      *)       die 6 "reading the signature ${sig_tag} at GHCR for ${repo} failed with a result this script does not treat as a measured absence (class: ${cls}), so its absence is unproven. crane: ${err}" ;;
     esac
   fi
   if ! crane_capture "$WORK/sigcp.out" "$WORK/sigcp.err" copy $SINK_TLS_FLAG "ghcr.io/${repo}:${sig_tag}" "${TARGET}/${repo}:${sig_tag}"; then
     err="$(last_err "$WORK/sigcp.err")"
-    case "$(classify "$err")" in
+    cls="$(classify "$err")"
+    case "$cls" in
       NETWORK) die 3 "the sink was unavailable while copying the signature ${sig_tag}. crane: ${err}" ;;
       DENIED)  die 5 "the sink rejected this credential copying the signature ${sig_tag}. crane: ${err}" ;;
-      *)       die 4 "the signature ${sig_tag} could not be copied for ${repo}. crane: ${err}" ;;
+      NOTFOUND|BLOBMISSING) die 4 "the signature ${sig_tag} could not be copied for ${repo}. crane: ${err}" ;;
+      *)       die 6 "copying the signature ${sig_tag} for ${repo} failed with a result this script does not treat as a measured absence (class: ${cls}). crane: ${err}" ;;
     esac
   fi
   crane_capture "$WORK/sigdst.out" "$WORK/sigdst.err" digest $SINK_TLS_FLAG "${TARGET}/${repo}:${sig_tag}"
@@ -824,10 +887,12 @@ while (( i < n_entries )); do
     # unavailable one call later reported "restored UNSIGNED" at a NON-retryable code —
     # post-destroy — for a fault the adjacent call would have called retryable.
     err="$(last_err "$WORK/sigdst.err")"
-    case "$(classify "$err")" in
+    cls="$(classify "$err")"
+    case "$cls" in
       NETWORK) die 3 "the sink became unavailable reading the signature ${sig_tag} back for ${repo}. This does NOT mean the image is unsigned; it is the retryable code. crane: ${err}" ;;
       DENIED)  die 5 "the sink rejected this credential reading the signature ${sig_tag} back for ${repo}. crane: ${err}" ;;
-      *)       die 4 "the signature ${sig_tag} is not readable back from the sink, so ${repo}:${tag} is restored UNSIGNED. crane: ${err}" ;;
+      NOTFOUND|BLOBMISSING) die 4 "the signature ${sig_tag} is not readable back from the sink, so ${repo}:${tag} is restored UNSIGNED. crane: ${err}" ;;
+      *)       die 6 "reading the signature ${sig_tag} back from the sink failed with a result this script does not treat as a measured absence (class: ${cls}), so ${repo}:${tag} is UNVERIFIED, not known to be unsigned. crane: ${err}" ;;
     esac
   fi
 

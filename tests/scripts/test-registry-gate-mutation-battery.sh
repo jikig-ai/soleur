@@ -52,7 +52,7 @@ trap 'rm -rf "$SB" "$PRISTINE"' EXIT
 # ── build the sandbox ────────────────────────────────────────────────────────────────────────
 # The suites resolve their SUT as "$(dirname $0)/../../scripts/<name>", so the sandbox must
 # reproduce that relative layout rather than flattening it.
-mkdir -p "$SB/scripts" "$SB/tests/scripts" "$SB/apps/web-platform/infra" \
+mkdir -p "$SB/scripts" "$SB/tests/scripts/lib" "$SB/apps/web-platform/infra" \
   || harness_die "could not create the sandbox layout"
 
 SUT_GATE="scripts/registry-pull-path-health.sh"
@@ -64,6 +64,9 @@ for f in "$SUT_GATE" "$SUT_ENGINE" "$SUITE_GATE" "$SUITE_ENGINE"; do
   [[ -r "${ROOT}/${f}" ]] || harness_die "required file is unreadable: ${ROOT}/${f}"
   cp "${ROOT}/${f}" "${SB}/${f}" || harness_die "could not copy ${f} into the sandbox"
 done
+# The gate suite sources this shared header extractor, so the sandbox must carry it at the same relative path.
+cp "${ROOT}/tests/scripts/lib/restore-engine-header.sh" "${SB}/tests/scripts/lib/restore-engine-header.sh" \
+  || harness_die "could not copy the shared header extractor into the sandbox"
 # Best-effort companions: the gate SOURCES these when no seam overrides them. Their absence
 # changes which arm runs, so copy them when present rather than letting the sandbox differ from
 # the real tree in a way no mutation asked for.
@@ -119,7 +122,7 @@ run_suite() { # $1 = gate|engine ; echoes nothing, returns the suite's rc
   # and an unbounded battery would hang on exactly the mutation whose whole point is that a hang
   # is the failure mode. `timeout` returns 124, which is non-zero, so a hang reads as CAUGHT.
   # That is the correct verdict: the suite did detect the mutation, by not completing.
-  timeout 300 bash "$suite" > "${SB}/suite.log" 2>&1
+  timeout 300 bash "$suite" > "${SB}/suite.log" 2>&1 </dev/null
 }
 
 # ── PRE-FLIGHT: every anchor must resolve to exactly one match, checked BEFORE any dispatch. ──
@@ -346,8 +349,8 @@ mutate "E21 engine last_err drops the line-tail (conditional skip swallows a cre
 # grounds. What changed is the KIND of assertion that now covers it.
 #
 # The restore suite used to assert the guard with a whole-file `grep -qE "tr '\n' ' '"` over the
-# engine. That is satisfied by the COMMENT describing the guard and by the two `crane auth login`
-# interpolations, so deleting the guard from last_err left the suite green — the assertion named
+# engine. That is satisfied by the COMMENT describing the guard and by the two login-failure
+# message interpolations, so deleting the guard from last_err left the suite green — the assertion named
 # the token, not the thing. #7379 re-anchored it to the function body
 # (`sed -n '/^last_err() {/,/^}/p' | grep -qE …`), which makes this mutation detectable
 # STRUCTURALLY. No fixture separates the two implementations and none ever will; a source-anchored
@@ -359,7 +362,7 @@ mutate "E21 engine last_err drops the line-tail (conditional skip swallows a cre
 # that a capture distinguishes them. Promote only while a source-anchored assertion exists — if
 # that assertion is ever removed or loosened, this row must go back to expect_survive.
 mutate "E22 engine workflow-command injection guard dropped from last_err" engine \
-  "tail -c 400 \"\$1\" 2>/dev/null | tail -n 1 | tr '\\n' ' ' | sed 's/[[:space:]]*\$//' || true" \
+  "tail -c 400 \"\$1\" 2>/dev/null | tail -n 1 | tr '\\r\\n' '  ' | sed 's/[[:space:]]*\$//' || true" \
   "tail -c 400 \"\$1\" 2>/dev/null | tail -n 1 || true"
 
 # Anchored on the CONDITION ALONE. The previous anchor spanned this line and the `for _seam in`
@@ -394,6 +397,22 @@ mutate "G18 A2 rehearsal failure ignored for every enumerated exit code" gate \
   'if (( restore_rc != 0 )); then' \
   'if (( restore_rc > 100 )); then'
 
+mutate "G26 A2 exit-78 arm renumbered so 78 falls into the unenumerated arm" gate \
+  '78) abort A2 "the rehearsal failed with exit 78' \
+  '77) abort A2 "the rehearsal failed with exit 78'
+
+mutate "G27 A2 exit-5 arm loses the local-login cause" gate \
+  'EITHER the throwaway rejected the rehearsal credential OR the sink login command failed locally on the runner;' \
+  'the throwaway rejected the rehearsal credential;'
+
+mutate "G28 A2 exit-2 arm loses the local-login cause" gate \
+  "or the runner's ghcr.io login command failed locally (the engine's own line above says which)" \
+  "or the runner's ghcr.io login command failed"
+
+mutate "G29 A2 exit-78 arm stops saying it was a traced invocation" gate \
+  'exit 78 (traced invocation)' \
+  'exit 78 (xtrace)'
+
 mutate "G19 A2 missing restore engine no longer aborts" gate \
   '[[ -x "$RESTORE" ]] || abort A2 ' ': # '
 
@@ -426,8 +445,8 @@ echo
 echo "=== engine mutations (scripts/registry-restore-from-ghcr.sh) ==="
 
 mutate "E01 sink authentication skipped entirely (the shipped fail-open)" engine \
-  'if ! $CRANE auth login "$TARGET" -u "$ZOT_PUSH_USER" -p "$ZOT_PUSH_TOKEN" $SINK_TLS_FLAG' \
-  'if ! true "$TARGET" -u "$ZOT_PUSH_USER" -p "$ZOT_PUSH_TOKEN" $SINK_TLS_FLAG'
+  'if ! printf '\''%s'\'' "$ZOT_PUSH_TOKEN" | $CRANE auth login "$TARGET" -u "$ZOT_PUSH_USER" --password-stdin $SINK_TLS_FLAG' \
+  'if ! true "$TARGET" -u "$ZOT_PUSH_USER" --password-stdin $SINK_TLS_FLAG'
 
 mutate "E02 ZOT_PUSH_TOKEN emptiness check removed" engine \
   '[[ -n "${ZOT_PUSH_TOKEN:-}" ]] || die 5 ' ': # '
@@ -583,6 +602,90 @@ expect_survive "E34 signature-index child-count equality weakened to a lower bou
   '      (( n_children >= 0 )) || \' \
   'UNREACHABLE BY CONSTRUCTION on the index branches, and measured: the `// "-"` sentinel makes `@tsv` emit exactly one NON-EMPTY row per declared element, and `@tsv` escapes an embedded newline or tab rather than splitting on it (verified against jq for both) — so the row count and `.manifests | length` cannot disagree through any manifest a fixture can express. The guard is kept as defense-in-depth against a future edit that DECOUPLES the stream from the count, which is not hypothetical: #7410 shipped exactly that divergence in the sibling manifest branch, where an unconditional config slot emitted a row the conditional count did not include. PROMOTE THIS BACK TO `mutate` the moment the enumeration and the count stop being derived from the same array — that is the condition, not a vague 'if it becomes testable'.'
 
+# ── E35-E44: the registry credentials ride STDIN, never argv (#9757). ────────────────────────
+# E01 above skips the sink login; these pin HOW the credential is presented. The crane stub
+# refuses (exit 64) any password flag and records the stdin value per login, so a regression to
+# `-p` argv, a dropped or wrong-variable feeder, or a weakened xtrace refusal must turn the
+# restore suite RED. Anchors are single-quoted (the pre-flight audit only reads those).
+
+mutate "E35 sink login reverted to the password on argv (-p)" engine \
+  'if ! printf '\''%s'\'' "$ZOT_PUSH_TOKEN" | $CRANE auth login "$TARGET" -u "$ZOT_PUSH_USER" --password-stdin $SINK_TLS_FLAG' \
+  'if ! $CRANE auth login "$TARGET" -u "$ZOT_PUSH_USER" -p "$ZOT_PUSH_TOKEN" $SINK_TLS_FLAG'
+
+mutate "E36 GHCR login reverted to the password on argv (-p)" engine \
+  'if ! printf '\''%s'\'' "$GHCR_TOKEN" | $CRANE auth login ghcr.io -u "$GHCR_USER" --password-stdin' \
+  'if ! $CRANE auth login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN"'
+
+mutate "E37 sink login feeder dropped (stdin is empty, the login has no password)" engine \
+  'if ! printf '\''%s'\'' "$ZOT_PUSH_TOKEN" | $CRANE auth login "$TARGET"' \
+  'if ! $CRANE auth login "$TARGET"'
+
+mutate "E38 sink login feeder reads the wrong variable (the user is presented as the password)" engine \
+  'if ! printf '\''%s'\'' "$ZOT_PUSH_TOKEN" | $CRANE auth login "$TARGET"' \
+  'if ! printf '\''%s'\'' "$ZOT_PUSH_USER" | $CRANE auth login "$TARGET"'
+
+mutate "E39 xtrace refusal neutered (a traced run with a live credential proceeds)" engine \
+  'if [ -n "${DOPPLER_TOKEN:+x}${GHCR_TOKEN:+x}${ZOT_PUSH_TOKEN:+x}" ]; then' \
+  'if false; then'
+
+mutate "E40 xtrace refusal no longer covers the GHCR token (a GHCR-only traced run proceeds)" engine \
+  '"${DOPPLER_TOKEN:+x}${GHCR_TOKEN:+x}${ZOT_PUSH_TOKEN:+x}"' \
+  '"${DOPPLER_TOKEN:+x}${ZOT_PUSH_TOKEN:+x}"'
+
+mutate "E41 xtrace refusal no longer covers the Doppler token (a Doppler-only traced run proceeds)" engine \
+  '"${DOPPLER_TOKEN:+x}${GHCR_TOKEN:+x}' \
+  '"${GHCR_TOKEN:+x}'
+
+mutate "E42 credential names no longer unset after login (the crane children inherit them)" engine \
+  'unset ZOT_PUSH_TOKEN GHCR_TOKEN DOPPLER_TOKEN GH_TOKEN_FOR_ENGINE' \
+  ': # unset'
+
+mutate "E43 die() no longer flattens CR/LF (registry- or manifest-derived text can start a workflow-command line)" engine \
+  'msg="${msg//[$'\''\r\n'\'']/ }"' \
+  ': # msg'
+
+mutate "E44 GHCR login feeder dropped (stdin is empty, the GHCR login has no password)" engine \
+  'if ! printf '\''%s'\'' "$GHCR_TOKEN" | $CRANE auth login ghcr.io' \
+  'if ! $CRANE auth login ghcr.io'
+
+# ── E45-E52: unclassified read faults exit 6, only a measured absence exits 4 (#11667). ─────
+# One row per arm at each of the four read/copy sites. E45-E48 turn the new exit-6 arm back into
+# the old catch-all exit 4 (an unrecognised crane error would again read as "NOT retryable, do
+# not deploy"); E49-E52 widen the exit-4 arm to everything (a measured absence would read as
+# "could not classify"). Either direction must turn the restore suite RED.
+
+mutate "E45 image read-back: the unclassified arm reverts to exit 4" engine \
+  'die 6 "reading ${dst} back after copying it failed' \
+  'die 4 "reading ${dst} back after copying it failed'
+
+mutate "E46 GHCR signature read: the unclassified arm reverts to exit 4" engine \
+  'die 6 "reading the signature ${sig_tag} at GHCR for ${repo} failed' \
+  'die 4 "reading the signature ${sig_tag} at GHCR for ${repo} failed'
+
+mutate "E47 signature copy: the unclassified arm reverts to exit 4" engine \
+  'die 6 "copying the signature ${sig_tag} for ${repo} failed' \
+  'die 4 "copying the signature ${sig_tag} for ${repo} failed'
+
+mutate "E48 sink signature read-back: the unclassified arm reverts to exit 4" engine \
+  'die 6 "reading the signature ${sig_tag} back from the sink failed' \
+  'die 4 "reading the signature ${sig_tag} back from the sink failed'
+
+mutate "E49 image read-back: a measured absence is reported as could-not-classify (exit 6)" engine \
+  'NOTFOUND|BLOBMISSING) die 4 "could not read ${dst} back' \
+  'NOTFOUND|BLOBMISSING) die 6 "could not read ${dst} back'
+
+mutate "E50 GHCR signature read: a measured absence is reported as could-not-classify (exit 6)" engine \
+  'NOTFOUND|BLOBMISSING) die 4 "no cosign signature (${sig_tag}) found at GHCR' \
+  'NOTFOUND|BLOBMISSING) die 6 "no cosign signature (${sig_tag}) found at GHCR'
+
+mutate "E51 signature copy: a measured absence is reported as could-not-classify (exit 6)" engine \
+  'NOTFOUND|BLOBMISSING) die 4 "the signature ${sig_tag} could not be copied' \
+  'NOTFOUND|BLOBMISSING) die 6 "the signature ${sig_tag} could not be copied'
+
+mutate "E52 sink signature read-back: a measured absence is reported as could-not-classify (exit 6)" engine \
+  'NOTFOUND|BLOBMISSING) die 4 "the signature ${sig_tag} is not readable back' \
+  'NOTFOUND|BLOBMISSING) die 6 "the signature ${sig_tag} is not readable back'
+
 restore_pristine
 
 echo
@@ -594,8 +697,8 @@ echo
 # equality: the count is developer-incremented, so `-eq` would turn every added mutation into a
 # spurious failure. Derived from a green run, not from an expected number.
 dispatched=$(( caught + survived + expected ))
-if (( dispatched < 56 )); then
-  echo "harness: only ${dispatched} mutations were dispatched, floor is 56. Either mutations were removed without lowering this floor deliberately, or the dispatch itself is broken — in both cases the verdict below is not reportable." >&2
+if (( dispatched < 78 )); then
+  echo "harness: only ${dispatched} mutations were dispatched, floor is 78. Either mutations were removed without lowering this floor deliberately, or the dispatch itself is broken — in both cases the verdict below is not reportable." >&2
   exit 2
 fi
 

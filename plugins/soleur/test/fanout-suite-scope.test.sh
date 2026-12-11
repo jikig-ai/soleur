@@ -501,42 +501,11 @@ else
 fi
 
 
-# --- Arm 8c: TEST_GROUP=affected is the scoped substitute BOTH refusals prescribe -------------
-#
-# Both refusals tell the refused caller to run `TEST_GROUP=affected` instead — an instruction
-# that exits 4 is a dead end, not a substitute. These arms pin that the prescribed path actually
-# proceeds under each antecedent. The recorder replaces run_suite wholesale, so these arms
-# assert the REFUSAL exemption only — the decline semantics live in
-# scripts/test-all-group-affected.test.sh, which is the suite that owns them
-# (renamed out of the #8322 add/add collision; that name belongs to the
-# declared-edge selector's suite).
-run_arm subg-affected SOLEUR_SUBAGENT=1 TEST_GROUP=affected
-CASES=$((CASES + 1))
-if [[ "$ARM_RC" -eq 0 ]]; then
-  pass "SOLEUR_SUBAGENT=1 does not refuse TEST_GROUP=affected (rc=$ARM_RC)"
-else
-  fail "the prescribed substitute was refused by the subagent clause (rc=$ARM_RC) — a dead-end refusal"
-fi
-CASES=$((CASES + 1))
-if [[ "$ARM_SUITES" -ge $((NORMAL_SUITES - 5)) ]]; then
-  pass "the subagent-affected run reaches suite registration ($ARM_SUITES of $NORMAL_SUITES)"
-else
-  fail "the subagent-affected run recorded $ARM_SUITES suite(s) against a baseline of $NORMAL_SUITES"
-fi
-
-run_arm sib-affected TC_PROC_ROOT="$SIB_PROC_F" TEST_GROUP=affected
-CASES=$((CASES + 1))
-if [[ "$ARM_RC" -eq 0 ]]; then
-  pass "a measured sibling does not refuse TEST_GROUP=affected (rc=$ARM_RC)"
-else
-  fail "the prescribed substitute was refused by the sibling clause (rc=$ARM_RC) — a dead-end refusal"
-fi
-CASES=$((CASES + 1))
-if [[ "$ARM_SUITES" -ge $((NORMAL_SUITES - 5)) ]]; then
-  pass "the sibling-affected run reaches suite registration ($ARM_SUITES of $NORMAL_SUITES)"
-else
-  fail "the sibling-affected run recorded $ARM_SUITES suite(s) against a baseline of $NORMAL_SUITES"
-fi
+# --- Arm 8c (relocated to the Arm-11 decidable sandbox below): TEST_GROUP=affected is
+# the scoped substitute BOTH refusals prescribe. Post-#8621 the spelling is a parse-time
+# alias of --affected, so the exemption arms run where the selector can actually derive
+# (index libs present, runner-changed neutered) — on the index-less default sandbox the
+# alias correctly degrades to full and the refusals re-fire, which arm 11g pins.
 
 # The substitute must be NAMED in the refusal text — a refusal prescribing an unnamed command
 # sends the refused agent to guess, and guessing is how full gates get re-run under the hatch.
@@ -640,37 +609,69 @@ for hookf in "$REPO_ROOT/lefthook.yml" "$REPO_ROOT/plugins/soleur/scripts/grok-p
     [[ -n "$_m" ]] || continue
     HOOK_INV="$(grep -vF -- "test-all.sh $_m" <<<"$HOOK_INV" || true)"
   done <<<"$_modes"
+  # Plugin-gate surface (#9307): the grok pre-push gate's battery step dispatches
+  # `affected-tests.sh` through `$GATE` — resolved beside the script itself by
+  # `dirname $0` (ADR-179), so the invocation names the indirection, not the
+  # literal path. Other surfaces may spell the path out. Exemption polarity
+  # INVERTS relative to test-all.sh: the gate's BARE spelling IS the affected
+  # mode (it delegates `--affected` to a capability-positive runner), so only an
+  # `affected-tests.sh … --full` segment is full-shaped and needs the hatch.
+  PGATE_INV="$(grep -E '(^|[[:space:]])(bash|sh|zsh|exec|source)[[:space:]]+("?\$\{?GATE\}?|[^[:space:]|;&]*affected-tests\.sh)' <<<"$HOOK_SRC" || true)"
+  # The `$GATE` indirection counts only while the file resolves it to the gate —
+  # a repointed variable would launder the pin. Checked against the
+  # comment-stripped but UNSPLIT source: the `&&` split that builds HOOK_SRC
+  # cuts the `GATE=$(cd … && pwd)/affected-tests.sh` assignment in two, so the
+  # `GATE=` token and the path can never co-locate a line there.
+  if grep -qF '$GATE' <<<"$PGATE_INV" \
+     && ! grep -q 'GATE=.*affected-tests\.sh' < <(sed 's/\(^\|[[:space:]]\)#.*$/\1/' "$hookf"); then
+    PGATE_INV="$(grep -vF '$GATE' <<<"$PGATE_INV" || true)"
+  fi
   CASES=$((CASES + 1))
-  if [[ -z "$HOOK_INV" ]]; then
-    fail "$hookrel no longer invokes scripts/test-all.sh — this guard is pinned to the wrong file"
+  if [[ -z "$HOOK_INV" && -z "$PGATE_INV" ]]; then
+    fail "$hookrel no longer invokes a gate runner (scripts/test-all.sh or affected-tests.sh) — this guard is pinned to the wrong file"
     continue
   fi
-  pass "$hookrel carries $(grep -c . <<<"$HOOK_INV") uncommented full-gate invocation segment(s)"
-  # `--affected` segments are exempt by construction (#8322): the mode refuses
+  pass "$hookrel carries $(printf '%s\n%s\n' "$HOOK_INV" "$PGATE_INV" | grep -c .) uncommented full-gate invocation segment(s)"
+  # `--affected` test-all.sh segments are exempt by construction (#8322): the mode refuses
   # nothing, and a degraded-full refusal under it is the intended signal. What
-  # remains — `--full` and the mode-less spelling — must carry the hatch.
+  # remains — `--full` and the mode-less spelling — must carry the hatch. For the
+  # plugin gate the polarity is the mirror image: bare IS affected, and `--full`
+  # is the segment that needs SOLEUR_ALLOW_FULL_GATE=1.
   HOOK_BARE="$(grep -vF -- '--affected' <<<"$HOOK_INV" | grep -vF 'SOLEUR_ALLOW_FULL_GATE=1' || true)"
+  PGATE_BARE="$(grep -F -- '--full' <<<"$PGATE_INV" | grep -vF 'SOLEUR_ALLOW_FULL_GATE=1' || true)"
+  [[ -n "$PGATE_BARE" ]] && HOOK_BARE="${HOOK_BARE:+$HOOK_BARE$'\n'}${PGATE_BARE}"
   CASES=$((CASES + 1))
   if [[ -z "$HOOK_BARE" ]]; then
-    pass "$hookrel: every non-exempt gate invocation carries SOLEUR_ALLOW_FULL_GATE=1 (ADR-196 section 6, re-spec'd #8322)"
+    pass "$hookrel: every non-exempt gate invocation carries SOLEUR_ALLOW_FULL_GATE=1 (ADR-196 section 6, re-spec'd #8322/#9307)"
   else
     fail "$hookrel has a full-shaped invocation WITHOUT the hatch — it exits 4 whenever any sibling runs the battery: $HOOK_BARE"
   fi
 done
 
-# POSITIVE PIN (#8322): the exemption checks above are vacuous if nothing
-# carries `--affected` — a `--full`+hatch invocation reads identically green.
-# Assert each local gate surface literally selects the affected mode, not
-# merely that whatever it carries is legal.
+# POSITIVE PIN (#8322, re-spec'd #9307): the exemption checks above are vacuous if
+# nothing selects the affected mode — a `--full`+hatch invocation reads identically
+# green. Assert each local gate surface literally selects the affected mode, not
+# merely that whatever it carries is legal. TWO vocabularies satisfy it: the
+# runner's `test-all.sh --affected`, and the plugin gate's bare spelling — a
+# `affected-tests.sh` (or `bash "$GATE"`) invocation carrying NO `--full` IS the
+# affected run: the gate delegates `--affected` to a capability-positive runner
+# and refuses or adapter-selects otherwise.
 for hookf in "$REPO_ROOT/lefthook.yml" "$REPO_ROOT/plugins/soleur/scripts/grok-pre-push-gate.sh"; do
   hookrel="${hookf#"$REPO_ROOT"/}"
-  _aff_modes="$(sed 's/\(^\|[[:space:]]\)#.*$/\1/' "$hookf" \
-    | grep -oE 'test-all\.sh[[:space:]]+--[a-z-]+' | sort -u || true)"
+  _stripped="$(sed 's/\(^\|[[:space:]]\)#.*$/\1/' "$hookf")"
+  _aff_modes="$(grep -oE 'test-all\.sh[[:space:]]+--[a-z-]+' <<<"$_stripped" | sort -u || true)"
+  _pgate_lines="$(grep -E '(^|[[:space:]])(bash|sh|zsh|exec|source)[[:space:]]+("?\$\{?GATE\}?|[^[:space:]|;&]*affected-tests\.sh)' <<<"$_stripped" || true)"
+  _pgate_aff="$(grep -vF -- '--full' <<<"$_pgate_lines" || true)"
+  # The `$GATE` indirection counts only while the file resolves it to
+  # affected-tests.sh — a repointed variable would launder the pin.
+  if grep -qF '$GATE' <<<"$_pgate_aff" && ! grep -q 'GATE=.*affected-tests\.sh' <<<"$_stripped"; then
+    _pgate_aff="$(grep -vF '$GATE' <<<"$_pgate_aff" || true)"
+  fi
   CASES=$((CASES + 1))
-  if grep -qxF 'test-all.sh --affected' <<<"$_aff_modes"; then
-    pass "$hookrel's gate run pins --affected"
+  if grep -qxF 'test-all.sh --affected' <<<"$_aff_modes" || [[ -n "$_pgate_aff" ]]; then
+    pass "$hookrel's gate run pins the affected mode (--affected or bare affected-tests.sh)"
   else
-    fail "$hookrel does not pin --affected (found: ${_aff_modes:-<none>}) — the local gate lost its mode flag"
+    fail "$hookrel does not pin the affected mode (found: ${_aff_modes:-<none>}${_pgate_lines:+; gate lines:}${_pgate_lines:+ $_pgate_lines}) — the local gate lost its mode flag"
   fi
 done
 
@@ -719,6 +720,11 @@ if ! build_sandbox "$SANDBOX_AFF"; then
 else
   cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$TMP/aff/lib/" \
     || { CASES=$((CASES + 1)); fail "could not copy test-affected-paths.sh into the aff sandbox"; }
+  # The glob classifier lib is a second runtime dependency of the selector as
+  # of #10198 — absent, the affected walk degrades to index-missing (full) and
+  # the exemption arms measure a degraded-full refusal, not the exemption.
+  cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$TMP/aff/lib/" \
+    || { CASES=$((CASES + 1)); fail "could not copy affected-glob.sh into the aff sandbox"; }
 
   # The runner-changed self-edge is legitimately LIVE on any branch editing
   # test-all.sh or the index — including this suite's own. Leaving it armed
@@ -770,6 +776,40 @@ PY
     fail "--affected refused under a measured sibling (rc=$ARM_RC) — sibling exemption broken"
   fi
 
+  # 8c (relocated): the TEST_GROUP=affected ALIAS is the scoped substitute both refusals
+  # prescribe — an instruction that exits 4 is a dead end, not a substitute. Same sandbox
+  # as 11a/11b: the alias arms _AFFECTED identically (#8621), so it exempts identically.
+  ARM_SANDBOX=$SANDBOX_AFF ARM_ARGV=
+  run_arm subg-alias SOLEUR_SUBAGENT=1 TEST_GROUP=affected
+  CASES=$((CASES + 1))
+  if [[ "$ARM_RC" -eq 0 ]]; then
+    pass "SOLEUR_SUBAGENT=1 does not refuse the TEST_GROUP=affected alias (rc=$ARM_RC)"
+  else
+    fail "the prescribed substitute was refused by the subagent clause (rc=$ARM_RC) — a dead-end refusal"
+  fi
+  CASES=$((CASES + 1))
+  if [[ "$ARM_SUITES" -ge 1 ]]; then
+    pass "the subagent alias run reaches suite registration ($ARM_SUITES recorded)"
+  else
+    fail "the subagent alias run recorded 0 suite(s) — it was refused silently"
+  fi
+
+  ARM_SANDBOX=$SANDBOX_AFF ARM_ARGV=
+  run_arm sib-alias TC_PROC_ROOT="$SIB_PROC_F" TEST_GROUP=affected
+  CASES=$((CASES + 1))
+  if [[ "$ARM_RC" -eq 0 ]]; then
+    pass "a measured sibling does not refuse the TEST_GROUP=affected alias (rc=$ARM_RC)"
+  else
+    fail "the prescribed substitute was refused by the sibling clause (rc=$ARM_RC) — a dead-end refusal"
+  fi
+  CASES=$((CASES + 1))
+  if [[ "$ARM_SUITES" -ge 1 ]]; then
+    pass "the sibling alias run reaches suite registration ($ARM_SUITES recorded)"
+  else
+    fail "the sibling alias run recorded 0 suite(s) — it was refused silently"
+  fi
+  unset ARM_SANDBOX
+
   # 11c: --full under SOLEUR_SUBAGENT refuses, before any work.
   ARM_ARGV=--full
   run_arm full-subagent SOLEUR_SUBAGENT=1
@@ -811,6 +851,18 @@ PY
     pass "degraded-full re-fires the sibling refusal post-derivation (rc=4)"
   else
     fail "degraded-full did not refuse under a measured sibling (rc=$ARM_RC, $ARM_SUITES suites)"
+  fi
+
+  # 11g: the degraded ALIAS spelling re-fires identically — this default sandbox has no
+  # index libs, so TEST_GROUP=affected degrades to full post-derivation and the sibling
+  # refusal must still fire (the re-refuse keys on _AFFECTED, which the alias arms).
+  run_arm degraded-alias-sibling TC_PROC_ROOT="$SIB_PROC_F" TEST_GROUP=affected
+  CASES=$((CASES + 1))
+  if [[ "$ARM_RC" -eq 4 && "$ARM_SUITES" -eq 0 ]] \
+     && grep -qF 'sibling full-gate run(s) already in flight' <<<"$ARM_OUT"; then
+    pass "degraded-full re-fires the sibling refusal for the alias spelling (rc=4)"
+  else
+    fail "degraded-full alias did not refuse under a measured sibling (rc=$ARM_RC, $ARM_SUITES suites)"
   fi
 fi
 

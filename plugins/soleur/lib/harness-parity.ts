@@ -2,7 +2,7 @@
  * Harness parity — every component reference in plugin prose is the canonical `soleur:<name>`.
  *
  * ADR-226 (#8299). A skill, command or agent named in a SKILL.md, command or agent doc is read by an
- * agent on FOUR harnesses (Claude, Grok Build, Codex, Devin), and each harness has its own
+ * agent on FIVE harnesses (Claude, Grok Build, Codex, Devin, OpenCode), and each has its own
  * invocation syntax (`/plan`, `/soleur:plan`, `$soleur:plan`, `soleur:plan`). The doc must name
  * the component in the one shape every adapter resolves — `soleur:<name>` for skills and
  * commands, the registry id for agents — and leave rendering to `formatSkillInvocation` /
@@ -101,6 +101,14 @@ export const POPULATION_GLOBS: readonly PopulationGlob[] = [
   // The Codex and Devin front doors: the same routing prose one harness over (arch F6).
   { pathspec: ":(glob)plugins/soleur/codex/skills/*/SKILL.md", regionPolicy: "skill" },
   { pathspec: ":(glob)plugins/soleur/devin/skills/*/SKILL.md", regionPolicy: "skill" },
+  // The OpenCode front doors. They are the ONLY harness whose shims are prose rather
+  // than a copy of this skill tree: OpenCode registers the canonical `skills/` directory
+  // through a config key (ADR-291), so the component references an OpenCode session
+  // meets are the ones in the GENERATED agent stubs and commands. Both were outside the
+  // census before this row, which is the whole reason a wrong id could ship from the
+  // generator and only show up as a failed spawn in a live session.
+  { pathspec: ":(glob)plugins/soleur/opencode/agents/**/*.md", regionPolicy: "agent" },
+  { pathspec: ":(glob)plugins/soleur/opencode/commands/*.md", regionPolicy: "command" },
   // The references half of NG-P (#8317). These are agent-read on every harness —
   // `plan-sharp-edges.md` alone is loaded by plan Phase 6.5 — so their component
   // references carry the same obligation as the entry files', and they were outside
@@ -418,8 +426,32 @@ interface Classified {
 }
 
 /**
+ * The package-scope half of the path class: `@<name>/` that OPENS a token or a path segment
+ * (line start, a BOUNDARY character, or a `/` before the `@`) is an npm scope or a file
+ * mention — `@mastra/core`, `"@mastra/evals":`, `node_modules/@mastra/` — never a component
+ * reference. No harness invokes a component as
+ * `@<name>/`: the Claude agent mention is `@agent-<id>` with no slash, and a Claude `@` followed
+ * by a path is a file mention. The discriminator is the `/` AFTER the token followed by a character
+ * that can start a package name or a doc placeholder (`[a-z0-9]`, `*`, `<`, `{`, `.` for an
+ * elided `@mastra/...`), so a bare `@plan`, a line-ending `@plan/`, and the first item of a
+ * slash-separated mention list (`@agent-cpo/@agent-cto`) are still the unrecognised sigil they
+ * always were. Inside a path (`/` before the `@`, as in `node_modules/@mastra/`) the segment is a
+ * directory whatever follows it. This is a path-class member, not a BOUNDARY
+ * member: `@` stays a sigil everywhere else. Fixture: npm-scope.md (both directions).
+ */
+export const PACKAGE_NAME_START = /[a-z0-9*<{.]/;
+export function opensPackageScope(before: string, prev2: string, after: string, after2 = ""): boolean {
+  return (
+    before === "@" &&
+    after === "/" &&
+    (prev2 === "/" || ((prev2 === "" || BOUNDARY.has(prev2)) && PACKAGE_NAME_START.test(after2)))
+  );
+}
+
+/**
  * Classify one token. `raw` as matched, `before` the preceding character (`"\n"` at line start),
- * `prev2` the character before that (`""` when absent).
+ * `prev2` the character before that (`""` when absent), `after` the character that follows the
+ * token (`""` at line end).
  */
 function classifyToken(
   raw: string,
@@ -427,10 +459,14 @@ function classifyToken(
   prev2: string,
   index: Index,
   linePrefix = "",
+  after = "",
+  after2 = "",
 ): Classified | undefined {
   const t = raw.replace(TRAILING_GLUE, "");
   const atb = before === "\n" || BOUNDARY.has(before);
-  const pathctx = before === "/" && (PATH_PREV.test(prev2) || closesSpan(prev2, linePrefix));
+  const pathctx =
+    (before === "/" && (PATH_PREV.test(prev2) || closesSpan(prev2, linePrefix))) ||
+    opensPackageScope(before, prev2, after, after2);
 
   // R1–R3: the namespace sentinel. `raw`, not `t`, so `/soleur:<metavar>` (raw `soleur:`) trips R1.
   if (raw.startsWith("soleur:")) {
@@ -577,7 +613,7 @@ export function classifyDoc(text: string, index: Index, regionPolicy: RegionPoli
       const s = m.index ?? 0;
       const before = s > 0 ? line[s - 1] : "\n";
       const prev2 = s > 1 ? line[s - 2] : "";
-      const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "");
+      const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "", line[s + raw.length] ?? "", line[s + raw.length + 1] ?? "");
       if (c === undefined) continue;
       const token = raw.replace(TRAILING_GLUE, "");
       let verdict = c.verdict;
@@ -664,7 +700,7 @@ export function fixDoc(text: string, index: Index, regionPolicy: RegionPolicy = 
         const s = m.index ?? 0;
         const before = s > 0 ? line[s - 1] : "\n";
         const prev2 = s > 1 ? line[s - 2] : "";
-        const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "");
+        const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "", line[s + raw.length] ?? "", line[s + raw.length + 1] ?? "");
         if (c === undefined || c.verdict !== "NONCANONICAL") continue;
         let replacement: string | undefined;
         if (c.shape === "ns-sigil" && (before === "/" || before === "$")) replacement = raw;

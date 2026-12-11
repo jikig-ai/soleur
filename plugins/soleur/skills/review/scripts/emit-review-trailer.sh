@@ -87,8 +87,32 @@
 #   emit-review-trailer.sh [--findings <n>] [--summary <text>]
 #                          [--agents-ran <n>] [--agents-expected <n>]
 #                          [--agents-missing <comma-separated-names>]
-#                          [--mode full|degraded|inline-fallback|sequential-fallback]
+#                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped]
 #                          [--risk-tier 'none|single-user incident|aggregate pattern']
+#
+# `--mode reduced` (ADR-267 addendum 2026-12-08) attests the CI-red REDUCED round
+# (one fresh verification seat plus the path-map seats). The lead passes it only
+# after ci-red-reduced-eligible.sh prints `eligible`; this script does NOT re-check
+# that verdict (an agent-enforced rule). It is accepted ONLY with --fix-round, so it lands
+# on `Reviewed-Fix-Round:` and never on `Reviewed-Coverage:`, and it is exempt
+# from the count derivation: N/N seats must not rewrite it to `full`.
+#
+# `--mode escalated` (ADR-267 addendum 2026-12-08, ruling RV4) attests the
+# ESCALATION: a third needed round, or a fix after the verification pass, run as
+# the full class panel over the cumulative fix diff. Also --fix-round only, so a
+# targeted round's `full` and the escalation's `escalated` stay distinguishable
+# (ci-red-reduced-eligible.sh owes an `escalated` attestation before any reduced
+# round). The counts still derive: N/N keeps `escalated`, fewer is `degraded`,
+# 0 is `inline-fallback`. --mode stays optional. Whenever at least one seat ran,
+# an escalation also writes `Reviewed-Fix-Panel: escalated` (the requested mode,
+# captured as MODE_REQ before derivation), so a short escalation that derives to
+# `degraded` is still counted by fix-round-cap.sh (#13922).
+#
+# `--mode capped` (#13922, ADR-267 addendum 2026-12-10) attests the post-cap
+# round: ONE verification seat over the fix diff, after fix-round-cap.sh printed
+# `capped`. --fix-round only; exempt from the full/degraded derivation like
+# `reduced` (a `full 1/1` would read as coverage to ci-red-reduced-eligible.sh),
+# except 0 seats is still `inline-fallback`.
 #
 # `Reviewed-Risk-Tier:` (ADR-267) records the risk tier the review panel was
 # scaled to — the resolved 3-value enum only; `undeclared` is a classifier
@@ -110,21 +134,41 @@ set -euo pipefail
 # token at all.
 case "$-" in
   *x*)
-    if [ -n "${COVERAGE_KEY:+x}${RISK_TIER_KEY:+x}${TRAILER_KEY:+x}${FIX_ROUND_KEY:+x}${FIX_RANGE_KEY:+x}" ]; then
+    if [ -n "${COVERAGE_KEY:+x}${RISK_TIER_KEY:+x}${TRAILER_KEY:+x}${FIX_ROUND_KEY:+x}${FIX_RANGE_KEY:+x}${FIX_PANEL_KEY:+x}" ]; then
       printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
     ;;
 esac
 
+# Count --agents-expected from the panel THIS diff's class prescribes AFTER the
+# skill's own substitutions (the structural-enumeration seat replaces one
+# adversarial seat; shellcheck replaces semgrep on a bash-only diff), not from
+# every seat considered. An over-count commits `Reviewed-Coverage: degraded`;
+# the fix is a `git reset --soft` of the unpushed empty commits and a re-emit.
+# Why: #11286 — expected 11 for a 9-seat panel.
 usage() {
   cat <<'EOF'
 Usage: emit-review-trailer.sh [--findings <n>] [--summary <text>]
                              [--agents-ran <n>] [--agents-expected <n>]
                              [--agents-missing <comma-separated-names>]
-                             [--mode full|degraded|inline-fallback|sequential-fallback]
+                             [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped]
                              [--risk-tier 'none|single-user incident|aggregate pattern']
                              [--fix-round --since <sha>]
+
+--mode reduced: the CI-red reduced fix round only — requires --fix-round,
+records `Reviewed-Fix-Round: reduced`, never `Reviewed-Coverage:`, and is never
+rewritten to `full` by the seat counts.
+
+--mode escalated: the escalation round (a third round, or a fix after the
+verification pass) only — requires --fix-round, records
+`Reviewed-Fix-Round: escalated N/N agents`; fewer seats derive `degraded`,
+none `inline-fallback`. Whenever at least one seat ran it also writes
+`Reviewed-Fix-Panel: escalated`, the label fix-round-cap.sh counts.
+
+--mode capped: the post-cap round only (one verification seat, after
+fix-round-cap.sh printed `capped`) — requires --fix-round, records
+`Reviewed-Fix-Round: capped 1/1 agents`; 0 seats derives `inline-fallback`.
 
 Pass --agents-ran AND --agents-expected or the trailer records
 `Reviewed-Coverage: unknown`, and nothing downstream can distinguish a
@@ -152,6 +196,7 @@ COVERAGE_KEY="Reviewed-Coverage"
 RISK_TIER_KEY="Reviewed-Risk-Tier"
 FIX_ROUND_KEY="Reviewed-Fix-Round"
 FIX_RANGE_KEY="Reviewed-Fix-Range"
+FIX_PANEL_KEY="Reviewed-Fix-Panel"
 FINDINGS=""
 SUMMARY=""
 AGENTS_RAN=""
@@ -184,8 +229,14 @@ done
 # the VERIFY block at the bottom exists to prevent — just on a different field.
 for _pair in "AGENTS_RAN:$AGENTS_RAN" "AGENTS_EXPECTED:$AGENTS_EXPECTED"; do
   _name="${_pair%%:*}"; _val="${_pair#*:}"
-  if [[ -n "$_val" && ! "$_val" =~ ^[0-9]+$ ]]; then
-    echo "emit-review-trailer: --${_name,,} must be a non-negative integer (got '${_val}')" >&2
+  # `0` or 1-6 digits with no leading zero, the same predicate as review-seats-token.sh's
+  # is_count: `[[ 08 -gt 5 ]]` reads octal (false, with a diagnostic) and a 20-digit value wraps
+  # at 2^64, so either would skip the ran>expected refusal below and derive `full`.
+  # (bash-3.2-safe: no `${var,,}`; the raw value is sanitized before it is echoed.)
+  if [[ -n "$_val" && ! "$_val" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+    _lname=$(printf '%s' "$_name" | tr '[:upper:]' '[:lower:]')
+    _san=$(printf '%s' "$_val" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 40)
+    echo "emit-review-trailer: --${_lname} must be 0 or 1 to 6 digits with no leading zero (got '${_san:-?}')" >&2
     exit 2
   fi
 done
@@ -194,8 +245,25 @@ done
 # roles ran sequentially inline, the latter that there was no agent surface at
 # all. Both are degraded coverage, but a consumer weighting review strength can
 # legitimately score them differently.
-if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback)$ ]]; then
-  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback (got '${MODE}')" >&2
+if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped)$ ]]; then
+  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback|reduced|escalated|capped (got '${MODE}')" >&2
+  exit 2
+fi
+# `reduced` attests the CI-red reduced FIX round (ADR-267 addendum 2026-12-08). On the
+# main trailer it would become `Reviewed-Coverage: reduced`, a branch-coverage value no
+# consumer defines; refuse it before any commit exists.
+if [[ "$MODE" == "reduced" && "$FIX_ROUND" -ne 1 ]]; then
+  echo "emit-review-trailer: --mode reduced requires --fix-round (it attests the CI-red reduced fix round only)" >&2
+  exit 2
+fi
+# `escalated` likewise names a fix round (the escalation), never branch coverage.
+if [[ "$MODE" == "escalated" && "$FIX_ROUND" -ne 1 ]]; then
+  echo "emit-review-trailer: --mode escalated requires --fix-round (it attests the escalation fix round only)" >&2
+  exit 2
+fi
+# `capped` names the post-cap verification round (#13922), never branch coverage.
+if [[ "$MODE" == "capped" && "$FIX_ROUND" -ne 1 ]]; then
+  echo "emit-review-trailer: --mode capped requires --fix-round (it attests the post-cap verification round only)" >&2
   exit 2
 fi
 # Only the resolved 3-value enum reaches main's history — `undeclared` is a
@@ -221,12 +289,28 @@ fi
 # "upgrade" to `full` — silently defeating the /ship gate that keys on the
 # sequential-fallback prefix. An explicit `--mode sequential-fallback` survives
 # derivation; the counts still annotate the coverage string.
-if [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" ]]; then
+#
+# Same exception for `reduced`: the reduced round runs all of ITS seats, so N/N would
+# "upgrade" it to `full` and the attestation would claim the full panel A6 says it
+# never ran. An explicit `--mode reduced` survives derivation too.
+#
+# `escalated` DOES derive from the counts, except that N/N keeps `escalated`
+# rather than becoming `full` (ruling RV4): fewer seats are `degraded`, none
+# `inline-fallback`, so a short escalation never reads as one.
+#
+# `capped` (#13922) is exempt like `reduced` — `full 1/1` would read as coverage
+# to COVER_ROUND_RE — except that 0 seats is still `inline-fallback`. For both
+# `capped` and `escalated`, `--agents-ran 0` alone derives `inline-fallback`, so a
+# round where no seat ran never writes a value fix-round-cap.sh could count.
+MODE_REQ="$MODE"
+if [[ ( "$MODE" == "capped" || "$MODE" == "escalated" ) && -n "$AGENTS_RAN" && "$AGENTS_RAN" -eq 0 ]]; then
+  MODE="inline-fallback"
+elif [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" && "$MODE" != "capped" ]]; then
   if [[ "$AGENTS_RAN" -eq 0 ]]; then
     MODE="inline-fallback"
   elif [[ "$AGENTS_RAN" -lt "$AGENTS_EXPECTED" ]]; then
     MODE="degraded"
-  else
+  elif [[ "$MODE" != "escalated" ]]; then
     MODE="full"
   fi
 fi
@@ -307,9 +391,28 @@ fi
 # back to the whole of HEAD is the conservative direction: it can only ever
 # suppress an extra commit, never emit a spurious one.
 BASE_REF=""
-for cand in origin/main origin/master main master; do
-  if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE_REF="$cand"; break; fi
-done
+# Zero git remotes (ship/references/no-remote-local-merge.md): the default may be any name (a bare
+# root's HEAD, init.defaultBranch), so take it from ship's `detect`. Without this, a default not
+# named main/master falls back to scope HEAD, finds the trailer an earlier local merge brought onto
+# the default, and never marks a later branch -- which the local merge then refuses forever.
+if _nr_remotes="$(git remote 2>/dev/null)" && [[ -z "$_nr_remotes" ]]; then
+  _nr_line="$(bash "$(dirname -- "${BASH_SOURCE[0]}")/../../ship/scripts/local-merge-no-remote.sh" detect 2>/dev/null)" || _nr_line=""
+  case "$_nr_line" in
+    "SHIP_REMOTE=none base=unresolved") ;;
+    "SHIP_REMOTE=none base="?*)
+      if [[ "$BRANCH" == "${_nr_line#SHIP_REMOTE=none base=}" ]]; then
+        echo "emit-review-trailer: on the default branch '$BRANCH' — nothing to mark, skipping."
+        exit 0
+      fi
+      BASE_REF="refs/heads/${_nr_line#SHIP_REMOTE=none base=}"
+      ;;
+  esac
+fi
+if [[ -z "$BASE_REF" ]]; then
+  for cand in origin/main origin/master main master; do
+    if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE_REF="$cand"; break; fi
+  done
+fi
 if [[ -n "$BASE_REF" ]] && [[ "$(git rev-parse "$BASE_REF")" != "$(git rev-parse HEAD)" ]]; then
   SCOPE="${BASE_REF}..HEAD"
 else
@@ -393,6 +496,14 @@ RISK_TIER_LINE=""
 if [[ -n "$RISK_TIER" ]]; then
   RISK_TIER_LINE="${RISK_TIER_KEY}: ${RISK_TIER}"$'\n'
 fi
+# The escalation label fix-round-cap.sh counts (#13922): written from the
+# REQUESTED mode whenever a seat ran, so a short escalation that derived to
+# `degraded` still counts; a round where no seat ran never does. Appended to the
+# same final trailer paragraph (no blank line, or git stops parsing the block).
+FIX_PANEL_LINE=""
+if [[ "$FIX_ROUND" -eq 1 && "$MODE_REQ" == "escalated" && -n "$AGENTS_RAN" && "$AGENTS_RAN" -ge 1 ]]; then
+  FIX_PANEL_LINE="${FIX_PANEL_KEY}: escalated"$'\n'
+fi
 if [[ "$FIX_ROUND" -eq 1 ]]; then
   # Distinct keys, never Reviewed-Coverage — a targeted round covers only the
   # fix-commit range, and ship's gate reads Reviewed-Coverage for the BRANCH.
@@ -403,13 +514,13 @@ if [[ "$FIX_ROUND" -eq 1 ]]; then
   # evidence, and matching that leg would let a standalone round pass the
   # merge gate's "did review run" signal exactly like the coverage overclaim
   # the distinct trailer keys exist to prevent.
-  COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: %s\n%s: %s\n%s: %s..%s\n%s' \
+  COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: %s\n%s: %s\n%s: %s..%s\n%s%s' \
     "review-fix-round: ${SUMMARY}" \
     "Records that a targeted fix-commit review round ran on this branch (ADR-267). It re-reviews only the named fix range with seats mapped to the areas the fix touched; it carries no branch-level coverage claim — the main panel's Reviewed-Coverage remains the branch signal." \
     "$FIX_ROUND_KEY" "$COVERAGE_VALUE" \
     "Reviewed-Commit" "$REVIEWED_SHA" \
     "$FIX_RANGE_KEY" "$FIX_SINCE" "$EFFECTIVE_HEAD" \
-    "$RISK_TIER_LINE")
+    "$RISK_TIER_LINE" "$FIX_PANEL_LINE")
 else
   COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: soleur:review\n%s: %s\n%s%s: %s\n' \
     "review: ${SUMMARY}" \

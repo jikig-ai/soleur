@@ -13,9 +13,9 @@
 #
 # No per-tick schedule field is consulted (ADR-100 Decision 7) — the exactly-once
 # invariant is derived downstream from startedAt alone, which is version-agnostic.
-# (inngest v1.45.1 DOES populate a per-run `cronSchedule` — it was null on v1.19.4 — but it
+# (inngest v1.53.0 DOES populate a per-run `cronSchedule` — it was null on v1.19.4 — but it
 # reports the function's schedule, not the tick, so the probe still buckets on
-# startedAt; measured in the #7463 re-spike.)
+# startedAt; measured in the #7463 re-spike, again in #12787.)
 # The introspected surface (phase0-empirical-spike.md): RunsFilterV2 =
 # { from: Time!, until: Time, timeField (QUEUED_AT|STARTED_AT|ENDED_AT),
 #   status, functionIDs: [UUID!], appIDs, query }; FunctionRunV2 node carries
@@ -106,6 +106,54 @@ readonly LOG_TAG="inngest-doublefire-probe"
 # The DEDICATED host GQL over the private net (NOT loopback). Mirrors the
 # registry-probe's INNGEST_REMOTE_GQL_URL parameterisation.
 GQL_URL="${INNGEST_REMOTE_GQL_URL:-http://10.0.1.40:8288/v0/gql}"
+# >>> inngest-link-env >>>
+# (#10136) The Inngest link the web hosts' resolver (ci-deploy.sh resolve_inngest_link) chose, read from
+# /mnt/data/inngest-link/inngest-link.env. PARSED, NEVER SOURCED: a key allowlist plus an exact literal check of the three values,
+# so a hostile or corrupt file can neither run code nor select another endpoint (anything else is `invalid`: the default
+# http endpoint plus a loud marker; the resolver, the tuple gate and the canary are the real gate, this file is advisory
+# for the probes). It OVERRIDES an inherited INNGEST_REMOTE_GQL_URL (server.tf writes an explicit http one into the
+# consumer probe's env, which would otherwise win). Byte-identical in inngest-registry-probe.sh and
+# inngest-doublefire-probe.sh (the doublefire test compares the two); the registry probe is the documented owner.
+INNGEST_LINK_ENV_FILE="${INNGEST_LINK_ENV_FILE:-/mnt/data/inngest-link/inngest-link.env}"
+LINK_BASE="http://10.0.1.40:8288"
+LINK_CACERT=""
+LINK_STATE="default"
+_link_env_resolve() {
+  local f="$INNGEST_LINK_ENV_FILE" k v url="" scheme="" cacert="" bad=0 n=0
+  LINK_BASE="http://10.0.1.40:8288"; LINK_CACERT=""; LINK_STATE="default"
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then return 0; fi
+  if [ ! -f "$f" ] || [ -L "$f" ] || [ ! -r "$f" ]; then LINK_STATE="invalid"; return 0; fi
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 16 ]; then bad=1; break; fi
+    case "$k" in
+      INNGEST_LINK_URL) url="$v" ;;
+      INNGEST_LINK_SCHEME) scheme="$v" ;;
+      INNGEST_LINK_CACERT) cacert="$v" ;;
+      '') ;;
+      *) bad=1 ;;
+    esac
+  done < "$f"
+  if [ "$bad" = 0 ] && [ "$url" = "http://10.0.1.40:8288" ] && [ "$scheme" = "http" ] && [ -z "$cacert" ]; then
+    LINK_STATE="http"
+  elif [ "$bad" = 0 ] && [ "$url" = "https://10.0.1.40:8443" ] && [ "$scheme" = "https" ] && [ "$cacert" = "/mnt/data/inngest-link/inngest-ca.pem" ]; then
+    LINK_BASE="$url"; LINK_CACERT="$cacert"; LINK_STATE="https"
+  else
+    LINK_STATE="invalid"
+  fi
+  return 0
+}
+_link_env_resolve
+# LINK_CURL_PRE leads the curl argv (curl honours --disable, "skip ~/.curlrc", only as its FIRST argument); LINK_CURL_TLS follows
+# the other options. Both are empty on http, so the http argv is byte-unchanged.
+LINK_CURL_PRE=()
+LINK_CURL_TLS=()
+case "$LINK_STATE" in
+  http) GQL_URL="$LINK_BASE/v0/gql" ;;
+  https) GQL_URL="$LINK_BASE/v0/gql"; LINK_CURL_PRE=(--disable); LINK_CURL_TLS=(--cacert "$LINK_CACERT" --noproxy '*') ;;
+  invalid) logger -t "${LOG_TAG:-inngest-probe}" "SOLEUR_INNGEST_LINK_ENV_INVALID file=$INNGEST_LINK_ENV_FILE action=default_http" 2>/dev/null || true ;;
+esac
+# <<< inngest-link-env <<<
 PAGE_SIZE="${INNGEST_GQL_PAGE_SIZE:-100}"
 # #6940 item 3 — INNGEST_GQL_PAGE_SIZE reaches us through hooks.json.tmpl's url-query
 # pass-environment (?page_size=N), i.e. caller-supplied. It must be a positive integer in
@@ -127,7 +175,7 @@ PAGE_SIZE=$((10#$PAGE_SIZE))  # normalize leading zeros — '007' is not valid J
 FIXTURE_DIR="${INNGEST_DOUBLEFIRE_RUNS_FIXTURE:-}"
 
 # STARTED_AT lower bound. Same 365-day clamp + BusyBox-safe fallback as the sibling
-# inngest scripts (the epoch is rejected by inngest v1.45.1 as an out-of-range Time bound).
+# inngest scripts (inngest v1.53.0 accepts an RFC3339 epoch; the clamp is kept to bound the scan).
 # This is only the DEFAULT used when no caller supplies ?from=; the cutover workflow always
 # supplies an anchored bound (see WINDOW POLICY above, which retired the former
 # "never narrowed" rule for this scan).
@@ -233,7 +281,7 @@ _pf_abort() {  # $1=reason $2=pages $3=pages_timed_out $4=last_curl_exit
   # (Phrased WITHOUT the imperative+token literal on purpose: the AC3 guard greps this file's
   # body, comments included, so quoting the dead advice here would keep the guard red forever —
   # the comment-vs-assertion collision in cq-assert-anchor-not-bare-token.)
-  echo "inngest-doublefire-probe: FATAL preflight scan aborted reason=$1 pages_scanned=$2 (deadline_s=$PREFLIGHT_DEADLINE_S page_ceiling=$MAX_PAGES from=$FROM_TS total_count=$_pf_total_count) — narrow the window (set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
+  echo "inngest-doublefire-probe: FATAL preflight scan aborted reason=$1 pages_scanned=$2 (deadline_s=$PREFLIGHT_DEADLINE_S page_ceiling=$MAX_PAGES from=$FROM_TS total_count=$_pf_total_count) — narrow the window (op=verify only: set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor; op=doublefire-probe ignores it) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
   echo "ERROR: preflight scan aborted reason=$1 pages_scanned=$2" >&2
   exit 1
 }
@@ -244,7 +292,7 @@ _pf_abort() {  # $1=reason $2=pages $3=pages_timed_out $4=last_curl_exit
 #   $1=total_count $2=affordable_runs $3=latest_viable_from(ISO) $4=sec_per_page(as applied)
 _pf_abort_window_too_wide() {
   _pf_timeout_marker window_too_wide 1 0 "$_last_curl_exit"
-  echo "inngest-doublefire-probe: FATAL window too wide to exhaust — the server reports total_count=$1 run(s) matching from=$FROM_TS, but this budget can scan at most ~$2 (deadline_s=$PREFLIGHT_DEADLINE_S / ~$4s per page x page_size=$PAGE_SIZE). Scanning would burn the full deadline and emit NOTHING. Remediation: set the CUTOVER_ANCHOR_FROM repo variable to $3 or later (computed from the observed density; it OVERRIDES the flip-FSM anchor, unlike CUTOVER_WINDOW_FROM which is consulted only when no anchor is derivable). NOTE: narrowing yields a WINDOW-LIMITED verdict, not a full exactly-once proof — to keep the full window instead, scope the population via CUTOVER_DOUBLEFIRE_FUNCTION_IDS, or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
+  echo "inngest-doublefire-probe: FATAL window too wide to exhaust — the server reports total_count=$1 run(s) matching from=$FROM_TS, but this budget can scan at most ~$2 (deadline_s=$PREFLIGHT_DEADLINE_S / ~$4s per page x page_size=$PAGE_SIZE). Scanning would burn the full deadline and emit NOTHING. Remediation: for op=verify, set the CUTOVER_ANCHOR_FROM repo variable to $3 or later (computed from the observed density; it OVERRIDES the flip-FSM anchor, unlike CUTOVER_WINDOW_FROM which is consulted only when no anchor is derivable). op=doublefire-probe IGNORES CUTOVER_ANCHOR_FROM (it always scans its fixed wide window), so there, scope the population via CUTOVER_DOUBLEFIRE_FUNCTION_IDS instead. NOTE: narrowing yields a WINDOW-LIMITED verdict, not a full exactly-once proof — to keep the full window instead, scope the population via CUTOVER_DOUBLEFIRE_FUNCTION_IDS, or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
   echo "ERROR: window too wide: total_count=$1 affordable=$2 latest_viable_from=$3" >&2
   exit 1
 }
@@ -255,7 +303,7 @@ _pf_abort_window_too_wide() {
 _pf_abort_transport() {  # $1=page $2=pages_timed_out $3=last_curl_exit
   _pf_timeout_marker transport "$1" "$2" "$3"
   logger -t "$LOG_TAG" "ERROR: transport exhaustion on page $1 after retry: empty/failed body (last_curl_exit=$3)" 2>/dev/null || true
-  echo "inngest-doublefire-probe: FATAL empty/truncated runs response on page $1 after 1 retry (last_curl_exit=$3, from=$FROM_TS, total_count=$_pf_total_count) — transient transport failure or preflight budget exhaustion, NOT a malformed GraphQL response; narrow the window (set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS — refusing to emit a truncated (false-clean) run set"
+  echo "inngest-doublefire-probe: FATAL empty/truncated runs response on page $1 after 1 retry (last_curl_exit=$3, from=$FROM_TS, total_count=$_pf_total_count) — transient transport failure or preflight budget exhaustion, NOT a malformed GraphQL response; narrow the window (op=verify only: set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor; op=doublefire-probe ignores it) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS — refusing to emit a truncated (false-clean) run set"
   echo "ERROR: transport/budget exhaustion on page $1 after retry (last_curl_exit=$3)" >&2
   exit 1
 }
@@ -313,7 +361,7 @@ _fetch_runs_page() {
     _last_curl_exit=0
     return 0
   fi
-  if curl -s --max-time "$max_time" --connect-timeout "$CONNECT_TIMEOUT" \
+  if curl ${LINK_CURL_PRE[@]+"${LINK_CURL_PRE[@]}"} -s --max-time "$max_time" --connect-timeout "$CONNECT_TIMEOUT" ${LINK_CURL_TLS[@]+"${LINK_CURL_TLS[@]}"} \
        -X POST -H "Content-Type: application/json" \
        --data-binary "$body" "$GQL_URL" > "$out"; then
     _last_curl_exit=0

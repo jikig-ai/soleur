@@ -31,6 +31,7 @@ import {
   type HandlerArgs,
 } from "./_cron-shared";
 import { SYNTHETIC_CHECK_NAMES, safeCommitAndPr } from "./_cron-safe-commit";
+import { CRON_GIT_CONFIG_PIN, withCronGitConfigPin } from "@/server/host-git";
 
 const FUNCTION_NAME = "cron-weekly-analytics";
 const SENTRY_MONITOR_SLUG = "scheduled-weekly-analytics";
@@ -39,10 +40,11 @@ const TOKEN_MIN_LIFETIME_MS = 15 * 60 * 1000;
 
 function spawnGit(
   args: string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string },
 ): Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve) => {
-    const child = spawn("git", args, { stdio: "ignore", ...opts });
+    // #12757 — env after ...opts, built at call time (never a module-load snapshot).
+    const child = spawn("git", args, { stdio: "ignore", ...opts, env: { ...process.env, ...CRON_GIT_CONFIG_PIN } });
     child.on("exit", (exitCode, signal) => resolve({ exitCode, signal }));
     child.on("error", () => resolve({ exitCode: -1, signal: null }));
   });
@@ -56,14 +58,15 @@ function spawnScriptCapture(
   return new Promise((resolve) => {
     const child = spawn("bash", [script, ...args], {
       cwd: opts.cwd,
-      env: opts.env,
+      env: withCronGitConfigPin(opts.env),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     child.stdout?.on("data", (d: Buffer) => {
       stdout += d.toString();
     });
-    child.on("exit", (exitCode) => resolve({ exitCode, stdout }));
+    // `close`, not `exit`: `exit` can fire before stdout has been fully delivered (#10553).
+    child.on("close", (exitCode) => resolve({ exitCode, stdout }));
     child.on("error", () => resolve({ exitCode: -1, stdout }));
   });
 }
@@ -137,6 +140,7 @@ export async function cronWeeklyAnalyticsHandler({
             PLAUSIBLE_API_KEY: plausibleApiKey,
             PLAUSIBLE_SITE_ID: plausibleSiteId,
             GITHUB_OUTPUT: "/dev/stdout",
+            ...CRON_GIT_CONFIG_PIN,
           },
         },
       );
@@ -280,10 +284,10 @@ export const cronWeeklyAnalytics = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
+    triggers: [
+      { cron: "0 6 * * 1" },
+      { event: "cron/weekly-analytics.manual-trigger" },
+    ],
   },
-  [
-    { cron: "0 6 * * 1" },
-    { event: "cron/weekly-analytics.manual-trigger" },
-  ],
-  cronWeeklyAnalyticsHandler as unknown as Parameters<typeof inngest.createFunction>[2],
+  cronWeeklyAnalyticsHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

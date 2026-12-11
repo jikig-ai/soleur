@@ -1,13 +1,21 @@
 # Runbook — birthing a web host
 
 **Status:** current as of 2026-07-26 (#6730, ADR-145).
-**Applies to:** any `hcloud_server.web[<key>]` declared in `var.web_hosts`, including `web-1`.
+**Applies to:** any `hcloud_server.web[<key>]` declared in `var.web_hosts` other than `web-1`.
+The birth gate refuses `web-1` by name (#6931, #6964): its LUKS volume attachment is hard-bound
+to it. A web-1 rebirth is not a supported recovery until the de-pet rebuild (#9421), by any route: a
+rebuilt web-1 fails closed at the provisioner's `discriminate` arm. That includes the break-glass
+PINNED-IMAGE CHAIN printed by the apply job's `host_creates` HALT (#6712). An agent does not run it
+for web-1; it escalates on #9421 instead.
 
-**Birthing `web-1` needs `-f image_tag=<vX.Y.Z>`.** The pin defaults to whatever web-1 is
-currently serving, read from its live `/health` — which is circular when web-1 is the host
-being born. Pass the last known-good released version explicitly; it still goes through the
-strict-semver guard, the digest resolve and the coherence preflight. Without it the job
-aborts rather than guessing, and during a web-1 outage it would abort every time.
+**When web-1's `/health` cannot be read (the fleet is down), pass `-f image_tag=<vX.Y.Z>`.** The
+pin defaults to whatever the running fleet serves. Name a released version whose baked host-scripts
+match the commit you are applying (the coherence preflight refuses one whose do not); during an
+outage prefer the last known-good release. If a bad release also changed host-scripts, the
+preflight refuses the last known-good release too: revert the bad commit on main (or re-release
+from a fixed main), then dispatch. The tag still goes through the
+strict-semver guard, the digest resolve and the coherence preflight. Without it the job aborts
+rather than guessing.
 
 ## The procedure
 
@@ -143,7 +151,7 @@ fleet is down, the only route is the break-glass operator-local apply below, whi
 repair `prd_workspaces_luks_web` first, or the host is born with `escrow=missing`. A **web-1** rebirth is not a
 supported recovery today whatever the preflight says: a rebuilt web-1 fails closed at the provisioner's
 `discriminate` arm (see "`web-1` is refused" in `web-host-replace.md`), and that stays true until the de-pet
-rebuild (#9421).
+rebuild (#9421). An agent does not run the break-glass apply for web-1; it escalates on #9421.
 
 Dispatch `web-host-create` and approve it:
 
@@ -155,13 +163,15 @@ gh workflow run apply-web-platform-infra.yml \
   -f confirm=BIRTH-web-2 \
   -f reason='birth web-2 — <why>'
 
-# web-1, or any birth while the fleet is down — the pin source must be explicit
+# any birth while the fleet is down (/health unreadable) — the pin source must be explicit.
+# image_tag: a release whose baked host-scripts match this commit; prefer the last known-good one.
+# (web-1 is refused by name and is not born by any route until #9421 — escalate there.)
 gh workflow run apply-web-platform-infra.yml \
   -f apply_target=web-host-create \
-  -f web_host_key=web-1 \
-  -f confirm=BIRTH-web-1 \
+  -f web_host_key=web-2 \
+  -f confirm=BIRTH-web-2 \
   -f image_tag=v1.2.3 \
-  -f reason='rebirth web-1 after <incident>'
+  -f reason='birth web-2 while the fleet is down — <incident>'
 ```
 
 The run pauses on the `web-platform-infra-apply` environment for reviewer approval before its
@@ -182,7 +192,7 @@ host's name.
 | Asserts `SENTRY_DSN` non-empty in Doppler `prd_terraform`, failing closed if it is *unreadable* | The pre-extraction boot stages emit through the baked `${sentry_dsn}` and nothing else. Empty ⇒ a failed birth emits nothing and pages nobody (ADR-128 R1). |
 | Resolves web-1's running version → tag → immutable `@sha256` digest, once | A mutable `:latest` can move between the coherence check and the apply, which would defeat the check entirely. |
 | Runs `host-image-coherence-preflight.sh` against the pinned digest | An image whose baked host-scripts disagree with the applied hash aborts cloud-init at `stage=verify` (see below). Pre-apply, so nothing is created on a doomed boot. |
-| Plans the host's **ten-address fan-out** and grades it with the inverted birth gate | Exactly one create, OF the requested host, WITH its private NIC and volume attachment, and zero destroys/reboots/out-of-scope changes. The NIC and attachment are required, not merely permitted — a server without them is #6416 and silent data loss respectively. |
+| Plans the host's **birth fan-out** (the address set pinned in `tests/scripts/lib/web-host-birth-gate.sh`) and grades it with the inverted birth gate | Exactly one create, OF the requested host, WITH its private NIC and volume attachment, and zero destroys/reboots/out-of-scope changes. The NIC and attachment are required, not merely permitted — a server without them is #6416 and silent data loss respectively. |
 | Includes `cloudflare_record.app` in the fan-out | `-target` is transitive upstream only, so the apex A record — a *dependent* of the server — would otherwise never re-point. On a web-1 birth that means a green run and `app.soleur.ai` still resolving to the dead host. |
 | Surfaces the fresh host's Sentry boot trail, `if: always()` | A green apply is not a green boot — the two are indistinguishable without asking Sentry. |
 
@@ -198,7 +208,7 @@ files. Cloud-init recomputes that hash at boot and compares:
 
 That `exit 1` runs under `set -e` **before** the `set +e` region, so a mismatch aborts the entire
 `runcmd` at `stage=verify`: no cloudflared, no webhook, no monitors, no egress firewall. `runcmd`
-is once-per-instance, so **no reboot repairs it** — the host is dark until it is replaced. That is
+does not re-run on a later reboot (only the earlier kernel-settle reboot, ADR-326, re-runs it), so **no reboot repairs it** — the host is dark until it is replaced. That is
 why the preflight is mandatory and runs before anything is created.
 
 `hcloud_server.web` carries `lifecycle.ignore_changes = [user_data, ssh_keys, image,
@@ -230,6 +240,11 @@ key.
 
 - **Boot telemetry:** the run's own step summary carries the fresh-host Sentry trail. Expect
   `cloud_init_complete` as the last-reached stage; a `fatal` names where the boot died.
+- **First-deploy verification:** the standing `follow-through`-labeled tracker
+  (probe `scripts/followthroughs/web-first-deploy-10585.sh`, enrolled by #10585 — locate via
+  `gh issue list -l follow-through`) asserts this host's FIRST deploy lands a
+  Deploy-succeeded-class journald row within 2 days of this boot — a deploy that never lands
+  surfaces there as ACTION REQUIRED.
 - **Serving** (only for a host that is in the serving path):
   `curl -sS -o /dev/null -w '%{http_code}\n' https://app.soleur.ai/health` returns 200.
 - **No page is not proof of health.** `betteruptime_monitor.app` probes the `app.soleur.ai`
@@ -279,11 +294,19 @@ needs no extra install (authenticate to GHCR first; the package is private).
 
 ### 2. Verify image/apply coherence — MANDATORY
 
+Run it from the repo root, exactly as the apply workflow's break-glass HALT prints it (the test
+`tests/scripts/test-host-image-coherence-preflight.sh` T15 holds the two lines equal):
+
 ```bash
-PINNED="$PINNED" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh
+doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED="$PINNED" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh
 ```
 
-- **exit 0** — coherent, safe to apply.
+The `env -u` drops any WANT hash, INFRA_DIR or seed dir left in your shell from an earlier session, and
+`doppler run … tf-var` gives `terraform console` the same environment the apply uses. Then read the
+`WANT source:` and `GOT source:` lines it prints: WANT must come from `terraform console`, and GOT
+from `docker image` with your `$PINNED`. A verdict that says `TEST SEAM` is never safe to apply on.
+
+- **exit 0**, with both source lines as above — coherent, safe to apply.
 - **non-zero** — DO NOT APPLY. The host would abort at `stage=verify` and boot dark. Pin an older
   digest whose baked scripts match, or wait for the image rebuild that matches this commit
   (`web-platform-release.yml` rebuilds on every merge to `main`).

@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import matter from "gray-matter";
+import { parseFrontMatterSafe } from "./front-matter-guard";
 import { isPathInWorkspace } from "./sandbox";
 import {
   KB_MAX_FILE_SIZE,
@@ -114,9 +114,8 @@ export function parseFrontmatter(raw: string): {
   content: string;
 } {
   try {
-    // engines: {} disables custom YAML engines, preventing code injection
-    // via gray-matter's historical JS-in-frontmatter feature (CVE in <4.0.3).
-    const parsed = matter(raw, { engines: {} });
+    // Never evaluates front matter as code: see front-matter-guard.ts (a tagged opener or a js engine throws).
+    const parsed = parseFrontMatterSafe(raw);
     return {
       frontmatter:
         parsed.data && Object.keys(parsed.data).length > 0
@@ -385,6 +384,7 @@ export async function statKnownPaths(
 export async function searchKb(
   kbRoot: string,
   query: string,
+  options?: { skipContentFor?: (relativePath: string) => boolean },
 ): Promise<{ results: SearchResult[]; total: number }> {
   if (!query) {
     throw new KbValidationError("Search query is required");
@@ -405,7 +405,7 @@ export async function searchKb(
     files.map(async (file): Promise<SearchResult | null> => {
       // Content search runs first on text-native types. Binaries (pdf/docx/images)
       // get filename-only matches until a real text-extraction pipeline lands.
-      if (CONTENT_SEARCHABLE.has(file.ext)) {
+      if (CONTENT_SEARCHABLE.has(file.ext) && !options?.skipContentFor?.(file.relativePath)) {
         const contentResult = await searchContent(
           path.join(kbRoot, file.relativePath),
           file.relativePath,

@@ -28,6 +28,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "./host-git";
 import { rm } from "node:fs/promises";
 
 import { reportSilentFallback } from "./observability";
@@ -62,13 +63,13 @@ type PlumbingResult = { ok: boolean; stdout: string; stderr: string };
  * Private git-plumbing exec wrapper. The plumbing verbs
  * (`write-tree`/`commit-tree`/`update-ref`/`read-tree`/`checkout-index`/
  * `for-each-ref`) are greenfield in server code — they are NOT in
- * `session-sync.ts ALLOWED_GIT_SUBCOMMANDS`, and `runConnectedRepoGit` is
- * private to that module, so this is a deliberate sibling modeled on
+ * `connected-repo-git.ts ALLOWED_GIT_SUBCOMMANDS`, and `runConnectedRepoGit`'s
+ * guard refuses them, so this is a deliberate sibling modeled on
  * `_cron-safe-commit.ts runGit`: async `promisify(execFile)`, no-throw
  * `{ ok, stdout, stderr }` return, host-config isolation.
  *
- * Identity is supplied via env (config is nulled) so `commit-tree` works in the
- * isolated environment without depending on the clone's user.name/email.
+ * Identity is supplied via env (`GIT_AUTHOR_*` / `GIT_COMMITTER_*`) so `commit-tree` works without depending on the
+ * clone's user.name/email; the global config is the image identity file, not a nulled one.
  */
 async function runPlumbingGit(
   cwd: string,
@@ -82,19 +83,23 @@ async function runPlumbingGit(
   const { execFile } = await import("node:child_process");
   const execFileP = promisify(execFile);
   try {
-    const { stdout, stderr } = await execFileP("git", args, {
+    // #9600: this runs on EVERY session abort, in a workspace an agent has used, OUTSIDE the sandbox. It goes through
+    // the shared host-git invocation (hardening arguments + a SCRUBBED environment). NOT covered: `filter.*` drivers,
+    // `.git/info/attributes` and a tracked `.gitattributes` (ADR-050 amendment, residuals).
+    const h = hostGitInvocation(args, {
       cwd,
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_SYSTEM: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
+      allowProtocol: ALLOW_PROTOCOL_NONE,
+      extraEnv: {
         GIT_AUTHOR_NAME: "Soleur Checkpoint",
         GIT_AUTHOR_EMAIL: "checkpoint@soleur.local",
         GIT_COMMITTER_NAME: "Soleur Checkpoint",
         GIT_COMMITTER_EMAIL: "checkpoint@soleur.local",
         ...extraEnv,
       },
+    });
+    const { stdout, stderr } = await execFileP("git", h.args, {
+      cwd,
+      env: h.env,
       maxBuffer: 32 * 1024 * 1024,
     });
     return { ok: true, stdout, stderr };
@@ -317,9 +322,10 @@ export type RestoreResult = {
  *   - working tree CLEAN (`git status --porcelain` empty), AND
  *   - the checkpoint's parent still equals current HEAD (HEAD-parity) — the
  *     clean-tree check alone is NOT sufficient: the workspace clone's HEAD can
- *     advance between checkpoint and resume (`git pull --autostash` runs on every
- *     `startAgentSession` via `gitWithInstallationAuth` in `session-sync.ts`, and
- *     `workspace-sync.ts` does `pull --ff-only` / `reset --hard`). A clean tree at
+ *     advance between checkpoint and resume (the session-start `syncPull` in
+ *     `session-sync.ts` merges GitHub's default branch on the hardened arm, #12718,
+ *     and `workspace-sync.ts` does `pull --ff-only`, a held-commits merge or a
+ *     `reset --keep`; TX5-b pins the refusal after a pull merge). A clean tree at
  *     HEAD=B does not make a HEAD=A-based snapshot safe to materialize — the
  *     full-tree write would revert every file changed between A and B, AND
  *   - no sibling slot active — a concurrent sibling conversation on the SAME
@@ -474,8 +480,10 @@ export async function restoreInflightCheckpoint(
 
 // Erasure cascade (Art. 17): checkpoint refs live ON the workspace clone, so
 // account deletion's `deleteWorkspace(userId)` (server/account-delete.ts) — which
-// removes the whole clone directory — reaps them with zero extra code for the
-// solo case (`userId === workspaces.id`). Per-conversation cleanup is
+// removes the whole clone directory under EVERY tenant root (`WORKSPACES_ROOT/<id>`
+// and `WORKTREE_ROOT/<id>`, #8211), so the live clone is covered with the git-data
+// split on — reaps them with zero extra code for the solo case
+// (`userId === workspaces.id`). Per-conversation cleanup is
 // consume-on-restore (the `update-ref -d` after a successful restore above). A
 // dedicated ref-prune for orphaned refs (a `disconnected` conversation never
 // resumed AND never deleted) is DEFERRED behind a ref-count gauge — refs

@@ -1,133 +1,143 @@
-# CF Tunnel SSH bridge — setup steps for a GitHub runner to SSH into the prod
-# Hetzner host whose firewall :22 ingress is restricted to var.admin_ips (the
-# runner's egress IP is NOT in that allowlist and cannot be — 5000+ rotating
-# IPs). Bridges SSH through the existing Cloudflare Tunnel (#4177/#4181/#4830):
-# install cloudflared, open a `cloudflared access tcp` localhost forward, pull
-# the CF Access ci_ssh service-token + decode the CI SSH key, and add an
-# `iptables -t nat OUTPUT REDIRECT` rule rewriting SERVER_IP:22 → 127.0.0.1:2222.
-# The redirect is transparent to terraform's Go SSH client (which ignores
-# ~/.ssh/config / ProxyCommand — learning
-# 2026-05-20-terraform-go-ssh-client-ignores-ssh-config-multi-agent-catch.md).
+# CF Tunnel SSH bridge — setup steps for a GitHub runner to SSH into the prod hosts, whose firewall :22
+# ingress is restricted to var.admin_ips (the runner's egress IP is NOT in that allowlist and cannot be —
+# 5000+ rotating IPs). Bridges SSH through the existing Cloudflare Tunnel (#4177/#4181/#4830): install
+# cloudflared, open a `cloudflared access tcp` listener on 127.0.0.1:<jump port> (the JUMP LISTENER: the
+# `ssh.` ingress lands on the jump holder's sshd), pull the CF Access ci_ssh service token, decode the CI
+# SSH key, and write ONE pinned ssh_config through which every hop is dialled (J-a, #12867, ADR-327).
 #
-# Extracted verbatim from apply-deploy-pipeline-fix.yml (#4830 inline bridge,
-# lines 182-309) so both that workflow and apply-web-platform-infra.yml share
-# one mechanism (#4844). SETUP ONLY — see the teardown contract below.
+# ── THE JUMP (J-a) ─────────────────────────────────────────────────────────
+# `local.jump_holder` (apps/web-platform/infra/tunnel.tf, read here with scripts/lib/jump-holder.sh's
+# jump_holder_committed) names the host the `ssh.` ingress reaches: web-1 today. The generator next to
+# this file (write-ssh-config.sh, the bridge's ONLY ssh_config writer) emits `Host jump` for the holder
+# and one ProxyJump block per other target (web-1, web-2, git-data), each with its own pinned host key,
+# alias, algorithm and login. The holder's own target is an alias of `Host jump`: no self-hop (R1).
+#   * bash mode (`server-ip` set; it must be web-1's private address, the generator's web-1 row):
+#     WEB_HOST_SSH = `ssh -F <generated>`, and `${WEB_HOST_SSH} <web-1's address>` resolves to
+#     `Host jump` while web-1 holds the jump. No NAT rule is installed (T8).
+#   * Terraform mode (`server-ip` empty): Terraform's Go SSH client ignores ssh_config and ProxyCommand
+#     (learning 2026-05-20-terraform-go-ssh-client-ignores-ssh-config-multi-agent-catch.md) and verifies
+#     `host_key` itself, so the bridge opens ONE `ssh -N -L` forward through `jump` (one -L per non-holder
+#     web host: web-2 at 2232; with holder bastion also web-1 at 2231), checks each forward answers an
+#     SSH-2.0- banner, and kernel-redirects each web host's PUBLIC ip:22 on this runner (iptables -t nat
+#     OUTPUT): the holder's to the jump listener, every other host's to its forward. connection blocks are
+#     unchanged (`host = <public ip>`, `host_key = local.web_N_ssh_host_key`).
+# Before anything dials, a bounded up-check (6 attempts, 10 s apart, each logged as
+# `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`) requires the jump
+# to answer with the holder's PINNED key: scripts/lib/jump-dial.sh's jump_dial_check, the probe's function.
 #
 # ── THIS ACTION CAN FAIL ON A DEAD CREDENTIAL (#7095) ──────────────────────
-# Its final step asserts that Cloudflare Access still ADMITS the ci_ssh service
-# token, and fails with a named reason if not (`ci_ssh_access_denied`,
-# `ci_ssh_liveness_unverifiable`, `ci_ssh_liveness_unavailable`). Callers get
-# this for free and MUST NOT treat a bridge failure as skippable: the whole
-# point is to stop BEFORE a terraform destroy runs against a channel that
-# cannot carry the subsequent SSH. The `if: always()` teardown contract below
-# already covers this path — its `-n` guards handle a bridge that failed after
-# exporting SERVER_IP/CLOUDFLARED_PID.
+# Its final step asserts that Cloudflare Access still ADMITS the ci_ssh service token, and fails with a
+# named reason if not (`ci_ssh_access_denied`, `ci_ssh_liveness_unverifiable`, `ci_ssh_liveness_unavailable`).
+# Callers get this for free and MUST NOT treat a bridge failure as skippable: the whole point is to stop
+# BEFORE a terraform destroy runs against a channel that cannot carry the subsequent SSH. The jump up-check
+# fails earlier with its own names (`jump_hostkey_mismatch`, `jump_unreachable cause=cf_access_token_<verdict>`,
+# `jump_kex_closed cause=…`), and Terraform mode with `forward_down target=<t> port=<p>` or `auth_denied`.
 #
 # ── SHA-RECOMPUTE DISCIPLINE ───────────────────────────────────────────────
-# `cloudflared-sha256` MUST be computed against the REAL released binary at the
-# pinned `cloudflared-version` (curl the release asset, `sha256sum` it). NEVER
-# paste a checksum from documentation or AI output (2026-03-21 server-
-# provisioning learning, Session Error #4). Re-verify at /work time when bumping
-# the version.
+# `cloudflared-sha256` MUST be computed against the REAL released binary at the pinned
+# `cloudflared-version` (curl the release asset, `sha256sum` it). NEVER paste a checksum from
+# documentation or AI output (2026-03-21 server-provisioning learning, Session Error #4). Re-verify at
+# /work time when bumping the version.
 #
-# ── CALLER-SIDE TEARDOWN CONTRACT (load-bearing) ───────────────────────────
-# This composite action CANNOT register a post-job hook (no JS `post:` step), so
-# it does NOT tear itself down. Every caller MUST add an `if: always()` teardown
-# step AFTER its terraform apply that deletes the NAT rule and kills cloudflared,
-# guarded so a pre-bridge failure does not error the teardown:
+# ── CALLER-SIDE TEARDOWN CONTRACT (load-bearing, T9) ───────────────────────
+# This composite action CANNOT register a post-job hook (no JS `post:` step), so it does NOT tear itself
+# down. Every job that uses it MUST add an `if: always()` step after its last SSH use that runs the
+# bridge's own teardown.sh (next to this file):
 #
-#   - name: Tear down cloudflared SSH bridge
+#   - name: Tear down the SSH bridge
 #     if: always()
-#     shell: bash
-#     run: |
-#       set +e
-#       if [[ -n "${SERVER_IP:-}" ]]; then
-#         sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 \
-#           -j REDIRECT --to-ports 2222 2>/dev/null || true
-#       fi
-#       if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-#         kill "$CLOUDFLARED_PID" 2>/dev/null || true
-#       fi
-#       if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then
-#         shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true
-#       fi
-#       if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
+#     run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 #
-# The `-n` guards are mandatory: SERVER_IP / CLOUDFLARED_PID / CI_SSH_KEYFILE are
-# unset if the bridge failed before exporting them (SpecFlow 1a). A left-over
-# OUTPUT NAT rule, orphaned cloudflared, or on-disk CI keyfile would corrupt/leak
-# into a later job on a persistent runner (moot on GH-hosted ephemeral runners,
-# but the discipline is required). The `CI_SSH_KEYFILE` shred applies only to
-# `server-ip` (bash-ssh) callers; it is unset for terraform callers.
+# A step that scrubs its environment passes the five variables, PATH and HOME explicitly:
+#
+#   env -i PATH="$PATH" HOME="$HOME" BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}" \
+#     JUMP_FORWARD_PID="${JUMP_FORWARD_PID:-}" CLOUDFLARED_PID="${CLOUDFLARED_PID:-}" \
+#     CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}" BRIDGE_SSH_CONFIG="${BRIDGE_SSH_CONFIG:-}" \
+#     bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
+#
+# teardown.sh reads only BRIDGE_NAT_RULES, JUMP_FORWARD_PID, CLOUDFLARED_PID, CI_SSH_KEYFILE and
+# BRIDGE_SSH_CONFIG, each optional; it removes each recorded NAT rule (`iptables -C` then `-D`), kills the
+# forward and cloudflared (only when /proc/<pid>/comm says so), shreds the keyfile, the generated config
+# and its known_hosts / logs, tails /tmp/cloudflared.log, always exits 0 and is safe to run twice. The
+# bridge appends each value to $GITHUB_ENV as it creates the thing (a NAT rule BEFORE its `iptables -A`,
+# a PID on the line after `&`), so a bridge that failed half-way is still torn down. A left-over NAT rule,
+# forward, cloudflared or keyfile would corrupt or leak into a later job on a persistent runner (moot on
+# GH-hosted ephemeral runners, but the discipline is required).
 #
 # ── PREREQUISITES ──────────────────────────────────────────────────────────
-#  - `terraform init` must have run in `infra-dir` BEFORE this action ONLY when
-#    the `server-ip` input is EMPTY (the bridge then reads `terraform output -raw
-#    server_ip` from the R2 state). When `server-ip` is supplied, no terraform is
-#    needed — the caller passes the address directly.
-#  - The CF Access ci_ssh service token + DEPLOY_SSH_PRIVATE_KEY must be present
-#    in Doppler prd_terraform (apply-web-platform-infra.yml auto-syncs both
-#    post-apply). The pull/decode steps fail loud if either is missing/empty.
+#  - The caller checks the repository out BEFORE this action: the generator reads the committed pins,
+#    and the steps source scripts/lib/jump-holder.sh and scripts/lib/jump-dial.sh from $GITHUB_WORKSPACE.
+#  - Terraform mode only (`server-ip` empty): `terraform init` must have run in `infra-dir`, which must be
+#    apps/web-platform/infra (the root scripts/lib/doppler-read.sh's `tf` mode serves); the bridge reads
+#    the web hosts' public IPs with ONE `terraform console` expression (R3), never state JSON.
+#  - The CF Access ci_ssh service token + DEPLOY_SSH_PRIVATE_KEY must be present in Doppler prd_terraform
+#    (apply-web-platform-infra.yml auto-syncs both post-apply). The pull/decode steps fail loud if either
+#    is missing/empty.
 #
 # ── OUTPUTS (to $GITHUB_ENV, job-scoped, visible to the caller's later steps) ─
-#  Always: SERVER_IP, CLOUDFLARED_PID, TUNNEL_SERVICE_TOKEN_ID,
-#  TUNNEL_SERVICE_TOKEN_SECRET.
-#  When `server-ip` is EMPTY (terraform callers): TF_VAR_ci_ssh_private_key.
-#  When `server-ip` is SET (bash-ssh callers): CI_SSH_KEYFILE (chmod 600 temp key)
-#  + WEB_HOST_SSH (the ready `ssh -i <keyfile> … -l root` invocation the
-#  cutover/verify scripts consume via `${WEB_HOST_SSH}`). The key form is
-#  mutually exclusive per caller class — the key never lands on an unused surface.
-#  No GIT_DATA_SSH: that invocation was byte-identical to WEB_HOST_SSH and could never
-#  reach the git-data host, which is reached through web-1 with its own Terraform-minted
-#  root key (ADR-220). git-data-cutover.yml fetches that key and writes the ssh_config its
-#  GIT_DATA_SSH points at; the bridge never handles it. The export set is asserted by the
-#  bridge (BR) rows of git-data-cutover-access.test.sh.
+#  Always: TUNNEL_SERVICE_TOKEN_ID, TUNNEL_SERVICE_TOKEN_SECRET, CLOUDFLARED_PID, CI_SSH_KEYFILE (the 0600
+#  CI key), BRIDGE_SSH_CONFIG (the generated ssh_config).
+#  Bash mode (`server-ip` set): WEB_HOST_SSH = `ssh -F <BRIDGE_SSH_CONFIG>`; plus GIT_DATA_SSH = the same
+#  invocation when BOTH `git-data-key` and `git-data-pin` are given (R8: one generated file serves both).
+#  A `git-data-pin` alone (the probe) pins git-data with no key offered and exports no GIT_DATA_SSH.
+#  Terraform mode (`server-ip` empty): TF_VAR_ci_ssh_private_key, JUMP_FORWARD_PID, BRIDGE_NAT_RULES
+#  (space-separated `<public ipv4>:<local port>`). No SERVER_IP is exported any more: nothing reads it.
+#  The export sets are asserted by bridge-run-bodies.test.sh (rows B3, T5, G1).
 #
-# ── HOST-KEY PIN CONTRACT (#7226, ADR-237) ─────────────────────────────────
-# Bash-mode callers get a WEB_HOST_SSH that trusts EXACTLY ONE host key: web-1's committed
-# ECDSA-P256 pin (apps/web-platform/infra/web-1-ssh-host-key.pub, read from the caller's
-# checkout at $GITHUB_WORKSPACE, so every caller MUST check the repo out before this action).
-# write-known-hosts.sh (next to this file) validates the pin and writes
-# $RUNNER_TEMP/web-1.known_hosts as `web-1 <key>`, mode 0444; the invocation sets
-# `-F /dev/null` (no user or system ssh_config is read, so a runner image cannot add a
-# known-hosts command, a ProxyCommand or a second known-hosts file), StrictHostKeyChecking=yes,
-# HostKeyAlias=web-1, HostKeyAlgorithms=ecdsa-sha2-nistp256, UpdateHostKeys=no and
-# GlobalKnownHostsFile=/dev/null, so a changed or unknown web-1 key fails the connection
-# instead of being learned. The export set is unchanged:
-# {CI_SSH_KEYFILE, WEB_HOST_SSH}. Terraform callers are pinned by `host_key =
-# local.web_1_ssh_host_key` on every connection block (server.tf, ci-ssh-key.tf), whose HCL
-# regex() is this writer's twin. A host-key failure is NEVER fixed by re-enabling TOFU: it is a
-# re-capture PR (scripts/capture-web-1-host-key.sh) or breach triage — see ADR-237.
+# ── HOST-KEY PIN CONTRACT (#7226, ADR-237; J-a) ────────────────────────────
+# Every hop trusts EXACTLY ONE host key, its committed or published pin, through write-known-hosts.sh
+# (next to this file), one validated `<alias> <key>` line per alias in <BRIDGE_SSH_CONFIG>.known_hosts
+# (mode 0444): web-1 and web-2 from apps/web-platform/infra/web-{1,2}-ssh-host-key.pub (ECDSA-P256), the
+# bastion from apps/web-platform/infra/bastion-ssh-host-key.pub (ED25519, read ONLY when it is the
+# holder), git-data from the `git-data-pin` input (ED25519). Each block sets StrictHostKeyChecking yes,
+# its own HostKeyAlias and HostKeyAlgorithms, UserKnownHostsFile <that file>, GlobalKnownHostsFile
+# /dev/null, UpdateHostKeys no, KnownHostsCommand none and CheckHostIP no; the final `Host *` sets no
+# identity and leaves no unlisted host on ssh's defaults. The callers use `ssh -F <generated>` (no user or
+# system ssh_config is read). Terraform callers are pinned by `host_key = local.web_N_ssh_host_key` on
+# every connection block (server.tf, ci-ssh-key.tf), whose HCL regex() is the writer's twin. A host-key
+# failure is NEVER fixed by re-enabling TOFU: it is a re-capture PR (scripts/capture-web-{1,2}-host-key.sh,
+# scripts/capture-bastion-host-key.sh) or breach triage — see ADR-237 and ADR-327.
 #
-# Composite actions cannot read the `secrets` context — every secret is an
-# explicit input referenced ONLY inside `env:` mappings (never a `run:` body or
-# step `name:`), because action inputs are NOT auto-masked the way repository
-# secrets are (AC8). The key/token values are add-masked per-line at decode time.
+# Composite actions cannot read the `secrets` context — every secret is an explicit input referenced ONLY
+# inside `env:` mappings (never a `run:` body or step `name:`), because action inputs are NOT auto-masked
+# the way repository secrets are (AC8). The key/token values are add-masked per-line at decode time. No
+# run body carries a `${{ }}` expression (bridge-run-bodies.test.sh executes them).
 
 name: 'CF Tunnel SSH bridge'
-description: 'Bring up a cloudflared SSH bridge + iptables NAT redirect so a GH runner can SSH to the prod host over the Cloudflare Tunnel. Setup only; caller must add an if:always() teardown.'
+description: 'Bring up a cloudflared jump listener, one pinned ssh_config for every hop, and (Terraform mode) the forwards + NAT redirects, so a GH runner can SSH to the prod hosts over the Cloudflare Tunnel. Setup only; the caller runs teardown.sh in an if:always() step.'
 
 inputs:
   doppler-token:
     description: 'Doppler service token (prd_terraform, read-only). Caller forwards the DOPPLER_TOKEN repo secret.'
     required: true
   infra-dir:
-    description: 'Path to the terraform root; `terraform output -raw server_ip` is read from it ONLY when `server-ip` is empty. e.g. apps/web-platform/infra.'
+    description: 'The terraform root, apps/web-platform/infra (Terraform mode reads the web hosts'' public IPs from it with one terraform console expression; unused in bash mode).'
     required: true
   cloudflared-version:
-    description: 'cloudflared release version to install (e.g. 2026.5.0).'
+    description: 'cloudflared release version to install (e.g. 2026.10.4).'
     required: true
   cloudflared-sha256:
     description: 'SHA-256 of the cloudflared-linux-amd64 binary at cloudflared-version (recompute against the real binary — see header).'
     required: true
   server-ip:
     description: >-
-      Optional. The address the redirect scopes to AND (for bash-ssh callers) the
-      keyfile+WEB_HOST_SSH export is enabled by. When set, the bridge
-      skips `terraform output -raw server_ip` (no terraform needed) and writes the
-      CI key to a temp file + exports the ready ssh invocation the cutover scripts
-      consume. When empty (default), behavior is byte-identical to the pre-input
-      terraform path (apply-web-platform-infra.yml relies on this).
+      Optional; the mode switch. Empty (default): Terraform mode (forwards + NAT for Terraform's Go SSH
+      client, TF_VAR_ci_ssh_private_key). Set: bash mode, and it MUST be web-1's private address (the
+      callers' WEB_HOST, which resolves to `Host jump` while web-1 holds the jump); the
+      bridge exports WEB_HOST_SSH = `ssh -F <generated>` and installs no NAT. Any other value is refused.
+    required: false
+    default: ''
+  git-data-key:
+    description: >-
+      Optional path to the git-data root key file (git-data-cutover.yml's "Fetch git-data root key"
+      writes it before the bridge). Requires git-data-pin. With both, the generated config gains a
+      pinned `Host git-data` block using this key and the bridge exports GIT_DATA_SSH (R8).
+    required: false
+    default: ''
+  git-data-pin:
+    description: >-
+      Optional path to a file holding git-data's published ED25519 host key (GIT_DATA_SSH_HOST_KEY). Alone
+      (the probe), git-data is pinned and offered no key (PreferredAuthentications none).
     required: false
     default: ''
 
@@ -141,7 +151,9 @@ runs:
         CLOUDFLARED_SHA256: ${{ inputs.cloudflared-sha256 }}
       run: |
         set -euo pipefail
-        curl -fsSL -o /tmp/cloudflared \
+        # --max-time 45, one attempt, no retries: the download is the one network term of the bridge's
+        # healthy worst case that had no bound (apply-web-platform-infra-job-rationale.md, 2026-12-09 addendum).
+        curl -fsSL --max-time 45 -o /tmp/cloudflared \
           "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
         echo "${CLOUDFLARED_SHA256}  /tmp/cloudflared" | sha256sum -c -
         sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
@@ -179,25 +191,35 @@ runs:
         printf 'TUNNEL_SERVICE_TOKEN_ID=%s\n' "$TOKEN_ID" >> "$GITHUB_ENV"
         printf 'TUNNEL_SERVICE_TOKEN_SECRET=%s\n' "$TOKEN_SECRET" >> "$GITHUB_ENV"
 
-    - name: Decode CI SSH private key (TF_VAR + optional keyfile/WEB_HOST_SSH export)
+    - name: Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)
       shell: bash
       env:
         DOPPLER_TOKEN: ${{ inputs.doppler-token }}
         DOPPLER_PROJECT: soleur
         DOPPLER_CONFIG: prd_terraform
         SERVER_IP_INPUT: ${{ inputs.server-ip }}
-        # The pin writer ships with this action; passed through env so the run body carries no
-        # ${{ }} expression and can be extracted and executed by tests.
+        # The generator ships with this action; passed through env so the run body carries no ${{ }}
+        # expression and can be extracted and executed by bridge-run-bodies.test.sh.
         ACTION_PATH: ${{ github.action_path }}
-      # The bridge connection authenticates with var.ci_ssh_private_key
-      # (agent = false in CI). The secret name (DEPLOY_SSH_PRIVATE_KEY) does NOT
-      # map to the var name (ci_ssh_private_key) via --name-transformer tf-var,
-      # so it is set here explicitly. The key is multiline (OpenSSH format) →
-      # GITHUB_ENV heredoc-delimiter form; each line add-masked. NEVER on the command line
-      # (AC6). terraform marks the var sensitive = true so it is never echoed in
-      # plan/apply output.
+      # Both modes write the key to a 0600 keyfile (the generated ssh_config's IdentityFile) and record
+      # CI_SSH_KEYFILE BEFORE writing key bytes, so teardown.sh can shred it even if the write is
+      # interrupted. Terraform mode also exports TF_VAR_ci_ssh_private_key (heredoc form, each line
+      # add-masked; never on a command line, AC6) for the Go SSH client's connection blocks. The secret
+      # name (DEPLOY_SSH_PRIVATE_KEY) does not map to ci_ssh_private_key via --name-transformer tf-var, so
+      # it is set here explicitly.
       run: |
         set -euo pipefail
+        path_re='^/[A-Za-z0-9/_.-]+$'
+        # bash mode: server-ip names the callers' WEB_HOST and must be web-1's private address, read from
+        # the generator's own target table (its one literal site); anything else is refused before any
+        # key lands (it would resolve to a host the callers never meant).
+        if [[ -n "${SERVER_IP_INPUT:-}" ]]; then
+          want="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets | awk -v t=web-1 '$1 == t { print $2 }')"
+          if [[ -z "$want" || "$SERVER_IP_INPUT" != "$want" ]]; then
+            echo "::error::server_ip_refused — server-ip must be empty (Terraform mode) or web-1's private address (bash mode: the callers' WEB_HOST, Host jump while web-1 holds the jump). Refusing before any key is written."
+            exit 1
+          fi
+        fi
         KEY=$(doppler secrets get DEPLOY_SSH_PRIVATE_KEY --plain)
         if [[ -z "$KEY" ]]; then
           echo "::error::DEPLOY_SSH_PRIVATE_KEY missing or empty in Doppler prd_terraform (produced by ci-ssh-key.tf on the operator-local full apply)."
@@ -206,35 +228,16 @@ runs:
         while IFS= read -r line; do
           [[ -n "$line" ]] && printf '::add-mask::%s\n' "$line"
         done <<< "$KEY"
-        # The two caller classes are mutually exclusive and each gets ONLY the key
-        # form it uses — the key never lands on a surface its caller does not need:
-        if [[ -n "${SERVER_IP_INPUT:-}" ]]; then
-          # bash-ssh callers (LUKS cutover/verify pipe a script over
-          # `${WEB_HOST_SSH} "$HOST"`): write the key to a chmod 600 temp keyfile
-          # and export the ready ssh invocation. NO TF_VAR — these callers run no
-          # terraform, so the key stays OFF $GITHUB_ENV (only the keyfile holds
-          # it, and the caller's if:always() teardown shreds that).
-          KEYFILE=$(mktemp)
-          chmod 600 "$KEYFILE"
-          # Export the path BEFORE writing key bytes so the caller's if:always()
-          # teardown can shred the file even if the write below is interrupted.
-          echo "CI_SSH_KEYFILE=$KEYFILE" >> "$GITHUB_ENV"
-          printf '%s\n' "$KEY" > "$KEYFILE"
-          # HOST-KEY PIN (#7226, ADR-237): web-1's committed ECDSA-P256 pin becomes the ONLY
-          # trusted key. The writer validates the pin's shape and refuses (exit 1, nothing
-          # written) on anything but exactly one well-formed key line, which fails this step.
-          # This path is the bridge's own; clear a left-over copy so a persistent runner cannot
-          # trip the writer's duplicate-alias refusal.
-          KH="$RUNNER_TEMP/web-1.known_hosts"
-          rm -f "$KH"
-          bash "$ACTION_PATH/write-known-hosts.sh" web-1 \
-            "$GITHUB_WORKSPACE/apps/web-platform/infra/web-1-ssh-host-key.pub" "$KH"
-          SSH_INVOCATION="ssh -F /dev/null -i $KEYFILE -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o HostKeyAlias=web-1 -o HostKeyAlgorithms=ecdsa-sha2-nistp256 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -l root"
-          printf 'WEB_HOST_SSH=%s\n' "$SSH_INVOCATION" >> "$GITHUB_ENV"
-        else
-          # terraform callers (apply-web-platform-infra.yml): the Go SSH client
-          # authenticates with var.ci_ssh_private_key. Byte-identical to the
-          # pre-server-ip behavior (this heredoc was previously unconditional).
+        KEYFILE=$(mktemp "$RUNNER_TEMP/ci-ssh-key.XXXXXXXX")
+        if ! [[ "$KEYFILE" =~ $path_re ]]; then
+          rm -f "$KEYFILE"
+          echo "::error::the CI keyfile path is not path-safe (^/[A-Za-z0-9/_.-]+\$); RUNNER_TEMP holds an unexpected character."
+          exit 1
+        fi
+        chmod 600 "$KEYFILE"
+        printf 'CI_SSH_KEYFILE=%s\n' "$KEYFILE" >> "$GITHUB_ENV"
+        printf '%s\n' "$KEY" > "$KEYFILE"
+        if [[ -z "${SERVER_IP_INPUT:-}" ]]; then
           {
             echo "TF_VAR_ci_ssh_private_key<<__SOLEUR_CI_SSH_KEY_EOF__"
             printf '%s\n' "$KEY"
@@ -242,78 +245,331 @@ runs:
           } >> "$GITHUB_ENV"
         fi
 
-    - name: Start cloudflared SSH bridge + iptables NAT redirect
+    - name: Resolve the jump holder and web-host addresses
+      id: resolve
       shell: bash
-      working-directory: ${{ inputs.infra-dir }}
       env:
         DOPPLER_TOKEN: ${{ inputs.doppler-token }}
         DOPPLER_PROJECT: soleur
         DOPPLER_CONFIG: prd_terraform
         SERVER_IP_INPUT: ${{ inputs.server-ip }}
+        INFRA_DIR_INPUT: ${{ inputs.infra-dir }}
+        ACTION_PATH: ${{ github.action_path }}
+      # The holder is the committed `local.jump_holder` line of tunnel.tf (scripts/lib/jump-holder.sh; a local has
+      # no TF_VAR_ channel, so the committed line is the value Terraform uses). Terraform mode also reads every web host's public
+      # IPv4 with ONE `terraform console` expression under the prd_terraform tf-var wrapper (R3,
+      # scripts/lib/doppler-read.sh tf): never state JSON, never `terraform output`. Piped console prints
+      # only the last result (#13149), so it is one expression. Its stderr is not printed and its answer
+      # is never echoed; the keys must equal the generator's web targets and each value must be an IPv4
+      # address, and the answer must be exactly the encoding rebuilt from those values.
       run: |
         set -euo pipefail
-        # APP_DOMAIN_BASE is NOT in the prd_terraform config — fall back to the
-        # canonical default exactly like the verify steps in the caller (do NOT
-        # use the bare form: it exits non-zero under `set -e` and kills the step
-        # before cloudflared starts; #4829 post-merge hotfix #4840).
-        APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
-        # When server-ip is supplied (bash-ssh callers: the LUKS cutover/verify
-        # workflows), scope the NAT redirect to it directly — no terraform needed.
-        # When empty (terraform callers: apply-web-platform-infra.yml), read the
-        # public IP from state exactly as before. The empty-check + export below
-        # are COMMON to both paths (teardown needs SERVER_IP either way).
-        SERVER_IP="${SERVER_IP_INPUT:-}"
-        if [[ -z "$SERVER_IP" ]]; then
-          SERVER_IP=$(terraform output -raw server_ip)
-        fi
-        if [[ -z "$SERVER_IP" ]]; then
-          echo "::error::server-ip input empty AND terraform output server_ip empty — cannot scope the NAT redirect to the prod host."
+        # shellcheck source=/dev/null
+        source "$GITHUB_WORKSPACE/scripts/lib/jump-holder.sh"
+        # The reader's own refusal line (`jump_holder_committed: refused (<reason>)`) goes to the log: no secret in it.
+        holder="$(jump_holder_committed "$GITHUB_WORKSPACE")" || holder=""
+        if ! [[ "$holder" =~ ^(bastion|web-[0-9]+)$ ]]; then
+          echo "::error::jump_holder_unreadable — the committed local.jump_holder line (apps/web-platform/infra/tunnel.tf) could not be read (the reader's reason is the line above); refusing to guess which host the ssh. ingress reaches."
           exit 1
         fi
-        printf '::add-mask::%s\n' "$SERVER_IP"
-        printf 'SERVER_IP=%s\n' "$SERVER_IP" >> "$GITHUB_ENV"
+        printf 'holder=%s\n' "$holder" >> "$GITHUB_OUTPUT"
+        echo "jump holder: ${holder}"
+        if [[ -n "${SERVER_IP_INPUT:-}" ]]; then
+          exit 0
+        fi
+        if [[ "${INFRA_DIR_INPUT%/}" != apps/web-platform/infra ]]; then
+          echo "::error::infra_dir_unsupported — Terraform mode reads the web hosts' public IPs through scripts/lib/doppler-read.sh tf, which serves apps/web-platform/infra only."
+          exit 1
+        fi
+        targets="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets | awk '{ print $1 }' | sort | paste -sd' ' -)"
+        rc=0
+        raw="$(bash "$GITHUB_WORKSPACE/scripts/lib/doppler-read.sh" tf console -input=false <<<'jsonencode({for k, s in hcloud_server.web : k => s.ipv4_address})' 2>/dev/null)" || rc=$?
+        pairs="$(jq -r 'fromjson | to_entries[] | "\(.key)=\(.value)"' <<<"$raw" 2>/dev/null)" || pairs=""
+        rebuilt="$(jq -c 'fromjson | tojson' <<<"$raw" 2>/dev/null)" || rebuilt=""
+        keys="$(awk -F= '{ print $1 }' <<<"$pairs" | sort | paste -sd' ' -)"
+        ok=1
+        [[ "$rc" -eq 0 && -n "$pairs" && "$keys" == "$targets" && "$rebuilt" == "$raw" ]] || ok=0
+        public=""
+        while IFS='=' read -r k v; do
+          [[ -n "$k" ]] || continue
+          if [[ "$v" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] \
+             && (( BASH_REMATCH[1] <= 255 && BASH_REMATCH[2] <= 255 && BASH_REMATCH[3] <= 255 && BASH_REMATCH[4] <= 255 )); then
+            printf '::add-mask::%s\n' "$v"
+            public="${public:+$public }$k=$v"
+          else
+            ok=0
+          fi
+        done <<<"$pairs"
+        if [[ "$ok" != 1 ]]; then
+          echo "::error::web_host_addresses_unresolved — the console read of {for k, s in hcloud_server.web : k => s.ipv4_address} did not return exactly the web targets [${targets}] with an IPv4 address each (console rc=${rc}; ${#raw} bytes; the answer is not printed). Refusing to scope a NAT redirect to an unknown address."
+          exit 1
+        fi
+        printf 'public_ips=%s\n' "$public" >> "$GITHUB_OUTPUT"
 
-        # Start cloudflared in the background; it forwards 127.0.0.1:2222 over
-        # the tunnel to the host's localhost:22 (sshd) via the ssh.${app_domain_base}
-        # ingress rule. Service-token auth at the CF Access edge uses
-        # TUNNEL_SERVICE_TOKEN_ID/_SECRET env. `--loglevel warn` bounds steady-state
-        # log volume; flap/handshake failures still surface (teardown step dumps the log).
+    - name: Start cloudflared on the jump listener
+      shell: bash
+      env:
+        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
+        DOPPLER_PROJECT: soleur
+        DOPPLER_CONFIG: prd_terraform
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        # APP_DOMAIN_BASE is NOT in the prd_terraform config — fall back to the canonical default (do NOT
+        # use the bare form: it exits non-zero under `set -e` and kills the step before cloudflared starts;
+        # #4829 post-merge hotfix #4840).
+        APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+        JUMP_PORT="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-jump-port)"
+        # cloudflared forwards 127.0.0.1:<jump port> over the tunnel to the jump holder's sshd via the
+        # ssh.${app_domain_base} ingress. Service-token auth at the CF Access edge uses
+        # TUNNEL_SERVICE_TOKEN_ID/_SECRET env. `--loglevel warn` bounds steady-state log volume;
+        # teardown.sh tails the log.
+        # (#13770, CTO ruling T3) `cloudflared access tcp` does NOT accept `--post-quantum` on
+        # 2026.10.4 (Go 1.27.3) and already negotiates X25519MLKEM768 by default under Go crypto/tls
+        # (tlsmlkem=1); scrub ambient Go/TLS vars so nothing downgrades KEX or leaks keys.
+        unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM
         cloudflared access tcp \
           --loglevel warn \
           --hostname "ssh.${APP_DOMAIN_BASE}" \
-          --url 127.0.0.1:2222 \
+          --url "127.0.0.1:${JUMP_PORT}" \
           > /tmp/cloudflared.log 2>&1 &
         CF_PID=$!
         printf 'CLOUDFLARED_PID=%s\n' "$CF_PID" >> "$GITHUB_ENV"
         disown "$CF_PID"
-
-        # Wait up to 15s for the local TCP listener to come up.
+        # Wait up to 15 s for the local TCP listener (a listener opens whether or not the edge admits the
+        # token: the up-check and the liveness gate below prove the channel).
+        up=0
         for _ in $(seq 1 15); do
-          if nc -z 127.0.0.1 2222 2>/dev/null; then
-            break
-          fi
+          if (exec 3<>"/dev/tcp/127.0.0.1/${JUMP_PORT}") 2>/dev/null; then up=1; break; fi
           sleep 1
         done
-        if ! nc -z 127.0.0.1 2222 2>/dev/null; then
-          echo "::error::cloudflared TCP forward did not open on 127.0.0.1:2222 within 15s (CF Access ci_ssh token may be expired/missing)."
+        if [[ "$up" != 1 ]]; then
+          echo "::error::cloudflared did not open the jump listener on 127.0.0.1:${JUMP_PORT} within 15s (CF Access ci_ssh token may be expired/missing)."
           cat /tmp/cloudflared.log >&2 || true
           exit 1
         fi
 
-        # iptables NAT redirect: terraform's provisioner "file"/"remote-exec"
-        # blocks use the Go SSH client (golang.org/x/crypto/ssh) directly, which
-        # does NOT consult ~/.ssh/config or ProxyCommand (only the system ssh
-        # binary does — learning 2026-05-20-terraform-go-ssh-client-ignores-ssh-config-multi-agent-catch.md).
-        # Kernel-redirect outbound SERVER_IP:22 → 127.0.0.1:2222 on this runner
-        # (transparent to the Go client), with no server.tf connection.host change.
-        # Scoped to -d "$SERVER_IP" so ONLY traffic to the prod host is hijacked,
-        # never all outbound :22 on the runner. OUTPUT chain → only this runner's egress.
-        if ! sudo iptables -t nat -A OUTPUT \
-          -d "$SERVER_IP" -p tcp --dport 22 \
-          -j REDIRECT --to-ports 2222; then
-          echo "::error::iptables NAT redirect SERVER_IP:22 → 127.0.0.1:2222 failed — terraform's Go SSH client cannot reach the host via the tunnel."
+    - name: Generate the jump ssh_config
+      shell: bash
+      env:
+        HOLDER: ${{ steps.resolve.outputs.holder }}
+        GIT_DATA_KEY_INPUT: ${{ inputs.git-data-key }}
+        GIT_DATA_PIN_INPUT: ${{ inputs.git-data-pin }}
+        ACTION_PATH: ${{ github.action_path }}
+      # The generator is the bridge's ONLY ssh_config writer (R8): one file serves the up-check, the
+      # forwards, WEB_HOST_SSH and GIT_DATA_SSH, so the gate and the callers dial the same argv.
+      # BRIDGE_SSH_CONFIG is recorded BEFORE the write, so teardown.sh shreds a partial result too.
+      run: |
+        set -euo pipefail
+        path_re='^/[A-Za-z0-9/_.-]+$'
+        CFG="$RUNNER_TEMP/jump-ssh-config"
+        if ! [[ "$CFG" =~ $path_re ]]; then
+          echo "::error::the generated ssh_config path is not path-safe (^/[A-Za-z0-9/_.-]+\$)."
           exit 1
         fi
+        printf 'BRIDGE_SSH_CONFIG=%s\n' "$CFG" >> "$GITHUB_ENV"
+        if [[ -n "${GIT_DATA_KEY_INPUT:-}" && -z "${GIT_DATA_PIN_INPUT:-}" ]]; then
+          echo "::error::git_data_pin_absent — git-data-key was given without git-data-pin; git-data is never dialled unpinned."
+          exit 1
+        fi
+        args=(--holder "$HOLDER" --ci-key "$CI_SSH_KEYFILE" --out "$CFG")
+        if [[ -n "${GIT_DATA_PIN_INPUT:-}" ]]; then args+=(--git-data-pin "$GIT_DATA_PIN_INPUT"); fi
+        if [[ -n "${GIT_DATA_KEY_INPUT:-}" ]]; then args+=(--git-data-key "$GIT_DATA_KEY_INPUT"); fi
+        bash "$ACTION_PATH/write-ssh-config.sh" "${args[@]}"
+
+    - name: Jump up-check (bounded retry)
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
+        DOPPLER_PROJECT: soleur
+        DOPPLER_CONFIG: prd_terraform
+        HOLDER: ${{ steps.resolve.outputs.holder }}
+      # A no-auth host-key check against `jump` (R, R1, R7): the jump must answer with the HOLDER'S PINNED
+      # key and refuse a login offered no key. jump_dial_check is the same function the probe uses
+      # (scripts/lib/jump-dial.sh). Up to 6 attempts, 10 s apart, every one logged with its reason and the
+      # last stderr line reduced to a safe character set AFTER a fixed prefix (remote text cannot start a
+      # `::` workflow command); the raw -v output stays in a 0600 file teardown.sh shreds. On the final
+      # failure the liveness detector runs once so a dead CF Access token is named as the cause.
+      run: |
+        set -euo pipefail
+        # shellcheck source=/dev/null
+        source "$GITHUB_WORKSPACE/scripts/lib/jump-dial.sh"
+        max=6
+        n=0
+        verdict=unreachable
+        while (( n < max )); do
+          n=$((n + 1))
+          if jump_dial_check jump; then verdict=ok; else verdict="$JUMP_DIAL_VERDICT"; fi
+          echo "jump_up attempt=${n} reason=${verdict} holder=${HOLDER} jump_up_stderr=${JUMP_DIAL_STDERR}"
+          if [[ "$verdict" == ok ]]; then break; fi
+          if (( n < max )); then sleep 10; fi
+        done
+        if [[ "$verdict" == ok ]]; then
+          exit 0
+        fi
+        if [[ "$verdict" == hostkey_mismatch ]]; then
+          echo "::error::jump_hostkey_mismatch — ssh. lands on a host other than ${HOLDER}: the jump answered with a key that is not the committed ${HOLDER} pin, ${n} attempts. Never re-enable TOFU: re-capture or breach triage (ADR-237, ADR-327)."
+          exit 1
+        fi
+        cause=unavailable
+        crc=0
+        bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/jump-cause.json" >/dev/null 2>&1 || crc=$?
+        read -r live dead unver < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["live"]), int(d["dead"]), int(d["unverifiable"]))' \
+          "$RUNNER_TEMP/jump-cause.json" 2>/dev/null || echo "-1 -1 -1")
+        if [[ "$dead" -gt 0 ]]; then cause=dead
+        elif [[ "$unver" -gt 0 ]]; then cause=unverifiable
+        elif [[ "$live" -gt 0 && "$dead" == 0 && "$unver" == 0 ]]; then cause=live
+        fi
+        if [[ "$verdict" == kex_closed ]]; then
+          echo "::error::jump_kex_closed cause=cf_access_token_${cause} — the jump listener accepted and closed before a host key, ${n} attempts (detector rc=${crc})."
+        else
+          echo "::error::jump_unreachable cause=cf_access_token_${cause} — the jump never answered, ${n} attempts (detector rc=${crc})."
+        fi
+        # A dead token stops the bridge HERE, before the liveness gate, so the gate's own annotation never
+        # prints; emit it from here under the same name, because the runbooks key on it (review 2026-12-08, #11).
+        if [[ "$cause" == dead ]]; then
+          echo "::error::ci_ssh_access_denied — Cloudflare Access REJECTED the CI_SSH_ACCESS_TOKEN pair (${dead} dead), found by the jump up-check. Remedy: gh workflow run apply-web-platform-infra.yml -f apply_target=ci-ssh-token-replace -f confirm=REPLACE-CI-SSH-TOKEN -f reason=\"ci_ssh dead, see this run\" — then re-run this workflow. Runbook: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md"
+        fi
+        exit 1
+
+    - name: Open the forwards and NAT (Terraform mode) or export the ssh invocations (bash mode)
+      shell: bash
+      env:
+        HOLDER: ${{ steps.resolve.outputs.holder }}
+        PUBLIC_IPS: ${{ steps.resolve.outputs.public_ips }}
+        SERVER_IP_INPUT: ${{ inputs.server-ip }}
+        GIT_DATA_KEY_INPUT: ${{ inputs.git-data-key }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        CFG="$BRIDGE_SSH_CONFIG"
+        # bash mode: the callers dial through the generated config; ProxyJump through `jump` is the only
+        # route, so no NAT rule is installed (T8).
+        if [[ -n "${SERVER_IP_INPUT:-}" ]]; then
+          printf 'WEB_HOST_SSH=ssh -F %s\n' "$CFG" >> "$GITHUB_ENV"
+          if [[ -n "${GIT_DATA_KEY_INPUT:-}" ]]; then
+            printf 'GIT_DATA_SSH=ssh -F %s\n' "$CFG" >> "$GITHUB_ENV"
+          fi
+          echo "bridge ready (bash mode): holder=${HOLDER}, WEB_HOST_SSH=ssh -F <generated>, no NAT"
+          exit 0
+        fi
+        # Terraform mode. The Go SSH client ignores ssh_config, so each web host's PUBLIC ip:22 is
+        # redirected on this runner: the holder's to the jump listener, every other host's to a local
+        # forward through `jump`. One forward process carries every -L (no respawn: a dropped forward
+        # fails as forward_down, R5). ClearAllForwardings is never on `Host jump`, so the -L survive.
+        JUMP_PORT="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-jump-port)"
+        nat_re='^([0-9]{1,3}\.){3}[0-9]{1,3}:22[0-9]{2}$'
+        declare -A pub=()
+        for kv in $PUBLIC_IPS; do pub["${kv%%=*}"]="${kv#*=}"; done
+        largs=() fwds=() nat=()
+        while read -r t ip port; do
+          [[ -n "$t" ]] || continue
+          if [[ -z "${pub[$t]:-}" ]]; then
+            echo "::error::web_host_addresses_unresolved — no public address was resolved for ${t}."
+            exit 1
+          fi
+          if [[ "$t" == "$HOLDER" ]]; then
+            nat+=("${pub[$t]}:${JUMP_PORT}")
+          else
+            largs+=(-L "127.0.0.1:${port}:${ip}:22")
+            fwds+=("${t}:${port}")
+            nat+=("${pub[$t]}:${port}")
+          fi
+        done < <(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets)
+
+        if (( ${#largs[@]} > 0 )); then
+          ( umask 077; : > "$CFG.forward.log" )
+          rm -f "$CFG.forward.pid" "$CFG.forward.rc"
+          # The wrapper records the forward's own PID (teardown.sh kills only an `ssh` comm) and, when it
+          # exits, its exit status, which teardown.sh logs as forward_exit=<rc>.
+          (
+            ssh -F "$CFG" -N -o ExitOnForwardFailure=yes "${largs[@]}" jump </dev/null >/dev/null 2>>"$CFG.forward.log" &
+            echo "$!" > "$CFG.forward.pid"
+            frc=0
+            wait "$!" || frc=$?
+            echo "$frc" > "$CFG.forward.rc"
+          ) >/dev/null 2>&1 &
+          disown "$!"
+          fpid=""
+          for _ in $(seq 1 50); do
+            fpid="$(cat "$CFG.forward.pid" 2>/dev/null || true)"
+            [[ -n "$fpid" ]] && break
+            sleep 0.1
+          done
+          if ! [[ "$fpid" =~ ^[0-9]+$ ]]; then
+            echo "::error::forward_down target=jump — the forward process did not start."
+            exit 1
+          fi
+          printf 'JUMP_FORWARD_PID=%s\n' "$fpid" >> "$GITHUB_ENV"
+          # Per-forward check: the first line read from the forward must start SSH-2.0- within ~15 s.
+          for f in "${fwds[@]}"; do
+            t="${f%%:*}" port="${f##*:}"
+            line="" deadline=$((SECONDS + 15)) tries=0
+            while (( SECONDS < deadline && tries < 15 )); do
+              tries=$((tries + 1))
+              line="$(timeout 3 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0"; IFS= read -r l <&3; printf "%s" "$l"' "$port" 2>/dev/null)" || line=""
+              [[ "$line" == SSH-2.0-* ]] && break
+              if [[ -f "$CFG.forward.rc" ]]; then break; fi
+              sleep 1
+            done
+            if [[ "$line" != SSH-2.0-* ]]; then
+              # The forward's own last stderr lines, reduced to a safe character set after a fixed prefix (remote
+              # text cannot start a `::` workflow command); teardown.sh shreds the log (review 2026-12-08, #9).
+              tail -n 5 "$CFG.forward.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/forward_log: /' || true
+              if [[ -f "$CFG.forward.rc" ]] && grep -q 'Permission denied (' "$CFG.forward.log"; then
+                echo "::error::auth_denied target=jump — the forward's login to the jump holder (${HOLDER}) was refused (forward_exit=$(tr -cd '0-9' < "$CFG.forward.rc"))."
+              else
+                echo "::error::forward_down target=${t} port=${port} forward_exit=$(tr -cd '0-9' 2>/dev/null < "$CFG.forward.rc" || echo running) — no SSH-2.0- banner through the forward (its log tail is above)."
+              fi
+              exit 1
+            fi
+            echo "forward_up target=${t} port=${port}"
+          done
+        fi
+        # Authenticated login per forwarded target, BEFORE any NAT and so before terraform plan (review 2026-12-08,
+        # #7; restores #9151/#9534's end-to-end probe): a banner proves a listener, not that the CI key logs in
+        # with the target's pinned host key. The route is the generated config's ProxyJump through `jump`. A web holder
+        # is itself a Terraform target reached at `jump` with no forward, so it logs in first (fix round 2026-12-08);
+        # the bastion holder is never a Terraform target (soleur-jump has no shell). It runs outside the forwards branch so
+        # a web holder with no other web target still logs in (fix round 2).
+        logins=()
+        [[ "$HOLDER" == bastion ]] || logins+=(jump)
+        for f in "${fwds[@]}"; do logins+=("${f%%:*}"); done
+        ( umask 077; : > "$CFG.login.log" )
+        for t in "${logins[@]}"; do
+          lrc=0
+          timeout 30 ssh -F "$CFG" -o BatchMode=yes "$t" true </dev/null >/dev/null 2>"$CFG.login.log" || lrc=$?
+          if (( lrc != 0 )); then
+            tail -n 3 "$CFG.login.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/target_login_log: /' || true
+            if [[ "$t" == jump ]]; then route="jump (the holder ${HOLDER}, reached directly)"; else route="${t} (through jump)"; fi
+            if grep -qE 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No [A-Z0-9]+ host key is known for|no matching host key type found' "$CFG.login.log"; then
+              echo "::error::target_hostkey_mismatch target=${t} — ${route} answered with a key that is not its committed pin. Stop: breach triage, never a revert and never TOFU (runbooks/bastion-host.md, ADR-237, ADR-327). This apply has not run."
+            else
+              echo "::error::target_login_failed target=${t} rc=${lrc} — the CI key could not log in to ${route} (its log tail is above). This apply has not run."
+            fi
+            exit 1
+          fi
+          echo "target_login_ok target=${t}"
+        done
+
+        # NAT. Each rule is recorded in BRIDGE_NAT_RULES BEFORE its iptables -A, so a failure between the
+        # two still leaves teardown.sh a rule to remove (Guard 7 row 3).
+        rules=""
+        for rule in "${nat[@]}"; do
+          if ! [[ "$rule" =~ $nat_re ]]; then
+            echo "::error::nat_rule_invalid — a NAT rule did not match <ipv4>:22NN; refusing to write it to the job environment."
+            exit 1
+          fi
+          ip="${rule%:*}" port="${rule##*:}"
+          rules="${rules:+$rules }$rule"
+          printf 'BRIDGE_NAT_RULES=%s\n' "$rules" >> "$GITHUB_ENV"
+          if ! sudo iptables -t nat -A OUTPUT -d "$ip" -p tcp --dport 22 -j REDIRECT --to-ports "$port"; then
+            echo "::error::iptables NAT redirect to 127.0.0.1:${port} failed — terraform's Go SSH client cannot reach that host via the tunnel."
+            exit 1
+          fi
+        done
+        echo "bridge ready (Terraform mode): holder=${HOLDER}, ${#nat[@]} NAT rule(s), ${#fwds[@]} forward(s)"
 
     # ── LIVENESS GATE (#7095) — MUST REMAIN THE FINAL STEP ────────────────────
     # Everything above proves the bridge was BUILT. Nothing above proves Cloudflare

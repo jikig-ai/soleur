@@ -1,0 +1,213 @@
+/**
+ * #4672: the client-safe wire vocabularies (lib/approval-wire.ts) must equal the server's. This test imports the
+ * server modules (client code must not) and derives the expected sets from `APPROVAL_STATUSES` (service.ts) and
+ * `DECIDE_OUTCOMES` (decide.ts); the zod schemas must accept exactly those values and nothing else.
+ */
+import { describe, expect, test } from "vitest";
+import {
+  APPROVAL_WIRE_DECIDE_OUTCOMES,
+  APPROVAL_WIRE_STATUSES,
+  APPROVAL_WIRE_VEND_TOOL,
+  isApprovalDecideOutcomeWire,
+  isApprovalWireStatus,
+} from "@/lib/approval-wire";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { approvalRequestFrame } from "@/server/approval/card-frame";
+import { APPROVAL_STATUSES } from "@/server/approval/service";
+import { DECIDE_OUTCOMES } from "@/server/approval/decide";
+import { parseWSMessage } from "@/lib/ws-zod-schemas";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { renderApprovalView } from "@/server/approval/render";
+import { SAMPLES } from "./fixtures";
+
+const ID = "00000000-0000-4000-8000-000000000006";
+const sorted = (a: readonly string[]) => [...a].sort();
+
+describe("approval wire vocabularies equal the server's", () => {
+  test("statuses", () => {
+    expect(sorted(APPROVAL_WIRE_STATUSES)).toEqual(sorted(APPROVAL_STATUSES));
+  });
+
+  test("decide outcomes (8 values, including revoked, already_decided and stale)", () => {
+    expect(sorted(APPROVAL_WIRE_DECIDE_OUTCOMES)).toEqual(sorted(DECIDE_OUTCOMES));
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toHaveLength(8);
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("stale");
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("revoked");
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("already_decided");
+  });
+
+  test("the guards accept exactly the tuples", () => {
+    for (const v of APPROVAL_WIRE_STATUSES) expect(isApprovalWireStatus(v)).toBe(true);
+    for (const v of APPROVAL_WIRE_DECIDE_OUTCOMES) expect(isApprovalDecideOutcomeWire(v)).toBe(true);
+    for (const v of ["nope", "", null, undefined, 1, "Decided"]) {
+      expect(isApprovalWireStatus(v)).toBe(false);
+      expect(isApprovalDecideOutcomeWire(v)).toBe(false);
+    }
+  });
+
+  test("the approval_status zod schema accepts every server status and outcome and rejects others", () => {
+    const frame = (status: string, outcome?: string) => ({ type: "approval_status", approvalId: ID, conversationId: "c", status, ...(outcome ? { outcome } : {}) });
+    for (const st of APPROVAL_STATUSES) expect(parseWSMessage(frame(st)).ok, st).toBe(true);
+    for (const o of DECIDE_OUTCOMES) expect(parseWSMessage(frame("rejected", o)).ok, o).toBe(true);
+    expect(parseWSMessage(frame("maybe")).ok).toBe(false);
+    expect(parseWSMessage(frame("rejected", "deleted")).ok).toBe(false);
+  });
+});
+
+describe("the card view carries its own noun", () => {
+  test("for every gated tool the view's noun is a non-empty single line (the single-use line may name only what is bound)", () => {
+    for (const tool of Object.keys(SAMPLES)) {
+      const v = renderApprovalView(canonicalizeAction(tool, SAMPLES[tool].input, SAMPLES[tool].server));
+      expect(v.noun.length, tool).toBeGreaterThan(0);
+      expect(v.noun, tool).not.toMatch(/[\r\n]/);
+      expect(v.singleUse.length, tool).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("approval_request wire: withheld view and requester label (#9601)", () => {
+  const frame = (over: Record<string, unknown> = {}) => {
+    const s = SAMPLES["mcp__soleur_platform__email_send"];
+    return {
+      type: "approval_request",
+      approvalId: ID,
+      conversationId: "c",
+      toolName: "mcp__soleur_platform__email_send",
+      view: renderApprovalView(canonicalizeAction("mcp__soleur_platform__email_send", s.input, s.server)),
+      status: "pending",
+      expiresAt: "2030-01-01T00:00:00.000Z",
+      requestCount: 1,
+      viewerRole: "owner",
+      ...over,
+    };
+  };
+
+  test("a null view is accepted (the only representation of 'withheld from this viewer')", () => {
+    expect(parseWSMessage(frame({ view: null, toolName: "redacted", viewerRole: "member" })).ok).toBe(true);
+  });
+
+  test("a missing view is still rejected", () => {
+    const { view: _v, ...without } = frame();
+    expect(parseWSMessage(without).ok).toBe(false);
+  });
+
+  test("a requester label is accepted; an empty or over-320-character one is not", () => {
+    expect(parseWSMessage(frame({ requester: "jane@example.com" })).ok).toBe(true);
+    expect(parseWSMessage(frame({ requester: "you" })).ok).toBe(true);
+    expect(parseWSMessage(frame({ requester: "a".repeat(320) })).ok).toBe(true);
+    expect(parseWSMessage(frame({ requester: "" })).ok).toBe(false);
+    expect(parseWSMessage(frame({ requester: "a".repeat(321) })).ok).toBe(false);
+    expect(parseWSMessage(frame({ requester: 7 })).ok).toBe(false);
+  });
+
+  test("the object stays strict: an unknown key next to a null view is still rejected", () => {
+    expect(parseWSMessage(frame({ view: null, requesterEmail: "jane@example.com" })).ok).toBe(false);
+  });
+
+  test("the requester is a message-level field: ApprovalView (the hashed action's rendering) has no requester key", () => {
+    for (const tool of Object.keys(SAMPLES)) {
+      const v = renderApprovalView(canonicalizeAction(tool, SAMPLES[tool].input, SAMPLES[tool].server));
+      expect(Object.keys(v), tool).not.toContain("requester");
+    }
+  });
+});
+
+// #11637 PR-3a (CTO F15, AC-A24): a credential vend card carries the row's action_sha256, which the card echoes on approve
+// (never recomputed); a tool-call card carries none.
+describe("approval_request wire: actionSha256 exactly for the vend name", () => {
+  const HASH = "c".repeat(64);
+  const base = (over: Record<string, unknown> = {}) => ({
+    type: "approval_request",
+    approvalId: ID,
+    conversationId: "c",
+    toolName: "mcp__soleur_platform__email_send",
+    view: null,
+    status: "pending",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+    requestCount: 1,
+    viewerRole: "owner",
+    ...over,
+  });
+
+  test("the client-safe vend name equals the server's", () => {
+    expect(APPROVAL_WIRE_VEND_TOOL).toBe(CREDENTIAL_VEND_TOOL);
+  });
+
+  test("a vend frame without actionSha256 is refused; with it, accepted", () => {
+    expect(parseWSMessage(base({ toolName: CREDENTIAL_VEND_TOOL })).ok).toBe(false);
+    expect(parseWSMessage(base({ toolName: CREDENTIAL_VEND_TOOL, actionSha256: HASH })).ok).toBe(true);
+  });
+
+  test("a non-vend frame carrying actionSha256 is refused, also when redacted", () => {
+    expect(parseWSMessage(base({ actionSha256: HASH })).ok).toBe(false);
+    expect(parseWSMessage(base({ toolName: "redacted", viewerRole: "member", actionSha256: HASH })).ok).toBe(false);
+    expect(parseWSMessage(base()).ok).toBe(true);
+  });
+
+  test("a malformed actionSha256 is refused", () => {
+    for (const bad of ["C".repeat(64), "c".repeat(63), "", 7]) {
+      expect(parseWSMessage(base({ toolName: CREDENTIAL_VEND_TOOL, actionSha256: bad })).ok).toBe(false);
+    }
+  });
+
+  test("the shared frame builder adds the row's hash for a vend row only, and every frame it builds parses", () => {
+    const common = {
+      approvalId: ID,
+      conversationId: "c",
+      actionSha256: HASH,
+      view: null,
+      status: "pending" as const,
+      expiresAt: "2030-01-01T00:00:00.000Z",
+      requestCount: 1,
+      viewerRole: "owner" as const,
+    };
+    const vend = approvalRequestFrame({ ...common, toolName: CREDENTIAL_VEND_TOOL });
+    expect(vend.actionSha256).toBe(HASH);
+    expect(parseWSMessage(vend).ok).toBe(true);
+    for (const toolName of ["mcp__soleur_platform__email_send", "redacted"]) {
+      const f = approvalRequestFrame({ ...common, toolName });
+      expect("actionSha256" in f).toBe(false);
+      expect(parseWSMessage(f).ok).toBe(true);
+    }
+  });
+});
+
+// #11637 PR-3a: the vend card's view is a server render; the client schema accepts exactly that shape.
+describe("approval_request wire: the credential vend view", () => {
+  const vendFrame = (view: unknown) =>
+    approvalRequestFrame({
+      approvalId: ID,
+      conversationId: "c",
+      toolName: CREDENTIAL_VEND_TOOL,
+      actionSha256: "ab".repeat(32),
+      view: view as never,
+      status: "pending",
+      expiresAt: "2030-01-01T00:00:00.000Z",
+      requestCount: 1,
+      viewerRole: "owner",
+      agentWaiting: false,
+    });
+  const push = renderApprovalView(
+    canonicalizeVendAction("git-push", "github.com", {
+      repository: "o/r",
+      updates: [
+        { ref: "refs/heads/main", old: "a".repeat(40), new: "b".repeat(40), fast_forward: "unknown" },
+        { ref: "refs/heads/old", old: "a".repeat(40), new: "0".repeat(40) },
+      ],
+      capabilities: ["report-status"],
+      push_options: ["ci.skip"],
+    }),
+  );
+  const rest = renderApprovalView(
+    canonicalizeVendAction("rest", "api.github.com", { method: "POST", repository: "o/r", path: "/repos/o/r/issues/1/comments", query: "", body_sha256: "c".repeat(64) }),
+  );
+
+  test("a git-push and a REST vend view parse", () => {
+    expect(parseWSMessage(vendFrame(push)).ok).toBe(true);
+    expect(parseWSMessage(vendFrame(rest)).ok).toBe(true);
+  });
+
+  test("the vend view stays strict: an unknown key inside it is rejected", () => {
+    expect(parseWSMessage(vendFrame({ ...push, vend: { ...push.vend, extra: 1 } })).ok).toBe(false);
+  });
+});

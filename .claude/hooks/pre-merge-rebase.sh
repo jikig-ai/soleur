@@ -12,13 +12,25 @@
 # (`gh pr view <N>`), not whatever HEAD the session is anchored on (#8778). See
 # the "PR-head evidence range" block below for the four states.
 #
-# A help invocation (`gh pr merge --help`/`-h`, every invocation, unquoted) merges nothing: exit 0 before any gate or sync (#9454).
+# A help invocation (`gh pr merge --help`/`-h`, every invocation, unquoted) merges nothing: exit 0 before the
+# review gate and the sync (#9454). The session-hold gate runs before that exit and lets a help invocation through.
+# The help bit, the selector and the -R proof come from the shared tokenizer (lib/sh-tok.pl) with perl; without
+# perl the pre-tokenizer awk reads apply, so the three agree with perl and the awk reads apply without it.
+#
+# Session-hold gate (ADR-342; see its block below): on every Bash and Monitor command, a `gh pr merge|ready` run,
+# a GraphQL merge/arm/enqueue/ready mutation or a `pulls/<n>/merge` call against a held PR is refused until the
+# owner's typed go. It is registered for Monitor in .claude/settings.json and stops there; the rest of this hook
+# is Bash only.
 #
 # Auto-sync: merges origin/main into the feature branch to ensure it is current before merge,
 # only when the session cwd is PR N's own checkout (state O) or the PR could not be
 # resolved (state L); from any other checkout it is skipped and reported (#8778).
 # The sync is skipped when the PR is already in the merge queue (#9454: a push would dequeue it); a
-# failed or unparseable queue read falls through to the sync, never to a block.
+# failed or unparseable queue read falls through to the sync, never to a block. It is also skipped for an
+# ARMED PR that GitHub reports BEHIND or UNKNOWN on a merge-queue repo but that is not in the queue yet (#9869:
+# the queue makes it current, a resync push restarts every required check for nothing): the verdict is
+# `sync-pr-behind.sh <N> --queue-wait`, the script's one copy of that predicate; an unreadable answer falls
+# through to the sync with a named note (cause=queue_wait_unreadable), never to a block.
 # The sync itself is also conditional (#9401): when the incoming origin/main delta shares
 # NO file with the branch's diff it is skipped (`delta disjoint` in additionalContext) so a
 # green head SHA is not invalidated; a diff that cannot be computed falls through to the
@@ -31,14 +43,25 @@
 #   constitution.md "Before creating a PR or merging, merge latest origin/main into the feature branch"
 #   pre-merge:review-evidence-gate — blocks gh pr merge without review evidence (self-documented in this script)
 #
-# Error handling: fail-open on infrastructure errors (network, non-git context),
-# fail-closed on logical errors (conflicts, dirty tree, push failure, missing review evidence).
+# Error handling: the sync and review gates fail open on infrastructure errors (network, non-git context)
+# and closed on logical errors (conflicts, dirty tree, push failure, missing review evidence). The
+# session-hold gate is the exception: while a hold exists it refuses when it cannot parse the command,
+# resolve a PR head, or finish within its 30 s budget.
 
 set -eo pipefail
 # -u (nounset) omitted: hook failure paths must return JSON, not crash silently.
 
 # shellcheck source=lib/incidents.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/incidents.sh"
+
+# Shared context-sanitize lib (#10395). When it is unreadable the same-name
+# fallback carries this site's pre-change strip set (C0+DEL) — never weaker
+# than today.
+_ctx_lib="$(dirname "${BASH_SOURCE[0]}")/lib/context-sanitize.sh"
+# shellcheck source=/dev/null
+[[ -r "$_ctx_lib" ]] && . "$_ctx_lib" || true
+declare -F soleur_ctx_sanitize >/dev/null 2>&1 \
+  || soleur_ctx_sanitize() { LC_ALL=C tr -d '\000-\037\177'; }
 
 # shellcheck source=../../plugins/soleur/scripts/lib/session-state.sh
 # headless_or_stderr routes warns to a log file under $GIT_COMMON_DIR/
@@ -93,6 +116,27 @@ fi
 # a malformed payload yields no merge-detection and a clean exit 0 (#4600).
 CMD="$HOOK_CMD"
 
+# _deny_json <reason-jq-expr> [jq --arg ...] — the ONE place this hook builds a deny (F4). Every refusal
+# ends with lib/incidents.sh merge_disarm_hint's sentence when $CMD carries `--disable-auto`, so a refused
+# piped, chained or `$PR` disarm learns the bare form from whichever deny refused it (review evidence,
+# dirty tree, merge or push failure, session hold), not only the dirty-tree one (r13707 P1). The reason expression reads
+# the caller's --arg names; a hint failure costs the hint, never the deny. T-D5 asserts no
+# permissionDecisionReason exists outside this body. An optional `--tail <jq-expr>` right after the
+# reason goes AFTER the hint, so a refusal whose last sentence is an instruction to stop (the session
+# hold's "Then end your turn with exactly: Paused: ...") keeps that sentence last.
+_deny_json() {
+  local expr="$1" tail='""'
+  shift
+  if [[ "${1:-}" == --tail ]]; then tail="$2"; shift 2; fi
+  jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: (('"$expr"') + $disarm_hint + ('"$tail"'))
+    }
+  }'
+}
+
 # Strip commit-message bodies before merge-detection so a commit whose message
 # documents "gh pr merge" (e.g. `git commit -m "do not hand-roll gh pr merge"`)
 # is not mistaken for a merge (#4600). perl -0777 slurps the whole (possibly
@@ -113,6 +157,349 @@ CMD="$HOOK_CMD"
 # strip_command_bodies helper in lib/incidents.sh (#5192) — same canonical
 # regex, one tested copy consumed by every phrase-detecting gate.
 SCAN=$(strip_command_bodies "$CMD")
+
+# --- Session-hold gate (#13602 items 10/11; ADR-342; CTO rulings R1-R6 of the #13709 review) ----------
+# SCOPE: this stops an ORDINARY MISTAKEN merge or ready of a held PR (a pre-merge mistake guard). The hold
+# record and the transcript are agent-writable files, so a deliberate bypass is out of scope.
+# RESIDUALS (CTO R6, verbatim in ADR-342): The gate refuses a command that would run `gh pr merge|ready`, a
+# GraphQL merge, arm, enqueue or ready mutation, or a `pulls/<n>/merge` call against a held PR: the words
+# appear outside quotes, or in a quoted string or heredoc handed to `bash|sh|zsh -c`, `eval`, `xargs`,
+# `watch`, or a `python|node|perl` `-c`/`-e` or heredoc. Quoted text given to any other command is a mention
+# and passes. Out of scope, because the record and transcript are agent-writable and these shapes are
+# deliberate: a quoted subcommand word; a command stored in a variable or a script file and run later; an
+# executor not on that list; the REST branch-merge endpoint `repos/<o>/<r>/merges`; a PR in another
+# repository (holds are per repository); and a go reused after a new push unless the command carries
+# `--match-head-commit`.
+# A hold record (`record_hold`, plugins/soleur/scripts/lib/session-state.sh) says the owner merges a branch
+# only on their own typed go. The gate runs on EVERY Bash/Monitor command, ahead of the help and disarm
+# pass-throughs and the merge anchor below, because it must see the spellings that anchor misses.
+#  1. Prefilter: a linear `tr -d` of quotes, backslashes and backticks, then `merge|ready|enqueue` anywhere.
+#  2. `_sh_tok gate` (the ONE shell-word tokenizer, lib/sh-tok.pl): joins backslash-newline (a plain newline stays a
+#     command separator), finds candidates on the quote-stripped text, then reads the command as shell words.
+#     A run is `pr merge|ready` as two words (gh's `-R/--repo <o/r>` may sit between them), a `pulls/<n>/merge`
+#     path or a GraphQL mutation outside quotes, the same inside `$(...)`/backticks, or inside quoted text or a
+#     heredoc that a listed executor runs. A gh api/curl call's quoted words and heredoc request body count too.
+#     The executor is judged per segment (`;` `&&` `||` `|` newline, subshell): only that segment's quoted text is
+#     code, plus every earlier stage of a pipeline (a group, subshell or block is one stage) whose later stage runs
+#     stdin as code: a shell or interpreter with no script operand, inline code that reads stdin and runs it, or
+#     xargs/parallel running a shell, an interpreter or gh (`... | tee f | bash`). Shell code an executor runs is
+#     read like the top level (its own commands' quoted text is a mention); interpreter code is not shell, so
+#     every quoted string in it is code. The tokenizer runs inside the gate's budget; running out is unparseable,
+#     and a non-zero perl exit is its own cause ("the gate's tokenizer failed"). Without perl there is no
+#     tokenizer: a `pr merge|ready`, `pulls/<n>/merge` or `PullRequest` match while a hold exists is refused.
+#     A help invocation (`--help`/`-h` as a standalone unquoted word in operand position) runs nothing and is
+#     not a run. A word that cannot be parsed is a run with an unknown head. The other exemptions are a
+#     disarm-only command and a whole-command `gh pr ready --undo [<N>]` (both de-escalate).
+#  3. Which holds apply: the session's current branch (whenever there is a run), a target-less merge's
+#     branch (the session's, or `git -C <dir> branch --show-current` after a literal `cd <dir>`), and every
+#     PR head `gh pr view` resolves (a literal number, `#N`, URL or branch). A head that cannot be resolved (a
+#     `$N`, xargs-fed, GraphQL, a merge after `git switch|checkout`, a gh failure) fires the gate whenever ANY
+#     hold exists. Lookups stop once the verdict is known, repeats are skipped, and the whole gate has one
+#     30 s budget (each lookup bounded by timeout, gtimeout, else a bash watchdog): running out of it refuses.
+#     From a cwd outside any repository, holds are looked up in the repository this hook belongs to, and in any
+#     literal `cd` target. A refusal of one trailing merge shows it pinned with `--match-head-commit <oid>`
+#     (one bounded `gh pr view` when the held head was found locally); its JSON is reused by the review gate.
+#  4. Allowed only when the owner's LATEST message (a human `user` record or a human queued_command prompt
+#     typed mid-turn, never a sidechain, notification or subagent hand-back) is `go` (optionally followed by
+#     `,` `.` `!` or `:`) and then ONLY this exact command (trimmed): bare, as one backtick span, or as one
+#     fenced block. A later "stop" therefore wins over an earlier go. A pass sets _SH_PASSED, which skips the
+#     sync below so a go'd `--match-head-commit <sha>` stays valid (R4).
+_SH_PASSED=0
+_SH_SUGGEST=""
+_SH_QRE="[\"'\\\\\`]"
+_SH_QCH="\"'\\\\\`"
+_SH_PRE='[Mm][Ee][Rr][Gg][Ee]|[Rr][Ee][Aa][Dd][Yy]|[Ee][Nn][Qq][Uu][Ee][Uu][Ee]'
+_SH_NOPERL_RE='pr([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:]]+|[[:space:]]+-R[^[:space:]]+)*[[:space:]]+(merge|ready)|pulls/[^/[:space:]]+/merge|PullRequest'
+_SH_DEADLINE_MS=30000
+# Test seam: SOLEUR_HOLD_GATE_DEADLINE_S may only SHORTEN the budget (1-29 s), never lengthen or disable it.
+if [[ "${SOLEUR_HOLD_GATE_DEADLINE_S:-}" =~ ^[1-9]$|^[12][0-9]$ ]]; then _SH_DEADLINE_MS=$((SOLEUR_HOLD_GATE_DEADLINE_S * 1000)); fi
+_sh_now_ms() { if [[ -n "${EPOCHREALTIME:-}" ]]; then local u="${EPOCHREALTIME//[!0-9]/}"; echo $((10#$u / 1000)); else echo $((SECONDS * 1000)); fi; }
+
+# _sh_tok <mode> — the ONE gh-pr-merge/ready tokenizer (Q1), lib/sh-tok.pl. Shell words with quotes respected (a
+# quoted word resolves as its literal text); `#` starts a comment; one classifier for the arguments: the selector
+# (first operand not a flag or a flag's value), the -R/--repo operand, and the help bit. Modes:
+#   gate  — the whole command (stdin) -> one record per run, fields split by \x1f (an empty field survives
+#           `read`): INV verb sel repo unresolved dir last mhc comment | API sel repo unresolved dir | GQL | BAD.
+#           Nothing is printed when the command has no candidate. `comment` is the trailing `# ...` of a last merge.
+#   args  — one argument residue per line -> "selector<TAB>repo<TAB>help" (the help pass-through and the
+#           review/sync selector).
+#   strip — each residue without its -R/--repo tokens (`_strip_repo_flags`).
+#   repos — "R<TAB><operand>" per -R/--repo sighting, "F" for one without an operand (`_repo_flag_operands`).
+# Without perl the callers use the pre-tokenizer awk reads; a non-zero exit WITH perl is reported, never silent.
+_SH_TOK_PL="$(cd "$(dirname "${BASH_SOURCE[0]}")/lib" 2>/dev/null && pwd -P)/sh-tok.pl" || _SH_TOK_PL=""
+_SH_PERL=0; command -v perl >/dev/null 2>&1 && _SH_PERL=1
+_sh_tok() {
+  perl "$_SH_TOK_PL" "$1" 2>/dev/null
+}
+# _sh_tok_warn <mode> <rc> — a tokenizer failure with perl present, reported to stderr / the headless log.
+_sh_tok_warn() {
+  headless_or_stderr "pre-merge-rebase" "the gate's tokenizer failed (perl $_SH_TOK_PL $1 exited $2)"
+}
+# The session-state CLI as an absolute path, for the hints in the refusal (the agent may be in any directory).
+_SH_SS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../plugins/soleur/scripts/lib" 2>/dev/null && pwd -P)/session-state.sh" \
+  || _SH_SS="plugins/soleur/scripts/lib/session-state.sh"
+
+_sh_deny() {  # <cause> <held-branches> <record> [nogo]
+  local r t="" c="${_SH_SUGGEST:-$_SH_CMDT}"
+  local clr=" A hold whose PR merged after the record, or closed after it with its branch deleted from the remote, is lifted by: bash $_SH_SS clear_hold <branch>."
+  r="session hold: $1. Held branch(es): ${2:-none resolved}; record: ${3:-none}"
+  r+=" (inspect: bash $_SH_SS read_hold <branch>)."
+  # Everything after the reason goes in the tail ($t), which _deny_json places after the disarm hint, so
+  # the "Then end your turn with exactly: Paused: ..." sentence stays the last one.
+  if [[ -n "${4:-}" ]]; then
+    # rc 2: no go lifts an unreadable record, and once it is repaired or removed the command is judged afresh.
+    t=" Show the owner this refusal. Then end your turn with exactly: Paused: session hold, waiting for the owner to repair or remove ${3:-the record}."
+  elif [[ "${#c}" -gt 4000 ]]; then
+    t=" The command is too long to authorize; run the merge as its own command, and move a long body into \`--body-file <path>\`.$clr"
+  else
+    t="$clr Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
+    t+=$'\n```\n'"$c"$'\n```\n'
+    if [[ "$c" == *$'\n'* ]]; then
+      t+="Then end your turn with exactly: Paused: session hold, waiting for your go on the fenced command above."
+    else
+      t+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
+    fi
+  fi
+  emit_incident "hr-menu-option-ack-not-prod-write-auth" deny "Destructive shared-prod writes" "$CMD"
+  _deny_json '$r' --tail '$t' --arg r "$r" --arg t "$t"
+  exit 0
+}
+# _sh_check <branch> <dir> — 0 when <dir>'s repository holds <branch> (appends `held`, sets `rec`), 1 when it
+# does not. An unreadable record (read_hold rc 2) is refused at once: no go can lift it (W5).
+_sh_check() {
+  local rc=0 p
+  (cd "$2" 2>/dev/null && read_hold "$1" >/dev/null 2>&1) || rc=$?
+  case "$rc" in
+    0) held+=("$1"); rec=$(cd "$2" && hold_path "$1" 2>/dev/null) || rec=""; return 0 ;;
+    1) return 1 ;;
+  esac
+  p=$(cd "$2" && hold_path "$1" 2>/dev/null) || p=""
+  _sh_deny "the hold record for $1 cannot be read; a go cannot lift this; the owner repairs or removes ${p:-the record}" "$1" "$p" nogo
+}
+# _sh_absdir <dir-field> — the tokenizer's cd state as an absolute directory; 1 when unknown.
+_sh_absdir() {
+  local x="$1"
+  [[ -n "$x" && "$x" != "?" ]] || return 1
+  [[ "$x" == /* ]] || { [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] || return 1; x="$HOOK_CWD/$x"; }
+  (cd "$x" 2>/dev/null && pwd -P)
+}
+# _sh_bounded <seconds> <cmd...> — run <cmd>, killed after <seconds> (TERM, then KILL 2 s later), for a host with
+# neither timeout nor gtimeout. Its children are signalled first: a killed parent must not leave one holding the
+# caller's `$(...)` pipe open. A finished <cmd> stops the watchdog, whose trap also stops its own sleep. Called
+# at the end of a pipeline (the tokenizer), the background <cmd> keeps that pipe as its stdin.
+_sh_bounded() {
+  local s="$1" p w rc=0; shift
+  "$@" & p=$!
+  (
+    sleep "$s" & z=$!
+    trap 'kill "$z"; exit 0' TERM
+    wait "$z"; trap - TERM
+    pkill -TERM -P "$p"; kill -TERM "$p"; sleep 2; pkill -KILL -P "$p"; kill -KILL "$p"
+  ) >/dev/null 2>&1 &
+  w=$!
+  wait "$p" || rc=$?
+  kill "$w" >/dev/null 2>&1 || true
+  return "$rc"
+}
+# _sh_left_s — what is left of the gate's budget as `<s>.<ms>` for timeout/_sh_bounded (at most 10 s per lookup when
+# capped); 1 when nothing is left.
+_sh_left_s() {
+  local left=$((_SH_DEADLINE_MS - ($(_sh_now_ms) - _SH_T0)))
+  [[ "$left" -gt 0 ]] || return 1
+  [[ -z "${1:-}" || "$left" -le "$1" ]] || left="$1"
+  printf '%s.%03d' $((left / 1000)) $((left % 1000))
+}
+_SH_UNDO_RE='^[[:space:]]*gh[[:space:]]+pr[[:space:]]+ready[[:space:]]+(--undo|--undo[[:space:]]+#?[0-9]+|#?[0-9]+[[:space:]]+--undo)[[:space:]]*$'
+_SH_PRJSON=""
+_SH_PRNUM=""
+_sh_gate() {
+  local view recs base="" cur="" rec="" why tp msg kind a b c d e f g h x y z json head dur dup hb
+  local psel prepo pdir ocmt="" hnames="" hsrc="" phead=""
+  local -a heads=() held=() sels=() hdirs=() seen=() to=()
+  local unres=0 runs=0 merges=0 late=0 anyhold=0 noperl=0 tokfail=0 trc=0 tlcur=0 oid="" one="" us=$'\x1f'
+  _SH_T0=$(_sh_now_ms)
+  # 1. Prefilter (every Bash/Monitor call pays only this): linear, and a fork only when a quote is present.
+  if [[ "$CMD" =~ $_SH_QRE ]]; then view=$(printf '%s' "$CMD" | LC_ALL=C tr -d "$_SH_QCH"); else view="$CMD"; fi
+  [[ "$view" =~ $_SH_PRE ]] || return 0
+  # The per-call bound: timeout, else gtimeout, else the bash watchdog _sh_bounded (stock macOS has neither).
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2); elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2)
+  else to=(_sh_bounded); fi
+  # 2. Runs, read by the tokenizer inside the gate's budget: running out of it is an unparseable command (BAD, a run
+  # with an unknown head); any other non-zero exit is its own cause, TOKFAIL. Without perl there is no tokenizer:
+  # only a `pr merge|ready`, `pulls/<n>/merge` or `PullRequest` match on the normalised text is a run.
+  if [[ "$_SH_PERL" != 1 ]]; then
+    [[ "$view" =~ $_SH_NOPERL_RE ]] || return 0
+    recs="NOPERL"
+  else
+    dur=$(_sh_left_s) || dur="1.000"
+    recs=$(printf '%s' "$CMD" | "${to[@]}" "$dur" perl "$_SH_TOK_PL" gate 2>/dev/null) || trc=$?
+    if [[ "$trc" != 0 ]]; then
+      if _sh_left_s >/dev/null; then recs="TOKFAIL"; _sh_tok_warn gate "$trc"; else recs="BAD"; fi
+    fi
+  fi
+  [[ -n "$recs" ]] || return 0
+  # Two de-escalations pass: a disarm-only command, and `gh pr ready --undo [<N>]` as the whole command.
+  merge_disarm_only "$CMD" && return 0
+  [[ ! "$CMD" =~ $_SH_UNDO_RE ]] || return 0
+  declare -F read_hold >/dev/null 2>&1 && declare -F hold_path >/dev/null 2>&1 || return 0
+  if [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] && git -C "$HOOK_CWD" rev-parse --git-dir >/dev/null 2>&1; then
+    base="$HOOK_CWD"; cur=$(git -C "$HOOK_CWD" branch --show-current 2>/dev/null || true)
+    [[ -z "$cur" ]] || heads+=("$cur"$'\t'"$base")
+  else
+    # N6: a cwd outside any repository looks up holds in the repository this hook belongs to.
+    base=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null || true)
+  fi
+  [[ -z "$base" ]] || hdirs+=("$base")
+  while IFS="$us" read -r kind a b c d e f g h; do
+    [[ -n "$kind" ]] || continue
+    runs=$((runs + 1))
+    case "$kind" in
+      INV) # verb sel repo unresolved dir last mhc comment
+           [[ "$a" != merge ]] || merges=$((merges + 1))
+           x=$(_sh_absdir "$e") || x=""
+           if [[ -n "$x" ]] && git -C "$x" rev-parse --git-dir >/dev/null 2>&1; then hdirs+=("$x"); else x=""; fi
+           if [[ "$d" == 1 ]]; then
+             unres=1
+           elif [[ -z "$b" ]]; then
+             # Target-less: the branch checked out where it runs (the session's cwd, or a literal `cd` target).
+             if [[ -z "$e" && -n "$cur" ]]; then tlcur=1
+             elif [[ -n "$x" ]] && head=$(git -C "$x" branch --show-current 2>/dev/null) && [[ -n "$head" ]]; then
+               heads+=("$head"$'\t'"$x")
+             else
+               unres=1
+             fi
+           else
+             [[ ! "$b" =~ /pull/([0-9]+) ]] || b="${BASH_REMATCH[1]}"
+             sels+=("${b#\#}$us$c$us${x:-$base}")
+           fi
+           [[ "$a" != merge || "$f" != 1 || "$g" == 1 ]] || { one="${b#\#}$us$c$us${x:-$base}"; ocmt="$h"; } ;;
+      API) # sel repo unresolved dir
+           x=$(_sh_absdir "$d") || x=""
+           if [[ -n "$x" ]] && git -C "$x" rev-parse --git-dir >/dev/null 2>&1; then hdirs+=("$x"); else x=""; fi
+           if [[ "$c" == 1 ]]; then unres=1; else sels+=("$a$us$b$us${x:-$base}"); fi ;;
+      NOPERL) unres=1; noperl=1 ;;
+      TOKFAIL) unres=1; tokfail=1 ;;
+      *)   unres=1 ;;
+    esac
+  done <<<"$recs"
+  # 3. No hold record in any repository this command can touch: nothing to gate, and no network call. The
+  # records found are named in an unresolved refusal (each record's own `branch=` line).
+  for x in ${hdirs[@]+"${hdirs[@]}"}; do
+    y=$(cd "$x" && hold_path probe 2>/dev/null) || continue
+    for z in "${y%/*}"/*.hold; do
+      [[ -f "$z" ]] || continue
+      anyhold=1
+      hb=$(grep -m1 '^branch=' "$z" 2>/dev/null | cut -d= -f2- | LC_ALL=C tr -d '\000-\037\177') || hb=""
+      hb="${hb:-${z##*/}}"
+      [[ " $hnames " == *" $hb "* ]] || hnames+="${hnames:+, }$hb"
+    done
+  done
+  [[ "$anyhold" == 1 ]] || return 0
+  _SH_CMDT="${CMD#"${CMD%%[![:space:]]*}"}"; _SH_CMDT="${_SH_CMDT%"${_SH_CMDT##*[![:space:]]}"}"
+  # 4. Held heads. Local ones first (no network), then each distinct selector through gh, one at a time
+  # inside the gate's budget; stop as soon as the verdict is known (P3').
+  for x in ${heads[@]+"${heads[@]}"}; do
+    if _sh_check "${x%%$'\t'*}" "${x#*$'\t'}"; then [[ -z "$cur" || "$x" != "$cur"$'\t'"$base" ]] || hsrc=cur; break; fi
+  done
+  if [[ "${#held[@]}" -eq 0 && "$unres" == 0 ]]; then
+    for x in ${sels[@]+"${sels[@]}"}; do
+      dup=0; for y in ${seen[@]+"${seen[@]}"}; do [[ "$y" != "$x" ]] || dup=1; done
+      [[ "$dup" == 0 ]] || continue
+      seen+=("$x")
+      IFS="$us" read -r a b d <<<"$x"
+      [[ -n "$a" && "$a" != -* && -n "$d" ]] || { unres=1; break; }
+      dur=$(_sh_left_s 10000) || { late=1; break; }
+      json=$(cd "$d" && "${to[@]}" "$dur" gh pr view "$a" ${b:+-R "$b"} \
+               --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || json=""
+      head=$(jq -r '.headRefName // "" | strings' <<<"$json" 2>/dev/null || true)
+      if [[ -z "$head" ]]; then
+        if _sh_left_s >/dev/null; then unres=1; else late=1; fi
+        break
+      fi
+      # The review gate below reads the same PR from the session cwd: it reuses this answer (one call, not two).
+      if [[ -z "$b" && "$d" == "$HOOK_CWD" && "$a" =~ ^[0-9]+$ ]]; then _SH_PRJSON="$json"; _SH_PRNUM="$a"; fi
+      if _sh_check "$head" "$d"; then
+        [[ "$one" != "$x" ]] || { oid=$(jq -r '.headRefOid // "" | strings' <<<"$json" 2>/dev/null || true); phead="$head"; }
+        break
+      fi
+    done
+  fi
+  [[ "${#held[@]}" -gt 0 || "$unres" == 1 || "$late" == 1 ]] || return 0
+  # N9 when the held head was found locally (no lookup yet): one bounded `gh pr view` of the single trailing merge's
+  # PR (its selector, or the branch a target-less merge runs on), for the pin and for the cause below.
+  if [[ "${#held[@]}" -gt 0 && -z "$oid" && "$runs" == 1 && "$merges" == 1 && -n "$one" ]]; then
+    IFS="$us" read -r psel prepo pdir <<<"$one"
+    [[ -n "$psel" ]] || psel=$(git -C "$pdir" branch --show-current 2>/dev/null || true)
+    if [[ -n "$psel" && "$psel" != -* ]] && dur=$(_sh_left_s 10000); then
+      json=$(cd "$pdir" && "${to[@]}" "$dur" gh pr view "$psel" ${prepo:+-R "$prepo"} \
+               --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || json=""
+      oid=$(jq -r '.headRefOid // "" | strings' <<<"$json" 2>/dev/null || true)
+      phead=$(jq -r '.headRefName // "" | strings' <<<"$json" 2>/dev/null || true)
+      if [[ -n "$phead" && -z "$prepo" && "$pdir" == "$HOOK_CWD" && "$psel" =~ ^[0-9]+$ ]]; then
+        _SH_PRJSON="$json"; _SH_PRNUM="$psel"
+      fi
+    fi
+  fi
+  why="this command merges or readies a held PR"
+  if [[ "$noperl" == 1 ]]; then
+    why="a hold exists in this repository and perl is not installed, so the gate cannot tell a run from a mention"
+  elif [[ "$tokfail" == 1 ]]; then
+    why="a hold exists in this repository and the gate's tokenizer failed (perl exited $trc), so it cannot tell a run from a mention; report it, the hook's lib/sh-tok.pl needs fixing"
+  elif [[ "${#held[@]}" -eq 0 && "$late" == 1 ]]; then
+    why="a hold exists in this repository and the gate's $((_SH_DEADLINE_MS / 1000)) s budget ran out before every PR head resolved"
+  elif [[ "${#held[@]}" -eq 0 ]]; then
+    why="a hold exists in this repository and this command's PR head cannot be resolved (holds found: ${hnames:-none}). Re-run with a literal PR number (\`gh pr merge <N> …\`), or a target-less merge from the PR's own checkout; an unheld PR then passes with no go"
+  elif [[ "$hsrc" == cur && "$tlcur" == 0 && "$phead" != "$cur" ]]; then
+    # Held through the session's own branch, while the command names another (or an unresolved) PR.
+    why="this session's branch $cur is held; any merge or ready run from it needs the go"
+  fi
+  # N9: for one merge that ends the command, show it pinned to the head the owner is approving; the pin goes
+  # before a trailing `# comment`, never into it.
+  if [[ "$runs" == 1 && "$merges" == 1 && "$oid" =~ ^[0-9a-f]{40}$ ]]; then
+    if [[ -z "$ocmt" ]]; then
+      _SH_SUGGEST="$_SH_CMDT --match-head-commit $oid"
+    elif [[ "$_SH_CMDT" == *"$ocmt" ]]; then
+      x="${_SH_CMDT%"$ocmt"}"; x="${x%"${x##*[![:space:]]}"}"
+      _SH_SUGGEST="$x --match-head-commit $oid $ocmt"
+    fi
+  fi
+  tp=$(jq -r '.transcript_path // "" | strings' <<<"$__HI_RAW" 2>/dev/null || true)
+  [[ -n "$tp" && -f "$tp" && -r "$tp" ]] || _sh_deny "$why, and no readable transcript_path to find the owner's go" "${held[*]}" "$rec"
+  # The latest owner message. 4 MiB of tail holds many turns; the latest owner record is near the end.
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  msg=$(tail -c 4194304 "$tp" 2>/dev/null | jq -R -r '
+      def txt: if type == "string" then . elif type == "array"
+               then (map(objects | select(.type == "text") | .text | strings) | join("\n")) else "" end;
+      fromjson? | objects | select(.isSidechain != true)
+      | if .type == "user" and (.origin | type) == "object" and .origin.kind == "human"
+           and .isMeta != true and .isCompactSummary != true
+        then ((.message | objects | .content) // "") | txt
+        elif .type == "attachment" and (.attachment | type) == "object"
+           and .attachment.type == "queued_command" and .attachment.commandMode == "prompt"
+           and (.attachment.origin | type) == "object" and .attachment.origin.kind == "human"
+        then (.attachment.prompt // "") | txt
+        else empty end
+      | tojson' 2>/dev/null | tail -n 1 | jq -r '. // ""' 2>/dev/null) \
+    || _sh_deny "$why, and the transcript could not be parsed" "${held[*]}" "$rec"
+  # N8/W3: `go` (optionally `,` `.` `!` `:`, which a backtick may follow directly: go:`cmd`), then ONLY the
+  # command: bare, one backtick span, or one fenced block.
+  # shellcheck disable=SC2016  # jq program
+  if jq -n -e --arg m "$msg" --arg c "$_SH_CMDT" '
+       def trim: gsub("^\\s+|\\s+$"; "");
+       ($m | sub("^\\s*[Gg][Oo][,.!:]?"; "") | trim) as $r
+       | ($m | test("^\\s*go([,.!:]?(\\s|$)|[,.!:]`)"; "i"))
+         and (($r == $c)
+           or ([$r | capture("^`(?<x>[^`\\n]+)`[.!]?$")] | map(.x | trim) | any(. == $c))
+           or ([$r | capture("^```[^\\n]*\\n(?<x>[\\s\\S]*?)\\n?```[.!]?$")] | map(.x)
+               | map(select(test("```") | not) | trim) | any(. == $c)))' >/dev/null 2>&1; then
+    _SH_PASSED=1
+    return 0
+  fi
+  _sh_deny "$why, and the owner's latest message is not a go holding only this exact command" "${held[*]}" "$rec"
+}
+_sh_gate
+# Registered for Monitor too (R1), for the gate ONLY: a Monitor command never runs the sync or review gates below.
+[[ "${HOOK_TOOL_NAME:-}" != "Monitor" ]] || exit 0
 
 # Early exit: only intercept gh pr merge commands.
 # Word boundary (\s|$) prevents false positives on hypothetical merge-* subcommands.
@@ -142,9 +529,35 @@ _scan_args=$(_merge_args "$SCAN")
 # quote-stripped $SCAN carries an argument token exactly `--help` or `-h`, exit 0 now — no sync, no push, no
 # review-evidence deny. Quoted text is blanked in $SCAN, so `--body "--help"` is not a help form; a single real
 # merge anywhere (`gh pr merge --help && gh pr merge 5`) keeps the hook running. No invocation parsed → no skip.
-# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge).
-if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+# The help bit comes from the shared tokenizer (`_sh_tok args`, the session-hold gate's own classifier, Q1): a
+# trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge), and the token after a
+# value-taking flag (or a bundle ending in one, `-st`) or a bare redirection operator is its value, never a
+# help flag: `--squash --subject --help` and `-st --help` merge with subject "--help"; `> --help` is a file.
+# A tokenizer failure is "not help" (reported, never silent), so the hook keeps running. Without perl the
+# pre-tokenizer awk read applies (the same rules on whitespace words), so a help call still exits here (#9454).
+if [[ -n "$_scan_args" && "$_SH_PERL" != 1 ]]; then
+  if awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); h = 0; sk = 0
+            for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
+              if (sk) { sk = 0; continue }
+              if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email|--repo)$/) { sk = 1; continue }
+              if (x ~ /^-[A-Za-z]*[tbFAR]$/) { sk = 1; continue }
+              if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
+              if (x == "--help" || x == "-h") h = 1 }
+            if (!h) bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+    exit 0
+  fi
+elif [[ -n "$_scan_args" ]]; then
+  _hrc=0; _help_rows=$(_sh_tok args <<<"$_scan_args") || _hrc=$?
+  [[ "$_hrc" == 0 ]] || _sh_tok_warn args "$_hrc"
+  if [[ "$_hrc" == 0 && -n "$_help_rows" && "$(cut -f3 <<<"$_help_rows" | sort -u)" == "1" ]]; then
+    exit 0
+  fi
+fi
+# Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
+# requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Judged on the RAW
+# $CMD (never $SCAN, whose blanked quotes would hide a quoted flag or `"$(...)"`), and only when the WHOLE
+# command is disarms (lib/incidents.sh merge_disarm_only); anything else keeps the hook running.
+if merge_disarm_only "$CMD"; then
   exit 0
 fi
 # Note: the `\s--\s` alternative catches the with_lock wrapped form
@@ -166,6 +579,7 @@ fi
 if ! git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   exit 0
 fi
+
 
 # Resolve current branch for main/master skip and detached HEAD handling
 CURRENT_BRANCH=$(git -C "$WORK_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)
@@ -272,14 +686,19 @@ _repo_url_parts() {
 }
 
 # _repo_flag_operands — one "R<tab><operand>" line per -R/--repo sighting in a
-# `_merge_args` residue, "F" for a flag form that names no operand. Only the
-# token shapes the deny arm's regex recognises are emitted; anything else is
-# left for the bare-number arm below.
-# The -R/--repo token grammar is enumerated in THREE places that must drift
-# together: the sighting regex (the `_REPO_PTR` grep below), this extractor,
-# and _strip_repo_flags. Drift fails closed (an unproven form is denied), but
-# keep them aligned.
+# `_merge_args` residue, "F" for a flag form that names no operand. With perl it is
+# the shared tokenizer's `repos` view (`_sh_tok`, Q1): the same word split and flag
+# grammar as the session-hold gate and `_strip_repo_flags`, so they agree with perl;
+# without perl the pre-tokenizer awk read below applies. Other copies of the -R
+# grammar: the sighting regex (the `_REPO_PTR` grep below), lib/incidents.sh
+# merge_disarm_only, and the awk reads here; drift there fails closed (an unproven
+# form is denied). A tokenizer failure prints nothing, and the `$(…; :)` gathers
+# that call this discard its status (an env operand alone can still prove same-repo),
+# so the refusal is the caller's: its `_strip_repo_flags` call site (and any `repos`
+# probe beside it) denies on it.
 _repo_flag_operands() {
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok repos || { rc=$?; _sh_tok_warn repos "$rc"; return "$rc"; }; return 0; fi
   awk '{
     for (i = 1; i <= NF; i++) {
       t = $i
@@ -359,10 +778,13 @@ _repo_pointers_same_repo() {
 
 # _strip_repo_flags — drop every -R/--repo token(+operand) from a `_merge_args`
 # residue. Runs ONLY after _repo_pointers_same_repo proved every operand
-# same-repo; a residue it cannot clean must never reach the checks below.
-# Shape table mirrors _repo_flag_operands and the sighting regex — see the
-# cross-reference comment there.
+# same-repo; a residue it cannot clean must never reach the checks below. The
+# shared tokenizer's `strip` view (`_sh_tok`, Q1) with perl, else the pre-tokenizer
+# awk read. On a tokenizer failure the refusal is the call site's: it must never
+# hand the uncleaned residue to the checks below.
 _strip_repo_flags() {
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok strip || { rc=$?; _sh_tok_warn strip "$rc"; return "$rc"; }; return 0; fi
   awk '{
     out = ""
     for (i = 1; i <= NF; i++) {
@@ -377,7 +799,7 @@ _strip_repo_flags() {
 
 _REPO_PTR=0
 _REPO_SAME=0
-# Sighting regex — third member of the -R grammar triple (see _repo_flag_operands).
+# Sighting regex — a -R grammar copy outside the shared tokenizer (see _repo_flag_operands).
 if grep -qE '(^|[[:space:]])(--repo([[:space:]=]|$)|-[A-Za-z]*R)' <<<"$_scan_args
 $_cmd_args" \
    || grep -qE '(^|[^A-Za-z0-9_])GH_(REPO|HOST)=' <<<"$SCAN
@@ -386,18 +808,29 @@ $CMD"; then
   _repo_pointers_same_repo && _REPO_SAME=1
 fi
 if [[ "$_REPO_SAME" == "1" ]]; then
-  _scan_args=$(_strip_repo_flags <<<"$_scan_args")
-  _cmd_args=$(_strip_repo_flags <<<"$_cmd_args")
+  # A strip failure leaves `-R`, whose selector is `-` (or no line): the bare-number check below refuses it.
+  _scan_args=$(_strip_repo_flags <<<"$_scan_args") || _scan_args="-R"
+  _cmd_args=$(_strip_repo_flags <<<"$_cmd_args") || _cmd_args="-R"
 fi
 
-_tok_scan=$(awk '{ print ($1 == "" ? "-" : $1) }' <<<"$_scan_args" || true)
-_tok_cmd=$(awk '{ print ($1 == "" ? "-" : $1) }' <<<"$_cmd_args" || true)
+# The selector of each invocation from the shared tokenizer (`_sh_tok args`, Q1), the gate's own classifier: the
+# first operand that is not a flag or a flag's value, so `--squash 4242` and `4242 --squash` resolve alike. A
+# trailing `# ...` is a shell comment, so `gh pr merge #4242` names no selector (gh merges the cwd's branch: state
+# L). "-" marks none; a tokenizer failure leaves no line, which no check below accepts (state L). Without perl
+# there is no tokenizer: each residue's first word is the selector, as before the shared tokenizer (fix round 3).
+if [[ "$_SH_PERL" == 1 ]]; then
+  _tok_scan=$(_sh_tok args <<<"$_scan_args" | cut -f1 | sed 's/^$/-/' || true)
+  _tok_cmd=$(_sh_tok args <<<"$_cmd_args" | cut -f1 | sed 's/^$/-/' || true)
+else
+  _tok_scan=$(awk '{ print ($1 == "" ? "-" : $1) }' <<<"$_scan_args" || true)
+  _tok_cmd=$(awk '{ print ($1 == "" ? "-" : $1) }' <<<"$_cmd_args" || true)
+fi
 _pr_nums=$(sed 's/^#//' <<<"$_tok_scan" | grep -E '^[0-9]+$' | sort -u || true)
 MERGE_TARGET_WHY=""
 if [[ "$_tok_scan" != "$_tok_cmd" ]]; then
   MERGE_TARGET_WHY="the gh pr merge invocations differ once quoted text is removed"
 elif grep -qvE '^#?[0-9]+$' <<<"$_tok_scan"; then
-  MERGE_TARGET_WHY="a gh pr merge invocation does not name a bare PR number; put the number right after 'gh pr merge'"
+  MERGE_TARGET_WHY="a gh pr merge invocation does not name a bare PR number; name one PR number as its only operand"
 elif [[ "$(grep -c . <<<"$_pr_nums" || true)" != "1" ]]; then
   MERGE_TARGET_WHY="more than one PR number; merge one PR per command"
 elif [[ "$_REPO_PTR" == "1" && "$_REPO_SAME" != "1" ]]; then
@@ -425,8 +858,13 @@ if [[ -z "$MERGE_TARGET_WHY" ]]; then
   elif command -v gtimeout >/dev/null 2>&1; then _to=(gtimeout -k 2 10); fi
   # From inside $WORK_DIR with no --repo: gh resolves the repository from the
   # checkout's own remotes (the pre-merge-auto-close-scan.sh precedent, #6775).
-  _pr_json=$(cd "$WORK_DIR" && ${_to[@]+"${_to[@]}"} gh pr view "$PR_HEAD_NUMBER" \
-               --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || _pr_json=""
+  # The session-hold gate already read this PR from this cwd (same fields): reuse that answer, no second call.
+  if [[ -n "$_SH_PRJSON" && "$_SH_PRNUM" == "$PR_HEAD_NUMBER" ]]; then
+    _pr_json="$_SH_PRJSON"
+  else
+    _pr_json=$(cd "$WORK_DIR" && ${_to[@]+"${_to[@]}"} gh pr view "$PR_HEAD_NUMBER" \
+                 --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || _pr_json=""
+  fi
   # One parse; "-" sentinels because tab is IFS whitespace and an empty field
   # would shift every later one left.
   IFS=$'\t' read -r _oid _ref _xrepo _state < <(jq -r \
@@ -610,13 +1048,8 @@ if [[ -z "$REVIEW_TODOS" ]] && [[ -z "$REVIEW_COMMIT" ]] && [[ -z "$REVIEW_ISSUE
       _where=" Run the trailer script and the push from a checkout of PR #$PR_HEAD_NUMBER's branch ($PR_HEAD_REF); the gate reads the PR head as pushed."
     fi
   fi
-  jq -n --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review.")
-    }
-  }'
+  _deny_json '"BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review."' \
+    --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where"
   exit 0
 fi
 
@@ -652,13 +1085,7 @@ if [[ "$(git -C "$WORK_DIR" rev-parse --is-inside-work-tree 2>/dev/null)" == "tr
      ! git -C "$WORK_DIR" diff --cached --quiet 2>/dev/null; then
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    jq -n '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: Uncommitted changes detected. Commit before merging."
-      }
-    }'
+    _deny_json '"BLOCKED: Uncommitted changes detected. Commit before merging."'
     exit 0
   fi
 fi
@@ -684,6 +1111,14 @@ fi
 if [[ "$MERGE_BASE" == "$REMOTE_MAIN" ]]; then
   # Already up-to-date, no sync needed
   headless_or_stderr info "Branch already up-to-date with origin/main."
+  exit 0
+fi
+
+# Held-and-go'd skip (#13709 review R4). The owner's go named a command for the head as it is now; a sync
+# would push a new head, restart the required checks and fail a go'd `--match-head-commit <sha>`.
+if [[ "$_SH_PASSED" == "1" ]]; then
+  jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse",
+    additionalContext: "Pre-merge hook: this held merge carries the owner'"'"'s go; skipped the origin/main sync so the head they approved stays the head that merges. If GitHub rejects it as not up to date (a base with no merge queue), sync the branch, push, then show the owner the new command with the new --match-head-commit."}}'
   exit 0
 fi
 
@@ -736,6 +1171,50 @@ if [[ -n "$PR_HEAD_NUMBER" ]]; then
     }'
     exit 0
   fi
+
+  # Armed-BEHIND skip (#9869). Between `gh pr merge --auto` and the enqueue a PR is OPEN, armed, BEHIND (or UNKNOWN: recompute lag)
+  # and NOT in the queue, so the queued skip above cannot see it, and the sync below pushes a commit that restarts every required
+  # check for nothing: on a merge-queue repo the queue makes the PR current itself. Asked ONLY when this hook's own --queue-state read
+  # said `not_queued OPEN armed` (an UNARMED PR still syncs: the first arm's pre-sync is what this hook exists for), and answered by
+  # `sync-pr-behind.sh <N> --queue-wait`, the one copy of the predicate (OPEN, BEHIND/UNKNOWN never DIRTY, armed, a merge_queue rule on
+  # the PR's own base branch; an unusable or queue-less non-main base answers queue_wait too: the hook CANNOT tell `wait` from that
+  # refusal, since both print queue_wait, and a third stdout token would fall through to the sync below). Two bounded reads
+  # (PR_QUEUE_ATTEMPTS=1, PR_QUEUE_TIMEOUT 5 s each) inside a 20 s outer wrapper: shorter than the reads would
+  # fail OPEN into the push this exists to prevent. The verdict is read from STDOUT only (2>/dev/null) and accepted only when the rc is 0
+  # and exactly one line of the CR-stripped output is exactly `queue_wait` or `proceed`; anything else (a non-zero rc incl. 124, an OLD
+  # script that exits 2, no line, a forged queue_wait followed by proceed, a suffix) is unreadable and falls THROUGH to today's sync with a
+  # named note on every exit path (_Q_NOTE), never a block. A PR that GitHub never enqueues, or that stays UNKNOWN, makes this skip quiet
+  # and bounded: the Phase 7 fence's queue-wait expiry fallback performs the sync. `--admin` takes the skip too (consistent with the
+  # queued skip), so its context says an --admin merge bypasses the queue and lands the head as pushed.
+  if [[ "$_q_state" == "not_queued" && -r "$_QS_SH" ]]; then
+    _q_v=""; _q_st=""; _q_am=""; _q_rm=""
+    read -r _q_v _q_st _q_am _q_rm <<<"$_q_first" || true
+    if [[ "$_q_st" == "OPEN" && "$_q_am" == "armed" ]]; then
+      _to20=()
+      if command -v timeout >/dev/null 2>&1; then _to20=(timeout -k 2 20)
+      elif command -v gtimeout >/dev/null 2>&1; then _to20=(gtimeout -k 2 20); fi
+      _qw_rc=0
+      _qw_out=$(cd "$WORK_DIR" && PR_QUEUE_ATTEMPTS=1 PR_QUEUE_TIMEOUT=5 ${_to20[@]+"${_to20[@]}"} bash "$_QS_SH" "$PR_HEAD_NUMBER" --queue-wait 2>/dev/null) || _qw_rc=$?
+      _qw_clean=$(printf '%s\n' "$_qw_out" | tr -d '\r' || true)
+      _qw_verdict=""
+      if [[ "$_qw_rc" -eq 0 && "$(grep -cxE 'queue_wait|proceed' <<<"$_qw_clean" || true)" == "1" ]]; then
+        _qw_verdict=$(grep -xE 'queue_wait|proceed' <<<"$_qw_clean" || true)
+      fi
+      if [[ "$_qw_verdict" == "queue_wait" ]]; then
+        headless_or_stderr info "PR #$PR_HEAD_NUMBER is BEHIND with auto-merge armed on a merge-queue repo — origin/main sync skipped (the queue makes it current; or, for a base that is not main and has no queue, a refusal: see the hook context)"
+        jq -n --arg n "$PR_HEAD_NUMBER" '{
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            additionalContext: ("Pre-merge hook: PR #" + $n + " is BEHIND with auto-merge armed (GitHub merge state BEHIND or UNKNOWN) and is not in the queue yet; skipped the origin/main sync. This skip is ALSO a refusal when the PR\u0027s base branch has no merge queue or is not a supported branch name (both print the same answer, so this hook cannot tell them apart; read the base with gh pr view " + $n + " --json baseRefName): this hook and the Phase 7 poll\u0027s fallback only merge origin/main, which is wrong for a PR on another base. For such a PR whose base has no merge queue, sync by hand against its own base (git fetch origin <base> && git merge origin/<base>, then push); if that base has a merge queue of its own, the queue makes the PR current and no sync is needed. Either way do NOT disarm and re-arm: disarming makes the next check find the PR disarmed, and this hook then merges origin/main. If the PR is based on main (a merge-queue repo): no sync is needed, the queue makes the PR current itself and a resync push restarts every required check for nothing. Red required check? Push the fix itself, not a resync. Green and never enqueued? Follow plugins/soleur/skills/ship/references/merge-queue-dequeue.md (\u0027Armed and green but never enqueued\u0027). For a main-based PR keep polling for MERGED: the Phase 7 poll\u0027s expiry fallback is the sanctioned sync, and only for a main-based PR, if you truly need a hand sync, disarm first (gh pr merge " + $n + " --disable-auto), sync, then re-arm. A --admin merge bypasses the queue and lands the head as pushed, so a not-up-to-date refusal there is real: gate it with plugins/soleur/scripts/admin-merge-ready.sh.")
+          }
+        }'
+        exit 0
+      elif [[ "$_qw_verdict" != "proceed" ]]; then
+        headless_or_stderr warn "merge-queue wait check failed (cause=queue_wait_unreadable) for PR #$PR_HEAD_NUMBER — proceeding with the origin/main sync; if the PR is waiting on the queue, the push restarts its required checks"
+        _Q_NOTE="${_Q_NOTE} Merge-queue wait check unreadable (cause=queue_wait_unreadable) for PR #$PR_HEAD_NUMBER, so the origin/main sync ran as if the PR were not waiting on the queue; if it was, that push restarted its required checks, and if the PR is not based on main that merge of origin/main was the wrong base (gh pr view $PR_HEAD_NUMBER --json baseRefName). Re-check: bash plugins/soleur/scripts/sync-pr-behind.sh $PR_HEAD_NUMBER --queue-wait."
+      fi
+    fi
+  fi
 fi
 
 # Disjoint-delta skip (#9401). The sync below exists to satisfy the ruleset's
@@ -755,11 +1234,12 @@ fi
 # --no-renames so a main-side rename of a PR-touched path lists its OLD name
 # (delete+add) instead of only the destination — a rename+modify would
 # otherwise read disjoint. --name-only reports post-image names under default
-# rename detection.
+# rename detection. --ignore-submodules=none so a gitlink hidden by a
+# .gitmodules `ignore = all` still lists (a shared submodule bump is an overlap).
 _PR_FILES=""
 _INCOMING_FILES=""
-if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames "$MERGE_BASE" HEAD 2>/dev/null) \
-   && _INCOMING_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames "$MERGE_BASE" "$REMOTE_MAIN" 2>/dev/null); then
+if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodules=none "$MERGE_BASE" HEAD 2>/dev/null) \
+   && _INCOMING_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodules=none "$MERGE_BASE" "$REMOTE_MAIN" 2>/dev/null); then
   # Fixed-string whole-line membership: no sorting, no locale hazard, -q
   # early-exit. rc is captured because ! alone conflates grep error (rc>=2 →
   # must fall through to the sync) with clean no-match (rc=1 → disjoint). A
@@ -830,16 +1310,11 @@ if ! git -C "$WORK_DIR" merge origin/main >/dev/null 2>&1; then
     [[ -n "$REGEN_ERR" ]] && headless_or_stderr info "regen-on-conflict declined: $REGEN_ERR"
     # The resolver's refusal is the diagnosis; carry its last [regen-on-conflict] line into the
     # deny reason, which is the only text an agent sees (stderr of a PreToolUse hook is not).
-    REGEN_WHY="$(printf '%s\n' "$REGEN_ERR" | grep '^\[regen-on-conflict\]' | grep -v '\] regenerating ' | tail -1 | LC_ALL=C tr -d '\000-\037\177' | cut -c1-400)" || REGEN_WHY=""
+    REGEN_WHY="$(printf '%s\n' "$REGEN_ERR" | grep '^\[regen-on-conflict\]' | grep -v '\] regenerating ' | tail -1 | soleur_ctx_sanitize | cut -c1-400)" || REGEN_WHY=""
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    jq -n --arg files "${CONFLICT_FILES:-unknown}" --arg why "$REGEN_WHY" --arg qnote "$_Q_NOTE" '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: ("BLOCKED: Merge of origin/main failed. Conflicting files: " + $files + ". " + (if $why != "" then $why + " " else "" end) + "Resolve conflicts manually before merging; regenerate a generated artifact rather than hand-merging it (merge-pr SKILL.md 3.2b)." + $qnote)
-      }
-    }'
+    _deny_json '"BLOCKED: Merge of origin/main failed. Conflicting files: " + $files + ". " + (if $why != "" then $why + " " else "" end) + "Resolve conflicts manually before merging; regenerate a generated artifact rather than hand-merging it (merge-pr SKILL.md 3.2b)." + $qnote' \
+      --arg files "${CONFLICT_FILES:-unknown}" --arg why "$REGEN_WHY" --arg qnote "$_Q_NOTE"
     exit 0
   fi
 fi
@@ -849,13 +1324,8 @@ fi
 if ! PUSH_OUTPUT=$(git -C "$WORK_DIR" push origin HEAD 2>&1); then
   emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
     "When a command exits non-zero or prints a warning" "$CMD"
-  jq -n --arg output "$PUSH_OUTPUT" --arg qnote "$_Q_NOTE" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: Merge succeeded but push failed. Push manually before merging. Error: " + $output + $qnote)
-    }
-  }'
+  _deny_json '"BLOCKED: Merge succeeded but push failed. Push manually before merging. Error: " + $output + $qnote' \
+    --arg output "$PUSH_OUTPUT" --arg qnote "$_Q_NOTE"
   exit 0
 fi
 

@@ -13,7 +13,7 @@ import { readFileSync } from "fs";
 export const PLUGIN_ROOT = resolve(import.meta.dir, "..");
 
 /** Load-bearing agent count for Grok inspect / Phase F CI contract tests. */
-export const EXPECTED_SOLEUR_AGENT_COUNT = 67;
+export const EXPECTED_SOLEUR_AGENT_COUNT = 70;
 
 /** Relative path from repo root to the committed agents manifest. */
 export const AGENTS_MANIFEST_PATH = "plugins/soleur/.claude-plugin/agents.manifest.json";
@@ -45,6 +45,18 @@ export function discoverAgentPaths(): string[] {
 export function pathToAgentId(relativePath: string): string {
   const normalized = relativePath.replace(/^agents\//, "").replace(/\.md$/, "");
   return `soleur:${normalized.split("/").join(":")}`;
+}
+
+/**
+ * Inverse of `pathToAgentId`: `soleur:engineering:review:security-sentinel` →
+ * `engineering/review/security-sentinel`.
+ *
+ * OpenCode derives an agent's id from its **file path**, not from frontmatter `name:`
+ * (measurement §3.0), so the path form is the only id its subagent tool resolves. A bare
+ * one-segment id is returned unchanged.
+ */
+export function agentIdToPath(id: string): string {
+  return id.replace(/^soleur:/, "").split(":").join("/");
 }
 
 function parseFrontmatter(relativePath: string): Record<string, unknown> {

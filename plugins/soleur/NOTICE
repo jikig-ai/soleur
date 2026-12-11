@@ -149,7 +149,9 @@ mattpocock/skills
     skills/brainstorm/SKILL.md (section 1.2 dialogue discipline),
     skills/brainstorm-techniques/SKILL.md (exit condition),
     skills/compound/SKILL.md (Phase 1.5 step 3.6),
-    commands/help.md (skill-composition map) (#8647)
+    commands/help.md (skill-composition map) (#8647),
+    knowledge-base/engineering/architecture/factory-map.md (#11014),
+    skills/schedule/SKILL.md (task-design checklist, #11015)
   Portions adopted: Patterns and prose, not source code. Specifically:
     the wizard architecture (a human-in-the-loop procedure rendered as a
     runnable staged script with confirmation gates and idempotent
@@ -296,6 +298,19 @@ mattpocock/skills
     sits at its lifecycle byte ceiling (plugins/soleur/test/
     skill-body-budget.json); this entry is its attribution.
 
+    Bundle 7 (#11014 + #11015, from skills/in-progress/software-factory/
+    SKILL.md on the open, unmerged PR #1316, branch software-factory-skill
+    @ b59cab42bf1206e1363eafc37f71b21c3bcaa12f) adopts the factory-slot
+    ontology vocabulary (ticket tracker / ticket source / git host /
+    orchestrator / runner / observability platform, mapped onto Soleur's
+    own terms in knowledge-base/engineering/architecture/factory-map.md)
+    and the question-every-task checklist (six design-time answers stamped
+    into every new autonomous task's `# Task design:` header in
+    skills/schedule/SKILL.md and required by the plan-side Task Design
+    gate in skills/plan/references/task-design-gate.md +
+    skills/plan/references/plan-issue-templates.md). Vocabulary and
+    methodology only -- no prose ported.
+
   MIT License (upstream)
 
   Copyright (c) 2026 Matt Pocock
@@ -318,3 +333,84 @@ mattpocock/skills
   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+mastra-ai/skills (skills/mastra)
+  License: Apache-2.0
+  URL: https://github.com/mastra-ai/skills
+  Pinned at: commit 3f7ff836aa30afdb8f87cd63469ee3ce2833dfeb (2026-11-26)
+  Description: Mastra's official agent skill for its TypeScript AI agent
+    framework: documentation lookup, core concepts, model selection,
+    common errors and migrations.
+  Used in: skills/mastra/SKILL.md, skills/mastra/references/docs-lookup.md,
+    skills/mastra/references/common-errors.md
+  Portions adopted: The "installed docs first, then installed types, then
+    public docs" lookup order, the embedded-docs directory layout and
+    SOURCE_MAP.json lookup, the provider/model id rule, the ES2022 module
+    requirements, and the symptom/cause list of common errors. The text
+    was rewritten and condensed; each adapted file carries a header naming
+    its upstream source and stating that Soleur modified it.
+  Not carried over: the instruction to file bug and documentation reports
+    with Mastra on the agent's own initiative (references/feedback.md and
+    the matching SKILL.md section and description text), which would send
+    session content off the machine; the Mastra Platform, Gateway, trace
+    query and `mastra api` references; the companion mastra-factory skill;
+    and scripts/provider-registry.mjs, which calls a network service
+    (replaced by a lookup in the registry file the installed package
+    ships). skills/mastra/references/testing-agents.md and the scripts
+    and tests under skills/mastra/ are written for Soleur from the
+    embedded docs of @mastra/core and @mastra/evals (Apache-2.0) and are
+    not derived from mastra-ai/skills.
+  Not a content-vendoring bundle: rewritten rather than lifted
+    (knowledge-base/engineering/policies/content-vendoring.md section 1,
+    out of scope); no drift tracking.
+  Full licence text: licenses/Apache-2.0.txt
+
+  Apache License 2.0 (upstream LICENSE file, reproduced verbatim)
+
+  Copyright (c) 2026 Kepler Software, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+
+vercel/ai-elements
+  License: Apache-2.0
+  Copyright: Copyright 2023 Vercel, Inc.
+  URL: https://github.com/vercel/ai-elements
+    (new home: https://ui.shadcn.com/docs/ai-elements)
+  Description: React components for AI chat and agent interfaces built on
+    shadcn/ui and the AI SDK, with an agent skill (skills/ai-elements).
+  Used in: skills/ai-elements/
+  Portions adopted: Component names, props and install paths read from the
+    project's documentation and skill. No text or code copied; the Soleur
+    skill is written in its own words and drops the upstream gateway and
+    API-key recommendation.
+
+vercel-labs/ui (UI SDK)
+  License: Apache-2.0
+  Copyright: Copyright 2026 Vercel, Inc.
+  URL: https://github.com/vercel-labs/ui
+  Used in: skills/ai-elements/ (recommended, not required)
+  Portions adopted: Package names and the location of its shipped docs.
+    No text or code copied.
+
+vercel/next.js (docs: eslint.config.mjs example)
+  License: MIT
+  Copyright (c) 2025 Vercel, Inc.
+  URL: https://github.com/vercel/next.js (commit cf73f8ca1b6b27a29acf064d401b177f7aa875bb)
+  Used in: skills/nextjs-react/SKILL.md (section "Formatter and linter defaults")
+  Portions adopted: one 9-line eslint.config.mjs snippet adapted from
+    docs/01-app/03-api-reference/05-config/03-eslint.mdx (comments removed,
+    the two documented configs combined). All other text in the skill is
+    Soleur's own; upstream skills and docs are linked, not copied. Full
+    licence text: skills/nextjs-react/references/nextjs-license.txt.

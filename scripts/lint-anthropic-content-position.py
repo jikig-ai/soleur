@@ -32,7 +32,7 @@ from pathlib import Path
 POSITIONAL = re.compile(
     r"""\.content\s*\??\s*(?:\.\s*)?           # .content / .content? / .content?.
         (?:
-            \[\s*(?:\d+|[\w$.]+\.length\s*-\s*\d+)\s*\]            # [0] / [x.y.length-1]
+            \[\s*(?:\d+|[\w$.]+\.length\s*-\s*\d+)\s*\]            # literal index / x.y.length-1 index
           | at\(\s*-?\d+\s*\)                                      # .at(0)
         )""",
     re.VERBOSE,
@@ -85,6 +85,8 @@ def main() -> int:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            text = None  # unreadable: skipped below
+        if text is None:
             continue
         if not IN_SCOPE.search(text):
             continue

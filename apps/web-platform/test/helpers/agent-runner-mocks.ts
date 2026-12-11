@@ -157,11 +157,16 @@ export function createSupabaseMockImpl(
       const conversationsUpdateChain: Record<string, unknown> = {
         error: null,
         eq: vi.fn(),
+        // `.in("status", …)` is the compare-and-set guard (race-safe finalize, #3463; gate hold/restore, #11303).
+        in: vi.fn(),
         select: vi.fn(() =>
           Promise.resolve({ data: [{ id: "mock" }], error: null }),
         ),
       };
       (conversationsUpdateChain.eq as ReturnType<typeof vi.fn>).mockReturnValue(
+        conversationsUpdateChain,
+      );
+      (conversationsUpdateChain.in as ReturnType<typeof vi.fn>).mockReturnValue(
         conversationsUpdateChain,
       );
       // SELECT chain for the workspace_id reads added by the messages-
@@ -194,12 +199,16 @@ export function createSupabaseMockImpl(
       return {
         insert: opts.mockMessagesInsert ?? (() => ({ error: null })),
         // `loadConversationHistory` reads prior messages via
-        //   .select(...).eq("conversation_id", …).order("created_at", …)
-        // which is awaited directly (thenable) → empty history by default.
+        //   .select(...).eq(...).is(...).in(...).in(...)[.neq(...)].order(...).order(...).limit(...)
+        // which resolves to empty history by default.
         select: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            order: () => Promise.resolve({ data: [], error: null }),
+            neq: () => chain,
+            is: () => chain,
+            in: () => chain,
+            order: () => chain,
+            limit: () => Promise.resolve({ data: [], error: null }),
             then: (resolve: (v: unknown) => void) =>
               resolve({ data: [], error: null }),
           };
@@ -235,4 +244,11 @@ export function createQueryMock(
     return: vi.fn(),
     throw: vi.fn(),
   } as any);
+}
+
+/** Short names of the platform tools the in-process `soleur_platform` MCP server registered (the `tool` mock returns `{ name, handler }`). */
+export function registeredPlatformTools(options: {
+  mcpServers?: { soleur_platform?: { instance: { tools: { name: string }[] } } };
+}): string[] {
+  return (options.mcpServers?.soleur_platform?.instance.tools ?? []).map((t) => t.name);
 }

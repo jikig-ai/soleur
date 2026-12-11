@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SHIM = join(APP_ROOT, "infra/bwrap-shim/bwrap");
 const BPF = join(APP_ROOT, "infra/bwrap-userns-clone3-deny.bpf");
+const BPF_UNIXDENY = join(APP_ROOT, "infra/bwrap-userns-clone3-unixdeny.bpf");
 
 // Sinks for the boot-probe emit fork (verifyAgentSandboxHardening) — the
 // probe itself is pure+tested below; these mocks pin WHICH surface each
@@ -1119,6 +1120,42 @@ describe("bwrap PATH shim (#8752)", () => {
     }
   });
 
+  it("loads the ALTERNATE (unixdeny) artifact the selector names: the add-seccomp fd resolves to it", () => {
+    const r = root();
+    try {
+      const res = spawnSync(SHIM, ["--unshare-user", "--unshare-pid", "--", "/usr/bin/true"], {
+        env: r.env({ SOLEUR_BWRAP_SECCOMP_BPF: BPF_UNIXDENY }),
+        encoding: "utf8",
+      });
+      expect(res.status, res.stderr).toBe(0);
+      const { args, fds } = r.read();
+      const i = args.indexOf("--add-seccomp-fd");
+      expect(i).toBe(0);
+      expect(fds.get(args[i + 1])).toBe(BPF_UNIXDENY);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("exits 65 with the bwrap-shim marker when the ALTERNATE (unixdeny) artifact is unreadable (never a silent fallback to the base)", () => {
+    const r = root();
+    try {
+      // The selector names the variant's basename in a directory where it does not exist.
+      const unreadable = join(r.root, "bwrap-userns-clone3-unixdeny.bpf");
+      const res = spawnSync(SHIM, ["--unshare-user", "--unshare-pid", "--", "/usr/bin/true"], {
+        env: r.env({ SOLEUR_BWRAP_SECCOMP_BPF: unreadable }),
+        encoding: "utf8",
+      });
+      expect(res.status).toBe(65);
+      expect(res.stderr).toContain("bwrap-shim:");
+      expect(res.stderr).toContain(unreadable);
+      // and the real bwrap stub never ran (no spawn without the filter)
+      expect(() => r.read()).toThrow();
+    } finally {
+      cleanup();
+    }
+  });
+
   it("fails closed with a marker when the real bwrap is missing", () => {
     const r = root();
     try {
@@ -1290,8 +1327,8 @@ describe("bwrap PATH shim (#8752)", () => {
   it("#10032: the committed vendored fixture — tail bind dropped, tmpfs survives once, no --proc, no re-homes", () => {
     const r = root();
     // infra/sandbox-canary-argv.json is the byte-pinned capture the fixture
-    // gate diffs against; its setup stream is the exact shape the shim must
-    // neutralize (124 tokens, tmpfs /proc at 20, tail bind at 122-124).
+    // gate diffs against; its setup stream is what the shim must neutralize
+    // (the shape matters, not token indexes: a tmpfs /proc early, the tail bind dropped).
     const fixture = JSON.parse(
       readFileSync(join(APP_ROOT, "infra/sandbox-canary-argv.json"), "utf8"),
     ) as { bwrapSetupArgv: string[]; argv: string[] };
@@ -1300,7 +1337,9 @@ describe("bwrap PATH shim (#8752)", () => {
         .replaceAll("${CANARY_WS}", r.root)
         .replaceAll("${CANARY_EMPTY}", r.root)
         .replaceAll("${CANARY_C4_STAGING}", r.root)
-        .replaceAll("${CANARY_BRIDGE_SPAWN}", r.root),
+        .replaceAll("${CANARY_BRIDGE_SPAWN}", r.root)
+        .replaceAll("${CANARY_TRANSCRIPTS}", r.root)
+        .replaceAll("${CANARY_SEED_ADMIN}", r.root),
     );
     try {
       const res = spawnSync(SHIM, [...setup, "--", "/usr/bin/true"], {
@@ -1339,6 +1378,13 @@ describe("runner-image wiring (#8752)", () => {
     expect(dockerfile).toContain(
       "COPY --from=builder /app/infra/bwrap-userns-clone3-deny.bpf ./infra/bwrap-userns-clone3-deny.bpf",
     );
+  });
+
+  it("the Dockerfile bakes the AF_UNIX-deny variant next to the base artifact and .dockerignore re-includes it (#10455 a)", () => {
+    expect(dockerfile).toContain(
+      "COPY --from=builder /app/infra/bwrap-userns-clone3-unixdeny.bpf ./infra/bwrap-userns-clone3-unixdeny.bpf",
+    );
+    expect(readFileSync(join(APP_ROOT, ".dockerignore"), "utf8")).toMatch(/^!infra\/bwrap-userns-clone3-unixdeny\.bpf$/m);
   });
 
   it("the Dockerfile installs the shim onto PATH ahead of /usr/bin", () => {
@@ -1390,8 +1436,12 @@ describe("probeAgentSandboxHardening — boot self-check verdicts", () => {
   it("shim on PATH + shaped artifact ⇒ ok", async () => {
     const { probeAgentSandboxHardening } = await load();
     const dir = fakePathDir("shim");
-    const p = probeAgentSandboxHardening({ PATH: dir, SOLEUR_BWRAP_SECCOMP_BPF: BPF });
-    expect(p).toMatchObject({ shim: true, filter: true, ok: true, bpfBytes: 128 });
+    const p = probeAgentSandboxHardening({
+      PATH: dir,
+      SOLEUR_BWRAP_SECCOMP_BPF: BPF,
+      SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: BPF_UNIXDENY,
+    });
+    expect(p).toMatchObject({ shim: true, filter: true, unixdenyFilter: true, ok: true, bpfBytes: 128 });
     expect(p.bwrapPath).toBe(join(dir, "bwrap"));
   });
 
@@ -1432,6 +1482,7 @@ describe("verifyAgentSandboxHardening — emit fork", () => {
     const { verifyAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
     vi.stubEnv("PATH", fakePathDir("shim"));
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BPF);
+    vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY", BPF_UNIXDENY);
     verifyAgentSandboxHardening();
     expect(childLog.info).toHaveBeenCalledWith(
       expect.objectContaining({ feature: "agent-sandbox", op: "sandbox-hardening-selfprobe" }),
@@ -1517,8 +1568,17 @@ describe.skipIf(!BWRAP_OK)("bwrap shim end-to-end with the real binary", () => {
     const payload =
       "--unshare-user\0--unshare-pid\0--unshare-net\0" +
       "--ro-bind\0/\0/\0--tmpfs\0/proc\0--bind\0/proc\0/proc\0";
-    const argsFile = join(mkdtempSync(join(tmpdir(), "shim-proc-")), "payload");
-    writeFileSync(argsFile, payload);
+    const argsDir = mkdtempSync(join(tmpdir(), "shim-proc-"));
+    const argsFile = join(argsDir, "payload");
+    // The path is accessed exactly once: the payload is written through the only
+    // open() of argsFile, and each child reads through a descriptor minted via
+    // /proc/self/fd — a fresh file description at offset 0 on the SAME inode
+    // (Node has no lseek to rewind one descriptor between two spawnSync reads).
+    // A write-then-reopen-by-path pair would leave a window where the payload
+    // could be swapped under us (CodeQL js/file-system-race).
+    const argsFd = openSync(argsFile, "w+");
+    writeFileSync(argsFd, payload);
+    const payloadFd = () => openSync(`/proc/self/fd/${argsFd}`, "r");
     try {
       // Probe (#10032): the tail bind is dropped, so the realized /proc is
       // the denyRead tmpfs — NO pid dirs at all (host, sandbox's own, or the
@@ -1526,24 +1586,37 @@ describe.skipIf(!BWRAP_OK)("bwrap shim end-to-end with the real binary", () => {
       // vendored apply-seccomp fd path is re-homed as a mount, not resolved
       // through procfs). This is the new mask discrimination.
       const probe = `for d in /proc/[0-9]*; do [ -d "$d" ] && exit 7; done; test ! -e /proc/self/environ`;
-      const throughShim = spawnSync(SHIM, ["--args", "3", "--unshare-pid", "--", "/usr/bin/sh", "-c", probe], {
-        env,
-        encoding: "utf8",
-        timeout: 30_000,
-        stdio: ["ignore", "pipe", "pipe", openSync(argsFile, "r")],
-      });
+      const shimFd = payloadFd();
+      let throughShim: ReturnType<typeof spawnSync>;
+      try {
+        throughShim = spawnSync(SHIM, ["--args", "3", "--unshare-pid", "--", "/usr/bin/sh", "-c", probe], {
+          env,
+          encoding: "utf8",
+          timeout: 30_000,
+          stdio: ["ignore", "pipe", "pipe", shimFd],
+        });
+      } finally {
+        closeSync(shimFd);
+      }
       expect(throughShim.status, String(throughShim.stderr)).toBe(0);
 
       // CONTROL: the same argv through the REAL binary keeps the defect —
       // the tail bind exposes real procfs (this worker's host pid is a dir).
-      const control = spawnSync(
-        "/usr/bin/bwrap",
-        ["--args", "3", "--", "/usr/bin/sh", "-c", `test -d /proc/${process.pid}`],
-        { env, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe", openSync(argsFile, "r")] },
-      );
+      const controlFd = payloadFd();
+      let control: ReturnType<typeof spawnSync>;
+      try {
+        control = spawnSync(
+          "/usr/bin/bwrap",
+          ["--args", "3", "--", "/usr/bin/sh", "-c", `test -d /proc/${process.pid}`],
+          { env, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe", controlFd] },
+        );
+      } finally {
+        closeSync(controlFd);
+      }
       expect(control.status, `control must see host procfs (the defect): ${control.stderr}`).toBe(0);
     } finally {
-      rmSync(dirname(argsFile), { recursive: true, force: true });
+      closeSync(argsFd);
+      rmSync(argsDir, { recursive: true, force: true });
     }
   }, 60_000);
 });
@@ -1564,6 +1637,7 @@ describe.skipIf(!BWRAP_OK)("canary hardening probes end-to-end (real bwrap + thi
     vi.stubEnv("PATH", `${dir}:${process.env.PATH ?? "/usr/bin:/bin"}`);
     vi.stubEnv("SOLEUR_BWRAP_REAL", "/usr/bin/bwrap");
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BPF);
+    vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY", BPF_UNIXDENY);
     try {
       const canary = await import("../scripts/sandbox-canary.mjs");
       // Same shape as the committed fixture: root ro-bind + proc + pidns.
@@ -1574,6 +1648,20 @@ describe.skipIf(!BWRAP_OK)("canary hardening probes end-to-end (real bwrap + thi
       ];
       expect(canary.runHardeningProbes(setupArgv)).toBeNull();
       expect(canary.runArgsFdTransportProbe(setupArgv)).toBeNull();
+      // MUTATION (#10455 a): point the "variant" at the BASE bytes - the probe must see the AF_UNIX socket get created
+      // and report the variant as not live. Proves the probe discriminates (not a vacuous null).
+      vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY", BPF);
+      expect(canary.runHardeningProbes(setupArgv)).toMatchObject({
+        verdict: "sandbox_broken",
+        reason: "unixdeny_filter_bypass",
+        probe: "unixdeny_filter",
+      });
+      // and an unreadable variant is reported as an unusable artifact, not a pass
+      vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY", join(dir, "no-such-variant.bpf"));
+      expect(canary.runHardeningProbes(setupArgv)).toMatchObject({
+        verdict: "sandbox_broken",
+        reason: "unixdeny_artifact_unusable",
+      });
     } finally {
       vi.unstubAllEnvs();
       if (saved.PATH !== undefined) vi.stubEnv("PATH", saved.PATH);

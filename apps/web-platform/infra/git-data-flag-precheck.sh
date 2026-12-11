@@ -48,7 +48,7 @@
 #               leaves flag==true + freeze held, and unfreeze is exactly that recovery —
 #               so unfreeze never refuses on flag==true (reads like proof, prints the value).
 #
-# PIN_ONLY (review of #10352). snapshot_clear evaluates no wipe predicate but its ssh_config step needs $RUNNER_TEMP/git-data.pin, which only
+# PIN_ONLY (review of #10352). snapshot_clear evaluates no wipe predicate but its bridge step's git-data-pin input needs $RUNNER_TEMP/git-data.pin, which only
 #   this script writes. pin_only runs the same scope check and the same pin read/validate/write as every other mode, refuses nothing on the
 #   flag's value, prints no wipe_variant line, and ends with `git_data_pin=present fp=...` like the others.
 #
@@ -84,7 +84,7 @@
 # step writes GIT_DATA_STORE_ENABLED through the dedicated write credential
 # DOPPLER_TOKEN_GIT_DATA_FLAG (read/write on `prd`, environment-bound — never
 # DOPPLER_TOKEN_WRITE, which is prd_terraform-scoped) and NOTHING ELSE in this file's flow
-# runs: write mode returns after the read-back, before the pin/TOFU probes. Absence of the
+# runs (bar the STAMP CLEAR below, which only a rollback's false write runs): write mode returns after the read-back, before the pin/TOFU probes. Absence of the
 # credential refuses verdict=flag_write_credential_absent (exit 5) BEFORE any remote call.
 #   write form  : printf '%s' "$value" | doppler secrets set GIT_DATA_STORE_ENABLED …
 #                 >/dev/null — stdin carries the value (never argv), stdout is discarded
@@ -92,6 +92,19 @@
 #   read-back   : the SAME write token re-reads the flag with --no-exit-on-missing-secret and
 #                 must return exactly the written value, else verdict=flag_write_readback_failed
 #   success     : flag_write=ok value=<written>
+#
+# STAMP CLEAR (#10297, design-rollback-rehearsal section 6). With FLAG_MODE=rollback and FLAG_WRITE_VALUE=false the write arm first
+# clears GIT_DATA_LUKS_CUTOVER_AT, the wipe's 7-day soak anchor, with the SAME write credential (no new binding site):
+#   read (--no-exit-on-missing-secret) -> delete (--yes, stdout discarded) -> read back -> then the flag write above.
+#   absent already            -> cutover_at=absent (no delete call)        cleared and read back absent -> cutover_at=cleared
+#   any step fails or the stamp is still present -> verdict=cutover_at_clear_failed step=<read|delete|readback> reason=<word>, exit 5.
+#   <word>: the flag read's classifier (auth_invalid | forbidden | config_not_found | network | unknown), or still_present.
+# It runs BEFORE the flag-off write on purpose: a failure then leaves the flag true and the fleet unchanged, so the rollback can be
+# re-dispatched. After the write a failure would skip the redeploy of a fleet still running the store, and the re-dispatch would read
+# flag!=true -> nothing_to_rollback and never redeploy. The FLIP's flag-on write, and every other mode, never touches the stamp.
+# UNVERIFIED: the DELETE permission of DOPPLER_TOKEN_GIT_DATA_FLAG on prd. Until it is read from a real run, the fallback (named in
+# the failure message) is R8, an owner-gated delete with a read-back, and a rollback of a STAMPED flip stops here until it is done.
+# The stamp value is never printed (it is a date, but the posture is counts and words only).
 #
 # SANDBOX DENY-ROOTS (#9725). The agent sandbox's tenant denyRead must cover the
 # worktree root BEFORE the flag flips — denying only WORKSPACES_ROOT when
@@ -107,10 +120,25 @@
 # verdict=sandbox_deny_coverage_{absent,unknown}, because a flip without the
 # coverage ships a sandbox that denies nothing real.
 #
+# WORKTREE ROOT OWNERSHIP (#8211 PR-E). With the flag on, every working tree lives at <WORKTREE_ROOT>/<id>, and the container runs as
+# uid 1001 with no mount there, so the IMAGE must create the directory and give it to 1001 or every session fails EACCES at mkdir
+# (the flag-on rehearsal, 2026-10-24). A source-level probe on the checkout, like SANDBOX_DENY_ROOTS: the Dockerfile's last stage must
+# carry, in RUN instructions before its USER, `mkdir -p <dir>` and `chown [-R] 1001[:1001] <dir>`, where <dir> is the literal default
+# workspace-resolver.ts declares (WORKTREE_ROOT_DEFAULT). Whole-line comments are stripped, continuations joined, and an inline
+# comment cut, so a name in a comment is not a hit. The chown must come AFTER the mkdir; a `false`/`exit` segment disables the rest of its
+# RUN; an rm/rmdir/mv naming the directory undoes both (conservative: it reads absent, never present, on anything it cannot prove).
+#   WORKTREE_ROOT_WRITABLE present  -> both found, in the final stage, before USER
+#   WORKTREE_ROOT_WRITABLE absent   -> files readable, marker missing
+#   WORKTREE_ROOT_WRITABLE unknown  -> Dockerfile or resolver unreadable, or the resolver's default unparseable (never "absent")
+# Blocking on FLAG_MODE=flip, and on any `true` write: anything but `present` refuses verdict=worktree_root_writable_{absent,unknown}.
+# This is the STATIC half. The property that matters is runtime (the directory is writable by uid 1001 inside the RUNNING container, and
+# that container reaches git-data), which no GitHub runner can read: it is checked host-side by git-data-cutover.sh MODE=proof
+# (probe=container-probe: verdict=worktree_root_not_writable | container_egress_blackhole), which the flip runs before the freeze.
+#
 # GIT-DATA HOST-KEY PIN (#7226, plan D3). The same step, with the same `prd` token, reads
 # GIT_DATA_SSH_HOST_KEY (published by Terraform when git-data is born or replaced) with the same
 # --no-exit-on-missing-secret semantics, validates its shape, and writes it to
-# $RUNNER_TEMP/git-data.pin for the workflow's "Write git-data ssh_config" step. The raw value is
+# $RUNNER_TEMP/git-data.pin for the bridge's git-data-pin input (its generator pins git-data). The raw value is
 # never printed: only its SHA256 fingerprint, computed after validation.
 #   the read exits non-zero  -> verdict=git_data_host_key_unavailable reason=<word> rc=<n> exit 5
 #        <word>: the same classification as the flag read (auth_invalid | forbidden |
@@ -198,6 +226,76 @@ detect_deny_roots() {
   fi
 }
 
+# The refusal verdict for a non-present state, spelled out in full so a grep for either word finds its emitter.
+worktree_verdict() { # <absent|unknown>
+  case "$1" in
+    absent) echo worktree_root_writable_absent ;;
+    *) echo worktree_root_writable_unknown ;;
+  esac
+}
+
+# --- WORKTREE_ROOT_WRITABLE detector (#8211 PR-E) ---
+# The image must create + chown the resolver's default worktree root (header). Overrides, for the suite only:
+# WORKTREE_DOCKERFILE and WORKTREE_RESOLVER (a mutant copy lives outside the tree, so the defaults would read `unknown`).
+detect_worktree_root() {
+  local df="${WORKTREE_DOCKERFILE:-$(dirname "$0")/../Dockerfile}"
+  local rs="${WORKTREE_RESOLVER:-$(dirname "$0")/../server/workspace-resolver.ts}"
+  local root
+  if [ ! -r "$df" ] || [ ! -f "$df" ] || [ ! -r "$rs" ] || [ ! -f "$rs" ]; then
+    echo unknown; return 0
+  fi
+  root="$(sed -nE 's#^[[:space:]]*const WORKTREE_ROOT_DEFAULT = "(/[A-Za-z0-9/_.-]+)";.*#\1#p' "$rs" | head -n 1)"
+  if [ -z "$root" ]; then
+    echo unknown; return 0
+  fi
+  # One logical line per instruction: whole-line comments dropped (Docker drops them inside a continued RUN too), continuations
+  # joined. A stage is the span after a FROM; only the LAST stage ships, and the RUNs must precede that stage's USER.
+  awk -v root="$root" '
+    # An inline shell comment is not code: cut at a `#` that starts a word outside quotes (on the joined logical line, as the shell sees it).
+    function strip(l,   i, c, q) {
+      q = ""
+      for (i = 1; i <= length(l); i++) {
+        c = substr(l, i, 1)
+        if (q == "") {
+          if (c == "\"" || c == "\047") q = c
+          else if (c == "#" && (i == 1 || substr(l, i - 1, 1) ~ /[[:space:]]/)) return substr(l, 1, i - 1)
+        } else if (c == q) q = ""
+      }
+      return l
+    }
+    /^[[:space:]]*#/ { next }
+    { line = $0
+      if (sub(/\\[[:space:]]*$/, "", line)) { acc = acc line " "; next }
+      ins(acc line); acc = "" }
+    END { if (acc != "") ins(acc); print ((sm && sc) ? "present" : "absent") }
+    # State across the final stage: sm = the directory was made, sc = it was chowned to 1001 AFTER that (a mkdir resets sc). Within one RUN, a `false` or
+    # `exit` segment makes every later segment of that RUN unreliable (dead), and any rm/rmdir/mv naming the directory undoes both.
+    function ins(l,   n, cmds, i, f, nf, j, dead, k) {
+      if (l ~ /^[[:space:]]*FROM[[:space:]]/) { sm = 0; sc = 0; user = 0; return }
+      if (l ~ /^[[:space:]]*USER[[:space:]]/) { user = 1; return }
+      if (l !~ /^[[:space:]]*RUN[[:space:]]/ || user) return
+      l = strip(l)
+      n = split(l, cmds, /&&|;/)
+      dead = 0
+      for (i = 1; i <= n; i++) {
+        nf = split(cmds[i], f, /[[:space:]]+/)
+        j = 1; while (j <= nf && f[j] == "") j++
+        if (f[j] == "RUN") j++
+        if (f[j] == "false" || f[j] == "exit") { dead = 1; continue }
+        if (dead) continue
+        if (f[j] == "rm" || f[j] == "rmdir" || f[j] == "mv") {
+          for (k = j + 1; k <= nf; k++) if (f[k] == root) { sm = 0; sc = 0 }
+          continue
+        }
+        if (f[j] == "mkdir" && f[j+1] == "-p" && f[j+2] == root && (j + 3 > nf || f[j+3] == "")) { sm = 1; sc = 0 }
+        if (f[j] == "chown") {
+          if (f[j+1] == "-R") { j++ }
+          if (f[j+1] ~ /^1001(:1001)?$/ && f[j+2] == root && (j + 3 > nf || f[j+3] == "")) sc = 1
+        }
+      }
+    }' "$df"
+}
+
 # ---- Write path (#8573): returns before the read probes --------------------------
 if [ -n "${FLAG_WRITE_VALUE:-}" ]; then
   case "$FLAG_WRITE_VALUE" in
@@ -216,6 +314,16 @@ if [ -n "${FLAG_WRITE_VALUE:-}" ]; then
       exit 5
     fi
   fi
+  # Same posture for the worktree root (#8211 PR-E): a `true` write onto an image that does not own it fails every session at mkdir.
+  if [ "${FLAG_WRITE_VALUE}" = true ]; then
+    wr_wt="$(detect_worktree_root)"
+    if [ "$wr_wt" != present ]; then
+      wr_wtv="$(worktree_verdict "$wr_wt")"
+      echo "::error title=git-data-flag-precheck::verdict=${wr_wtv} — the Dockerfile does not verifiably create and chown the worktree root to uid 1001; land the image fix before writing GIT_DATA_STORE_ENABLED=true"
+      echo "[git-data-flag-precheck] verdict=${wr_wtv}"
+      exit 5
+    fi
+  fi
   if [ -z "${DOPPLER_TOKEN_GIT_DATA_FLAG:-}" ]; then
     echo "::error title=git-data-flag-precheck::verdict=flag_write_credential_absent — DOPPLER_TOKEN_GIT_DATA_FLAG unset; the #8573 write seam is not provisioned. Never substitute DOPPLER_TOKEN_WRITE (prd_terraform-scoped)."
     echo "[git-data-flag-precheck] verdict=flag_write_credential_absent"
@@ -223,6 +331,30 @@ if [ -n "${FLAG_WRITE_VALUE:-}" ]; then
   fi
   ERRF="$(mktemp)" || refuse "flag_write_failed reason=unknown rc=95"
   trap 'rm -f "$ERRF"' EXIT
+  # #10297: the rollback arm clears the wipe's soak anchor BEFORE it writes the flag off. See "STAMP CLEAR" in the header.
+  if [ "$FLAG_MODE" = rollback ] && [ "$FLAG_WRITE_VALUE" = false ]; then
+    clear_fail() { # <step> <reason>
+      echo "::error title=git-data-flag-precheck::verdict=cutover_at_clear_failed step=$1 reason=$2 - GIT_DATA_LUKS_CUTOVER_AT (the wipe soak anchor) is not confirmed cleared, so GIT_DATA_STORE_ENABLED was NOT written and the fleet is unchanged. A transient read or network failure (reason=network) is re-dispatched as it is; otherwise the fallback is R8: an owner-gated delete of GIT_DATA_LUKS_CUTOVER_AT with a read-back (design-rollback-rehearsal section 6; runbook Verdict map row \"The rollback could not clear the wipe soak anchor\"), then re-dispatch mode=rollback. The DELETE permission of DOPPLER_TOKEN_GIT_DATA_FLAG on prd is unverified."
+      echo "[git-data-flag-precheck] verdict=cutover_at_clear_failed step=$1 reason=$2"
+      exit 5
+    }
+    # The stamp VALUE is never printed; every call below carries the write token and the values go to variables only.
+    cur_rc=0
+    cur="$(DOPPLER_TOKEN="$DOPPLER_TOKEN_GIT_DATA_FLAG" doppler secrets get GIT_DATA_LUKS_CUTOVER_AT --plain --no-exit-on-missing-secret -p soleur -c prd 2>"$ERRF")" || cur_rc=$?
+    [ "$cur_rc" -eq 0 ] || clear_fail read "$(reason_of "$ERRF")"
+    if [ -n "$cur" ]; then
+      if ! DOPPLER_TOKEN="$DOPPLER_TOKEN_GIT_DATA_FLAG" doppler secrets delete GIT_DATA_LUKS_CUTOVER_AT -p soleur -c prd --yes >/dev/null 2>"$ERRF"; then
+        clear_fail delete "$(reason_of "$ERRF")"
+      fi
+      cur_rc=0
+      cur="$(DOPPLER_TOKEN="$DOPPLER_TOKEN_GIT_DATA_FLAG" doppler secrets get GIT_DATA_LUKS_CUTOVER_AT --plain --no-exit-on-missing-secret -p soleur -c prd 2>"$ERRF")" || cur_rc=$?
+      [ "$cur_rc" -eq 0 ] || clear_fail readback "$(reason_of "$ERRF")"
+      [ -z "$cur" ] || clear_fail readback still_present
+      echo "cutover_at=cleared"
+    else
+      echo "cutover_at=absent"
+    fi
+  fi
   # stdin carries the value (never argv); stdout discarded (doppler echoes the config).
   if ! printf '%s' "$FLAG_WRITE_VALUE" | DOPPLER_TOKEN="$DOPPLER_TOKEN_GIT_DATA_FLAG" \
         doppler secrets set GIT_DATA_STORE_ENABLED -p soleur -c prd >/dev/null 2>"$ERRF"; then
@@ -414,6 +546,13 @@ deny_state="$(detect_deny_roots)"
 echo "SANDBOX_DENY_ROOTS $deny_state"
 if [ "$FLAG_MODE" = flip ] && [ "$deny_state" != present ]; then
   refuse "sandbox_deny_coverage_${deny_state} — the sandbox tenant denyRead does not verifiably cover WORKTREE_ROOT; land the #9725 deny-root fix before flipping GIT_DATA_STORE_ENABLED"
+fi
+
+# --- WORKTREE_ROOT_WRITABLE (#8211 PR-E) ---
+wt_state="$(detect_worktree_root)"
+echo "WORKTREE_ROOT_WRITABLE $wt_state"
+if [ "${FLAG_MODE}" = flip ] && [ "$wt_state" != present ]; then
+  refuse "$(worktree_verdict "$wt_state") — the Dockerfile does not verifiably create and chown the worktree root to uid 1001, so every session would fail EACCES at mkdir; land the image fix before flipping GIT_DATA_STORE_ENABLED"
 fi
 
 # --- git-data host-key pin ---

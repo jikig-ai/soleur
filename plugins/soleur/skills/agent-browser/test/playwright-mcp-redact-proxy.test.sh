@@ -116,14 +116,14 @@ session() {
 }
 fact() { python3 "$FACTS" "$@" 2>/dev/null || printf 'ERR'; }
 rcof() { cat "$1/rc" 2>/dev/null || printf 'none'; }
-stderr_has() { [[ -f "$1/stderr.txt" ]] && grep -qF -- "$2" "$1/stderr.txt"; }   # file, never a pipe
-stdout_has() { [[ -f "$1/stdout.bin" ]] && grep -qaF -- "$2" "$1/stdout.bin"; }
+stderr_has() { [[ -f "$1/stderr.txt" ]] || return 1; grep -qF -- "$2" "$1/stderr.txt"; }   # file, never a pipe
+stdout_has() { [[ -f "$1/stdout.bin" ]] || return 1; grep -qaF -- "$2" "$1/stdout.bin"; }
 # leaks <out> <id> — a response for <id> was DELIVERED and carries the sentinel
 leaks() { [[ "$(fact "$1" "$2" found)" == "1" && "$(fact "$1" "$2" sentinel)" != "0" ]]; }
 # delivered_ok <out> <id> — a RESULT for <id> was delivered: not a JSON-RPC error, not an isError result
 delivered_ok() { [[ "$(fact "$1" "$2" found)" == "1" && "$(fact "$1" "$2" jsonrpc_error)" == "0" && "$(fact "$1" "$2" isError)" != "true" ]]; }
 # started <out> — the proxy got past startup: not a refusal, and it logged the child
-started() { [[ "$(rcof "$1")" != "2" && "$(rcof "$1")" != "none" ]] && stderr_has "$1" 'child pgid'; }
+started() { [[ "$(rcof "$1")" != "2" && "$(rcof "$1")" != "none" ]] || return 1; stderr_has "$1" 'child pgid'; }
 text_has() { [[ "$(fact "$1" "$2" text)" == *"$3"* ]]; }
 # `A && B` as a function's last list trips `set -e` when B fails, and pkill on an already-empty group fails
 reap_group() { local pg; pg="$(cat "$1/child_pgid" 2>/dev/null || true)"; if [[ -n "$pg" ]]; then pkill -KILL -g "$pg" 2>/dev/null || true; fi; }
@@ -366,31 +366,31 @@ assert_true 'FR15: --user-data-dir=<XDG_CACHE_HOME>/<name> injected once, before
 session argv-udd-home "$PROXY" "${UDD[@]}" --env "XDG_CACHE_HOME=" --env "HOME=$WORK/home" --env FAKE_PW_ARGV_OUT="$WORK/argv-udd-home" --send "$INIT" --end eof >/dev/null
 assert_true 'FR15: XDG_CACHE_HOME empty → profile resolves under $HOME/.cache' bash -c 'test -f "$1" && grep -qxF -- "--user-data-dir=$2/.cache/soleur-test-profile" "$1"' _ "$WORK/argv-udd-home" "$WORK/home"
 assert_true 'FR15: flag absent → child argv carries no --user-data-dir (unchanged behaviour)' bash -c 'test -f "$1" && ! grep -q -- "--user-data-dir" "$1"' _ "$WORK/argv-out"
-r="$(session udd-dotdot "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg '..' --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-dotdot "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg '..' --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: a .. basename refuses to start' "$r" '..'
-r="$(session udd-sep "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg 'a/b' --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-sep "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg 'a/b' --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: a basename containing / refuses to start' "$r" 'separator'
-r="$(session udd-sep-bs "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg 'a\b' --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-sep-bs "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg 'a\b' --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: a basename containing a backslash refuses to start' "$r" 'separator'
-r="$(session udd-conflict "$PROXY" "${UDD[@]}" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --user-data-dir=/x)"
+r="$(session udd-conflict "$PROXY" "${UDD[@]}" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --user-data-dir=/x)"
 assert_refused_start 'FR15: the flag combined with an explicit --user-data-dir refuses to start' "$r" 'explicit'
-r="$(session udd-relxdg "$PROXY" "${UDD[@]}" --env XDG_CACHE_HOME=relative/cache --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-relxdg "$PROXY" "${UDD[@]}" --env XDG_CACHE_HOME=relative/cache --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: a relative XDG_CACHE_HOME refuses to start' "$r" 'absolute'
-r="$(session udd-nohome "$PROXY" "${UDD[@]}" --env XDG_CACHE_HOME= --env HOME= --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-nohome "$PROXY" "${UDD[@]}" --env XDG_CACHE_HOME= --env HOME= --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: XDG_CACHE_HOME and HOME both unset refuses to start' "$r" 'HOME is set'
-r="$(session udd-missing "$PROXY" --proxy-arg --user-data-dir-name --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-missing "$PROXY" --proxy-arg --user-data-dir-name --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: --user-data-dir-name with no argument refuses to start' "$r" 'basename argument'
-r="$(session udd-unknown "$PROXY" --proxy-arg --bogus-flag --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-unknown "$PROXY" --proxy-arg --bogus-flag --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: an unrecognised proxy flag refuses to start' "$r" 'unrecognised'
-r="$(session udd-dup "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg a --proxy-arg --user-data-dir-name=b --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-dup "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg a --proxy-arg --user-data-dir-name=b --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: the flag given twice refuses to start' "$r" 'twice'
-r="$(session udd-dash "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg '--bogus' --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-dash "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg '--bogus' --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: a basename beginning with - refuses to start' "$r" "leading '-'"
 # the = spelling, and a root that only resolves after realpath normalisation
 UDDEQ=(--proxy-arg --user-data-dir-name=eq-profile)
 session argv-udd-eq "$PROXY" "${UDDEQ[@]}" --env "XDG_CACHE_HOME=$WORK/xdg" --env FAKE_PW_ARGV_OUT="$WORK/argv-udd-eq" --send "$INIT" --end eof >/dev/null
 assert_true 'FR15: --user-data-dir-name=<name> injects the same profile dir' bash -c 'test -f "$1" && grep -qxF -- "--user-data-dir=$2/eq-profile" "$1"' _ "$WORK/argv-udd-eq" "$WORK/xdg"
-r="$(session udd-eqempty "$PROXY" --proxy-arg '--user-data-dir-name=' --send "$INIT" --end eof --timeout 3)"
+r="$(session udd-eqempty "$PROXY" --proxy-arg '--user-data-dir-name=' --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR15: --user-data-dir-name= (empty value) refuses to start' "$r" 'basename'
 mkdir -p "$WORK/sub" "$WORK/xdg-real"; ln -sfn "$WORK/xdg-real" "$WORK/xdg-link"
 session argv-udd-dotroot "$PROXY" "${UDD[@]}" --env "XDG_CACHE_HOME=$WORK/sub/.." --env FAKE_PW_ARGV_OUT="$WORK/argv-udd-dotroot" --send "$INIT" --end eof >/dev/null
@@ -508,18 +508,18 @@ for node in tree.body:
         found = ast.literal_eval(node.value)
 sys.exit(0 if found == {"linux": [sys.argv[2]], "darwin": [sys.argv[3]]} else 1)
 PY
-r="$(session fb-twice "$PROXY" --proxy-arg --chromium-fallback --proxy-arg --chromium-fallback --send "$INIT" --end eof --timeout 3)"
+r="$(session fb-twice "$PROXY" --proxy-arg --chromium-fallback --proxy-arg --chromium-fallback --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR16: --chromium-fallback given twice refuses to start' "$r" 'twice'
-r="$(session fb-eq "$PROXY" --proxy-arg --chromium-fallback=1 --send "$INIT" --end eof --timeout 3)"
+r="$(session fb-eq "$PROXY" --proxy-arg --chromium-fallback=1 --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR16: --chromium-fallback=<v> is not a recognised spelling (the flag is a boolean) and refuses to start' "$r" 'unrecognised'
-r="$(session fb-trailing "$PROXY" "${CFB[@]}" --env "$NOCHROME" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --browser)"
+r="$(session fb-trailing "$PROXY" "${CFB[@]}" --env "$NOCHROME" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --browser)"
 assert_refused_start 'FR16: a trailing --browser would bind the appended flag as its value — refuses even with the fallback on' "$r" 'expects a value'
-r="$(session fb-name-swallow "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg --chromium-fallback --send "$INIT" --end eof --timeout 3)"
+r="$(session fb-name-swallow "$PROXY" --proxy-arg --user-data-dir-name --proxy-arg --chromium-fallback --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR16: --user-data-dir-name never swallows the fallback flag as its basename (a leading - refuses)' "$r" "leading '-'"
 # The sandbox refusals hold with the fallback ON: the fallback adds --sandbox, it never opens a bypass for the forbidden spelling.
-r="$(session fb-nosandbox "$PROXY" "${CFB[@]}" --env "$NOCHROME" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --no-sandbox)"
+r="$(session fb-nosandbox "$PROXY" "${CFB[@]}" --env "$NOCHROME" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --no-sandbox)"
 assert_refused_start 'FR16: --no-sandbox in the server argv still refuses to start with the fallback on' "$r" '--no-sandbox'
-r="$(session fb-nosandbox-env "$PROXY" "${CFB[@]}" --env "$NOCHROME" --env PLAYWRIGHT_MCP_SANDBOX=1 --send "$INIT" --end eof --timeout 3)"
+r="$(session fb-nosandbox-env "$PROXY" "${CFB[@]}" --env "$NOCHROME" --env PLAYWRIGHT_MCP_SANDBOX=1 --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR16: PLAYWRIGHT_MCP_SANDBOX in the env still refuses to start with the fallback on' "$r" 'PLAYWRIGHT_MCP_SANDBOX'
 session fb-udd "$PROXY" "${CFB[@]}" "${UDD[@]}" --env "$NOCHROME" --env "XDG_CACHE_HOME=$WORK/xdg" --env FAKE_PW_ARGV_OUT="$WORK/fb-udd" --send "$INIT" --end eof >/dev/null
 assert_true 'FR16: with a profile flag too, the appended flags arrive as --browser chromium --sandbox, --user-data-dir=<dir>, --snapshot-mode none, in that order' python3 "$FBCHK" "$WORK/fb-udd" udd-order "$WORK/xdg/soleur-test-profile"
@@ -532,50 +532,50 @@ assert_true 'FR17 control: the stub reports <unset> when the variable is absent 
 # FR5 — refuse to start (no child spawned)
 # ---------------------------------------------------------------------------
 NOSIB="$WORK/nosib"; mkdir -p "$NOSIB"; cp "$PROXY" "$NOSIB/proxy.py"
-r="$(session nosib "$NOSIB/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session nosib "$NOSIB/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: proxy beside no redactor refuses to start' "$r" 'missing'
-r="$(session savesess "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --save-session)"
+r="$(session savesess "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --save-session)"
 assert_refused_start 'FR5: --save-session in the wrapped argv refuses to start' "$r" 'save-session'
 printf '{"saveSession": true}\n' > "$WORK/cfg-save.json"
-r="$(session savecfg "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config "$WORK/cfg-save.json")"
+r="$(session savecfg "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config "$WORK/cfg-save.json")"
 assert_refused_start 'FR5: config saveSession (via --config) refuses to start' "$r" 'saveSession'
-r="$(session savecfgenv "$PROXY" --env PLAYWRIGHT_MCP_CONFIG="$WORK/cfg-save.json" --send "$INIT" --end eof --timeout 3)"
+r="$(session savecfgenv "$PROXY" --env PLAYWRIGHT_MCP_CONFIG="$WORK/cfg-save.json" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: config saveSession (via $PLAYWRIGHT_MCP_CONFIG) refuses to start' "$r" 'saveSession'
-printf 'saveSession = true\n' > "$WORK/cfg-save.ini"
-r="$(session saveini "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-save.ini")"
+printf 'saveSession = true\n' > "$WORK/cfg-save.conf"
+r="$(session saveini "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-save.conf")"
 assert_refused_start 'FR5: a config the proxy cannot parse as JSON (the server reads INI) refuses to start' "$r" 'not JSON'
-r="$(session cfgmissing "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/nope.json")"
+r="$(session cfgmissing "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/nope.json")"
 assert_refused_start 'FR5: a --config that does not exist refuses to start with a named reason' "$r" 'does not exist'
 printf '{"saveVideo": {"width": 800, "height": 600}}\n' > "$WORK/cfg-video.json"
-r="$(session savevideo "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-video.json")"
+r="$(session savevideo "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-video.json")"
 assert_refused_start 'FR5: config saveVideo refuses to start' "$r" 'saveVideo'
 printf '{"capabilities": ["devtools"]}\n' > "$WORK/cfg-caps.json"
-r="$(session cfgcaps "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-caps.json")"
+r="$(session cfgcaps "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-caps.json")"
 assert_refused_start 'FR5: config capabilities other than vision refuses to start' "$r" 'capabilities'
 printf '{"server": {"port": 8931}}\n' > "$WORK/cfg-port.json"
-r="$(session cfgport "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-port.json")"
+r="$(session cfgport "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-port.json")"
 assert_refused_start 'FR5: config server.port refuses to start' "$r" 'server.port'
-r="$(session port "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --port 8931)"
+r="$(session port "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --port 8931)"
 assert_refused_start 'FR5: --port (HTTP transport around the relay) refuses to start' "$r" '--port'
-r="$(session portenv "$PROXY" --env PLAYWRIGHT_MCP_PORT=8931 --send "$INIT" --end eof --timeout 3)"
+r="$(session portenv "$PROXY" --env PLAYWRIGHT_MCP_PORT=8931 --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: PLAYWRIGHT_MCP_PORT refuses to start' "$r" '--port'
-r="$(session host "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --host=0.0.0.0)"
+r="$(session host "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --host=0.0.0.0)"
 assert_refused_start 'FR5: --host refuses to start' "$r" '--host'
-r="$(session caps "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --caps=vision,devtools)"
+r="$(session caps "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --caps=vision,devtools)"
 assert_refused_start 'FR5: --caps with devtools refuses to start' "$r" '--caps'
-r="$(session capsenv "$PROXY" --env PLAYWRIGHT_MCP_CAPS=storage --send "$INIT" --end eof --timeout 3)"
+r="$(session capsenv "$PROXY" --env PLAYWRIGHT_MCP_CAPS=storage --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: PLAYWRIGHT_MCP_CAPS=storage refuses to start' "$r" '--caps'
-r="$(session outmode "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --output-mode file)"
+r="$(session outmode "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --output-mode file)"
 assert_refused_start 'FR5: --output-mode file refuses to start' "$r" 'output-mode'
 printf '{"snapshot": {"mode": "full"}, "capabilities": ["vision"]}\n' > "$WORK/cfg-ok.json"
 r="$(session cfgok "$PROXY" --send "$INIT" --send "$SNAP" --end eof --server python3 "$STUB" --config="$WORK/cfg-ok.json" --caps vision)"
 assert_redacted_result 'FR5 companion: a benign JSON --config=<file> and --caps vision start and serve' "$r" 3 1
 for dbg in 'pw:mcp:server:response' '*' 'pw:*' 'pw:api *' '*:response' 'express:router, *' 'p*'; do
-  r="$(session "debug-$(printf '%s' "$dbg" | md5sum | cut -c1-8)" "$PROXY" --env "DEBUG=$dbg" --send "$INIT" --end eof --timeout 3)"
+  r="$(session "debug-$(printf '%s' "$dbg" | md5sum | cut -c1-8)" "$PROXY" --env "DEBUG=$dbg" --send "$INIT" --end eof --expect-death)"
   assert_refused_start "FR5: DEBUG='$dbg' (enables a pw:* logger) refuses to start" "$r" 'DEBUG'
 done
 assert_true 'FR5: the DEBUG reason never quotes the value' bash -c 'stderr_has "$1" "refusing to start" && ! grep -qF "p*" "$1/stderr.txt"' _ "$r"
-r="$(session debugfile "$PROXY" --env DEBUG_FILE="$WORK/dbg" --send "$INIT" --end eof --timeout 3)"
+r="$(session debugfile "$PROXY" --env DEBUG_FILE="$WORK/dbg" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: DEBUG_FILE refuses to start' "$r" 'DEBUG_FILE'
 r="$(session debugother "$PROXY" --env 'DEBUG=express:router,-pw:*' --send "$INIT" --send "$SNAP" --end eof)"
 assert_redacted_result 'FR5 companion: an unrelated DEBUG namespace (plus a pw exclusion) starts and serves' "$r" 3 1
@@ -597,80 +597,170 @@ for pair in \
   '--save-video:PLAYWRIGHT_MCP_SAVE_VIDEO' \
   '--ignore-https-errors:PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS' \
   '--no-sandbox:PLAYWRIGHT_MCP_SANDBOX' \
-  '--daemon:PLAYWRIGHT_MCP_DAEMON'; do
+  '--daemon:PLAYWRIGHT_MCP_DAEMON' \
+  '--proxy-server:PLAYWRIGHT_MCP_PROXY_SERVER' \
+  '--proxy-bypass:PLAYWRIGHT_MCP_PROXY_BYPASS'; do
   flag="${pair%%:*}"; envvar="${pair##*:}"
-  r="$(session "sink-$flag" "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" "$flag=/tmp/x")"
+  r="$(session "sink-$flag" "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" "$flag=/tmp/x")"
   assert_refused_start "FR5: $flag=<v> in the wrapped argv refuses to start" "$r" "$flag"
-  r="$(session "sinkenv-${envvar#PLAYWRIGHT_MCP_}" "$PROXY" --env "$envvar=/tmp/x" --send "$INIT" --end eof --timeout 3)"
+  r="$(session "sinkenv-${envvar#PLAYWRIGHT_MCP_}" "$PROXY" --env "$envvar=/tmp/x" --send "$INIT" --end eof --expect-death)"
   assert_refused_start "FR5: $envvar refuses to start" "$r" "$envvar"
 done
-r="$(session sink-aufa "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --allow-unrestricted-file-access)"
+r="$(session sink-aufa "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --allow-unrestricted-file-access)"
 assert_refused_start 'FR5: bare --allow-unrestricted-file-access refuses to start' "$r" 'allow-unrestricted-file-access'
-r="$(session sinkenv-aufa "$PROXY" --env PLAYWRIGHT_MCP_ALLOW_UNRESTRICTED_FILE_ACCESS=1 --send "$INIT" --end eof --timeout 3)"
+r="$(session sinkenv-aufa "$PROXY" --env PLAYWRIGHT_MCP_ALLOW_UNRESTRICTED_FILE_ACCESS=1 --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: PLAYWRIGHT_MCP_ALLOW_UNRESTRICTED_FILE_ACCESS refuses to start' "$r" 'PLAYWRIGHT_MCP_ALLOW_UNRESTRICTED_FILE_ACCESS'
-r="$(session sink-savesess-eq "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --save-session=/x)"
+r="$(session sink-savesess-eq "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --save-session=/x)"
 assert_refused_start 'FR5: --save-session=<v> (the = spelling) refuses to start' "$r" 'save-session'
-r="$(session sinkenv-savesess "$PROXY" --env PLAYWRIGHT_MCP_SAVE_SESSION=1 --send "$INIT" --end eof --timeout 3)"
+r="$(session sinkenv-savesess "$PROXY" --env PLAYWRIGHT_MCP_SAVE_SESSION=1 --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: PLAYWRIGHT_MCP_SAVE_SESSION refuses to start' "$r" 'PLAYWRIGHT_MCP_SAVE_SESSION'
-r="$(session sinkenv-udd "$PROXY" --env PLAYWRIGHT_MCP_USER_DATA_DIR=/tmp/p --send "$INIT" --end eof --timeout 3)"
+r="$(session sinkenv-udd "$PROXY" --env PLAYWRIGHT_MCP_USER_DATA_DIR=/tmp/p --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: PLAYWRIGHT_MCP_USER_DATA_DIR refuses to start (the env form of an audited argv setting)' "$r" 'PLAYWRIGHT_MCP_USER_DATA_DIR'
-r="$(session sinkenv-snap "$PROXY" --env PLAYWRIGHT_MCP_SNAPSHOT_MODE=full --send "$INIT" --end eof --timeout 3)"
+r="$(session sinkenv-snap "$PROXY" --env PLAYWRIGHT_MCP_SNAPSHOT_MODE=full --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR5: PLAYWRIGHT_MCP_SNAPSHOT_MODE refuses to start (the proxy owns the flag)' "$r" 'PLAYWRIGHT_MCP_SNAPSHOT_MODE'
 # a bare valued flag as the LAST server arg would bind an appended
 # `--user-data-dir=`/`--snapshot-mode` token as its value — refused, whatever
 # the flag
-r="$(session trailcfg "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config)"
+r="$(session trailcfg "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config)"
 assert_refused_start 'FR5: a trailing --config would swallow an appended flag into its value — refuses' "$r" 'expects a value'
-r="$(session trailua "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --user-agent)"
+r="$(session trailua "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --user-agent)"
 assert_refused_start 'FR5: a trailing --user-agent (valued, not a sink) refuses the same way' "$r" 'expects a value'
 r="$(session midua "$PROXY" --send "$INIT" --send "$SNAP" --end eof --server python3 "$STUB" --user-agent suite-ua)"
 assert_redacted_result 'FR5 companion: a valued flag with its value mid-argv starts and serves' "$r" 3 1
 # the config-file forms of the same sinks (audited argv stays allowed)
 printf '{"saveTrace": true}\n' > "$WORK/cfg-trace.json"
-r="$(session cfgtrace "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-trace.json")"
+r="$(session cfgtrace "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-trace.json")"
 assert_refused_start 'FR5: config saveTrace refuses to start' "$r" 'saveTrace'
 printf '{"secrets": "/tmp/s.json"}\n' > "$WORK/cfg-secrets.json"
-r="$(session cfgsecrets "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-secrets.json")"
+r="$(session cfgsecrets "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-secrets.json")"
 assert_refused_start 'FR5: config secrets refuses to start' "$r" 'secrets'
 printf '{"outputDir": "/tmp/o"}\n' > "$WORK/cfg-outdir.json"
-r="$(session cfgoutdir "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-outdir.json")"
+r="$(session cfgoutdir "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-outdir.json")"
 assert_refused_start 'FR5: config outputDir refuses to start' "$r" 'outputDir'
 printf '{"allowUnrestrictedFileAccess": true}\n' > "$WORK/cfg-aufa.json"
-r="$(session cfgaufa "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-aufa.json")"
+r="$(session cfgaufa "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-aufa.json")"
 assert_refused_start 'FR5: config allowUnrestrictedFileAccess refuses to start' "$r" 'allowUnrestrictedFileAccess'
 printf '{"extension": true}\n' > "$WORK/cfg-ext.json"
-r="$(session cfgext "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-ext.json")"
+r="$(session cfgext "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ext.json")"
 assert_refused_start 'FR5: config extension refuses to start' "$r" 'extension'
 printf '{"browser": {"cdpEndpoint": "ws://127.0.0.1:1"}}\n' > "$WORK/cfg-cdp.json"
-r="$(session cfgcdp "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-cdp.json")"
+r="$(session cfgcdp "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-cdp.json")"
 assert_refused_start 'FR5: config browser.cdpEndpoint refuses to start' "$r" 'cdpEndpoint'
 printf '{"browser": {"initScript": "/tmp/x.js"}}\n' > "$WORK/cfg-initscript.json"
-r="$(session cfginitscript "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-initscript.json")"
+r="$(session cfginitscript "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-initscript.json")"
 assert_refused_start 'FR5: config browser.initScript refuses to start' "$r" 'initScript'
 printf '{"browser": {"launchOptions": {"executablePath": "/tmp/x"}}}\n' > "$WORK/cfg-execpath.json"
-r="$(session cfgexecpath "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-execpath.json")"
+r="$(session cfgexecpath "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-execpath.json")"
 assert_refused_start 'FR5: config browser.launchOptions.executablePath refuses to start' "$r" 'executablePath'
 printf '{"browser": {"launchOptions": {"args": ["--remote-debugging-port=9222"]}}}\n' > "$WORK/cfg-rdbg.json"
-r="$(session cfgrdbg "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-rdbg.json")"
+r="$(session cfgrdbg "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-rdbg.json")"
 assert_refused_start 'FR5: config launchOptions.args with a remote debugging flag refuses to start' "$r" 'remote debugging'
 printf '{"browser": {"userDataDir": "/tmp/p"}}\n' > "$WORK/cfg-udd.json"
-r="$(session cfgudd "$PROXY" "${UDD[@]}" --env "XDG_CACHE_HOME=$WORK/xdg" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-udd.json")"
+r="$(session cfgudd "$PROXY" "${UDD[@]}" --env "XDG_CACHE_HOME=$WORK/xdg" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-udd.json")"
 assert_refused_start 'FR5: config browser.userDataDir conflicts with --user-data-dir-name' "$r" 'userDataDir'
 r="$(session cfgudd-ok "$PROXY" --send "$INIT" --send "$SNAP" --end eof --server python3 "$STUB" --config="$WORK/cfg-udd.json")"
 assert_redacted_result 'FR5 companion: config browser.userDataDir WITHOUT the profile flag is the audited form — starts and serves' "$r" 3 1
 printf '{"browser": {"contextOptions": {"storageState": "/tmp/s.json"}}}\n' > "$WORK/cfg-ctxstorage.json"
-r="$(session cfgctxstorage "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-ctxstorage.json")"
+r="$(session cfgctxstorage "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxstorage.json")"
 assert_refused_start 'FR5: config browser.contextOptions.storageState refuses to start' "$r" 'storageState'
 printf '{"browser": {"contextOptions": {"permissions": ["clipboard-read"]}}}\n' > "$WORK/cfg-ctxperms.json"
-r="$(session cfgctxperms "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-ctxperms.json")"
+r="$(session cfgctxperms "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxperms.json")"
 assert_refused_start 'FR5: config browser.contextOptions.permissions refuses to start' "$r" 'permissions'
 printf '{"browser": {"contextOptions": {"ignoreHTTPSErrors": true}}}\n' > "$WORK/cfg-ctxhttps.json"
-r="$(session cfgctxhttps "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-ctxhttps.json")"
+r="$(session cfgctxhttps "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxhttps.json")"
 assert_refused_start 'FR5: config browser.contextOptions.ignoreHTTPSErrors refuses to start' "$r" 'ignoreHTTPSErrors'
+# A proxy would read the plain-http page.request hand-off to 127.0.0.1 (#12931 Phase 5, CTO S1 2026-11-28).
+printf '{"browser": {"contextOptions": {"proxy": {"server": "http://127.0.0.1:3128"}}}}\n' > "$WORK/cfg-ctxproxy.json"
+r="$(session cfgctxproxy "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxproxy.json")"
+assert_refused_start 'FR5: config browser.contextOptions.proxy refuses to start' "$r" 'contextOptions.proxy'
+printf '{"browser": {"launchOptions": {"proxy": {"server": "http://127.0.0.1:3128"}}}}\n' > "$WORK/cfg-loproxy.json"
+r="$(session cfgloproxy "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-loproxy.json")"
+assert_refused_start 'FR5: config browser.launchOptions.proxy refuses to start' "$r" 'launchOptions.proxy'
+printf '{"browser": {"contextOptions": {"recordHar": {"path": "/tmp/x.har"}}}}\n' > "$WORK/cfg-ctxhar.json"
+r="$(session cfgctxhar "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxhar.json")"
+assert_refused_start 'FR5: config browser.contextOptions.recordHar refuses to start' "$r" 'recordHar'
+printf '{"browser": {"contextOptions": {"extraHTTPHeaders": {"origin": "https://dash.cloudflare.com"}}}}\n' > "$WORK/cfg-ctxhdrs.json"
+r="$(session cfgctxhdrs "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxhdrs.json")"
+assert_refused_start 'FR5: config browser.contextOptions.extraHTTPHeaders refuses to start' "$r" 'extraHTTPHeaders'
+# A persistent profile (both registrations) launches with {...launchOptions, ...contextOptions}, so every
+# context-level key placed under launchOptions takes effect too (coreBundle.js createPersistentBrowser, 0.0.78).
+for key_val in 'recordHar:{"path": "/tmp/x.har"}' 'ignoreHTTPSErrors:true' 'extraHTTPHeaders:{"origin": "x"}' \
+  'storageState:"/tmp/s.json"' 'permissions:["clipboard-read"]'; do
+  key="${key_val%%:*}"; val="${key_val#*:}"
+  printf '{"browser": {"launchOptions": {"%s": %s}}}\n' "$key" "$val" > "$WORK/cfg-lo-$key.json"
+  r="$(session "cfglo-$key" "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-lo-$key.json")"
+  assert_refused_start "FR5: config browser.launchOptions.$key (persistent spread) refuses to start" "$r" "launchOptions.$key"
+done
+for envvar in NODE_OPTIONS NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED; do
+  r="$(session "sinkenv-$envvar" "$PROXY" --env "$envvar=0" --send "$INIT" --end eof --expect-death)"
+  assert_refused_start "FR5: $envvar refuses to start (CTO R1)" "$r" "$envvar is set"
+done
+# CTO U4: --chromium-fallback runs Chrome for Testing from Playwright's download dir; these names redirect it.
+for envvar in PLAYWRIGHT_BROWSERS_PATH npm_config_playwright_browsers_path NPM_CONFIG_PLAYWRIGHT_BROWSERS_PATH npm_package_config_playwright_browsers_path NPM_PACKAGE_CONFIG_PLAYWRIGHT_BROWSERS_PATH; do
+  r="$(session "sinkenv-$envvar" "$PROXY" --env "$envvar=/tmp/pw" --send "$INIT" --end eof --expect-death)"
+  assert_refused_start "FR5: $envvar refuses to start (CTO U4; npm names match case-insensitively)" "$r" "$envvar is set"
+done
+# The server reads a .ini path with its INI parser and falls back to INI when JSON.parse rejects the file, so
+# the proxy refuses an .ini path and the NaN/Infinity constants Python's json accepts and JSON.parse does not.
+printf '{"browser": {}}\n' > "$WORK/cfg.ini"
+r="$(session cfgini "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg.ini")"
+assert_refused_start 'FR5: an .ini config path refuses to start' "$r" '.ini file'
+printf '{"browser": {"launchOptions": {"timeout": NaN}}}\n' > "$WORK/cfg-nan.json"
+r="$(session cfgnan "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-nan.json")"
+assert_refused_start 'FR5: a config carrying NaN (not JSON to the server) refuses to start' "$r" 'not JSON'
+# --allow-proxy-and-node-env (CTO U1, 2026-11-28): the plugin registration passes it so a corporate-proxy or extra-CA
+# host can still browse; it turns off exactly the proxy and NODE_* refusals, and every other refusal still fires.
+APNE=(--proxy-arg --allow-proxy-and-node-env)
+for envvar in NODE_OPTIONS NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED PLAYWRIGHT_MCP_PROXY_SERVER PLAYWRIGHT_MCP_PROXY_BYPASS PLAYWRIGHT_BROWSERS_PATH NPM_CONFIG_PLAYWRIGHT_BROWSERS_PATH NPM_PACKAGE_CONFIG_PLAYWRIGHT_BROWSERS_PATH; do
+  r="$(session "apne-$envvar" "$PROXY" "${APNE[@]}" --env "$envvar=0" --send "$INIT" --end eof --timeout 3)"
+  assert_true "U1: --allow-proxy-and-node-env lets $envvar start" started "$r"
+done
+for flag in --proxy-server --proxy-bypass; do
+  r="$(session "apne$flag" "$PROXY" "${APNE[@]}" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" "$flag=http://127.0.0.1:3128")"
+  assert_true "U1: --allow-proxy-and-node-env lets $flag=<v> start" started "$r"
+done
+for scope in ctx lo; do
+  r="$(session "apne-cfg$scope" "$PROXY" "${APNE[@]}" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-${scope}proxy.json")"
+  assert_true "U1: --allow-proxy-and-node-env lets a config $scope proxy start" started "$r"
+done
+r="$(session apne-storage "$PROXY" "${APNE[@]}" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --storage-state=/x)"
+assert_refused_start 'U1: with --allow-proxy-and-node-env, --storage-state still refuses' "$r" '--storage-state'
+r="$(session apne-udd "$PROXY" "${APNE[@]}" --env PLAYWRIGHT_MCP_USER_DATA_DIR=/tmp/p --send "$INIT" --end eof --expect-death)"
+assert_refused_start 'U1: with --allow-proxy-and-node-env, PLAYWRIGHT_MCP_USER_DATA_DIR still refuses' "$r" 'PLAYWRIGHT_MCP_USER_DATA_DIR'
+r="$(session apne-har "$PROXY" "${APNE[@]}" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-lo-recordHar.json")"
+assert_refused_start 'U1: with --allow-proxy-and-node-env, a config launchOptions.recordHar still refuses' "$r" 'launchOptions.recordHar'
+r="$(session apne-debugfile "$PROXY" "${APNE[@]}" --env DEBUG_FILE=/tmp/d --send "$INIT" --end eof --expect-death)"
+assert_refused_start 'U1: with --allow-proxy-and-node-env, DEBUG_FILE still refuses' "$r" 'DEBUG_FILE'
+r="$(session apne-twice "$PROXY" "${APNE[@]}" "${APNE[@]}" --send "$INIT" --end eof --expect-death)"
+assert_refused_start 'U1: --allow-proxy-and-node-env given twice refuses to start' "$r" 'twice'
+# U2 (CTO, 2026-11-28): each refusal names its remedy.
+r="$(session u2-node "$PROXY" --env NODE_EXTRA_CA_CERTS=/tmp/ca.pem --send "$INIT" --end eof --expect-death)"
+assert_refused_start 'U2: a NODE_* refusal says to unset it before the re-mint sitting and names the plugin server' "$r" 'To fix: unset NODE_EXTRA_CA_CERTS in the shell that starts Claude Code before the Cloudflare re-mint sitting; for normal browsing use the plugin `playwright` server, which allows it'
+assert_true 'U2: the NODE_* remedy names the variable, never its value' bash -c '! grep -qF "/tmp/ca.pem" "$1/stderr.txt"' _ "$r"
+r="$(session apne-eq "$PROXY" --proxy-arg --allow-proxy-and-node-env=1 --send "$INIT" --end eof --expect-death)"
+assert_refused_start 'U1: --allow-proxy-and-node-env=1 is not the flag and refuses to start' "$r" 'unrecognised proxy flag'
+r="$(session apne-after-sep "$PROXY" --env NODE_EXTRA_CA_CERTS=/tmp/ca.pem --send "$INIT" --end eof --expect-death --server python3 "$STUB" --allow-proxy-and-node-env)"
+assert_refused_start 'U1: the flag after `--` (a server arg) relaxes nothing' "$r" 'NODE_EXTRA_CA_CERTS is set'
+r="$(session u2-cfgproxy "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-ctxproxy.json")"
+assert_refused_start 'U2: a config proxy refusal names the key and the plugin server' "$r" 'To fix: remove browser.contextOptions.proxy from the server args or the --config file before the Cloudflare re-mint sitting; for normal browsing use the plugin `playwright` server'
+r="$(session u2-storage "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --storage-state=/x)"
+assert_refused_start 'U2: any other argv refusal says to remove the flag' "$r" 'To fix: remove --storage-state from the server args or the --config file'
+assert_true 'U2: a non-relaxable refusal never points at the plugin server' bash -c '! grep -qF "plugin \`playwright\`" "$1/stderr.txt"' _ "$r"
+r="$(session u2-cfgini "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg.ini")"
+assert_refused_start 'U2: the .ini refusal says to rewrite the config as JSON' "$r" 'To fix: rewrite the config as a JSON file'
+# SINK_FLAGS parity: every argv flag the proxy refuses has an FR5 pair in this file.
+sinkflags="$(python3 -I -c 'import ast,sys; t=ast.parse(open(sys.argv[1]).read()); print("\n".join(e.elts[0].value for n in ast.walk(t) if isinstance(n, ast.Assign) and any(getattr(x,"id","")=="SINK_FLAGS" for x in n.targets) for e in n.value.elts))' "$PROXY_SHIPPED")"
+missing=""; nflags=0
+while IFS= read -r fl; do
+  [[ -n "$fl" ]] || continue; nflags=$((nflags + 1))
+  case "$fl" in --save-session|--allow-unrestricted-file-access) continue ;; esac  # covered by their own cases above
+  grep -qF -- "'$fl:PLAYWRIGHT_MCP_" "$0" || missing="$missing $fl"
+done <<< "$sinkflags"
+assert_true "FR5 parity: every SINK_FLAGS flag ($nflags) has an FR5 pair (missing:${missing:- none})" test -z "$missing" -a "$nflags" -ge 19
 printf '{"browser": {"launchOptions": {"chromiumSandbox": false}}}\n' > "$WORK/cfg-sandbox.json"
-r="$(session cfgsandbox "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-sandbox.json")"
+r="$(session cfgsandbox "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --config="$WORK/cfg-sandbox.json")"
 assert_refused_start 'FR5: config browser.launchOptions.chromiumSandbox refuses to start' "$r" 'chromiumSandbox'
-r="$(session traildaemon "$PROXY" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --daemon)"
+r="$(session traildaemon "$PROXY" --send "$INIT" --end eof --expect-death --server python3 "$STUB" --daemon)"
 assert_refused_start 'FR5: a trailing --daemon (hidden valued option) would swallow an appended flag — refuses' "$r" 'expects a value'
 usage_rc=0; python3 "$PROXY" -- </dev/null >"$WORK/usage.out" 2>"$WORK/usage.err" || usage_rc=$?
 assert_true 'B1: empty server argv → exit 2, usage on stderr, nothing on stdout' bash -c '[[ "$1" == "2" ]] && grep -qF "refusing to start: usage:" "$2" && [[ ! -s "$3" ]]' _ "$usage_rc" "$WORK/usage.err" "$WORK/usage.out"
@@ -690,13 +780,13 @@ open(sys.argv[2], "w").write(src.replace(old, new))
 PY
 }
 mk_variant "$WORK/v-identity" "$PROXY" 'def redact_text(text: str) -> str:' 'def redact_text(text: str) -> str:\n    return text\n\ndef _unused_redact_text(text: str) -> str:'
-r="$(session v-identity "$WORK/v-identity/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-identity "$WORK/v-identity/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR6: a redactor returning its input unchanged → refuse to start' "$r" 'self-test'
 mk_variant "$WORK/v-append" "$PROXY" 'def redact_text(text: str) -> str:' 'def redact_text(text: str) -> str:\n    return text + " <redacted>"\n\ndef _unused_redact_text(text: str) -> str:'
-r="$(session v-append "$WORK/v-append/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-append "$WORK/v-append/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR6/row 9 input: a redactor appending <redacted> without removing the value → refuse' "$r" 'self-test'
 mk_variant "$WORK/v-false" "$PROXY" 'def looks_like_a11y_tree(value: str) -> bool:' 'def looks_like_a11y_tree(value: str) -> bool:\n    return False\n\ndef _unused_looks(value: str) -> bool:'
-r="$(session v-false "$WORK/v-false/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-false "$WORK/v-false/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'FR6/row 29 input: constant-False looks_like_a11y_tree → refuse' "$r" 'looks_like_a11y_tree'
 # raises only for long text, so the startup self-test passes (row 34's input)
 mk_variant "$WORK/v-raise" "$PROXY" 'def redact_text(text: str) -> str:' 'def redact_text(text: str) -> str:\n    if len(text) > 200:\n        raise RuntimeError("boom")\n    return _orig_redact_text(text)\n\ndef _orig_redact_text(text: str) -> str:'
@@ -707,33 +797,49 @@ assert_stderr_marker 'FR7b: one withheld line for the raise' "$r" 'withheld tool
 assert_rc 'FR7: the session ended cleanly after the withhold' "$r" 0
 # the four-name contract: a redactor missing one name → refuse, not a per-result withhold
 mk_variant "$WORK/v-rename" "$PROXY" 'def main() -> None:' 'del looks_like_a11y_tree\n\n\ndef main() -> None:'
-r="$(session v-rename "$WORK/v-rename/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-rename "$WORK/v-rename/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'B2: a redactor missing one of the four names → refuse (not a per-result withhold)' "$r" 'does not export looks_like_a11y_tree'
 # Startup refusal (slice 1 of #10331): the startup handlers catch (Exception, SystemExit, KeyboardInterrupt), not BaseException. Each excluded
 # class must still refuse with rc 2 and the unchanged reason line, at every member: the import, the redact_text call and the
 # looks_like_a11y_tree call in the self-test (a case for one member does not cover the other).
 for cls in SystemExit KeyboardInterrupt; do
   mk_variant "$WORK/v-load-$cls" "$PROXY" 'def main() -> None:' "raise $cls()\n\n\ndef main() -> None:"
-  r="$(session "v-load-$cls" "$WORK/v-load-$cls/proxy.py" --send "$INIT" --end eof --timeout 3)"
+  r="$(session "v-load-$cls" "$WORK/v-load-$cls/proxy.py" --send "$INIT" --end eof --expect-death)"
   assert_refused_start "G1: a redactor raising $cls at import → refuse to start (rc 2), class named" "$r" "cannot load redact-a11y-snapshot.py: $cls"
 done
 mk_variant "$WORK/v-st-redact" "$PROXY" 'def redact_text(text: str) -> str:' 'def redact_text(text: str) -> str:\n    raise KeyboardInterrupt()\n\ndef _unused_redact_text(text: str) -> str:'
-r="$(session v-st-redact "$WORK/v-st-redact/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-st-redact "$WORK/v-st-redact/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'G1: redact_text raising KeyboardInterrupt in the self-test → refuse (rc 2), class named' "$r" 'redactor self-test raised KeyboardInterrupt'
 mk_variant "$WORK/v-st-redact-exit" "$PROXY" 'def redact_text(text: str) -> str:' 'def redact_text(text: str) -> str:\n    raise SystemExit(3)\n\ndef _unused_redact_text(text: str) -> str:'
-r="$(session v-st-redact-exit "$WORK/v-st-redact-exit/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-st-redact-exit "$WORK/v-st-redact-exit/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'G1: redact_text raising SystemExit in the self-test → refuse (rc 2), class named' "$r" 'redactor self-test raised SystemExit'
 mk_variant "$WORK/v-st-looks" "$PROXY" 'def looks_like_a11y_tree(value: str) -> bool:' 'def looks_like_a11y_tree(value: str) -> bool:\n    raise KeyboardInterrupt()\n\ndef _unused_looks(value: str) -> bool:'
-r="$(session v-st-looks "$WORK/v-st-looks/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-st-looks "$WORK/v-st-looks/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'G1: looks_like_a11y_tree raising KeyboardInterrupt in the self-test → refuse (rc 2), class named' "$r" 'looks_like_a11y_tree raised KeyboardInterrupt'
 mk_variant "$WORK/v-st-looks-exit" "$PROXY" 'def looks_like_a11y_tree(value: str) -> bool:' 'def looks_like_a11y_tree(value: str) -> bool:\n    raise SystemExit(3)\n\ndef _unused_looks(value: str) -> bool:'
-r="$(session v-st-looks-exit "$WORK/v-st-looks-exit/proxy.py" --send "$INIT" --end eof --timeout 3)"
+r="$(session v-st-looks-exit "$WORK/v-st-looks-exit/proxy.py" --send "$INIT" --end eof --expect-death)"
 assert_refused_start 'G1: looks_like_a11y_tree raising SystemExit in the self-test → refuse (rc 2), class named' "$r" 'looks_like_a11y_tree raised SystemExit'
 # The narrowing is deliberate: a BaseException subclass outside (Exception, SystemExit, KeyboardInterrupt) is not caught, so the proxy
 # dies with rc 1 and a traceback. Still fail-closed (no stdout line, no child) -- pinned so widening back to BaseException (rc 2) is a decision.
 mk_variant "$WORK/v-load-outside" "$PROXY" 'def main() -> None:' "class _OutsideBase(BaseException):\n    pass\n\n\nraise _OutsideBase()\n\n\ndef main() -> None:"
-r="$(session v-load-outside "$WORK/v-load-outside/proxy.py" --send "$INIT" --end eof --timeout 3)"
-assert_true 'G1: a BaseException subclass outside the narrowed tuple at import → rc 1, nothing relayed, no child spawned' bash -c '[[ "$(rcof "$1")" == "1" && "$(fact "$1" 0 lines)" == "0" && -z "$(cat "$1/child_pgid" 2>/dev/null)" ]] && stderr_has "$1" "_OutsideBase"' _ "$r"
+r="$(session v-load-outside "$WORK/v-load-outside/proxy.py" --send "$INIT" --end eof --expect-death)"
+# Split per-observable (#10919): a recurrence must name the failed conjunct, not
+# just the label — the 4-in-1 assert_true is what made #10913 undiagnosable.
+assert_rc 'G1: a BaseException subclass outside the narrowed tuple at import → proxy exit 1' "$r" 1
+assert_true 'G1: … nothing relayed (zero stdout lines)' bash -c '[[ "$(fact "$1" 0 lines)" == "0" ]]' _ "$r"
+assert_true 'G1: … no child spawned' bash -c '[[ -z "$(cat "$1/child_pgid" 2>/dev/null)" ]]' _ "$r"
+assert_true 'G1: … _OutsideBase named on stderr' bash -c 'stderr_has "$1" "_OutsideBase"' _ "$r"
+# Mechanism proof for the deadline→verdict decoupling (AC-2): a redactor whose
+# module top sleeps well past BOTH 3s deadline windows (10s — the measured stall
+# was 6.07s; margin covers driver descheduling between the phase-A deadline and
+# computing t_end) then raises _OutsideBase must still record TIMEOUT under --timeout 3
+# (negative control pinning the deadline arm) and the real rc 1 under
+# --expect-death.
+mk_variant "$WORK/v-load-outside-slow" "$PROXY" 'def main() -> None:' "import time\ntime.sleep(10)\n\n\nclass _OutsideBase(BaseException):\n    pass\n\n\nraise _OutsideBase()\n\n\ndef main() -> None:"
+r="$(session v-load-outside-slow-deadline "$WORK/v-load-outside-slow/proxy.py" --send "$INIT" --end eof --timeout 3)"
+assert_rc 'G1b: negative control — a >6s-window slow death (10s for margin) still records TIMEOUT under --timeout 3' "$r" TIMEOUT
+r="$(session v-load-outside-slow "$WORK/v-load-outside-slow/proxy.py" --send "$INIT" --end eof --expect-death)"
+assert_rc 'G1b: the same slow death under --expect-death records the real exit 1' "$r" 1
 # FR13 behavioural: a SPY redactor tags every string it is handed. Every text block
 # the proxy delivers must carry the tag — a proxy-side predicate that skips some
 # text (a literal, a tool-name allowlist, any spelling of either) cannot hide.
@@ -1103,8 +1209,8 @@ mutant 40-debug-wildcard debug_pattern_enables_pw '        if ch == "*":
             return True' '        if False:
             return True'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m40 "$MUTANT_PATH" --env 'DEBUG=*:response' --send "$INIT" --end eof --timeout 3)"; red 'row 40: debug wildcard not modelled → DEBUG=*:response starts' started "$r"; fi
-mutant 41-ini-config-skipped refuse_argv_and_env '            refuse_start("the config file is not JSON, so its raw-sink settings cannot be checked")' '            cfg = {}'
-if [[ -n "$MUTANT_PATH" ]]; then r="$(session m41 "$MUTANT_PATH" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-save.ini")"; red 'row 41: a non-JSON config skipped → an INI saveSession starts' started "$r"; fi
+mutant 41-ini-config-skipped refuse_argv_and_env '            refuse_start("the config file is not JSON, so its raw-sink settings cannot be checked", "To fix: rewrite the config as plain JSON (no NaN or Infinity) and pass that to --config")' '            cfg = {}'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m41 "$MUTANT_PATH" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-save.conf")"; red 'row 41: a non-JSON config skipped → an INI saveSession starts' started "$r"; fi
 mutant 42-port refuse_argv_and_env 'if argv_values(server, "--port") or flag_present(server, "--port") or env.get("PLAYWRIGHT_MCP_PORT"):' 'if False:'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m42 "$MUTANT_PATH" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --port 8931)"; red 'row 42: --port check removed → proxy starts' started "$r"; fi
 mutant 43-caps refuse_argv_and_env 'if caps_open_sinks(argv_values(server, "--caps")) or caps_open_sinks([env.get("PLAYWRIGHT_MCP_CAPS", "")]):' 'if False:'
@@ -1146,9 +1252,9 @@ if [[ -n "$MUTANT_PATH" ]]; then r="$(session m60 "$MUTANT_PATH" "${UDD[@]}" --e
 mutant 61-udd-conflict-ok refuse_argv_and_env '    if profile_dir is not None and (argv_values(server, "--user-data-dir") or flag_present(server, "--user-data-dir")):' '    if False:'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m61 "$MUTANT_PATH" "${UDD[@]}" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --user-data-dir=/x)"; red 'row 61: the conflict check removed → flag + explicit --user-data-dir starts the proxy' started "$r"; fi
 mutant 62-udd-nohome-ok profile_dir_from_args '        if not home:' '        if False:'
-if [[ -n "$MUTANT_PATH" ]]; then r="$(session m62 "$MUTANT_PATH" "${UDD[@]}" --env XDG_CACHE_HOME= --env HOME= --send "$INIT" --end eof --timeout 3)"; red 'row 62: the HOME check removed → the refusal no longer names the setting' bash -c 'started "$1" || ! stderr_has "$1" "HOME is set"' _ "$r"; fi
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m62 "$MUTANT_PATH" "${UDD[@]}" --env XDG_CACHE_HOME= --env HOME= --send "$INIT" --end eof --expect-death)"; red 'row 62: the HOME check removed → the refusal no longer names the setting' bash -c 'started "$1" || { stderr_has "$1" "refusing to start" && ! stderr_has "$1" "HOME is set"; }' _ "$r"; fi
 mutant 63-udd-missing-ok profile_dir_from_args '            if i + 1 >= len(args):' '            if False:'
-if [[ -n "$MUTANT_PATH" ]]; then r="$(session m63 "$MUTANT_PATH" --proxy-arg --user-data-dir-name --send "$INIT" --end eof --timeout 3)"; red 'row 63: the missing-argument check removed → a bare flag crashes instead of refusing cleanly' bash -c '[[ "$(rcof "$1")" != "2" ]] || ! stderr_has "$1" "refusing to start"' _ "$r"; fi
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m63 "$MUTANT_PATH" --proxy-arg --user-data-dir-name --send "$INIT" --end eof --expect-death)"; red 'row 63: the missing-argument check removed → a bare flag crashes instead of refusing cleanly' bash -c '[[ "$(rcof "$1")" != "2" ]] || ! stderr_has "$1" "refusing to start"' _ "$r"; fi
 mutant 64-udd-dup-ok profile_dir_from_args '            if name is not None:' '            if False:'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m64 "$MUTANT_PATH" --proxy-arg --user-data-dir-name --proxy-arg a --proxy-arg --user-data-dir-name=b --send "$INIT" --end eof --timeout 3)"; red 'row 64: the duplicate-flag check removed → the second value silently wins' started "$r"; fi
 mutant 65-udd-dash-ok profile_dir_from_args '    if name.startswith("-"):' '    if False:'
@@ -1173,9 +1279,7 @@ mutant 74-err-code-any vet_error '        if not isinstance(err.get("code"), int
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m74 "$MUTANT_PATH" --env FAKE_PW_RESULT_FILE="$ODD/error-code-bool.json" --send "$INIT" --send "$SNAP" --end eof)"; red 'row 74: the code-type check dropped → a boolean error code is relayed verbatim' bash -c '[[ "$(fact "$1" 3 found)" == "1" && "$(fact "$1" 3 jsonrpc_error)" == "1" ]]' _ "$r"; fi
 mutant 75-other-unvetted vet_other_result '        if any(self.looks_like_a11y_tree(s) or self.redact_text(s) != s for s in json_strings(msg)):' '        if False:'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m75 "$MUTANT_PATH" --env FAKE_PW_PING_RESULT_FILE="$WORK/ping-tree.json" --send "$INIT" --send "$PING" --end eof)"; red 'row 75: the non-tools/call scan dropped → a ping result carries the tree to the client' leaks "$r" 40; fi
-mutant 76-cfg-ctx-off refuse_argv_and_env '            ctx = browser.get("contextOptions")
-            if isinstance(ctx, dict):' '            ctx = browser.get("contextOptions")
-            if False:'
+mutant 76-cfg-ctx-off refuse_argv_and_env '            for scope in ("contextOptions", "launchOptions"):' '            for scope in ("launchOptions",):'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m76 "$MUTANT_PATH" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-ctxstorage.json")"; red 'row 76: the contextOptions arm dropped → a config storageState starts' started "$r"; fi
 mutant 77-cfg-sandbox-ok refuse_argv_and_env '                if lo.get("chromiumSandbox") is False:' '                if False:'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m77 "$MUTANT_PATH" --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-sandbox.json")"; red 'row 77: the chromiumSandbox check dropped → a config disabling the sandbox starts' started "$r"; fi
@@ -1198,14 +1302,30 @@ if [[ -n "$MUTANT_PATH" ]]; then
   m83_diverges() { python3 "$FBCHK" "$WORK/m83-present" once || python3 "$FBCHK" "$WORK/m83-absent" none; }   # a host with Chrome diverges on the absent row, one without on the present row
   red 'row 83: the path-list seam ignored → the known-path list decides, so one of the two seam rows diverges' m83_diverges
 fi
-mutant 84-fallback-twice-allowed take_chromium_fallback '            if found:' '            if False:'
+mutant 84-fallback-twice-allowed take_bool_flag '            if found:' '            if False:'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m84 "$MUTANT_PATH" --proxy-arg --chromium-fallback --proxy-arg --chromium-fallback --send "$INIT" --end eof --timeout 3)"; red 'row 84: the duplicate-flag check removed → --chromium-fallback twice starts' started "$r"; fi
 mutant 85-ping-env-stripped __init__ 'stderr=None, bufsize=0, start_new_session=True)' 'stderr=None, bufsize=0, start_new_session=True, env={k: v for k, v in os.environ.items() if k != "PLAYWRIGHT_MCP_PING_TIMEOUT_MS"})'
 if [[ -n "$MUTANT_PATH" ]]; then r="$(session m85 "$MUTANT_PATH" --env PLAYWRIGHT_MCP_PING_TIMEOUT_MS=0 --env FAKE_PW_ENV_ECHO=1 --send "$INIT" --end eof)"; red 'row 85: a child-env allowlist that drops the ping variable → the server starts without it' bash -c 'started "$1" && stderr_has "$1" "PLAYWRIGHT_MCP_PING_TIMEOUT_MS=<unset>"' _ "$r"; fi
 mutant 86-fallback-drops-sandbox __init__ '            argv += ["--browser", "chromium", "--sandbox"]' '            argv += ["--browser", "chromium"]'
 if [[ -n "$MUTANT_PATH" ]]; then session m86 "$MUTANT_PATH" "${CFB[@]}" --env "$NOCHROME" --env FAKE_PW_ARGV_OUT="$WORK/m86-argv" --send "$INIT" --end eof >/dev/null; red 'row 86: --sandbox dropped → the bundled Chromium runs with no sandbox on Linux' python3 "$FBCHK" "$WORK/m86-argv" no-sandbox-flag; fi
-EXPECTED_MUTANTS=86   # rows 1-56 without row 4, with 22a/22b; 57-65 for --user-data-dir-name; 66-77 for the sink/env/config/trailing-flag/realpath/log-scrub/vetting hardening; 78-86 for --chromium-fallback (incl. its --sandbox) and the ping-env passthrough; exactly one mutation row each
-EXPECTED_RED_ROWS=86
+mutant 87-apne-relaxes-all refuse_argv_and_env '        relaxable = flag in RELAXABLE_FLAGS' '        relaxable = True'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m87 "$MUTANT_PATH" --proxy-arg --allow-proxy-and-node-env --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --storage-state=/x)"; red 'row 87: the opt-out relaxes every sink flag → --storage-state starts under it' started "$r"; fi
+mutant 88-apne-ignored parse_argv '    own, allow_proxy_and_node_env = take_bool_flag(own, ALLOW_PROXY_FLAG)' '    own, allow_proxy_and_node_env = take_bool_flag(own, ALLOW_PROXY_FLAG)[0], False'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m88 "$MUTANT_PATH" --proxy-arg --allow-proxy-and-node-env --env NODE_EXTRA_CA_CERTS=/tmp/ca.pem --send "$INIT" --end eof --expect-death)"; red 'row 88: the opt-out parsed but ignored → NODE_EXTRA_CA_CERTS still refuses under it' bash -c '! started "$1"' _ "$r"; fi
+mutant 89-apne-env-relaxes-all refuse_argv_and_env '        relaxable = envvar in RELAXABLE_ENV' '        relaxable = True'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m89 "$MUTANT_PATH" --proxy-arg --allow-proxy-and-node-env --env PLAYWRIGHT_MCP_USER_DATA_DIR=/tmp/p --send "$INIT" --end eof --timeout 3)"; red 'row 89: the opt-out relaxes every env-only row → PLAYWRIGHT_MCP_USER_DATA_DIR starts under it' started "$r"; fi
+mutant 90-apne-cfg-relaxes-all refuse_argv_and_env '                        if key == "proxy" and allow_proxy_and_node_env:' '                        if allow_proxy_and_node_env:'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m90 "$MUTANT_PATH" --proxy-arg --allow-proxy-and-node-env --send "$INIT" --end eof --timeout 3 --server python3 "$STUB" --config="$WORK/cfg-lo-recordHar.json")"; red 'row 90: the opt-out relaxes every config context key → launchOptions.recordHar starts under it' started "$r"; fi
+mutant 91-apne-prefix-match take_bool_flag '        if a == flag:' '        if a.startswith(flag):'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m91 "$MUTANT_PATH" --proxy-arg --allow-proxy-and-node-env=1 --send "$INIT" --end eof --timeout 3)"; red 'row 91: a prefix match → --allow-proxy-and-node-env=1 starts' started "$r"; fi
+mutant 92-npm-name-case-sensitive env_names_for '    return [k for k in env if k.lower().replace("-", "_") == want]' '    return [envvar]'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m92 "$MUTANT_PATH" --env NPM_CONFIG_PLAYWRIGHT_BROWSERS_PATH=/tmp/pw --send "$INIT" --end eof --timeout 3)"; red 'row 92: the npm name matched case-sensitively → NPM_CONFIG_PLAYWRIGHT_BROWSERS_PATH starts' started "$r"; fi
+mutant 93-browsers-path-skipped refuse_argv_and_env '            if env.get(name):' '            if env.get(name) and "BROWSERS" not in name.upper():'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m93 "$MUTANT_PATH" --env PLAYWRIGHT_BROWSERS_PATH=/tmp/pw --send "$INIT" --end eof --timeout 3)"; red 'row 93: the browser-path rows skipped → PLAYWRIGHT_BROWSERS_PATH starts' started "$r"; fi
+mutant 94-npm-package-prefix-missed env_names_for '    if not envvar.startswith("npm_"):' '    if not envvar.startswith("npm_config_"):'
+if [[ -n "$MUTANT_PATH" ]]; then r="$(session m94 "$MUTANT_PATH" --env NPM_PACKAGE_CONFIG_PLAYWRIGHT_BROWSERS_PATH=/tmp/pw --send "$INIT" --end eof --timeout 3)"; red 'row 94: only npm_config_ names case-folded → NPM_PACKAGE_CONFIG_PLAYWRIGHT_BROWSERS_PATH starts' started "$r"; fi
+EXPECTED_MUTANTS=94   # 87-91 for --allow-proxy-and-node-env, 92-94 for the browser-path refusals (CTO U4); rows 1-56 without row 4, with 22a/22b; 57-65 for --user-data-dir-name; 66-77 for the sink/env/config/trailing-flag/realpath/log-scrub/vetting hardening; 78-86 for --chromium-fallback (incl. its --sandbox) and the ping-env passthrough; exactly one mutation row each
+EXPECTED_RED_ROWS=94
 
 # ---------------------------------------------------------------------------
 # Guard 2 — .mcp.json routing, EXECUTABLE (scratch HOME, npx shim on PATH)
@@ -1229,7 +1349,7 @@ chmod +x "$G2/bin/npx"
 run_mcp_args() {
   local cmd="$1" tag="$2"
   : > "$G2/$tag.jsonl"
-  ( cd "$REPO_ROOT" && export SHIM_OUT="$G2/$tag.jsonl" HOME="$G2/home" PATH="$G2/bin:$PATH" && sleep 5 | timeout 20 bash -c "$cmd" >/dev/null 2>"$G2/$tag.err" ) || true
+  ( cd "$REPO_ROOT" && export SHIM_OUT="$G2/$tag.jsonl" HOME="$G2/home" PATH="$G2/bin:$PATH" PLAYWRIGHT_MCP_PROXY_CHROME_PATHS="$G2/no-chrome" && sleep 5 | timeout 20 bash -c "$cmd" >/dev/null 2>"$G2/$tag.err" ) || true
 }
 # g2_prop <jsonl> <property> — exit 0 when the property holds; 3 when the shim never ran
 g2_prop() {
@@ -1247,6 +1367,11 @@ checks = {
     "profile-once": argv.count(f"--user-data-dir={prof}") == 1 and sum(a.startswith("--user-data-dir") for a in argv) == 1,
     "config-once": argv.count("--config=.claude/playwright-mcp.config.json") == 1 and sum(a.startswith("--config") for a in argv) == 1,
     "flag-appended-once": argv[-2:] == ["--snapshot-mode", "none"] and argv.count("--snapshot-mode") == 1,
+    # CTO U3 (2026-11-28): on a host with no Google Chrome the repo registration falls back to the bundled Chromium
+    # with the sandbox ON, once, ahead of the appended --snapshot-mode, and never --no-sandbox.
+    "fallback-once": [argv[i:i + 3] for i in range(len(argv) - 2)].count(["--browser", "chromium", "--sandbox"]) == 1
+        and argv.count("--browser") == 1 and "--no-sandbox" not in argv
+        and argv.index("--browser") < argv.index("--snapshot-mode"),
 }
 sys.exit(0 if checks[prop] else 1)
 PY
@@ -1257,7 +1382,7 @@ MCP_ARG0="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['mcp
 assert_true 'Guard 2: .mcp.json playwright command is bash -c <string>' test "$MCP_ARG0" = "-c"
 assert_true 'Guard 2: the .mcp.json string itself carries no --snapshot-mode (only the proxy may append it)' bash -c '[[ "$1" != *"--snapshot-mode"* ]]' _ "$MCP_ARGS"
 run_mcp_args "$MCP_ARGS" g2
-for prop in one-call parent-is-shipped-proxy pin-once profile-once config-once flag-appended-once; do
+for prop in one-call parent-is-shipped-proxy pin-once profile-once config-once flag-appended-once fallback-once; do
   assert_true "Guard 2: $prop" g2_prop "$G2/g2.jsonl" "$prop"
 done
 # Guard 2 mutants of the args string: each must fail its property while the shim DID run
@@ -1269,7 +1394,7 @@ g2_mut() {  # <label> <mutated-args> <tag> <property>
   local rc=0; g2_prop "$G2/$tag.jsonl" "$prop" || rc=$?
   if [[ $rc == 1 ]]; then ok "$label"; elif [[ $rc == 3 ]]; then bad "$label — the shim never ran"; else bad "$label — mutant survived"; fi
 }
-PROXY_REL='python3 plugins/soleur/skills/agent-browser/scripts/playwright-mcp-redact-proxy.py -- '
+PROXY_REL='python3 plugins/soleur/skills/agent-browser/scripts/playwright-mcp-redact-proxy.py --chromium-fallback -- '
 g2_mut 'Guard 2 mutant 1: proxy removed → the parent is not the shipped proxy' "${MCP_ARGS/"$PROXY_REL"/}" g2m1 parent-is-shipped-proxy
 M2="$(python3 -c 'import sys; s,p=sys.argv[1],sys.argv[2]; i=s.index(p); s=s[:i]+s[i+len(p):]; print(s.rstrip()+" -- "+p.strip(" -"))' "$MCP_ARGS" "$PROXY_REL")"
 g2_mut 'Guard 2 mutant 2: proxy AFTER the server → the parent is not the shipped proxy' "$M2" g2m2 parent-is-shipped-proxy
@@ -1279,6 +1404,7 @@ g2_mut 'Guard 2 mutant 6: a passthrough saved under the proxy'"'"'s filename →
 g2_mut 'Guard 2 mutant 7: an unwrapped npx run before the wrapped one → two calls' "${MCP_ARGS/exec env/npx @playwright/mcp@$PIN --probe; exec env}" g2m7 one-call
 g2_mut 'Guard 2 mutant 8: a second --config later in the args → config not once' "${MCP_ARGS/--config=.claude\/playwright-mcp.config.json/--config=.claude/playwright-mcp.config.json --config=$G2/second-config.json}" g2m8 config-once
 g2_mut 'Guard 2 mutant 9: a second --user-data-dir → profile not once' "${MCP_ARGS/--user-data-dir=\"\$prof\"/--user-data-dir=\"\$prof\" --user-data-dir=/tmp/other}" g2m9 profile-once
+g2_mut 'Guard 2 mutant 11: --chromium-fallback dropped from the repo registration → a Chrome-less host gets no browser (CTO U3)' "${MCP_ARGS/ --chromium-fallback -- / -- }" g2m11 fallback-once
 g2_mut 'Guard 2 mutant 10: --snapshot-mode full in the args → flag not appended once' "${MCP_ARGS/--user-data-dir=\"\$prof\"/--snapshot-mode full --user-data-dir=\"\$prof\"}" g2m10 flag-appended-once
 assert_true 'Guard 2 mutant 5: renaming the server key fails the lookup loudly' bash -c '! python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d[\"mcpServers\"][\"playwrite\"]=d[\"mcpServers\"].pop(\"playwright\"); print(d[\"mcpServers\"][\"playwright\"][\"args\"][1])" "$1" 2>/dev/null' _ "$REPO_ROOT/.mcp.json"
 # The wrapper no longer reaps: no pattern kill of the proxy, the server or Chrome, and the slot script is sourced
@@ -1303,7 +1429,7 @@ assert_true 'Guard 2: the .mcp.json launch string is exactly the pinned one (slo
 import sys
 s, slot, pin = sys.argv[1:]
 want = (f". {slot} || exit 1; exec env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 DISPLAY=${{DISPLAY:-:0}} "
-        "python3 plugins/soleur/skills/agent-browser/scripts/playwright-mcp-redact-proxy.py -- "
+        "python3 plugins/soleur/skills/agent-browser/scripts/playwright-mcp-redact-proxy.py --chromium-fallback -- "
         f'npx @playwright/mcp@{pin} --user-data-dir="$prof" --config=.claude/playwright-mcp.config.json')
 sys.exit(0 if s == want else 1)
 PY
@@ -1325,6 +1451,7 @@ expected = [
     "--user-data-dir-name",
     "soleur-playwright-mcp-profile",
     "--chromium-fallback",
+    "--allow-proxy-and-node-env",
     "--",
     "npx",
     f"@playwright/mcp@{pin}",
@@ -1332,7 +1459,7 @@ expected = [
 sys.exit(0 if e["command"] == "python3" and e["args"] == expected else 1)
 PY
 }
-assert_true 'Guard 3: plugins/soleur/.mcp.json playwright entry is the wrapped registration (python3, ${CLAUDE_PLUGIN_ROOT} proxy, profile flag, --chromium-fallback, pin parity, sole mcpServers key)' g3_shape "$PLUGIN_MCP"
+assert_true 'Guard 3: plugins/soleur/.mcp.json playwright entry is the wrapped registration (python3, ${CLAUDE_PLUGIN_ROOT} proxy, profile flag, --chromium-fallback, --allow-proxy-and-node-env, pin parity, sole mcpServers key)' g3_shape "$PLUGIN_MCP"
 # The rest of the manifest contract — never `bash`, never `--config`, never a
 # literal `--user-data-dir` — is carried by g3_shape's exact argv equality; a
 # separate literal grep cannot fail while it passes, so it is not an assertion.
@@ -1386,6 +1513,7 @@ g3_mut 'Guard 3 mutant 3: the pin drifts from .mcp.json' 'd["mcpServers"]["playw
 g3_mut 'Guard 3 mutant 4: the proxy dropped → an unwrapped npx registration' 'd["mcpServers"]["playwright"]["args"] = ["--", "npx", "@playwright/mcp@0.0.78"]'
 g3_mut 'Guard 3 mutant 6: a second mcpServers key → not the pinned key set' 'd["mcpServers"]["other"] = {"command": "npx", "args": ["x"]}'
 g3_mut 'Guard 3 mutant 7: --chromium-fallback dropped → a Chrome-less host gets no browser' 'd["mcpServers"]["playwright"]["args"].remove("--chromium-fallback")'
+g3_mut 'Guard 3 mutant 8: --allow-proxy-and-node-env dropped → a corporate-proxy host gets no plugin browser (CTO U1)' 'd["mcpServers"]["playwright"]["args"].remove("--allow-proxy-and-node-env")'
 assert_true 'Guard 3 mutant 5: renaming the server key fails the lookup loudly' bash -c '! python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d[\"mcpServers\"][\"playwrite\"]=d[\"mcpServers\"].pop(\"playwright\"); print(d[\"mcpServers\"][\"playwright\"][\"args\"][0])" "$1" 2>/dev/null' _ "$PLUGIN_MCP"
 
 # PR2 (#10331): the swallowed-error note carries a class name and a literal site label only, never raises,

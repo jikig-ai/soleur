@@ -2913,7 +2913,7 @@ first_line() { grep -n -m1 -- "$1" "$CALLLOG" | cut -d: -f1 || true; }
 last_line() { grep -n -- "$1" "$CALLLOG" | tail -n 1 | cut -d: -f1 || true; }
 units() { grep -c '^psql -f' "$CALLLOG" || true; }
 zero_writes() { [[ "$(units)" == "0" && ! -s "$PAYLOAD" && ! -s "$BREACH" ]]; }
-one_unit() { [[ "$(units)" == "1" && ! -s "$BREACH" ]] && [[ "$(grep -c '^=== unit argv:' "$PAYLOAD" || true)" == "1" ]]; }
+one_unit() { [[ "$(units)" == "1" && ! -s "$BREACH" && "$(grep -c '^=== unit argv:' "$PAYLOAD" || true)" == "1" ]]; }
 cas_of() { printf "DELETE FROM public._schema_migrations WHERE filename = '%s' AND content_sha = '%s';" "$1" "$2"; }
 payload_line() { grep -nF -m1 -- "$1" "$PAYLOAD" | cut -d: -f1 || true; }
 
@@ -4046,13 +4046,17 @@ set -e
 set_of() { awk -F'\t' -v c="$1" '{ n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == c) print $1 }' <<<"$scan" | LC_ALL=C sort | tr '\n' ' '; }
 got_txn=$(set_of transaction-control); got_nontx=$(set_of non-transactional); got_later=$(set_of later-row-sensitive)
 got_bs=$(set_of backslash); got_unp=$(set_of unparseable)
-# The pinned sets (the stored value of this guard). Measured 2026-09-23 over 95 files:
-# every top-level BEGIN;/COMMIT; on main is ONE wrapping pair, which the writer
-# normalizes away, so no file is transaction-control; 132_drop_unused_indexes.down.sql
+# The pinned sets (the stored value of this guard). Measured 2026-09-23 over 95 files,
+# re-measured 2026-12-09 over 133: every top-level BEGIN;/COMMIT; on main is ONE wrapping
+# pair, which the writer normalizes away, so no file is transaction-control except the one
+# named below; 132_drop_unused_indexes.down.sql
 # mentions CONCURRENTLY only in a comment, so no file is non-transactional; the
 # later-row-sensitive set is every CASCADE / CREATE OR REPLACE / policy / grant /
 # ALTER FUNCTION down. A change here must be a reviewed diff of these literals.
-PIN_TXN=""
+# 2026-12-09 (#11637, CTO ruling H14): 180_approval_request.down.sql is two BEGIN;/COMMIT;
+# pairs (DROP TABLE commits before the VALIDATE), so it is transaction-control and the
+# reconcile refuses it; it is hand-run only (docs/migration-rollback.md, its row).
+PIN_TXN="180_approval_request.down.sql "
 PIN_NONTX=""
 PIN_LATER=$(tr '\n' ' ' <<'LIST'
 051_action_class_widening_and_action_sends.down.sql
@@ -4112,6 +4116,13 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 160_dsar_export_audit_pii_cascade_null_carveout.down.sql
 161_audit_github_token_use_cascade_null_carveout.down.sql
 162_action_sends_message_id_cascade_null_carveout.down.sql
+176_users_restrictive_policy_subqueries.down.sql
+181_messages_owner_draft_update.down.sql
+188_workspace_kb_sync_pull_blocked.down.sql
+196_workspace_tree_erasure_retained_and_paging.down.sql
+197_workspace_tree_erasure_hosts_and_late_members.down.sql
+198_approval_request_vend_surfaces.down.sql
+199_approval_request_anonymise_count.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \
@@ -4123,6 +4134,22 @@ else
     nontx=[$got_nontx]
     later=[$got_later]
     backslash=[$got_bs] unparseable=[$got_unp]"
+fi
+
+# ----------------------------------------------------------------------
+echo "G3-rollback-section: every approval down cites the rollback section, and the doc carries that heading"
+CASES=$((CASES + 1))
+# The hand-run downs above (180's is refused here) point operators to this section. Web-platform
+# vitest may not read repository markdown (ci-webplat-mutations-kb-census.py), so the doc side is pinned here.
+RB_HEADING="Approval-request migrations (180, 189, 198, 199)"
+rb_missing=""
+for f in 180_approval_request 189_approval_request_credential_vend 198_approval_request_vend_surfaces 199_approval_request_anonymise_count; do
+  grep -qF "\"$RB_HEADING\"" "$DOWN_DIR/$f.down.sql" || rb_missing+="$f.down.sql "
+done
+if [[ -z "$rb_missing" ]] && grep -qxF "## $RB_HEADING" "$REPO_ROOT/apps/web-platform/docs/migration-rollback.md"; then
+  pass "four downs cite the section and docs/migration-rollback.md carries it"
+else
+  fail "rollback section pointer broken: downs missing the citation=[$rb_missing] or the doc lacks '## $RB_HEADING'"
 fi
 
 echo "== Guard 4: .github/workflows/dev-ledger-reconcile.yml wiring =="

@@ -13,14 +13,13 @@
 # asserts is about the REPOSITORY, and every directory-scoped version of it has eventually
 # been outgrown by a suite added one directory over. Scope note (deliberate, not an
 # oversight): the producer is keyed on the `*.test.sh` SUFFIX, so the `test-<name>.sh`
-# convention used under tests/scripts/ and tests/commands/ is outside it. tests/commands/ has
-# its own dedicated loop at the bottom of this file. tests/scripts/ (45 `test-*.sh`) is
-# currently registered in full by explicit `run_suite` lines, but NOTHING guards that
-# membership -- an earlier revision of this comment claimed it was "floored by
-# .github/scripts/test/run-all.sh's own MIN_SUITES", which is false: that runner globs
-# `$DIR/test-*.sh` with DIR=.github/scripts/test and never looks at tests/scripts/. Recorded
-# as a known gap rather than left as a false assurance; closing it needs a second producer
-# keyed on the `test-*.sh` convention.
+# convention used under tests/scripts/ and tests/commands/ is outside it. Each directory has
+# its own dedicated loop below: tests/commands/ since #7442, tests/scripts/ since #7718 --
+# a second producer keyed on the `test-*.sh`/`test_*.py` conventions, checking every
+# suite-named basename against the explicit `run_suite` lines that are that directory's ONLY
+# registration mechanism. (An earlier revision of this note claimed tests/scripts/ was
+# "floored by .github/scripts/test/run-all.sh's own MIN_SUITES" -- false: that runner globs
+# `$DIR/test-*.sh` with DIR=.github/scripts/test and never looks at tests/scripts/.)
 #
 # THE COVERED SET IS A UNION OF SIX REGISTRATION SURFACES, enumerated below at their point of
 # use. Six, not one: a linter that only knew test-all.sh would report all 98 infra suites as
@@ -223,18 +222,20 @@ sed -nE 's/^[[:space:]]*run_suite[[:space:]].*[[:space:]]bash[[:space:]]+"?([A-Z
 #
 # The fallback this whole block relies on is "an unhandled `--print-suite-globs` reads as an
 # unknown TEST_GROUP, so the runner exits 2 and we fail closed". That sentence is only true when
-# TEST_GROUP is UNSET. This linter runs as a registered suite inside `test-all.sh`, which exports
-# `TEST_GROUP=<shard>` — so the child inherits a *valid* group, the unknown-group branch is never
+# TEST_GROUP is UNSET. This linter runs as a registered suite inside `test-all.sh`; whenever the
+# caller exported `TEST_GROUP=<shard>` (the monitor's step env, or a developer's shell) the child
+# inherited a *valid* group — until #11939 the runner kept it exported — so the unknown-group branch is never
 # reached, and instead of exiting 2 the mutant RUNS THE ENTIRE SHARD. That shard contains this
 # suite, which mutates and re-invokes again: unbounded recursion.
 #
-# Measured 2026-08-13, and it is not subtle:
+# Measured 2026-08-13, before the runner dropped the export attribute (#11939), and it is not subtle:
 #   TEST_GROUP unset    -> 17 rows, 65 passed, 10 s
 #   TEST_GROUP=scripts  -> still running at 120 s, three nested copies of the suite alive at once
-#
-# It reproduces in CI, which sets TEST_GROUP per shard, and in the documented local exit gate
-# (`TEST_GROUP=scripts bash scripts/test-all.sh`). It did NOT reproduce standalone, which is
-# exactly why it survived: the suite's own green run leaves TEST_GROUP unset.
+# It reproduced under a caller that exported the group (the monitor's step env, the documented local
+# exit gate `TEST_GROUP=scripts bash scripts/test-all.sh`). The runner now drops the attribute, so the
+# scrub below is defence in depth for direct runs and for any caller that exports it, and must stay.
+# It did NOT reproduce standalone, which is exactly why it survived: the suite's own green run
+# leaves TEST_GROUP unset.
 #
 # Clearing it makes the fail-closed path unconditional — independent of whatever the caller's
 # environment happens to hold, which is the only form of "fail closed" worth the name.
@@ -263,6 +264,14 @@ while IFS= read -r pattern; do
 done < "$WORK/globs"
 LC_ALL=C sort -u -o "$WORK/raw2" "$WORK/raw2"
 
+# Glob members the loop special-cases AND diverts to literal `run_suite … bash <file>` argv
+# land in BOTH surfaces — subtract only those, or the double-coverage check reds on a
+# legitimate diversion (#11562's retired replay-split shape). A special case that emits
+# skip_suite only (c4-from-components) stays glob-covered; surface 1 never saw it anyway.
+grep -oE '"\$f" == "[^"]+"' "$RUNNER" | sed 's/.*== "//; s/"$//' | LC_ALL=C sort -u > "$WORK/glob_special"
+comm -12 "$WORK/glob_special" "$WORK/raw1" > "$WORK/glob_diverted"
+comm -23 "$WORK/raw2" "$WORK/glob_diverted" > "$WORK/raw2.f" && mv "$WORK/raw2.f" "$WORK/raw2"
+
 # --- Surface 3: the infra suites, DELEGATED to run-registered-suites.sh --------------------
 # Three authorities already derive over this one domain (this file, run-registered-suites.sh's
 # own untracked-file report, and .github/scripts/test/test-infra-suite-registration.sh) and
@@ -286,6 +295,9 @@ infra_rc=0
 # a broken parse here manufactures phantom orphans a reader would rightly ignore.
 infra_declared=$(sed -nE 's/^Derived ([0-9]+) registered infra suite.*/\1/p' "$WORK/infra_list" | head -1)
 infra_priv=$(grep -c '^  SKIP privileged: ' "$WORK/infra_list" || true)
+# DEDICATED suites (#12941) are derived, never executed by the runner (Q25), and --enumerate omits
+# them (no leg times them); their CI coverage is a `run: bash` step, which surfaces 5/6 already read.
+infra_ded=$(grep -c '^  SKIP dedicated: ' "$WORK/infra_list" || true)
 sed -nE 's/^SUITE_REGISTRATION\t(.*\.test\.sh)$/\1/p' "$WORK/infra_enum" | LC_ALL=C sort -u > "$WORK/raw3"
 infra_parsed=$(wc -l < "$WORK/raw3" | tr -d ' ')
 # SURFACE-3 FLOOR. The declared-vs-parsed check below compares two numbers that move TOGETHER:
@@ -300,8 +312,8 @@ if (( infra_parsed < MIN_INFRA_DERIVED )); then
   echo "ERROR: surface 3 derived only ${infra_parsed} infra suites, below the floor of ${MIN_INFRA_DERIVED} -- run-registered-suites.sh's derivation has narrowed. This is invisible to the declared-vs-parsed check (both numbers shrink together) and to the totals (surface 5's subtraction absorbs exactly the dropped paths), so nothing else in this file can see it." >&2
   fails=$((fails + 1))
 fi
-if (( infra_rc != 0 )) || [[ -z "$infra_declared" ]] || (( infra_parsed + infra_priv != infra_declared )); then
-  echo "ERROR: 'run-registered-suites.sh' exited ${infra_rc}; --list declared '${infra_declared:-<no header>}' derived suites (${infra_priv} privileged) while --enumerate recovered ${infra_parsed} executable -- the infra registration surface is not readable, so every infra suite would be judged against an incomplete covered set." >&2
+if (( infra_rc != 0 )) || [[ -z "$infra_declared" ]] || (( infra_parsed + infra_priv + infra_ded != infra_declared )); then
+  echo "ERROR: 'run-registered-suites.sh' exited ${infra_rc}; --list declared '${infra_declared:-<no header>}' derived suites (${infra_priv} privileged, ${infra_ded} dedicated) while --enumerate recovered ${infra_parsed} executable -- the infra registration surface is not readable, so every infra suite would be judged against an incomplete covered set." >&2
   fails=$((fails + 1))
 fi
 
@@ -330,9 +342,9 @@ fi
 # workflows' explicit `run: bash …test.sh` steps.
 #
 # Disjointness is DESIRABLE but NOT achieved, and the difference is asserted rather than
-# claimed. Measured 2026-08-13: five suites are legitimately covered twice -- registered both
+# claimed. Measured 2026-08-13: five suites were legitimately covered twice; the array holds nine as of #13445 (eight as of #12396, seven as of #9927, six before that) -- registered both
 # locally (test-all.sh) and in a CI workflow, which is belt-and-braces, not a defect. They are
-# listed in DOUBLE_COVERED_ACK below and the check fails on any SIXTH.
+# listed in DOUBLE_COVERED_ACK below and the check fails on any suite not in that array.
 #
 # An earlier revision of this comment asserted disjointness flatly while the live tree carried
 # violations of it, and enforced the invariant only inside the companion suite's synthetic
@@ -341,7 +353,10 @@ fi
 # real and now visible: the covered set is a UNION, so two surfaces matching one suite
 # make a single-surface de-registration a silent no-op, and any mutation row aimed at it
 # passes green while the suite stops running.
-grep -hEo 'run:[[:space:]]+(sudo[[:space:]]+)?bash[[:space:]]+[A-Za-z0-9._/-]+\.test\.sh' \
+# An optional `exec` prefix is the same registration: `exec bash <suite>` replaces the step shell with the
+# suite so the runner's TERM reaches the suite's own trap (egress-injector-spike.yml, #12517). Both workflow
+# surfaces accept it; the sed below strips everything up to `bash`, so the derived path is unchanged.
+grep -hEo 'run:[[:space:]]+(exec[[:space:]]+)?(sudo[[:space:]]+)?bash[[:space:]]+[A-Za-z0-9._/-]+\.test\.sh' \
   "$WORKFLOW_DIR"/*.yml 2>/dev/null | sed -E 's/.*bash[[:space:]]+//' \
   | LC_ALL=C sort -u > "$WORK/raw5all" || true
 LC_ALL=C comm -23 "$WORK/raw5all" "$WORK/raw3" > "$WORK/raw5"
@@ -358,9 +373,102 @@ LC_ALL=C comm -23 "$WORK/raw5all" "$WORK/raw3" > "$WORK/raw5"
 # have been to excuse it with an exclusion (a false statement about a suite that runs) or to
 # stop believing the report. Disjoint from 3 and 5 by construction: both of those require
 # `run:` on the same line.
-grep -hEo '^[[:space:]]*(sudo[[:space:]]+)?bash[[:space:]]+[A-Za-z0-9._/-]+\.test\.sh' \
+grep -hEo '^[[:space:]]*(exec[[:space:]]+)?(sudo[[:space:]]+)?bash[[:space:]]+[A-Za-z0-9._/-]+\.test\.sh' \
   "$WORKFLOW_DIR"/*.yml 2>/dev/null | sed -E 's/.*bash[[:space:]]+//' \
   | LC_ALL=C sort -u > "$WORK/raw6" || true
+
+# --- Consumed-workflows enumeration completeness (#9340, ADR-262 addendum) ---------------------
+# LINT_ORPHAN_BATTERY_PATHS narrowed its .github/workflows edge from the whole directory to the
+# committed enumeration in scripts/lint-orphan-consumed-workflows.txt: only a workflow whose text
+# can feed surfaces 5/6 — one that names `.test.sh` — can change the covered set, so only those
+# workflows arm the battery. That is sound ONLY while the enumeration stays COMPLETE in the one
+# direction that matters: every workflow matching `grep -lE '\.test\.sh'` must be listed, else a
+# new workflow carrying suite registrations changes surfaces 5/6 while the battery stays declined
+# on its own diff. (The reverse — a listed workflow that stops consuming — over-arms, never
+# under-arms, so it is allowed rather than flagged. The enumeration file is itself an element of
+# LINT_ORPHAN_BATTERY_PATHS, which is what re-arms the battery on the same diff that updates it.)
+#
+# This arm lives in the UNGATED leg on purpose: it runs on every diff, so it cannot be declined
+# out of existence by the gate it protects.
+ENUM_FILE="$REPO_ROOT/scripts/lint-orphan-consumed-workflows.txt"
+# *.yml AND *.yaml — Actions accepts both spellings, so globbing only one would silently stop
+# seeing a consumed workflow the day somebody commits the other form. nullglob keeps an absent
+# *.yaml glob from reaching grep as a literal pattern (today the directory carries zero).
+shopt -s nullglob
+_consumed_workflows=( "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml )
+shopt -u nullglob
+_consumed_rc=0
+if (( ${#_consumed_workflows[@]} > 0 )); then
+  grep -lE '\.test\.sh' "${_consumed_workflows[@]}" 2>/dev/null \
+    | sed "s|^${REPO_ROOT}/||" | LC_ALL=C sort -u > "$WORK/consumed_live" || _consumed_rc=$?
+else
+  : > "$WORK/consumed_live"
+  _consumed_rc=1
+fi
+# AN EMPTY OR BROKEN DERIVATION IS A NAMED ERROR, never a bare `set -e` abort: under pipefail a
+# grep exit 1 ("no matches") or >= 2 (unreadable operand) would kill the script mid-pipeline
+# with nothing attributable, and an empty live set makes `live ⊆ enumeration` below pass
+# VACUOUSLY — the worst shape, the guard certifying a subset while reporting completeness.
+if (( _consumed_rc >= 2 )); then
+  echo "ERROR: the consumed-workflow derivation FAILED — grep exited ${_consumed_rc} over the .github/workflows glob (an unreadable operand), so the comparisons below measured an unreadable input rather than the consumed set." >&2
+  fails=$((fails + 1))
+fi
+_consumed_n=$(wc -l < "$WORK/consumed_live" | tr -d ' ')
+# VACUITY FLOOR. The floor is a tripwire for a NARROWING derivation, not a target — live is
+# ~60 members today; a glob or pattern that stops seeing workflows leaves a shorter set that
+# the comm arms compare "successfully" against the enumeration.
+if (( _consumed_n < 20 )); then
+  echo "ERROR: the consumed-workflow derivation enumerated ${_consumed_n} workflow(s) naming .test.sh, below the tripwire of 20 (live is ~60) -- the glob or pattern narrowed, so the completeness comparison below would pass vacuously while a consumed workflow arms nothing." >&2
+  fails=$((fails + 1))
+fi
+if [[ ! -s "$ENUM_FILE" ]]; then
+  echo "ERROR: scripts/lint-orphan-consumed-workflows.txt is missing or empty -- LINT_ORPHAN_BATTERY_PATHS gates on it, so its absence would let a consumed-workflow addition arm nothing. Every workflow matching 'grep -lE \"\\\\.test\\\\.sh\" .github/workflows/*.yml' must be listed." >&2
+  fails=$((fails + 1))
+else
+  _enum_sorted=1
+  if ! LC_ALL=C sort -c "$ENUM_FILE" 2>/dev/null; then
+    _enum_sorted=0
+    echo "ERROR: scripts/lint-orphan-consumed-workflows.txt is not sorted -- it is a committed sorted enumeration; unsorted members churn diffs and desynchronise it from the live computation. Run 'LC_ALL=C sort -o scripts/lint-orphan-consumed-workflows.txt scripts/lint-orphan-consumed-workflows.txt' on it." >&2
+    fails=$((fails + 1))
+  fi
+  # comm READS AN UNSORTED INPUT AS A DIFF IT INVENTED: running it on a file sort -c just
+  # rejected emits spurious "missing member" errors beneath the real one, so every comparison
+  # below is gated on the sort check.
+  if (( _enum_sorted )); then
+    while IFS= read -r _missing_wf; do
+      [[ -n "$_missing_wf" ]] || continue
+      echo "ERROR: ${_missing_wf} names .test.sh (it can feed surfaces 5/6) but is missing from scripts/lint-orphan-consumed-workflows.txt -- the lint-orphan battery would stay declined on the diff that adds it. Add the member (sorted) to BOTH the .txt and the LINT_ORPHAN_BATTERY_PATHS enumeration block in scripts/lib/test-relevance-paths.sh, or stop it referencing .test.sh." >&2
+      fails=$((fails + 1))
+    done < <(LC_ALL=C comm -23 "$WORK/consumed_live" "$ENUM_FILE")
+
+    # STRICT EQUALITY with the array-side copy. The .txt and the .github/workflows/* block of
+    # LINT_ORPHAN_BATTERY_PATHS are TWO COPIES of one set, bound until now only by a prose
+    # "byte-identical" comment — nothing enforced it. The lib is DECLARATIONS-ONLY (inert) and
+    # is sourced again below for the relevance arrays; if it is absent the REL_LIB arm below
+    # names that, so this arm just has nothing to compare against.
+    if [[ -f "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" ]]; then
+      # shellcheck source=scripts/lib/test-relevance-paths.sh
+      source "$REPO_ROOT/scripts/lib/test-relevance-paths.sh"
+      printf '%s\n' ${LINT_ORPHAN_BATTERY_PATHS[@]+"${LINT_ORPHAN_BATTERY_PATHS[@]}"} \
+        | grep '^\.github/workflows/' | LC_ALL=C sort -u > "$WORK/consumed_declared"
+      if [[ ! -s "$WORK/consumed_declared" ]]; then
+        echo "ERROR: LINT_ORPHAN_BATTERY_PATHS in scripts/lib/test-relevance-paths.sh yielded ZERO .github/workflows/* elements -- the array-side copy of the consumed enumeration is gone, so the strict-equality comparison cannot run and the .txt is again the only copy." >&2
+        fails=$((fails + 1))
+      else
+        while IFS= read -r _txt_only; do
+          [[ -n "$_txt_only" ]] || continue
+          echo "ERROR: ${_txt_only} is listed in scripts/lint-orphan-consumed-workflows.txt but is NOT an element of LINT_ORPHAN_BATTERY_PATHS in scripts/lib/test-relevance-paths.sh -- the two copies of the consumed enumeration drifted. Update BOTH (the .txt and the array's enumeration block) so the committed enumeration and the gated edge set agree." >&2
+          fails=$((fails + 1))
+        done < <(LC_ALL=C comm -23 "$ENUM_FILE" "$WORK/consumed_declared")
+        while IFS= read -r _arr_only; do
+          [[ -n "$_arr_only" ]] || continue
+          echo "ERROR: ${_arr_only} is an element of LINT_ORPHAN_BATTERY_PATHS in scripts/lib/test-relevance-paths.sh but is missing from scripts/lint-orphan-consumed-workflows.txt -- the two copies of the consumed enumeration drifted. Update BOTH (the .txt and the array's enumeration block) so the committed enumeration and the gated edge set agree." >&2
+          fails=$((fails + 1))
+        done < <(LC_ALL=C comm -13 "$ENUM_FILE" "$WORK/consumed_declared")
+      fi
+    fi
+  fi
+fi
 
 # --- Assembly ------------------------------------------------------------------------------
 # Each surface is intersected with the producer before it counts. A surface entry that matches
@@ -430,6 +538,10 @@ DOUBLE_COVERED_ACK=(
   "plugins/soleur/test/gdpr-gate-self-test.test.sh|test-all glob AND its own gdpr-gate-self-test.yml workflow, #7402"
   "apps/web-platform/scripts/sandbox-canary-regression.test.sh|test-all glob AND an infra-validation.yml step, #7402"
   "plugins/soleur/test/gdpr-gate-glob-liveness.test.sh|test-all glob AND its own gdpr-gate-self-test.yml job -- the two surfaces do DIFFERENT things and both are load-bearing: under the glob lefthook is absent so the suite loud-skips, while the workflow installs lefthook and sets SOLEUR_REQUIRE_LEFTHOOK=1 so the skip becomes a hard failure. De-registering either is NOT a no-op. #7710"
+  "apps/web-platform/infra/inngest-luks-sole-copy.test.sh|infra runner glob (deploy-script-tests) AND an explicit test-all.sh run_suite in the required test-scripts leg; the second is what makes a red Guard 1 block merge and the G2f pin in terraform-target-parity.test.ts guards it, #9927"
+  "scripts/ci-parked-hold.test.sh|explicit test-all.sh run_suite AND the parked-hold-selftest member step of the secret-guards umbrella in secret-scan.yml -- the workflow step is what puts the guard's own selftest into the REQUIRED check set (a red selftest blocks merge) while the run_suite keeps it in the local gate; de-registering either is not a no-op, #12396"
+  "scripts/actions-event-policy.test.sh|explicit run_suite AND the actions-event-policy-selftest member step of guards-ruleset in ci.yml -- the step puts the static guard's own selftest into the REQUIRED check set while the run_suite keeps it in the local gate, #13445"
+  "apps/keyward/infra/main.test.sh|infra-validation.yml's per-app main.test.sh hook (full mode: terraform fmt/validate + Guard 3) AND an explicit test-all.sh run_suite as --guard3-only in the scripts shard -- the run_suite is what runs Guard 3's JS half on a worker-only PR in the required test-scripts leg (no terraform there); the two run different modes, so de-registering either is not a no-op, #13620"
 )
 : > "$WORK/dupes"
 cat "$WORK"/s1 "$WORK"/s2 "$WORK"/s3 "$WORK"/s4 "$WORK"/s5 "$WORK"/s6 2>/dev/null \
@@ -631,14 +743,25 @@ else
   # left the linter green and the harness green at one assertion fewer. The floor makes a deliberate
   # removal an explicit, reviewable edit to this number instead of a silent narrowing.
   RELEVANCE_ARRAYS=(
-    "REGISTRY_BATTERY_PATHS|tests/scripts/test-registry-gate-mutation-battery.sh|14"
+    "REGISTRY_BATTERY_PATHS|tests/scripts/test-registry-gate-mutation-battery.sh|15"
     "CF_TUNNEL_BATTERY_PATHS|scripts/cf-tunnel-liveness-gate-mutations.test.sh|17"
-    "LINT_ORPHAN_BATTERY_PATHS|scripts/lint-orphan-test-suites.test.sh|11"
+    # #9340: the .github/workflows member narrowed from one directory element to the
+    # committed consumed-workflows enumeration, so the floor carries the enumeration.
+    "LINT_ORPHAN_BATTERY_PATHS|scripts/lint-orphan-test-suites.test.sh|74"
     "TAG_AUTHORSHIP_BATTERY_PATHS|scripts/battery-tag-authorship-mutations.test.sh|15"
     "TEST_ALL_AFFECTED_BATTERY_PATHS|scripts/test-all-affected.test.sh|9"
-    "C4_PRODUCER_PATHS|plugins/soleur/test/c4-from-components.test.sh|6"
-    "GITHUB_SCRIPTS_SUITE_PATHS|.github/scripts/test/run-all.sh|9"
-    "WEBPLAT_APP_PATHS|apps/web-platform/test/repo-wide-containment.test.ts|3"
+    "AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS|scripts/orphan-process-reaper-mutation.test.sh|12"
+    # #9340 next-tier admits (ADR-262 2026-11-12 addendum). The first three gained
+    # PR_GATE_MACHINERY_PATHS when they were admitted, so their floors moved.
+    "C4_PRODUCER_PATHS|plugins/soleur/test/c4-from-components.test.sh|12"
+    "GITHUB_SCRIPTS_SUITE_PATHS|.github/scripts/test/run-all.sh|15"
+    "WEBPLAT_APP_PATHS|apps/web-platform/test/repo-wide-containment.test.ts|9"
+    "MONITOR_PR_CHECKS_PATHS|plugins/soleur/test/monitor-pr-checks.test.sh|9"
+    "PLAYWRIGHT_MCP_REDACT_PROXY_PATHS|plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh|14"
+    "BETTERSTACK_ROUNDTRIP_LATENCY_PATHS|tests/scripts/test-betterstack-roundtrip-latency.sh|12"
+    "GIT_DATA_BIRTH_READINESS_GATE_PATHS|tests/scripts/test-git-data-birth-readiness-gate.sh|15"
+    "TEST_CONTENTION_PATHS|scripts/test-contention.test.sh|10"
+    "SENTRY_ALERT_LIVE_FIDELITY_PATHS|tests/scripts/test-sentry-alert-live-fidelity.sh|12"
   )
 
   # TEST_RELEVANCE_PREFIXES VACUITY. It is the one array with no fail-closed guard of its own,
@@ -680,6 +803,22 @@ else
     "CF_TUNNEL_BATTERY_PATHS|.github|cp -a of the whole .github tree into the sandbox; its dependencies are the W7 workflows and the bridge action, declared individually"
     "CF_TUNNEL_BATTERY_PATHS|scripts|cp -a of the whole scripts/ tree into the sandbox; its dependencies are the oracle and its SUT, declared individually"
     "TEST_ALL_AFFECTED_BATTERY_PATHS|scripts|cp -al hardlinks all of scripts/ into the census sandbox; declared by dependency (runner, libs, linter, itself)"
+    "AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS|scripts/lib|walks $REPO_ROOT/scripts/lib as a tree; the operand names the traversal root and the 'scripts/lib/' edge already arms the battery on every diff beneath it"
+    # #9340 entries — the operand names a directory the battery sweeps as a corpus; the
+    # members that can change the verdict are what the array declares.
+    "LINT_ORPHAN_BATTERY_PATHS|.github/workflows|the battery copies every workflow into its pristine sandbox (surfaces 5/6 read them all); only consumed members can change the verdict, so the consumed subset is enumerated individually in scripts/lint-orphan-consumed-workflows.txt and the directory itself is the allowlisted corpus read"
+    "GIT_DATA_BIRTH_READINESS_GATE_PATHS|.github/workflows|W1 sweeps the workflow dir as a corpus for the SOLEUR_TEST_MODE/SOLEUR_RUNG2_ seam — a whole-tree operand by design (a workflow introducing the seam must be seen), declared by dependency like cf-tunnel's .github entry; ADR-262 residual R3, caught on the push run"
+    "PLAYWRIGHT_MCP_REDACT_PROXY_PATHS|.github/workflows|the operand is an interpolated for-loop over .github/workflows/{\$wf}.yml; the two members it reads are declared individually (ci.yml rides PR_GATE_MACHINERY_PATHS, reusable-release.yml is an element) — the directory is the operand's surface, not the dependency"
+  )
+  # GATED ARRAYS WHOSE BATTERY NAMES ZERO $REPO_ROOT/${ROOT} OPERANDS. The closure check below
+  # extracts operands by that literal token shape; these batteries anchor on a different root
+  # variable or language, so extraction legitimately finds nothing — but only because the
+  # reasoning is RECORDED here. Each entry: <ARRAY>|<reason the extraction cannot see the
+  # operands>. An entry on an array whose battery starts naming operands goes stale and reds.
+  PR_GATE_NO_OPERAND_ALLOWLIST=(
+    "MONITOR_PR_CHECKS_PATHS|the battery roots at \$DIR (=plugins/) — its SUT operand is \$DIR/soleur/scripts/monitor-pr-checks.sh, a plugins-relative anchor the \$REPO_ROOT/\${ROOT} extraction cannot see; the plugins/soleur/scripts element covers the SUT and its probe siblings"
+    "GITHUB_SCRIPTS_SUITE_PATHS|a nested runner: the subject set is the \$DIR/test-*.sh glob over .github/scripts/test/ plus its suites' corpus reads — a glob operand carries no literal anchored path for the extraction to see; the .github element covers the tree"
+    "WEBPLAT_APP_PATHS|a TypeScript battery (repo-wide-containment.test.ts): its operands are join(APP_ROOT, rel) reads the bash-shaped \$REPO_ROOT/ extraction cannot see; the apps/web-platform/ element covers the tree"
   )
   # An allowlist entry is a CLAIM that an operand is uncovered on purpose. It must carry a reason, and
   # it must still be needed: an entry no operand uses any more silently licenses the next edit.
@@ -772,6 +911,16 @@ else
       echo "ERROR: relevance predicate array ${arr_name} is not declared in ${REL_LIB} -- test-all.sh references it by name, so the gated suite would abort or decline." >&2
       fails=$((fails + 1))
       continue
+    fi
+
+    # CROSS-FILE SHADOW GUARD (#9340 review): the same array name defined in
+    # scripts/lib/test-affected-paths.sh would silently SHADOW this edge set — both consumers
+    # source REL_LIB first and AFF_LIB second, so the later definition wins for --pr-gated and
+    # --affected alike. A merge or revert that revives the pre-#9340 definition must red, not
+    # quietly restore the narrower edge set.
+    if grep -qE "^${arr_name}=\(" "$REPO_ROOT/scripts/lib/test-affected-paths.sh" 2>/dev/null; then
+      echo "ERROR: ${arr_name} is defined in scripts/lib/test-affected-paths.sh AND ${REL_LIB} -- the affected-lib definition shadows the gated edge set for both consumers. Keep exactly one definition (in ${REL_LIB})." >&2
+      fails=$((fails + 1))
     fi
 
     # `${a[@]+"${a[@]}"}` so an EMPTY array does not trip `set -u` on bash < 4.4.
@@ -878,9 +1027,19 @@ else
                | sed -E 's/^\$\{?(REPO_ROOT|ROOT)\}?"?\///' | LC_ALL=C sort -u) || g2_ops=""
       # A battery that yields ZERO operands is not "closed", it is UNREAD: the registry battery names
       # its inputs through `${ROOT}`-rooted loop variables, which this extraction could not see until
-      # `ROOT` was added above. Counting such a battery toward the floor would certify nothing.
-      if [[ -z "$g2_ops" ]]; then
-        echo "ERROR: ${battery} names no \$REPO_ROOT/ or \${ROOT}/ operand, so the ADR-262 closure check examined nothing for ${arr_name}. Extend the operand extraction to this battery's root variable." >&2
+      # `ROOT` was added above. Counting such a battery toward the floor would certify nothing —
+      # UNLESS the reason the extraction cannot see them is recorded in
+      # PR_GATE_NO_OPERAND_ALLOWLIST (#9340: three batteries root at \$DIR or are not bash at all).
+      g2_noop_ok=""
+      for g2_a in ${PR_GATE_NO_OPERAND_ALLOWLIST[@]+"${PR_GATE_NO_OPERAND_ALLOWLIST[@]}"}; do
+        if [[ "$g2_a" == "${arr_name}|"?* ]]; then g2_noop_ok=1; fi
+      done
+      if [[ -z "$g2_ops" && -z "$g2_noop_ok" ]]; then
+        echo "ERROR: ${battery} names no \$REPO_ROOT/ or \${ROOT}/ operand, so the ADR-262 closure check examined nothing for ${arr_name}. Extend the operand extraction to this battery's root variable, or record a PR_GATE_NO_OPERAND_ALLOWLIST entry with a written reason." >&2
+        fails=$((fails + 1))
+      fi
+      if [[ -n "$g2_ops" && -n "$g2_noop_ok" ]]; then
+        echo "ERROR: ${arr_name} carries a PR_GATE_NO_OPERAND_ALLOWLIST entry but ${battery} DOES name operands now -- the exemption licenses nothing and would silently absorb the next real gap. Delete the entry." >&2
         fails=$((fails + 1))
       fi
       while IFS= read -r g2_op; do
@@ -907,14 +1066,15 @@ else
 
   # FLOOR ON THE CLOSURE CHECK. A derivation that finds no --pr-gated arrays would make Guard 2
   # iterate nothing while this script still printed `orphan test suites: none` — the vacuity the
-  # dispatch floor above exists to catch, one layer up. Five batteries are gated today; the floor is
-  # the count, not a margin below it, and rises in the edit that gates a sixth.
+  # dispatch floor above exists to catch, one layer up. Fifteen arrays are gated today (six
+  # machinery batteries plus the nine #9340 admits); the floor is the count, not a margin below
+  # it, and rises in the edit that gates a sixteenth.
   # Two floors on purpose: the LITERAL catches an emptied derivation (a call site lost its flag, or the
   # sed/grep that derives the set went blind); the DERIVED equality catches a gated array nothing
-  # examined. Raise the literal in the same edit that gates a sixth battery.
+  # examined. Raise the literal in the same edit that gates the next array.
   pr_gated_n=$(printf '%s\n' "$pr_gated_set" | tr -s ' ' '\n' | grep -c . || true)
-  if (( g2_checked < 5 || g2_checked != pr_gated_n )); then
-    echo "ERROR: the ADR-262 closure check examined ${g2_checked} --pr-gated array(s) of ${pr_gated_n} derived from the runner (expected >= 5, and equal) -- a gated battery was un-gated, its call site lost the --pr-gated flag, is missing from RELEVANCE_ARRAYS, or the derivation broke; raise the literal 5 when a sixth battery is gated." >&2
+  if (( g2_checked < 15 || g2_checked != pr_gated_n )); then
+    echo "ERROR: the ADR-262 closure check examined ${g2_checked} --pr-gated array(s) of ${pr_gated_n} derived from the runner (expected >= 15, and equal) -- a gated battery was un-gated, its call site lost the --pr-gated flag, is missing from RELEVANCE_ARRAYS, or the derivation broke; raise the literal 15 when another array is gated." >&2
     fails=$((fails + 1))
   fi
   for g2_a in "${PR_GATE_CORPUS_ALLOWLIST[@]}"; do
@@ -935,8 +1095,8 @@ fi
 # STILL NEEDED AFTER THE WHOLE-REPO WIDENING (#7402), and this is the reason: the naming
 # convention here is `test-<name>.sh`, not `<name>.test.sh`, so the producer's suffix does not
 # match it. Widening the walk to every directory does not widen it to every naming convention.
-# The same gap covers tests/scripts/, which is floored instead by
-# .github/scripts/test/run-all.sh's own MIN_SUITES.
+# The same gap covered tests/scripts/ until #7718 added the dedicated walk immediately
+# below.
 cmd_seen=0
 for f in "$REPO_ROOT"/tests/commands/*.sh; do
   [[ -e "$f" ]] || continue
@@ -960,6 +1120,75 @@ if (( cmd_seen < 1 )); then
   fails=$((fails + 1))
 fi
 
+# --- tests/scripts/ suite-named files (#7718) --------------------------------------------
+# The same defect class as tests/commands/ above, one directory over, with ONE more naming
+# convention. Every suite under tests/scripts/ is registered by an explicit `run_suite`
+# line and NOTHING auto-discovers the directory: the producer's `*.test.sh` suffix cannot
+# match `test-<name>.sh`, and no SUITE_GLOBS entry reaches it — deliberately, because the
+# glob loop executes every match unconditionally under one group, which would strip the
+# per-suite relevance gating, shard legs and conditional registration these explicit lines
+# carry (and double-register all of them, which the disjointness check above would red).
+# Until #7718 the only thing between a suite here and silently gating nothing was nobody
+# forgetting the line — the same shape as #3366, and it was invisible to every check above.
+#
+# TWO suite conventions live in the directory: `test-*.sh` (anchored on
+# `run_suite … bash tests/scripts/<file>`, same command-anchored shape as tests/commands/)
+# and `test_*.py` (anchored on `run_suite … python3 -m unittest tests.scripts.<module>` —
+# the registration names the dotted MODULE, not the file path). Everything else —
+# `_git_fixture_env.py`, `trio-baseline.tsv`, `lib/` helpers, `fixtures/` data — is outside
+# both shapes on purpose and is never flagged.
+#
+# The producer is `git ls-files 'tests/scripts/'` filtered on the BASENAME, not a top-level
+# glob: a suite-shaped name placed under lib/ or fixtures/ is still checked, because those
+# subtrees hold helpers and data and a `test-*` basename there is either a misplaced suite
+# or a convention violation. Index-bound like every other producer in this file, which also
+# means a staged-but-uncommitted suite is inside the domain — the pre-commit shape of the
+# exact omission this exists to catch.
+ts_sh=0
+ts_py=0
+git -C "$REPO_ROOT" ls-files 'tests/scripts/' | LC_ALL=C sort -u > "$WORK/ts_all"
+while IFS= read -r ts_f; do
+  [[ -n "$ts_f" ]] || continue
+  ts_base="${ts_f##*/}"
+  case "$ts_base" in
+    test-*.sh)
+      ts_sh=$((ts_sh + 1))
+      ts_re="^[[:space:]]*run_suite .*[[:space:]]bash[[:space:]]+[\"']?${ts_f}[\"']?([[:space:]]|\$)"
+      ;;
+    test_*.py)
+      ts_py=$((ts_py + 1))
+      ts_mod="tests\\.scripts\\.${ts_base%.py}"
+      ts_re="^[[:space:]]*run_suite .*python3[[:space:]]+-m[[:space:]]+unittest[[:space:]]+${ts_mod}([[:space:]]|\$)"
+      ;;
+    *)
+      continue
+      ;;
+  esac
+  if ! grep -qE "$ts_re" "$RUNNER"; then
+    echo "ERROR: ${ts_f} is never run by test-all.sh -- tests/scripts/ is registered ONLY by explicit run_suite lines (no glob reaches the directory and no workflow step substitutes), so without one this suite gates nothing while reading as coverage. Add a run_suite line, or relocate the suite under a directory the *.test.sh walk reaches." >&2
+    fails=$((fails + 1))
+  fi
+done < "$WORK/ts_all"
+
+# PER-CONVENTION FLOORS, hand-ratcheted like MIN_TRACKED_SUITES and for the same stated
+# reason: there is no second producer to derive them from. A single combined count cannot
+# see one convention's arm going dark while the other keeps the total plausible — the
+# companion suite's M34 pair mutates each direction separately. 80 against 88 test-*.sh
+# measured 2026-10-25: slack for a real cleanup, not narrowing budget. The test_*.py arm
+# carries the tests/commands/ non-empty doctrine — four members today; zero is a finding to
+# record deliberately, never a silent green.
+if (( ts_sh < 80 )); then
+  echo "ERROR: the tests/scripts/ walk enumerated ${ts_sh} test-*.sh suite files, below the floor of 80 -- the producer or the basename filter narrowed, so every registration check above certified a SUBSET of the directory while reporting on all of it." >&2
+  fails=$((fails + 1))
+fi
+if (( ts_py < 1 )); then
+  echo "ERROR: the tests/scripts/ walk enumerated ZERO test_*.py suite files -- the basename filter dropped the second convention, or the suites were all deleted (a finding to record here, not absorb silently)." >&2
+  fails=$((fails + 1))
+fi
+# Printed on every run, pass or fail — same every-run evidence discipline as the main
+# `walked …` line above: a report with no numbers cannot be told from a report over nothing.
+echo "tests/scripts/: walked $((ts_sh + ts_py)) suite-named files (${ts_sh} test-*.sh, ${ts_py} test_*.py) -- each checked for a run_suite registration"
+
 # --- Affected-set census (#8322) ------------------------------------------------
 # test-all.sh's affected gate (the local default) classifies every registration
 # as ALWAYS_ON (verdict is a property of the whole tree), EDGE (verdict is a
@@ -973,12 +1202,40 @@ fi
 # The classification is read from `test-all.sh --print-affected-set` receipts,
 # NOT recomputed here -- a second classifier would certify its own drift.
 AFF_LIB="$REPO_ROOT/scripts/lib/test-affected-paths.sh"
+GLOB_LIB="$REPO_ROOT/scripts/lib/affected-glob.sh"
 if [[ ! -f "$AFF_LIB" ]]; then
   echo "ERROR: $AFF_LIB is missing -- test-all.sh degrades to full without it, so no classification is trustworthy." >&2
+  fails=$((fails + 1))
+elif [[ ! -f "$GLOB_LIB" ]]; then
+  # Fail CLOSED (the REL_LIB class): without the shared glob: classifier the
+  # census arm below cannot classify, and a skipped check reads as green.
+  echo "ERROR: $GLOB_LIB is missing -- the glob: declared-member census cannot run, so every glob: check below would certify nothing." >&2
   fails=$((fails + 1))
 else
   # shellcheck source=scripts/lib/test-affected-paths.sh
   source "$AFF_LIB"
+  # shellcheck source=scripts/lib/affected-glob.sh
+  source "$GLOB_LIB"
+
+  # WEBPLAT BUNDLE PREFIX (#12514). AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS opens with
+  # WEBPLAT_APP_PATHS copied by hand, so the [repo-wide+component] bundle is selected by every diff
+  # that makes [unit] relevant. A WEBPLAT_APP_PATHS entry added without the copy would leave the
+  # bundle blind to it, so the relevance array must be an element-wise prefix of the bundle array.
+  if ! declare -p WEBPLAT_APP_PATHS >/dev/null 2>&1 || ! declare -p AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS >/dev/null 2>&1; then
+    echo "ERROR: WEBPLAT_APP_PATHS or AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS is not declared -- the bundle-prefix check cannot run." >&2
+    fails=$((fails + 1))
+  elif (( ${#WEBPLAT_APP_PATHS[@]} == 0 || ${#WEBPLAT_APP_PATHS[@]} > ${#AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS[@]} )); then
+    echo "ERROR: WEBPLAT_APP_PATHS (${#WEBPLAT_APP_PATHS[@]} entries) cannot be a prefix of AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS (${#AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS[@]} entries) -- copy every WEBPLAT_APP_PATHS entry, in order, to the head of the bundle array." >&2
+    fails=$((fails + 1))
+  else
+    for ((wb_i = 0; wb_i < ${#WEBPLAT_APP_PATHS[@]}; wb_i++)); do
+      if [[ "${WEBPLAT_APP_PATHS[wb_i]}" != "${AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS[wb_i]}" ]]; then
+        echo "ERROR: AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS[${wb_i}] is '${AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS[wb_i]}' but WEBPLAT_APP_PATHS[${wb_i}] is '${WEBPLAT_APP_PATHS[wb_i]}' -- the bundle array must open with WEBPLAT_APP_PATHS verbatim, so a diff that makes [unit] relevant also selects [repo-wide+component]." >&2
+        fails=$((fails + 1))
+        break
+      fi
+    done
+  fi
 
   # The live registration stream. Same env-scrubbing as the --print-suite-globs
   # call above and for the same reasons: this runs INSIDE test-all.sh as a
@@ -1114,8 +1371,8 @@ else
       case "$p" in
         glob:*)
           # Third declared kind (#9813): glob:<literal-head>/<glob-tail>.
-          # malformed-shape invariant — ONE doctrine, FIVE sites: the mint arm
-          # in _affected_add_edge, the in-flight revalidation in _diff_edge_hit,
+          # malformed-shape invariant — ONE doctrine, ONE classifier: the mint arms
+          # in _affected_add_edge/_affected_add_declared_edge, the in-flight revalidation in _diff_edge_hit,
           # this census arm, and the covers() oracle in
           # scripts/test-affected-kb-consumers.test.sh must classify a shape
           # identically; GLOBENT (registration-only classifier) is a deliberate
@@ -1127,29 +1384,9 @@ else
           # repo-relative diff line ever (a dead edge that narrows).
           _cg="${p#glob:}"
           _cg_why=""
-          case "$_cg" in
-            *[\*?[]*)
-              case "$_cg" in
-                *[?[]*) _cg_why="contains ? or [ (outside the grammar)" ;;
-                *[!A-Za-z0-9_./*-]*) _cg_why="contains a byte outside the grammar charset" ;;
-                *)
-                  _cgh="${_cg%%[*?[]*}"
-                  case "$_cgh" in
-                    /*|./*|../*|*"//"*|*"/./"*|*"/../"*) _cg_why="its head is not a repo-relative prefix" ;;
-                    */)
-                      _cgt="${_cg#$_cgh}"
-                      case "$_cgt" in
-                        */) _cg_why="its tail ends in / — no path can match it" ;;
-                        *\**) [[ -d "$REPO_ROOT/${_cgh%/}" ]] || _cg_why="its head dir ${_cgh} does not exist" ;;
-                        *) _cg_why="its tail carries no *" ;;
-                      esac
-                      ;;
-                    *) _cg_why="its head does not end in /" ;;
-                  esac
-                  ;;
-              esac
-              ;;
-            *)
+          _affected_glob_split "$_cg"
+          case "$_AGS_CLASS" in
+            literal)
               # No metachar: the mint recurses it as a literal path entry —
               # the census checks it as one. A miss here mints NOTHING — the
               # entry is dead, which narrows (the opposite direction from the
@@ -1159,6 +1396,36 @@ else
               elif ! _tracked_member "$_cg"; then
                 _cg_why="a literal entry that is not a tracked file -- a dead edge that can never match a diff"
               fi
+              ;;
+            dir)
+              [[ -d "$REPO_ROOT/${_AGS_HEAD%/}" ]] || _cg_why="its head dir ${_AGS_HEAD} does not exist" ;;
+            root)
+              # Root-anchored (#10198): valid — no -d probe; the repo root is
+              # always present and the tail is already `*`-carrying and /-free.
+              # Decline a pattern that matches a --name-status token: the hit
+              # arm's blob carries `M`/`R100`-shaped phantom lines after the TAB
+              # split, so e.g. `glob:*`/`glob:R*` would be a disguised
+              # always-match (safe direction, but defeats the narrowing).
+              # Every --name-status letter (M A D T U X B) plus every emitted
+              # score token (R000-R100 today; C mirrored so a future -C flag
+              # can't re-open the class) — a sample leaks digit-position shapes
+              # like R*6 or *7, so the check iterates the full emitted set; all
+              # [[ == ]] are builtin, ~210 evaluations.
+              for _st in M A D T U X B R{000..100} C{000..100}; do
+                [[ "$_st" == $_cg ]] && { _cg_why="its pattern matches the name-status token $_st — a disguised always-match over the diff blob"; break; }
+              done ;;
+            malformed)
+              # The _AGS_WHY → message map is the single reason vocabulary.
+              case "$_AGS_WHY" in
+                qbracket) _cg_why="contains ? or [ (outside the grammar)" ;;
+                charset) _cg_why="contains a byte outside the grammar charset" ;;
+                head-not-reporel) _cg_why="its head is not a repo-relative prefix" ;;
+                head-mid-slash) _cg_why="its head does not end in /" ;;
+                tail-trailing-slash) _cg_why="its tail ends in / — no path can match it" ;;
+                tail-no-star) _cg_why="its tail carries no *" ;;
+                root-tail-slash) _cg_why="its tail carries a / under a root-anchored head — no dir-less diff line can match it" ;;
+                *) _cg_why="its shape is malformed" ;;
+              esac
               ;;
           esac
           if [[ -n "$_cg_why" ]]; then
@@ -1177,10 +1444,22 @@ else
           }
           ;;
         *)
-          _tracked_member "$p" || {
+          # #9441: a slash-less entry that IS an existing directory must be
+          # written '<p>/'. Since #9441 declared/consumed edges mint through
+          # _affected_add_declared_edge, which carries no `-e` filter, the
+          # declared SPELLING is what carries dir-ness to a deleted subject:
+          # `dir/` mints the `^dir/` prefix on the deleting diff; `dir` mints
+          # `^dir` — an exact line a diff can never produce. `_tracked_member`
+          # cannot see the defect (its dir-prefix arm passes on any tracked
+          # member beneath the dir), so `-d` runs first. `.` is exempt: it is
+          # the whole-tree member, not a directory prefix.
+          if [[ "$p" != "." && -d "$REPO_ROOT/$p" ]]; then
+            echo "ERROR: ${aff_arr} declares '${p}', an existing directory written without a trailing '/' -- a deleted subject mints '^${p}' (an exact line no diff can produce): write it '${p}/'." >&2
+            fails=$((fails + 1))
+          elif ! _tracked_member "$p"; then
             echo "ERROR: ${aff_arr} declares '${p}', which is not a tracked file -- a dead edge can never match a diff." >&2
             fails=$((fails + 1))
-          }
+          fi
           ;;
       esac
     done
@@ -1267,6 +1546,136 @@ else
     # AFFECTED_CONSUMED_EDGES and is checked there.
     done < "$WORK/aff_runnable"
   fi
+fi
+
+# --- SURFACE 7: registration -> file (dead run_suite targets) -----------------
+# The reverse direction of surfaces 1-6: every SUITE_COMMAND's resolved argv
+# target must exist (tracked or on disk) — a dead registration fails statically
+# here, not at rc 127 runtime (#11662 G4). SUITE_COMMAND_DECLINED field 3 is a
+# rerun string, not argv — excluded by the record filter. A call shape the
+# resolver cannot classify reds (unknown argv0), never silently skips; inline
+# `bash -c`/`sh -c` bodies carry no file operand and are counted. Directory
+# operands are legitimate only under interpreter-class argv0 (`bun test`,
+# `node --test`). Totality is asserted against the stream's own record count,
+# and a synthetic dead registration must flag in each arm — a floor alone
+# cannot see a deleted detection path.
+_s7_scan() { # <stream-file> — prints "checked inline dead"; ERROR lines on stderr
+  local checked=0 inline=0 dead=0 tgt="" dir_ok=0 skip=0 i a0
+  while IFS=$'\t' read -r -a s7f; do
+    [[ "${s7f[0]:-}" == "SUITE_COMMAND" ]] || continue
+    local label="${s7f[1]:-<missing-label>}"
+    local -a av=("${s7f[@]:2}")
+    # Strip env wrappers and VAR=val prefixes to reach the real argv0.
+    while ((${#av[@]})); do
+      case "${av[0]}" in
+        env)  av=("${av[@]:1}") ;;
+        *=*)  av=("${av[@]:1}") ;;
+        *)    break ;;
+      esac
+    done
+    a0="${av[0]:-}"; tgt=""; dir_ok=0; skip=0
+    case "$a0" in
+      bash|sh)
+        for ((i = 1; i < ${#av[@]}; i++)); do
+          case "${av[$i]}" in
+            -c) skip=1; break ;;
+            -*) continue ;;
+            *)  tgt="${av[$i]}"; break ;;
+          esac
+        done ;;
+      python3)
+        if [[ "${av[1]:-}" == "-m" ]]; then
+          case "${av[2]:-}" in
+            unittest)
+              tgt="${av[3]:-}"; tgt="${tgt//.//}.py" ;;
+            pytest)
+              for ((i = 3; i < ${#av[@]}; i++)); do
+                case "${av[$i]}" in -*) continue ;; *) tgt="${av[$i]}"; dir_ok=1; break ;; esac
+              done ;;
+            *)
+              echo "ERROR: registration '${label}' runs unhandled 'python3 -m ${av[2]:-}' — extend the surface-7 resolver." >&2
+              dead=$((dead + 1)); skip=1 ;;
+          esac
+        else
+          for ((i = 1; i < ${#av[@]}; i++)); do
+            case "${av[$i]}" in -*) continue ;; *) tgt="${av[$i]}"; break ;; esac
+          done
+        fi ;;
+      bun|node)
+        for ((i = 1; i < ${#av[@]}; i++)); do
+          case "${av[$i]}" in
+            test|--test|-*) continue ;;
+            *)  tgt="${av[$i]}"; dir_ok=1; break ;;
+          esac
+        done ;;
+      *)
+        echo "ERROR: registration '${label}' has unknown argv0 '${a0}' — the surface-7 resolver cannot classify it, so its target existence is unchecked." >&2
+        dead=$((dead + 1)); skip=1 ;;
+    esac
+    if (( skip )) || [[ -z "$tgt" ]]; then
+      inline=$((inline + 1)); continue
+    fi
+    checked=$((checked + 1))
+    if [[ -d "$REPO_ROOT/$tgt" ]]; then
+      if (( ! dir_ok )); then
+        echo "ERROR: registration '${label}' targets directory '${tgt}' under non-interpreter argv0 '${a0}' — a directory is not a runnable file target." >&2
+        dead=$((dead + 1))
+      fi
+    elif ! _tracked_member "$tgt" && [[ ! -e "$REPO_ROOT/$tgt" ]]; then
+      echo "ERROR: registration '${label}' targets '${tgt}' which does not exist — dead registration, red statically not at rc 127." >&2
+      dead=$((dead + 1))
+    fi
+  done < "$1"
+  printf '%d %d %d\n' "$checked" "$inline" "$dead"
+}
+
+if [[ ! -s "$WORK/aff_enum" ]]; then
+  echo "ERROR: '\$WORK/aff_enum' is absent or empty — surface 7 cannot enumerate registrations, so the dead-target census would certify nothing." >&2
+  fails=$((fails + 1))
+else
+  # Instrument self-check: a synthetic dead registration MUST flag — without it
+  # the whole scan arm can be deleted and stay green.
+  printf 'SUITE_COMMAND\ts7-synthetic-dead\tbash\tsynthetic-no-such-file.test.sh\n' > "$WORK/s7_fixture"
+  read -r _ _ s7_self < <(_s7_scan "$WORK/s7_fixture" 2>/dev/null)
+  if (( s7_self != 1 )); then
+    echo "ERROR: surface 7 self-check failed — a synthetic dead registration did not flag (dead=${s7_self:-<no parse>})." >&2
+    fails=$((fails + 1))
+  fi
+  read -r s7_checked s7_inline s7_dead < <(_s7_scan "$WORK/aff_enum")
+  # Field-1 exact match: SUITE_COMMAND_DECLINED rows share the prefix and are
+  # rerun strings, not argv — they must not inflate the totality denominator.
+  s7_total=$(awk -F'\t' '$1=="SUITE_COMMAND"' "$WORK/aff_enum" | wc -l | tr -d ' ')
+  if (( s7_checked + s7_inline != s7_total )); then
+    echo "ERROR: surface 7 accounted for $((s7_checked + s7_inline)) of ${s7_total} SUITE_COMMAND records — the resolver silently dropped records." >&2
+    fails=$((fails + 1))
+  fi
+  (( s7_dead > 0 )) && fails=$((fails + 1))
+fi
+
+# Infra arm: every `run-registered-suites.sh --enumerate` path must exist on
+# disk — same totality shape (checked == enumerated) and a planted-dead-path
+# self-check.
+s7_infra=0 s7_dead2=0
+while IFS= read -r s7_ip; do
+  [[ -n "$s7_ip" ]] || continue
+  s7_infra=$((s7_infra + 1))
+  [[ -e "$REPO_ROOT/$s7_ip" ]] || { echo "ERROR: infra registration '${s7_ip}' does not exist on disk — dead registration." >&2; s7_dead2=$((s7_dead2 + 1)); }
+done < "$WORK/raw3"
+s7_infra_total=$(wc -l < "$WORK/raw3" | tr -d ' ')
+if (( s7_infra != s7_infra_total )); then
+  echo "ERROR: surface 7 checked ${s7_infra} of ${s7_infra_total} infra paths — the infra enumerate producer narrowed." >&2
+  fails=$((fails + 1))
+fi
+(( s7_dead2 > 0 )) && fails=$((fails + 1))
+cp "$WORK/raw3" "$WORK/raw3s"
+printf 'synthetic-no-such-dir/x.test.sh\n' >> "$WORK/raw3s"
+s7_infra_d=0
+while IFS= read -r s7_ip; do
+  [[ -n "$s7_ip" && ! -e "$REPO_ROOT/$s7_ip" ]] && s7_infra_d=$((s7_infra_d + 1))
+done < "$WORK/raw3s"
+if (( s7_infra_d != 1 )); then
+  echo "ERROR: surface 7 infra self-check failed — a synthetic dead path did not flag (flagged ${s7_infra_d}, expected 1)." >&2
+  fails=$((fails + 1))
 fi
 
 if (( fails > 0 )); then

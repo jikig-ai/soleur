@@ -108,6 +108,17 @@ describe("harness-parity fixtures — index and policy plumbing", () => {
     expect(regionPolicyForPath("plugins/soleur/agents/product/cpo.md")).toBe("agent");
     expect(regionPolicyForPath("plugins/soleur/agents/engineering/review/security-sentinel.md")).toBe("agent");
     expect(regionPolicyForPath("vendor/plugins/soleur/agents/legal/clo.md")).toBeUndefined();
+    // The OpenCode front doors (#ADR-291): generated agent stubs and commands. The stub
+    // policy is `agent` even though the file is generated — the classifier reads the
+    // SHIPPED bytes, and what an OpenCode session resolves is the stub, not the source it
+    // came from. Depth 6 exercises `**` on the generated side too.
+    expect(regionPolicyForPath("plugins/soleur/opencode/agents/engineering/cto.md")).toBe("agent");
+    expect(regionPolicyForPath("plugins/soleur/opencode/agents/engineering/review/security-sentinel.md")).toBe("agent");
+    expect(regionPolicyForPath("plugins/soleur/opencode/commands/go.md")).toBe("command");
+    // The OpenCode commands glob is `*`, not `**`: a nested file under commands/ is not a
+    // command, and only the canonical `commands/*.md` shape is a front door.
+    expect(regionPolicyForPath("plugins/soleur/opencode/commands/nested/go.md")).toBeUndefined();
+    expect(regionPolicyForPath("plugins/soleur/opencode/agents/engineering/cto.md.bak")).toBeUndefined();
     // The glob→regex must be ANCHORED at both ends. Without the anchors the two cases above
     // still resolve to undefined for an unrelated reason (`[^/]+` cannot cross `/`), so they
     // do not cover it: a prefix or a suffix is what proves it (measured — dropping both
@@ -153,7 +164,7 @@ describe("harness-parity fixtures — index and policy plumbing", () => {
     ].sort();
     const here = readFileSync(import.meta.path, "utf-8");
     for (const f of onDisk) {
-      const [dir, name] = f.split("/");
+      const [, name] = f.split("/");
       expect(here).toContain(name);
     }
     expect(onDisk.length).toBeGreaterThanOrEqual(30); // the plan's Phase 2 table has 28 file rows
@@ -195,6 +206,42 @@ describe("harness-parity fixtures — must-PASS (permitted contexts)", () => {
     const doc = fixture("skills", "path-home-relative.md");
     expect(nonc(doc)).toEqual([]);
     expect(verdicts(doc, "PATH").map((s) => s.raw).sort()).toEqual(["plan", "work"]);
+  });
+
+  // Both directions of `opensPackageScope`: `@<name>/` opening a token is an npm scope (a skill
+  // named after its framework, soleur:mastra, must be able to write `@mastra/core`), while a bare
+  // `@plan`, a backticked `@work` with no slash, and a non-opening `x@plan/` stay NONCANONICAL.
+  test("npm-scope.md: `@<name>/` opening a token is a PATH; `@name` without the slash still trips", () => {
+    const doc = fixture("skills", "npm-scope.md");
+    expect(verdicts(doc, "PATH").filter((s) => s.line === 3).map((s) => `${s.before}${s.raw}`)).toEqual([
+      "@plan",
+      "@work",
+      "@plan",
+      "@work", // node_modules/@work/ — a `/` before the `@` opens a path segment
+    ]);
+    // Line start (no prev2); a placeholder, glob or elision after the slash; a line-ending
+    // directory inside a path.
+    expect(verdicts(doc, "PATH").filter((s) => s.line === 7).map((s) => `${s.before}${s.raw}`)).toEqual([
+      "@plan",
+      "@work",
+      "@plan",
+      "@work",
+      "@plan",
+    ]);
+    // The must-trip direction: no slash, a non-opening `@`, the first item of a slash-separated
+    // mention list (the character after the `/` is another `@`), and a line-ending `@plan/`.
+    expect(nonc(doc).map((s) => `${s.line}:${s.before}${s.raw}`)).toEqual([
+      "5:@plan",
+      "5:@work",
+      "5:@plan",
+      "9:@agent-cpo",
+      "9:@agent-cto",
+      "9:@plan",
+    ]);
+    expect(nonc(doc).filter((s) => s.line === 5).every((s) => s.attribution === "unrecognised")).toBe(true);
+    // The fixer shares the classifier's `after` arguments, so a scope is never rewritten.
+    const text = readFileSync(resolve(FIXTURE_ROOT, "skills/npm-scope.md"), "utf-8");
+    expect(fixDoc(text, index).split("\n").slice(0, 7)).toEqual(text.split("\n").slice(0, 7));
   });
 
   // The class that shipped three corruptions: a `/` after a delimiter that CLOSES a span is a
@@ -630,6 +677,7 @@ describe("harness-parity fixtures — fixDoc and census", () => {
         "skills/grok-stem.md",
         "skills/metavariable.md",
         "skills/novel-sigil.md",
+        "skills/npm-scope.md",
         "skills/region-forms-in-skill.md",
         "skills/self-name-under-skill.md",
         "skills/trailing-punctuation.md",

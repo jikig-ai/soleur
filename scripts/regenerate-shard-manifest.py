@@ -20,7 +20,9 @@ generated artifact that lands on every sibling PR.
 
 AGGREGATION + FLOOR (#9232)
 ---------------------------
-Weights aggregate across the last N green main runs by MEDIAN per label — a
+Weights aggregate across the last N green runs of the --event-resolved
+population (merge_group for the ci.yml matrices, main pushes for infra) by
+MEDIAN per label — a
 sustained drift moves a weight; a one-run spike does not. A registered label
 absent from every timing input is still tabled, at the floor weight
 (median of the group's measured labels, else DEFAULT_SUITE_MS), marked
@@ -48,7 +50,10 @@ table takes ONLY the parity delta the committed keys==keys lint requires:
 rows for labels that left the manifest drop, and each newly-tabled label
 merges in label-sorted as `label<TAB>floor_ms<TAB>floor`; every retained row
 passes through byte-identical — incremental mode stamps no estimates and
-recomputes no measurements. A pinned incumbent leg outside 1..n refuses —
+recomputes no measurements. Both tables keep their `# generated-at=` line byte
+for byte: an incremental run measures nothing, so the last measured stamp is
+the honest one, and a stamp every suite-adding PR rewrites is a merge conflict
+in both tables. A pinned incumbent leg outside 1..n refuses —
 committing it would exit-2 the runner at parse. An empty incumbent falls back
 to full floor assignment with a WARN (the first-ever manifest). The full
 `--runs N --write` pass remains the balance-correction path and the only
@@ -89,10 +94,12 @@ n-mismatch silently degrades every leg to positional.
 
 import argparse
 import glob
+import hashlib
 import io
 import json
 import os
 import re
+import string
 import subprocess
 import sys
 import tempfile
@@ -115,11 +122,42 @@ EPSILON_FRACTION = 0.05  # of mean leg load
 DEFAULT_SUITE_MS = 60000
 ARTIFACTS_PER_PAGE = 100
 
+# Committed-weight drift gate (#11662, G1): a --write to the group's committed
+# durations table refuses when measured weight drifts past these thresholds vs
+# the merge-base blob, unless --allow-growth acknowledges (and records) it.
+# Per-suite is conjunctive (factor AND absolute delta) so small-weight jitter
+# cannot fire it; floor rows never count per-suite — a floor→measured
+# transition counts only toward the total.
+DRIFT_SUITE_FACTOR = 1.5
+DRIFT_ABS_MS = 10000
+DRIFT_TOTAL_PCT = 0.10
+GROWTH_ACK_PREFIX = "# growth-acked="
+GENERATED_AT_PREFIX = "# generated-at="
+
+# PRICE_DRIFT_ROW bound (#12016): a committed src=measured price flags when its
+# fresh cross-run median diverges >= 4x in either direction AND by >= 120 s,
+# timed in >= 3 sampled runs. Sized so the two known-stale rows (43x/109x)
+# flag while the audit's ordinary drift band (+12%..+190%, max 2.9x) stays
+# silent; the sample floor suppresses one-run contention spikes.
+PRICE_DRIFT_RATIO = 4.0
+PRICE_DRIFT_ABS_MS = 120000
+PRICE_DRIFT_MIN_TIMED = 3
+
 # Artifact name patterns, one per group and mutually exclusive: the heavy job's
 # artifacts carry a `-heavy-` infix the light pattern cannot match, and vice versa.
 LIGHT_ARTIFACT = re.compile(r"^suite-timings-scripts-\d+$")
 HEAVY_ARTIFACT = re.compile(r"^suite-timings-scripts-heavy-\d+$")
 INFRA_ARTIFACT = re.compile(r"^suite-timings-infra-\d+$")
+# Union of every group's artifact-name family — used only to recognise "this
+# dir IS a CI-artifact layout" (vs a local dir of arbitrary names like leg1/),
+# so a foreign group's artifact can never launder into a group's sample via
+# the arbitrary-name fallback in fetch_timings_from_dir.
+# scripts/watch-shard-balance-11564.sh mirrors the scripts|scripts-heavy half
+# of this predicate (ARTIFACT_NAME_RE) for its artifact-bearing check — keep
+# the two copies in lockstep: the \d+$ anchor is load-bearing, a non-digit
+# suffix is not artifact-shaped.
+ANY_ARTIFACT = re.compile(
+    r"^suite-timings-(scripts|scripts-heavy|infra)-\d+$")
 
 
 def die(msg):
@@ -135,22 +173,38 @@ def gh(args, **kw):
     return p.stdout
 
 
-def green_main_runs(workflow="ci.yml", n=5):
-    """The N most recent successful main runs of WORKFLOW, newest first.
+def green_main_runs(workflow="ci.yml", n=5, event="main"):
+    """The N most recent successful runs of WORKFLOW in EVENT's population,
+    newest first. EVENT populations:
+      merge_group — merge-queue runs (`--event merge_group` only; NO --branch —
+                    queue runs carry headBranch gh-readonly-queue/..., so a
+                    --branch main filter would empty the sample while still
+                    succeeding). The full required battery runs here —
+                    the ci.yml groups must price off this population.
+      push        — push events on main (--branch main --event push). Push
+                    runs are selection-reduced (no suite-timings artifacts),
+                    so this population is for diagnosis, never repricing.
+      main        — every main-branch run (push+schedule+dispatch) — the
+                    legacy infra-validation source.
     Uses `gh run list` rather than the REST runs-list endpoint — the latter
     answers 404 for some credential shapes while run-list and the per-run
     artifacts endpoint both work."""
-    p = subprocess.run(
-        ["gh", "run", "list", "--workflow", workflow, "--branch", "main",
-         "--status", "success", "-L", str(n), "--json", "databaseId",
-         "--jq", ".[].databaseId"],
-        capture_output=True, text=True)
+    argv = ["gh", "run", "list", "--workflow", workflow,
+            "--status", "success", "-L", str(n), "--json", "databaseId",
+            "--jq", ".[].databaseId"]
+    if event == "merge_group":
+        argv += ["--event", "merge_group"]
+    elif event == "push":
+        argv += ["--branch", "main", "--event", "push"]
+    else:
+        argv += ["--branch", "main"]
+    p = subprocess.run(argv, capture_output=True, text=True)
     if p.returncode != 0:
         die(f"gh run list --workflow {workflow} failed: {p.stderr.strip()}")
     runs = [int(x) for x in p.stdout.split() if x and x != "null"]
     if not runs:
-        die(f"no successful {workflow} runs on main found; pass --run or "
-            f"--timings-dir/--durations explicitly")
+        die(f"no successful {workflow} runs in the {event} population; "
+            f"pass --run or --timings-dir/--durations explicitly")
     return runs
 
 
@@ -217,12 +271,15 @@ def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=
     with tempfile.TemporaryDirectory() as td:
         for a in names:
             # Binary payload — capture_output bytes, not the text-mode gh() helper.
+            # int() pins the id into the URL and zip filename — a non-numeric
+            # API id could otherwise escape `td` via os.path.join.
+            aid = int(a["id"])
             p = subprocess.run(
-                ["gh", "api", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"],
+                ["gh", "api", f"repos/{REPO}/actions/artifacts/{aid}/zip"],
                 capture_output=True)
             if p.returncode != 0:
-                die(f"artifact {a['id']} download failed")
-            zpath = os.path.join(td, f"{a['id']}.zip")
+                die(f"artifact {aid} download failed")
+            zpath = os.path.join(td, f"{aid}.zip")
             with open(zpath, "wb") as f:
                 f.write(p.stdout)
             with zipfile.ZipFile(zpath) as z:
@@ -246,14 +303,33 @@ def fetch_timings_from_dir(d, artifact_re=None):
     matching = ([p for p in nested_all
                  if artifact_re.match(os.path.basename(os.path.dirname(p)))]
                 if artifact_re is not None else [])
-    # The filter engages only when CI-artifact-named dirs are actually present —
-    # a local dir of arbitrary names (leg1/, leg2/) is not an artifact layout
-    # and must merge whole rather than die on an empty filtered set.
-    nested = matching if matching else nested_all
+    # A dir that IS a CI-artifact layout (suite-timings-<family>-N-named dirs)
+    # but carries only OTHER groups' artifacts yields THIS group a zero-row
+    # sample — the arbitrary-name fallback exists for local dirs (leg1/, leg2/
+    # with no artifact naming), and letting it engage on a foreign-only
+    # artifact layout would merge the wrong group's rows into this sample.
+    artifact_layout = (artifact_re is not None and any(
+        ANY_ARTIFACT.match(os.path.basename(os.path.dirname(p)))
+        for p in nested_all))
+    nested = matching if artifact_layout else (matching or nested_all)
     # Flat files must be *timings*.tsv, not *.tsv — a stray notes.tsv in the
-    # dir would merge garbage labels or die on a bad ms field.
-    paths = sorted(nested + glob.glob(os.path.join(d, "*timings*.tsv")))
+    # dir would merge garbage labels or die on a bad ms field. They merge only
+    # outside an artifact layout: inside one, artifacts are the only source —
+    # and a loose flat file beside them is skipped LOUDLY, never silently:
+    # a dropped input is indistinguishable from a measurement that never ran.
+    flat = glob.glob(os.path.join(d, "*timings*.tsv"))
+    if artifact_layout:
+        if flat:
+            print(f"WARN: {d}: skipping {len(flat)} loose *timings*.tsv "
+                  f"file(s) at the top level of a CI-artifact-layout dir — "
+                  f"artifact dirs are the only source inside a layout "
+                  f"({', '.join(sorted(os.path.basename(p) for p in flat))})",
+                  file=sys.stderr)
+        flat = []
+    paths = sorted(nested + flat)
     if not paths:
+        if artifact_layout:
+            return merged  # foreign-group-only run dir: a legit zero-row sample
         die(f"no suite-timings.tsv files found under {d}")
     for p in paths:
         with open(p, encoding="utf-8") as f:
@@ -288,7 +364,8 @@ def read_ci_leg_count(job, workflow=None, key="shard"):
     """N of JOB's matrix — `test-scripts`/`test-scripts-heavy` in ci.yml (key
     `shard:`), or `deploy-script-tests` in infra-validation.yml (key `leg:`) —
     scoped to the named job block so leg counts can never be confused."""
-    txt = open(workflow or CI_YML, encoding="utf-8").read()
+    with open(workflow or CI_YML, encoding="utf-8") as fh:
+        txt = fh.read()
     # The continuation is bounded to lines indented >= 4 (or blank): a `shard:`/
     # `leg:` line absent from THIS job cannot silently match the NEXT job's — the
     # next `^  job:` key at indent 2 terminates the scan and the match fails.
@@ -335,16 +412,17 @@ def read_incumbent(path, strict=False):
     out = {}
     if not os.path.exists(path):
         return out
-    for lineno, raw in enumerate(open(path, encoding="utf-8"), 1):
-        if raw.startswith("#") or not raw.strip():
-            continue
-        parts = raw.rstrip("\n").split("\t")
-        if len(parts) == 2 and parts[1].isdigit():
-            out[parts[0]] = int(parts[1])
-        elif strict:
-            die(f"{path}:{lineno}: unparseable manifest row "
-                f"{raw.rstrip()!r} — refusing --incremental; fix the row or "
-                f"regenerate with a full --runs pass")
+    with open(path, encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            if raw.startswith("#") or not raw.strip():
+                continue
+            parts = raw.rstrip("\n").split("\t")
+            if len(parts) == 2 and parts[1].isdigit():
+                out[parts[0]] = int(parts[1])
+            elif strict:
+                die(f"{path}:{lineno}: unparseable manifest row "
+                    f"{raw.rstrip()!r} — refusing --incremental; fix the row or "
+                    f"regenerate with a full --runs pass")
     return out
 
 
@@ -360,66 +438,320 @@ def aggregate_runs(per_run):
     return {label: median(xs) for label, xs in samples.items()}
 
 
+def read_durations_rows(path):
+    """{label: (ms, src)} per data row of a committed durations table; None when
+    the file is absent. The single parser every durations reader funnels
+    through — row-shape rules live here only."""
+    if not os.path.exists(path):
+        return None
+    rows = {}
+    with open(path, encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3 or not parts[1].isdigit() \
+                    or parts[2] not in ("measured", "floor", "estimate"):
+                die(f"{path}:{lineno}: malformed durations row {line!r} — "
+                    f"expected 'label<TAB>ms<TAB>src' with src in "
+                    "(measured|floor|estimate)")
+            rows[parts[0]] = (int(parts[1]), parts[2])
+    return rows
+
+
 def read_durations(path):
     """Read a committed durations table (`label<TAB>ms<TAB>src`).
 
-    Returns (weights, floor_labels): src=measured rows supply weights; src=floor
-    rows supply NO weight — they re-derive at floor_ms on this invocation, so an
-    estimate can never launder into a measurement across regenerations."""
-    weights, floors = {}, set()
-    if not os.path.exists(path):
+    Returns (weights, floor_labels, est_labels): src=measured and src=estimate
+    rows both supply weight — an estimate is a declared seeded price, never a
+    measurement, so it prices its leg but must stay out of the floor median
+    and every measured-only accounting; src=floor rows supply NO weight — they
+    re-derive at floor_ms on this invocation, so an estimate can never launder
+    into a measurement across regenerations."""
+    rows = read_durations_rows(path)
+    if rows is None:
         die(f"--durations file not found: {path}")
-    for lineno, raw in enumerate(open(path, encoding="utf-8"), 1):
+    weights = {l: ms for l, (ms, src) in rows.items()
+               if src in ("measured", "estimate")}
+    floors = {l for l, (ms, src) in rows.items() if src == "floor"}
+    ests = {l for l, (ms, src) in rows.items() if src == "estimate"}
+    return weights, floors, ests
+
+
+def repo_root():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def merge_base_blob(relpath):
+    """Committed file RELPATH at `git merge-base HEAD origin/main`, or None
+    when the merge-base commit has no such blob (first-ever table — the
+    bootstrap carve-out). Dies on an unresolvable base: fail closed, never
+    diff against a moving remote tip."""
+    root = repo_root()
+    p = subprocess.run(["git", "-C", root, "merge-base", "HEAD", "origin/main"],
+                       capture_output=True, text=True)
+    mb = p.stdout.strip()
+    if p.returncode != 0 or not mb:
+        die("drift gate: cannot resolve merge-base vs origin/main "
+            f"({p.stderr.strip() or 'empty result'}) — re-run inside the repo "
+            "checkout or pass --baseline-durations <path>")
+    q = subprocess.run(["git", "-C", root, "show", f"{mb}:{relpath}"],
+                       capture_output=True, text=True)
+    if q.returncode != 0:
+        if "does not exist" in q.stderr:
+            return None
+        die("drift gate: cannot read baseline blob "
+            f"{mb}:{relpath} ({q.stderr.strip()}) — could not measure, "
+            "refusing rather than bootstrapping past the gate")
+    return q.stdout
+
+
+def parse_durations_text(text, source):
+    """{label: (ms, src)} from durations-table text — the shared row parser for
+    baseline and to-be-written tables in the drift gate."""
+    rows = {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.rstrip("\n")
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
         if len(parts) != 3 or not parts[1].isdigit() \
-                or parts[2] not in ("measured", "floor"):
-            die(f"{path}:{lineno}: malformed durations row {line!r} — "
-                f"expected 'label<TAB>ms<TAB>src' with src in (measured|floor)")
-        if parts[2] == "measured":
-            weights[parts[0]] = int(parts[1])
-        else:
-            floors.add(parts[0])
-    return weights, floors
+                or parts[2] not in ("measured", "floor", "estimate"):
+            die(f"{source}:{lineno}: malformed durations row {line!r} — "
+                f"expected 'label<TAB>ms<TAB>src' with src in "
+                "(measured|floor|estimate)")
+        rows[parts[0]] = (int(parts[1]), parts[2])
+    return rows
+
+
+def drift_violations(new_rows, base_rows):
+    """Per-suite and total measured-weight drift of NEW_ROWS vs BASE_ROWS,
+    each {label: (ms, src)}. floor→measured and estimate→measured are exempt
+    per-suite but count toward the total; measured→floor and
+    measured→estimate are named report lines; count growth is reported, never
+    gated. Returns (violations, notes)."""
+    violations, notes = [], []
+    new_m = {l: ms for l, (ms, s) in new_rows.items() if s == "measured"}
+    base_m = {l: ms for l, (ms, s) in base_rows.items() if s == "measured"}
+    base_f = {l for l, (ms, s) in base_rows.items() if s == "floor"}
+    base_e = {l for l, (ms, s) in base_rows.items() if s == "estimate"}
+    for l in sorted(new_m):
+        if l in base_m:
+            b, n = base_m[l], new_m[l]
+            if n > DRIFT_SUITE_FACTOR * b and n - b > DRIFT_ABS_MS:
+                violations.append(
+                    f"per-suite drift {l!r}: {b}ms → {n}ms "
+                    f"(>{DRIFT_SUITE_FACTOR}x AND >{DRIFT_ABS_MS}ms delta)")
+        elif l in base_f:
+            notes.append(f"floor→measured {l!r}: {new_m[l]}ms "
+                         "(exempt per-suite, counts toward total)")
+        elif l in base_e:
+            notes.append(f"estimate→measured {l!r}: {new_m[l]}ms "
+                         "(exempt per-suite, counts toward total)")
+    for l in sorted(base_m):
+        if l in new_rows and new_rows[l][1] == "floor":
+            notes.append(f"measured→floor {l!r}: was {base_m[l]}ms "
+                         "(stopped producing timings — a finding if persistent)")
+        elif l in new_rows and new_rows[l][1] == "estimate":
+            notes.append(f"measured→estimate {l!r}: was {base_m[l]}ms "
+                         "(downgraded to a seeded estimate — a finding if "
+                         "persistent)")
+    if base_m:
+        growth = sum(new_m.values()) - sum(base_m.values())
+        if growth > DRIFT_TOTAL_PCT * sum(base_m.values()):
+            violations.append(
+                f"total measured weight {sum(base_m.values())}ms → "
+                f"{sum(new_m.values())}ms (+{growth}ms exceeds "
+                f"{DRIFT_TOTAL_PCT:.0%} of baseline)")
+    count_delta = len(new_rows) - len(base_rows)
+    if count_delta > 0:
+        notes.append(f"count growth: +{count_delta} new row(s) "
+                     "(registrations accrete — reported, never gated)")
+    return violations, notes
+
+
+def growth_ack_digest(path):
+    """The violation digest of an in-tree table's `# growth-acked=` stamp, or
+    None. The stamp is scoped to the violation set it acknowledged — a
+    different violation set must earn its own --allow-growth, so a stale
+    stamp can never auto-ack new drift."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for l in f:
+                if l.startswith(GROWTH_ACK_PREFIX):
+                    return l.split("=", 1)[1].strip() or None
+    except OSError:
+        return None
+    return None
+
+
+def violations_digest(violations):
+    return hashlib.sha256("\n".join(sorted(violations)).encode()).hexdigest()
+
+
+def drift_gate(new_rows, args, baseline_path, committed_write, write_target):
+    """Refuse (exit 2) a durations-table write whose measured weight drifts
+    past the pinned thresholds without an acknowledgement.
+
+    Arms on committed-table writes (write_target == the group's committed
+    default durations table) and whenever --baseline-durations is supplied — the fixture
+    seam; a plain redirected emission is never gated (spec R5).
+
+    Baseline precedence: --baseline-durations > merge-base blob; an absent
+    blob is the bootstrap carve-out (nothing to drift against), not a
+    fail-close. The ack is --allow-growth now, or a `# growth-acked=` header
+    already in the in-tree table at WRITE_TARGET. Returns True when the
+    emitted table must carry a fresh ack stamp."""
+    if baseline_path:
+        try:
+            with open(baseline_path, encoding="utf-8") as f:
+                base_text = f.read()
+        except OSError as e:
+            die(f"--baseline-durations unreadable: {e}")
+    elif committed_write:
+        base_text = merge_base_blob(
+            os.path.relpath(write_target, repo_root()))
+    else:
+        return False
+    if base_text is None:
+        print("drift gate: no baseline blob — first-ever table "
+              "(bootstrap carve-out, nothing to drift against)")
+        return False
+    violations, notes = drift_violations(
+        new_rows, parse_durations_text(base_text, "baseline"))
+    for n in notes:
+        print(f"drift gate: {n}")
+    if not violations:
+        return None
+    digest = violations_digest(violations)
+    acked = (args.allow_growth
+             or growth_ack_digest(write_target) == digest)
+    if not acked:
+        die("weight drift refusal — committed durations table exceeds "
+            "thresholds vs merge-base:\n  " + "\n  ".join(violations) +
+            "\nre-run with --allow-growth to acknowledge (recorded via a "
+            "# growth-acked= header stamp scoped to these violations)")
+    print(f"drift gate: {len(violations)} violation(s) acknowledged "
+          f"({'--allow-growth' if args.allow_growth else 'recorded ack'})")
+    # The stamp carries the acked violation digest — re-emitted whenever the
+    # gate is satisfied, so a recorded ack persists while the violation set is
+    # identical; a changed set produces a different digest and re-refuses.
+    return digest
 
 
 def read_durations_ms(path):
     """(all_ms, measured_ms) from a committed durations table for incremental
-    mode: all_ms maps EVERY row's label to its ms — a src=floor row still
-    prices its leg in a load tally — while measured_ms collects only
-    src=measured values so the floor median never launders an estimate into a
-    measurement. An absent file yields ({}, []): the caller floors at
-    DEFAULT_SUITE_MS, which is the honest degrade for a pre-#9232 manifest."""
-    all_ms, measured = {}, []
-    if not os.path.exists(path):
-        return all_ms, measured
-    for lineno, raw in enumerate(open(path, encoding="utf-8"), 1):
-        line = raw.rstrip("\n")
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) != 3 or not parts[1].isdigit() \
-                or parts[2] not in ("measured", "floor"):
-            die(f"{path}:{lineno}: malformed durations row {line!r} — "
-                f"expected 'label<TAB>ms<TAB>src' with src in (measured|floor)")
-        all_ms[parts[0]] = int(parts[1])
-        if parts[2] == "measured":
-            measured.append(int(parts[1]))
+    mode: all_ms maps EVERY row's label to its ms — a src=floor or
+    src=estimate row still prices its leg in a load tally — while measured_ms
+    collects only src=measured values so the floor median never launders an
+    estimate into a measurement. An absent file yields ({}, []): the caller
+    floors at DEFAULT_SUITE_MS, which is the honest degrade for a pre-#9232
+    manifest."""
+    rows = read_durations_rows(path) or {}
+    all_ms = {l: ms for l, (ms, _src) in rows.items()}
+    measured = [ms for _l, (ms, src) in rows.items() if src == "measured"]
     return all_ms, measured
 
 
-def write_durations_delta(path_in, path_out, legs, floor_ms):
+def drift_report_group(group, manifest_path, durations_path, dirs,
+                       artifact_re, n_wf):
+    """Emit the --drift-report rows for ONE group (#11564).
+
+    Read-only comparison of fresh cross-run medians against the committed
+    pricing. Emission contract (stdout, one row per line):
+      DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
+        — one per src=floor or src=estimate row that measured in >= 1 sampled
+        run (an estimate that finally measures IS the drift event this probe
+        exists to name).
+      PRICE_DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
+        — one per src=measured row whose fresh median diverges past the flag
+        bound: ratio >= PRICE_DRIFT_RATIO in EITHER direction AND |delta| >=
+        PRICE_DRIFT_ABS_MS, timed in >= PRICE_DRIFT_MIN_TIMED sampled runs
+        (#12016 — a wrong-but-present measured price looks authoritative where
+        a floor row is honest about being an estimate).
+      LEG_PREDICTED <group> <leg> <sum_ms>
+        — committed durations summed through the incumbent manifest.
+      LEG_OBSERVED light <leg> <sum_ms>
+        — fresh medians summed through the incumbent manifest; LIGHT ONLY:
+          heavy-leg artifacts must never enter light leg sums (the per-leg-sums
+          pollution gotcha) and heavy legs are one-suite-per-leg atomic floors
+          with no packing lever for the assertion to move (T7).
+      BOUND_PERFECT light <ms> — observed total / legs.
+      FLOOR_UNMEASURED <group> <count> — floor and estimate rows absent from
+        every sample (informational: an unmeasured row cannot exceed a cost
+        bound; the token stays FLOOR_UNMEASURED —
+        watch-shard-balance-11564.sh parses it literally)."""
+    rows = read_durations_rows(durations_path)
+    if rows is None:
+        die(f"--drift-report: comparison-base durations table not found: "
+            f"{durations_path}")
+    incumbent = read_incumbent(manifest_path)
+    per_run = [fetch_timings_from_dir(d, artifact_re) for d in dirs]
+    sampled = len(per_run)
+    samples = {}
+    for timings in per_run:
+        for label, ms in timings.items():
+            samples.setdefault(label, []).append(ms)
+    fresh = {label: median(xs) for label, xs in samples.items()}
+    timed_n = {label: len(xs) for label, xs in samples.items()}
+
+    floor_labels = {l for l, (_ms, src) in rows.items()
+                    if src in ("floor", "estimate")}
+    for label in sorted(floor_labels & set(fresh)):
+        print(f"DRIFT_ROW {group} {label} {rows[label][0]} "
+              f"{fresh[label]} {timed_n[label]}/{sampled}")
+    print(f"FLOOR_UNMEASURED {group} {len(floor_labels - set(fresh))}")
+
+    measured_labels = {l for l, (_ms, src) in rows.items()
+                       if src == "measured"}
+    for label in sorted(measured_labels & set(fresh)):
+        committed, f = rows[label][0], fresh[label]
+        # Delta first: it is the cheap conjunct and a base-0 row is only
+        # ever an under/overflow when the delta alone already exceeds the
+        # bound (committed=0→big or big→0 is an unbounded ratio — emit it,
+        # never divide by it).
+        if (timed_n[label] >= PRICE_DRIFT_MIN_TIMED
+                and abs(f - committed) >= PRICE_DRIFT_ABS_MS):
+            base = min(committed, f)
+            if base == 0 or max(committed, f) / base >= PRICE_DRIFT_RATIO:
+                print(f"PRICE_DRIFT_ROW {group} {label} {committed} "
+                      f"{f} {timed_n[label]}/{sampled}")
+
+    # Predicted: every committed row prices its incumbent leg (floor rows
+    # included — the manifest's own accounting).
+    legs_sorted = sorted(set(incumbent.values()))
+    for leg in legs_sorted:
+        s = sum(rows.get(l, (0, ""))[0]
+                for l, l_leg in incumbent.items() if l_leg == leg)
+        print(f"LEG_PREDICTED {group} {leg} {s}")
+
+    if group == "light":
+        obs = {leg: sum(fresh[l] for l, l_leg in incumbent.items()
+                        if l_leg == leg and l in fresh)
+               for leg in legs_sorted}
+        for leg in legs_sorted:
+            print(f"LEG_OBSERVED light {leg} {obs[leg]}")
+        # The perfect-balance bound is over the SAME label population the
+        # observed legs sum (untabled fresh labels cannot be leg-summed), over
+        # the manifest's own leg count — ci.yml's n only fills the
+        # manifest-less degrade.
+        n_legs = len(legs_sorted) if legs_sorted else n_wf
+        print(f"BOUND_PERFECT light {sum(obs.values()) // max(n_legs, 1)}")
+
+
+def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     """Apply the minimal parity delta to a durations table under
     --incremental: drop rows whose label left the manifest, and merge a
     `label<TAB>floor_ms<TAB>floor` row for every manifest label the table
     lacks, label-sorted into place — the committed check_durations lint
     requires the two tables' label sets equal and the rows label-sorted.
     Every retained row passes through byte-identical: a delta never recomputes
-    or reorders a measurement. The `# generated-at`/`# default-weight-ms`
-    header fields are refreshed to the delta's time/floor so the stamp cannot
-    claim freshness it did not earn; any mid-table comment/blank survives in
+    or reorders a measurement. The `# default-weight-ms` header field is
+    refreshed to the delta's floor; the `# generated-at=` line is kept byte
+    for byte — an incremental run measures nothing, so the last measured stamp
+    is the honest one, and only a full --runs/--timings-dir regen restamps;
+    any mid-table comment/blank survives in
     place as a trailer rather than being hoisted into the header. Caller
     guarantees PATH_IN exists. Returns (added, dropped) row counts."""
     header, rows, trailer = [], {}, []
@@ -439,11 +771,18 @@ def write_durations_delta(path_in, path_out, legs, floor_ms):
     dropped = sorted(set(rows) - set(legs))
     added = sorted(set(legs) - set(rows))
     keep = {l: rows[l] for l in rows if l in legs}
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out_header = [f"# generated-at={ts}" if h.startswith("# generated-at=")
-                  else (f"# default-weight-ms={floor_ms}"
-                        if h.startswith("# default-weight-ms=") else h)
+    out_header = [f"# default-weight-ms={floor_ms}"
+                  if h.startswith("# default-weight-ms=") else h
                   for h in header]
+    # The stamp is scoped to the acked violation set — a NEW ack (different
+    # digest) must REPLACE a stale stamp, never be blocked by it.
+    if growth_ack:
+        if any(h.startswith(GROWTH_ACK_PREFIX) for h in out_header):
+            out_header = [f"{GROWTH_ACK_PREFIX}{growth_ack}"
+                          if h.startswith(GROWTH_ACK_PREFIX) else h
+                          for h in out_header]
+        else:
+            out_header.append(f"{GROWTH_ACK_PREFIX}{growth_ack}")
     lines = out_header + [
         keep[l] if l in keep else f"{l}\t{floor_ms}\tfloor"
         for l in sorted(set(keep) | set(added))] + trailer
@@ -452,9 +791,12 @@ def write_durations_delta(path_in, path_out, legs, floor_ms):
     return len(added), len(dropped)
 
 
-def render_durations(weights, src_map, group, prov, floor_ms):
+def render_durations(weights, src_map, group, prov, floor_ms, growth_ack=None):
     """The committed `label<TAB>ms<TAB>src` table — the single duration source
-    both the CI regen and the #8231 local scheduler consume."""
+    both the CI regen and the #8231 local scheduler consume. GROWTH_ACK is a
+    violations digest stamped as `# growth-acked=<digest>`; it
+    persists only while the SAME violation set is re-acknowledged — a changed
+    violation set digests differently and re-refuses."""
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     fname = {"light": "suite-durations.tsv", "heavy": "suite-durations-heavy.tsv",
              "infra": "suite-durations.tsv"}[group]
@@ -466,6 +808,8 @@ def render_durations(weights, src_map, group, prov, floor_ms):
         f"# generated-at={ts}",
         f"# generator=regenerate-shard-manifest.py v{GENERATOR_VERSION}",
     ]
+    if growth_ack:
+        lines.append(f"{GROWTH_ACK_PREFIX}{growth_ack}")
     lines += [f"{label}\t{weights[label]}\t{src_map[label]}"
               for label in sorted(weights)]
     return "\n".join(lines) + "\n"
@@ -486,11 +830,76 @@ def assign(timings, n, incumbent):
                           and loads[inc - 1] <= loads[least] + eps) else least
         legs[label] = leg + 1
         loads[leg] += ms
+    separate_arm_groups(legs, loads, timings.get, n)
     return legs, loads
 
 
-def render(legs, n, prov, group, runs_csv=None, floor_ms=None):
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def separate_arm_groups(legs, loads, weight_of, n):
+    """Arm separation (#11562): labels sharing a `-<letter>` suffix are --rows
+    arms of one battery — scripts-shard-totality.test.sh requires them on
+    DISTINCT legs (co-located halves defeat the split while totality still
+    holds). Neither LPT nor the incremental deal honours the constraint, so
+    every write path calls this post-pass: a duplicated arm relocates onto the
+    least-loaded leg carrying no sibling. Deterministic: groups and members in
+    sorted order. weight_of(label) -> ms for the load bookkeeping."""
+    groups = {}
+    for label in legs:
+        stem = (label[:-2] if len(label) > 2
+                and label[-2] == "-" and label[-1] in string.ascii_lowercase
+                else None)
+        if stem is not None:
+            groups.setdefault(stem, []).append(label)
+    for stem in sorted(groups):
+        members = sorted(groups[stem], key=lambda l: (-(weight_of(l) or 0), l))
+        if len(members) < 2:
+            continue
+        if len(members) > n:
+            print(f"WARN: {len(members)} '-<letter>' siblings under {stem!r} "
+                  f"exceed {n} legs — arms cannot all land on distinct legs "
+                  f"(the totality guard will refuse this manifest)",
+                  file=sys.stderr)
+            continue
+        used = set()
+        for label in members:
+            leg = legs[label] - 1
+            if leg in used:
+                best = min((i for i in range(n) if i not in used),
+                           key=lambda i: loads[i])
+                loads[leg] -= weight_of(label) or 0
+                loads[best] += weight_of(label) or 0
+                legs[label] = best + 1
+                leg = best
+            used.add(leg)
+
+
+GENERATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def read_generated_at(path):
+    """The value of PATH's first `# generated-at=` header line (before the
+    first data row); None when the file is absent, has no such line, or the
+    value is not a well-formed UTC stamp — a damaged value (a hand-merged
+    header, say) restamps instead of being re-emitted forever. The
+    incremental path re-emits it through render()."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if line.startswith(GENERATED_AT_PREFIX):
+                value = line[len(GENERATED_AT_PREFIX):]
+                return value if GENERATED_AT_RE.match(value) else None
+            if line.strip() and not line.startswith("#"):
+                return None
+    return None
+
+
+def render(legs, n, prov, group, runs_csv=None, floor_ms=None,
+           generated_at=None):
+    """The manifest text. GENERATED_AT is the stamp to keep (the incremental
+    path passes the incumbent's); None stamps now — every full regen."""
+    ts = (generated_at if generated_at is not None
+          else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     fname = {"light": "suite-shard-legs.tsv", "heavy": "suite-shard-legs-heavy.tsv",
              "infra": "suite-shard-legs.tsv"}[group]
     regen = {"light": "", "heavy": "--group heavy ", "infra": "--group infra "}[group]
@@ -505,7 +914,7 @@ def render(legs, n, prov, group, runs_csv=None, floor_ms=None):
         f"# generated-from-run={prov}",
         f"# generated-from-runs={runs_csv or prov}",
         f"# default-weight-ms={floor_ms}",
-        f"# generated-at={ts}",
+        f"{GENERATED_AT_PREFIX}{ts}",
         f"# generator=regenerate-shard-manifest.py v{GENERATOR_VERSION}",
         f"# regen: python3 scripts/regenerate-shard-manifest.py {regen}--incremental --write   "
         f"# suite added/removed; {regen}--runs 5 --write rebalances",
@@ -524,9 +933,10 @@ def main():
                     help="CI run id to read timings from (explicit single-run "
                          "override; equivalent to --runs 1 over that run)")
     ap.add_argument("--runs", type=int, default=None,
-                    help="aggregate timings over the N most recent green main "
-                         "runs of the group's workflow by per-label median "
-                         "(default: 5)")
+                    help="aggregate timings over the N most recent green runs "
+                         "of the group's --event-resolved population "
+                         "(merge_group for the ci.yml matrices, main pushes "
+                         "for infra) by per-label median (default: 5)")
     ap.add_argument("--timings-dir", action="append", default=None,
                     help="read suite-timings.tsv files from a local dir instead "
                          "of gh; repeatable — each dir is one run's artifact set")
@@ -557,20 +967,88 @@ def main():
     ap.add_argument("--write", action="store_true",
                     help="rewrite the manifest + durations table; default is a "
                          "dry-run report")
+    ap.add_argument("--drift-report", action="store_true",
+                    help="read-only drift probe (#11564): compare fresh "
+                         "cross-run medians from repeated --timings-dir dirs "
+                         "against the committed durations/manifest pricing and "
+                         "emit DRIFT_ROW / FLOOR_UNMEASURED / LEG_PREDICTED / "
+                         "LEG_OBSERVED / BOUND_PERFECT rows; writes nothing, "
+                         "exits 0 on findings; refuses --write/--incremental/"
+                         "--legs/--run/--runs/--durations-out/"
+                         "--registered-file/--event")
     ap.add_argument("--manifest", default=None,
                     help="manifest path (default: the group's committed manifest)")
     ap.add_argument("--registered-file", default=None,
                     help="file of registered labels (default: derive via --enumerate)")
+    ap.add_argument("--allow-growth", action="store_true",
+                    help="acknowledge committed-weight drift past the "
+                         "thresholds and record it via a '# growth-acked=' "
+                         "header stamp in the emitted durations table "
+                         "(repeat regens on the branch do not re-fire)")
+    ap.add_argument("--baseline-durations", default=None,
+                    help="committed-baseline durations table for the drift "
+                         "gate (default: the merge-base blob of the group's "
+                         "committed suite-durations.tsv). Supplying it also "
+                         "arms the gate on redirected --manifest/"
+                         "--durations-out emissions — the fixture seam")
+    ap.add_argument("--event", choices=("auto", "push", "merge_group"),
+                    default="auto",
+                    help="event population that --runs samples "
+                         "from (default auto: merge_group for the ci.yml test "
+                         "matrices — push runs on main carry no suite-timings "
+                         "artifacts — and every main-branch run for "
+                         "infra-validation). Refused under --incremental/"
+                         "--drift-report (no fetch); ignored with a WARN "
+                         "under --durations/--timings-dir/--run")
+    ap.add_argument("--allow-all-floor", action="store_true",
+                    help="acknowledge a committed --write whose sample "
+                         "contains zero measured rows — an all-floor "
+                         "count-balanced table replacing committed prices. "
+                         "Refused by default: a battery-less population "
+                         "(push runs on main ship no suite-timings "
+                         "artifacts) silently zeroes the sample")
     args = ap.parse_args()
 
     if args.legs is not None and args.legs < 1:
         die("--legs must be >= 1")
+
+    # --drift-report refusals fire BEFORE the incremental-combination refusal
+    # so every contradiction names this mode. Emission runs after the group
+    # bindings below.
+    if args.drift_report:
+        if args.write:
+            die("--drift-report is read-only — it refuses --write")
+        if args.incremental:
+            die("--drift-report cannot combine with --incremental — report "
+                "mode fetches no timing-free incumbent state")
+        if args.legs is not None:
+            die("--drift-report emits no packing — refusing --legs")
+        if args.run is not None or args.runs is not None:
+            die("--drift-report reads local artifact dirs only — refusing "
+                "--run/--runs (download runs to per-run dirs first)")
+        if args.event != "auto":
+            die("--drift-report reads local artifact dirs only — refusing "
+                "--event (it selects the gh run population a fetch would "
+                "sample, and report mode fetches nothing)")
+        if args.durations_out is not None:
+            die("--drift-report writes nothing — refusing --durations-out "
+                "(the comparison base is --durations or the committed table)")
+        if args.registered_file is not None:
+            die("--drift-report derives its comparison base from "
+                "--manifest/--durations or the committed tables — refusing "
+                "--registered-file")
+        if not args.timings_dir:
+            die("--drift-report requires --timings-dir (repeatable — one dir "
+                "per sampled run)")
 
     if args.incremental and (args.run is not None or args.runs is not None
                              or args.timings_dir):
         die("--incremental cannot be combined with --run/--runs/--timings-dir — "
             "incremental mode fetches no timings (incumbent rows pin verbatim; "
             "new labels price at the durations-table floor)")
+    if args.incremental and args.event != "auto":
+        die("--incremental fetches no timings — refusing --event (it selects "
+            "the gh run population a fetch would sample)")
 
     if args.group == "heavy":
         job, group, artifact_re = "test-scripts-heavy", "scripts-heavy", HEAVY_ARTIFACT
@@ -587,6 +1065,13 @@ def main():
         default_manifest = MANIFEST
         default_durations = DURATIONS
         workflow, key = CI_YML, "shard"
+    # --event resolution: the ci.yml test matrices price off merge_group runs
+    # — the full required battery; push runs on main are selection-reduced and
+    # ship no suite-timings artifacts (the zero-measured footgun the committed
+    # --write refusal below guards). infra-validation keeps its main-branch
+    # population.
+    event = args.event if args.event != "auto" else (
+        "merge_group" if args.group in ("light", "heavy") else "main")
     manifest_path = args.manifest if args.manifest else default_manifest
     if args.durations_out:
         durations_path = args.durations_out
@@ -614,6 +1099,33 @@ def main():
         die(f"--legs {args.legs} mismatches the {job} matrix's declared {n_wf} "
             f"legs — refusing to commit an n-mismatched {os.path.basename(default_manifest)}. "
             f"Pass --manifest <path> to emit at K={args.legs} elsewhere.")
+
+    # --drift-report: the read-only measurement half of the shard-balance watch
+    # (#11564). Measurement lives here because this file is the only
+    # implementation of the merge semantics (verdict exclusions, per-group
+    # artifact filters); the watch script owns policy and consumes the rows.
+    if args.drift_report:
+        if args.manifest or args.durations:
+            # Single-group mode: --durations/--manifest are the comparison-
+            # base overrides (the fixture seam); the group follows --group.
+            dur_src = args.durations or (
+                default_durations
+                if os.path.abspath(manifest_path) == os.path.abspath(default_manifest)
+                else manifest_path + ".durations.tsv")
+            drift_report_group(args.group, manifest_path, dur_src,
+                               args.timings_dir, artifact_re, n_wf)
+        else:
+            # Committed-tables loop: the dirs carry both artifact families, so
+            # the default (light) invocation covers light + heavy; an explicit
+            # --group narrows to that group.
+            pairs = [(args.group, default_manifest, default_durations,
+                      artifact_re)] if args.group != "light" else [
+                ("light", MANIFEST, DURATIONS, LIGHT_ARTIFACT),
+                ("heavy", MANIFEST_HEAVY, DURATIONS_HEAVY, HEAVY_ARTIFACT)]
+            for gname, mpath, dpath, are in pairs:
+                drift_report_group(gname, mpath, dpath, args.timings_dir,
+                                   are, n_wf)
+        return
 
     # --incremental: the add/remove regen path (#9402, ADR-240 amd.). Row-set
     # construction is {incumbent ∩ registered, leg pinned verbatim} ∪
@@ -684,6 +1196,11 @@ def main():
             least = min(range(n), key=lambda i: loads[i])
             legs[label] = least + 1
             loads[least] += floor_ms
+        # Arm separation holds on this path too (#11562): a newly-registered
+        # arm may deal onto a leg already holding a sibling — without the pass
+        # the manifest writes a state the totality checker refuses.
+        separate_arm_groups(
+            legs, loads, lambda l: weights_ms.get(l, floor_ms), n)
 
         # The durations delta the committed check_durations lint requires to
         # stay exact: rows for labels that left the manifest drop, and every
@@ -710,15 +1227,38 @@ def main():
                         if l in incumbent and incumbent[l] != legs[l])
             print(f"vs incumbent: {moved} moved, {len(new_labels)} new, "
                   f"{len(dropped_rows)} no longer registered")
+        growth_ack = False
         if args.write:
+            # Drift gate BEFORE any write: the delta's measured rows pass
+            # through byte-identical, so incumbent-diff sees no drift — the
+            # baseline is the merge-base blob (R1 per-PR ratchet), catching
+            # slow regrow that byte-identical pass-through hides.
+            base_rows = {}
+            if os.path.exists(dur_src):
+                with open(dur_src, encoding="utf-8") as f:
+                    base_rows = parse_durations_text(f.read(), dur_src)
+            new_rows = {l: base_rows[l] if l in base_rows else
+                        (floor_ms, "floor") for l in legs}
+            # Arms on the durations write-target alone — the table is the
+            # guarded artifact, so --durations-out at the committed path is
+            # gated even with a redirected manifest.
+            committed_write = (
+                os.path.abspath(dur_out) == os.path.abspath(default_durations))
+            growth_ack = drift_gate(new_rows, args, args.baseline_durations,
+                                    committed_write, dur_out)
+            # Keep the incumbent's stamp: an incremental run measures
+            # nothing, and a restamp is the line two suite-adding PRs both
+            # rewrite (the only conflict in both tables on #13467/#13216).
+            kept_stamp = read_generated_at(manifest_path)
             with open(manifest_path, "w", encoding="utf-8") as f:
                 f.write(render(legs, n, "incremental", args.group,
-                               runs_csv="incremental", floor_ms=floor_ms))
+                               runs_csv="incremental", floor_ms=floor_ms,
+                               generated_at=kept_stamp))
             print(f"wrote {manifest_path} ({len(legs)} rows)")
             if os.path.exists(dur_src):
-                if dur_add or dur_drop or dur_out != dur_src:
+                if dur_add or dur_drop or dur_out != dur_src or growth_ack:
                     n_add, n_drop = write_durations_delta(
-                        dur_src, dur_out, legs, floor_ms)
+                        dur_src, dur_out, legs, floor_ms, growth_ack)
                     print(f"wrote {dur_out} (parity delta: +{n_add} floor "
                           f"row(s), -{n_drop} stale row(s); retained rows "
                           f"byte-identical)")
@@ -735,11 +1275,15 @@ def main():
 
     # Input-source precedence mirrors the file's pairing rule: whichever source
     # actually fed stamps the provenance. --durations > --timings-dir > gh.
+    if args.event != "auto" and (args.durations or args.timings_dir or args.run):
+        print("WARN: --event selects the gh run population — it has no "
+              "effect with --durations/--timings-dir/--run", file=sys.stderr)
     floor_inputs = set()
+    est_inputs = set()
     run_ids = []
     per_run = []
     if args.durations:
-        weights, floor_inputs = read_durations(args.durations)
+        weights, floor_inputs, est_inputs = read_durations(args.durations)
         src = f"durations:{args.durations}"
         if args.timings_dir or args.run or args.runs is not None:
             print(f"WARN: --durations wins over "
@@ -747,14 +1291,23 @@ def main():
                   file=sys.stderr)
     elif args.timings_dir:
         for d in args.timings_dir:
-            per_run.append((f"dir:{d}", fetch_timings_from_dir(d, artifact_re)))
+            t = fetch_timings_from_dir(d, artifact_re)
+            if not t:
+                # A dir that contributes nothing — foreign-group artifacts
+                # only, a non-digit suffix, or every row excluded — must say
+                # so: an invisible zero-row sample reads like a measurement.
+                print(f"WARN: --timings-dir {d} contributed no timings for "
+                      f"this group ({artifact_re.pattern}) — it adds nothing "
+                      f"to the aggregation", file=sys.stderr)
+            per_run.append((f"dir:{d}", t))
         src = "dir:" + ",".join(
             os.path.basename(os.path.abspath(d)) for d in args.timings_dir)
     else:
         if args.run:
             run_ids = [args.run]
         else:
-            run_ids = green_main_runs(os.path.basename(workflow), args.runs or 5)
+            run_ids = green_main_runs(os.path.basename(workflow),
+                                      args.runs or 5, event)
         for r in run_ids:
             per_run.append((f"run:{r}",
                             fetch_timings_from_run(
@@ -778,7 +1331,7 @@ def main():
             "--registered-file is empty/mispathed)")
     dropped = sorted(set(measured) - registered)
     for label in dropped:
-        print(f"WARN: dropping timed-but-unregistered label {label!r}",
+        print(f"WARN: dropping priced-but-unregistered label {label!r}",
               file=sys.stderr)
         del measured[label]
     dropped_floor = sorted(floor_inputs - registered)
@@ -796,9 +1349,22 @@ def main():
     # that is >50% zero-ms would median to 0, and every floored label would then
     # carry zero weight — the pile-onto-one-leg degeneracy floor tabling exists
     # to avoid (oracle review, PR #9233).
-    floor_ms = max(median(measured.values()) if measured else DEFAULT_SUITE_MS, 1)
+    # The median population is measured-ONLY: under --durations `measured` is
+    # the weights dict, which also carries src=estimate rows (they price their
+    # legs but are declared estimates, not measurements — an estimate must
+    # never anchor the floor median, mirroring the incremental path's
+    # measured-only median). An est-only input empties the pool: floor falls
+    # back to DEFAULT_SUITE_MS with a WARN, exactly like incremental.
+    measured_only = {l: ms for l, ms in measured.items()
+                     if l not in est_inputs}
+    floor_ms = max(median(measured_only.values()) if measured_only
+                   else DEFAULT_SUITE_MS, 1)
+    if measured and not measured_only:
+        print(f"WARN: {args.durations} has no measured rows (estimates only) "
+              f"— new labels floor at {floor_ms}ms", file=sys.stderr)
     timings = dict(measured)
-    src_map = {label: "measured" for label in measured}
+    src_map = {label: "estimate" if label in est_inputs else "measured"
+               for label in measured}
     floored = 0
     for label in sorted(registered):
         if label not in timings:
@@ -819,8 +1385,11 @@ def main():
     print(f"source: {src}")
     for label_src, t in per_run:
         print(f"  {label_src}: {len(t)} timed label(s)")
-    print(f"suites: {len(timings)} tabled ({len(measured)} measured, "
-          f"{floored} at floor {floor_ms}ms)  total: {sum(timings.values())}ms")
+    n_est = sum(1 for l in measured if l in est_inputs)
+    est_frag = f", {n_est} estimate" if n_est else ""
+    print(f"suites: {len(timings)} tabled ({len(measured) - n_est} measured"
+          f"{est_frag}, {floored} at floor {floor_ms}ms)  "
+          f"total: {sum(timings.values())}ms")
     for i, ms in enumerate(loads, 1):
         print(f"  leg {i}/{n}: {ms}ms ({ms / 1000:.1f}s)")
     spread = max(loads) - min(loads)
@@ -833,6 +1402,39 @@ def main():
         print(f"vs incumbent: {moved} moved, {new} new, {gone} no longer timed")
 
     if args.write:
+        # Drift gate BEFORE any write: committed-table writes diff against the
+        # merge-base blob (R1 per-PR ratchet); redirected emissions are gated
+        # only when --baseline-durations is supplied (the fixture seam).
+        new_rows = {l: (timings[l], src_map[l]) for l in timings}
+        committed_write = (
+            os.path.abspath(durations_path) == os.path.abspath(default_durations))
+        committed_manifest = (
+            os.path.abspath(manifest_path) == os.path.abspath(default_manifest))
+        # Zero-measured refusal BEFORE the gate and the opens: a committed
+        # write whose sample carries no measured rows replaces every committed
+        # price with an all-floor count-balanced table — the exact output a
+        # battery-less --runs population (push runs on main ship no
+        # suite-timings artifacts) or an all-floor --durations input produces.
+        # The conjunct covers EITHER committed artifact: --durations-out can
+        # redirect the durations file while the committed manifest still takes
+        # the same all-floor packing. Redirected emissions stay writable
+        # (fixtures, local packs), and --allow-all-floor acknowledges an
+        # intentional floor rewrite.
+        measured_n = sum(1 for s in src_map.values() if s == "measured")
+        if (committed_write or committed_manifest) and measured_n == 0 \
+                and not args.allow_all_floor:
+            names = ([os.path.basename(durations_path)] if committed_write
+                     else []) + \
+                    ([os.path.basename(manifest_path)] if committed_manifest
+                     else [])
+            die(f"refusing to write {' and '.join(names)}: the "
+                f"sample has zero measured rows — an all-floor count-balanced "
+                f"table would replace the committed prices. Feed measured "
+                f"input (--timings-dir, or --run/--runs over the merge_group "
+                f"population), or acknowledge an intentional floor rewrite "
+                f"with --allow-all-floor")
+        growth_ack = drift_gate(new_rows, args, args.baseline_durations,
+                                committed_write, durations_path)
         # Provenance follows the SOURCE the timings actually came from — a
         # `--run` flag paired with `--timings-dir`/`--durations` must not stamp
         # a run id on data that run never produced.
@@ -852,7 +1454,7 @@ def main():
         print(f"wrote {manifest_path} ({len(legs)} rows)")
         with open(durations_path, "w", encoding="utf-8") as f:
             f.write(render_durations(timings, src_map, args.group,
-                                     runs_csv, floor_ms))
+                                     runs_csv, floor_ms, growth_ack))
         print(f"wrote {durations_path} ({len(timings)} rows)")
     else:
         print("dry-run — pass --write to update the manifest")

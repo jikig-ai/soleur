@@ -13,15 +13,30 @@ const h = vi.hoisted(() => ({
   listen: vi.fn(),
   startClock: vi.fn(),
   stopClock: vi.fn(),
+  reporterStartMock: vi.fn(),
+  order: [] as string[],
+  denyFlush: vi.fn(() => {
+    h.order.push("denyFlush");
+  }),
+  sentryFlush: vi.fn(async () => {
+    h.order.push("sentryFlush");
+    return true;
+  }),
 }));
 
 vi.mock("../sentry.server.config", () => ({}));
-vi.mock("@sentry/nextjs", () => ({ captureMessage: vi.fn(), flush: vi.fn() }));
+vi.mock("@sentry/nextjs", () => ({ captureMessage: vi.fn(), flush: h.sentryFlush }));
 vi.mock("next", () => ({
-  default: () => ({
-    prepare: () => Promise.resolve(),
-    getRequestHandler: () => vi.fn(),
-  }),
+  default: () => {
+    h.order.push("next");
+    return {
+      prepare: () => {
+        h.order.push("prepare");
+        return Promise.resolve();
+      },
+      getRequestHandler: () => vi.fn(),
+    };
+  },
 }));
 vi.mock("http", async (importOriginal) => ({
   ...(await importOriginal<typeof import("http")>()),
@@ -37,8 +52,26 @@ vi.mock("../server/ws-handler", () => ({
   setupWebSocket: () => ({ clients: new Set() }),
   attachProxiedSession: vi.fn(),
 }));
-vi.mock("../server/session-proxy", () => ({ createProxyServer: () => null }));
-vi.mock("../server/proxy-tls", () => ({ logProxyCertExpiryAtStartup: vi.fn() }));
+vi.mock("../server/session-proxy", () => ({
+  createProxyServer: () => {
+    h.order.push("createProxyServer");
+    return null;
+  },
+}));
+// #9137 — the exec-step receiver is a TLS listener; inert-by-mock like the relay.
+vi.mock("../server/inngest-exec-receiver", () => ({
+  startInngestExecReceiver: () => null,
+}));
+// #12289 — the hello key is read (and deleted from process.env) at boot, before anything can spawn.
+vi.mock("../server/proxy-tls", () => ({
+  logProxyCertExpiryAtStartup: vi.fn(),
+  loadProxyHelloKeys: vi.fn(() => {
+    h.order.push("loadProxyHelloKeys");
+    return { current: null, acceptAlso: null };
+  }),
+}));
+// #12288 — SIGTERM flushes the open deny window before the process goes away.
+vi.mock("../server/proxy-deny-report", () => ({ denyReporter: { flush: h.denyFlush } }));
 vi.mock("../server/stream-replay-buffer", () => ({ streamReplayBuffer: { clearAll: vi.fn() } }));
 vi.mock("@/lib/types", () => ({ WS_CLOSE_CODES: { SERVER_GOING_AWAY: 1001 } }));
 vi.mock("../server/agent-runner", () => ({
@@ -48,8 +81,16 @@ vi.mock("../server/agent-runner", () => ({
   startStuckActiveReaper: vi.fn(),
 }));
 vi.mock("../server/cc-dispatcher", () => ({
+  activeCcQueryCount: vi.fn(() => 0),
   drainCcQueriesForShutdown: vi.fn(),
   startCcIdleReaper: vi.fn(),
+}));
+// #8211 — the counts-only live-session reporter is armed once at boot.
+vi.mock("../server/quiet-window", () => ({
+  startQuietWindowReporter: (...a: unknown[]) => {
+    h.reporterStartMock(...a);
+    return setTimeout(() => {}, 0);
+  },
 }));
 vi.mock("../server/api-messages", () => ({ handleConversationMessages: vi.fn() }));
 // The real egress-forwarder's boot reaper scans /proc and deletes token
@@ -85,7 +126,7 @@ vi.mock("../server/readiness", () => ({
   handleReadyzRequest: vi.fn(),
   verifyWorkspacesMountOnce: vi.fn(),
 }));
-vi.mock("../server/loopback", () => ({ isLoopbackHost: vi.fn() }));
+vi.mock("../server/loopback", () => ({ isLoopbackHost: vi.fn(), hasProxyMarkers: vi.fn() }));
 vi.mock("@/server/inngest/send-with-retry", () => ({ sendInngestWithRetry: vi.fn() }));
 vi.mock("@/server/observability", () => ({ reportSilentFallback: vi.fn() }));
 // #8495: the watchdog dispatch clock is armed at boot and stopped on SIGTERM.
@@ -118,6 +159,21 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
     expect(h.bootStarted).toHaveBeenCalledTimes(1);
     expect(h.logPin).toHaveBeenCalledTimes(1);
 
+    // #8211 — the quiet-window reporter is armed exactly once, with both count sources.
+    expect(h.reporterStartMock).toHaveBeenCalledTimes(1);
+    const reporterDeps = h.reporterStartMock.mock.calls[0][0] as {
+      readCounts: () => { ccQueries: number; legacySessions: number };
+    };
+    expect(reporterDeps.readCounts()).toEqual({ ccQueries: 0, legacySessions: expect.any(Number) });
+
+    // #12289 — the hello key is loaded exactly once, before the relay listener is created.
+    expect(h.order.filter((x) => x === "loadProxyHelloKeys")).toHaveLength(1);
+    expect(h.order.indexOf("loadProxyHelloKeys")).toBeLessThan(h.order.indexOf("createProxyServer"));
+    // ...and before next() is even constructed, so no child the framework spawns can inherit the key.
+    expect(h.order.indexOf("next")).toBeGreaterThan(-1);
+    expect(h.order.indexOf("loadProxyHelloKeys")).toBeLessThan(h.order.indexOf("next"));
+    expect(h.order.indexOf("loadProxyHelloKeys")).toBeLessThan(h.order.indexOf("prepare"));
+
     // #8495 — the watchdog dispatch clock is armed exactly once, with defaults.
     expect(h.startClock).toHaveBeenCalledTimes(1);
     expect(h.startClock.mock.calls[0]).toEqual([]);
@@ -129,9 +185,15 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
     const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     try {
       expect(h.stopClock).not.toHaveBeenCalled();
+      expect(h.denyFlush).not.toHaveBeenCalled();
       void sigterm!();
       expect(h.stopClock).toHaveBeenCalledTimes(1);
+      // #12288 — the deny reporter is flushed during the shutdown (before the final Sentry flush).
+      await vi.waitFor(() => expect(h.denyFlush).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+      // The deny summaries are queued BEFORE the final Sentry flush, or they are lost with the process.
+      expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);
+      expect(h.order.indexOf("denyFlush")).toBeLessThan(h.order.indexOf("sentryFlush"));
     } finally {
       exit.mockRestore();
     }

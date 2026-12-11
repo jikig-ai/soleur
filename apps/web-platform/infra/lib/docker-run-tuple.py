@@ -6,7 +6,8 @@ in cloud-init.yml. Each carries the security posture that the /proc mask and the
 (the soleur-bwrap AppArmor profile, the seccomp profile, a bounded /tmp tmpfs, no added capability, no host
 namespace, no environment lever on PATH or the loader). A deny list of option spellings was bypassed every time
 a spelling was missed, so this is a CLOSED world: the tuples are tokenized with shlex and every option,
-environment name, volume, port and value outside the declared set is a violation, and every command-position
+environment name, volume, port and value outside the declared set is a violation, a declared volume, environment name,
+port or scalar option that is ABSENT from its tuple is a violation too (MISSING_DECLARED), and every command-position
 `docker run|create|...` in the two files is censused so a fourth start site cannot hide.
 
 Usage (stdlib only, run as `python3 -I`):
@@ -23,7 +24,14 @@ optionally, .github/workflows). The layouts <root>/infra and <root> itself (the 
 too. It defaults to the repo root derived from this file's location.
 
 Tokens: UNKNOWN_OPTION, POSTURE_VALUE, TUPLE_COUNT, POSTURE_DIVERGENCE, ENV_NAME, UNPARSEABLE_OPTION,
-UNCLASSIFIED_DOCKER_RUN, TRAILING_ARGS, DUPLICATE_OPTION.
+UNCLASSIFIED_DOCKER_RUN, TRAILING_ARGS, DUPLICATE_OPTION, MISSING_DECLARED, MISSING_REQUIRED.
+
+The Inngest link (#10136, Guard 1): every tuple MUST carry `-e INNGEST_BASE_URL` (the canary and prod tuples only as the
+`resolve_inngest_link` expansion `$INNGEST_BASE_URL_RESOLVED`, never a literal; the first-boot tuple, which cannot call the
+resolver, as the literal http value it re-resolves at the next deploy), `-e NODE_EXTRA_CA_CERTS=/etc/soleur/inngest-ca.pem` and
+the read-only CA volume. A tuple without them is MISSING_REQUIRED, which is what makes the watchdog's http fallback (used only
+when INNGEST_BASE_URL is unset in the container) unreachable. The TLS verification switch is forbidden in the tuples AND as any
+non-comment text of the two main files (ENV_NAME): a `0` there would silently defeat verification of every Node connection.
 
 What this proves and what it does not: the closed set lives here and the tuples live in the files this parses, and one
 diff can edit both, so a green check is CONSISTENCY between the two, not INTEGRITY of the posture. What outside the
@@ -35,8 +43,14 @@ and it reads the COMMITTED files only (a container started out of band on a host
 
 Stated residuals (outside the closed set by design, not claimed closed): the CONTENT of --env-file (Doppler prd;
 ci-deploy.sh overlay_github_app_key refuses runtime-hijack names such as PATH and LD_* only when that overlay
-runs) and the value of -e NODE_OPTIONS (pinned to the --max-old-space-size assignment lines, not to the flag set).
-Containers started on other hosts (the zot registry, the egress gateway) are not part of the closed set.
+runs; a prd secret SOLEUR_EGRESS_REAPER=1 would give the canary the reaper, and EGRESS_TOKEN_DIR can decouple the
+mount from the code, neither of which the argv shows) and the value of -e NODE_OPTIONS (pinned to the
+--max-old-space-size assignment lines, not to the flag set). Required-ness (MISSING_DECLARED) covers volumes,
+environment NAMES, ports and the scalar options (-d, --restart, --log-driver, --add-host, --env-file, and for the two
+deploy starts --init, --memory, --memory-swap) PER TUPLE: the first-boot start has no memory cap or --init by design,
+so they are not required there. The scan is a text scan with no control-flow model: a tuple behind an `exit 0`, a start through an indirect docker word (`d=docker; $d run`), a
+`docker rename|start|restart|update` of an existing container, and an app start in a file outside the scanned set
+are not seen. Containers started on other hosts (the zot registry, the egress gateway) are not part of the closed set.
 """
 
 import argparse
@@ -64,41 +78,154 @@ ADD_HOSTS = {"host.docker.internal:host-gateway"}
 # a positive limit only: `--memory 0` means UNLIMITED in docker, which would pass a bare [0-9]+ pattern
 MEM_LITERAL = re.compile(r"^[1-9][0-9]*[bkmgBKMG]?$")
 
+INNGEST_CA_PATH = "/etc/soleur/inngest-ca.pem"
+# HOST side of the CA bind mount: /mnt/data is already in webhook.service ReadWritePaths and deploy-owned, so ci-deploy.sh
+# (User=deploy, ProtectSystem=strict) can write it; the in-container path stays /etc/soleur/inngest-ca.pem.
+INNGEST_CA_HOST_PATH = "/mnt/data/inngest-link/inngest-ca.pem"
+INNGEST_CA_VOL = "%s:%s:ro" % (INNGEST_CA_HOST_PATH, INNGEST_CA_PATH)
+# The two values the resolver can produce live in ci-deploy.sh (resolve_inngest_link); the canary and prod tuples take ONLY its
+# expansion. The first-boot tuple cannot call the resolver, so it carries the literal http default.
+INNGEST_RESOLVED = "$INNGEST_BASE_URL_RESOLVED"
+INNGEST_HTTP_LITERAL = "http://10.0.1.40:8288"
+FORBIDDEN_ENV = ("NODE_TLS_REJECT_UNAUTHORIZED",)
+REQUIRED_ENV = ("INNGEST_BASE_URL", "NODE_EXTRA_CA_CERTS")
+
 _COMMON_ENV = {
-    "INNGEST_BASE_URL": {"http://10.0.1.40:8288"},
+    "INNGEST_BASE_URL": {INNGEST_RESOLVED},
+    "NODE_EXTRA_CA_CERTS": {INNGEST_CA_PATH},
     "CRON_WORKSPACE_ROOT": {"/workspaces"},
     "SOLEUR_HOST_ID": {"$HOST_ID"},
 }
-_VOLS = {"/mnt/data/workspaces:/workspaces", "/mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro"}
+# The session relay (server/session-proxy.ts, #12167 PR-E). The app container runs on the default docker bridge, where the HOST's
+# 10.0.1.x does not exist (listen EADDRNOTAVAIL), so the relay binds 0.0.0.0 INSIDE the container and the PROD start publishes the
+# port on the host's private IP: `-p "${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443"` (an empty RELAY_PUBLISH_BIND is a loopback publish: unreachable by
+# peers, fail-closed, and the argv stays unconditional); ci-deploy.sh sets RELAY_PUBLISH_BIND to the host's private IP only when the
+# net.ipv4.ip_nonlocal_bind sysctl is 1 (the reboot race: the NIC address can be late), else leaves it empty. The literal 0.0.0.0 is only safe because of that publish address, which is
+# why the gate pins the publish, the literal bind and the port together. The canary publishes no 8443 and carries a literal EMPTY
+# bind (the app reports no_bind; no blue/green collision). The first-boot tuple has neither (unchanged).
+RELAY_PORT = "8443"
+RELAY_PUBLISH = "${RELAY_PUBLISH_BIND:-127.0.0.1}:%s:%s" % (RELAY_PORT, RELAY_PORT)
+RELAY_PROD_ENV = {"SOLEUR_PROXY_BIND": {"0.0.0.0"}, "SOLEUR_PROXY_PORT": {RELAY_PORT}}
+RELAY_CANARY_ENV = {"SOLEUR_PROXY_BIND": {""}}
+# The exec-forward receiver (#9137, CTO T2): a sibling pinned-TLS listener the prod container serves on 8445 so an
+# Inngest step call landing on a non-exec web host can be forwarded to the exec host over the private net. It is
+# published exactly like :8443 (-p "${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445" — an empty RELAY_PUBLISH_BIND is a
+# loopback publish: the peer cannot reach it and forwarding fails closed, the accepted T3 dependency). Exec-host
+# identification travels as an env, not a bind: the prod container gets SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND (the
+# RESOLVED host address — the container cannot see the host's 10.0.1.x NIC itself) which the app compares to the
+# drift-guarded 10.0.1.10 pin; equal -> execute, different -> forward, unset/empty -> refuse (never a local
+# fallback). The canary carries a literal EMPTY value (it serves no step traffic, so a pinned call refuses) and
+# publishes no 8445. The first-boot tuple carries the same identity env resolved at template time (${private_ip},
+# the Terraform-rendered var.web_hosts private_ip — cloud-init's `soleur-wait-nic ${private_ip}` gate precedes the
+# docker run), so a fresh host self-identifies before its first deploy; it publishes no 8445 (same as it publishes
+# no 8443: the exec-forward listener never needs to be reached before the first ci-deploy re-asserts the tuple).
+EXEC_FORWARD_PORT = "8445"
+EXEC_FORWARD_PUBLISH = "${RELAY_PUBLISH_BIND:-127.0.0.1}:%s:%s" % (EXEC_FORWARD_PORT, EXEC_FORWARD_PORT)
+# #12910: the lease placement key (the var.web_hosts key ci-deploy.sh resolves from the metadata hostname) travels the same
+# way: $HOST_KEY on prod, a literal EMPTY on the canary (T10: the canary must never place a lease under the prod key). The
+# first-boot tuple carries a literal EMPTY SOLEUR_HOST_KEY too (#12910 round-2 CTO ruling Q3: it is the one start that
+# would otherwise read a Doppler --env-file key, which the T3a sticky check would then pin), never the templated
+# ${web_host_key} (a terraform-vs-metadata mismatch would abort every deploy key_change), and no SOLEUR_HOST_ID
+# (_COMMON_ENV is not on it), so in production that container's resolveHostId() THROWS at the first lease (boot line
+# `host_identity source=unresolved`, an expected state) until the first ci-deploy re-asserts the tuple. The missing
+# SOLEUR_HOST_ID is pre-existing since #5818; tracked as #12981.
+IDENTITY_PROD_ENV = {"SOLEUR_HOST_PRIVATE_IP": {"$PROXY_BIND"}, "SOLEUR_HOST_KEY": {"$HOST_KEY"}}
+IDENTITY_CANARY_ENV = {"SOLEUR_HOST_PRIVATE_IP": {""}, "SOLEUR_HOST_KEY": {""}}
+IDENTITY_FIRST_BOOT_ENV = {"SOLEUR_HOST_PRIVATE_IP": {"${private_ip}"}, "SOLEUR_HOST_KEY": {""}}
+_VOLS = {"/mnt/data/workspaces:/workspaces", "/mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro", INNGEST_CA_VOL}
+# Scalar options a start must CARRY (MISSING_DECLARED); their allowed VALUES are checked separately. The memory cap and
+# --init are required on the two deploy starts only: ADR-062 scopes them to ci-deploy.sh's two blocks, and the
+# first-boot start has neither today (not required there).
+_SCALARS = {"-d", "--log-driver", "--restart", "--env-file", "--add-host"}
+_SCALARS_APP = _SCALARS | {"--init", "--memory", "--memory-swap"}
+# The host session-token dir (server.tf: 1001:1001, 0711). Prod and first-boot mount it and set SOLEUR_EGRESS_REAPER;
+# the canary's argv neither mounts it nor reaps (ADR-278 canary isolation: its /proc cannot see prod forwarders).
+_EGRESS_TOKENS_VOL = "/var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens"
+# Disjoint sibling per-generation LUKS worktrees & .claude binds (#13365, R-PR3-CLAUDE-MOUNT).
+_CANARY_WORKTREE_VOLS = {
+    "${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees",
+    "${CANARY_WORKTREE_DIR}/claude:/home/soleur/.claude",
+}
+_PROD_WORKTREE_VOLS = {
+    "${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees",
+    "${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude",
+}
+_FIRST_BOOT_WORKTREE_VOLS = {
+    "/mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees",
+    "/mnt/data/worktrees/first-boot/claude:/home/soleur/.claude",
+}
 
 # tuple name -> declared spec. `file` is the basename of the file the tuple lives in.
 TUPLES = {
     "canary": {
         "file": "ci-deploy.sh", "name": "soleur-web-platform-canary", "restart": {"no"},
         "mem_exprs": {"$CANARY_MEMORY_CAP"}, "env_files": {"$ENV_FILE"}, "images": {"$VERIFIED_REF"},
-        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$CANARY_NODE_OPTIONS"}),
-        "volumes": set(_VOLS), "ports": {"0.0.0.0:3001:3000"},
+        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$CANARY_NODE_OPTIONS"}, **RELAY_CANARY_ENV, **IDENTITY_CANARY_ENV),
+        "volumes": _VOLS | _CANARY_WORKTREE_VOLS, "ports": {"0.0.0.0:3001:3000"}, "scalars": _SCALARS_APP,
     },
     "prod": {
         "file": "ci-deploy.sh", "name": "soleur-web-platform", "restart": {"unless-stopped"},
         "mem_exprs": {"$PROD_MEMORY_CAP"}, "env_files": {"$ENV_FILE"}, "images": {"$VERIFIED_REF"},
-        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$PROD_NODE_OPTIONS"}),
-        "volumes": set(_VOLS), "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000"},
+        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$PROD_NODE_OPTIONS"}, SOLEUR_EGRESS_REAPER={"1"}, **RELAY_PROD_ENV, **IDENTITY_PROD_ENV),
+        "volumes": _VOLS | {_EGRESS_TOKENS_VOL} | _PROD_WORKTREE_VOLS,
+        "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000", "0.0.0.0:443:3443", RELAY_PUBLISH, EXEC_FORWARD_PUBLISH}, "scalars": _SCALARS_APP,
     },
     "first-boot": {
         "file": "cloud-init.yml", "name": "soleur-web-platform", "restart": {"unless-stopped"},
         "mem_exprs": set(), "env_files": {"$TMPENV"}, "images": {"$(cat /run/soleur-image-ref)"},
-        "env": {"INNGEST_BASE_URL": {"http://10.0.1.40:8288"}, "SOLEUR_EGRESS_REAPER": {"1"}},
-        "volumes": _VOLS | {"/var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens"},
-        "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000"},
+        "env": {"INNGEST_BASE_URL": {INNGEST_HTTP_LITERAL}, "NODE_EXTRA_CA_CERTS": {INNGEST_CA_PATH}, "SOLEUR_EGRESS_REAPER": {"1"}, **IDENTITY_FIRST_BOOT_ENV},
+        "volumes": _VOLS | {_EGRESS_TOKENS_VOL} | _FIRST_BOOT_WORKTREE_VOLS,
+        "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000", "0.0.0.0:443:3443"}, "scalars": _SCALARS,
     },
 }
 TUPLE_ORDER = ("canary", "prod", "first-boot")
 
 # Sites that are allowed to exist next to the app tuples. Matched on (file, verb, name or image expression).
 EXEMPT_RUN = {("ci-deploy.sh", "image", "$COSIGN_IMAGE")}      # the cosign verify `docker run --rm`
+# Name-keyed exempt runs: (file, --name). Container-side root helpers (not app tuples), parsed closed-world
+# against EXEMPT_RUN_NAMED_SPECS below:
+#   - soleur-plugin-seed (#8743): plugin-mount seed
+#   - soleur-worktrees-prep (#13365): per-generation LUKS worktrees/transcripts dir create + chown 1001:1001
+#   - soleur-worktrees-reap (#13365): idempotent reaping of stale worktree generation dirs
+EXEMPT_RUN_NAMED_SPECS = {
+    ("ci-deploy.sh", "soleur-plugin-seed"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-plugin-seed"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "-v": {"$PLUGIN_MOUNT_DIR:/plugin-mount"},
+            "-e": {"SEED_TAG=$TAG"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktrees-prep"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktrees-prep"},
+            "--network": {"none"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
+            "-e": {"WORKTREE_GEN=$gen"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktrees-reap"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktrees-reap"},
+            "--network": {"none"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
+            "-e": {"REAP_MODE=$mode", "TARGET_GEN=$target_gen"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+}
+EXEMPT_RUN_NAMED = set(EXEMPT_RUN_NAMED_SPECS)
 EXEMPT_CREATE = {
-    ("ci-deploy.sh", "soleur-plugin-seed"),
     ("ci-deploy.sh", "$INNGEST_EXTRACT_CONTAINER"),
     ("cloud-init.yml", "soleur-hostscript-seed"),
     ("cloud-init.yml", "soleur-plugin-seed"),
@@ -433,6 +560,10 @@ class Record:
         self.seccomp = []
         self.tmpfs = []
         self.init = False
+        self.volumes = set()      # the -v, -e NAME and -p values the tuple actually carries (check_declared)
+        self.env = set()
+        self.ports = set()
+        self.scalars = set()      # the scalar options (-d, --restart, --memory, --env-file, ...) the tuple carries
 
 
 def walk_options(site, spec, tuple_name):
@@ -486,6 +617,7 @@ def walk_options(site, spec, tuple_name):
                     if name in seen:
                         v("DUPLICATE_OPTION", name)
                     seen[name] = True
+                    rec.scalars.add(name)
                     if name == "--init":
                         rec.init = True
                 i += 1
@@ -516,10 +648,16 @@ def walk_options(site, spec, tuple_name):
     if tail:
         if tail[0] != ";" or any(x not in ("then",) for x in tail[1:]):
             v("TRAILING_ARGS", " ".join(tail))
+    for ename in REQUIRED_ENV:
+        if ename not in env_seen:
+            v("MISSING_REQUIRED", "-e %s is required in every tuple%s" % (ename, " (an unset INNGEST_BASE_URL makes the app fall back to plain http)" if ename == "INNGEST_BASE_URL" else ""))
+    if INNGEST_CA_VOL not in rec.volumes:
+        v("MISSING_REQUIRED", "-v %s is required in every tuple" % INNGEST_CA_VOL)
     return rec, viols
 
 
 def check_value(name, val, spec, rec, seen, env_seen, v):
+    rec.scalars.add(name)
     def bad(token, label):
         v("UNPARSEABLE_OPTION" if has_exp(val) else token, label)
 
@@ -573,21 +711,27 @@ def check_value(name, val, spec, rec, seen, env_seen, v):
             v("ENV_NAME", "%s (no value)" % val)
             return
         ename, evalue = val.split("=", 1)
+        if ename in FORBIDDEN_ENV:
+            v("ENV_NAME", "%s (the TLS verification switch is never allowed)" % ename)
+            return
         if ename not in spec["env"]:
             v("ENV_NAME", ename)
             return
         if ename in env_seen:
             v("DUPLICATE_OPTION", "-e %s" % ename)
         env_seen.add(ename)
+        rec.env.add(ename)
         if evalue not in spec["env"][ename]:
             if has_exp(evalue):
                 v("UNPARSEABLE_OPTION", "-e %s=%s" % (ename, evalue))
             else:
                 v("ENV_NAME", "%s value '%s'" % (ename, evalue))
     elif name == "-v":
+        rec.volumes.add(val)
         if val not in spec["volumes"]:
             bad("UNKNOWN_OPTION", "-v %s" % val)
     elif name == "-p":
+        rec.ports.add(val)
         if val not in spec["ports"]:
             bad("UNKNOWN_OPTION", "-p %s" % val)
 
@@ -597,6 +741,25 @@ def check_options(app_sites):
     out = []
     for s in app_sites:
         out.extend(s.option_viols)
+    return out
+
+
+def check_declared(app_sites):
+    """Every volume, env name, port and scalar option a tuple DECLARES must be present on its site. check_options only refuses
+    members outside the declared set, so a deleted member (the egress-token mount on the prod start) passed."""
+    out = []
+    for s in app_sites:
+        # A site that already reds UNPARSEABLE_OPTION (tokenization failed, or the tuple is truncated so "no image")
+        # has an incomplete record: reporting every member after the cut as missing too is noise on top of that red.
+        if s.toks is None or any(v.startswith("FAIL UNPARSEABLE_OPTION") for v in s.option_viols):
+            continue
+        spec = TUPLES[s.tuple]
+        for kind, declared, got in (("volume", spec["volumes"], s.rec.volumes),
+                                    ("env", set(spec["env"]), s.rec.env),
+                                    ("port", spec["ports"], s.rec.ports),
+                                    ("option", spec["scalars"], s.rec.scalars)):
+            for member in sorted(declared - set(got)):
+                out.append("FAIL MISSING_DECLARED: %s %s missing from %s %s (declared in TUPLES)" % (kind, member, s.file, s.tuple))
     return out
 
 
@@ -633,6 +796,17 @@ def check_projection(app_sites):
 
 def check_census_extra(extra):
     return list(extra)
+
+
+def check_forbidden_env(file_lines, fname):
+    """The TLS verification switch never appears as non-comment text of either main file (an export, an env-file write, a
+    heredoc body): the tuples carry no such -e, so any other spelling is a way to reach the container around the tuple."""
+    out = []
+    for lg in file_lines:
+        for name in FORBIDDEN_ENV:
+            if name in lg.text:
+                out.append("FAIL ENV_NAME: %s appears in %s line %d (verification must never be disabled)" % (name, fname, lg.start))
+    return out
 
 
 def check_node_options(file_lines):
@@ -699,12 +873,15 @@ def scan(root):
     unreadable = []
     node_viols = []
     covered = {}      # file -> set of line numbers owned by an accepted app tuple or already reported
+    named_exempt_counts = {k: 0 for k in EXEMPT_RUN_NAMED_SPECS}
+    readable_main = set()
 
     for fname in MAIN_FILES:
         text, why = read_text(os.path.join(infra, fname))
         if text is None:
             unreadable.append((fname, why))
             continue
+        readable_main.add(fname)
         lines, unterminated, ambiguous = logical_lines(text)
         for ln in ambiguous:
             scan_viols.append("FAIL UNPARSEABLE_OPTION: a heredoc opener inside ${ }, $[ ], $'...' or [[ ]] in %s:%d cannot be decided "
@@ -722,6 +899,8 @@ def scan(root):
                 if s.kind == "app":
                     own.update(range(s.line, s.end_line + 1))
                     app_sites.append(s)
+                elif getattr(s, "exempt_key", None) in named_exempt_counts:
+                    named_exempt_counts[s.exempt_key] += 1
                 # an exempt site does NOT own its lines: the indirect-wrapper and app-name scans below still read them
             else:
                 own.update(range(s.line, s.end_line + 1))
@@ -738,8 +917,13 @@ def scan(root):
                 raw = raw[:MAX_LINE * 8]
             if "soleur-web-platform" in raw and NAME_RE.search(strip_comment(raw)) and idx not in own:
                 extra.append("FAIL UNCLASSIFIED_DOCKER_RUN: %s:%d --name soleur-web-platform outside a declared tuple" % (fname, idx))
+        node_viols.extend(check_forbidden_env(lines, fname))
         if fname == "ci-deploy.sh":
-            node_viols = check_node_options(lines)
+            node_viols.extend(check_node_options(lines))
+
+    for (ef, ename), cnt in sorted(named_exempt_counts.items()):
+        if ef in readable_main and cnt != 1:
+            extra.append("FAIL UNCLASSIFIED_DOCKER_RUN: %s expected exactly 1 exempt docker run for %s, got %d" % (ef, ename, cnt))
 
     # wider scope: the app container name in any other deployable text
     seen = 0
@@ -750,7 +934,7 @@ def scan(root):
         for dp, dns, fns in os.walk(base):
             dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
             for fn in sorted(fns):
-                if not fn.endswith(SCAN_EXT) or fn.endswith(".test.sh"):
+                if not fn.endswith(SCAN_EXT) or fn.endswith(".test.sh") or (fn.startswith("ci-deploy-test-") and fn.endswith(".sh")):
                     continue
                 path = os.path.join(dp, fn)
                 if os.path.dirname(path) == infra and fn in MAIN_FILES:
@@ -815,6 +999,15 @@ def classify_site(s, fname):
             return "the cosign verifier run %s (an exempt site is parsed closed-world: only its real option set is allowed)" % bad
         s.kind = "exempt"
         return None
+    if s.verb == "run" and s.plain and name is not None and (fname, name) in EXEMPT_RUN_NAMED:
+        if not s.prefix_ok():
+            return "exempt `docker run` of %s run behind an unexpected command prefix '%s'" % (name, " ".join(s.prefix))
+        bad = named_exempt_run_violation(s, fname, name)
+        if bad:
+            return "exempt `docker run` of %s %s (an exempt site is parsed closed-world: only its real option set is allowed)" % (name, bad)
+        s.kind = "exempt"
+        s.exempt_key = (fname, name)
+        return None
     if s.verb == "create" and s.plain and name is not None and (fname, name) in EXEMPT_CREATE:
         bad = exempt_create_violation(s)
         if bad:
@@ -829,6 +1022,8 @@ def _statement(toks):
     """Tokens up to the first punctuation token (`;`, `&&`, `|`, a redirect): the docker command's own words."""
     for k, t in enumerate(toks):
         if t and all(c in "();<>|&" for c in t):
+            if k > 0 and t[0] in "<>" and toks[k - 1].isdigit():
+                return toks[:k - 1]
             return toks[:k]
     return toks
 
@@ -874,6 +1069,66 @@ def exempt_run_violation(s):
     return "has no image"
 
 
+def named_exempt_run_violation(s, fname, name):
+    spec = EXEMPT_RUN_NAMED_SPECS[(fname, name)]
+    flags = spec["flags"]
+    value_opts = spec["value_opts"]
+    want_image = spec["image"]
+    words = _statement(s.toks)
+    seen_flags = set()
+    seen_opts = {}
+    i = 2
+    n = len(words)
+    while i < n:
+        t = words[i]
+        if t in flags:
+            if t in seen_flags:
+                return "carries duplicate option %s" % t
+            seen_flags.add(t)
+            i += 1
+            continue
+        if t.startswith("--") and "=" in t:
+            opt, val = t.split("=", 1)
+            if opt in value_opts:
+                if val not in value_opts[opt]:
+                    return "has an unexpected value for %s" % opt
+                vals = seen_opts.setdefault(opt, set())
+                if val in vals or (len(value_opts[opt]) == 1 and vals):
+                    return "carries duplicate option %s" % opt
+                vals.add(val)
+                i += 1
+                continue
+            return "carries the option %s" % opt
+        if t in value_opts:
+            if i + 1 >= n or words[i + 1] not in value_opts[t]:
+                return "has an unexpected value for %s" % t
+            val = words[i + 1]
+            vals = seen_opts.setdefault(t, set())
+            if val in vals or (len(value_opts[t]) == 1 and vals):
+                return "carries duplicate option %s" % t
+            vals.add(val)
+            i += 2
+            continue
+        if t.startswith("-"):
+            return "carries the option %s" % t
+        if t != want_image:
+            return "starts a different image or command (%s) instead of %s" % (t, want_image)
+        # image reached: `-c` plus exactly one script token, then the statement ends
+        if i + 2 < n and words[i + 1] == "-c" and i + 3 == n:
+            missing_flags = sorted(flags - seen_flags)
+            if missing_flags:
+                return "is missing required flag %s" % ", ".join(missing_flags)
+            for opt, req_vals in sorted(value_opts.items()):
+                missing_vals = sorted(req_vals - seen_opts.get(opt, set()))
+                if missing_vals:
+                    return "is missing required option %s %s" % (opt, ", ".join(missing_vals))
+            return None
+        if i + 1 < n:
+            return "carries words beyond `%s -c <script>`: %s" % (want_image, " ".join(words[i + 1:i + 6]))
+        return "has no `-c <script>` command after the image"
+    return "has no image"
+
+
 def _prefix_ok(self):
     return all(t in ("if", "!") for t in self.prefix)
 
@@ -894,6 +1149,7 @@ def run_checks(root):
     viols.extend(scan_viols)
     viols.extend(check_count(app_sites, unreadable))
     viols.extend(check_options(app_sites))
+    viols.extend(check_declared(app_sites))
     viols.extend(check_projection(app_sites))
     viols.extend(check_census_extra(extra))
     viols.extend(node_viols)
@@ -909,10 +1165,12 @@ HINTS = {
     "UNKNOWN_OPTION": "remove the option from the tuple; widen the closed set here only with a security review, a posture option is never an allowlist entry",
     "POSTURE_VALUE": "restore the declared value; the declared posture constants are edited only with a security review",
     "ENV_NAME": "remove the environment variable from the tuple (PATH, loader and runtime-hijack names are never allowed)",
+    "MISSING_REQUIRED": "restore the Inngest link env and the read-only CA volume on the named tuple (canary and prod: INNGEST_BASE_URL=\"$INNGEST_BASE_URL_RESOLVED\"; never a literal, never absent)",
     "DUPLICATE_OPTION": "keep exactly one occurrence; docker honours the last, so a second one hides the first",
     "TRAILING_ARGS": "nothing may follow the image except `; then`",
     "TUPLE_COUNT": "a start site was added, moved or renamed: declare it together with the site and keep the three-tuple expectation; never lower the count (when the line says `cannot read`, a scanned file is missing, unreadable or not a regular file: restore it)",
     "UNCLASSIFIED_DOCKER_RUN": "declare it as an app tuple, or add a NAMED non-app exemption (EXEMPT_RUN / EXEMPT_CREATE) ONLY with a security review: an exempt site is closed-world too (a create is exactly `--name NAME IMAGE`)",
+    "MISSING_DECLARED": "restore the named volume, env, port or scalar option on the tuple, or remove it from TUPLES in the same commit with the reason (a tuple that drops a declared member silently loses that behaviour)",
     "POSTURE_DIVERGENCE": "restore the apparmor, seccomp and tmpfs options on the named tuple",
     "UNPARSEABLE_OPTION": "make the option literal; a variable, substitution or ambiguous heredoc opener is refused, and a file that cannot be read cannot be shown free of a start site",
 }

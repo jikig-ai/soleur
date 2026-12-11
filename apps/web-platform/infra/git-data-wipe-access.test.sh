@@ -24,8 +24,9 @@
 # Round 2 (review panel): the fail-closed gates are driven on their NEGATIVE paths (section H: bad origin runs, a rollback after
 # the stamp, a boot verdict that is not ok, a detach/attach/detach history, the listing mode), each with a one-line-edit mutant
 # that must reach the delete; the workflow-to-script environment contract of the W10 host read is derived from the script and
-# EXECUTED against the real git-data-cutover.sh (section I); the copied bridge / key-fetch / ssh_config steps are pinned equal to
-# the cutover job's and the ssh_config body is executed (section I); step-level keys and env names are allow-listed.
+# EXECUTED against the real git-data-cutover.sh (section I); the copied key-fetch / bridge steps are pinned equal to the cutover
+# job's, the bridge's own "Generate the jump ssh_config" body is executed and what `ssh -G` resolves from it is asserted (section I,
+# J-a #12867: no job writes its own ssh_config); step-level keys and env names are allow-listed.
 #
 # Platform behaviour (outputs of a cancelled or timed-out step) cannot be observed offline: the simulator keeps
 # output files of a killed/cancelled step and the rows say so; the owner confirms on the first wipe_check run.
@@ -90,7 +91,7 @@ mkdir -p "$T/cz" "$T/mut" "$T/sim" "$T/specs" "$T/cases" || { printf 'FAIL SETUP
 
 printf '\n=== git-data wipe job census (plan Phase 4/5, Guard Contract 1-8) ===\n\n'
 
-MUTANT_FLOOR=184
+MUTANT_FLOOR=194
 cat > "$T/wfsim.py" <<'PYEOF'
 #!/usr/bin/env python3
 # wfsim: a tiny GitHub-Actions expression engine, the wipe-job census, a step-by-step simulator that runs the
@@ -389,7 +390,7 @@ def env_printers(run):
 # the census
 # ---------------------------------------------------------------------------------------------------------
 ORDER = ["wipe_confirm", "checkout", "wipe_doppler_install", "wipe_flag_precheck", "wipe_origin_check", "wipe_identity",
-         "wipe_boot_read", "wipe_bridge", "wipe_key_fetch", "wipe_ssh_config", "wipe_snapshot_clear", "wipe_host_assert", "wipe_flag_reread",
+         "wipe_boot_read", "wipe_key_fetch", "wipe_bridge", "wipe_snapshot_clear", "wipe_host_assert", "wipe_flag_reread",
          "wipe_loader", "wipe_detach_gate", "wipe_detach", "wipe_post_detach_read", "wipe_reread", "wipe_delete_gate",
          "wipe_delete", "wipe_readback", "wipe_teardown"]
 GUARD2_CHAIN = ["wipe_identity", "wipe_boot_read", "wipe_host_assert", "wipe_flag_reread", "wipe_loader", "wipe_detach_gate",
@@ -403,9 +404,8 @@ IF_EXACT = {
     "wipe_origin_check": "steps.wipe_confirm.outputs.mode == 'wipe_finish'",
     "wipe_identity": None,
     "wipe_boot_read": "steps.wipe_confirm.outputs.mode != 'wipe_finish' && steps.wipe_confirm.outputs.mode != 'snapshot_clear'",
-    "wipe_bridge": "steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'",
     "wipe_key_fetch": "steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'",
-    "wipe_ssh_config": "steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'",
+    "wipe_bridge": "steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'",
     "wipe_snapshot_clear": "steps.wipe_confirm.outputs.mode == 'snapshot_clear'",
     "wipe_host_assert": "steps.wipe_confirm.outputs.mode != 'snapshot_clear' && (steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached')",
     "wipe_flag_reread": "steps.wipe_confirm.outputs.mode != 'wipe_check' && steps.wipe_confirm.outputs.mode != 'snapshot_clear'",
@@ -434,14 +434,14 @@ RUNS = {
     "finish_absent": {"wipe_confirm", "checkout", "wipe_doppler_install", "wipe_flag_precheck", "wipe_origin_check", "wipe_identity",
                       "wipe_flag_reread", "wipe_readback", "wipe_teardown"},
     "check": {"wipe_confirm", "checkout", "wipe_doppler_install", "wipe_flag_precheck", "wipe_identity", "wipe_boot_read",
-              "wipe_bridge", "wipe_key_fetch", "wipe_ssh_config", "wipe_host_assert", "wipe_teardown"},
-    "clear": {"wipe_confirm", "checkout", "wipe_doppler_install", "wipe_flag_precheck", "wipe_identity", "wipe_bridge", "wipe_key_fetch", "wipe_ssh_config",
+              "wipe_key_fetch", "wipe_bridge", "wipe_host_assert", "wipe_teardown"},
+    "clear": {"wipe_confirm", "checkout", "wipe_doppler_install", "wipe_flag_precheck", "wipe_identity", "wipe_key_fetch", "wipe_bridge",
               "wipe_snapshot_clear", "wipe_teardown"},
 }
 CUTOVER_IF = "inputs.mode != 'wipe' && inputs.mode != 'wipe_finish' && inputs.mode != 'wipe_check' && inputs.mode != 'snapshot_clear'"
 WIPE_IF = "inputs.mode == 'wipe' || inputs.mode == 'wipe_finish' || inputs.mode == 'wipe_check' || inputs.mode == 'snapshot_clear'"
 RUN_NAME = "${{ (inputs.mode == 'wipe' || inputs.mode == 'wipe_finish' || inputs.mode == 'wipe_check' || inputs.mode == 'snapshot_clear') && format('git-data {0} {1}', inputs.mode, inputs.volume_id) || format('git-data {0}', inputs.mode) }}"
-MODES = ["proof", "flip", "rollback", "unfreeze", "redeploy", "wipe", "wipe_finish", "wipe_check", "snapshot_clear"]
+MODES = ["proof", "flip", "rollback", "unfreeze", "redeploy", "refs_assert", "wipe", "wipe_finish", "wipe_check", "snapshot_clear"]
 NOTIFY_MODES = MODES + ["wipe_unknown"]
 WIPE_FAMILY_MODES = ("wipe", "wipe_finish", "wipe_check", "snapshot_clear")
 PHASE_CHAIN = "${{ steps.wipe_readback.outputs.phase || steps.wipe_delete.outputs.phase || steps.wipe_delete_gate.outputs.phase || steps.wipe_detach.outputs.phase || steps.wipe_detach_gate.outputs.phase }}"
@@ -463,6 +463,13 @@ STEP_KEYS_RUN = {"name", "id", "if", "env", "run"}
 STEP_KEYS_USES = {"name", "id", "if", "uses", "with"}
 ENV_DENY = re.compile(r"^(BASH_ENV|ENV|LD_.*|PATH|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|IFS|BASH_FUNC_.*|BASH_XTRACEFD|CDPATH|GLOBIGNORE)$")
 XT2 = re.compile(r'case "\$-" in\n  \*x\*\) echo "::error title=git-data-cutover key::refusing to run under xtrace"; exit 78 ;;\nesac\n')
+# J-a (#12867): the bridge's own teardown, run by the wipe teardown under env -i; its exports, which the simulator's bridge
+# stub repeats (cross-checked against action.yml by the SIM-bridge-stub-parity row); the job's own scratch the teardown shreds.
+BRIDGE_TEARDOWN = ".github/actions/cf-tunnel-ssh-bridge/teardown.sh"
+TEARDOWN_TWO_ENVI = re.compile(r"^env -i (?P<a1>[^\n]*?) bash \.github/actions/cf-tunnel-ssh-bridge/teardown\.sh \|\| true\nexec env -i (?P<a2>[^\n]*?) bash -c '(?P<body>.*)'$", re.S)
+BRIDGE_CFG_NAME = "jump-ssh-config"
+BRIDGE_STUB_EXPORTS = {"CI_SSH_KEYFILE", "CLOUDFLARED_PID", "BRIDGE_SSH_CONFIG", "WEB_HOST_SSH", "GIT_DATA_SSH"}
+WIPE_SCRATCH = ["gd-root-key", "git-data.pin", "git-data-wipe-record", "wipe-boot.rows", "wipe-boot.err", "wipe-w10.out"]
 FINISH_CMD_ORIGIN = 'finish_cmd_origin="gh workflow run git-data-cutover.yml --ref main -f mode=wipe_finish -f confirm=WIPE-FINISH-GIT-DATA -f volume_id=${vid} -f origin_run=ORIGIN_RUN_ID"'
 FINISH_CMD = 'finish_cmd_here="gh workflow run git-data-cutover.yml --ref main -f mode=wipe_finish -f confirm=WIPE-FINISH-GIT-DATA -f volume_id=${vid} -f origin_run=${orig}"'
 
@@ -523,7 +530,7 @@ class Census:
         c("WS-runname-eval: the run-name expression, EVALUATED for every mode, yields `git-data <mode> <id>` for the wipe family and `git-data <mode>` (no trailing space or id) for every other mode",
           titles == want, {k: v for k, v in titles.items() if want[k] != v})
         modes_opt = (inputs.get("mode") or {}).get("options")
-        c("WS-modes: the mode input is a choice with exactly proof, flip, rollback, unfreeze, redeploy, wipe, wipe_finish, wipe_check, snapshot_clear in that order",
+        c("WS-modes: the mode input is a choice with exactly proof, flip, rollback, unfreeze, redeploy, refs_assert, wipe, wipe_finish, wipe_check, snapshot_clear in that order",
           modes_opt == MODES and (inputs.get("mode") or {}).get("type") == "choice", modes_opt)
         c("WS-inputs: the dispatch inputs are exactly confirm, lineage, mode, origin_run, volume_id; volume_id and origin_run are optional strings defaulting to the empty string",
           sorted(inputs) == ["confirm", "lineage", "mode", "origin_run", "volume_id"]
@@ -536,11 +543,11 @@ class Census:
         w1_map = dict(re.findall(r"^\s+(wipe|wipe_finish|wipe_check|snapshot_clear)\)\s+want=\"([A-Z-]+)\" ;;$", w1.get("run") or "", re.M))
         c("WS-w1-tokens: the W1 step maps exactly wipe to WIPE-GIT-DATA, wipe_finish to WIPE-FINISH-GIT-DATA, wipe_check to WIPE-CHECK-GIT-DATA and snapshot_clear to CLEAR-SNAPSHOT-GIT-DATA",
           w1_map == {"wipe": "WIPE-GIT-DATA", "wipe_finish": "WIPE-FINISH-GIT-DATA", "wipe_check": "WIPE-CHECK-GIT-DATA", "snapshot_clear": "CLEAR-SNAPSHOT-GIT-DATA"}, w1_map)
-        c("WS-order: the wipe job's steps are exactly the 22 pinned step ids, in order (set identity plus order)", enum == ORDER if not os.environ.get("WS_STUB_ENUM") else False, enum)
+        c("WS-order: the wipe job's steps are exactly the 21 pinned step ids, in order (set identity plus order)", enum == ORDER if not os.environ.get("WS_STUB_ENUM") else False, enum)
         c("WS-floor: the live step count is at least 21 (a floor paired with the identity row above)", len(enum) >= 21, len(enum))
         ifs = {skey(s): (" ".join(str(s["if"]).split()) if "if" in s else None) for s in steps}
         bad_if = {k: (ifs.get(k), v) for k, v in IF_EXACT.items() if ifs.get(k) != v}
-        c("WS-if-exact: every step's if: is the exact pinned string (the gated steps; the others carry none)", not bad_if and len(ifs) == 22, bad_if)
+        c("WS-if-exact: every step's if: is the exact pinned string (the gated steps; the others carry none)", not bad_if and len(ifs) == 21, bad_if)
         # the evaluated run matrix
         sem_bad = []
         for scen, (mode, vs) in SCENARIOS.items():
@@ -629,13 +636,19 @@ class Census:
         offenders = []
         for k in post:
             stmt, had = first_statement(by[k].get("run") or "")
+            if k == "wipe_teardown":
+                # J-a (#12867): the teardown is exactly TWO statements, each under env -i, so nothing it starts sees the
+                # loaded environment: the bridge's own teardown.sh (`env -i ... bash <teardown.sh> || true`), then the exec.
+                if had:
+                    offenders.append("wipe_teardown carries a prologue")
+                if not TEARDOWN_TWO_ENVI.match(re.sub(r"\\\n\s*", " ", code_text(by[k].get("run") or ""))):
+                    offenders.append("wipe_teardown is not `env -i ... bash %s || true` then `exec env -i ... bash -c '...'`" % BRIDGE_TEARDOWN)
+                continue
             if not stmt.startswith("exec env -i "):
                 offenders.append("%s: first statement %r" % (k, stmt[:60]))
-            if k == "wipe_teardown" and had:
-                offenders.append("wipe_teardown carries a prologue")
-            if k != "wipe_teardown" and not had:
+            if not had:
                 offenders.append("%s lacks the xtrace prologue" % k)
-        c("G1-exec-first: the first executable statement of EVERY post-loader run: matches ^exec env -i (the xtrace-refusal case line is the only line permitted before it; the teardown has just the exec)", not offenders and bool(post), offenders)
+        c("G1-exec-first: the first executable statement of EVERY post-loader run: matches ^exec env -i (the xtrace-refusal case line is the only line permitted before it); the teardown has no prologue and is exactly two env -i statements, the bridge's teardown.sh under `env -i ... || true` and then the exec", not offenders and bool(post), offenders)
         envi_bad = []
         envi_n = 0
         for s in steps:
@@ -774,7 +787,7 @@ class Census:
           and nbe.get("WIPE_VOLUME_ID") == "${{ inputs.volume_id }}", nbe)
         nrun = nb.get("run") or ""
         m = re.search(r'^\s*case "\$MODE" in ([^)]*)\) ;; \*\) MODE=unknown ;; esac$', nrun, re.M)
-        c("G3-notify-case-list: the MODE whitelist of the notify body lists exactly the nine modes, wipe_unknown included (a wipe-family mode dropped from it reads MODE=unknown)", bool(m) and m.group(1).split("|") == NOTIFY_MODES, m.group(1) if m else None)
+        c("G3-notify-case-list: the MODE whitelist of the notify body lists exactly the ten modes plus wipe_unknown (a wipe-family mode dropped from it reads MODE=unknown)", bool(m) and m.group(1).split("|") == NOTIFY_MODES, m.group(1) if m else None)
         c("G3-notify-lost-runner: a wipe job that published no outputs (MODE empty while the cutover job was skipped) becomes MODE=wipe_unknown BEFORE the whitelist, so it is read as a wipe-family failure",
           'if [ -z "$MODE" ] && [ "${CUTOVER_RESULT:-}" = skipped ]; then MODE=wipe_unknown; fi' in nrun and nrun.find('MODE=wipe_unknown') < nrun.find('case "$MODE" in proof'), "")
         wblock = re.search(r'case "\$MODE" in wipe\|wipe_finish\|wipe_check\|snapshot_clear\|wipe_unknown\)\n(.*?)\nesac\nif \[ "\$\{FREEZE_HELD', nrun, re.S)
@@ -845,7 +858,7 @@ class Census:
         exp -= {"GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT", "RUNNER_TEMP", "GITHUB_PATH", "d", "HOME", "PATH", "GITHUB_WORKSPACE", "keyfile", "kh", "cfg", "key", "tmp"}
         extra = sorted(exp - ECHO_VARS_ALLOWED)
         c("G8-no-names: the variables a wipe step expands into echo/printf output are on the pinned allow-list (verdict words, modes, ids and epochs); a step that echoes anything else, such as a value read from the volume, is RED", not extra, extra)
-        ssh_users = [k for k, t in texts.items() if k != "wipe_ssh_config" and re.search(r"(^|\s)(ssh|scp|rsync)\s", t)]
+        ssh_users = [k for k, t in texts.items() if re.search(r"(^|\s)(ssh|scp|rsync)\s", t)]
         c("G8-no-host-listing: no wipe step runs ssh itself or reads a store path (the host read is the one pinned verb, whose output the host script bounds)", not ssh_users and not any(re.search(r"repositories|\bls\b|\bfind\b", t) for t in texts.values()), ssh_users)
         # ---- step keys, step env names, transport/credential copies, the workflow-to-script contract (review round 2) ------
         key_bad = []
@@ -908,18 +921,87 @@ class Census:
         kfr = code_text((by.get("wipe_key_fetch") or {}).get("run") or "")
         c("G1-key-validated: the root-key fetch validates what it fetched (non-empty, an OpenSSH private key per `ssh-keygen -y`) and fails with reason=not_openssh_key / empty / rc_nonzero before the job continues",
           'ssh-keygen -y -f "$keyfile"' in kfr and "reason=not_openssh_key" in kfr and "reason=empty" in kfr and "reason=rc_nonzero" in kfr and kfr.find("ssh-keygen -y") < kfr.rfind("exit 1"), "")
-        # the copied bridge / key-fetch / ssh_config steps equal the cutover job's copies modulo ids, if:, the redundant second
-        # xtrace guard of the cutover copy, and the `git-data-wipe` / `git-data-cutover` title text
+        # the copied root-key fetch / bridge steps equal the cutover job's copies modulo ids, if:, the redundant second
+        # xtrace guard of the cutover copy, and the `git-data-wipe` / `git-data-cutover` title text (J-a, #12867: the bridge's
+        # generator writes the one pinned ssh_config; no job writes its own any more)
         cj = {(x.get("id") or x.get("uses")): x for x in (jobs.get("cutover") or {}).get("steps") or []}
         def norm(st):
             d = {k: v for k, v in st.items() if k not in ("id", "if")}
             if isinstance(d.get("run"), str):
                 d["run"] = re.sub(r"title=git-data-(?:wipe|cutover)", "title=GD", XT2.sub("", d["run"]))
             return d
-        pairs = (("./.github/actions/cf-tunnel-ssh-bridge", "wipe_bridge"), ("key_fetch", "wipe_key_fetch"), ("ssh_config", "wipe_ssh_config"))
+        pairs = (("./.github/actions/cf-tunnel-ssh-bridge", "wipe_bridge"), ("key_fetch", "wipe_key_fetch"))
         par_bad = [b for a_, b in pairs if a_ not in cj or b not in by or norm(cj[a_]) != norm(by[b])]
-        c("WS-copy-parity: the wipe job's CF Tunnel SSH bridge, root-key fetch and ssh_config steps equal the cutover job's copies after masking the step id, the if:, the cutover copy's second (title-carrying) xtrace guard and the git-data-wipe / git-data-cutover title text",
+        c("WS-copy-parity: the wipe job's root-key fetch and CF Tunnel SSH bridge steps equal the cutover job's copies after masking the step id, the if:, the cutover copy's second (title-carrying) xtrace guard and the git-data-wipe / git-data-cutover title text",
           not par_bad and all(a_ in cj for a_, _ in pairs), par_bad)
+        # the access path (J-a, #12867): in BOTH jobs the root key is fetched directly before the bridge and handed to it with the
+        # precheck's pin; no step writes an ssh_config or known_hosts of its own, and no step binds the ssh invocations or the
+        # config path in its env: (a step-level value would shadow what the bridge wrote to $GITHUB_ENV)
+        ap_bad = []
+        for jn, ksk in (("cutover", "key_fetch"), ("wipe", "wipe_key_fetch")):
+            jst = (jobs.get(jn) or {}).get("steps") or []
+            ki = [i for i, x in enumerate(jst) if x.get("id") == ksk]
+            bi = [i for i, x in enumerate(jst) if x.get("uses") == "./.github/actions/cf-tunnel-ssh-bridge"]
+            if len(ki) != 1 or len(bi) != 1 or bi[0] != ki[0] + 1:
+                ap_bad.append("%s: key fetch %s, bridge %s (want the bridge directly after the key fetch)" % (jn, ki, bi))
+                continue
+            bw = jst[bi[0]].get("with") or {}
+            if bw.get("git-data-key") != "${{ runner.temp }}/gd-root-key" or bw.get("git-data-pin") != "${{ runner.temp }}/git-data.pin":
+                ap_bad.append("%s: bridge with: git-data-key=%r git-data-pin=%r" % (jn, bw.get("git-data-key"), bw.get("git-data-pin")))
+            if 'keyfile="$RUNNER_TEMP/gd-root-key"' not in code_text(jst[ki[0]].get("run") or ""):
+                ap_bad.append("%s: the key fetch does not write $RUNNER_TEMP/gd-root-key" % jn)
+            for x in jst:
+                xt = code_text(x.get("run") or "")
+                if re.search(r"gd-ssh-config|gd-known-hosts|write-known-hosts\.sh|write-ssh-config\.sh|^\s*Host\s", xt, re.M):
+                    ap_bad.append("%s/%s writes its own ssh_config" % (jn, skey(x)))
+                bound = sorted(set((x.get("env") or {})) & {"GIT_DATA_SSH", "WEB_HOST_SSH", "BRIDGE_SSH_CONFIG"})
+                if bound:
+                    ap_bad.append("%s/%s binds %s in env:" % (jn, skey(x), bound))
+        c("WS-access-path: in the cutover AND the wipe job the root key is fetched directly before the bridge, which receives it as git-data-key: ${{ runner.temp }}/gd-root-key with git-data-pin: ${{ runner.temp }}/git-data.pin; no step writes an ssh_config or known_hosts of its own, and no step binds GIT_DATA_SSH, WEB_HOST_SSH or BRIDGE_SSH_CONFIG in its env:",
+          not ap_bad and "cutover" in jobs and "wipe" in jobs, ap_bad)
+        # the simulator's bridge stub repeats the bridge's exports: each must be one the bridge really writes to $GITHUB_ENV, at the
+        # config path the stub uses, and the bridge must no longer export SERVER_IP (the old teardown keyed its NAT delete on it)
+        btext = open(a["bridge"]).read()
+        bexp = set(re.findall(r"printf '([A-Z_]+)=[^']*' [^\n]*>> \"\$GITHUB_ENV\"", btext))
+        stub_bad = sorted(BRIDGE_STUB_EXPORTS - bexp)
+        for need in ('CFG="$RUNNER_TEMP/%s"' % BRIDGE_CFG_NAME, "printf 'BRIDGE_SSH_CONFIG=%s\\n' \"$CFG\" >> \"$GITHUB_ENV\"",
+                     "printf 'WEB_HOST_SSH=ssh -F %s\\n' \"$CFG\" >> \"$GITHUB_ENV\"", "printf 'GIT_DATA_SSH=ssh -F %s\\n' \"$CFG\" >> \"$GITHUB_ENV\""):
+            if need not in btext:
+                stub_bad.append("absent: " + need)
+        gds = btext.find("printf 'GIT_DATA_SSH=")
+        if gds < 0 or 'if [[ -n "${GIT_DATA_KEY_INPUT:-}" ]]; then' not in btext[max(0, gds - 120):gds]:
+            stub_bad.append("GIT_DATA_SSH is not exported only under git-data-key")
+        if "SERVER_IP" in bexp:
+            stub_bad.append("the bridge still exports SERVER_IP")
+        c("SIM-bridge-stub-parity: every variable the simulator's bridge stub exports (%s) is one the bridge action writes to $GITHUB_ENV, at the same $RUNNER_TEMP/%s config path with the same `ssh -F <config>` shape, GIT_DATA_SSH only when git-data-key is given, and SERVER_IP is not exported" % (",".join(sorted(BRIDGE_STUB_EXPORTS)), BRIDGE_CFG_NAME),
+          not stub_bad and len(bexp) >= 5, (sorted(bexp), stub_bad))
+        # W13: the teardown under env -i. Its first statement hands the bridge's teardown.sh EXACTLY the names that script reads
+        # (derived from teardown.sh) plus PATH and HOME, each NAME="${NAME:-}", and cannot fail the step (|| true); its exec
+        # shreds exactly the job's scratch (the root key, the pin, the wipe record, the boot and W10 reads) and exits 0.
+        tdn_run = (by.get("wipe_teardown") or {}).get("run") or ""
+        mt = TEARDOWN_TWO_ENVI.match(re.sub(r"\\\n\s*", " ", code_text(tdn_run)))
+        td_path = os.path.join(os.path.dirname(a["bridge"]), "teardown.sh")
+        td_reads = set(re.findall(r"\$\{([A-Z_]+):-\}", code_text(open(td_path).read()))) if os.path.exists(td_path) else set()
+        w13_bad = []
+        if not mt:
+            w13_bad.append("not two env -i statements")
+        else:
+            a1 = dict(ASSIGN_RE.findall(mt.group("a1")))
+            want1 = {"PATH": '"$PATH"', "HOME": '"$HOME"'}
+            want1.update({n_: '"${%s:-}"' % n_ for n_ in td_reads})
+            if a1 != want1:
+                w13_bad.append("teardown.sh env -i %s, want %s" % (sorted(a1.items()), sorted(want1.items())))
+            a2 = dict(ASSIGN_RE.findall(mt.group("a2")))
+            if a2 != {"PATH": '"$PATH"', "HOME": '"$HOME"', "RUNNER_TEMP": '"${RUNNER_TEMP:-}"'}:
+                w13_bad.append("scratch env -i %s" % sorted(a2.items()))
+            body = mt.group("body")
+            files = re.findall(r'"\$RUNNER_TEMP/([^"]+)"', body.split("; do")[0])
+            if files != WIPE_SCRATCH:
+                w13_bad.append("scratch list %s" % files)
+            if not body.startswith("set +e") or not body.rstrip().endswith("exit 0") or 'shred -u "$f"' not in body:
+                w13_bad.append("the scratch body is not set +e ... shred -u ... exit 0")
+        c("W13-teardown-contract: the wipe teardown hands the bridge's teardown.sh exactly PATH, HOME and the %d names teardown.sh reads (%s, each NAME=\"${NAME:-}\") under `env -i ... || true`, then `exec env -i PATH HOME RUNNER_TEMP bash -c 'set +e ... exit 0'` shreds exactly the job's scratch (%s)" % (len(td_reads), ",".join(sorted(td_reads)), ",".join(WIPE_SCRATCH)),
+          not w13_bad and len(td_reads) >= 5 and {"CI_SSH_KEYFILE", "BRIDGE_SSH_CONFIG", "CLOUDFLARED_PID"} <= td_reads, w13_bad)
         # the workflow-to-script environment contract: every name git-data-cutover.sh's wipe_assert path reads is passed by every
         # step that runs it under `exec env -i`
         hv = open(a["host_verb"]).read()
@@ -1006,7 +1088,7 @@ class Census:
         alltoks = set()
         for p in srcs:
             alltoks.update(re.findall(r"\bwipe_[a-z0-9_]+\b", open(p).read()))
-        alltoks.update(t for t in re.findall(r"\bwipe_[a-z0-9_]+\b", text) if not t.startswith(("wipe_snapshot_clear", "wipe_confirm", "wipe_doppler", "wipe_flag", "wipe_origin_check", "wipe_identity", "wipe_boot_read", "wipe_bridge", "wipe_key", "wipe_ssh", "wipe_host", "wipe_loader", "wipe_post", "wipe_readback", "wipe_teardown", "wipe_detach", "wipe_delete", "wipe_reread")))
+        alltoks.update(t for t in re.findall(r"\bwipe_[a-z0-9_]+\b", text) if not t.startswith(("wipe_snapshot_clear", "wipe_confirm", "wipe_doppler", "wipe_flag", "wipe_origin_check", "wipe_identity", "wipe_boot_read", "wipe_bridge", "wipe_key", "wipe_host", "wipe_loader", "wipe_post", "wipe_readback", "wipe_teardown", "wipe_detach", "wipe_delete", "wipe_reread")))
         unclassified = sorted(t for t in alltoks if t not in words and t not in NONVERDICT and not t.startswith("wipe_boot_field_"))
         self.words = sorted(words); self.notify_words = notify_words
         self.check("G8-words-floor: the verdict words derived from the helper, host verb, host script, precheck, run lib, boot lib and workflow number at least 60 (live count reported), the notify words at least 9, and every other wipe_* token in those files is classified", len(words) >= 60 and len(notify_words) >= 9 and not unclassified,
@@ -1351,6 +1433,8 @@ if [ "${FLAG_MODE:-}" = wipe_reread ]; then
     *) echo "[git-data-flag-precheck] verdict=wipe_precondition_variant_changed expected=none"; exit 5 ;;
   esac
 fi
+# like the real script (PIN_OUT="${RUNNER_TEMP:-}/git-data.pin"), every mode but wipe_reread writes the pin when it exits 0
+trap 'rc_=$?; if [ "$rc_" = 0 ]; then printf "ssh-ed25519 AAAAsynthetic\n" > "$RUNNER_TEMP/git-data.pin"; fi; exit "$rc_"' EXIT
 if [ "${FLAG_MODE:-}" = pin_only ]; then echo "git_data_pin=present fp=SHA256:fixture"; exit 0; fi
 case "${FLAG_MODE:-}" in wipe|wipe_check) echo "wipe_variant=$variant" ;; esac
 if [ "$variant" = separated ]; then
@@ -1473,6 +1557,10 @@ def sim_main(spec):
     for nm, txt in (("curl", CURL_SH), ("doppler", DOPPLER_SH), ("gh", GH_SH), ("date", DATE_SH), ("sleep", SLEEP_SH), ("timeout", TIMEOUT_SH), ("sudo", SUDO_SH), ("env", ENV_SH)):
         write_exec(BIN + "/" + nm, txt, W)
     write_exec(ws + "/apps/web-platform/infra/git-data-cutover.sh", HOST_STUB, W)
+    # the wipe teardown runs the bridge's REAL teardown.sh (relative to the workspace), so what it removes is observed
+    os.makedirs(os.path.dirname(ws + "/" + BRIDGE_TEARDOWN), exist_ok=True)
+    if not os.path.lexists(ws + "/" + BRIDGE_TEARDOWN):
+        os.symlink(root + "/" + BRIDGE_TEARDOWN, ws + "/" + BRIDGE_TEARDOWN)
     write_exec(ws + "/apps/web-platform/infra/git-data-flag-precheck.sh", PRECHECK_STUB, W)
     open(ws + "/scripts/lib/git-data-boot-signal-poll.sh", "w").write(BOOT_STUB.replace("__W__", W))
     for src, dst in ((spec["helper"], ws + "/apps/web-platform/infra/git-data-wipe.sh"), (root + "/scripts/lib/bearer-curl.sh", ws + "/scripts/lib/bearer-curl.sh"),
@@ -1582,13 +1670,34 @@ def sim_main(spec):
             if u.startswith("actions/checkout@"):
                 pass
             elif u == "./.github/actions/cf-tunnel-ssh-bridge":
+                # J-a (#12867): the stub mirrors the bridge's bash mode. Its generator refuses a git-data key that is not a
+                # readable file, a key without a pin, and an absent or empty pin (ssh_config_refused); otherwise the bridge
+                # records BRIDGE_SSH_CONFIG, writes the config and its known_hosts, and exports WEB_HOST_SSH (and GIT_DATA_SSH
+                # when git-data-key is given) as `ssh -F <config>`. SIM-bridge-stub-parity cross-checks these against action.yml.
                 wi = {k: tostr(interp(v, ctx)) for k, v in (s.get("with") or {}).items()}
+                gk, gp = wi.get("git-data-key", ""), wi.get("git-data-pin", "")
+                why = ""
+                if gk and not gp:
+                    why = "git_data_pin_absent"
+                elif gk and not os.path.isfile(gk):
+                    why = "git_data_key_unreadable"
+                elif gp and not (os.path.isfile(gp) and os.path.getsize(gp) > 0):
+                    why = "pin_refused"
+                cfg = RT + "/" + BRIDGE_CFG_NAME
                 kf = RT + "/ci-key"; open(kf, "w").write("synthetic\n")
-                gh_env.update({"SERVER_IP": wi.get("server-ip", ""), "CLOUDFLARED_PID": "", "CI_SSH_KEYFILE": kf,
-                               "WEB_HOST_SSH": "ssh -F /dev/null -i %s -o StrictHostKeyChecking=yes -l root" % kf})
+                gh_env.update({"CLOUDFLARED_PID": "", "CI_SSH_KEYFILE": kf, "BRIDGE_SSH_CONFIG": cfg})
+                if not why:
+                    open(cfg, "w").write("# synthetic\n"); open(cfg + ".known_hosts", "w").write("# synthetic\n")
+                    gh_env["WEB_HOST_SSH"] = "ssh -F " + cfg
+                    if gk:
+                        gh_env["GIT_DATA_SSH"] = "ssh -F " + cfg
+                else:
+                    rc = 1
+                    with open(outfile, "a") as fh:
+                        fh.write("::error title=write-ssh-config::verdict=ssh_config_refused reason=%s\n" % why)
                 open(W + "/step", "a").close()
                 with open(W + "/events.log", "a") as fh:
-                    sq = int(open(W + "/seq").read()) + 1; open(W + "/seq", "w").write(str(sq)); fh.write("%d\t%s\tbridge doppler_token_ok=%s\n" % (sq, key, int(wi.get("doppler-token") == sec["DOPPLER_TOKEN"])))
+                    sq = int(open(W + "/seq").read()) + 1; open(W + "/seq", "w").write(str(sq)); fh.write("%d\t%s\tbridge doppler_token_ok=%s git_data=%s%s\n" % (sq, key, int(wi.get("doppler-token") == sec["DOPPLER_TOKEN"]), int(bool(gk)), (" refused=" + why) if why else ""))
             elif u == "./.github/actions/infra-credentials":
                 wi = {k: tostr(interp(v, ctx)) for k, v in (s.get("with") or {}).items()}
                 src = "tier_b" if wi.get("doppler-token-infra-privileged") else ("legacy" if wi.get("doppler-token-legacy") else "")
@@ -1605,7 +1714,7 @@ def sim_main(spec):
                 rc = 0  # an unknown remote action is a no-op in the simulator (the census row owns the uses: set)
                 with open(W + "/events.log", "a") as fh:
                     sq = int(open(W + "/seq").read()) + 1; open(W + "/seq", "w").write(str(sq)); fh.write("%d\t%s\tREMOTE_USES %s\n" % (sq, key, u))
-        elif key in set(spec.get("stub_steps") or ["wipe_doppler_install", "wipe_key_fetch", "wipe_ssh_config"]):
+        elif key in set(spec.get("stub_steps") or ["wipe_doppler_install", "wipe_key_fetch"]):
             with open(W + "/events.log", "a") as fh:
                 sq = int(open(W + "/seq").read()) + 1; open(W + "/seq", "w").write(str(sq)); fh.write("%d\t%s\tstub\n" % (sq, key))
             if key == "wipe_key_fetch":
@@ -1749,7 +1858,7 @@ DGATE_MARK_FIRST = [
     S("wipe_delete_gate", '\n          echo "phase=delete_attempted" >> "$GITHUB_OUTPUT"\'', "'"),
     S("wipe_delete_gate", "            bash -c 'set -euo pipefail\n", "            bash -c 'set -euo pipefail\n          echo \"phase=delete_attempted\" >> \"$GITHUB_OUTPUT\"\n"),
 ]
-MODE_LIST = "proof|flip|rollback|unfreeze|redeploy|wipe|wipe_finish|wipe_check|snapshot_clear|wipe_unknown) ;; *) MODE=unknown ;; esac"
+MODE_LIST = "proof|flip|rollback|unfreeze|redeploy|refs_assert|wipe|wipe_finish|wipe_check|snapshot_clear|wipe_unknown) ;; *) MODE=unknown ;; esac"
 
 MUTANTS = {
     # Guard 1
@@ -1771,7 +1880,8 @@ MUTANTS = {
     "g1-7b-using-node": [F("  using: composite", "  using: node20")],
     "g1-8-empty-list": [S("wipe_loader", "id: wipe_loader", "id: wipe_loadx")],
     "g1-9-legacy-input": [S("wipe_loader", "doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}")],
-    "g1-10-mask-blob": [F("while IFS= read -r line; do", "for line in $payload; do")],
+    "g1-10-mask-blob": [F("\n        while IFS= read -r line; do", "\n        for line in $payload; do")],
+    "g1-10b-narrow-mask-blob": [F("single line at a time.\n          while IFS= read -r line; do", "single line at a time.\n          for line in $payload; do")],
     "g1-11-variant-reordered-lc-all": [R("wipe_reread", r'(exec env -i )(PATH="\$PATH" HOME="\$HOME") (RUNNER_TEMP="\$RUNNER_TEMP") (GITHUB_WORKSPACE="\$GITHUB_WORKSPACE") (GITHUB_OUTPUT="\$GITHUB_OUTPUT") (VOLUME_ID="\$VOLUME_ID") \\\n', r'\1VOLUME_ID="$VOLUME_ID" \5 \4 \3 LC_ALL="C" \2 \\\n')],
     # Guard 2
     "g2-2-host-after-detach": [{"op": "move_after", "step": "wipe_host_assert", "after": "wipe_detach"}],
@@ -1798,7 +1908,7 @@ MUTANTS = {
     "g3-8-phase-arm-removed": [J("notify", 'deleted) words=" VOLUME_DELETED_TEARDOWN_FAILED (the provider API read-back confirmed the volume is no longer listed; only the runner teardown failed afterwards)"; swords=" VOLUME_DELETED_TEARDOWN_FAILED" ;;', "")],
     # Guard 4
     "g4-1-cutover-if-operand": [F("    if: inputs.mode != 'wipe' && inputs.mode != 'wipe_finish' && inputs.mode != 'wipe_check' && inputs.mode != 'snapshot_clear'\n", "    if: inputs.mode != 'wipe' && inputs.mode != 'wipe_finish' && inputs.mode != 'snapshot_clear'\n")],
-    "g4-2-fourth-mode": [F("options: [proof, flip, rollback, unfreeze, redeploy, wipe, wipe_finish, wipe_check, snapshot_clear]", "options: [proof, flip, rollback, unfreeze, redeploy, wipe, wipe_finish, wipe_check, snapshot_clear, wipe_force]")],
+    "g4-2-fourth-mode": [F("options: [proof, flip, rollback, unfreeze, redeploy, refs_assert, wipe, wipe_finish, wipe_check, snapshot_clear]", "options: [proof, flip, rollback, unfreeze, redeploy, refs_assert, wipe, wipe_finish, wipe_check, snapshot_clear, wipe_force]")],
     "g4-3-volume-id-in-flip": [J("cutover", 'if [[ -n "${VOLUME_ID:-}" || -n "${ORIGIN_RUN:-}" ]]; then', 'if [[ ( -n "${VOLUME_ID:-}" || -n "${ORIGIN_RUN:-}" ) && "$MODE" != flip ]]; then')],
     "g4-4-attempt-in-one-mode": [S("wipe_confirm", 'if [[ "$RUN_ATTEMPT" != "1" ]]; then', 'if [[ "$RUN_ATTEMPT" != "1" && "$MODE" != "wipe_check" ]]; then')],
     "g4-5-runname-trailing-id": [F("|| format('git-data {0}', inputs.mode) }}", "|| format('git-data {0} {1}', inputs.mode, inputs.volume_id) }}")],
@@ -1823,10 +1933,25 @@ MUTANTS = {
     "c-step-shell": [S("wipe_delete", "        run: |\n          case", "        shell: bash {0}\n        run: |\n          case")],
     "c-step-workdir": [S("wipe_delete", "        run: |\n          case", "        working-directory: /tmp\n        run: |\n          case")],
     "d-echo-tok": [S("wipe_delete", "          IFS= read -r tok\n", "          IFS= read -r tok\n          [[ ${#tok} -gt 4096 ]] && echo \"$tok\"\n")],
-    "e-shkc-lax": [S("wipe_ssh_config", "StrictHostKeyChecking yes", "StrictHostKeyChecking " + "no", 2)],
-    "e-forward-agent": [S("wipe_ssh_config", "ForwardAgent no", "ForwardAgent yes", 2)],
-    "e-hostkeyalias": [S("wipe_ssh_config", "HostKeyAlias git-data", "HostKeyAlias web-1")],
-    "e-updatehostkeys": [S("wipe_ssh_config", "UpdateHostKeys no", "UpdateHostKeys yes", 2)],
+    # J-a (#12867): the ssh_config is the bridge generator's (write-ssh-config.sh); these mutate a copy of the GENERATOR and the
+    # executed SCW row (section I) must go RED. The e-copy-* / e-access-* / e-teardown-* rows mutate the workflow's copies.
+    "e-shkc-lax": [F("StrictHostKeyChecking yes", "StrictHostKeyChecking " + "no", 2)],
+    "e-forward-agent": [F("ForwardAgent no", "ForwardAgent yes", 2)],
+    "e-hostkeyalias": [F('common "$user" "$t" "$alg" "$ident"', 'common "$user" "${t/git-data/web-1}" "$alg" "$ident"')],
+    "e-updatehostkeys": [F("UpdateHostKeys no", "UpdateHostKeys yes", 2)],
+    "e-gd-key-ci": [F('[[ "$t" == git-data ]] && ident="${gd_key:-none}"', ":")],
+    "e-gd-no-proxyjump": [F("  Port 22\\n  ProxyJump jump\\n", "  Port 22\\n")],
+    "e-gd-alg": [F("|ssh-ed25519|@git-data-pin|", "|rsa-sha2-512|@git-data-pin|")],
+    "e-copy-pin-path": [S("wipe_bridge", "git-data-pin: ${{ runner.temp }}/git-data.pin", "git-data-pin: ${{ runner.temp }}/git-data-wipe.pin")],
+    "e-copy-key-dropped": [S("wipe_bridge", "\n          git-data-key: ${{ runner.temp }}/gd-root-key", "")],
+    "e-copy-server-ip": [S("wipe_bridge", "server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}", "server-ip: ''")],
+    "e-copy-keyfetch-path": [S("wipe_key_fetch", 'keyfile="$RUNNER_TEMP/gd-root-key"', 'keyfile="$RUNNER_TEMP/gd-root-key.wipe"')],
+    "e-access-bridge-first": [{"op": "swap", "a": "wipe_key_fetch", "b": "wipe_bridge"}],
+    "e-access-step-env": [S("wipe_post_detach_read", "          WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}\n", "          WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}\n          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config\n")],
+    "e-teardown-keyfile-dropped": [S("wipe_teardown", ' CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}"', "")],
+    "e-teardown-rootkey-kept": [S("wipe_teardown", 'for f in "$RUNNER_TEMP/gd-root-key" ', "for f in ")],
+    "e-teardown-can-fail": [S("wipe_teardown", "bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh || true", "bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh")],
+    "e-bridge-cfg-renamed": [F('CFG="$RUNNER_TEMP/jump-ssh-config"', 'CFG="$RUNNER_TEMP/bridge-ssh-config"')],
     "e-sha-dropped": [S("wipe_doppler_install", '          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -\n', "")],
     "e-keyval-dropped": [S("wipe_key_fetch", '            [[ "$pub" == ssh-* ]] || reason=not_openssh_key\n', "            :\n")],
     "e-xtrace-identity": [S("wipe_identity", '          case "$-" in *x*) echo "::error::xtrace refused on a credential-bearing step (#7797)"; exit 78;; esac\n', "")],
@@ -1954,7 +2079,7 @@ declare -A WANT=(
   [g1-1-env-u]=2 [g1-2-cred-on-envi]=2 [g1-3-second-bare-step]=4 [g1-4a-remote-uses-before-loader]=1 [g1-4b-remote-uses-after-loader]=1
   [g1-4c-install-version]=2 [g1-4d-install-sha]=2 [g1-5a-printenv]=1 [g1-5b-export-p]=1 [g1-5c-declare-x]=1 [g1-5d-bare-env]=1
   [g1-5e-bare-set]=1 [g1-5f-compgen-e]=1 [g1-6-first-statement]=1 [g1-7a-post-hook]=1 [g1-7b-using-node]=2 [g1-8-empty-list]=2
-  [g1-9-legacy-input]=2 [g1-10-mask-blob]=2 [g1-11-variant-reordered-lc-all]=2 [g2-2-host-after-detach]=118 [g2-2b-host-read-after-detach]=75 [g2-3-second-read]=14
+  [g1-9-legacy-input]=2 [g1-10-mask-blob]=2 [g1-10b-narrow-mask-blob]=2 [g1-11-variant-reordered-lc-all]=2 [g2-2-host-after-detach]=118 [g2-2b-host-read-after-detach]=74 [g2-3-second-read]=14
   [g2-5a-gate-record-check-removed]=1 [g2-5c-dgate-record-check-removed]=1 [g2-8-finish-no-record]=2 [g2h-5b-helper-w7-site]=1
   [g2h-5d-helper-w10b-site]=1 [g2h-6-no-w10b-restamp]=1 [g2h-6b-w10b-from-w7]=2 [g3-1b-marker-before-checks]=4 [g3-1c-dmarker-before-checks]=4
   [g3-1d-marker-after-call-swap]=34 [g3-2-merge-gate-into-detach]=15 [g3-3-chain-reordered]=2 [g3-4-finish-not-in-list]=2
@@ -1962,7 +2087,9 @@ declare -A WANT=(
   [g4-1-cutover-if-operand]=2 [g4-2-fourth-mode]=2 [g4-3-volume-id-in-flip]=2 [g4-4-attempt-in-one-mode]=2 [g4-5-runname-trailing-id]=2
   [g4h-a-volume-id-input-deleted]=5 [g6-1-flag-mode-mapping]=2 [g7-1-precheck-removed]=93 [g8-2a-forbidden-summary]=2
   [g8-2b-forbidden-notify-word]=2 [g8-names-echo]=1 [g8-3-helper-new-word]=1 [n-1a-detach-gate-name-differs]=2 [n-1b-delete-gate-name-differs]=2 [n-2-chain-with-identity]=2 [g3-9a-wipe-unknown-not-in-family]=2 [g3-9b-lost-runner-setter-removed]=3 [g3-9c-wipe-unknown-not-in-whitelist]=2
-  [c-step-env-bash-env]=2 [c-step-shell]=1 [c-step-workdir]=1 [d-echo-tok]=1 [e-shkc-lax]=4 [e-forward-agent]=4 [e-hostkeyalias]=2 [e-updatehostkeys]=4
+  [c-step-env-bash-env]=2 [c-step-shell]=1 [c-step-workdir]=1 [d-echo-tok]=1 [e-shkc-lax]=4 [e-forward-agent]=4 [e-hostkeyalias]=2 [e-updatehostkeys]=4 [e-gd-key-ci]=2 [e-gd-no-proxyjump]=2 [e-gd-alg]=2
+  [e-copy-pin-path]=2 [e-copy-key-dropped]=1 [e-copy-server-ip]=2 [e-copy-keyfetch-path]=2 [e-access-bridge-first]=+ [e-access-step-env]=1
+  [e-teardown-keyfile-dropped]=2 [e-teardown-rootkey-kept]=2 [e-teardown-can-fail]=2 [e-bridge-cfg-renamed]=2
   [e-sha-dropped]=1 [e-keyval-dropped]=2 [e-xtrace-identity]=1 [b-w10-no-web-host-ssh]=2 [g-w7-raw-id]=2 [g-w10-raw-id]=2
   [a1-origin-exit5]=1 [a1-origin-rc0]=2 [a1-origin-wrong-run]=2 [a1-origin-no-jobs]=2 [a1-origin-no-workflowname]=2 [a1-origin-delete-gate-open]=2
   [a2-precheck-exit5]=1 [a2-wipemode-check]=2 [a2-runs-fallback-open]=2 [a2-limit-10]=2 [a2-no-event-field]=2
@@ -2090,6 +2217,7 @@ cmut g1-7b-using-node bridge "G1-actions-composite:"
 cmut g1-8-empty-list wf "G1-floor:"
 cmut g1-9-legacy-input wf "G1-loader-once:"
 cmut g1-10-mask-blob loader "G1-loader-mask:"
+cmut g1-10b-narrow-mask-blob loader "G1-loader-mask:"
 # Guard 2 (static halves; the executed halves are in section F)
 cmut g2-5a-gate-record-check-removed wf "G2-record-check-sites:"
 cmut g2-5c-dgate-record-check-removed wf "G2-record-check-sites:" "G2-delete-gate-order:"
@@ -2135,10 +2263,16 @@ cmut c-step-env-bash-env wf "G1-step-env-names:"
 cmut c-step-shell wf "G1-step-keys:"
 cmut c-step-workdir wf "G1-step-keys:"
 cmut d-echo-tok wf "G8-no-names:"
-cmut e-shkc-lax wf "WS-copy-parity:"
-cmut e-forward-agent wf "WS-copy-parity:"
-cmut e-hostkeyalias wf "WS-copy-parity:"
-cmut e-updatehostkeys wf "WS-copy-parity:"
+cmut e-copy-pin-path wf "WS-copy-parity:" "WS-access-path:"
+cmut e-copy-key-dropped wf "WS-copy-parity:" "WS-access-path:"
+cmut e-copy-server-ip wf "WS-copy-parity:"
+cmut e-copy-keyfetch-path wf "WS-copy-parity:" "WS-access-path:"
+cmut e-access-bridge-first wf "WS-order:" "WS-access-path:"
+cmut e-access-step-env wf "WS-access-path:"
+cmut e-teardown-keyfile-dropped wf "W13-teardown-contract:"
+cmut e-teardown-rootkey-kept wf "W13-teardown-contract:"
+cmut e-teardown-can-fail wf "G1-exec-first:" "W13-teardown-contract:"
+cmut e-bridge-cfg-renamed bridge "SIM-bridge-stub-parity:"
 cmut e-sha-dropped wf "G1-install-verifies:"
 cmut t-install-maxtime-dropped wf "G1-timeout-install:"
 cmut t-install-connect-dropped wf "G1-timeout-install:"
@@ -2247,12 +2381,18 @@ for _m in g3-5-mode-before-refusal g4-4-attempt-in-one-mode; do
 done
 # the cutover confirm step: volume_id and origin_run refused for EVERY mode it serves
 NCASES=(); W_OK=(); W_REF=()
-for _pair in proof:CUTOVER-GIT-DATA flip:FLIP-GIT-DATA rollback:ROLLBACK-GIT-DATA unfreeze:UNFREEZE-GIT-DATA redeploy:REDEPLOY-GIT-DATA; do
+for _pair in proof:CUTOVER-GIT-DATA flip:FLIP-GIT-DATA rollback:ROLLBACK-GIT-DATA unfreeze:UNFREEZE-GIT-DATA redeploy:REDEPLOY-GIT-DATA refs_assert:REFS-ASSERT-GIT-DATA; do
   _mo="${_pair%%:*}"; _tk="${_pair#*:}"
   okc "ok-$_mo" "$_mo" "$_tk" "" "" "" 1
   refc "r-vol-$_mo" "$_mo" "$_tk" 42 "" "" 1
   refc "r-origin-$_mo" "$_mo" "$_tk" "" 42 "" 1
 done
+# refs_assert (#11431): its own token is the only accepted one, every other mode's token is refused for it, and lineage is refused with it
+for _tk in CUTOVER-GIT-DATA FLIP-GIT-DATA ROLLBACK-GIT-DATA UNFREEZE-GIT-DATA REDEPLOY-GIT-DATA WIPE-CHECK-GIT-DATA refs_assert REFS-ASSERT-GIT-DATA-X ""; do
+  refc "r-tok-refs-${_tk:-empty}" refs_assert "$_tk" "" "" "" 1
+done
+refc r-lineage-refs refs_assert REFS-ASSERT-GIT-DATA "" "" cutover-1 1
+refc r-tok-refs-as-proof proof REFS-ASSERT-GIT-DATA "" "" "" 1
 CC_N=${#NCASES[@]}
 cc_run() { # <name> <workflow>
   local name="$1" wfp="$2" id bad=0 line rc gho
@@ -2271,7 +2411,7 @@ cc_run() { # <name> <workflow>
   echo "$bad"
 }
 _b="$(cc_run cc-pristine "$WF")"
-[ "$_b" = 0 ] && pass "G4: the cutover confirm step, executed for all 5 modes, accepts the plain dispatch and refuses volume_id and origin_run ($CC_N cases)" || fail "G4: the cutover confirm table misbehaved" "$_b"
+[ "$_b" = 0 ] && pass "G4: the cutover confirm step, executed for all 6 modes, accepts the plain dispatch and refuses volume_id and origin_run ($CC_N cases)" || fail "G4: the cutover confirm table misbehaved" "$_b"
 mutate g4-3-volume-id-in-flip "$WF" && { _b="$(cc_run cc-m-g4-3 "$MUT_FILE")"
   if [ "$_b" != 0 ] && [ "$_b" != CRASH ]; then pass "M-g4-3: with volume_id accepted in mode=flip the executed cutover-confirm table goes RED"; else fail "M-g4-3: executed table stayed GREEN" "$_b"; fi; }
 CASES_RUN=$((W1_CASES_N + CC_N))
@@ -2677,11 +2817,28 @@ flow_ok() { # a wipe run that completed exactly like the golden one
   simok "$1" && [ "$(R "$1" .job_result)" = success ] && [ "$(R "$1" .outputs.phase)" = deleted ] && [ "$(stepseq "$1")" = "$GOLD_SEQ" ] \
     && [ "$(nev "$1" 'curl POST .*/actions/detach')" = 1 ] && [ "$(nev "$1" 'curl DELETE')" = 1 ] && [ "$(nev "$1" 'UNEXPECTED|REMOTE_USES')" = 0 ]
 }
-WIPE_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_identity wipe_boot_read wipe_bridge wipe_key_fetch wipe_ssh_config wipe_host_assert wipe_flag_reread wipe_loader wipe_detach_gate wipe_detach wipe_post_detach_read wipe_reread wipe_delete_gate wipe_delete wipe_readback wipe_teardown"
+WIPE_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_identity wipe_boot_read wipe_key_fetch wipe_bridge wipe_host_assert wipe_flag_reread wipe_loader wipe_detach_gate wipe_detach wipe_post_detach_read wipe_reread wipe_delete_gate wipe_delete wipe_readback wipe_teardown"
 if flow_ok gold-wipe && [ "$(ranset gold-wipe)" = "$WIPE_RAN" ]; then pass "G2-gold: a full mode=wipe run completes (phase=deleted), runs exactly the pinned steps, sends ONE detach POST and ONE DELETE, and meets no unexpected call"
 else fail "G2-gold: the golden mode=wipe run did not complete as required" "$(R gold-wipe '[.steps[]|select(.outcome=="failure")|.key]|join(",")') job=$(R gold-wipe .job_result) phase=$(R gold-wipe .outputs.phase)"; fi
-_want="wipe_flag_precheck wipe_identity wipe_boot_read wipe_bridge wipe_host_assert wipe_flag_reread wipe_loader wipe_detach wipe_post_detach_read wipe_reread wipe_delete wipe_readback wipe_teardown "
-[ "$(callseq gold-wipe)" = "$_want" ] && pass "G2-calls: the stub log shows the calls in the order flag precheck < identity < boot read < bridge < host assert < flag re-read < loader < detach < post-detach read < re-read < delete < read-back < teardown" || fail "G2-calls: call order" "$(callseq gold-wipe)"
+# The teardown makes no stub call any more (J-a, #12867: bash mode installs no NAT rule, so the bridge's teardown.sh runs no sudo
+# iptables delete); its place last is held by GOLD_SEQ (flow_ok) and what it does by W13-teardown-exec below.
+_want="wipe_flag_precheck wipe_identity wipe_boot_read wipe_bridge wipe_host_assert wipe_flag_reread wipe_loader wipe_detach wipe_post_detach_read wipe_reread wipe_delete wipe_readback "
+[ "$(callseq gold-wipe)" = "$_want" ] && pass "G2-calls: the stub log shows the calls in the order flag precheck < identity < boot read < bridge < host assert < flag re-read < loader < detach < post-detach read < re-read < delete < read-back (the teardown makes no stub call)" || fail "G2-calls: call order" "$(callseq gold-wipe)"
+# W13 executed (J-a, #12867): the teardown hands the bridge's REAL teardown.sh the config and keyfile the bridge stub recorded, then
+# shreds the job's scratch; after a green run none of the key material or scratch is left, while a run killed before the teardown
+# still holds it (the row is not vacuous).
+_trt="$T/sim/gold-wipe/rt"; _tleft=""
+for _f in ci-key jump-ssh-config jump-ssh-config.known_hosts gd-root-key git-data.pin git-data-wipe-record wipe-boot.rows wipe-boot.err wipe-w10.out; do
+  [ -e "$_trt/$_f" ] && _tleft+=" $_f"
+done
+_tenv="$(awk -F'\t' '$2 == "wipe_teardown" { print $3 }' "$T/sim/gold-wipe/world/envargv.log")"
+_tkept=""; for _f in ci-key jump-ssh-config gd-root-key git-data.pin; do [ -e "$T/sim/kill-detach/rt/$_f" ] || _tkept+=" $_f"; done
+if simok gold-wipe && [ -z "$_tleft" ] && [ -z "$_tkept" ] && [ "$(R gold-wipe '[.steps[]|select(.key=="wipe_teardown")|.outcome]|join("")')" = success ] \
+   && [ "$(grep -c . <<<"$_tenv")" = 2 ] \
+   && grep -qxE "ENVARGV -i PATH=[^ ]+ HOME=[^ ]+ BRIDGE_NAT_RULES= JUMP_FORWARD_PID= CLOUDFLARED_PID= CI_SSH_KEYFILE=${_trt}/ci-key BRIDGE_SSH_CONFIG=${_trt}/jump-ssh-config bash \\.github/actions/cf-tunnel-ssh-bridge/teardown\\.sh" <<<"$_tenv" \
+   && grep -qE "^ENVARGV -i PATH=[^ ]+ HOME=[^ ]+ RUNNER_TEMP=${_trt} bash -c " <<<"$_tenv"; then
+  pass "W13-teardown-exec: the golden run's teardown (green) runs exactly two env -i commands, the bridge's REAL teardown.sh with the recorded keyfile and config and then the scratch shred, and leaves no CI key, generated config or known_hosts, root key, pin, wipe record or boot/W10 read behind (a run killed before the teardown still holds them)"
+else fail "W13-teardown-exec: the executed teardown left key material or scratch, or ran other than the two env -i commands" "left=[$_tleft] killed-run-missing=[$_tkept] env=[$(tr '\n' '|' <<<"$_tenv" | cut -c1-300)]"; fi
 _bad=""
 for ((_i = 0; _i + 1 < ${#CHAIN[@]}; _i++)); do
   _x="$(evseq gold-wipe "^${CHAIN[$_i]}\$" 'STEP start')"; _y="$(evseq gold-wipe "^${CHAIN[$((_i + 1))]}\$" 'STEP start')"
@@ -2759,7 +2916,7 @@ if ! flow_ok m-g2h-6 && [ "$(failed_step m-g2h-6)" = wipe_delete_gate ]; then pa
 if flow_ok m-g2h-6b; then fail "M-g2-6b: bounding W11a from the W7 epoch stayed GREEN"; else pass "M-g2-6b: bounding W11a from the W7 epoch refuses a run whose W10b record is fresh (RED)"; fi
 # 8: wipe_finish
 finish_ok() { simok "$1" && [ "$(R "$1" .job_result)" = success ] && [ "$(R "$1" .outputs.phase)" = deleted ] && [ "$(nev "$1" 'curl POST')" = 0 ] && [ "$(nev "$1" 'curl DELETE')" = 1 ] && [ "$(nev "$1" 'UNEXPECTED|REMOTE_USES')" = 0 ]; }
-FIN_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_origin_check wipe_identity wipe_bridge wipe_key_fetch wipe_ssh_config wipe_host_assert wipe_flag_reread wipe_loader wipe_post_detach_read wipe_reread wipe_delete_gate wipe_delete wipe_readback wipe_teardown"
+FIN_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_origin_check wipe_identity wipe_key_fetch wipe_bridge wipe_host_assert wipe_flag_reread wipe_loader wipe_post_detach_read wipe_reread wipe_delete_gate wipe_delete wipe_readback wipe_teardown"
 if finish_ok gold-finish && [ "$(ranset gold-finish)" = "$FIN_RAN" ] && [ "$(nev gold-finish 'host phase=finish ok')" = 2 ]; then pass "G2-finish: a wipe_finish run on a detached volume makes ZERO detach POSTs, runs the finish front, the loader, the post-detach read, the re-read, one DELETE and the read-back, and ends phase=deleted"
 else fail "G2-finish: golden wipe_finish" "$(R gold-finish '[.steps[]|select(.outcome=="failure")|.key]|join(",")') phase=$(R gold-finish .outputs.phase) ran=$(ranset gold-finish)"; fi
 _fo="$(callseq gold-finish)"
@@ -2771,7 +2928,7 @@ if simok gold-finish-absent && [ "$(R gold-finish-absent .job_result)" = success
 else fail "G2-finish-absent" "job=$(R gold-finish-absent .job_result) phase=$(R gold-finish-absent .outputs.phase) ran=$(ranset gold-finish-absent)"; fi
 if ! finish_ok m-g2-8 && [ "$(R m-g2-8 .job_result)" = failure ]; then pass "M-g2-8: a wipe_finish front that skips writing its own verdict record fails before any delete (RED)"; else fail "M-g2-8: finish without a record stayed GREEN"; fi
 # wipe_check
-CHK_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_identity wipe_boot_read wipe_bridge wipe_key_fetch wipe_ssh_config wipe_host_assert wipe_teardown"
+CHK_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_identity wipe_boot_read wipe_key_fetch wipe_bridge wipe_host_assert wipe_teardown"
 if simok gold-check && [ "$(R gold-check .job_result)" = success ] && [ "$(ranset gold-check)" = "$CHK_RAN" ] && [ "$(nev gold-check 'loader inputs')" = 0 ] && [ "$(nev gold-check 'curl (POST|DELETE)')" = 0 ] && ! grep -qE ' RW ' "$(EVL gold-check)" \
    && [ "$(R gold-check .outputs.phase)" = "" ]; then pass "G2-check: wipe_check makes no loader, detach or delete call (no write token class at all) and ends green with no phase"
 else fail "G2-check" "job=$(R gold-check .job_result) ran=$(ranset gold-check)"; fi
@@ -2873,27 +3030,30 @@ if simok gold-wipe && grep -qF '### git-data wipe evidence, pre-state' "$T/sim/g
 else fail "N-evidence" "$(grep -c 'evidence' "$T/sim/gold-wipe/summary.md" 2>/dev/null) evidence headings"; fi
 if simok m-evidence && ! grep -qF '### git-data wipe evidence, run record' "$T/sim/m-evidence/summary.md"; then pass "M-evidence-run-record-dropped: without the W12 run-record echo the golden summary lacks the block (the N-evidence row goes RED)"
 else fail "M-evidence-run-record-dropped: the run record is still printed with its echo removed"; fi
-# snapshot_clear's pin hand-off is a writer/reader pair across two files: the precheck writes it, the ssh_config body refuses without it
-if grep -qF 'PIN_OUT="${RUNNER_TEMP:-}/git-data.pin"' "$PRECHECK" && python3 -I - "$WF" <<'PYEOF'
+# snapshot_clear's pin hand-off is a writer/reader pair across three files: the precheck writes it, the wipe bridge step hands it to
+# the bridge as git-data-pin, and the bridge's generate body passes it to the generator (which refuses without it: SCW-no-pin)
+if grep -qF 'PIN_OUT="${RUNNER_TEMP:-}/git-data.pin"' "$PRECHECK" && python3 -I - "$WF" "$BRIDGE" <<'PYEOF'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 steps = d['jobs']['wipe']['steps']
 by = {s.get('id'): s for s in steps}
-run = by['wipe_ssh_config']['run']
+bw = by['wipe_bridge'].get('with') or {}
 env = by['wipe_flag_precheck']['env']
-ok = 'gd_pin="$RUNNER_TEMP/git-data.pin"' in run and 'git_data_host_key_unavailable reason=absent' in run
+gen = [s for s in yaml.safe_load(open(sys.argv[2]))['runs']['steps'] if s.get('name') == 'Generate the jump ssh_config']
+ok = bw.get('git-data-pin') == '${{ runner.temp }}/git-data.pin' and len(gen) == 1
+ok = ok and (gen[0].get('env') or {}).get('GIT_DATA_PIN_INPUT') == '${{ inputs.git-data-pin }}' and 'args+=(--git-data-pin "$GIT_DATA_PIN_INPUT")' in gen[0].get('run', '')
 ok = ok and 'pin_only' in env['FLAG_MODE'] and 'if' not in by['wipe_flag_precheck']
 ids = [s.get('id') for s in steps]
-ok = ok and ids.index('wipe_flag_precheck') < ids.index('wipe_ssh_config')
+ok = ok and ids.index('wipe_flag_precheck') < ids.index('wipe_bridge')
 sys.exit(0 if ok else 1)
 PYEOF
-then pass "N-clear-pin-handoff: the precheck WRITES \$RUNNER_TEMP/git-data.pin, the ssh_config body READS and refuses without it, the precheck step has no if: (so snapshot_clear gets it), is mapped to pin_only for that mode, and runs before ssh_config"
+then pass "N-clear-pin-handoff: the precheck WRITES \$RUNNER_TEMP/git-data.pin, the wipe bridge step hands that path to the bridge as git-data-pin and the bridge's generate body passes it to the generator as --git-data-pin; the precheck step has no if: (so snapshot_clear gets it), is mapped to pin_only for that mode, and runs before the bridge"
 else fail "N-clear-pin-handoff: the pin writer and the pin reader are not paired for snapshot_clear"; fi
-CLEAR_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_identity wipe_bridge wipe_key_fetch wipe_ssh_config wipe_snapshot_clear wipe_teardown"
+CLEAR_RAN="wipe_confirm checkout wipe_doppler_install wipe_flag_precheck wipe_identity wipe_key_fetch wipe_bridge wipe_snapshot_clear wipe_teardown"
 if simok gold-clear && [ "$(R gold-clear .job_result)" = success ] && [ "$(ranset gold-clear)" = "$CLEAR_RAN" ] && [ "$(nev gold-clear 'loader inputs')" = 0 ] && [ "$(nev gold-clear 'curl (POST|DELETE)')" = 0 ] \
    && ! grep -qE ' RW ' "$(EVL gold-clear)" && [ "$(R gold-clear .outputs.phase)" = "" ] && [ "$(nev gold-clear 'host phase=clear ok')" = 1 ] && [ "$(nev gold-clear 'precheck mode=pin_only')" = 1 ] && [ "$(nev gold-clear 'precheck mode')" = 1 ] \
    && grep -qF 'This run removed only a transient local snapshot, or found none.' "$T/sim/gold-clear/summary.md"; then
-  pass "N-clear-gold: snapshot_clear runs the identity read, the bridge and the ONE clear step and nothing else: the precheck runs ONLY in pin_only mode (it writes the host-key pin the ssh_config step requires and evaluates no predicate), no boot read, no host assertion, no loader (no Tier-B token), no provider write; it ends green with no phase and prints that it removed only a transient snapshot"
+  pass "N-clear-gold: snapshot_clear runs the identity read, the bridge and the ONE clear step and nothing else: the precheck runs ONLY in pin_only mode (it writes the host-key pin the bridge's git-data-pin input requires and evaluates no predicate), no boot read, no host assertion, no loader (no Tier-B token), no provider write; it ends green with no phase and prints that it removed only a transient snapshot"
 else fail "N-clear-gold" "job=$(R gold-clear .job_result) ran=$(ranset gold-clear) failed=$(failed_step gold-clear)"; fi
 neg_row "N-clear-notours: a leftover the host verb does not recognise as ours refuses at the clear step (wipe_snapshot_not_ours); nothing at the provider changed" neg-clear-notours wipe_snapshot_clear 'verdict=wipe_snapshot_not_ours'
 if simok neg-clear-notours && grep -qF 'SNAPSHOT_CLEAR_FAILED' < <(snot neg-clear-notours) && ! grep -qiE 'unfreeze|WIPE_STATE_UNKNOWN|VOLUME_DETACHED' < <(snot neg-clear-notours); then
@@ -2999,7 +3159,7 @@ for _m in m-g-w7 m-g-w10; do
 done
 if simok m-w10-rc && [ "$(R m-w10-rc .outputs.refusal)" = store_not_serving ] && grep -qE 'STORE_NOT_SERVING' <<<"$(snot m-w10-rc)"; then pass "M-w10-rc: publishing the refusal for any non-zero exit pages DO-NOT-FINISH for an access-gate failure (the N-w10-rc3 row goes RED)"; else fail "M-w10-rc: the any-exit mutant did not change the published refusal" "refusal=$(R m-w10-rc .outputs.refusal)"; fi
 
-echo "-- I. the wipe job's copied ssh_config and the workflow-to-script contract, EXECUTED over the real step bodies --"
+echo "-- I. the bridge's generated ssh_config (J-a, #12867) and the workflow-to-script contract, EXECUTED over the real step bodies --"
 mkdir -p "$T/dump" "$T/exec"
 dump_step() { # <name> <workflow> <job> <step> <ctx-json>: the step's real run: text to $T/dump/<name>.sh, its env: to .env.json
   jmk "$T/dump/$1.json" wf="$2" job="$3" step="$4" ctx="json:$5" out="$T/dump/$1"
@@ -3007,55 +3167,102 @@ dump_step() { # <name> <workflow> <job> <step> <ctx-json>: the step's real run: 
 }
 ssh-keygen -q -t ed25519 -N '' -C gdw-pin-fixture -f "$T/gdw-pin-key" || { printf 'FAIL SETUP: ssh-keygen gd pin\n' >&2; exit 1; }
 GDW_PIN="$(cut -d' ' -f1,2 "$T/gdw-pin-key.pub")"
+# Both jobs reach git-data as `$GIT_DATA_SSH <GIT_DATA_HOST>` and web-1 as `$WEB_HOST_SSH <web-1's private address>`, through the
+# ONE config the bridge's "Generate the jump ssh_config" step writes with write-ssh-config.sh. The addresses are read from their
+# defining sources (the host verb's GIT_DATA_HOST default, the generator's target table), never typed here.
+GEN="$ROOT/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+# shellcheck disable=SC2016  # the sed pattern matches the literal ${GIT_DATA_HOST:-...} text of the host verb
+GD_IP="$(sed -n 's/^GIT_DATA_HOST="\${GIT_DATA_HOST:-\([0-9.]*\)}"$/\1/p' "$HOST_VERB")"
+W1_IP="$(bash "$GEN" --print-web-targets | awk -v t=web-1 '$1 == t { print $2 }')"
+JUMP_PORT="$(bash "$GEN" --print-jump-port)"
+if ! [[ "$GD_IP" =~ ^[0-9.]+$ && "$W1_IP" =~ ^[0-9.]+$ && "$JUMP_PORT" =~ ^[0-9]+$ ]]; then
+  printf 'FAIL SETUP: could not derive git-data [%s], web-1 [%s] or the jump port [%s]\n' "$GD_IP" "$W1_IP" "$JUMP_PORT" >&2; exit 1
+fi
+_gtab="$(grep -cE "^  \"git-data\|${GD_IP//./\\.}\|" "$GEN" || true)"
+[ "$_gtab" = 1 ] && pass "SCW-gd-address: the host verb's git-data address ($GD_IP, the GIT_DATA_HOST default every \$GIT_DATA_SSH dial uses) is the generator's git-data target row, so the dial resolves to that block" \
+  || fail "SCW-gd-address: GIT_DATA_HOST=$GD_IP is not the generator's git-data row" "matches=$_gtab"
+# the bridge's REAL generate body, extracted by step name; its env: mapping must be the one the sandbox below supplies
+if ! python3 -I - "$BRIDGE" "$T/dump/gen-body.sh" <<'PYEOF'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+st = [s for s in (d.get("runs") or {}).get("steps") or [] if s.get("name") == "Generate the jump ssh_config"]
+if len(st) != 1 or st[0].get("env") != {"HOLDER": "${{ steps.resolve.outputs.holder }}", "GIT_DATA_KEY_INPUT": "${{ inputs.git-data-key }}",
+                                         "GIT_DATA_PIN_INPUT": "${{ inputs.git-data-pin }}", "ACTION_PATH": "${{ github.action_path }}"}:
+    sys.exit(1)
+open(sys.argv[2], "w").write(st[0]["run"])
+PYEOF
+then printf 'FAIL SETUP: the bridge has no "Generate the jump ssh_config" step with the env: mapping the sandbox supplies\n' >&2; exit 1; fi
 cat > "$T/scw.py" <<'UEOF'
-import sys, re, subprocess
-cfg, kh = sys.argv[1], sys.argv[2]
-try: lines = open(cfg).read().splitlines()
-except Exception as e: print("unreadable"); sys.exit()
-blocks = {}; cur = None; problems = []
-for l in lines:
-    t = l.strip()
-    if not t: continue
-    kw = t.split(None, 1)[0].lower()
-    if kw in ("host", "match"):
-        cur = t; blocks[cur] = []; continue
-    if cur is None: problems.append("option outside a block"); continue
-    blocks[cur].append(t)
-if sorted(blocks) != ["Host 10.0.1.10", "Host 10.0.1.20"]: problems.append("hosts %r" % sorted(blocks))
-want = {"Host 10.0.1.10": "web-1", "Host 10.0.1.20": "git-data"}
-for h, alias in want.items():
-    o = blocks.get(h, [])
-    for need in ("StrictHostKeyChecking yes", "ForwardAgent no", "ClearAllForwardings yes", "UpdateHostKeys no", "HostKeyAlias " + alias, "GlobalKnownHostsFile /dev/null", "UserKnownHostsFile " + kh, "IdentitiesOnly yes", "BatchMode yes"):
-        if need not in o: problems.append("%s lacks %s" % (h, need))
-    for k in ("stricthostkeychecking", "forwardagent", "clearallforwardings", "updatehostkeys", "hostkeyalias"):
-        if sum(1 for x in o if x.lower().split()[0] == k) != 1: problems.append("%s: %s not exactly once" % (h, k))
-if not any(x.startswith("ProxyCommand ssh -F %s -W 10.0.1.20:22 10.0.1.10" % cfg) for x in blocks.get("Host 10.0.1.20", [])): problems.append("no ProxyCommand through web-1")
+import sys, os, stat, subprocess
+cfg, gdkey, cikey, ghenv, rt, gd_ip, w1_ip, jport, pin = sys.argv[1:10]
+problems = []
 try:
-    for host, alias in (("10.0.1.10", "web-1"), ("10.0.1.20", "git-data")):
-        g = subprocess.run(["ssh", "-G", "-F", cfg, host], capture_output=True, text=True, timeout=20).stdout.lower().splitlines()
-        want_g = {"stricthostkeychecking true", "forwardagent no", "clearallforwardings yes", "updatehostkeys false", "hostkeyalias " + alias, "globalknownhostsfile /dev/null"}
-        miss = sorted(w for w in want_g if w not in g)
-        if miss: problems.append("ssh -G %s: %s" % (host, miss))
+    if stat.S_IMODE(os.stat(cfg).st_mode) != 0o600: problems.append("config mode %o" % stat.S_IMODE(os.stat(cfg).st_mode))
+except OSError:
+    print("unreadable"); sys.exit()
+if [l for l in open(ghenv).read().splitlines() if l.startswith("BRIDGE_SSH_CONFIG=")] != ["BRIDGE_SSH_CONFIG=" + cfg]:
+    problems.append("GITHUB_ENV does not record BRIDGE_SSH_CONFIG=" + cfg)
+kh = cfg + ".known_hosts"
+khl = [l.split() for l in open(kh).read().splitlines() if l.strip()] if os.path.exists(kh) else []
+if [l[1:3] for l in khl if l[0] == "git-data"] != [pin.split()[:2]]: problems.append("known_hosts: git-data is not pinned to exactly the precheck's ED25519 key")
+def resolve(host):
+    g = {}
+    for l in subprocess.run(["ssh", "-G", "-F", cfg, host], capture_output=True, text=True, timeout=20).stdout.splitlines():
+        k, _, v = l.partition(" ")
+        g.setdefault(k.lower(), []).append(v)
+    return g
+def need(host, g, k, v):
+    if g.get(k) != [v]: problems.append("ssh -G %s: %s=%r, want %r" % (host, k, g.get(k), v))
+try:
+    g = resolve(gd_ip)
+    for k, v in (("hostname", gd_ip), ("user", "root"), ("hostkeyalias", "git-data"), ("hostkeyalgorithms", "ssh-ed25519"), ("stricthostkeychecking", "true"),
+                 ("identityfile", gdkey), ("identitiesonly", "yes"), ("proxyjump", "jump"), ("batchmode", "yes"), ("forwardagent", "no"),
+                 ("updatehostkeys", "false"), ("clearallforwardings", "yes"), ("globalknownhostsfile", "/dev/null"), ("userknownhostsfile", kh)):
+        need(gd_ip, g, k, v)
+    w = resolve(w1_ip)
+    for k, v in (("hostname", "127.0.0.1"), ("port", jport), ("hostkeyalias", 'web-1'), ("hostkeyalgorithms", "ecdsa-sha2-nistp256"), ("stricthostkeychecking", "true"),
+                 ("identityfile", cikey), ("forwardagent", "no"), ("updatehostkeys", "false"), ("globalknownhostsfile", "/dev/null"), ("userknownhostsfile", kh)):
+        need(w1_ip, w, k, v)
+    if w.get("proxyjump"): problems.append("ssh -G %s: the jump itself carries a ProxyJump %r" % (w1_ip, w.get("proxyjump")))
 except FileNotFoundError:
     problems.append("ssh unavailable")
 print("OK" if not problems else "; ".join(problems))
 UEOF
-scw_check() { # <name> <workflow>: OK, or the problems found in the config the wipe job's real ssh_config body writes
-  local n="$1" wfp="$2" sr="$T/exec/scw-$1"
-  assert_fixture_dir "$sr"; rm -rf "$sr"; mkdir -p "$sr/rt"
-  dump_step "scw-$n" "$wfp" wipe wipe_ssh_config '{}' || { echo "dump failed"; return; }
-  printf 'fixture-root-key\n' > "$sr/rt/gd-root-key"; printf 'fixture-ci-key\n' > "$sr/ci-key"; printf '%s\n' "$GDW_PIN" > "$sr/rt/git-data.pin"
-  if ! env -i PATH=/usr/bin:/bin HOME="$sr" RUNNER_TEMP="$sr/rt" GITHUB_WORKSPACE="$ROOT" CI_SSH_KEYFILE="$sr/ci-key" bash --noprofile --norc -eo pipefail "$T/dump/scw-$n.sh" > "$sr/stdout" 2>&1; then
-    echo "writer failed: $(tr '\n' '|' < "$sr/stdout" | cut -c1-200)"; return
-  fi
-  python3 -I "$T/scw.py" "$sr/rt/gd-ssh-config" "$sr/rt/gd-known-hosts"
+scw_sandbox() { # <name> <generator>: a GITHUB_WORKSPACE-shaped sandbox (the action dir with that generator, the committed web pins)
+  local sr="$T/exec/scw-$1" ab
+  assert_fixture_dir "$sr"; rm -rf "$sr"
+  ab="$sr/ws/.github/actions/cf-tunnel-ssh-bridge"
+  mkdir -p "$ab" "$sr/ws/apps/web-platform/infra" "$sr/rt"
+  cp "$2" "$ab/write-ssh-config.sh"; cp "$ROOT/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" "$ab/write-known-hosts.sh"
+  for _pin in web-1-ssh-host-key.pub web-2-ssh-host-key.pub; do cp "$ROOT/apps/web-platform/infra/$_pin" "$sr/ws/apps/web-platform/infra/$_pin"; done
+  printf 'fixture-root-key\n' > "$sr/rt/gd-root-key"; printf 'fixture-ci-key\n' > "$sr/ci-key"; printf '%s\n' "$GDW_PIN" > "$sr/rt/git-data.pin"; : > "$sr/gh_env"
 }
-_r="$(scw_check pristine "$WF")"
-[ "$_r" = OK ] && pass "SCW: the wipe job's REAL ssh_config body, executed, writes both Host blocks with StrictHostKeyChecking yes, ForwardAgent no, ClearAllForwardings yes, UpdateHostKeys no, HostKeyAlias web-1 / git-data, GlobalKnownHostsFile /dev/null and the web-1 ProxyCommand, and real OpenSSH (ssh -G) resolves them the same way" || fail "SCW: the wipe ssh_config writer" "$_r"
-for _m in e-shkc-lax e-forward-agent e-hostkeyalias e-updatehostkeys; do
-  mutate "$_m" "$WF" && { _r="$(scw_check "m-$_m" "$MUT_FILE")"
-    if [ "$_r" != OK ]; then pass "M-$_m: the executed ssh_config row goes RED ($(cut -c1-70 <<<"$_r"))"; else fail "M-$_m: the executed ssh_config row stayed GREEN"; fi; }
+scw_gen() { # <name> <pin path>: run the bridge's REAL generate body as the bridge runs it (bash mode, holder web-1, the wipe job's inputs)
+  local sr="$T/exec/scw-$1"
+  env -i PATH=/usr/bin:/bin HOME="$sr" RUNNER_TEMP="$sr/rt" GITHUB_ENV="$sr/gh_env" GITHUB_WORKSPACE="$sr/ws" CI_SSH_KEYFILE="$sr/ci-key" HOLDER=web-1 \
+    GIT_DATA_KEY_INPUT="$sr/rt/gd-root-key" GIT_DATA_PIN_INPUT="$2" ACTION_PATH="$sr/ws/.github/actions/cf-tunnel-ssh-bridge" \
+    bash --noprofile --norc -eo pipefail "$T/dump/gen-body.sh" > "$sr/stdout" 2>&1
+}
+scw_check() { # <name> <generator>: OK, or the problems in what `ssh -G` resolves from the config the bridge's real generate body writes
+  local n="$1" sr="$T/exec/scw-$1"
+  scw_sandbox "$n" "$2"
+  if ! scw_gen "$n" "$sr/rt/git-data.pin"; then
+    echo "generator failed: $(tr '\n' '|' < "$sr/stdout" | cut -c1-200)"; return
+  fi
+  python3 -I "$T/scw.py" "$sr/rt/jump-ssh-config" "$sr/rt/gd-root-key" "$sr/ci-key" "$sr/gh_env" "$sr/rt" "$GD_IP" "$W1_IP" "$JUMP_PORT" "$GDW_PIN"
+}
+_r="$(scw_check pristine "$GEN")"
+[ "$_r" = OK ] && pass "SCW: the bridge's REAL \"Generate the jump ssh_config\" body, executed with the wipe job's inputs (the root key and the precheck's pin), writes ONE 0600 config recorded as BRIDGE_SSH_CONFIG, and real OpenSSH (ssh -G) resolves \$GIT_DATA_SSH's git-data address to HostKeyAlias git-data, ssh-ed25519, StrictHostKeyChecking yes, the root key as the ONLY IdentityFile and ProxyJump jump (ForwardAgent no, UpdateHostKeys no, ClearAllForwardings yes, the generated known_hosts pinning the precheck's key, no global file), and web-1's address to the jump listener (127.0.0.1:$JUMP_PORT, HostKeyAlias web-1, the CI key)" || fail "SCW: the bridge's generated ssh_config" "$_r"
+for _m in e-shkc-lax e-forward-agent e-hostkeyalias e-updatehostkeys e-gd-key-ci e-gd-no-proxyjump e-gd-alg; do
+  mutate "$_m" "$GEN" && { _r="$(scw_check "m-$_m" "$MUT_FILE")"
+    if [ "$_r" != OK ]; then pass "M-$_m: the executed generated-config row goes RED ($(cut -c1-70 <<<"$_r"))"; else fail "M-$_m: the executed generated-config row stayed GREEN"; fi; }
 done
+# the pin hand-off, executed: without the precheck's pin the bridge's generate body refuses and leaves no config to dial through
+scw_sandbox nopin "$GEN"
+if ! scw_gen nopin "$T/exec/scw-nopin/rt/absent.pin" && grep -qF '::error title=write-ssh-config::verdict=ssh_config_refused reason=pin_refused' "$T/exec/scw-nopin/stdout" \
+   && [ ! -e "$T/exec/scw-nopin/rt/jump-ssh-config" ]; then
+  pass "SCW-no-pin: the bridge's REAL generate body, given a git-data-pin path the precheck never wrote, refuses (ssh_config_refused reason=pin_refused) and writes no config"
+else fail "SCW-no-pin: the generate body did not refuse a missing git-data pin" "$(tr '\n' '|' < "$T/exec/scw-nopin/stdout" | cut -c1-200)"; fi
 
 # W10 under exactly its exec env -i allow-list, against the REAL git-data-cutover.sh with an ssh PATH shim
 envrow_run() { # <name> <workflow> <shim mode: ok|verdict|accessfail>: prints "rc|refusal|ssh-calls|has-unset|last-call"
@@ -3092,9 +3299,10 @@ SHIM
   local -a ev_=()
   mapfile -t ev_ < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' "$T/dump/w10-$n.env.json")
   # the OUTER environment is what the runner gives the step: the step env:, the job env, and what the bridge wrote to GITHUB_ENV
-  # (WEB_HOST_SSH) plus a loaded credential decoy that the env -i must not pass on
+  # (WEB_HOST_SSH and GIT_DATA_SSH, both `ssh -F <the generated config>`: J-a, #12867) plus a loaded credential decoy that the
+  # env -i must not pass on
   env -i PATH="$d/bin:/usr/bin:/bin" HOME="$d" RUNNER_TEMP="$d/rt" GITHUB_WORKSPACE="$d/ws" GITHUB_OUTPUT="$d/out" GITHUB_STEP_SUMMARY="$d/sum" VOLUME_ID=12345 \
-    WEB_HOST_SSH="ssh -F /dev/null -i $d/ci-key -l root" HCLOUD_TOKEN=synthdecoyW10 "${ev_[@]}" \
+    WEB_HOST_SSH="ssh -F $d/rt/jump-ssh-config" GIT_DATA_SSH="ssh -F $d/rt/jump-ssh-config" HCLOUD_TOKEN=synthdecoyW10 "${ev_[@]}" \
     bash --noprofile --norc -e "$T/dump/w10-$n.sh" > "$d/stdout" 2>&1 || rc=$?
   printf '%s|%s|%s|%s|%s' "$rc" "$(sed -n 's/^refusal=//p' "$d/out" | tr '\n' ',')" "$(wc -l < "$d/ssh.log" | tr -d ' ')" "$(grep -c 'web_host_ssh_unset' "$d/stdout" || true)" "$(tail -n 1 "$d/ssh.log")"
 }

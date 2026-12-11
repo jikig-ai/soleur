@@ -41,7 +41,34 @@
 #                       tunnel-routed surface (deploy./ssh./registry.) is dark. Distinct from
 #                       census_unavailable: here Cloudflare answered and said "none".
 #   census_unavailable  unreadable/failed census — soft, NEVER a page (see above)
-set -euo pipefail
+#
+# Version-floor verdicts (classify_conn_versions — eMudhra advisory, 2026-10-20):
+#   versions_ok           every live conn's client_version is >= the floor
+#   below_floor           >=1 live conn below the floor — PAGE-WORTHY (a conn on a
+#                         compromised-trust-store build can be MITM'd mid-management-plane)
+#   version_unreadable    a live conn whose client_version is absent/malformed, or a body the
+#                         floor cannot be evaluated against — soft breadcrumb, NEVER a page
+#                         (mirrors census_unavailable's posture)
+#   version_floor_invalid the floor constant itself does not parse — the detector refuses to
+#                         silently pass on a broken guard
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -euo pipefail
+fi
+
+# The Cloudflare account the `soleur-web-platform` tunnel lives on since ADR-329's tunnel phase ran
+# (#12937; the #12931 migration moved it, PR #12958): the zone-owning Soleur account. It is a literal and not
+# Doppler's CF_ACCOUNT_ID because that value was set on its own schedule during the migration (#12931). The
+# scheduled census step reads it after sourcing this file, and
+# apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh (AC5) asserts it equals the Soleur account
+# literal `readonly CF_VERIFY_ACCOUNT=` in scripts/check-cloudflare-token-drift.sh. Not a secret.
+# shellcheck disable=SC2034  # read by the sourcing workflow step, not here
+CF_TUNNEL_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
+
+# Advisory floor: cloudflared < 2026.10.2 trusts the compromised eMudhra (emSign)
+# intermediates. Comparisons MUST be field-wise numeric — lexical order lies
+# ("2026.9.0" > "2026.10.2" as strings). A malformed constant must fail LOUD
+# (version_floor_invalid), never read as a clean bill.
+CLOUDFLARED_VERSION_FLOOR="2026.10.2"
 
 # classify_connector_census <http_code> <body> -> echoes "<verdict> <count>"
 # count is the connector count for well-formed censuses, or -1 when it is unknown (so a
@@ -84,10 +111,127 @@ classify_connector_census() {
   fi
 }
 
+# classify_conn_versions <body> -> echoes "<verdict> <below_n> <unreadable_n>"
+# A SECOND classifier over the SAME /connections body: the count check proves a connector is
+# live; this proves the live conns are not running a below-advisory-floor cloudflared. The
+# check is PER-CONN, not per-connector — a connector can hold conns at different
+# client_versions (a second member registered after a compliant first).
+#
+# Precedence: a body the floor cannot be evaluated against is version_unreadable (soft, never
+# a page — a token blip must not read as a vulnerable connector); a real below-floor conn is
+# below_floor (page). below_floor outranks version_unreadable when both occur.
+classify_conn_versions() {
+  local body="$1"
+  # Floor must parse as N.N.N — a dropped/corrupted constant must refuse to pass, not quietly
+  # classify everything as compliant.
+  if ! [[ "$CLOUDFLARED_VERSION_FLOOR" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "version_floor_invalid -1 -1"
+    return 0
+  fi
+  # jq array comparison IS the field-wise numeric compare: [2026,9,0] < [2026,10,2] is true
+  # element-wise, where the lexical "2026.9.0" > "2026.10.2" would lie. client_version must be
+  # a 3-field numeric string — anything else (absent, null, non-string, wrong arity) is
+  # unreadable rather than assumed compliant.
+  local counts
+  counts=$(printf '%s' "$body" | jq -r --arg floor "$CLOUDFLARED_VERSION_FLOOR" '
+    def F: ($floor | split(".") | map(tonumber));
+    if (.result | type) != "array" then error("not a census body") else
+      [ .result[].conns[]?
+        | ( .client_version
+            | if (type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              then (if (split(".") | map(tonumber)) < F then "below" else "ok" end)
+              else "unreadable" end )
+      ]
+      | {below: ([.[] | select(. == "below")] | length),
+         unreadable: ([.[] | select(. == "unreadable")] | length)}
+      | "\(.below) \(.unreadable)"
+    end
+  ' 2>/dev/null || echo "-1 -1")
+  local below unread
+  read -r below unread <<<"$counts"
+  if [[ "$below" == "-1" ]]; then
+    # A body that is not a well-formed census cannot be evaluated — soft, never a page.
+    echo "version_unreadable -1 -1"
+  elif (( below > 0 )); then
+    echo "below_floor $below $unread"
+  elif (( unread > 0 )); then
+    echo "version_unreadable 0 $unread"
+  else
+    echo "versions_ok 0 0"
+  fi
+}
+
+# classify_conn_pqc <http_code> <body> -> echoes "<verdict> <pq_connectors> <non_pq_connectors> <unreadable_connectors>"
+# Non-paging classifier (#13770, ADR-343 Wave 1.3): inspects active connectors' `.features`
+# arrays for exact string `"postquantum"` (FeaturePostQuantum, cloudflared TUNNEL_POST_QUANTUM=true).
+# Anti-vacuity: 0 active connectors returns `pq_unreadable 0 0 0` (never `pq_strict`).
+# Precedence: non-200 / success!=true / malformed -> `pq_unreadable -1 -1 -1`;
+#             0 active connectors -> `pq_unreadable 0 0 0`;
+#             non_pq > 0 -> `pq_not_advertised`;
+#             else unread > 0 -> `pq_unreadable`;
+#             else (pq > 0) -> `pq_strict`.
+classify_conn_pqc() {
+  local code="$1" body="$2"
+  if [[ "$code" != "200" ]]; then
+    echo "pq_unreadable -1 -1 -1"
+    return 0
+  fi
+  local counts
+  counts=$(printf '%s' "$body" | jq -r '
+    if (.success // false) != true or (.result | type) != "array" then
+      error("not a valid census body")
+    else
+      [ .result[] | select((.conns | type) == "array" and (.conns | length) > 0) ] as $active
+      | if ($active | length) == 0 then
+          "0 0 0"
+        else
+          [ $active[]
+            | if (.features | type) == "array" then
+                if ([.features[] | select(type == "string" and . == "postquantum")] | length) > 0
+                then "pq"
+                else "miss"
+                end
+              else
+                "unread"
+              end
+          ]
+          | "\(([.[] | select(. == "pq")] | length)) \(([.[] | select(. == "miss")] | length)) \(([.[] | select(. == "unread")] | length))"
+        end
+    end
+  ' 2>/dev/null || echo "-1 -1 -1")
+  local pq miss unread
+  read -r pq miss unread <<<"$counts"
+  if [[ "$pq" == "-1" || ! "$pq" =~ ^[0-9]+$ || ! "$miss" =~ ^[0-9]+$ || ! "$unread" =~ ^[0-9]+$ ]]; then
+    echo "pq_unreadable -1 -1 -1"
+  elif (( pq + miss + unread == 0 )); then
+    echo "pq_unreadable 0 0 0"
+  elif (( miss > 0 )); then
+    echo "pq_not_advertised $pq $miss $unread"
+  elif (( unread > 0 )); then
+    echo "pq_unreadable $pq $miss $unread"
+  else
+    echo "pq_strict $pq 0 0"
+  fi
+}
+
+# describe_conn_versions <body> -> "conn=<8-char> colo=<c> client_version=<v>" per live conn,
+# for the below_floor alert body. Sanitised to the same [A-Za-z0-9._-] alphabet as
+# describe_connectors (it crosses the same GITHUB_OUTPUT heredoc + markdown boundaries).
+describe_conn_versions() {
+  printf '%s' "$1" | jq -r '
+    def clean: tostring | gsub("[^A-Za-z0-9._-]"; "");
+    (.result // [])[]
+    | .conns[]?
+    | "conn=\((.id // "?")[0:8] | clean) colo=\(.colo_name // "?" | clean) client_version=\(.client_version // "ABSENT" | clean)"
+  ' 2>/dev/null || true
+}
+
 # describe_connectors <body> -> "id=<8-char> colos=a,b,c" per connector, for the alert body.
 # Colo geography is how a connector is attributed to a host: origin_ip is null on BOTH entries
-# (verified live), so identity is NOT assertable from this endpoint — ams*/hel* = hel1 = web-1,
-# fra* = fsn1 = web-2. Best-effort: never fails the census.
+# (verified live), so identity is NOT assertable from this endpoint — and cannot be: web-1
+# AND web-2 both sit in hel1 today, so an `ams*`/`hel*` colo names the DC, not the host (the
+# granted connector is web-2 — server.tf web_tunnel_connector). Best-effort: never fails the
+# census.
 #
 # The output is SANITISED to [A-Za-z0-9=,._ -] because it crosses two injection boundaries: a
 # GITHUB_OUTPUT heredoc (a line equal to the delimiter would break out and let the rest of the

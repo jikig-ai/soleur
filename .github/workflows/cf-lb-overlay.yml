@@ -1,0 +1,1428 @@
+# cf-lb-overlay.yml — the epic #11181 F3 staging-convert + GA LB overlay dispatches.
+#
+# WHY A DEDICATED WORKFLOW (CTO ruling 2026-10-30). apply-web-platform-infra.yml is at
+# its byte-budget gate (490,000) and its own input comment prescribes "a DEDICATED
+# workflow for the next per-target group". A dispatch arm there was physically
+# impossible — this file is that dedicated workflow.
+#
+# WHY A SEPARATE TERRAFORM ROOT for the staging arms. `-target` is transitive on
+# dependencies: a staging pool referencing web-1's IP inside the parent root drags
+# hcloud_server.web["web-1"] into every plan closure (rung2-rehearsal doctrine). The
+# lb-staging/ root shares no state with prod, so reaching a prod address is a
+# structural impossibility; teardown is a whole-root destroy that cannot name one.
+#
+# THE SEVEN ARMS (exactly one runs per dispatch — each job's `if:` gates on inputs.arm).
+# The three staging arms are REFUSED by lb_enabled_gate since #12983: the purchase is 2 endpoints and the
+# GA pool uses both. They stay listed so a dispatch fails with that reason instead of an unknown option.
+#   staging-record    create the throwaway lb-staging.soleur.ai proxied A record
+#   staging-overlay   create monitor+pool+LB on lb-staging + continuity probe + verdict
+#   staging-teardown  whole-root destroy of the four staging addresses
+#   ga-overlay        create the GA LB trio on app.soleur.ai (parent root, reviewer env), web-2 drained; also
+#                     the re-dispatch that finishes a partial apply (cf_lb_gate_ga)
+#   ga-monitor-fix    update the GA monitor to http/:80: the rollback of the https probe, after a revert PR
+#   ga-monitor-https  move the GA monitor to https/:443, Host app.soleur.ai, certificate validated (ADR-321 R7, #10479):
+#                     baseline both-origins-healthy gate before the plan, both-origins-healthy gate after the apply.
+#                     ga-monitor-fix stays the rollback lever (the code must be http/:80 again first)
+#   ga-pool-update    update the GA pool/LB (+ web_lb_health policy) — mode=drain pins
+#                     web-2 at weight 0 (an explicit -var); mode=serve grades web-2 at
+#                     weight 1 (the 0→1 flip, or a no-op re-proof against live {1,1}) and
+#                     runs the §(c) gate chain fail-closed BEFORE plan
+#
+# LB GATE (#12931, #12983). Every arm `needs: lb_enabled_gate`, which refuses with ::error:: —
+# before any credential, terraform or Cloudflare call — when cf_load_balancing_enabled
+# defaults to anything but true in apps/web-platform/infra/variables.tf (a revert guard since
+# Load Balancing was bought, cf_lb_gate_lb_enabled), or when the arm is one the purchase does
+# not cover (cf_lb_gate_arm_allowed). Both live in tests/scripts/lib/cf-lb-overlay-gate.sh.
+#
+# Authorization model: per-command operator go-ahead at dispatch (the epic's fresh
+# named authorization), plus per-arm confirm literals (typo-guards, NOT the
+# authorization) and `environment:` gates (infra-privileged = main-only; the GA arm
+# rides the reviewed web-platform-infra-apply environment).
+
+name: CF LB overlay (staging convert + GA)
+# The audit path is in the title of every ga-pool-update serve run: the pre-dispatch audit gate reads run titles
+# to refuse a path named by any earlier run (any conclusion) or by a re-run attempt, and refuses when this run's
+# own title lacks it (#13351). So a serve run spends its path whatever the outcome; a -r<n> copy re-dispatches.
+run-name: "${{ inputs.arm == 'ga-pool-update' && inputs.mode == 'serve' && format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit) || format('CF LB overlay {0}', inputs.arm) }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      arm:
+        description: "staging-record | staging-overlay | staging-teardown | ga-overlay | ga-monitor-fix | ga-monitor-https | ga-pool-update — see each job header and runbook cf-lb-a-record-gaplessness-verify.md"
+        required: true
+        type: choice
+        options:
+          - staging-record
+          - staging-overlay
+          - staging-teardown
+          - ga-overlay
+          - ga-monitor-fix
+          - ga-monitor-https
+          - ga-pool-update
+      confirm:
+        description: "Typo-guard, NOT the authorization: CONVERT-LB-STAGING (record/overlay) | TEARDOWN-LB-STAGING | APPLY-GA-LB-OVERLAY | FIX-GA-LB-MONITOR | MOVE-GA-LB-MONITOR-HTTPS | UPDATE-GA-LB-POOL"
+        required: true
+        type: string
+      mode:
+        description: "ga-pool-update only: drain = web-2 set to weight 0 (explicit); serve = grade and apply web-2 weight 1 behind the pre-dispatch audit gate, the §(c) gate chain and the per-instance soak grader (a refused serve changes no weight and never drains). serve needs predispatch_audit: runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
+        required: false
+        type: choice
+        options:
+          - drain
+          - serve
+      predispatch_audit:
+        description: "Required for mode=serve: knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md, on main, dated today (UTC), never named by an earlier serve run of any conclusion (a refused or failed serve spends it too; re-dispatch with a -r<n> copy). Runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
+        required: false
+        type: string
+      reason:
+        description: "Audit trail for a production write — required."
+        required: true
+        type: string
+
+# Joins the parent's serializer: R2 has no state lock, and the ga-overlay arm mutates
+# web-platform/terraform.tfstate — the SAME group the parent uses, or a ga dispatch
+# could run beside a per-PR apply. The staging arms share it conservatively (same zone,
+# and it also serializes a teardown against an overlay dispatch).
+concurrency:
+  group: terraform-apply-web-platform-host
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.10.5"
+  # Parent-root parity (terraform-target-parity MAIN_ROOT_TF_WORKFLOWS): ga_overlay
+  # plans the main root, so this workflow must feed the same terraform_version var.
+  TF_VAR_terraform_version: "1.10.5"
+  INFRA_DIR: apps/web-platform/infra
+  REHEARSAL_DIR: apps/web-platform/infra/lb-staging
+  PROBE_LOG: /tmp/lb-staging-continuity.log
+
+jobs:
+  # LB GATE (#12931, #12983): runs first on every dispatch; refuses while Load Balancing is gated
+  # off and refuses the staging arms. No secrets, no environment, no terraform: the refusal costs nothing and needs no
+  # approval, and a refused dispatch never reaches an arm's environment gate.
+  lb_enabled_gate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Refuse while Load Balancing is gated off (cf_load_balancing_enabled)
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"
+      - name: Refuse arms the purchase does not cover
+        env:
+          ARM: ${{ inputs.arm }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_arm_allowed "$ARM"
+
+  # Staging arms after #10479 get HTTP 526 on lb-staging.soleur.ai: see "EDGE TLS FOR THIS HOST" in apps/web-platform/infra/lb-staging/main.tf.
+  staging_record:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'staging-record'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20  # worst case ≈17min: ~5min init+plan+apply + 60×(5s curl+10s) settle ≤ ~12min
+    environment: infra-privileged
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+      - name: Typo-guard
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "CONVERT-LB-STAGING" ]]; then
+            echo "::error::confirm must be exactly 'CONVERT-LB-STAGING' for arm=staging-record."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=staging-record, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::AWS_SECRET_ACCESS_KEY missing"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Terraform init (lb-staging root)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: No prod-state reach in the throwaway root (rung2 precedent)
+        # State separation isolates MANAGEMENT, not READS — a terraform_remote_state
+        # data source or a reference to a prod managed address inside this root
+        # would launder prod values into staging plans past the graders. Refuse early.
+        run: |
+          set -euo pipefail
+          if sed 's|#.*$||' "${REHEARSAL_DIR}"/*.tf | grep -nE 'terraform_remote_state|hcloud_server\.web\[|hcloud_volume\.|doppler_secret\.|cloudflare_record\.app|cloudflare_load_balancer\.app' ; then
+            echo "::error::lb-staging root references prod state/managed addresses — the throwaway root must stay read-clean (data.hcloud_server.web_1 is the sanctioned read)."
+            exit 1
+          fi
+      - name: Terraform plan (staging record only)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          set +e
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan -target=cloudflare_record.lb_staging 2>&1 | tf_redact_random_ids
+          rc=$?
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::terraform plan (staging-record) failed (exit $rc). NOTHING applied."
+            exit $rc
+          fi
+          set -e
+      - name: Plan gate
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/staging-record-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_record "$RUNNER_TEMP/staging-record-plan.json" || {
+            terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -20 >&2 || true
+            exit 1
+          }
+      - name: Terraform apply (the graded tfplan)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+      - name: Settle wait (record must serve before the overlay arm runs)
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://lb-staging.soleur.ai/health || true)
+            if [[ "$code" == "200" ]]; then echo "settled after ${i} checks"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::lb-staging.soleur.ai/health did not reach 200 in 10min — inspect the zone/edge state. Re-dispatch is safe: the record gate is idempotent; if the record exists converged, run arm=staging-overlay next."
+          exit 1
+
+  staging_overlay:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'staging-overlay'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: infra-privileged
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+      - name: Typo-guard
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "CONVERT-LB-STAGING" ]]; then
+            echo "::error::confirm must be exactly 'CONVERT-LB-STAGING' for arm=staging-overlay."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=staging-overlay, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::AWS_SECRET_ACCESS_KEY missing"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Terraform init (lb-staging root)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: No prod-state reach in the throwaway root (rung2 precedent)
+        # State separation isolates MANAGEMENT, not READS — a terraform_remote_state
+        # data source or a reference to a prod managed address inside this root
+        # would launder prod values into staging plans past the graders. Refuse early.
+        run: |
+          set -euo pipefail
+          if sed 's|#.*$||' "${REHEARSAL_DIR}"/*.tf | grep -nE 'terraform_remote_state|hcloud_server\.web\[|hcloud_volume\.|doppler_secret\.|cloudflare_record\.app|cloudflare_load_balancer\.app' ; then
+            echo "::error::lb-staging root references prod state/managed addresses — the throwaway root must stay read-clean (data.hcloud_server.web_1 is the sanctioned read)."
+            exit 1
+          fi
+      - name: Start continuity probe (outside-Cloudflare vantage, 200ms tick)
+        # A GHA runner IS outside the CF edge, satisfying the runbook's vantage
+        # requirement (Part 2). The log lands as a run artifact — committed evidence,
+        # no operator laptop.
+        run: |
+          : > "$PROBE_LOG"
+          nohup bash -c 'while true; do
+            printf "%s %s\n" "$(date +%s%3N)" "$(curl -s -o /dev/null -w "%{http_code} %{time_total}" --max-time 2 https://lb-staging.soleur.ai/health || echo CURL_FAIL)"
+            sleep 0.2
+          done' >> "$PROBE_LOG" 2>&1 &
+          echo "PROBE_PID=$!" >> "$GITHUB_ENV"
+          sleep 5
+          { [[ -s "$PROBE_LOG" ]] && grep -q . "$PROBE_LOG"; } || { echo "::error::continuity probe produced no output"; exit 1; }
+      - name: Terraform plan (full staging overlay — monitor + pool + LB)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          set +e
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan 2>&1 | tf_redact_random_ids
+          rc=$?
+          if [[ $rc -ne 0 ]]; then
+            [[ -n "${PROBE_PID:-}" ]] && kill "$PROBE_PID" 2>/dev/null || true
+            echo "::error::terraform plan (staging-overlay) failed (exit $rc). NOTHING applied."
+            exit $rc
+          fi
+          set -e
+      - name: Plan gate (allow-set + throwaway-hostname pin)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/staging-overlay-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          if ! cf_lb_gate_overlay "$RUNNER_TEMP/staging-overlay-plan.json"; then
+            [[ -n "${PROBE_PID:-}" ]] && kill "$PROBE_PID" 2>/dev/null || true
+            terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -20 >&2 || true
+            exit 1
+          fi
+      - name: Terraform apply (the graded tfplan)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+      - name: Hold probe through one monitor interval, then grade
+        run: |
+          set -euo pipefail
+          sleep 75  # apply settle + one 60s monitor interval
+          [[ -n "${PROBE_PID:-}" ]] && kill "$PROBE_PID" 2>/dev/null || true
+          sleep 1
+          total=$(wc -l < "$PROBE_LOG")
+          bad=$(grep -cvE ' 200 ' "$PROBE_LOG" || true)
+          {
+            echo "### Part-2 staging convert — continuity verdict"
+            echo ""
+            echo "- Samples: ${total} (target 200ms tick; per-sample curl duration in the log)"
+            echo "- Non-200/CURL_FAIL ticks: ${bad}"
+            if [[ "$bad" == "0" && "$total" -ge 200 ]]; then
+              echo "- **Verdict: GO** — no non-200 responses observed across ${total} samples spanning the apply (runbook verdict gate)."
+            elif [[ "$bad" == "0" ]]; then
+              echo "- **Verdict: NO-GO** — only ${total} samples captured; the probe window did not cover the apply. Re-dispatch this arm."
+            else
+              echo "- **Verdict: NO-GO** — ${bad} non-200 tick(s); see artifact log for the window."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$bad" == "0" && "$total" -ge 200 ]]; then
+            echo "::notice::VERDICT=GO samples=${total} — zero non-200 ticks across the apply window"
+          elif [[ "$bad" == "0" ]]; then
+            echo "::error::VERDICT=NO-GO samples=${total} — undersampled window; the probe did not cover the apply. Re-dispatch arm=staging-overlay."
+            exit 1
+          else
+            echo "::error::VERDICT=NO-GO — continuity probe recorded ${bad} non-200 ticks — NO-GO per the runbook verdict gate. Do NOT run ga-overlay."
+            exit 1
+          fi
+      - name: Upload continuity log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lb-staging-continuity-${{ github.run_id }}
+          path: /tmp/lb-staging-continuity.log
+          if-no-files-found: warn
+
+  staging_teardown:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'staging-teardown'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: infra-privileged
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+      - name: Typo-guard
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "TEARDOWN-LB-STAGING" ]]; then
+            echo "::error::confirm must be exactly 'TEARDOWN-LB-STAGING' for arm=staging-teardown — a distinct literal from the create arms per the birth-vs-destroy token convention."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=staging-teardown, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::AWS_SECRET_ACCESS_KEY missing"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Terraform init (lb-staging root)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: No prod-state reach in the throwaway root (rung2 precedent)
+        # State separation isolates MANAGEMENT, not READS — a terraform_remote_state
+        # data source or a reference to a prod managed address inside this root
+        # would launder prod values into staging plans past the graders. Refuse early.
+        run: |
+          set -euo pipefail
+          if sed 's|#.*$||' "${REHEARSAL_DIR}"/*.tf | grep -nE 'terraform_remote_state|hcloud_server\.web\[|hcloud_volume\.|doppler_secret\.|cloudflare_record\.app|cloudflare_load_balancer\.app' ; then
+            echo "::error::lb-staging root references prod state/managed addresses — the throwaway root must stay read-clean (data.hcloud_server.web_1 is the sanctioned read)."
+            exit 1
+          fi
+      - name: Terraform plan -destroy (the whole staging root)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          set +e
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -destroy -no-color -input=false -out=tfplan-destroy 2>&1 | tf_redact_random_ids
+          rc=$?
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::terraform plan -destroy (staging-teardown) failed (exit $rc). NOTHING destroyed."
+            exit $rc
+          fi
+          set -e
+      - name: Destroy plan gate (deletes confined to the four staging addresses)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan-destroy > "$RUNNER_TEMP/staging-teardown-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_teardown "$RUNNER_TEMP/staging-teardown-plan.json" || {
+            terraform show -no-color tfplan-destroy | grep -E 'will be|Plan:' | head -20 >&2 || true
+            exit 1
+          }
+      - name: Terraform destroy (the graded plan)
+        working-directory: ${{ env.REHEARSAL_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan-destroy 2>&1 | tf_redact_random_ids
+      - name: Zone clean check (read-only)
+        # CF edge drain is not instant — poll for a SUSTAINED non-200 rather than a
+        # single shot, or a still-propagating edge spuriously reports "teardown
+        # incomplete" on a correct destroy.
+        run: |
+          set -euo pipefail
+          last=""
+          for i in $(seq 1 12); do
+            last=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://lb-staging.soleur.ai/health || echo "000")
+            [[ "$last" == "200" ]] || break
+            sleep 10
+          done
+          if [[ "$last" == "200" ]]; then
+            echo "::error::lb-staging.soleur.ai still answers 200 after destroy (12 polls over ~2min) — teardown incomplete; re-dispatch this arm."
+            exit 1
+          fi
+          echo "lb-staging.soleur.ai no longer serves (got ${last}) — zone clean." >> "$GITHUB_STEP_SUMMARY"
+
+  ga_overlay:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-overlay'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    # Worst case ~31 min: setup + init/plan/write ~8, continuity 90 x (5 s curl + 1 s) = 9, pool health 20 x (25 s read +
+    # 15 s) = 14. The cap must not cut either check off after the load balancer exists.
+    timeout-minutes: 45
+    # REVIEWER-GATED — same environment the rung2 dispatch and vector-redeliver ride:
+    # creating the live LB on app.soleur.ai is the GA act, not a rehearsal.
+    # CAVEAT (vector_redeliver precedent, apply-web-platform-infra.yml): an approval
+    # held in "Waiting" still occupies the shared terraform-apply-web-platform-host
+    # group — approve or CANCEL a dispatch you are not going to complete; a pending
+    # run in the group is also displaced by the next arrival (1 running + 1 pending).
+    environment: web-platform-infra-apply
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
+      - name: Typo-guard
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "APPLY-GA-LB-OVERLAY" ]]; then
+            echo "::error::confirm must be exactly 'APPLY-GA-LB-OVERLAY' for arm=ga-overlay — it creates the LIVE load balancer on app.soleur.ai."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=ga-overlay, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::AWS_SECRET_ACCESS_KEY missing"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Terraform init (parent root)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: Terraform plan (GA LB trio only)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          set +e
+          ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q  # hcloud_ssh_key default file() never consumed by these targets
+          # A fresh GA3 create must stay the drained two-member shape cf_lb_gate_ga pins, so it passes an
+          # EXPLICIT 0: the variable defaults to 0 today and to 1 after a serve (lb-weight-gate.test.sh C.4-F8).
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan \
+              -var="ssh_key_path=/tmp/ci_ssh_key.pub" \
+              -var="web2_lb_weight=0" \
+              -target=cloudflare_load_balancer_monitor.web \
+              -target=cloudflare_load_balancer_pool.web_1 \
+              -target=cloudflare_load_balancer.app 2>&1 | tf_redact_random_ids
+          rc=${PIPESTATUS[0]}
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::terraform plan (ga-overlay) failed (exit $rc). NOTHING applied."
+            exit $rc
+          fi
+          set -e
+      - name: Plan gate (exactly the GA trio, zero destructive)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/ga-overlay-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_ga "$RUNNER_TEMP/ga-overlay-plan.json" || {
+            terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
+            exit 1
+          }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
+      - name: Terraform apply (the graded tfplan)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+      - name: Post-apply continuity check on app.soleur.ai
+        id: continuity
+        run: |
+          set -euo pipefail
+          bad=0
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://app.soleur.ai/health || echo CURL_FAIL)
+            [[ "$code" == "200" ]] || bad=$((bad+1))
+            sleep 1
+          done
+          {
+            echo "### GA overlay post-apply continuity"
+            echo "- Samples: 90 @ 1s tick"
+            echo "- Non-200 ticks: ${bad}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$bad" != "0" ]]; then
+            echo "::error::${bad} non-200 ticks on app.soleur.ai post-overlay — investigate before declaring GA."
+            exit 1
+          fi
+          echo "app.soleur.ai served 200 throughout the overlay apply — gapless observed."
+      - name: Post-create pool-health assertion (BOTH origins healthy)
+        # Also after a red continuity check: that is when the pool's health matters most. The job stays red either way.
+        if: success() || (failure() && steps.continuity.outcome == 'failure')
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # A cold pool is normal: the monitor needs one 60s interval + consecutive_up to report, so poll every 15s, 20
+          # times. The load balancer exists by now, so a failed read is retried, never fatal, and every red text says what
+          # to do instead of a re-dispatch. The bearer rides curl's stdin --config channel, never argv (Rule E); the CF_*
+          # expansions resolve inside the doppler-run child, ${POOL_ID} expands here. env -u: a secret of a bash startup
+          # name must not run before the script.
+          POOL_ID=""; HEALTH_JSON=""; ORIGINS=0; HEALTH=""
+          for i in $(seq 1 20); do
+            if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+              POOL_ID=$(timeout 25 doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+                curl --disable --noproxy '*' -s --max-time 10 \
+                  \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+                  --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+                  | jq -r '.result[] | select(.name==\"web-1\") | .id'" || true)
+            fi
+            # Re-interpolated into the health URL below, so the id shape is pinned first.
+            if [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+              HEALTH_JSON=$(timeout 25 doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+                curl --disable --noproxy '*' -s --max-time 10 \
+                  \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+                  --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+              ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
+              HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+              [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
+              if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then
+                echo "pool-health green on poll ${i} (${ORIGINS} distinct origin(s))"
+                break
+              fi
+            fi
+            sleep 15
+          done
+          {
+            echo "### GA overlay post-create pool health"
+            echo "- Pool: ${POOL_ID:-unread}"
+            echo "- Distinct origins seen: ${ORIGINS}"
+            echo "- Origin health verdicts: ${HEALTH:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          NEXT="The load balancer IS live. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy"
+          if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+            echo "::error::the id of the one pool named web-1 could not be read in 20 polls, so its health is ungraded. ${NEXT} while the read is investigated."
+            exit 1
+          fi
+          # An EMPTY or one-origin pop_health is not a verdict - grade it as an instrument failure, never as healthy.
+          if [[ "$ORIGINS" -lt 2 ]]; then
+            echo "::error::pop_health carried ${ORIGINS} distinct origin(s) in the last poll, fewer than the 2 required (web-1 and web-2), so the health is ungraded. ${NEXT} while the read is investigated."
+            exit 1
+          fi
+          if [[ "$HEALTH" != "true" ]]; then
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) after 20 polls. ${NEXT} if only the drained web-2 is down."
+            exit 1
+          fi
+          echo "Pool reports BOTH origins healthy after the create."
+
+  ga_monitor_fix:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-monitor-fix'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # REVIEWER-GATED like ga-overlay: an update on the LIVE monitor is a prod write.
+    # The rollback of the https/:443 probe (ADR-321 R7): it runs only after a revert PR made the code http/:80 again.
+    environment: web-platform-infra-apply
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
+      - name: Typo-guard
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "FIX-GA-LB-MONITOR" ]]; then
+            echo "::error::confirm must be exactly 'FIX-GA-LB-MONITOR' for arm=ga-monitor-fix — it re-points the LIVE health probe to http/:80."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=ga-monitor-fix, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::AWS_SECRET_ACCESS_KEY missing"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Terraform init (parent root)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: Terraform plan (GA monitor only)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          set +e
+          ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q  # hcloud_ssh_key default file() never consumed by these targets
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan \
+              -var="ssh_key_path=/tmp/ci_ssh_key.pub" \
+              -target=cloudflare_load_balancer_monitor.web 2>&1 | tf_redact_random_ids
+          rc=${PIPESTATUS[0]}
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::terraform plan (ga-monitor-fix) failed (exit $rc). NOTHING applied."
+            exit $rc
+          fi
+          set -e
+      - name: Plan gate (exactly the monitor update, pinned after-shape)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/ga-monitor-fix-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_ga_monitor_update "$RUNNER_TEMP/ga-monitor-fix-plan.json" || {
+            terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
+            exit 1
+          }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
+      - name: Terraform apply (the graded tfplan)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+      - name: Post-apply pool-health assertion (the monitor now reports truth)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # The monitor needs one 60s interval + consecutive_up to republish. Poll the
+          # pool-health endpoint every 15s against a ~5min deadline (well inside this
+          # job's timeout-minutes:20) rather than a fixed sleep 70 that grades whatever
+          # the edge happens to report at second 70.
+          # The bearer rides curl's stdin --config channel, never argv (Rule E); the
+          # double-quoted `bash -c` script escapes the CF_* expansions so they resolve
+          # inside the doppler-run child, while ${POOL_ID} expands here.
+          POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+            curl --disable --noproxy '*' -s --max-time 10 \
+              \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+              --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+              | jq -r '.result[] | select(.name==\"web-1\") | .id'")
+          # Re-interpolated into the health URL below — pin the id shape first.
+          [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || { echo "::error::web-1 pool id unresolvable or off-shape ('${POOL_ID}') — refusing to re-interpolate it into the health URL."; exit 1; }
+          HEALTH_JSON=""; ORIGINS=0; HEALTH=""
+          for i in $(seq 1 20); do
+            HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+              curl --disable --noproxy '*' -s --max-time 10 \
+                \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+                --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+            ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][]] | length' 2>/dev/null || printf '0')
+            HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+            [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
+            if [[ "$ORIGINS" -ge 1 && "$HEALTH" == "true" ]]; then
+              echo "pool-health green after ~$((i * 15))s (${ORIGINS} origin record(s))"
+              break
+            fi
+            sleep 15
+          done
+          {
+            echo "### GA monitor-fix post-apply pool health"
+            echo "- Pool: ${POOL_ID}"
+            echo "- Origin records seen: ${ORIGINS}"
+            echo "- Origin health verdicts: ${HEALTH:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # An EMPTY pop_health is not a verdict — grade it as an instrument failure,
+          # never as healthy or unhealthy.
+          if [[ "$ORIGINS" -lt 1 ]]; then
+            echo "::error::pop_health carried no origin records across the ~5min poll — the health read cannot be graded (an empty set is not a verdict). Investigate the pool/monitor wiring."
+            exit 1
+          fi
+          if [[ "$HEALTH" != "true" ]]; then
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll after the http/:80 monitor applied — the probe semantics did not take; investigate origin reachability from WEU."
+            exit 1
+          fi
+          echo "Pool reports all origins healthy — the monitor probes the real :80 listener."
+
+  ga_monitor_https:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-monitor-https'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # REVIEWER-GATED like ga-overlay: an update on the LIVE monitor is a prod write. ADR-321 R7 (#10479): moves the
+    # probe from http/:80 to https/:443 (Host app.soleur.ai, certificate validated). It runs ONLY on an explicit
+    # dispatch (this workflow has no push trigger and the parent apply's -target list excludes the monitor), and it
+    # fails closed at both ends: BEFORE the plan, both pool origins must read healthy under the current probe (so a
+    # red result afterwards is attributable to the switch, and a pool already down is not made to look like a
+    # TLS failure); AFTER the apply, BOTH origins must read healthy under the https probe within ~5 min or the job
+    # fails red. Rollback: a revert PR, then the `ga-monitor-fix` arm (http/:80). web-1 serves
+    # throughout (web-2 is drained); with every origin read down the B1 fallback is the same pool, and what
+    # Cloudflare does there with a weight-0 origin is not documented.
+    environment: web-platform-infra-apply
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
+      - name: Typo-guard
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "MOVE-GA-LB-MONITOR-HTTPS" ]]; then
+            echo "::error::confirm must be exactly 'MOVE-GA-LB-MONITOR-HTTPS' for arm=ga-monitor-https — it re-points the LIVE health probe to https/:443."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=ga-monitor-https, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::AWS_SECRET_ACCESS_KEY missing"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Pre-gate - both pool origins healthy under the CURRENT probe (fail-closed)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # A baseline read, not a promise: if either origin is already unhealthy under http/:80 the https result
+          # could not be attributed to the switch, so refuse before any plan. The bearer rides curl's stdin --config
+          # channel, never argv (Rule E); CF_* expand inside the doppler-run child, ${POOL_ID} expands here.
+          POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+            curl --disable --noproxy '*' -s --max-time 10 \
+              \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+              --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+              | jq -r '.result[] | select(.name==\"web-1\") | .id'")
+          [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || { echo "::error::web-1 pool id unresolvable or off-shape ('${POOL_ID}') - refusing."; exit 1; }
+          HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+            curl --disable --noproxy '*' -s --max-time 10 \
+              \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+              --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+          NAMES=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
+          HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+          [[ "$NAMES" =~ ^[0-9]+$ ]] || NAMES=0
+          {
+            echo "### GA monitor-https pre-gate (baseline under the current probe)"
+            echo "- Pool: ${POOL_ID}"
+            echo "- Distinct origins seen: ${NAMES}"
+            echo "- Origin health verdicts: ${HEALTH:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$NAMES" -lt 2 || "$HEALTH" != "true" ]]; then
+            echo "::error::baseline refused: expected BOTH origins (web-1 and web-2) healthy under the current probe, saw ${NAMES} origin(s) with verdict(s) '${HEALTH:-none}'. Nothing planned or applied."
+            exit 1
+          fi
+          echo "baseline ok: both origins healthy under the current probe"
+      - name: Terraform init (parent root)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: Terraform plan (GA monitor only, https shape)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          set +e
+          ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q  # hcloud_ssh_key default file() never consumed by these targets
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan \
+              -var="ssh_key_path=/tmp/ci_ssh_key.pub" \
+              -target=cloudflare_load_balancer_monitor.web 2>&1 | tf_redact_random_ids
+          rc=${PIPESTATUS[0]}
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::terraform plan (ga-monitor-https) failed (exit $rc). NOTHING applied."
+            exit $rc
+          fi
+          set -e
+      - name: Plan gate (exactly the monitor update, pinned https after-shape)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/ga-monitor-https-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_ga_monitor_https "$RUNNER_TEMP/ga-monitor-https-plan.json" || {
+            terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
+            exit 1
+          }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
+      - name: Terraform apply (the graded tfplan)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+      - name: Post-apply pool-health assertion (BOTH origins healthy under https/:443)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # The monitor needs one 60s interval + consecutive_up to republish. Poll the
+          # pool-health endpoint every 15s against a ~5min deadline (well inside this
+          # job's timeout-minutes:20) rather than a fixed sleep 70 that grades whatever
+          # the edge happens to report at second 70.
+          # The bearer rides curl's stdin --config channel, never argv (Rule E); the
+          # double-quoted `bash -c` script escapes the CF_* expansions so they resolve
+          # inside the doppler-run child, while ${POOL_ID} expands here.
+          POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+            curl --disable --noproxy '*' -s --max-time 10 \
+              \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+              --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+              | jq -r '.result[] | select(.name==\"web-1\") | .id'")
+          # Re-interpolated into the health URL below — pin the id shape first.
+          [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || { echo "::error::web-1 pool id unresolvable or off-shape ('${POOL_ID}') — refusing to re-interpolate it into the health URL."; exit 1; }
+          HEALTH_JSON=""; ORIGINS=0; HEALTH=""
+          for i in $(seq 1 20); do
+            HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+              curl --disable --noproxy '*' -s --max-time 10 \
+                \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+                --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+            ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
+            HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+            [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
+            if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then
+              echo "pool-health green after ~$((i * 15))s (${ORIGINS} distinct origin(s))"
+              break
+            fi
+            sleep 15
+          done
+          {
+            echo "### GA monitor-https post-apply pool health"
+            echo "- Pool: ${POOL_ID}"
+            echo "- Distinct origins seen: ${ORIGINS}"
+            echo "- Origin health verdicts: ${HEALTH:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # An EMPTY or one-origin pop_health is not a verdict - grade it as an instrument failure, never as healthy.
+          if [[ "$ORIGINS" -lt 2 ]]; then
+            echo "::error::pop_health carried ${ORIGINS} distinct origin(s) across the ~5min poll, fewer than the 2 required (web-1 and web-2) - the health read cannot be graded as 'both healthy'. The monitor IS already https/:443: roll back (revert PR, then the ga-monitor-fix arm) unless the read recovers."
+            exit 1
+          fi
+          if [[ "$HEALTH" != "true" ]]; then
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll under https/:443 - the listener or Cloudflare's certificate trust did not hold. The monitor IS already https/:443 (with every origin read down the pool falls back to itself, and what Cloudflare does with a weight-0 web-2 there is undocumented: ADR-068 addendum 2026-11-29). Roll back: revert PR, then the ga-monitor-fix arm (http/:80). Do NOT set allow_insecure=true as a reflex: ADR-321 R7 needs the trust shown."
+            exit 1
+          fi
+          echo "Pool reports BOTH origins healthy under the https/:443 probe with certificate validation on."
+
+  ga_pool_update:
+    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-pool-update'
+    needs: lb_enabled_gate
+    runs-on: ubuntu-24.04
+    # Worst case ~28 min (Ruled by CTO agent, 2026-11-19, PR #12934 R6): setup + gate ~3, per-instance grader
+    # 2 x 120 s, relay bind probe 3 x 120 s, init/plan/apply ~5, post-apply continuity 90 x (5 s curl + 1 s) = 9.
+    # The cap must not cut the continuity check off after the weight is applied.
+    timeout-minutes: 35
+    # REVIEWER-GATED like ga-overlay. mode=drain lands the drained shape (web-2 at
+    # weight 0, health-monitored; an explicit -var, so it holds whatever the default says).
+    # mode=serve grades web-2 at weight 1 (the 0→1 flip, or a no-op re-proof against live)
+    # and runs the §(c) gate chain (lb-weight-gate-with-marker.sh) fail-closed
+    # BEFORE plan, so an unauthorized flip never reaches a grader. Right after it, the
+    # per-instance soak grader (scripts/followthroughs/web2-luks-live-6931.sh, via
+    # scripts/lib/serve-soak-evidence.sh) must say PASS: the gate reads Doppler marker
+    # TIMES, the grader reads web-2's readiness and probe rows and requires one boot_id across
+    # them, so a replaced web-2 whose probe rows ship but whose readiness row does not reads NOT YET (#12849).
+    # Residual: a replaced web-2 whose telemetry is fully dark grades on its predecessor's rows for up to 26 h
+    # (the probe-row freshness bound); the generation anchor is #12869.
+    # A replace keeps the pool weight it found and is not gated here (#12939). Both self-report their soak evidence
+    # (SOLEUR_SOAK_EVIDENCE / SOLEUR_INSTANCE_SOAK) to the log and the step summary.
+    environment: web-platform-infra-apply
+    # The pre-dispatch audit gate reads issue states (#13364, #13365, #13389) and this workflow's run history with
+    # the job token; nothing in this job writes through it.
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # #13351 (R5, Guard 4): the FIRST serve-only step, before any credential is loaded and before any plan. It
+      # refuses unless the predispatch_audit file meets the runbook's "Legal condition for every web-2 weight>0
+      # dispatch (#13173)" in form, and #13389 is closed. The script is the single implementation.
+      - name: Pre-dispatch audit gate (serve only — fail-closed BEFORE credentials and plan)
+        if: inputs.mode == 'serve'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/scripts/cf-lb-predispatch-audit-check.sh"
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Load infra credentials (tiered)
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
+      - name: Typo-guard + mode pin
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+          REASON_RAW: ${{ inputs.reason }}
+          MODE_RAW: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "UPDATE-GA-LB-POOL" ]]; then
+            echo "::error::confirm must be exactly 'UPDATE-GA-LB-POOL' for arm=ga-pool-update."
+            exit 1
+          fi
+          if [[ "$MODE_RAW" != "drain" && "$MODE_RAW" != "serve" ]]; then
+            echo "::error::mode is required for arm=ga-pool-update (drain|serve)."
+            exit 1
+          fi
+          [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
+          echo "- Reason: ${REASON_RAW} (arm=ga-pool-update, mode=${MODE_RAW}, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
+          echo "POOL_UPDATE_MODE=${MODE_RAW}" >> "$GITHUB_ENV"
+          # web-2's LB weight for THIS dispatch: 1 only for mode=serve, else 0 (an explicit pass,
+          # never the variable's default). One number feeds both the gate (SOLEUR_WEB2_SERVING_WEIGHT) and the plan
+          # (-var), so the gate always evaluates exactly the weight that is planned. Serve still
+          # cannot plan before the gate-chain step below passes (it is an earlier, fail-closed step).
+          if [[ "$MODE_RAW" == "serve" ]]; then WEB2_LB_WEIGHT=1; else WEB2_LB_WEIGHT=0; fi
+          echo "WEB2_LB_WEIGHT=${WEB2_LB_WEIGHT}" >> "$GITHUB_ENV"
+      - name: §(c) gate chain (serve mode only — fail-closed BEFORE plan)
+        if: inputs.mode == 'serve'
+        env:
+          # TWO tokens, two scopes — secrets.DOPPLER_TOKEN is prd_terraform-scoped and
+          # can read NEITHER config this step needs:
+          #   DOPPLER_TOKEN_PRD           — the `doppler run -c prd` that injects the
+          #     gate's SOLEUR_*/GIT_DATA_* inputs (same secret apply-web-platform-infra.yml
+          #     binds for its prd reads).
+          #   DOPPLER_TOKEN_LUKS_MARKER   — the wrapper's own marker read. Its token is
+          #     the prd_workspaces_luks_marker WRITE token (no read-only token exists on
+          #     that config — lb-weight-gate-with-marker.sh:15) and it reaches the
+          #     wrapper ONLY via env DOPPLER_TOKEN.
+          # Tokens ride env assignments only, never a command-line flag; `env NAME=value` does hold
+          # them in env's own argv until it execs (same-user readable for that instant, accepted).
+          DOPPLER_TOKEN_PRD: ${{ secrets.DOPPLER_TOKEN_PRD }}
+          DOPPLER_TOKEN_LUKS_MARKER: ${{ secrets.DOPPLER_TOKEN_WORKSPACES_LUKS_MARKER }}
+          # The gated host, for the soak evidence helper below (#12849). The inner env's
+          # SOLEUR_GATED_HOST="web-2" stays the gate's own input; a parity row pins the two equal.
+          SOLEUR_GATED_HOST: web-2
+        run: |
+          set -euo pipefail
+          # The wrapper reads the WORKSPACES_LUKS marker from its dedicated config via
+          # DOPPLER_TOKEN itself, then execs lb-weight-gate.sh with an allowlisted env —
+          # the gate's SOLEUR_*/GIT_DATA_* inputs come from `prd` here, and ANY
+          # unprovable precondition (absent marker, unset rotation, relay not bound)
+          # fails closed with a named sub_condition. It can only pass when every
+          # precondition provably holds — the orchestrator (#6027) sets the full env.
+          # The outer `env DOPPLER_TOKEN=` scopes the prd read; the inner `env` hands
+          # the wrapper the marker config's own token AND DOPPLER_BIN (#12167): the
+          # wrapper pins its PATH, so the pinned Doppler CLI that infra-credentials
+          # installs into ${RUNNER_TEMP}/doppler-cli (GITHUB_PATH only) is invisible to
+          # it (names_rc_127, gate never ran). The inner env overrides anything `prd`
+          # injected; the wrapper accepts ONLY that exact path and fails closed
+          # (exit 3, bad_doppler_bin) on anything else -- it never falls back to PATH.
+          # `-u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4`: bash reads these at startup, before the
+          # wrapper's first line (BASH_ENV/ENV run a file; SHELLOPTS=xtrace with PS4='$(cmd)' runs a command), so a
+          # prd secret of any of these names would run before the wrapper's own unset
+          # (Ruled by CTO agent, 2026-11-19, PR #12934 R4; the other doppler-run sites: #12970).
+          #
+          # TWO gate inputs are not in Doppler prd and are injected by the inner `env`
+          # (after `doppler run`, so they override any ambient value):
+          #   SOLEUR_WEB2_SERVING_WEIGHT  the weight this dispatch will plan (1 in serve).
+          #   SOLEUR_GATED_HOST           the var.web_hosts key that weight applies to.
+          #   SOLEUR_SERVING_ROTATION     the target rotation {web-1,web-2}.
+          # The gate no longer reads or allowlists any relay-bind input (Condition A.1 was
+          # deleted); the real relay evidence is the `relay bind probe (serve only)` step.
+          #
+          # BARE EXIT 0 IS NOT THE PROOF. The gate has TWO exit-0 branches
+          # (lb-weight-gate.sh): the web2_standby branch prints "SHAPE-ONLY — NOT
+          # weight-flip authorization" and exits 0 WITHOUT evaluating Conditions
+          # A/B — a standby-state pass would let the serve arm proceed with zero
+          # flip preconditions proven. The flip-authorization marker
+          # `requires_runtime_bind_probe=true` is emitted on stdout ONLY by the
+          # Conditions A+B pass branch — it is the non-empty pass message this
+          # step must see.
+          #
+          # SOAK EVIDENCE (#12849). The wrapper's stderr (the gate's SOLEUR_SOAK_EVIDENCE
+          # lines, its gate_fail line, Doppler's own notices) is captured to a file; the
+          # EXIT trap replays it to the log on every exit path (refusal, timeout, cancel).
+          # The helper mirrors the grammar-matching lines into the step summary and names
+          # the refusing id; on a pass it re-checks one well-formed pass line per soak kind
+          # (a pass with no evidence is a code defect, not a soak wait). Its calls are bare
+          # statements: inside if/||/&& bash would switch errexit off for them. The inline
+          # gate_rc backstop fails the step on a refusal even if the helper returned 0.
+          GATE_OUT=""
+          gate_rc=0
+          : >"${RUNNER_TEMP}/lb-gate.stderr"
+          trap 'cat "${RUNNER_TEMP}/lb-gate.stderr" >&2; rm -f "${RUNNER_TEMP}/lb-gate.stderr"' EXIT
+          GATE_OUT="$(env DOPPLER_TOKEN="$DOPPLER_TOKEN_PRD" doppler run --preserve-env -p soleur -c prd -- \
+            env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 DOPPLER_TOKEN="$DOPPLER_TOKEN_LUKS_MARKER" DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler" \
+              SOLEUR_WEB2_SERVING_WEIGHT="$WEB2_LB_WEIGHT" SOLEUR_GATED_HOST="web-2" \
+              SOLEUR_SERVING_ROTATION="web-1,web-2" \
+            bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/lb-weight-gate-with-marker.sh" 2>"${RUNNER_TEMP}/lb-gate.stderr")" || gate_rc=$?
+          sse_f="${GITHUB_WORKSPACE}/scripts/lib/serve-soak-evidence.sh"
+          # shellcheck source=scripts/lib/serve-soak-evidence.sh
+          # shellcheck disable=SC2015 # A && B || C is intended: any failed load step reaches the exit
+          source "$sse_f" && declare -F sse_gate_chain_mirror >/dev/null && declare -F sse_gate_chain_verify >/dev/null || { echo "::error::serve-soak-evidence helper not loaded ($sse_f) - wiring defect, do not re-dispatch"; exit 1; }
+          sse_gate_chain_mirror "${RUNNER_TEMP}/lb-gate.stderr" "$SOLEUR_GATED_HOST" "$gate_rc"
+          [[ "$gate_rc" -eq 0 ]] || exit 1
+          printf '%s\n' "$GATE_OUT"
+          if ! grep -q 'requires_runtime_bind_probe=true' <<<"$GATE_OUT"; then
+            echo "::error::§(c) gate chain exited 0 WITHOUT the flip-authorization marker (requires_runtime_bind_probe=true) — the standby branch passed vacuously and Conditions A/B were never evaluated; web-2 is NOT authorized to serve. NOTHING planned, NOTHING applied."
+            exit 1
+          fi
+          sse_gate_chain_verify "${RUNNER_TEMP}/lb-gate.stderr" "$SOLEUR_GATED_HOST"
+      - name: per-instance soak grader (serve only)
+        if: inputs.mode == 'serve'
+        env:
+          # until #12869 the grader reads only web-2's probe rows; the helper refuses any other host.
+          SOLEUR_GATED_HOST: web-2
+          # Read-only Better Stack query credentials, the same secrets the relay bind probe binds.
+          BETTERSTACK_QUERY_HOST: ${{ secrets.BETTERSTACK_QUERY_HOST }}
+          BETTERSTACK_QUERY_USERNAME: ${{ secrets.BETTERSTACK_QUERY_USERNAME }}
+          BETTERSTACK_QUERY_PASSWORD: ${{ secrets.BETTERSTACK_QUERY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # The gate above proves the soak MARKER TIMES; this proves the instance's soak from
+          # web-2's readiness and probe rows on one boot_id (#12849, ADR-263). Exit 0 only on PASS: NOT_YET, FAIL and
+          # CANNOT_ESTABLISH all stop the arm before any plan, each with its next step in the
+          # ::error:: line. The helper runs the grader under env -i with only the names it reads
+          # (this job's GITHUB_ENV holds Terraform and Doppler credentials).
+          sse_f="${GITHUB_WORKSPACE}/scripts/lib/serve-soak-evidence.sh"
+          # shellcheck source=scripts/lib/serve-soak-evidence.sh
+          # shellcheck disable=SC2015 # A && B || C is intended: any failed load step reaches the exit
+          source "$sse_f" && declare -F sse_instance_soak >/dev/null || { echo "::error::serve-soak-evidence helper not loaded ($sse_f) - wiring defect, do not re-dispatch"; exit 1; }
+          sse_instance_soak "$SOLEUR_GATED_HOST" "${GITHUB_WORKSPACE}/scripts/followthroughs/web2-luks-live-6931.sh"
+      - name: web-2 health precondition (serve mode only)
+        if: inputs.mode == 'serve'
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # The §(c) chain proves marker/precondition state, not origin health — a serve
+          # flip that adds an unhealthy web-2 routes ~half of app.soleur.ai traffic to a
+          # dead origin under origin_steering random. Require web-2 healthy:true in the
+          # CF pool-health read BEFORE any plan exists (same read the monitor-fix arm does).
+          # MEMBERSHIP FLOOR: the pooled set is {web-1, web-2}. Count DISTINCT origins, not
+          # PoP-by-origin records: web-1 seen from two PoPs is two records and no web-2, and an
+          # absent origin must never grade as healthy:true. Require n>=2 AND every record healthy.
+          # env -u BASH_ENV ... -u PS4: a prd_terraform secret of a bash startup name must not run before the script (R4).
+          W2_HEALTH=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c '
+            POOL_ID=$(curl --disable --noproxy "*" -s --max-time 10 \
+              "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/load_balancers/pools" \
+              --config - < <(printf "header = \"Authorization: Bearer %s\"\n" "${CF_API_TOKEN}") \
+              | jq -r ".result[] | select(.name==\"web-1\") | .id")
+            [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || exit 2
+            curl --disable --noproxy "*" -s --max-time 10 \
+              "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health" \
+              --config - < <(printf "header = \"Authorization: Bearer %s\"\n" "${CF_API_TOKEN}") \
+              | jq -r "([.result.pop_health[].origins[] | keys[]] | unique | length) as \$n | [.result.pop_health[].origins[][] | .healthy] | \"n=\" + (\$n | tostring) + \" h=\" + (if length == 0 then \"empty\" else (unique | join(\",\")) end)"') || {
+            echo "::error::pool-health read failed — refusing to flip with health truth unprovable."
+            exit 1
+          }
+          W2_N="${W2_HEALTH#n=}"; W2_N="${W2_N%% *}"
+          W2_H="${W2_HEALTH##* h=}"
+          if [[ ! "$W2_N" =~ ^[0-9]+$ ]]; then
+            echo "::error::unparseable pool-health verdict '${W2_HEALTH}' — refusing."
+            exit 1
+          fi
+          if [[ "$W2_N" -lt 2 ]]; then
+            echo "::error::pool-health carried ${W2_N} distinct origin(s) — the pooled set is {web-1, web-2}; an origin's own record is absent, and an absent record is not a healthy:true. NOTHING planned, NOTHING applied."
+            exit 1
+          fi
+          if [[ "$W2_H" != "true" ]]; then
+            echo "::error::an origin reports healthy:${W2_H} — web-2 must be healthy:true before the serve flip routes traffic to it. NOTHING planned, NOTHING applied."
+            exit 1
+          fi
+          echo "- web-2 origin health: true across ${W2_N} distinct pooled origins (serve precondition met)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Extract backend credentials
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain 2>/dev/null)}" || { echo "::error::AWS_ACCESS_KEY_ID missing"; exit 1; }
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain 2>/dev/null)}" || { echo "::error::empty R2 backend creds"; exit 1; }
+          [[ -n "$KEY_ID" && -n "$SECRET" ]] || { echo "::error::empty R2 backend creds"; exit 1; }
+          printf '::add-mask::%s\n' "$KEY_ID"; printf '::add-mask::%s\n' "$SECRET"
+          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
+          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Terraform init (parent root)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: terraform init -input=false -lockfile=readonly
+      - name: relay bind probe (serve only)
+        if: inputs.mode == 'serve'
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          # The three Better Stack ClickHouse READ credentials (mirror Doppler soleur/prd_terraform), the same
+          # secrets workspaces-luks-verify.yml binds. They ride the environment only; scripts/lib/web2-relay-rows.sh
+          # hands the query child exactly these three and withholds every other credential-shaped variable.
+          BETTERSTACK_QUERY_HOST: ${{ secrets.BETTERSTACK_QUERY_HOST }}
+          BETTERSTACK_QUERY_USERNAME: ${{ secrets.BETTERSTACK_QUERY_USERNAME }}
+          BETTERSTACK_QUERY_PASSWORD: ${{ secrets.BETTERSTACK_QUERY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) echo "::error::xtrace refused on a credential-bearing step (#7797)"; exit 78;; esac
+          # WHY THIS STEP. The gate chain no longer checks the relay bind at all (Condition A.1 was deleted) and the
+          # pool-health read proves origin HEALTH, not that the relay is reachable on web-2's private
+          # address. The runner cannot reach web-2 and does not need to: it reads the fleet's own reports from Better
+          # Stack. Three pieces of evidence, ALL required (contract and judges: scripts/lib/web2-relay-rows.sh):
+          #   (1) web-2's app reports its own listener (WARN, every 60 s): proxy_state=listening addr=${WRR_BIND_ADDR}
+          #       port=${WRR_PORT}. The app binds the wildcard INSIDE its container; docker publishes 8443 on the
+          #       host's private IP, so the app can never report that IP itself.
+          #   (2) web-1's deploy-time peer probe dialled web-2's published private address (from state) and the
+          #       newest relay_peer_probe row for it in the last 24 h says result=ok (web-1 -> web-2).
+          #   (3) the REVERSE direction: web-2's own deploy journals host_name soleur-web-2; its newest row about web-1's
+          #       private address (from state) must say result=ok too (web-2 -> web-1). When the LB sends users to web-2,
+          #       existing sessions are owned by web-1, so web-2's relay client must reach web-1:${WRR_PORT}. The
+          #       owner-recorded gate is "ok in both directions"; a missing row in either direction refuses.
+          # Every refusal below is exit 1 BEFORE any plan exists. An unanswered read, an empty or unparseable
+          # answer and a missing credential are refusals, never passes.
+          for v in BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD; do
+            if [[ -z "${!v:-}" ]]; then
+              echo "::error::${v} is not configured — web-2's relay state cannot be read, so the serve flip is refused. NOTHING planned, NOTHING applied."
+              echo "- relay bind probe: REFUSED (credential absent: ${v})" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          done
+          # The private address web-1's peer probe must have dialled is the one Terraform STATE holds for web-2,
+          # never a literal here.
+          STATE_JSON="$(terraform show -json)" \
+            || { echo "::error::terraform show -json failed — web-2's private address cannot be resolved. NOTHING planned, NOTHING applied."; exit 1; }
+          WEB2_PRIVATE="$(printf '%s' "$STATE_JSON" | jq -r \
+            '.values.root_module.resources[]? | select(.address == "hcloud_server_network.web[\"web-2\"]") | .values.ip // empty')" \
+            || { echo "::error::could not read web-2's private address from state. NOTHING planned, NOTHING applied."; exit 1; }
+          [[ "$WEB2_PRIVATE" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] \
+            || { echo "::error::web-2's private IPv4 is absent from state (hcloud_server_network.web[\"web-2\"].ip) — nothing to match web-1's peer probe against. NOTHING planned, NOTHING applied."; exit 1; }
+          WEB1_PRIVATE="$(printf '%s' "$STATE_JSON" | jq -r \
+            '.values.root_module.resources[]? | select(.address == "hcloud_server_network.web[\"web-1\"]") | .values.ip // empty')" \
+            || { echo "::error::could not read web-1's private address from state. NOTHING planned, NOTHING applied."; exit 1; }
+          [[ "$WEB1_PRIVATE" =~ ^10\.0\.1\.[0-9]{1,3}$ && "$WEB1_PRIVATE" != "$WEB2_PRIVATE" ]] \
+            || { echo "::error::web-1's private IPv4 is absent from state or equals web-2's (hcloud_server_network.web[\"web-1\"].ip) — nothing to match web-2's peer probe against. NOTHING planned, NOTHING applied."; exit 1; }
+          # shellcheck source=scripts/lib/web2-relay-rows.sh
+          source "${GITHUB_WORKSPACE}/scripts/lib/web2-relay-rows.sh"
+          # The helper defines these constants; a helper that stopped defining one must refuse here, not blank a host pin.
+          [[ -n "${WRR_PORT:-}" && -n "${WRR_BIND_ADDR:-}" && -n "${WRR_HOST_NAME:-}" && -n "${WRR_PEER_HOST_NAME:-}" ]] \
+            || { echo "::error::scripts/lib/web2-relay-rows.sh did not define its host/port constants — the relay evidence cannot be read. NOTHING planned, NOTHING applied."; exit 1; }
+          RELAY_TMP="$(mktemp -d)"
+          trap 'rm -rf "$RELAY_TMP"' EXIT
+          wrr_fetch "$RELAY_TMP/rows.jsonl" || {
+            echo "::error::the Better Stack read for web-2's relay report FAILED (class above) — the bind cannot be proven. NOTHING planned, NOTHING applied."
+            echo "- relay bind probe: REFUSED (query failed)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          VERDICT="$(wrr_judge "$RELAY_TMP/rows.jsonl")"
+          {
+            echo "### relay bind probe (serve only)"
+            echo "- web-2 own line (expect addr=${WRR_BIND_ADDR} port=${WRR_PORT}): ${VERDICT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "relay bind probe (own line): ${VERDICT}"
+          if [[ "$VERDICT" != GREEN\ * ]]; then
+            echo "::error::web-2's relay does not report a listener (${VERDICT}). Need >= 2 reports in the last 180 s, newest <= 120 s, all proxy_state=listening addr=${WRR_BIND_ADDR} port=${WRR_PORT}. workspaces_populated is recorded, not judged. NOTHING planned, NOTHING applied."
+            exit 1
+          fi
+          wrr_peer_fetch "$RELAY_TMP/peer.jsonl" "$WRR_PEER_HOST_NAME" "$WEB2_PRIVATE" || {
+            echo "::error::the Better Stack read for web-1's peer probe of web-2 FAILED (class above) — reachability on the private address cannot be proven. NOTHING planned, NOTHING applied."
+            echo "- relay bind probe: REFUSED (peer query failed)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          PEER_VERDICT="$(wrr_peer_judge "$RELAY_TMP/peer.jsonl" "$WRR_PEER_HOST_NAME" "$WEB2_PRIVATE")"
+          echo "- web-1 -> web-2 peer probe of ${WEB2_PRIVATE}:${WRR_PORT} (newest row in 24 h must be result=ok; accepted residual: written before web-1's fan-out, so it describes web-2's previous container): ${PEER_VERDICT}" >> "$GITHUB_STEP_SUMMARY"
+          echo "relay bind probe (peer line web-1 -> web-2): ${PEER_VERDICT}"
+          if [[ "$PEER_VERDICT" != GREEN\ * ]]; then
+            echo "::error::web-2's relay is not provably reachable on ${WEB2_PRIVATE}:${WRR_PORT} from web-1 (${PEER_VERDICT}). The newest relay_peer_probe row from web-1 for this peer in the last 24 h must say result=ok; redeploy web-1 to re-probe after fixing. Known residual: this row is written at web-1's deploy BEFORE the deploy fans out to web-2, so it exercises web-2's PREVIOUS container; the fresh evidence is web-2's own line and the reverse probe below, so dispatch serve right after a release deploy. NOTHING planned, NOTHING applied."
+            exit 1
+          fi
+          wrr_peer_fetch "$RELAY_TMP/peer-rev.jsonl" "$WRR_HOST_NAME" "$WEB1_PRIVATE" || {
+            echo "::error::the Better Stack read for web-2's peer probe of web-1 FAILED (class above) — the reverse direction (web-2 -> web-1) cannot be proven. NOTHING planned, NOTHING applied."
+            echo "- relay bind probe: REFUSED (reverse peer query failed)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          PEER_VERDICT_REV="$(wrr_peer_judge "$RELAY_TMP/peer-rev.jsonl" "$WRR_HOST_NAME" "$WEB1_PRIVATE")"
+          echo "- web-2 -> web-1 peer probe of ${WEB1_PRIVATE}:${WRR_PORT} (newest row in 24 h must be result=ok): ${PEER_VERDICT_REV}" >> "$GITHUB_STEP_SUMMARY"
+          echo "relay bind probe (peer line web-2 -> web-1): ${PEER_VERDICT_REV}"
+          if [[ "$PEER_VERDICT_REV" != GREEN\ * ]]; then
+            echo "::error::web-1's relay is not provably reachable on ${WEB1_PRIVATE}:${WRR_PORT} from web-2 (${PEER_VERDICT_REV}). The newest relay_peer_probe row from web-2 for this peer in the last 24 h must say result=ok (the gate is ok in BOTH directions); redeploy web-2 to re-probe after fixing. NOTHING planned, NOTHING applied."
+            exit 1
+          fi
+      - name: Terraform plan (GA pool + LB + health policy)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -uo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          set +e
+          ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q  # hcloud_ssh_key default file() never consumed by these targets
+          # Emergent ordering: -target=cloudflare_load_balancer_pool.web_1 transitively
+          # pulls cloudflare_load_balancer_monitor.web (the pool's `monitor` reference),
+          # so a pending monitor change lands in this plan and the grader refuses it —
+          # ga-monitor-fix must run BEFORE ga-pool-update, by construction.
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan \
+              -var="ssh_key_path=/tmp/ci_ssh_key.pub" \
+              -var="web2_lb_weight=${WEB2_LB_WEIGHT}" \
+              -target=cloudflare_load_balancer_pool.web_1 \
+              -target=cloudflare_load_balancer.app \
+              -target=cloudflare_notification_policy.web_lb_health 2>&1 | tf_redact_random_ids
+          rc=${PIPESTATUS[0]}
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::terraform plan (ga-pool-update) failed (exit $rc). NOTHING applied."
+            exit $rc
+          fi
+          set -e
+      - name: Plan gate (updates confined to the pool/LB/policy set, origins plan-resolved)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/ga-pool-update-plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_ga_pool_update "$RUNNER_TEMP/ga-pool-update-plan.json" "${POOL_UPDATE_MODE}" || {
+            terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
+            exit 1
+          }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
+      - name: Terraform apply (the graded tfplan)
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+      - name: Post-apply continuity check on app.soleur.ai
+        run: |
+          set -euo pipefail
+          bad=0
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://app.soleur.ai/health || echo CURL_FAIL)
+            [[ "$code" == "200" ]] || bad=$((bad+1))
+            sleep 1
+          done
+          {
+            echo "### GA pool-update post-apply continuity (mode=${POOL_UPDATE_MODE})"
+            echo "- Samples: 90 @ 1s tick"
+            echo "- Non-200 ticks: ${bad}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$bad" != "0" ]]; then
+            echo "::error::${bad} non-200 ticks on app.soleur.ai post-pool-update — investigate before continuing the window sequence."
+            exit 1
+          fi
+          echo "app.soleur.ai served 200 throughout the pool update — gapless observed."

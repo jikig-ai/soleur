@@ -6,7 +6,7 @@
 # copy. A false GREEN here authorises an irreversible destroy against a restore that does not
 # work. So the suite's contract is the same one the D10 gate's suite carries, in both directions:
 #
-#   1. prove the engine CAN fail, once per enumerated exit code (2/3/4/5/6); and
+#   1. prove the engine CAN fail, once per enumerated exit code (2/3/4/5/6/78); and
 #   2. prove it CAN succeed (the green row) — the criterion whose absence let an unpassable gate
 #      ship with 23 green assertions in the sibling suite.
 #
@@ -242,23 +242,42 @@ sub="${1:-}"; shift || true
 # copy. It used to validate the credentials non-empty and never present them, so every push went
 # out anonymously — a guaranteed 401 against a defaultPolicy:[] sink. Fail the login when the
 # harness passes the sentinel, so the credential path has a negative control.
+#
+# The password rides STDIN (#9757): the stub models ONLY `<host> -u <user> [--insecure]
+# --password-stdin` and exits 64 on any password flag on argv, so an engine that regresses to
+# `-p "$TOKEN"` fails the suite instead of passing it. Messages name the refused SHAPE, never a
+# value. The stdin value is recorded to "$CALLS.stdin" (host, user, password) so the suite can
+# assert WHICH token reached WHICH login; real crane trims one trailing \n then one \r.
 if [[ "$sub" == "auth" ]]; then
   [[ "${1:-}" == "login" ]] || { echo "stub: only 'crane auth login' is expected" >&2; exit 64; }
   shift
+  names="$(env | sed -n 's/^\(ZOT_PUSH_TOKEN\|GHCR_TOKEN\|DOPPLER_TOKEN\|GH_TOKEN_FOR_ENGINE\)=.*/\1/p' | tr '\n' ' ')"
+  printf 'auth %s\n' "$names" >> "$CALLS.env"
   host="${1:-}"; shift || true
-  u=""; pw=""
+  u=""; stdin_flag=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -u) u="${2:-}"; shift 2 ;;
-      -p) pw="${2:-}"; shift 2 ;;
       --insecure) shift ;;
-      *) shift ;;
+      --password-stdin) stdin_flag=1; shift ;;
+      -p|--password|--password=*|-p?*)
+        echo "stub: a password on argv is refused (flag shape: password)" >&2; exit 64 ;;
+      *) echo "stub: unmodelled 'crane auth login' argument" >&2; exit 64 ;;
     esac
   done
-  [[ -n "$host" && -n "$u" && -n "$pw" ]] || { echo "stub: 'crane auth login' needs a host, -u and -p" >&2; exit 64; }
+  [[ "$stdin_flag" == 1 ]] || { echo "stub: 'crane auth login' needs --password-stdin" >&2; exit 64; }
+  pw="$(cat; printf x)"; pw="${pw%x}"; pw="${pw%$'\n'}"; pw="${pw%$'\r'}"
+  [[ -n "$host" && -n "$u" && -n "$pw" ]] || { echo "stub: 'crane auth login' needs a host, -u and a password on stdin" >&2; exit 64; }
+  printf '%s\t%s\t%s\n' "$host" "$u" "$pw" >> "$CALLS.stdin"
+  # A CR-bearing stderr line, for the workflow-command-injection guard: the login to the host
+  # named by STUB_LOGIN_CR fails with it.
+  [[ -n "${STUB_LOGIN_CR:-}" && "$host" == "$STUB_LOGIN_CR" ]] && { printf 'Error: boom\r::add-mask::x\n' >&2; exit 1; }
   [[ "$pw" == "REJECT_ME" ]] && { echo "Error: UNAUTHORIZED: authentication required" >&2; exit 1; }
   exit 0
 fi
+# Every non-login call records which registry credential names are still in its environment,
+# so the suite can assert the engine drops them after login (the children inherit nothing).
+printf '%s %s\n' "$sub" "$(env | sed -n 's/^\(ZOT_PUSH_TOKEN\|GHCR_TOKEN\|DOPPLER_TOKEN\|GH_TOKEN_FOR_ENGINE\)=.*/\1/p' | tr '\n' ' ')" >> "$CALLS.env"
 # The sink is plain HTTP on loopback in both modes, so crane must be told so. Strip the flag
 # here, then assert it was PRESENT for every loopback-directed call in the prologue below.
 # (This comment used to promise an assertion "further down" that did not exist for any
@@ -357,7 +376,7 @@ run_engine() {
   FX="$fx" CALLS="$calls" \
   ZOT_PUSH_USER="${ZOT_PUSH_USER-probeuser}" ZOT_PUSH_TOKEN="${ZOT_PUSH_TOKEN-probepass}" \
   REGISTRY_RESTORE_CRANE_CMD="$CRANE_STUB" \
-    bash "$ENGINE" "$@" 2>&1
+    bash "$ENGINE" "$@" 2>&1 </dev/null
 }
 
 # ok_fixtures <dir> <target> — the all-good world: both required refs resolve, copy, read back
@@ -480,9 +499,144 @@ fx="$TMP/fx-badlogin"; calls="$TMP/calls-badlogin"; : > "$calls"
 ok_fixtures "$fx" "$TARGET"
 out="$(ZOT_PUSH_TOKEN="REJECT_ME" run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
 if [[ "$rc" -eq 5 ]] && ! grep -qE '^copy ' "$calls"; then
-  pass "a REJECTED sink login => exit 5 before any copy is attempted"
+  pass "a FAILING sink login command (the stub models a local failure; real crane rejects a credential later, at digest/copy) => exit 5 before any copy"
 else
   fail "a rejected login must exit 5 and copy nothing" "$rc" "$out ||| $(cat "$calls")"
+fi
+
+# ── THE CREDENTIAL RIDES STDIN, NEVER ARGV (#9757). ──────────────────────────────────────────
+# Distinct synthetic tokens per login, so a feeder that reads the wrong variable (the sink's user
+# into the sink's password slot, GHCR's token into the sink login) cannot satisfy the exact-value
+# assertion. The stub exits 64 on any password flag, so the argv log can never hold a token.
+fx="$TMP/fx-stdin"; calls="$TMP/calls-stdin"; : > "$calls"; rm -f "$calls.stdin" "$calls.env"
+ok_fixtures "$fx" "$TARGET"
+out="$(ZOT_PUSH_USER=zotuser ZOT_PUSH_TOKEN=ztok-sink-1 GHCR_USER=ghuser GHCR_TOKEN=gtok-ghcr-1 \
+  DOPPLER_TOKEN=dtok-env-1 GH_TOKEN_FOR_ENGINE=etok-env-1 \
+  run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
+want_stdin="$(printf '%s\t%s\t%s\n%s\t%s\t%s' "$TARGET" zotuser ztok-sink-1 ghcr.io ghuser gtok-ghcr-1)"
+if [[ "$rc" -eq 0 ]] && [[ "$(cat "$calls.stdin" 2>/dev/null)" == "$want_stdin" ]]; then
+  pass "each login presents its OWN host, user and token on stdin (sink and GHCR, exact values)"
+else
+  fail "the sink and GHCR logins must each receive their own token on stdin" "$rc" \
+    "stdin-log=$(sed 's/\t[^\t]*$/\t<value>/' "$calls.stdin" 2>/dev/null) ||| $out"
+fi
+
+if ! grep -qF -e ztok-sink-1 -e gtok-ghcr-1 "$calls" \
+   && [[ "$out" != *ztok-sink-1* && "$out" != *gtok-ghcr-1* ]] \
+   && ! grep -qE -e '(^| )-p( |$)' -e '--password( |=|$)' "$calls"; then
+  pass "no token value reaches the recorded crane argv or the engine output"
+else
+  fail "a registry token appeared in the crane argv log or the engine output" "$rc" \
+    "$(sed -e 's/ztok-sink-1/<sink>/g' -e 's/gtok-ghcr-1/<ghcr>/g' "$calls")"
+fi
+
+if grep -E '^auth ' "$calls.env" 2>/dev/null | grep -cF 'ZOT_PUSH_TOKEN' >/dev/null \
+   && grep -E '^auth ' "$calls.env" | grep -cF 'GHCR_TOKEN' >/dev/null \
+   && grep -E '^auth ' "$calls.env" | grep -cF 'DOPPLER_TOKEN' >/dev/null \
+   && grep -E '^auth ' "$calls.env" | grep -cF 'GH_TOKEN_FOR_ENGINE' >/dev/null; then
+  pass "environment probe is live: all four credential names ARE in the environment at login"
+else
+  fail "positive control: the login stub must see the credential names in its environment" "$rc" \
+    "$(cat "$calls.env" 2>/dev/null)"
+fi
+
+non_auth="$(grep -vE '^auth ' "$calls.env" 2>/dev/null || true)"
+if [[ -n "$non_auth" ]] && ! printf '%s\n' "$non_auth" | grep -cE 'TOKEN' >/dev/null; then
+  pass "after login the registry credential names are gone from the environment of every later crane call"
+else
+  fail "ZOT_PUSH_TOKEN GHCR_TOKEN DOPPLER_TOKEN GH_TOKEN_FOR_ENGINE must be unset after login" "$rc" \
+    "$(printf '%s\n' "$non_auth" | head -5)"
+fi
+
+# A rejected GHCR credential is exit 2 (source unavailable) and nothing is copied; the suite had
+# no GHCR rows at all before this change.
+fx="$TMP/fx-badghcr"; calls="$TMP/calls-badghcr"; : > "$calls"; rm -f "$calls.stdin" "$calls.env"
+ok_fixtures "$fx" "$TARGET"
+out="$(GHCR_USER=ghuser GHCR_TOKEN=REJECT_ME run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
+if [[ "$rc" -eq 2 ]] && ! grep -qE '^copy ' "$calls"; then
+  pass "a FAILING GHCR login command (the stub models a local failure) => exit 2 before any copy is attempted"
+else
+  fail "a rejected GHCR credential must exit 2 and copy nothing" "$rc" "$out ||| $(cat "$calls")"
+fi
+
+# The login-failure tail is registry-influenced text interpolated into an ::error:: line. A CR
+# in it must not survive (a runner that splits on a bare CR would execute the ::add-mask::).
+fx="$TMP/fx-crsink"; calls="$TMP/calls-crsink"; : > "$calls"; rm -f "$calls.stdin" "$calls.env"
+ok_fixtures "$fx" "$TARGET"
+out="$(STUB_LOGIN_CR="$TARGET" run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
+if [[ "$rc" -eq 5 && "$out" == *"::add-mask::x"* && "$out" != *$'\r'* ]]; then
+  pass "end-to-end: a CR in the sink login's stderr leaves no CR in the ::error:: line (die() is the decisive flattener)"
+else
+  fail "the sink login-failure message must carry no CR" "$rc" "$(printf '%s' "$out" | od -c | head -5)"
+fi
+
+fx="$TMP/fx-crghcr"; calls="$TMP/calls-crghcr"; : > "$calls"; rm -f "$calls.stdin" "$calls.env"
+ok_fixtures "$fx" "$TARGET"
+out="$(GHCR_USER=ghuser GHCR_TOKEN=gtok-ghcr-1 STUB_LOGIN_CR=ghcr.io \
+  run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
+if [[ "$rc" -eq 2 && "$out" == *"::add-mask::x"* && "$out" != *$'\r'* ]]; then
+  pass "end-to-end: a CR in the GHCR login's stderr leaves no CR in the ::error:: line (die() is the decisive flattener)"
+else
+  fail "the GHCR login-failure message must carry no CR" "$rc" "$(printf '%s' "$out" | od -c | head -5)"
+fi
+
+# CR-bearing registry stderr on a NON-login call: last_err (shared by every digest/copy/validate/signature die site)
+# must flatten CR as well, so a bare-CR runner cannot start a workflow-command line out of registry text.
+fx="$TMP/fx-crdigest"; calls="$TMP/calls-crdigest"; : > "$calls"; rm -f "$calls.stdin" "$calls.env"
+ok_fixtures "$fx" "$TARGET"
+fixture "$fx" "ghcr.io/${WP}:v0.249.4" 1 "" $'Error: boom\r::add-mask::x'
+out="$(run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
+if [[ "$rc" -ne 0 && "$out" == *"::add-mask::x"* && "$out" != *$'\r'* ]]; then
+  pass "end-to-end: a CR in a digest call's stderr leaves no CR in the ::error:: line (die() is the decisive flattener; last_err's own tr is pinned structurally)"
+else
+  fail "a CR in registry stderr must not survive into a die message" "$rc" "$(printf '%s' "$out" | od -c | head -5)"
+fi
+
+# die() flattens CR/LF centrally: a newline inside ANY interpolated value must not start a second log line.
+out="$(run_engine "$TMP/unused" "$TMP/calls-diecr" $'--bogus\r\n::error::injected')"; rc=$?
+if [[ "$rc" -eq 1 && "$(printf '%s\n' "$out" | wc -l)" -eq 1 && "$out" == *"injected"* && "$out" != *$'\r'* ]]; then
+  pass "die(): an interpolated value holding CR and LF stays on ONE log line with no CR (central flattening; E43 pins it)"
+else
+  fail "die() must flatten CR/LF in its message" "$rc" "$(printf '%s' "$out" | od -c | head -5)"
+fi
+
+# xtrace refusal (#7797 class): a traced run with a live registry credential would print the
+# token in the trace. Credentials are set or unset EXPLICITLY per row (an ambient one in a
+# runner shell must not flip a row). The refusal precedes every command, so the token is
+# neither used nor traced.
+fx="$TMP/fx-xtrace"; calls="$TMP/calls-xtrace"; : > "$calls"
+ok_fixtures "$fx" "$TARGET"
+xtrace_run() { # <env-assignments...> -- runs the engine under bash -x with the named env only
+  env -u GHCR_TOKEN -u ZOT_PUSH_TOKEN -u GHCR_USER -u ZOT_PUSH_USER -u DOPPLER_TOKEN -u GH_TOKEN_FOR_ENGINE \
+    FX="$fx" CALLS="$calls" REGISTRY_RESTORE_CRANE_CMD="$CRANE_STUB" "$@" \
+    bash -x "$ENGINE" --target "$TARGET" --tags-from "$MANIFEST" 2>&1 </dev/null
+}
+out="$(xtrace_run ZOT_PUSH_USER=zotuser ZOT_PUSH_TOKEN=ztok-xtrace-1)"; rc=$?
+if [[ "$rc" -eq 78 && "$out" != *ztok-xtrace-1* ]] && ! grep -qE '^auth ' "$calls"; then
+  pass "bash -x with a live sink token => exit 78 before any network call, token absent from the trace"
+else
+  fail "a traced run with ZOT_PUSH_TOKEN set must refuse (78) without printing it" "$rc" \
+    "$(printf '%s' "$out" | sed 's/ztok-xtrace-1/<tok>/g' | head -8)"
+fi
+out="$(xtrace_run GHCR_USER=ghuser GHCR_TOKEN=gtok-xtrace-2)"; rc=$?
+if [[ "$rc" -eq 78 && "$out" != *gtok-xtrace-2* ]]; then
+  pass "bash -x with ONLY a GHCR token => exit 78, token absent from the trace"
+else
+  fail "a traced run with GHCR_TOKEN set must refuse (78) without printing it" "$rc" \
+    "$(printf '%s' "$out" | sed 's/gtok-xtrace-2/<tok>/g' | head -8)"
+fi
+out="$(xtrace_run DOPPLER_TOKEN=dtok-xtrace-3)"; rc=$?
+if [[ "$rc" -eq 78 && "$out" != *dtok-xtrace-3* ]]; then
+  pass "bash -x with ONLY a Doppler token => exit 78, token absent from the trace"
+else
+  fail "a traced run with DOPPLER_TOKEN set must refuse (78) without printing it" "$rc" \
+    "$(printf '%s' "$out" | sed 's/dtok-xtrace-3/<tok>/g' | head -8)"
+fi
+out="$(xtrace_run)"; rc=$?
+if [[ "$rc" -eq 5 && "$out" == *"ZOT_PUSH_USER is unset"* ]]; then
+  pass "bash -x with NO registry credential is not refused: the traced run reaches the engine's own checks"
+else
+  fail "a traced run without a credential must not hit the xtrace refusal" "$rc" "$(printf '%s' "$out" | head -8)"
 fi
 
 # ── Idempotence: a second pass over an already-restored target is a clean no-op. ─────────────
@@ -526,6 +680,12 @@ if [[ "$rc" -eq 2 ]]; then
   pass "source DNS failure => exit 2, classified NETWORK not NOTFOUND"
 else
   fail "a source network failure must exit 2" "$rc" "$out"
+fi
+# The message must not claim an empty sink: entries restored earlier in the run stay in it (#11667).
+if grep -qF -- 'stay in the sink' <<<"$out"; then
+  pass "the source network failure message says earlier entries stay in the sink"
+else
+  fail "the source network failure message must say that earlier entries stay in the sink" "$rc" "$out"
 fi
 
 # ── Exit code 3 — sink unavailable. ──────────────────────────────────────────────────────────
@@ -611,6 +771,97 @@ if [[ "$rc" -eq 4 ]] && printf '%s' "$out" | grep -ciF >/dev/null "no unsigned-r
 else
   fail "a missing source signature must exit 4, not warn" "$rc" "$out"
 fi
+
+# ── Unclassified read faults at the four verification/read sites exit 6, not 4 (#11667). ───────
+# These four arms used to send EVERY unrecognised fault to exit 4 ("NOT retryable", "do NOT
+# deploy"): a crane error the classifier cannot name was reported as a measured absence or
+# mismatch. Only a measured absence (NOTFOUND|BLOBMISSING) may stay 4; anything else is exit 6,
+# the loudest arm. Each row asserts the exit code, the site-specific phrase, that no stub
+# fixture was missing (a missing key would also exit non-zero and read as a pass), and that the
+# site's own call was the LAST crane call, so the verdict was reached AT that site.
+site_case() { # <name> <want-rc> <phrase-regex> <last-call-suffix> <fixture-key> <stderr>
+  local name="$1" want="$2" phrase="$3" suffix="$4" key="$5" err="$6" fx calls out rc last
+  fx="$TMP/fx-$name"; calls="$TMP/calls-$name"; : > "$calls"
+  ok_fixtures "$fx" "$TARGET"
+  fixture "$fx" "$key" 1 "" "$err"
+  out="$(run_engine "$fx" "$calls" --target "$TARGET" --tags-from "$MANIFEST")"; rc=$?
+  last="$(tail -n 1 "$calls")"
+  if [[ "$rc" -eq "$want" ]] && grep -qE -- "$phrase" <<<"$out" \
+     && ! grep -qE 'NO FIXTURE|^stub:' <<<"$out" && [[ "$last" == *"$suffix" ]]; then
+    pass "$name => exit $want at its own site"
+  else
+    fail "$name must exit $want naming its site (last call: $last)" "$rc" "$out"
+  fi
+}
+SIGT="sha256-${D1#sha256:}"
+ERR_A="Error: zot internal ledger inconsistent (code 7f3a)"
+ERR_B="Error: unexpected sink response shape: frobnicated"
+site_case rc6-image-readback 6 'back after copying it failed with a result this script does not treat as a measured absence' \
+  "${TARGET}/${WP}:v0.249.4" "${TARGET}/${WP}:v0.249.4" "$ERR_A"
+site_case rc6-ghcr-signature-read 6 'at GHCR for .* failed with a result this script does not treat as a measured absence .*its absence is unproven' \
+  "ghcr.io/${WP}:${SIGT}" "ghcr.io/${WP}:${SIGT}" "$ERR_B"
+site_case rc6-signature-copy 6 'copying the signature .* failed with a result this script does not treat as a measured absence' \
+  "${TARGET}/${WP}:${SIGT}" "copy:${TARGET}/${WP}:${SIGT}" "$ERR_A"
+site_case rc6-sink-signature-readback 6 'back from the sink failed with a result this script does not treat as a measured absence .*not known to be unsigned' \
+  "${TARGET}/${WP}:${SIGT}" "${TARGET}/${WP}:${SIGT}" "$ERR_B"
+# The counterparts: a MEASURED absence at the same sites keeps exit 4, so the rc-6 arm above is
+# the only thing that moved. (The GHCR-signature and sink-signature-readback absence rows are
+# the two existing exit-4 rows earlier in this file.)
+site_case rc4-image-readback-absent 4 'could not read .* back after copying it, so the restore is UNVERIFIED' \
+  "${TARGET}/${WP}:v0.249.4" "${TARGET}/${WP}:v0.249.4" \
+  "Error: GET http://${TARGET}/v2/${WP}/manifests/v0.249.4: MANIFEST_UNKNOWN: manifest unknown"
+site_case rc4-signature-copy-manifest-unknown 4 'could not be copied for' \
+  "${TARGET}/${WP}:${SIGT}" "copy:${TARGET}/${WP}:${SIGT}" \
+  "Error: GET https://ghcr.io/v2/${WP}/manifests/${SIGT}: MANIFEST_UNKNOWN: manifest unknown"
+site_case rc4-signature-copy-blob-unknown 4 'could not be copied for' \
+  "${TARGET}/${WP}:${SIGT}" "copy:${TARGET}/${WP}:${SIGT}" \
+  "Error: PUT http://${TARGET}/v2/${WP}/manifests/${SIGT}: BLOB_UNKNOWN: blob unknown to registry"
+# BLOBMISSING alone (no manifest-unknown text) at the three read sites: the exit-4 arm is
+# `NOTFOUND|BLOBMISSING`, and a mutant that drops either half must red a row.
+BLOBERR="Error: GET http://${TARGET}/v2/${WP}/blobs/sha256:00: BLOB_UNKNOWN: blob unknown to registry"
+site_case rc4-image-readback-blobmissing 4 'could not read .* back after copying it, so the restore is UNVERIFIED' \
+  "${TARGET}/${WP}:v0.249.4" "${TARGET}/${WP}:v0.249.4" "$BLOBERR"
+site_case rc4-ghcr-signature-read-blobmissing 4 'no cosign signature' \
+  "ghcr.io/${WP}:${SIGT}" "ghcr.io/${WP}:${SIGT}" "$BLOBERR"
+site_case rc4-sink-signature-readback-blobmissing 4 'restored UNSIGNED' \
+  "${TARGET}/${WP}:${SIGT}" "${TARGET}/${WP}:${SIGT}" "$BLOBERR"
+# CTO ruling 2026-11-01 (#11667): a CLASSIFIED corruption/format result at these four sites is
+# still exit 6 (a digest read never decompresses or hashes a blob; the copy site matches the
+# image-copy site), and the message names the class. Pinned so a later edit cannot move them to 4.
+CM_ERR="Error: error verifying sha256 checksum for sha256:aa"
+LF_ERR="Error: gzip: invalid header"
+site_case rc6-image-readback-contentmismatch 6 'class: CONTENTMISMATCH' \
+  "${TARGET}/${WP}:v0.249.4" "${TARGET}/${WP}:v0.249.4" "$CM_ERR"
+site_case rc6-image-readback-layerformat 6 'class: LAYERFORMAT' \
+  "${TARGET}/${WP}:v0.249.4" "${TARGET}/${WP}:v0.249.4" "$LF_ERR"
+site_case rc6-ghcr-signature-read-contentmismatch 6 'class: CONTENTMISMATCH' \
+  "ghcr.io/${WP}:${SIGT}" "ghcr.io/${WP}:${SIGT}" "$CM_ERR"
+site_case rc6-sink-signature-readback-layerformat 6 'class: LAYERFORMAT' \
+  "${TARGET}/${WP}:${SIGT}" "${TARGET}/${WP}:${SIGT}" "$LF_ERR"
+site_case rc6-ghcr-signature-read-layerformat 6 'class: LAYERFORMAT' \
+  "ghcr.io/${WP}:${SIGT}" "ghcr.io/${WP}:${SIGT}" "$LF_ERR"
+site_case rc6-signature-copy-contentmismatch 6 'class: CONTENTMISMATCH' \
+  "${TARGET}/${WP}:${SIGT}" "copy:${TARGET}/${WP}:${SIGT}" "$CM_ERR"
+site_case rc6-signature-copy-layerformat 6 'class: LAYERFORMAT' \
+  "${TARGET}/${WP}:${SIGT}" "copy:${TARGET}/${WP}:${SIGT}" "$LF_ERR"
+site_case rc6-sink-signature-readback-contentmismatch 6 'class: CONTENTMISMATCH' \
+  "${TARGET}/${WP}:${SIGT}" "${TARGET}/${WP}:${SIGT}" "$CM_ERR"
+# The NETWORK / DENIED arms at the same sites: the new `*) die 6` absorbs a deleted arm, which
+# would turn a retryable 3 (or abort 5/2) into a hard stop with nothing noticing.
+NET_ERR="Error: Get https://x/v2/: dial tcp 10.0.0.1:5000: connect: connection refused"
+DEN_ERR="Error: GET https://x/v2/: UNAUTHORIZED: authentication required"
+site_case rc5-image-readback-denied 5 'rejected this credential reading' \
+  "${TARGET}/${WP}:v0.249.4" "${TARGET}/${WP}:v0.249.4" "$DEN_ERR"
+site_case rc2-ghcr-signature-read-network 2 'GHCR was unreachable reading the signature' \
+  "ghcr.io/${WP}:${SIGT}" "ghcr.io/${WP}:${SIGT}" "$NET_ERR"
+site_case rc2-ghcr-signature-read-denied 2 'GHCR rejected this credential reading the signature' \
+  "ghcr.io/${WP}:${SIGT}" "ghcr.io/${WP}:${SIGT}" "$DEN_ERR"
+site_case rc5-signature-copy-denied 5 'rejected this credential copying the signature' \
+  "${TARGET}/${WP}:${SIGT}" "copy:${TARGET}/${WP}:${SIGT}" "$DEN_ERR"
+site_case rc3-sink-signature-readback-network 3 'became unavailable reading the signature' \
+  "${TARGET}/${WP}:${SIGT}" "${TARGET}/${WP}:${SIGT}" "$NET_ERR"
+site_case rc5-sink-signature-readback-denied 5 'rejected this credential reading the signature' \
+  "${TARGET}/${WP}:${SIGT}" "${TARGET}/${WP}:${SIGT}" "$DEN_ERR"
 
 # ── The floor must not be satisfiable by DUPLICATION. ────────────────────────────────────────
 # Found by mutation testing: counting is only a non-vacuity guard if the counted things differ.
@@ -877,7 +1128,7 @@ fi
 
 # followed by `::add-mask::` in that stderr would execute. Collapsing newlines makes the whole
 # capture one un-parseable payload. Lifted from build-inngest-bootstrap-image.yml.
-if sed -n '/^last_err() {/,/^}/p' "$ENGINE" | grep -cE >/dev/null "tr '\\\\n' ' '"; then
+if sed -n '/^last_err() {/,/^}/p' "$ENGINE" | grep -cF >/dev/null "tr '\\r\\n' '  '"; then
   pass "registry stderr is collapsed through tr (workflow-command injection guard)"
 else
   fail "captured stderr must be newline-collapsed before interpolation" "?" \
@@ -1410,7 +1661,7 @@ fi
 # Deleting the entire new assertion block left the suite green at 43/0, exit 0 — `fails -eq 0` is
 # satisfied by asserting nothing. A floor (never `-eq`, which would make every added assertion a
 # spurious failure) makes that deletion loud. Derived from a green run, ratchet upward only.
-MIN_ASSERTIONS=85
+MIN_ASSERTIONS=123
 if (( passes + fails < MIN_ASSERTIONS )); then
   printf '  FAIL harness: %d assertions ran, floor is %d — assertions were deleted or skipped\n' \
     "$((passes + fails))" "$MIN_ASSERTIONS"

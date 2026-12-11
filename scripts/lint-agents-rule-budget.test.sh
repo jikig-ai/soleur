@@ -273,7 +273,7 @@ EOF
   out=$(python3 "$SUT" "$tmp/AGENTS.md" "$tmp/AGENTS.rules.md" 2>&1)
   rc=$?
   set -e
-  reported=$(printf '%s' "$out" | grep -oE 'B_ALWAYS=[0-9]+' | head -1 | cut -d= -f2)
+  reported=$(printf '%s' "$out" | grep -oE 'B_ALWAYS=[0-9]+' | head -1 | cut -d= -f2) || true
   assert_exit "T8 frontmatter tree exit 0" "0" "$rc"
   if [[ "$reported" == "$expected" ]]; then
     pass "T8 B_ALWAYS excludes frontmatter (=$expected)"
@@ -335,8 +335,8 @@ t6_pointer_index_under_cap() {
 }
 
 if [[ ! -f "$SUT" ]]; then
-  echo "SKIP: $SUT not yet present (Phase 1 RED — implementation lands in Phase 2)"
-  exit 0
+  echo "FAIL: $SUT not found — lint-agents-rule-budget.py is the file under test (the Phase-1-RED deferral ended when the implementation landed)"
+  exit 1
 fi
 
 t1a_current_tree_smoke

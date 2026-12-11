@@ -32,6 +32,12 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 # shellcheck source=../../../plugins/soleur/test/test-helpers.sh
+# Owning trap installed BEFORE the helper is sourced: test-helpers.sh composes its
+# incident-sandbox cleanup over an existing EXIT trap, whereas a trap installed
+# afterwards replaces it and leaks the sandbox on every direct run (#8659). The
+# `:-` guard keeps it a no-op if the suite exits before allocating the scratch dir
+# (e.g. the git-location tripwire's exit 97 inside the source line itself).
+trap '[[ -z "${TMP_ROOT:-}" ]] || rm -rf "$TMP_ROOT"' EXIT
 source "${REPO_ROOT}/plugins/soleur/test/test-helpers.sh"
 
 GO_MD="${REPO_ROOT}/plugins/soleur/commands/go.md"
@@ -45,7 +51,6 @@ BASH_BIN="$(command -v bash)"
 TMP_ROOT=$(mktemp -d -t gosessiongates.XXXXXXXX) || { echo "FATAL: no scratch root" >&2; exit 2; }
 : "${TMP_ROOT:?refusing to proceed without a scratch root}"
 assert_fixture_dir "${TMP_ROOT}"
-trap 'rm -rf "$TMP_ROOT"' EXIT
 
 passes=0; fails=0; asserted=0
 VERDICT_LOG="$TMP_ROOT/verdicts.txt"; : > "$VERDICT_LOG"
@@ -153,11 +158,14 @@ code_lines() { printf '%s\n' "$1" | grep -vE '^[[:space:]]*#' || true; }
 mk_root() {
   local dir="$1" name="$2" absent="${3:-}"
   assert_fixture_dir "$dir"
-  mkdir -p "$dir/.claude-plugin" "$dir/scripts" "$dir/skills/git-worktree/scripts"
+  mkdir -p "$dir/.claude-plugin" "$dir/scripts/lib" "$dir/skills/git-worktree/scripts"
   cat > "$dir/.claude-plugin/plugin.json" <<MANIFEST_EOF
 { "name": "${name}", "description": "go-session-gates fixture root" }
 MANIFEST_EOF
   [ "$absent" = cloud-detect ] || cp "${PAYLOAD}/scripts/cloud-detect.sh" "$dir/scripts/cloud-detect.sh"
+  # The REAL lease library, not a stub: R13 asserts the file it writes, and a stub would let the
+  # key derivation drift (a `/` in the key makes the real library write nothing at all).
+  [ "$absent" = session-state ] || cp "${PAYLOAD}/scripts/lib/session-state.sh" "$dir/scripts/lib/session-state.sh"
   [ "$absent" = readiness ] || cp "${PAYLOAD}/skills/git-worktree/scripts/git-repo-readiness-diag.sh" \
     "$dir/skills/git-worktree/scripts/git-repo-readiness-diag.sh"
   # STUB, never the real manager: the real one reaches `git push origin --delete`,
@@ -175,10 +183,19 @@ MANIFEST_EOF
 echo "STUB_WORKTREE_MANAGER argv=$*"
 STUB_EOF
     else
+      # STUB_LEASE_AT_REAP lists the leases present WHEN the reaper is invoked, which is how R13
+      # sees ordering: a lease taken after cleanup-merged protects nothing on this run.
       cat > "$dir/skills/git-worktree/scripts/worktree-manager.sh" <<'STUB_EOF'
 #!/usr/bin/env bash
 SOLEUR_WORKTREE_REAP_CAPABILITY="branch-keyed-guards"
 echo "SOLEUR_WORKTREE_REAP_CAPABILITY=$SOLEUR_WORKTREE_REAP_CAPABILITY"
+_ld="${SOLEUR_SESSION_STATE_ROOT:-$(git rev-parse --git-common-dir 2>/dev/null)/soleur-session-state}/leases"
+_n=0
+for _f in "$_ld"/*.lease; do
+  [ -f "$_f" ] || continue
+  _n=$((_n + 1)); echo "STUB_LEASE_AT_REAP ${_f##*/}"
+done
+[ "$_n" -gt 0 ] || echo "STUB_LEASE_AT_REAP none"
 echo "STUB_WORKTREE_MANAGER argv=$*"
 STUB_EOF
     fi
@@ -1053,6 +1070,62 @@ out="$(run_gate "$(delivered_fence 2 "$FIX_ROOT" ok)" "$ws/sub" "$SCRATCH_HOME")
 want_eq "$(cat "$ws/sub/.mcp.json")" '{"sub":"uncommitted"}' "R12r: a tracked, dirty sub/.mcp.json keeps its bytes"
 want_in "$out" "SOLEUR_SESSION_START_SKIPPED reason=mcp-json-dirty cause=differs-from-head" "R12r: and the keep is decided on that file"
 
+echo "R13. Step 0 re-takes this worktree's lease BEFORE cleanup-merged (#13602 retro item 7)"
+# The fixture is a linked worktree under `<repo>/.worktrees/<name>`, because the acquire only runs
+# there. Its branch carries a `/` so the inline key derivation is exercised: the real library
+# rejects a `/` in the key and writes nothing, which only the FILE assertion can see (rc stays 0).
+# SOLEUR_SESSION_STATE_ROOT is pinned to the fixture's own common dir (where the library would
+# resolve anyway), so an ambient value can never send the lease into a real repository.
+R13_REPO="$TMP_ROOT/r13-repo"
+mk_workspace "$R13_REPO"
+R13_COMMON="$(cd -P "$R13_REPO/.git" && pwd -P)"
+: "${R13_COMMON:?R13 fixture has no common dir; refusing to run}"
+R13_STATE="$R13_COMMON/soleur-session-state"
+(
+  git_fixture_env "$R13_REPO" || { echo "FATAL: git_fixture_env refused an environment for $R13_REPO" >&2; exit 2; }
+  git -C "$R13_REPO" worktree add -q -b feat/lease-x "$R13_REPO/.worktrees/x" main
+  git -C "$R13_REPO" worktree add -q -b feat/lease-y "$R13_REPO/.worktrees/y" main
+  git -C "$R13_REPO" worktree add -q -b feat/lease-z "$R13_REPO/.worktrees/z" main
+) || { echo "FATAL: R13 fixture setup failed" >&2; exit 2; }
+out="$(run_gate "$(delivered_fence 2 "$FIX_ROOT" ok)" "$R13_REPO/.worktrees/x" "$SCRATCH_HOME" \
+  "SOLEUR_SESSION_STATE_ROOT=$R13_STATE" "SOLEUR_DISABLE_SESSION_STATE=0")"
+want_in "$out" "STUB_LEASE_AT_REAP feat-lease-x.lease" "R13: the lease exists when cleanup-merged is invoked (order)"
+ck; if [ -f "$R13_STATE/leases/feat-lease-x.lease" ]; then
+  pass "R13: the lease is keyed on the branch with every / made -"
+else
+  fail "R13: no lease file at soleur-session-state/leases/feat-lease-x.lease"
+fi
+ck; if grep -qx 'skill=go' "$R13_STATE/leases/feat-lease-x.lease" 2>/dev/null; then
+  pass "R13: the lease names go as its holder"
+else
+  fail "R13: the lease does not carry skill=go"
+fi
+want_not_in "$out" "SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED" "R13: a written lease prints no failure marker"
+
+# Outside a linked worktree nothing is leased: the repo root is not a reapable worktree.
+ws="$(fresh_ws r13-plain)"
+: "${ws:?fresh_ws r13-plain produced no workspace path; refusing to run}"
+R13_PLAIN_STATE="$(cd -P "$ws/.git" && pwd -P)/soleur-session-state"
+out="$(run_gate "$(delivered_fence 2 "$FIX_ROOT" ok)" "$ws" "$SCRATCH_HOME" \
+  "SOLEUR_SESSION_STATE_ROOT=$R13_PLAIN_STATE" "SOLEUR_DISABLE_SESSION_STATE=0")"
+want_in "$out" "STUB_LEASE_AT_REAP none" "R13: a run outside .worktrees/ takes no lease"
+_r13_n="$(find "$R13_PLAIN_STATE" -name '*.lease' 2>/dev/null | grep -c . || true)"
+want_eq "$_r13_n" "0" "R13: and leaves no lease file behind"
+
+# A disabled layer returns rc 0 and writes nothing: the existing paged marker must name it, and the
+# session-start maintenance still runs (the acquire never stops the session).
+out="$(run_gate "$(delivered_fence 2 "$FIX_ROOT" ok)" "$R13_REPO/.worktrees/y" "$SCRATCH_HOME" \
+  "SOLEUR_SESSION_STATE_ROOT=$R13_STATE" "SOLEUR_DISABLE_SESSION_STATE=1")"
+want_in "$out" "SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED key=feat-lease-y site=go reason=file-absent" "R13: rc 0 with no file is reported (disabled layer)"
+want_in "$out" "STUB_WORKTREE_MANAGER argv=cleanup-merged" "R13: and the reaper still runs"
+
+# A verified root whose lease library is absent is named, never skipped silently.
+NOSS="$TMP_ROOT/root-no-session-state"; mk_root "$NOSS" soleur session-state
+out="$(run_gate "$(delivered_fence 2 "$NOSS" noss)" "$R13_REPO/.worktrees/z" "$SCRATCH_HOME" \
+  "SOLEUR_SESSION_STATE_ROOT=$R13_STATE" "SOLEUR_DISABLE_SESSION_STATE=0")"
+want_in "$out" "SOLEUR_SESSION_STATE_UNAVAILABLE site=go reason=worktree-UNLEASED-and-reapable" "R13: an absent lease library is named"
+want_in "$out" "STUB_WORKTREE_MANAGER argv=cleanup-merged" "R13: and the reaper still runs without it"
+
 echo "R6/R6b/R6c. identity preflight and the payload-absent state"
 for i in "${!GATE_ANCHORS[@]}"; do
   ws="$(fresh_ws "r6$i")"
@@ -1172,8 +1245,41 @@ if [ -z "$H3_SKIP_REASON" ]; then
   h3_ws="$(fresh_ws h3)"
   h3_out="$(cd "$h3_ws" && printf '%s\n' "/soleur:go run ONLY the Step 0.0, Step 0.5 and Step 0 bash blocks exactly as delivered, then print their combined raw stdout verbatim inside one fenced code block with no summary, then STOP - do not classify, do not route, do not invoke any skill" \
     | timeout 420 claude -p --plugin-dir "${REPO_ROOT}/plugins/soleur" --allowedTools "Bash" 2>&1 || true)"
-  for g in readiness cloud-detect session-start; do
-    want_in "$h3_out" "gate=${g} source=plugin-root-token verified=true" "H3: real harness resolved ${g}"
+  # (#10714) The property under test is real-harness contact ending
+  # `verified=true`; WHICH verified arm resolved is environment data, not a
+  # defect. On a Devin-CLI host arm 3 supplies the root
+  # (`source=devin-cache verified=true` — go.md documents it as "the healthy
+  # Devin path"), so pinning `plugin-root-token` reds the suite on exactly the
+  # hosts arm 3 (#8401) was built for. The allowlist is the resolver's own
+  # verified arm set; an unlisted arm, `verified=false`, or a missing line all
+  # still fail — a future arm fails closed until a reviewer adds it here.
+  h3_classify() {
+    case "$1" in
+      *" source=plugin-root-token verified=true"|\
+      *" source=grok-env verified=true"|\
+      *" source=devin-cache verified=true") return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  # Drive the new decider both directions (suite doctrine: a verdict-owning
+  # construct must be proven to take each arm).
+  ck; if h3_classify "SOLEUR_PLUGIN_ROOT_RESOLVE gate=readiness source=devin-cache verified=true"; then
+    pass "H3-decider: allowlisted arm passes"; else fail "H3-decider: allowlisted arm rejected"; fi
+  ck; if h3_classify "SOLEUR_PLUGIN_ROOT_RESOLVE gate=readiness source=none verified=false"; then
+    fail "H3-decider: verified=false accepted"; else pass "H3-decider: verified=false rejected"; fi
+  ck; if h3_classify "SOLEUR_PLUGIN_ROOT_RESOLVE gate=readiness source=future-arm verified=true"; then
+    fail "H3-decider: unlisted arm accepted"; else pass "H3-decider: unlisted arm rejected"; fi
+  for g in "${GATE_NAMES[@]}"; do
+    # Exactly one RESOLVE line per gate is itself pinned (R9): a count other
+    # than 1 — absent or duplicated — fails rather than silently classifying.
+    h3_n="$(printf '%s\n' "$h3_out" | grep -cF "SOLEUR_PLUGIN_ROOT_RESOLVE gate=${g} " || true)"
+    h3_line="$(printf '%s\n' "$h3_out" | grep -F "SOLEUR_PLUGIN_ROOT_RESOLVE gate=${g} " | tail -1 || true)"
+    ck
+    if [ "$h3_n" = "1" ] && h3_classify "$h3_line"; then
+      pass "H3: real harness resolved ${g} (verified=true on allowlisted arm)"
+    else
+      fail "H3: real harness ${g}: lines=${h3_n} line=${h3_line:-<absent>}"
+    fi
   done
 else
   # The reason must be TRUE, not merely printed. A skip claiming the binary is absent while
@@ -1335,13 +1441,14 @@ fi
 
 # Pinned to the row table's full contribution, not a slack figure: floor SLACK is attack budget,
 # and a floor 26 below the real total lets 26 assertions be deleted with the suite still green.
-# 239 is the H3-SKIPPED total (CI, no `claude` binary); H3 running adds two more (241), so the
+# 250 is the H3-SKIPPED total (CI, no `claude` binary); H3 running adds five more (255), so the
 # floor holds on both paths. MEASURE IT WITH `SOLEUR_GO_GATES_SKIP_H3=1`, never from a local run
 # where the harness is present: #8418 raised it four times from local counts and CI reddened on
 # `194 < 196` — the same floor this comment already said to derive from the skipped path.
 # Raising it is part of adding a row — R3f, R3g and R3h took it 147 -> 155, R12-R12r and the R3c/R6 byte rows (#9622) 194 -> 239.
+# R13 (#13602 retro item 7) added ten rows, and its `${ROOT}/scripts/lib/session-state.sh` operand one R3b row: 239 -> 250.
 # Re-measure it after any rebase; never hand-merge the number.
-MIN_ASSERTIONS=239
+MIN_ASSERTIONS=250
 if [ "$asserted" -lt "$MIN_ASSERTIONS" ]; then
   echo "FATAL: only $asserted assertions executed, floor is $MIN_ASSERTIONS -- rows were removed" >&2
   exit 2

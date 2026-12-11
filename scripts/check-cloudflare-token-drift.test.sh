@@ -41,6 +41,12 @@ PASS=0
 FAIL=0
 pass() { echo "  pass: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
+# Instrument self-test: each helper must move its own counter. Voiced by printf + exit, not the helpers.
+pass "instrument self-test (pass path)" >/dev/null; fail "instrument self-test (fail path)" >/dev/null
+if (( PASS != 1 || FAIL != 1 )); then
+  printf 'FATAL: the assertion helpers do not count (pass=%d fail=%d after one of each).\n' "$PASS" "$FAIL" >&2; exit 2
+fi
+PASS=0; FAIL=0
 
 TMP=$(mktemp -d -t ctd.XXXXXXXX) || { echo "FATAL: could not create sandbox"; exit 2; }
 trap 'rm -rf "$TMP"' EXIT
@@ -280,15 +286,17 @@ done
 # Without this a single MOCK_HTTP_CODE governs every host, which makes a fixture carrying
 # two bases structurally unable to express "this host admits, that one rejects" — the axis
 # the previous suite could not test at all.
-# Field order: host|c_code|c_stamp|r_code|r_stamp|r_mitigated|c_access_redirect
-# The last two model the two refusal shapes that carry NO cf-access-* header and are
-# therefore invisible to the stamp alone: Cloudflare's own block/challenge (cf-mitigated)
-# and an Access identity-policy redirect to the IdP login (Location).
-_c_code=""; _c_stamp=""; _r_code=""; _r_stamp=""; _r_mitig=""; _c_redir=""
+# Field order: host|c_code|c_stamp|r_code|r_stamp|r_mitigated|c_access_redirect|body
+# r_mitigated / c_access_redirect model the two refusal shapes that carry NO cf-access-*
+# header and are therefore invisible to the stamp alone: Cloudflare's own block/challenge
+# (cf-mitigated) and an Access identity-policy redirect to the IdP login (Location). `body`
+# (last, so it may hold `|`) overrides MOCK_HTTP_BODY for that host, so one run can give two
+# hosts different pages.
+_c_code=""; _c_stamp=""; _r_code=""; _r_stamp=""; _r_mitig=""; _c_redir=""; _h_body=""
 if [[ -n "${MOCK_HOSTS:-}" && -f "${MOCK_HOSTS}" && -n "$_host" ]]; then
   _line=$(grep -E "^${_host}\|" "$MOCK_HOSTS" 2>/dev/null | head -1)
   if [[ -n "$_line" ]]; then
-    IFS='|' read -r _ _c_code _c_stamp _r_code _r_stamp _r_mitig _c_redir <<< "$_line"
+    IFS='|' read -r _ _c_code _c_stamp _r_code _r_stamp _r_mitig _c_redir _h_body <<< "$_line"
   fi
 fi
 : "${_r_mitig:=0}"
@@ -347,6 +355,13 @@ if [[ -n "$_hdrfile" ]]; then
 fi
 
 _body="${MOCK_HTTP_BODY:-}"
+[[ -n "$_h_body" ]] && _body="$_h_body"
+# The ACCOUNT-owned token verify endpoint (#12931) answers from its own channel when the
+# case sets one, so "user endpoint refuses, account endpoint accepts" is expressible.
+# Unset, it falls back to MOCK_HTTP_BODY — the account arm then mirrors the user arm.
+if [[ "$*" == *"/client/v4/accounts/"*"/tokens/verify"* && -n "${MOCK_ACCT_VERIFY_BODY:-}" ]]; then
+  _body="$MOCK_ACCT_VERIFY_BODY"
+fi
 if [[ -n "$_outfile" ]]; then
   printf '%s' "$_body" > "$_outfile" 2>/dev/null || true
 else
@@ -389,6 +404,7 @@ DOPPLER_ENV_LOG=""
 CURL_ENV_LOG=""
 GH_OUTPUT=""
 MASK_SNAPSHOT=""
+_acct_env=()   # extra env for one case (A5: an ambient account override that must be ignored)
 run_sut() {
   local label="$1" http_code="$2" secrets_body="$3" configs_body="${4:-prd}" only_arg="${5:-}"
   local cfgs="$TMP/$label.configs" secs="$TMP/$label.secrets"
@@ -430,10 +446,11 @@ run_sut() {
   # every case.
   # shellcheck disable=SC2086
   env -u DOPPLER_TOKEN -u DOPPLER_CONFIG -u DOPPLER_TOKEN_MAP \
-  ${_cred[@]+"${_cred[@]}"} ${_ambient[@]+"${_ambient[@]}"} \
+  ${_cred[@]+"${_cred[@]}"} ${_ambient[@]+"${_ambient[@]}"} ${_acct_env[@]+"${_acct_env[@]}"} \
   MOCK_CONFIGS="$cfgs" MOCK_SECRETS="$secs" \
   MOCK_HTTP_CODE="$http_code" MOCK_CURL_LOG="$CURL_LOG" MOCK_CURL_STDIN_LOG="$CURL_STDIN_LOG" \
   MOCK_HTTP_BODY="${MOCK_HTTP_BODY:-}" \
+  MOCK_ACCT_VERIFY_BODY="${MOCK_ACCT_VERIFY_BODY:-}" \
   MOCK_CONTROL_CODE="${MOCK_CONTROL_CODE:-403}" \
   MOCK_CONTROL_STAMPED="${MOCK_CONTROL_STAMPED:-1}" \
   MOCK_CRED_STAMPED="${MOCK_CRED_STAMPED:-}" \
@@ -1043,8 +1060,10 @@ fi
 echo "T33: gate-absent requires an anonymous request to actually SUCCEED"
 printf 'ssh.soleur.ai|530|0|200|0|0|0\n' > "$TMP/t33.hosts"
 MOCK_HOSTS="$TMP/t33.hosts" run_sut t33 200 "$CI_SSH_FIXTURE"
-if grep -q 'gate-indeterminate' "$OUT" && ! grep -q 'gate-absent' "$OUT"; then
-  pass "a 530 tunnel outage is not reported as a removed Access gate"
+# #12937: an unstamped 530 is now NAMED (`tunnel-down`) rather than `gate-indeterminate`; the
+# property this row pins — a 530 is never a missing gate — is unchanged.
+if grep -qF '[tunnel-down]' "$OUT" && ! grep -q 'gate-absent' "$OUT"; then
+  pass "a 530 tunnel outage is reported as tunnel-down, not as a removed Access gate"
 else
   fail "only a 2xx to an anonymous request is evidence nothing refused it; a 530/429/302 unstamped control graded gate-absent and emailed 'the host may be exposed' (rc=$RC)"
 fi
@@ -1081,7 +1100,9 @@ else
 fi
 
 echo "T36: the API-token memo cache is real too"
-run_sut t36 200 "prd|CF_API_TOKEN_X|tokenvalue
+# success:true so the user endpoint answers LIVE and the account fallback (#12931) is not
+# consulted: one value, one verify call. T36b below pins the memo on the DEAD path.
+MOCK_HTTP_BODY='{"success":true}' run_sut t36 200 "prd|CF_API_TOKEN_X|tokenvalue
 prd_a|CF_API_TOKEN_X|tokenvalue
 prd_b|CF_API_TOKEN_X|tokenvalue" "prd
 prd_a
@@ -1091,6 +1112,104 @@ if [[ "$_n" == "1" ]]; then
   pass "three configs, one identical API token, one verify call"
 else
   fail "expected 1 /user/tokens/verify call for 3 configs holding one value, got $_n — the SUT comment says the subshell bug hit 'every memoised helper in this file', but only the Access cache had an instrument, so neutering this one passed 27/27"
+fi
+
+echo "T36b: the memo also holds on the DEAD path (user + account verify, once per value)"
+MOCK_HTTP_BODY='{"success":false}' run_sut t36b 200 "prd|CF_API_TOKEN_X|tokenvalue
+prd_a|CF_API_TOKEN_X|tokenvalue
+prd_b|CF_API_TOKEN_X|tokenvalue" "prd
+prd_a
+prd_b"
+_n=$(grep -c 'tokens/verify' "$CURL_LOG" 2>/dev/null || true)
+if [[ "$_n" == "2" ]] && [[ "$RC" == "1" ]]; then
+  pass "three configs, one dead API token: one user verify + one account verify, graded DEAD"
+else
+  fail "expected 2 verify calls (user + account) for 3 configs holding one dead value and exit 1, got calls=$_n rc=$RC"
+fi
+
+# A1-A6 — ACCOUNT BINDING (#12931, CTO F11/L61). After the Soleur-account migration a
+# non-R2 token may be ACCOUNT-owned on the new account, which /user/tokens/verify does not
+# know. Without the account arm it grades DEAD: a false stale-token alert.
+NEW_ACCT="66d4f93f7397f196544e9fe84c3557c2"
+OLD_ACCT="4d5ba6f096b2686fbdd404167dd4e125"
+echo "A1: a non-R2 token the user endpoint refuses is re-asked at the NEW account and graded LIVE"
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":true}' \
+  run_sut a1 200 "prd|CF_API_TOKEN_DNS_EDIT|synthetic-account-owned-not-real"
+_a1=1
+[[ "$RC" == "0" ]] || _a1=0
+grep -qE 'live entries: 1' "$OUT" || _a1=0
+grep -qF 'client/v4/user/tokens/verify' "$CURL_LOG" || _a1=0
+grep -qF "client/v4/accounts/${NEW_ACCT}/tokens/verify" "$CURL_LOG" || _a1=0
+grep -qF "accounts/${OLD_ACCT}/" "$CURL_LOG" && _a1=0
+# The account arm keeps the transport and stdin-bearer pins of the user arm.
+[[ "$(grep -F "accounts/${NEW_ACCT}/tokens/verify" "$CURL_LOG" | grep -cE -- '^--disable --noproxy \* .*--config - ' || true)" == "1" ]] || _a1=0
+[[ "$(grep -cxF 'header = "Authorization: Bearer synthetic-account-owned-not-real"' "$CURL_STDIN_LOG" || true)" == "2" ]] || _a1=0
+grep -qF 'synthetic-account-owned-not-real' "$CURL_LOG" && _a1=0
+if [[ "$_a1" == "1" ]]; then
+  pass "account-owned token on the new account: LIVE via /accounts/${NEW_ACCT:0:8}…/tokens/verify, bearer on stdin only"
+else
+  fail "a non-R2 account-owned token must be verified at the NEW account and graded LIVE (rc=$RC; see $CURL_LOG)"
+fi
+
+echo "A2: an R2 token stays bound to the LEGACY account (R2 did not move)"
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":true}' \
+  run_sut a2 200 "prd_terraform|CF_API_TOKEN_R2|synthetic-r2-not-real" prd_terraform
+if [[ "$RC" == "0" ]] && grep -qF "client/v4/accounts/${OLD_ACCT}/tokens/verify" "$CURL_LOG" \
+   && ! grep -qF "accounts/${NEW_ACCT}/" "$CURL_LOG"; then
+  pass "CF_API_TOKEN_R2 is verified at the legacy account, never the new one"
+else
+  fail "an *R2* key must be verified at the legacy account ${OLD_ACCT:0:8}… only (rc=$RC; see $CURL_LOG)"
+fi
+
+echo "A2b: one value under an R2 key and a non-R2 key is asked of BOTH accounts (memo key carries the account)"
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":true}' \
+  run_sut a2b 200 "prd_terraform|CF_API_TOKEN_R2|synthetic-shared-not-real
+prd_terraform|CF_API_TOKEN_DNS_EDIT|synthetic-shared-not-real" prd_terraform
+if [[ "$RC" == "0" ]] && grep -qF "client/v4/accounts/${OLD_ACCT}/tokens/verify" "$CURL_LOG" \
+   && grep -qF "client/v4/accounts/${NEW_ACCT}/tokens/verify" "$CURL_LOG"; then
+  pass "a shared value is verified at the legacy account for the R2 key and the new one for the other"
+else
+  fail "dropping the account from the verify memo key reuses one account's verdict for the other (rc=$RC; see $CURL_LOG)"
+fi
+
+echo "A2c: an R2_SOLEUR token is bound to the SOLEUR account, never the legacy one (#13199 P2)"
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":true}' \
+  run_sut a2c 200 "prd|CF_API_TOKEN_R2_SOLEUR|synthetic-r2-soleur-not-real"
+if [[ "$RC" == "0" ]] && grep -qF "client/v4/accounts/${NEW_ACCT}/tokens/verify" "$CURL_LOG" \
+   && ! grep -qF "accounts/${OLD_ACCT}/" "$CURL_LOG"; then
+  pass "CF_API_TOKEN_R2_SOLEUR is verified at the Soleur account, never the legacy one"
+else
+  fail "an *R2_SOLEUR* key must be verified at the Soleur account ${NEW_ACCT:0:8}… only; the *R2* arm must not catch it first (rc=$RC; see $CURL_LOG)"
+fi
+
+echo "A3: a token both endpoints refuse is still DEAD (the account arm cannot launder a revoked token)"
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":false}' \
+  run_sut a3 200 "prd|CF_API_TOKEN_DNS_EDIT|synthetic-revoked-not-real"
+if [[ "$RC" == "1" ]] && grep -qE 'dead entries: 1' "$OUT" && [[ "$(grep -c 'tokens/verify' "$CURL_LOG" || true)" == "2" ]]; then
+  pass "refused at the user AND account endpoint -> DEAD, exit 1"
+else
+  fail "a token refused by both endpoints must grade DEAD with exit 1 after exactly two verifies (rc=$RC)"
+fi
+
+echo "A4: a live USER token never reaches the account endpoint"
+MOCK_HTTP_BODY='{"success":true}' MOCK_ACCT_VERIFY_BODY='{"success":false}' \
+  run_sut a4 200 "prd|CF_API_TOKEN_DNS_EDIT|synthetic-user-token-not-real"
+if [[ "$RC" == "0" ]] && ! grep -qF '/accounts/' "$CURL_LOG"; then
+  pass "user-endpoint LIVE short-circuits: no account verify call"
+else
+  fail "a LIVE user token must not trigger the account fallback (rc=$RC)"
+fi
+
+echo "A5: the verify accounts are literals — an ambient override cannot redirect the bearer"
+_acct_env=(CF_TOKEN_DRIFT_ACCOUNT_ID=0000000000000000000000000000000a CF_VERIFY_ACCOUNT=0000000000000000000000000000000a)
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":true}' \
+  run_sut a5 200 "prd|CF_API_TOKEN_DNS_EDIT|synthetic-not-real"
+_acct_env=()
+if [[ "$RC" == "0" ]] && grep -qF "accounts/${NEW_ACCT}/tokens/verify" "$CURL_LOG" \
+   && ! grep -qF 'accounts/0000000000000000000000000000000a/' "$CURL_LOG"; then
+  pass "ambient CF_TOKEN_DRIFT_ACCOUNT_ID / CF_VERIFY_ACCOUNT are ignored; the bearer goes to the pinned account"
+else
+  fail "the account destination must be the pinned literal, never an environment value (rc=$RC; see $CURL_LOG)"
 fi
 
 echo "T37: the probe does NOT follow redirects"
@@ -1591,7 +1710,7 @@ echo "P17: a floor of 0 does NOT license the confident state — the positive-wo
 # "0 configs read, so coverage is 'degraded'" — the report and the published verdict
 # disagreeing, with the published one being the optimistic lie.
 #
-# No shipped call site passes 0 today (the scheduled step declares 13, the other three take
+# No shipped call site passes 0 today (the scheduled step declares the inventory's count, the other three take
 # the default 1), which is exactly why this needs a test: the guarantee is the detector
 # honouring its own contract rather than depending on every future caller to pass a sane
 # floor.
@@ -1787,11 +1906,22 @@ for _f in "$BRIDGE_ACTION" "$DRIFT_WF" "$INFRA_WF"; do
   [[ -f "$_f" ]] || { echo "FATAL: fixture precondition failed — $_f does not exist" >&2; exit 2; }
 done
 
+# The jump up-check's CAUSE read (#12867 J-a): when the jump never answers, the up-check runs
+# the detector once, writing $RUNNER_TEMP/jump-cause.json, so the failure names a dead CF
+# Access token as the cause. It gates nothing (the up-check has already failed) and it is
+# not the liveness gate, so W1/W2/W6 count every scoped invocation EXCEPT that one exact
+# line, and W1b pins that line to exactly one site, inside the up-check step, before the gate.
+SCOPED_RE='^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN'
+CAUSE_RE='^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file "\$RUNNER_TEMP/jump-cause\.json"'
+scoped_gate_lines() { # scoped_gate_lines <file>: numbered scoped invocations that are not the cause read
+  grep -nE "$SCOPED_RE" "$1" 2>/dev/null | grep -vE "^[0-9]+:${CAUSE_RE#^}" || true
+}
+
 echo "W1: the bridge's liveness gate is defined exactly once, inside the shared composite"
 # AC5d. Anchored at COMMAND POSITION (`^\s*bash `), not on the substring. The first
 # version grepped the bare invocation, which the header comment describing the gate also
 # satisfies — so a doc-only edit reddened it and a code-only deletion did not.
-W1_N=$(grep -Ec '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN' "$BRIDGE_ACTION" 2>/dev/null || true)
+W1_N=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -c . || true)
 if [[ "$W1_N" == "1" ]]; then
   pass "one definition in the composite — six callers inherit it"
 else
@@ -1804,12 +1934,25 @@ echo "W2: the scoped check is not duplicated per bridge caller"
 #   2. the replace arm  — the AC10 halt gate, asserting a freshly minted credential is
 #                         admitted BEFORE the operator is told the re-mint worked
 # A third is per-caller duplication, which R2 rejected.
-W2_TOTAL=$(grep -rEc '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN' "$GH_DIR" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
-W2_IN_INFRA=$(grep -Ec '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN' "$INFRA_WF" 2>/dev/null || true)
+W2_TOTAL=$(grep -rhE "$SCOPED_RE" "$GH_DIR" 2>/dev/null | grep -vcE "$CAUSE_RE" || true)
+W2_IN_INFRA=$(scoped_gate_lines "$INFRA_WF" | grep -c . || true)
 if [[ "$W2_TOTAL" == "2" && "$W2_IN_INFRA" == "1" ]]; then
   pass "two call sites: the shared composite gate + the re-mint halt gate"
 else
   fail "expected exactly 2 scoped call sites across .github/ (composite + re-mint halt gate), found $W2_TOTAL with $W2_IN_INFRA in apply-web-platform-infra.yml — a third means a caller re-implemented the bridge gate"
+fi
+
+echo "W1b: the jump up-check's cause read is one site, inside the up-check step, before the gate"
+W1B_ALL=$(grep -rlE "$CAUSE_RE" "$GH_DIR" 2>/dev/null | paste -sd' ' - || true)
+W1B_N=$(grep -cE "$CAUSE_RE" "$BRIDGE_ACTION" 2>/dev/null || true)
+W1B_LINE=$(grep -nE "$CAUSE_RE" "$BRIDGE_ACTION" 2>/dev/null | head -1 | cut -d: -f1)
+W1B_STEP=$(awk -v g="${W1B_LINE:-0}" 'NR<=g && /^    - name: /{n=$0} END{print n}' "$BRIDGE_ACTION")
+W1B_GATE=$(scoped_gate_lines "$BRIDGE_ACTION" | head -1 | cut -d: -f1)
+if [[ "$W1B_ALL" == "$BRIDGE_ACTION" && "$W1B_N" == "1" && "$W1B_STEP" == "    - name: Jump up-check (bounded retry)" \
+      && -n "$W1B_GATE" && "$W1B_LINE" -lt "$W1B_GATE" ]]; then
+  pass "one cause read, in the up-check step, ahead of the liveness gate"
+else
+  fail "the jump-cause.json read must be exactly one line in the composite's 'Jump up-check (bounded retry)' step, before the gate (files=[$W1B_ALL] count=$W1B_N step=[$W1B_STEP] line=${W1B_LINE:-none} gate=${W1B_GATE:-none})"
 fi
 
 # W3-W5 anchor on `echo "::error::<enum>` — an EMISSION, which a comment cannot produce.
@@ -1818,7 +1961,19 @@ fi
 # gate step left the suite fully green. That is the exact class this file's preamble
 # claims to avoid, committed by the assertions immediately below it.
 echo "W3: a DEAD verdict fails the bridge with the terminal reason ci_ssh_access_denied"
-if grep -qE '^\s*echo "::error::ci_ssh_access_denied' "$BRIDGE_ACTION"; then
+# Scoped to the GATE step (the step holding the scoped --json-file invocation, as W6 finds it). Since J-a
+# (#12867) the jump up-check step emits the same enum, so a file-wide grep stayed green with the gate step
+# deleted and the M1 mutant was caught only by other rows.
+W3_GATE_LINE=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -E -- '--json-file' | head -1 | cut -d: -f1)
+W3_EMITS=0
+if [[ -n "$W3_GATE_LINE" ]]; then
+  W3_EMITS=$(awk -v g="$W3_GATE_LINE" '
+    /^    - (name|uses|shell|run|id|if|with|env):/ { if (NR <= g) s = NR; else if (!e) e = NR }
+    { line[NR] = $0 }
+    END { if (!e) e = NR + 1; for (i = s; i < e; i++) if (line[i] ~ /^[[:space:]]*echo "::error::ci_ssh_access_denied/) n++; print n + 0 }
+  ' "$BRIDGE_ACTION")
+fi
+if [[ "$W3_EMITS" -gt 0 ]]; then
   pass "dead credential emits a named terminal reason"
 else
   fail "the gate must EMIT ci_ssh_access_denied (echo \"::error::…\") — a header comment naming the enum is not the gate"
@@ -1860,7 +2015,7 @@ echo "W6: the gate is the FINAL step of the composite"
 # composite, so a `- uses:`/`- shell:` step appended after the gate would otherwise be
 # invisible and W6 would pass while a step ran after the gate. MEASURED: appending a bare
 # `- shell: bash / run:` step passed the previous `^    - name: `-only form.
-W6_GATE_LINE=$(grep -nE '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file' "$BRIDGE_ACTION" | head -1 | cut -d: -f1)
+W6_GATE_LINE=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -E -- '--json-file' | head -1 | cut -d: -f1)
 W6_LAST_STEP=$(grep -nE '^    - (name|uses|shell|run|id|if|with|env):' "$BRIDGE_ACTION" | tail -1 | cut -d: -f1)
 W6_GATE_STEP=$(awk -v g="${W6_GATE_LINE:-0}" 'NR<=g && /^    - (name|uses|shell|run|id|if|with|env):/{n=NR} END{print n+0}' "$BRIDGE_ACTION")
 if [[ -n "$W6_GATE_LINE" && "$W6_GATE_STEP" == "$W6_LAST_STEP" && "$W6_LAST_STEP" != "0" ]]; then
@@ -1877,7 +2032,7 @@ echo "W7: the eight bridge call sites are the expected eight, by NAME"
 # list also makes a legitimate NEW adopter produce a diff that names the file, instead of
 # a count mismatch blaming duplication.
 W7_ACTUAL=$(grep -rlE '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null | xargs -r -n1 basename | sort -u | paste -sd, -)
-W7_EXPECTED="apply-deploy-pipeline-fix.yml,apply-web-platform-infra.yml,git-data-cutover.yml,workspaces-luks-cutover.yml,workspaces-luks-verify.yml"
+W7_EXPECTED="apply-deploy-pipeline-fix.yml,apply-web-platform-infra.yml,git-data-cutover.yml,jump-dial-probe.yml,workspaces-luks-cutover.yml,workspaces-luks-verify.yml"
 W7_N=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
 # #7542 took this 6 -> 7: apply-web-platform-infra.yml gained a SECOND call site, the
 # `vector_redeliver` job, which bridges to web-1 to replace terraform_data.journald_persistent.
@@ -1896,7 +2051,8 @@ W7_N=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_D
 # plaintext zero), total 7 -> 8; #6604 PR B retired that job, so it is back to 2 and the total to 7.
 # #10138 took git-data-cutover.yml 1 -> 2 (the owner-gated `wipe` job bridges to the git-data host), total 7 -> 8; the
 # PR that retires that job (PR-C, #10298) takes it back to 1 and the total to 7.
-W7_PERFILE_EXPECTED="apply-deploy-pipeline-fix.yml:1,apply-web-platform-infra.yml:2,git-data-cutover.yml:2,workspaces-luks-cutover.yml:2,workspaces-luks-verify.yml:1"
+# #12867 J-a added jump-dial-probe.yml (1: the dispatch-only dial probe through the generated config), total 8 -> 9.
+W7_PERFILE_EXPECTED="apply-deploy-pipeline-fix.yml:1,apply-web-platform-infra.yml:2,git-data-cutover.yml:2,jump-dial-probe.yml:1,workspaces-luks-cutover.yml:2,workspaces-luks-verify.yml:1"
 W7_PERFILE_ACTUAL=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null \
   | awk -F: '$NF > 0 {n=split($1,a,"/"); print a[n] ":" $NF}' | sort -u | paste -sd, -)
 if [[ "$W7_PERFILE_ACTUAL" == "$W7_PERFILE_EXPECTED" ]]; then
@@ -1905,10 +2061,10 @@ else
   fail "bridge call-site DISTRIBUTION drifted. Expected [$W7_PERFILE_EXPECTED]; got [$W7_PERFILE_ACTUAL]. A file keeping its membership while losing or gaining a call site lands here — that is a workflow silently losing (or double-arming) the liveness gate."
 fi
 
-if [[ "$W7_ACTUAL" == "$W7_EXPECTED" && "$W7_N" == "8" ]]; then
-  pass "5 workflows / 8 call sites (git-data-cutover uses it twice since #10138: the cutover job and the wipe job; workspaces-luks-cutover uses it twice — its #6604 step-7 wipe bridge was retired by PR B; apply-web-platform-infra.yml twice since #7542)"
+if [[ "$W7_ACTUAL" == "$W7_EXPECTED" && "$W7_N" == "9" ]]; then
+  pass "6 workflows / 9 call sites (jump-dial-probe once since #12867 J-a; git-data-cutover uses it twice since #10138: the cutover job and the wipe job; workspaces-luks-cutover uses it twice — its #6604 step-7 wipe bridge was retired by PR B; apply-web-platform-infra.yml twice since #7542)"
 else
-  fail "bridge callers drifted. Expected files [$W7_EXPECTED] with 8 call sites; got [$W7_ACTUAL] with $W7_N. If you ADDED a caller, add it to W7_EXPECTED and bump the count; if a file disappeared from the list, that workflow silently lost the liveness gate."
+  fail "bridge callers drifted. Expected files [$W7_EXPECTED] with 9 call sites; got [$W7_ACTUAL] with $W7_N. If you ADDED a caller, add it to W7_EXPECTED and bump the count; if a file disappeared from the list, that workflow silently lost the liveness gate."
 fi
 
 echo "W8: no -replace target names the .deploy service token"
@@ -2234,6 +2390,324 @@ else
   fail "'configs' is the number the entire coverage ladder grades, so a duplicate in the enumeration inflates coverage directly: one config read would report 2, and at a floor of 2 a single-config credential would publish 'at-floor'. Deduplication is the control, not tidiness (configs=$(jget "$JM9" configs), names=$(jget "$JM9" config_names))"
 fi
 
+# ===========================================================================
+# E1-E12 — GUARD 1, THE EDGE-CAUSE CLASSIFIER (#12937).
+#
+# After the 2026-11-18 soleur.ai zone move, registry.<base> answered the uncredentialed
+# control probe with Cloudflare's own Error 1000 page (403, ~8 kB, NO cf-access-* stamp) and
+# deploy.<base> was NXDOMAIN. The control probe discarded its body (`-o /dev/null`), so the
+# first read as `gate-indeterminate` and the second folded into `host-unreachable`; no row
+# could name the broken DNS record. These rows pin the named causes, the order of the ladder
+# (curl exit 6 before the 000 arm; the Access stamp before any body code), and that the body
+# itself never reaches any output.
+#
+# MUTATION MATRIX (plan Guard 1) — run 2026-11-19 against pristine copies, every row RED:
+#   1  `-o "$out"` reverted to `-o /dev/null`        RED  E1, E3b, E3c, E7 (cause stays gate-indeterminate)
+#   2  the curl-exit-6 arm removed / moved after 000  RED  E2
+#   3  body code consulted before the stamp           RED  E4
+#   4  a ladder cause with no remedy                  RED  zot-mirror-diagnosis.test.sh set equality
+#   5  every E row skipped                            RED  the E_ROWS floor below
+# ===========================================================================
+E_ROWS=0
+# first_cause <json> — the cause of the first unverifiable row, or <none>.
+first_cause() {
+  python3 -c '
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1])).get("unverifiable_keys") or []
+    print(rows[0].get("cause") or "<none>" if rows else "<none>")
+except Exception:
+    print("<unparseable>")
+' "$1" 2>/dev/null || printf '<unparseable>'
+}
+# The measured Error 1000 page carries the code in a JS literal (`errorCode: 1000`) and in
+# markup; the sentinel below must never be printed, which is the "body never leaves" pin.
+E_SENTINEL="BODYSENTINEL$((7 * 6))NEVERPRINTED"
+E_PAGE_1000="<title>DNS points to prohibited IP | ${E_SENTINEL} | Cloudflare</title> a={event:\"feedback clicked\",properties:{errorCode: 1000 },helpful:a}"
+
+echo "E1: unstamped 403 whose body carries errorCode: 1000 -> edge-error-1000 (not gate-indeterminate)"
+E_ROWS=$((E_ROWS + 1))
+JE1="$TMP/e1.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY="$E_PAGE_1000" \
+  run_sut e1 200 "$ACCESS_FIXTURE" prd "--json-file $JE1"
+_e1=1
+[[ "$RC" == "1" ]] || _e1=0
+[[ "$(first_cause "$JE1")" == "edge-error-1000" ]] || _e1=0
+grep -qF '[edge-error-1000]' "$OUT" || _e1=0
+grep -qF 'gate-indeterminate' "$OUT" && _e1=0
+grep -qF 'authoritative for soleur.ai' "$OUT" || _e1=0
+grep -qF "$E_SENTINEL" "$OUT" && _e1=0
+grep -qF "$E_SENTINEL" "$JE1" && _e1=0
+[[ "$(cred_probes)" == "0" ]] || _e1=0
+if [[ "$_e1" == "1" ]]; then
+  pass "an unstamped Error 1000 page names edge-error-1000, points at the authoritative zone, sends no credential and prints none of the body"
+else
+  fail "the Error 1000 page must classify as edge-error-1000 with no body text in any output (rc=$RC, cause=$(first_cause "$JE1"))"
+fi
+
+echo "E2: curl exit 6 (could not resolve host) -> host-nxdomain, NOT host-unreachable"
+E_ROWS=$((E_ROWS + 1))
+JE2="$TMP/e2.json"
+MOCK_CURL_EXIT=6 run_sut e2 000 "$ACCESS_FIXTURE" prd "--json-file $JE2"
+_e2=1
+[[ "$RC" == "1" ]] || _e2=0
+[[ "$(first_cause "$JE2")" == "host-nxdomain" ]] || _e2=0
+grep -qF '[host-nxdomain]' "$OUT" || _e2=0
+grep -qF '[host-unreachable]' "$OUT" && _e2=0
+grep -q 'STALE' "$OUT" && _e2=0
+grep -qF 'host-nxdomain / edge-error-<code> / tunnel-down' "$OUT" || _e2=0
+grep -qF "zot_mirror_cause_help host-nxdomain'" "$OUT" || _e2=0
+if [[ "$_e2" == "1" ]]; then
+  pass "NXDOMAIN is named host-nxdomain ahead of the generic unreachable arm, never STALE; the row names its cause-help command and the footer renders"
+else
+  fail "curl exit 6 must grade host-nxdomain; the 000 arm would otherwise swallow it as host-unreachable (rc=$RC, cause=$(first_cause "$JE2"))"
+fi
+
+echo "E2b: a different transport failure (curl exit 7) still grades host-unreachable"
+E_ROWS=$((E_ROWS + 1))
+JE2B="$TMP/e2b.json"
+MOCK_CURL_EXIT=7 run_sut e2b 000 "$ACCESS_FIXTURE" prd "--json-file $JE2B"
+if [[ "$(first_cause "$JE2B")" == "host-unreachable" ]]; then
+  pass "only exit 6 is NXDOMAIN; a refused connection stays host-unreachable"
+else
+  fail "widening the NXDOMAIN arm past curl exit 6 names a DNS cause nothing measured (cause=$(first_cause "$JE2B"))"
+fi
+
+echo "E3: unstamped 530 with no readable code -> tunnel-down"
+E_ROWS=$((E_ROWS + 1))
+JE3="$TMP/e3.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=530 run_sut e3 200 "$ACCESS_FIXTURE" prd "--json-file $JE3"
+if [[ "$(first_cause "$JE3")" == "tunnel-down" ]] && grep -qF '[tunnel-down]' "$OUT" \
+   && grep -qF 'host-nxdomain / edge-error-<code> / tunnel-down' "$OUT" && grep -qF "zot_mirror_cause_help tunnel-down'" "$OUT"; then
+  pass "an unstamped 530 names tunnel-down, its cause-help command, and the edge footer"
+else
+  fail "an unstamped 530 with no body code must grade tunnel-down (cause=$(first_cause "$JE3"))"
+fi
+
+echo "E3b: unstamped 403 whose body carries 'error code: 1033' -> tunnel-down"
+E_ROWS=$((E_ROWS + 1))
+JE3B="$TMP/e3b.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY='error code: 1033' \
+  run_sut e3b 200 "$ACCESS_FIXTURE" prd "--json-file $JE3B"
+if [[ "$(first_cause "$JE3B")" == "tunnel-down" ]]; then
+  pass "Cloudflare error 1033 (plain-text variant) names tunnel-down"
+else
+  fail "error code 1033 is Cloudflare's tunnel error and must grade tunnel-down (cause=$(first_cause "$JE3B"))"
+fi
+
+echo "E3c: unstamped 530 whose body carries errorCode: 1016 -> edge-error-1016 (the code wins over the status)"
+E_ROWS=$((E_ROWS + 1))
+JE3C="$TMP/e3c.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=530 MOCK_HTTP_BODY='properties:{errorCode: 1016 }' \
+  run_sut e3c 200 "$ACCESS_FIXTURE" prd "--json-file $JE3C"
+if [[ "$(first_cause "$JE3C")" == "edge-error-1016" ]]; then
+  pass "a 530 carrying a non-tunnel code is named by its code, not as a dead tunnel"
+else
+  fail "a readable 1xxx code is the more specific measurement and must win over the bare 530 (cause=$(first_cause "$JE3C"))"
+fi
+
+echo "E4: a STAMPED 403 (~39 kB Access page) whose body also says errorCode: 1000 stays gated, and the pair is graded"
+E_ROWS=$((E_ROWS + 1))
+JE4="$TMP/e4.json"
+E_BIG="$(head -c 39000 /dev/zero | tr '\0' 'a') errorCode: 1000 "
+MOCK_CONTROL_STAMPED=1 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY="$E_BIG" \
+  run_sut e4 200 "$ACCESS_FIXTURE" prd "--json-file $JE4"
+_e4=1
+[[ "$RC" == "0" ]] || _e4=0
+grep -qE 'live entries: 1' "$OUT" || _e4=0
+grep -q 'edge-error' "$OUT" && _e4=0
+[[ "$(cred_probes)" == "1" ]] || _e4=0
+if [[ "$_e4" == "1" ]]; then
+  pass "the Access stamp wins over any body code: gated, credential probed, LIVE"
+else
+  fail "a stamped 403 is Access's own denial whatever its body says; grading it edge-error would refuse to grade every live credential (rc=$RC)"
+fi
+
+echo "E5: an unstamped 200 with a 0-byte body is still gate-absent (measured shape, unchanged)"
+E_ROWS=$((E_ROWS + 1))
+JE5="$TMP/e5.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=200 run_sut e5 200 "$ACCESS_FIXTURE" prd "--json-file $JE5"
+if [[ "$(first_cause "$JE5")" == "gate-absent" ]]; then
+  pass "an anonymous 2xx is gate-absent before any body code is consulted"
+else
+  fail "the body read must not move the gate-absent arm (cause=$(first_cause "$JE5"))"
+fi
+
+echo "E6: an unstamped 403 with no readable code stays gate-indeterminate"
+E_ROWS=$((E_ROWS + 1))
+JE6="$TMP/e6.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY='<html>forbidden</html>' \
+  run_sut e6 200 "$ACCESS_FIXTURE" prd "--json-file $JE6"
+if [[ "$(first_cause "$JE6")" == "gate-indeterminate" ]]; then
+  pass "with no code to read, the cause is not invented"
+else
+  fail "an unstamped 403 with no Cloudflare code must stay gate-indeterminate (cause=$(first_cause "$JE6"))"
+fi
+
+echo "E6b: a code outside 1000-1999 is not a Cloudflare 1xxx code"
+E_ROWS=$((E_ROWS + 1))
+JE6B="$TMP/e6b.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY='errorCode: 20001 and error code: 999' \
+  run_sut e6b 200 "$ACCESS_FIXTURE" prd "--json-file $JE6B"
+if [[ "$(first_cause "$JE6B")" == "gate-indeterminate" ]]; then
+  pass "only a 4-digit 1xxx code is read; 20001 and 999 name nothing"
+else
+  fail "the code pattern must be ^1[0-9]{3}$ exactly (cause=$(first_cause "$JE6B"))"
+fi
+
+echo "E7: curl exit 63 (--max-filesize hit) on the control probe is graded on what arrived, not as unreachable"
+E_ROWS=$((E_ROWS + 1))
+JE7="$TMP/e7.json"
+MOCK_CURL_EXIT=63 MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY="$E_PAGE_1000" \
+  run_sut e7 200 "$ACCESS_FIXTURE" prd "--json-file $JE7"
+if [[ "$(first_cause "$JE7")" == "edge-error-1000" ]]; then
+  pass "a truncated body is read, the status code kept"
+else
+  fail "rc 63 means the cap was hit after the headers arrived; reporting host-unreachable claims no answer came (cause=$(first_cause "$JE7"))"
+fi
+
+echo "E8: only the CONTROL probe captures a body (capped); the credentialed probe keeps -o /dev/null"
+E_ROWS=$((E_ROWS + 1))
+run_sut e8 200 "$ACCESS_FIXTURE"
+_e8=1
+_ctl_line="$(grep -vF -- '--config -' "$CURL_LOG" | head -1)"
+_cred_line="$(grep -F -- '--config -' "$CURL_LOG" | head -1)"
+[[ "$_ctl_line" == *'--max-filesize 65536'* ]] || _e8=0
+[[ "$_ctl_line" == *' -o /dev/null '* ]] && _e8=0
+[[ "$_ctl_line" == *' -o /'* ]] || _e8=0
+[[ "$_cred_line" == *' -o /dev/null '* ]] || _e8=0
+[[ "$_cred_line" == *'--max-filesize'* ]] && _e8=0
+if [[ "$_e8" == "1" ]]; then
+  pass "control: body to the single reused file under a 64 KiB cap; credentialed: body discarded"
+else
+  fail "a response to a request carrying a secret must never be written to disk, and the control body must be capped. Log:\n$(cat "$CURL_LOG")"
+fi
+
+echo "E9: the body file is freed by the single EXIT trap (no per-call mktemp, nothing left behind)"
+E_ROWS=$((E_ROWS + 1))
+_e9=1
+[[ "$(grep -c 'PROBE_BODY=$(mktemp)' "$SUT")" == "1" ]] || _e9=0
+grep -qF '[[ -n "${PROBE_BODY:-}" ]] && rm -f "$PROBE_BODY"' "$SUT" || _e9=0
+[[ "$(grep -c '^trap ' "$SUT")" == "1" ]] || _e9=0
+if [[ "$_e9" == "1" ]]; then
+  pass "one allocation site, freed by _tmpfile_cleanup under the one EXIT trap"
+else
+  fail "PROBE_BODY must be allocated once and freed by the existing EXIT trap (ADR-129)"
+fi
+
+echo "E10: the report's remedy footer names the edge causes"
+E_ROWS=$((E_ROWS + 1))
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=403 MOCK_HTTP_BODY="$E_PAGE_1000" run_sut e10 200 "$ACCESS_FIXTURE"
+if grep -qF 'host-nxdomain / edge-error-<code> / tunnel-down' "$OUT" && grep -qF "zot_mirror_cause_help edge-error-1000'" "$OUT"; then
+  pass "the grep summary carries the edge-cause remedy, and the row names its cause-help command"
+else
+  fail "the per-cause footer must cover the new causes, or the row stands without a remedy"
+fi
+
+echo "E11: Access present, no connector: an unstamped 530 to the CREDENTIALED probe -> tunnel-down"
+E_ROWS=$((E_ROWS + 1))
+JE11="$TMP/e11.json"
+MOCK_CONTROL_STAMPED=1 MOCK_CONTROL_CODE=403 run_sut e11 530 "$ACCESS_FIXTURE" prd "--json-file $JE11"
+_e11=1
+[[ "$RC" == "1" ]] || _e11=0
+[[ "$(first_cause "$JE11")" == "tunnel-down" ]] || _e11=0
+grep -qF '[tunnel-down]' "$OUT" || _e11=0
+grep -qF 'unexpected-status' "$OUT" && _e11=0
+[[ "$(cred_probes)" == "1" ]] || _e11=0
+if [[ "$_e11" == "1" ]]; then
+  pass "a gated host whose credentialed probe gets a bare 530 names tunnel-down, not unexpected-status"
+else
+  fail "behind Access the post-merge no-connector window reads as a credentialed 530; it must grade tunnel-down (rc=$RC, cause=$(first_cause "$JE11"))"
+fi
+
+echo "E12: an unstamped 429 carrying a 1xxx code is not an edge-error (the 403/5xx status guard)"
+E_ROWS=$((E_ROWS + 1))
+JE12="$TMP/e12.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=429 MOCK_HTTP_BODY='error code: 1015' \
+  run_sut e12 200 "$ACCESS_FIXTURE" prd "--json-file $JE12"
+if [[ "$(first_cause "$JE12")" == "gate-indeterminate" ]] && ! grep -q 'edge-error' "$OUT"; then
+  pass "a body code is read only on a 403 or 5xx; a 429 with a code stays gate-indeterminate"
+else
+  fail "dropping the status guard names edge-error-1015 on a 429 (cause=$(first_cause "$JE12"))"
+fi
+
+echo "E12b: an unstamped 429 carrying error code 1033 is not tunnel-down (the same status guard)"
+E_ROWS=$((E_ROWS + 1))
+JE12B="$TMP/e12b.json"
+MOCK_CONTROL_STAMPED=0 MOCK_CONTROL_CODE=429 MOCK_HTTP_BODY='error code: 1033' \
+  run_sut e12b 200 "$ACCESS_FIXTURE" prd "--json-file $JE12B"
+if [[ "$(first_cause "$JE12B")" == "gate-indeterminate" ]] && ! grep -q 'tunnel-down' "$OUT"; then
+  pass "1033 is read only on a 403 or 5xx; a 429 carrying it stays gate-indeterminate"
+else
+  fail "dropping the 1033 arm's status guard names tunnel-down on a 429 (cause=$(first_cause "$JE12B"))"
+fi
+
+echo "E13: PROBE_EDGE_CODE resets per probe: host 1 carries errorCode 1000, host 2 an empty 403"
+E_ROWS=$((E_ROWS + 1))
+JE13="$TMP/e13.json"
+# Bases are probed in sorted order, so ssh. (CI_SSH) is probed before registry. (REGISTRY_PUSH).
+printf 'ssh.soleur.ai|403|0|200|0|0|0|%s\nregistry.soleur.ai|403|0|200|0|0|0|\n' "$E_PAGE_1000" > "$TMP/e13.hosts"
+MOCK_HOSTS="$TMP/e13.hosts" run_sut e13 200 "$CI_SSH_FIXTURE
+$ACCESS_FIXTURE" prd "--json-file $JE13"
+_e13_causes="$(python3 -c '
+import json, sys
+rows = json.load(open(sys.argv[1])).get("unverifiable_keys") or []
+print(" ".join(sorted("%s=%s" % (r.get("key","").split("_ACCESS")[0], r.get("cause")) for r in rows)))
+' "$JE13" 2>/dev/null || printf '<unparseable>')"
+if [[ "$_e13_causes" == "CI_SSH=edge-error-1000 REGISTRY_PUSH=gate-indeterminate" ]]; then
+  pass "the second host does not inherit the first host's edge code"
+else
+  fail "without the per-probe reset an empty 403 inherits edge-error-1000 from the host probed before it (got: ${_e13_causes})"
+fi
+
+echo "E14: a DEAD registry-push pair names the Terraform rotation; a DEAD CI-SSH pair keeps the ignore_changes note"
+E_ROWS=$((E_ROWS + 1))
+MOCK_CRED_STAMPED=1 run_sut e14a 403 "$ACCESS_FIXTURE"
+_e14=1
+grep -qF 'client_secret_version' "$OUT" || _e14=0
+grep -qF 'ignore_changes' "$OUT" && _e14=0
+MOCK_CRED_STAMPED=1 run_sut e14b 403 "$CI_SSH_FIXTURE"
+grep -qF 'ignore_changes' "$OUT" || _e14=0
+grep -qF 'client_secret_version' "$OUT" && _e14=0
+if [[ "$_e14" == "1" ]]; then
+  pass "the DEAD remedy depends on whether Terraform writes the token"
+else
+  fail "REGISTRY_PUSH_ACCESS_TOKEN_* is Terraform-written (no ignore_changes); telling the operator Terraform cannot fix it sends them to hand-set a value the next apply reverts"
+fi
+
+echo "E14b: a DEAD registry-push copy in a config other than prd keeps the hand-set remedy, not the Terraform rotation"
+E_ROWS=$((E_ROWS + 1))
+MOCK_CRED_STAMPED=1 run_sut e14c 403 "prd_terraform|REGISTRY_PUSH_ACCESS_TOKEN_ID|${FIX_ID}
+prd_terraform|REGISTRY_PUSH_ACCESS_TOKEN_SECRET|${FIX_SECRET}" "prd_terraform"
+_e14b=1
+grep -qF 'in  prd_terraform' "$OUT" || _e14b=0
+grep -qF 'client_secret_version' "$OUT" && _e14b=0
+grep -qF 'Fix EVERY config named above' "$OUT" || _e14b=0
+if [[ "$_e14b" == "1" ]]; then
+  pass "only the 'prd' copy is Terraform-written; a prd_terraform copy is fixed by hand"
+else
+  fail "a stale prd_terraform copy told to rotate through Terraform: that PR changes nothing in prd_terraform (rc=$RC)"
+fi
+
+echo "E15: host-nxdomain does not assert the zone record is wrong (curl exit 6 is also a resolver failure)"
+E_ROWS=$((E_ROWS + 1))
+JE15="$TMP/e15.json"
+MOCK_CURL_EXIT=6 run_sut e15 000 "$ACCESS_FIXTURE" prd "--json-file $JE15"
+if grep -qF "NXDOMAIN, or the runner's resolver failed" "$OUT" && ! grep -qF "record is wrong or missing" "$OUT"; then
+  pass "the host-nxdomain row and footer name both readings of curl exit 6"
+else
+  fail "a runner resolver failure also exits 6; the row must not send the operator to edit a healthy zone"
+fi
+
+# Row-count floor for THIS block (Guard 1 row 5): an edit that skips the block must red even
+# if the file-wide floor below still has slack from elsewhere.
+# Enforced with echo + exit, never through `fail` (scripts/guard-vacuity-floor.test.sh: a
+# floor routed through the assertion helper goes quiet when the helper is neutered).
+if (( E_ROWS < 21 )); then
+  echo "FATAL: only ${E_ROWS} Guard 1 rows executed, expected >= 21." >&2
+  exit 1
+fi
+
 echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # ANTI-VACUITY FLOOR. Without it, deleting every assertion call yields
@@ -2276,8 +2750,17 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # fixture had map keys == enumeration == inventory, so the transform's direction was
 # unsampled), plus specificity assertions in M3 and non-zero-position fixtures in M4.
 # 91 is the REALIZED count on a green run.
-if [[ "$((PASS + FAIL))" -lt 91 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 91. The suite did not execute what it claims to." >&2
+#
+# Raised 91 -> 112 with E1-E10, Guard 1 of the edge-cause classifier (#12937), then -> 117
+# with E11-E15, then -> 119 with E12b and E14b. Separately raised 91 -> 104 with T36b and
+# A1-A5, the account binding of the CF_API_TOKEN* verify (#12931), then -> 105 with A2b.
+# The two sets combine to 126, the REALIZED count on a green run.
+#
+# Raised 126 -> 127 on 2026-12-02 with A2c (#13199 P2: an *R2_SOLEUR* key is verified at the
+# Soleur account, never the legacy one). 127 is the REALIZED count on a green run.
+if [[ "$((PASS + FAIL))" -lt 127 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 127. The suite did not execute what it claims to." >&2
   exit 1
 fi
-if [[ "$FAIL" -gt 0 ]]; then exit 1; fi
+if [[ "$FAIL" -gt 0 ]]; then printf 'FAILED: %d assertions.\n' "$FAIL" >&2; exit 1; fi
+exit 0

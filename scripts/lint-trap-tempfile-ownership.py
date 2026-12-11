@@ -192,6 +192,41 @@ FUNC_DEF = re.compile(r'^\s*(?:function\s+)?(\w+)\s*\(\)\s*\{|^\s*function\s+(\w
 # Not anchored at line start: these are frequently written mid-line after a `;`
 # (`local d; d=$(mktemp -d); trap 'rm -rf "$d"' RETURN`).
 TRAP_EXIT = re.compile(r'(?:^|;)\s*trap\s+.*\b(?:EXIT|RETURN)\b')
+
+# ADR-324: ci-deploy.test.sh is an executable driver that sources seven sibling
+# fragments in one shell. Rule (c) is deliberately file-level in the monolith, so
+# preserving that judgment across the mechanical split means reading the fragments
+# as the driver's one logical shell input. This is narrow on purpose: it is not a
+# general `source` resolver, and it applies only to the exact fragment layout.
+CIDEP_DRIVER_REL = "apps/web-platform/infra/ci-deploy.test.sh"
+CIDEP_FRAGMENT_RE = re.compile(r"^apps/web-platform/infra/ci-deploy-test-[^/]+\.sh$")
+CIDEP_SOURCE_RE = re.compile(r'^\s*(?:source|\.)\s+"\$SCRIPT_DIR/(ci-deploy-test-[^/]+\.sh)"\s*$')
+
+
+def ci_deploy_logical_lines(rel: str, own_lines: list[str], read_text) -> list[str]:
+    """Lines visible to rule (c)'s monolith-equivalent ownership judgment."""
+    if not CIDEP_FRAGMENT_RE.fullmatch(rel):
+        return own_lines
+    driver = read_text(CIDEP_DRIVER_REL)
+    names = []
+    for line in driver.splitlines():
+        m = CIDEP_SOURCE_RE.match(line)
+        if m:
+            names.append(m.group(1))
+    if not names:
+        return own_lines
+    out: list[str] = []
+    prefix = "apps/web-platform/infra/"
+    for name in names:
+        frag_rel = prefix + name
+        out.extend(own_lines if frag_rel == rel else read_text(frag_rel).splitlines())
+    return out or own_lines
+
+
+def has_owning_trap(lines: list[str]) -> bool:
+    return any(TRAP_EXIT.search(strip_comment(ln)) for ln in lines)
+
+
 # `mktemp` in COMMAND POSITION -- not merely the word somewhere on the line.
 #
 # A bare `\bmktemp\b` is the classic anchor-on-a-token bug
@@ -572,7 +607,20 @@ def check_rule_c(path: Path, lines: list[str], line_scoped: bool = True) -> list
     mk_lines = [k for k, ln in enumerate(lines) if MKTEMP.search(strip_literals(strip_comment(ln)))]
     if not mk_lines:
         return []
-    if any(TRAP_EXIT.search(strip_comment(ln)) for ln in lines):
+    if has_owning_trap(lines):
+        return []
+    try:
+        rel_posix = path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        rel_posix = path.as_posix()
+
+    def worktree_text(rel: str) -> str:
+        try:
+            return (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    if has_owning_trap(ci_deploy_logical_lines(rel_posix, lines, worktree_text)):
         return []
     fresh = added_lines(path) if line_scoped else None
     if fresh is not None:
@@ -1305,7 +1353,7 @@ def census_all(tree: Tree, members: dict[str, list[str]] | None = None) -> dict[
                 "mktemp" in ln and MKTEMP.search(strip_literals(strip_comment(ln)))
                 for ln in lines
             )
-            if has_mk and not any(TRAP_EXIT.search(strip_comment(ln)) for ln in lines):
+            if has_mk and not has_owning_trap(ci_deploy_logical_lines(f, lines, tree.text)):
                 mem["shell"].append(f)
         if "mktemp" in tree.text(f) and shell_literal_base_sites(lines):
             mem["rule-e"].append(f)
@@ -1563,6 +1611,8 @@ def main() -> int:
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            text = None  # unreadable: skipped below
+        if text is None:
             continue
         lines = text.splitlines()
         if run_ac:

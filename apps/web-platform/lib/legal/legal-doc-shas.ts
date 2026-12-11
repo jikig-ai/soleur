@@ -12,20 +12,20 @@
  */
 export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "acceptable-use-policy":
-    "c58c4b5cc1738a9a2a7914abe743f40dcaf03743c446364fca2b0cc5b742afcf",
+    "b38d30f8b6c4be3e57ebc7396ee5a07f2abb4d953afc2cdb506f2e879f6dd4d8",
 
   "cookie-policy":
     "ff889cbc7937d207374781dca15894292d1f6eaf63c66e6b6f1575f653c4e3c5",
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "521a7e1b7c11538b366489d6e04115202244b8d535ef6ccc2ee39f66e7e89608",
+    "acbf38c07c5a7d2f16f16e60403d70101fe9ff58218da98972dfbb2a4278d443",
   "disclaimer":
     "19c9069f166d17c179e91e9747d816d25de81156e74752cf1d67ee210f3935d6",
   "gdpr-policy":
-    "d1359651e1fa53f00a0a665359c8ab5907d608d530ba62acb57422bebc61beae",
+    "b9c6da3ddadca401daefc5329f60992929304d865309e88c9077f88af7221c32",
   "individual-cla":
-    "43836d36d4c8c96a9d0363ac70b2fe3d349c121b8ad030099f82189409830f25",
+    "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "5cf310e3d3be70d272b0da467c41fd0dec9b4dce6b76c5c00598c800450152a5",
+    "54b761971027da695e7162457f8bf3150cd9dd90cbdbc0c8d349d69da21d10cb",
 };

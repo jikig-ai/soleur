@@ -1,0 +1,32 @@
+---
+title: Peer-Plugin Audit Log (non-audit outcomes)
+last_updated: 2026-12-01
+publishable: internal
+---
+
+# Peer-Plugin Audit Log (non-audit outcomes)
+
+Part of the [Competitive Intelligence index](../competitive-intelligence.md). Dated record — index links are the live set; this shard is append-only.
+
+Verification log for `soleur:competitive-analysis peer-plugin-audit` invocations whose target did NOT produce an Overlap Matrix row (per `peer-plugin-audit.md` §"Non-audit outcome").
+
+## travisvn/awesome-claude-skills — 2026-05-15
+
+- **Repo:** <https://github.com/travisvn/awesome-claude-skills>
+- **License:** not detected (ports limited to methodology)
+- **Stars / forks (at audit time):** 12,562 / 1,364
+- **Auditor:** `soleur:competitive-analysis peer-plugin-audit`
+- **Outcome:** **category mismatch; no audit produced.** Repo is an awesome-list (curated README of links) with zero `SKILL.md` files. The procedure's `Non-audit outcome` branch fired correctly (`peer-plugin-audit.md` §"Non-audit outcome"); no Overlap Matrix row added, no parallel file under `research/peer-plugin-audits/`.
+- **Verification value:** confirms the sub-mode's error branch works against a non-skill-library target. Closes follow-through `#2749`.
+
+## Scheduled Tier 0/3 scan, no web access — 2026-12-01
+
+- **Trigger:** Inngest `cron-competitive-analysis`, tiers 0 and 3.
+- **Outcome:** **no external refresh.** The cron containment hook denied WebSearch and WebFetch ("tool class not permitted") and outbound `curl` ("not allowlisted"). No competitor pricing, funding, product or star-count claim was re-checked. Nothing in the index was changed on the basis of external data.
+- **What did change (repo evidence only):** Soleur's harness union is now `"claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity"` (`plugins/soleur/lib/harness.ts`). The `harness.ts` header notes that Cursor "Slice 1 does not detect this harness". soleur.ai copy publicly names five harnesses: Claude Code, Grok Build, Codex, Devin CLI and OpenCode (`knowledge-base/marketing/audits/soleur-ai/2026-11-30-content-audit.md`, R-1b). Antigravity support was recorded as PR #10362 (2026-10-26) in `knowledge-base/marketing/content-strategy.md`. These facts supersede the index's "Anthropic lock-in" read (Codex row) and its "single-environment distribution" read (Tier 1 takeaway 2, Recommendation 6). Corrections were applied inline with `[Superseded 2026-12-01]` markers. The original text is kept in strikethrough.
+- **Source-doc ages at scan time:** brand-guide.md last_reviewed 2026-06-01 (183 days); business-validation.md last_reviewed 2026-06-08 (176 days). Both are past the 30-day threshold.
+- **No new shards:** no new per-competitor dated record could be produced. Existing `tier-*` shards are unchanged.
+
+## Prior intakes (moved from the index footer, 2026-10-24)
+
+*Prior intakes preserved:* 2026-04-18 full Tier 0+3 scan; 2026-05-30 targeted Viktor addition (Tier 3, AlphaSignal brief, unverified); 2026-06-08 full six-tier scan + targeted NanoCorp reconciliation (Tier 3) — NanoCorp ads are "Coming Soon" not live, ARR figures contradictory; **2026-06-14 targeted Cofounder/cofounder.co addition (Tier 3, $8.7M USV seed, primary-source verified) — closest product match to date; no full rescan or specialist cascade this intake.*

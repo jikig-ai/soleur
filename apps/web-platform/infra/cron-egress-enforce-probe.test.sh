@@ -126,6 +126,24 @@ assert_grep "probe_result discriminates hypotheses (negative_fail — the exfil 
 assert_grep "probe_result discriminates hypotheses (positive_fail — over-blocking)" \
   'PROBE_RESULT=positive_fail' "$PROBE"
 
+echo "-- gateway session-token mint contract (#11361) --"
+# The mint MUST write the presented username INTO the token file: egress-auth-helper.sh
+# answers OK iff `"$user" == "$(<"$TOKDIR/$pass")"` — an empty mint (the `: >` form the
+# defect shipped) produces a 407 on every CONNECT, which is `gw_allow_fail` → poweroff
+# on a fresh host. Anchored on the call form, not a bare token: a comment cannot mint.
+assert_grep "gw token mint writes the username (printf 'probe'), parity with cron-egress-resolve.sh" \
+  "printf 'probe' > \"\\\$GW_TOKEN_DIR/\\\$GW_TOK\"" "$PROBE"
+if grep -qE ': > "\$GW_TOKEN_DIR/\$GW_TOK"' "$PROBE"; then
+  CASES=$((CASES + 1)); FAIL=$((FAIL + 1)); echo "  FAIL: empty token mint (: >) present — file content never equals the presented username → 407 → gw_allow_fail"
+else
+  CASES=$((CASES + 1)); PASS=$((PASS + 1)); echo "  PASS: no empty token mint (: > GW_TOK) — content==user contract can hold"
+fi
+if grep -qF '"$user" == "$(<"$TOKDIR/$pass")"' "$SCRIPT_DIR/egress-auth-helper.sh"; then
+  CASES=$((CASES + 1)); PASS=$((PASS + 1)); echo "  PASS: egress-auth-helper contract the mint must satisfy (file content == username)"
+else
+  CASES=$((CASES + 1)); FAIL=$((FAIL + 1)); echo "  FAIL: egress-auth-helper contract line missing (\"\$user\" == \"\$(<\"\$TOKDIR/\$pass\")\") — the anchor this pin binds moved"
+fi
+
 echo "-- Sentry TRANSPORT parity with soleur-host-bootstrap.sh emit_fail (drift guard) --"
 # The tag-schema check above locks WHAT tags are sent; this locks that the TRANSPORT (DSN
 # parse + store endpoint + auth header) is byte-identical to the bootstrap emit_fail, so a
@@ -176,8 +194,8 @@ fi
 echo "-- cloud-init boot wiring (post-container + fail-closed) --"
 assert_grep "cloud-init invokes the probe" '/usr/local/bin/cron-egress-enforce-probe\.sh' "$CLOUD_INIT"
 assert_grep "cloud-init fail-closed poweroff on non-enforcing host" 'poweroff -f' "$CLOUD_INIT"
-assert_grep "probe invocation is fail-closed (if ! probe; then … poweroff)" \
-  'if ! /usr/local/bin/cron-egress-enforce-probe\.sh; then' "$CLOUD_INIT"
+assert_grep "probe invocation is fail-closed (if probe; then :; else rc; … poweroff — #9639 F7 restructure)" \
+  'if /usr/local/bin/cron-egress-enforce-probe\.sh; then' "$CLOUD_INIT"
 # ORDERING: the probe must run AFTER the app container starts (the terminal `docker run`'s
 # final image arg). #6122 replaced the bare `${image_name}` arg with the ref the seed block
 # resolved, `"$(cat /run/soleur-image-ref)"` (#8036 1d dropped its `|| echo` GHCR fallback: the
@@ -185,7 +203,7 @@ assert_grep "probe invocation is fail-closed (if ! probe; then … poweroff)" \
 # is the only line that STARTS with the quoted `cat` (the pull/create sites prefix it with
 # `docker pull`/`docker create`). Probe line number MUST be greater.
 CONTAINER_LINE="$(grep -nE '^\s*"\$\(cat /run/soleur-image-ref' "$CLOUD_INIT" | tail -1 | cut -d: -f1)"
-PROBE_LINE="$(grep -nE 'if ! /usr/local/bin/cron-egress-enforce-probe\.sh' "$CLOUD_INIT" | sed -n '1p' | cut -d: -f1)"
+PROBE_LINE="$(grep -nE 'if *!* */usr/local/bin/cron-egress-enforce-probe\.sh' "$CLOUD_INIT" | sed -n '1p' | cut -d: -f1)"
 if [[ -n "$CONTAINER_LINE" && -n "$PROBE_LINE" && "$PROBE_LINE" -gt "$CONTAINER_LINE" ]]; then
   CASES=$((CASES + 1)); PASS=$((PASS + 1)); echo "  PASS: probe runs AFTER the app container starts (container=$CONTAINER_LINE < probe=$PROBE_LINE)"
 else
@@ -222,7 +240,7 @@ mk_stub docker "$LOGLINE
 case \"\$1\" in
   ps) if [ -n \"\${STUB_PS_NAMES+x}\" ]; then printf '%s\n' \"\$STUB_PS_NAMES\"; else printf '%s\n' soleur-web-platform soleur-egress-gw; fi ;;
   inspect) echo '172.18.0.9' ;;
-  exec) case \"\$*\" in *169.254.169.254*) exit \"\${STUB_GW_DENY_RC:-7}\" ;; *api.github.com*) case \"\$*\" in *--proxy*) printf '%s' \"\${STUB_GW_ALLOW_CODE:-200}\" ;; esac; exit 0 ;; *example.com*) exit 28 ;; esac; echo \"REFUSED docker \$*\" >> \"\$STUB_CALLS\"; exit 64 ;;
+  exec) case \"\$*\" in *169.254.169.254*) exit \"\${STUB_GW_DENY_RC:-7}\" ;; *api.github.com*) case \"\$*\" in *--proxy*) _argv=\"\$*\"; _p=\"\${_argv##*--proxy http://}\"; _p=\"\${_p%%@*}\"; _u=\"\${_p%%:*}\"; _t=\"\${_p#*:}\"; if [ -f \"\$EGRESS_GW_TOKEN_DIR/\$_t\" ] && [ \"\$(cat \"\$EGRESS_GW_TOKEN_DIR/\$_t\")\" = \"\$_u\" ]; then printf 'gw-auth user=%s verdict=ok\n' \"\$_u\" >> \"\$STUB_CALLS\"; printf '%s' \"\${STUB_GW_ALLOW_CODE:-200}\"; else printf 'gw-auth user=%s verdict=407\n' \"\$_u\" >> \"\$STUB_CALLS\"; printf '%s' '407'; fi ;; esac; exit 0 ;; *example.com*) exit 28 ;; esac; echo \"REFUSED docker \$*\" >> \"\$STUB_CALLS\"; exit 64 ;;
   *) echo \"REFUSED docker \$*\" >> \"\$STUB_CALLS\"; exit 64 ;;
 esac"
 mk_stub nft "$LOGLINE
@@ -231,6 +249,7 @@ mk_stub systemctl "$LOGLINE
 exit 0"
 mk_stub sleep "exit 0"
 mk_stub doppler "$LOGLINE
+printf '%s\n' \"\${DOPPLER_TOKEN-UNSET}\" >> \"$STUBS/doppler-tok\"
 echo 'https://synthetickey@o0.ingest.invalid/42'"
 mk_stub curl "$LOGLINE
 exit 0"
@@ -334,6 +353,198 @@ check "P4-6 healthy run inspects the gw and runs the metadata deny leg once" \
   '[[ "$(grep -c "^docker.inspect" "$STUB_CALLS" || true)" -ge 1 && "$(grep -c "169.254.169.254" "$STUB_CALLS" || true)" -eq 1 ]]'
 check "P4-6 non-vacuity: that healthy run printed both gw legs before egress-enforce-ok" \
   '[[ "$OUT" == *egress-gw-allow-ok* && "$OUT" == *egress-gw-deny-ok* && "$OUT" == *egress-enforce-ok* ]]'
+# #11361: the stub's --proxy arm now enforces the REAL helper contract (token-file content
+# must equal the presented username) at CONNECT time, so an empty mint reproduces the prod
+# failure end-to-end. The healthy run above already proves the compliant mint passes; this
+# row pins that the evaluation actually happened rather than being skipped.
+check "P4-7 the --proxy arm evaluated auth on the minted token (gw-auth verdict logged, not skipped)" \
+  '[[ "$(grep -c "^gw-auth user=probe verdict=ok" "$STUB_CALLS" || true)" -ge 1 ]]'
+
+# --- #9639 F5: the failure emitters READ the webhook-deploy token; they never source it as root ------------
+# /etc/default/webhook-deploy is chowned to the deploy user, so `. file` in a root context executes whatever the
+# deploy user planted there (including `set -x`). The fix reads the one token with sed. The rows drive a COPY of
+# the real probe with the path rewritten to a fixture (no production seam), down the container_absent branch so the
+# EXIT trap's emit_fail runs; a negative control restores `. fixture` and must execute the planted code.
+echo "-- F5 (#9639): emit_fail reads the token, never sources the deploy-owned file --"
+F5_DIR="$STUBS/f5"; mkdir -p "$F5_DIR"
+F5_FIX="$F5_DIR/webhook-deploy"; F5_PLANT="$F5_DIR/planted"; F5_TOK="$STUBS/doppler-tok"
+make_probe_copy() { # <dest> [control]: copy of the real probe with the env path rewritten to the fixture
+  sed "s#/etc/default/webhook-deploy#$F5_FIX#g" "$PROBE" > "$1"
+  if [[ "${2:-}" == control ]]; then
+    sed -E -i "s#^( *)_t=.*#\\1. $F5_FIX#" "$1"
+  fi
+}
+run_probe_copy() { # <copy> [noinherit]: drive container_absent; DOPPLER_TOKEN=inherited-tok is exported unless "noinherit"
+  : > "$STUB_CALLS"; : > "$F5_TOK"; rm -f "$F5_PLANT"; RC=0
+  local -a inh=(DOPPLER_TOKEN=inherited-tok); [[ "${2:-}" == noinherit ]] && inh=()
+  # shellcheck disable=SC2034  # OUT is consumed by check() conditions via eval
+  OUT="$("$ENV_BIN" -u BASH_ENV -u SHELLOPTS -u DOPPLER_TOKEN PATH="$STUBS:$PATH" STUB_CALLS="$STUB_CALLS" EGRESS_GW_TOKEN_DIR="$GWTOK_DIR" \
+    STUB_PS_NAMES=none ${inh[@]+"${inh[@]}"} "$TIMEOUT_BIN" 30 "$BASH_BIN" "$1" 2>"$STUBS/err")" || RC=$?
+  ERR="$(cat "$STUBS/err" 2>/dev/null || true)"
+}
+f5_last_tok() { tail -n 1 "$F5_TOK" 2>/dev/null || true; }
+F5_COPY="$F5_DIR/probe-copy.sh"; F5_CTRL="$F5_DIR/probe-ctrl.sh"
+make_probe_copy "$F5_COPY"; make_probe_copy "$F5_CTRL" control
+check "F5-A the path rewrite hit the _t= read line (anti-vacuity: that line names the fixture, no real path survives anywhere in the copy)" \
+  '[[ "$(grep -E "^ *_t=" "$F5_COPY" | grep -cF "$F5_FIX" || true)" -eq 1 && "$(grep -cF "/etc/default/webhook-deploy" "$F5_COPY" || true)" -eq 0 ]]'
+check "F5-A the control copy sources the fixture (the injected variant is real, not a no-op rewrite)" \
+  '[[ "$(grep -cE "^ *\\. $F5_FIX" "$F5_CTRL" || true)" -eq 1 ]]'
+printf '%s\n' 'set -x' "touch $F5_PLANT" 'DOPPLER_TOKEN=tok-from-file' > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-H1 baseline: the driven branch is container_absent and emit_fail ran (doppler stub was called)" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"ASSERT-FAILED: container-absent"* && "$(grep -c "^doppler" "$STUB_CALLS" || true)" -ge 1 ]]'
+check "F5-H1 a hostile fixture (set -x + planted write) does NOT execute under the fixed probe" \
+  '[[ ! -e "$F5_PLANT" && "$ERR" != *"+ touch"* ]]'
+check "F5-H1 the token line was still read: doppler saw tok-from-file" '[[ "$(f5_last_tok)" == tok-from-file ]]'
+run_probe_copy "$F5_CTRL"
+check "F5-H2 negative control: the SAME fixture under a sourcing variant DOES execute (the harness can see the bug)" \
+  '[[ -e "$F5_PLANT" ]]'
+printf '%s\n' '# DOPPLER_TOKEN=commented' 'export OTHER=1' 'DOPPLER_CONFIG_DIR=/tmp/.doppler' 'DOPPLER_TOKEN=first-tok' 'DOPPLER_TOKEN=last-tok' > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-P1 non-canonical fixture (comment, export OTHER, other keys, duplicate key) reads the LAST uncommented token, as sourcing would" \
+  '[[ "$(f5_last_tok)" == last-tok ]]'
+check "F5-P1 the duplicate-key fixture reaches the doppler child as ONE value (tail -n 1 is load-bearing: a two-line read would add a line)" \
+  '[[ "$(wc -l < "$F5_TOK")" -eq "$(grep -c "^doppler" "$STUB_CALLS" || true)" && "$(wc -l < "$F5_TOK")" -ge 1 ]]'
+: > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-P2 an empty fixture keeps the inherited token (parity with sourcing an empty file)" '[[ "$(f5_last_tok)" == inherited-tok ]]'
+rm -f "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-P2 an absent fixture keeps the inherited token and still reaches the doppler call" \
+  '[[ "$(f5_last_tok)" == inherited-tok && "$RC" -eq 1 ]]'
+check "F5-P2 an absent fixture leaves no sed error on stderr (the read's 2>/dev/null is load-bearing)" \
+  '[[ "$ERR" != *"No such file"* ]]'
+printf '%s\n' 'DOPPLER_TOKEN=exported-check' > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-P3 when the caller already exported a token, the file token replaces it for the doppler child (assigned inside the emit subshell)" \
+  '[[ "$(f5_last_tok)" == exported-check ]]'
+# production-order fixture: the real file is DOPPLER_TOKEN first, then two more keys; add a trailing commented token and a prefixed key
+printf '%s\n' 'DOPPLER_TOKEN=prod-order-tok' 'DOPPLER_CONFIG_DIR=/tmp/.doppler' 'DOPPLER_ENABLE_VERSION_CHECK=false' '# DOPPLER_TOKEN=commented-after' 'DOPPLER_TOKEN_OLD=prefixed-key' > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-P4 production-order file (token first, later keys, a trailing commented token, a DOPPLER_TOKEN_OLD key) yields exactly the real token" \
+  '[[ "$(f5_last_tok)" == prod-order-tok ]]'
+check "F5-P4 the doppler child saw exactly ONE value line per call (a multi-line read would add lines)" \
+  '[[ "$(wc -l < "$F5_TOK")" -eq "$(grep -c "^doppler" "$STUB_CALLS" || true)" && "$(wc -l < "$F5_TOK")" -ge 1 ]]'
+# hostile token VALUE: the payload sits ON the token line, so an eval/source of only that line would run it
+printf '%s\n' "DOPPLER_TOKEN=\$(touch $F5_PLANT)" > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-H3 a command substitution on the token line is data, not executed (no plant), and arrives literally" \
+  '[[ ! -e "$F5_PLANT" && "$(f5_last_tok)" == "\$(touch $F5_PLANT)" ]]'
+printf '%s\n' "DOPPLER_TOKEN=\`touch $F5_PLANT\`" > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-H3 a backtick substitution on the token line is data, not executed" '[[ ! -e "$F5_PLANT" ]]'
+printf '%s\n' "DOPPLER_TOKEN=\$(touch $F5_PLANT)" > "$F5_FIX"
+run_probe_copy "$F5_CTRL"
+check "F5-H4 negative control: the sourcing variant DOES execute a command substitution on the token line" '[[ -e "$F5_PLANT" ]]'
+# a value with backslash escapes arrives literally (not re-parsed by printf %b / echo -e / eval)
+printf '%s\n' 'DOPPLER_TOKEN=a\nb\tc' > "$F5_FIX"
+run_probe_copy "$F5_COPY"
+check "F5-H5 a token value carrying backslash escapes reaches the doppler child literally (no printf %b / echo -e re-parse)" \
+  '[[ "$(f5_last_tok)" == "a\\nb\\tc" ]]'
+# no inherited token: the file token is assigned but not exported, so the doppler child must NOT see it
+printf '%s\n' 'DOPPLER_TOKEN=tok-not-exported' > "$F5_FIX"
+run_probe_copy "$F5_COPY" noinherit
+check "F5-P5 with no token exported by the caller, the read stays unexported: the doppler stub sees UNSET (plain assignment, not export)" \
+  '[[ "$(f5_last_tok)" == UNSET ]]'
+# shellcheck disable=SC2034  # consumed by the check() conditions below via eval
+F5_SRC_RE='(^|[:;&(]|[[:space:]])(\.|source)[[:space:]]+[^[:alnum:][:space:]/]?/etc/default/webhook-deploy'
+check "F5-S1 neither the probe nor the bootstrap sources webhook-deploy on a code line" \
+  '[[ "$(grep -vE "^[[:space:]]*#" "$PROBE" "$BOOTSTRAP" | grep -cE "$F5_SRC_RE" || true)" -eq 0 ]]'
+check "F5-S1 non-vacuity: the same pattern matches the pre-fix sourcing line" \
+  '[[ "$(printf "%s\n" "    . /etc/default/webhook-deploy 2>/dev/null || true" | grep -vE "^[[:space:]]*#" | grep -cE "$F5_SRC_RE" || true)" -eq 1 ]]'
+
+# shellcheck disable=SC2034  # consumed by the check() condition below via eval
+F5_QSAMPLE=$'  . "/etc/default/webhook-deploy"\n  source \'/etc/default/webhook-deploy\''
+check "F5-S1 non-vacuity: the pattern also matches the double- and single-quoted sourcing spellings" \
+  '[[ "$(printf "%s\n" "$F5_QSAMPLE" | grep -cE "$F5_SRC_RE" || true)" -eq 2 ]]'
+check "F5-S1 neither script evals or cats webhook-deploy into the shell on a code line" \
+  '[[ "$(grep -vE "^[[:space:]]*#" "$PROBE" "$BOOTSTRAP" | grep -cE "eval[^#]*webhook-deploy" || true)" -eq 0 ]]'
+
+# --- #9639 F7: a refused/failed probe emits a boot-trail event BEFORE poweroff ------------------
+# The probe's xtrace refusal (exit 78) is deliberately silent — no Sentry event of its own — and
+# `poweroff -f` is signal death, so a refused or failed boot was visible only in the unreachable
+# cloud-init log. The fix restructures `if ! probe` (which destroys the exit code: inside a
+# negated-if branch $? reads 0) into `if probe; then :; else rc=$?`, writes rc=<n> to the stage
+# detail file so refused(78) vs failed(1) discriminate, and emits
+# `soleur-boot-emit egress_enforce_probe fatal` BEFORE `poweroff -f` (the hostscripts_incomplete
+# precedent). The block is awk-extracted and the rows read the extract; the fixture rows prove
+# the extract discriminates (self-contained mutants, valid pre- AND post-fix).
+echo "-- F7 (#9639): soleur-boot-emit + rc detail precede the probe's poweroff -f --"
+f7_block() { awk '/if *!* *\/usr\/local\/bin\/cron-egress-enforce-probe\.sh/{f=1} f{print} f&&/^[[:space:]]*fi[[:space:]]*$/{exit}' "$1"; }
+f7_emit_first() {  # <cloud-init file> -> rc 0 iff the probe block carries the emit BEFORE poweroff -f
+  local b e p
+  b="$(f7_block "$1")"
+  [ -n "$b" ] || return 1
+  e="$(grep -n 'soleur-boot-emit egress_enforce_probe fatal' <<<"$b" | head -1 | cut -d: -f1)"
+  p="$(grep -n 'poweroff -f' <<<"$b" | head -1 | cut -d: -f1)"
+  [ -n "$e" ] && [ -n "$p" ] && [ "$e" -lt "$p" ]
+}
+f7_rc_detail() {   # <cloud-init file> -> rc 0 iff the block captures rc=$? AND writes it to the stage detail file
+  local b
+  b="$(f7_block "$1")"
+  grep -qE 'rc=\$\?' <<<"$b" && grep -qE '/run/soleur-stage-detail\.d/egress_enforce_probe' <<<"$b"
+}
+check "F7 block extractable: awk finds the probe if…fi block" '[[ -n "$(f7_block "$CLOUD_INIT")" ]]'
+check "F7 property: soleur-boot-emit egress_enforce_probe fatal precedes poweroff -f inside the probe block" \
+  'f7_emit_first "$CLOUD_INIT"'
+check "F7 property: the real exit code is captured (rc=\$?) and written to the stage detail file" \
+  'f7_rc_detail "$CLOUD_INIT"'
+check "F7 C4 must-pass: the hostscripts_incomplete sibling keeps its emit-first shape (the extractor is not counting emits anywhere in the file)" \
+  'grep -qE "soleur-boot-emit hostscripts_incomplete fatal;[^}]*poweroff -f" "$CLOUD_INIT"'
+# Fixture mutations over COPIES: each must defeat the verdict it targets.
+F7D="$STUBS/f7"; mkdir -p "$F7D"
+cp "$CLOUD_INIT" "$F7D/emit-deleted.yml"
+python3 - "$F7D/emit-deleted.yml" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+n = s.count('soleur-boot-emit egress_enforce_probe')
+assert n >= 1, 'emit line not found'
+open(p, 'w').write(re.sub(r'\n[^\n]*soleur-boot-emit egress_enforce_probe[^\n]*', '', s, count=1))
+PY
+check "F7 C1 fixture: emit deleted from the probe block -> the emit-first verdict reds" \
+  '! f7_emit_first "$F7D/emit-deleted.yml"'
+cp "$CLOUD_INIT" "$F7D/emit-after-poweroff.yml"
+python3 - "$F7D/emit-after-poweroff.yml" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+m = re.search(r'^([ \t]*)soleur-boot-emit egress_enforce_probe fatal[ \t]*$', s, re.M)
+assert m, 'emit line not found'
+emit = m.group(0)
+s = s[:m.start()] + s[m.end():]
+i = s.index('poweroff -f', m.start())
+j = s.index('\n', i)
+open(p, 'w').write(s[:j + 1] + emit + '\n' + s[j + 1:])
+PY
+check "F7 C2 fixture: emit moved AFTER poweroff -f -> the emit-first verdict reds (order is load-bearing, not presence)" \
+  '! f7_emit_first "$F7D/emit-after-poweroff.yml"'
+cp "$CLOUD_INIT" "$F7D/no-rc-detail.yml"
+python3 - "$F7D/no-rc-detail.yml" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s2 = re.sub(r'\n[^\n]*/run/soleur-stage-detail\.d/egress_enforce_probe[^\n]*', '', s)
+s2 = re.sub(r'\n[^\n]*rc=\$\?[^\n]*', '', s2)
+assert s2 != s, 'rc detail lines not found'
+open(p, 'w').write(s2)
+PY
+check "F7 C3 fixture: no rc captured into /run/soleur-stage-detail.d/ -> the detail verdict reds" \
+  '! f7_rc_detail "$F7D/no-rc-detail.yml"'
+# Positive fixture: a canonical fixed-shape block must satisfy BOTH verdicts (the helpers are not fail-always).
+cat > "$F7D/fixed-shape.yml" <<'FIX'
+      if /usr/local/bin/cron-egress-enforce-probe.sh; then
+        :
+      else
+        rc=$?
+        printf 'rc=%s\n' "$rc" > /run/soleur-stage-detail.d/egress_enforce_probe
+        soleur-boot-emit egress_enforce_probe fatal
+        echo "FATAL: container egress enforcement not proven — powering off (#5933)" >&2
+        poweroff -f
+      fi
+FIX
+check "F7 must-pass: the canonical fixed-shape block satisfies emit-first AND rc-detail (the helpers are not fail-always)" \
+  'f7_emit_first "$F7D/fixed-shape.yml" && f7_rc_detail "$F7D/fixed-shape.yml"'
 
 echo "-- drawdown (#7797): not grandfathered in the credential-refusal baseline --"
 check "P-L the probe's repo path is absent from the A/B/C baseline" \
@@ -346,7 +557,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting identity: PASS(%d) + FAIL(%d) != CASES(%d). A call site recorded no verdict or more than one.\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=65
+MIN_CASES=107
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d assertions ran; floor is %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1
