@@ -33,7 +33,7 @@ each found defects that the previous fix commit had introduced:
 - Commit ids come only from `git rev-list --first-parent <mb>..HEAD`, validated as 40- or 64-hex (a non-hex line is
   `unknown git-error`); subject and trailers are read per commit with `git log -1 … "$sha" --`; merges never count;
   a seated value needs `ran <= expected` and nothing after `agents` but `(missing: …)`.
-- Every git call that takes a sha ends with `--`. Measured: with a file named after the sha in the cwd,
+- Every `git log` and `git diff-tree` call that takes a sha ends with `--` (the `rev-parse --verify` calls resolve a revision and need none). Measured: with a file named after the sha in the cwd,
   `git log -1 --end-of-options <sha>` and `git diff-tree <a> <b>` both exit 128 ("both revision and filename");
   the trailing `--` form exits 0. `--end-of-options` only stops option parsing; it does not resolve the
   revision-vs-path ambiguity.

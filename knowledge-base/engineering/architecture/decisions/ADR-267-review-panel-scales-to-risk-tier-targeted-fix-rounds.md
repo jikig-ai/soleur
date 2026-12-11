@@ -124,7 +124,7 @@ escalation is now capped.
   `cap_escalations` is persisted and ratcheted like a cap, but it is never counted, gated, latched as `capped=`,
   and `--max-escalations` never triggers `capped-reset`.
 - **The count** is read from commit trailers, not a counter (a counter stale-resets after 24h idle; ruling F2):
-  distinct first-parent attestation commits since `merge-base(origin/main, HEAD)` (subject prefix `review-fix-round:`,
+  distinct first-parent attestation commits since `merge-base(origin/main, HEAD)` (subject `review-fix-round: <summary>`,
   no file changed) carrying `Reviewed-Fix-Panel: escalated` (written by `emit-review-trailer.sh --mode escalated`
   whenever a seat ran, so a short escalation that derives `degraded` still counts) or a seated
   `Reviewed-Fix-Round: escalated <n>/<m> agents` value. A bare `escalated` value (no or zero seat counts) and an
