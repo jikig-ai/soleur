@@ -45,6 +45,18 @@ UNMEASURED_MS=60000
 GROUPS_ALL=(scripts bun webplat infra scripts-heavy)
 
 say() { printf 'WORKFLOW_CONSUMERS %s\n' "$*"; }
+# BYTE-IDENTICAL to plugins/soleur/test/test-helpers.sh's assert_fixture_dir(): every scratch path below is rooted
+# at the mktemp dir, and an empty or relative root must stop the run rather than write into the checkout.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 blocked() { say "blocked reason=$*"; exit 2; }
 
 mode=select base="" from="" run=0 cap=12
@@ -62,9 +74,11 @@ done
 [[ "$cap" =~ ^[0-9]+$ ]] || blocked "usage cap=$cap"
 
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/wcs.XXXXXXXX")" || blocked mktemp
+assert_fixture_dir "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 trap 'exit 143' TERM INT   # run the EXIT cleanup when the lane's bound signals the group
 CHANGED="$WORK/changed"
+assert_fixture_dir "$CHANGED"
 
 # --- the changed set ----------------------------------------------------------------------------------------------
 declare -A TOUCHED=()
@@ -116,6 +130,7 @@ declare -A CAND_GROUP=() RUN=() ROWSPLIT=() LABELS=()
 FILES=()
 for grp in "${GROUPS_ALL[@]}"; do
   out="$WORK/enum.$grp"
+  assert_fixture_dir "$out"
   # --foreground keeps the probe in this process group: the lane's own bound (a non-foreground timeout)
   # signals the whole group, so a probe in a group of its own would outlive the lane's kill.
   SOLEUR_TEST_FORCE_ALL=1 env -u SCRIPTS_SHARD -u TEST_GROUP timeout --foreground -k 5 "$PROBE_TIMEOUT" \
@@ -225,6 +240,7 @@ for f in ${ORDERED[@]+"${ORDERED[@]}"}; do
   IFS=$'\t' read -r -a argv <<<"${RUN[$f]}"
   say "running: $f"
   log="$WORK/run.$(printf '%s' "$f" | tr '/' '_').log"
+  assert_fixture_dir "$log"
   if ! "${argv[@]}" < /dev/null > "$log" 2>&1; then
     red=1; say "red: ${argv[*]}"; tail -n 20 "$log" | sed 's/^/    /'
   fi

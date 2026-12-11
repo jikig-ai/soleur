@@ -2538,6 +2538,7 @@ SHIM
 }
 a27_run() {  # <load1> <cores> [ENV=val ...]
   local l="$1" c="$2"; shift 2
+  assert_fixture_dir "$LOADF"
   printf '%s 1.00 1.00 1/1 1\n' "$l" > "$LOADF"
   run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$LOADF" PREPUSH_LANE_CORES="$c" "$@"
 }
@@ -2612,6 +2613,7 @@ fi
 ASSERTED=$((ASSERTED + 1))
 # U6: the branch tier follows the same rule (one PASS member, one overloaded branch-tier TIMEOUT).
 a27_fixture a27u6
+assert_fixture_dir "$F"
 mkdir -p "$F/scripts"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$F/scripts/test-branch-hot-to.sh"
 g "$F" add scripts/test-branch-hot-to.sh
@@ -2803,7 +2805,7 @@ a28_reap() {
 }
 
 # W1 a branch-added workflow fires the member, naming the path
-a28_plain a28w1
+a28_plain a28w1; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
 run_lane "$F" "$FD/members.txt"
 if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/x\.yml'; then
@@ -2811,7 +2813,7 @@ if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workfl
 else fail "arm 28 W1: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 # W2 a scripts-only diff SKIPs no-trigger
-a28_plain a28w2
+a28_plain a28w2; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 printf 'echo x\n' > "$F/scripts/helper.sh"; g "$F" add -A && g "$F" commit -qm "branch: scripts only"
 run_lane "$F" "$FD/members.txt"
 if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger'; then
@@ -2819,7 +2821,7 @@ if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdi
 else fail "arm 28 W2: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 # W3 a workflow deleted on the branch fires
-a28_plain a28w3
+a28_plain a28w3; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 g "$F" rm -q .github/workflows/old.yml && g "$F" commit -qm "branch: delete old.yml"
 run_lane "$F" "$FD/members.txt"
 if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/old\.yml'; then
@@ -2827,7 +2829,7 @@ if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workfl
 else fail "arm 28 W3: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 # W4 a workflow moved only on main does not fire (the documented blind spot: branch side only)
-a28_plain a28w4
+a28_plain a28w4; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 g "$F" checkout -q main
 printf 'name: m\n' > "$F/.github/workflows/m.yml"; a28_publish "main: m.yml"
 g "$F" checkout -q feat-x
@@ -2837,7 +2839,7 @@ if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdi
 else fail "arm 28 W4: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 # W5 branch edits A.yml, main edits B.yml: in the merged scratch only A's consumer runs (b exits 1)
-a28_infra a28w5 mark
+a28_infra a28w5 mark; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 g "$F" checkout -q main
 printf 'step: b\n' >> "$F/.github/workflows/B.yml"; a28_publish "main: edit B.yml"
 g "$F" checkout -q feat-x
@@ -2858,7 +2860,9 @@ else fail "arm 28 W5m: the merged-diff mutant did not go RED: rc=$LANE_RC; out: 
 ASSERTED=$((ASSERTED + 1))
 # K rows: the member killed at a 5 s bound leaves no survivor, and its line reads TIMEOUT
 for _k in a b; do
-  if [[ "$_k" == a ]]; then a28_infra a28ka hang; else a28_infra a28kb mark; : > "$FD/enum.hang"; fi
+  if [[ "$_k" == a ]]; then a28_infra a28ka hang; else a28_infra a28kb mark; fi
+  assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+  [[ "$_k" == b ]] && : > "$FD/enum.hang"
   : > "$FD/started.$_k"
   run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
   _ns="$(grep -c . "$FD/started.$_k")"; _sv="$(a28_survivors "$FD/started.$_k")"
@@ -2870,7 +2874,7 @@ for _k in a b; do
   a28_reap "$FD/started.$_k"
 done
 # K-control: a child that escapes the group via setsid IS seen as a survivor (the check can fail)
-a28_infra a28kc setsid
+a28_infra a28kc setsid; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 : > "$FD/started.a"
 run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
 _sv="$(a28_survivors "$FD/started.a")"
@@ -2881,7 +2885,7 @@ ASSERTED=$((ASSERTED + 1))
 a28_reap "$FD/started.a"
 # K-mut mutation 10: a selector with a self-imposed budget returns 0 before running -> the member PASSes in about
 # a second, which K-a's TIMEOUT expectation rejects
-a28_infra a28km hang mutant
+a28_infra a28km hang mutant; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 : > "$FD/started.a"
 run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
 if a28_line PASS 'trigger=workflow-moved:' && ! a28_line TIMEOUT ''; then
@@ -2890,7 +2894,7 @@ else fail "arm 28 K-mut: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 a28_reap "$FD/started.a"
 # S21 __BRANCH_ALL__ reaches the member as ONE argument under a scratch root containing a space
-a28_plain a28s21
+a28_plain a28s21; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
 stub "$FD/argcheck.sh" '[ "$#" = 2 ] && [ "$1" = --changed-from ] && [ -f "$2" ] && grep -qx ".github/workflows/x.yml" "$2"'
 write_members "$FD/members.txt" <<EOF
@@ -2907,6 +2911,7 @@ if [[ "$_r" == 0 ]] && grep -qE 'member=workflow-consumers tier=conditional verd
   pass "arm 28 S21: __BRANCH_ALL__ expands printf %q-quoted (one argument, readable) under a scratch root with a space"
 else fail "arm 28 S21: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21.out")"; fi
 ASSERTED=$((ASSERTED + 1))
+assert_fixture_dir "$FD"
 mkdir -p "$FD/s21mut/lib"
 cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/s21mut/lib/"
 python3 -I - "$SUT" "$FD/s21mut/lane.sh" <<'PY' || fail "arm 28 S21m: the mutation did not land"
