@@ -2716,7 +2716,7 @@ runcmd:
           STAGE=unpointed_raw_refused
           case '${inngest_doppler_config}' in rehearsal_*) ;; *) echo "FATAL: unpointed_raw_refused — $DEV reads blank on a non-rehearsal config with no pointer; refusing to luksFormat the only copy of the AOF" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1 ;; esac
           STAGE=luks_format
-          printf '%s' "$INNGEST_REDIS_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --key-file - "$DEV" 2>>"$INNGEST_LUKS_DETAIL"
+          printf '%s' "$INNGEST_REDIS_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" 2>>"$INNGEST_LUKS_DETAIL"
           luks_emit luks_format 0 empty
           STAGE=luks_open_fresh
           printf '%s' "$INNGEST_REDIS_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" inngest-redis 2>>"$INNGEST_LUKS_DETAIL"
