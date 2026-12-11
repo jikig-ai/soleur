@@ -15,19 +15,19 @@ Lane: `cross-domain` (default; no `spec.md` carries a lane for this branch). App
 
 ## Phase 1: Data safety (CPO C1, C10; CTO V1, V2, V3; CLO L1) — `fix(data-safety):` commits, SHA range in PR body
 
-- [ ] 1.1 RED: `test/git-data-replication-prepush-check.test.ts` (real git, SHALLOW `file://` store: ahead, diverged, fast-forward no rescue, moved tag, fetch landing nothing throws, concurrent calls serialized, merge-base behind HEAD, merge-base exit 128, pre-outage tip still referenced; fake transport holds the pipe open; assert every push in a sequence); `test/git-data-markers.test.ts` (path, deny-root, orphan sweep, reap, erasure incl. retained workspace, member removal).
-- [ ] 1.2 GREEN: `server/git-data-rescue.ts` (leaf: `createRescueBranch`, `preserveStoreTip`, `isFirstSessionStoreMiss`); `server/git-data-markers.ts`; unconditional check + keyed serialization + `GitDataPrePushCheckError` in `server/git-data-replication.ts`; overlay marker in `server/ensure-workspace-repo.ts`; `reapWorkspace`, `deleteAccount`, `removeWorkspaceMember` clean-up.
-- [ ] 1.3 Guard 3 mutation matrix rows 1-8 verified.
+- [x] 1.1 RED: `test/git-data-replication-prepush-check.test.ts` (real git, SHALLOW `file://` store: ahead, diverged, fast-forward no rescue, moved tag, fetch landing nothing throws, concurrent calls serialized, merge-base behind HEAD, merge-base exit 128, pre-outage tip still referenced; fake transport holds the pipe open; assert every push in a sequence); `test/git-data-markers.test.ts` (path, deny-root, orphan sweep, reap, erasure incl. retained workspace, member removal).
+- [x] 1.2 GREEN: `server/git-data-rescue.ts` (leaf: `createRescueBranch`, `preserveStoreTip`, `isFirstSessionStoreMiss`); `server/git-data-markers.ts`; unconditional check + keyed serialization + `GitDataPrePushCheckError` in `server/git-data-replication.ts`; overlay marker in `server/ensure-workspace-repo.ts`; `reapWorkspace`, `deleteAccount`, `removeWorkspaceMember` clean-up.
+- [x] 1.3 Guard 3 mutation matrix rows 1-8 verified.
 
 ## Phase 2: Classifier and paging function (V4, V6)
 
-- [ ] 2.1 RED: `test/git-data-availability.test.ts` (per-`via` table, line anchoring, forged packed-refs → null, census over both scripts, one emit per marker write, pin faults emit nothing), `test/git-data-availability-real-git.test.ts` (hermetic).
-- [ ] 2.2 GREEN: `server/git-data-availability.ts` (`classifyGitDataUnavailable(err, via)`, `reportGitDataUnavailable`, rescue event, variant resolver, two directive constants). Guard 1 matrix.
+- [x] 2.1 RED: `test/git-data-availability.test.ts` (per-`via` table, line anchoring, forged packed-refs → null, census over both scripts, one emit per marker write, pin faults emit nothing), `test/git-data-availability-real-git.test.ts` (hermetic).
+- [x] 2.2 GREEN: `server/git-data-availability.ts` (`classifyGitDataUnavailable(err, via)`, `reportGitDataUnavailable`, rescue event, variant resolver, two directive constants). Guard 1 matrix.
 
 ## Phase 3: Rule and lookup (V10)
 
-- [ ] 3.1 RED: op-contract test; `--sentry-tag` and `--tag-values` tests.
-- [ ] 3.2 GREEN: `sentry_alert.git_data_unavailable` (both ops, 180, `value = 0`); `alert-reference.json` via the projection jq; README line; `apps/web-platform/scripts/hash-user-id.ts --sentry-tag`; `scripts/sentry-issue.sh --tag-values`. Guard 2 matrix.
+- [x] 3.1 RED: op-contract test; `--sentry-tag` and `--tag-values` tests.
+- [x] 3.2 GREEN: `sentry_alert.git_data_unavailable` (both ops, 180, `value = 0`); `alert-reference.json` via the projection jq; README line; `apps/web-platform/scripts/hash-user-id.ts --sentry-tag`; `scripts/sentry-issue.sh --tag-values`. Guard 2 matrix.
 
 ## Phase 4: Wire frame and client (V7, CPO C9)
 
