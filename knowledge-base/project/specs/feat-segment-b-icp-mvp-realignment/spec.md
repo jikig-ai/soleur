@@ -15,18 +15,18 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 
 - Realign all canonical Knowledge Base documents (`vision`, `brand-guide`, `marketing-strategy`, `content-strategy`, `business-validation`, `pricing-strategy`, `roadmap`, `cost-model`, `competitive-intelligence`, sales battlecards, and ops runbooks) to **Segment B as primary beachhead**, **8-department CaaS as Phase 2+ long-term vision**, and **Segment A as follow-up**.
 - Synchronize Notion (`MVP — Segment B`, `Production Readiness Checklist`, `Capabilities` status reality-check, business-hours SLA) and deliver a complete technical/brand alignment package to Amélie (answering Q4, Q7, Q9, Q10, Q11, Q16).
-- Immediately eliminate `$49/$149/$499` BYOK pricing and CaaS-first messaging from public `soleur.ai` P0 pages, replacing `/pricing` with the 3-part commercial model framing + paid-credited **"Request Readiness Assessment"** CTA and demoting BSL 1.1 CLI links to footer/GitHub.
+- Immediately eliminate `$49/$149/$499` BYOK pricing and CaaS-first messaging from public `soleur.ai` P0 pages, replacing `/pricing` with an **"Apply as a Beta Tester"** application page (no public prices; commercial terms decided per partner, Reconciliation 2026-12-11) and demoting BSL 1.1 CLI links to footer/GitHub.
 - Gate **Paid Partner #2+** on closing hard P0 trust, legal, billing, and operational requirements (Anthropic ZDR, Better Stack DPA, French-counsel MSA/ToS v3 + Customer DPA, MFA AAL2, internal real-time credit/cap ledger + kill switch, pre-LLM redaction, off-hot-path WORM audit log, Segment B Takeover & Offboarding Runbook).
-- Hold `app.soleur.ai` UI redesign cleanly until Amélie delivers her Figma V1 design system, while recognizing **Figma MCP** alongside Pencil `.pen` in Soleur's workflow gates.
+- Ship a design-partner mode in the current app (FR2b) as the bridge until Amélie delivers her Figma V1 design system; Figma + `.pen` mirror, workflow gates unchanged (Reconciliation 2026-12-11).
 
 ## Non-Goals
 
-- Implementing interim V0.5 UI changes to `app.soleur.ai` ahead of Amélie's Figma V1 wireframes (explicitly deferred to Wave 4 per operator decision).
+- A full app redesign ahead of Amélie's Figma V1 (the design-partner mode in FR2b hides off-ICP surfaces behind a flag; it is not a redesign).
 - Building founder-facing staging environments, preview links, or UI rollback controls (explicitly dropped per Amélie's feature-flags + fix-forward UX decision; backend CI/migration safety remains internal).
 - Direct multi-cloud credential custody across 7 providers (GCP/AWS/Azure/Hetzner/DO/Scaleway/OVH) — deploys use tenant-owned GitHub Actions + Environments (`ADR-030` Approach A).
 - Replacing Soleur KB with Cabinet (`lib/kb-semantic/` retained).
 - Targeting Jim-style `$10K-$100K/mo` enterprise/marquee customers or Segment A greenfield product generation during Q4 2026-Q1 2027.
-- Building native iOS/Android or Hybrid mobile apps for V1 (PWA + Slack/email 1-tap approval links first).
+- Building native iOS/Android or Hybrid mobile apps for V1 (PWA first; Slack/email notify and deep-link to the approval card, approvals happen in the web app).
 - Implementing `soleur:kb-drift-audit` (recorded as a future Productize Candidate only).
 
 ## Functional Requirements
