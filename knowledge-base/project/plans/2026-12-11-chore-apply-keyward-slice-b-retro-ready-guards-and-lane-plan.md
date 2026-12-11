@@ -1023,37 +1023,37 @@ review brief, a hook, and their tests). No UI surface: no file matches the UI-su
 
 <!-- founder-stated check: see plan-founder-check.md -->
 
-- [ ] `ready-run-wait.md`'s `ready-repo-guards` block names no repo-scanning suite under
+- [x] `ready-run-wait.md`'s `ready-repo-guards` block names no repo-scanning suite under
       `${CLAUDE_PLUGIN_ROOT}` and invokes `scripts/ready-repo-scanning-guards.sh` by its top-level path;
       `ready-ratchet-lane-fence.test.sh` rows G-E1, G-A1, G-P1, G-P2, G-B1-B4, G-W1 and GM1-GM4 pass
       (mutations red).
-- [ ] The guard bullet carries the repo-scanning-suite rule sentence; `AGENTS.rules.md` is
+- [x] The guard bullet carries the repo-scanning-suite rule sentence; `AGENTS.rules.md` is
       unchanged (`git diff --quiet origin/main...HEAD -- AGENTS.rules.md`) and the shared header line
       is untouched (`git diff -U0 origin/main...HEAD -- plugins/soleur/skills/ship/references/ready-run-wait.md | grep -c '^[-+]\*\*Plugin root in this file'`
       prints `0`).
 - [ ] `ci-head-verdict.test.sh` R11 and W16t still select their original fences (suite green).
-- [ ] `(cd apps/web-platform && bunx vitest run test/plugin-root-anchoring.test.ts test/repo-wide-containment.test.ts)` green
+- [x] `(cd apps/web-platform && bunx vitest run test/plugin-root-anchoring.test.ts test/repo-wide-containment.test.ts)` green
       (the w4 token sweep selects the first).
-- [ ] Learning file exists with schema frontmatter; glossary has one `**Plugin root**:` entry in
+- [x] Learning file exists with schema frontmatter; glossary has one `**Plugin root**:` entry in
       pointer format.
-- [ ] `scripts/workflow-consumer-suites.test.sh` green, every Guard 2 row; the lane's
+- [x] `scripts/workflow-consumer-suites.test.sh` green, every Guard 2 row; the lane's
       `--print-members` shows `workflow-consumers|conditional|...`; `pre-push-ratchet-lane.test.sh` Arm
       16, L14 and the new arms green.
-- [ ] `battery-owed.sh`'s SKIPPABLE line names every obligation once; `ship-battery-owed.test.sh`
+- [x] `battery-owed.sh`'s SKIPPABLE line names every obligation once; `ship-battery-owed.test.sh`
       T19b-lane and T19b-obligations green.
-- [ ] Lane: overloaded-only TIMEOUT → `verdict=UNMEASURED` exit 3; low-load TIMEOUT → RED; the
+- [x] Lane: overloaded-only TIMEOUT → `verdict=UNMEASURED` exit 3; low-load TIMEOUT → RED; the
       verdict block refuses UNMEASURED with the retry line naming `PREPUSH_LANE_MEMBER_TIMEOUT`,
       `PREPUSH_LANE_CONDITIONAL_TIMEOUT` and `PREPUSH_LANE_BUDGET`; R19 still green.
-- [ ] `seat-brief-base.md` item 6 present; `seat-brief-base.test.sh` green with `NUM_ITEMS=6`.
-- [ ] `rely-on-ci-reply.md` items 5-6 present; no suite name, path or millisecond figure in quoted
+- [x] `seat-brief-base.md` item 6 present; `seat-brief-base.test.sh` green with `NUM_ITEMS=6`.
+- [x] `rely-on-ci-reply.md` items 5-6 present; no suite name, path or millisecond figure in quoted
       operator text.
 - [ ] (PR B) `ship-unpushed-commits-gate.test.sh` green including T9 and T-merged-1..5, T-live-3; PR B's
       diff touches only the two hook files (`git diff --name-only origin/main...HEAD`), and PR A's diff
       touches neither.
-- [ ] ADR-242 amendment + `amended_by:` entry; `adr-frontmatter-ordinal-guard.test.ts` green.
-- [ ] Orphan-suite lint, shard-manifest drift, affected-derive census and corpus-weight budget green
+- [x] ADR-242 amendment + `amended_by:` entry; `adr-frontmatter-ordinal-guard.test.ts` green.
+- [x] Orphan-suite lint, shard-manifest drift, affected-derive census and corpus-weight budget green
       for the new registration (Test Scenarios §Consumer sweep).
-- [ ] Rejected proposals not implemented: no seat wave cap, no fix-round slim entry
+- [x] Rejected proposals not implemented: no seat wave cap, no fix-round slim entry
       (`git diff --quiet origin/main...HEAD -- plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md`).
 
 ## Test Scenarios

@@ -11,7 +11,8 @@ suite per Bash call with a bounded timeout (loaded host); never the whole batter
 - [x] 1.3 `ready-run-wait.md`: replace the three `${CLAUDE_PLUGIN_ROOT}` guard lines with the wrapper line; add `ready-repo-guards` markers outside the fence.
 - [x] 1.4 `ready-run-wait.md`: append the repo-scanning-suite rule sentence + **Why:** to the "Run the heavy guards by name" bullet; header untouched (F1b).
 - [x] 1.5 Add `scripts/ready-repo-scanning-guards.sh` to `AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS`.
-- [ ] 1.6 Run `ready-ratchet-lane-fence.test.sh`, `ci-head-verdict.test.sh`, `plugin-root-anchoring.test.ts` + `repo-wide-containment.test.ts`.
+- [x] 1.6 Run `ready-ratchet-lane-fence.test.sh`, `ci-head-verdict.test.sh`, `plugin-root-anchoring.test.ts` + `repo-wide-containment.test.ts`.
+  - ci-head-verdict.test.sh hit the 590 s local bound under load twice (207 PASS, 0 FAIL at the kill; R11 and W16t PASS); CI owns its full verdict.
 
 ## Phase 2: Learning and glossary (P4, P5)
 
@@ -46,7 +47,7 @@ suite per Bash call with a bounded timeout (loaded host); never the whole batter
 
 ## Phase 6: Seat run discipline (P10)
 
-- [ ] 6.1 `seat-brief-base.test.sh`: four pins, `NUM_ITEMS=6`, item-6 deletion and duplicate-line mutation rows.
+- [x] 6.1 `seat-brief-base.test.sh`: four pins, `NUM_ITEMS=6`, item-6 deletion and duplicate-line mutation rows.
 - [x] 6.2 `seat-brief-base.md`: append item 6 **Run discipline.**
 
 ## Phase 7: Rely-on-CI guidance (P11)
@@ -64,3 +65,4 @@ suite per Bash call with a bounded timeout (loaded host); never the whole batter
 
 - [x] 9.1 ADR-242 `## Amendment — 2026-12-11` + `amended_by:` entry.
 - [ ] 9.2 Commit, then run the consumer sweep in the plan's `## Test Scenarios` (orphan lint, shard drift, affected-derive, corpus weight, token sweeps, fixture scanners, grep-q-pipe-guard, changed-path-readers, hook-input-contract, adr ordinal guard, c4-count-parity).
+  - Swept locally (see the PR); not complete: test-affected-kb-consumers and ci-head-verdict hit the 590 s local bound, and gate-or-skip refused (rc 4, runner-changed: full battery). CI owns those verdicts.
