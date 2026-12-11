@@ -357,10 +357,13 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     expect(pages()).toEqual([]);
   });
 
-  it("M5 an authorization refusal writes nothing (the marker written before the fetch is removed)", async () => {
+  // Review D4: authorizeGitDataAccess refuses on an INDETERMINATE membership check too, so a refusal cannot prove
+  // there is no saved history: the tree may be stale and the card must show. Not paged (git-data-authz reports it).
+  it("M5 an authorization refusal (incl. an indeterminate check) KEEPS the marker and sends no availability page", async () => {
     buildBase();
     await expect(driveWith("throw-authz")).resolves.toBe("ok");
-    expect(overlayMarker()).toBe(false);
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(true);
     expect(pages()).toEqual([]);
   });
 });
