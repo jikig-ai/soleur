@@ -1253,7 +1253,11 @@ slow|fast|bash $FD/slow.sh
 EOF
 LANE_OUT="$TESTROOT/lane-out.$((SEQ))"; SEQ=$((SEQ + 1))
 LANE_RC=0
+# The load at the timeout is pinned low (PREPUSH_LANE_LOADAVG_FILE / PREPUSH_LANE_CORES): read live, a loaded host
+# would score this TIMEOUT as UNMEASURED (Guard 3, arm 27) and the row would flake.
+printf '1.00 1.00 1.00 1/1 1\n' > "$FD/loadavg-low"
 ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" \
+    PREPUSH_LANE_LOADAVG_FILE="$FD/loadavg-low" PREPUSH_LANE_CORES=16 \
     PREPUSH_LANE_MEMBER_TIMEOUT=2 bash "$SUT" ) >"$LANE_OUT" 2>&1 || LANE_RC=$?
 if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
   if [[ $LANE_RC -eq 1 ]] && has 'member=slow' && has 'verdict=RED'; then
@@ -1359,7 +1363,8 @@ g "$F" commit -qm branch-kill
 write_members "$FD/members.txt" <<EOF
 slow-kill|fast|bash $FD/slow-kill.sh
 EOF
-run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH"
+printf '1.00 1.00 1.00 1/1 1\n' > "$FD/loadavg-low"
+run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$FD/loadavg-low" PREPUSH_LANE_CORES=16
 if [[ $LANE_RC -eq 1 ]] && has 'member=slow-kill tier=fast verdict=TIMEOUT' && has 'verdict=RED'; then
   pass "SIGKILL escalation (rc=137) scores member verdict=TIMEOUT and terminal verdict=RED"
 else
@@ -2507,6 +2512,195 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 27: a TIMEOUT on an overloaded host is UNMEASURED, never branch-red (Guard 3, #13762 retro) ----------
+# Overloaded = load1 strictly greater than the core count, sampled when the member was killed. Every row pins BOTH
+# seams (PREPUSH_LANE_LOADAVG_FILE, PREPUSH_LANE_CORES) and asserts the load= value it pinned, so a row that read the
+# live host is visible. A timeout shim scores every argv naming a `*-to.sh` stub as rc 124 AFTER the stub ran, so a
+# killed member's own output exists (and must not be printed).
+printf '== arm 27: TIMEOUT under load -> UNMEASURED\n'
+a27_fixture() {  # <name> -> F, FD, a timeout shim in $FD/bin, and $FD/load (the pinned loadavg file)
+  new_fixture "$1"
+  assert_fixture_dir "$FD"
+  mkdir -p "$FD/bin"
+  cat > "$FD/bin/timeout" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-k" ]]; then shift 2; fi
+shift
+case " $* " in
+  *-to.sh*) "$@"; exit 124 ;;
+esac
+exec "$@"
+SHIM
+  chmod +x "$FD/bin/timeout"
+  LOADF="$FD/load"
+  assert_fixture_dir "$LOADF"
+}
+a27_run() {  # <load1> <cores> [ENV=val ...]
+  local l="$1" c="$2"; shift 2
+  printf '%s 1.00 1.00 1/1 1\n' "$l" > "$LOADF"
+  run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$LOADF" PREPUSH_LANE_CORES="$c" "$@"
+}
+# U1: one fast member killed at load 32.00/16 -> UNMEASURED, exit 3, retry hint naming all three bounds.
+a27_fixture a27u1
+stub "$FD/hot-to.sh" 'echo SENTINEL-A27-U1' 'exit 0'
+write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 3 ]] && grep -qE '^RATCHET_LANE verdict=UNMEASURED members=1 timeout=1 seconds=[0-9]+ merge=ok hint=' "$LANE_OUT" \
+   && has 'PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'; then
+  pass "arm 27 U1: the only non-PASS member is an overloaded TIMEOUT -> verdict=UNMEASURED, exit 3, the retry names all three bounds"
+else
+  fail "arm 27 U1: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if grep -qE '^RATCHET_LANE member=hot tier=fast verdict=TIMEOUT seconds=[0-9]+ load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U1: the member line carries load=32.00/16 overloaded=yes"
+else
+  fail "arm 27 U1 member line: $(grep 'member=hot' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if ! has 'SENTINEL-A27-U1' && grep -qF '    (killed at its 300s timeout; its output is not a verdict — log retained)' "$LANE_OUT"; then
+  pass "arm 27 U1: a killed member's log tail is not printed; the line says it was killed and the log kept"
+else
+  fail "arm 27 U1 log tail: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+U1_LOG="$(sed -n 's/^RATCHET_LANE member=hot retained-log=//p' "$LANE_OUT" | head -n 1)"
+if [[ -n "$U1_LOG" && -f "$U1_LOG" ]] && grep -qF 'SENTINEL-A27-U1' "$U1_LOG"; then
+  pass "arm 27 U1: the killed member's output is in its retained log"
+else
+  fail "arm 27 U1 retained log: [$U1_LOG]"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U2-U4: at or below the core count (and 9.00 vs 16, where a string comparison says "greater") the TIMEOUT stays RED.
+for _l in 1.00 16.00 9.00; do
+  a27_fixture "a27low-${_l%%.*}"
+  stub "$FD/hot-to.sh" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+  a27_run "$_l" 16
+  if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' \
+     && grep -qE "^RATCHET_LANE member=hot tier=fast verdict=TIMEOUT seconds=[0-9]+ load=${_l//./\\.}/16 overloaded=no\$" "$LANE_OUT"; then
+    pass "arm 27: a TIMEOUT at load $_l/16 (not above the core count) stays RED"
+  else
+    fail "arm 27 load $_l/16: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+# U5: an unreadable core count, or an unreadable loadavg, is not "overloaded".
+a27_fixture a27u5
+stub "$FD/hot-to.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+a27_run 32.00 not-a-number
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && has 'load=32.00/unknown overloaded=no'; then
+  pass "arm 27 U5: an unreadable core count -> load=<x>/unknown, the TIMEOUT stays RED"
+else
+  fail "arm 27 U5 cores: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$FD/no-such-loadavg" PREPUSH_LANE_CORES=16
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && has 'load=unknown/16 overloaded=no'; then
+  pass "arm 27 U5: an unreadable loadavg -> load=unknown/<n>, the TIMEOUT stays RED"
+else
+  fail "arm 27 U5 loadavg: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U6: the branch tier follows the same rule (one PASS member, one overloaded branch-tier TIMEOUT).
+a27_fixture a27u6
+mkdir -p "$F/scripts"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/scripts/test-branch-hot-to.sh"
+g "$F" add scripts/test-branch-hot-to.sh
+g "$F" commit -qm branch-hot
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+ok|fast|bash $FD/pass.sh
+EOF
+a27_run 40.00 16
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED members=2 timeout=1' \
+   && grep -qE '^RATCHET_LANE member=test-branch-hot-to tier=branch verdict=TIMEOUT seconds=[0-9]+ load=40\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U6: an overloaded branch-tier TIMEOUT -> UNMEASURED (one rule for every tier)"
+else
+  fail "arm 27 U6: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U7: an overloaded TIMEOUT beside a RED member is RED (the RED member is a branch defect).
+a27_fixture a27u7
+stub "$FD/hot-to.sh" 'exit 0'
+stub "$FD/red.sh" 'exit 1'
+write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+red|fast|bash $FD/red.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' && has 'load=32.00/16 overloaded=yes'; then
+  pass "arm 27 U7: an overloaded TIMEOUT plus a RED member -> RED"
+else
+  fail "arm 27 U7: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U8: two TIMEOUTs, one sampled high and one low (the second stub lowers the pinned load before it is killed) -> RED.
+a27_fixture a27u8
+stub "$FD/a-to.sh" 'exit 0'
+stub "$FD/b-to.sh" "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+a|fast|bash $FD/a-to.sh
+b|fast|bash $FD/b-to.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' \
+   && has 'member=a tier=fast verdict=TIMEOUT' && grep -qE 'member=a .* load=32\.00/16 overloaded=yes$' "$LANE_OUT" \
+   && grep -qE 'member=b .* load=2\.00/16 overloaded=no$' "$LANE_OUT"; then
+  pass "arm 27 U8: one TIMEOUT overloaded and one not -> RED (not 'any TIMEOUT overloaded')"
+else
+  fail "arm 27 U8: rc=$LANE_RC; out: $(tail -10 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U9/U10: a budget stop after an overloaded TIMEOUT carries retry=load; without one it carries no retry field.
+for _case in high low; do
+  a27_fixture "a27b-$_case"
+  stub "$FD/slow-to.sh" 'sleep 7' 'exit 0'
+  stub "$FD/pass.sh" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+slow|fast|bash $FD/slow-to.sh
+later|fast|bash $FD/pass.sh
+EOF
+  if [[ "$_case" == high ]]; then a27_run 32.00 16 PREPUSH_LANE_BUDGET=6; else a27_run 1.00 16 PREPUSH_LANE_BUDGET=6; fi
+  V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)"
+  if [[ "$_case" == high ]]; then
+    if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded retry=load( |$)' <<<"$V27" && [[ "${V27%% hint=*}" == *" retry=load"* ]]; then
+      pass "arm 27 U9: a budget ABORT after an overloaded TIMEOUT carries retry=load before any hint="
+    else
+      fail "arm 27 U9: rc=$LANE_RC; verdict: $V27"
+    fi
+  else
+    if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded' <<<"$V27" && [[ "$V27" != *retry=* ]]; then
+      pass "arm 27 U10: a budget ABORT with no overloaded TIMEOUT carries no retry field"
+    else
+      fail "arm 27 U10: rc=$LANE_RC; verdict: $V27"
+    fi
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+# U11: a conditional member follows the same rule, and keeps its trigger field.
+a27_fixture a27u11
+stub "$FD/zz-cond-to.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+zz-cond|conditional|bash $FD/zz-cond-to.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED' \
+   && grep -qE '^RATCHET_LANE member=zz-cond tier=conditional verdict=TIMEOUT seconds=[0-9]+ trigger=unknown-member-trigger:zz-cond load=32\.00/16 overloaded=yes$' "$LANE_OUT" \
+   && has '(killed at its 900s timeout;'; then
+  pass "arm 27 U11: an overloaded conditional TIMEOUT -> UNMEASURED, its trigger kept, killed at the conditional bound"
+else
+  fail "arm 27 U11: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
@@ -2515,9 +2709,10 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # 190 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
-# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows). Recount when a row, loop or
+# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
+# + 15 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U11). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=190
+MIN_ASSERTED=205
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

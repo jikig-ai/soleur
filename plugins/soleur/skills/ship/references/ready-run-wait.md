@@ -14,17 +14,17 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 
 - An instruction to rely on CI defers the full battery, not this list: these run one suite each. If the host cannot run even these, say so in chat before readying. **Why:** PR #13441 — "rely on CI" on a contended host also skipped these, and `plugin-root-anchoring` then went red in CI.
 - Read every red job on the draft run other than `test`. `lint-bot-statuses` runs on drafts and carries the orphan-suite lint (`scripts/lint-orphan-test-suites.sh`) and the Supabase-endpoint lint (`scripts/lint-supabase-deprecated-endpoints.sh`); its red is easy to miss next to a `test` that is red by design.
-- Run the heavy guards by name from the repo root, both blocks below. `bunx` alone does not replace a missing `node_modules`: `vitest.config.ts` imports `vitest/config` from the project's own `node_modules`, so the vitest line installs first (`npm ci --ignore-scripts`, from `package-lock.json`) when `apps/web-platform/node_modules/vitest/package.json` is missing:
+- Run the heavy guards by name from the repo root, both blocks below. `bunx` alone does not replace a missing `node_modules`: `vitest.config.ts` imports `vitest/config` from the project's own `node_modules`, so the vitest line installs first (`npm ci --ignore-scripts`, from `package-lock.json`) when `apps/web-platform/node_modules/vitest/package.json` is missing. A suite or lint that derives its repository root from its own location verifies whichever tree it sits in, so the wrapper line runs it from the worktree being readied, by its path under `git rev-parse --show-toplevel`. That form tests the checked-out code on purpose and is not a plugin root: never use it to reach a script the loader supplies (`${CLAUDE_PLUGIN_ROOT}/scripts/…`), and never repoint `${CLAUDE_PLUGIN_ROOT}` at the worktree to run a repository suite. A PASS from the plugin root's copy says nothing about the PR. In a repo without the wrapper, this guard does not apply. **Why:** PR #13884 — 63/63 PASS from the main checkout's copy, then the ratchet lane went RED (`seconds=455`) on the same head:
 
+  <!-- ready-repo-guards:start -->
   ```bash
-  bash "${CLAUDE_PLUGIN_ROOT}/test/fixture-relative-assert.test.sh"
-  bash "${CLAUDE_PLUGIN_ROOT}/test/fixture-env-adoption.test.sh"
+  bash "$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh"
   bash "$(git rev-parse --show-toplevel)/.claude/hooks/grep-q-pipe-guard.test.sh"
-  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py" ruff --check
   git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"
   (cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run test/repo-wide-containment.test.ts test/plugin-root-anchoring.test.ts)
   bash "$(git rev-parse --show-toplevel)/tests/scripts/test-trio-baseline-census.sh"
   ```
+  <!-- ready-repo-guards:end -->
 
   ```bash
   git diff --quiet origin/main...HEAD -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*bun.lock*' '*yarn.lock' '*pnpm-lock.yaml'; rc=$?
@@ -118,6 +118,7 @@ D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; alive() { if [ -f "$D/pg"
 D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; S="$(cat "$D/state" 2>/dev/null)"; rm -f "$D/verdict" || exit 2
 alive() { if [ -f "$D/pg" ]; then kill -0 -- -"$1"; else kill -0 "$1"; fi 2>/dev/null; }
 lane_ok() { echo "READY_LANE ok$1"; echo "ok head=$H" > "$D/verdict"; }
+RETRY="READY_LANE retry: re-run the launch block once with export PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600 in the same Bash call; a second UNMEASURED leaves the PR a draft: say so in chat and wait for load to fall"
 case "$S" in
   skipped-absent) echo "RATCHET_LANE absent — skipped"; lane_ok ;;
   refused:push-first) echo "READY_LANE refuse: HEAD is not the PR's headRefOid; push first, then re-run this guard" ;;
@@ -133,13 +134,18 @@ case "$S" in
         "RATCHET_LANE verdict=PASS"|"RATCHET_LANE verdict=PASS "*)
           if [ "$RC" != 0 ]; then echo "READY_LANE refuse: $V (rc=$RC)"
           else case "$V" in *" merge=skipped:fetch-failed"*) lane_ok " stale-base" ;; *) lane_ok ;; esac; fi ;;
-        "RATCHET_LANE verdict=ABORT"*) echo "READY_LANE refuse: lane ABORT reason=$(printf '%s\n' "$V" | sed -n 's/.* reason=\([^ ]*\).*/\1/p')" ;;
+        "RATCHET_LANE verdict=UNMEASURED"*) echo "READY_LANE refuse: $V"; echo "$RETRY" ;;
+        "RATCHET_LANE verdict=ABORT"*) echo "READY_LANE refuse: lane ABORT reason=$(printf '%s\n' "$V" | sed -n 's/.* reason=\([^ ]*\).*/\1/p')"
+          case "$V" in *" reason=budget-exceeded retry=load"|*" reason=budget-exceeded retry=load "*) echo "$RETRY" ;; esac ;;
         "RATCHET_LANE verdict=RED"*)
           echo "READY_LANE refuse: $V"
+          grep -qE '^RATCHET_LANE member=[^ ]* tier=[^ ]* verdict=TIMEOUT .* overloaded=yes$' "$D/out" && echo "$RETRY"
           MAIN="$(gh run list --branch main --workflow ci.yml --status completed --limit 1 --json databaseId,conclusion -q '.[0] | "\(.databaseId) \(.conclusion)"' 2>/dev/null)"; LOG=""
           case "$MAIN" in *" failure") LOG="$(gh run view "${MAIN%% *}" --log-failed 2>/dev/null)" ;; esac
           for M in $(sed -nE 's/^RATCHET_LANE member=([^ ]*) tier=[^ ]* verdict=(RED|TIMEOUT)( .*)?$/\1/p' "$D/out"); do
-            if grep -qwF -- "$M" <<<"$LOG"; then echo "READY_LANE red-on-main member=$M: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main"
+            UL="$(awk -v m="member=$M" '$1 == "RATCHET_LANE" && $2 == m && $4 == "verdict=TIMEOUT" && $NF == "overloaded=yes" { for (i = 5; i < NF; i++) if ($i ~ /^load=/) print substr($i, 6); exit }' "$D/out")"
+            if [ -n "$UL" ]; then echo "READY_LANE unmeasured member=$M load=$UL: not measured; the retry line above applies"
+            elif grep -qwF -- "$M" <<<"$LOG"; then echo "READY_LANE red-on-main member=$M: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main"
             else echo "READY_LANE branch-red member=$M: fix it on the branch"; fi
           done ;;
         *) echo "READY_LANE refuse: $V" ;;
@@ -166,7 +172,8 @@ On `READY_LANE ok stale-base` (the lane could not fetch main and checked a stale
 - `lane-running pid=<N>` (launcher) or `lane still running pid=<N>` (verdict): an earlier lane run is still alive, and nothing kills it. Wait for it with a Monitor (`timeout_ms: 1800000`) running `until ! kill -0 -- -<N> 2>/dev/null && ! kill -0 <N> 2>/dev/null; do sleep 15; done; echo "RATCHET_READY lane-gone"` (it waits while the lane's process group or its pid lives), then run all the steps again; Grok Build: run the same loop as a background Shell and AwaitShell on `pattern` `RATCHET_READY lane-gone` with the same bound. If that wait expires with the pid still alive, report the line and leave the PR a draft. If neither `ps -o args= -p <N>` nor, when `$D/pg` exists, `ps -o args= -p "$(pgrep -d, -g <N>)"` (the command lines of process group N's members) shows a lane run (the wrapper can die while its process group runs on), delete `$D/pid` first. A second expiry of the step 2 wait ends here too: report the line and leave the PR a draft.
 - `lane ABORT reason=<r>` or `no verdict line`: nothing re-runs on its own. Act on the reason (or the lane's output in `$D/out`), then run the steps again; you re-running the guard is the retry.
 - `RATCHET_LANE verdict=RED members=0 … dispatch=nothing-ran`: the lane measured nothing, so it cannot pass. List its members (`bash "$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh" --print-members`); if this diff selects none, report the line and leave the PR a draft.
-- RED with members: each `red-on-main member=<m>` line means main's latest completed ci.yml run failed with that suite in its failed log; follow [red-on-main-quarantine.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/red-on-main-quarantine.md), and ready waits for the quarantine or the fix on main. Each `branch-red member=<m>` line (a member that went RED or TIMEOUT) is this branch's defect: fix it, push, and re-run the guards. Never bypass the lane.
+- `RATCHET_LANE verdict=UNMEASURED …` (the lane exits 3), `lane ABORT reason=budget-exceeded` followed by a `READY_LANE retry:` line, or an `unmeasured member=<m> load=<x>/<n>` line: a member was killed at its timeout while the host's load was above its core count, so it measured nothing about the branch. Re-run the launch block once with `export PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600` at its top, in the same Bash call (the launcher's `bash` inherits them), then wait and read the verdict again. That is one retry in total, whichever of the three lines asked for it; if the retry ends the same way, leave the PR a draft, say so in chat, and wait for the load to fall. Never read an unmeasured member as a branch defect, and never ready on it.
+- RED with members: each `red-on-main member=<m>` line means main's latest completed ci.yml run failed with that suite in its failed log; follow [red-on-main-quarantine.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/red-on-main-quarantine.md), and ready waits for the quarantine or the fix on main. Each `branch-red member=<m>` line (a member that went RED, or a TIMEOUT whose member line says `overloaded=no` or carries no `load=`) is this branch's defect: fix it, push, and re-run the guards. Never bypass the lane.
 - `READY_GATE refuse: missing <receipts> for HEAD <h>`: the line lists every receipt this head lacks, in the order to produce them (`TOKEN_SWEEP` from the token-sweep block, then `READY_LANE` from step 3). `READY_GATE refuse: the PR head <sha> is not HEAD <h> (it moved on the remote)`: fetch and reconcile, then run the token-sweep block and the ratchet-lane steps. Nothing was readied either way; after the blocks the line names, run ship's ready block again.
 - Anything else: run all the steps once more; if the same refusal comes back, report it and leave the PR a draft.
 

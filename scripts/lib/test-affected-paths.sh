@@ -1510,6 +1510,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/references/ready-run-wait.md"
   "plugins/soleur/test/ready-ratchet-lane-fence.test.sh"
   "scripts/lib/test-affected-paths.sh"
+  # Guard 1 rows: the wrapper they copy (G-B*), and the two parity sources G-P1/G-P2 call.
+  "scripts/ready-repo-scanning-guards.sh"
+  "scripts/pre-push-ratchet-lane.sh"
+  "scripts/test-all.sh"
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PHASE_7_POLL_FIXTURES_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/SKILL.md"

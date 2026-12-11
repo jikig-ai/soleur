@@ -56,8 +56,18 @@
 #
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
-# `RATCHET_LANE verdict=PASS|RED|MERGE_CONFLICT|ABORT` line.
-# Exit: 0 pass · 1 member red · 2 infra abort / merge conflict.
+# `RATCHET_LANE verdict=PASS|RED|UNMEASURED|MERGE_CONFLICT|ABORT` line.
+# Exit: 0 pass · 1 member red · 2 infra abort / merge conflict · 3 unmeasured.
+# A member killed at its bound (rc 124/137) is `verdict=TIMEOUT` with
+# `load=<1m>/<cores> overloaded=yes|no` appended: overloaded means load1 strictly
+# above the core count, sampled when it was killed; an unreadable load or core
+# count reads `unknown` and is not overloaded. Its log is retained, never tailed
+# (a killed run's output is not a verdict). When every non-PASS member is an
+# overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
+# PASS): the host, not the branch, decided it; its hint names the one retry
+# with raised bounds. Any RED member, or a TIMEOUT at load <= cores, ends RED.
+# A budget ABORT after an overloaded TIMEOUT carries `retry=load` (that retry
+# and UNMEASURED's are the same single retry; ready-run-wait.md owns the text).
 #
 # `--print-members` prints the member table and exits BEFORE any fetch, worktree
 # or suite runs — safe for preflight probes.
@@ -71,6 +81,10 @@
 #                                non-empty dir exercises the add-failure arm)
 #   PREPUSH_LANE_MEMBER_TIMEOUT / PREPUSH_LANE_FETCH_TIMEOUT /
 #   PREPUSH_LANE_CONDITIONAL_TIMEOUT / PREPUSH_LANE_BUDGET — bound overrides
+#   PREPUSH_LANE_LOADAVG_FILE  — the load source read at a TIMEOUT (default
+#                                /proc/loadavg; first field = load1)
+#   PREPUSH_LANE_CORES         — the core count compared against it (default
+#                                getconf _NPROCESSORS_ONLN, then nproc)
 #   SOLEUR_SCRATCH_ROOT — honoured by scripts/lib/scratch-root.sh
 #
 # PUSHED REFS. The hook's stdin ref list is deliberately not read: the lane
@@ -589,6 +603,39 @@ pipe_guard_reason() {
   return 1
 }
 
+# --- Load at a TIMEOUT (Guard 3, #13762 retro) -------------------------------------
+# Read-only, the review-scan-gate `_read_load1` shape. Defined above the marked
+# blocks: the suite's reorder arm splices them, so everything they call precedes them.
+lane_load1() {
+  local v="" f="${PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}"
+  if [[ -f "$f" && -r "$f" ]]; then
+    { read -r -n 64 v _ <"$f"; } 2>/dev/null || true
+  fi
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then printf '%s' "$v"; else printf 'unknown'; fi
+}
+lane_cores() {
+  local n=""
+  if [[ -n "${PREPUSH_LANE_CORES+x}" ]]; then
+    n="$PREPUSH_LANE_CORES"
+  else
+    n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n="$(nproc 2>/dev/null || true)"
+  fi
+  if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then printf '%s' "$n"; else printf 'unknown'; fi
+}
+# timeout_load — sample once at a TIMEOUT: sets TL_FIELD (`load=<x>/<n>
+# overloaded=yes|no`) and TL_OVER (1 when load1 > cores as decimals, else 0).
+# Not a capture subshell: the caller reads both globals.
+TL_FIELD=""; TL_OVER=0
+timeout_load() {
+  local l c
+  l="$(lane_load1)"; c="$(lane_cores)"; TL_OVER=0
+  if [[ "$l" != unknown && "$c" != unknown ]] && awk -v l="$l" -v c="$c" 'BEGIN { exit !(l + 0 > c + 0) }'; then
+    TL_OVER=1
+  fi
+  TL_FIELD="load=$l/$c overloaded=$( (( TL_OVER == 1 )) && echo yes || echo no)"
+}
+
 # kb_trigger_member <name> — rc 0 when the name uses the kb-consumers trigger
 # (the member by its production name; the suite's seam rows use that same name);
 # the dispatch block also reads it to print the kb-trigger=degraded receipt only
@@ -705,7 +752,10 @@ say "merge=$MERGE_STATE base=${BASE:-none}"
 LOG_RETAIN=""
 retain_log() {
   if [[ -z "$LOG_RETAIN" ]]; then
-    LOG_RETAIN="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null)/ratchet-lane"
+    # --path-format=absolute: outside a linked worktree a bare --git-common-dir
+    # prints a relative `.git`, which the absolute-path check below refused, so
+    # a plain checkout retained nothing (found by arm 27 U1, #13762 retro).
+    LOG_RETAIN="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/ratchet-lane"
     if [[ -z "$LOG_RETAIN" || "$LOG_RETAIN" == "/ratchet-lane" || "$LOG_RETAIN" != /* ]]; then
       LOG_RETAIN=""; return 0
     fi
@@ -723,6 +773,9 @@ retain_log() {
 # conditional member that SKIPs does not hide its own suite file from the tier.
 declare -A DISPATCHED=()
 members_run=0; members_red=0; budget_stop=0
+# members_hard_red: RED members plus TIMEOUTs NOT sampled overloaded. members_timeout_over:
+# TIMEOUTs sampled at load1 > cores. UNMEASURED needs red>0 with hard_red==0.
+members_hard_red=0; members_timeout_over=0
 [[ -n "$TO_BIN" ]] || say "bounds=unbounded reason=no-timeout-binary"
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   IFS='|' read -r name tier argv <<<"$row"
@@ -777,13 +830,20 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     124|137) mv=TIMEOUT ;;
     *) mv=RED ;;
   esac
-  member_line "$name" "$tier" "$mv" "$((_e - _s))" "${_reason:+trigger=$_reason}"
+  _extra="${_reason:+trigger=$_reason}"
+  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="${_extra:+$_extra }$TL_FIELD"; fi
+  member_line "$name" "$tier" "$mv" "$((_e - _s))" "$_extra"
   if [[ "$mv" != "PASS" ]]; then
     retain_log "$name" "$mlog"
-    tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'
+    if [[ "$mv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$timeout_n"
+    else tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
   fi
   members_run=$((members_run + 1))
-  [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
+  if [[ "$mv" != "PASS" ]]; then
+    members_red=$((members_red + 1))
+    if [[ "$mv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
+    else members_hard_red=$((members_hard_red + 1)); fi
+  fi
 done
 
 # --- Branch-touched suite tier ------------------------------------------------------
@@ -934,13 +994,20 @@ while IFS= read -r bf; do
     124|137) mv=TIMEOUT ;;
     *) mv=RED ;;
   esac
-  member_line "$bname" "branch" "$mv" "$((_e - _s))"
+  _extra=""
+  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="$TL_FIELD"; fi
+  member_line "$bname" "branch" "$mv" "$((_e - _s))" "$_extra"
   if [[ "$mv" != "PASS" ]]; then
     retain_log "$bname" "$mlog"
-    tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'
+    if [[ "$mv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$MEMBER_TIMEOUT"
+    else tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
   fi
   members_run=$((members_run + 1))
-  [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
+  if [[ "$mv" != "PASS" ]]; then
+    members_red=$((members_red + 1))
+    if [[ "$mv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
+    else members_hard_red=$((members_hard_red + 1)); fi
+  fi
 done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
@@ -948,12 +1015,18 @@ done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv
 # and an all-SKIP table are the same non-coverage shape. A budget-stopped lane
 # likewise evaluated only a prefix — ABORT, not PASS on what ran.
 if (( budget_stop == 1 )); then
-  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded"
+  # retry=load: a member killed on an overloaded host spent the budget; the
+  # field sits ahead of any hint= (the ready block strips from ` hint=` on).
+  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( members_timeout_over > 0 )) && echo ' retry=load')"
   exit 2
 fi
 if (( members_run == 0 )); then
   verdict_out "RED members=0 red=0 seconds=$(( $(date +%s) - T0 )) dispatch=nothing-ran merge=$MERGE_STATE"
   exit 1
+fi
+if (( members_red > 0 && members_hard_red == 0 )); then
+  verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
+  exit 3
 fi
 if (( members_red > 0 )); then
   verdict_out "RED members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='logs: retained under .git/ratchet-lane/ · members: bash scripts/pre-push-ratchet-lane.sh --print-members · bypass: git push --no-verify'"
