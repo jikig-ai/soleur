@@ -15,7 +15,7 @@ Lane: `cross-domain` (default; no `spec.md` carries a lane for this branch). App
 
 ## Phase 1: Data safety (CPO C1, C10; CTO V1, V2, V3; CLO L1) — `fix(data-safety):` commits, SHA range in PR body
 
-- [ ] 1.1 RED: `test/git-data-replication-prepush-check.test.ts` (real git, SHALLOW `file://` store: ahead, diverged, fast-forward no rescue, moved tag, fetch landing nothing throws, concurrent calls serialized, pre-outage tip still referenced); `test/git-data-markers.test.ts` (path, deny-root, orphan sweep, reap, erasure incl. retained workspace, member removal).
+- [ ] 1.1 RED: `test/git-data-replication-prepush-check.test.ts` (real git, SHALLOW `file://` store: ahead, diverged, fast-forward no rescue, moved tag, fetch landing nothing throws, concurrent calls serialized, merge-base behind HEAD, merge-base exit 128, pre-outage tip still referenced; fake transport holds the pipe open; assert every push in a sequence); `test/git-data-markers.test.ts` (path, deny-root, orphan sweep, reap, erasure incl. retained workspace, member removal).
 - [ ] 1.2 GREEN: `server/git-data-rescue.ts` (leaf: `createRescueBranch`, `preserveStoreTip`, `isFirstSessionStoreMiss`); `server/git-data-markers.ts`; unconditional check + keyed serialization + `GitDataPrePushCheckError` in `server/git-data-replication.ts`; overlay marker in `server/ensure-workspace-repo.ts`; `reapWorkspace`, `deleteAccount`, `removeWorkspaceMember` clean-up.
 - [ ] 1.3 Guard 3 mutation matrix rows 1-8 verified.
 
@@ -43,7 +43,7 @@ Lane: `cross-domain` (default; no `spec.md` carries a lane for this branch). App
 
 - [ ] 6.1 Template verbatim from `approved-copy.md` (3a: in-chat recovery line, V5); confirm "end one session the usual way" for the cc runner.
 - [ ] 6.2 Runbooks: onboarding link; cutover runbook link, corrected "What users see", outage flow, redeploy hold.
-- [ ] 6.3 New ADR via `soleur:architecture create`; ADR-025 Related line.
+- [ ] 6.3 New ADR (provisionally ADR-344; re-derive from fresh `origin/main`) via `soleur:architecture create`; ADR-025 Related line.
 - [ ] 6.4 Art. 30 register check for the marker identifier (L1).
 - [ ] 6.5 Comments on #11716 and #13890; follow-up issue for non-chat surfaces.
 

@@ -15,6 +15,33 @@ lane: cross-domain
 
 # keyward slice B-3: git-data unavailable state in the web app plus tester message template
 
+
+## Enhancement Summary
+
+**Deepened on:** 2026-12-11
+**Inputs:** a seven-reviewer plan-review panel (typescript-reviewer, code-simplicity-reviewer, architecture-strategist,
+spec-flow-analyzer re-validation, CPO, CTO devex, a full sharp-edges pass), a third CTO ruling (V1–V10), a CLO ruling
+(L1), an implementation-realism pass (symbol existence, verify-the-negative, dropped-symbol self-audit) and a
+learnings sweep. Halt gates 4.6–4.12 pass (User-Brand Impact, Observability, no PAT shapes, committed `.pen`,
+Encryption Posture, `lint-guard-contract.py` green with 3 guards, one compliant Scope Check); 4.5, 4.55 and 4.13 do not
+trigger. Every cited issue number was checked live (all OPEN); every cited AGENTS.md rule id resolves.
+
+### Key Improvements
+1. The pre-push check now runs on every replication, so data safety no longer depends on a marker the agent could
+   delete, on team members sharing one tree, or on worktrees created before the deploy (V2).
+2. "We've been alerted" is true by construction: every marker write and every rescue pages through one rule (V4).
+3. The classifier is line-anchored and `via`-aware, covers the provision script, and cannot be forged by repo text
+   (V6); a census guard covers both scripts.
+4. Simpler delivery: two variants, no process record, no `spellId`, no server dedupe map; one card slot per
+   conversation with an explicit clear (V7, V8).
+5. Markers are host-only, per user, and removed on reap, account erasure and member removal (V1, CLO L1).
+
+### New Considerations Discovered
+- `fetchFromGitData`'s tags refspec force-overwrites local tags (`server/git-data-client.ts`), so the check uses its own
+  `--no-tags` fetch into `refs/soleur-check/<W>/`.
+- The notice breaks ADR-025 rules 2–4, so it gets its own ADR (provisionally ADR-344).
+- The operator had no way to map `user_id_hash` to a tester; two read-only flags fix that (V10).
+
 ## Overview
 
 Increment B-3 of keyward slice B (parent #13620, ADR-341, requirements #13762). When the git-data host
@@ -123,7 +150,7 @@ So the build is **additive**. It adds a detection and a notice where today there
 | "the operator has been alerted" | Host-side paging exists for the reopen failure (`git_data_boot_fatal`) and for the host heartbeat (`git_data_host_prd`). Nothing pages on what the app observes, and nothing pages on a network partition or a freeze | A new app-side Sentry rule pages on the same observation that shows the notice (CTO T4) |
 | A `.pen` exists for the state | No `.pen` exists for git-data unavailability | Plan Phase 2.5 produces `knowledge-base/product/design/chat/git-data-unavailable-notice.pen` |
 | (not in the ask) | A session that opened while the overlay failed force-pushes its older line over the store's newer tip on recovery; no rescue, no host reflog (`infra/git-data-gc.sh`). Accepted residual #11716 covers the general case | Fix the overlay-failed slice in B-3, app-side and fail-closed (CTO U1, CPO C1) |
-| ADR-025 names `test/ws-known-types-guard.test.ts` as the coverage guard | That file was deleted (`59f826c577`). Coverage now lives in `test/ws-zod-schemas.test.ts` (`_SchemaCovers`) and `test/chat-message-exhaustiveness.test-d.ts` | Extend the two live tests. Correct the stale pointer in the ADR-025 one-line edit |
+| ADR-025 names `test/ws-known-types-guard.test.ts` as the coverage guard | That file was deleted (`59f826c577`). Coverage now lives in `test/ws-zod-schemas.test.ts` (`_SchemaCovers`) and `test/chat-message-exhaustiveness.test-d.ts` | Extend the two live tests. The notice moves to a new ADR (provisionally ADR-344, V9); ADR-025 gets one Related line, and the stale pointer is corrected there |
 
 ## Problem Statement
 
@@ -309,8 +336,8 @@ they conflict.
   rule's op list; frequency 180, `value = 0`, route, `alert-reference.json` entry.
 - `apps/web-platform/test/hash-user-id-sentry-tag.test.ts` and a `scripts/sentry-issue.sh --tag-values` test.
 - `knowledge-base/support/templates/git-data-unavailable-tester-message.md` — the tester Slack template.
-- `knowledge-base/engineering/architecture/decisions/ADR-<next>-ws-workspace-state-notice.md` — via
-  `soleur:architecture create`.
+- `knowledge-base/engineering/architecture/decisions/ADR-344-ws-workspace-state-notice.md` (provisional ordinal from
+  `origin/main` on 2026-12-11, highest ADR-343; `soleur:ship` re-verifies) — via `soleur:architecture create`.
 - `knowledge-base/product/design/chat/git-data-unavailable-notice.pen` and
   `knowledge-base/product/design/chat/screenshots/git-data-unavailable-notice-*.png` — committed in plan Phase 2.5.
 
@@ -465,8 +492,8 @@ in_transit:
 
 ### Guard 1 — reject census over both scripts
 
-**Property.** Every uncommented `reject "…"` line in `infra/git-data-transport-wrapper.sh` and
-`infra/git-data-provision.sh` is either mapped to a reason by the classifier or listed in
+**Property.** Every uncommented `reject "…"` line in `apps/web-platform/infra/git-data-transport-wrapper.sh` and
+`apps/web-platform/infra/git-data-provision.sh` is either mapped to a reason by the classifier or listed in
 `GIT_DATA_UNCLASSIFIED_REJECTS`, and every mapped phrase still appears in its script. A new or reworded refusal turns CI
 red instead of going untagged.
 
@@ -892,3 +919,24 @@ cover it.
   emptied (SE6). A mutation that guts the directive body must go RED.
 - **Roadmap hygiene (CPO).** #13890 and #13891 sit in "Post-MVP / Later" but gate a scheduled prd window; move them to
   the current phase or note it on the roadmap at ship.
+
+### Research Insights (deepen-plan, 2026-12-11)
+
+- **Real-git fixtures** (learnings `2026-11-09-merge-base-paired-against-merge-result-recounted-base-arc.md`,
+  `test-failures/2026-11-11-the-fake-transport-raced-the-push-and-the-guard-rows-sampled-one-push.md`): include a
+  fixture whose merge-base sits behind local HEAD and a shallow fixture where `merge-base` exits 128; the fake
+  transport holds the pipe open as ssh does, and guard rows assert on every push in a sequence, not only the first.
+- **Op list completeness** (learning `2026-06-03-sentry-alert-match-feature-only-when-feature-is-dedicated.md`): the
+  rule's `op in` lists every op the paging function can send; the op-contract test asserts the list equals the emitted
+  set, and a census counts `reportGitDataUnavailable(` call sites against marker-write sites (Guard 2 mutation 5).
+- **Check-then-act window** (learning `2026-11-18-a-revocation-fix-closed-the-window-i-named-not-the-windows-between-grant-read-and-register.md`):
+  run the check after the last await that can move local refs, immediately before step 1; the per-worktree lease plus
+  the in-process chain mean no other writer moves the user's namespace between the check and the push. A test moves a
+  local ref between check and push and expects the check to see it.
+- **Runbook verification** (learning `2026-09-27-the-recovery-procedure-i-wrote-to-stop-a-double-fire-could-cause-one.md`):
+  each runbook step names the exact op and tag it checks; none relies on a signal a recovery step itself re-fires.
+- **Code facts confirmed** (implementation-realism pass): `reapWorkspace` (`server/workspace.ts`) and
+  `createRescueBranch`/`preserveStoreTip` are module-private today (the move to `git-data-rescue.ts` exports them);
+  `replicateAndReleaseCcWorktreeLease` uses a bare `catch {` that must bind `err`; `WORKTREE_ROOT` is read from
+  `process.env.WORKTREE_ROOT` (default `/var/lib/soleur/worktrees`); `frequency_minutes = 180` is unused in
+  `issue-alerts.tf`; the client's `approval_request` arm filters by `realConversationIdRef` and `context_reset` does not.
