@@ -531,8 +531,10 @@ function resolveSshKexAlgorithms(): string {
   }
 
   cachedSshKexAlgorithms = filtered.join(",");
+  // Log @-stripped KEX head + count so pino's email-address PII redactor does not
+  // mask vendor-suffixed OpenSSH tokens (e.g. sntrup761x25519-sha512@openssh.com).
   log.info(
-    { kexAlgorithms: cachedSshKexAlgorithms },
+    { kexHead: head.split("@")[0], kexCount: filtered.length },
     "Resolved git-data SSH KexAlgorithms",
   );
   return cachedSshKexAlgorithms;

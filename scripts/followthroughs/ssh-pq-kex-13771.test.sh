@@ -616,20 +616,34 @@ else
   fail "Case 16: failed (rc=$rc16a/$rc16b1/$rc16b2/$rc16b3/$rc16c/$rc16d1/$rc16d2 out16b1=$out16b1 out16b3=$out16b3 out16d1=$out16d1 out16d2=$out16d2)"
 fi
 
-# Case 17: Superseded deploy (Verify deploy health and version == skipped) & failed verify-peer-deploy & push event -> exit 2 NOT YET
-f17a="$(mk_fix c17a)"
-write_green_baseline "$f17a"
-cat > "$f17a/jobs-1001.json" <<'EOF'
+# Case 17: Superseded deploy (webhook OR health step skipped while verify-peer-deploy == success), failed verify-peer-deploy, and push event -> exit 2 NOT YET
+f17a1="$(mk_fix c17a1)"
+write_green_baseline "$f17a1"
+cat > "$f17a1/jobs-1001.json" <<'EOF'
 {"total_count":2,"jobs":[
   {"id":2001,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:40:00Z","steps":[
     {"name":"Deploy via webhook","number":5,"conclusion":"skipped"},
-    {"name":"Verify deploy health and version","number":7,"conclusion":"skipped"}
+    {"name":"Verify deploy health and version","number":7,"conclusion":"success"}
   ]},
-  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:42:00Z","steps":[]}
 ]}
 EOF
-run_probe "$f17a" "2026-12-11T14:00:00Z"
-rc17a="$PROBE_RC"; out17a="$PROBE_OUT"
+run_probe "$f17a1" "2026-12-11T14:00:00Z"
+rc17a1="$PROBE_RC"; out17a1="$PROBE_OUT"
+
+f17a2="$(mk_fix c17a2)"
+write_green_baseline "$f17a2"
+cat > "$f17a2/jobs-1001.json" <<'EOF'
+{"total_count":2,"jobs":[
+  {"id":2001,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:40:00Z","steps":[
+    {"name":"Deploy via webhook","number":5,"conclusion":"success"},
+    {"name":"Verify deploy health and version","number":7,"conclusion":"skipped"}
+  ]},
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+]}
+EOF
+run_probe "$f17a2" "2026-12-11T14:00:00Z"
+rc17a2="$PROBE_RC"; out17a2="$PROBE_OUT"
 
 f17b="$(mk_fix c17b)"
 write_green_baseline "$f17b"
@@ -651,12 +665,13 @@ sed -i 's/"event":"workflow_run"/"event":"push"/' "$f17c/release-runs.json"
 run_probe "$f17c" "2026-12-11T14:00:00Z"
 rc17c="$PROBE_RC"; out17c="$PROBE_OUT"
 CASES=$((CASES + 1))
-if [[ "$rc17a" -eq 2 && "$out17a" == *"NOT YET"* && "$out17a" == *"release=pending"* \
+if [[ "$rc17a1" -eq 2 && "$out17a1" == *"NOT YET"* && "$out17a1" == *"release=pending"* \
+   && "$rc17a2" -eq 2 && "$out17a2" == *"NOT YET"* && "$out17a2" == *"release=pending"* \
    && "$rc17b" -eq 2 && "$out17b" == *"NOT YET"* && "$out17b" == *"release=pending"* \
    && "$rc17c" -eq 2 && "$out17c" == *"NOT YET"* && "$out17c" == *"release=pending"* ]]; then
-  pass "Case 17: superseded deploy (skipped health step), failed verify-peer-deploy, and push-event release all rejected -> exit 2 NOT YET"
+  pass "Case 17: superseded deploy (webhook or health step skipped independently), failed verify-peer-deploy, and push-event release all rejected -> exit 2 NOT YET"
 else
-  fail "Case 17: expected 2/2/2 release=pending, got rc=$rc17a/$rc17b/$rc17c"
+  fail "Case 17: expected 2/2/2/2 release=pending, got rc=$rc17a1/$rc17a2/$rc17b/$rc17c"
 fi
 
 # Case 18: Same-day pre-merge created_at < EARLIEST <= run_started_at (Stage 1 & Stages 2-4) + lagging pre-merge workflow_run head_commit.timestamp < EARLIEST -> exit 2 NOT YET

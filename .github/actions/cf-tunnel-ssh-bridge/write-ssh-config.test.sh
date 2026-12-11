@@ -351,7 +351,7 @@ STUB
 cat > "$KEX_STUBS/ssh-9.6p1" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
-  printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\nsntrup761x25519-sha512\nsntrup761x25519-sha512@openssh.com\n'
+  printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\nsntrup761x25519-sha512@openssh.com\n'
   exit 0
 fi
 exit 2
@@ -379,7 +379,7 @@ else _report "QK1: OpenSSH 10.0p2 KexAlgorithms" bad "rc=$RC err=[$ERR]"; fi
 
 # QK2: OpenSSH 9.6p1 omits mlkem768x25519-sha256 and resolves via real ssh -G on jump, web-2, and unlisted.example.
 out="$SANDBOX/kex-96.cfg"
-want_k96="sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+want_k96="sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
 WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-9.6p1" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
 cases=$((cases + 1))
 qk2_ok=1

@@ -944,7 +944,7 @@ ckex() { # <probe> <extra ssh args...> (#13771: DEBUG1 KEX negotiation probe, ze
     -o UserKnownHostsFile="$D/kh" -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=5 -o LogLevel=DEBUG1 "$@" "soleur-jump@$B" true < /dev/null > "$D/$n.out" 2> "$D/$n.err"
   r=$?
   k=$(awk '{ sub(/\r$/, "") } /^debug1: kex: algorithm: /{ k = $NF } END { print k }' "$D/$n.err")
-  a=$(grep -cF 'debug1: Authentication succeeded (publickey).' "$D/$n.err" || true)
+  a=$(awk '{ sub(/\r$/, "") } /^Authenticated to .* using "publickey"\.$/ { c++ } END { print c + 0 }' "$D/$n.err")
   printf '%s rc=%s tgt=%s kex=%s auth=%s\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "${k:-none}" "$a"
 }
 c fwd -W "$T:22" "soleur-jump@$B"

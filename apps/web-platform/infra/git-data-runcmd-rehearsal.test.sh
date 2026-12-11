@@ -2311,7 +2311,7 @@ if [ -s "$TMP/sshd-stage.sh" ]; then
   # (h)(i)(j) CONTRARY drop-in + FAILING action + torn-down /run/sshd, in ONE run. Contrary
   # VALUES, not deleted lines: the 24.04 default PermitRootLogin prohibit-password renders
   # identically to the hardened value, so a deleted line produces a green dump. Expected:
-  # stage still exits 0 (the action is tolerated), the directive row names BOTH directives
+  # stage still exits 0 (the action is tolerated), the directive row names ALL THREE directives
   # (so the probe ran BEFORE the action tore /run/sshd down), and the restart-failed row is
   # also present.
   # (#7226) The HostKey line rides along so the contrary run isolates the DIRECTIVE check: without

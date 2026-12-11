@@ -209,7 +209,7 @@ FETCH_RUNS_ROWS=""
 FETCH_RUNS_TRUNCATED=0
 
 # Fetch completed runs on main for a workflow, sorted newest-first, setting
-# FETCH_RUNS_ROWS (TSV: id, created_at, run_started_at, head_commit.timestamp, event, conclusion)
+# FETCH_RUNS_ROWS (pipe-delimited: id, created_at, run_started_at, head_commit.timestamp, event, conclusion)
 # and FETCH_RUNS_TRUNCATED (0|1).
 fetch_completed_runs() {
   local wf="$1" ev_mode="$2" sort_mode="$3"

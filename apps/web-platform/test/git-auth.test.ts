@@ -971,7 +971,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
       expect(reportSpy).not.toHaveBeenCalled();
       expect(logSpies.info).toHaveBeenCalledTimes(1);
       expect(logSpies.info).toHaveBeenCalledWith(
-        { kexAlgorithms: OPENSSH_10_EXPECTED_KEX },
+        { kexHead: "mlkem768x25519-sha256", kexCount: 5 },
         "Resolved git-data SSH KexAlgorithms",
       );
     },

@@ -139,7 +139,7 @@ jump_dial_check() {
       JUMP_DIAL_VERDICT=jump_refused; return 1
     fi
     # shellcheck disable=SC2034
-  JUMP_DIAL_VERDICT=unreachable; return 1
+    JUMP_DIAL_VERDICT=unreachable; return 1
   fi
   if grep -qE 'kex_exchange_identification|Connection closed by|Connection reset by' <<<"$nondebug"; then
     JUMP_DIAL_VERDICT=kex_closed; return 1
