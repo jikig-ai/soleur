@@ -410,7 +410,7 @@ describe("the arguments are read once, at entry", () => {
 
 describe("shape", () => {
   it("the reason, consume-subreason and RPC-code sets are closed (PR-3a widening: AC-A20, AC-A26)", () => {
-    expect(VEND_REASONS).toHaveLength(17); // PR-3b1 (F79): + session-restart-required
+    expect(VEND_REASONS).toHaveLength(18); // PR-3b1 (F79): + session-restart-required; PR-3b2 (F34): + chain-dead
     // CTO F57: `expired` and `denied` are no reason (no producer answers them); `expired` stays a consume-failed subreason
     // (the approval expired before use), and AP431 is denied-recently, not a fault code.
     expect(VEND_REASONS).not.toContain("expired");

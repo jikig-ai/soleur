@@ -163,6 +163,12 @@ export interface SilentFallbackOptions {
    * pseudonymized at the boundary the way the `userId` extra key is).
    */
   tags?: Record<string, string>;
+  /**
+   * The Sentry event fingerprint (#11637 PR-3b2): groups events into one issue per value, for an issue alert that must fire
+   * per discriminator (e.g. `["egress-chain-dead", stage]`). Closed-set tokens only, never an id, a path or error text: it
+   * is an issue key, visible in the issue list. Unset keeps Sentry's default grouping.
+   */
+  fingerprint?: string[];
 }
 
 /**
@@ -221,7 +227,7 @@ export function reportSilentFallback(
 ): void {
   // Redact address-shaped substrings before ANY sink sees the error (#8532).
   const err = redactErrorForEmit(rawErr);
-  const { feature, op, extra, message, art33Breach, tags: extraTags } = options;
+  const { feature, op, extra, message, art33Breach, tags: extraTags, fingerprint } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
   if (art33Breach) tags.art_33_breach = "true";
@@ -262,7 +268,7 @@ export function reportSilentFallback(
   try {
     if (err instanceof Error) {
       if (typeof Sentry.captureException === "function") {
-        Sentry.captureException(err, { tags, extra: transformedExtra, user });
+        Sentry.captureException(err, { tags, extra: transformedExtra, user, ...(fingerprint ? { fingerprint } : {}) });
       }
     } else if (typeof Sentry.captureMessage === "function") {
       Sentry.captureMessage(safeMessage, {
@@ -270,6 +276,7 @@ export function reportSilentFallback(
         tags,
         extra: { err, ...transformedExtra },
         user,
+        ...(fingerprint ? { fingerprint } : {}),
       });
     }
   } catch {
@@ -290,7 +297,7 @@ export function warnSilentFallback(
 ): void {
   // Redact address-shaped substrings before ANY sink sees the error (#8532).
   const err = redactErrorForEmit(rawErr);
-  const { feature, op, extra, message, art33Breach, tags: extraTags } = options;
+  const { feature, op, extra, message, art33Breach, tags: extraTags, fingerprint } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
   if (art33Breach) tags.art_33_breach = "true";
@@ -318,13 +325,14 @@ export function warnSilentFallback(
   try {
     if (err instanceof Error) {
       if (typeof Sentry.captureException === "function") {
-        Sentry.captureException(err, { level: "warning", tags, extra: transformedExtra });
+        Sentry.captureException(err, { level: "warning", tags, extra: transformedExtra, ...(fingerprint ? { fingerprint } : {}) });
       }
     } else if (typeof Sentry.captureMessage === "function") {
       Sentry.captureMessage(safeMessage, {
         level: "warning",
         tags,
         extra: { err, ...transformedExtra },
+        ...(fingerprint ? { fingerprint } : {}),
       });
     }
   } catch {
@@ -356,7 +364,7 @@ export function infoSilentFallback(
 ): void {
   // Redact address-shaped substrings before ANY sink sees the error (#8532).
   const err = redactErrorForEmit(rawErr);
-  const { feature, op, extra, message, tags: extraTags } = options;
+  const { feature, op, extra, message, tags: extraTags, fingerprint } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
   // Sibling-parity bugfix (#6801 M17): `report`/`warn` merge caller `tags` but
@@ -379,13 +387,14 @@ export function infoSilentFallback(
   try {
     if (err instanceof Error) {
       if (typeof Sentry.captureException === "function") {
-        Sentry.captureException(err, { level: "info", tags, extra: transformedExtra });
+        Sentry.captureException(err, { level: "info", tags, extra: transformedExtra, ...(fingerprint ? { fingerprint } : {}) });
       }
     } else if (typeof Sentry.captureMessage === "function") {
       Sentry.captureMessage(safeMessage, {
         level: "info",
         tags,
         extra: { err, ...transformedExtra },
+        ...(fingerprint ? { fingerprint } : {}),
       });
     }
   } catch {

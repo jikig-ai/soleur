@@ -1,0 +1,962 @@
+/**
+ * #11637 PR-3b2 Phase 5: the egress chain's lifecycle (server/egress-chain.ts). CTO G6, G7, F1-F3, R2, R3, R9, R10, R16,
+ * R19-R22, Q3, Q6; CLO memo section 15 items 1, 2, 4, 8, 11 and L20; Guard 6 and Guard 7 rows 3c-3e.
+ *
+ * Everything runs against an injected world (CTO devex review): a fake hook process with a channel on fd 3, a synthesized
+ * /proc, fake loopback connects and ports, a fake mint and revoke, and vitest's fake clock. Real processes (the hook bundle,
+ * the pinned injector, the forwarder) run only in the measure workflow (Phase 10). The chain directory and every file in it
+ * are real, under a temp root standing in for /dev/shm. Synthesized values only.
+ */
+import { EventEmitter } from "node:events";
+import { createHash, X509Certificate } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
+
+const logged = vi.hoisted(() => [] as Array<{ level: string; obj: Record<string, unknown>; msg: string }>);
+vi.mock("@/server/logger", () => {
+  const at = (level: string) => (obj: Record<string, unknown>, msg: string) => void logged.push({ level, obj, msg });
+  const child = { debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error") };
+  return { default: child, createChildLogger: () => child };
+});
+vi.mock("@/server/observability", () => ({ reportSilentFallback: vi.fn(), warnSilentFallback: vi.fn() }));
+vi.mock("@sentry/nextjs", () => ({ addBreadcrumb: vi.fn(), captureException: vi.fn(), captureMessage: vi.fn() }));
+vi.mock("@/server/github-app", () => {
+  class ScopedMintError extends Error {
+    constructor(
+      public readonly reason: string,
+      public readonly status?: number,
+    ) {
+      super(`scoped installation token refused: ${reason}`);
+    }
+  }
+  return { mintScopedInstallationToken: vi.fn(), revokeInstallationToken: vi.fn(), ScopedMintError };
+});
+
+import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
+import {
+  CHAIN_DEAD_TEXT,
+  disposeEgressChain,
+  EGRESS_CHAIN_ROOT,
+  EGRESS_INJECTOR_PATH,
+  egressChainStatus,
+  HOOK_ENV_KEYS,
+  INJECTOR_FILES,
+  isEgressChainLive,
+  markChainDead,
+  READY_TIMEOUT_MS,
+  reapOrphanEgressChains,
+  refuseEgressChain,
+  reportEgressChainRefused,
+  spawnEgressChain,
+  TMPFS_MAGIC,
+  TOKEN_EXPIRY_MARGIN_MS,
+  WATCHDOG_INTERVAL_MS,
+  __resetEgressChainsForTests,
+  type EgressChainArm,
+  type EgressChainChannelDeps,
+  type EgressChainIo,
+  type EgressChainSpawnInput,
+} from "@/server/egress-chain";
+import { CHAIN_FILES, CHANNEL_PROTOCOL_VERSION, encodeFrame, FrameDecoder, DispatcherMessageSchema, routerProxyAuthorizationValue, type DispatcherMessage, type HookMessage } from "@/server/egress-chain/protocol";
+import { ScopedMintError } from "@/server/github-app";
+import { reportSilentFallback } from "@/server/observability";
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The injected world
+// ---------------------------------------------------------------------------------------------------------------------------
+
+const ROOTS = mkdtempSync(join(tmpdir(), "egress-chain-test-"));
+afterAll(() => rmSync(ROOTS, { recursive: true, force: true }));
+
+const HOOK_PATH = "/app/infra/egress-hook.mjs";
+const NODE = "/usr/local/bin/node";
+const CID = "00000003-0000-4000-8000-000000000003";
+const TOKEN = "ghs_synthesizedScopedToken0123456789abcd";
+
+interface FakeProc {
+  argv: string[];
+  pgrp: number;
+  state: string;
+  fds: string[];
+  rssKb: number;
+}
+
+interface HookBehaviour {
+  /** What the fake hook does after the handshake. */
+  injector: "ready" | "none" | "exit-zero" | "squatter" | "fault";
+  answerProbes: boolean;
+}
+
+class FakeChannel extends EventEmitter {
+  destroyed = false;
+  readonly fromDispatcher: DispatcherMessage[] = [];
+  private readonly decoder = new FrameDecoder(DispatcherMessageSchema);
+  constructor(private readonly onMessage: (m: DispatcherMessage) => void) {
+    super();
+  }
+  write(frame: string): boolean {
+    if (this.destroyed) throw new Error("write after destroy");
+    for (const m of this.decoder.push(frame)) {
+      this.fromDispatcher.push(m);
+      this.onMessage(m);
+    }
+    return true;
+  }
+  destroy(): void {
+    this.destroyed = true;
+  }
+  /** The hook sends a message (or raw bytes). */
+  emitFromHook(m: HookMessage | string): void {
+    if (this.destroyed) return;
+    this.emit("data", Buffer.from(typeof m === "string" ? m : encodeFrame(m)));
+  }
+}
+
+class FakeHook extends EventEmitter {
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly stdio: unknown[];
+  readonly channel: FakeChannel;
+  constructor(
+    readonly pid: number,
+    private readonly world: World,
+  ) {
+    super();
+    this.channel = new FakeChannel((m) => world.onDispatcherMessage(this, m));
+    this.stdio = [null, this.stdout, this.stderr, this.channel];
+  }
+  kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
+    this.die(null, signal);
+    return true;
+  }
+  die(code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.exitCode !== null || this.signalCode !== null) return;
+    this.exitCode = code;
+    this.signalCode = signal;
+    this.world.procs.delete(this.pid);
+    this.emit("exit", code, signal);
+  }
+}
+
+class World {
+  readonly procs = new Map<number, FakeProc>();
+  readonly listeners: Array<{ port: number; inode: string }> = [];
+  readonly kills: Array<[number, string]> = [];
+  readonly spawns: Array<{ command: string; args: readonly string[]; options: { detached: boolean; env: NodeJS.ProcessEnv; stdio: unknown[] } }> = [];
+  readonly order: string[] = [];
+  readonly behaviour: HookBehaviour = { injector: "ready", answerProbes: true };
+  hooks: FakeHook[] = [];
+  nextPid = 4000;
+  nextPort = 41000;
+  nextInode = 900000;
+  statfsType = TMPFS_MAGIC;
+  spawnThrows = false;
+  readonly root = mkdtempSync(join(ROOTS, "root-"));
+  readonly chainRoot = join(this.root, "soleur-egress-chain");
+
+  get hook(): FakeHook {
+    return this.hooks[this.hooks.length - 1];
+  }
+
+  addProc(p: Partial<FakeProc> & { argv: string[] }): number {
+    const pid = this.nextPid++;
+    this.procs.set(pid, { pgrp: pid, state: "S", fds: [], rssKb: 1000, ...p });
+    return pid;
+  }
+
+  /** The fake hook's protocol side. */
+  onDispatcherMessage(hook: FakeHook, m: DispatcherMessage): void {
+    if (m.type === "handshake") {
+      this.order.push("handshake");
+      const dir = this.spawns[this.spawns.length - 1].args[3] as string;
+      const config = join(dir, CHAIN_FILES.injectorConfig);
+      const port = Number(/tunnel_listen: "127\.0\.0\.1:(\d+)"/.exec(readFileSync(config, "utf8"))?.[1]);
+      const b = this.behaviour.injector;
+      if (b === "none") return;
+      if (b === "fault") {
+        queueMicrotask(() => hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-spawn" }));
+        return;
+      }
+      const inode = String(this.nextInode++);
+      const pid = this.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", config], pgrp: hook.pid, fds: [`socket:[${inode}]`], rssKb: 27140 });
+      this.order.push("injector");
+      if (b === "exit-zero") {
+        // The injector's fatal start error exits 0 (premise probe): it never listens.
+        queueMicrotask(() => this.procs.delete(pid));
+        return;
+      }
+      if (b === "squatter") {
+        // Something else holds the port: connects succeed, the listening inode is not the injector's.
+        const squatter = this.addProc({ argv: ["/usr/bin/socat", "TCP-LISTEN"], fds: [`socket:[${inode}]`] });
+        this.procs.get(pid)!.fds = [];
+        void squatter;
+      }
+      this.listeners.push({ port, inode });
+      return;
+    }
+    if (m.type === "probe") {
+      this.order.push("probe");
+      if (this.behaviour.answerProbes) queueMicrotask(() => hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "probe.ok", id: m.id }));
+    }
+  }
+
+  readonly proc = {
+    readFile: (p: string): string => {
+      if (p === "/proc/net/tcp") {
+        const head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        return (
+          head +
+          this.listeners
+            .map((l, i) => `   ${i}: 0100007F:${l.port.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 ${l.inode} 1 0000000000000000 100 0 0 10 0`)
+            .join("\n") +
+          "\n"
+        );
+      }
+      const m = /^\/proc\/(\d+)\/(stat|cmdline|status)$/.exec(p);
+      const proc = m ? this.procs.get(Number(m[1])) : undefined;
+      if (!m || !proc) throw Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
+      if (m[2] === "cmdline") return `${proc.argv.join("\0")}\0`;
+      if (m[2] === "status") return `Name:\tx\nVmRSS:\t   ${proc.rssKb} kB\n`;
+      return `${m[1]} (${proc.argv[0]?.split("/").pop() ?? "x"}) ${proc.state} 1 ${proc.pgrp} ${proc.pgrp} 0 -1`;
+    },
+    readdir: (p: string): string[] => {
+      if (p === "/proc") return [...this.procs.keys()].map(String);
+      const m = /^\/proc\/(\d+)\/fd$/.exec(p);
+      const proc = m ? this.procs.get(Number(m[1])) : undefined;
+      if (!proc) throw Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
+      return proc.fds.map((_, i) => String(i + 3));
+    },
+    readlink: (p: string): string => {
+      const m = /^\/proc\/(\d+)\/fd\/(\d+)$/.exec(p);
+      const proc = m ? this.procs.get(Number(m[1])) : undefined;
+      const fd = proc?.fds[Number(m?.[2]) - 3];
+      if (fd === undefined) throw Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
+      return fd;
+    },
+  };
+
+  kill(pid: number, signal: string): void {
+    this.kills.push([pid, signal]);
+    const group = pid < 0 ? -pid : null;
+    for (const [p, proc] of [...this.procs]) {
+      if (group !== null ? proc.pgrp === group : p === pid) this.procs.delete(p);
+    }
+    for (const h of this.hooks) if (group !== null ? h.pid === group : h.pid === pid) h.die(null, signal as NodeJS.Signals);
+  }
+
+  readonly mint = vi.fn(async () => {
+    this.order.push("mint");
+    return { token: TOKEN, expiresAt: Date.now() + 60 * 60 * 1000, repositorySelection: "selected" as const, repositories: [{ id: 1, fullName: "acme/widgets" }], permissions: {} };
+  });
+  readonly revoke = vi.fn(async (_t: string) => {});
+
+  io(): Partial<EgressChainIo> {
+    return {
+      root: this.chainRoot,
+      statfsType: () => this.statfsType,
+      proc: this.proc,
+      kill: (pid, signal) => this.kill(pid, signal),
+      connect: async (port) => this.listeners.some((l) => l.port === port),
+      freePort: async () => this.nextPort++,
+      mint: this.mint as unknown as EgressChainIo["mint"],
+      revoke: this.revoke,
+      hookPath: () => HOOK_PATH,
+      nodePath: () => NODE,
+      spawn: (command, args, options) => {
+        if (this.spawnThrows) throw new Error("spawn EAGAIN");
+        this.spawns.push({ command, args, options: options as unknown as World["spawns"][number]["options"] });
+        const pid = this.addProc({ argv: [command, ...args], rssKb: 61000 });
+        const hook = new FakeHook(pid, this);
+        this.hooks.push(hook);
+        this.order.push("hook");
+        return hook as unknown as ReturnType<EgressChainIo["spawn"]>;
+      },
+    };
+  }
+}
+
+function channelDeps(over: Partial<EgressChainChannelDeps> = {}): EgressChainChannelDeps {
+  return {
+    readFlag: vi.fn(async () => ({ on: true as const })),
+    readWebAccess: vi.fn(async () => true),
+    listLive: vi.fn(async () => []),
+    consume: vi.fn(async () => ({ consumed: true as const })),
+    createVend: vi.fn(async () => ({ ok: false as const, reason: "cap" as const, capScope: "conversation" as const })),
+    audit: { vended: vi.fn(), refused: vi.fn() },
+    ...over,
+  };
+}
+
+function input(world: World, over: Partial<EgressChainSpawnInput> = {}): EgressChainSpawnInput & { arms: EgressChainArm[] } {
+  const arms: EgressChainArm[] = [];
+  return {
+    conversationId: CID,
+    installationId: 4242,
+    repositories: ["acme/widgets"],
+    tokenRepositoryNames: ["widgets"],
+    permissions: { contents: "write", metadata: "read" },
+    session: {
+      binding: {
+        sessionId: "00000001-0000-4000-8000-000000000001",
+        workspaceId: "00000002-0000-4000-8000-000000000002",
+        conversationId: CID,
+        requesterUserId: "00000004-0000-4000-8000-000000000004",
+      },
+      repositories: ["acme/widgets"],
+    },
+    subkey: Buffer.alloc(32, 7),
+    forwarderPort: 38001,
+    armForwarder: vi.fn(async (_c: string, arm: EgressChainArm) => {
+      world.order.push("arm");
+      arms.push(arm);
+    }),
+    channel: channelDeps(),
+    arms,
+    ...over,
+  };
+}
+
+/** Runs a promise to completion under the fake clock (the readiness poll and the first probe wait on timers). */
+async function settle<T>(p: Promise<T>, stepMs = 50, maxMs = 60_000): Promise<T> {
+  let done = false;
+  let value: T | undefined;
+  let error: unknown;
+  p.then(
+    (v) => {
+      done = true;
+      value = v;
+    },
+    (e) => {
+      done = true;
+      error = e;
+    },
+  );
+  for (let t = 0; !done && t <= maxMs; t += stepMs) await vi.advanceTimersByTimeAsync(stepMs);
+  if (!done) throw new Error("did not settle");
+  if (error) throw error;
+  return value as T;
+}
+
+const sentryCalls = () => vi.mocked(reportSilentFallback).mock.calls.map(([, o]) => o);
+const deadEvents = () => sentryCalls().filter((o) => o.op === "egress-chain-dead");
+const refusedEvents = () => sentryCalls().filter((o) => o.op === "chain-refused");
+const dirsUnder = (world: World) => (existsSync(world.chainRoot) ? readdirSync(world.chainRoot) : []);
+
+let world: World;
+beforeEach(() => {
+  vi.useFakeTimers();
+  world = new World();
+  logged.length = 0;
+  vi.mocked(reportSilentFallback).mockClear();
+  __resetEgressChainsForTests();
+});
+afterEach(() => {
+  __resetEgressChainsForTests();
+  vi.useRealTimers();
+});
+
+async function live(w = world, over: Partial<EgressChainSpawnInput> = {}) {
+  const inp = input(w, over);
+  const out = await settle(spawnEgressChain(inp, w.io()));
+  expect(out).toMatchObject({ ok: true });
+  return { inp, out: out as Extract<typeof out, { ok: true }>, dir: w.spawns[w.spawns.length - 1].args[3] as string };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Spawn
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("spawn order and outcome (R19)", () => {
+  it("dir, CA and roots, mint, render, hook, handshake, injector, probe, arm and its acknowledgement; live only after the arm", async () => {
+    let atMint: { dirs: string[]; files: string[] } | null = null;
+    world.mint.mockImplementationOnce(async () => {
+      world.order.push("mint");
+      const d = dirsUnder(world);
+      atMint = { dirs: d, files: d.length ? readdirSync(join(world.chainRoot, d[0])) : [] };
+      return { token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [], permissions: {} };
+    });
+    const inp = input(world);
+    let liveAtArm: boolean | null = null;
+    inp.armForwarder = vi.fn(async (_c: string, arm: EgressChainArm) => {
+      world.order.push("arm");
+      liveAtArm = isEgressChainLive(CID);
+      inp.arms.push(arm);
+    });
+    const out = await settle(spawnEgressChain(inp, world.io()));
+    expect(out).toMatchObject({ ok: true, generation: expect.any(Number) });
+    expect(world.order).toEqual(["mint", "hook", "handshake", "injector", "probe", "arm"]);
+    // The directory exists before the mint and holds nothing yet (render comes after the mint).
+    expect(atMint).toEqual({ dirs: [expect.stringMatching(/^[0-9a-f]{32}$/)], files: [] });
+    expect(liveAtArm).toBe(false);
+    expect(isEgressChainLive(CID)).toBe(true);
+    expect(egressChainStatus(CID)).toEqual({ generation: (out as { generation: number }).generation, state: "live", cause: null, stage: null });
+    expect(world.mint).toHaveBeenCalledTimes(1);
+    expect(world.mint).toHaveBeenCalledWith(4242, { repositories: ["widgets"], allowlist: ["acme/widgets"], permissions: { contents: "write", metadata: "read" } });
+  });
+
+  it("the chain directory is <root>/<chainId>, 0700, on tmpfs, and every file in it is 0600", async () => {
+    const { dir } = await live();
+    expect(dir).toMatch(new RegExp(`^${world.chainRoot}/[0-9a-f]{32}$`));
+    expect(statSync(world.chainRoot).mode & 0o777).toBe(0o700);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    const files = readdirSync(dir).sort();
+    expect(files).toEqual(
+      [...Object.values(INJECTOR_FILES), CHAIN_FILES.hookServerCert, CHAIN_FILES.hookServerKey, CHAIN_FILES.hookClientRoot, CHAIN_FILES.injectorConfig].sort(),
+    );
+    for (const f of files) expect(statSync(join(dir, f)).mode & 0o777, f).toBe(0o600);
+    expect(readFileSync(join(dir, INJECTOR_FILES.token), "utf8")).toBe(TOKEN);
+  });
+
+  it("refuses (spawn-failed) unless statfs reports tmpfs, before any mint, and leaves no directory (R9)", async () => {
+    world.statfsType = 0xef53; // ext4
+    const out = await settle(spawnEgressChain(input(world), world.io()));
+    expect(out).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(world.mint).not.toHaveBeenCalled();
+    expect(dirsUnder(world)).toEqual([]);
+    expect(refusedEvents()).toEqual([expect.objectContaining({ tags: { stage: "spawn-failed" } })]);
+  });
+
+  it("the hook: node with a 128 MiB heap, the constant bundle path and --chain-dir only, detached (group leader), fd 3 piped (R10, R16)", async () => {
+    const { dir } = await live();
+    const s = world.spawns[0];
+    expect(s.command).toBe(NODE);
+    expect(s.args).toEqual(["--max-old-space-size=128", HOOK_PATH, "--chain-dir", dir]);
+    expect(s.options.detached).toBe(true);
+    expect(s.options.stdio).toEqual(["ignore", "pipe", "pipe", "pipe"]);
+  });
+
+  it("the hook's environment is the allowlist only, with no proxy variable even when the parent has one (CTO Q6)", async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", ALL_PROXY: "x", NO_PROXY: "*", SENTRY_DSN: "https://k@o.example/1", NODE_OPTIONS: "--require /tmp/x.js" });
+    try {
+      await live();
+    } finally {
+      for (const k of ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY", "SENTRY_DSN", "NODE_OPTIONS"]) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+    const env = world.spawns[0].options.env;
+    expect(Object.keys(env).every((k) => (HOOK_ENV_KEYS as readonly string[]).includes(k))).toBe(true);
+    expect(Object.keys(env).filter((k) => /proxy/i.test(k))).toEqual([]);
+    expect(env.PATH).toBeTruthy();
+    expect(Object.values(env).join("\n")).not.toContain(TOKEN);
+  });
+
+  it("the handshake carries the session, the subkey and the sha256 of the exact Proxy-Authorization value the forwarder sends (CTO Q3, CLO L20)", async () => {
+    const { inp } = await live();
+    const hs = world.hook.channel.fromDispatcher.find((m) => m.type === "handshake") as Extract<DispatcherMessage, { type: "handshake" }>;
+    const arm = inp.arms[0];
+    expect(hs.routerVerifier).toBe(createHash("sha256").update(routerProxyAuthorizationValue(arm.routerCredential), "utf8").digest("hex"));
+    expect(hs.subkey).toBe(Buffer.alloc(32, 7).toString("base64"));
+    expect(hs.session).toEqual(inp.session);
+    // Nothing that crossed to the hook holds a credential or the token.
+    const wire = JSON.stringify(world.hook.channel.fromDispatcher);
+    for (const secret of [arm.routerCredential, arm.upstreamCredential, TOKEN]) expect(wire).not.toContain(secret);
+  });
+
+  it("the arm line: distinct fresh credentials, tunnel_listen's loopback host:port, the P-d text (R18, R19, R22)", async () => {
+    const { inp, dir } = await live();
+    expect(inp.armForwarder).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(inp.armForwarder).mock.calls[0][0]).toBe(CID);
+    const arm = inp.arms[0];
+    expect(arm.routerCredential).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(arm.upstreamCredential).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(arm.routerCredential).not.toBe(arm.upstreamCredential);
+    const cfg = parseYaml(readFileSync(join(dir, CHAIN_FILES.injectorConfig), "utf8")) as { proxy: { tunnel_listen: string } };
+    expect(arm.tunnelPath).toBe(cfg.proxy.tunnel_listen);
+    expect(arm.tunnelPath).toMatch(/^127\.0\.0\.1:\d+$/);
+    expect(arm.deadText).toBe(CHAIN_DEAD_TEXT);
+    expect(CHAIN_DEAD_TEXT).toBe(vendAgentText("chain-dead", {}));
+    expect(Buffer.byteLength(CHAIN_DEAD_TEXT)).toBeLessThanOrEqual(1024);
+    expect(CHAIN_DEAD_TEXT).not.toMatch(/\r/);
+    // The router-only credential is in no file (CLO L20); the upstream-only credential is in the config only.
+    for (const f of readdirSync(dir)) expect(readFileSync(join(dir, f), "utf8"), f).not.toContain(arm.routerCredential);
+    const holders = readdirSync(dir).filter((f) => readFileSync(join(dir, f), "utf8").includes(arm.upstreamCredential));
+    expect(holders).toEqual([CHAIN_FILES.injectorConfig]);
+    // A second chain mints new credentials.
+    const second = await live();
+    expect(second.inp.arms[0].routerCredential).not.toBe(arm.routerCredential);
+    expect(second.inp.arms[0].upstreamCredential).not.toBe(arm.upstreamCredential);
+  });
+
+  it("returns the session CA, name-constrained to exactly the inject hosts (Guard 6)", async () => {
+    const { out, dir } = await live();
+    const x = new X509Certificate(out.caCertPem);
+    expect(x.ca).toBe(true);
+    expect(out.caCertPath).toBe(join(dir, INJECTOR_FILES.sessionCaCert));
+    expect(readFileSync(out.caCertPath, "utf8")).toBe(out.caCertPem);
+    const der = x.raw;
+    for (const h of GITHUB_INJECT_HOSTS) expect(der.includes(Buffer.concat([Buffer.from([0x82, h.length]), Buffer.from(h)])), h).toBe(true);
+    expect(der.includes(Buffer.from("gist.github.com"))).toBe(false);
+  });
+});
+
+describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => {
+  type Cfg = {
+    proxy: Record<string, unknown> & { upstream_proxy: { https_proxy: string } };
+    metrics: { listen: string };
+    tls: { mode: string; ca_cert: string; ca_key: string };
+    transforms: Array<{ name: string; config: Record<string, unknown> }>;
+    dns: { enabled: boolean };
+  };
+  const load = (dir: string) => parseYaml(readFileSync(join(dir, CHAIN_FILES.injectorConfig), "utf8")) as Cfg;
+
+  it("transforms grpc -> allowlist -> secrets; the grpc hook over mTLS on the chain's socket", async () => {
+    const { dir } = await live();
+    const cfg = load(dir);
+    expect(cfg.transforms.map((t) => t.name)).toEqual(["grpc", "allowlist", "secrets"]);
+    const grpc = cfg.transforms[0].config as { target: string; send_request_body: boolean; tls: Record<string, unknown> };
+    expect(grpc.target).toBe(`unix://${join(dir, CHAIN_FILES.hookSocket)}`);
+    expect(grpc.send_request_body).toBe(true);
+    expect(grpc.tls).toEqual({
+      enabled: true,
+      ca_cert: join(dir, INJECTOR_FILES.hookServerRoot),
+      cert: join(dir, INJECTOR_FILES.hookClientCert),
+      key: join(dir, INJECTOR_FILES.hookClientKey),
+    });
+    expect(cfg.dns.enabled).toBe(false);
+  });
+
+  it("every host set equals the four inject hosts; secrets rules are host and method only, no paths (R13)", async () => {
+    const { dir } = await live();
+    const cfg = load(dir);
+    const allow = (cfg.transforms[1].config as { domains: string[] }).domains;
+    expect(new Set(allow)).toEqual(new Set(GITHUB_INJECT_HOSTS));
+    expect(allow).toHaveLength(4);
+    const secrets = (cfg.transforms[2].config as { secrets: Array<{ source: Record<string, unknown>; inject: { header: string; formatter: string }; rules: Array<Record<string, unknown>> }> }).secrets;
+    const ruleHosts = secrets.flatMap((s) => s.rules.map((r) => r.host as string));
+    expect(new Set(ruleHosts)).toEqual(new Set(GITHUB_INJECT_HOSTS));
+    expect(ruleHosts).toHaveLength(4);
+    for (const s of secrets) {
+      expect(s.source).toEqual({ type: "file", path: join(dir, INJECTOR_FILES.token) });
+      expect(s.inject.header).toBe("Authorization");
+      for (const r of s.rules) {
+        expect(Object.keys(r).sort()).toEqual(["host", "methods"]);
+        expect(r.methods).toEqual(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+      }
+    }
+    const byHost = Object.fromEntries(secrets.flatMap((s) => s.rules.map((r) => [r.host as string, s.inject.formatter])));
+    expect(byHost["github.com"]).toBe('Basic {{ base64 "x-access-token:" .Value }}');
+    for (const h of ["api.github.com", "uploads.github.com", "codeload.github.com"]) expect(byHost[h]).toBe("token {{ .Value }}");
+  });
+
+  it("the body cap is the vend cap plus one; upstream_proxy is the forwarder with the upstream-only credential; every listener is loopback", async () => {
+    const { dir, inp } = await live();
+    const cfg = load(dir);
+    expect(cfg.proxy.max_request_body_bytes).toBe(VEND_BODY_CAP_BYTES + 1);
+    expect(cfg.proxy.upstream_proxy).toEqual({ https_proxy: `http://upstream:${inp.arms[0].upstreamCredential}@127.0.0.1:38001` });
+    for (const k of ["tunnel_listen", "http_listen", "https_listen"]) expect(cfg.proxy[k], k).toMatch(/^127\.0\.0\.1:\d+$/);
+    expect(cfg.metrics.listen).toMatch(/^127\.0\.0\.1:\d+$/);
+    const ports = ["tunnel_listen", "http_listen", "https_listen"].map((k) => cfg.proxy[k]).concat(cfg.metrics.listen);
+    expect(new Set(ports).size).toBe(4);
+    expect(cfg.tls).toMatchObject({ mode: "mitm", ca_cert: join(dir, INJECTOR_FILES.sessionCaCert), ca_key: join(dir, INJECTOR_FILES.sessionCaKey) });
+    expect((cfg.proxy.upstream_deny_cidrs as string[]).some((c) => c.startsWith("127."))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Fail closed at each step
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
+  const assertNothingLeft = (opts: { revoked: boolean; hook: boolean }) => {
+    expect(dirsUnder(world)).toEqual([]);
+    if (opts.revoked) expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    else expect(world.revoke).not.toHaveBeenCalled();
+    if (opts.hook) expect(world.hook.exitCode !== null || world.hook.signalCode !== null).toBe(true);
+    expect([...world.procs.values()].filter((p) => p.argv[0] === EGRESS_INJECTOR_PATH)).toEqual([]);
+    expect(isEgressChainLive(CID)).toBe(false);
+    expect(deadEvents()).toEqual([]);
+  };
+
+  it("the mint fails -> mint-failed (Sentry), no hook spawned", async () => {
+    world.mint.mockRejectedValueOnce(new ScopedMintError("permission-excess"));
+    const out = await settle(spawnEgressChain(input(world), world.io()));
+    expect(out).toEqual({ ok: false, stage: "mint-failed" });
+    expect(world.spawns).toEqual([]);
+    assertNothingLeft({ revoked: false, hook: false });
+    expect(refusedEvents()).toEqual([expect.objectContaining({ feature: "egress-chain", tags: { stage: "mint-failed" }, extra: { conversationId: CID } })]);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage: "mint-failed" });
+  });
+
+  it("an empty scope -> scope-empty, a pino line only (R14), no directory and no mint", async () => {
+    const out = await settle(spawnEgressChain(input(world, { repositories: [], tokenRepositoryNames: [] }), world.io()));
+    expect(out).toEqual({ ok: false, stage: "scope-empty" });
+    expect(world.mint).not.toHaveBeenCalled();
+    expect(refusedEvents()).toEqual([]);
+    expect(logged).toContainEqual(expect.objectContaining({ level: "info", obj: { feature: "egress-chain", op: "chain-refused", session: CID, stage: "scope-empty" } }));
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage: "scope-empty" });
+    // The mint's own scope-empty refusal reads the same.
+    world.mint.mockRejectedValueOnce(new ScopedMintError("scope-empty"));
+    expect(await settle(spawnEgressChain(input(world), world.io()))).toEqual({ ok: false, stage: "scope-empty" });
+    expect(refusedEvents()).toEqual([]);
+  });
+
+  it.each([
+    ["the hook spawn throws", (): void => {
+      world.spawnThrows = true;
+    }, false],
+    ["the injector never appears", (): void => {
+      world.behaviour.injector = "none";
+    }, true],
+    ["the injector exits 0 on a fatal start (an exit code decides nothing)", (): void => {
+      world.behaviour.injector = "exit-zero";
+    }, true],
+    ["a squatter holds the tunnel port (connect succeeds, the inode is not the injector's)", (): void => {
+      world.behaviour.injector = "squatter";
+    }, true],
+    ["the hook reports the injector did not start", (): void => {
+      world.behaviour.injector = "fault";
+    }, true],
+    ["the first probe is not answered", (): void => {
+      world.behaviour.answerProbes = false;
+    }, true],
+  ] as ReadonlyArray<readonly [string, () => void, boolean]>)("%s -> spawn-failed, token revoked, group killed, directory removed", async (_label, arrange, hookSpawned) => {
+    arrange();
+    const out = await settle(spawnEgressChain(input(world), world.io()), 50, READY_TIMEOUT_MS + 10_000);
+    expect(out).toEqual({ ok: false, stage: "spawn-failed" });
+    assertNothingLeft({ revoked: true, hook: hookSpawned });
+    expect(refusedEvents()).toEqual([expect.objectContaining({ tags: { stage: "spawn-failed" } })]);
+    expect(logged).toContainEqual(expect.objectContaining({ obj: expect.objectContaining({ op: "spawn-step-failed", step: expect.any(String) }) }));
+  });
+
+  it("the hook exits before readiness (code 0) -> spawn-failed, never chain-dead", async () => {
+    world.behaviour.injector = "none";
+    const p = spawnEgressChain(input(world), world.io());
+    await vi.advanceTimersByTimeAsync(200);
+    world.hook.die(0, null);
+    expect(await settle(p)).toEqual({ ok: false, stage: "spawn-failed" });
+    assertNothingLeft({ revoked: true, hook: true });
+  });
+
+  it("the forwarder refuses or never acknowledges the arm line -> spawn-failed, not live (CLO L19: no ack, no brokerLive)", async () => {
+    const inp = input(world, { armForwarder: vi.fn(async () => Promise.reject(new Error("egress forwarder did not acknowledge the arm line"))) });
+    const out = await settle(spawnEgressChain(inp, world.io()));
+    expect(out).toEqual({ ok: false, stage: "spawn-failed" });
+    assertNothingLeft({ revoked: true, hook: true });
+  });
+
+  it("a teardown while the chain starts wins: the spawn returns disposed, the token minted late is revoked, no chain-refused", async () => {
+    let release!: () => void;
+    world.mint.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r({ token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [], permissions: {} });
+        }),
+    );
+    const p = spawnEgressChain(input(world), world.io());
+    await vi.advanceTimersByTimeAsync(0);
+    disposeEgressChain(CID, "web-off");
+    release();
+    expect(await settle(p)).toEqual({ ok: false, stage: "disposed" });
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(world.spawns).toEqual([]);
+    expect(dirsUnder(world)).toEqual([]);
+    expect(refusedEvents()).toEqual([]);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "web-off" });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Dispose, death, expiry
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("disposeEgressChain (F3, R21, Guard 7 row 3c)", () => {
+  it("marks disposing and the cause before any signal, kills -pgid, revokes, removes the dir, keeps a secret-free tombstone", async () => {
+    const { dir } = await live();
+    const pgid = world.hook.pid;
+    let atKill: ReturnType<typeof egressChainStatus> | null = null;
+    const realKill = world.kill.bind(world);
+    world.kill = (pid: number, signal: string) => {
+      atKill ??= egressChainStatus(CID);
+      realKill(pid, signal);
+    };
+    const gen = egressChainStatus(CID)!.generation;
+    disposeEgressChain(CID, "web-off");
+    expect(atKill).toEqual({ generation: gen, state: "disposing", cause: "web-off", stage: null });
+    expect(world.kills).toContainEqual([-pgid, "SIGKILL"]);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(existsSync(dir)).toBe(false);
+    expect(egressChainStatus(CID)).toEqual({ generation: gen, state: "ended", cause: "web-off", stage: null });
+    const reg = (globalThis as unknown as Record<symbol, { chains: Map<string, object> }>)[Symbol.for("soleur.egressChains")];
+    expect(JSON.stringify(reg.chains.get(CID))).not.toContain(TOKEN);
+    expect(deadEvents()).toEqual([]);
+  });
+
+  it("is idempotent and generation-guarded; session-end drops the tombstone", async () => {
+    await live();
+    const gen = egressChainStatus(CID)!.generation;
+    disposeEgressChain(CID, "web-off", gen + 1); // a stale or future generation: nothing
+    expect(isEgressChainLive(CID)).toBe(true);
+    disposeEgressChain(CID, "web-off", gen);
+    disposeEgressChain(CID, "flag-off");
+    expect(egressChainStatus(CID)).toMatchObject({ cause: "web-off" });
+    expect(world.revoke).toHaveBeenCalledTimes(1);
+    disposeEgressChain(CID, "session-end");
+    expect(egressChainStatus(CID)).toBeUndefined();
+  });
+
+  it("kills the group when the leader died but the injector lives (R21), and never a group with no chain process in it", async () => {
+    await live();
+    const pgid = world.hook.pid;
+    // The leader is gone (crashed without its own group kill); the injector is still in the group.
+    world.procs.delete(pgid);
+    world.hook.exitCode = 1;
+    disposeEgressChain(CID, "factory-throw");
+    expect(world.kills).toContainEqual([-pgid, "SIGKILL"]);
+    expect([...world.procs.values()].some((p) => p.pgrp === pgid)).toBe(false);
+
+    // A second chain whose group holds only an unrelated process (pid reuse): no group signal.
+    world.kills.length = 0;
+    await live();
+    const pgid2 = world.hook.pid;
+    for (const [pid, p] of [...world.procs]) if (p.pgrp === pgid2) world.procs.delete(pid);
+    world.hook.exitCode = 0;
+    world.addProc({ argv: ["/usr/bin/sleep", "60"], pgrp: pgid2 });
+    disposeEgressChain(CID, "session-end");
+    expect(world.kills.filter(([p]) => p === -pgid2)).toEqual([]);
+  });
+
+  it("dispose racing an exit: zero chain-dead (the kill's exit finds the chain disposing)", async () => {
+    await live();
+    disposeEgressChain(CID, "web-off");
+    expect(world.hook.signalCode).toBe("SIGKILL");
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS * 5);
+    expect(deadEvents()).toEqual([]);
+  });
+
+  it("superseded: a second chain for the conversation ends the first with no chain-dead", async () => {
+    await live();
+    const first = world.hook;
+    await live();
+    expect(first.signalCode).toBe("SIGKILL");
+    expect(world.revoke).toHaveBeenCalledTimes(1);
+    expect(isEgressChainLive(CID)).toBe(true);
+    expect(deadEvents()).toEqual([]);
+  });
+});
+
+describe("markChainDead and the watchdog (G6, R3, R16, Guard 7 row 3d)", () => {
+  it("a live crash (hook exit): exactly one egress-chain-dead with its fingerprint, the log line, then dispose", async () => {
+    const { dir } = await live();
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS + 1); // one tick: RSS sampled
+    world.hook.die(137, null);
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS * 5);
+    const ev = deadEvents();
+    expect(ev).toHaveLength(1);
+    expect(ev[0]).toMatchObject({ feature: "egress-chain", op: "egress-chain-dead", tags: { stage: "hook-exit" }, fingerprint: ["egress-chain-dead", "hook-exit"] });
+    expect(Object.keys(ev[0].extra ?? {}).sort()).toEqual(["conversationId", "exit_code", "last_ok_ms", "pid_alive", "rss_kb_last", "signal", "uptime_ms"]);
+    expect(ev[0].extra).toMatchObject({ conversationId: CID, exit_code: 137, signal: null, rss_kb_last: 61000 + 27140 });
+    expect(logged.filter((l) => l.msg.startsWith("SOLEUR_EGRESS_CHAIN_DEAD")).map((l) => l.msg)).toEqual([`SOLEUR_EGRESS_CHAIN_DEAD session=${CID} reason=hook-exit`]);
+    // R3: disposed (token revoked, group killed, directory removed), tombstone says chain-dead.
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(existsSync(dir)).toBe(false);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "chain-dead", stage: "hook-exit" });
+  });
+
+  it("probes unanswered for three ticks -> probe-timeout, once", async () => {
+    await live();
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS * 3);
+    expect(deadEvents()).toEqual([]);
+    world.behaviour.answerProbes = false;
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS * 3);
+    expect(deadEvents()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS * 2);
+    expect(deadEvents().map((e) => e.tags?.stage)).toEqual(["probe-timeout"]);
+    expect(isEgressChainLive(CID)).toBe(false);
+  });
+
+  it("the injector exiting (the hook's fault notice, or the watchdog's /proc read) -> injector-exit", async () => {
+    await live();
+    world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit" });
+    expect(deadEvents().map((e) => e.tags?.stage)).toEqual(["injector-exit"]);
+
+    vi.mocked(reportSilentFallback).mockClear();
+    await live();
+    for (const [pid, p] of [...world.procs]) if (p.argv[0] === EGRESS_INJECTOR_PATH) world.procs.delete(pid);
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS + 1);
+    expect(deadEvents().map((e) => e.tags?.stage)).toEqual(["injector-exit"]);
+  });
+
+  it("markChainDead emits only for a live chain of the given generation, and always disposes it", async () => {
+    expect(markChainDead(CID, "forwarder-exit")).toBe(false);
+    await live();
+    const gen = egressChainStatus(CID)!.generation;
+    expect(markChainDead(CID, "forwarder-exit", {}, gen + 1)).toBe(false);
+    expect(markChainDead(CID, "forwarder-exit", { exit_code: 1, signal: null }, gen)).toBe(true);
+    expect(markChainDead(CID, "forwarder-exit")).toBe(false);
+    expect(deadEvents()).toHaveLength(1);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(world.kills.some(([p]) => p < 0)).toBe(true);
+  });
+
+  it("token expiry: disposed at expiresAt - 60 s with cause token-expiry, zero chain-dead, an info line (R2)", async () => {
+    await live();
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000 - TOKEN_EXPIRY_MARGIN_MS - 10_000);
+    expect(isEgressChainLive(CID)).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "token-expiry" });
+    expect(deadEvents()).toEqual([]);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(logged).toContainEqual(expect.objectContaining({ level: "info", obj: expect.objectContaining({ op: "token-expiry", session: CID }) }));
+  });
+
+  it("web-off: zero chain-dead, the tombstone keeps the cause for the notice", async () => {
+    await live();
+    disposeEgressChain(CID, "web-off");
+    await vi.advanceTimersByTimeAsync(WATCHDOG_INTERVAL_MS * 4);
+    expect(deadEvents()).toEqual([]);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "web-off" });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The channel (dispatcher side)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("the channel's dispatcher side (G13, memo item 8)", () => {
+  const replies = () => world.hook.channel.fromDispatcher.filter((m) => m.type.endsWith(".res"));
+
+  it("answers each request from the injected deps, echoing the id", async () => {
+    const deps = channelDeps();
+    await live(world, { channel: deps });
+    world.hook.channel.emitFromHook({ v: 1, type: "readFlag", id: 7 });
+    world.hook.channel.emitFromHook({ v: 1, type: "consume", id: 8, approvalId: "a-1", hash: "ab".repeat(32) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.readFlag).toHaveBeenCalledTimes(1);
+    expect(deps.consume).toHaveBeenCalledWith("a-1", "ab".repeat(32));
+    expect(replies()).toEqual([
+      { v: 1, type: "readFlag.res", id: 7, flag: { on: true } },
+      { v: 1, type: "consume.res", id: 8, result: { consumed: true } },
+    ]);
+  });
+
+  it("a dep that throws answers error.res with a short code only; a dep returning a shape outside the schema answers error.res", async () => {
+    const deps = channelDeps({
+      listLive: vi.fn(async () => Promise.reject(Object.assign(new Error("connection to 10.0.1.5 refused"), { code: "57014" }))),
+      readFlag: vi.fn(async () => ({ on: "maybe" }) as never),
+    });
+    await live(world, { channel: deps });
+    world.hook.channel.emitFromHook({ v: 1, type: "listLive", id: 3 });
+    world.hook.channel.emitFromHook({ v: 1, type: "readFlag", id: 4 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([...replies()].sort((a, b) => ("id" in a ? a.id : 0) - ("id" in b ? b.id : 0))).toEqual([
+      { v: 1, type: "error.res", id: 3, code: "57014" },
+      { v: 1, type: "error.res", id: 4 },
+    ]);
+    expect(JSON.stringify(world.hook.channel.fromDispatcher)).not.toContain("10.0.1.5");
+  });
+
+  it("audit notices go to the injected emitters; a fault op is reported as a tag with no text", async () => {
+    const deps = channelDeps();
+    await live(world, { channel: deps });
+    world.hook.channel.emitFromHook({ v: 1, type: "audit.refused", fields: { reason: "not-allowlisted", session: CID } });
+    world.hook.channel.emitFromHook({ v: 1, type: "audit.vended", fields: { session: CID } });
+    world.hook.channel.emitFromHook({ v: 1, type: "fault", op: "handler-catch" });
+    expect(deps.audit.refused).toHaveBeenCalledWith({ reason: "not-allowlisted", session: CID });
+    expect(deps.audit.vended).toHaveBeenCalledWith({ session: CID });
+    expect(sentryCalls().filter((o) => o.op === "hook-fault")).toEqual([
+      { feature: "egress-chain", op: "hook-fault", message: "egress chain hook fault", tags: { fault_op: "handler-catch" }, extra: { conversationId: CID } },
+    ]);
+    expect(isEgressChainLive(CID)).toBe(true);
+  });
+
+  it("a protocol violation closes the channel and kills the group; the hook's exit marks the live chain dead (hook-exit)", async () => {
+    await live();
+    world.hook.channel.emitFromHook(`${JSON.stringify({ v: 1, type: "readFlag", id: 1, extra: "x" })}\n`);
+    expect(world.hook.channel.destroyed).toBe(true);
+    expect(deadEvents().map((e) => e.tags?.stage)).toEqual(["hook-exit"]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Registry, refusals, reaper, constants
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("the registry is the globalThis symbol, not a module-level Map (R20, Guard 7 row 3e)", () => {
+  it("a second copy of the module (the route bundle) sees and disposes the chain the first copy spawned", async () => {
+    await live();
+    const reg = (globalThis as unknown as Record<symbol, { chains: Map<string, unknown> }>)[Symbol.for("soleur.egressChains")];
+    expect(reg.chains.has(CID)).toBe(true);
+    vi.resetModules();
+    const copy = await import("@/server/egress-chain");
+    expect(copy.isEgressChainLive(CID)).toBe(true);
+    copy.disposeEgressChain(CID, "web-off");
+    expect(isEgressChainLive(CID)).toBe(false);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+  });
+});
+
+describe("chain-refused (F2, R14; memo item 4)", () => {
+  it("b1-refused, mint-failed and spawn-failed reach Sentry with the stage tag and ids in extra only; scope-empty is a pino line", () => {
+    reportEgressChainRefused(CID, "b1-refused", { workspaceId: "00000002-0000-4000-8000-000000000002", condition: "pr3c-pending" });
+    reportEgressChainRefused(CID, "mint-failed");
+    reportEgressChainRefused(CID, "spawn-failed");
+    reportEgressChainRefused(CID, "scope-empty");
+    expect(refusedEvents()).toEqual([
+      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "b1-refused" }, extra: { conversationId: CID, workspaceId: "00000002-0000-4000-8000-000000000002", condition: "pr3c-pending" } },
+      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "mint-failed" }, extra: { conversationId: CID } },
+      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "spawn-failed" }, extra: { conversationId: CID } },
+    ]);
+    for (const e of refusedEvents()) expect(Object.values(e.tags ?? {}).join()).not.toContain(CID);
+  });
+
+  it("refuseEgressChain records a refused tombstone (the notice hook's input) and ends a live chain first", async () => {
+    await live();
+    refuseEgressChain(CID, "b1-refused");
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage: "b1-refused" });
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+  });
+});
+
+describe("reapOrphanEgressChains (startup reaper)", () => {
+  it("kills only unregistered chain processes (constant spawn path and a directory under the root) and removes orphan dirs, token revoked first", async () => {
+    const { dir: liveDir } = await live();
+    const orphanDir = join(world.chainRoot, "f".repeat(32));
+    mkdirSync(orphanDir, { mode: 0o700 });
+    writeFileSync(join(orphanDir, INJECTOR_FILES.token), "ghs_orphanSynthesizedToken0000000000\n", { mode: 0o600 });
+    // A second orphan after the first (Guard 11 row 3: the reaper must not stop after a compliant first).
+    const orphanDir2 = join(world.chainRoot, "e".repeat(32));
+    mkdirSync(orphanDir2, { mode: 0o700 });
+    writeFileSync(join(orphanDir2, INJECTOR_FILES.token), "ghs_orphanSynthesizedToken1111111111", { mode: 0o600 });
+    const orphanInjector = world.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", join(orphanDir, CHAIN_FILES.injectorConfig)] });
+    const orphanHook = world.addProc({ argv: [NODE, "--max-old-space-size=128", HOOK_PATH, "--chain-dir", orphanDir] });
+    const elsewhere = world.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", "/tmp/other/injector.yaml"] });
+    const unrelated = world.addProc({ argv: ["/usr/bin/vim", join(orphanDir, "notes")] });
+    const order: string[] = [];
+    world.revoke.mockImplementation(async (t: string) => void order.push(`revoke:${t}:${existsSync(t.endsWith("0") ? orphanDir : orphanDir2)}`));
+    world.kills.length = 0;
+    reapOrphanEgressChains(world.io());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.kills.map(([p]) => p).sort()).toEqual([orphanInjector, orphanHook].sort());
+    for (const p of [elsewhere, unrelated]) expect(world.procs.has(p)).toBe(true);
+    expect(existsSync(orphanDir)).toBe(false);
+    expect(existsSync(orphanDir2)).toBe(false);
+    expect(existsSync(liveDir)).toBe(true);
+    expect(isEgressChainLive(CID)).toBe(true);
+    // The revoke started before the directory went.
+    expect(order.sort()).toEqual(["revoke:ghs_orphanSynthesizedToken0000000000:true", "revoke:ghs_orphanSynthesizedToken1111111111:true"]);
+  });
+});
+
+describe("constants", () => {
+  // The injector path's parity with the hook's own spawn constant is pinned beside the adapter's tests
+  // (test/egress-adapters/<adapter>/spawn-constants.test.ts).
+  it("chain directories live under /dev/shm (tmpfs, R9) by default", () => {
+    expect(EGRESS_CHAIN_ROOT).toBe("/dev/shm/soleur-egress-chain");
+    expect(TMPFS_MAGIC).toBe(0x01021994);
+  });
+  it("the hook environment allowlist holds no proxy variable and no secret-bearing key", () => {
+    expect([...HOOK_ENV_KEYS]).toEqual(["PATH"]);
+  });
+});

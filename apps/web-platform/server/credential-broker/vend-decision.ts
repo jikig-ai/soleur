@@ -51,10 +51,13 @@ export interface VendDeps {
   actionHashKey(): Buffer;
 }
 
+/** The reasons a vend decision can carry: every vend reason but `chain-dead`, which no decision produces (#11637 PR-3b2: the forwarder's latched route answers it). */
+export type DecidedVendReason = Exclude<VendReason, "chain-dead">;
+
 export type VendDecision =
   | { allow: true; approvalId: string }
   /** `subreason`: a member of the audit's closed set (data P3-2: a new one that is not fails to compile). */
-  | { allow: false; reason: VendReason; subreason?: VendSubreason; approvalId?: string };
+  | { allow: false; reason: DecidedVendReason; subreason?: VendSubreason; approvalId?: string };
 
 // Both directions: a reason added to or removed from either list is a compile error here.
 const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBREASONS)[number]]
@@ -76,7 +79,7 @@ function methodBound(action: VendCanonicalAction, method: string): boolean {
 
 export async function decideVend(deps: VendDeps, binding: VendBinding, request: VendRequest): Promise<VendDecision> {
   let base: VendAuditFields = {};
-  const refuse = (reason: VendReason, subreason?: VendSubreason, ids?: { approvalId: string; hash: string }): VendDecision => {
+  const refuse = (reason: DecidedVendReason, subreason?: VendSubreason, ids?: { approvalId: string; hash: string }): VendDecision => {
     try {
       deps.audit.refused({
         ...base,

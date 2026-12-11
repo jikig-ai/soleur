@@ -105,6 +105,10 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     c.subreason === "web-off" && c.webAccessSeenOn === false
       ? `Agent web access is off for this workspace, so this conversation can't reach GitHub with the Owner's GitHub access. ${NOT_USED(what)} Do not retry in a loop. Tell the user that a workspace Owner can turn on Agent web access in the workspace settings, then start a new conversation and retry there. For a push, use the \`github_push_branch\` platform tool.`
       : `GitHub access settings for this workspace changed during this conversation. ${NOT_USED(what)} Ask the user to start a new conversation, then retry there. For a push, use the \`github_push_branch\` platform tool.`,
+  // CPO P-d (#11637 PR-3b2, 2026-12-10): the dead chain's 503 body (the forwarder's latched route); the session-level notice
+  // is a separate text (Phase 6). Cause-neutral (R22).
+  "chain-dead": (_c, what) =>
+    `The connection this session uses to reach GitHub is down and does not come back in this session. ${NOT_USED(what)} Do not retry in a loop. Tell the user that GitHub can't be reached with the Owner's GitHub access from this conversation right now. For a push, use the \`github_push_branch\` platform tool; to open a pull request, use the \`create_pull_request\` platform tool. If the user asks again later, retry the same command unchanged once: an approval the Owner already gave still covers it until 1 hour after it was requested. If that retry is refused the same way, suggest starting a new conversation, where the Owner must approve again.`,
 });
 
 /** The agent's text for a refusal. */

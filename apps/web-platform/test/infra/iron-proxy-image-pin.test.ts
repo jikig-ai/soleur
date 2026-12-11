@@ -1935,6 +1935,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     // review of #13848 (CLO L1, by name): the table's CONNECT-routing row 12g and the real-git reply test name the adapter in comments
     "apps/web-platform/test/credential-broker/conformance/cases.ts",
     "apps/web-platform/test/credential-broker/git-reply-real-git.test.ts",
+    // PR-3b2 (#11637): the listener census admits the hook entry point by its adapter path (a test; names no image)
+    "apps/web-platform/test/http-timeouts.test.ts",
     // PR-3b2 phase 3: the hook bundle build names the adapter's entry path (a build script; not shipped to any host)
     "apps/web-platform/scripts/build-egress-bundles.mjs",
     ".github/workflows/iron-proxy-image-mirror.yml",

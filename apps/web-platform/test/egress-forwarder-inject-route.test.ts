@@ -379,7 +379,7 @@ describe("stdin ignore (no chain): today's behaviour, byte for byte (A-1, P3)", 
         /no chain-mode forwarder/,
       );
     } finally {
-      teardownEgressForwarder("conv-golden");
+      teardownEgressForwarder("conv-golden", "session-end");
       vi.unstubAllEnvs();
       rmSync(tokenDir, { recursive: true, force: true });
     }
@@ -798,7 +798,7 @@ describe("server/egress-forwarder.ts: chain spawn and armEgressForwarder (R19)",
     logged.length = 0;
   });
   afterEach(() => {
-    teardownEgressForwarder("conv-chain");
+    teardownEgressForwarder("conv-chain", "session-end");
     vi.unstubAllEnvs();
     rmSync(tokenDir, { recursive: true, force: true });
   });

@@ -2233,7 +2233,8 @@ export function handleCcCloseQuery({
   // delete its token file (the file is the gateway-side validity window).
   // Fires from EVERY close path (emit/reap/bare close) — the token must die
   // with the session even when `onWorkflowEnded` does not run. Idempotent.
-  teardownEgressForwarder(conversationId);
+  // #11637 PR-3b2 (R5): the session's egress chain ends here too, and its tombstone is dropped.
+  teardownEgressForwarder(conversationId, "session-end");
   // TR3 (#5843) — flush the aggregated tool-attempt row for this session. Once
   // per ActiveQuery (closeQuery is `state.closed`-guarded at every call site);
   // fire-and-forget + fail-open (never throws, mirrors to Sentry on DB failure).
@@ -4371,7 +4372,7 @@ export const realSdkQueryFactory: QueryFactory = async (
     // the forwarder spawned must not leave a live token file + listener
     // bound to a Query that never entered `activeQueries` (the close hook
     // teardown only fires once registered).
-    teardownEgressForwarder(args.conversationId);
+    teardownEgressForwarder(args.conversationId, "factory-throw");
     // TR3 (#5843) — same leak class: the collector was registered just above, but
     // a factory throw means the Query never enters `activeQueries` so
     // `handleCcCloseQuery` never fires. Drop it here (flush is a harmless no-op —
@@ -5076,7 +5077,8 @@ export function reResolveWarmWebEgress(userId: string, conversationId: string): 
         // The grant was withdrawn (possibly on the other web host): mark it revoked so this host's denies read
         // granted=false with the turned-off copy instead of paging as degraded (fix round, R1).
         markEgressRevoked(conversationId);
-        teardownEgressForwarder(conversationId);
+        // #11637 PR-3b2 (F5, R22): web access read off. The broker-flag re-read (cause flag-off) joins in Phase 6.
+        teardownEgressForwarder(conversationId, "web-off");
       }
     })
     .catch((err) => {

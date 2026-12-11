@@ -593,7 +593,7 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     expect(detach).toHaveBeenCalledTimes(1);
     // #9534: every close path tears the session's forwarder down — the token
     // file's lifetime must equal the session's (no credential outlives it).
-    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-stale");
+    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-stale", "session-end");
   });
 
   it("handleCcCloseQuery detaches (not releases) the worktree lease on auth-failed (#11086)", async () => {
@@ -626,7 +626,7 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     await flushMicrotasks(20);
 
     expect(release).toHaveBeenCalledTimes(1);
-    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-ctl");
+    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-ctl", "session-end");
   });
 
   it("#9544: !isToolOrphan with prior DB messages replays context, suppresses context_reset, and emits stale-resume-history-rebuilt", async () => {

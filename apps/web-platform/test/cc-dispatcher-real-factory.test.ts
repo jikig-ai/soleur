@@ -3178,7 +3178,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         mockResolveWebEgressStrict.mockResolvedValue(false);
         await reResolveWarmWebEgress("user-1", "conv-1");
         expect(mockResolveWebEgressStrict).toHaveBeenCalledWith("user-1", expect.any(String));
-        expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-1");
+        expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-1", "web-off");
         const after = await canUseTool("SandboxNetworkAccess", { host: "example.com" }, opts);
         // Fix round (R1): the re-resolve marks the conversation revoked, so the deny says web access was turned off and
         // reports granted=false (the degraded alert does not page for the owner's own choice).

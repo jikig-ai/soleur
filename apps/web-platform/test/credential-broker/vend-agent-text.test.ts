@@ -1,6 +1,7 @@
 /**
  * #11637 PR-3a task 4.4 (AC-A6, AC-A20, AC-A26, AC-A28): one reason -> agent-text map for every `VEND_REASONS` value, the
- * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired; PR-3b1 F79 adds session-restart-required: 17),
+ * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired; PR-3b1 F79 adds session-restart-required: 17;
+ * PR-3b2 adds chain-dead with its emitter: 18),
  * and the create-refusal mapping that keeps a cap or a deny block off the paging reasons.
  * Copy source: knowledge-base/product/design/approvals/credential-vend-copy-deck.md (Agent rows).
  */
@@ -16,17 +17,18 @@ const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )\bp
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
-  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required", () => {
+  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required; PR-3b2 only chain-dead", () => {
     for (const r of ["cap", "denied-recently", "body-too-large", "session-restart-required"]) expect(VEND_REASONS).toContain(r);
-    // chain-dead waits for its emitter in PR-3b2 (F34); push-not-vended is no reason (F79).
-    for (const r of ["denied", "expired", "chain-dead", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
-    expect(VEND_REASONS).toHaveLength(17);
+    // chain-dead joins with its emitter in PR-3b2 (F34: the forwarder's latched-route 503 body); push-not-vended is no reason (F79).
+    expect(VEND_REASONS).toContain("chain-dead");
+    for (const r of ["denied", "expired", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
+    expect(VEND_REASONS).toHaveLength(18);
     expect(new Set(VEND_REASONS).size).toBe(VEND_REASONS.length);
   });
 
   it("the audit validator keeps every reason, and an unknown one still falls back to internal", () => {
     for (const r of VEND_REASONS) expect(safeVendFields({ reason: r })).toEqual({ reason: r });
-    expect(safeVendFields({ reason: "chain-dead" })).toEqual({ reason: "internal" });
+    expect(safeVendFields({ reason: "push-not-vended" })).toEqual({ reason: "internal" });
   });
 
   it("AP431 is not a fault code (CTO F57: it is denied-recently); the closed RPC code set stays 18", () => {
@@ -165,6 +167,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["body-too-large, push", "body-too-large", {}, ["push"]],
     ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
     ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
+    // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
+    ["chain-dead (CPO P-d, 2026-12-10)", "chain-dead", {}, ["push", "request"]],
   ];
   /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
   const NOT_PRODUCED = [
@@ -189,6 +193,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   it("every Agent row of the deck is produced or named as having no producer", () => {
     expect([...agentRows.keys()].filter((l) => !NOT_PRODUCED.includes(l)).sort()).toEqual([...new Set(PRODUCED.map(([l]) => l))].sort());
     for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
+  });
+
+  it("the pre-P-d chain-dead row is marked superseded by the CPO P-d row", () => {
+    expect(agentRows.get("chain-dead")).toMatch(/ Superseded by CPO P-d \(2026-12-10\): see the next row\.$/);
   });
 
   it("the pre-P5 graphql-refused row is marked superseded by the CPO P5 row", () => {

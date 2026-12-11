@@ -35,6 +35,9 @@ import {
 import { connect as netConnect } from "node:net";
 import { join } from "node:path";
 import { GITHUB_INJECT_HOSTS } from "./credential-broker/inject-hosts";
+// #11637 PR-3b2 (R5, Guard 11): the import runs one way, forwarder -> chain. egress-chain.ts never imports this module; it
+// gets armEgressForwarder injected by its caller.
+import { disposeEgressChain, markChainDead, reapOrphanEgressChains, type ChainEndCause } from "./egress-chain";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 
@@ -186,7 +189,7 @@ export function teardownEgressForwardersForWorkspace(workspaceId: string): numbe
     .map(([conversationId]) => conversationId);
   for (const conversationId of conversations) {
     markEgressRevoked(conversationId);
-    teardownEgressForwarder(conversationId);
+    teardownEgressForwarder(conversationId, "web-off");
   }
   log.info(
     { feature: "egress-forwarder", op: "teardown-revoked", workspaceId, count: conversations.length, cause: "web-egress-off" },
@@ -334,8 +337,9 @@ async function spawnEgressForwarderUnscrubbed(
   chain: boolean,
 ): Promise<EgressForwarderHandle> {
   // A second spawn for the same conversation (supersede / stale-resume edge)
-  // must not orphan the first child and its still-valid token file.
-  teardownEgressForwarder(conversationId);
+  // must not orphan the first child and its still-valid token file. #11637 PR-3b2 (R22): the pre-clean is the one
+  // `superseded` site (an earlier chain of this conversation ends with no notice).
+  teardownEgressForwarder(conversationId, "superseded");
   // CTO R4 — a toggle-off since the caller read the grant (epochAtGrant), or while this spawn awaits the gateway probe
   // or the bind, must win. Every revoked throw also marks the conversation revoked, so its denies read granted=false
   // with the turned-off copy instead of paging as degraded. A spawn attempt means the caller re-resolved the grant as
@@ -415,6 +419,10 @@ async function spawnEgressForwarderUnscrubbed(
   proc.on("exit", (code, signal) => {
     if (egressForwarders.get(conversationId)?.proc === proc) {
       egressForwarders.delete(conversationId);
+      // #11637 PR-3b2 (R5, R22, Guard 11): a forwarder that dies mid-session takes the chain's inject route with it, so the
+      // chain is dead (stage forwarder-exit; markChainDead acts only on a live chain). Before its bind (port still 0) no
+      // chain can exist yet: that exit is the spawn's failure (spawn-failed), never chain-dead.
+      if (entry.port !== 0) markChainDead(conversationId, "forwarder-exit", { exit_code: code, signal });
       // Delete the orphaned token file too — existence IS the gateway
       // credential; don't leave it valid for a listener that no longer
       // exists.
@@ -517,7 +525,7 @@ async function spawnEgressForwarderUnscrubbed(
   // Defense in depth (not reachable by test: a toggle-off kills the registered child, failing the bind above).
   if (revokedSinceStart()) {
     // Identity-guarded: a newer spawn for the same conversation may own the registry entry now.
-    if (egressForwarders.get(conversationId)?.proc === proc) teardownEgressForwarder(conversationId);
+    if (egressForwarders.get(conversationId)?.proc === proc) teardownEgressForwarder(conversationId, "web-off");
     else {
       proc.kill();
       rmSync(join(egressTokenDir(), token), { force: true });
@@ -535,7 +543,8 @@ async function spawnEgressForwarderUnscrubbed(
  * The chain is live only after this resolves. `injectHosts` comes from inject-hosts.ts here, so the line can carry no
  * other set (Guard 6; the forwarder also refuses a set unequal to the one in its env). One attempt per forwarder: a second
  * call rejects without writing. Rejects on a refusal, an exit, a write failure or no acknowledgement within 5 s; no
- * rejection message carries any part of the line. Called only from egress-chain.ts.
+ * rejection message carries any part of the line. Reached only through a chain spawn: the chain's caller passes it to
+ * `spawnEgressChain` as `armForwarder` (dependency injection; egress-chain.ts never imports this module, R5).
  */
 export async function armEgressForwarder(conversationId: string, arm: EgressForwarderArm): Promise<void> {
   const entry = egressForwarders.get(conversationId);
@@ -580,12 +589,20 @@ export async function armEgressForwarder(conversationId: string, arm: EgressForw
   });
 }
 
+/** #11637 PR-3b2 (R5, F3, R22): the literal cause each teardown site passes; the chain's own ends (chain-dead, token-expiry) are not teardowns. */
+export type EgressTeardownCause = Exclude<ChainEndCause, "chain-dead" | "token-expiry">;
+
 /**
  * Kill a conversation's forwarder and delete its token file (the file is the
  * gateway-side validity window — deleting it revokes even a late replay).
  * Idempotent + fail-open: teardown must never throw into a close path.
+ *
+ * #11637 PR-3b2 (R5, Guard 11): the one chokepoint that ends a forwarder also ends the session's egress chain, FIRST and
+ * before the no-forwarder early return, so a chain whose forwarder already died is still disposed. `cause` is a literal at
+ * every call site (egress-chain-teardown-sites.test.ts).
  */
-export function teardownEgressForwarder(conversationId: string): void {
+export function teardownEgressForwarder(conversationId: string, cause: EgressTeardownCause): void {
+  disposeEgressChain(conversationId, cause);
   const entry = egressForwarders.get(conversationId);
   if (!entry) return;
   egressForwarders.delete(conversationId);
@@ -633,6 +650,8 @@ function isFreshProbeToken(path: string): boolean {
  * throws.
  */
 export function reapOrphanEgressForwarders(): void {
+  // #11637 PR-3b2: the chain processes and directories too (their tokens revoked first). Never throws.
+  reapOrphanEgressChains();
   const liveTokens = new Set(
     Array.from(egressForwarders.values(), (e) => e.token),
   );

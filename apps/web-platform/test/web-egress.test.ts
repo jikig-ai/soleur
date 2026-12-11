@@ -303,7 +303,7 @@ describe("egress-forwarder lifecycle (#9534)", () => {
   });
 
   afterEach(async () => {
-    teardownEgressForwarder("conv-1");
+    teardownEgressForwarder("conv-1", "session-end");
     await new Promise<void>((r) => gwServer.close(() => r()));
     vi.unstubAllEnvs();
     // The forwarder writes the token file; teardown removes it, but the
@@ -317,7 +317,7 @@ describe("egress-forwarder lifecycle (#9534)", () => {
     expect(existsSync(join(tokenDir, h.token))).toBe(true);
     expect(hasEgressForwarder("conv-1")).toBe(true);
 
-    teardownEgressForwarder("conv-1");
+    teardownEgressForwarder("conv-1", "session-end");
     expect(hasEgressForwarder("conv-1")).toBe(false);
     expect(existsSync(join(tokenDir, h.token))).toBe(false);
     // Listener is dead — a fresh connect is refused.
@@ -331,7 +331,7 @@ describe("egress-forwarder lifecycle (#9534)", () => {
     expect(isEgressForwarderLive("conv-1", first.token)).toBe(true);
     expect(isEgressForwarderLive("conv-1", "not-the-token")).toBe(false);
     expect(isEgressForwarderLive("conv-other", first.token)).toBe(false);
-    teardownEgressForwarder("conv-1");
+    teardownEgressForwarder("conv-1", "session-end");
     expect(isEgressForwarderLive("conv-1", first.token)).toBe(false);
     const second = await spawnEgressForwarder("conv-1", "ws-123");
     expect(second.token).not.toBe(first.token);
@@ -356,7 +356,7 @@ describe("egress-forwarder lifecycle (#9534)", () => {
       expect(isEgressForwarderLive("conv-2", b.token)).toBe(true);
       expect(teardownEgressForwardersForWorkspace("ws-123")).toBe(0);
     } finally {
-      teardownEgressForwarder("conv-2");
+      teardownEgressForwarder("conv-2", "session-end");
     }
   }, 15000);
 
@@ -492,11 +492,11 @@ describe("egress-forwarder lifecycle (#9534)", () => {
       writeFileSync(join(tokPath, "x"), "x");
       vi.mocked(SentryMock.captureException).mockClear();
       if (site === "teardown") {
-        teardownEgressForwarder("conv-1");
+        teardownEgressForwarder("conv-1", "session-end");
       } else if (site === "reap") {
         // drop the registry entry first (the live registry would protect this token), then
         // sweep the leftover directory that is named like a token.
-        teardownEgressForwarder("conv-1");
+        teardownEgressForwarder("conv-1", "session-end");
         vi.mocked(SentryMock.captureException).mockClear();
         mkdirSync(tokPath, { recursive: true });
         writeFileSync(join(tokPath, "x"), "x");

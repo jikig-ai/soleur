@@ -96,7 +96,7 @@ describe("forwarder -> tunnel_listen -> hook CONNECT gate (cross-phase contract)
   });
 
   afterEach(async () => {
-    teardownEgressForwarder("conv-contract");
+    teardownEgressForwarder("conv-contract", "session-end");
     vi.unstubAllEnvs();
     await tunnel.close();
     await new Promise<void>((r) => gw.close(() => r()));

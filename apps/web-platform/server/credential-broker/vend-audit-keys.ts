@@ -27,13 +27,16 @@ export const VEND_REASONS = [
   "internal",
   // #11637 PR-3a (CTO F34, F57): the outcomes the vend create produces, each with agent text (vend-agent-text.ts). A cap or
   // a recent deny is never a paging reason (AC-A28). A denied or expired row is no producer's answer: the agent's retry
-  // reads no-approval, or denied-recently from the create. chain-dead joins with its emitter in PR-3b2 (F34).
+  // reads no-approval, or denied-recently from the create.
   "cap",
   "denied-recently",
   "body-too-large",
   // #11637 PR-3b1 (F79, F85): the interceptor's latch. Once a session observed the flag or web access off, every later
   // request is refused with this reason (subreason `flag-off` or `web-off`) until the session ends.
   "session-restart-required",
+  // #11637 PR-3b2 (F34, CTO G14/G15, CPO P-d): the chain is down. The core never decides it (it is out of BrokerDenyReason);
+  // its text is the forwarder's latched-route 503 body, armed by server/egress-chain.ts.
+  "chain-dead",
 ] as const;
 export type VendReason = (typeof VEND_REASONS)[number];
 

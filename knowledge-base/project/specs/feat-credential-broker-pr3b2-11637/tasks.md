@@ -88,7 +88,7 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 5: Chain lifecycle
 
-- [ ] 5.1 Tests: `egress-chain.test.ts` (spawn order ending in the forwarder arm and its acknowledgement, `globalThis`
+- [x] 5.1 Tests: `egress-chain.test.ts` (spawn order ending in the forwarder arm and its acknowledgement, `globalThis`
   registry (R20), pgid identity check that works after the leader died (R21), `/dev/shm` root and tmpfs check, rendered
   config with the upstream-only credential, dispose,
   watchdog, token-expiry, markChainDead disposes, end-cause table rows, `chain-refused` rows, RSS budget);
@@ -98,10 +98,10 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
   `tunnel_listen` accepts, listening inode owned by the injector pid; exit code never decides (0 on a fatal start);
   allowlisted spawn env with no proxy variable; rows: env keys within the allowlist, parent `HTTPS_PROXY` to a closed port
   still works, a squatter on the port gives `spawn-failed`; the dispatcher sends the verifier in the handshake.
-- [ ] 5.2 Code: `server/egress-chain.ts`; `teardownEgressForwarder(conversationId, cause)` and every call site;
+- [x] 5.2 Code: `server/egress-chain.ts`; `teardownEgressForwarder(conversationId, cause)` and every call site;
   `chain-dead` in `VEND_REASONS`; `markChainDead`; `SilentFallbackOptions.fingerprint?`; the
   `SOLEUR_EGRESS_CHAIN_DEAD` log line.
-- [ ] 5.3 Resolve the connect-repository action name for P-h variant (b) (CPO Q5).
+- [x] 5.3 Resolve the connect-repository action name for P-h variant (b) (CPO Q5).
 
 ## Phase 6: Env, flag, arm, brokerLive, B-1 seam, B-3 scrub, notice hook
 
