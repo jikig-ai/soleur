@@ -21,9 +21,18 @@
 #   - branch is main / master / detached HEAD
 #   - branch name fails refname validation (defense against argument injection)
 #   - no upstream tracking ref (origin/<branch> does not exist; branch never pushed)
+#   - git fetch origin <branch> fails AND `git ls-remote --exit-code origin
+#     refs/heads/<branch>` exits 2 (the remote branch is gone: PR merged or
+#     branch deleted) AND the merge trigger is inconclusive (lexer rc 3, the
+#     stdin-shell arm, or lexer rc 2 + raw mention) — allowed with a stderr note
 #
 # Fail-closed conditions (deny + emit_incident):
-#   - git fetch origin <branch> fails — cannot verify state against a stale
+#   - git fetch origin <branch> fails, the remote branch is gone (ls-remote rc 2)
+#     and the trigger is a definite merge — nothing is left to merge and a push
+#     would recreate the branch, so the deny names the fresh origin/main
+#     worktree recovery, never `git push`.
+#   - git fetch origin <branch> fails and ls-remote exits anything but 2 (rc 0,
+#     a timeout 124, a read failure 128) — cannot verify state against a stale
 #     tracking ref, and silent-miss is the exact class this gate exists to
 #     prevent. The deny prompts the operator to fetch + push manually.
 #   - git rev-list origin/<branch>..HEAD --count > 0
@@ -619,6 +628,12 @@ GH_MERGE_SHAPE="gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)"
 _STDIN_SHELL='([^[:space:]|;&()]*/)?(bash|sh|zsh|dash|ksh)'
 _STDIN_LAUNCHER='((env|sudo|doas|command|exec|nohup|time)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
 MERGE_TRIGGERED=0
+# MERGE_TRIGGER_CLASS is set to `inconclusive` only beside the three inconclusive
+# MERGE_TRIGGERED=1 sites below (lexer rc 3, stdin-shell, rc-2 raw mention).
+# Unset reads as `definite` (the GH_MERGE_SHAPE grep and lexer rc 0), so a
+# trigger site added later without a class lands on the fail-closed side. Only
+# the fetch-failure arm reads it.
+MERGE_TRIGGER_CLASS=""
 if grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${GH_MERGE_SHAPE}" <<<"$SCAN"; then
   MERGE_TRIGGERED=1
 else
@@ -631,6 +646,7 @@ else
     # splitting hides the raw gh/merge substrings. Missing perl or malformed
     # framing remains rc=2 below and requires raw evidence.
     MERGE_TRIGGERED=1
+    MERGE_TRIGGER_CLASS=inconclusive
   elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
     && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
     && { grep -qE "\|[[:space:]]*${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]|$)" <<<"$CMD" \
@@ -640,9 +656,11 @@ else
     # enough to enter the fail-closed arm; benign documentation is not piped
     # to an interactive shell in a correct merge workflow.
     MERGE_TRIGGERED=1
+    MERGE_TRIGGER_CLASS=inconclusive
   elif [[ "$MERGE_LEX_RC" -eq 2 && "$CMD" == *gh* && "$CMD" == *merge* ]]; then
     # A lexer bound/crash is inconclusive; a raw mention then fails closed.
     MERGE_TRIGGERED=1
+    MERGE_TRIGGER_CLASS=inconclusive
   fi
 fi
 if [[ "$MERGE_TRIGGERED" -eq 0 ]]; then
@@ -711,7 +729,35 @@ fi
 # miss class. Failing-open here re-introduces the regression window. The
 # deny prompts the operator to retry the fetch (which usually surfaces the
 # underlying network issue) and re-issue.
+#
+# One exception class (P12): after a squash-merge deletes origin/<branch>, the
+# fetch can never succeed, and "fetch && git push" would tell the agent to push
+# a merged branch. Ask origin whether the ref still exists, by its FULL refname
+# (`--heads <branch>` suffix-matches a sibling such as refs/heads/x/<branch>).
+# ls-remote --exit-code: 2 = no matching ref; 0 = present (so the fetch failed
+# for another reason); 124 / 128 / anything else = could not read origin. Only
+# rc 2 changes the outcome; every other rc keeps the deny below unchanged.
+# No `timeout` binary: run unbounded, as the fetch above already is.
 if ! git -C "$WORK_DIR" fetch --no-tags origin "$CURRENT_BRANCH" >/dev/null 2>&1; then
+  _ls_bound=()
+  if command -v timeout >/dev/null 2>&1; then
+    _ls_bound=(timeout 20)
+  fi
+  set +e
+  GIT_TERMINAL_PROMPT=0 "${_ls_bound[@]}" git -C "$WORK_DIR" ls-remote --exit-code origin "refs/heads/$CURRENT_BRANCH" >/dev/null 2>&1
+  LS_RC=$?
+  set -e
+  if [[ "$LS_RC" -eq 2 ]]; then
+    if [[ "$MERGE_TRIGGER_CLASS" == inconclusive ]]; then
+      echo "[ship-unpushed-commits-gate] origin/$CURRENT_BRANCH is gone (PR merged or branch deleted); not a merge — allowed" >&2
+      exit 0
+    fi
+    emit_incident "wg-ship-push-before-merge" deny \
+      "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
+    _deny_json '"BLOCKED: origin/" + $branch + " no longer exists (the PR merged or its branch was deleted), so there is nothing to merge from this branch and pushing would recreate it. Run post-merge steps from a fresh worktree on origin/main (`git fetch origin main && git worktree add --detach <dir> origin/main`)."' '' \
+      --arg branch "$CURRENT_BRANCH"
+    exit 0
+  fi
   emit_incident "wg-ship-push-before-merge" deny \
     "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
   _deny_json '"BLOCKED: `git fetch origin " + $branch + "` failed; cannot verify unpushed commits against a stale tracking ref. Run `git fetch origin " + $branch + " && git push` manually, then re-issue."' '' \
