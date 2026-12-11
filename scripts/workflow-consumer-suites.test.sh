@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# workflow-consumer-suites.test.sh — Guard 2 battery for scripts/workflow-consumer-suites.sh (plan
+# 2026-12-11-chore-apply-keyward-slice-b-retro-ready-guards-and-lane, ## Guard Contract, Guard 2; CTO F4/F4a'-F4f).
+#
+# PROPERTY. A diff that adds, deletes or edits a file under .github/workflows/ selects every registered suite whose file
+# names that workflow's `.github/workflows/<basename>` path plus every `census` row of scripts/workflow-consumer-census.tsv;
+# any failure to compute that set is exit 2 (124 when an enumerate probe timed out), never `selected=0`.
+#
+# HOW. Synthesized scratch repos only (cq-test-fixtures-synthesized-only): each holds a copy of the selector, of
+# plugins/soleur/scripts/changed-paths.sh, a stub scripts/test-all.sh that prints SUITE_COMMAND records from enum.<group>
+# files, a census registry and stub suites. The rows that read the LIVE repo (L1-L3) run the shipped selector against this
+# checkout's registry and runner. Mutation rows copy the selector, change one literal, and run ONE row on the copy.
+#
+#   bash scripts/workflow-consumer-suites.test.sh                 driver: rows + mutation rows
+#   WCS_SUT=<copy> WCS_ONLY=<row> bash scripts/workflow-consumer-suites.test.sh   one row over a (mutant) selector
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$HERE/.." && pwd)"
+SUT="${WCS_SUT:-$REPO_ROOT/scripts/workflow-consumer-suites.sh}"
+ONLY="${WCS_ONLY:-}"
+CPATHS="$REPO_ROOT/plugins/soleur/scripts/changed-paths.sh"
+
+# BYTE-IDENTICAL to plugins/soleur/test/test-helpers.sh's assert_fixture_dir().
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+PASSES=0; FAILS=0
+pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
+fail() { FAILS=$((FAILS + 1)); printf '[FAIL] %s\n' "$1"; }
+dump() { sed 's/^/    /' <<<"${1:-}" | head -n 20; }
+_p0=$PASSES; _f0=$FAILS
+{ pass "instrument"; fail "instrument (expected)"; } >/dev/null
+if (( PASSES == _p0 + 1 && FAILS == _f0 + 1 )); then PASSES=$_p0; FAILS=$_f0; else echo "FATAL: verdict helpers do not move their counters"; exit 2; fi
+
+[[ -f "$SUT" ]] || { echo "[FAIL] the selector is missing: $SUT"; exit 1; }
+WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/wcs-suite.XXXXXXXX")" || { echo "FATAL: mktemp failed" >&2; exit 2; }
+assert_fixture_dir "$WORK"
+trap 'rm -rf "$WORK"' EXIT
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES="$WORK"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+want() { [[ -z "$ONLY" || "$ONLY" == "$1" ]]; }
+g() { git -C "$1" -c user.email=suite@example.com -c user.name=suite -c commit.gpgsign=false "${@:2}"; }
+
+# suite_stub <repo> <path> <body-line...>: a stub suite that logs its run to <repo>/ran.log and goes red when
+# <repo>/red.<basename> exists. Extra body lines carry the text the selector reads (workflow names, idioms).
+suite_stub() {
+  local r="$1" p="$2" b; shift 2
+  b="$(basename "$p")"
+  mkdir -p "$r/$(dirname "$p")"
+  { printf '#!/usr/bin/env bash\n'; printf '%s\n' "$@"
+    printf 'top="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\necho "%s" >> "$top/ran.log"\n[ -f "$top/red.%s" ] && exit 1\nexit 0\n' "$b" "$b"
+  } > "$r/$p"
+}
+# mk_repo <name>: the canonical fixture, committed on main, then a `feat` branch. Sets R.
+#   census: tests/census.test.sh (globs the directory)        names-mhm: names main-health-monitor.yml
+#   names-ci-a / names-ci-b: name ci.yml                       myci / prose: decoys for ci.yml
+#   deps (bun group) and rows (--rows split) name ci.yml       deploy-yaml: names deploy.yaml
+mk_repo() {
+  R="$WORK/$1"
+  assert_fixture_dir "$R"
+  mkdir -p "$R/scripts" "$R/plugins/soleur/scripts" "$R/.github/workflows" "$R/hooks" "$R/tests"
+  printf '#!/bin/sh\nexit 0\n' > "$R/hooks/pre-commit"; chmod +x "$R/hooks/pre-commit"
+  git init -q -b main "$R" && g "$R" config core.hooksPath "$R/hooks"
+  cp "$SUT" "$R/scripts/workflow-consumer-suites.sh"
+  cp "$CPATHS" "$R/plugins/soleur/scripts/changed-paths.sh"
+  cat > "$R/scripts/test-all.sh" <<'RUNNER'
+#!/usr/bin/env bash
+# Stub runner: --enumerate-commands <group> prints enum.<group>; enum.rc forces an exit code; enum.hang sleeps.
+top="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${1:-}" = --enumerate-commands ] || exit 64
+[ -n "${SOLEUR_TEST_FORCE_ALL:-}" ] || exit 65
+echo "ORPHAN_SCAN valid=1 preamble line"
+[ -f "$top/enum.hang" ] && { echo "$$" >> "$top/enum.pids"; exec sleep 300; }
+[ -f "$top/enum.$2" ] && cat "$top/enum.$2"
+[ -f "$top/enum.rc" ] && exit "$(cat "$top/enum.rc")"
+exit 0
+RUNNER
+  printf 'name: ci\n' > "$R/.github/workflows/ci.yml"
+  printf 'name: mhm\n' > "$R/.github/workflows/main-health-monitor.yml"
+  printf 'name: other\n' > "$R/.github/workflows/other.yml"
+  printf 'name: deploy\n' > "$R/.github/workflows/deploy.yaml"
+  suite_stub "$R" tests/census.test.sh 'WF_DIR="$ROOT/.github/workflows"'
+  suite_stub "$R" tests/names-mhm.test.sh 'WF=".github/workflows/main-health-monitor.yml"'
+  suite_stub "$R" tests/names-ci-a.test.sh 'F=".github/workflows/ci.yml"'
+  suite_stub "$R" tests/names-ci-b.test.sh 'F=".github/workflows/ci.yml"'
+  suite_stub "$R" tests/myci.test.sh 'F=".github/workflows/myci.yml"'
+  suite_stub "$R" tests/prose.test.sh '# reads ci.yml in prose only'
+  suite_stub "$R" tests/deps.test.sh 'F=".github/workflows/ci.yml"'
+  suite_stub "$R" tests/rows.test.sh 'F=".github/workflows/ci.yml"'
+  suite_stub "$R" tests/deploy-yaml.test.sh 'F=".github/workflows/deploy.yaml"'
+  {
+    printf 'SUITE_COMMAND\ttests/census\tbash\ttests/census.test.sh\n'
+    printf 'SUITE_COMMAND\ttests/names-ci-a\tbash\ttests/names-ci-a.test.sh\n'
+    printf 'SUITE_COMMAND\ttests/names-ci-b\tbash\ttests/names-ci-b.test.sh\n'
+    printf 'SUITE_COMMAND\ttests/names-mhm\tbash\ttests/names-mhm.test.sh\n'
+    printf 'SUITE_COMMAND\ttests/myci\tbash\ttests/myci.test.sh\n'
+    printf 'SUITE_COMMAND\ttests/prose\tbash\ttests/prose.test.sh\n'
+    printf 'SUITE_COMMAND\ttests/rows-1\tbash\ttests/rows.test.sh\t--rows\t1-5\n'
+    printf 'SUITE_COMMAND\ttests/deploy-yaml\tbash\ttests/deploy-yaml.test.sh\n'
+    printf 'SUITE_COMMAND_DECLINED\ttests/declined\tsee the help text\n'
+  } > "$R/enum.scripts"
+  printf 'SUITE_COMMAND\ttests/deps\tbash\ttests/deps.test.sh\n' > "$R/enum.bun"
+  for grp in webplat infra scripts-heavy; do printf 'SUITE_COMMAND\tdummy-%s\ttrue\n' "$grp" > "$R/enum.$grp"; done
+  printf 'kind\tsuite\twhy\ncensus\ttests/census.test.sh\tlive-tree: WF_DIR is the live workflows dir\n' > "$R/scripts/workflow-consumer-census.tsv"
+  printf 'ran.log\nred.*\nenum.pids\n' > "$R/.gitignore"
+  g "$R" add -A && g "$R" commit -qm base && g "$R" checkout -qb feat
+}
+commit_all() { g "$R" add -A && g "$R" commit -qm "$1"; }
+OUT=""; RC=0
+sel() { OUT="$(cd "$R" && bash scripts/workflow-consumer-suites.sh "$@" 2>&1)"; RC=$?; }
+has() { grep -qxF -- "$1" <<<"$OUT"; }
+row() { if [[ "$2" == 0 ]]; then pass "$1"; else fail "$1"; dump "rc=$RC"; dump "$OUT"; fi; }
+SEL_CENSUS='WORKFLOW_CONSUMERS suite=tests/census.test.sh workflow=census run=bash tests/census.test.sh'
+
+if want S1; then mk_repo s1; printf 'on: pull_request\n' > "$R/.github/workflows/new.yml"; commit_all s1
+  sel --base main; [[ "$RC" == 0 ]] && has "$SEL_CENSUS" && has 'WORKFLOW_CONSUMERS selected=1'
+  row "S1 a new workflow selects the census row (no suite names it)" $?; fi
+if want S2; then mk_repo s2; echo '  step: x' >> "$R/.github/workflows/main-health-monitor.yml"; commit_all s2
+  sel --base main; [[ "$RC" == 0 ]] && has "$SEL_CENSUS" && has 'WORKFLOW_CONSUMERS selected=2' \
+    && has 'WORKFLOW_CONSUMERS suite=tests/names-mhm.test.sh workflow=main-health-monitor.yml run=bash tests/names-mhm.test.sh'
+  row "S2 a step added to main-health-monitor.yml selects the suite naming it, plus the census" $?; fi
+if want S3; then mk_repo s3; echo x > "$R/README.md"; commit_all s3
+  sel --base main; [[ "$RC" == 0 && "$OUT" == 'WORKFLOW_CONSUMERS selected=0' ]]
+  row "S3 no workflow change -> selected=0, exit 0, nothing else" $?; fi
+if want S4; then mk_repo s4; git -C "$R" rm -q scripts/workflow-consumer-census.tsv; echo x >> "$R/.github/workflows/ci.yml"; commit_all s4
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS blocked reason=registry-missing' && ! grep -q 'selected=' <<<"$OUT"
+  row "S4 registry deleted -> blocked registry-missing, exit 2, no selected= line" $?; fi
+if want S5; then mk_repo s5; git -C "$R" rm -q .github/workflows/main-health-monitor.yml; commit_all s5
+  sel --base main; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS suite=tests/names-mhm.test.sh workflow=main-health-monitor.yml ' <<<"$OUT"
+  row "S5 a workflow deleted on the branch still selects the suite naming it" $?; fi
+if want S6; then mk_repo s6; echo x >> "$R/.github/workflows/ci.yml"; commit_all s6
+  sel --base no-such-ref; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS blocked reason=diff-failed' && ! grep -q 'selected=' <<<"$OUT"
+  row "S6 an unreadable --base -> blocked diff-failed, exit 2, never selected=0" $?; fi
+if want S7; then mk_repo s7; : > "$R/enum.scripts"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s7
+  sel --base main; [[ "$RC" == 2 ]] && grep -q '^WORKFLOW_CONSUMERS blocked reason=enumerate-failed group=scripts' <<<"$OUT" && ! grep -q 'selected=' <<<"$OUT"
+  row "S7 the enumerate probe prints no SUITE_COMMAND records -> blocked enumerate-failed, exit 2, never selected=0" $?; fi
+if want S8; then mk_repo s8; echo x >> "$R/.github/workflows/ci.yml"; commit_all s8
+  sel --base main; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/names-ci-a.test.sh workflow=ci.yml run=bash tests/names-ci-a.test.sh' \
+    && has 'WORKFLOW_CONSUMERS suite=tests/names-ci-b.test.sh workflow=ci.yml run=bash tests/names-ci-b.test.sh'
+  row "S8 two suites name the changed workflow -> both selected" $?; fi
+if want S9; then mk_repo s9; mkdir -p "$R/docs"; git -C "$R" mv .github/workflows/main-health-monitor.yml docs/mhm.yml; commit_all s9
+  sel --base main; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS suite=tests/names-mhm.test.sh workflow=main-health-monitor.yml ' <<<"$OUT"
+  row "S9 a workflow renamed out of .github/workflows/ selects the suite naming its old path" $?; fi
+if want S10; then mk_repo s10; printf 'census\ttests/untracked.test.sh\tlive-tree: x\n' >> "$R/scripts/workflow-consumer-census.tsv"
+  echo x >> "$R/.github/workflows/ci.yml"; commit_all s10
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS suite=tests/untracked.test.sh status=missing' && ! grep -q 'selected=' <<<"$OUT"
+  row "S10 a registry row naming an untracked path -> status=missing, exit 2" $?; fi
+if want S11; then mk_repo s11; echo x >> "$R/.github/workflows/ci.yml"; commit_all s11
+  sel --base main; [[ "$RC" == 0 ]] && ! grep -q 'suite=tests/myci.test.sh\|suite=tests/prose.test.sh' <<<"$OUT" && has 'WORKFLOW_CONSUMERS selected=3'
+  row "S11 a ci.yml edit selects neither a myci.yml suite nor a prose mention" $?; fi
+if want S12; then mk_repo s12; echo x >> "$R/.github/workflows/ci.yml"; commit_all s12
+  sel --base main --cap 1 --run
+  [[ "$RC" == 0 ]] && has "$SEL_CENSUS" && has 'WORKFLOW_CONSUMERS truncated cap=1 remaining=1' && has 'WORKFLOW_CONSUMERS selected=2' \
+    && [[ "$(grep -c '^WORKFLOW_CONSUMERS suite=.* run=' <<<"$OUT")" == 2 && "$(head -n 1 "$R/ran.log" 2>/dev/null)" == census.test.sh ]] \
+    && [[ "$(grep -c '' "$R/ran.log")" == 2 ]]
+  row "S12 cap 1 with a census row and two name-matched suites -> census first and uncut, one name-matched, truncated remaining=1" $?; fi
+if want S13; then mk_repo s13; echo x >> "$R/.github/workflows/ci.yml"; commit_all s13
+  sel --base main; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/deps.test.sh verdict=SKIP reason=needs-deps'
+  row "S13 a non-scripts candidate naming the workflow -> SKIP needs-deps" $?; fi
+if want S14; then mk_repo s14; echo x >> "$R/.github/workflows/ci.yml"; commit_all s14; touch "$R/red.names-ci-b.test.sh"
+  sel --base main --run; [[ "$RC" == 1 ]] && has 'WORKFLOW_CONSUMERS red: bash tests/names-ci-b.test.sh' \
+    && has 'WORKFLOW_CONSUMERS running: tests/names-ci-a.test.sh' && grep -qx 'names-ci-a.test.sh' "$R/ran.log"
+  row "S14 --run with one red suite -> exit 1 naming it, the others still ran" $?; fi
+if want S15a; then mk_repo s15a; suite_stub "$R" tests/glob2.test.sh 'for f in .github/workflows/*.yml; do :; done'
+  printf 'SUITE_COMMAND\ttests/glob2\tbash\ttests/glob2.test.sh\n' >> "$R/enum.scripts"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15a
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified tests/glob2.test.sh' && ! grep -q 'selected=' <<<"$OUT"
+  row "S15a a registered suite globbing the directory in neither row kind -> census-unclassified, exit 2" $?; fi
+if want S15b; then mk_repo s15b; printf 'kind\tsuite\twhy\n' > "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15b
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified tests/census.test.sh'
+  row "S15b the seeded census row deleted -> its suite is census-unclassified" $?; fi
+if want S15c; then mk_repo s15c; printf 'exclude\ttests/names-mhm.test.sh\t\n' >> "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15c
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason tests/names-mhm.test.sh'
+  row "S15c an exclude row with an empty reason -> census-bad-reason, exit 2" $?; fi
+if want S15d; then mk_repo s15d; printf 'exclude\ttests/names-mhm.test.sh\tseems fine: it is ok\n' >> "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15d
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason tests/names-mhm.test.sh'
+  row "S15d an exclude row whose category is outside the closed set -> census-bad-reason" $?; fi
+if want S15e; then mk_repo s15e; printf 'exclude\ttests/names-mhm.test.sh\tnamed-file: reads main-health-monitor.yml by name\n' >> "$R/scripts/workflow-consumer-census.tsv"
+  suite_stub "$R" tests/glob2.test.sh '# for f in .github/workflows/*.yml (a comment, not a read)'
+  printf 'SUITE_COMMAND\ttests/glob2\tbash\ttests/glob2.test.sh\n' >> "$R/enum.scripts"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15e
+  sel --census-check; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS census-check ok rows=2' <<<"$OUT"
+  row "S15e control: a valid exclude row and an idiom only in a comment -> census-check ok" $?; fi
+if want S15f; then mk_repo s15f; printf 'plugins/x\t1\tmeasured\ntests/census\t450001\tmeasured\n' > "$R/scripts/suite-durations.tsv"; commit_all s15f
+  sel --census-check; [[ "$RC" == 2 ]] && grep -q '^WORKFLOW_CONSUMERS census-over-budget total_ms=450001 limit_ms=450000' <<<"$OUT"
+  row "S15f census rows summing past 450000 ms of suite-durations -> census-over-budget, exit 2" $?; fi
+if want S15g; then mk_repo s15g
+  sel --census-check; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS census-budget total_ms=60000 limit_ms=450000 rows=1 unmeasured=1$' <<<"$OUT"
+  row "S15g an unmeasured census suite is charged 60000 ms" $?; fi
+if want S16; then mk_repo s16; echo 127 > "$R/enum.rc"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s16
+  sel --base main; [[ "$RC" == 2 ]] && grep -q '^WORKFLOW_CONSUMERS blocked reason=enumerate-failed group=scripts rc=127' <<<"$OUT"
+  row "S16 an enumerate probe exiting 127 -> exit 2 with a named reason, never selected=0" $?; fi
+if want S17; then mk_repo s17
+  sel --changed-from "$R/no-such-list.txt"; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS blocked reason=changed-list-unreadable' && ! grep -q 'selected=' <<<"$OUT"
+  row "S17 --changed-from unreadable -> blocked changed-list-unreadable, exit 2" $?; fi
+if want S18; then mk_repo s18; echo x >> "$R/.github/workflows/ci.yml"; echo '# edit' >> "$R/tests/names-ci-a.test.sh"; commit_all s18
+  sel --base main --run; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/names-ci-a.test.sh verdict=SKIP reason=branch-tier' \
+    && ! grep -qx 'names-ci-a.test.sh' "$R/ran.log"
+  row "S18 a suite the branch diff touches -> SKIP branch-tier, not run" $?; fi
+if want S19; then mk_repo s19; echo x >> "$R/.github/workflows/ci.yml"; commit_all s19
+  sel --base main; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/rows.test.sh verdict=SKIP reason=rows-split'
+  row "S19 a --rows-split candidate -> SKIP rows-split" $?; fi
+if want S20; then mk_repo s20; printf 'census\ttests/census.test.sh\tlive-tree: x\n' > "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s20
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS blocked reason=registry-missing'
+  row "S20 a registry with no header -> registry-missing" $?; fi
+if want S22; then mk_repo s22; echo x >> "$R/.github/workflows/ci.yml"; commit_all s22
+  printf '.github/workflows/main-health-monitor.yml\nscripts/x.sh\n' > "$R/changed.txt"
+  sel --changed-from "$R/changed.txt"; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS selected=2' \
+    && grep -q '^WORKFLOW_CONSUMERS suite=tests/names-mhm.test.sh ' <<<"$OUT" && ! grep -q 'names-ci-' <<<"$OUT"
+  row "S22 --changed-from is the only changed set read (the committed ci.yml edit is not re-diffed)" $?; fi
+if want P1; then mk_repo p1; echo 2 > "$R/enum.rc"; touch "$R/enum.hang"; echo x >> "$R/.github/workflows/ci.yml"; commit_all p1
+  s=$(date +%s); OUT="$(cd "$R" && WORKFLOW_CONSUMERS_PROBE_TIMEOUT=2 bash scripts/workflow-consumer-suites.sh --base main --run 2>&1)"; RC=$?; e=$(( $(date +%s) - s ))
+  [[ "$RC" == 124 && "$e" -lt 60 ]] && has 'WORKFLOW_CONSUMERS probe-timeout group=scripts bound=2s' && ! grep -q 'selected=\|running:' <<<"$OUT" && [[ ! -s "$R/ran.log" ]]
+  v=$?; sleep 1; surv=0
+  while read -r pid; do [[ -e "/proc/$pid/cmdline" ]] && grep -qa 'sleep' "/proc/$pid/cmdline" && { surv=1; kill "$pid" 2>/dev/null; }; done < "$R/enum.pids"
+  (( v == 0 && surv == 0 )); v=$?
+  row "P1 an enumerate probe past WORKFLOW_CONSUMERS_PROBE_TIMEOUT -> exit 124 with a probe-timeout line, nothing run, no probe survivor" $v; fi
+if want P2; then
+  grep -qxF 'PROBE_TIMEOUT="${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-90}"' "$SUT"; RC=$?; OUT=""
+  row "P2 the enumerate-probe bound defaults to 90 s (the lane's own probe bound)" $RC; fi
+if want N1; then mk_repo n1; echo x >> "$R/.github/workflows/deploy.yaml"; commit_all n1
+  sel --base main; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS suite=tests/deploy-yaml.test.sh workflow=deploy.yaml ' <<<"$OUT"
+  row "N1 must-pass: a .yaml workflow selects the suite naming it" $?; fi
+if want N2; then mk_repo n2; printf 'kind\tsuite\twhy\ncensus\ttests/census.test.sh\tlive-tree: WF_DIR  \t \n' > "$R/scripts/workflow-consumer-census.tsv"
+  echo x >> "$R/.github/workflows/other.yml"; commit_all n2
+  sel --base main; [[ "$RC" == 0 ]] && has "$SEL_CENSUS"
+  row "N2 must-pass: a census row with trailing whitespace still selects" $?; fi
+if want I1; then mk_repo i1
+  sel --print-idiom; [[ "$RC" == 0 && "$OUT" == 'WORKFLOWS_DIR|\.github/workflows/\*|\.github/workflows"' ]]
+  row "I1 --print-idiom prints the directory-read idiom S15 uses" $?; fi
+# Live rows: the shipped registry and runner of this checkout.
+if want L1; then OUT="$(cat "$REPO_ROOT/scripts/workflow-consumer-census.tsv" 2>&1)"; RC=0
+  [[ "$(head -n 1 <<<"$OUT")" == $'kind\tsuite\twhy' ]] && [[ "$(grep -c $'^census\t' <<<"$OUT")" -ge 1 ]] \
+    && grep -q $'^census\tplugins/soleur/test/pr-fanout-ledger.test.sh\tlive-tree: ' <<<"$OUT"
+  row "L1 the shipped registry has a header, >= 1 census row, and the seed census row pr-fanout-ledger.test.sh" $?; fi
+if want L2; then OUT="$(cd "$REPO_ROOT" && env -u SCRIPTS_SHARD -u TEST_GROUP timeout 300 bash "$SUT" --census-check 2>&1)"; RC=$?
+  [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS census-check ok rows=' <<<"$OUT" && grep -q '^WORKFLOW_CONSUMERS census-budget total_ms=' <<<"$OUT"
+  row "L2 live census check: every registered suite matching the idiom is classified, reasons valid, census cost within budget" $?; fi
+if want L3; then OUT="$(cd "$REPO_ROOT" && bash "$SUT" --base HEAD 2>&1)"; RC=$?
+  [[ "$RC" == 0 && "$OUT" == 'WORKFLOW_CONSUMERS selected=0' ]]
+  row "L3 discoverability: --base HEAD on this checkout -> selected=0" $?; fi
+
+# Mutation rows (driver run only): one literal changed in a copy of the selector; ONE row must go RED on it.
+if [[ -z "$ONLY" && -z "${WCS_SUT:-}" ]]; then
+  MUT="$WORK/mut"; mkdir -p "$MUT"
+  smrow() {  # <id> <row> <desc> <old> <new>
+    local id="$1" target="$2" desc="$3" m="$MUT/$1.sh" out rc=0
+    cp "$SUT" "$m" || { fail "$id: copy failed"; return; }
+    if ! python3 -I - "$m" "$4" "$5" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if old not in s: sys.exit(7)
+open(p, "w").write(s.replace(old, new, 1))
+PY
+    then fail "$id ($desc): the mutation did not land"; return; fi
+    out="$(WCS_SUT="$m" WCS_ONLY="$target" bash "${BASH_SOURCE[0]}" 2>&1)" || rc=$?
+    if grep -q "^\[FAIL\] $target " <<<"$out"; then pass "$id ($desc): RED on $target"
+    else fail "$id ($desc): survived on $target (rc=$rc)"; dump "$(grep -E '^\[(FAIL|pass)\]' <<<"$out" | head -4)"; fi
+  }
+  smrow M3 S8 "keep only the first suite naming a workflow" 'NAMED+=("$f")' 'NAMED+=("$f"); break'
+  smrow M7 S10 "skip the tracked-path check" 'if ! git ls-files --error-unmatch -- "$p"' 'if false && ! git ls-files --error-unmatch -- "$p"'
+  smrow M11 P1 "map a probe timeout to exit 2" 'exit 124' 'exit 2'
+  smrow M12 S17 "read an unreadable --changed-from as an empty list" 'blocked changed-list-unreadable' ': > "$CHANGED"'
+  smrow M13 S12 "dispatch census rows after the name-matched suites" 'ORDERED=(${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"} ${NAMED_SEL[@]+"${NAMED_SEL[@]}"})' 'ORDERED=(${NAMED_SEL[@]+"${NAMED_SEL[@]}"} ${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"})'
+  smrow M13b S12 "let the cap count census rows" 'name_cap=$cap' 'name_cap=$(( cap - ${#CENSUS_SEL[@]} ))'
+  smrow M14 S15a "drop the completeness check" 'say "census-unclassified $f"; unclassified=1' ':'
+  smrow M15 S15c "accept any exclude reason" 'say "census-bad-reason $p"; bad=1' ':'
+  smrow M16 S7 "treat zero SUITE_COMMAND records as an empty group" 'blocked "enumerate-failed group=$grp records=0"' ':'
+  smrow M17 S13 "run non-scripts candidates" '[[ "${CAND_GROUP[$f]}" != scripts ]]' 'false'
+  smrow M18 S18 "run suites the branch touched" '[[ -n "${TOUCHED[$f]:-}" ]]' 'false'
+  smrow M19 S15f "drop the census budget check" '(( total > CENSUS_BUDGET_MS ))' 'false'
+fi
+
+TOTAL=$((PASSES + FAILS))
+FLOOR=47  # 35 rows (S1-S14, S15a-g, S16-S20, S22, P1-P2, N1-N2, I1, L1-L3) + 12 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
+if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
+  printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
+fi
+echo ""
+echo "=== workflow-consumer-suites: $PASSES passed, $FAILS failed ==="
+(( FAILS == 0 ))

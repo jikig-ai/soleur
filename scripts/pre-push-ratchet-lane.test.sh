@@ -1411,6 +1411,7 @@ test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.te
 context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh|glob:.claude/hooks/lib/
 test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh|suite:scripts/test-affected-kb-consumers
 grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh|glob:.claude/hooks/
+workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12|probe:scripts/workflow-consumer-suites.sh
 EOF
 
 # Every shipped row must match an expected row verbatim (name|tier|argv); every
@@ -2701,6 +2702,225 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 28: the workflow-consumers conditional member (Guard 2, #13762 retro) ----------------
+printf '== arm 28: workflow-consumers conditional member\n'
+# Trigger rows (W1-W4) go through the stub-member seam. W5 runs the SHIPPED selector inside the merged scratch
+# (the branch edits A.yml while main edits B.yml: only A's consumer may run). K rows bound the member at 5 s and
+# prove nothing it started outlives the lane's kill; S21 proves the __BRANCH_ALL__ path survives a space.
+A28_TOKEN="wcs-kill-${TESTROOT##*/}"
+a28_line() { grep -qE "member=workflow-consumers tier=conditional verdict=$1 seconds=[0-9]+ ?$2" "$LANE_OUT"; }
+# a28_publish <message> — commit everything on main and publish it to the fixture origin.
+a28_publish() {
+  g "$F" add -A && g "$F" commit -qm "$1" && g "$F" push -q origin main && g "$F" fetch -q origin
+}
+# a28_plain <case> — new_fixture plus a published main carrying .github/workflows/old.yml, feat-x rebased onto it.
+a28_plain() {
+  new_fixture "$1"
+  assert_fixture_dir "$F"
+  g "$F" checkout -q main
+  mkdir -p "$F/.github/workflows" "$F/scripts"
+  printf 'name: old\n' > "$F/.github/workflows/old.yml"
+  a28_publish "main: old.yml"
+  g "$F" checkout -q feat-x && g "$F" rebase -q main
+  stub "$FD/wc.sh" 'exit 0'
+  stub "$FD/pass.sh" 'exit 0'
+  # a passing fast member, so a SKIPped conditional row does not leave the lane dispatch=nothing-ran
+  write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+workflow-consumers|conditional|bash $FD/wc.sh
+EOF
+}
+# a28_infra <case> <a-kind> [mutant] — the shipped selector, changed-paths helper, a stub runner and two suites on
+# main (tests/a names A.yml, tests/b names B.yml and exits 1). <a-kind>: mark (a touches $FD/ran.a), hang (a
+# records itself and a tokened child, then waits), setsid (as hang, the child escapes the group via setsid).
+# [mutant]: the selector returns 0 one second before its run loop (a self-imposed budget).
+a28_infra() {
+  local n="$1" kind="$2" mut="${3:-}" pre=""
+  new_fixture "$n"
+  assert_fixture_dir "$F"
+  g "$F" checkout -q main
+  mkdir -p "$F/scripts" "$F/plugins/soleur/scripts" "$F/.github/workflows" "$F/tests"
+  cp "$REPO_ROOT/scripts/workflow-consumer-suites.sh" "$F/scripts/workflow-consumer-suites.sh"
+  cp "$REPO_ROOT/plugins/soleur/scripts/changed-paths.sh" "$F/plugins/soleur/scripts/changed-paths.sh"
+  if [[ -n "$mut" ]]; then
+    python3 -I - "$F/scripts/workflow-consumer-suites.sh" <<'PY' || fail "arm 28 mutant selector: the edit did not land"
+import sys
+p = sys.argv[1]; s = open(p).read(); old = '(( run )) || exit 0\n'
+if old not in s: sys.exit(7)
+open(p, 'w').write(s.replace(old, old + 'sleep 1; exit 0\n', 1))
+PY
+  fi
+  printf 'kind\tsuite\twhy\n' > "$F/scripts/workflow-consumer-census.tsv"
+  printf 'name: A\n' > "$F/.github/workflows/A.yml"
+  printf 'name: B\n' > "$F/.github/workflows/B.yml"
+  cat > "$F/scripts/test-all.sh" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = --enumerate-commands ] || exit 64
+if [ "\$2" = scripts ] && [ -f "$FD/enum.hang" ] && mkdir "$FD/enum.hung" 2>/dev/null; then
+  echo "\$\$ $A28_TOKEN" >> "$FD/started.b"; exec bash -c 'sleep 300; :' "$A28_TOKEN"
+fi
+case "\$2" in
+  scripts) printf 'SUITE_COMMAND\ttests/a\tbash\ttests/a.test.sh\nSUITE_COMMAND\ttests/b\tbash\ttests/b.test.sh\n' ;;
+  *) printf 'SUITE_COMMAND\tdummy-%s\ttrue\n' "\$2" ;;
+esac
+EOF
+  case "$kind" in
+    mark) printf '#!/usr/bin/env bash\n# reads .github/workflows/A.yml\ntouch "%s/ran.a"\nexit 0\n' "$FD" > "$F/tests/a.test.sh" ;;
+    hang|setsid)
+      [[ "$kind" == setsid ]] && pre="setsid "
+      printf '#!/usr/bin/env bash\n# reads .github/workflows/A.yml\necho "$$ tests/a.test.sh" >> "%s/started.a"\n%sbash -c '"'"'sleep 300; :'"'"' "%s" &\necho "$! %s" >> "%s/started.a"\nwait\n' \
+        "$FD" "$pre" "$A28_TOKEN" "$A28_TOKEN" "$FD" > "$F/tests/a.test.sh" ;;
+  esac
+  printf '#!/usr/bin/env bash\n# reads .github/workflows/B.yml\nexit 1\n' > "$F/tests/b.test.sh"
+  a28_publish "main: selector fixture"
+  g "$F" checkout -q feat-x && g "$F" rebase -q main
+  printf 'step: a\n' >> "$F/.github/workflows/A.yml"
+  g "$F" add -A && g "$F" commit -qm "branch: edit A.yml"
+  write_members "$FD/members.txt" <<'EOF'
+workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12
+EOF
+}
+# a28_survivors <started-file> — polls up to 5 s; prints how many recorded `pid token` pairs are still a live
+# process whose /proc cmdline carries the token (PID-reuse safe; never a command-line pattern search).
+a28_survivors() {
+  local f="$1" i n pid tok
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    n=0
+    while read -r pid tok; do
+      [[ -r "/proc/$pid/cmdline" ]] && grep -qaF -- "$tok" "/proc/$pid/cmdline" && n=$((n + 1))
+    done < "$f"
+    (( n == 0 )) && break
+    sleep 0.5
+  done
+  printf '%s' "$n"
+}
+a28_reap() {
+  local pid tok
+  while read -r pid tok; do
+    [[ -r "/proc/$pid/cmdline" ]] && grep -qaF -- "$tok" "/proc/$pid/cmdline" && kill -9 "$pid" 2>/dev/null
+  done < "$1"
+  return 0
+}
+
+# W1 a branch-added workflow fires the member, naming the path
+a28_plain a28w1
+printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/x\.yml'; then
+  pass "arm 28 W1: a branch adding .github/workflows/x.yml fires workflow-consumers trigger=workflow-moved:<path>"
+else fail "arm 28 W1: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W2 a scripts-only diff SKIPs no-trigger
+a28_plain a28w2
+printf 'echo x\n' > "$F/scripts/helper.sh"; g "$F" add -A && g "$F" commit -qm "branch: scripts only"
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger'; then
+  pass "arm 28 W2: a scripts/-only diff SKIPs workflow-consumers reason=no-trigger"
+else fail "arm 28 W2: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W3 a workflow deleted on the branch fires
+a28_plain a28w3
+g "$F" rm -q .github/workflows/old.yml && g "$F" commit -qm "branch: delete old.yml"
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/old\.yml'; then
+  pass "arm 28 W3: a workflow deleted on the branch fires workflow-consumers"
+else fail "arm 28 W3: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W4 a workflow moved only on main does not fire (the documented blind spot: branch side only)
+a28_plain a28w4
+g "$F" checkout -q main
+printf 'name: m\n' > "$F/.github/workflows/m.yml"; a28_publish "main: m.yml"
+g "$F" checkout -q feat-x
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger'; then
+  pass "arm 28 W4: a workflow moved only on main does not fire workflow-consumers (branch side only)"
+else fail "arm 28 W4: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W5 branch edits A.yml, main edits B.yml: in the merged scratch only A's consumer runs (b exits 1)
+a28_infra a28w5 mark
+g "$F" checkout -q main
+printf 'step: b\n' >> "$F/.github/workflows/B.yml"; a28_publish "main: edit B.yml"
+g "$F" checkout -q feat-x
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 && -f "$FD/ran.a" ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/A\.yml'; then
+  pass "arm 28 W5: branch edits A.yml, main edits B.yml -> only A's consumer runs in the merged scratch"
+else fail "arm 28 W5: rc=$LANE_RC ran.a=$([[ -f "$FD/ran.a" ]] && echo yes || echo no); out: $(tail -10 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W5m mutation 9: the member diffs the merged scratch (--base __BASE__) instead of the branch list -> B's red
+# consumer is selected too, so the member must go RED (W5's expectation would fail on it)
+write_members "$FD/members.txt" <<'EOF'
+workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --base __BASE__ --run --cap 12
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && a28_line RED 'trigger=workflow-moved:'; then
+  pass "arm 28 W5m: fed the merged-HEAD diff, the member selects main's B consumer and goes RED (W5 is load-bearing)"
+else fail "arm 28 W5m: the merged-diff mutant did not go RED: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# K rows: the member killed at a 5 s bound leaves no survivor, and its line reads TIMEOUT
+for _k in a b; do
+  if [[ "$_k" == a ]]; then a28_infra a28ka hang; else a28_infra a28kb mark; : > "$FD/enum.hang"; fi
+  : > "$FD/started.$_k"
+  run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
+  _ns="$(grep -c . "$FD/started.$_k")"; _sv="$(a28_survivors "$FD/started.$_k")"
+  if (( _ns >= 1 && _sv == 0 )) && a28_line TIMEOUT 'trigger=workflow-moved:\.github/workflows/A\.yml load=' \
+     && has '(killed at its 5s timeout'; then
+    pass "arm 28 K-$_k: the member killed at its 5 s bound scores TIMEOUT and leaves no survivor ($_ns recorded)"
+  else fail "arm 28 K-$_k: started=$_ns survivors=$_sv rc=$LANE_RC (started=0 is vacuous: the bound expired before dispatch); out: $(tail -8 "$LANE_OUT")"; fi
+  ASSERTED=$((ASSERTED + 1))
+  a28_reap "$FD/started.$_k"
+done
+# K-control: a child that escapes the group via setsid IS seen as a survivor (the check can fail)
+a28_infra a28kc setsid
+: > "$FD/started.a"
+run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
+_sv="$(a28_survivors "$FD/started.a")"
+if (( _sv >= 1 )); then
+  pass "arm 28 K-control: a setsid escapee is reported as a survivor (the survivor check is not vacuous)"
+else fail "arm 28 K-control: no survivor seen for a setsid child: started=$(grep -c . "$FD/started.a"); out: $(tail -6 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+a28_reap "$FD/started.a"
+# K-mut mutation 10: a selector with a self-imposed budget returns 0 before running -> the member PASSes in about
+# a second, which K-a's TIMEOUT expectation rejects
+a28_infra a28km hang mutant
+: > "$FD/started.a"
+run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
+if a28_line PASS 'trigger=workflow-moved:' && ! a28_line TIMEOUT ''; then
+  pass "arm 28 K-mut: a selector that stops early PASSes (K-a's TIMEOUT expectation is load-bearing)"
+else fail "arm 28 K-mut: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+a28_reap "$FD/started.a"
+# S21 __BRANCH_ALL__ reaches the member as ONE argument under a scratch root containing a space
+a28_plain a28s21
+printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
+stub "$FD/argcheck.sh" '[ "$#" = 2 ] && [ "$1" = --changed-from ] && [ -f "$2" ] && grep -qx ".github/workflows/x.yml" "$2"'
+write_members "$FD/members.txt" <<EOF
+workflow-consumers|conditional|bash $FD/argcheck.sh --changed-from __BRANCH_ALL__
+EOF
+mkdir -p "$TESTROOT/scratch base"
+a28_s21() {  # <lane-script> <out>
+  local rc=0
+  ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratch base" bash "$1" ) > "$2" 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+_r="$(a28_s21 "$SUT" "$TESTROOT/a28s21.out")"
+if [[ "$_r" == 0 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=PASS ' "$TESTROOT/a28s21.out"; then
+  pass "arm 28 S21: __BRANCH_ALL__ expands printf %q-quoted (one argument, readable) under a scratch root with a space"
+else fail "arm 28 S21: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21.out")"; fi
+ASSERTED=$((ASSERTED + 1))
+mkdir -p "$FD/s21mut/lib"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/s21mut/lib/"
+python3 -I - "$SUT" "$FD/s21mut/lane.sh" <<'PY' || fail "arm 28 S21m: the mutation did not land"
+import sys
+s = open(sys.argv[1]).read(); old = '$(printf %q "$BRANCH_ALL")'
+if old not in s: sys.exit(7)
+open(sys.argv[2], 'w').write(s.replace(old, '$BRANCH_ALL', 1))
+PY
+_r="$(a28_s21 "$FD/s21mut/lane.sh" "$TESTROOT/a28s21m.out")"
+if [[ "$_r" == 1 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=RED ' "$TESTROOT/a28s21m.out"; then
+  pass "arm 28 S21m: the unquoted expansion splits the path and the member goes RED (the %q quoting is load-bearing)"
+else fail "arm 28 S21m: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21m.out")"; fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
@@ -2710,9 +2930,10 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
-# + 15 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U11). Recount when a row, loop or
-# the shipped member count changes.
-MIN_ASSERTED=205
+# + 15 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U11)
+# + 3 (the workflow-consumers member row, once per parity loop) + 12 (Arm 28, Guard 2: W1-W5, W5m, the 2-case K loop,
+# K-control, K-mut, S21, S21m). Recount when a row, loop or the shipped member count changes.
+MIN_ASSERTED=220
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

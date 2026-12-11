@@ -723,6 +723,7 @@ scripts/web-fresh-boot-zot-8651	7
 scripts/web-host-escrow-preflight	3
 scripts/web2-luks-live-6931	2
 scripts/web2-plugin-seed-8743	9
+scripts/workflow-consumer-suites	9
 scripts/workspaces-plaintext-hold-9348	2
 scripts/zot-fill-rate-probe	6
 scripts/zot-fill-rate-standing-wiring	2

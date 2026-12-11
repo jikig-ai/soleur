@@ -1138,6 +1138,17 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_DERIVE_CACHE_PATHS=(
 # called from, the scratch-root lib the lane sources, and ci.yml — the parity
 # arm reads CI's run: lines as a registration source. Self-inclusion per the
 # file-header rule.
+# #13762 retro: the workflow-consumer selector battery. Its live rows (L1-L3) read the census registry,
+# the runner's enumeration and the changed-path helper, none reached by argv or name-stem derivation.
+AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
+  "scripts/workflow-consumer-suites.sh"
+  "scripts/workflow-consumer-suites.test.sh"
+  "scripts/workflow-consumer-census.tsv"
+  "scripts/suite-durations.tsv"
+  "scripts/test-all.sh"
+  "plugins/soleur/scripts/changed-paths.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
@@ -1159,6 +1170,9 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/lint-rule-bodies.py"
   "scripts/test-affected-kb-consumers.test.sh"
   "scripts/test-affected-kb-consumers.baseline.txt"
+  "scripts/workflow-consumer-suites.sh"  # the workflow-consumers member (arm 28 runs it in the merged scratch)
+  "scripts/workflow-consumer-census.tsv"
+  "plugins/soleur/scripts/changed-paths.sh"
   "scripts/test-all.sh"
   "scripts/hooks/pre-push"
   "lefthook.yml"

@@ -43,6 +43,16 @@
 #     trigger scope is settled by CTO ruling (#13916 plan, review-panel rows);
 #     CI selects the guard suite by its own edge selection (a tracked-code path
 #     moved), not by this trigger, so the lane is a subset of what CI can catch.
+#   workflow-consumers (#13762 retro, Guard 2) — fires `workflow-moved:<path>` when
+#     a branch-side path (added, edited, deleted, either side of a rename) is under
+#     .github/workflows/; no merge base SKIPs reason=no-merge-base. It runs
+#     scripts/workflow-consumer-suites.sh over the branch list: every census row of
+#     scripts/workflow-consumer-census.tsv first (never capped), then up to 12 suites
+#     naming a changed workflow. It has no budget of its own; COND_TIMEOUT kills it
+#     and F3 scores that kill. Blind spots: a workflow moved only on main; consumers
+#     outside the `scripts` group (needs-deps SKIP); a suite reading a workflow
+#     through a composed path (neither the name match nor the idiom sees it); census
+#     rows moved to `exclude` for cost (CI runs them).
 #   Any OTHER conditional name is not silently skipped: it fires with
 #   `trigger=unknown-member-trigger:<name>` (fail toward coverage).
 # KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
@@ -132,7 +142,12 @@ LANE_BUDGET="${PREPUSH_LANE_BUDGET:-1800}"
 
 # --- Member table ---------------------------------------------------------------
 # Rows: name|tier|argv. tier ∈ fast|conditional. __BASE__ expands to the
-# branch/origin-main merge base at dispatch. Parity with the registrations these
+# branch/origin-main merge base at dispatch. __BRANCH_ALL__ expands, in the same
+# step, to the `printf %q`-quoted path of $BRANCH_ALL: the branch's own change
+# list (newline-delimited, computed BEFORE the in-scratch merge), because members
+# run in the merged scratch, where a HEAD diff would also carry main's changes.
+# A member whose argv names either placeholder SKIPs reason=no-merge-base when
+# there is no merge base. Parity with the registrations these
 # members come from is asserted by the suite — a member row whose argv is not the
 # argv CI/test-all runs is drift, and drift is what this lane exists to catch.
 # __LANE_MEMBERS_BEGIN__
@@ -153,6 +168,7 @@ LANE_MEMBERS=(
   "context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh"
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
   "grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh"
+  "workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12"
 )
 # __LANE_MEMBERS_END__
 
@@ -647,6 +663,20 @@ kb_trigger_member() {
   esac
 }
 
+# workflow_reason — the workflow-consumers member's trigger (#13762 retro). rc 0
+# prints `workflow-moved:<first branch path under .github/workflows/>`; rc 1 = no
+# trigger (stdout `no-merge-base` when there is no base). An unreadable branch list
+# fires `workflow-list-error` (fail toward coverage).
+workflow_reason() {
+  if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
+  local p
+  [[ -f "$BRANCH_ALL" && -r "$BRANCH_ALL" ]] || { printf 'workflow-list-error'; return 0; }
+  while IFS= read -r p; do
+    if [[ "$p" == .github/workflows/?* ]]; then printf 'workflow-moved:%s' "$p"; return 0; fi
+  done < "$BRANCH_ALL"
+  return 1
+}
+
 # conditional_reason <member-name> — rc 0 prints WHY the conditional member fires;
 # rc 1 = skip, and stdout, if any, is the skip reason (a fixed token such as
 # `no-merge-base`; empty prints `no-trigger`); rc 2 is an internal abort. The
@@ -659,6 +689,7 @@ kb_trigger_member() {
 conditional_reason() {
   case "${1:-}" in
     grep-q-pipe-guard) pipe_guard_reason; return $? ;;
+    workflow-consumers) workflow_reason; return $? ;;
     *)
       if ! kb_trigger_member "${1:-}"; then
         printf 'unknown-member-trigger:%s' "${1:-}"; return 0
@@ -812,7 +843,12 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     member_line "$name" "$tier" SKIP 0 "reason=no-merge-base"
     continue
   fi
+  if [[ "$argv" == *__BRANCH_ALL__* && -z "$BASE" ]]; then
+    member_line "$name" "$tier" SKIP 0 "reason=no-merge-base"
+    continue
+  fi
   argv="${argv//__BASE__/$BASE}"
+  argv="${argv//__BRANCH_ALL__/$(printf %q "$BRANCH_ALL")}"
   if [[ "$argv" == python3\ * ]] && (( HAVE_PY3 == 0 )); then
     member_line "$name" "$tier" SKIP 0 "reason=no-python3"
     continue

@@ -7504,6 +7504,9 @@ if want_scripts; then
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
+  # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers
+  # member). Explicit (no scripts/*.test.sh glob); seated just above the -live line, which must stay last.
+  run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

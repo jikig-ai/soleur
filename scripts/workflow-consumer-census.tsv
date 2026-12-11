@@ -1,0 +1,67 @@
+kind	suite	why
+exclude	.claude/hooks/cla-signed-author-gate.test.sh	fixture-only: .github/workflows mkdir'd only in synthesized $work git repo (l.114); hook reads its fixture cla.yml
+census	plugins/soleur/scripts/affected-tests.test.sh	live-tree: B7 runs SUT --explain in live REPO_ROOT (l.914); affected-tests.sh l.221 globs .github/workflows/*.yml
+exclude	plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	fixture-only: workflows dir only under synthesized fixture repo $D (l.569, l.675); no live-repo run
+exclude	plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	fixture-only: existence check on $FX/apps/web-platform/.github/workflows of a fixture (l.736)
+exclude	plugins/soleur/skills/constraint-scaffold/test/refresh-stage-a.test.sh	fixture-only: WF_DIR_REL (l.27) is only joined to synthesized $BASE/$fx copies (l.117, l.138)
+census	plugins/soleur/test/c4-count-parity.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows (l.35), grep -r over it (l.60, l.77, l.107)
+census	plugins/soleur/test/changed-path-readers.test.sh	live-tree: git -C $REPO_ROOT ls-files '.github/workflows/*.yml' fed to census_scan (l.2733)
+census	plugins/soleur/test/ci-shard-totality-skip.test.sh	live-tree: grep -rnE over "$REPO_ROOT/.github/workflows" (l.198)
+census	plugins/soleur/test/codeql-main-alert-gate.test.sh	live-tree: refs=("$ROOT"/.github/workflows/*.yml ...) grepped in s2 (l.922), on by default (want l.116)
+exclude	plugins/soleur/test/deploy-arm.test.sh	named-file: reads only RELEASE_WF=web-platform-release.yml (l.30); l.158 is a fixture seed dir
+exclude	plugins/soleur/test/lint-bot-synthetic-completeness.test.sh	fixture-only: every lint run is WORKFLOW_DIR="$WF" (l.100+), $WF under $TMPDIR_BASE (l.35)
+exclude	plugins/soleur/test/lint-bot-synthetic-statuses.test.sh	fixture-only: every lint run is WORKFLOW_DIR="$WF" (l.48+), $WF under $TMPDIR_BASE (l.28)
+census	plugins/soleur/test/merge-effect-class-parity.test.sh	live-tree: WFDIR=${MEC_WORKFLOWS_DIR:-$ROOT/.github/workflows} (l.21), no override registered; load(WFDIR)
+exclude	plugins/soleur/test/merge-queue-cla-workflow-wiring.test.sh	named-file: only WF_REL=merge-queue-cla-synthetics.yml (l.30) copied into $PRISTINE (l.351)
+census	plugins/soleur/test/pr-fanout-ledger.test.sh	live-tree: WF_DIR=${PR_FANOUT_WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows} (l.76), enumerate l.284
+exclude	plugins/soleur/test/regenerate-shard-manifest.test.sh	named-file: copies only ci.yml (l.1582); generator reads named ci.yml/infra-validation.yml
+census	plugins/soleur/test/required-checks-canonical-parity.test.sh	live-tree: collect_curl_scan_files $REPO_ROOT globs workflows/*.yml (l.701, l.704); find (l.870)
+census	plugins/soleur/test/required-checks-merge-group-coverage.test.sh	live-tree: cp -R live .github/workflows into $PRISTINE (l.75), run_engine "$PRISTINE" un-overridden (l.197)
+census	plugins/soleur/test/reusable-release-caller-permissions.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows (l.45), grep -rlE over it (l.222)
+exclude	plugins/soleur/test/schedule-task-design.test.sh	string-literal: '.github/workflows/*.yml' is assert_contains needle text (l.152)
+census	plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	live-tree: grep -rlE over "$REPO_ROOT/.github/workflows" (l.275)
+exclude	plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	named-file: WF=scheduled-terraform-drift.yml (l.43) copied alone into lintroot (l.202)
+exclude	plugins/soleur/test/web-host-escrow-diagnose-workflow.test.sh	named-file: WF=web-host-escrow-diagnose.yml (l.36); l.766 EMPTY_TREE is a fixture
+exclude	plugins/soleur/test/worktree-manager-bare-sync.test.sh	fixture-only: workflows dirs only in synthesized $SEED/$BARE repos (l.60, l.79)
+census	scripts/actions-event-policy.test.sh	live-tree: lint run with --workflows-dir "$REPO_ROOT/.github/workflows" (l.448)
+exclude	scripts/alarm-issue-filing-guard.test.sh	lane-member: LANE_MEMBERS row alarm-issue-filing-guard (pre-push-ratchet-lane.sh l.144); l.152 fixture
+exclude	scripts/cf-tunnel-liveness-gate-mutations.test.sh	cost: 154188 ms, CI runs it (summed suite-durations; reads the live tree: cp -a live .github (l.54), suite W7 greps all $GH_DIR/workflows; NOT a LANE_MEMBERS row)
+census	scripts/ci-parked-hold.test.sh	live-tree: cp "$ROOT"/.github/workflows/*.yml into $LINTREPO (l.604), lint-umbrella-aggregate run (l.608)
+exclude	scripts/followthroughs/registry-luks-live-8386.test.sh	fixture-only: workflows dir only under synthesized $root (l.174, l.203)
+census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo (l.88), sweep reads every .github/workflows/*.y*ml (l.62)
+census	scripts/image-cve-verdict.test.sh	live-tree: WF_DIR=$SCRIPT_DIR/../.github/workflows (l.25), wfcheck globs *.yml (l.922), run l.1179
+census	scripts/lib/inngest-probe-row.test.sh	live-tree: repo-wide sweep; git ls-files of live repo (l.249), discover/census grep every file incl workflows
+exclude	scripts/lint-betterstack-emitter-read.test.sh	fixture-only: guard only ever run on fixture $T (run_guard "$T" l.113+, mkdir l.322)
+exclude	scripts/lint-diagnosis-claims.test.sh	lane-member: LANE_MEMBERS row lint-diagnosis-claims (pre-push-ratchet-lane.sh l.142); $FIX fixture
+census	scripts/lint-gh-argv-arg.py	live-tree: collect() os.listdir(root/.github/workflows) (l.386); registered with no --root (default .)
+census	scripts/lint-gh-argv-arg.test.sh	live-tree: lint run with --root "$REPO_ROOT" (l.332); cp -r live .github (l.354)
+census	scripts/lint-gh-dedupe-shape.py	live-tree: collect() os.listdir(root/.github/workflows) (l.572); registered with no --root (default .)
+census	scripts/lint-gh-dedupe-shape.test.sh	live-tree: lint run with --root "$REPO_ROOT" (l.759); cp -r live .github (l.740)
+census	scripts/lint-integration-env-gates.sh	live-tree: WORKFLOW_DIR=$REPO_ROOT/.github/workflows (l.58), find -maxdepth 1 *.yml (l.146)
+exclude	scripts/lint-integration-env-gates.test.sh	fixture-only: every SUT run sets SOLEUR_LINT_GATES_ROOT="$d"/"$D" (l.102, l.164, l.495)
+exclude	scripts/lint-orphan-test-suites.sh	cost: 63995 ms, CI runs it (summed suite-durations; reads the live tree: "$WORKFLOW_DIR"/*.yml globs (l.360, l.377, l.398), WORKFLOW_DIR=$REPO_ROOT/.github/workflows)
+exclude	scripts/lint-orphan-test-suites.test.sh	cost: 738343 ms, CI runs it (summed suite-durations; reads the live tree: cp "$REPO_ROOT"/.github/workflows/*.yml into $PRISTINE (l.201))
+exclude	scripts/lint-shell-trace-credential-refusal.test.sh	cost: 112729 ms, CI runs it (summed suite-durations; reads the live tree: live `$LINT --census` (l.1496); Rule E reads ls-files .github/**/*.yml (lint l.2499))
+census	scripts/lint-umbrella-aggregate.sh	live-tree: glob.glob(".github/workflows/*.yml") + *.yaml from repo root (l.412)
+census	scripts/lint-workflow-errexit-capture.test.sh	live-tree: lint run with --root "$REPO_ROOT" (l.567); cp -r live .github (l.593)
+census	scripts/lint-workflow-install-sites.sh	live-tree: git ls-files (l.87) + case *.github/workflows/*.yml collects every workflow (l.103)
+exclude	scripts/lint-workflow-install-sites.test.sh	fixture-only: guard only run via cd "$repo" on sandboxes (l.69); $d fixture (l.49)
+census	scripts/lint-workflow-issue-write-scope.py	live-tree: default Path(".github/workflows") (l.123) globbed *.yml (l.130); registered no arg
+census	scripts/lint-workflow-local-action-checkout.py	live-tree: default Path(".github/workflows") (l.355); registered no arg (test-all.sh l.6861)
+census	scripts/lint-workflow-local-action-checkout.test.sh	live-tree: python3 "$SUT" "$ROOT/.github/workflows" (l.905), LIVE= (l.293)
+census	scripts/lint-workflow-run-body-syntax.py	live-tree: default [Path(".github/workflows")] rglob *.yml (l.47, l.50); registered no arg
+exclude	scripts/lint-workflow-step-env-refs.py	lane-member: LANE_MEMBERS row lint-workflow-step-env-refs (l.145); default glob .github/workflows/*.yml
+exclude	scripts/pre-push-ratchet-lane.test.sh	fixture-only: every lane run is in a synthesized repo (l.1607); A26 archives HEAD only to plant its own probe
+exclude	scripts/prod-version-drift-check.test.sh	named-file: WORKFLOW/RELEASE_WORKFLOW named (l.44-45); sandbox copies named files only (l.1596-1606)
+exclude	scripts/zot-fill-rate-standing-wiring.test.sh	named-file: WF_REL=scheduled-zot-restart-loop.yml (l.49); l.851/l.1040 are fixture mkdirs
+exclude	tests/scripts/test-bastion-host-replace-workflow.sh	cost: 215489 ms, CI runs it (summed suite-durations; reads the live tree: structural() globs repo/.github/workflows/*.y*ml (l.647) with live $REPO (l.1194))
+census	tests/scripts/test-cf-account-migration-scope.sh	live-tree: WFDIR=$REPO/.github/workflows (l.63), analyzer globs *.yml (l.211), run l.422
+exclude	tests/scripts/test-git-data-birth-readiness-gate.sh	cost: 147806 ms, CI runs it (summed suite-durations; reads the live tree: grep -rlE over "${ROOT}/.github/workflows" (l.2937))
+census	tests/scripts/test-infra-privileged-tier-census.sh	live-tree: GHDIR=${IPT_GITHUB_DIR:-$ROOT/.github} (l.87), os.walk workflows (l.363), live run l.3506
+census	tests/scripts/test-jump-holder-gate.sh	live-tree: WFDIR=${ROOT}/.github/workflows (l.58), sweep globs *.yml (l.688), run l.814/l.1684
+census	tests/scripts/test-lint-supabase-deprecated-endpoints.sh	live-tree: repo-wide sweep; run_guard on $REPO_ROOT (l.229); lint git greps '.' (lint l.169-172)
+census	tests/scripts/test-no-tofu-ssh.sh	live-tree: python globs "$ROOT/.github/workflows"/*.yml (l.297, l.313)
+exclude	tests/scripts/test-registry-d10-workflow-wiring.sh	named-file: WORKFLOW=apply-web-platform-infra.yml (l.35); l.828 fixture mkdir
+census	tests/scripts/test-trio-baseline-census.sh	live-tree: REPODIR defaults to live ROOT (l.156), ls-files scan, ROOTS has .github/workflows (l.234)
+census	tests/scripts/test-weakness-miner.sh	live-tree: _wm_guard "$REPO_ROOT/.github/workflows" (l.1299) -> os.listdir(WF_DIR) (l.417)
+exclude	scripts/workflow-consumer-suites.test.sh	fixture-only: every selector run is in a synthesized repo $R under $WORK; L2/L3 read only the registry and suite files
