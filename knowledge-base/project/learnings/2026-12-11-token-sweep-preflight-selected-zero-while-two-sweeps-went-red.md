@@ -92,6 +92,9 @@ has no red check to point at it.
     - Recovery: resumed from summaries and re-read the files each summary named.
     - Prevention: end-of-pipeline resume prompt with a fresh-session recommendation, per
       `wg-end-of-work-emit-resume-prompt`.
+13. **A compound command chained in an incidental `git stash list` and was blocked by the guardrails hook.**
+    - Recovery: re-ran the command without it.
+    - Prevention: the `hr-never-git-stash-in-worktrees` hook already enforces this. Inspect old code with `git show`.
 
 ## Tags
 
