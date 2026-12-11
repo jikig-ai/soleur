@@ -101,6 +101,7 @@ RUNNER
   suite_stub "$R" tests/deps.test.sh 'F=".github/workflows/ci.yml"'
   suite_stub "$R" tests/rows.test.sh 'F=".github/workflows/ci.yml"'
   suite_stub "$R" tests/deploy-yaml.test.sh 'F=".github/workflows/deploy.yaml"'
+  suite_stub "$R" tests/dummy.test.sh '# filler suite for the other groups; reads no workflow'
   {
     printf 'SUITE_COMMAND\ttests/census\tbash\ttests/census.test.sh\n'
     printf 'SUITE_COMMAND\ttests/names-ci-a\tbash\ttests/names-ci-a.test.sh\n'
@@ -113,7 +114,7 @@ RUNNER
     printf 'SUITE_COMMAND_DECLINED\ttests/declined\tsee the help text\n'
   } > "$R/enum.scripts"
   printf 'SUITE_COMMAND\ttests/deps\tbash\ttests/deps.test.sh\n' > "$R/enum.bun"
-  for grp in webplat infra scripts-heavy; do printf 'SUITE_COMMAND\tdummy-%s\ttrue\n' "$grp" > "$R/enum.$grp"; done
+  for grp in webplat infra scripts-heavy; do printf 'SUITE_COMMAND\tdummy-%s\tbash\ttests/dummy.test.sh\n' "$grp" > "$R/enum.$grp"; done
   printf 'kind\tsuite\twhy\ncensus\ttests/census.test.sh\tlive-tree: WF_DIR is the live workflows dir\n' > "$R/scripts/workflow-consumer-census.tsv"
   printf 'ran.log\nred.*\nenum.pids\n' > "$R/.gitignore"
   g "$R" add -A && g "$R" commit -qm base && g "$R" checkout -qb feat
@@ -257,6 +258,41 @@ if want S28; then mk_repo s28; assert_fixture_dir "$R"; mkdir -p "$R/tests/scrip
   sel --base main; [[ "$RC" == 0 ]] \
     && grep -q '^WORKFLOW_CONSUMERS suite=tests/scripts/test_lint_ci.py workflow=ci.yml run=python3 -m unittest tests.scripts.test_lint_ci$' <<<"$OUT"
   row "S28 a python3 -m unittest <module> suite resolves to its .py file and is selected by name (CQ-5)" $?; fi
+# FR1-F1: record resolution. S29 a directory registration stands for each tracked test file under it (an untracked
+# or non-test file under it is not one); S30 module spellings resolve; S31 anything still unresolved, or a module/path
+# token that would leave the tracked tree, fails closed with exit 2.
+if want S29; then mk_repo s29; assert_fixture_dir "$R"; mkdir -p "$R/tests/js"
+  printf 'const F = ".github/workflows/ci.yml";\n' > "$R/tests/js/a.test.ts"
+  printf 'const F = ".github/workflows/ci.yml";\n' > "$R/tests/js/helper.ts"
+  printf 'SUITE_COMMAND\ttests/js-dir\tbun\ttest\ttests/js/\n' >> "$R/enum.bun"; commit_on_main s29
+  echo x >> "$R/.github/workflows/ci.yml"; commit_all s29b
+  printf 'const F = ".github/workflows/ci.yml";\n' > "$R/tests/js/untracked.test.ts"
+  sel --base main; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/js/a.test.ts verdict=SKIP reason=needs-deps' \
+    && ! grep -q 'helper.ts\|untracked.test.ts' <<<"$OUT"
+  row "S29 a directory registration expands to its tracked test files: a.test.ts is selected (SKIP needs-deps), helper.ts and an untracked test file are not" $?; fi
+if want S30; then mk_repo s30; assert_fixture_dir "$R"; mkdir -p "$R/tests/scripts"
+  for n in a b c; do printf 'F = ".github/workflows/ci.yml"\n' > "$R/tests/scripts/test_$n.py"; done
+  {
+    printf 'SUITE_COMMAND\ttests/ut-a\tpython3\t-m\tunittest\t-v\ttests.scripts.test_a\n'
+    printf 'SUITE_COMMAND\ttests/ut-b\tpython3\t-m\tunittest\ttests.scripts.test_b.C.test_x\n'
+    printf 'SUITE_COMMAND\ttests/pt-c\tpython3\t-m\tpytest\ttests.scripts.test_c::t\n'
+  } >> "$R/enum.scripts"; commit_on_main s30
+  echo x >> "$R/.github/workflows/ci.yml"; commit_all s30b
+  sel --base main; [[ "$RC" == 0 ]] \
+    && grep -q '^WORKFLOW_CONSUMERS suite=tests/scripts/test_a.py workflow=ci.yml run=python3 -m unittest -v tests.scripts.test_a$' <<<"$OUT" \
+    && grep -q '^WORKFLOW_CONSUMERS suite=tests/scripts/test_b.py workflow=ci.yml run=python3 -m unittest tests.scripts.test_b.C.test_x$' <<<"$OUT" \
+    && grep -q '^WORKFLOW_CONSUMERS suite=tests/scripts/test_c.py workflow=ci.yml run=python3 -m pytest tests.scripts.test_c::t$' <<<"$OUT"
+  row "S30 module spellings resolve: -m unittest -v a.b.c, a.b.C.test_x (longest tracked prefix), -m pytest a.b::t" $?; fi
+if want S31; then v=0; k31=0
+  for bad in '-m\tunittest\t.tests.names-ci-a' '-m\tunittest\ttests..names-ci-a' '-m\tunittest\ttests/names-ci-a' \
+             '-m\tunittest\tdiscover\t-s\ttests' 'ABS'; do
+    mk_repo "s31-$((++k31))"; assert_fixture_dir "$R"
+    if [[ "$bad" == ABS ]]; then printf 'SUITE_COMMAND\ttests/bad\tbash\t%s/tests/names-ci-a.test.sh\n' "$R" >> "$R/enum.scripts"
+    else printf "SUITE_COMMAND\ttests/bad\tpython3\t$bad\n" >> "$R/enum.scripts"; fi
+    echo x >> "$R/.github/workflows/ci.yml"; commit_all "s31-$k31"
+    sel --base main; { [[ "$RC" == 2 ]] && grep -q '^WORKFLOW_CONSUMERS blocked reason=unresolved suite=tests/bad argv=' <<<"$OUT"; } || { v=1; break; }
+  done
+  (( v == 0 )); row "S31 an unresolved record (leading-dot, .., /-bearing module, discover -s, an absolute path) -> exit 2, blocked reason=unresolved" $?; fi
 if want S19; then mk_repo s19; assert_fixture_dir "$R"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s19
   sel --base main; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/rows.test.sh verdict=SKIP reason=rows-split'
   row "S19 a --rows-split candidate -> SKIP rows-split" $?; fi
@@ -288,7 +324,7 @@ if want S23; then mk_repo s23; assert_fixture_dir "$R"
     printf 'SUITE_COMMAND\ttests/ci-c\tbash\ttests/ci-c.test.sh\n'
     printf 'SUITE_COMMAND\ttests/both\tbash\ttests/both.test.sh\n'
   } > "$R/enum.scripts"
-  printf 'SUITE_COMMAND\tdummy-bun\ttrue\n' > "$R/enum.bun"
+  printf 'SUITE_COMMAND\tdummy-bun\tbash\ttests/dummy.test.sh\n' > "$R/enum.bun"
   commit_on_main s23-fixture; echo x >> "$R/.github/workflows/ci.yml"; echo x >> "$R/.github/workflows/main-health-monitor.yml"; commit_all s23
   g "$R" diff --name-only main...HEAD > "$WORK/s23.list"
   sel --base main --cap 2; s23_ok; v=$?; o1="$OUT"
@@ -429,11 +465,13 @@ PY
   smrow M29 S11 "match the bare basename, not the .github/workflows/ path" 'grep -qE -- "\.github/workflows/${esc}(' 'grep -qE -- "${esc}('
   smrow M30 S15d "accept any exclude category" 'exclude:cost:\ ?*) ok=1' 'exclude:*) ok=1'
   smrow M31 S22 "also re-diff main under --changed-from" 'blocked changed-list-unreadable; fi' "blocked changed-list-unreadable; fi; git -C \"\$TOP\" diff --name-only main...HEAD $_GT$_GT \"\$CHANGED\""
+  smrow M32 S31 "drop an unresolved record silently" 'blocked "unresolved suite=${rec[1]-} argv=$(printf '"'"'%q '"'"' "${rec[@]:2}")"' 'continue'
+  smrow M33 S31 "resolve any existing file, tracked or not" 'is_file() { [[ -n "${TRACKED[$1]:-}" && -f "$1" && ! -L "$1" ]]; }' 'is_file() { [[ -f "$1" ]]; }'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
 fi
 
 TOTAL=$((PASSES + FAILS))
-FLOOR=79  # 51 rows (S1-S14, S10b-c, S15a-l, S16-S20, S22-S28 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 28 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
+FLOOR=84  # 54 rows (S1-S14, S10b-c, S15a-l, S16-S20, S22-S31 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 30 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
 if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
 fi
