@@ -93,6 +93,8 @@ interface ReqOpts {
   auth?: boolean;
   /** Default true when there is a body: a matching `Content-Length`. */
   contentLength?: boolean;
+  /** G8 row 12k: header keys the map-form wire carries with no values (world.ts `RequestSpec.emptyHeaderNames`). */
+  emptyHeaderNames?: readonly string[];
 }
 
 function req(o: ReqOpts): RequestSpec {
@@ -114,6 +116,7 @@ function req(o: ReqOpts): RequestSpec {
     body,
     complete: o.complete ?? true,
     ...(o.secondBody ? { secondBody: o.secondBody } : {}),
+    ...(o.emptyHeaderNames ? { emptyHeaderNames: o.emptyHeaderNames } : {}),
   };
 }
 
@@ -444,6 +447,21 @@ const ROWS: ConformanceRow[] = [
   // [CTO R3] A tunnel to a non-inject CONNECT target whose Host and SNI name an inject host must reach the core and be denied.
   // A carrier that routes on the CONNECT target alone forwards it and never runs the core (iron-proxy's route.ts).
   row("12g", "a CONNECT to example.com:443 whose Host and SNI are api.github.com", ["connect", "sni", "connectRoutesBySni"], one(apiRead({ connectTarget: "example.com:443" })), [
+    deny("invalid-action", "host-mismatch", { bodyRead: 0 }),
+  ]),
+  // [G8, CTO 2026-12-10; Phase 1.5 Q5; CTO 2026-12-11 Fork E] iron-proxy never puts `Host` in its header map, so its adapter
+  // appends `["Host", request.host]` when the map has no `host` key in any case and `request.host` is non-empty. 12h is an
+  // adapter mapping (the core reference carrier keeps duplicateHeaders and refuses a Host-less request, the stricter
+  // baseline); 12i, 12j and 12k run through every harness.
+  {
+    ...row("12h", "no Host header: the adapter synthesizes it from request.host (G8)", [], one(apiRead({ hostHeader: null })), [ROW_1]),
+    adapterOnly: true,
+  },
+  row("12i", "a lower-case host header is kept as sent, never duplicated (G8)", [], one(apiRead({ hostHeader: null, headers: [["host", API]] })), [ROW_1]),
+  row("12j", "an empty request.host and no Host header: nothing synthesized (G8)", [], one(apiRead({ host: "", hostHeader: null, connectTarget: `${API}:443`, sni: API })), [
+    deny("invalid-action", "host-mismatch", { host: "", bodyRead: 0 }),
+  ]),
+  row("12k", "a host key with no values counts as present: nothing synthesized (G8)", [], one(apiRead({ hostHeader: null, emptyHeaderNames: ["Host"] })), [
     deny("invalid-action", "host-mismatch", { bodyRead: 0 }),
   ]),
 

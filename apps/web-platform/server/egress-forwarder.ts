@@ -34,6 +34,7 @@ import {
 } from "node:fs";
 import { connect as netConnect } from "node:net";
 import { join } from "node:path";
+import { GITHUB_INJECT_HOSTS } from "./credential-broker/inject-hosts";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 
@@ -73,7 +74,40 @@ interface RegistryEntry extends EgressForwarderHandle {
   /** The workspace the entitlement (and token) was minted for — the warm-path
    *  re-resolve must key on THIS, not the user's current active workspace. */
   workspaceId: string;
+  /** #11637 PR-3b2 (R19): spawned in chain mode (stdin `pipe`, the inject set in its env); only such a forwarder is armed. */
+  chain: boolean;
+  /** One arm line per forwarder, ever (CLO L19): set before the write, never cleared. */
+  armAttempted: boolean;
 }
+
+/** #11637 PR-3b2 (R19): `chain` spawns the forwarder in chain mode, for a session whose broker chain is attempted. */
+export interface SpawnEgressForwarderOptions {
+  chain?: boolean;
+}
+
+/** #11637 PR-3b2 (R18, R19, R21): the arm line's fields the chain supplies; `injectHosts` is added here from inject-hosts.ts. */
+export interface EgressForwarderArm {
+  /** Random, at least 128 bits, minted per chain; the forwarder sends it to `tunnel_listen` only (protocol.ts). */
+  routerCredential: string;
+  /** Random, at least 128 bits, minted per chain; the injector's `upstream_proxy` userinfo `upstream:<credential>`. */
+  upstreamCredential: string;
+  /** `127.0.0.1:<port>` of the injector's `tunnel_listen` (TCP loopback, Phase 1.5). */
+  tunnelPath: string;
+  /** The constant chain-dead text the latched route answers with (503, text/plain; at most 1 KiB, no CR). */
+  deadText: string;
+}
+
+/** How long `armEgressForwarder` waits for `egress-forwarder-armed`. */
+const ARM_TIMEOUT_MS = 5_000;
+
+/** The forwarder's chain-mode stderr events (`egress-forwarder-event <op>`), a closed set; logged with the session only. */
+const FORWARDER_EVENT_OPS: ReadonlySet<string> = new Set([
+  "arm-refused",
+  "inject-route-latched",
+  "sni-inject-host",
+  "sni-malformed",
+  "sni-incomplete",
+]);
 
 /** conversationId → live forwarder. One forwarder per conversation (a Query
  *  spans many turns; the entitlement is per-session, not per-dispatch).
@@ -282,9 +316,10 @@ export async function spawnEgressForwarder(
   conversationId: string,
   workspaceId: string,
   epochAtGrant?: number,
+  options: SpawnEgressForwarderOptions = {},
 ): Promise<EgressForwarderHandle> {
   try {
-    return await spawnEgressForwarderUnscrubbed(conversationId, workspaceId, epochAtGrant);
+    return await spawnEgressForwarderUnscrubbed(conversationId, workspaceId, epochAtGrant, options.chain === true);
   } catch (err) {
     // Every throw out of here reaches cc-dispatcher's reportSilentFallback; an fs error from the
     // token-dir writes/cleanups below carries the token file NAME (a live credential).
@@ -295,7 +330,8 @@ export async function spawnEgressForwarder(
 async function spawnEgressForwarderUnscrubbed(
   conversationId: string,
   workspaceId: string,
-  epochAtGrant?: number,
+  epochAtGrant: number | undefined,
+  chain: boolean,
 ): Promise<EgressForwarderHandle> {
   // A second spawn for the same conversation (supersede / stale-resume edge)
   // must not orphan the first child and its still-valid token file.
@@ -341,11 +377,14 @@ async function spawnEgressForwarderUnscrubbed(
     EGRESS_GW_HOST: gw.host,
     EGRESS_GW_PORT: String(gw.port),
   };
+  // #11637 PR-3b2 (R19, CTO fork A): chain mode adds the inject set (not a secret) and a stdin pipe for the one arm line.
+  // Without a chain the env and stdio are exactly as before.
+  if (chain) env.EGRESS_INJECT_HOSTS = GITHUB_INJECT_HOSTS.join(",");
   let proc: ChildProcess;
   try {
     proc = spawn(process.execPath, [forwarderPath()], {
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [chain ? "pipe" : "ignore", "pipe", "pipe"],
     });
   } catch (err) {
     // A spawn throw leaves the minted token file un-registered — delete it;
@@ -360,7 +399,12 @@ async function spawnEgressForwarderUnscrubbed(
     port: 0,
     pid: proc.pid ?? 0,
     workspaceId,
+    chain,
+    armAttempted: false,
   };
+  // An arm write to a forwarder that already exited fails in the write callback (armEgressForwarder rejects); the stream's
+  // own error event carries nothing more and must not crash the dispatcher.
+  proc.stdin?.on("error", () => {});
   egressForwarders.set(conversationId, entry);
   // No re-check here: nothing awaits between the post-probe check and this set, and a throw before the bind promise
   // below attaches the child's error listener would leave an async spawn error unhandled (fix round).
@@ -439,6 +483,12 @@ async function spawnEgressForwarderUnscrubbed(
         fail(new Error(`egress forwarder exited before bind (code ${code})`)),
       );
       proc.stderr!.on("data", (d: Buffer) => {
+        // #11637 PR-3b2 (CTO Q4): a chain-mode route event is one constant line with a closed-set op, logged with the
+        // session; never a host, an SNI or a credential (the forwarder writes none to stderr).
+        for (const m of d.toString("utf8").matchAll(/^egress-forwarder-event ([a-z-]+)$/gm)) {
+          if (!FORWARDER_EVENT_OPS.has(m[1])) continue;
+          log.info({ feature: "egress-forwarder", op: m[1], session: conversationId }, "egress-forwarder: chain route event");
+        }
         // Forwarder stderr is operational chatter (never the token) — log it
         // so a bind failure is diagnosable, at debug volume.
         log.debug(
@@ -478,6 +528,56 @@ async function spawnEgressForwarderUnscrubbed(
   revocation.revoked.delete(conversationId);
 
   return { port: entry.port, token, pid: entry.pid };
+}
+
+/**
+ * #11637 PR-3b2 (R19, CLO L19): write the one arm line to a chain-mode forwarder and wait for `egress-forwarder-armed`.
+ * The chain is live only after this resolves. `injectHosts` comes from inject-hosts.ts here, so the line can carry no
+ * other set (Guard 6; the forwarder also refuses a set unequal to the one in its env). One attempt per forwarder: a second
+ * call rejects without writing. Rejects on a refusal, an exit, a write failure or no acknowledgement within 5 s; no
+ * rejection message carries any part of the line. Called only from egress-chain.ts.
+ */
+export async function armEgressForwarder(conversationId: string, arm: EgressForwarderArm): Promise<void> {
+  const entry = egressForwarders.get(conversationId);
+  if (!entry || !entry.chain) throw new Error("egress forwarder: no chain-mode forwarder to arm");
+  if (entry.armAttempted) throw new Error("egress forwarder: the arm line was already sent");
+  entry.armAttempted = true;
+  const { proc } = entry;
+  const { stdout, stdin } = proc;
+  if (!stdout || !stdin || proc.exitCode !== null || proc.signalCode !== null) throw new Error("egress forwarder: exited before the arm line");
+  const line = `${JSON.stringify({
+    routerCredential: arm.routerCredential,
+    upstreamCredential: arm.upstreamCredential,
+    tunnelPath: arm.tunnelPath,
+    injectHosts: [...GITHUB_INJECT_HOSTS],
+    deadText: arm.deadText,
+  })}\n`;
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let buf = "";
+    const done = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stdout.off("data", onData);
+      proc.off("exit", onExit);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onData = (d: Buffer) => {
+      buf += d.toString("utf8");
+      if (/^egress-forwarder-armed$/m.test(buf)) done();
+      else if (/^egress-forwarder-arm-refused$/m.test(buf)) done(new Error("egress forwarder refused the arm line"));
+      else if (buf.length > 4096) buf = buf.slice(-64);
+    };
+    const onExit = () => done(new Error("egress forwarder exited before acknowledging the arm line"));
+    const timer = setTimeout(() => done(new Error("egress forwarder did not acknowledge the arm line")), ARM_TIMEOUT_MS);
+    stdout.on("data", onData);
+    proc.once("exit", onExit);
+    stdin.write(line, (err) => {
+      if (err) done(new Error("egress forwarder: the arm line write failed"));
+    });
+  });
 }
 
 /**

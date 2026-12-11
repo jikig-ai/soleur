@@ -6,7 +6,10 @@
  *      call, no credential stage, no `body()` (row 6). The router is the adapter's own `route.ts`; a missing CONNECT target routes to the injector (F105).
  *   2. `injector` -> a `TransformRequestRequest` built as iron-proxy's wire would carry it: the header map (one key per name as
  *      sent, every value in order), `request.host`, `request.url` (the request-target), `context.tunnel.target` (the CONNECT
- *      target; no tunnel when there is none), `context.sni` (`""` when none), the body bytes. It is encoded and decoded through
+ *      target; no tunnel when there is none), `context.sni` (`""` when none), the body bytes. A spec's `emptyHeaderNames` become
+ *      keys with no values (row 12k). The `Host` header stays in the map as the row sends it (iron-proxy itself never puts it
+ *      there, Phase 1.5 Q5; the adapter's G8 synthesis then fires only on the rows with no Host header), so no existing row's
+ *      verdict moves. It is encoded and decoded through
  *      the vendored `transform.proto` with the PR-3b2 server's proto-loader options, so the adapter sees what proto3 delivers.
  *      iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (F71), which is the only way its wire says "incomplete": a spec
  *      with `complete: false` is carried as a body cut at cap + 1, a longer body is cut there too.
@@ -96,9 +99,12 @@ function wireBytes(bytes: Uint8Array, complete: boolean): Uint8Array {
 }
 
 function encodeRequest(spec: RequestSpec, body: Uint8Array): TransformRequestRequest {
+  const headers = headerMap(spec.headers);
+  // G8 row 12k: a key the wire carries with no values (proto3 keeps an empty `HeaderValues`).
+  for (const name of spec.emptyHeaderNames ?? []) headers[name] ??= { values: [] };
   return {
     context: { sni: spec.sni ?? "", tunnel: spec.connectTarget === null ? null : { target: spec.connectTarget } },
-    request: { method: spec.method, url: spec.requestTarget, headers: headerMap(spec.headers), body, host: spec.host, remote_addr: "10.0.0.2:41000" },
+    request: { method: spec.method, url: spec.requestTarget, headers, body, host: spec.host, remote_addr: "10.0.0.2:41000" },
   };
 }
 

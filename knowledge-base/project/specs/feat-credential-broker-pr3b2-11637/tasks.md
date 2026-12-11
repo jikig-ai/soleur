@@ -66,15 +66,25 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 4: Forwarder inject route (R1, R18, R19, R21)
 
-- [ ] 4.1 Tests: `egress-forwarder-inject-route.test.ts` (stdin-`ignore` golden; unarmed 403; arm line once, second
+- [x] 4.1 Tests: `egress-forwarder-inject-route.test.ts` (stdin-`ignore` golden; unarmed 403; arm line once, second
   refused, acknowledgement; 400/405, 407; host normalisation; non-443 inject port 403; router-only credential to
   `tunnel_listen`; upstream-only credential always to the gateway; latch on any connect error; 503 text; non-GitHub after
   the latch; no credential in argv, env, a reply or a log); Phase 1.5 additions: `tunnel_listen` is a loopback
   `host:port`; the forwarder sends exactly the `Proxy-Authorization` value whose sha256 is the handshake verifier (a
   cross-phase contract test); R3 flip SNI check on armed non-inject CONNECTs (CTO Q4 rows: case, trailing dot, fullwidth,
   IP literal with SNI api.github.com, example.com with SNI github.com, server-first protocol, split ClientHello).
-- [ ] 4.2 Code: `infra/egress-forwarder.mjs` (arm line, route), `server/egress-forwarder.ts` (stdin `pipe` when a chain is
+- [x] 4.2 Code: `infra/egress-forwarder.mjs` (arm line, route), `server/egress-forwarder.ts` (stdin `pipe` when a chain is
   attempted, `armEgressForwarder`).
+- [x] 4.3 G8 (CTO G8, Q5, fork E): `translate.ts` appends `["Host", request.host]` only when the header map has no `host`
+  key in any case and `request.host` is non-empty; `duplicateHeaders: true` kept; `translate.test.ts` rows; conformance rows
+  12h (synthesized, adapter harness only), 12i (present-unchanged), 12j (empty host) and 12k (a `host` key with no values)
+  through both harnesses with every existing verdict column unchanged; the L-i re-screen scope names the synthesis. The CI
+  row (`Host: github.com` inside an api.github.com tunnel -> the injector's 400) is Phase 10's.
+
+  Done 2026-12-11: `test/egress-forwarder-inject-route.test.ts` (75 rows) and
+  `test/egress-adapters/iron-proxy/forwarder-connect-contract.test.ts` (the cross-phase contract through `admitsConnect`);
+  forks A-E ruled by the CTO (`decision-challenges.md`). The 5 s connect-timeout latch is implemented but has no unit row
+  (a loopback connect cannot be made to hang in a unit test); the refused-connect and after-dispose latch rows are unit-tested.
 
 ## Phase 5: Chain lifecycle
 

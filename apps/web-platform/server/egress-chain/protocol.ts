@@ -292,6 +292,16 @@ export const CHAIN_FILES = Object.freeze({
 // The router-credential verifier (CTO Q3, CLO L20): one function on both sides of the cross-phase contract.
 // ---------------------------------------------------------------------------------------------------------------------------
 
+/**
+ * The exact `Proxy-Authorization` header VALUE the forwarder sends to `tunnel_listen` for a router-only credential (CTO
+ * 2026-12-11 Phase 4 fork B): `Basic base64("router:" + credential)`. `infra/egress-forwarder.mjs` builds the same bytes
+ * (it is plain node and cannot import this); `test/egress-forwarder-inject-route.test.ts` pins the two together through the
+ * hook's own `admitsConnect`. The dispatcher's handshake carries `routerCredentialVerifier(routerProxyAuthorizationValue(c))`.
+ */
+export function routerProxyAuthorizationValue(routerCredential: string): string {
+  return `Basic ${Buffer.from(`router:${routerCredential}`, "utf8").toString("base64")}`;
+}
+
 /** sha256 hex of the exact `Proxy-Authorization` header VALUE the forwarder sends (scheme included, as sent). */
 export function routerCredentialVerifier(proxyAuthorizationValue: string): string {
   return createHash("sha256").update(proxyAuthorizationValue, "utf8").digest("hex");

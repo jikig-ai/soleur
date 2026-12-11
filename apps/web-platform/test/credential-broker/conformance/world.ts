@@ -117,6 +117,12 @@ export interface RequestSpec {
   complete: boolean;
   /** Row 46 (F98): what a second read of the body source would return. A correct core reads it once. */
   secondBody?: Uint8Array;
+  /**
+   * G8 row 12k: header names a map-form wire carries as a key with NO values (the injector adapter's header map). They add no
+   * `[name, value]` pair, so a list-form carrier (the core harness) sees nothing; an adapter that counts the key as present
+   * must not synthesize a value for it.
+   */
+  emptyHeaderNames?: readonly string[];
 }
 
 /** `throw-on-read`: the read answers an object that throws when the core reads it (an exception inside the core, row 31b). */

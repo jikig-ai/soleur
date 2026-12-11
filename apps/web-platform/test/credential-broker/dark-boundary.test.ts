@@ -56,6 +56,9 @@ const SANCTIONED: Record<string, string> = {
   // PR-3b2 (#11637, CTO R7): the egress chain's channel protocol, neither core nor adapter, takes TYPES only from the contract
   // seam (protocol.test.ts pins that the import is `import type`), so it adds no core module to any closure.
   "server/egress-chain/protocol.ts": "@/server/credential-broker/intercept-contract",
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 4 fork A, Guard 6): the forwarder's chain-mode inject set and its arm line read the
+  // one tuple; inject-hosts.ts is import-free, so this edge carries no core module.
+  "server/egress-forwarder.ts": "./credential-broker/inject-hosts",
 };
 
 /** The SANCTIONED key that covers `file`: its exact key, else the directory-prefix key it sits under. */
