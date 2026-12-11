@@ -296,8 +296,13 @@ they conflict.
 - **Fail-closed on data, fail-soft on availability.** The check can stop a session-end push; it never blocks a user
   path. Cost in the usual case: one `ls-remote` inside the existing replication slot, no fetch.
 - **No new autonomous surface.** No probe, timer, daemon or cron.
-- **No per-process state.** The record is cut (V8); markers are files on the persistent LUKS mount, so they survive a
-  redeploy (`infra/ci-deploy.sh` requires `WORKTREE_HOST_ROOT=/mnt/data/worktrees`) and are host-local by design.
+- **No per-process state.** The record is cut (V8); markers are files inside the worktree generation and are
+  host-local by design. They do NOT survive a redeploy as-is (CTO ruling D1, amending V5): each deploy mounts a fresh
+  generation (`infra/ci-deploy.sh`, under `WORKTREE_HOST_ROOT=/mnt/data/worktrees`) and reaps the old one, so a
+  redeploy discards unmarked trees and every `overlay-pending` card. A generation holding any `backup-pending` marker
+  is retained on disk, unreachable by the app, and paged as `generation_retained_backup_pending`. Deleting a retained
+  generation destroys the only copy and is `Operator-reserved:`. A follow-up (#TBD-D1-FOLLOWUP) adds a merge-pipeline
+  workflow that backs up the marked trees of a retained generation.
 - **Progress contract** (`soleur:ai-elements`). The card never clears or hides the working indicator (mid-stream test).
 - **Rolling deploy.** An old client drops the unknown frame at the zod boundary.
 - **Two dispatch paths.** Census allowlist is exactly `server/cc-dispatcher.ts` and `server/agent-runner.ts`; the
@@ -413,6 +418,9 @@ Any other consumer the union-widening sweep finds is added at work time (`cq-uni
   - **Their newer saved work silently overwritten when storage returns** (CPO C1): a session that started on a stale clone force-pushes over the store tip, which the host's gc then prunes. The unconditional pre-push check (Proposed Solution step 1, Guard 3) is the guard; `soleur:engineering:review:user-impact-reviewer` must name this path at review.
   - A notice in the wrong conversation, or one that never reaches a user whose socket closed at session end.
   - An agent that tells the user "your work is saved" while the card says the opposite.
+  - A missing card after a host move (scope-out, tracked with #13992). Markers are host-local, so when the worktree
+    lease moves to another web host the card is missing on resume, and the `backup-pending` marker (with the unsaved
+    tree) stays on the old host.
 - **If this leaks, the user's data is exposed via:**
   - The new Sentry event or log line, if it carried a raw user id, workspace id, repository path or git stderr. The design emits only a reason enum, a phase and `user_id_hash` (`hashUserIdForSentryTag`, a peppered HMAC), on the message path inside a forked isolation scope with breadcrumbs cleared.
   - A marker filename (a keyed hash of the user id) left behind after account erasure or member removal; both paths delete it (CLO L1).
@@ -425,7 +433,7 @@ Any other consumer the union-widening sweep finds is added at work time (`cq-uni
 ```yaml
 liveness_signal:
   what: "Sentry issue alert sentry_alert.git_data_unavailable on op in (git-data-unavailable, git-data-store-tip-rescued) (new); the existing host-side git_data_boot_fatal (stage luks_reopen) and Better Stack git_data_host_prd heartbeat stay as the host-originated signals"
-  cadence: "one event per marker write or rescue; the first event of an issue pages at once (event_frequency_count value 0), then at most every 180 minutes per issue"
+  cadence: "one event per classified unavailability (a marker that stays after the failure; the overlay marker written before each fetch is not paged) or rescue; the first event of an issue pages at once (event_frequency_count value 0), then at most every 180 minutes per issue"
   alert_target: "operator email (issue_owners -> ActiveMembers)"
   configured_in: "apps/web-platform/infra/sentry/issue-alerts.tf (applied on push to main by .github/workflows/apply-sentry-infra.yml; checked live by scripts/sentry-alert-live-fidelity.sh)"
 
@@ -435,19 +443,19 @@ error_reporting:
 
 failure_modes:
   - mode: "git-data volume locked or not mounted after a reboot or replace (store_offline)"
-    detection: "marker write on the app's own overlay or replication failure; classifier tags reason store_offline from a 'remote: git-data transport: ' or 'remote: git-data provision: ' line; host-side luks_reopen fatal also fires"
+    detection: "marker write on the app's own overlay or replication failure; classifier tags reason store_offline from a 'remote: git-data transport: ' or 'remote: git-data provision: ' line (layer 2 pino->Sentry, message path); host-side luks_reopen fatal also fires"
     alert_route: "sentry_alert.git_data_unavailable and sentry_alert.git_data_boot_fatal to operator email"
   - mode: "git-data host down or partitioned (host_unreachable)"
-    detection: "marker write; classifier tags host_unreachable from an anchored 'ssh: connect to host <git-data host>' line"
+    detection: "marker write; classifier tags host_unreachable from an anchored 'ssh: connect to host <git-data host>' line (layer 2 pino->Sentry, message path)"
     alert_route: "sentry_alert.git_data_unavailable to operator email; git_data_host_prd heartbeat lapses about 6 minutes later"
   - mode: "store frozen for cutover (store_frozen)"
-    detection: "marker write; classifier tags store_frozen"
+    detection: "marker write; classifier tags store_frozen (layer 2 pino->Sentry, message path)"
     alert_route: "sentry_alert.git_data_unavailable to operator email (accepted: pages the operator running the freeze)"
   - mode: "any other backup failure or shed (reason other)"
-    detection: "backup-pending marker write in replicateToGitData"
+    detection: "backup-pending marker write in replicateToGitData (layer 2 pino->Sentry, message path)"
     alert_route: "sentry_alert.git_data_unavailable to operator email"
   - mode: "recovery push would rewind or replace a newer store tip"
-    detection: "unconditional pre-push check; a non-ancestor store tip or moved tag creates a soleur-store-tip-<sha12> rescue head and emits op git-data-store-tip-rescued; a failed check throws GitDataPrePushCheckError and skips the main push"
+    detection: "unconditional pre-push check; a non-ancestor store tip or moved tag creates a soleur-store-tip-<sha12> rescue head and emits op git-data-store-tip-rescued; a failed check throws GitDataPrePushCheckError and skips the main push (layer 2 pino->Sentry, message path)"
     alert_route: "sentry_alert.git_data_unavailable to operator email; tester recovers the work in chat (V5)"
   - mode: "classifier drift: a script rewords or adds a reject"
     detection: "census test over git-data-transport-wrapper.sh and git-data-provision.sh fails in CI"
@@ -733,6 +741,15 @@ None. The change is true when it merges.
 
 - [ ] **The rule is live (CPO C3).** After `apply-sentry-infra.yml` runs on main, `scripts/sentry-alert-live-fidelity.sh`
   reports `git_data_unavailable` matching both ops with the email route.
+- [ ] **The rule delivers (forced event).** Live fidelity compares configuration only; it never fires an event or reads
+  `lastTriggered`. Run the runbook procedure "Proving delivery with a forced event" for this rule, agent-run, no SSH:
+  (1) send ONE synthetic event through the Sentry ingest with `feature=git-data-availability`,
+  `op=git-data-unavailable` and its own message (for example `SYNTHETIC delivery test for #13891, safe to resolve`),
+  the project DSN read from Doppler `soleur/prd` into a shell variable and never echoed; (2) read `lastTriggered` for
+  `git-data-unavailable` through the Sentry README's "Read the live route" call and confirm it advanced past step 1;
+  (3) record the named recipient who received the email (an unchanged mailbox with an advanced `lastTriggered` means
+  the route delivers to nobody: stop); (4) RESOLVE the synthetic issue (never archive it) and record the
+  `lastTriggered` time, the recipient and the issue link on #13891.
 - [ ] **B-3 in prd before B-2's prd window** (U1, S1): `/health` reports the merge commit's build before #13890's window
   opens.
 - [ ] **Planned-maintenance notice (CPO C5)** sent from the template before B-2's prd window: tracked on #13890.
