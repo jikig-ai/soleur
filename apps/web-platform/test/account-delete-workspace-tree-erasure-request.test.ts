@@ -664,7 +664,7 @@ describe("erasure-path warn lines carry the 8-hex workspace hash prefix, never t
 // ---------------------------------------------------------------------------------------------------
 // #13891 (CLO L1): the per-user git-data marker file names are pseudonymous personal data. Erasure removes the
 // user's markers in EVERY workspace on this host, the retained (members remain) branch included; a failed removal
-// never stops the erasure and is reported with only the 8-hex hash prefix.
+// never stops the erasure (removeUserGitDataMarkers never throws and reports it itself, with the 8-hex prefix only).
 // ---------------------------------------------------------------------------------------------------
 describe("deleteAccount -> the user's git-data markers are erased (CLO L1)", () => {
   beforeEach(() => {
@@ -690,29 +690,12 @@ describe("deleteAccount -> the user's git-data markers are erased (CLO L1)", () 
     expect(mockRemoveMarkers.mock.calls).toEqual([[UID]]);
   });
 
-  test("a failed removal does not stop the erasure and reports only the 8-hex prefix (no id, no path)", async () => {
+  // The report itself (message path, 8-hex prefix, count, no id or path) is made ONCE inside removeUserGitDataMarkers
+  // for both erasure callers: test/git-data-markers.test.ts pins it. Here: a failed removal never stops the erasure.
+  test("a failed removal does not stop the erasure", async () => {
     mockRemoveMarkers.mockReturnValue({ failed: 2 });
     const result = await deleteAccount(UID, "t@example.test");
     expect(result.success).toBe(true);
     expect(mockAuth.admin.deleteUser).toHaveBeenCalled();
-    const call = mockReport.mock.calls.find((c) => (c[1] as { op?: string }).op === "git-data-marker-erasure-incomplete");
-    expect(call).toBeDefined();
-    expect(call![0]).toBeNull();
-    const extra = (call![1] as { extra: Record<string, unknown> }).extra;
-    expect(extra.workspaceIdHashPrefix).toMatch(/^[0-9a-f]{8}$/);
-    expect(extra.failed).toBe(2);
-    expect(JSON.stringify(call)).not.toContain(UID);
-    expect(JSON.stringify(call)).not.toContain(".soleur-markers");
-  });
-
-  test("a throwing removal is contained the same way", async () => {
-    mockRemoveMarkers.mockImplementation(() => {
-      throw new Error(`EACCES /var/lib/soleur/worktrees/.soleur-markers/${UID}`);
-    });
-    const result = await deleteAccount(UID, "t@example.test");
-    expect(result.success).toBe(true);
-    const call = mockReport.mock.calls.find((c) => (c[1] as { op?: string }).op === "git-data-marker-erasure-incomplete");
-    expect(call).toBeDefined();
-    expect(JSON.stringify(call)).not.toContain(UID);
   });
 });

@@ -22,18 +22,18 @@ export const GIT_DATA_UNAVAILABLE_FEATURE = "git-data-availability";
 /** The rule's `op in` list, in this order (`sentry-git-data-unavailable-alert-op-contract.test.ts`). */
 export const GIT_DATA_PAGING_OPS = ["git-data-unavailable", "git-data-store-tip-rescued"] as const;
 
-export const GIT_DATA_UNAVAILABLE_REASONS = ["store_offline", "store_frozen", "host_unreachable"] as const;
+const GIT_DATA_UNAVAILABLE_REASONS = ["store_offline", "store_frozen", "host_unreachable"] as const;
 export type GitDataUnavailableReason = (typeof GIT_DATA_UNAVAILABLE_REASONS)[number];
 /** The paging `reason` tag: a classified reason, or `other` when the classifier returned null. */
-export type GitDataUnavailableTagReason = GitDataUnavailableReason | "other";
-export type GitDataAvailabilityPhase = "session_start" | "session_end";
+type GitDataUnavailableTagReason = GitDataUnavailableReason | "other";
+type GitDataAvailabilityPhase = "session_start" | "session_end";
 
 /**
  * A `reject "…"` message template: `*` stands for an interpolated shell value (`$MOUNT_ROOT`, `'$path'`, …). The
  * census normalizes every `$VAR` / `${…}` in the script to `*` and compares templates; at runtime `*` matches the
  * concrete value and the whole remainder of the line must match.
  */
-export interface RejectMapping {
+interface RejectMapping {
   readonly template: string;
   readonly reason: Exclude<GitDataUnavailableReason, "host_unreachable">;
 }

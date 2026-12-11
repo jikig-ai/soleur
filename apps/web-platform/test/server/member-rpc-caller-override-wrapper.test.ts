@@ -52,9 +52,6 @@ const { mockRemoveMarkers } = vi.hoisted(() => ({
 vi.mock("@/server/git-data-markers", () => ({
   removeUserGitDataMarkers: (...a: unknown[]) => mockRemoveMarkers(...a),
 }));
-vi.mock("@/server/workspace-tree-erasure-ledger", () => ({
-  idHashPrefix: () => "abcd1234",
-}));
 
 import {
   removeWorkspaceMember,
@@ -86,15 +83,11 @@ describe("removeWorkspaceMember wrapper", () => {
     expect(mockRemoveMarkers).not.toHaveBeenCalled();
   });
 
-  test("(#13891) a failed marker removal never fails the removal and reports the 8-hex prefix only", async () => {
+  // The report (8-hex prefix and count only) is made inside removeUserGitDataMarkers: test/git-data-markers.test.ts.
+  test("(#13891) a failed marker removal never fails the removal", async () => {
     mockRemoveMarkers.mockReturnValue({ failed: 1 });
     const result = await removeWorkspaceMember({ callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, inviteeUserId: TARGET_ID });
     expect(result).toEqual({ ok: true });
-    const call = mockReportSilentFallback.mock.calls.find((c) => (c[1] as { op?: string }).op === "git-data-marker-removal-incomplete");
-    expect(call).toBeDefined();
-    expect(call![0]).toBeNull();
-    expect((call![1] as { extra: unknown }).extra).toEqual({ memberIdHashPrefix: "abcd1234", failed: 1 });
-    expect(JSON.stringify(call)).not.toContain(TARGET_ID);
   });
 
   test("forwards p_caller_user_id to the remove_workspace_member RPC payload", async () => {

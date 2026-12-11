@@ -4,6 +4,15 @@
 // skipped by the orphan sweep, and is erased by the workspace reap. Real file I/O in a temp root.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+  process.env.SENTRY_USERID_PEPPER = "synthetic-pepper-13891-markers";
+});
+const report = vi.hoisted(() => vi.fn());
+vi.mock("../server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/observability")>()),
+  reportSilentFallback: report,
+}));
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +40,7 @@ beforeEach(() => {
   mkdirSync(join(sandbox, "wt"));
   vi.stubEnv("WORKSPACES_ROOT", join(sandbox, "ws"));
   vi.stubEnv("WORKTREE_ROOT", join(sandbox, "wt"));
+  report.mockClear();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -134,5 +144,42 @@ describe("erasure of the markers (CLO L1)", () => {
     writeFileSync(join(p, "x"), "");
     expect(removeUserGitDataMarkers(ALICE).failed).toBe(1);
     expect(readdirSync(join(gitDataMarkerRoot(), WS))).toHaveLength(1);
+  });
+
+  // One reporter for both erasure callers (account deletion, member removal): message path, the 8-hex prefix and the
+  // count only, never the id or the path (the path embeds the workspace id).
+  const removalReports = () => report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "git-data-marker-removal-incomplete");
+
+  it.each([
+    ["account erasure (every workspace)", undefined, "account"],
+    ["member removal (one workspace)", WS, "workspace"],
+  ] as const)("%s: a failed removal is reported once, prefix and count only", (_n, workspace, scope) => {
+    const p = gitDataMarkerPath("backup-pending", WS, ALICE);
+    mkdirSync(p, { recursive: true });
+    writeFileSync(join(p, "x"), "");
+    expect(removeUserGitDataMarkers(ALICE, workspace).failed).toBe(1);
+    const calls = removalReports();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0]).toBeNull();
+    expect((calls[0]![1] as { extra: unknown }).extra).toEqual({ scope, userIdHashPrefix: expect.stringMatching(/^[0-9a-f]{8}$/), failed: 1 });
+    expect(JSON.stringify(calls)).not.toContain(ALICE);
+    expect(JSON.stringify(calls)).not.toContain(".soleur-markers");
+    expect(JSON.stringify(calls)).not.toContain(WS);
+  });
+
+  it("a clean removal reports nothing", () => {
+    writeGitDataMarker("backup-pending", WS, ALICE);
+    expect(removeUserGitDataMarkers(ALICE)).toEqual({ failed: 0 });
+    expect(removalReports()).toEqual([]);
+  });
+
+  it("never throws: a bad root (with a workspace id too) or an unsafe user id is one counted, reported failure", () => {
+    vi.stubEnv("WORKTREE_ROOT", "relative/worktrees");
+    expect(() => removeUserGitDataMarkers(ALICE, WS)).not.toThrow();
+    expect(removeUserGitDataMarkers(ALICE, WS).failed).toBe(1);
+    vi.stubEnv("WORKTREE_ROOT", join(sandbox, "wt"));
+    writeGitDataMarker("backup-pending", WS, ALICE);
+    expect(removeUserGitDataMarkers("../escape").failed).toBe(1);
+    expect(removalReports().length).toBeGreaterThanOrEqual(2);
   });
 });
