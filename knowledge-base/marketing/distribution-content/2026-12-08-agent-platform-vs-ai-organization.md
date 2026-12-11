@@ -3,7 +3,7 @@ title: "AI Agent Platform vs. AI Organization: Which One Runs Your Company?"
 type: pillar
 publish_date: 2026-12-08
 channels: discord, x, bluesky, linkedin-company
-status: scheduled
+status: stale
 ---
 
 ## Discord
