@@ -760,6 +760,24 @@ decided before the flag can go on (#13871 stays open as a flag-on condition).
   loses public `git clone` from the sandbox, which works with the flag off (P2, #13871). The flag must not go on in dev or prd
   before PR-3c and #13946 item 5.
 
+**Review outcomes (2026-12-11, PR #13857 review):**
+- Closed vector (CTO R1, D1): with the flag on, a repository-lifecycle session whose Owner turned web access off, whose
+  web-access read blipped, or whose flag read fell back (or failed while the env mirror reads 1) is refused (`web-off`,
+  `flag-unreadable`) and never gets today's unscoped token. The one remaining exception (a failed read while the mirror
+  reads 0) is memo section 15 item 14 and a #13946 check.
+- Live at merge (flag 0): the system prompt of every Command Center session with no GitHub token changes. A session with no
+  connected repository is told that the workspace owner selects Set Up Project in the Project section of Workspace settings
+  and then the user starts a new conversation (was: Workspace settings → Connect repository). A session whose repository is
+  connected but has no token (for example the token mint failed), or whose repository read failed, is no longer told that
+  no repository is connected; it is told GitHub access is unavailable in this session. No other flag-0 prompt text changes.
+  (CPO P5)
+- Live at merge (flag 0): one extra Flagsmith read per repository-lifecycle cold dispatch, run in parallel with the existing
+  reads (CTO R3); the session env is byte-identical.
+- A broker chain's GitHub access ends at token expiry (about 1 hour per session); the agent is told by a notice, and the
+  live-session prompt says so (CPO P6).
+- Releases depend on the GHCR iron-proxy mirror: if it breaks, the release fetch fails closed and no image ships
+  (design-architecture P3; runbook credential-broker-alerts.md).
+
 requires_cpo_signoff: true
 
 ## Observability

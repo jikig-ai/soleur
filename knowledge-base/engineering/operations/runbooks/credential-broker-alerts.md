@@ -78,7 +78,7 @@ That covers no-approval, pending, cap, denied-recently, a consume rejection such
 | (a) | `internal` / `body-shape`, `pending-no-id`, `create-outcome`, `exception`, `stand-in`, `none`, `unknown` | A defect in the broker core or the carrier: a body in the wrong shape, a pending row with no id, a create outcome no create produces, an exception inside the core, or a credential stand-in the byte scan cannot vouch for. | Not an operator fault. Open an issue with the subreason, `request_id`, `source` and `class`. Many events from one release mean a regression: turn the flag off for the affected workspaces with `soleur:flag-set-role`. |
 | (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
 | (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
-| (c) | `flag-off` / `read-failed` | The Flagsmith read of the `credential-broker` flag threw. The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. `fell-back` (answered from the env mirror) is not paged. |
+| (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, read the session's chain lines in Better Stack for a channel stall. `fell-back` (answered from the env mirror) is not paged. |
 
 RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
 
@@ -122,7 +122,7 @@ Then compare the first timestamp with the latest web-platform deploy (`gh run li
 fingerprint `["egress-chain-dead", <stage>]`. `extra` holds `conversationId`, `last_ok_ms` (time since the last
 answered probe), `pid_alive`, `exit_code`, `signal`, `uptime_ms` and `rss_kb_last`. **Better Stack:** the warn line
 `SOLEUR_EGRESS_CHAIN_DEAD session=<conversationId> reason=<stage>`, and the chain's scrubbed child lines at warn or
-above (`egress chain child line`, keyed on `session`, `generation` and `stream`, with only `level`, the inject host or
+above (`egress chain child line`, keyed on `session`, `generation` and `stream`, with only `child_level`, the inject host or
 `other`, `status` and `method`; never a path or a body):
 
 ```bash
@@ -133,20 +133,22 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 **Meaning.** A chain that was live stopped. It fires only from the watchdog or an exit handler that finds the chain still
 live (F3): a disposal (web access off, flag off, session end, the token's expiry) never fires it. The chain is then
 disposed. Its process group is killed, its token revoked and its directory removed. The session loses broker GitHub
-access: the agent gets a 503 with the chain-dead text on its next GitHub request and a one-time notice. A new
+access: the agent gets a one-time notice, and while the session's forwarder still runs, a 503 with the chain-dead text on
+its next GitHub request (after `forwarder-exit` there is no forwarder to answer, so the request fails to connect). A new
 conversation gets a new chain.
 
 | Stage | What stopped | Read first |
 |---|---|---|
 | `probe-timeout` | The hook stopped answering: 3 probes missed, 5 s apart | `rss_kb_last` against the hook's 128 MiB heap cap; `pid_alive` |
 | `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory) |
-| `injector-exit` | The injector (the iron-proxy binary in the image) exited, exit code 0 included | the session's child lines just before the event |
+| `injector-exit` | The injector (the iron-proxy binary in the image) exited or failed to spawn, exit code 0 included | `exit_code`, `signal` (relayed by the hook; both null for a spawn failure), then the session's child lines just before the event |
 | `forwarder-exit` | The session's egress forwarder exited | `exit_code`, `signal` |
+| `route-latched` | The forwarder could not connect to the injector's tunnel listener and latched the inject route dead, though the injector may still be running | the forwarder's `inject-route-latched` warn line for the session in Better Stack; `pid_alive` |
 
 **Action.** One event is one session. Nothing needs a restart, because the next session spawns a new chain. The same
 stage across several conversations after a release is a regression in the image: compare the first event's time with
 the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
-dispose, a separate `token-revoke-failed` issue appears. The token still expires within its one hour.
+dispose, a separate `feature:github-app op:revoke-installation-token` issue appears. The token still expires within its one hour.
 
 ## Egress-chain Sentry issues with no alert rule
 
@@ -157,14 +159,20 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   GitHub egress, platform tools unaffected). `b1-refused`: expected while the B-1 seam refuses every chain, which it
   does until PR-3c. `mint-failed`: the scoped installation token could not be minted (GitHub App). `spawn-failed`: the
   chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line (warn level, so it reaches Better
-  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set). `scope-empty` is an info line only and does not reach Sentry or Better Stack. The rule for
+  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set); a `spawn-failed` refusal raised before any spawn carries the pre-spawn step in `extra.step` instead. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its read failed) and `flag-unreadable` (the flag read fell back, or failed while the `FLAG_CREDENTIAL_BROKER` mirror reads 1) are info lines only and do not reach Sentry or Better Stack: the session took the no-token posture by design (CTO review R1). The rule for
   `mint-failed` and `spawn-failed` lands with PR-3c (#13946).
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
-  `connect-refused`, `injector-spawn`, `injector-exit`, `server-bind`, `channel`). A fault notice from the hook. It
-  carries no message and no stack by design. Read the session's child lines in Better Stack around the event.
-- **`token-revoke-failed`.** The token could not be revoked at dispose or reap. It expires within one hour.
-- **`group-kill`, `dispose`, `dir-cleanup`, `reap-kill`, `reap-scan`, `reap-dirs`.** Cleanup steps that failed. Each
-  is best effort and the reaper retries on its next pass.
+  `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
+  It carries no message and no stack by design. Each chain reports a fault op at most once per 5 minutes; the rest are
+  counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
+  `chain-ended`). Read the session's child lines in Better Stack around the event. The hook's `injector-spawn` and
+  `injector-exit` faults are not `hook-fault` events: they end the chain as the `injector-exit` stage above.
+- **`revoke-installation-token`** (`feature:github-app`). The token could not be revoked at dispose or reap. It expires
+  within one hour. (`token-revoke-failed` under `feature:egress-chain` fires only for a revoke that throws, which the
+  production revoke never does.)
+- **`group-kill`, `dispose`, `dir-cleanup`, `reap-kill`, `reap-scan`, `reap-dirs`.** Cleanup steps that failed (`extra.code`
+  is the errno name). Each is best effort. The reaper runs once at process start, so an orphan it misses waits for the
+  next deploy or restart; its token still expires within one hour.
 
 **Token expiry is not a fault.** A chain's installation token lasts one hour. The chain is disposed quietly 60 s before
 expiry (cause `token-expiry`), and that sends the agent its own notice, with no Sentry event and no alert. The line
