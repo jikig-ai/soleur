@@ -615,7 +615,7 @@ fi
 _ac13_tmp="$(mktemp -d)"
 # The one owning trap in this file (lint-trap-tempfile-ownership): the block below also removes
 # the directory on its normal path, so this exists for a death between allocation and that rm.
-trap 'rm -rf "${_ac13_tmp:-}" "${F5_D:-}"' EXIT
+trap 'rm -rf "${_ac13_tmp:-}" "${F5_D:-}" "${PQ_D:-}"' EXIT
 mkdir -p "$_ac13_tmp/bin"
 printf '#!/usr/bin/env bash\necho invoked >> "%s/doppler-called"; exit 1\n' "$_ac13_tmp" > "$_ac13_tmp/bin/doppler"
 chmod +x "$_ac13_tmp/bin/doppler"
@@ -1444,11 +1444,347 @@ else
 fi
 rm -rf "$F5_D"
 
-# ADR-193 floor at the MEASURED green count (164 after the #12866 review AC8e rows and W-matrix; 138 after #12866 bastion rows; 124 after #9639 F5; 113 on 2026-09-11, #7946 review): a lower bound,
+# (#13770, Guard 2) cloudflared PostQuantumStrict drop-in authoring (STAGE=cloudflared_pq),
+# fail-closed STAGE=assert_baked checks, and JWT-scrubbed soleur-wait-ready timeout diagnostics.
+PQ_D="$(mktemp -d)"
+
+pq_gak_ln="$(awk '!/^[[:space:]]*#/ && /chmod 0755 \/usr\/local\/bin\/soleur-github-app-key-check/{print NR; exit}' "$BOOT")"
+pq_stage_ln="$(awk '!/^[[:space:]]*#/ && /^STAGE=cloudflared_pq/{print NR; exit}' "$BOOT")"
+pq_assert_ln="$(awk '!/^[[:space:]]*#/ && /^STAGE=assert_baked$/{print NR; exit}' "$BOOT")"
+pq_ok_ln="$(awk '!/^[[:space:]]*#/ && /\/run\/soleur-hostscripts\.ok/{ln=NR} END{print ln}' "$BOOT")"
+if [ -n "$pq_gak_ln" ] && [ -n "$pq_stage_ln" ] && [ -n "$pq_assert_ln" ] && [ -n "$pq_ok_ln" ] \
+   && [ "$pq_gak_ln" -lt "$pq_stage_ln" ] && [ "$pq_stage_ln" -lt "$pq_assert_ln" ] && [ "$pq_assert_ln" -lt "$pq_ok_ln" ]; then
+  ok "PQ-1: STAGE=cloudflared_pq sits after soleur-github-app-key-check and before STAGE=assert_baked < hostscripts.ok"
+else
+  no "PQ-1: STAGE=cloudflared_pq ordering invalid (gak=$pq_gak_ln pq=$pq_stage_ln assert=$pq_assert_ln ok=$pq_ok_ln)"
+fi
+
+# Extract STAGE=cloudflared_pq block (up to STAGE=assert_baked) and run in unprivileged /bin/sh sandbox.
+PQ_BIN="$PQ_D/bin"
+PQ_ETC="$PQ_D/etc/systemd/system/cloudflared.service.d"
+mkdir -p "$PQ_BIN" "$PQ_D/etc/systemd/system"
+cat > "$PQ_BIN/install" <<'INSTEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PQ_INSTALL_LOG"
+dir="" mode=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -d) shift ;;
+    -o|-g) shift 2 ;;
+    -m) mode="$2"; shift 2 ;;
+    *) dir="$1"; shift ;;
+  esac
+done
+[ -n "$dir" ] && mkdir -p "$dir"
+[ -n "$mode" ] && [ -n "$dir" ] && chmod "$mode" "$dir"
+INSTEOF
+cat > "$PQ_BIN/chown" <<'CHOWNEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PQ_CHOWN_LOG"
+exit 0
+CHOWNEOF
+chmod 0755 "$PQ_BIN/install" "$PQ_BIN/chown"
+
+PQ_STAGE_SH="$PQ_D/stage-pq.sh"
+awk '/^STAGE=cloudflared_pq/{on=1} /^STAGE=assert_baked$/{on=0} on{print}' "$BOOT" \
+  | sed "s|/etc/systemd/system/cloudflared.service.d|$PQ_ETC|g" > "$PQ_STAGE_SH"
+
+PQ_INSTALL_LOG="$PQ_D/install.log"
+PQ_CHOWN_LOG="$PQ_D/chown.log"
+: > "$PQ_INSTALL_LOG"
+: > "$PQ_CHOWN_LOG"
+pq_rc=0
+if [ -s "$PQ_STAGE_SH" ]; then
+  PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" || pq_rc=$?
+else
+  pq_rc=99
+fi
+PQ_CONF="$PQ_ETC/10-post-quantum.conf"
+PQ_EXPECTED="$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')"
+if [ "$pq_rc" -eq 0 ] && [ ! -L "$PQ_CONF" ] && [ -f "$PQ_CONF" ] \
+   && [ "$(stat -c %a "$PQ_CONF")" = "644" ] \
+   && [ "$(cat "$PQ_CONF")" = "$PQ_EXPECTED" ] \
+   && grep -qF -- '-d -o root -g root -m 0755' "$PQ_INSTALL_LOG" \
+   && grep -qF -- 'root:root' "$PQ_CHOWN_LOG"; then
+  ok "PQ-2: STAGE=cloudflared_pq atomically authors exact 0644 root:root 10-post-quantum.conf (TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60)"
+else
+  no "PQ-2: STAGE=cloudflared_pq sandbox authoring failed (rc=$pq_rc body=$(cat "$PQ_CONF" 2>/dev/null || echo ABSENT))"
+fi
+
+pq_leftovers="$(find "$PQ_ETC" -maxdepth 1 -name '.10-post-quantum.conf.*' 2>/dev/null | wc -l || echo 99)"
+if [ "$pq_rc" -eq 0 ] && [ "$pq_leftovers" -eq 0 ]; then
+  ok "PQ-2b: STAGE=cloudflared_pq leaves zero temp files after atomic rename"
+else
+  no "PQ-2b: leftover temp files in $PQ_ETC (rc=$pq_rc count=$pq_leftovers)"
+fi
+
+# Symlink-safety in STAGE=cloudflared_pq: pre-planted file symlink AND dir symlink must fail closed.
+mkdir -p "$PQ_ETC"
+PQ_SYM_TARGET="$PQ_D/sym-target.txt"
+printf 'UNTOUCHED\n' > "$PQ_SYM_TARGET"
+rm -f "$PQ_CONF"
+ln -s "$PQ_SYM_TARGET" "$PQ_CONF"
+pq_sym_rc=0
+if [ -s "$PQ_STAGE_SH" ]; then
+  PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" 2>/dev/null || pq_sym_rc=$?
+else
+  pq_sym_rc=0
+fi
+if [ "$pq_sym_rc" -ne 0 ] && grep -qxF 'UNTOUCHED' "$PQ_SYM_TARGET"; then
+  ok "PQ-3a: STAGE=cloudflared_pq fails closed on pre-planted file symlink without clobbering target"
+else
+  no "PQ-3a: STAGE=cloudflared_pq did not reject pre-planted file symlink (rc=$pq_sym_rc)"
+fi
+
+PQ_SYM_DIR_TARGET="$PQ_D/sym-dir-target"
+mkdir -p "$PQ_SYM_DIR_TARGET"
+rm -rf "$PQ_ETC"
+ln -s "$PQ_SYM_DIR_TARGET" "$PQ_ETC"
+pq_dir_sym_rc=0
+if [ -s "$PQ_STAGE_SH" ]; then
+  PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" 2>/dev/null || pq_dir_sym_rc=$?
+else
+  pq_dir_sym_rc=0
+fi
+if [ "$pq_dir_sym_rc" -ne 0 ] && [ ! -e "$PQ_SYM_DIR_TARGET/10-post-quantum.conf" ]; then
+  ok "PQ-3b: STAGE=cloudflared_pq fails closed on pre-planted directory symlink (cloudflared.service.d)"
+else
+  no "PQ-3b: STAGE=cloudflared_pq did not reject directory symlink (rc=$pq_dir_sym_rc)"
+fi
+rm -f "$PQ_ETC"
+PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" 2>/dev/null
+
+# Extract STAGE=assert_baked cloudflared-10-post-quantum.conf check block strictly INSIDE STAGE=assert_baked..hostscripts.ok
+PQ_ASSERT_SH="$PQ_D/assert-pq.sh"
+awk '/^STAGE=assert_baked$/{in_ab=1} /\/run\/soleur-hostscripts\.ok/{in_ab=0} in_ab && /^FAILED_FILE=cloudflared-10-post-quantum\.conf$/{on=1} on && /^$/{exit} on{print}' "$BOOT" \
+  | sed "s|/etc/systemd/system/cloudflared.service.d|$PQ_ETC|g" > "$PQ_ASSERT_SH"
+
+pq_run_assert() {
+  [ -s "$PQ_ASSERT_SH" ] || return 99
+  /bin/sh -eu "$PQ_ASSERT_SH" 2>/dev/null
+}
+
+if pq_run_assert; then
+  ok "PQ-4a: STAGE=assert_baked passes on valid 0644 drop-in"
+else
+  no "PQ-4a: STAGE=assert_baked failed on valid drop-in"
+fi
+
+# Mutant 1: missing file
+rm -f "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4b: STAGE=assert_baked rejects missing 10-post-quantum.conf"
+else
+  no "PQ-4b: STAGE=assert_baked accepted missing drop-in"
+fi
+
+# Mutant 2: symlink file
+printf '%s\n' "$PQ_EXPECTED" > "$PQ_SYM_TARGET"
+chmod 0644 "$PQ_SYM_TARGET"
+ln -s "$PQ_SYM_TARGET" "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4c: STAGE=assert_baked rejects symlink 10-post-quantum.conf"
+else
+  no "PQ-4c: STAGE=assert_baked accepted symlink drop-in"
+fi
+rm -f "$PQ_CONF"
+
+# Mutant 3: world-writable mode 0666
+printf '%s\n' "$PQ_EXPECTED" > "$PQ_CONF"
+chmod 0666 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4d: STAGE=assert_baked rejects mode 0666 drop-in"
+else
+  no "PQ-4d: STAGE=assert_baked accepted mode 0666 drop-in"
+fi
+
+# Mutant 4: missing [Service] header
+printf 'Environment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4e: STAGE=assert_baked rejects drop-in missing [Service] header"
+else
+  no "PQ-4e: STAGE=assert_baked accepted drop-in missing [Service]"
+fi
+
+# Mutant 5a: wrong value false
+printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=false\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4f: STAGE=assert_baked rejects TUNNEL_POST_QUANTUM=false"
+else
+  no "PQ-4f: STAGE=assert_baked accepted TUNNEL_POST_QUANTUM=false"
+fi
+
+# Mutant 5b: commented-out decoy
+printf '[Service]\n# Environment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4g: STAGE=assert_baked rejects commented # Environment=TUNNEL_POST_QUANTUM=true decoy"
+else
+  no "PQ-4g: STAGE=assert_baked accepted commented decoy"
+fi
+
+# Mutant 5c: wrong section order (Environment before [Service]) or trailing override
+printf 'Environment=TUNNEL_POST_QUANTUM=true\n[Service]\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4h: STAGE=assert_baked rejects out-of-order [Service] section"
+else
+  no "PQ-4h: STAGE=assert_baked accepted out-of-order [Service] section"
+fi
+
+# Mutant 5d: second drop-in 20-override.conf present alongside valid 10-post-quantum.conf
+printf '%s\n' "$PQ_EXPECTED" > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=false\n' > "$PQ_ETC/20-override.conf"
+if ! pq_run_assert; then
+  ok "PQ-4i: STAGE=assert_baked rejects stray 20-override.conf drop-in"
+else
+  no "PQ-4i: STAGE=assert_baked accepted stray 20-override.conf drop-in"
+fi
+rm -f "$PQ_ETC/20-override.conf"
+
+# Mutant 5e: directory symlink on cloudflared.service.d
+mv "$PQ_ETC" "$PQ_D/real-cfpq"
+ln -s "$PQ_D/real-cfpq" "$PQ_ETC"
+if ! pq_run_assert; then
+  ok "PQ-4j: STAGE=assert_baked rejects symlink cloudflared.service.d directory"
+else
+  no "PQ-4j: STAGE=assert_baked accepted symlink cloudflared.service.d directory"
+fi
+rm -f "$PQ_ETC"
+mv "$PQ_D/real-cfpq" "$PQ_ETC"
+
+# PQ-5: soleur-wait-ready service timeout captures redacted journalctl + systemctl show (unit state LAST so tail -c 180 preserves it) BEFORE fatal emit, using strict-argv fakes.
+PQ_WR="$PQ_D/soleur-wait-ready"
+awk '/^cat > \/usr\/local\/bin\/soleur-wait-ready/{on=1; next} /^WAITEOF$/{on=0} on{print}' "$BOOT" > "$PQ_WR"
+chmod 0755 "$PQ_WR"
+PQ_WR_BIN="$PQ_D/wr-bin"
+PQ_DETAIL_DIR="$PQ_D/detail"
+PQ_REFUSE_LOG="$PQ_D/refuse.log"
+mkdir -p "$PQ_WR_BIN" "$PQ_DETAIL_DIR"
+: > "$PQ_REFUSE_LOG"
+cat > "$PQ_WR_BIN/systemctl" <<'SYSEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PQ_SYS_LOG"
+if [ "$*" = "is-active --quiet cloudflared" ]; then
+  exit 3
+elif [ "$*" = "show -p ActiveState,SubState,Result,ExecMainStatus cloudflared" ]; then
+  printf 'ActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=1\n'
+  exit 0
+else
+  printf 'REFUSED systemctl: %s\n' "$*" >> "$PQ_REFUSE_LOG"
+  exit 64
+fi
+SYSEOF
+cat > "$PQ_WR_BIN/journalctl" <<'JRNEOF'
+#!/bin/sh
+if [ "$*" != "-u cloudflared -n 5 --no-pager -o cat" ]; then
+  printf 'REFUSED journalctl: %s\n' "$*" >> "$PQ_REFUSE_LOG"
+  exit 64
+fi
+printf 'Starting cloudflared --token="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhIjoiYiJ9.eq_sig_123"\n'
+printf 'ENV TUNNEL_TOKEN="tok_raw_secret_value_999" {"a":"acct","t":"tid","s":"c2VjcmV0K2Jhc2U2NC9wYWQ="}\n'
+printf 'BareJWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.bare+sig/val=\n'
+printf 'ERR Failed to establish QUIC PQ handshake with edge (padded diagnostic line 1234567890123456789012345678901234567890)\n'
+exit 0
+JRNEOF
+cat > "$PQ_WR_BIN/sleep" <<'SLPEOF'
+#!/bin/sh
+exit 0
+SLPEOF
+cat > "$PQ_WR_BIN/soleur-boot-emit" <<'EMITEOF'
+#!/bin/sh
+printf '%s\n' "$*" > "$PQ_EMIT_ARGS"
+if [ -s "$SOLEUR_STAGE_DETAIL_DIR/$1" ]; then
+  printf 'PRESENT\n' > "$PQ_EMIT_PRE_DETAIL"
+else
+  printf 'MISSING\n' > "$PQ_EMIT_PRE_DETAIL"
+fi
+exit 0
+EMITEOF
+chmod 0755 "$PQ_WR_BIN/systemctl" "$PQ_WR_BIN/journalctl" "$PQ_WR_BIN/sleep" "$PQ_WR_BIN/soleur-boot-emit"
+
+PQ_SYS_LOG="$PQ_D/sys.log"
+PQ_EMIT_ARGS="$PQ_D/emit.args"
+PQ_EMIT_PRE_DETAIL="$PQ_D/emit.pre_detail"
+: > "$PQ_SYS_LOG"
+: > "$PQ_EMIT_ARGS"
+: > "$PQ_EMIT_PRE_DETAIL"
+wr_rc=0
+PATH="$PQ_WR_BIN:$PATH" SOLEUR_STAGE_DETAIL_DIR="$PQ_DETAIL_DIR" PQ_SYS_LOG="$PQ_SYS_LOG" \
+  PQ_EMIT_ARGS="$PQ_EMIT_ARGS" PQ_EMIT_PRE_DETAIL="$PQ_EMIT_PRE_DETAIL" PQ_REFUSE_LOG="$PQ_REFUSE_LOG" \
+  /bin/sh "$PQ_WR" service cloudflared cloudflared_ready || wr_rc=$?
+PQ_DET_FILE="$PQ_DETAIL_DIR/cloudflared_ready"
+PQ_TAIL180="$(tail -c 180 "$PQ_DET_FILE" 2>/dev/null || true)"
+if [ "$wr_rc" -eq 1 ] && [ ! -s "$PQ_REFUSE_LOG" ] \
+   && grep -qxF 'cloudflared_ready fatal' "$PQ_EMIT_ARGS" \
+   && grep -qxF 'PRESENT' "$PQ_EMIT_PRE_DETAIL" \
+   && grep -qF 'ActiveState=activating' <<<"$PQ_TAIL180" \
+   && grep -qF 'ExecMainStatus=1' <<<"$PQ_TAIL180" \
+   && grep -qF 'QUIC PQ handshake' "$PQ_DET_FILE"; then
+  ok "PQ-5a: soleur-wait-ready writes detail BEFORE fatal emit with strict argv and unit state surviving tail -c 180"
+else
+  no "PQ-5a: soleur-wait-ready detail/ordering failed (rc=$wr_rc refuse=$(cat "$PQ_REFUSE_LOG") pre=$(cat "$PQ_EMIT_PRE_DETAIL") tail180=$PQ_TAIL180)"
+fi
+
+if [ -s "$PQ_DET_FILE" ] \
+   && [ "$(stat -c %a "$PQ_DETAIL_DIR")" = "700" ] \
+   && [ "$(stat -c %a "$PQ_DET_FILE")" = "600" ] \
+   && ! grep -qF 'eyJhbGci' "$PQ_DET_FILE" \
+   && ! grep -qF 'eq_sig_123' "$PQ_DET_FILE" \
+   && ! grep -qF 'tok_raw_secret_value_999' "$PQ_DET_FILE" \
+   && ! grep -qF 'c2VjcmV0K2Jhc2U2NC9wYWQ=' "$PQ_DET_FILE" \
+   && ! grep -qF 'bare+sig/val=' "$PQ_DET_FILE" \
+   && grep -qF -- '--token REDACTED' "$PQ_DET_FILE" \
+   && grep -qF 'TUNNEL_TOKEN=REDACTED' "$PQ_DET_FILE" \
+   && grep -qF '"s":"REDACTED"' "$PQ_DET_FILE" \
+   && grep -qF 'REDACTED_JWT' "$PQ_DET_FILE"; then
+  ok "PQ-5b: soleur-wait-ready writes 0700/0600 detail and scrubs quoted --token=, TUNNEL_TOKEN=, JSON secret s, and bare Base64 JWTs"
+else
+  no "PQ-5b: soleur-wait-ready perms or redaction failed (dmode=$(stat -c %a "$PQ_DETAIL_DIR" 2>/dev/null) fmode=$(stat -c %a "$PQ_DET_FILE" 2>/dev/null) det=$(cat "$PQ_DET_FILE" 2>/dev/null || echo ABSENT))"
+fi
+
+# PQ-5c: Directly exercise extracted soleur-boot-emit central BRE redactor on quoted --token, TUNNEL_TOKEN, JSON "s", and Base64 JWTs
+PQ_BE="$PQ_D/soleur-boot-emit"
+awk '/^cat > \/usr\/local\/bin\/soleur-boot-emit/{on=1; next} /^EMITEOF$/{on=0} on{print}' "$BOOT" \
+  | sed -e 's|@@SOLEUR_SENTRY_DSN@@|https://pub@o1.ingest.de.sentry.io/1|' -e 's|@@SOLEUR_HOST_NAME@@|soleur-web-3|' > "$PQ_BE"
+chmod 0755 "$PQ_BE"
+PQ_BE_BIN="$PQ_D/be-bin"
+PQ_BE_DET="$PQ_D/be-detail"
+PQ_BE_BODY="$PQ_D/be-body.json"
+mkdir -p "$PQ_BE_BIN" "$PQ_BE_DET"
+cat > "$PQ_BE_BIN/curl" <<'CURLEOF'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-d" ]; then printf '%s' "$2" > "$PQ_BE_BODY"; shift 2; else shift; fi
+done
+exit 0
+CURLEOF
+chmod 0755 "$PQ_BE_BIN/curl"
+printf 'run --token="tok_quoted_1" TUNNEL_TOKEN="tt_quoted_2" {"s":"c2VjcmV0K2Jhc2U2NC8="} eyJhbGciOiJIUzI1NiJ9.eyJhIjoiYiJ9.sig+val/pad=\n' > "$PQ_BE_DET/cloudflared_ready"
+PATH="$PQ_BE_BIN:$PATH" SOLEUR_STAGE_DETAIL_DIR="$PQ_BE_DET" PQ_BE_BODY="$PQ_BE_BODY" /bin/sh "$PQ_BE" cloudflared_ready fatal
+if [ -s "$PQ_BE_BODY" ] \
+   && ! grep -qF 'tok_quoted_1' "$PQ_BE_BODY" \
+   && ! grep -qF 'tt_quoted_2' "$PQ_BE_BODY" \
+   && ! grep -qF 'c2VjcmV0K2Jhc2U2NC8=' "$PQ_BE_BODY" \
+   && ! grep -qF 'sig+val/pad=' "$PQ_BE_BODY" \
+   && grep -qF -- '--token REDACTED' "$PQ_BE_BODY" \
+   && grep -qF 'TUNNEL_TOKEN=REDACTED' "$PQ_BE_BODY" \
+   && grep -qF 'REDACTED_JWT' "$PQ_BE_BODY"; then
+  ok "PQ-5c: extracted soleur-boot-emit central BRE redactor scrubs quoted --token, TUNNEL_TOKEN, JSON secret s, and Base64 JWTs"
+else
+  no "PQ-5c: soleur-boot-emit central BRE redactor leaked or failed (body=$(cat "$PQ_BE_BODY" 2>/dev/null || echo ABSENT))"
+fi
+
+rm -rf "$PQ_D"
+
+# ADR-193 floor at the MEASURED green count (187 after #13770 PQ Guard 2 hardened rows; 164 after the #12866 review AC8e rows and W-matrix; 138 after #12866 bastion rows; 124 after #9639 F5; 113 on 2026-09-11, #7946 review): a lower bound,
 # so adding rows never trips it, and a gutted suite (a deleted block, an extraction that
 # matched nothing and skipped every row inside its `if`) cannot report 0 failed over nothing.
 # Reported with printf + exit 1 DIRECTLY, never through ok()/no() -- the floor polices those.
-MIN_ASSERTIONS=164
+MIN_ASSERTIONS=187
 if (( pass + fail < MIN_ASSERTIONS )); then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
   exit 1

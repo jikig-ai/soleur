@@ -693,7 +693,7 @@
   },
   {
    "connection": "dedicated inngest host -> web-platform app sdk_url poll (https://app.soleur.ai/api/inngest; leg 2 of the app<->scheduler channel, split from the single pre-flip row)",
-   "enforced_at": "apps/web-platform/infra/inngest-host.tf (sdk_url = https://app.soleur.ai/api/inngest, declared; exception closed under #12742); apps/web-platform/infra/cloud-init-inngest.yml (the single SDK_URL=${sdk_url} pass-through) and apps/web-platform/infra/inngest-bootstrap.sh (the inngest-server unit's single --sdk-url @@SDK_URL@@, and the emitter of the probe's sdk_sync / sdk_app_url fields), each pinned by the SDK POLL ROW guard in apps/web-platform/test/seo-config-rules.test.ts; apps/web-platform/app/api/inngest/route.ts (the polled serve endpoint); apps/web-platform/infra/inngest-archive-stale-apps.sh (the gated archive of the private app rows); scripts/inngest-host-state.sh (the operator-side probe_schema=10 sdk_sync / sdk_app_url read)",
+   "enforced_at": "apps/web-platform/infra/inngest-host.tf (sdk_url = https://app.soleur.ai/api/inngest, declared; exception closed under #12742); apps/web-platform/infra/cloudflare-settings.tf (min_tls_version = \"1.2\", tls_1_3 = \"on\", zero_rtt = \"off\"); apps/web-platform/infra/cloud-init-inngest.yml (the single SDK_URL=${sdk_url} pass-through) and apps/web-platform/infra/inngest-bootstrap.sh (the inngest-server unit's single --sdk-url @@SDK_URL@@, and the emitter of the probe's sdk_sync / sdk_app_url fields), each pinned by the SDK POLL ROW guard in apps/web-platform/test/seo-config-rules.test.ts; apps/web-platform/app/api/inngest/route.ts (the polled serve endpoint); apps/web-platform/infra/inngest-archive-stale-apps.sh (the gated archive of the private app rows); scripts/inngest-host-state.sh (the operator-side probe_schema=10 sdk_sync / sdk_app_url read)",
    "in_transit": {
     "tls": "https://app.soleur.ai/api/inngest: public-CA TLS from the dedicated inngest host to the Cloudflare edge (hop 1), then Cloudflare strict TLS to the web hosts' Origin CA certificate (hop 2, see the 'Cloudflare edge -> web hosts origin' row). Cadence (Inngest code behaviour, from a source read, #12742 comments 7343424983 and 7344383702): under inngest start (v1.45.1; v1.53.0 behaves the same except that it sends two PUTs per --sdk-url at boot, #12742 comment 7343424983) the server sends one PUT per --sdk-url at boot and re-pings a stored app row on its 60 s tick only while that row carries an error; a healthy row is not re-pinged. Hop 1, by build (each run in a private network namespace with synthetic certificates; both the poll client and the step client refused an empty trust store, a different CA and a wrong-name certificate, and 0 requests arrived in any failure arm): Inngest v1.45.1 linux amd64, measured 2026-12-01 (#12742 comments 7317031018 and 7317174349), served this leg from the 2026-12-02 inngest-host-replace (hetzner-178644626, run 46858174199) until 2026-12-04T04:31Z; Inngest v1.53.0 linux amd64 (tarball sha256 9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8, version 1.53.0-d7720d230), measured 2026-12-04 08:26:35Z to 08:29:57Z (#12742 comments 7406037537 and 7406150498), runs on hetzner-178926546 from 2026-12-04T04:31Z (apply-web-platform-infra.yml run 47266976435; Hetzner server type cpx22, architecture x86, read 2026-12-04, #12742 comment 7406161806) and serves this leg from 08:09:31Z, the inngest-server unit having waited in activating for op=resume until then. Ordering: the v1.53.0 replace and the PR #13479 merge both came before the v1.53.0 measurement, so from 2026-12-04T05:51:57Z to 08:29:57Z this row read cert_verification on for a build first measured at 08:26:35Z to 08:29:57Z; the live host runs the measured tarball, so the gap was in the evidence, not the control (CLO read, #12742 comment 7406150498). v1.53.0 began serving at 08:09:31Z (cutover-inngest.yml op=resume, run 47267770064; FSM row flushed-resume-no-reflush). Re-read on v1.53.0 (#12742 comments 7406161806 and 7407921261): the 08:33:53Z dedicated probe row from hetzner-178926546 (790 B, under the logger's 1024 B cut, so not truncated) read cli_version=1.53.0-d7720d230, sdk_sync=ok, registry_fns=77 and sdk_app_url exactly https://app.soleur.ai/api/inngest!ok; the web-1 container started by the v0.420.0 deploy (release run 47293161773, container start 09:20:27Z) logged 0 Rejected origin rows naming the errored private app row's origin (the one in the honest window below) from 09:20:00Z through the 09:50:42Z read, against a positive control of its own first-occurrence row for http://localhost:3001 at 09:21:43.992Z (web-1 logs a given rejected origin once per process, REJECTED_ORIGIN_LOG_CAP). That container is not the first web-1 start after the 08:09:31Z serving start: the v0.419.11 container started 09:04Z to 09:06Z (run 47270175976) came first and was not read on its own, and web-1's earlier container was not read for 08:09:31Z to 09:04Z. Live since the 2026-12-02 inngest-host-replace (inferred from a configuration read: the replace ran from main a1677013c7, whose inngest-host.tf declares this sdk_url; the live unit's --sdk-url was not read. Measured 2026-12-02: host hetzner-178644626, cli_version=1.45.1-9059f14a7, #12742 comments 7342490880 and 7343424983). Honest window: the errored private app row http://10.0.1.10:3000/api/inngest received a signed plaintext PUT on each 60 s tick while it errored, from that replace (inferred from the stored row) until the 2026-12-03T14:03Z archive; each PUT is an HMAC-signed request with no user content; its response was not measured and, under an in-band sync, carries the function configuration and key-derived values (event_key_hash, a 12-character prefix of the hashed signing key), not the keys (pinned inngest 4.26.0 introspectionBody, ADR-294; the sync kind v1.45.1 sends is not verified) (measured: web-1 logged a Rejected origin row naming 10.0.1.10:3000 at 13:48:02Z; the archive is cutover-inngest.yml op=archive-stale-apps, run 47121247807, functions_total 77 before and after; #12742 comment 7380826902). Stop (measured 2026-12-03, #12742 comment 7383483658; re-read clean to 16:12Z in comment 7384476439): the 14:18:05Z dedicated probe row read sdk_sync=ok, registry_fns=77 and sdk_app_url exactly https://app.soleur.ai/api/inngest!ok (the !ok suffix is that row's sync status; the probe row is 841 B, under the logger's 1024 B cut, so not truncated; redis_key_patterns 128 B); the first web-1 container start after the archive (14:51:14Z) logged 0 Rejected origin rows (web-1's log line for a request addressed to its private IP) naming 10.0.1.10:3000 in the 10 minutes after it, against a positive control of 1 row for the 13:47:29Z start; web-1 logs a given rejected origin at most once per process unless 256 newer rejected origins push it out of its log cache (apps/web-platform/lib/auth/resolve-origin.ts, REJECTED_ORIGIN_LOG_CAP, #7665), so 1 row means the PUTs were arriving and 0 means they had stopped. History (inherited): the A7 accepted-risk exception on the plaintext poll (2026-11-02; lapse at 2026-11-13T00:00Z, with leg 2 not covered by any acceptance from then until the owner's in-session acceptance, which is timed no more precisely than its posting to #10538 at 06:46:47Z that day (agent-filed; the owner's own words for it, Q-3, were given in session on 2026-12-09 and relayed in #10538 comment 7544706139; they do not move its time); renewal 2026-11-17 until 2026-12-10; records under knowledge-base/legal/audits/) closed under #12742 on this conversion.",
     "cert_verification": "on",
@@ -701,18 +701,18 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Inngest host to Cloudflare edge and origin TLS KEX posture unmeasured for X25519MLKEM768 until Wave 1.3 (#13770)",
+    "pqc_evidence": "Cloudflare edge pinned in Terraform (apps/web-platform/infra/cloudflare-settings.tf: min_tls_version=1.2, tls_1_3=on, zero_rtt=off; #13770) and live-measured X25519MLKEM768 on app.soleur.ai on 2026-12-10 via scripts/probe-pqc-compliance.sh; Node 24 / OpenSSL 3.5+ origin KEX capability shipped in #13769 (origin_tls_kex_cap=X25519MLKEM768). Classical TLS 1.2+ fallback remains preserved on the zone and Inngest CLI v1.53.0 hop-1 KEX is not pinned PQ-only.",
     "pqc_exception": {
-     "justification": "Cloudflare edge and origin TLS 1.3 X25519MLKEM768 posture has not yet been pinned and live-probed in Wave 1.3 (#13770); classical fallback remains required for existing clients.",
-     "tracking_issue": "#13770",
-     "reevaluate_when": "Cloudflare TLS 1.3 hybrid X25519MLKEM768 KEX is verified live on app.soleur.ai (#13770) or expires_on is reached",
+     "justification": "Zone min_tls_version remains 1.2 for classical client/webhook compatibility and Inngest CLI v1.53.0 hop-1 client KEX is not enforced PQ-only; Cloudflare edge TLS 1.3 X25519MLKEM768 is pinned and live-probed (#13770).",
+     "tracking_issue": "#13779",
+     "reevaluate_when": "Wave 4 PQC verification and public disclosure review (#13779) evaluates strict TLS 1.3 / client PQ enforcement or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
   },
   {
    "connection": "Cloudflare edge -> web hosts origin for app.soleur.ai (public internet; also the Inngest step-call leg, serve host https://app.soleur.ai, #9139)",
-   "enforced_at": "apps/web-platform/infra/seo-config-rules.tf (the adopted set_config rule ref dcb85b75bc3c4f4aa2a8c13a080bf854 described \"Strict SSL for app.soleur.ai (ADR-321, #10479)\" for http.host eq app.soleur.ai, ssl = strict); apps/web-platform/server/origin-tls.ts (the TLS listener on the Cloudflare Origin CA certificate, ORIGIN_TLS_REQUIRED); apps/web-platform/infra/cloud-init.yml and apps/web-platform/infra/ci-deploy.sh (the 443 publish to the container's TLS port); apps/web-platform/app/api/inngest/route.ts (serveOrigin: SERVE_HOST, the registered serve URL the Inngest server's step call targets, #8611/ADR-243); apps/web-platform/infra/dns.tf (cloudflare_record.app) and apps/web-platform/infra/cloudflare-lb.tf (the https/443 monitor with allow_insecure = false)",
+   "enforced_at": "apps/web-platform/infra/cloudflare-settings.tf (cloudflare_zone_settings_override.soleur_ai min_tls_version = \"1.2\", tls_1_3 = \"on\", zero_rtt = \"off\"); apps/web-platform/infra/seo-config-rules.tf (the adopted set_config rule ref dcb85b75bc3c4f4aa2a8c13a080bf854 described \"Strict SSL for app.soleur.ai (ADR-321, #10479)\" for http.host eq app.soleur.ai, ssl = strict); apps/web-platform/server/origin-tls.ts (the TLS listener on the Cloudflare Origin CA certificate, ORIGIN_TLS_REQUIRED); apps/web-platform/infra/cloud-init.yml and apps/web-platform/infra/ci-deploy.sh (the 443 publish to the container's TLS port); apps/web-platform/app/api/inngest/route.ts (serveOrigin: SERVE_HOST, the registered serve URL the Inngest server's step call targets, #8611/ADR-243); apps/web-platform/infra/dns.tf (cloudflare_record.app) and apps/web-platform/infra/cloudflare-lb.tf (the https/443 monitor with allow_insecure = false)",
    "in_transit": {
     "tls": "browser<->CF edge: TLS. CF edge<->web hosts (hop 2, shared with browsers): TLS under Cloudflare strict mode, which verifies the Cloudflare Origin CA certificate and the app.soleur.ai hostname (ADR-321); strict written 2026-11-07T23:43:43.865Z (Cloudflare ruleset v7 last_updated), first proven effective 2026-11-07T23:44:39Z (origin-tls-probe --require-tls, first poll); 23:41:54Z was the dispatch, not the start. The adopted rule itself is strict from PR #12737's merge apply. Measured 2026-11-13 read-only: zone default ssl strict (cloudflare-readonly ssl-mode); continuity: re-read 2026-11-15 read-only (cloudflare-readonly config-entrypoint), the config ruleset is still version 7 with last_updated 2026-11-07T23:43:43.865Z, so no rule changed between the strict write and that read; ruleset last match strict for app.soleur.ai; 0 page rules; 20/20 public origin-tls-probe --require-tls runs HTTP 200 with origin transport TLSv1.3; Better Stack origin-tls listening rows with required true from both soleur-web-platform and soleur-web-2 since their 2026-11-12 restarts; zero 520/521/525/526/502 at the edge over 24 h. Hop 1 of the step-call leg (dedicated inngest host->CF edge) is TLS against a public CA; it was measured 2026-12-01 for Inngest v1.45.1 linux amd64 (#12742 comments 7317031018, 7317174349), the build that served it until the 2026-12-04 inngest-host-replace, and 2026-12-04 for Inngest v1.53.0 linux amd64, the build on hetzner-178926546 (booted 2026-12-04T04:31Z) that serves it from 08:09:31Z (#12742 comments 7406037537, 7406150498); other builds, a non-amd64 server type or a trust-store override are unmeasured until re-taken (#13203). Ordering: v1.53.0 served this leg, whose step calls carry event and step payloads, from 2026-12-04T08:09:31Z, before its step-client measurement at 08:28:16Z to 08:29:57Z, and whether any step call ran in that interval was not read; the live host runs the measured tarball (sha256 checked at install by inngest-bootstrap.sh), so from 08:09:31Z to 08:29:57Z the gap was in the evidence, not the control, and no breach record follows (CLO ruling, #12742 comment 7408001826). The same hop carries the sdk_url poll (the 'dedicated inngest host -> web-platform app sdk_url poll' row), which depends on this row's hop 2.",
     "cert_verification": "on",
@@ -720,13 +720,26 @@
     "disclosed_as": "docs/legal/privacy-policy.md:Encryption in transit",
     "min_tls_version": "1.2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Cloudflare edge-to-origin strict TLS KEX unmeasured for X25519MLKEM768 until Wave 1.3 (#13770); classical fallback preserved",
+    "pqc_evidence": "Live-measured 2026-12-10 via scripts/probe-pqc-compliance.sh: soleur.ai and app.soleur.ai edge negotiate TLS 1.3 X25519MLKEM768; apps/web-platform/infra/cloudflare-settings.tf pins min_tls_version=1.2, tls_1_3=on, zero_rtt=off (#13770); web-platform Node 24 / OpenSSL 3.5+ origin TLS listener exposes X25519MLKEM768 capability (origin_tls_kex_cap=X25519MLKEM768, #13769). min_tls_version=1.2 deliberately preserves classical TLS 1.2 fallback for external clients and webhooks.",
     "pqc_exception": {
-     "justification": "Origin TLS listener and Cloudflare strict-SSL leg have not yet been verified for hybrid X25519MLKEM768 KEX in Wave 1.3 (#13770); classical TLS 1.2+/1.3 fallback remains preserved.",
-     "tracking_issue": "#13770",
-     "reevaluate_when": "Cloudflare edge and origin TLS 1.3 X25519MLKEM768 negotiation is verified live (#13770) or expires_on is reached",
+     "justification": "Zone min_tls_version remains 1.2 so legacy clients and webhooks can connect alongside TLS 1.3 X25519MLKEM768; Cloudflare Free/Pro does not expose a PQ-only edge toggle (ADR-343 / #13770).",
+     "tracking_issue": "#13779",
+     "reevaluate_when": "Wave 4 PQC verification and disclosure audit (#13779) evaluates strict TLS 1.3 / edge PQ-only controls or expires_on is reached",
      "expires_on": "2027-03-06"
     }
+   }
+  },
+  {
+   "connection": "web-2 cloudflared connector -> Cloudflare edge (soleur-web-platform tunnel)",
+   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.10.4 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
+   "in_transit": {
+    "tls": "TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback, over QUIC UDP/7844 or HTTP/2 TCP/7844)",
+    "cert_verification": "on",
+    "does_not_defend": "Cloudflare terminating the tunnel at the edge (disclosed processor); final private-network hops beyond web-2 (webhook :9000 tracked #13782, zot :5000 accepted under #10136); a compromised web-2 host or leaked tunnel token",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.3",
+    "pqc_kex": "hybrid-mlkem",
+    "pqc_evidence": "Verified live post-replace on 2026-12-10: web_host_replace run 48632060209 (v0.433.5, hcloud_server.web[\"web-2\"] id=179983042) reached cloudflared_ready (19:53:20Z) and fresh_boot_ready (19:53:57Z); scheduled-inngest-health.yml run 48635143036 (20:03:12Z) emitted SOLEUR_ORIGIN_HOST_CHURN verdict=ok count=1 version_verdict=versions_ok pqc_verdict=pq_strict pq_connectors=1 non_pq_connectors=0 unreadable_pq_connectors=0 (connector 16a97b8e, 4 active conns across hel02/dme05), confirmed by cloudflared-pq-tunnel-13770.sh exit 5 VERIFIED_READY_FOR_LEDGER_FLIP (#13770 / #13923)."
    }
   },
   {
@@ -1189,8 +1202,8 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "contract_renewal_date": "2028-02-16",
-   "tracking_issue": "#13770",
-   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; edge/origin X25519MLKEM768 and tunnel PQ hardening tracked #13770; soleur.ai 2-year domain renewal 2028-02-16."
+   "tracking_issue": "#13779",
+   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 complete (#13770 / #13923): cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel PostQuantumStrict (TUNNEL_POST_QUANTUM=true) live-verified (pqc_verdict=pq_strict, run 48635143036); soleur.ai 2-year domain renewal 2028-02-16."
   },
   {
    "provider": "Resend",
@@ -1622,6 +1635,30 @@
    "probe_status": "not-yet-deployed",
    "tracking_issue": "#13620",
    "notes": "Keyward LUKS key-release Worker route (expenses.md approved-not-billing, #13620/#13762); currently NXDOMAIN, probe emits upgrade notice once DNS resolves."
+  },
+  {
+   "host": "ssh.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Cloudflare Access SSH tunnel bridge edge (cf-tunnel-ssh-bridge); live-measured X25519MLKEM768 on 2026-12-10 (#13770)."
+  },
+  {
+   "host": "deploy.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Cloudflare Access deploy webhook tunnel edge (tunnel.tf); live-measured X25519MLKEM768 on 2026-12-10 (#13770)."
+  },
+  {
+   "host": "registry.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Cloudflare Access Zot registry tunnel bridge edge (cf-tunnel-registry-bridge); live-measured X25519MLKEM768 on 2026-12-10 (#13770)."
   }
  ]
 }

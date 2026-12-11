@@ -8,7 +8,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { canonicalizeAction, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
   APPROVAL_ID,

@@ -39,5 +39,15 @@ resource "cloudflare_zone_settings_override" "soleur_ai" {
     # the next ACME renewal (every ~60 days) fails again. See
     # knowledge-base/operations/domains.md.
     always_use_https = "off"
+
+    # Explicit TLS floor + TLS 1.3 + 0-RTT pinning (#13770, Epic #13780 Wave 1.3, ADR-343).
+    # min_tls_version stays "1.2" to preserve classical fallback for legacy webhooks/clients
+    # (ADR-343 §1 & §4, CTO ruling T1a). tls_1_3 = "on" guarantees Cloudflare's automatic
+    # X25519MLKEM768 hybrid KEX cannot drift off out-of-band, and zero_rtt = "off" prevents
+    # 0-RTT replay on POST/webhook routes (independent attribute in provider 4.52.7).
+    # always_use_https stays "off" for ACME HTTP-01 renewal.
+    min_tls_version = "1.2"
+    tls_1_3         = "on"
+    zero_rtt        = "off"
   }
 }
