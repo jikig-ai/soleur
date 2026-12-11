@@ -932,12 +932,15 @@ ROWS["pc-release-download"] = async () => {
   if (!isChain(c)) return c;
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
-    // The asset is chosen outside the chain (a direct API read with the same token): the newest release with a small asset.
-    const res = await fetch(`https://api.github.com/repos/${OWN_REPO}/releases?per_page=30`, { headers: { authorization: `Bearer ${realToken}`, accept: "application/vnd.github+json" } });
-    const releases = (await res.json()) as { tag_name: string; assets: { name: string; size: number }[] }[];
+    // The asset is chosen through the chain too (a `gh api` read the hook injects), so the token is only ever used by the
+    // injector: the newest release with a small asset. The records are reset after it, so it counts toward nothing below.
+    S.gwMode = "real";
+    const list = join(c.home, "releases.json");
+    const lr = await clients(c, ["gh-api-out", `repos/${OWN_REPO}/releases?per_page=30`, list], 120_000);
+    if (lr.rc !== 0 || !existsSync(list)) return { verdict: "error", error: `release list through the chain failed: rc ${lr.rc} ${short(lr.stderr, 200)}` };
+    const releases = JSON.parse(readFileSync(list, "utf8")) as { tag_name: string; assets: { name: string; size: number }[] }[];
     const pick = releases.flatMap((rel) => rel.assets.filter((a) => a.size > 0 && a.size <= 5 * 1024 * 1024).map((a) => ({ tag: rel.tag_name, name: a.name, size: a.size })))[0];
     if (!pick) return { verdict: "error", error: "no release with a small asset" };
-    S.gwMode = "real";
     resetRecords();
     resetStore(c);
     const dest = join(c.home, "release");
