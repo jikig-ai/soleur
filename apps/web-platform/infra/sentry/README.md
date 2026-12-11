@@ -441,10 +441,14 @@ delivery (one synthetic event, the rule's `lastTriggered`, a named human confirm
 
 `git-data-unavailable` in `issue-alerts.tf` emails on `op` in `git-data-unavailable,git-data-store-tip-rescued`
 (`frequency_minutes = 180`, `event_frequency_count value = 0`, so the first event pages at once). The emitter is
-`server/git-data-availability.ts`: one message-path event per host-only marker write (the user's session started
-without their latest saved project history, or the session-end save did not complete), pin faults excepted, plus one
-per pre-push rescue. Tags `{reason, phase, user_id_hash}`; find the testers with `scripts/sentry-issue.sh --tag-values
-<issue> user_id_hash` and `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`, message them with
+`server/git-data-availability.ts`. It pages on a classified unavailability: one message-path event when a
+host-only marker stays after a failure (the overlay fetch failed, so the user's session started without their latest
+saved project history, or the session-end save did not complete), pin faults excepted. The `overlay-pending` marker
+written before each overlay fetch is not paged by itself. It also pages once per pre-push rescue
+(`git-data-store-tip-rescued`). The message is static per op; `phase`, `user_id_hash` and (on `git-data-unavailable`
+only) `reason` are tags, so each op is one Sentry issue; the rescue carries its `count` in `extra`. Find the testers
+with `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
+`apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`, message them with
 `knowledge-base/support/templates/git-data-unavailable-tester-message.md`, and hold redeploys per the git-data runbook.
 `test/sentry-git-data-unavailable-alert-op-contract.test.ts` holds the rule to the emitter's exported ops.
 
