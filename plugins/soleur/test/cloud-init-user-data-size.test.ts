@@ -325,6 +325,9 @@ const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // (#12867 J-log) The jump login log (bastion-jump-log.sh raw, its service and timer, the nft log row and the
 // jump_log_timer stage): bastion.test.sh's BUDGET line measured 31,528 B stored (terraform 1.17.2, fixture inputs,
 // 2026-12-07; 1,240 B under the cap), and this model reads 30,300 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+// (#12867 C-a) The connector blocks: the model now evaluates `%{ if [!]bastion_tunnel_connector ~}` (it measured both
+// arms' bodies before, 32,416 B). The off render reads 30,188 B in this model against bastion.test.sh's 31,412 B
+// stored (terraform), inside the bracket, so the bracket stands; the on render reads 25,820 B (27,256 B stored).
 const BASTION_GZIP_BUDGET = 31_800;
 const BASTION_GZIP_FLOOR = 28_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
@@ -471,6 +474,23 @@ function evalTmplIfs(tmpl: string, strVals: Record<string, string>): string {
   });
   if (out.includes("%{")) throw new Error("template carries an unmodeled %{ directive");
   return out;
+}
+
+// (#12867 C-a) The bastion template's boolean blocks: `%{ if NAME ~}` / `%{ if !NAME ~}` ... `%{ endif ~}`, each
+// directive alone on a column-0 line (bastion.test.sh's no_directive pins that shape), unnested. `~}` eats the rest
+// of its own line, so a block renders as its body lines or as nothing. Anything else is refused, as evalTmplIfs does:
+// an unevaluated directive would leave its text (and both arms' bodies) in the render and mis-measure it.
+const TMPL_BOOL_RE = /^%\{ if (!?)([a-z0-9_]+) ~\}\n([\s\S]*?)^%\{ endif ~\}\n/gm;
+function evalTmplBools(tmpl: string, vals: Record<string, boolean>): { out: string; blocks: number } {
+  let blocks = 0;
+  const out = tmpl.replace(TMPL_BOOL_RE, (_w, neg: string, n: string, body: string) => {
+    if (!(n in vals)) throw new Error(`template directive references unmodeled bool ${n}`);
+    if (body.includes("%{")) throw new Error(`template nests a directive inside the ${n} block`);
+    blocks++;
+    return vals[n] !== (neg === "!") ? body : "";
+  });
+  if (out.includes("%{")) throw new Error("template carries an unmodeled %{ directive");
+  return { out, blocks };
 }
 
 function renderDopplerTokenEnv(githubAppToken: string = GITHUB_APP_TOKEN_FIXTURE): string {
@@ -1018,9 +1038,11 @@ function renderedGzipB64LenStripped(
   tfSrc: string,
   strip: RegExp | null,
   lengths: Record<string, number> = SECRET_LENGTHS,
+  bools: Record<string, boolean> | null = null,
 ): number {
   const map = parseVarMap(extractTemplatefileMap(tfSrc, cloudInitFile));
-  const src = readFileSync(join(INFRA, cloudInitFile), "utf8");
+  let src = readFileSync(join(INFRA, cloudInitFile), "utf8");
+  if (bools !== null) src = evalTmplBools(src, bools).out;
   const ESC = "__SOLEUR_ESC__";
   let s = src.split("$${").join(ESC);
   s = applyTemplateVars(cloudInitFile, s, (name) => {
@@ -1469,12 +1491,30 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
   });
 
   test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
-    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
+    // (#12867 C-a) The connector-off render, the one C-a ships and the revert/drain path after C-b.
+    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null, SECRET_LENGTHS, {
+      bastion_tunnel_connector: false,
+    });
     expect(size).toBeLessThan(HETZNER_CAP);
     const rebase =
       "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
     expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
     expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
+  });
+
+  // (#12867 C-a) The connector-on render (C-b's flip) against the cap, and the block evaluation's own floor: every
+  // `%{ if` line in the template is one evaluated block, so a directive shape the model skipped cannot shrink or
+  // inflate either render silently.
+  test("bastion connector-on render is under the Hetzner cap, and every connector block is evaluated (#12867)", () => {
+    const tmpl = readFileSync(join(INFRA, "bastion-cloud-init.yml"), "utf8");
+    const ifs = (tmpl.match(/^%\{ if /gm) ?? []).length;
+    expect(ifs).toBeGreaterThan(0);
+    expect(evalTmplBools(tmpl, { bastion_tunnel_connector: false }).blocks).toBe(ifs);
+    const on = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null, SECRET_LENGTHS, {
+      bastion_tunnel_connector: true,
+    });
+    expect(on).toBeLessThan(HETZNER_CAP);
+    expect(on).toBeGreaterThan(BASTION_GZIP_FLOOR - 6_000); // non-vacuity: the on render drops the prose blocks
   });
 
   // ---------------------------------------------------------------------------------------

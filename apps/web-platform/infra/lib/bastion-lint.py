@@ -4,8 +4,11 @@
 Called by apps/web-platform/infra/bastion.test.sh. Each mode prints one violation per line and exits
 0 when clean, 1 on violations, 2 when its inputs cannot be read (a harness fault, never a pass).
 
-  egress  <render.yml> <bastion.tf>          Guard 2: every accept row cites a consumer on the host
-                                             and has a closed shape (destination or sending user)
+  egress  <render.yml> <bastion.tf> [lock]   Guard 2: every accept row cites a consumer on the host
+                                             and has a closed shape (destination or sending user);
+                                             #12867 C-a Guard 3: the uid-cloudflared origin rows equal
+                                             [lock] (default bastion-connector-origins.lock) as a set, and
+                                             every 7844 row binds uid cloudflared and the two tunnel /24s
   emitter <render.yml>                       the comment-stripped runcmd sends fresh_boot_ready
   egresswhy <render.yml>                     both egress_load failures call _egress_why at the
                                              item's top level, no journalctl runs outside it, and
@@ -71,6 +74,14 @@ JUMP_USER = "soleur-jump"
 # Output accepts with no destination: exactly these, each pinned to the one daemon that needs it.
 # Anything else must say where it goes, so no row can reach git-data:22 or the registry by omission.
 USER_ONLY = {"meta skuid systemd-timesync udp dport 123", "meta skuid systemd-network udp sport 68 udp dport 67"}
+# (#12867 C-a, F3, F10, F15) The bastion's tunnel connector: the only user besides the jump account that may reach
+# the private network, and only on the locked origins, as one concatenated (ip . port) set row; the edge only on
+# 7844, tcp and udp, to the two tunnel-only /24s (Cloudflare's region1/region2.v2.argotunnel.com).
+CF_USER = "cloudflared"
+CF_UNIT = "/etc/systemd/system/soleur-cloudflared.service"
+EDGE_7844 = ["198.41.192.0/24", "198.41.200.0/24"]
+ORIGIN_RE = re.compile(r"^meta skuid %s ip daddr \. tcp dport \{ ([^}]*) \}$" % CF_USER)
+EDGE_RE = re.compile(r"^meta skuid %s ip daddr \{ ([^}]*) \} (tcp|udp) dport 7844$" % CF_USER)
 
 
 
@@ -102,8 +113,10 @@ def load_render(path):
 
 def derived_jump(infra=None):
     """(targets, sources): every web host's private_ip plus git-data's, sorted as HCL sort() does (lexically),
-    and the private_ip of every web host with tunnel_connector = true, read from the files bastion.tf derives
-    them from. Raises when either file cannot be read as expected (a harness fault, never a pass)."""
+    and the private_ip of every var.web_hosts key named in var.tunnel_connector_holders' default other than
+    "bastion" (bastion.tf: bastion_ssh_source_ip = the one web-host holder's address, #12867 C-a F11), read from
+    the files bastion.tf derives them from. A holder that is not a web_hosts key adds no source (bastion.tf's
+    precondition refuses it). Raises when either file cannot be read as expected (a harness fault, never a pass)."""
     infra = infra or INFRA
     v = _read(os.path.join(infra, "variables.tf"))
     m = re.search(r'^variable "web_hosts" \{\n.*?^  default = \{\n(.*?)^  \}\n', v, re.M | re.S)
@@ -119,13 +132,17 @@ def derived_jump(infra=None):
         ip = re.search(r'\bprivate_ip\s*=\s*"([0-9.]+)"', body)
         if not ip:
             raise ValueError("web host %s has no private_ip literal" % name)
-        hosts.append((ip.group(1), bool(re.search(r"\btunnel_connector\s*=\s*true\b", body))))
+        hosts.append((name, ip.group(1)))
     if not hosts:
         raise ValueError("no web host in the web_hosts default")
+    hv = re.search(r'^variable "tunnel_connector_holders" \{\n.*?^  default\s*=\s*\[([^\]]*)\]\s*$', v, re.M | re.S)
+    if not hv:
+        raise ValueError("no one-line tunnel_connector_holders default in variables.tf")
+    holders = re.findall(r'"([^"]+)"', hv.group(1))
     g = re.search(r'^\s*git_data_private_ip\s*=\s*"([0-9.]+)"', _read(os.path.join(infra, "git-data.tf")), re.M)
     if not g:
         raise ValueError("no git_data_private_ip literal in git-data.tf")
-    return sorted([ip for ip, _ in hosts] + [g.group(1)]), [ip for ip, c in hosts if c]
+    return sorted([ip for _, ip in hosts] + [g.group(1)]), [ip for n, ip in hosts if n in holders and n != "bastion"]
 
 
 def bastion_ip(tf):
@@ -178,7 +195,22 @@ def sk_names(stmt, key):
     return out
 
 
-def egress(render, tf_path):
+def origins_lock(path):
+    """The (ip:port) set bastion-connector-origins.lock records; raises on an unreadable line."""
+    out = set()
+    for l in _read(path).splitlines():
+        l = l.strip()
+        if not l or l.startswith("#"):
+            continue
+        if not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}:\d{1,5}", l):
+            raise ValueError("bastion-connector-origins.lock line %r is not <ip>:<port>" % l)
+        out.add(l)
+    if not out:
+        raise ValueError("bastion-connector-origins.lock records no origin")
+    return out
+
+
+def egress(render, tf_path, lock=None):
     bad = []
     doc, _ = load_render(render)
     files = files_of(doc)
@@ -196,8 +228,9 @@ def egress(render, tf_path):
     bip = bastion_ip(tf)
     connector = "ip saddr %s ip daddr %s tcp dport 22" % (sources[0], bip) if len(sources) == 1 and bip else None
     if connector is None:
-        bad.append("no single connector row can be derived (sources %s, bastion_private_ip %s): exactly one web host must hold tunnel_connector" % (sources, bip))
+        bad.append("no single connector row can be derived (sources %s, bastion_private_ip %s): var.tunnel_connector_holders must name exactly one var.web_hosts key" % (sources, bip))
     jump_rows, ssh_inputs = [], []
+    origin_rows, origin_elems, edge_rows = [], [], []
     base = files.get(BASELINE)
     script = files.get("/usr/local/sbin/bastion-egress.sh")
     apt_cfg = doc.get("apt") if isinstance(doc.get("apt"), dict) else {}
@@ -289,6 +322,28 @@ def egress(render, tf_path):
             if match != connector and match not in INPUT_OPEN:
                 bad.append("input accept row outside the closed set %s plus the connector row [%s]: %s" % (sorted(INPUT_OPEN), connector, s))
             continue
+        # (#12867 C-a, Guard 3) A concatenated (ip . port) row is the connector's origin row; it is handled whole here.
+        if re.search(r"\bip daddr \. ", match):
+            om = ORIGIN_RE.match(match)
+            if CF_USER not in sk_names(match, "skuid") or not om:
+                bad.append("an origin row (ip daddr . tcp dport) not bound to meta skuid %s in the exact shape [meta skuid %s ip daddr . tcp dport { <ip> . <port>, ... }]: %s" % (CF_USER, CF_USER, s))
+            else:
+                origin_rows.append(s)
+                origin_elems.extend(re.sub(r"\s+\.\s+", ":", e.strip()) for e in om.group(1).split(","))
+            if md_drop is not None and i < md_drop:
+                bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
+            continue
+        if re.search(r"\bdport 7844\b", match) or CF_USER in sk_names(match, "skuid"):
+            em = EDGE_RE.match(match)
+            if not em or CF_USER not in sk_names(match, "skuid"):
+                bad.append("a 7844 row (or a %s row) that is not exactly [meta skuid %s ip daddr { %s } tcp|udp dport 7844]: %s" % (CF_USER, CF_USER, ", ".join(EDGE_7844), s))
+            elif sorted(a.strip() for a in em.group(1).split(",")) != EDGE_7844:
+                bad.append("a 7844 row whose destination is not exactly the two tunnel /24s %s: %s" % (EDGE_7844, s))
+            else:
+                edge_rows.append(em.group(2))
+            if md_drop is not None and i < md_drop:
+                bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
+            continue
         for rx, what in WIDENERS:
             if rx.search(match):
                 bad.append("output accept row carries %s: %s" % (what, s))
@@ -322,6 +377,16 @@ def egress(render, tf_path):
         bad.append("no jump row (meta skuid %s ... tcp dport 22) in the ruleset" % JUMP_USER)
     if connector and not ssh_inputs:
         bad.append("no connector row (%s) in the input chain" % connector)
+    # (#12867 C-a, Guard 3) With the connector unit rendered: exactly one origin row whose set is the lock's, and one
+    # tcp and one udp 7844 row. Without it: none (the off render carries no connector row).
+    if CF_UNIT in files:
+        want = origins_lock(lock or os.path.join(INFRA, "bastion-connector-origins.lock"))
+        if len(origin_rows) != 1 or sorted(origin_elems) != sorted(want):
+            bad.append("the uid-%s origin rows admit %s in %d row(s), not exactly bastion-connector-origins.lock %s in one row" % (CF_USER, sorted(origin_elems), len(origin_rows), sorted(want)))
+        if sorted(edge_rows) != ["tcp", "udp"]:
+            bad.append("the connector's 7844 rows are %s, not exactly one tcp and one udp 7844 row" % sorted(edge_rows))
+    elif origin_rows or edge_rows:
+        bad.append("connector rows (%d origin, %d 7844) in a render that does not install %s" % (len(origin_rows), len(edge_rows), CF_UNIT))
     # Resolver allowlist rows (between ALLOW=' and the closing quote).
     m = re.search(r"^ALLOW='\n(.*?)^'", script, re.M | re.S)
     if script and not m:
@@ -383,6 +448,9 @@ BOOT_SERVICE = "test -e %s || systemctl mask --now ssh.service >/dev/null 2>&1 |
 ON_ERR_HEAD = ["rm -f %s || :" % ARMED, "systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :",
                "pkill -KILL -u soleur-jump >/dev/null 2>&1 || :"]
 STAGE_ORDER = ["egress_load", "apt_path", "private_ip", "ssh_hostkey", "heartbeat_timer", "kernel_marker_timer", "jump_log_timer", "ssh_listen"]
+# (#12867 C-a, F4, F6) The connector's stages, checked only when its unit is rendered: the install between
+# kernel_settle and egress_load, the probe and the start after egress_load (before ssh_listen, which stays last).
+CONNECTOR_STAGE_ORDER = ["cloudflared_install", "tunnel_origin_probe", "tunnel_connector"]
 # The jump account's sshd AuthorizedKeysFile (a path, not a secret: it holds the CI PUBLIC key).
 JUMP_ACL_PATH = "/etc/ssh/authorized_keys.d/soleur-jump"
 
@@ -439,11 +507,16 @@ def sshd(render, tf_path):
     if pin is None or (pin.get("owner"), str(pin.get("permissions"))) != ("root:root", "0600"):
         bad.append("the pin file /etc/soleur/bastion-ssh-pin is not one root:root 0600 entry")
     # Guard 4 row 7: the key file, root-owned, from= exactly the source.
+    # (#12867 C-a, F16) With the connector rendered, a second line: the same key, from= the bastion's own address
+    # (the connector's loopback dials to its own sshd carry 10.0.1.70 as their source).
     a = _entry(doc, JUMP_ACL_PATH)
     lines = [l for l in str((a or {}).get("content", "")).splitlines() if l.strip()]
-    if a is None or (a.get("owner"), str(a.get("permissions"))) != ("root:root", "0644") or len(lines) != 1 \
-            or not re.fullmatch(r'from="%s",restrict,port-forwarding ssh-ed25519 [A-Za-z0-9+/=]+( \S+)?' % re.escape(str(src)), lines[0]):
-        bad.append("%s is not one root:root 0644 line [from=\"%s\",restrict,port-forwarding ssh-ed25519 ...]: %r" % (JUMP_ACL_PATH, src, lines))
+    conn = CF_UNIT in files
+    if a is None or (a.get("owner"), str(a.get("permissions"))) != ("root:root", "0644") or len(lines) != (2 if conn else 1) \
+            or not re.fullmatch(r'from="%s",restrict,port-forwarding ssh-ed25519 [A-Za-z0-9+/=]+( \S+)?' % re.escape(str(src)), lines[0]) \
+            or (conn and lines[1] != lines[0].replace('from="%s",' % src, 'from="%s",' % bip, 1)):
+        bad.append("%s is not one root:root 0644 line [from=\"%s\",restrict,port-forwarding ssh-ed25519 ...]%s: %r" % (
+            JUMP_ACL_PATH, src, " plus the connector's second line, the same key from=\"%s\"" % bip if conn else "", lines))
     # Guard 4 rows 2-3: 02-jump.conf, exactly, with PermitOpen equal to the derived set at :22.
     want_jump = ("AllowUsers soleur-jump\nAllowTcpForwarding no\nMatch User soleur-jump\n  AuthorizedKeysFile %s\n"
                  "  AllowTcpForwarding local\n  PermitOpen %s\n  PermitTTY no\n  ForceCommand /usr/sbin/nologin\n") % (
@@ -486,6 +559,13 @@ def sshd(render, tf_path):
         bad.append("stage order is %s, want %s" % (seen, STAGE_ORDER))
     if stages and stages[-1] != "ssh_listen":
         bad.append("ssh_listen is not the last stage (%s)" % stages[-1])
+    cs = [x for x in stages if x in CONNECTOR_STAGE_ORDER]
+    if conn:
+        pos = lambda x: stages.index(x) if x in stages else -1
+        if cs != CONNECTOR_STAGE_ORDER or not (pos("kernel_settle") < pos("cloudflared_install") < pos("egress_load") < pos("tunnel_origin_probe")):
+            bad.append("connector stage order is %s, want %s with cloudflared_install between kernel_settle and egress_load" % (cs, CONNECTOR_STAGE_ORDER))
+    elif cs:
+        bad.append("connector stages %s in a render that does not install %s" % (cs, CF_UNIT))
     def stage_of(rx):
         cur, hits = None, []
         for l in lines:

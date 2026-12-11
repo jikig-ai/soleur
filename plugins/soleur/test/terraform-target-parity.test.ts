@@ -12166,6 +12166,10 @@ const BASTION_TPL_KEYS = [
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
   "bastion_betterstack_ingest_host", "bastion_jump_log_sh", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
   "jump_authorized_key",
+  // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
+  "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
+  // (#13894 ruling A) The id sender's identity-project DSN ("" while off).
+  "bastion_identity_dsn",
 ];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
 const BASTION_HB_PINS: Record<string, string> = {
@@ -12276,7 +12280,7 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   // The egress script that writes its stamp is pinned the same way: bastion.test.sh builds its own map.
   // (#13414) Raw text: the value is file(...) itself; a base64encode(file(...)) in an indent() slot would
   // install base64 text as the script.
-  for (const s of ["heartbeat", "egress"]) {
+  for (const s of ["heartbeat", "egress", "connector"]) {
     const keys = (map.match(new RegExp(`\\bbastion_${s}_sh\\b`, "g")) ?? []).length;
     const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_sh\\s*=\\s*file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\s*$`, "gm"))].length;
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
@@ -12307,7 +12311,8 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     ["the proof script", /^\s*bastion_hostkey_proof_sh\s*=\s*file\("\$\{path\.module\}\/bastion-hostkey-proof\.sh"\)\s*$/gm, /\bbastion_hostkey_proof_sh\b/g],
     ["the PermitOpen list", /^\s*bastion_permitopen\s*=\s*join\(" ", \[for ip in local\.bastion_jump_targets : "\$\{ip\}:22"\]\)\s*$/gm, /\bbastion_permitopen\b/g],
     ["the jump set", /^\s*bastion_jump_set\s*=\s*join\(", ", local\.bastion_jump_targets\)\s*$/gm, /\bbastion_jump_set\b/g],
-    ["the ssh source", /^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip\s*$/gm, /\bssh_source_ip\s*=/g],
+    // (#12867 C-a) Null-guarded: "" only when the holders' web host is not a var.web_hosts key, which F11 refuses.
+    ["the ssh source", /^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip != null \? local\.bastion_ssh_source_ip : ""\s*$/gm, /\bssh_source_ip\s*=/g],
     ["the jump key", /^\s*jump_authorized_key\s*=\s*local\.ci_ssh_pubkey\s*$/gm, /\bjump_authorized_key\b/g],
   ] as [string, RegExp, RegExp][]) {
     const n = [...map.matchAll(rx)].length;
@@ -12744,9 +12749,17 @@ const BRIDGE_APPLY_ARGS = ["-auto-approve", "-input=false", BRIDGE_PLANFILE, "2>
 const JUMP_GATE_SOURCE: readonly [string, string] = [`source "\${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"`, "the jump-holder-gate source line"];
 /** The bridge step's logical lines strictly between its plan and its apply, exactly (#12867 J-a, C2). C2's placement and
  *  blocking grammar is owned by tests/scripts/test-jump-holder-gate.sh: a J-a call-line change edits both suites. */
+/** The F8 connector plan guard on a saved plan (#12867 C-a, ruling E): it sits after C2's grade and before C2's bound, so
+ *  the bound stays the line right before the apply. Its placement and refusal grammar are owned by
+ *  tests/scripts/test-bastion-host-replace-gate.sh. */
+const connectorPlanGuard = (planfile: string): readonly [string, string] => [
+  `bash "\${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan ${planfile} || exit 1`,
+  `the F8 connector plan guard on ${planfile}`,
+];
 const BRIDGE_GATE: ReadonlyArray<readonly [string, string]> = [
   JUMP_GATE_SOURCE,
   [`ci_key_rotation_gate ${BRIDGE_PLANFILE} || exit 1`, `the C2 grade of ${BRIDGE_PLANFILE}`],
+  connectorPlanGuard(BRIDGE_PLANFILE),
   [`ci_key_rotation_bound ${BRIDGE_PLANFILE} || exit 1`, `the C2 bound on ${BRIDGE_PLANFILE}`],
 ];
 /** The line right before EVERY graded apply (`apply … tfplan`), in every job: J-a's C2 bound on tfplan. */
@@ -12801,7 +12814,7 @@ const APPLY_CALL: readonly [string, string] = [`source "\${GITHUB_WORKSPACE}/${A
 const STEP_HEAD: ReadonlyArray<readonly [string, string]> = [["set -euo pipefail", "set -euo pipefail"], APPLY_CALL];
 /** The main `Terraform apply` step's lines after STEP_HEAD and before its apply, exactly (#12867 J-a, C2; owned by
  *  tests/scripts/test-jump-holder-gate.sh, frozen in-step here). */
-const MAIN_GATE_TAIL: ReadonlyArray<readonly [string, string]> = [JUMP_GATE_SOURCE, [GRADED_BOUND, "the C2 bound on tfplan"]];
+const MAIN_GATE_TAIL: ReadonlyArray<readonly [string, string]> = [JUMP_GATE_SOURCE, connectorPlanGuard("tfplan"), [GRADED_BOUND, "the C2 bound on tfplan"]];
 /** Both apply steps: their env: keys, exactly. */
 const STEP_ENV_KEYS = ["DOPPLER_TOKEN"];
 const APPLY_WD = "${{ env.INFRA_DIR }}";
@@ -14011,8 +14024,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
 
   // #12867 J-a: the bridge is a plan, the C2 gate, then an apply of exactly that saved plan.
   const BRIDGE_APPLY_WANT = `bridge apply line: want exactly "terraform apply ${BRIDGE_APPLY_ARGS.join(" ")} | ${REDACT_FN}"`;
-  const [, [GATE_LINE, GATE_ROLE], [BOUND_LINE, BOUND_ROLE]] = BRIDGE_GATE;
-  const [MAIN_BOUND, MAIN_BOUND_ROLE] = MAIN_GATE_TAIL[1];
+  const [, [GATE_LINE, GATE_ROLE], , [BOUND_LINE, BOUND_ROLE]] = BRIDGE_GATE;
+  const [MAIN_BOUND, MAIN_BOUND_ROLE] = MAIN_GATE_TAIL[2];
   const gateMissing = (line: string, role: string) => `bridge gate: ${role} is not between the plan and the apply (want exactly: ${line})`;
   const tailMissing = (line: string, role: string) => `main prelude: ${role} is not ahead of the main apply (want exactly: ${line})`;
   const MAIN_GRADED = `graded(apply/${MAIN_APPLY_STEP})`;
@@ -14105,7 +14118,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   });
 
   test("M19d5: the C2 bound dropped from the main step's tail is RED (and the graded apply loses its bound)", () => {
-    expect(added(withMainRun((r) => dropLine(r, MAIN_BOUND)))).toEqual([prevIs(JUMP_GATE_SOURCE[0]), tailMissing(MAIN_BOUND, MAIN_BOUND_ROLE)]);
+    expect(added(withMainRun((r) => dropLine(r, MAIN_BOUND)))).toEqual([prevIs(connectorPlanGuard("tfplan")[0]), tailMissing(MAIN_BOUND, MAIN_BOUND_ROLE)]);
   });
 
   test("M19d6: the jump-holder-gate source dropped from the main step's tail is RED", () => {
@@ -14173,6 +14186,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
       "main prelude: set -euo pipefail is not ahead of the main apply (want exactly: set -euo pipefail)",
       `main prelude: the apply-refusals source line is not ahead of the main apply (want exactly: ${APPLY_CALL[0]})`,
       'main prelude: the jump-holder-gate source line is not ahead of the main apply (want exactly: source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh")',
+      `main prelude: ${connectorPlanGuard("tfplan")[1]} is not ahead of the main apply (want exactly: ${connectorPlanGuard("tfplan")[0]})`,
       `main prelude: the C2 bound on tfplan is not ahead of the main apply (want exactly: ${GRADED_BOUND})`,
       "step(main): env keys are (none), want exactly DOPPLER_TOKEN",
       "step(main): working-directory is null, want ${{ env.INFRA_DIR }}",
