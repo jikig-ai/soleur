@@ -178,3 +178,34 @@ the parent model and routed around the outage; the three seats ran on that profi
 - Tokenizer differential vs shlex over 1296 corpus run blocks: all detection-relevant tokens identical; residual diffs are backslash-backtick/mid-word-`#` shapes where the hand-rolled tokenizer matches real shell and shlex deviates.
 - Extraction byte-binding pins 6e12-6e16 green; real action.yml extraction passes; golden regeneration idempotent.
 - Performance: adversarial 1MB-line corpus ~4s (was 40s+ in round 1); real corpus ~21s (YAML parse dominates).
+
+## Round-3 findings ledger (targeted review of b3d3c94bee, three seats all NEEDS-FIX)
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| Golden trips parser census once tracked — round-2 commit self-red at HEAD | census-self-red | correctness P1, test-design P1, security confirm | fixed in 2950554eec — golden renamed to `.golden` (data convention, also un-trips the tempfile lint) and registered as a derived census copy |
+| Byte binding certifies unevaluated template text; `${{ }}` is evaluated by the runner before shell execution | extraction-template-evaluation | correctness P1 | fixed — extractor/regen hard-reject `${{` in the run scalar; pin 6e17 |
+| Non-string `run: yes` invisible to string-typed census (YAML 1.1 bool vs 1.2 string) | extraction-scalar-typing | correctness P1, security P1 | fixed — census counts run keys regardless of type, pins total step count at 1; pin 6e18 |
+| Redirections interspersed in argv (`gh 2>/dev/null pr create`) false-skip detection | lexer-redirection-argv | correctness P1, security P1 | fixed — lexer strips fd digits, operators, target words; bash-ground-truth verified; fixture (zl) |
+| Backslash-newline preprocessing glues comments into false-skips | lexer-comment-continuation | security P1 | fixed — continuations handled in-machine; comments end at physical newline; fixture (zn) |
+| ANSI-C quoting `$'\x65'` expands to real argv letters | lexer-ansic-quoting | security P1 | fixed — full ANSI-C escape expansion; fixture (zm) |
+| Completeness evidence was raw-text grep — comments/heredocs/echo/dead text forge coverage | evidence-textual-forgeable | correctness P1, security P1 | fixed — token-level evidence from posting segments only, exact base64 comparison; forge fixtures (zo/zp), positive fixture (zv) |
+| `.yaml` extension outside scan glob | lint-yaml-extension-blindness | security P1 (pre-existing) | fixed — glob covers both; fixture (zs) |
+| Composite exemption absence-inference fail-open | composite-absence-inference | correctness P2 | fixed — positive `uses:` detection; two legitimate workflows exempted exact-basename with justification, audit follow-up #14007; fixture (zq) |
+| `yaml` import shadowing via cwd on sys.path in CI | scanner-import-shadowing | security P2 | fixed — sys.path stripped of cwd/script-dir entries before import |
+| Alias amplification 26KB→10MB scan input DoS | scanner-alias-amplification | security P2 | fixed — 2MB total-scalar budget fails closed; fixture (zu) |
+| Lone-surrogate input traceback exits outside contract | scanner-surrogate-contract | security P3 | fixed — unencodable evidence values dropped (under-collection fails closed) |
+| `(z)` invalid-YAML vacuity, `(z2)` header-satisfiable assertions | z-z2-nondiscriminating | test-design P1 | fixed in ac85ab6ed0 — valid-YAML CR fixture failing on coverage path; `(z2)` asserts ok: scrutiny line |
+| Byte-binding was universal-newline text equality, not byte equality | binding-newline-translation | test-design P3 | fixed in ac85ab6ed0 — raw-bytes comparison; CRLF golden now fails |
+| Dead-branch evidence (`if false` tokens) still counts | evidence-dead-branch | correctness review discussion | adjudicated residual — static reachability unsound (round-2 lesson recursive); visible in review; documented in lint header and decision-challenges.md |
+| Heredoc-piped-to-bash execution evades data-skipping | lexer-heredoc-pipe-exec | (inline analysis) | adjudicated residual — documented in lint header |
+
+## Targeted verification — fix round 6 pre-commit
+
+- `bash plugins/soleur/test/required-checks-canonical-parity.test.sh`: PASS 302, FAIL 0 (floor 300→302; pins 6e17/6e18 green).
+- `bash plugins/soleur/test/lint-bot-synthetic-completeness.test.sh`: PASS 107, FAIL 0 (floor 86→107; fixtures (zl)-(zv) green).
+- `bash scripts/watch-wallclock-p90-11774.test.sh`: PASS 169, FAIL 0.
+- Real lint invocation over the live workflow corpus: rc=0 — convergent, with positive composite detection plus two documented exact-basename exemptions (#14007).
+- Lexer differential probes: redirection forms, ANSI-C hex/unicode/octal, comment-backslash, heredoc skipping, quote concatenation, continuation gluing all match bash ground truth.
+- Scanner regression probes: heredoc/comment evidence forgery rejected; quoted-pair evidence accepted; non-string run fail-closed; alias amplification fail-closed; .yaml scanned; composite-positive green.
+- shellcheck clean on all three modified shell files (SC2337 race in a new fixture fixed with herestring).

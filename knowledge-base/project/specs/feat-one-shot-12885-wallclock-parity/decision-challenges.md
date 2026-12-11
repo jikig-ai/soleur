@@ -69,3 +69,30 @@ New residuals accepted in round 2:
 - **Expansion-indirection in the lint scanner**: tokens hidden inside shell variables or command substitution (`$X`, `$(...)`) remain invisible to any lexical scan. The lint is a guardrail layer, not a proof; such a workflow is bizarre-shaped in review. Quote concatenation and continuations — the cheap lexical evasions — are now reconstructed exactly.
 - **Golden regeneration trust**: a PR that weakens the parser AND regenerates the golden passes the binding; the behavioral parser fixtures (6d/6e/6e2+) are the independent semantic certification that catches the weakening. This is the intended division of labor: binding proves identity, behavior proves semantics.
 - **Environment-dependent conditional wrappers** (round-1 finding): byte-binding covers text identity exactly, so the only residual is environmental divergence in production vs fixture execution of identical bytes — unchanged from the original adjudication.
+
+## Round-3 fix-round adjudications (2026-12-12, targeted three-seat review of b3d3c94bee)
+
+The round-2 targeted panel (correctness, security, test-design — all three
+NEEDS-FIX) broke the round-2 mechanisms at deeper layers. Resolutions:
+
+| finding | severity | resolution |
+|---|---|---|
+| Byte binding certifies the UNEVALUATED YAML scalar, but GitHub evaluates `${{ }}` expressions in run blocks before invoking the shell — an injected expression line is shell-inert in fixtures yet template-evaluated in production | correctness P1 | Extraction and regeneration now hard-reject any `${{` inside the run scalar. The binding is only honest while unevaluated bytes == executed bytes, so expressions are forbidden in the pinned block outright. Mutation pin (6e17). |
+| Non-string `run` scalars invisible to a string-typed census: `run: yes` is a bool under PyYAML 1.1 but a string under the runner's YAML 1.2 core schema — production executes a step the census cannot see | correctness P1, security P1 | Census counts every step carrying a `run` key regardless of value type, requires exactly one total step (uses: steps are outside the binding and therefore forbidden too), requires the value be a string. Mutation pin (6e18). This also closes the round-2 "parser differential" residual for scalar typing. |
+| Redirections interspersed in a simple command (`gh 2>/dev/null pr create`) are legal shell and never reach argv — fd digits and target words in the token stream break contiguous-token detection | correctness P1, security P1 | Lexer rewritten: redirection operators consumed with fd digits and target words during lexing. Verified against bash ground truth. Regression fixture (zl). |
+| Backslash-newline preprocessing glues comments: `# x \` + newline + command becomes one logical comment, but bash ends comments at the physical newline — proven false-skip | security P1 | Continuation handling moved into the lexer state machine, where comment recognition naturally precedes it. Regression fixture (zn). |
+| ANSI-C quoting `$'\x65'` expands to real letters in bash argv | security P1 | Full ANSI-C escape expansion implemented (hex/unicode/octal/control/single-letter). Regression fixture (zm). |
+| Completeness evidence was raw-text grep: comments, heredoc bodies, echo data, and dead text all count as coverage — a guardrail-theater hole in the availability direction | correctness P1, security P1 | Evidence is now token-level: collected only from command segments that are themselves check-runs postings, comparing exact base64-encoded argv values. Quoted-pair form `-f "name=x"` now correctly counts (the old regex missed it — safe-direction bug also fixed). Forge-resistance fixtures (zo/zp), positive fixture (zv). |
+| `.yaml` workflows outside the scan glob entirely | security P1 (pre-existing) | Glob covers both extensions. Fixture (zs). |
+| Composite exemption was absence-of-evidence inference — fail-open | correctness P2 | Positive step-level `uses:` detection with exact-path match. Two legitimate non-conforming workflows (unprotected target branch; draft-for-human recovery) exempted by exact-basename with inline justification and audit follow-up #14007. Fixture (zq). |
+| `yaml` import shadowing: `python3 -` puts cwd on sys.path; CI runs from the checkout root | security P2 | cwd entries stripped from sys.path before import in the scanner and regeneration helper. |
+| Alias amplification DoS: 26KB physical → 10MB+ logical scan input | security P2 | Total extracted-scalar budget (2MB, corpus is tens of KB) fails closed. Fixture (zu). |
+| Lone-surrogate input crashes scanner outside its output contract | security P3 | Evidence encoding drops unencodable values (under-collection fails closed red); no traceback path remains. |
+
+New residuals accepted in round 3:
+
+- **Dead-branch evidence**: tokens inside `if false` branches still count as coverage evidence. Static reachability proof in shell is unsound (the round-2 lesson applied recursively), and the alternative — behavioral execution of arbitrary committed shell in CI — is strictly worse. The forgery requires visibly dead code in review; documented in the lint header.
+- **Heredoc-piped execution**: a posting constructed entirely inside a heredoc piped to `bash` executes content the lexer correctly skips as data. Same review-visibility argument; documented in the lint header.
+- **Expansion indirection** (carried from round 2, narrower now): `$VAR`/`$(...)` hiding remains invisible to lexical scanning in both directions.
+
+Test-design smalls fixed in the same round: the `(z)` CR fixture rewritten as valid YAML whose scalar carries LF where the config requires CR — now discriminating on the coverage path rather than vacuously red through the parse path; `(z2)` hardened to assert the `ok:` scrutiny line; regression fixtures (zf)–(zk) committed for the round-2 probe-verified evasion classes; byte-binding comparison made byte-for-byte (universal-newline decoding would have hidden CRLF corruption); census registration of the golden as a derived parser copy (the round-2 commit was genuinely self-red once committed — caught independently by all three seats and CI).

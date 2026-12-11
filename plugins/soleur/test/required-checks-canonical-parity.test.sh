@@ -618,10 +618,36 @@ if not isinstance(doc, dict):
 steps = doc.get("runs", {}).get("steps", [])
 if not isinstance(steps, list):
     sys.exit(1)
-runs = [s["run"] for s in steps if isinstance(s, dict) and isinstance(s.get("run"), str)]
-if len(runs) != 1:
+# The census counts every step carrying a `run` key REGARDLESS of value type:
+# PyYAML is YAML 1.1 (plain `yes`/`on` type as bools) but GitHub's runner reads
+# scalars with the YAML 1.2 core schema, where they are strings and the step
+# EXECUTES — filtering by isinstance-str would make a hidden second run step
+# invisible to the singleton invariant.
+run_steps = [s for s in steps if isinstance(s, dict) and "run" in s]
+if len(run_steps) != 1:
     sys.exit(1)
-shell_text = runs[0]
+# The byte binding covers THE run block. Composite actions also support
+# `uses:` steps, which invoke other actions outside the binding entirely —
+# so the census pins the total step count as well: any added step of any
+# kind fails extraction loud and forces conscious review of the binding
+# scope rather than silently widening production behavior outside the pin.
+if len(steps) != 1:
+    sys.exit(1)
+if not isinstance(run_steps[0]["run"], str):
+    sys.exit(1)
+shell_text = run_steps[0]["run"]
+# GitHub evaluates ${{ ... }} expressions in run blocks BEFORE invoking the
+# shell, so a scalar containing an expression is not the bytes production
+# executes — the byte binding would certify template text while the runner
+# executes the expansion. Expressions are therefore rejected outright: the
+# pin is only honest while unevaluated bytes == executed bytes.
+if "${{" in shell_text:
+    print(
+        "action run block contains a ${{ }} expression — the byte binding "
+        "certifies unevaluated template text, not the bytes production executes",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 # Byte-for-byte comparison, not text equality: universal-newline decoding
 # would silently normalize a CRLF/CR-corrupted golden into equality, so the
@@ -951,6 +977,52 @@ PY
     FAIL=$((FAIL + 1))
   else
     echo "  PASS: (6e16) byte binding rejects continuation-glued anchor text"
+    PASS=$((PASS + 1))
+  fi
+
+  # 6e17: expression injection — a ${{ }} line inside the run block is shell-
+  # inert (a comment or bad substitution in the fixture) but template-evaluated
+  # in production, so the byte-pinned text diverges from executed bytes even
+  # when the golden is regenerated honestly. The extractor must reject it
+  # before the byte comparison is even consulted.
+  python3 - "$ACTION_YML" "$TMP/action-expression-injection.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+export_line = "        export LC_ALL=C\n"
+if export_line not in text:
+    sys.exit(2)
+text = text.replace(export_line, "        # ${{ inputs.change-summary }}\n" + export_line, 1)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-expression-injection.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-expression-injection.sh" 2>/dev/null; then
+    echo "  FAIL: (6e17) extraction accepted a run block carrying a template expression"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e17) extraction rejects a run block carrying a template expression"
+    PASS=$((PASS + 1))
+  fi
+
+  # 6e18: parser-differential hidden step — a second run step whose plain
+  # scalar types as a bool under YAML 1.1 (PyYAML) but is a string under the
+  # runner's YAML 1.2 core schema, so production executes it while a
+  # string-typed census cannot see it. The census must count the key, not the
+  # type.
+  python3 - "$ACTION_YML" "$TMP/action-hidden-step.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+# The scalar must be the literal plain text `yes`: a bool under YAML 1.1
+# (PyYAML) but a STRING under the runner's YAML 1.2 core schema — `true`
+# would be a bool in both and prove nothing about the differential.
+text = text.rstrip("\n") + "\n    - name: hidden\n      shell: bash\n      run: yes\n"
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-hidden-step.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-hidden-step.sh" 2>/dev/null; then
+    echo "  FAIL: (6e18) extraction census missed a non-string run step"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e18) extraction census counts run keys regardless of scalar type"
     PASS=$((PASS + 1))
   fi
 
@@ -2924,4 +2996,4 @@ assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bea
 
 echo ""
 
-print_results 300
+print_results 302

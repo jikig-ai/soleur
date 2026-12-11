@@ -9,8 +9,9 @@ set -euo pipefail
 # auto-merge is permanently blocked.
 #
 # Scope is content-based (since #3548): the lint walks every workflow in
-# .github/workflows/, exempts pr-quality-guards.yml (real CI,
-# not a bot workflow), and applies a two-part predicate:
+# .github/workflows/ (both .yml and .yaml — GitHub executes either),
+# exempts pr-quality-guards.yml (real CI, not a bot workflow), and applies
+# a two-part predicate:
 #
 #   (1) `gh pr create` appears inside a shell `run:` block (not a prompt:
 #       block, not a YAML-level comment). The YAML-aware scan_workflow_yaml
@@ -18,12 +19,31 @@ set -euo pipefail
 #   (2) `gh api .../check-runs` appears inside a shell `run:` block — i.e.,
 #       the workflow posts synthetic check-runs inline rather than via the
 #       shared bot-pr-with-synthetic-checks composite action. Composite-
-#       action consumers are covered by the action's CHECK_NAMES list and
-#       are intentionally exempt from this lint.
+#       action consumers are exempt only when a step-level `uses:` key
+#       positively references the composite path.
 #
 # Workflows where `gh pr create` only appears inside claude-code-action
 # prompt blocks are exempt -- the App token (app/claude) triggers real CI.
 # These print a `skip:` line for operator visibility.
+#
+# Shell analysis is a hand-rolled linear lexer (shlex measured quadratic on
+# adversarial inputs) implementing the lexical grammar detection depends on:
+# quote removal with concatenation, $'...' ANSI-C expansion, in-machine
+# continuations (comment-aware), redirection removal with fd digits and
+# target words, heredoc body skipping, and command segmentation. Detection
+# is contiguous-token on reconstructed argv words. Completeness evidence is
+# collected only from segments that are themselves check-runs postings, so
+# comments, heredoc bodies, and echo data cannot forge coverage.
+#
+# Documented residuals (guardrail layer, not a proof):
+#   - expansion indirection: tokens hidden behind $VAR or $(...) are not
+#     resolved, in either direction
+#   - reachability: evidence inside dead conditional branches still counts —
+#     static reachability proof is unsound in shell (see the workflow-patterns
+#     learning on byte-binding), so a sufficiently motivated committer can
+#     forge coverage with visibly dead code; review remains the backstop
+#   - heredoc bodies are skipped as data; a posting ENTIRELY inside a heredoc
+#     piped to bash would evade detection — again visible in review
 #
 # Refs: #826, #1468, #3543, #3548
 
@@ -145,26 +165,34 @@ echo "---"
 # uses a single-pass linear tokenizer (shlex posix was measured quadratic on
 # long inputs — 59s for a 1MB line, a CI denial-of-service surface — and
 # mishandles continuation deletion), so line continuations and quote
-# concatenation (`gh pr cr'rea'te`) reconstruct to the tokens the shell really
-# executes. Expansion-based indirection (hiding tokens inside
+# concatenation reconstruct to the tokens the shell really executes. Expansion-based indirection (hiding tokens inside
 # variables or command substitution) remains a documented residual — the lint
 # is a guardrail layer, not a proof, and such a workflow is bizarre-shaped in
 # review.
 #
-# Output contract: prints exactly `prcreate=<0|1> checkruns=<0|1>` on stdout.
+# Output contract: prints exactly `prcreate=<0|1> checkruns=<0|1> composite=<0|1>`
+# on stdout, and writes base64-encoded coverage evidence values (one per line)
+# to the path in $2.
 # Exit 2 means PyYAML is missing; exit 3 means the workflow could not be
 # parsed/classified — both must fail loud rather than silently skip a file.
 scan_workflow_yaml() {
   python3 - "$1" "$2" <<'PYSCAN'
-import shlex
+import base64
+import os
 import sys
+
+# Import-shadowing hygiene: for `python3 -` the script directory entry is the
+# empty string (cwd), and CI invokes this lint from the checkout root, so a
+# checked-in yaml.py or yaml/ package would shadow PyYAML and control both the
+# parse and any code the import executes. Strip cwd entries before importing.
+sys.path[:] = [p for p in sys.path if p not in ("", os.getcwd())]
 
 try:
     import yaml
 except ImportError:
     sys.exit(2)
 
-path, text_out = sys.argv[1], sys.argv[2]
+path, evidence_out = sys.argv[1], sys.argv[2]
 try:
     with open(path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
@@ -172,6 +200,7 @@ except (yaml.YAMLError, UnicodeDecodeError, OSError):
     sys.exit(3)
 
 runs = []
+composite = 0
 if isinstance(doc, dict):
     jobs = doc.get("jobs")
     if isinstance(jobs, dict):
@@ -181,123 +210,383 @@ if isinstance(doc, dict):
             steps = job.get("steps")
             if isinstance(steps, list):
                 for step in steps:
-                    if isinstance(step, dict) and isinstance(step.get("run"), str):
-                        runs.append(step["run"])
+                    if not isinstance(step, dict):
+                        continue
+                    if "run" in step:
+                        value = step["run"]
+                        if not isinstance(value, str):
+                            # PyYAML is YAML 1.1: plain `yes`/`on`/`off` type as
+                            # bools, but GitHub's runner reads scalars with the
+                            # YAML 1.2 core schema where they are strings and
+                            # the step EXECUTES. A mistyped run value is a
+                            # parser differential this lint cannot classify
+                            # honestly, so it fails closed loud.
+                            sys.exit(3)
+                        runs.append(value)
+                    uses = step.get("uses")
+                    if isinstance(uses, str):
+                        norm = uses.strip()
+                        while norm.startswith("./"):
+                            norm = norm[2:]
+                        if norm == ".github/actions/bot-pr-with-synthetic-checks":
+                            composite = 1
 
-PUNCT = set(";&|<>()")
+# Alias-amplification budget: PyYAML resolves aliases by reference, but the
+# scan concatenates scalars, so a small hostile file can expand to unbounded
+# work. The legitimate corpus is tens of KB; 2 MB is generous headroom.
+total = sum(len(r) for r in runs)
+if total > 2_000_000:
+    sys.exit(3)
 
 
-def shell_words(text):
-    """Linear shell word tokenizer for detection scanning. shlex posix is
-    quadratic on long inputs (measured: 10KB in 15ms, 1MB in 59s) and a
-    hostile workflow is exactly where long inputs come from, so the scan uses
-    this single-pass state machine instead. It implements the subset of POSIX
-    tokenization that detection depends on: whitespace and operator word
-    breaks, single/double quote removal with concatenation, backslash escapes,
-    and `#` comments only at word start. Word content fidelity does not matter
-    beyond token identity — an approximation error here moves in the
-    over-detection (scrutiny) direction, never the silent-skip direction,
-    because reconstructed-extra tokens can only add matches."""
-    words = []
+def lex_tokens(text):
+    """Linear shell lexer for detection scanning. See the lint header for why
+    this is a hand-rolled state machine (shlex measured quadratic). Implements
+    the POSIX/bash lexical grammar detection depends on: quote removal with
+    concatenation, backslash escapes, $'...' ANSI-C expansion, in-machine
+    continuations (a trailing backslash inside a comment does NOT continue the
+    comment — the preprocessing approach was a proven false-skip), redirection
+    removal with fd digits and target words (redirections never reach argv,
+    and interspersed redirections are legal inside simple commands), heredoc
+    body skipping (bodies are data — they must not forge tokens or evidence),
+    and command boundary emission for segment analysis."""
+    tokens = []
     cur = []
-    state = 0  # 0 = normal, 1 = single-quote, 2 = double-quote
+    state = [0]  # 0 normal, 1 sq, 2 dq, 3 ansic
     at_start = True
     i = 0
     n = len(text)
+    redir_expect = [None]
+    heredocs = []
+
+    def end_word():
+        if not cur:
+            return
+        w = "".join(cur)
+        del cur[:]
+        if redir_expect[0] is not None:
+            info = redir_expect[0]
+            redir_expect[0] = None
+            if info:
+                for h in heredocs:
+                    if h["delim"] is None:
+                        h["delim"] = w
+                        break
+            return
+        tokens.append(("word", w))
+
+    def sep():
+        end_word()
+        if tokens and tokens[-1] != ("sep", None):
+            tokens.append(("sep", None))
+        elif not tokens:
+            tokens.append(("sep", None))
+
+    def consume_heredoc_bodies(pos):
+        for h in heredocs:
+            if h["delim"] is None:
+                continue
+            delim = h["delim"]
+            while pos < n:
+                nl = text.find("\n", pos)
+                if nl == -1:
+                    line = text[pos:]
+                    next_pos = n
+                else:
+                    line = text[pos:nl]
+                    next_pos = nl + 1
+                check = line.lstrip("\t") if h["strip"] else line
+                pos = next_pos
+                if check == delim:
+                    break
+        heredocs[:] = []
+        return pos
+
     while i < n:
         ch = text[i]
-        if state == 1:
+        st = state[0]
+        if st == 1:
             if ch == "'":
-                state = 0
+                state[0] = 0
             else:
                 cur.append(ch)
+            at_start = False
             i += 1
             continue
-        if state == 2:
+        if st == 2:
             if ch == '"':
-                state = 0
+                state[0] = 0
                 i += 1
+            elif ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+                i += 2
             elif ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\':
                 cur.append(text[i + 1])
                 i += 2
             else:
                 cur.append(ch)
                 i += 1
+            at_start = False
             continue
-        if ch in " \t\n":
-            if cur:
-                words.append("".join(cur))
-                cur = []
+        if st == 3:
+            if ch == "'":
+                state[0] = 0
+                i += 1
+            elif ch == "\\" and i + 1 < n:
+                esc = text[i + 1]
+                simple = {
+                    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
+                    "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+                    "\\": "\\", "'": "'", '"': '"', "?": "?",
+                }
+                if esc in simple:
+                    cur.append(simple[esc])
+                    i += 2
+                elif esc == "x":
+                    j = i + 2
+                    hexd = ""
+                    while j < n and len(hexd) < 2 and text[j] in "0123456789abcdefABCDEF":
+                        hexd += text[j]
+                        j += 1
+                    if hexd:
+                        cur.append(chr(int(hexd, 16)))
+                        i = j
+                    else:
+                        cur.append("x")
+                        i += 2
+                elif esc in "uU":
+                    width = 4 if esc == "u" else 8
+                    j = i + 2
+                    hexd = ""
+                    while j < n and len(hexd) < width and text[j] in "0123456789abcdefABCDEF":
+                        hexd += text[j]
+                        j += 1
+                    if hexd:
+                        cp = int(hexd, 16)
+                        if cp <= 0x10FFFF:
+                            try:
+                                cur.append(chr(cp))
+                            except ValueError:
+                                pass
+                        i = j
+                    else:
+                        cur.append(esc)
+                        i += 2
+                elif esc == "c" and i + 2 < n:
+                    cur.append(chr(ord(text[i + 2].upper()) & 0x1F))
+                    i += 3
+                elif esc in "01234567":
+                    j = i + 1
+                    octd = ""
+                    while j < n and len(octd) < 3 and text[j] in "01234567":
+                        octd += text[j]
+                        j += 1
+                    cur.append(chr(int(octd, 8)))
+                    i = j
+                elif esc == "\n":
+                    i += 2
+                else:
+                    cur.append(esc)
+                    i += 2
+            else:
+                cur.append(ch)
+                i += 1
+            at_start = False
+            continue
+
+        if ch in " \t":
+            end_word()
             at_start = True
-        elif ch in ";&|<>()":
-            if cur:
-                words.append("".join(cur))
-                cur = []
+            i += 1
+            continue
+        if ch == "\n":
+            sep()
             at_start = True
-        elif ch == "#" and at_start and not cur:
+            i += 1
+            if heredocs:
+                i = consume_heredoc_bodies(i)
+            continue
+        if ch == "#" and at_start and not cur:
             j = text.find("\n", i)
             if j == -1:
                 break
             i = j
             continue
-        elif ch == "'":
-            state = 1
+        if ch == "'":
+            state[0] = 1
             at_start = False
-        elif ch == '"':
-            state = 2
+            i += 1
+            continue
+        if ch == '"':
+            state[0] = 2
             at_start = False
-        elif ch == "\\" and i + 1 < n:
-            cur.append(text[i + 1])
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
+            state[0] = 3
             at_start = False
             i += 2
             continue
-        else:
-            cur.append(ch)
+        if ch == "$" and i + 1 < n and text[i + 1] == '"':
+            state[0] = 2
             at_start = False
+            i += 2
+            continue
+        if ch == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                i += 2
+            else:
+                cur.append(text[i + 1])
+                i += 2
+            at_start = False
+            continue
+        if ch in "<>":
+            if cur:
+                if "".join(cur).isdigit():
+                    del cur[:]
+                else:
+                    end_word()
+            j = i + 1
+            opchars = ch
+            while j < n and text[j] in "<>":
+                opchars += text[j]
+                j += 1
+            if j < n and text[j] in "&|":
+                opchars += text[j]
+                j += 1
+            if opchars == "<<":
+                strip = False
+                if j < n and text[j] == "-":
+                    strip = True
+                    j += 1
+                heredocs.append({"delim": None, "strip": strip})
+                redir_expect[0] = {"heredoc": True}
+            else:
+                redir_expect[0] = {"heredoc": False}
+            i = j
+            at_start = False
+            continue
+        if ch == "&":
+            end_word()
+            if i + 1 < n and text[i + 1] == ">":
+                j = i + 2
+                if j < n and text[j] == ">":
+                    j += 1
+                redir_expect[0] = {"heredoc": False}
+                i = j
+                at_start = False
+                continue
+            if i + 1 < n and text[i + 1] == "&":
+                i += 2
+            else:
+                i += 1
+            sep()
+            at_start = True
+            continue
+        if ch == "|":
+            end_word()
+            if i + 1 < n and text[i + 1] in "|&":
+                i += 2
+            else:
+                i += 1
+            sep()
+            at_start = True
+            continue
+        if ch == ";":
+            sep()
+            at_start = True
+            i += 1
+            continue
+        if ch in "()":
+            sep()
+            at_start = True
+            i += 1
+            continue
+        cur.append(ch)
+        at_start = False
         i += 1
+
+    end_word()
+    return tokens
+
+
+def segments(tokens):
+    segs = []
+    cur = []
+    for kind, val in tokens:
+        if kind == "sep":
+            if cur:
+                segs.append(cur)
+                cur = []
+        else:
+            cur.append(val)
     if cur:
-        words.append("".join(cur))
-    return words
+        segs.append(cur)
+    return segs
 
 
-def scan_tokens(text):
-    import re
-    # Continuations are normalized before tokenizing: `\\`-newline joins with
-    # NO replacement whitespace, exactly the shell rule. This also reaches
-    # inside quoted strings (where the backslash would be literal), an
-    # accepted over-approximation in the scrutiny direction — the inverse
-    # direction was the proven false-skip.
-    text = re.sub(r"\\\n", "", text)
-    words = shell_words(text)
+def scan_run(text):
+    """Returns (prcreate, checkruns, evidence_values). Detection is per
+    command segment: contiguous [gh, pr, create] after redirection stripping;
+    [gh, api] adjacent with a check-runs-bearing token in the same segment.
+    Evidence is collected only inside segments that are themselves check-runs
+    postings: `-f`/`--field`/`-F` followed by a `name=`/`context=` word, or
+    the glued `--field=name=`/`--field=context=` form. Comments, heredoc
+    bodies, echo-string data, and dead text outside a posting segment cannot
+    forge evidence because none of them reconstruct to posting-segment argv."""
     prcreate = 0
     checkruns = 0
-    for i in range(len(words) - 2):
-        if words[i] == "gh" and words[i + 1] == "pr" and words[i + 2] == "create":
-            prcreate = 1
-            break
-    for i, word in enumerate(words[:-1]):
-        if word == "gh" and words[i + 1] == "api":
-            if any("check-runs" in w for w in words[i + 2:]):
-                checkruns = 1
-            break
-    return (prcreate, checkruns)
+    evidence = []
+    for words in segments(lex_tokens(text)):
+        for k in range(len(words) - 2):
+            if words[k] == "gh" and words[k + 1] == "pr" and words[k + 2] == "create":
+                prcreate = 1
+                break
+        is_post = False
+        for k in range(len(words) - 1):
+            if words[k] == "gh" and words[k + 1] == "api":
+                if any("check-runs" in w for w in words[k + 2:]):
+                    checkruns = 1
+                    is_post = True
+                break
+        if is_post:
+            for k, w in enumerate(words):
+                if w in ("-f", "--field", "-F") and k + 1 < len(words):
+                    kv = words[k + 1]
+                    if kv.startswith("name="):
+                        evidence.append(kv[5:])
+                    elif kv.startswith("context="):
+                        evidence.append(kv[8:])
+                elif w.startswith("--field=name="):
+                    evidence.append(w[len("--field=name="):])
+                elif w.startswith("--field=context="):
+                    evidence.append(w[len("--field=context="):])
+    return prcreate, checkruns, evidence
 
 
 prcreate = 0
 checkruns = 0
+all_evidence = []
 for text in runs:
-    result = scan_tokens(text)
-    prcreate |= result[0]
-    checkruns |= result[1]
+    pc, cr, ev = scan_run(text)
+    prcreate |= pc
+    checkruns |= cr
+    all_evidence.extend(ev)
 
-# Continuation-normalized concatenation of all run scalars, for the
-# completeness grep below: a token split by a shell continuation is rejoined,
-# so the per-name `-f name=...` patterns cannot be evaded across the join.
-import re as _re
-with open(text_out, "w", encoding="utf-8") as tf:
-    tf.write(_re.sub(r"\\\n", "", "\n".join(runs)))
+try:
+    with open(evidence_out, "w", encoding="ascii") as ef:
+        for value in all_evidence:
+            try:
+                encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+            except UnicodeEncodeError:
+                # Lone-surrogate evidence cannot represent real argv bytes;
+                # dropping it under-collects, which fails closed red.
+                continue
+            ef.write(encoded + "\n")
+except OSError:
+    sys.exit(3)
 
-sys.stdout.write("prcreate=%d checkruns=%d\n" % (prcreate, checkruns))
+sys.stdout.write("prcreate=%d checkruns=%d composite=%d\n" % (prcreate, checkruns, composite))
+
 PYSCAN
 }
 
@@ -310,6 +599,23 @@ is_excluded_workflow() {
   [[ "$(basename "$1")" == "pr-quality-guards.yml" ]]
 }
 
+# Exact-basename exemptions from the positive composite/inline-posting
+# requirement, each carrying its justification inline. New entries are a
+# policy decision — they must reference the audit trail in #14007.
+is_exempt_noninline() {
+  case "$(basename "$1")" in
+    # Targets the cla-signatures branch, which has no required checks; the
+    # PR is merged directly rather than through auto-merge, so the synthetic
+    # invariant does not apply. Audit: #14007.
+    cla-evidence-timestamp.yml) return 0 ;;
+    # Creates draft PRs as recovery artifacts for human pickup; human
+    # interaction re-triggers the real CI the token-created PR cannot.
+    # Audit: #14007.
+    fix-constraints-stage-b.yml) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # --- Scan workflows ---
 
 failures=0
@@ -318,7 +624,7 @@ skipped=0
 TMPDIR_SCAN=$(mktemp -d)
 trap 'rm -rf "$TMPDIR_SCAN"' EXIT
 
-for file in "$WORKFLOW_DIR"/*.yml; do
+for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
   [[ -f "$file" ]] || continue
 
   # Exclude pr-quality-guards.yml: real CI workflow on
@@ -330,9 +636,9 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   # round-1 prefilter was itself a false-skip class, and the PyYAML/shlex
   # classifier is fast enough over the whole corpus that the cheap gate only
   # added a second divergent approximation of the same grammar.
-  scan_text="$TMPDIR_SCAN/$(basename "$file").shelltext"
+  evidence_file="$TMPDIR_SCAN/$(basename "$file").evidence"
   scan_rc=0
-  scan_out=$(scan_workflow_yaml "$file" "$scan_text") || scan_rc=$?
+  scan_out=$(scan_workflow_yaml "$file" "$evidence_file") || scan_rc=$?
   if [[ "$scan_rc" -eq 2 ]]; then
     echo "FAIL: PyYAML is required to parse workflow YAML (python3 -c 'import yaml' failed)" >&2
     exit 1
@@ -360,10 +666,21 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   fi
 
   # Composite-action consumers do not post synthetics inline — coverage is
-  # provided by .github/actions/bot-pr-with-synthetic-checks/action.yml. This
-  # remains an absence-of-inline-posting inference because correct positive
-  # classification requires the YAML/shell-aware walker tracked in #3595.
+  # provided by .github/actions/bot-pr-with-synthetic-checks/action.yml. The
+  # exemption is a POSITIVE detection: the scan inventories step-level `uses:`
+  # keys and only the composite's exact path (leading ./ normalized) exempts.
+  # A workflow with shell-level PR creation but neither inline posting nor the
+  # composite fails closed.
   if [[ "$scan_out" != *checkruns=1* ]]; then
+    if [[ "$scan_out" == *composite=1* ]]; then
+      continue
+    fi
+    if is_exempt_noninline "$file"; then
+      continue
+    fi
+    printf 'FAIL: %s creates PRs in a shell run block but posts no synthetic check-runs inline and does not use the bot-pr-with-synthetic-checks composite action\n' "$(sanitize_log "$file")"
+    failures=$((failures + 1))
+    checked=$((checked + 1))
     continue
   fi
 
@@ -371,16 +688,13 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   file_failures=()
 
   for check_name in "${required_checks[@]}"; do
-    # Look for synthetic check-run creation patterns:
-    # 1. Checks API:   -f name=<bareword> or -f name="<quoted>"  (multi-word
-    #    names like "skill-security-scan PR gate" require quoting in shell)
-    # 2. Statuses API: -f context=<bareword> or -f context="<quoted>"
-    # ERE-escape any regex meta in the check name (rare, but conservative).
-    escaped=$(printf '%s' "$check_name" | sed 's/[][\.^$*+?(){}|/\\]/\\&/g')
-    if ! grep -qE "\-f name=${escaped}([[:space:]]|$)" "$scan_text" && \
-       ! grep -qE "\-f name=\"${escaped}\"" "$scan_text" && \
-       ! grep -qE "\-f context=${escaped}([[:space:]]|$)" "$scan_text" && \
-       ! grep -qE "\-f context=\"${escaped}\"" "$scan_text"; then
+    # Evidence is token-level argv reconstructed by the scanner from segments
+    # that are themselves check-runs postings — comments, heredoc bodies, and
+    # echo data cannot forge it — emitted as one base64-encoded value per
+    # line. Comparison is exact whole-line equality of the name's own base64,
+    # byte-exact for every valid UTF-8 name without regex escaping hazards.
+    name_b64=$(printf '%s' "$check_name" | base64 --wrap=0)
+    if ! grep -qxF "$name_b64" "$evidence_file"; then
       file_failures+=("$check_name")
     fi
   done

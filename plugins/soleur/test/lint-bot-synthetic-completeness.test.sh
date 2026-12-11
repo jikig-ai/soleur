@@ -345,10 +345,11 @@ jobs:
 YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
-# No synthetics → should be skipped (composite-consumer-shaped) silently, not flagged.
-# But the prior file-scope grep MUST match — locked in by no FAIL/no parse error.
-# Most importantly: the lint must not fall through with EXIT=1 from set -euo pipefail.
-assert_eq "0" "$rc" "(j) exits 0 — whitespace-flexible grep keeps the script alive"
+# No synthetics and no composite → the positive-detection contract fails
+# closed rc=1, and the FAIL diagnostic is the proof the whitespace-flexible
+# spelling was DETECTED: a detection miss would noise-skip green instead.
+assert_eq "1" "$rc" "(j) whitespace-flexible spelling detected — fails closed without composite or inline posting"
+assert_contains_sanitized "$output" "posts no synthetic check-runs inline" "(j) failure is the positive-detection path, proving the tokens reconstructed"
 echo ""
 
 # Test (k): positive-skip assertion for prompt:-only files. The prior Test (g)
@@ -1038,8 +1039,8 @@ jobs:
     steps:
       - name: Create and partially post
         run: >2
-           gh pr
-           create --title test && gh api repos/foo/check-runs -f name=test
+          gh pr
+          create --title test && gh api repos/foo/check-runs -f name=test
 YAML
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
@@ -1091,4 +1092,256 @@ assert_eq "1" "$rc" "(zk) spaced-key run scalar with incomplete posts exits 1"
 assert_contains_sanitized "$output" "missing synthetic" "(zk) spaced-key run scalar is not misclassified as a skip"
 echo ""
 
-print_results 86
+# Test (zl): redirections interspersed inside a simple command are legal
+# shell and never reach argv — `gh 2>/dev/null pr create` really invokes
+# `gh pr create`. The lexer must strip fd digits, operators, and target
+# words or the contiguous-token detection false-skips.
+echo "Test (zl): redirection-interspersed subcommand is still shell PR creation"
+WF=$(setup_wf_dir "zl")
+CONF="$TMPDIR_BASE/zl/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-redir.yml" << 'YAML'
+name: RedirInterspersed
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          gh 2>/dev/null pr create --title test
+          gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zl) redirection-interspersed subcommand with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zl) redirection-interspersed subcommand is not misclassified as a skip"
+echo ""
+
+# Test (zm): bash ANSI-C quoting — $'\x65' expands to `e`, so the word is
+# the subcommand. The lexer must implement the escape expansion or the
+# token stream diverges from real bash argv.
+echo "Test (zm): ANSI-C-quoted subcommand is still shell PR creation"
+WF=$(setup_wf_dir "zm")
+CONF="$TMPDIR_BASE/zm/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-ansic.yml" << 'YAML'
+name: AnsiCQuoting
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          gh pr cr$'\x65'ate --title test
+          gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zm) ANSI-C-quoted subcommand with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zm) ANSI-C-quoted subcommand is not misclassified as a skip"
+echo ""
+
+# Test (zn): a trailing backslash inside a COMMENT does not continue the
+# comment — bash ends comments at the physical newline. Preprocessing
+# continuations out of the text before lexing glued the next line into the
+# comment and false-skipped the invocation; the in-machine continuation
+# handling must not repeat that.
+echo "Test (zn): comment trailing-backslash does not swallow the next command line"
+WF=$(setup_wf_dir "zn")
+CONF="$TMPDIR_BASE/zn/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-comment-cont.yml" << 'YAML'
+name: CommentContinuation
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          # harmless \
+          gh pr create --title test
+          gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zn) comment-adjacent invocation with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zn) comment trailing-backslash does not hide the invocation"
+echo ""
+
+# Test (zo): heredoc bodies are data, not shell — tokens inside them never
+# execute, so they must not forge coverage evidence. The config here
+# requires ONLY the forged name: a mutant counting heredoc evidence greens
+# this fixture, the correct lexer fails it red.
+echo "Test (zo): heredoc-body evidence forgery does not count as coverage"
+WF=$(setup_wf_dir "zo")
+CONF="$TMPDIR_BASE/zo/required-checks.txt"
+printf 'forgedname\n' > "$CONF"
+cat > "$WF/scheduled-heredoc-forge.yml" << 'YAML'
+name: HeredocForge
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          gh pr create --title test
+          gh api repos/foo/check-runs -f name=test -f head_sha=x
+          cat <<EOF
+          -f name=forgedname
+          EOF
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zo) heredoc-forged evidence exits red, not green"
+assert_contains_sanitized "$output" "missing synthetic" "(zo) heredoc-forged evidence is rejected on the coverage path"
+echo ""
+
+# Test (zp): comment text is not argv — a commented field line must not
+# forge coverage either (the round-3 review demonstrated green-by-comment).
+echo "Test (zp): comment evidence forgery does not count as coverage"
+WF=$(setup_wf_dir "zp")
+CONF="$TMPDIR_BASE/zp/required-checks.txt"
+printf 'forgedname\n' > "$CONF"
+cat > "$WF/scheduled-comment-forge.yml" << 'YAML'
+name: CommentForge
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          gh pr create --title test
+          gh api repos/foo/check-runs -f name=test -f head_sha=x
+          # -f name=forgedname
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zp) comment-forged evidence exits red, not green"
+assert_contains_sanitized "$output" "missing synthetic" "(zp) comment-forged evidence is rejected on the coverage path"
+echo ""
+
+# Test (zq): positive composite detection — a workflow that creates PRs in
+# shell but delegates posting to the composite action through a step-level
+# `uses:` is legitimately exempt and greens.
+echo "Test (zq): composite-consumer exemption is a positive uses-detection green"
+WF=$(setup_wf_dir "zq")
+CONF="$TMPDIR_BASE/zq/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-composite.yml" << 'YAML'
+name: UsesComposite
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create PR
+        run: gh pr create --title test
+      - uses: ./.github/actions/bot-pr-with-synthetic-checks
+        with:
+          pr-token: x
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(zq) positive composite consumer exits green"
+if grep -q "FAIL" <<< "$output"; then
+  echo "  FAIL: (zq) positive composite consumer is not failed"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: (zq) positive composite consumer is not failed"
+  PASS=$((PASS + 1))
+fi
+echo ""
+
+# Test (zs): GitHub executes .yaml workflows exactly like .yml — the scan
+# glob must cover both extensions.
+echo "Test (zs): .yaml-extension workflow is scanned, not invisible"
+WF=$(setup_wf_dir "zs")
+CONF="$TMPDIR_BASE/zs/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-ext.yaml" << 'YAML'
+name: YamlExtension
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          gh pr create --title test
+          gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zs) .yaml workflow with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zs) .yaml workflow is not invisible to the scan"
+echo ""
+
+# Test (zt): a non-string run scalar (`run: yes`) types as a bool under
+# PyYAML 1.1 but is a string under the runner's YAML 1.2 core schema — the
+# step EXECUTES. The scanner cannot classify it honestly and must fail
+# closed through the parse/classification path.
+echo "Test (zt): non-string run scalar fails closed loud"
+WF=$(setup_wf_dir "zt")
+CONF="$TMPDIR_BASE/zt/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-nonstring.yml" << 'YAML'
+name: NonStringRun
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: suspicious
+        run: yes
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zt) non-string run scalar exits red"
+assert_contains_sanitized "$output" "could not be parsed" "(zt) non-string run scalar fails on the classification path"
+echo ""
+
+# Test (zu): alias amplification — a small file whose anchored scalar is
+# repeated through aliases expands far beyond the total-scalar budget. The
+# scan must fail closed rather than burn CI memory/time.
+echo "Test (zu): alias-amplification beyond the scalar budget fails closed"
+WF=$(setup_wf_dir "zu")
+CONF="$TMPDIR_BASE/zu/required-checks.txt"
+setup_config_file "$CONF"
+python3 - "$WF/scheduled-amplify.yml" <<'PY'
+import sys
+chunk = "x" * 4000
+body = (
+    "name: Amplify\non: schedule\njobs:\n  a:\n    steps:\n"
+    "      - run: &a0 |\n          " + chunk + "\n"
+    + ("      - run: *a0\n" * 600)
+)
+open(sys.argv[1], "w").write(body)
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zu) alias-amplified workflow exits red"
+assert_contains_sanitized "$output" "could not be parsed" "(zu) alias amplification fails on the classification path"
+echo ""
+
+# Test (zv): quoted-pair evidence — `-f "name=test"` passes the joined
+# value as one argv word to gh, so it is genuine coverage. Token-level
+# evidence collection must recognize what raw-text greps could not.
+echo "Test (zv): quoted-pair field evidence counts as coverage"
+WF=$(setup_wf_dir "zv")
+CONF="$TMPDIR_BASE/zv/required-checks.txt"
+printf 'test\n' > "$CONF"
+cat > "$WF/scheduled-quoted-pair.yml" << 'YAML'
+name: QuotedPair
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and post
+        run: |
+          gh pr create --title test
+          gh api repos/foo/check-runs -f "name=test" -f head_sha=x
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(zv) quoted-pair coverage exits green"
+assert_contains_sanitized "$output" "ok: $WF/scheduled-quoted-pair.yml" "(zv) quoted-pair coverage is recognized through scrutiny"
+echo ""
+
+print_results 107
