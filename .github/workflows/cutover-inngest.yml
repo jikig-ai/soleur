@@ -10,6 +10,8 @@
 #   op=registry-probe      → GET  /hooks/inngest-registry-probe       (read-only: has an SDK registered functions against 10.0.1.40?) (#6617)
 #   op=doublefire-probe    → GET  /hooks/inngest-doublefire-probe     (read-only: has 10.0.1.40 actually EXECUTED cron runs?) (#6617)
 #   op=quiesce-web / execute / verify / rollback / resume → the remaining cutover-lifecycle verbs (see below)
+#   op=archive-stale-apps-dry-run → POST /hooks/inngest-archive-stale-apps (mode=dry-run; read-only: lists the stale app rows it would archive) (#12742)
+#   op=archive-stale-apps         → POST /hooks/inngest-archive-stale-apps (mode=apply; reviewer-gated: archives the two stale app rows; forward-only, no restore op) (#12742)
 # RETIRED by deletion (epic #9927 item 8; their flags INNGEST_CUTOVER_FLIP / INNGEST_LUKS_CUTOVER are terminal
 # `done`): op=arm, op=reflush, op=luks-cutover. A re-cutover, a second FLUSHALL or a second LUKS cutover therefore
 # needs a reviewed re-introduction of the verb (a revert of the retiring PR). op=rollback and op=resume are KEPT:
@@ -18,6 +20,12 @@
 # § "Cutover procedure". The live cutover is operator-triggered; this workflow is
 # the no-SSH mechanism, NOT an auto-run.
 name: Cutover Inngest (durable-backend Phase 2)
+# #13534 (CTO ruling R4): display-only. The inngest health watchdog lists WAITING runs of this
+# workflow and offers one for approval only when its title is exactly `cutover-inngest resume` —
+# a waiting rollback sits behind the same inngest-cutover gate and must never be offered. Not a
+# shell context, so no injection path; cutover-inngest-workflow.test.sh L2 pins this exact line.
+# A push run (registration only; its job is gated on workflow_dispatch) reads `cutover-inngest `.
+run-name: cutover-inngest ${{ inputs.op }}
 
 on:
   workflow_dispatch:
@@ -44,6 +52,10 @@ on:
           # names INNGEST_CUTOVER_FLIP=flushed as the recovery — which no verb wrote, making the
           # only documented recovery a bare out-of-band Doppler write against a deny-all host.
           - resume
+          # #12742: the stale Inngest app rows. The dry-run is read-only and ungated; the
+          # write op takes the inngest-cutover reviewer gate (see environment:). Forward-only: no restore op.
+          - archive-stale-apps-dry-run
+          - archive-stale-apps
       cron_period_seconds:
         description: "Bucket width for the exactly-once check (op=doublefire-probe / op=verify). MUST be <= the SHORTEST registered cron period, hour-aligned. Default 3600."
         required: false
@@ -82,8 +94,9 @@ jobs:
     # holds the run in "Waiting" until a human approves the dispatch — the ack that
     # hr-menu-option-ack-not-prod-write-auth requires. (DOPPLER_TOKEN_INNGEST_ARM itself is a repo
     # secret, not an environment secret — the TF App cannot write env secrets; the reviewer gate on
-    # the JOB is what enforces the ack.) Every other op evaluates to '' (no environment gate),
-    # preserving their existing behaviour.
+    # the JOB is what enforces the ack.) Every other op binds `deploy-channel` (the main-only
+    # branch-policy environment, #9294 PR-B), which carries no reviewer gate — the trio's
+    # delivery channel — preserving their existing no-approval behaviour.
     # #7228: op=resume writes INNGEST_CUTOVER_FLIP=flushed, which AUTHORIZES a prod scheduler
     # start on the dedicated host — the same class of prod write as rollback, so it takes the
     # same required-reviewer gate. That approval IS the prod-write ack
@@ -93,7 +106,18 @@ jobs:
     # whole root disk) with a READ/WRITE Hetzner token — the same prod-write class as rollback, so it
     # takes the same required-reviewer gate. Its credential is delivered by the Tier-B loader
     # step below (the ADR-241 O10 mechanism), bound to this environment.
-    environment: ${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup') && 'inngest-cutover' || '' }}
+    # #9294 PR-B (D-6): the '' arm becomes `deploy-channel` — every dispatch now binds a Tier-B
+    # environment (inngest-cutover for the reviewer-gated write ops, deploy-channel for the rest)
+    # so the narrow loader below can resolve DOPPLER_TOKEN_DEPLOY_CHANNEL, which is seeded on
+    # BOTH environments. Both arms are literals inside the ADR-241 Tier-B set.
+    # #12742: op=archive-stale-apps (deleteApp on the two stale Inngest app rows) writes production
+    # state, so it takes the same required-reviewer gate. It is gated with NO credential ternary: its write
+    # rides the ambient deploy-channel webhook trio, which the infra-credentials loader below
+    # resolves from DOPPLER_TOKEN_DEPLOY_CHANNEL, seeded on BOTH environments
+    # (deploy-channel-environment.tf). op=archive-stale-apps-dry-run is read-only and stays on
+    # deploy-channel, ungated (CTO ruling D1): its output is what the reviewer compares before
+    # approving the write.
+    environment: ${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op == 'archive-stale-apps') && 'inngest-cutover' || 'deploy-channel' }}
     # SAME group as deploy/restart — these inngest host ops share the host state
     # slot and must not interleave (P1a).
     concurrency:
@@ -134,6 +158,15 @@ jobs:
         uses: ./.github/actions/infra-credentials
         with:
           doppler-token-infra-privileged: ${{ (inputs.op == 'backup') && secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED || '' }}
+      # #9294 PR-B (D-6): the deploy-webhook trio now arrives through the narrow
+      # deploy-channel arm of the loader — ambient on EVERY op (every arm binds a
+      # Tier-B environment and DOPPLER_TOKEN_DEPLOY_CHANNEL is seeded on both).
+      # No `secrets.<trio>` bind remains.
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
       # #6369 — the read/write token for the flip writes to the ISOLATED soleur-inngest/prd
       # (op=rollback writes INNGEST_CUTOVER_FLIP=rollback; op=resume writes
       # INNGEST_CUTOVER_FLIP=flushed). op=arm, op=reflush and op=luks-cutover, its other
@@ -156,12 +189,49 @@ jobs:
         env:
           DOPPLER_TOKEN_INNGEST_ARM: ${{ (inputs.op == 'rollback' || inputs.op == 'resume') && secrets.DOPPLER_TOKEN_INNGEST_ARM || '' }}
         run: echo "DOPPLER_TOKEN_INNGEST_ARM=$DOPPLER_TOKEN_INNGEST_ARM" >> "$GITHUB_ENV"
+      # #9927 step D2-2 / #12158 — the REPLACEMENT write token (design
+      # arm-token-replacement-design-12158.md, CTO rulings D1/D1b/D1c). It is an
+      # ENVIRONMENT secret on `inngest-cutover` — the main-only, required-reviewer-gated
+      # environment this job already declares for these two ops — so on an unbound `|| ''`
+      # dispatch it does not resolve at all (env-scoped secrets are unreachable with no
+      # environment bound), the strictly narrower delivery versus the arm token's repo
+      # scope. Same injection idiom as the arm export above: the `if:` is the delivery gate
+      # the census sees, the `&& secrets … || ''` ternary is the op-set parity anchor and a
+      # second mask, and $GITHUB_ENV carries the value into the run step. On every other
+      # dispatch this step is SKIPPED and the var stays unset.
+      - name: Export Inngest write token (gated ops only)
+        if: inputs.op == 'rollback' || inputs.op == 'resume'
+        env:
+          DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE: ${{ (inputs.op == 'rollback' || inputs.op == 'resume') && secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE || '' }}
+        run: echo "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE=$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" >> "$GITHUB_ENV"
+      # The FIRST credential step of rollback and resume (D1c): an authenticated Doppler read
+      # with the NEW token, refusing with the named verdict `write_token_stale` — fail closed.
+      # Two refusal arms, one verdict: the environment secret is unset (never seeded, or the
+      # dispatch bound the '' arm — impossible in practice for these two ops, but the check
+      # states it) or it no longer authenticates against soleur-inngest/prd. A `-replace` of
+      # doppler_service_token.inngest_cutover_write mints a new key and leaves the environment
+      # secret stale; the remedy is re-running the staged relay script, then re-dispatching —
+      # never falling back to the arm token (D1: a missing secret must refuse, no legacy
+      # fallback to Tier A). No value is ever printed: the read target is DOPPLER_PROJECT, a
+      # non-secret config value.
+      - name: Write-token freshness check (gated ops only)
+        if: inputs.op == 'rollback' || inputs.op == 'resume'
+        # No env: — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE arrives via $GITHUB_ENV from the export
+        # step above, so the environment secret's name appears on exactly one step (the
+        # op-set parity anchor the census and the G2 pins count).
+        run: |
+          if [[ -z "${DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:-}" ]]; then
+            echo "::error::verdict=write_token_stale — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty: the inngest-cutover environment secret did not resolve (approve the environment's required-reviewer gate; if it is genuinely unset, run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh). Refusing BEFORE any write."
+            exit 1
+          fi
+          if ! DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get DOPPLER_PROJECT -p soleur-inngest -c prd --plain >/dev/null 2>&1; then
+            echo "::error::verdict=write_token_stale — the inngest-cutover environment secret no longer authenticates against soleur-inngest/prd (a -replace of doppler_service_token.inngest_cutover_write mints a new key and strands this secret). Re-run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh, then re-dispatch. Refusing BEFORE any write."
+            exit 1
+          fi
+          echo "::notice::write-token check OK — the inngest-cutover environment secret authenticates on soleur-inngest/prd."
       - name: Run cutover host op via webhook
         env:
           OP: ${{ inputs.op }}
-          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           # prd_terraform READ-only (op=rollback/op=resume: betterstack-query.sh creds; op=backup's Hetzner token arrives via the Tier-B loader
           # above, #9755). Same secret as apply-web-platform-infra.yml's read steps — NOT
           # DOPPLER_TOKEN_WRITE.

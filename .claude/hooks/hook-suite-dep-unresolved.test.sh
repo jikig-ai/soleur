@@ -471,6 +471,7 @@ SWEEP_GLOBS=(
   'scripts/*.test.sh'
   'scripts/followthroughs/*.test.sh'
   'tests/scripts/*.sh'
+  'tests/scripts/argv-bearer-sweep/*.sh'
 )
 SWEEP_FILES=(
   'scripts/context-reviewed-gate-discoverability.sh'

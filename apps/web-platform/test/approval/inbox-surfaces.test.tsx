@@ -5,7 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { countOutstandingActionRequired, mergeAndRank, type InboxItemRowData } from "@/lib/inbox-severity";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
 import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID } from "./fixtures";
 

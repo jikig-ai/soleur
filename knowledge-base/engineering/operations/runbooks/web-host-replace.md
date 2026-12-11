@@ -144,7 +144,12 @@ Add `-f image_tag=vX.Y.Z` to pin the image explicitly. Without it the pin is rea
 live `/health` — the tag the fleet is actually serving, which is the right default. That read
 is **not** circular on this path the way it is for a birth, because web-1 is never the host
 being replaced here; supply `image_tag` when the fleet is down or when you need a specific
-version.
+version. Either way it must name a released version whose baked host-scripts match the commit
+you are applying (the coherence preflight refuses one whose do not); during an outage prefer the
+last known-good release. The preflight compares host-scripts only: it does not catch a bad app
+build. If the bad release also changed host-scripts, the preflight refuses the last known-good
+release too: revert the bad commit on main (or re-release from a fixed main), then dispatch. The
+job stays digest-pinned.
 
 The run pauses on the `web-platform-infra-apply` environment for reviewer approval before its
 first step. Approve it in the Actions UI. **That approval is the only human input** — dispatch
@@ -162,7 +167,7 @@ to authorize a destroy.
 | `SENTRY_DSN` non-empty (ADR-128 R1) | The replacement is a *fresh* host: its pre-extraction boot stages emit through the baked DSN and nothing else. An empty DSN means it boots dark **with the original already destroyed** |
 | amd64 runner assertion | A non-amd64 runner resolves the multi-arch index to a different manifest, voiding the coherence preflight's comparison |
 | Digest pin (`tag → @sha256`) | TOCTOU: a tag that moves between preflight and apply defeats the preflight entirely |
-| Coherence preflight | An image whose baked host-scripts do not match the applied hash aborts cloud-init at `stage=verify`; `runcmd` is once-per-instance, so nothing repairs it. On a replace the previous host is already gone, so this is an outage rather than a no-op |
+| Coherence preflight | An image whose baked host-scripts do not match the applied hash aborts cloud-init at `stage=verify`; `runcmd` does not re-run on a later reboot (only the earlier kernel-settle reboot re-runs it), so nothing repairs it. On a replace the previous host is already gone, so this is an outage rather than a no-op |
 | `web_host_replace_gate` | Any plan that is not exactly one replace of the requested key with both stores preserved and the NIC / volume attachment / firewall re-attached |
 | Stock preflight | **The one that matters most here.** A replace destroys before it creates. The destroy frees the account slot but cannot conjure DC stock, so an out-of-stock create leaves the host gone and unrecreatable (#6393/#6400). On 2026-07-26 the entire cx and cax lines were orderable in 0 of 3 EU DCs (#6966) |
 | Boot-trail read (ADR-128 R2–R5) | A green `terraform apply` that produced a dark host — which is #6969's originating incident exactly |
@@ -222,12 +227,14 @@ boot-trail step polls Sentry for the host's own stage breadcrumbs and:
   host booted clean but *retried* a stage — a real fault that a green run would otherwise
   bury);
 - fails the run with an `::error::` naming the **stage and the cause** on a fatal;
-- fails the run if no terminal event lands inside the poll's 960 s deadline (the host's own
-  declared boot window is 900 s; the reader allows slack), because
-  absence past the boot window is the documented dark signal, not a slow boot.
+- fails the run if no terminal event lands inside the poll's 1200 s deadline (the host's own
+  declared boot window is 1140 s, which includes the one kernel-settle reboot; the reader allows
+  slack), because absence past the boot window is the documented dark signal, not a slow boot.
+  On that timeout it also re-reads the host's newest boot stage server-side, so a `kernel_reboot`
+  lost from the poll's page is still named.
 
-If it reports a dark boot: `runcmd` is once-per-instance, so the host **cannot be repaired by
-a reboot**. Do not put it into service — replace it again once the cause is fixed (except a web-2
+If it reports a dark boot: `runcmd` re-runs only on the one deliberate kernel-settle reboot
+(ADR-326), so the host **cannot be repaired by a reboot**. Do not put it into service — replace it again once the cause is fixed (except a web-2
 `discriminate` fatal, which a replace cannot clear; see below).
 
 Verification extends past the boot trail to the host's FIRST deploy via the standing
@@ -238,7 +245,42 @@ ACTION REQUIRED.
 
 ### After replacing web-2: reconcile the load-balancer origin address
 
-The replace is a targeted apply whose `-target` list never names the load-balancer pool, and the server declares no pinned `primary_ip`, so a replaced web-2 can come back with a NEW public IPv4 while the Cloudflare pool origin still carries the old one (`cloudflare-lb.tf` feeds the origin address from the server's `ipv4_address`). Web-2 serves at weight 1, so the stale origin is unhealthy and traffic falls back to web-1 (B1) until the pool is corrected: a capacity gap, and the released Hetzner address is not yours any more, so do this in the same session as the replace rather than waiting out the 2-day first-deploy check. `mode=serve` cannot do it first: its `web-2 health precondition` refuses while any pool origin reads unhealthy, which the stale origin does. Run `arm=ga-pool-update mode=drain` (no health precondition; it applies the new origin address at weight 0, and the grader pins web-2 at 0 by resolved IP), wait until the pool reports the origin healthy, then run `mode=serve` for the gated 0 to 1.
+**Since 2026-11-29 (#12983):** Terraform creates no pool on the Soleur account until `ga-overlay` has run, and it creates web-2
+at weight 0. Skip this section only after the step 3 listing of `cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the
+Soleur account", shows no pool; an unread listing is not "none". Where the text below says web-2 serves at weight 1, it describes
+the state after a serve. At weight 0 the drain is still owed in the same session as the replace: Hetzner can give the released
+address to another tenant, and until the pool is corrected Cloudflare probes that address with `Host: app.soleur.ai` and treats it
+as an origin. A drain re-enables a load balancer that was disabled: if it is disabled, the owner opens the quiet window of
+"Fresh create on the Soleur account" first, or it stays disabled and that is posted on #13159. That window ends only by the drain re-enable path listed under step 6 there (exit item 8, then items 3 to 5); `off` never comes on the owner's call alone.
+
+The replace is a targeted apply whose `-target` list never names the load-balancer pool, and the server declares no pinned `primary_ip`, so a replaced web-2 can come back with a NEW public IPv4 while the Cloudflare pool origin still carries the old one (`cloudflare-lb.tf` feeds the origin address from the server's `ipv4_address`). Web-2 serves at weight 1, so the stale origin is unhealthy and traffic falls back to web-1 (B1) until the pool is corrected: a capacity gap, and the released Hetzner address is not yours any more, so do this in the same session as the replace rather than waiting out the 2-day first-deploy check. `mode=serve` cannot do it first: its `web-2 health precondition` refuses while any pool origin reads unhealthy, which the stale origin does. Run `arm=ga-pool-update mode=drain` (no health precondition; it applies the new origin address at weight 0, and the grader pins web-2 at 0 by resolved IP), wait until the pool reports the origin healthy, then run `mode=serve` for the gated 0 to 1. Any web-2 serve also needs the legal condition in `cf-lb-a-record-gaplessness-verify.md`, "Legal condition for every web-2 weight>0 dispatch (#13173)".
+
+Read the replaced server's public IPv4 first (`web_2_server_ip` in the replace run's apply output, or the Hetzner API, never SSH). Then read web-2's live pool origin `address` and `weight`. Skip the drain only when the address equals the new IPv4 **and** the weight is 0. The replace never touches the pool and keeps the weight it found, so weight 0 holds if web-2 was never served since the pool's create (it is created at 0, #12983) or a pre-replace drain ran, and nothing has restored weight 1 since (a `mode=serve` or, while the default is 1 after a serve, a pool re-create or any untargeted apply that does not pin `web2_lb_weight` to 0). If web-2 reads weight 1, run the drain now: it is a real 1-to-0 change. Otherwise the new host takes traffic as soon as its origin is healthy, without the serve gate chain or the per-instance soak grader: this drain-first step is the only guard on the replace path until #12939. If the pool cannot be read, dispatch `mode=drain` anyway. When the pool is already drained at that address, its Plan gate refuses with `empty change set` and applies nothing (2026-11-16, run 43864446112). Either way, wait until the pool reports the origin healthy before `mode=serve`.
+
+Do not run `web2_marker` between the new readiness row and the new host's first `luks-monitor` probe row (the next daily timer fire, at most 26 h). A run in that window reports `probe_predates_ready`, and the marker held from the previous instance is deleted fail-closed (see the `web2_marker` reason table below). A run after that probe row keeps the inherited marker. If the marker was deleted, the next green `web2_marker` run writes a new one. `mode=serve` then refuses with `B_workspaces_luks_soak_not_elapsed` until `WORKSPACES_LUKS_SOAK_DAYS` (at least 3: `SOAK_FLOOR_DAYS` in `lb-weight-gate.sh`; a configured value may only lengthen it) have passed since that write, not since the replace. It also refuses until the per-instance soak grader (`scripts/followthroughs/web2-luks-live-6931.sh`, the `per-instance soak grader (serve only)` step) reports PASS, which needs green probe rows on 3 distinct days after the new readiness row (#12849; the refusal table is in `cf-lb-a-record-gaplessness-verify.md`).
+
+### The kernel-settle reboot at birth (ADR-326, #12008)
+
+Before replacing web-2 while it serves, drain it first (`arm=ga-pool-update mode=drain`): the destroy aborts every live agent
+session on it and discards uncommitted worktrees, and the pool keeps routing to the dead origin for up to about 2 minutes. For the
+first replace after the PR that added this step, dispatch after the release deploy that carries it, or pass `-f image_tag=` explicitly.
+
+Every create and replace boots once onto the kernel it just installed, right after the bounded apt step. Expect one
+`kernel_reboot` info stage in the boot trail, and about 4 minutes more before `cloud_init_complete`. The trail deadline and the
+host's readiness window both include that time. These are the new failure rows:
+
+| Signal | Meaning | Next action |
+|---|---|---|
+| fatal `stage=kernel_settle` | The event's `detail` names the cause: `why=no_target` (dpkg failed or the target was empty), `why=no_semaphore`, `why=reboot_returned`, or `why=second_mismatch` (still on the old kernel after the one reboot) | `why=no_semaphore` after a cloud-init upgrade means the guard caught a rename: the step needs a code fix, not another replace. Otherwise replace again |
+| timeout; the newest boot stage is `kernel_reboot` and no later `bootcmd_start` | The host rebooted and never came back (a hang on the new kernel, or no network) | Replace again. A repeat points at the kernel or the image, not at this step |
+| timeout; a second `bootcmd_start` after `kernel_reboot`, but no second `runcmd_start` | The host came back, but runcmd did not re-run. Elsewhere "`bootcmd_start` with no `runcmd_start`" means a config-phase death; after a `kernel_reboot` it means the semaphore logic or cloud-init changed | Code fix. Do not replace again until it lands |
+| readiness `reason=kernel` (`kernel=0`) | The host reached readiness but runs a kernel other than the target | Do not serve it. Replace it again; a repeat means the settle step is not running, so read the trail for the `kernel_reboot` stage |
+
+**A red replace is not a serving target.** Whatever the failure, do not raise that host's weight or pool it. Nothing drains it for
+you: the readiness verdict is observability, not a gate, and a replace keeps the host's declared weight. For web-2, run
+`arm=ga-pool-update mode=drain` right after a red replace, and do not run `mode=serve` until a post-replace `web2_marker` run is green
+and the host's `fresh_boot_ready` row shows `kernel=1`. Any web-2 serve also needs the legal condition in `cf-lb-a-record-gaplessness-verify.md`, "Legal condition for every web-2 weight>0 dispatch (#13173)". Re-dispatch the replace with an explicit `-f image_tag=vX.Y.Z`: after a failed
+replace the default pin source may itself be the host that just failed.
 
 ### web-2 boot failed — how to read it
 

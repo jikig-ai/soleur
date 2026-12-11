@@ -30,6 +30,7 @@ import {
 import { activeLegacySessionCount } from "./agent-session-registry";
 import { startQuietWindowReporter } from "./quiet-window";
 import { startProxyListenerReporter } from "./proxy-listener-status";
+import { hostIdentityBootReport } from "./host-identity";
 // feat-open-web-egress (#9534) — the orphan-forwarder reaper runs at BOOT,
 // not lazily on first dispatch (getSoleurGoRunner): a dispatcher restart
 // leaves the previous generation's forwarders reparented to init with live
@@ -67,6 +68,9 @@ import { verifyAgentSandboxHardening } from "./agent-runner-sandbox-config";
 import { verifyOuterWrapInterpose } from "./agent-runner-query-options";
 import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
 import { startWatchdogDispatchClock } from "./watchdog-dispatch-clock";
+import { startWorkspaceTreeErasureReconciler } from "./workspace-tree-erasure-reconciler";
+import { startWorkspaceTreeOrphanSweep } from "./workspace-tree-orphan-sweep";
+import { startDsarExportTempReaper, stopDsarExportTempReaper } from "./dsar-workspace-source";
 // NOTE: do NOT statically import "@/server/inngest/client" here — it throws at
 // module-load when INNGEST_SIGNING_KEY is unset (client.ts), which would crash
 // the server at startup in environments without Inngest configured (e2e CI,
@@ -258,6 +262,26 @@ app.prepare().then(() => {
     readWorkspacesPopulated: () => isWorkspacesPopulated(),
   });
 
+  // #12910 — which id the worktree write-lease places this host under: one
+  // closed-grammar boot line (enums only, never the id), plus a Sentry event when
+  // the PROD container fell back off its verified var.web_hosts key (the router can
+  // then not resolve this host's leases). The rules live in hostIdentityBootReport.
+  // warn, not info: the app-container Vector filter ships pino level >= 40 only, so
+  // the healthy `source=web-host-key` line is the off-box delivery proof.
+  {
+    const boot = hostIdentityBootReport();
+    log.warn({ source: boot.source }, boot.line);
+    if (boot.reportFallback) {
+      reportSilentFallback(null, {
+        feature: "host_identity",
+        op: "resolveHostId.key-fallback",
+        message: `${boot.line}: lease placement id is not the verified var.web_hosts key`,
+        tags: { source: boot.source },
+        extra: { source: boot.source },
+      });
+    }
+  }
+
   // #8495 / ADR-248 — the watchdog dispatch clock: fires workflow_dispatch for
   // the external Inngest watchdog (every 15 min) and the zot restart-loop alarm
   // (hourly), because GitHub Actions `schedule:` drops most of their ticks. Not
@@ -265,6 +289,18 @@ app.prepare().then(() => {
   // host (NODE_ENV=production + SOLEUR_HOST_ID); the interval is unref'd, and
   // every tick is fenced so it can never take this process down.
   const watchdogClock = startWatchdogDispatchClock();
+
+  // ── #13364 per-host Art. 17 loops (start) ──────────────────────────────────────────────────
+  // The workspace-tree erasure reconciler (one tick at boot, then every 5 min) and the
+  // report-only orphan sweep (10 min after boot, then every 6 h) run on EVERY web host; each
+  // gates itself on describeHostIdentity().source === "web-host-key" (the deploy canary and an
+  // unkeyed first-boot container work on nothing). Both unref'd and fenced; stopped on SIGTERM.
+  // The #13366 DSAR export temp-dir reaper (every 1 h, removes `.dsar-export-*` dirs older than 2 h) is a
+  // per-host loop of the same kind and gates itself the same way. Further per-host loops start here.
+  const workspaceTreeErasureReconciler = startWorkspaceTreeErasureReconciler();
+  const workspaceTreeOrphanSweep = startWorkspaceTreeOrphanSweep();
+  startDsarExportTempReaper();
+  // ── #13364 per-host Art. 17 loops (end) ────────────────────────────────────────────────────
 
   // Self-arm the one-time #4650 monitor-close oneshot (#4654). boot == deploy
   // (web-platform-release.yml restarts the container on every apps/web-platform/**
@@ -459,6 +495,11 @@ app.prepare().then(() => {
     // #8495 — stop the watchdog dispatch clock (synchronous; an in-flight tick is
     // bounded at 90 s and the other web host covers its slot).
     watchdogClock.stop();
+    // ── #13364 per-host Art. 17 loops: stop (an in-flight tick finishes on its own; nothing awaits it)
+    workspaceTreeErasureReconciler.stop();
+    workspaceTreeOrphanSweep.stop();
+    stopDsarExportTempReaper();
+    // ── #13364 per-host Art. 17 loops: stop (end)
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".
@@ -500,6 +541,15 @@ app.prepare().then(() => {
       if (client.readyState === WebSocket.OPEN) {
         client.close(WS_CLOSE_CODES.SERVER_GOING_AWAY, "Server shutting down");
       }
+    }
+
+    // Stage 3 KB semantic (#13311, CTO T2-r): abort background indexing, close active
+    // SQLite handles, clear vectorMatrixLru, and dispose ONNX embedder within 2s bound.
+    try {
+      const { disposeHostedKbSemanticRuntime } = await import("./kb-semantic-service");
+      await disposeHostedKbSemanticRuntime();
+    } catch {
+      // Never block graceful shutdown.
     }
 
     await Sentry.flush(2_000);

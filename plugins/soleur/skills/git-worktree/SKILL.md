@@ -110,6 +110,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/worktree-manager.sh" cre
 4. **Copies all .env files from main repo** (.env, .env.local, .env.test, etc.)
 5. Shows path for cd-ing to the worktree
 
+**Stacked branch (`create <name> <base-branch>`): after the base PR squash-merges, do not rebase or hand-resolve a merge of `origin/main`.** Compute the replay tree `T=$(git merge-tree --write-tree --merge-base=$(git merge-base HEAD <base headRefOid>) origin/main HEAD)`, `git merge origin/main`, take every conflicting file from `$T`, and before pushing require equal `--name-only` lists and equal `git patch-id --stable` between `origin/main..HEAD` and the pre-merge diff against that merge-base. **Why:** #13500 — a plain merge conflicted in 8 files; a plain rebase replays the base's commits. See `knowledge-base/project/learnings/2026-12-04-a-stacked-branch-after-its-base-squash-merges-needs-the-replay-tree-not-a-merge.md`.
+
 **Opt-in: also update local `<from-branch>`**
 
 Pass `--update-local-main` (as a global flag, before `create`) to additionally fast-forward the local `<from-branch>` ref. Default behavior leaves the local ref untouched.
@@ -394,6 +396,8 @@ npm ci --ignore-scripts --prefix apps/web-platform   # needed by the webplat arm
 ```
 
 ## Sharp Edges
+
+- **`cleanup-merged` keeps a merged worktree when `git status --porcelain` shows ANY line, including `??`.** Untracked scratch is enough: on 2026-11-18 four merged worktrees were kept for a `node_modules` symlink, an agent-chosen `.soleur-gate-logs/` dir, two junk files from a mis-quoted shell line, and a temp spec dir. Write scratch to the session scratchpad, never inside the worktree. Gitignore `node_modules` with no trailing slash, because `node_modules/` matches directories only and misses a symlink; and prefer a real install over a symlink into a sibling worktree, which dangles silently once that sibling is reaped. **Why:** #12847. See `knowledge-base/project/learnings/2026-11-18-four-session-errors-from-the-12847-stretch.md`.
 
 - **A worktree attached by hand (`git worktree add` of an existing branch; `create` only makes new branches) has no lease, and a clean pushed worktree without an active lease is reapable by a sibling session's `cleanup-merged`.** Right after the manual add run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" acquire_lease <branch> <skill> <minutes>` and confirm with `is_lease_active`; a lease is a time-boxed reservation (clamped to 24 h), so re-acquire it after a long pause. Commit and push as you go: a reaped directory loses only what was never committed. #10975 lost a worktree this way mid-gate.
 

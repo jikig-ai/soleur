@@ -108,6 +108,8 @@ request routed to web-2 pre-flip hits an empty workspace = the "workspace-gone" 
 is health-monitored out of band (`web-2.app.soleur.ai/health`, app-readiness + Vector-shipping depth), NOT
 request-serving. web-1 remains the singleton ingress (`dns.tf` app record unchanged this increment).
 
+> **Superseded 2026-12-02 (#13173), as to "web-2 is an OUT-OF-BAND standby (serving-weight 0)":** see the 2026-11-10 addenda (#9137, #9421) and the Note 2026-11-29 (#12983) below; web-2 served at Cloudflare load-balancer weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+
 **D3 — Rebuild the deleted #6575 anti-pooling gate** as a fail-closed CI gate asserting web-2's
 serving-weight/rotation membership is 0 until the Phase-3 flip.
 
@@ -353,3 +355,16 @@ The "residual exposure" clause (a targeted `destroy`/`-replace` of `workspaces_l
 window) is closed by `prevent_destroy` for every plan that keeps the resource in config. It is not
 closed for a state-only removal (`terraform state rm`, a `removed {}` block), which `prevent_destroy`
 does not see.
+
+## Addendum — 2026-11-10 (#9421) — D2's gated member is a keyed weight
+
+[ADR-327](ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md): the GA pool's origins are one dynamic block
+over `var.web_hosts`, at each host's declared `lb_weight`. A gate can only lower that weight. D2's drain and serve
+acts still land on web-2 through `var.web2_lb_weight`, and `lb-weight-gate.sh` takes the gated key as an input
+(`SOLEUR_GATED_HOST`). A new key enters the pool drained (its declared weight defaults to 0). It is not yet
+gated: the plan refuses a second host serving outside `local.web_lb_gate`, and the gate refuses web-2's unkeyed
+LUKS marker for any other key, so pooling a new key waits for a later PR to give it a gate input and a marker. The plan output for today's
+two hosts is unchanged.
+
+> **Note 2026-11-29 (#12983):** `var.web2_lb_weight` defaults to 0 again (ADR-068 addendum of that date); serve and drain
+> stay the gated arms described here.

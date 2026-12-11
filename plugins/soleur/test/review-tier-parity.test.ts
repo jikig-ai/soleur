@@ -164,6 +164,35 @@ describe("review-tier parity (ADR-267)", () => {
     expect(wf("hasMigration")).toBe(shellVar("MIGRATION_RE"));
     expect(wf("hasTests")).toBe(shellVar("TEST_RE"));
     expect(wf("antiSlop")).toBe(shellVar("ANTISLOP_RE"));
+    // The TypeScript reviewer's trigger (issue item 5): one arm, two copies.
+    expect(wf("hasTypeScript")).toBe(shellVar("TS_RE"));
+  });
+
+  test("the workflow's own functions select the typescript dimension for TypeScript paths only", () => {
+    // Execute the workflow's code (not its text), so a commented-out line cannot pass.
+    const slice = (from: string, to: string) => {
+      const a = WORKFLOW.indexOf(from);
+      const b = WORKFLOW.indexOf(to, a);
+      expect(a, `workflow carries ${from}`).toBeGreaterThanOrEqual(0);
+      expect(b, `workflow carries ${to} after ${from}`).toBeGreaterThan(a);
+      return WORKFLOW.slice(a, b);
+    };
+    const src =
+      slice("function conditionalDimensions(", "// `none`-tier scaling") +
+      slice("const MECHANICAL_SURFACE_RE = {", "// Tier resolution");
+    const api = new Function(`${src}; return { conditionalDimensions, mechanicalSurfaces };`)() as {
+      conditionalDimensions: (t: Record<string, unknown>) => string[];
+      mechanicalSurfaces: (files: string[]) => Record<string, boolean>;
+    };
+    const picks = (files: string[]) => api.conditionalDimensions(api.mechanicalSurfaces(files)).includes("typescript");
+    for (const p of ["src/index.ts", "c/button.tsx", "src/esm.mts", "src/cjs.cts", "types/env.d.ts", "tsconfig.json", "apps/web/tsconfig.build.json"])
+      expect(picks([p]), `should select: ${p}`).toBe(true);
+    for (const p of ["app/models/user.rb", "Gemfile", "src/index.js", "src/index.mjs", "docs/typescript.md", "tsconfig.json.example", "tsconfig.tsbuildinfo", "fixtures/data.tsv", "foo-tsconfig.json"])
+      expect(picks([p]), `should not select: ${p}`).toBe(false);
+    expect(picks(["app/models/user.rb", "src/index.ts"]), "second member").toBe(true);
+    // The dimension resolves to the real agent (comment-stripped, line-anchored).
+    const code = WORKFLOW.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    expect(code).toMatch(/^\s*typescript:\s*\{ agentType: 'soleur:engineering:review:typescript-reviewer'/m);
   });
 
   test("hasTests narrows e2e matching to terminal test extensions (#9855)", () => {
@@ -203,5 +232,192 @@ describe("review-tier parity (ADR-267)", () => {
     expect(comp, "model.c4 review component block").not.toBeNull();
     expect(comp[0]).not.toContain("8 parallel reviewers");
     expect(comp[0]).toContain("risk tier");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The five D5 pins (ADR-267 addendum 2026-12-08, CI-red reduced round): the only
+// things that can drift between scripts/ci-red-reduced-eligible.sh, item 4 of the
+// reference, review.workflow.js and fix-round-seats.sh.
+// ---------------------------------------------------------------------------
+
+const ELIGIBLE = read("skills/review/scripts/ci-red-reduced-eligible.sh");
+
+// Item 4 of `## Fix-commit targeted round`, from its numbered opener to item 5's.
+function item4(src: string): string {
+  const start = src.search(/^4\. \*\*Cap two targeted rounds\.\*\*/m);
+  expect(start, "reference carries item 4 (Cap two targeted rounds)").toBeGreaterThanOrEqual(0);
+  const rest = src.slice(start);
+  const end = rest.search(/^5\. /m);
+  expect(end, "reference carries item 5 after item 4").toBeGreaterThan(0);
+  return rest.slice(0, end);
+}
+
+function eligibleVar(name: string): string {
+  const all = [...ELIGIBLE.matchAll(new RegExp(`^${name}='([^']+)'$`, "gm"))];
+  expect(all.length, `ci-red-reduced-eligible.sh assigns ${name} exactly once`).toBe(1);
+  return all[0][1];
+}
+
+// The ruled A3 list (CTO amendment A3, inflected forms added by ruling RV1;
+// decision-challenges.md).
+const A3_PROHIBITION_WORDS =
+  "never not no nor none nothing neither only must unless except always without " +
+  "refuse refuses refused refusing deny denies denied denying block blocks blocked blocking " +
+  "forbid forbids forbade forbidden forbidding cannot";
+
+describe("CI-red reduced round parity (D5)", () => {
+  test("pin 1: review.workflow.js still refuses --fix-round / --since", () => {
+    // Execute the refusal block (not its text): a commented-out `if` cannot pass.
+    const code = WORKFLOW.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    const a = code.indexOf("if (/--fix-round");
+    const b = code.indexOf("const target =", a);
+    expect(a, "workflow carries the --fix-round refusal").toBeGreaterThanOrEqual(0);
+    expect(b, "the refusal precedes target resolution").toBeGreaterThan(a);
+    const refuse = new Function("args", "log", `${code.slice(a, b)}\nreturn null;`) as (
+      args: unknown,
+      log: (s: string) => void,
+    ) => { fixRound?: boolean; error?: string } | null;
+    const log = () => {};
+    for (const args of ["123 --fix-round --since abc", "--since abc", "--fix-round"]) {
+      const r = refuse(args, log);
+      expect(r, `refuses '${args}'`).not.toBeNull();
+      expect(r!.fixRound).toBe(true);
+    }
+    expect(refuse("123", log), "a bare target is not refused").toBeNull();
+  });
+
+  test("pin 2: the script's SENSITIVE_PATH_RE is byte-identical to fix-round-seats.sh's", () => {
+    const canonical = shellVar("SENSITIVE_PATH_RE");
+    const copy = eligibleVar("SENSITIVE_PATH_RE");
+    expect(
+      copy,
+      "SENSITIVE_PATH_RE drift. All five copies must be byte-identical: " +
+        "plugins/soleur/skills/preflight/SKILL.md (Check 6 Step 6.1 AND Check 10 Step 10.1), " +
+        "plugins/soleur/skills/deepen-plan/SKILL.md (Phase 4.6 Step 2), " +
+        "plugins/soleur/skills/review/scripts/fix-round-seats.sh, " +
+        "plugins/soleur/skills/review/scripts/ci-red-reduced-eligible.sh. " +
+        `Copy this line: SENSITIVE_PATH_RE='${canonical}'`,
+    ).toBe(canonical);
+  });
+
+  // Ruling RV2: item 4 no longer restates the ordered list; every reason it does name
+  // must be one the script can print (a subset, not an equality).
+  test("pin 3: every ineligible:<reason> item 4 names is one of the script's 16 REASONS", () => {
+    const reasons = eligibleVar("REASONS").split(/\s+/);
+    expect(reasons.length).toBe(16);
+    expect(new Set(reasons).size, "REASONS has no duplicate").toBe(16);
+    const item = item4(REF);
+    const written = [...item.matchAll(/ineligible:([a-z][a-z-]*)/g)].map((m) => m[1]);
+    expect(written.length, "item 4 names at least one reason").toBeGreaterThan(0);
+    const unknown = written.filter((r) => !reasons.includes(r));
+    expect(unknown, "item 4 names a reason the script cannot print").toEqual([]);
+  });
+
+  test("pin 4: the prohibition list equals item 4's A3 list", () => {
+    const script = eligibleVar("PROHIBITION_WORDS").split(/\s+/);
+    const m = item4(REF).match(/prohibition word \(`([^`]+)`\)/);
+    expect(m, "item 4 lists the prohibition words in backticks").not.toBeNull();
+    const prose = m![1].split(/\s+/);
+    expect(script).toEqual(prose);
+    expect(script).toEqual(A3_PROHIBITION_WORDS.split(" "));
+  });
+
+  test("pin 5: item 4 links the script relatively, with no plugin-root or gate-or-skip text", () => {
+    const item = item4(REF);
+    expect(item).toContain("](../scripts/ci-red-reduced-eligible.sh)");
+    // The link resolves from the reference's own directory to the real script.
+    expect(
+      readFileSync(resolve(PLUGIN_ROOT, "skills/review/references", "../scripts/ci-red-reduced-eligible.sh"), "utf8"),
+    ).toBe(ELIGIBLE);
+    expect(item).not.toContain("${CLAUDE_PLUGIN_ROOT}/");
+    expect(item).not.toContain("gate-or-skip");
+  });
+
+  // Guard 3 (#13922, ADR-267 addendum 2026-12-10): both prose sites that route a
+  // post-verification fix name fix-round-cap.sh and its three verdicts, and check the
+  // cap BEFORE the CI-red reduced round. Comment-stripped reads (H1); each site must be
+  // non-empty (H2), so a scoping regex that matches nothing reddens.
+  test("pin 6: both routing sites check fix-round-cap.sh before the CI-red reduced round", () => {
+    const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
+    const item = item4(strip(REF));
+    const capLink = item.indexOf("](../scripts/fix-round-cap.sh)");
+    const ciRedLink = item.indexOf("](../scripts/ci-red-reduced-eligible.sh)");
+    expect(capLink, "item 4 links fix-round-cap.sh relatively").toBeGreaterThanOrEqual(0);
+    expect(ciRedLink, "item 4 still links ci-red-reduced-eligible.sh").toBeGreaterThanOrEqual(0);
+    expect(capLink, "item 4 checks the cap before the CI-red reduced round").toBeLessThan(ciRedLink);
+    expect(
+      readFileSync(resolve(PLUGIN_ROOT, "skills/review/references", "../scripts/fix-round-cap.sh"), "utf8").length,
+    ).toBeGreaterThan(0);
+    for (const v of ["fix-round-cap: capped", "fix-round-cap: escalate", "fix-round-cap: unknown"]) {
+      expect(item, `item 4 names the verdict '${v}'`).toContain(v);
+    }
+
+    const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
+    const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
+    expect(sentence.length, "ci-run-diagnosis.md carries the fix-round sentence").toBeGreaterThan(0);
+    const cap = sentence.indexOf("fix-round-cap.sh");
+    const ciRed = sentence.indexOf("ci-red-reduced");
+    expect(cap, "the fix-round sentence runs fix-round-cap.sh").toBeGreaterThanOrEqual(0);
+    expect(ciRed, "the fix-round sentence still names the CI-red check").toBeGreaterThanOrEqual(0);
+    expect(cap, "the fix-round sentence checks the cap before the CI-red check").toBeLessThan(ciRed);
+    expect(sentence).toContain("fix-round-cap: capped");
+  });
+
+  // Pin 7 (#13922 review): what the `capped` verdict makes the agent DO, pinned as WHOLE
+  // sentences (comment-stripped), each exactly once and anchored on the text before it, at
+  // every routing site plus the one-shot sites that pass the operator's cap and arm the
+  // default. An edit inside any pinned sentence reddens, and the item-4 arm is anchored on
+  // the closing fence of the cap-check block, so a paragraph inserted before it reddens too. Residual: a negation written as a SEPARATE sentence elsewhere in the same
+  // paragraph is not caught (a sentence pin cannot read meaning).
+  test("pin 7: the capped arm prescribes ONE seat and --mode capped at every routing site", () => {
+    const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
+    const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+
+    const item = item4(strip(REF));
+    const arm =
+      "   ```\n\n   `fix-round-cap: capped …` with rc 0: the cap is reached, so the fix gets ONE verification seat " +
+      "over the fix diff instead of another class panel, attested with `emit-review-trailer.sh --fix-round " +
+      "--since <base> --mode capped --agents-ran 1 --agents-expected 1` (`Reviewed-Fix-Round: capped 1/1 agents`, " +
+      "never branch coverage). ";
+    expect(count(item, arm), "item 4 states the capped arm once, right after the cap-check block").toBe(1);
+    const armAt = item.indexOf(arm);
+    const resume =
+      "and one line `resume: (1) bash <plugin-root>/scripts/pipeline-tally.sh init --branch <branch> " +
+      "--max-escalations <cap+1> (2) delete from session-state.md the status line, the escalations marker line " +
+      "and this resume line (3) fix the P1, commit it, and run soleur:review <PR> --fix-round --since <PANEL_SHA>` " +
+      "with every value filled in, to session-state.md;";
+    expect(count(item, resume), "item 4 writes the three-step resume line once").toBe(1);
+    expect(resume, "the resume line never carries the token one-shot halts on").not.toContain("budget-capped");
+    const escAt = item.indexOf("`fix-round-cap: escalate …`");
+    expect(escAt, "the escalate arm follows the capped arm").toBeGreaterThan(armAt);
+    expect(item.slice(armAt, escAt), "the capped arm never attests escalated").not.toContain("--mode escalated");
+
+    const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
+    const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
+    const diagArm =
+      "#fix-commit-targeted-round): run its escalation cap check `fix-round-cap.sh` first: `fix-round-cap: capped` with rc 0 runs one " +
+      "verification seat and attests `--mode capped --agents-ran 1 --agents-expected 1`; otherwise ";
+    expect(count(sentence, diagArm), "ci-run-diagnosis.md states the capped arm once").toBe(1);
+
+    const oneShot = strip(read("skills/one-shot/SKILL.md"));
+    expect(
+      count(
+        oneShot,
+        "never claim it covers the whole branch. After the verification pass, every further fix runs " +
+          "`fix-round-cap.sh` first (item 4 of `risk-tier-and-fix-rounds.md`), with `--cap N` when the operator " +
+          "typed `--max-escalations N` (argv beats the tally, so this also lowers it); quote its `fix-round-cap:` " +
+          "line word for word in each such round's summary.",
+      ),
+      "one-shot Step 5 routes post-verification fixes through the cap and passes the operator's lower cap",
+    ).toBe(1);
+    expect(
+      count(
+        oneShot,
+        "→ budget-capped exit. When the operator named no `--max-escalations`, the `init` also passes " +
+          "`--max-escalations 2` (the ratchet keeps a higher armed cap), so the cap is armed and shown.",
+      ),
+      "one-shot Step 0d arms the default cap",
+    ).toBe(1);
   });
 });

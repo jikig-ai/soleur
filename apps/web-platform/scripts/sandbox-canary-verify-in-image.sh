@@ -6,9 +6,9 @@
 # FILESYSTEM). Host-conditional tokens (e.g. `--tmpfs /etc/ssh/ssh_config.d`, only
 # emitted when the host has /etc/ssh) mean a capture/verify on the `ubuntu-latest`
 # runner (which HAS /etc/ssh) would byte-diff-FAIL against the committed
-# `node:22-slim` fixture — or worse, self-consistently pass a fixture that is
-# wrong for the prod `node:22-slim` deploy replay. So `--verify` MUST run inside
-# the deploy base image. This delegates to a `node:22-slim` container (the deploy
+# `node:24-trixie-slim` fixture — or worse, self-consistently pass a fixture that is
+# wrong for the prod `node:24-trixie-slim` deploy replay. So `--verify` MUST run inside
+# the deploy base image. This delegates to a `node:24-trixie-slim` container (the deploy
 # Dockerfile's `FROM`), installs the SDK via `npm ci` (pinned), and re-captures +
 # byte-diffs the committed fixture there. Emits the verify verdict JSON on stdout
 # (the SDK-bump gate reads its last line).
@@ -38,7 +38,7 @@ esac
 
 APP_DIR="${SANDBOX_CANARY_APP_DIR:-apps/web-platform}"
 # Pin to the same base as apps/web-platform/Dockerfile (keep in sync on a base bump).
-IMG="${SANDBOX_CANARY_BASE_IMAGE:-node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da}"
+IMG="${SANDBOX_CANARY_BASE_IMAGE:-node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143}"
 
 if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   printf '{"verdict":"canary_infra_error","reason":"creds_absent"}\n'

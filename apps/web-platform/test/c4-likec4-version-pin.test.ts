@@ -425,7 +425,12 @@ function checkLikec4InstallJobs(src: string, name: string, expected: string[]): 
         "continue-on-error" in job
       )
         violations.push(`${name}: job ${jobId} carries the likec4 install and must not be conditional or non-blocking at job level`);
-      if ("if" in s || "continue-on-error" in s) violations.push(`${name}: the likec4 install step in ${jobId} must not be conditional or non-blocking`);
+      const mutationApplicabilityIf = "steps.detect.outputs.run_battery != 'false'";
+      if (
+        ("if" in s && !(jobId === "test-webplat-mutations" && s.if === mutationApplicabilityIf)) ||
+        "continue-on-error" in s
+      )
+        violations.push(`${name}: the likec4 install step in ${jobId} must not be conditional or non-blocking`);
     }
   }
   if ([...found].sort().join(",") !== [...expected].sort().join(",")) {

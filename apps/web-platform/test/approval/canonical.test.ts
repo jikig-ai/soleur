@@ -4,11 +4,13 @@ import {
   CANONICAL_VERSION,
   canonicalJson,
   canonicalizeAction,
+  handlerArgsKey,
+} from "@/server/approval/canonical";
+import {
   computeActionHash,
   deriveApprovalHashKey,
-  handlerArgsKey,
   hmacActionText,
-} from "@/server/approval/canonical";
+} from "@/server/approval/hash-key";
 import {
   CONVERSATION_ID,
   FIELD_LISTS,

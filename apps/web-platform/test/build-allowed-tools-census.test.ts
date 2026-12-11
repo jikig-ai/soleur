@@ -93,7 +93,7 @@ vi.mock("../server/domain-leaders", () => {
   return { DOMAIN_LEADERS: leaders, ROUTABLE_DOMAIN_LEADERS: leaders };
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
-vi.mock("../server/session-sync", () => ({ syncPull: vi.fn(), syncPush: vi.fn() }));
+vi.mock("../server/session-sync", () => ({ syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })), syncPush: vi.fn() }));
 vi.mock("../server/github-api", () => ({
   githubApiGet: vi.fn().mockResolvedValue({ default_branch: "main" }),
   githubApiGetText: vi.fn().mockResolvedValue(""),
@@ -127,7 +127,7 @@ import { startAgentSession } from "../server/agent-runner";
 import { buildAllowedTools, buildOfflineGateMessage, getToolTier, TOOL_TIER_MAP } from "../server/tool-tiers";
 import { assertAllowedToolsPreApprovalSafe } from "../server/agent-runner-query-options";
 import { DEFAULT_API_KEY_ROW, createSupabaseMockImpl, createQueryMock } from "./helpers/agent-runner-mocks";
-import { EXPECTED_AUTO_APPROVE, EXPECTED_GATED, EXPECTED_TOOL_TIERS } from "./helpers/expected-tool-tiers";
+import { EXPECTED_AUTO_APPROVE, EXPECTED_BLOCKED, EXPECTED_GATED, EXPECTED_TOOL_TIERS } from "./helpers/expected-tool-tiers";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The expected tier of every platform tool is the hand-written table in helpers/expected-tool-tiers.ts. It is NOT derived
@@ -215,7 +215,25 @@ describe("buildAllowedTools: unit census", () => {
 
   test("the tier map equals the hand-written full table exactly (a flip on ONE side only, in either direction, reds here)", () => {
     expect(TOOL_TIER_MAP).toEqual(EXPECTED_TOOL_TIERS);
-    expect(Object.keys(EXPECTED_TOOL_TIERS)).toHaveLength(EXPECTED_AUTO_APPROVE.length + EXPECTED_GATED.length); // no name in both lists
+    expect(Object.keys(EXPECTED_TOOL_TIERS)).toHaveLength(EXPECTED_AUTO_APPROVE.length + EXPECTED_GATED.length + EXPECTED_BLOCKED.length); // no name in two lists
+  });
+
+  test("the credential vend name (#11637) is the one blocked entry, and no booted runner registers it (legacy or cc)", async () => {
+    const VEND = fqn("credential_vend");
+    expect([...EXPECTED_BLOCKED]).toEqual(["credential_vend"]);
+    expect(EXPECTED_TOOL_TIERS[VEND]).toBe("blocked");
+    expect(getToolTier(VEND)).toBe("blocked");
+    expect(booted.platformToolNames.length).toBeGreaterThan(10);
+    expect(booted.platformToolNames).not.toContain(VEND);
+    expect(booted.registered).not.toContain(VEND);
+    expect(booted.options.allowedTools as string[]).not.toContain(VEND);
+    const { CC_REGISTERED_PLATFORM_TOOL_NAMES, crmLeadPermissionToolNames } = await import("../server/cc-dispatcher");
+    const { C4_TOOL_FQN } = await import("../server/c4-concierge-tools");
+    const { CC_GRANT_WIRED_APPROVAL_TOOLS } = await import("../server/cc-github-push");
+    const ccNames = [...CC_REGISTERED_PLATFORM_TOOL_NAMES, C4_TOOL_FQN, ...crmLeadPermissionToolNames(true), ...crmLeadPermissionToolNames(false), ...CC_GRANT_WIRED_APPROVAL_TOOLS];
+    expect(ccNames.length).toBeGreaterThan(5);
+    expect(ccNames).not.toContain(VEND);
+    expect(buildAllowedTools([VEND], [])).toEqual([]);
   });
 
   test("the booted universe is exactly the registered tools; each is in the table; auto-approve ones are pre-approved and gated ones are not", () => {
@@ -234,7 +252,7 @@ describe("buildAllowedTools: unit census", () => {
   });
 
   test("the booted legacy session registers every hand-listed tool except the cc-only ones (a deleted or renamed tool shows here)", () => {
-    const ccOnly = new Set(["edit_c4_diagram", "narrate", "summarize", "auth_revocation_status", "github_list_pull_requests"].map(fqn));
+    const ccOnly = new Set(["edit_c4_diagram", "narrate", "summarize", "auth_revocation_status", "github_list_pull_requests", "kb_semantic_search"].map(fqn));
     const expectedRegistered = [...EXPECTED_GATED_FQNS, ...EXPECTED_AUTO_FQNS].filter((n) => !ccOnly.has(n));
     for (const n of expectedRegistered) expect(booted.platformToolNames, `expected registered: ${n}`).toContain(n);
   });
@@ -542,6 +560,10 @@ describe("buildAllowedTools: unit census", () => {
     test("the entry grammar the sentinel applies rejects a gated platform entry in skill frontmatter and accepts an auto-approve one", () => {
       expect(() => assertAllowedToolsPreApprovalSafe({ allowedTools: ["mcp__soleur_platform__email_send"] })).toThrow(/pre-approv/i);
       expect(() => assertAllowedToolsPreApprovalSafe({ allowedTools: ["mcp__soleur_platform__kb_share_list"] })).not.toThrow();
+      // #12585 (CTO R6) — a SandboxNetworkAccess entry would pre-approve sandboxed hosts ahead of the deny-only arm.
+      for (const entry of ["SandboxNetworkAccess", " sandboxnetworkaccess ", "SandboxNetworkAccess(example.com)"]) {
+        expect(() => assertAllowedToolsPreApprovalSafe({ allowedTools: [entry] })).toThrow(/SandboxNetworkAccess/);
+      }
     });
 
     // An entry can pre-approve a platform tool when it names the platform server or is a wildcard whose prefix covers it.

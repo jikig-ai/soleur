@@ -60,7 +60,10 @@ export type DraftCiRunVerdict =
 const LOOKUP_TIMEOUT_MS = 5_000;
 
 // Repositories whose ci.yml carries the draft-light job (see SCOPE above).
-const DRAFT_LIGHT_REPOS: ReadonlySet<string> = new Set(["jikig-ai/soleur"]);
+const DRAFT_LIGHT_REPOS: ReadonlySet<string> = new Set([
+  "jikig-ai/soleur",
+  "soleur-ai/soleur",
+]);
 
 const CI_WORKFLOW_NAME = "CI";
 const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";

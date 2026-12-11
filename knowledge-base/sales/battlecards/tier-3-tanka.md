@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-03-12
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,8 @@ convergence_risk: Medium
 ---
 
 # Battlecard: Tanka
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-03-12 (reviewed 2026-06-02) and must be re-checked before use in a live deal.
 
 ## Quick Facts
 
@@ -84,4 +86,4 @@ Review monthly. Tanka is the closest analog to Soleur's compounding knowledge th
 
 ---
 
-_Updated: 2026-03-12. Source: competitive-intelligence.md (2026-03-12)._
+_Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Prior: 2026-03-12. Source: competitive-intelligence.md (2026-03-12)._

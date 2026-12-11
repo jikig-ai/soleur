@@ -1364,9 +1364,9 @@ assert "T21 parity: exactly one func arm in the shipper, literal derived ('$T21_
 # on a NON-COMMENT line that also carries `level:error` (a counter whose live regex was commented out, with the
 # literal left in prose, must not satisfy this). Advisory-lane note: this suite runs in infra-validation's
 # deploy-script-tests job, so a PR that edits only a probe regex is not selected by that workflow's path filter.
-T21_7341_LINE=$(tr -d '\\' < "$T21_REPO/scripts/followthroughs/zot-fill-rate-7341.sh" | grep -v '^[[:space:]]*#' | grep 'level:error' | grep -cF -- "$T21_LIT")
-assert "T21 parity: the 7341 probe counter carries the shipper's func literal on a live level:error line" \
-  "[[ '$T21_7341_LINE' -ge 1 ]]"
+T21_FILL_LINE=$(tr -d '\\' < "$T21_REPO/scripts/followthroughs/zot-fill-rate-probe.sh" | grep -v '^[[:space:]]*#' | grep 'level:error' | grep -cF -- "$T21_LIT")
+assert "T21 parity: the fill-rate probe counter carries the shipper's func literal on a live level:error line" \
+  "[[ '$T21_FILL_LINE' -ge 1 ]]"
 T21_7440_LINE=$(tr -d '\\' < "$T21_REPO/scripts/followthroughs/zot-log-channel-7440.sh" | grep -v '^[[:space:]]*#' | grep 'level:error' | grep -cF -- "$T21_LIT")
 assert "T21 parity: the 7440 probe counter carries the shipper's func literal on a live level:error line" \
   "[[ '$T21_7440_LINE' -ge 1 ]]"

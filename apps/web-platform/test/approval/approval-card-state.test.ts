@@ -182,3 +182,32 @@ describe("newer-request banner (04L): parallel same-tool requests are legitimate
     expect(hasNewerPendingRequest([card("a", "approved"), card("b", "pending")], 0)).toBe(false);
   });
 });
+
+// #11637 PR-3a (plan item 3): vend cards share one tool name, so the newer-request banner compares what they change.
+describe("hasNewerPendingRequest, credential vend cards", () => {
+  const VEND = "mcp__soleur_platform__credential_vend";
+  const msg = (approvalId: string, targets: string[]) => ({
+    type: "approval_request",
+    approvalId,
+    toolName: VEND,
+    conversationId: "c1",
+    status: "pending",
+    view: { vend: { targets } },
+  });
+  it("a newer push to the same repository and refs marks the older card; a push to another branch does not", () => {
+    expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/r", "refs/heads/main"])], 0)).toBe(true);
+    expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/r", "refs/heads/feat"])], 0)).toBe(false);
+    expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/other", "refs/heads/main"])], 0)).toBe(false);
+  });
+  it("the same refs in a different update order (or one listed twice) are the same target (CTO F59)", () => {
+    const ab = ["o/r", "refs/heads/a", "refs/heads/b"];
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/b", "refs/heads/a"])], 0)).toBe(true);
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/b", "refs/heads/a", "refs/heads/b"])], 0)).toBe(true);
+    // Control: a set that differs by one ref, and a repository swapped with a ref, are other targets.
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/a", "refs/heads/c"])], 0)).toBe(false);
+    expect(hasNewerPendingRequest([msg("a", ["refs/aa", "refs/bb"]), msg("b", ["refs/bb", "refs/aa"])], 0)).toBe(false);
+  });
+  it("a vend card and a card without a vend view never mark each other", () => {
+    expect(hasNewerPendingRequest([msg("a", ["o/r"]), { ...msg("b", ["o/r"]), view: null }], 0)).toBe(false);
+  });
+});

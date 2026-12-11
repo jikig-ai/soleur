@@ -773,7 +773,7 @@ ck
 [[ "$FX_NNAMES" -gt 0 && "$FX_ADDED" -eq "$FX_NNAMES" ]] && ok "fixture table: $FX_ADDED fx_add calls for $FX_NNAMES names" || bad "fixture table: $FX_ADDED fx_add calls but $FX_NNAMES names"
 
 # one-shot carries the one-sentence pointer for a direct run (the go.md paragraph is not reachable from there).
-ONE_SHOT_MD="$ROOT/plugins/soleur/skills/one-shot/SKILL.md"
+ONE_SHOT_MD="$ROOT/plugins/soleur/skills/one-shot/references/collision-gate.md"
 ck
 ONE_SHOT_CLAUSE='A direct run whose epic holds trigger go.md Step 1.5 (its List source bullet: the brief, the open epic body, or a named plan; brief forms `HOLDS:`, `OWNER-GATED` or a label list (go.md has the limits)) follows go.md Step 1.5 in headless form: no delegation means every hold stands, one `action-required` issue (none if classification-only), then the draft PR.'
 one_shot_ok() { [[ -r "$1" ]] && grep -Fq -- "$ONE_SHOT_CLAUSE" "$1"; }   # the clause in full: the brief forms, the headless form and the classification-only exception

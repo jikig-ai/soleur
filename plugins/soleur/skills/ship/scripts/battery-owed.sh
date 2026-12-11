@@ -3,7 +3,8 @@
 #
 # EXIT CONTRACT (the caller branches on this, never on the prose):
 #   42  SKIPPABLE    — CI already verified this exact tree; running it again buys nothing,
-#                     OR the operator declared CI the gate (`ci-is-the-gate` token, below)
+#                     OR the operator declared CI the gate (`ci-is-the-gate` token, below;
+#                     its line says scripts/pre-push-ratchet-lane.sh is still owed before ready)
 #    0  OWED         — run the gate. Since #8322 that means `--affected` by
 #                     default; the FULL local battery is opt-in via
 #                     `/ship --full` (operator) → `test-all.sh --full`
@@ -45,7 +46,11 @@
 # tree only, never origin/*) now makes this return 42 without CI evidence: conditions 1 (dirty tree), 2 (behind main) and 4
 # (CI state) stand down for it. It NEVER overrides the infra surface (committed, staged or untracked; the local infra shard
 # is its only blocking gate, #6480), an unmeasurable diff or a merge in progress, and `/ship --full` outranks it (the
-# caller checks that first). Standalone runs (no one-shot): the operator may add the bullet by hand; nothing else should.
+# caller checks that first). WRITERS: one-shot (from the brief) and, mid-session, the agent transcribing the operator's own
+# typed directive (operator-constraints.md item 5); the operator may also add it by hand; nothing else writes it.
+# Accepted residual risk: session-state.md is committed, so a token an outside contributor committed is honored as written.
+# It removes no control they could not already bypass (the local battery runs their own test-all.sh); the real bounds are
+# required CI, review of `.github/**` and test-runner edits, and drain-prs never arming a fork or `.github/**` PR unasked.
 # TRUST: the token is a hint the same commit can write. What bounds a planted or wrong token is outside the commit: the live
 # branch ruleset (required `test` context, merge queue) still gates every merge, the arm's infra refusal, and the verdict
 # line printing the words, so a planted token is visible in the transcript and the PR Test plan. The words are untrusted
@@ -266,9 +271,10 @@ if [[ -z "${CHANGED//[[:space:]]/}" ]] && ! git merge-base --is-ancestor HEAD re
   undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the branch diff is empty but HEAD is not an ancestor of origin/main; cannot scope the infra check"
 fi
 # INFRA_RE is deliberately NARROWER than infra-validation.yml's trigger set (#12332): it tracks what the LOCAL infra shard
-# can test (apps/web-platform/infra/run-registered-suites.sh globs only apps/web-platform/infra/) plus the apply workflow;
+# can test (apps/web-platform/infra/run-registered-suites.sh globs only apps/web-platform/infra/) plus the apply workflow
+# and the refusals both its apply steps source (#13826; an infra suite reads that script);
 # widening it would demand a local battery that cannot exercise the added paths. The wider trigger set is #6480's concern.
-INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$)'
+INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$|tests/scripts/lib/apply-refusals\.sh$)'
 
 # The operator-token arm. Condition 1 no longer guarantees a clean tree, so it builds its OWN path list from four
 # NUL-delimited, rename-free sources: the committed diff, tracked working-tree changes, staged changes (a path staged then
@@ -296,7 +302,7 @@ if [[ -n "$OPERATOR_CI_WORDS" ]]; then
   _n="$(printf '%s\n%s\n' "$_all" 'apps/web-platform/infra/__sentinel__' | grep -cE "$INFRA_RE")"
   [[ "$_n" =~ ^[0-9]+$ ]] && (( _n >= 1 )) || undecidable "operator ci-is-the-gate set but the infra scope check did not run"
   (( _n > 1 )) && owed "operator ci-is-the-gate set, but the diff touches the infra surface (no required CI check, #6480): the local infra shard is its only BLOCKING gate"
-  skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate"
+  skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS"
 fi
 
 # ---------------------------------------------------------------------------

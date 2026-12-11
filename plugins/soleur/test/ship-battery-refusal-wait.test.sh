@@ -535,10 +535,17 @@ STUB
 assert_fixture_dir "$RPLUG"
 cat > "$RPLUG/scripts/affected-tests.sh" <<STUB
 #!/usr/bin/env bash
-# scripted battery: records argv, marks itself running for 0.3 s, prints a log, exits with \$REC/aff.rc (default 4)
+# scripted battery: records argv, marks itself running, prints a log, exits with \$REC/aff.rc (default 4).
+# When REC_HOLD_LAUNCH2=1 (R11), launch >= 2 holds on \$REC/wait.done (with a 2s safety cap) so wait #2 can never
+# lose a CPU-starvation race against a fixed wall-clock sleep and finishes within 50ms once wait #2 returns.
 echo "\$*" >> "\$REC/aff.argv"
 : > "\$REC/aff.running"
-"$REAL_SLEEP" 0.3
+if [[ "\${REC_HOLD_LAUNCH2:-0}" == 1 ]] && [[ "\$(wc -l < "\$REC/aff.argv" | tr -d ' ')" -ge 2 ]]; then
+  _i=0
+  while [[ ! -e "\$REC/wait.done" && \$_i -lt 40 ]]; do "$REAL_SLEEP" 0.05; _i=\$((_i + 1)); done
+else
+  "$REAL_SLEEP" 0.3
+fi
 rm -f "\$REC/aff.running"
 echo "stub battery log \$(wc -l < "\$REC/aff.argv" | tr -d ' ')"
 exit "\$(cat "\$REC/aff.rc" 2>/dev/null || echo 4)"
@@ -555,25 +562,31 @@ log="$2"; state="$4"
 [[ -f "$state" ]] || { echo "wait stub: --state is not a file" >&2; exit 66; }
 echo "state=$state" >> "$REC/wait.state"
 if [[ -e "$REC/aff.running" ]]; then echo "running=1" >> "$REC/wait.state"; else echo "running=0" >> "$REC/wait.state"; fi
-# fresh=0: the log still belongs to an EARLIER launch (a stale rc file let the recipe read a verdict that was not this launch's)
-if [[ "$(head -n 1 "$log")" == "stub battery log $(wc -l < "$REC/aff.argv" | tr -d ' ')" ]]; then echo "fresh=1" >> "$REC/wait.state"; else echo "fresh=0" >> "$REC/wait.state"; fi
+n="$(wc -l < "$REC/wait.argv" | tr -d ' ')"
+# fresh=0: the log still belongs to an EARLIER launch (a stale rc file let the recipe read a verdict that was not this launch's).
+# Compare against wait.argv (synchronous foreground count), NOT aff.argv (written asynchronously by the background launch):
+# when R11 omits `rm -f "$RCF"`, wait #2 can run before launch #2 has even appended to aff.argv.
+if [[ "$(head -n 1 "$log")" == "stub battery log $n" ]]; then echo "fresh=1" >> "$REC/wait.state"; else echo "fresh=0" >> "$REC/wait.state"; fi
 echo "prev=<$(cat "$state")>" >> "$REC/wait.state"
-n="$(wc -l < "$REC/wait.argv" | tr -d ' ')"; echo "epoch-$n" > "$state"
+echo "epoch-$n" > "$state"
 code="$(head -n 1 "$REC/wait.codes" 2>/dev/null)"; [[ -n "$code" ]] || code=11
 tail -n +2 "$REC/wait.codes" > "$REC/wait.codes.new" 2>/dev/null; mv -f "$REC/wait.codes.new" "$REC/wait.codes" 2>/dev/null
 echo "BATTERY_REFUSAL_WAIT verdict=STUB code=$code"
+if [[ "$n" -ge 2 ]]; then : > "$REC/wait.done"; fi
 exit "$code"
 STUB
 chmod +x "$RSTUB/sleep" "$RPLUG/scripts/affected-tests.sh" "$RPLUG/skills/ship/scripts/battery-refusal-wait.sh"
 run_recipe() { # <recipe-text> <FULL_BATTERY> <battery-rc> <wait codes...> ; sets REC_OUT
   local recipe="$1" fb="$2" arc="$3"; shift 3
-  export REC="$RECROOT/rec"
+  REC_SEQ=$(( ${REC_SEQ:-0} + 1 ))
+  export REC="$RECROOT/rec-$REC_SEQ"
   assert_fixture_dir "$REC"
   rm -rf "$REC"; mkdir -p "$REC"
   printf '%s\n' "$arc" > "$REC/aff.rc"; : > "$REC/aff.argv"; : > "$REC/wait.argv"; : > "$REC/wait.state"
   assert_fixture_dir "$REC"
   if (( $# )); then printf '%s\n' "$@" > "$REC/wait.codes"; else : > "$REC/wait.codes"; fi
   REC_OUT="$( cd "$RWORK" && TMPDIR="$RECROOT/tmp" PATH="$RSTUB:$PATH" CLAUDE_PLUGIN_ROOT="$RPLUG" FULL_BATTERY="$fb" timeout 60 bash -c "$recipe" 2>&1 )"
+  : > "$REC/wait.done"
 }
 rec_res() { # a compact result: markers, battery launches, whether --full reached each script
   local m
@@ -594,7 +607,7 @@ recipe_scn false 1;                         assert_eq "BATTERY DONE, aff=1 afffu
 
 # --- F. parity + wiring ----------------------------------------------------------------------
 assert_eq "1" "$(grep -cF 'sibling full-gate run(s) already in flight' "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F1 the live runner carries the sibling-refusal clause"
-for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml'; do
+for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh'; do
   assert_eq "1" "$(grep -cF -- "'$lit'" "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F infra literal in the live runner: $lit"
   assert_eq "1" "$(grep -cF -- "'$lit'" "$REAL_SCRIPT" | awk '{print ($1>=1)}')" "F infra literal in the script's CODE (quoted, not the header prose): $lit"
 done
@@ -829,7 +842,7 @@ recipe_mutant R7 'FULL=""; [ "${FULL_BATTERY:-}" = true ] && FULL=--full' 'FULL=
 recipe_mutant R8 '--log "$LOG" --state' '--log "$RCF" --state' && mrow_recipe R8 "the wait script must get the battery log" "$REAL_R1" false 4 42
 recipe_mutant R9 '--state "$STATE" ${FULL' '--state "$d/other" ${FULL' && mrow_recipe R9 "the wait script must get the episode state file" "$REAL_R1" false 4 42
 recipe_mutant R10 "$STATE_INIT" 'STATE="$d/state"' && mrow_recipe R10 "the state file must exist before the wait script runs" "$REAL_R1" false 4 42
-recipe_mutant R11 'launch() { rm -f "$RCF"; ' 'launch() { ' && mrow_recipe R11 "a relaunch must clear the previous rc file" "$REAL_R2" false 4 10 42
+recipe_mutant R11 'launch() { rm -f "$RCF"; ' 'launch() { ' && REC_HOLD_LAUNCH2=1 mrow_recipe R11 "a relaunch must clear the previous rc file" "$REAL_R2" false 4 10 42
 recipe_mutant R12 '> "$2" 2>&1; echo $? > "$3"' '> /dev/null 2>&1; echo $? > "$3"' && mrow_recipe R12 "the battery output must reach the log" "$REAL_R1" false 4 42
 recipe_mutant R13 "$STATE_INIT" 'STATE="$d/state"' 'launch() { rm -f "$RCF"; ' "launch() { : $(printf '>') \"\$STATE\"; rm -f \"\$RCF\"; " && mrow_recipe R13 "the state (budget) must survive a relaunch" "$REAL_R2" false 4 10 42
 restore
@@ -850,4 +863,4 @@ assert_eq "$(( PASS + FAIL + 1 ))" "$H1_FLOOR" "H1b the numeric PASS floor equal
 
 # The floor counts the instrument self-test's two rows plus every row above. Set EQUAL to the
 # current count, not below it: slack is budget for a silently deleted row.
-print_results 226
+print_results 228
