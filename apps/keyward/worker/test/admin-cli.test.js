@@ -3310,7 +3310,7 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
   test.each([
     ["admin-full.key matches no committed key", (w) => writeFileSync(join(w.home, "admin-full.key"), `${WORLD_NEW_KEYS.full.privB64}\n`), /admin-full\.key does not match/],
     // F51: the missing key names its next step.
-    ["no admin-full.key and no .new", (w) => rmSync(join(w.home, "admin-full.key")), /missing: \S+admin-full\.key \(if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it\)/],
+    ["no admin-full.key and no .new", (w) => rmSync(join(w.home, "admin-full.key")), /missing: \S+admin-full\.key \(restore it from the password manager \(keyward\/admin-full\.key\); if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it\)/],
     ["a present admin-lock.key that matches nothing", (w) => writeFileSync(join(w.home, "admin-lock.key"), `${WORLD_NEW_KEYS.lock.privB64}\n`), /admin-lock\.key does not match/],
     // F6: a lone .new that matches nothing committed names both repairs.
     ["half a .new pair", (w) => writeFileSync(join(w.home, "admin-full.key.new"), `${WORLD_NEW_KEYS.full.privB64}\n`, { mode: 0o600 }), /half a key pair: \S+admin-full\.key\.new exists without \S+admin-lock\.key\.new .*if the rotation PR is merged, update this checkout to origin\/main and re-run; otherwise delete \S+admin-full\.key\.new and re-run rotate-admin-keys/],
@@ -3483,20 +3483,35 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
 
   // K5: the repair a missing admin key names comes from classifyKey's state, never from
   // which files exist: a pair of .new files in both cases, matching the committed keys or not.
+  // A pair that matches but was never deployed is waiting for deploy, not in flight (RV10's
+  // wording); anything else first names the password-manager entry (#13969 verifier P3-b/c).
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   test.each([
-    ["matching the committed keys (a rotation in flight)", true, `a rotation is in flight: run ${PROMOTE_CMD}`],
-    ["matching nothing committed", false, "if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it"],
+    ["matching the committed keys (waiting for deploy)", true, () => `a rotation is waiting: run deploy (it applies and promotes); if a rotation deploy already applied, ${PROMOTE_CMD} finishes it`],
+    ["matching nothing committed", false, (file) => `restore it from the password manager (keyward/${file}); if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it`],
   ])("status and lock --lock-key never fall back to a .new key: with only .new files %s they fail 'missing:' naming the matching repair", async (_, matching, repair) => {
     const home = keyHome();
     const neu = { full: await newKeyPair(), lock: await newKeyPair() };
     putKey(join(home, "admin-full.key.new"), neu.full);
     putKey(join(home, "admin-lock.key.new"), neu.lock);
     if (matching) Object.assign(ADMIN_KEYS, { full: neu.full.pubB64, lock: neu.lock.pubB64 });
-    const esc = repair.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
       for (const argv of [["status"], ["lock", "--lock-key"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"]]) {
-        await expect(main(argv)).rejects.toThrow(new RegExp(`^missing: .*admin-(full|lock)\\.key \\(${esc}\\)$`));
+        const file = argv[1] === "--lock-key" ? "admin-lock.key" : "admin-full.key";
+        await expect(main(argv)).rejects.toThrow(new RegExp(`^missing: \\S*${esc(file)} \\(${esc(repair(file))}\\)$`));
       }
+    });
+  });
+
+  test("K5: a missing admin-full.key whose .new matches beside a promoted lock key (a promote stopped half-way) names --promote", async () => {
+    const home = keyHome();
+    const lock = await newKeyPair();
+    const full = await newKeyPair();
+    putKey(join(home, "admin-lock.key"), lock);
+    putKey(join(home, "admin-full.key.new"), full);
+    Object.assign(ADMIN_KEYS, { full: full.pubB64, lock: lock.pubB64 });
+    await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
+      await expect(main(["status"])).rejects.toThrow(new RegExp(`^missing: \\S*admin-full\\.key \\(${esc(`a rotation is in flight: run ${PROMOTE_CMD}`)}\\)$`));
     });
   });
 });
