@@ -3696,9 +3696,24 @@ mk_luks_repo("g4-bypass-yaml-folded", "prov.sh",
          '  - path: /usr/local/bin/ml.sh\n'
          '    content: cryptsetup\n'
          '      luksFormat --type luks2 /dev/sdd\n'
+         '  - path: /usr/local/bin/cmt.sh\n'
+         '    content: # comment header\n'
+         '      cryptsetup luksFormat --type luks2 /dev/sde\n'
+         '  - path: /usr/local/bin/arr.sh\n'
+         '    cmd: [\n'
+         '      cryptsetup,\n'
+         '      luksFormat,\n'
+         '      --type, luks2,\n'
+         '      /dev/sdf\n'
+         '    ]\n'
          'runcmd:\n'
          '  - cryptsetup\n'
-         '    luksFormat --type luks2 "$DEV"\n'),
+         '    luksFormat --type luks2 "$DEV"\n'
+         '  - - cryptsetup\n'
+         '    - luksFormat\n'
+         '    - --type\n'
+         '    - luks2\n'
+         '    - /dev/sdg\n'),
     ],
 )
 mk_luks_repo("g4-bypass-shell-subst", "prov.sh",
@@ -3707,6 +3722,7 @@ mk_luks_repo("g4-bypass-shell-subst", "prov.sh",
     'true&&(cryptsetup luksFormat --type luks2 "$DEV")\n'
     'env -S \'cryptsetup luksFormat --type luks2 /dev/sdb\'\n'
     'env -iS \'cryptsetup luksFormat --type luks2 /dev/sdb\'\n'
+    'env -S "FOO=1" cryptsetup luksFormat --type luks2 /dev/sdb\n'
     'env FOO=1 cryptsetup luksFormat -S 0 --type luks2 "$DEV"\n'
     'flock /run/luks.lock cryptsetup luksFormat -c aes-cbc-essiv:sha256 -s 256 "$DEV"\n'
     'flock --start 0 /run/luks.lock cryptsetup luksFormat --type luks2 "$DEV"\n'
@@ -3717,6 +3733,8 @@ mk_luks_repo("g4-bypass-shell-subst", "prov.sh",
     'runuser -u root -- cryptsetup luksFormat --type luks2 "$DEV"\n'
     'runuser -u root cryptsetup luksFormat -c aes-cbc-essiv:sha256 -s 256 "$DEV"\n'
     'bash <<<\'cryptsetup luksFormat --type luks2 "$DEV"\'\n'
+    'sudo bash <<<\'cryptsetup luksFormat --type luks2 "$DEV"\'\n'
+    '<<<\'cryptsetup luksFormat --type luks2 "$DEV"\' bash\n'
     'crypt\\setup "luks"Format --type luks2 "$DEV"' + LUKS_OPEN_TAIL,
 )
 mk_luks_repo("g4-test-excluded-ok", "prov.sh",
@@ -3892,8 +3910,8 @@ run_inproc("PQC-G4-7 MB-P7b omits explicit --key-size -> FAIL", "g4-omit-ks", "g
 run_inproc("PQC-G4-8 MB-P7b second unpinned luksFormat after compliant first -> FAIL 2", "g4-second-unpinned", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
 run_inproc("PQC-G4-9 MB-P7b bypass cryptsetup -- luksFormat & --label -- -> FAIL 4", "g4-bypass-dashdash", "g4-luks.json", 1, "omits explicit", 4, all_match=True)
 run_inproc("PQC-G4-10 MB-P7b bypass value-taking --label/--volume-key-file/-I/-B masking flags -> FAIL 6", "g4-bypass-longopt", "g4-luks.json", 1, "omits explicit", 6, all_match=True)
-run_inproc("PQC-G4-11 MB-P7b bypass YAML literal-bracket + single-quoted shell + folded comment/paragraph/list-key + inline/multiline map scalar -> FAIL 12", "g4-bypass-yaml-folded", "g4-luks.json", 1, "omits explicit", 12, all_match=True)
-run_inproc("PQC-G4-12 MB-P7b bypass cmdsubst, backticks, adj subshell, env/flock/doppler/xargs/su/runuser wrappers, <<<, escaped -> FAIL 32", "g4-bypass-shell-subst", "g4-luks.json", 1, "cryptsetup luksFormat", 32, all_match=True)
+run_inproc("PQC-G4-11 MB-P7b bypass YAML literal-bracket + single-quoted shell + folded + comment-header + flow/block execve + multiline -> FAIL 18", "g4-bypass-yaml-folded", "g4-luks.json", 1, "omits explicit", 18, all_match=True)
+run_inproc("PQC-G4-12 MB-P7b bypass cmdsubst, backticks, adj subshell, env/flock/doppler/xargs/su/runuser wrappers, wrapped <<<, escaped -> FAIL 38", "g4-bypass-shell-subst", "g4-luks.json", 1, "cryptsetup luksFormat", 38, all_match=True)
 
 # Schema error multi-row sweep (exact count 11)
 run_inproc("PQC-SCHEMA 11 distinct schema rules (dup prim/prov, bool bits, null retrieved_on, non-str enforced_at, extra exception/store/conn keys, invalid enums) -> FAIL 11", "g3-ok", "pqc-schema-errs.json", 1, "schema invalid (11 error(s))", 11)

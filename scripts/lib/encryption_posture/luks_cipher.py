@@ -30,6 +30,11 @@ import re
 import shlex
 from pathlib import Path, PurePosixPath
 
+try:
+    import yaml as _yaml
+except ImportError:  # pragma: no cover - stdlib-only fallback
+    _yaml = None
+
 from .infra import read_text
 
 # cryptsetup luksOpen's ONLY value-taking flag in this repo's apparatus files.
@@ -580,22 +585,20 @@ _DOPPLER_RUN_ARG_OPTS = frozenset(
 )
 
 
-def _extract_herestring_payload(tokens: list[str]) -> str | None:
-    """If `tokens` invokes `sh|bash|dash ... <<< <payload>`, return `<payload>`."""
-    base_tok = None
-    for t in tokens:
-        if t in _SHELL_LEAD_KEYWORDS or _ENV_ASSIGN_RE.match(t):
+def _extract_herestrings(tokens: list[str]) -> list[str]:
+    """Return every here-string (`<<< <payload>` or `<<<payload`) payload in `tokens`."""
+    out: list[str] = []
+    i, n = 0, len(tokens)
+    while i < n:
+        t = tokens[i]
+        if t == "<<<" and i + 1 < n:
+            out.append(tokens[i + 1])
+            i += 2
             continue
-        base_tok = posixpath.basename(t)
-        break
-    if base_tok not in {"sh", "bash", "dash"}:
-        return None
-    for idx, t in enumerate(tokens):
-        if t == "<<<" and idx + 1 < len(tokens):
-            return tokens[idx + 1]
         if t.startswith("<<<") and len(t) > 3:
-            return t[3:]
-    return None
+            out.append(t[3:])
+        i += 1
+    return out
 
 
 def _scan_wrapper_options(
@@ -703,6 +706,8 @@ def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str |
                 payload_short="S", payload_longs=frozenset({"--split-string"}),
             )
             if payload is not None:
+                if j < len(cmd):
+                    payload = payload + " " + shlex.join(cmd[j:])
                 return cmd, payload
             cmd = cmd[j:]
             continue
@@ -900,13 +905,15 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
                 out.extend(raw_block)
             i = j
             continue
-        if s.startswith("[") or s.startswith("- ") or s.startswith("-\t"):
+        if s.startswith("[") or s.startswith("- ") or s.startswith("-\t") or _YAML_MAP_SCALAR_RE.match(s):
             s_clean = _strip_shell_comment_quote_aware(s).strip()
-            item = (
-                s_clean[1:].strip()
-                if (s_clean.startswith("- ") or s_clean.startswith("-\t"))
-                else s_clean
-            )
+            m_map_clean = _YAML_MAP_SCALAR_RE.match(s_clean)
+            if m_map_clean:
+                item = m_map_clean.group(1).strip()
+            elif s_clean.startswith("- ") or s_clean.startswith("-\t"):
+                item = s_clean[1:].strip()
+            else:
+                item = s_clean
             if item.startswith("[") and not _has_unquoted_close_bracket(item, len(item)):
                 buf = [item]
                 j = i + 1
@@ -927,11 +934,14 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
                         i = j + 1
                         continue
             # Multi-line YAML plain/quoted scalar under a sequence item
-            # (e.g., `- cryptsetup\n  luksFormat ...` or `- "cryptsetup\n  luksFormat ..."`).
+            # (e.g., `- cryptsetup\n  luksFormat ...`), skipping comment-only or
+            # YAML node-property (`&anchor`/`!!tag`) headers so indented children
+            # are never swallowed into a comment or property token.
             if (
                 (s.startswith("- ") or s.startswith("-\t"))
                 and not _YAML_MAP_KEY_RE.match(s)
-                and not item.startswith("[")
+                and item
+                and not item.startswith(("[", "#", "&", "!"))
             ):
                 base_indent = len(ln) - len(ln.lstrip(" "))
                 j = i + 1
@@ -951,27 +961,30 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
                     i = j
                     continue
         # Multi-line YAML mapping-key plain/quoted scalar
-        # (e.g., `content: cryptsetup\n  luksFormat ...` or `- content: "cryptsetup\n  luksFormat ..."`).
+        # (e.g., `content: cryptsetup\n  luksFormat ...`), skipping comment-only
+        # or YAML node-property (`&anchor`/`!!tag`) headers.
         m_map_sc = _YAML_MAP_SCALAR_RE.match(s)
-        if m_map_sc and not m_map_sc.group(1).strip().startswith("["):
-            lead = len(ln) - len(ln.lstrip(" "))
-            key_indent = lead + (len(s) - len(s[1:].lstrip(" ")) if s.startswith(("- ", "-\t")) else 0)
-            j = i + 1
-            cont_m: list[str] = []
-            while j < n:
-                nxt = lines[j]
-                ns = nxt.strip()
-                if not ns:
-                    break
-                n_indent = len(nxt) - len(nxt.lstrip(" "))
-                if n_indent <= key_indent or ns.startswith(("- ", "-\t", "#")) or _YAML_MAP_KEY_RE.match(ns):
-                    break
-                cont_m.append(ns)
-                j += 1
-            if cont_m:
-                out.append(ln + " " + " ".join(cont_m))
-                i = j
-                continue
+        if m_map_sc:
+            val_clean = _strip_shell_comment_quote_aware(m_map_sc.group(1)).strip()
+            if val_clean and not val_clean.startswith(("[", "#", "&", "!")):
+                lead = len(ln) - len(ln.lstrip(" "))
+                key_indent = lead + (len(s) - len(s[1:].lstrip(" ")) if s.startswith(("- ", "-\t")) else 0)
+                j = i + 1
+                cont_m: list[str] = []
+                while j < n:
+                    nxt = lines[j]
+                    ns = nxt.strip()
+                    if not ns:
+                        break
+                    n_indent = len(nxt) - len(nxt.lstrip(" "))
+                    if n_indent <= key_indent or ns.startswith(("- ", "-\t", "#")) or _YAML_MAP_KEY_RE.match(ns):
+                        break
+                    cont_m.append(ns)
+                    j += 1
+                if cont_m:
+                    out.append(ln + " " + " ".join(cont_m))
+                    i = j
+                    continue
         out.append(ln)
         i += 1
     return out
@@ -1053,9 +1066,6 @@ def _extract_luksformat_invocations(
             or not _maybe_has_cryptsetup(raw_text.replace("\\\r\n", "").replace("\\\n", ""))
         ):
             return [], []
-    lines = _join_shell_continuations(raw_text)
-    if is_yaml:
-        lines = _collect_yaml_multiline_commands(lines)
     invocations: list[list[str]] = []
     parse_errors: list[str] = []
 
@@ -1068,10 +1078,11 @@ def _extract_luksformat_invocations(
             parse_errors.extend(sub_err)
 
     def _dispatch(argv: list[str]) -> None:
-        hs = _extract_herestring_payload(argv)
-        if hs:
-            _recurse_payload(hs)
+        herestrings = _extract_herestrings(argv)
         cmd, wrapper_payload = _strip_cmd_wrappers_and_payload(argv)
+        if herestrings and cmd and posixpath.basename(cmd[0]) in {"sh", "bash", "dash"}:
+            for hs in herestrings:
+                _recurse_payload(hs)
         if wrapper_payload is not None:
             _recurse_payload(wrapper_payload)
             return
@@ -1081,6 +1092,50 @@ def _extract_luksformat_invocations(
             payload = _extract_shell_c_payload(cmd)
             if payload:
                 _recurse_payload(payload)
+
+    # Real YAML 1.2 judge when PyYAML is available and the document parses
+    # cleanly (handles block scalars, anchors/tags, comment-only headers,
+    # block-sequence execve lists, and mapping-key flow arrays with zero
+    # hand-written lexer drift). Terraform templates with `%{ if ... }` or
+    # malformed YAML fall back to the line-based normalizer below.
+    if is_yaml and _yaml is not None and _depth == 0:
+        try:
+            doc = _yaml.safe_load(raw_text)
+        except Exception:  # noqa: BLE001
+            doc = None
+        if doc is not None:
+            def _walk_yaml(node: object) -> None:
+                if isinstance(node, str):
+                    if _maybe_has_cryptsetup(node):
+                        sub_inv, sub_err = _extract_luksformat_invocations(
+                            node, is_yaml=False, _depth=_depth + 1
+                        )
+                        invocations.extend(sub_inv)
+                        parse_errors.extend(sub_err)
+                elif isinstance(node, dict):
+                    for v in node.values():
+                        _walk_yaml(v)
+                elif isinstance(node, list):
+                    if (
+                        len(node) >= 2
+                        and all(isinstance(x, str) for x in node)
+                        and node[0]
+                        and not any(c in node[0] for c in " \t\n\r")
+                    ):
+                        before_i = len(invocations)
+                        before_e = len(parse_errors)
+                        _dispatch(node)
+                        if len(invocations) > before_i or len(parse_errors) > before_e:
+                            return
+                    for item in node:
+                        _walk_yaml(item)
+
+            _walk_yaml(doc)
+            return invocations, parse_errors
+
+    lines = _join_shell_continuations(raw_text)
+    if is_yaml:
+        lines = _collect_yaml_multiline_commands(lines)
 
     for raw_line in lines:
         if not _maybe_has_cryptsetup_luksformat(raw_line):
