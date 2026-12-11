@@ -242,6 +242,37 @@ function looseLeaves(dir: string, leaf: RegExp): string[] | null {
 }
 
 /**
+ * (#13891 review, CTO D3) Whether the workspace holds at least one local `soleur-store-tip-<sha12>` branch, loose or
+ * packed. `false` when there is none or the refs cannot be read safely (same refusals as
+ * {@link readRecoveredKbSyncTips}). Spawns nothing; reads one directory listing and at most one bounded file.
+ */
+export function hasLocalStoreTipBranch(workspacePath: string): boolean {
+  let ws: string;
+  try {
+    ws = realpathSync(workspacePath);
+  } catch {
+    return false;
+  }
+  const gitDir = join(ws, ".git");
+  if (dirState(gitDir) !== "dir" || dirState(join(gitDir, "refs")) !== "dir") return false;
+  const leaves = looseLeaves(join(gitDir, "refs", "heads"), STORE_TIP_LEAF);
+  if (leaves === null) return false;
+  if (leaves.length > 0) return true;
+  const packedPath = join(gitDir, "packed-refs");
+  try {
+    if (lstatSync(packedPath).isSymbolicLink()) return false;
+    const body = readSmallRegularFile(packedPath, PACKED_REFS_MAX_BYTES);
+    return body.split("\n").some((line) => {
+      const sp = line.indexOf(" ");
+      return sp > 0 && !line.startsWith("#") && !line.startsWith("^") && STORE_TIP_REF.test(line.slice(sp + 1));
+    });
+  } catch {
+    // review: swallowed — absent or unreadable packed-refs: no packed rescue branch is known.
+    return false;
+  }
+}
+
+/**
  * The set-aside tips of the workspace (W4, D39(d)): the recovered kb-sync branches and the rescued store tips, the first
  * RECOVERED_TIPS_MAX full refnames in sorted ref order (one `tips_truncated` warning past that), deduplicated by sha.
  * `[]` when there are none; `null` when the refs cannot be read safely (a symlink in the chain, an oversized,

@@ -1824,7 +1824,7 @@ are the requirements to implement.`;
     if (heldLine) systemPrompt += `\n\n${heldLine}`;
     // #13891 (U4, V5) — while a git-data marker holds for this user's worktree, tell the agent not to claim the work
     // is saved (and, for a stale workspace, not to recreate missing files). Fixed text, same as the cc runner.
-    const storageDirective = workspaceStoragePromptDirective(userId, activeWorkspaceId);
+    const storageDirective = workspaceStoragePromptDirective(userId, activeWorkspaceId, workspacePath);
     if (storageDirective) systemPrompt += `\n\n${storageDirective}`;
     const mergeBlockedLine = buildKbSyncMergeBlockedAgentLine(pull.pullReason, knownDefaultBranch);
     if (mergeBlockedLine) systemPrompt += `\n\n${mergeBlockedLine}`;

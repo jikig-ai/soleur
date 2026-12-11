@@ -3737,7 +3737,7 @@ export const realSdkQueryFactory: QueryFactory = async (
   effectiveSystemPrompt += `\n\n${BASH_UNAVAILABLE_PROMPT_DIRECTIVE}`;
   // #13891 (U4, V5) — while a git-data marker holds for this user's worktree, tell the agent not to claim the work is
   // saved (and, for a stale workspace, not to recreate missing files and how to bring back rescued work). Fixed text.
-  const storageDirective = workspaceStoragePromptDirective(args.userId, activeWorkspaceId);
+  const storageDirective = workspaceStoragePromptDirective(args.userId, activeWorkspaceId, workspacePath);
   if (storageDirective && mode.runRepoLifecycle) {
     effectiveSystemPrompt += `\n\n${storageDirective}`;
   }

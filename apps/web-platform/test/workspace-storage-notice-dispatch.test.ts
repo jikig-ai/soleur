@@ -5,7 +5,7 @@
 // BASH_UNAVAILABLE_PROMPT_DIRECTIVE placement test (a runner too heavy to boot here; a source scan sees the order).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { WSMessage } from "@/lib/types";
@@ -17,6 +17,7 @@ import {
   resolveWorkspaceStorageNoticeVariant,
   sendWorkspaceStorageNotice,
   replicateWithWorkspaceStorageNotice,
+  WORKSPACE_RESCUE_BRANCH_DIRECTIVE,
   WORKSPACE_STORAGE_PROMPT_DIRECTIVES,
   workspaceStoragePromptDirective,
 } from "@/server/workspace-storage-notice";
@@ -202,15 +203,67 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
     expect(section(build())).toBeNull();
   });
 
-  it("stale_workspace: says files may be missing, never recreate without asking, and names the rescue branches", () => {
+  it("stale_workspace: says files may be missing and never recreate without asking", () => {
     writeGitDataMarker("overlay-pending", WS, USER);
     const s = section(build());
     expect(s).not.toBeNull();
     expect(s).toMatch(/may be missing/);
     expect(s).toMatch(/do not recreate or restore them without asking/i);
-    expect(s).toContain(`\`${RESCUE_BRANCH_PREFIX}*\``);
-    expect(s).toMatch(/merge only after the user agrees/);
     expect(s).toMatch(/Do not tell the user that their work is saved or backed up/);
+  });
+
+  // CTO D3: the rescue sentence is keyed on a local `soleur-store-tip-*` branch, not on the marker.
+  function workspaceWithRescueBranch(): string {
+    const ws = join(sandbox, "repo");
+    mkdirSync(join(ws, ".git", "refs", "heads"), { recursive: true });
+    writeFileSync(join(ws, ".git", "refs", "heads", `${RESCUE_BRANCH_PREFIX}0123456789ab`), `${"a".repeat(40)}\n`);
+    return ws;
+  }
+
+  function workspaceWithoutRescueBranch(): string {
+    const ws = join(sandbox, "plain");
+    mkdirSync(join(ws, ".git", "refs", "heads"), { recursive: true });
+    writeFileSync(join(ws, ".git", "refs", "heads", "main"), `${"b".repeat(40)}\n`);
+    return ws;
+  }
+
+  it("a local rescue branch with NO marker: the section carries only the rescue sentence", () => {
+    const d = workspaceStoragePromptDirective(USER, WS, workspaceWithRescueBranch());
+    expect(d).toBe(`## Project history notice\n${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`);
+    expect(d).toContain(`\`${RESCUE_BRANCH_PREFIX}*\``);
+    expect(d).toMatch(/merge only after the user agrees, and then delete that local branch/);
+  });
+
+  it.each(["overlay-pending", "backup-pending"] as const)("%s marker + a local rescue branch: the variant text then the rescue sentence", (kind) => {
+    writeGitDataMarker(kind, WS, USER);
+    const variant = kind === "overlay-pending" ? "stale_workspace" : "backup_failed";
+    expect(workspaceStoragePromptDirective(USER, WS, workspaceWithRescueBranch())).toBe(
+      `${WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant]} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`,
+    );
+  });
+
+  it("a PACKED rescue branch counts too (git gc packs loose refs)", () => {
+    const ws = workspaceWithoutRescueBranch();
+    writeFileSync(
+      join(ws, ".git", "packed-refs"),
+      `# pack-refs with: peeled fully-peeled sorted\n${"c".repeat(40)} refs/heads/${RESCUE_BRANCH_PREFIX}0123456789ab\n`,
+    );
+    expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(`## Project history notice\n${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}`);
+  });
+
+  it("no rescue branch: no rescue sentence, with or without a marker", () => {
+    const ws = workspaceWithoutRescueBranch();
+    expect(workspaceStoragePromptDirective(USER, WS, ws)).toBeNull();
+    writeGitDataMarker("overlay-pending", WS, USER);
+    expect(workspaceStoragePromptDirective(USER, WS, ws)).toBe(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace);
+    expect(workspaceStoragePromptDirective(USER, WS, join(sandbox, "missing"))).toBe(
+      WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace,
+    );
+  });
+
+  it("flag off: no rescue sentence even with a local rescue branch", () => {
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    expect(workspaceStoragePromptDirective(USER, WS, workspaceWithRescueBranch())).toBeNull();
   });
 
   it("backup_failed: forbids claiming the work is saved, without the rescue sentence", () => {
@@ -316,7 +369,7 @@ describe("census — delivery and directive call sites", () => {
 
   it.each(DISPATCH_ALLOWLIST)("%s appends the directive to the system prompt", (f) => {
     expect(code(read(f))).toMatch(/[sS]ystemPrompt \+= `\\n\\n\$\{storageDirective\}`/);
-    expect(code(read(f))).toMatch(/const storageDirective = workspaceStoragePromptDirective\(/);
+    expect(code(read(f))).toMatch(/const storageDirective = workspaceStoragePromptDirective\([^)]*, workspacePath\)/);
   });
 
   it("ws-handler sends the state after EVERY session_started / session_resumed and on the resume_stream reattach", () => {

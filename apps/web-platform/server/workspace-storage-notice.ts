@@ -19,6 +19,7 @@ import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
 import { hasGitDataMarker } from "./git-data-markers";
 import { reportSilentFallback } from "./observability";
 import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
+import { hasLocalStoreTipBranch } from "./kb-sync-held";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { resolveWorktreeId } from "./worktree-write-lease";
 
@@ -61,9 +62,7 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
     "This session started without the user's latest saved project history. " +
     cardQuote("stale_workspace") +
     "If you mention it, say only what the notice says. Files the user saved recently may be missing from the " +
-    "workspace; do not recreate or restore them without asking the user first. Branches named " +
-    `\`${RESCUE_BRANCH_PREFIX}*\` hold work saved earlier: if the user asks about missing work, show the difference ` +
-    "between that branch and the current one, and merge only after the user agrees. " +
+    "workspace; do not recreate or restore them without asking the user first. " +
     DIRECTIVE_COMMON,
   backup_failed:
     DIRECTIVE_HEADING +
@@ -72,6 +71,26 @@ export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStora
     "If you mention it, describe the user's recent changes only as not saved on our side yet. " +
     DIRECTIVE_COMMON,
 };
+
+/**
+ * (#13891 review, CTO D3) Appended while this workspace holds at least one local `soleur-store-tip-*` branch, with or
+ * without a marker: the overlay at a fresh clone and the pre-push check both keep newer store history there. Keyed on
+ * the branch, not the marker, so the agent can still point at it after the marker clears. Fixed text.
+ */
+export const WORKSPACE_RESCUE_BRANCH_DIRECTIVE =
+  `Branches named \`${RESCUE_BRANCH_PREFIX}*\` hold work saved earlier that is not on the current branch. If the user ` +
+  "asks about missing work, show the difference between that branch and the current one, merge only after the user " +
+  "agrees, and then delete that local branch.";
+
+/** True when the workspace has at least one local rescue branch. Spawns nothing; unreadable refs count as none. */
+function hasLocalRescueBranch(workspacePath: string): boolean {
+  try {
+    return hasLocalStoreTipBranch(workspacePath);
+  } catch {
+    // review: swallowed — the rescue sentence is guidance only; the branches stay in the workspace and the store.
+    return false;
+  }
+}
 
 /** The socket send the caller already uses (`sendToClient` from ws-handler.ts). Its boolean is ignored: live-only. */
 export type WorkspaceStorageNoticeSend = (userId: string, message: WSMessage) => boolean | void;
@@ -144,10 +163,21 @@ export async function replicateWithWorkspaceStorageNotice<T>(
 }
 
 /**
- * The fixed system-prompt section for the current state, or `null` (no marker, or the store disabled). Appended by
- * both runners on every prompt they build, so the agent never says the work is saved while the card says otherwise.
+ * The fixed system-prompt section for the current state, or `null` (no marker and no local rescue branch, or the store
+ * disabled). Appended by both runners on every prompt they build, so the agent never says the work is saved while the
+ * card says otherwise. `workspacePath` enables the rescue-branch sentence (one bounded ref read, no spawn).
  */
-export function workspaceStoragePromptDirective(userId: string, workspaceId: string): string | null {
+export function workspaceStoragePromptDirective(
+  userId: string,
+  workspaceId: string,
+  workspacePath?: string,
+): string | null {
   const variant = currentVariant(userId, workspaceId);
-  return variant ? WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant] : null;
+  if (variant === undefined) return null;
+  const rescue = workspacePath !== undefined && hasLocalRescueBranch(workspacePath);
+  if (variant) {
+    const base = WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
+    return rescue ? `${base} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : base;
+  }
+  return rescue ? `${DIRECTIVE_HEADING}${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : null;
 }
