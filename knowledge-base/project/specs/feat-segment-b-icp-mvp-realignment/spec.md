@@ -39,9 +39,16 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 - Reconcile Notion `MVP — Segment B`, `Production Readiness Checklist`, and `Capabilities` DB statuses with codebase reality and Amélie's feature-flags + fix-forward + business-hours SLA decisions.
 - Deliver Amélie's alignment pack answering Q4 (business-hours Service Boundaries), Q7 (onboarding mandatory vs. optional connections), Q9 (backend cost/time estimate + credit-ledger data contract), Q10 (PWA-first + Slack/email deep links), Q11 (Next.js 16 + Tailwind + `components/ui/` + `brand-guide.md`), and Q16 (non-regulated B2B SaaS mockup scenario).
 
+### FR1b: Program Governance (Reconciliation 2026-12-11)
+
+- **Soft freeze:** no new off-ICP engineering work starts (multi-harness adapters, team workspaces, CaaS-vision skills such as CRM, email triage, invoice, marketing and community, the multi-host cutover beyond its current rung); in-flight work finishes.
+- **Linear plans, GitHub executes:** Linear holds team-facing epics and cycles; GitHub issues stay the execution unit for agents and PR automation, linked from Linear; `roadmap.md` summarizes Linear milestones.
+- **Marquee-customer track parked** as a strategic risk; re-evaluate after the Jan–Feb funding decision or once 3 design partners pass the acceptance test.
+
 ### FR2: Wave 2 — Public Website (`soleur.ai`) & Segment B Sales Enablement
 
-- Remove `$49/$149/$499` BYOK tiers immediately from `plugins/soleur/docs/pages/pricing.njk`; replace with the 3-part commercial model framing (Platform subscription with bundled credits + capped metered execution + direct founder-billed 3P infra) and **"Request Readiness Assessment"** CTA (paid fee credited 100% to Month 1).
+- Remove `$49/$149/$499` BYOK tiers immediately from `plugins/soleur/docs/pages/pricing.njk`; replace with a **design-partner application** page: no public prices, the 3-part commercial model described in words only, and an application form screening the eligibility filter (B2B SaaS, stage, MRR band, team size, no in-house developer, founder-owned GitHub, supported host, no regulated data, trigger, launch date) with a kind "not a fit yet" state. Commercial terms, including any assessment fee, are decided per partner (Reconciliation 2026-12-11). Notify the existing waitlist directly.
+- Homepage hero: "Your AI Engineering Department", each claim paired with its control (approvals, spending limits, human review during beta, ownership retained); banned claims: "replace your CTO", "fully autonomous", "24/7", "automatic rollback", any compliance certification. Wireframes: `knowledge-base/product/design/` (homepage hero, design-partner application).
 - Rewrite P0 public surfaces: `index.njk`, `pricing.njk`, `about.njk` (core team of 4 + advisors), `ai-cto.njk` (primary Segment B pillar), `llms.txt.njk`, and `_data/site.json`, updating `plugins/soleur/test/` marketing/SEO/AEO drift guards in the same PR.
 - Reframe `vision.njk`, `company-as-a-service.njk`, `agents.njk`, and `skills.njk` as **Phase 2+ long-term vision**; demote self-hosted / BSL 1.1 CLI plugin links (`getting-started.njk`, `claude-code-plugins.njk`) to footer/GitHub only.
 - Ship Segment B sales collateral under `knowledge-base/sales/`: qualification scorecard (explicitly tagging Skouer and Network Sealant as non-ICP learning exceptions in pilot metrics), investor/incubator outreach templates, rewritten `Cursor` battlecard, and net-new battlecards (Dev Agencies/Freelancers, Fractional CTOs, Lovable/Bolt/Cursor DIY, Devin/Cofounder). Demote CaaS battlecards (Polsia, NanoCorp, Paperclip, Tanka, Notion AI, Cowork) to Phase 2+.
@@ -54,7 +61,15 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 - Replace `knowledge-base/engineering/operations/runbooks/alpha-tester-onboarding.md` with a **Segment B Takeover & Offboarding Runbook** (manual go/no-go gate, Mon-Fri CET escalation path, logged JIT access across 4 team seats, verifiable credential revocation and 30-day data purge).
 - Upgrade operational tooling for 4-person logged JIT access and paging (Better Stack seats/monitors, Doppler audit logs, GitHub Team seats).
 - Instrument the 5 CFO pilot unit-economics metrics (direct COGS split incl. shadow-priced human hours, unbillable retry %, net GM at 100% credit redemption, cap-hit/voluntary raise rate, time-to-first-merged-feature & M2 retention).
-- Update `wg-ui-feature-requires-pen-wireframe` (and related skill/hook gates) so **Figma MCP** is recognized alongside Pencil `.pen` as a valid design source for Amélie-owned UI work.
+- Design tooling (Reconciliation 2026-12-11): the designer's Figma is the source for her V1; agents keep producing `.pen` wireframes for agent-built surfaces (Figma + `.pen` mirror). `wg-ui-feature-requires-pen-wireframe` is **not** amended.
+- Legal **Gate A** applies before **any** design partner touches production, paid or not: signed design-partner agreement (service boundaries, regulated-data warranty, IP assignment of deliverables, exit/offboarding), executed Art. 28 DPA recorded in `knowledge-base/legal/tenant-dpa-register.md`, access and authorization schedule, #3723 disclosures and register entries, outside-counsel review. The remaining legal items above form **Gate B** before the first paid pilot.
+
+### FR2b: Wave 2b — Design-Partner Mode in the Current App (bridge to Figma V1)
+
+- Behind a flag scoped to design-partner workspaces, apply the UX audit's "Remove" decisions: CTO-only chat (no Concierge/domain-leader routing), hide domain leaders, CRM, Inbox, Routines, Scope Grants, agent-engine and API-key settings, client-visible debug stream, Foundations, floating chat button; fix the "Install app" banner. Code is hidden, not deleted.
+- Minimal partner-mode Home: product card (live URL, "Open my app", status), launch readiness (% ready, blockers left, launch date), beta review status ("in addition to Soleur's AI review, your project is also being reviewed by the Soleur team"), pending approvals, budget used vs limit.
+- Readiness checklist items carry risk, effort, cost estimate and a "blocks go-live" flag; the 4 approval cards (initial assessment scope, feature/bug fix plan, extra spend or delay, infrastructure spend/account creation) each show what, why, cost, time and risk.
+- Wireframes: `knowledge-base/product/design/` (partner-mode Home, approval card). The Figma V1 (FR4) replaces this mode.
 
 ### FR4: Wave 4 — Amélie Figma V1 UX & Full Segment B App Cutover
 
@@ -79,7 +94,10 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 
 ### TR3: Deployment Substrate, KB & Backend Safety Guardrails (Wave 3)
 
-- Use tenant-owned GitHub Actions + Environments as the sole deploy plane for partners 1-5 (`ADR-030` Approach A — zero stored customer cloud credentials).
+- Use tenant-owned GitHub Actions + Environments as the sole deploy plane for partners 1-5 (`ADR-030` Approach A — zero stored customer cloud credentials). Deploys happen only via merge to the default branch or an existing `workflow_dispatch` in the customer repo; Soleur never calls cloud APIs. Partners 1-5 limited to TypeScript/JavaScript and Python web monoliths.
+- **New least-privilege customer-facing GitHub App** (Ruled by CTO agent, 2026-12-11), separate from Soleur's operator App: contents/pull_requests/issues/checks write, actions write (dispatch only), administration read; no administration/secrets/workflows/pages/organization_projects write. The current App holds those write scopes (verified via `gh api /apps/soleur-ai`, 2026-12-11). Verify each customer's Environment required reviewers via administration read at onboarding.
+- Approvals are decided only inside an authenticated web-app session; email, Slack and push notify and deep-link to the approval card (Ruled by CTO agent, 2026-12-11).
+- Before design partner #1: `approval-queue` on for partner tenants, a rehearsed revert-PR path per tenant (internal safety net, not a founder feature), a cross-tenant read canary on the shared host, customer production credentials never entering the sandbox, and tested offboarding (App uninstall + token revocation).
 - Retain Soleur KB (`lib/kb-semantic/`, `ADR-337`) for tenant-local, zero-egress context; do not adopt Cabinet.
 - Retain backend-only CI immutable re-deploy and migration verification guardrails invisible to founder UX so Amélie's fix-forward + feature-flags UX does not regress `single-user incident` protection on boot failures or schema migrations.
 - Create new ADRs via `soleur:architecture create`: managed credit ledger & hard caps, off-hot-path tamper-evident agent audit log, and mandatory founder MFA (AAL2); amend `ADR-004`/`030`/`040`/`041`/`045`/`287`/`309`/`315`/`325`.
