@@ -83,8 +83,12 @@ PINS=(
   'prodwrite|Never put a prod-write verb|Never put a prod-write verb in Bash text; a test fixture whose body needs one is written with the Write tool.'
   'denysub|A deny saying|A deny saying `a subagent cannot run or approve a production write` means stop: return the exact command to the lead and never re-spell it.'
   'output|Never print a whole file|Never print a whole file: read ranges of at most 60 lines, tails only, and about 25 tool calls in all.'
+  'nobg|Never start background shell work|Never start background shell work, and never end a turn while your own background work runs.'
+  'fgsuite|Run each suite in one foreground Bash call|Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.'
+  'onlynamed|Run only the suites your question names|Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.'
+  'findings|Write the final reply only after|Write the final reply only after the findings file exists.'
 )
-NUM_ITEMS=5
+NUM_ITEMS=6
 
 stripped() { sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' "$1"; }
 
@@ -114,7 +118,7 @@ TOTAL_PINS=$(( ${#PINS[@]} + 1 ))
 
 # ── B: the real template ────────────────────────────────────────────────────────────────────────
 REAL="$(pin_check "$TEMPLATE")"
-for id in canary noprefix abort prefix prodwrite denysub output items; do
+for id in canary noprefix abort prefix prodwrite denysub output nobg fgsuite onlynamed findings items; do
   assert "B-$id pinned whole and exactly once" 'grep -qx "ok $id" <<<"$REAL"' "$(grep -E "^bad $id( |$)" <<<"$REAL")"
 done
 
@@ -184,12 +188,12 @@ assert "H-empty every pin fails on an empty file ($TOTAL_PINS pins)" \
   '[[ "$EMPTY_BAD" -eq "$TOTAL_PINS" ]]' "bad=$EMPTY_BAD of $TOTAL_PINS: $EMPTY"
 
 # ── Harness: trailing whitespace on every pinned line still passes ──────────────────────────────
-sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file)(.*)$/\1\2\3   \t/' \
+sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file|Never start background shell work|Run each suite in one foreground Bash call|Run only the suites your question names|Write the final reply only after)(.*)$/\1\2\3   \t/' \
   "$TEMPLATE" > "$T/trailing.md"
 TRAIL_CHANGED="$(diff "$TEMPLATE" "$T/trailing.md" | grep -c '^>')"
 TRAIL="$(pin_check "$T/trailing.md")"
-assert "H-trailing the variant really added trailing whitespace to all 7 pinned lines" \
-  '[[ "$TRAIL_CHANGED" -eq 7 ]]' "changed=$TRAIL_CHANGED"
+assert "H-trailing the variant really added trailing whitespace to all 11 pinned lines" \
+  '[[ "$TRAIL_CHANGED" -eq 11 ]]' "changed=$TRAIL_CHANGED"
 assert "H-trailing every pin passes with trailing whitespace" \
   '[[ "$(grep -c "^ok " <<<"$TRAIL")" -eq "$TOTAL_PINS" ]]' "$TRAIL"
 
@@ -220,6 +224,18 @@ sed -E 's/^([[:space:]]*)(SEAT <name> verdict=aborted reason=seat-guard-inactive
 MOUT="$(pin_check "$M")"
 assert "M-abort folding the abort reply into a code span reds the abort pin" \
   'grep -qE "^bad abort " <<<"$MOUT"' "$(grep -E "^(ok|bad) abort( |$)" <<<"$MOUT")"
+M="$(mutant noitem6)"
+awk '/^6\. \*\*Run discipline/ { skip = 1; next } skip && /^## / { skip = 0 } !skip { print }' "$TEMPLATE" > "$M"
+MOUT="$(pin_check "$M")"
+assert "M-item6 deleting item 6 reds the item cardinality" \
+  'grep -qE "^bad items " <<<"$MOUT"' "$(grep -E "^(ok|bad) items( |$)" <<<"$MOUT")"
+assert "M-item6 deleting item 6 reds the run-discipline pins" \
+  '[[ "$(grep -cE "^bad (nobg|fgsuite|onlynamed|findings) " <<<"$MOUT")" -eq 4 ]]' "$(grep -E "^(ok|bad) (nobg|fgsuite|onlynamed|findings)( |$)" <<<"$MOUT")"
+M="$(mutant dupfg)"
+awk '{ print } index($0, "Run each suite in one foreground Bash call") { sub(/at most 300000 ms/, "at most 3000000 ms"); print }' "$TEMPLATE" > "$M"
+MOUT="$(pin_check "$M")"
+assert "M-fgsuite an edited duplicate of the 300000 ms line reds its pin (anchor count 2)" \
+  'grep -qE "^bad fgsuite anchor-count=2" <<<"$MOUT"' "$(grep -E "^(ok|bad) fgsuite( |$)" <<<"$MOUT")"
 
 # ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──────────
 if [[ $((passes + fails)) -ne "$CASES" ]]; then
@@ -228,7 +244,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATBRIEF_MIN_ASSERTIONS=32
+SEATBRIEF_MIN_ASSERTIONS=39
 if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2

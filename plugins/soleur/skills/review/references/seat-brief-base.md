@@ -37,3 +37,8 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    The first line of the reply is `SEAT <name> verdict=<p1>/<p2>/<p3>` (a fix agent: `SEAT <name> verdict=fixed|not-fixed`).
    Then follow the reply contract in the r13707 bullet of [risk-tier-and-fix-rounds.md](risk-tier-and-fix-rounds.md) §Briefing: the findings file and reply cap for a seat, the commit SHA and suites with their rc for a fix agent.
    Then a `Not verified:` list naming what was not run or not read; a seat that wrote a findings file ends with `WROTE <path>` as its last line.
+6. **Run discipline.**
+   Never start background shell work, and never end a turn while your own background work runs.
+   Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.
+   Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.
+   Write the final reply only after the findings file exists.
