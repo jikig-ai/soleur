@@ -148,15 +148,25 @@ gen() {
 
 # ── The resolved-value checker ─────────────────────────────────────────────────────────────────
 SSH_BIN="$REAL_SSH"
+# Compute the expected hybrid-PQ-first KexAlgorithms list from the local ssh binary (same filter as the generator).
+_local_kex_raw="$("$REAL_SSH" -Q kex </dev/null 2>/dev/null | tr -d '\r' || true)"
+EXPECTED_KEX=""
+for _alg in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org; do
+  if grep -qxF -- "$_alg" <<<"$_local_kex_raw"; then
+    EXPECTED_KEX="${EXPECTED_KEX:+$EXPECTED_KEX,}$_alg"
+  fi
+done
+[[ "$EXPECTED_KEX" =~ ^(mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh\.com)?)(,|$) ]] \
+  || { printf 'FAIL: local ssh lacks hybrid-PQ KEX (%s)\n' "$EXPECTED_KEX" >&2; exit 1; }
 # resolve <cfg> <host> -> stdout of ssh -G (stderr discarded: -G prints a tty notice there).
 resolve() { "$SSH_BIN" -G -F "$1" "$2" 2>/dev/null || true; }
 
-# check_host <cfg> <host> <class jump|target> <name> <identity> [kh] -> sets VERR (empty when compliant).
+# check_host <cfg> <host> <class jump|target> <name> <identity> [kh] [want-kex] -> sets VERR (empty when compliant).
 # [kh] is the known_hosts path the host must resolve (default <cfg>.known_hosts; a mutated copy of a
 # config still points at its original's known_hosts). `ssh -G` omits controlpath when it is none.
 # <name> is the table key whose user / alias / algorithm / address the host must resolve to.
 check_host() {
-  local cfg="$1" host="$2" class="$3" name="$4" ident="$5" kh="${6:-$1.known_hosts}" g ids nid v
+  local cfg="$1" host="$2" class="$3" name="$4" ident="$5" kh="${6:-$1.known_hosts}" wkex="${7:-$EXPECTED_KEX}" g ids nid v
   VERR=""
   g="$(resolve "$cfg" "$host")"
   if [[ -z "$g" ]]; then VERR=" resolve_empty"; return; fi
@@ -167,6 +177,7 @@ check_host() {
   want user "${USERN[$name]}"
   want hostkeyalias "$name"
   want hostkeyalgorithms "${ALG[$name]}"
+  want kexalgorithms "$wkex"
   want userknownhostsfile "$kh"
   want globalknownhostsfile /dev/null
   want updatehostkeys false
@@ -319,12 +330,75 @@ if [[ -n "$star" ]] && ! grep -qiE '^[[:space:]]*(IdentityFile|CertificateFile|H
   _report "K3: the final Host * block carries no IdentityFile, CertificateFile or HostKeyAlias" ok
 else _report "K3: the final Host * block carries no IdentityFile, CertificateFile or HostKeyAlias" bad "[$star]"; fi
 
-# An unlisted host falls through to Host * and gets no ProxyCommand and strict checking.
+# An unlisted host falls through to Host * and gets no ProxyCommand, strict checking, and hybrid-PQ KexAlgorithms.
 cases=$((cases + 1))
 g="$(resolve "${CFG[web-1]}" unlisted.example)"
-if grep -qx 'stricthostkeychecking true' <<<"$g" && ! grep -qE '^proxycommand [^n]' <<<"$g" && grep -qx 'batchmode yes' <<<"$g"; then
-  _report "K4: an unlisted host resolves strict checking, batch mode and no proxy command" ok
-else _report "K4: an unlisted host resolves strict checking, batch mode and no proxy command" bad ""; fi
+if grep -qx 'stricthostkeychecking true' <<<"$g" && ! grep -qE '^proxycommand [^n]' <<<"$g" && grep -qx 'batchmode yes' <<<"$g" \
+   && grep -qx "kexalgorithms $EXPECTED_KEX" <<<"$g"; then
+  _report "K4: an unlisted host resolves strict checking, batch mode, no proxy command, and hybrid-PQ kexalgorithms" ok
+else _report "K4: an unlisted host resolves strict checking, batch mode, no proxy command, and hybrid-PQ kexalgorithms" bad "kex=[$(awk '$1=="kexalgorithms"{print $2}' <<<"$g")]"; fi
+
+# ── QK: hybrid-PQ KexAlgorithms capability filtering (OpenSSH 10.0p2, 9.6p1, classical-only) ──
+KEX_STUBS="$SANDBOX/kex-stubs"; mkdir -p "$KEX_STUBS"
+cat > "$KEX_STUBS/ssh-10.0p2" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
+  printf 'diffie-hellman-group14-sha256\r\necdh-sha2-nistp256\r\ncurve25519-sha256\r\ncurve25519-sha256@libssh.org\r\nsntrup761x25519-sha512\r\nsntrup761x25519-sha512@openssh.com\r\nmlkem768x25519-sha256\r\n'
+  exit 0
+fi
+exit 2
+STUB
+cat > "$KEX_STUBS/ssh-9.6p1" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
+  printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\nsntrup761x25519-sha512@openssh.com\n'
+  exit 0
+fi
+exit 2
+STUB
+cat > "$KEX_STUBS/ssh-classical" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
+  printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\n'
+  exit 0
+fi
+exit 2
+STUB
+chmod +x "$KEX_STUBS"/*
+
+# QK1: OpenSSH 10.0p2 (with CRLF output) puts mlkem768x25519-sha256 first in common() and Host *.
+out="$SANDBOX/kex-10.cfg"
+want_k10="mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-10.0p2" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
+cases=$((cases + 1))
+qk1_star="$(awk '$1 == "Host" { inb = ($2 == "*"); next } inb' "$out" 2>/dev/null || true)"
+qk1_jump="$(awk '$1 == "Host" { inb = ($2 == "jump"); next } inb' "$out" 2>/dev/null || true)"
+if [[ "$RC" -eq 0 ]] && grep -qxF "  KexAlgorithms $want_k10" <<<"$qk1_jump" && grep -qxF "  KexAlgorithms $want_k10" <<<"$qk1_star"; then
+  _report "QK1: OpenSSH 10.0p2 (CRLF) emits mlkem768x25519-sha256-first KexAlgorithms in common() and Host *" ok
+else _report "QK1: OpenSSH 10.0p2 KexAlgorithms" bad "rc=$RC err=[$ERR]"; fi
+
+# QK2: OpenSSH 9.6p1 omits mlkem768x25519-sha256 and resolves via real ssh -G on jump, web-2, and unlisted.example.
+out="$SANDBOX/kex-96.cfg"
+want_k96="sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-9.6p1" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
+cases=$((cases + 1))
+qk2_ok=1
+if [[ "$RC" -ne 0 ]]; then qk2_ok=0; fi
+for host in jump web-2 unlisted.example; do
+  grep -qx "kexalgorithms $want_k96" <<<"$(resolve "$out" "$host")" || qk2_ok=0
+done
+if [[ "$qk2_ok" == 1 ]]; then
+  _report "QK2: OpenSSH 9.6p1 emits sntrup761x25519-sha512-first KexAlgorithms verified by real ssh -G (including unlisted.example)" ok
+else _report "QK2: OpenSSH 9.6p1 KexAlgorithms" bad "rc=$RC err=[$ERR]"; fi
+
+# QK3: classical-only ssh fails closed with kex_pq_unavailable and writes zero files.
+out="$SANDBOX/kex-classical.cfg"
+WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-classical" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
+cases=$((cases + 1))
+if [[ "$RC" -ne 0 && "$ERR" == *"refused (kex_pq_unavailable)"* ]] && grep -q 'reason=kex_pq_unavailable' "$SANDBOX/gen.stdout" \
+   && [[ ! -e "$out" && ! -e "$out.known_hosts" ]]; then
+  _report "QK3: classical-only ssh fails closed (kex_pq_unavailable) with zero files written" ok
+else _report "QK3: classical-only fail-closed" bad "rc=$RC err=[$ERR] out=$(ls -la "$out"* 2>/dev/null || echo absent)"; fi
 
 # ── P: shapes ─────────────────────────────────────────────────────────────────────────────────
 # P1 pin-only git-data (the probe): PreferredAuthentications none and no configured identity.
@@ -583,6 +657,28 @@ PY
 landed "$PINONLY_CFG" "$m"
 expect_red "M9b: pin-only git-data drops PreferredAuthentications none -> pin-only row" "$m" web-1 pin '^git-data:.*pinonly:preferredauthentications!=none' "$PINONLY_CFG"
 
+# M10 omitting KexAlgorithms from Host * only -> unlisted.example fails kexalgorithms check while jump stays green.
+m="$SANDBOX/m10.cfg"
+python3 - "${CFG[web-1]}" "$m" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n"); out = []; inb = False; dropped = False
+for l in lines:
+    if l.startswith("Host "): inb = l.split()[1] == "*"
+    if inb and l.strip().startswith("KexAlgorithms "):
+        dropped = True
+        continue
+    out.append(l)
+assert dropped, "KexAlgorithms not found in Host *"
+open(sys.argv[2], "w").write("\n".join(out))
+PY
+landed "${CFG[web-1]}" "$m"
+cases=$((cases + 1))
+m10_unlisted="$(resolve "$m" unlisted.example)"
+m10_jump="$(resolve "$m" jump)"
+if ! grep -qx "kexalgorithms $EXPECTED_KEX" <<<"$m10_unlisted" && grep -qx "kexalgorithms $EXPECTED_KEX" <<<"$m10_jump"; then
+  _report "M10: omitting KexAlgorithms from Host * fails unlisted.example kexalgorithms check while jump stays green" ok
+else _report "M10: omitting KexAlgorithms from Host *" bad "unlisted=[$(awk '$1=="kexalgorithms"{print $2}' <<<"$m10_unlisted")]"; fi
+
 # ── X: harness rows ────────────────────────────────────────────────────────────────────────────
 # X1 an ssh that prints nothing for -G: the checker must fail, not pass with zero rows.
 mkdir -p "$SANDBOX/stubbin"
@@ -660,7 +756,7 @@ else _report "C7: forward ports" bad "$c7"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=60
+FLOOR=71  # measured 2026-12-11: 67 pre-existing + QK1..QK3 (+3) + M10 (+1) = 71
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi
