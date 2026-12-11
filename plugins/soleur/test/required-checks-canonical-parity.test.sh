@@ -64,7 +64,7 @@ REPO_ROOT="$SCRIPT_DIR/../../.."
 CONFIG_FILE="$REPO_ROOT/scripts/required-checks.txt"
 CANONICAL="$REPO_ROOT/scripts/ci-required-ruleset-canonical-required-status-checks.json"
 ACTION_YML="$REPO_ROOT/.github/actions/bot-pr-with-synthetic-checks/action.yml"
-ACTION_RUN_GOLDEN="$SCRIPT_DIR/fixtures/bot-pr-with-synthetic-checks-run-block.golden.sh"
+ACTION_RUN_GOLDEN="$SCRIPT_DIR/fixtures/bot-pr-with-synthetic-checks-run-block.golden"
 SECRET_SCAN_YML="$REPO_ROOT/.github/workflows/secret-scan.yml"
 CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
 # 4th gitleaks install site (#7307). main-health-monitor.yml runs TEST_GROUP=all,
@@ -510,6 +510,10 @@ files = subprocess.check_output(["git", "-C", root, "ls-files"], text=True).spli
 parser_row = re.compile(r"^\s*\[\[.*=~.*\^\[\[:space:\]\]\*#.*\]\]")
 expected = {
     ".github/actions/bot-pr-with-synthetic-checks/action.yml": 1,
+    # The byte-pin golden is a derived copy of the action.yml parser, not an
+    # independent one: the Test 6 byte binding makes drift between the two
+    # impossible, so registering it here cannot hide an independent edit.
+    "plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden": 1,
     "plugins/soleur/test/required-checks-canonical-parity.test.sh": 1,
     "scripts/lint-bot-synthetic-completeness.sh": 1,
     "scripts/watch-wallclock-p90-11774.sh": 1,
@@ -534,10 +538,10 @@ if actual != expected:
     print("expected=" + ",".join("%s:%d" % (p, expected[p]) for p in sorted(expected)))
     print("actual=" + ",".join("%s:%d" % (p, actual[p]) for p in sorted(actual)))
     sys.exit(1)
-print("registered=4 copies=4")
+print("registered=5 copies=5")
 PY
 ); then
-  echo "  PASS: (6c) required-checks parser census matches the four registered copies exactly once each"
+  echo "  PASS: (6c) required-checks parser census matches the five registered copies exactly once each"
   PASS=$((PASS + 1))
 else
   echo "  FAIL: (6c) parser census drifted: $parser_census"
@@ -581,7 +585,7 @@ src, golden_path, dst = sys.argv[1:4]
 
 # Binding proof, not reachability inference: the production shell text of the
 # composite action's run block is byte-compared against a golden fixture
-# (plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden.sh).
+# (plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden).
 # The behavioral fixtures below execute spans derived from the verified text, so
 # the tested parser/posting semantics ARE the production bytes — no textual
 # reachability oracle is needed or sufficient. The round-2 review proved no

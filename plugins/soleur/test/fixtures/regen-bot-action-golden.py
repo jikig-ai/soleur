@@ -21,7 +21,7 @@ import yaml
 
 repo = Path(__file__).resolve().parents[4]
 action = repo / ".github/actions/bot-pr-with-synthetic-checks/action.yml"
-golden = repo / "plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden.sh"
+golden = repo / "plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden"
 
 doc = yaml.safe_load(action.open(encoding="utf-8"))
 runs = [s["run"] for s in doc["runs"]["steps"] if isinstance(s, dict) and isinstance(s.get("run"), str)]
