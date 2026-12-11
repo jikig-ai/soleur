@@ -106,6 +106,7 @@ _YAML_MAP_KEY_RE = re.compile(
 _YAML_MAP_SCALAR_RE = re.compile(
     r"^(?:-\s+)?(?:[A-Za-z0-9_.-]+|\"[^\"]+\"|'[^']+')\s*:\s+(.+)$"
 )
+_TF_TEMPLATE_DIRECTIVE_RE = re.compile(r"^[ \t]*%\{[^}]*\}[ \t]*$", re.MULTILINE)
 _DEQUOTE_TRANS = str.maketrans("", "", "\\\"'")
 
 # Exhaustive cryptsetup 2.x short/long options taking a required value (from
@@ -707,7 +708,9 @@ def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str |
             )
             if payload is not None:
                 if j < len(cmd):
-                    payload = payload + " " + shlex.join(cmd[j:])
+                    payload = "env " + payload + " " + shlex.join(cmd[j:])
+                else:
+                    payload = "env " + payload
                 return cmd, payload
             cmd = cmd[j:]
             continue
@@ -910,6 +913,8 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
             m_map_clean = _YAML_MAP_SCALAR_RE.match(s_clean)
             if m_map_clean:
                 item = m_map_clean.group(1).strip()
+            elif s_clean == "-":
+                item = ""
             elif s_clean.startswith("- ") or s_clean.startswith("-\t"):
                 item = s_clean[1:].strip()
             else:
@@ -1080,12 +1085,16 @@ def _extract_luksformat_invocations(
     def _dispatch(argv: list[str]) -> None:
         herestrings = _extract_herestrings(argv)
         cmd, wrapper_payload = _strip_cmd_wrappers_and_payload(argv)
+        if wrapper_payload is not None:
+            if herestrings:
+                wrapper_payload = wrapper_payload + "".join(
+                    f" <<< {shlex.quote(hs)}" for hs in herestrings
+                )
+            _recurse_payload(wrapper_payload)
+            return
         if herestrings and cmd and posixpath.basename(cmd[0]) in {"sh", "bash", "dash"}:
             for hs in herestrings:
                 _recurse_payload(hs)
-        if wrapper_payload is not None:
-            _recurse_payload(wrapper_payload)
-            return
         if _is_luksformat_argv(cmd):
             invocations.append(cmd)
         elif _depth < 5:
@@ -1093,25 +1102,30 @@ def _extract_luksformat_invocations(
             if payload:
                 _recurse_payload(payload)
 
-    # Real YAML 1.2 judge when PyYAML is available and the document parses
-    # cleanly (handles block scalars, anchors/tags, comment-only headers,
-    # block-sequence execve lists, and mapping-key flow arrays with zero
-    # hand-written lexer drift). Terraform templates with `%{ if ... }` or
-    # malformed YAML fall back to the line-based normalizer below.
+    # Real YAML 1.2 judge via PyYAML `BaseLoader` (keeps every unquoted scalar
+    # such as `256`/`512`/`0`/`30` as `str`, handles multi-doc `---`, and never
+    # constructs arbitrary tags). If standalone Terraform `%{ ... }` template
+    # directives cause a parse error, retry after blanking those directive lines;
+    # fall back to the line-based normalizer only for non-YAML / malformed input.
     if is_yaml and _yaml is not None and _depth == 0:
+        docs: list[object] | None = None
         try:
-            doc = _yaml.safe_load(raw_text)
+            docs = list(_yaml.load_all(raw_text, Loader=_yaml.BaseLoader))
         except Exception:  # noqa: BLE001
-            doc = None
-        if doc is not None:
+            if "%{" in raw_text:
+                try:
+                    cleaned_tf = _TF_TEMPLATE_DIRECTIVE_RE.sub("", raw_text)
+                    docs = list(_yaml.load_all(cleaned_tf, Loader=_yaml.BaseLoader))
+                except Exception:  # noqa: BLE001
+                    docs = None
+        if docs is not None and any(d is not None for d in docs):
             def _walk_yaml(node: object) -> None:
                 if isinstance(node, str):
-                    if _maybe_has_cryptsetup(node):
-                        sub_inv, sub_err = _extract_luksformat_invocations(
-                            node, is_yaml=False, _depth=_depth + 1
-                        )
-                        invocations.extend(sub_inv)
-                        parse_errors.extend(sub_err)
+                    sub_inv, sub_err = _extract_luksformat_invocations(
+                        node, is_yaml=False, _depth=_depth + 1
+                    )
+                    invocations.extend(sub_inv)
+                    parse_errors.extend(sub_err)
                 elif isinstance(node, dict):
                     for v in node.values():
                         _walk_yaml(v)
@@ -1130,7 +1144,9 @@ def _extract_luksformat_invocations(
                     for item in node:
                         _walk_yaml(item)
 
-            _walk_yaml(doc)
+            for d in docs:
+                if d is not None:
+                    _walk_yaml(d)
             return invocations, parse_errors
 
     lines = _join_shell_continuations(raw_text)
