@@ -137,6 +137,10 @@ if mode == "stream":
     preserve = {chr(10), chr(9)}
 elif mode == "wfc":
     preserve = set()
+elif mode == "md-inline":
+    # Batch mode for one check name per line. Newlines are structural input,
+    # not name content; every other control/format byte flattens.
+    preserve = {chr(10)}
 else:
     sys.exit(2)
 out = []
@@ -157,6 +161,17 @@ result = re.sub(r":(?=:)", ": ", result)
 result = re.sub(r"#(?=#\[)", "# ", result)
 if mode == "wfc":
     result = result.replace("%", "%25")
+elif mode == "md-inline":
+    # Names are interpolated into inline-code spans and table cells. Escape the
+    # printable Markdown/HTML constructs that could break those containers or
+    # mention an operator; structural table pipes outside the name remain raw.
+    result = result.replace("\\", "\\\\")
+    result = result.replace("&", "&amp;")
+    result = result.replace("<", "&lt;").replace(">", "&gt;")
+    result = result.replace("@", "&#64;")
+    # Backslash escapes are literal inside inline-code spans, so a backtick
+    # cannot be escaped there; remove the raw delimiter byte instead.
+    result = result.replace("`", "&#96;").replace("|", "\\|")
 sys.stdout.buffer.write(result.encode("utf-8"))
 PY
 
@@ -175,6 +190,27 @@ sanitize_file() {
     echo "::error::could not replace report content with its sanitized form" >&2
     exit 3
   fi
+}
+
+# Bounds and margins are decimal input data, not floating-point approximations.
+# `awk` binary arithmetic both misjudges exact boundaries (45 x 1.4) and rounds
+# high-precision margins to 1; compare the integer-scaled decimal exact form.
+exact_bound_exceeded() { # <p90-seconds> <integer-bound> <decimal-margin>
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+try:
+    if hasattr(sys, "set_int_max_str_digits"):
+        sys.set_int_max_str_digits(0)
+    p90 = int(sys.argv[1])
+    bound = int(sys.argv[2])
+    whole, dot, frac = sys.argv[3].partition(".")
+    scale = 10 ** len(frac)
+    margin_units = int(whole or "0") * scale + (int(frac) if frac else 0)
+    factor_units = scale + margin_units
+except Exception:
+    sys.exit(2)
+sys.exit(0 if p90 * scale > bound * factor_units else 1)
+PY
 }
 
 # ---- (0) population: every non-comment row of the required-checks table ------
@@ -270,6 +306,15 @@ fi
 declare -A REQSET; for n in "${REQNAMES[@]}"; do REQSET["$n"]=1; done
 printf '%s\n' "${REQNAMES[@]}" | jq -Rn '[inputs]' > "$WORK/reqnames.json" || {
   echo "::error::could not build the required-name array" >&2; exit 3; }
+if ! printf '%s\n' "${REQNAMES[@]}" | python3 "$WORK/sanitize.py" md-inline > "$WORK/mdnames.txt"; then
+  echo "::error::could not markdown-escape the required-name display copies" >&2; exit 3
+fi
+mapfile -t md_names < "$WORK/mdnames.txt"
+if [[ "${#md_names[@]}" -ne "${#REQNAMES[@]}" ]]; then
+  echo "::error::markdown-escaped required-name display population drifted from its source population" >&2; exit 3
+fi
+declare -A MDNAME=()
+for idx in "${!REQNAMES[@]}"; do MDNAME["${REQNAMES[$idx]}"]="${md_names[$idx]}"; done
 echo "required-check population: ${#REQNAMES[@]} names (derived from $REQ_FILE)"
 
 # ---- (0b) bounds table -------------------------------------------------------
@@ -332,9 +377,16 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   if [[ "$f1" =~ ^0+$ || "$f2" =~ ^0+$ ]]; then
     echo "::error::malformed bounds row (bound must be > 0): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   # margin must be < 2: a margin >= 2 makes bound x (1+margin) vacuously
-  # permissive — the breach arm can never fire on it.
-  awk -v m="$f3" 'BEGIN{exit !(m < 2)}' || {
-    echo "::error::malformed bounds row (margin $(sanitize_wfc "$f3") >= 2 — a vacuous bound): $(sanitize_wfc "$bn")" >&2; exit 3; }
+  # permissive — the breach arm can never fire on it. Compare exact decimal
+  # input rather than awk's binary float: 1.99999999999999999999 is below 2
+  # even though it rounds upward as a double. The grammar is nonnegative
+  # decimal, so the normalized integer part alone decides the predicate.
+  margin_whole="${f3%%.*}"
+  while [[ "$margin_whole" == 0* && "${#margin_whole}" -gt 1 ]]; do
+    margin_whole="${margin_whole#0}"
+  done
+  if [[ "${#margin_whole}" -gt 1 || ! "$margin_whole" =~ ^[01]$ ]]; then
+    echo "::error::malformed bounds row (margin $(sanitize_wfc "$f3") >= 2 — a vacuous bound): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   BPR["$bn"]=$f1; BMQ["$bn"]=$f2; BM["$bn"]=$f3
 done < "$BOUNDS"
 for bn in "${!BPR[@]}"; do
@@ -430,7 +482,7 @@ fi
 if ! python3 - "$WORK/samples.tsv" "$WORK/rows.tsv" <<'PY'; then
 import sys, math
 samples = {}
-for line in open(sys.argv[1], newline="\n"):
+for line in open(sys.argv[1], encoding="utf-8", newline="\n"):
     p = line.rstrip("\n").split("\t")
     if len(p) != 4:
         continue
@@ -438,7 +490,7 @@ for line in open(sys.argv[1], newline="\n"):
 def pct(vals, q):
     v = sorted(vals)
     return v[max(0, math.ceil(q * len(v)) - 1)]
-with open(sys.argv[2], "w") as out:
+with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as out:
     for (name, surf), pairs in samples.items():
         lat = [a for a, _ in pairs]; dur = [b for _, b in pairs]
         out.write(f"{name}\t{surf}\t{len(lat)}\t{pct(lat,.5)}\t{pct(lat,.9)}\t{pct(dur,.9)}\n")
@@ -471,7 +523,13 @@ for n in "${REQNAMES[@]}"; do
     [[ "$n_samp" -gt 0 && "$unbound" -eq 0 ]] || continue
     p90=""; IFS=$'\t' read -r _rc _p50 p90 _d90 <<<"$row"
     if [[ "$ev" == pull_request ]]; then b="${BPR[$n]}"; else b="${BMQ[$n]}"; fi
-    if awk -v p="$p90" -v b="$b" -v m="${BM[$n]}" 'BEGIN{exit !(p > b * (1 + m))}'; then
+    exact_rc=0
+    exact_bound_exceeded "$p90" "$b" "${BM[$n]}" || exact_rc=$?
+    if [[ "$exact_rc" -gt 1 ]]; then
+      echo "::error::could not evaluate the exact decimal wallclock threshold" >&2
+      exit 3
+    fi
+    if [[ "$exact_rc" -eq 0 ]]; then
       findings+=("breach	$n	$ev	p90=${p90}s bound=${b}s margin=${BM[$n]}")
       echo "::error::wallclock p90 breach: '$(sanitize_wfc "$n")' ($ev) p90=${p90}s > bound ${b}s x (1+${BM[$n]})" >&2
     fi
@@ -496,14 +554,15 @@ sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 
 fline() {
   local t n s mag; IFS=$'\t' read -r t n s mag <<<"$1"
+  local dn="${MDNAME[$n]:-}"
   case "$t" in
-    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
-    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$n" "$mag" ;;
-    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
+    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
+    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$dn" "$mag" ;;
+    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
     unsampled)  printf -- "- unsampled: \`%s\` surface — %s\n" "$s" "$mag" ;;
     # An unknown finding type renders VISIBLY — never silently dropped from
     # the report/comment it was flagged into.
-    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$n" "$s" "$mag" ;;
+    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$dn" "$s" "$mag" ;;
   esac
 }
 
@@ -534,11 +593,12 @@ fline() {
       row="${ROW[$n|$ev]:-}"
       if [[ "$ev" == pull_request ]]; then goal=$GOAL_PR_S; else goal=$GOAL_MQ_S; fi
       bound="—"; [[ -n "${BPR[$n]+x}" ]] && { [[ "$ev" == pull_request ]] && bound="${BPR[$n]}" || bound="${BMQ[$n]}"; }
+      dn="${MDNAME[$n]:-}"
       if [[ -n "$row" ]]; then
         IFS=$'\t' read -r rc rp50 rp90 rd90 <<<"$row"
-        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$n" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
+        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$dn" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
       else
-        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$n" "$ev" "$bound" "$goal"
+        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$dn" "$ev" "$bound" "$goal"
       fi
     done
   done

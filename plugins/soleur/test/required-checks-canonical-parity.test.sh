@@ -90,22 +90,13 @@ echo ""
 
 # --- Shared parsers -------------------------------------------------------
 
-# Parse required-checks.txt with the SAME leading-`#`-only comment and
+# Normalize required-check rows with the SAME leading-`#`-only comment and
 # quote-as-syntax rules the lint, the action, and the wallclock watch use.
-# Emits one logical required-check name per line; CLA rows remain in the
-# population for the wallclock comparator.
-parse_required_population() {
-  local file="$1" line
-  input_rc=0
-  python3 -c 'import sys; d=open(sys.argv[1], "rb").read(); sys.exit(1 if b"\0" in d else (2 if d and not d.endswith(b"\n") else 0))' "$file" 2>/dev/null || input_rc=$?
-  if [[ "$input_rc" -eq 1 ]]; then
-    echo "required-checks population contains a NUL byte — cannot represent it in shell keys" >&2
-    return 2
-  fi
-  if [[ "$input_rc" -ne 0 ]]; then
-    echo "required-checks population has an unterminated final line — newline-terminate the SSOT row explicitly" >&2
-    return 2
-  fi
+# This is the ONE row-normalization copy in this test file; the CLA-section
+# reader below composes it after section extraction rather than carrying a
+# second divergent implementation.
+normalize_required_rows() {
+  local line
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
     line="${line#"${line%%[![:space:]]*}"}"
@@ -116,7 +107,48 @@ parse_required_population() {
     fi
     [[ -z "$line" ]] && continue
     printf '%s\n' "$line"
-  done < "$file"
+  done
+}
+
+# Parse required-checks.txt. Emits one logical required-check name per line;
+# CLA rows remain in the population for the wallclock comparator. Validation
+# is raw-input validation: invalid bytes are schema violations even inside a
+# comment row, because the merged weekly watch rejects the same byte input.
+parse_required_population() {
+  local file="$1"
+  input_rc=0
+  python3 - "$file" 2>/dev/null <<'PY' || input_rc=$?
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(5)
+if b"\0" in data:
+    sys.exit(1)
+if data and not data.endswith(b"\n"):
+    sys.exit(2)
+try:
+    data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(4)
+PY
+  if [[ "$input_rc" -eq 1 ]]; then
+    echo "required-checks population contains a NUL byte — cannot represent it in shell keys" >&2
+    return 2
+  fi
+  if [[ "$input_rc" -eq 2 ]]; then
+    echo "required-checks population has an unterminated final line — newline-terminate the SSOT row explicitly" >&2
+    return 2
+  fi
+  if [[ "$input_rc" -eq 4 ]]; then
+    echo "required-checks population is not valid UTF-8 — measurement keys must have one canonical byte form" >&2
+    return 2
+  fi
+  if [[ "$input_rc" -ne 0 ]]; then
+    echo "could not validate the required-checks population byte input" >&2
+    return 2
+  fi
+  normalize_required_rows < "$file"
 }
 
 # Apply the canonical-ruleset post-processing to that logical population:
@@ -139,6 +171,28 @@ parse_ci_required() {
 # Emit the canonical JSON's `integration_id == 15368` contexts, one per line.
 canonical_15368() {
   jq -r '.[] | select(.integration_id == 15368) | .context' "$1"
+}
+
+# Test diagnostics are CI-log output. Keep comparisons byte-exact internally,
+# but flatten control/format/line-separator bytes and break runner-command
+# introducers in any mismatch text printed by this suite.
+sanitize_log_text() {
+  printf '%s' "$1" | python3 -c 'import re, sys, unicodedata; raw = sys.stdin.buffer.read(); text = raw.decode("utf-8", "replace"); visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch for ch in text); visible = re.sub(r":(?=:)", ": ", visible); visible = re.sub(r"#(?=#\[)", "# ", visible); sys.stdout.buffer.write(visible.encode("utf-8"))'
+}
+
+# assert_eq with an empty expected value, without printing attacker-controlled
+# actual bytes raw when the comparison fails. PASS/FAIL accounting mirrors
+# assert_eq so the anti-vacuity floor still counts the assertion exactly once.
+assert_empty_sanitized() {
+  local actual="$1" label="$2"
+  if [[ -z "$actual" ]]; then
+    echo "  PASS: $label"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $label"
+    echo "    expected empty, got: $(sanitize_log_text "$actual")"
+    FAIL=$((FAIL + 1))
+  fi
 }
 
 # Given a config file and a canonical JSON, print two blocks separated by a
@@ -171,17 +225,7 @@ parse_cla_section() {
     /^#[[:space:]]*CLA Required ruleset[[:space:]]*$/ { in_section=1; next }
     in_section && /^#[[:space:]]*[A-Za-z].*ruleset[[:space:]]*$/ { in_section=0 }
     in_section { print }
-  ' "$file" | while IFS= read -r line; do
-    [[ "$line" =~ ^[[:space:]]*# ]] && continue
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    if [[ "$line" == \"*\" ]]; then
-      line="${line#\"}"
-      line="${line%\"}"
-    fi
-    [[ -z "$line" ]] && continue
-    printf '%s\n' "$line"
-  done
+  ' "$file" | normalize_required_rows
 }
 
 # --- Test 1: real files are in perfect parity (both directions) -----------
@@ -194,8 +238,8 @@ real_diff=$(diff_sets "$CONFIG_FILE" "$CANONICAL")
 extra_in_config=$(only_in_config "$real_diff" | sed '/^$/d')
 missing_from_config=$(only_in_canon "$real_diff" | sed '/^$/d')
 
-assert_eq "" "$extra_in_config" "(1a) no CI name in required-checks.txt absent from canonical-15368 (⊆)"
-assert_eq "" "$missing_from_config" "(1b) no canonical-15368 context missing from required-checks.txt (⊇)"
+assert_empty_sanitized "$extra_in_config" "(1a) no CI name in required-checks.txt absent from canonical-15368 (⊆)"
+assert_empty_sanitized "$missing_from_config" "(1b) no canonical-15368 context missing from required-checks.txt (⊇)"
 
 # Sanity: the set is non-empty (a both-empty parse would pass vacuously).
 n_ci=$(parse_ci_required "$CONFIG_FILE" | wc -l | tr -d ' ')
@@ -205,6 +249,25 @@ if [[ "$n_ci" -ge 11 && "$n_canon" -ge 11 ]]; then
   PASS=$((PASS + 1))
 else
   echo "  FAIL: (1c) suspiciously small set — n_ci=$n_ci n_canon=$n_canon"
+  FAIL=$((FAIL + 1))
+fi
+
+# Probe the diagnostic wrapper in a command-substitution subshell: the probe
+# failure must not count against this suite, but its printed bytes must be
+# neutralized exactly as a real mismatch would be.
+sanitized_mismatch_probe=$(assert_empty_sanitized $'evil##[error]probe\n::error::forged' "(probe)")
+if [[ "$sanitized_mismatch_probe" != *"##["* && "$sanitized_mismatch_probe" != *"::"* ]]; then
+  echo "  PASS: (1d) canonical mismatch diagnostics do not emit workflow-command introducers"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (1d) canonical mismatch diagnostic emitted raw introducers: $sanitized_mismatch_probe"
+  FAIL=$((FAIL + 1))
+fi
+if [[ "$sanitized_mismatch_probe" == *"evil# #[error]probe : :error: :forged"* ]]; then
+  echo "  PASS: (1e) sanitized canonical mismatch offender remains readable"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (1e) sanitized canonical mismatch offender unreadable: $sanitized_mismatch_probe"
   FAIL=$((FAIL + 1))
 fi
 echo ""
@@ -391,7 +454,7 @@ for f in "${PARSER_FILES[@]}"; do
   # must not return in CODE. Filter full-line comments first — every parser file
   # (and this test) documents the old form in prose, which a bare grep would
   # false-match (the grep-over-own-comments trap).
-  if grep -vE '^[[:space:]]*#' "$f" | grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*%%#'; then
+  if grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*%%[^}]*#' < <(grep -vE '^[[:space:]]*#' "$f" || true); then
     echo "  FAIL: (6) $base contains a truncating inline #-strip in code — re-introduces #6049"
     FAIL=$((FAIL + 1))
   else
@@ -406,40 +469,43 @@ done
 # registration mechanism, not a claim that arbitrary obfuscation is impossible.
 parser_census=""
 if parser_census=$(python3 - "$REPO_ROOT" <<'PY'
+import re
 import subprocess
 import sys
 
 root = sys.argv[1]
 files = subprocess.check_output(["git", "-C", root, "ls-files"], text=True).splitlines()
+parser_row = re.compile(r"^\s*\[\[.*=~.*\^\[\[:space:\]\]\*#.*\]\]")
 expected = {
-    ".github/actions/bot-pr-with-synthetic-checks/action.yml",
-    "plugins/soleur/test/required-checks-canonical-parity.test.sh",
-    "scripts/lint-bot-synthetic-completeness.sh",
-    "scripts/watch-wallclock-p90-11774.sh",
+    ".github/actions/bot-pr-with-synthetic-checks/action.yml": 1,
+    "plugins/soleur/test/required-checks-canonical-parity.test.sh": 1,
+    "scripts/lint-bot-synthetic-completeness.sh": 1,
+    "scripts/watch-wallclock-p90-11774.sh": 1,
 }
-actual = set()
+actual = {}
 for path in files:
     try:
         text = open(root + "/" + path, encoding="utf-8").read()
     except (OSError, UnicodeDecodeError):
         continue
-    has_rule = any(
-        "[[" in line and "=~" in line and "^[[:space:]]*#" in line
+    count = sum(
+        1
         for line in text.splitlines()
+        if parser_row.search(line)
     )
     has_domain = any(marker in text for marker in (
         "required-checks", "REQUIRED_CHECKS", "required_checks", "parse_required_population",
     ))
-    if has_rule and has_domain:
-        actual.add(path)
+    if count and has_domain:
+        actual[path] = count
 if actual != expected:
-    print("expected=" + ",".join(sorted(expected)))
-    print("actual=" + ",".join(sorted(actual)))
+    print("expected=" + ",".join("%s:%d" % (p, expected[p]) for p in sorted(expected)))
+    print("actual=" + ",".join("%s:%d" % (p, actual[p]) for p in sorted(actual)))
     sys.exit(1)
-print("registered=4")
+print("registered=4 copies=4")
 PY
 ); then
-  echo "  PASS: (6c) required-checks parser census matches the registered four copies"
+  echo "  PASS: (6c) required-checks parser census matches the four registered copies exactly once each"
   PASS=$((PASS + 1))
 else
   echo "  FAIL: (6c) parser census drifted: $parser_census"
@@ -453,7 +519,10 @@ python3 - "$TMP/action-parser-required.txt" <<'PY'
 import sys
 open(sys.argv[1], "w", encoding="utf-8").write(
     "# fixture comment\n"
+    "   # indented fixture comment\n"
     "waiver discipline (issue:#NNN trailer)\n"
+    "   padded required   \n"
+    "\n"
     "\"quoted #hash\"\n"
     + chr(0x2000) + "edge" + chr(0x2000) + "\n"
 )
@@ -462,12 +531,18 @@ if python3 - "$ACTION_YML" "$TMP/action-parser.sh" <<'PY'
 import sys
 src, dst = sys.argv[1:3]
 lines = open(src, encoding="utf-8").read().splitlines(True)
-try:
-    start = next(i for i, line in enumerate(lines) if line.strip() == "export LC_ALL=C")
-    end = next(i for i in range(start, len(lines)) if lines[i].strip() == 'done < "$REQUIRED_CHECKS_FILE"')
-except StopIteration:
+starts = [i for i, line in enumerate(lines) if line.strip() == 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then']
+exports = [i for i, line in enumerate(lines) if line.strip() == "export LC_ALL=C"]
+inits = [i for i, line in enumerate(lines) if line.strip() == "CHECK_NAMES=()"]
+ends = [i for i, line in enumerate(lines) if line.strip() == 'done < "$REQUIRED_CHECKS_FILE"']
+post_comments = [i for i, line in enumerate(lines) if line.strip() == "# Post one check-run per name, exactly once. cla-check / cla-evidence"]
+posts = [i for i, line in enumerate(lines) if line.strip() == 'for check in "${CHECK_NAMES[@]}"; do']
+if not (len(starts) == len(exports) == len(inits) == len(ends) == len(post_comments) == len(posts) == 1):
     sys.exit(1)
-block = lines[start:end + 1]
+start, export, init, end, post_comment, post = starts[0], exports[0], inits[0], ends[0], post_comments[0], posts[0]
+if not (start < export < init < end < post_comment < post):
+    sys.exit(1)
+block = lines[start:post_comment]
 if not all(line.startswith("        ") for line in block):
     sys.exit(1)
 with open(dst, "w", encoding="utf-8") as out:
@@ -485,13 +560,175 @@ then
     action_parser_out=""
   fi
   expected_action_parse=$'waiver discipline (issue:#NNN trailer)
+padded required
 quoted #hash
 \xe2\x80\x80edge\xe2\x80\x80'
   if [[ "$action_parser_out" == "$expected_action_parse" ]]; then
-    echo "  PASS: (6e) action parser preserves inline-#, quote syntax, and Unicode edge bytes exactly"
+    echo "  PASS: (6e) action parser preserves inline-#, quote syntax, ASCII trimming, blank-line skipping, and Unicode edge bytes exactly"
     PASS=$((PASS + 1))
   else
     echo "  FAIL: (6e) action parser output drifted: '$action_parser_out'"
+    FAIL=$((FAIL + 1))
+  fi
+
+  # The extracted parser is also the action's byte-schema boundary. These
+  # fixtures execute that exact extracted block, not a test-local clone.
+  python3 - "$TMP/action-parser-invalid-utf8.txt" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"# invalid bytes in a comment still invalidate the input\xff\nvalid\n")
+PY
+  action_schema_rc=0
+  LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-invalid-utf8.txt" \
+    bash "$TMP/action-parser.sh" >"$TMP/action-schema-out" 2>"$TMP/action-schema-err" || action_schema_rc=$?
+  if [[ "$action_schema_rc" -ne 0 ]]; then
+    echo "  PASS: (6e2) action parser rejects invalid UTF-8 even in a comment row"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e2) action parser accepted invalid UTF-8"
+    FAIL=$((FAIL + 1))
+  fi
+  if python3 - "$TMP/action-schema-out" "$TMP/action-schema-err" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read() + open(sys.argv[2], "rb").read()
+sys.exit(1 if b"\xff" in data else 0)
+PY
+  then
+    echo "  PASS: (6e3) invalid input bytes are not echoed by the action parser diagnostic"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e3) raw invalid byte survived the action parser diagnostic"
+    FAIL=$((FAIL + 1))
+  fi
+
+  printf 'foo\n"foo"\n' > "$TMP/action-parser-duplicate.txt"
+  action_schema_rc=0
+  action_schema_err=$(LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-duplicate.txt" \
+    bash "$TMP/action-parser.sh" 2>&1 >/dev/null) || action_schema_rc=$?
+  if [[ "$action_schema_rc" -ne 0 ]]; then
+    echo "  PASS: (6e4) action parser rejects duplicate logical names"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e4) action parser accepted duplicate logical names"
+    FAIL=$((FAIL + 1))
+  fi
+  if [[ "$action_schema_err" == *"duplicate logical check names"* ]]; then
+    echo "  PASS: (6e5) duplicate logical-name rejection is diagnosed"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e5) duplicate logical-name rejection was silent: '$action_schema_err'"
+    FAIL=$((FAIL + 1))
+  fi
+
+  printf 'foo' > "$TMP/action-parser-unterminated.txt"
+  action_schema_rc=0
+  action_schema_err=$(LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-unterminated.txt" \
+    bash "$TMP/action-parser.sh" 2>&1 >/dev/null) || action_schema_rc=$?
+  if [[ "$action_schema_rc" -ne 0 ]]; then
+    echo "  PASS: (6e6) action parser rejects an unterminated final row"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e6) action parser accepted an unterminated final row"
+    FAIL=$((FAIL + 1))
+  fi
+  if [[ "$action_schema_err" == *"unterminated final line"* ]]; then
+    echo "  PASS: (6e7) unterminated-row rejection is diagnosed"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e7) unterminated-row rejection was silent: '$action_schema_err'"
+    FAIL=$((FAIL + 1))
+  fi
+
+  # Execute the exact posting loop with a fake gh_gate. The success arm proves
+  # the response body is suppressed even when gh prints a check-name echo; the
+  # failure arm proves error details cannot reintroduce attacker-controlled
+  # workflow-command bytes while the failure itself remains visible.
+  if python3 - "$ACTION_YML" "$TMP/action-post-loop.sh" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+lines = open(src, encoding="utf-8").read().splitlines(True)
+starts = [i for i, line in enumerate(lines) if line.strip() == 'for check in "${CHECK_NAMES[@]}"; do']
+if len(starts) != 1:
+    sys.exit(1)
+start = starts[0]
+try:
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "        done\n")
+except StopIteration:
+    sys.exit(1)
+block = lines[start:end + 1]
+if not all(line.startswith("        ") for line in block):
+    sys.exit(1)
+with open(dst, "w", encoding="utf-8") as out:
+    out.writelines(line[8:] for line in block)
+PY
+  then
+    cat > "$TMP/action-post-success.sh" <<'EOF'
+CHECK_NAMES=("ordinary ##[stop-commands]pause suffix")
+REPO="owner/repo"
+COMMIT_SHA="0123456789abcdef"
+CHANGE_SUMMARY="synthetic fixture"
+gh_gate() {
+  printf '%s\n' '{"name":"ordinary ##[stop-commands]pause suffix","conclusion":"success"}'
+  return 0
+}
+EOF
+    cat "$TMP/action-post-loop.sh" >> "$TMP/action-post-success.sh"
+    action_post_rc=0
+    bash "$TMP/action-post-success.sh" >"$TMP/action-post-out" 2>"$TMP/action-post-err" || action_post_rc=$?
+    if [[ "$action_post_rc" -eq 0 ]]; then
+      echo "  PASS: (6f) extracted posting loop executes against a fake successful gh"
+      PASS=$((PASS + 1))
+    else
+      echo "  FAIL: (6f) extracted posting loop failed against fake success (rc=$action_post_rc)"
+      FAIL=$((FAIL + 1))
+    fi
+    if [[ ! -s "$TMP/action-post-out" && ! -s "$TMP/action-post-err" ]]; then
+      echo "  PASS: (6g) successful gh response output never reaches workflow logs"
+      PASS=$((PASS + 1))
+    else
+      echo "  FAIL: (6g) gh response output reached stdout/stderr: $(cat "$TMP/action-post-out" "$TMP/action-post-err")"
+      FAIL=$((FAIL + 1))
+    fi
+
+    cat > "$TMP/action-post-failure.sh" <<'EOF'
+CHECK_NAMES=("ordinary ##[stop-commands]pause suffix")
+REPO="owner/repo"
+COMMIT_SHA="0123456789abcdef"
+CHANGE_SUMMARY="synthetic fixture"
+gh_gate() {
+  printf '%s\n' '{"message":"ordinary ##[stop-commands]pause suffix"}' >&2
+  return 22
+}
+EOF
+    cat "$TMP/action-post-loop.sh" >> "$TMP/action-post-failure.sh"
+    action_post_rc=0
+    bash "$TMP/action-post-failure.sh" >"$TMP/action-post-out" 2>"$TMP/action-post-err" || action_post_rc=$?
+    if [[ "$action_post_rc" -ne 0 ]] && python3 - "$TMP/action-post-out" "$TMP/action-post-err" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read() + open(sys.argv[2], "rb").read()
+sys.exit(0 if b"##[" not in data else 1)
+PY
+    then
+      echo "  PASS: (6h) failing gh response details are suppressed without leaking command bytes"
+      PASS=$((PASS + 1))
+    else
+      echo "  FAIL: (6h) failing gh response handling leaked or did not fail (rc=$action_post_rc)"
+      FAIL=$((FAIL + 1))
+    fi
+    if grep -qF 'posting synthetic check-run failed' "$TMP/action-post-err"; then
+      echo "  PASS: (6i) posting failure remains a visible workflow error"
+      PASS=$((PASS + 1))
+    else
+      echo "  FAIL: (6i) posting failure diagnostic missing: $(cat "$TMP/action-post-err")"
+      FAIL=$((FAIL + 1))
+    fi
+  else
+    echo "  FAIL: (6f) could not extract the posting loop"
+    FAIL=$((FAIL + 1))
+    echo "  FAIL: (6g) posting-output suppression is unproven because extraction failed"
+    FAIL=$((FAIL + 1))
+    echo "  FAIL: (6h) posting-error suppression is unproven because extraction failed"
+    FAIL=$((FAIL + 1))
+    echo "  FAIL: (6i) posting-error visibility is unproven because extraction failed"
     FAIL=$((FAIL + 1))
   fi
 else
@@ -514,8 +751,28 @@ cla_canon=$(jq -r '.[].context' "$CLA_CANONICAL" | sort -u)
 cla_extra=$(comm -23 <(printf '%s\n' "$cla_ssot") <(printf '%s\n' "$cla_canon") | sed '/^$/d')
 cla_missing=$(comm -13 <(printf '%s\n' "$cla_ssot") <(printf '%s\n' "$cla_canon") | sed '/^$/d')
 
-assert_eq "" "$cla_extra" "(7a) no CLA name in required-checks.txt absent from CLA canonical (⊆)"
-assert_eq "" "$cla_missing" "(7b) no CLA canonical context missing from required-checks.txt (⊇)"
+assert_empty_sanitized "$cla_extra" "(7a) no CLA name in required-checks.txt absent from CLA canonical (⊆)"
+assert_empty_sanitized "$cla_missing" "(7b) no CLA canonical context missing from required-checks.txt (⊇)"
+
+# Quote stripping inside the CLA-section reader is behaviorally pinned on a
+# fixture even though today's committed CLA contexts are bare words.
+cat > "$TMP/cla-quoted-fixture.txt" <<'EOF'
+# CI Required ruleset
+test
+# CLA Required ruleset
+"cla-check"
+cla-evidence
+# Another ruleset
+not-cla
+EOF
+cla_fixture_rows=$(parse_cla_section "$TMP/cla-quoted-fixture.txt")
+if [[ "$cla_fixture_rows" == $'cla-check\ncla-evidence' ]]; then
+  echo "  PASS: (7d) CLA-section parser strips quote syntax and stops at the next section"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (7d) CLA-section parser output drifted: '$cla_fixture_rows'"
+  FAIL=$((FAIL + 1))
+fi
 
 # Non-vacuous: a both-empty parse (broken anchor) would pass 7a/7b vacuously.
 n_cla_ssot=$(printf '%s\n' "$cla_ssot" | sed '/^$/d' | wc -l | tr -d ' ')
@@ -565,7 +822,7 @@ preflight_line=$(grep -nE '^[[:space:]]*if ! python3 scripts/lint-credential-pat
 # Since #9454 (ADR-285) the push is `git_remote push ...` (the App token as a per-command header) and
 # the check-run POST is `gh_gate api ...` (the workflow token); the bare spellings stay accepted.
 sideeffect_line=$(grep -nE '^[[:space:]]*(git push |git_remote push )' "$ACTION_YML" | head -1 | cut -d: -f1 || true)
-postrun_line=$(grep -nE '^[[:space:]]*(gh|gh_gate) api "repos/\$\{REPO\}/check-runs"' "$ACTION_YML" | head -1 | cut -d: -f1 || true)
+postrun_line=$(grep -nE '^[[:space:]]*(if ! )?(gh|gh_gate) api "repos/\$\{REPO\}/check-runs"' "$ACTION_YML" | head -1 | cut -d: -f1 || true)
 
 if [[ -n "$preflight_line" ]]; then
   echo "  PASS: (8a) action.yml runs lint-credential-path-literals.py over \"\${PATHS[@]}\" (line $preflight_line)"
@@ -1048,7 +1305,7 @@ t11_text() {
   narm=$(grep -cE '^[[:space:]]*[^#[:space:]].*scripts/lint-cve-safe-status\.py' "$f" || true)
   add=$(grep -nE '^[[:space:]]*git add -- "\$\{PATHS\[@\]\}"[[:space:]]*$' "$f" | head -1 | cut -d: -f1 || true)
   push=$(grep -nE '^[[:space:]]*(git push |git_remote push )' "$f" | head -1 | cut -d: -f1 || true)
-  post=$(grep -nE '^[[:space:]]*(gh|gh_gate) api "repos/\$\{REPO\}/check-runs"' "$f" | head -1 | cut -d: -f1 || true)
+  post=$(grep -nE '^[[:space:]]*(if ! )?(gh|gh_gate) api "repos/\$\{REPO\}/check-runs"' "$f" | head -1 | cut -d: -f1 || true)
   [[ -n "$arm" ]] || { echo "RED:no-arm"; return 0; }
   [[ "$narm" == "1" ]] || { echo "RED:arm-not-unique:$narm"; return 0; }
   [[ -n "$add" && -n "$push" && -n "$post" ]] || { echo "RED:no-side-effect-anchor"; return 0; }
@@ -1811,9 +2068,15 @@ def parse_bounds(path):
         elif pr_bound.strip("0") == "" or mq_bound.strip("0") == "":
             errors.append("malformed bounds line %d: bound must be > 0 for %s" % (lineno, display(name)))
             valid = False
-        elif float(margin) >= 2:
-            errors.append("malformed bounds line %d: margin >= 2 for %s" % (lineno, display(name)))
-            valid = False
+        else:
+            # Compare the margin to 2 as exact decimal input, not through
+            # floating point: 1.99999999999999999999 is below 2 even though a
+            # binary float rounds it upward. Since the grammar is nonnegative
+            # decimal, the integer part alone decides the <2 predicate.
+            margin_whole = margin.split(".", 1)[0].lstrip("0") or "0"
+            if len(margin_whole) > 1 or margin_whole not in "01":
+                errors.append("malformed bounds line %d: margin >= 2 for %s" % (lineno, display(name)))
+                valid = False
         if valid:
             seen.add(name)
             rows.append(name)
@@ -1981,7 +2244,7 @@ printf 'alpha check\t600\t600\n' > "$TMP/wbnd-arity.tsv"
 assert_parity_red "(13q) malformed column count exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-arity.tsv"
 assert_contains "$PARITY_OUT" "exactly 4 columns" "(13r) malformed column count is diagnosed"
 
-printf 'alpha check\tnonsense\t600\t0.30\n' > "$TMP/wbnd-nonnumeric.tsv"
+printf 'alpha check\t600x\t600\t0.30\n' > "$TMP/wbnd-nonnumeric.tsv"
 assert_parity_red "(13s) nonnumeric bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-nonnumeric.tsv"
 assert_contains "$PARITY_OUT" "unparsable number" "(13t) nonnumeric bound is diagnosed"
 
@@ -2041,9 +2304,20 @@ fi
 assert_parity_red "(13aj) U+00A0 wrapping on only one side exits red" "$TMP/wreq-nbsp-one.txt" "$TMP/wbnd-nbsp.tsv"
 assert_contains "$PARITY_OUT" "bounds-only: $nbsp_name" "(13ak) U+00A0-wrapped bounds offender is named exactly"
 
-printf 'bad\tname\n' > "$TMP/wreq-tabbed.txt"
+python3 - "$TMP/wreq-tabbed.txt" <<'PYFIX'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("bad\t" + chr(0x2028) + "name\n")
+PYFIX
 assert_parity_red "(13al) tab-bearing required name exits red" "$TMP/wreq-tabbed.txt" "$TMP/wbnd-base.tsv"
 assert_contains "$PARITY_OUT" "tab in check name" "(13am) tab-bearing required name is diagnosed"
+if [[ "$PARITY_OUT" == *$'\xe2\x80\xa8'* ]]; then
+  echo "  FAIL: (13am2) raw U+2028 survived the tab-in-name diagnostic"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: (13am2) raw U+2028 is absent from the tab-in-name diagnostic"
+  PASS=$((PASS + 1))
+fi
+assert_contains "$PARITY_OUT" "bad  name" "(13am3) tab-bearing offender remains visibly sanitized"
 
 python3 - "$TMP/wreq-nul.txt" <<'PYFIX'
 import sys
@@ -2055,6 +2329,13 @@ assert_contains "$PARITY_OUT" "required-checks population contains a NUL byte" "
 printf 'alpha check' > "$TMP/wreq-unterminated.txt"
 assert_parity_red "(13au) unterminated final required row exits red" "$TMP/wreq-unterminated.txt" "$TMP/wbnd-base.tsv"
 assert_contains "$PARITY_OUT" "unterminated final line" "(13av) unterminated final row is diagnosed"
+
+python3 - "$TMP/wreq-invalid-comment.txt" <<'PYFIX'
+import sys
+open(sys.argv[1], "wb").write(b"# invalid bytes in a comment still invalidate the input\xff\nalpha check\n")
+PYFIX
+assert_parity_red "(13au2) invalid UTF-8 confined to a comment row exits red" "$TMP/wreq-invalid-comment.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "not valid UTF-8" "(13au3) invalid UTF-8 in a comment row is diagnosed"
 
 # Comparator diagnostics are CI-log output too: offender names must not carry
 # line-separator, bidi, or terminal-control bytes into that log merely because
@@ -2108,12 +2389,29 @@ assert_contains "$PARITY_OUT" "required-only: evil realcheck" "(13az) CR-bearing
 printf 'alpha check\t600\tnonsense\t0.30\n' > "$TMP/wbnd-mq-nonnumeric.tsv"
 assert_parity_red "(13ba) nonnumeric MQ bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-mq-nonnumeric.tsv"
 assert_contains "$PARITY_OUT" "unparsable number" "(13bb) nonnumeric MQ bound is diagnosed"
-printf 'alpha check\t600\t0\t0.30\n' > "$TMP/wbnd-mq-zero.tsv"
+printf 'alpha check\t600\t000\t0.30\n' > "$TMP/wbnd-mq-zero.tsv"
 assert_parity_red "(13bc) zero MQ bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-mq-zero.tsv"
 assert_contains "$PARITY_OUT" "bound must be > 0" "(13bd) zero MQ bound is diagnosed"
 printf 'alpha check\t600\t600\tnonsense\n' > "$TMP/wbnd-margin-nonnumeric.tsv"
 assert_parity_red "(13be) nonnumeric margin exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-margin-nonnumeric.tsv"
 assert_contains "$PARITY_OUT" "unparsable number" "(13bf) nonnumeric margin is diagnosed"
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+lines = open(root + "/wbnd-base.tsv", encoding="utf-8").read().splitlines()
+assert lines[1] == "alpha check\t600\t600\t0.30", lines[1]
+lines[1] = "alpha check\t600\t600\t1.99999999999999999999"
+open(root + "/wbnd-margin-high-precision.tsv", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+high_precision_margin_out=""
+if high_precision_margin_out=$(wallclock_required_bounds_parity "$TMP/wreq-base.txt" "$TMP/wbnd-margin-high-precision.tsv" 2>&1); then
+  echo "  PASS: (13be2) high-precision margin just below 2 is exact decimal data"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13be2) high-precision margin just below 2 should be green: $high_precision_margin_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$high_precision_margin_out" "PARITY_OK required=5 bounds=5" "(13be3) high-precision margin positive-control count is exact"
 
 # Oversized positive integers are lexical data. Python's integer-string digit
 # cap must not turn schema validation into a traceback, and zeroness is a
@@ -2139,6 +2437,25 @@ else
   FAIL=$((FAIL + 1))
 fi
 assert_contains "$oversized_out" "PARITY_OK required=5 bounds=5" "(13bh) oversized positive-control count is exact"
+
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+huge = "1" + ("0" * 5000)
+lines = open(root + "/wbnd-base.tsv", encoding="utf-8").read().splitlines()
+assert lines[1] == "alpha check\t600\t600\t0.30", lines[1]
+lines[1] = "alpha check\t600\t" + huge + "\t0.30"
+open(root + "/wbnd-oversized-mq.tsv", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+oversized_mq_out=""
+if oversized_mq_out=$(wallclock_required_bounds_parity "$TMP/wreq-base.txt" "$TMP/wbnd-oversized-mq.tsv" 2>&1); then
+  echo "  PASS: (13bh2) oversized positive integer MQ bound is green"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13bh2) oversized positive integer MQ bound should be green: $oversized_mq_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$oversized_mq_out" "PARITY_OK required=5 bounds=5" "(13bh3) oversized MQ positive-control count is exact"
 
 # Comparator diagnostics are workflow-log output too. Modern and legacy runner
 # command introducers inside offender names must be broken at the output
@@ -2166,6 +2483,26 @@ fi
 assert_contains "$PARITY_OUT" "required-only: : :error: :forged" "(13bo) neutralized modern command text remains readable"
 assert_contains "$PARITY_OUT" "required-only: ordinary # #[error]forged suffix" "(13bp) neutralized legacy command text remains readable"
 
+# The bounds-only drift branch has its own attacker-interpolating emission
+# site. U+00A0 is not rewritten by display(), so this fixture uses U+2028:
+# removing display() here must be visible as raw bytes in the diagnostic.
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+name = "z" + chr(0x2028) + "stale"
+base = open(root + "/wbnd-base.tsv", encoding="utf-8").read()
+open(root + "/wbnd-hostile-extra.tsv", "w", encoding="utf-8").write(base + name + "\t600\t600\t0.30\n")
+PY
+assert_parity_red "(13bp2) hostile bounds-only offender exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-hostile-extra.tsv"
+if [[ "$PARITY_OUT" == *$'\xe2\x80\xa8'* ]]; then
+  echo "  FAIL: (13bp3) raw U+2028 survived the bounds-only diagnostic"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: (13bp3) raw U+2028 is absent from the bounds-only diagnostic"
+  PASS=$((PASS + 1))
+fi
+assert_contains "$PARITY_OUT" "bounds-only: z stale" "(13bp4) sanitized bounds-only offender remains readable"
+
 # Hostile-key validation coverage: every attacker-interpolating schema branch
 # must sanitize at its own emission site, not merely inherit coverage from the
 # required-only drift branch.
@@ -2192,8 +2529,11 @@ elif kind in {"number", "zero", "margin"}:
     }[kind]
     open(root + "/wreq-hostile-schema.txt", "w", encoding="utf-8").write(base_req)
     open(root + "/wbnd-hostile-schema.tsv", "w", encoding="utf-8").write(row)
-elif kind == "unsupported":
+elif kind == "unsupported-edge":
     open(root + "/wreq-hostile-schema.txt", "w", encoding="utf-8").write('" bad' + chr(0x2028) + 'key "\n')
+    open(root + "/wbnd-hostile-schema.tsv", "w", encoding="utf-8").write(base_bnd)
+elif kind == "unsupported-hash":
+    open(root + "/wreq-hostile-schema.txt", "w", encoding="utf-8").write('"#bad' + chr(0x2028) + 'key"\n')
     open(root + "/wbnd-hostile-schema.tsv", "w", encoding="utf-8").write(base_bnd)
 else:
     raise SystemExit(2)
@@ -2214,13 +2554,21 @@ assert_parity_hostile 13br bounds-duplicate "duplicate bounds check_name"
 assert_parity_hostile 13bs number "unparsable number"
 assert_parity_hostile 13bt zero "bound must be > 0"
 assert_parity_hostile 13bu margin "margin >= 2"
-assert_parity_hostile 13bv unsupported "cannot be represented in the bounds TSV"
+assert_parity_hostile 13bv unsupported-edge "cannot be represented in the bounds TSV"
+assert_parity_hostile 13bw unsupported-hash "cannot be represented in the bounds TSV"
 
 # Names that the logical required parser can represent but the bounds grammar
 # cannot must fail with a dedicated schema diagnostic, not as perpetual drift.
-printf '"#hash-leading"\n" edge spaced "\n' > "$TMP/wreq-unsupported.txt"
-assert_parity_red "(13bi) unrepresentable logical names exit red" "$TMP/wreq-unsupported.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj) unrepresentable logical names are diagnosed"
+# The leading-# and ASCII-edge-whitespace disjuncts are independent arms, so
+# they are split rather than allowed to mask one another in one fixture.
+printf '"#hash-leading"\n' > "$TMP/wreq-unsupported-hash.txt"
+assert_parity_red "(13bi) hash-leading logical name exits red" "$TMP/wreq-unsupported-hash.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj) hash-leading logical name is diagnosed"
+assert_contains "$PARITY_OUT" "#hash-leading" "(13bj2) hash-leading offender is named"
+printf '" edge spaced "\n' > "$TMP/wreq-unsupported-edge.txt"
+assert_parity_red "(13bj3) edge-whitespace logical name exits red" "$TMP/wreq-unsupported-edge.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj4) edge-whitespace logical name is diagnosed"
+assert_contains "$PARITY_OUT" " edge spaced " "(13bj5) edge-whitespace offender is named"
 
 python3 - "$TMP/wbnd-nul.tsv" <<'PYFIX'
 import sys
@@ -2231,4 +2579,4 @@ assert_contains "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bearing bound
 
 echo ""
 
-print_results 249
+print_results 281

@@ -33,8 +33,52 @@ CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/required-checks.txt}"
 
 # --- Load required checks from config ---
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "FAIL: python3 is required to validate and safely report required-check names" >&2
+  exit 1
+fi
+
+# CI-log output must not re-emit workflow-command introducers or terminal/
+# line-control bytes carried by committer-controlled file or check names.
+sanitize_log() {
+  printf '%s' "$1" | python3 -c 'import re, sys, unicodedata; raw = sys.stdin.buffer.read(); text = raw.decode("utf-8", "replace"); visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch for ch in text); visible = re.sub(r":(?=:)", ": ", visible); visible = re.sub(r"#(?=#\[)", "# ", visible); sys.stdout.buffer.write(visible.encode("utf-8"))'
+}
+
 if [[ ! -f "$CONFIG_FILE" ]]; then
-  echo "FAIL: Config file not found: $CONFIG_FILE" >&2
+  printf 'FAIL: Config file not found: %s\n' "$(sanitize_log "$CONFIG_FILE")" >&2
+  exit 1
+fi
+
+input_rc=0
+python3 - "$CONFIG_FILE" 2>/dev/null <<'PYEOF' || input_rc=$?
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(5)
+if b"\0" in data:
+    sys.exit(1)
+if data and not data.endswith(b"\n"):
+    sys.exit(2)
+try:
+    data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(4)
+PYEOF
+if [[ "$input_rc" -eq 1 ]]; then
+  echo "FAIL: required-checks config contains a NUL byte" >&2
+  exit 1
+fi
+if [[ "$input_rc" -eq 2 ]]; then
+  echo "FAIL: required-checks config has an unterminated final line" >&2
+  exit 1
+fi
+if [[ "$input_rc" -eq 4 ]]; then
+  echo "FAIL: required-checks config is not valid UTF-8" >&2
+  exit 1
+fi
+if [[ "$input_rc" -ne 0 ]]; then
+  echo "FAIL: could not validate the required-checks config byte input" >&2
   exit 1
 fi
 
@@ -49,9 +93,7 @@ while IFS= read -r line; do
   # legitimately contain '#' (e.g. "waiver discipline (issue:#NNN trailer)").
   # The old inline `${line%%#*}` strip truncated such names, breaking the bot's
   # synthetic post AND the required-checks↔canonical parity test. (#6049)
-  if [[ "$line" =~ ^[[:space:]]*# ]]; then
-    continue
-  fi
+  [[ "$line" =~ ^[[:space:]]*# ]] && continue
   # Trim surrounding whitespace, but PRESERVE internal whitespace -- check names
   # may contain spaces (e.g. "skill-security-scan PR gate" is one check, not
   # three).
@@ -69,11 +111,27 @@ while IFS= read -r line; do
 done < "$CONFIG_FILE"
 
 if [[ ${#required_checks[@]} -eq 0 ]]; then
-  echo "FAIL: No required checks found in $CONFIG_FILE" >&2
+  printf 'FAIL: No required checks found in %s\n' "$(sanitize_log "$CONFIG_FILE")" >&2
   exit 1
 fi
 
-echo "Required synthetic checks: ${required_checks[*]}"
+duplicate_checks=()
+while IFS= read -r duplicate_name; do
+  [[ -n "$duplicate_name" ]] && duplicate_checks+=("$duplicate_name")
+done < <(printf '%s\n' "${required_checks[@]}" | sort | uniq -d)
+if [[ ${#duplicate_checks[@]} -gt 0 ]]; then
+  echo "FAIL: duplicate required check name(s):" >&2
+  for duplicate_name in "${duplicate_checks[@]}"; do
+    printf '  %s\n' "$(sanitize_log "$duplicate_name")" >&2
+  done
+  exit 1
+fi
+
+printf 'Required synthetic checks:'
+for check_name in "${required_checks[@]}"; do
+  printf ' %s' "$(sanitize_log "$check_name")"
+done
+printf '\n'
 echo "---"
 
 # --- Helper: check if file has gh pr create in a shell run: block ---
@@ -190,7 +248,7 @@ for file in "$WORKFLOW_DIR"/*.yml; do
     # gh pr create only in prompt: blocks (App token handles CI) or in
     # YAML-level comments (e.g., pr-auto-close-scanner.yml).
     skipped=$((skipped + 1))
-    echo "skip: $file (no shell-level PR creation — App token or comment-only)"
+    printf 'skip: %s (no shell-level PR creation — App token or comment-only)\n' "$(sanitize_log "$file")"
     continue
   fi
 
@@ -220,10 +278,14 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   done
 
   if [[ ${#file_failures[@]} -gt 0 ]]; then
-    echo "FAIL: $file is missing synthetic check-runs for: ${file_failures[*]}"
+    printf 'FAIL: %s is missing synthetic check-runs for:' "$(sanitize_log "$file")"
+    for check_name in "${file_failures[@]}"; do
+      printf ' %s' "$(sanitize_log "$check_name")"
+    done
+    printf '\n'
     failures=$((failures + 1))
   else
-    echo "ok: $file (all ${#required_checks[@]} synthetics present)"
+    printf 'ok: %s (all %s synthetics present)\n' "$(sanitize_log "$file")" "${#required_checks[@]}"
   fi
 done
 
@@ -246,7 +308,7 @@ if [[ "$failures" -gt 0 ]]; then
   echo ""
   echo "Fix: add synthetic check-run posts for all required checks after 'gh pr create'."
   echo "See scheduled-weekly-analytics.yml for the correct pattern."
-  echo "Required checks are defined in: $CONFIG_FILE"
+  printf 'Required checks are defined in: %s\n' "$(sanitize_log "$CONFIG_FILE")"
   echo "Ref: #1468"
   exit 1
 fi

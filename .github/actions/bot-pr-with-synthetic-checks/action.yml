@@ -470,6 +470,38 @@ runs:
           echo "::error::${REQUIRED_CHECKS_FILE} not found — the repo must be checked out before this action so CHECK_NAMES can be derived from the SSOT. Refusing to post an empty (deadlocking) synthetic set."
           exit 1
         fi
+        input_rc=0
+        python3 - "$REQUIRED_CHECKS_FILE" 2>/dev/null <<'PYEOF' || input_rc=$?
+        import sys
+        try:
+            data = open(sys.argv[1], "rb").read()
+        except OSError:
+            sys.exit(5)
+        if b"\0" in data:
+            sys.exit(1)
+        if data and not data.endswith(b"\n"):
+            sys.exit(2)
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit(4)
+        PYEOF
+        if [[ "$input_rc" -eq 1 ]]; then
+          echo "::error::required-checks population contains a NUL byte" >&2
+          exit 1
+        fi
+        if [[ "$input_rc" -eq 2 ]]; then
+          echo "::error::required-checks population has an unterminated final line" >&2
+          exit 1
+        fi
+        if [[ "$input_rc" -eq 4 ]]; then
+          echo "::error::required-checks population is not valid UTF-8" >&2
+          exit 1
+        fi
+        if [[ "$input_rc" -ne 0 ]]; then
+          echo "::error::could not validate the required-checks population byte input" >&2
+          exit 1
+        fi
         # Check names are byte-oriented measurement keys. Pin the parser to the
         # C locale so Unicode whitespace stays exact data here just as it does in
         # the wallclock watch/parity comparator; otherwise C.UTF-8 trims it away.
@@ -484,7 +516,12 @@ runs:
           CHECK_NAMES+=("$rcline")
         done < "$REQUIRED_CHECKS_FILE"
         if (( ${#CHECK_NAMES[@]} == 0 )); then
-          echo "::error::no synthetic check names parsed from ${REQUIRED_CHECKS_FILE}"
+          echo "::error::no synthetic check names parsed from ${REQUIRED_CHECKS_FILE}" >&2
+          exit 1
+        fi
+        duplicate_count="$(printf '%s\n' "${CHECK_NAMES[@]}" | sort | uniq -d | wc -l | tr -d ' ')"
+        if (( duplicate_count > 0 )); then
+          echo "::error::required-checks population contains duplicate logical check names" >&2
           exit 1
         fi
         # Post one check-run per name, exactly once. cla-check / cla-evidence
@@ -506,13 +543,16 @@ runs:
               OUT_SUMMARY="${CHANGE_SUMMARY}"
               ;;
           esac
-          gh_gate api "repos/${REPO}/check-runs" \
+          if ! gh_gate api "repos/${REPO}/check-runs" \
             -f name="$check" \
             -f head_sha="$COMMIT_SHA" \
             -f status=completed \
             -f conclusion=success \
             -f "output[title]=${OUT_TITLE}" \
-            -f "output[summary]=${OUT_SUMMARY}"
+            -f "output[summary]=${OUT_SUMMARY}" >/dev/null 2>&1; then
+            echo "::error::posting synthetic check-run failed; gh response output is suppressed because it can echo check names" >&2
+            exit 1
+          fi
         done
         if [[ "$SKIP_AUTO_MERGE" != "true" ]]; then
           gh_app pr merge "$BRANCH" --squash --auto

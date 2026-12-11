@@ -503,4 +503,117 @@ else
 fi
 echo ""
 
-print_results
+# Test (o): committer-controlled check names are sanitized at the lint's log
+# boundary even when the workflow validly posts them. Modern `::` and legacy
+# `##[` runner-command introducers must never re-enter CI output raw.
+echo "Test (o): hostile workflow-command-shaped check names are sanitized in lint output"
+WF=$(setup_wf_dir "o")
+CONF="$TMPDIR_BASE/o/required-checks.txt"
+python3 - "$CONF" "$WF/scheduled-hostile.yml" <<'PY'
+import sys
+conf, wf = sys.argv[1:3]
+names = ["::error::forged", "ordinary ##[stop-commands]pause suffix"]
+open(conf, "w", encoding="utf-8").write("".join(name + "\n" for name in names))
+lines = [
+    "name: HostileNames",
+    "on: schedule",
+    "jobs:",
+    "  run:",
+    "    steps:",
+    "      - name: Create PR",
+    "        run: |",
+    "          gh pr create --title \"test\"",
+]
+for name in names:
+    lines += [
+        "          gh api \"repos/${{ github.repository }}/check-runs\" \\",
+        "            -f name=\"" + name + "\" \\",
+        "            -f head_sha=\"$SHA\"",
+    ]
+open(wf, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+printf '%s' "$output" > "$TMPDIR_BASE/o/output"
+assert_eq "0" "$rc" "(o) valid hostile-shaped synthetic coverage remains green"
+if python3 - "$TMPDIR_BASE/o/output" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(1 if b"::" in data or b"##[" in data else 0)
+PY
+then
+  echo "  PASS: (o) workflow-command introducers are absent from lint output"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (o) raw workflow-command introducer survived lint output"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$output" ": :error: :forged" "(o) neutralized modern command text remains readable"
+assert_contains "$output" "ordinary # #[stop-commands]pause suffix" "(o) neutralized legacy command text remains readable"
+echo ""
+
+# Test (p): invalid UTF-8 anywhere in the byte input is rejected before the
+# shell parser can normalize it into a second measurement-key spelling.
+echo "Test (p): invalid UTF-8 required-checks input fails closed"
+WF=$(setup_wf_dir "p")
+CONF="$TMPDIR_BASE/p/required-checks.txt"
+python3 - "$CONF" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"# comment bytes count too\xff\nvalid\n")
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(p) invalid UTF-8 exits 1"
+assert_contains "$output" "not valid UTF-8" "(p) invalid UTF-8 is diagnosed without echoing raw bytes"
+echo ""
+
+# Test (q): duplicate logical names are one schema violation even when the
+# duplicate arrives through the quote-as-syntax spelling.
+echo "Test (q): duplicate logical required-check names fail closed"
+WF=$(setup_wf_dir "q")
+CONF="$TMPDIR_BASE/q/required-checks.txt"
+printf 'foo\n"foo"\n' > "$CONF"
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(q) duplicate logical names exit 1"
+assert_contains "$output" "duplicate required check name" "(q) duplicate logical names are diagnosed"
+echo ""
+
+# Test (r): an unterminated final row is rejected explicitly rather than being
+# silently dropped by line-oriented consumers with different fallback rules.
+echo "Test (r): unterminated final required-checks row fails closed"
+WF=$(setup_wf_dir "r")
+CONF="$TMPDIR_BASE/r/required-checks.txt"
+printf 'foo' > "$CONF"
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(r) unterminated final row exits 1"
+assert_contains "$output" "unterminated final line" "(r) unterminated final row is diagnosed"
+echo ""
+
+# Test (s): quote-as-syntax in required-checks.txt matches the workflow's
+# quoted multi-word synthetic spelling as one logical check identity.
+echo "Test (s): quoted required-check row round-trips as its logical unquoted name"
+WF=$(setup_wf_dir "s")
+CONF="$TMPDIR_BASE/s/required-checks.txt"
+printf '"quoted multi word"\n' > "$CONF"
+cat > "$WF/scheduled-quoted.yml" << 'YAML'
+name: Quoted
+on: schedule
+jobs:
+  run:
+    steps:
+      - name: Create PR
+        run: |
+          gh pr create --title "test"
+          gh api "repos/${{ github.repository }}/check-runs" \
+            -f name="quoted multi word" \
+            -f head_sha="$SHA"
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(s) quote-as-syntax synthetic coverage is green"
+assert_contains "$output" "quoted multi word" "(s) logical unquoted name remains visible"
+echo ""
+
+print_results 45

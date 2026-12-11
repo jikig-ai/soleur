@@ -589,9 +589,15 @@ mkscene; seed_green_scene; : > "$MOCKD/fail_api"; run
 [[ "$RC" -eq 3 && "$(ncalls 'issue')" -eq 0 ]] \
   && pass "T8c check-runs API failure: exit 3" || fail "T8c (rc=$RC)"
 mkscene; seed_green_scene
-( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+( cd "$REPO_ROOT" && env -u PS4 "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
     WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
 ERR="$(cat "$MOCKD/stderr")"
+if [[ "$(sed -n '1p' "$MOCKD/stderr")" == '+ set -uo pipefail' \
+  && "$(sed -n '2p' "$MOCKD/stderr")" == '+ case "$-" in' ]]; then
+  pass "T8d0 xtrace's first traced commands are the set-u/refusal prologue"
+else
+  fail "T8d0 xtrace prologue order: $(sed -n '1,2p' "$MOCKD/stderr" | tr '\n' '|')"
+fi
 [[ "$RC" -eq 78 && "$ERR" == *"xtrace"* ]] && pass "T8d bash -x refused with exit 78" || fail "T8d (rc=$RC)"
 if python3 - "$SUT" <<'PY'
 import sys
@@ -599,6 +605,9 @@ lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 try:
     setu = next(i for i, line in enumerate(lines) if line == "set -uo pipefail")
 except StopIteration:
+    sys.exit(1)
+first_code = next((line.strip() for line in lines[1:] if line.strip() and not line.strip().startswith("#")), "")
+if first_code != "set -uo pipefail":
     sys.exit(1)
 def next_code(index):
     while index < len(lines):
@@ -788,7 +797,7 @@ fi
   && pass "T20d invalid UTF-8 is rejected before shell row parsing and the first gh API call" || fail "T20d"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
-hostile_validation_scene() { # <id> <duplicate|number|margin|zero> <expected diagnostic>
+hostile_validation_scene() { # <id> <duplicate|number|margin|zero|arity|empty-key> <expected diagnostic>
   local id="$1" kind="$2" expected="$3"
   mkscene; seed_green_scene
   python3 - "$BND" "$kind" <<'PY'
@@ -798,11 +807,15 @@ key = "bad" + chr(0x2028) + "key"
 if kind == "duplicate":
     rows = key + "\t600\t600\t0.30\n" + key + "\t700\t700\t0.30\n"
 elif kind == "number":
-    rows = key + "\tnonsense\t600\t0.30\n"
+    rows = key + "\t600x\t600\t0.30\n"
 elif kind == "margin":
     rows = key + "\t600\t600\t2\n"
 elif kind == "zero":
-    rows = key + "\t0\t600\t0.30\n"
+    rows = key + "\t000\t600\t0.30\n"
+elif kind == "arity":
+    rows = key + "\t600\t600\n"
+elif kind == "empty-key":
+    rows = "\t600\t" + key + "\t0.30\n"
 else:
     raise SystemExit(2)
 open(path, "w", encoding="utf-8").write(rows)
@@ -821,6 +834,8 @@ hostile_validation_scene T16m duplicate "duplicate bounds row"
 hostile_validation_scene T16n number "unparsable number"
 hostile_validation_scene T16o margin "vacuous bound"
 hostile_validation_scene T16p zero "bound must be > 0"
+hostile_validation_scene T16q arity "needs exactly 4 columns"
+hostile_validation_scene T16r empty-key "empty check_name"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
 # ---- T17: print-report/report/flagged output is sanitized field-aware --------
@@ -934,6 +949,29 @@ else
 fi
 [[ "$OUT" == *"ordinary # #[stop-commands]pause suffix"* ]] \
   && pass "T17j neutralized legacy command text remains readable" || fail "T17j"
+
+# ---- T17k: printable Markdown/HTML metacharacters cannot reshape the report ----
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+name = "x | @soleur-ai | `tick`"
+open(req_path, "w", encoding="utf-8").write(name + "\n")
+open(bnd_path, "w", encoding="utf-8").write(name + "\t600\t600\t0.30\n")
+payload = {"check_runs": [{
+    "name": name, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run
+md_body="$(cat "$MOCKD/created" 2>/dev/null)"
+[[ "$RC" -eq 0 && -n "$md_body" ]] && pass "T17k Markdown-hostile tracker-body scene exits 0" || fail "T17k (rc=$RC)"
+[[ "$md_body" != *"x | @soleur-ai"* && "$md_body" != *"@soleur-ai"* ]] \
+  && pass "T17l raw table-splitting/mention-shaped bytes are absent from the tracker body" || fail "T17l"
+[[ "$md_body" == *'x \| &#64;soleur-ai \| &#96;tick&#96;'* ]] \
+  && pass "T17m Markdown-hostile name remains readable in escaped display form" || fail "T17m"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
@@ -1067,13 +1105,25 @@ run
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
 # ---- T20k: logically accepted but TSV-unrepresentable names fail closed --------
+# The leading-# and ASCII-edge-whitespace disjuncts are independent validation
+# arms. They are split deliberately: one compound fixture would let either arm
+# mask deletion of the other.
 mkscene
-printf '"#hash-leading"\n" edge spaced "\n' > "$REQ"
+printf '"#hash-leading"\n' > "$REQ"
 run
 [[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
-  && pass "T20k unrepresentable logical names exit before the first gh API call" || fail "T20k (rc=$RC)"
-[[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* ]] \
-  && pass "T20l unrepresentable logical names are diagnosed" || fail "T20l"
+  && pass "T20k hash-leading logical name exits before the first gh API call" || fail "T20k (rc=$RC)"
+[[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* && "$ERR" == *"#hash-leading"* ]] \
+  && pass "T20k2 hash-leading offender is diagnosed" || fail "T20k2"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+
+mkscene
+printf '" edge spaced "\n' > "$REQ"
+run
+[[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
+  && pass "T20l edge-whitespace logical name exits before the first gh API call" || fail "T20l (rc=$RC)"
+[[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* && "$ERR" == *" edge spaced "* ]] \
+  && pass "T20l2 edge-whitespace offender is diagnosed" || fail "T20l2"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 
 # ---- T20m: hostile unsupported-name diagnostics sanitize at emission ----------
@@ -1093,6 +1143,25 @@ else
 fi
 [[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* && "$ERR" == *"bad key"* ]] \
   && pass "T20o hostile unsupported-name diagnostic remains visible and sanitized" || fail "T20o"
+
+# ---- T20p: hostile hash-leading diagnostics sanitize at emission -------------
+mkscene
+python3 - "$REQ" <<'PY'
+import sys
+name = "#bad" + chr(0x2028) + "key"
+open(sys.argv[1], "w", encoding="utf-8").write('"' + name + '"\n')
+PY
+run
+[[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
+  && pass "T20p hostile hash-leading name exits before the first gh API call" || fail "T20p (rc=$RC)"
+if file_has_hex "$MOCKD/stderr" e280a8; then
+  fail "T20q raw U+2028 survived the hash-leading diagnostic"
+else
+  pass "T20q raw U+2028 is absent from the hash-leading diagnostic"
+fi
+[[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* && "$ERR" == *"#bad key"* ]] \
+  && pass "T20r hostile hash-leading diagnostic remains visible and sanitized" || fail "T20r"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 
 # ---- T21: quote-as-syntax required rows measure the logical unquoted name ----
@@ -1193,6 +1262,70 @@ fi
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
+# ---- T24: aggregation reads and writes UTF-8 explicitly under a C locale -----
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+name = "é-check"
+open(req_path, "w", encoding="utf-8").write(name + "\n")
+open(bnd_path, "w", encoding="utf-8").write(name + "\t600\t600\t0.30\n")
+payload = {"check_runs": [{
+    "name": name, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload, ensure_ascii=False))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+    PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" \
+    bash "$SUT" --print-report ) >"$MOCKD/stdout" 2>"$MOCKD/stderr"; RC=$?
+OUT="$(cat "$MOCKD/stdout")"; ERR="$(cat "$MOCKD/stderr")"
+[[ "$RC" -eq 0 ]] && pass "T24a UTF-8 check aggregation exits 0 with Python UTF-8 mode disabled" || fail "T24a (rc=$RC err=$ERR)"
+[[ "$(count_lines_starting "$MOCKD/stdout" $'é-check\tpull_request')" -eq 1 ]] \
+  && pass "T24b UTF-8 aggregate row survives explicit encoding" || fail "T24b"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
+# ---- T25: threshold comparison is exact decimal arithmetic --------------------
+# 45 x 1.4 is exactly 63. Binary floating point represents that product just
+# below 63, so an exact boundary must NOT breach.
+mkscene
+printf 'boundary\n' > "$REQ"
+printf 'boundary\t45\t45\t0.4\n' > "$BND"
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+seed_checks shap1 "[$(cr boundary '"success"' 9001 '"2026-11-02T08:00:01Z"' '"2026-11-02T08:01:03Z"')]"
+run --dry-run
+[[ "$RC" -eq 0 ]] && pass "T25a exact decimal boundary does not breach" || fail "T25a (rc=$RC)"
+[[ "$OUT" != *"- breach:"* ]] && pass "T25b exact decimal boundary emits no breach finding" || fail "T25b"
+
+# A high-precision margin below 1 must retain its fractional meaning. Binary
+# rounding collapses 1 + 0.99999999999999999999 to exactly 2 and suppresses the
+# exact p90=2 breach; integer-scaled decimal comparison must not.
+mkscene
+printf 'boundary\n' > "$REQ"
+printf 'boundary\t1\t1\t0.99999999999999999999\n' > "$BND"
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+seed_checks shap1 "[$(cr boundary '"success"' 9001 '"2026-11-02T08:00:00Z"' '"2026-11-02T08:00:02Z"')]"
+run --dry-run
+[[ "$RC" -eq 1 ]] && pass "T25c high-precision decimal margin breach exits 1" || fail "T25c (rc=$RC)"
+[[ "$OUT$ERR$(cat "$MOCKD/created" 2>/dev/null)" == *"- breach:"* ]] \
+  && pass "T25d high-precision decimal margin emits the breach finding" || fail "T25d"
+
+# The schema boundary is exact too: a margin just below 2 is valid even though
+# binary floating point rounds it to 2. With bound=1 and p90=2 it remains
+# inside the exact 1 x (1 + margin) < 3 threshold.
+mkscene
+printf 'boundary\n' > "$REQ"
+printf 'boundary\t1\t1\t1.99999999999999999999\n' > "$BND"
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+seed_checks shap1 "[$(cr boundary '"success"' 9001 '"2026-11-02T08:00:00Z"' '"2026-11-02T08:00:02Z"')]"
+run --dry-run
+[[ "$RC" -eq 0 ]] && pass "T25e high-precision margin just below 2 passes schema" || fail "T25e (rc=$RC err=$ERR)"
+[[ "$OUT" != *"- breach:"* ]] && pass "T25f high-precision sub-2 margin emits no breach" || fail "T25f"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
 # ---- T11: workflow contract ---------------------------------------------------
 [[ -s "$WF" ]] || fatal "workflow missing: $WF"
 wf="$(grep -vE '^[[:space:]]*#' "$WF")"
@@ -1233,7 +1366,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=134
+MIN_ASSERTIONS=157
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi
