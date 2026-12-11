@@ -915,10 +915,10 @@ _mq_guard2() {
   #    GitHub merge limits do not combine merge_group builds, so HEADGREEN is inert at
   #    max_entries_to_build=1; and at max_entries_to_build >= 2 (which the {1,2} pin above
   #    permits without a guard edit), HEADGREEN would let a deeper passing PR merge a shallower
-  #    PR that failed single-PR merge_group gates (scripts/ci-parked-hold.sh and
-  #    scripts/ci-kb-archive-gate.sh's kb-archive-exempt check). Removing this pin requires
-  #    member enumeration in both gates (with per-member exemption scoping for kb-archive)
-  #    plus fresh CTO/CLO sign-off per ADR-270 Addendum 2026-12-11.
+  #    PR that failed single-PR merge_group gates (parked-hold and kb-archive's exempt-label
+  #    check; see ADR-270 Addendum 2026-12-11 for the exact evaluator scripts). Removing this
+  #    pin requires member enumeration in both gates (with per-member exemption scoping for
+  #    kb-archive) plus fresh CTO/CLO sign-off per ADR-270 Addendum 2026-12-11.
   #  - merge_method == SQUASH: matches `gh pr merge --squash` and the repo's linear-history contract.
   #  - check_response_timeout_minutes > the stall probe's threshold: else the probe cannot report before the queue
   #    ejects the entry silently.
@@ -933,7 +933,7 @@ _mq_guard2() {
     MQ_REASON="max_entries_to_build=$mb, must be in {1,2} (sanctioned set; current value 1 plus the #12269 revert target 2 — an unsanctioned raise/lower is a deliberate act needing this guard's own edit)"; return 1
   fi
   if [[ "$gs" != "ALLGREEN" ]]; then
-    MQ_REASON="grouping_strategy=$gs, must be ALLGREEN (#13851 CTO+CLO ruling, ADR-270/ADR-032: HEADGREEN does not combine merge_group builds and bypasses single-PR parked-hold/kb-archive gates at max_entries_to_build>=2 — enumerate members in scripts/ci-parked-hold.sh and scripts/ci-kb-archive-gate.sh with per-member exemption scoping, obtain fresh CTO+CLO sign-off, and satisfy ADR-270 Addendum 2026-12-11 re-open criteria before editing this guard)"; return 1
+    MQ_REASON="grouping_strategy=$gs, must be ALLGREEN (#13851 CTO+CLO ruling, ADR-270/ADR-032: HEADGREEN does not combine merge_group builds and bypasses single-PR parked-hold/kb-archive gates at max_entries_to_build>=2 — enumerate members in both parked-hold and kb-archive with per-member exemption scoping, obtain fresh CTO+CLO sign-off, and satisfy ADR-270 Addendum 2026-12-11 re-open criteria before editing this guard)"; return 1
   fi
   if [[ "$mm" != "SQUASH" ]]; then MQ_REASON="merge_method=$mm, must be SQUASH"; return 1; fi
   thr=$(_mq_stall_threshold "$wf")
