@@ -61,7 +61,16 @@ A second brainstorm on the same realignment ran in parallel (companion record: `
 
 Additional CTO rulings from the companion session (2026-12-11), compatible with the rulings above: Soleur-billed execution on per-tenant Soleur-owned keys with a monthly founder hard cap checked before every call (BYOK becomes an exception path); deploys only via merge to the default branch or an existing `workflow_dispatch` (Soleur never calls cloud APIs); TypeScript/JavaScript and Python web monoliths for partners 1–5; architecture memory = the KB in the customer repo, operational ledger in Soleur's DB; shared host with per-workspace sandboxes for partners 1–5 conditional on a cross-tenant read canary and customer prod credentials never entering the sandbox.
 
-Visual design: first-pass `.pen` wireframes for the homepage hero, the design-partner application page, the partner-mode Home with readiness checklist, and the approval card were produced in the companion session and moved to this branch under `knowledge-base/product/design/`. Productize candidate added: `soleur:design-partner-intake` (recurring intake of partner applications against the eligibility filter, producing the read-only assessment and white-glove review packet).
+Visual design (approved by the operator 2026-12-11 after two revision rounds): `.pen` wireframes and screenshots under `knowledge-base/product/design/icp-realignment/` for the homepage hero with a "How it works" section, the Beta Tester application page (form, "not a fit yet", "received", screening notes), the partner-mode Home, and the approval card. Open questions for the designer (Figma V1):
+
+1. Should the wireframe status colors (green, amber, red, blue) become brand tokens? Amber "medium risk" is easy to confuse with the brand gold.
+2. Should the mobile application form become a 3-step wizard (currently ~3,100px tall)?
+3. What does the beta review banner show once the Soleur team has decided, and does it name the reviewer?
+4. Is the "Before you go live" checklist too dense at 390px; group go-live blockers instead of sorting them first?
+5. Does "Ask" on an approval card open a CTO thread tied to the card, or an inline question box?
+6. Is the self-hosted plugin the right fallback link on the "not a fit yet" screen for founders with regulated data?
+
+Earlier note: first-pass `.pen` wireframes for the homepage hero, the design-partner application page, the partner-mode Home with readiness checklist, and the approval card were produced in the companion session and moved to this branch under `knowledge-base/product/design/`. Productize candidate added: `soleur:design-partner-intake` (recurring intake of partner applications against the eligibility filter, producing the read-only assessment and white-glove review packet).
 
 ## User-Brand Impact
 
