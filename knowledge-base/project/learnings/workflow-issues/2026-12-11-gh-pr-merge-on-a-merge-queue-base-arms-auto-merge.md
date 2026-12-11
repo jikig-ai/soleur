@@ -3,7 +3,7 @@ title: "On a merge-queue base, `gh pr merge` arms auto-merge when the PR is not 
 date: 2026-12-11
 category: workflow-issues
 tags: [merge-queue, auto-merge, gh-cli, operator-holds, session-hold]
-issues: [13909, 13623]
+issues: [13909, 13623, 13968]
 ---
 
 # Learning: on a merge-queue base, `gh pr merge` arms auto-merge when the PR is not yet ready to enqueue
@@ -37,11 +37,15 @@ Under a never-arm-auto-merge hold, on a merge-queue base:
    required context on the head SHA has passed. Compare the ruleset's required contexts against
    the latest rollup row per name (see the 2026-10-28 learning in this folder,
    `a-green-verdict-and-an-armed-auto-merge-do-not-prove-a-required-context-exists`).
-2. Only then run `gh pr merge <N>`. It enqueues because the checks have passed.
+2. Passing checks are not enough for `gh pr merge <N>` to enqueue. On 2026-12-11 it armed
+   auto-merge on #13968 with every required check passed and `isDraft == false`, while
+   `mergeStateStatus` was `BEHIND` and non-required checks were still pending (the rollup read
+   `PENDING`). On a merge-queue base a PR is routinely `BEHIND` (the queue builds its own
+   candidate, so nothing updates the branch), so under the hold prefer step 4 to `gh pr merge`.
 3. Afterwards, read `autoMergeRequest` back with
    `gh pr view <N> --json autoMergeRequest,mergeQueueEntry`. If `autoMergeRequest` is non-null,
    the hold was broken: disarm with `gh pr merge <N> --disable-auto` and report it.
-4. Alternatively, enqueue explicitly with the GraphQL `enqueuePullRequest` mutation, pinned with
+4. Enqueue explicitly with the GraphQL `enqueuePullRequest` mutation, pinned with
    `expectedHeadOid`, as `scripts/merge-queue-jump.sh` does (without `jump`). It fails instead of
    falling back to auto-merge.
 
@@ -55,5 +59,7 @@ pending-checks PR, because there the same bytes arm auto-merge.
 ## Key Insight
 
 On a merge-queue base, `gh pr merge` does one of two things, and the PR's state picks which:
-enqueue (checks passed) or arm auto-merge (checks pending, or a draft). A hold about auto-merge
-therefore has to check the PR state before the command, not just the command text.
+enqueue, or arm auto-merge (checks pending, a draft, or a `BEHIND` branch with non-required
+checks still pending). A hold about auto-merge therefore has to check the PR state before the
+command and read `autoMergeRequest` back after it; the explicit `enqueuePullRequest` mutation is
+the only form that cannot arm it.
