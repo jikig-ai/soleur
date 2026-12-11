@@ -1153,6 +1153,8 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/lib/scratch-root.sh"
   "scripts/lib/test-weight-drift.sh"
   "scripts/lib/test-contention.sh"
+  "scripts/lib/affected-glob.sh"
+  "scripts/lib/test-affected-derive-cache.sh"
 )
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"

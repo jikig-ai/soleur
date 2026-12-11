@@ -15,11 +15,11 @@ exclude	plugins/soleur/test/ci-path-gating.test.sh	named-file: DEP=pr-quality-gu
 census	plugins/soleur/test/ci-shard-totality-skip.test.sh	live-tree: grep -rnE over "$REPO_ROOT/.github/workflows"
 census	plugins/soleur/test/claude-code-action-auth.test.sh	live-tree: WF_DIR="${WF_DIR:-$REPO_ROOT/.github/workflows}" default; census_dir "$WF_DIR" walks every workflow
 census	plugins/soleur/test/codeql-main-alert-gate.test.sh	live-tree: refs=("$ROOT"/.github/workflows/*.yml ...) grepped in s2, on by default (want() passes with GATE_ONLY unset)
-exclude	plugins/soleur/test/components.test.ts	cost: not measured; a bun suite run only by the `bun test plugins/soleur/` registration, which the lane SKIPs as needs-deps, so CI runs it (live-tree: globs .github/workflows/**/*.yml)
+census	plugins/soleur/test/components.test.ts	live-tree: globs .github/workflows/**/*.yml (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 census	plugins/soleur/test/cto-interface-selector.test.sh	live-tree: SURFACES = git -C "$ROOT" grep -l 'soleur:engineering:cto' over .github/workflows of the live repo
 exclude	plugins/soleur/test/deploy-arm.test.sh	named-file: reads only RELEASE_WF=web-platform-release.yml; its other workflows path is a fixture seed dir
 exclude	plugins/soleur/test/heartbeat-reprovision-parity.test.ts	named-file: WEB_PLATFORM_WORKFLOW is the one fixed .github/workflows/apply-web-platform-infra.yml; the other .github/workflows paths are string prefixes and a fixture mkdir
-exclude	plugins/soleur/test/invocation-axis.test.ts	cost: not measured; a bun suite run only by the `bun test plugins/soleur/` registration, which the lane SKIPs as needs-deps, so CI runs it (live-tree: git pathspec :(glob).github/workflows/*.yml)
+census	plugins/soleur/test/invocation-axis.test.ts	live-tree: git pathspec :(glob).github/workflows/*.yml (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 exclude	plugins/soleur/test/lint-bot-synthetic-completeness.test.sh	fixture-only: every lint run is WORKFLOW_DIR="$WF", $WF under $TMPDIR_BASE
 exclude	plugins/soleur/test/lint-bot-synthetic-statuses.test.sh	fixture-only: every lint run is WORKFLOW_DIR="$WF", $WF under $TMPDIR_BASE
 census	plugins/soleur/test/merge-effect-class-parity.test.sh	live-tree: WFDIR=${MEC_WORKFLOWS_DIR:-$ROOT/.github/workflows}, no override registered; load(WFDIR)
@@ -40,10 +40,10 @@ census	plugins/soleur/test/ship-battery-owed.test.sh	live-tree: CALLERS19 runs g
 exclude	plugins/soleur/test/ship-battery-refusal-wait.test.sh	fixture-only: workflows written only in infra_fixture repos (IW_WF, IW_CIYML); M29 mutates SUT text
 exclude	plugins/soleur/test/stock-preflight-coverage.test.ts	named-file: WORKFLOW is the one fixed .github/workflows/apply-web-platform-infra.yml; the uses: regex matches strings in it
 exclude	plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	named-file: WF=scheduled-terraform-drift.yml copied alone into lintroot
-exclude	plugins/soleur/test/terraform-target-parity.test.ts	cost: not measured; a bun suite run only by the `bun test plugins/soleur/` registration, which the lane SKIPs as needs-deps, so CI runs it (live-tree: readdirSync of REPO_ROOT/.github/workflows)
+census	plugins/soleur/test/terraform-target-parity.test.ts	live-tree: readdirSync of REPO_ROOT/.github/workflows (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 exclude	plugins/soleur/test/web-host-escrow-diagnose-workflow.test.sh	named-file: WF=web-host-escrow-diagnose.yml; its EMPTY_TREE is a fixture
-exclude	plugins/soleur/test/web-host-escrow-preflight-census.test.ts	cost: not measured; a bun suite run only by the `bun test plugins/soleur/` registration, which the lane SKIPs as needs-deps, so CI runs it (live-tree: WORKFLOW_DIR = REPO_ROOT/.github/workflows, parses the real workflows)
-exclude	plugins/soleur/test/workflow-file-size.test.ts	cost: not measured; a bun suite run only by the `bun test plugins/soleur/` registration, which the lane SKIPs as needs-deps, so CI runs it (live-tree: WORKFLOWS_DIR, git ls-files of .github/workflows)
+census	plugins/soleur/test/web-host-escrow-preflight-census.test.ts	live-tree: WORKFLOW_DIR = REPO_ROOT/.github/workflows, parses the real workflows (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
+census	plugins/soleur/test/workflow-file-size.test.ts	live-tree: WORKFLOWS_DIR, git ls-files of .github/workflows (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 census	plugins/soleur/test/workflow-run-deploy-invariants.test.sh	live-tree: _wr_consumers = git grep -l 'workflow_run:' -- .github/workflows/ in live REPO_ROOT
 exclude	plugins/soleur/test/worktree-manager-bare-sync.test.sh	fixture-only: workflows dirs only in synthesized $SEED/$BARE repos
 census	scripts/actions-event-policy.test.sh	live-tree: lint run with --workflows-dir "$REPO_ROOT/.github/workflows"
