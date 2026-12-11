@@ -8,7 +8,7 @@
 # proves nothing about it. It is a COST lever that may fail in ONE direction only: every unknown yields the full
 # battery (oracle_only=false, active=false, skip_legs empty). It NEVER fails the step: it always exits 0 (an EXIT
 # trap guarantees it), and the outputs are written as:
-#   1. fail-closed defaults FIRST (oracle_only=false, active=false, skip_legs empty, head_sha empty, base_sha empty), then
+#   1. fail-closed defaults FIRST (oracle_only=false, active=false, skip_legs empty, head_sha empty, base_sha empty, docs_only=false), then
 #   2. ONE final printf block at the very end — to GITHUB_OUTPUT AND to stdout.
 # A step killed anywhere between the two leaves exactly the defaults, so the gated jobs run.
 #
@@ -53,7 +53,7 @@
 #                                     changed entry is plain (A, 000000->100644) or (M, 100644->100644) (#13850)
 # The step also prints ONE `::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE ...` line (fixed tokens only: a path, a
 # ref name, a SHA from the diff, the repository name or the raw switch value is NEVER echoed) and a short step summary.
-# The notice carries, in this order: event, switch, locked, attempt, files, reason, oracle_only, would_skip, active.
+# The notice carries, in this order: event, switch, locked, attempt, files, reason, oracle_only, docs_only, would_skip, active.
 # Reasons `signalled` (HUP/INT/TERM) and `lever_error` (an internal abort) are the two trap exits: both exit 0 with
 # only the defaults. Reason `switch_off`: the variable held a non-`on` value (read the value class from `switch=`:
 # `invalid` is any non-empty value but `on`, `unset` is empty).
@@ -375,10 +375,10 @@ run() {
     if is_excluded_path "$p"; then reason=excluded; return 0; fi  # GUARD:O-EXCLUSION
     if is_oracle_data_path "$p" || is_doc_path "$p"; then
       case "$p" in knowledge-base/engineering/architecture/diagrams/*) diagrams=1 ;; esac  # GUARD:O-DIAGRAMS-FLAG
-      if is_oracle_data_path "$p"; then plain_docs=0; fi
+      if is_oracle_data_path "$p"; then plain_docs=0; fi  # GUARD:O-DOCS-ODATA
       case "${st}:${om}:${nm}" in
         A:000000:100644|M:100644:100644) ;;
-        *) plain_docs=0 ;;
+        *) plain_docs=0 ;;  # GUARD:O-DOCS-MODE
       esac
       continue
     fi  # GUARD:O-SURFACE
@@ -423,7 +423,7 @@ run
 
 # Re-validate every value against its output grammar before it is written. A value that fails collapses to the defaults.
 [[ "$oracle_only" =~ ^(true|false)$ ]] || oracle_only=false  # GUARD:O1-GRAMMAR-ONLY
-[[ "$docs_only" =~ ^(true|false)$ ]] || docs_only=false
+[[ "$docs_only" =~ ^(true|false)$ ]] || docs_only=false  # GUARD:O-DOCS-GRAMMAR
 [ "$oracle_only" = true ] || docs_only=false
 # The SHAs describe a classified-oracle diff only; a non-oracle verdict emits them EMPTY so a consumer can never read
 # a bound pair beside oracle_only=false (they are set before the fork/attempt/switch gates for the grammar check).

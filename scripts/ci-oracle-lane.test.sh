@@ -35,8 +35,9 @@
 # GUARD 4 MATRIX MAPPING (manifest parity): row 1 → check_manifest bogus-member copy;
 # row 2 → check_manifest empty copy; row 3 → check_manifest copy that drops lint-orphan-test-suites;
 # row 4 → row_index_job (the extracted oracle-index-check step must propagate a member's non-zero
-# exit into the leg verdict); row 4b → the leg's checkout declares fetch-depth 0 and is gated on
-# oracle_only (a static pin of ci.yml); row 5 → check_manifest reordered copy (a different member
+# exit into the leg verdict); row 4b → the leg's checkout declares fetch-depth 1, is gated on
+# oracle_only && docs_only != 'true', has no git fetch step, pins manifest env/if/coe and
+# oracle-selection outputs.docs_only (a static pin of ci.yml) plus a depth-1 build_sandbox guard;
 # order is a PASS). Legs rows → check_legs mutants (unassigned, stale row, out-of-matrix, vacant leg,
 # missing legs file, duplicate, malformed value, stray third field, repacked, reordered) and the
 # sandbox arms over the extracted step body: ORACLE_LEG unset/malformed sweep, foreign leg, k==n
@@ -88,16 +89,20 @@
 #   O-LOCK-READ       the driver reads ORACLE_LANE_LOCKED
 #   O-ARM             active=true only when unlocked AND switch `on` AND oracle_only
 #   O-GRAMMAR         the output-grammar revalidation at the final printf
+#   O-DOCS-ONLY       docs_only=true iff oracle_only && index_seen=0 && diagrams=0 && plain_docs=1 (#13850)
+#   O-DOCS-ODATA      is_oracle_data_path clears plain_docs=0
+#   O-DOCS-MODE       non-(A:000000:100644 | M:100644:100644) clears plain_docs=0
+#   O-DOCS-GRAMMAR    docs_only grammar revalidation
 #
 # NOTICE CONTRACT (observability): every pull_request/merge_group classification emits exactly one
 # `::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE ` line carrying at least `oracle_only=`,
-# `active=`, `locked=` and `would_skip=` fields; would_skip names the six heavy legs
+# `docs_only=`, `active=`, `locked=` and `would_skip=` fields; would_skip names the six heavy legs
 # (test-webplat,test-webplat-mutations,test-bun,test-scripts,test-scripts-heavy,web-platform-build) on an oracle-only
 # diff and `none` otherwise. No fixture path token, repo name, raw switch value or sha ever reaches
 # stdout, stderr, the summary or the output file (the two audit shas are the gh.out exception).
 #
-# OUTPUT GRAMMAR: defaults first (oracle_only=false, active=false, skip_legs=, head_sha=, base_sha=),
-# then optionally one final block — the file is exactly 5 lines (defaults only, a crash) or 10 lines
+# OUTPUT GRAMMAR: defaults first (oracle_only=false, active=false, skip_legs=, head_sha=, base_sha=, docs_only=false),
+# then optionally one final block — the file is exactly 6 lines (defaults only, a crash) or 12 lines
 # (defaults + final), last value per key wins. Always exits 0 except a signal kill (137).
 #
 # Run: bash scripts/ci-oracle-lane.test.sh   (no network, no repo mutation: every repo is a throwaway)
@@ -444,10 +449,23 @@ fx_case diagx; fx_op diagx A "knowledge-base/engineering/architecture/diagrams/z
 # a mode flip on an oracle path stays oracle (both modes allowed)
 fx_case mflip; fx_op mflip X "$ACCEPT"; fx_done mflip
 fx_case mflipdoc; fx_op mflipdoc X "$KB_A"; fx_done mflipdoc
-# docs_only second-member mixed diffs: compliant first doc + non-plain-doc second member
+# docs_only second-member mixed diffs and exec-mode fixtures (#13850)
 fx_case doc_then_del; fx_op doc_then_del M "$ACCEPT"; fx_op doc_then_del D "$KB_A"; fx_done doc_then_del
 fx_case doc_then_exec; fx_op doc_then_exec M "$ACCEPT"; fx_op doc_then_exec X "$KB_A"; fx_done doc_then_exec
 fx_case doc_then_tap; fx_op doc_then_tap M "$ACCEPT"; fx_tap doc_then_tap ins_member; fx_done doc_then_tap
+fx_case add_exec_doc; fx_op add_exec_doc A "knowledge-base/project/learnings/zzleak-newexec.md"; fx_op add_exec_doc X "knowledge-base/project/learnings/zzleak-newexec.md"; fx_done add_exec_doc
+cp -a "$FX_BASE" "$FX/unexec_doc" && printf 'exec\n' > "$FX/unexec_doc/knowledge-base/project/learnings/zzleak-preexec.md" \
+  && git -C "$FX/unexec_doc" add -A && git -C "$FX/unexec_doc" update-index --chmod=+x knowledge-base/project/learnings/zzleak-preexec.md \
+  && git -C "$FX/unexec_doc" commit -q -m preexec && git -C "$FX/unexec_doc" checkout -q -b pr \
+  && chmod -x "$FX/unexec_doc/knowledge-base/project/learnings/zzleak-preexec.md" \
+  && git -C "$FX/unexec_doc" update-index --chmod=-x knowledge-base/project/learnings/zzleak-preexec.md || { printf 'FAIL: fixture unexec_doc\n' >&2; exit 2; }
+fx_done unexec_doc
+cp -a "$FX_BASE" "$FX/mod_exec_doc" && printf 'exec\n' > "$FX/mod_exec_doc/knowledge-base/project/learnings/zzleak-preexec2.md" \
+  && git -C "$FX/mod_exec_doc" add -A && git -C "$FX/mod_exec_doc" update-index --chmod=+x knowledge-base/project/learnings/zzleak-preexec2.md \
+  && git -C "$FX/mod_exec_doc" commit -q -m preexec && git -C "$FX/mod_exec_doc" checkout -q -b pr \
+  && printf 'edit\n' >> "$FX/mod_exec_doc/knowledge-base/project/learnings/zzleak-preexec2.md" \
+  && git -C "$FX/mod_exec_doc" add -- knowledge-base/project/learnings/zzleak-preexec2.md || { printf 'FAIL: fixture mod_exec_doc\n' >&2; exit 2; }
+fx_done mod_exec_doc
 fx_case odata; fx_op odata M "scripts/foo.sh"; fx_done odata
 
 # OUT-OF-EXTENT hunks in test-affected-paths.sh (Guard 1 row 3): each MUST classify false even
@@ -1097,8 +1115,8 @@ row_docs_only() {  # #13850: docs_only=true iff oracle_only=true and every chang
     check_eq "O-DOCS-ONLY MG pure doc '$f': oracle_only" "$O_OO" "true"
     check_eq "O-DOCS-ONLY MG pure doc '$f': docs_only" "$O_DO" "true"
   done
-  # Deletions, 100755 mode flips, diagrams/*, index edits, and mixed second-member diffs MUST stay docs_only=false
-  for f in kbdel kbrn mflip mflipdoc diag tap_ins_member tap_new_array mustpass6 doc_then_del doc_then_exec doc_then_tap; do
+  # Deletions, 100755 mode flips/adds/mods, diagrams/*, index edits, and mixed second-member diffs MUST stay docs_only=false
+  for f in kbdel kbrn mflip mflipdoc add_exec_doc unexec_doc mod_exec_doc diag tap_ins_member tap_new_array mustpass6 doc_then_del doc_then_exec doc_then_tap; do
     drive "$f" "$d"
     check_eq "O-DOCS-ONLY PR non-plain-doc '$f': oracle_only" "$O_OO" "true"
     check_eq "O-DOCS-ONLY PR non-plain-doc '$f': docs_only" "$O_DO" "false"
@@ -1654,21 +1672,96 @@ PYX
     fail "G4 row4 the oracle-index-check manifest step could not be extracted from ci.yml ($(head -c 120 "$SANDBOX/oic.err"))"
   fi
   # Guard 4 row 4b (#13850): oracle-index-check uses depth-1 checkout (after #12262 SANDBOX_DIFF_NAMES fix),
-  # gates checkout on oracle_only && docs_only != 'true', and carries no redundant Fetch origin/main step.
+  # gates checkout on oracle_only && docs_only != 'true', carries no redundant Fetch origin/main step,
+  # pins manifest step env/if/continue-on-error, job continue-on-error, and oracle-selection outputs/fallback.
   _oic_depth="$(python3 - "$CI_YML" 2>/dev/null <<'PYX' || echo "parse-failed"
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
-job = (doc.get("jobs") or {}).get("oracle-index-check") or {}
+jobs = doc.get("jobs") or {}
+job = jobs.get("oracle-index-check") or {}
 steps = job.get("steps") or []
 co = [s for s in steps if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/checkout@")]
 fetch_steps = [s for s in steps if isinstance(s, dict) and "git fetch" in str(s.get("run", ""))]
-if len(co) == 1:
-    print(len(co), (co[0].get("with") or {}).get("fetch-depth", "unset"), co[0].get("if", "unset"), "first" if steps[0] is co[0] else "late", f"fetch={len(fetch_steps)}")
+msteps = [s for s in steps if isinstance(s, dict) and "ci-oracle-lane-suites" in str(s.get("run", ""))]
+osel = jobs.get("oracle-selection") or {}
+osel_do = str((osel.get("outputs") or {}).get("docs_only", "unset")).strip()
+osel_runs = "\n".join(str(s.get("run", "")) for s in (osel.get("steps") or []) if isinstance(s, dict))
+fb_do = "ok" if ("docs_only=false" in osel_runs) else "missing"
+job_coe = "none" if job.get("continue-on-error") in (None, False) else str(job.get("continue-on-error"))
+if len(co) == 1 and len(msteps) == 1:
+    ms = msteps[0]
+    env = ms.get("env") or {}
+    m_env_ok = (
+        str(env.get("ORACLE_ONLY", "")).strip() == "${{ needs.oracle-selection.outputs.oracle_only }}"
+        and str(env.get("DOCS_ONLY", "")).strip() == "${{ needs.oracle-selection.outputs.docs_only }}"
+        and str(env.get("ORACLE_LEG", "")).strip() == "${{ matrix.leg }}"
+    )
+    m_if = "none" if "if" not in ms else str(ms.get("if"))
+    m_coe = "none" if ms.get("continue-on-error") in (None, False) else str(ms.get("continue-on-error"))
+    print(
+        len(co),
+        (co[0].get("with") or {}).get("fetch-depth", "unset"),
+        co[0].get("if", "unset"),
+        "first" if steps[0] is co[0] else "late",
+        f"fetch={len(fetch_steps)}",
+        f"job_coe={job_coe}",
+        f"m_env={'ok' if m_env_ok else 'bad'}",
+        f"m_if={m_if}",
+        f"m_coe={m_coe}",
+        f"osel_do={'ok' if osel_do == '${{ steps.select.outputs.docs_only }}' else osel_do}",
+        f"fb_do={fb_do}",
+    )
 else:
-    print(len(co), "n/a")
+    print(len(co), len(msteps), "n/a")
 PYX
 )"
-  check_eq "G4 row4b the oracle-index-check leg has exactly one checkout: first step, fetch-depth 1, gated on oracle_only && docs_only != 'true', no git fetch step" "$_oic_depth" "1 1 needs.oracle-selection.outputs.oracle_only == 'true' && needs.oracle-selection.outputs.docs_only != 'true' first fetch=0"
+  check_eq "G4 row4b oracle-index-check checkout/manifest/oracle-selection YAML wiring is complete and fail-closed" "$_oic_depth" "1 1 needs.oracle-selection.outputs.oracle_only == 'true' && needs.oracle-selection.outputs.docs_only != 'true' first fetch=0 job_coe=none m_env=ok m_if=none m_coe=none osel_do=ok fb_do=ok"
+
+  # Guard 3 (#12262/#13850): committed regression pin proving test-all-affected.test.sh::build_sandbox isolates
+  # SANDBOX_DIFF_NAMES from ambient origin/main in a repo lacking origin/main, while preserving SANDBOX_DETECT_OK=0.
+  _d1="$SANDBOX/depth1-guard"
+  assert_fixture_dir "$_d1"
+  mkdir -p "$_d1/repo" "$_d1/sbx/lib"
+  (
+    cd "$_d1/repo" || exit 1
+    git init -q -b detached-check . && printf 'x\n' > README.md && git add README.md && git commit -q -m seed
+  ) || fail "G3 depth-1 fixture repo init failed"
+  check_true "G3 depth-1 fixture has no origin/main ref (precondition)" \
+    "$(! git -C "$_d1/repo" rev-parse --verify origin/main >/dev/null 2>&1; echo $?)"
+  cp "$REPO_ROOT/scripts/test-all.sh" "$_d1/sbx/test-all.sh"
+  for _lib in test-relevance-paths.sh repo-write-boundary.sh affected-glob.sh test-affected-paths.sh; do
+    cp "$REPO_ROOT/scripts/lib/$_lib" "$_d1/sbx/lib/"
+  done
+  # Execute the exact python snippet from scripts/test-all-affected.test.sh::build_sandbox against our sandbox copy.
+  python3 - "$REPO_ROOT/scripts/test-all-affected.test.sh" "$_d1/sbx/test-all.sh" > "$_d1/build.out" 2>&1 <<'PYX'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r"python3 - \"\$out\" <<'PY' \|\| return 1\n(.*?)\nPY\n", src, re.S)
+assert m, "build_sandbox python block not found"
+ns = {"__name__": "__main__"}
+old_argv = sys.argv
+sys.argv = [sys.argv[1], sys.argv[2]]
+try:
+    exec(compile(m.group(1), sys.argv[1], "exec"), ns)
+finally:
+    sys.argv = old_argv
+PYX
+  check_eq "G3 build_sandbox python transform succeeded on live test-all.sh" "$?" "0"
+  ( cd "$_d1/repo" && env -i PATH="$PATH" HOME="$SANDBOX/home" TMPDIR="$SANDBOX/tmp" \
+      GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      SOLEUR_DISABLE_SESSION_STATE=1 TEST_TIMING_LOG="$_d1/timing1.tsv" \
+      SANDBOX_DIFF_NAMES="scripts/lint-dual-lockfile.sh" SANDBOX_RECORD="$_d1/rec1" \
+      bash "$_d1/sbx/test-all.sh" --affected ) > "$_d1/run1.out" 2>&1
+  check_eq "G3 SANDBOX_DIFF_NAMES in no-origin/main repo exits 0" "$?" "0"
+  check_eq "G3 SANDBOX_DIFF_NAMES in no-origin/main repo does NOT degrade to undecidable-diff" \
+    "$(grep -c 'undecidable-diff' "$_d1/run1.out")" "0"
+  ( cd "$_d1/repo" && env -i PATH="$PATH" HOME="$SANDBOX/home" TMPDIR="$SANDBOX/tmp" \
+      GIT_CEILING_DIRECTORIES="$GIT_CEILING_DIRECTORIES" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      SOLEUR_DISABLE_SESSION_STATE=1 TEST_TIMING_LOG="$_d1/timing2.tsv" \
+      SANDBOX_DIFF_NAMES="" SANDBOX_DETECT_OK=0 SANDBOX_RECORD="$_d1/rec2" \
+      bash "$_d1/sbx/test-all.sh" --affected ) > "$_d1/run2.out" 2>&1
+  check_true "G3 explicit SANDBOX_DETECT_OK=0 still degrades to undecidable-diff" \
+    "$(grep -q 'undecidable-diff' "$_d1/run2.out"; echo $?)"
 fi
 
 # Self-registration: this sentinel is a registered suite with its own edge array (Phase 4 wiring).
@@ -1760,6 +1853,9 @@ mutate "O-EXIT the always-exit-0 trap is removed"               "$PRISTINE"  "$(
 mutate "O-DIAGRAMS the diagrams carve-out flag is removed"      "$PRISTINE"  "$(kill_guard O-DIAGRAMS-FLAG)" row_oracle_surface
 mutate "O-DOCS-ONLY the docs_only gate is removed"              "$PRISTINE"  "$(kill_guard O-DOCS-ONLY)"     row_docs_only
 mutate "O-DOCS-ONLY docs_only fires unconditionally on oracle_only" "$PRISTINE" 's|^.*# GUARD:O-DOCS-ONLY$|  docs_only=true # MUTATED|' row_docs_only
+mutate "O-DOCS-ODATA oracle-data plain_docs=0 is removed"       "$PRISTINE"  "$(kill_guard O-DOCS-ODATA)"    row_docs_only
+mutate "O-DOCS-MODE non-plain mode/status plain_docs=0 is removed" "$PRISTINE" 's|\*) plain_docs=0 ;;  # GUARD:O-DOCS-MODE|*) : ;; # MUTATED|' row_docs_only
+mutate "O-DOCS-MODE A:000000:100644 widened to A:*"             "$PRISTINE"  's|A:000000:100644|A:*|'          row_docs_only
 # dead block, not an orphan: `if ! true; then` + a comment swallowing the rest of the line leaves a well-formed
 # never-executing reset, so the emitted skip_legs survives to the final write (line-count and grammar rows both see it).
 _e1='s/^if \[ "$active" != true/if ! true; then : # MUTATED-IF /'
@@ -1779,13 +1875,13 @@ fi
 # ASSERTION FLOOR, reported with printf + exit rather than through the helpers it backstops
 # (ADR-193). DERIVED FROM A MEASURED GREEN RUN, not guessed: re-derive after adding a row —
 #   bash scripts/ci-oracle-lane.test.sh | tail -1
-MIN_ROWS=6656
+MIN_ROWS=6796
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'FAIL: assertion floor: %d rows executed, at least %d required. Rows were removed or a loop stopped early.\n' \
     "$TOTAL" "$MIN_ROWS" >&2
   exit 1
 fi
-MIN_MUTANTS=38
+MIN_MUTANTS=41
 if [ "$MUT_TOTAL" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: mutation floor: %d mutants executed, at least %d required.\n' "$MUT_TOTAL" "$MIN_MUTANTS" >&2
   exit 1

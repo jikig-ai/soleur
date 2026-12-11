@@ -479,7 +479,19 @@ if mode == "orasel":
     if "needs" in job: tags.append("OSEL-NEEDS")
     if job.get("permissions") != {"contents": "read"}: tags.append("OSEL-PERM")
     outs = job.get("outputs") or {}
-    if set(outs) != {"oracle_only", "active", "skip_legs", "head_sha", "base_sha", "docs_only"}: tags.append("OSEL-OUTPUTS")
+    want_outs = {
+        "oracle_only": "${{ steps.select.outputs.oracle_only }}",
+        "active": "${{ steps.select.outputs.active }}",
+        "skip_legs": "${{ steps.select.outputs.skip_legs }}",
+        "head_sha": "${{ steps.select.outputs.head_sha }}",
+        "base_sha": "${{ steps.select.outputs.base_sha }}",
+        "docs_only": "${{ steps.select.outputs.docs_only }}",
+    }
+    if set(outs) != set(want_outs) or any(str(outs.get(k, "")).strip() != v for k, v in want_outs.items()):
+        tags.append("OSEL-OUTPUTS")
+    oic_job = jobs.get("oracle-index-check") or {}
+    if oic_job.get("continue-on-error") not in (None, False):
+        tags.append("OIC-JOBCOE")
     steps = job.get("steps") or []
     runlines = [str(s.get("run", "")).strip() for s in steps if isinstance(s, dict)]
     # the driver step is a `run: |` block that sources the BASE-image classifier via `git show` (a PR must

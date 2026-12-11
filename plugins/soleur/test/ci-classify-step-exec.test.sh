@@ -111,6 +111,13 @@ emit false
 EOF
 }
 
+# FROZEN copy of the PRE-#13850 (#10416) raw-row e2e classifier: admits `pull_request` on plain 100644 raw rows
+# and unconditionally returns `true` for `merge_group`. Proves non-vacuously that the merge_group branch in ci.yml
+# passes `merge_group` (not `pull_request`) to the base-sourced classifier (TD-1).
+frozen_pr_only_raw_classifier() {
+  sed 's/pull_request|merge_group) ;;/pull_request) ;;\n  merge_group) emit true ;;/' "$REPO_ROOT/scripts/ci-e2e-classify.sh"
+}
+
 # run_case <job> <step-prefix> <classifier-relpath> <mode> <expect-verdict> [warn-needle...]
 #   mode = md      : markdown-only PR diff, base ref carries the classifier
 #          code    : app-code PR diff, base ref carries the classifier
@@ -265,6 +272,15 @@ for _arm in e2e shard; do
   if [ "$_fv" = false ]; then pass "frozen $_arm classifier reads a name-status markdown row as false (control)"
   else fail "frozen $_arm classifier control: want false got '$_fv'"; fi
 done
+_fz_mg="$WORK_ROOT/frozen-pr-only-raw.sh"
+frozen_pr_only_raw_classifier > "$_fz_mg"
+_raw_sample="$(printf ':100644 100644 1111111 2222222 M\tknowledge-base/a.md\n')"
+if [ "$(printf '%s\n' "$_raw_sample" | bash "$_fz_mg" pull_request 2>&1)" = false ] \
+  && [ "$(printf '%s\n' "$_raw_sample" | bash "$_fz_mg" merge_group 2>&1)" = true ]; then
+  pass "frozen pre-#13850 raw-row classifier emits false on pull_request and true on merge_group (control)"
+else
+  fail "frozen pre-#13850 raw-row classifier control failed"
+fi
 
 for spec in \
   "e2e|Classify e2e applicability|scripts/ci-e2e-classify.sh" \
@@ -311,7 +327,7 @@ run_e2e_mg_case() { # <mode> <expect: true|false> <expect_fallback: 0|1> [warn-n
   "${g[@]}" init -q -b main
   mkdir -p "$work/scripts" "$work/knowledge-base"
   if [ "$mode" = "mg_transition" ]; then
-    frozen_classifier e2e > "$work/scripts/ci-e2e-classify.sh"
+    frozen_pr_only_raw_classifier > "$work/scripts/ci-e2e-classify.sh"
   else
     cp "$REPO_ROOT/scripts/ci-e2e-classify.sh" "$work/scripts/ci-e2e-classify.sh"
   fi
@@ -350,6 +366,9 @@ run_e2e_mg_case() { # <mode> <expect: true|false> <expect_fallback: 0|1> [warn-n
       printf 'z\n' > "$work/knowledge-base/exec.md"
       "${g[@]}" add -A; "${g[@]}" update-index --chmod=+x knowledge-base/exec.md
       "${g[@]}" commit -q -m exec1 ;;
+    mg_gitlink)
+      "${g[@]}" update-index --add --cacheinfo "160000,$base_sha,knowledge-base/sub.md"
+      "${g[@]}" commit -q -m gitlink1 ;;
     mg_big)
       mkdir -p "$work/aa" "$work/knowledge-base/big"
       printf 'y\n' > "$work/aa/x.ts"
@@ -369,14 +388,21 @@ run_e2e_mg_case() { # <mode> <expect: true|false> <expect_fallback: 0|1> [warn-n
   esac
   head_sha="$("${g[@]}" rev-parse HEAD)"
 
-  if [ "$mode" = "mg_weak" ] || [ "$mode" = "push_tampered" ]; then
+  if [ "$mode" = "mg_weak" ]; then
+    # Commit tampered classifier in head_sha too so BOTH working-tree exec and `git show MERGE_GROUP_HEAD_SHA:...` fail (TD-3).
+    printf '#!/usr/bin/env bash\nprintf "false\\n"\n' > "$work/scripts/ci-e2e-classify.sh"
+    "${g[@]}" add scripts/ci-e2e-classify.sh
+    "${g[@]}" commit -q -m tamper
+    head_sha="$("${g[@]}" rev-parse HEAD)"
+  elif [ "$mode" = "push_tampered" ]; then
     printf '#!/usr/bin/env bash\nprintf "false\\n"\n' > "$work/scripts/ci-e2e-classify.sh"
   fi
   if [ "$mode" = "mg_tag_sha" ]; then
     "${g[@]}" tag -a -m "annotated base" vbase "$base_sha"
     base_sha="$("${g[@]}" rev-parse vbase)"
   fi
-  [ "$mode" = "mg_bad_sha" ] && base_sha="not-a-40-hex-sha"
+  # Pass resolvable 7-hex short SHA (passes `git cat-file -t` without 40-hex regex) to prove the regex non-vacuously (TD-3).
+  [ "$mode" = "mg_bad_sha" ] && base_sha="${base_sha:0:7}"
   [ "$mode" = "mg_missing_sha" ] && head_sha=""
   [ "$mode" = "mg_head_mismatch" ] && head_sha="$base_sha"
   [ "$mode" = "push_tampered" ] && ev_name="push"
@@ -536,6 +562,12 @@ SHIM
   else
     fail "e2e/ownership merge_group failed: rc=$rc got='$got' ($(tr '\n' ' ' < "$warn" | cut -c1-240))"
   fi
+  # Verify container-local /tmp scratch dir was used and zero files leaked into host-mounted $RUNNER_TEMP (SE-G2-05).
+  if [ -z "$(ls -A "$root/tmp")" ]; then
+    pass "e2e/ownership RUNNER_TEMP stayed empty (zero host bind-mount leaks)"
+  else
+    fail "e2e/ownership leaked files into RUNNER_TEMP: $(ls -A "$root/tmp")"
+  fi
   rm -rf "$root"
 }
 
@@ -547,6 +579,7 @@ run_e2e_mg_case mg_mixed         true  0
 run_e2e_mg_case mg_delete        true  0
 run_e2e_mg_case mg_symlink       true  0
 run_e2e_mg_case mg_execbit       true  0
+run_e2e_mg_case mg_gitlink       true  0
 run_e2e_mg_case mg_weak          true  0
 run_e2e_mg_case mg_transition    true  0
 run_e2e_mg_case mg_big           true  0
@@ -559,8 +592,8 @@ run_e2e_mg_case push_tampered    true  0
 run_e2e_dubious_ownership_case
 
 total=$((PASS + FAIL))
-if [ "$total" -lt 105 ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, want >=105\n' "$total" >&2
+if [ "$total" -lt 109 ]; then
+  printf '[FATAL] assertion floor: only %s assertions ran, want >=109\n' "$total" >&2
   exit 1
 fi
 echo

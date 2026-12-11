@@ -2379,7 +2379,8 @@ jobs:
   # affected-index derive batteries and the oracle-review sentinel) across K=5 matrix legs, each leg
   # running its ci-oracle-lane-legs.tsv-assigned members serially and propagating exit codes. On a
   # merge_group it is the check that blocks a malformed oracle edit from reaching main under the reduced battery.
-  # Off the lane it prints not-oracle-only and exits 0 inside a minute.
+  # Off the lane it prints not-oracle-only and exits 0 inside a minute; on plain-docs diffs (docs_only=true, #13850)
+  # it skips checkout and exits 0 after ORACLE_LEG validation with `oracle-index-check: docs-only`.
   #
   # `always() && !cancelled()` is a CPO sign-off condition (O1): the oracle-selection job is var-gated, so a plain
   # `pull_request || merge_group` `if:` here would be needs-skip-propagated while CI_ORACLE_LANE is unset and would
@@ -2823,7 +2824,7 @@ jobs:
             GIT_ERR=""
             trap '[ -z "${_e2e_tmp:-}" ] || rm -rf "$_e2e_tmp"' EXIT
             _safe_ok=0
-            if _e2e_tmp="$(mktemp -d /tmp/e2e-classify.XXXXXX 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/e2e-classify.XXXXXX" 2>/dev/null)"; then
+            if _e2e_tmp="$(mktemp -d /tmp/e2e-classify.XXXXXX 2>/dev/null || { [ -n "${TMPDIR:-}" ] && [ "$TMPDIR" != "/tmp" ] && mktemp -d "$TMPDIR/e2e-classify.XXXXXX" 2>/dev/null; })"; then
               GIT_ERR="$_e2e_tmp/git.err"
               SAFE_GITCONFIG="$_e2e_tmp/safe.gitconfig"
               : > "$GIT_ERR"
@@ -2848,7 +2849,7 @@ jobs:
                   _git_err="$(head -c 300 "$GIT_ERR" 2>/dev/null | tr '\r\n' '  ' || true)"
                 fi
                 _base_res=no
-                if [ -n "${GITHUB_BASE_REF:-}" ] && git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1; then _base_res=yes; fi
+                if [ "$_safe_ok" -eq 1 ] && [ -n "${GITHUB_BASE_REF:-}" ] && git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1; then _base_res=yes; fi
                 _shallow="$(git rev-parse --is-shallow-repository 2>&1 | head -1 || true)"
                 _short_head="$(git rev-parse --short HEAD 2>&1 | head -1 || true)"
                 echo "::warning::e2e classification fell back to enum-failed; git stderr: [${_git_err}] safe_ok=${_safe_ok} shallow=${_shallow} base_ref_resolves=${_base_res} head=${_short_head} uid=$(id -u)"
@@ -2856,17 +2857,32 @@ jobs:
                 APPLICABLE=true
               fi
             else
-              # merge_group (#13850): validate 40-hex commit SHAs, HEAD == MERGE_GROUP_HEAD_SHA, and ancestry
-              # (handles 1-PR and N-PR queue batches without assuming HEAD^1 == base_sha), then judge two-dot
-              # batch diff with the BASE commit's classifier.
-              if [ "$_safe_ok" -eq 1 ] \
-                && [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
-                && [[ "${MERGE_GROUP_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
-                && [ "$(git cat-file -t "$MERGE_GROUP_BASE_SHA" 2>>"$GIT_ERR")" = "commit" ] \
-                && [ "$(git cat-file -t "$MERGE_GROUP_HEAD_SHA" 2>>"$GIT_ERR")" = "commit" ] \
-                && _head_sha="$(git rev-parse HEAD 2>>"$GIT_ERR")" \
-                && [ "$_head_sha" = "$MERGE_GROUP_HEAD_SHA" ] \
-                && git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" 2>>"$GIT_ERR" \
+              # merge_group (#13850): evaluate commit-graph guards once under _safe_ok=1 (40-hex commit SHAs,
+              # HEAD == MERGE_GROUP_HEAD_SHA, ancestry for 1-PR and N-PR batches), then judge two-dot batch diff
+              # with the BASE commit's classifier.
+              _mg_base_ok=no
+              _mg_head_ok=no
+              _head_match=no
+              _is_anc=no
+              if [ "$_safe_ok" -eq 1 ]; then
+                if [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                  && [ "$(git cat-file -t "$MERGE_GROUP_BASE_SHA" 2>>"$GIT_ERR" || true)" = "commit" ]; then
+                  _mg_base_ok=yes
+                fi
+                if [[ "${MERGE_GROUP_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                  && [ "$(git cat-file -t "$MERGE_GROUP_HEAD_SHA" 2>>"$GIT_ERR" || true)" = "commit" ]; then
+                  _mg_head_ok=yes
+                fi
+                _cur_head="$(git rev-parse HEAD 2>>"$GIT_ERR" || true)"
+                if [ -n "$_cur_head" ] && [ "$_cur_head" = "${MERGE_GROUP_HEAD_SHA:-}" ]; then
+                  _head_match=yes
+                fi
+                if [ "$_mg_base_ok" = yes ] && [ "$_mg_head_ok" = yes ] \
+                  && git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" 2>>"$GIT_ERR"; then
+                  _is_anc=yes
+                fi
+              fi
+              if [ "$_is_anc" = yes ] && [ "$_head_match" = yes ] \
                 && CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "${MERGE_GROUP_BASE_SHA}..${MERGE_GROUP_HEAD_SHA}" -- 2>>"$GIT_ERR")" \
                 && git show "${MERGE_GROUP_BASE_SHA}:scripts/ci-e2e-classify.sh" > "$_e2e_tmp/ci-e2e-classify.sh" 2>>"$GIT_ERR" \
                 && [ -s "$_e2e_tmp/ci-e2e-classify.sh" ]; then
@@ -2876,15 +2892,6 @@ jobs:
                 if [ -n "$GIT_ERR" ] && [ -r "$GIT_ERR" ]; then
                   _git_err="$(head -c 300 "$GIT_ERR" 2>/dev/null | tr '\r\n' '  ' || true)"
                 fi
-                _mg_base_ok=no
-                if [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git cat-file -t "$MERGE_GROUP_BASE_SHA" 2>/dev/null || true)" = "commit" ]; then _mg_base_ok=yes; fi
-                _mg_head_ok=no
-                if [[ "${MERGE_GROUP_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git cat-file -t "$MERGE_GROUP_HEAD_SHA" 2>/dev/null || true)" = "commit" ]; then _mg_head_ok=yes; fi
-                _head_match=no
-                _cur_head="$(git rev-parse HEAD 2>/dev/null || true)"
-                if [ -n "$_cur_head" ] && [ "$_cur_head" = "${MERGE_GROUP_HEAD_SHA:-}" ]; then _head_match=yes; fi
-                _is_anc=no
-                if [ "$_mg_base_ok" = yes ] && [ "$_mg_head_ok" = yes ] && git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" 2>/dev/null; then _is_anc=yes; fi
                 _shallow="$(git rev-parse --is-shallow-repository 2>&1 | head -1 || true)"
                 echo "::warning::e2e classification fell back to enum-failed; git stderr: [${_git_err}] safe_ok=${_safe_ok} mg_base_ok=${_mg_base_ok} mg_head_ok=${_mg_head_ok} head_match=${_head_match} is_ancestor=${_is_anc} shallow=${_shallow} uid=$(id -u)"
                 APPLICABLE=true
