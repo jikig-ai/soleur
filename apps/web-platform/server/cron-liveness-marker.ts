@@ -350,3 +350,32 @@ export function emitWatchdogDispatch(m: WatchdogDispatchMarker): void {
     // fail-open.
   }
 }
+
+// ---------------------------------------------------------------------------
+// Marker 9 — SOLEUR_CRON_OPEN_PR_SKIP
+// ---------------------------------------------------------------------------
+// The single-in-flight-PR dedup gate (#13981) posts a GREEN heartbeat and
+// skips minting a write token or spawning Claude when a trusted open PR
+// matching this cron's branch prefix already targets `main`. Per ADR-126
+// Decision #4, every GREEN-with-no-artifact exit must emit an enumerable
+// WARN-level marker. Fields carry only cron name, YYYY-MM-DD date anchor,
+// count, and lowest matching PR number — zero PII, free text, or credentials.
+
+export interface CronOpenPrSkipMarker {
+  cron: string;
+  /** Date anchor (`YYYY-MM-DD`) of the skipped run (`runStartedAt.slice(0, 10)`). */
+  date: string;
+  /** Number of trusted open PRs matching this cron's branch prefix on `main`. */
+  open_pr_count: number;
+  /** Lowest (oldest) matching open PR number. */
+  oldest_pr: number;
+}
+
+/** Emit one `SOLEUR_CRON_OPEN_PR_SKIP` WARN marker. NEVER throws. */
+export function emitCronOpenPrSkip(m: CronOpenPrSkipMarker): void {
+  try {
+    log.warn({ SOLEUR_CRON_OPEN_PR_SKIP: true, ...m }, "cron open pr skip");
+  } catch {
+    // fail-open: a marker-emit failure must never propagate into the cron.
+  }
+}
