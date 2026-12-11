@@ -163,6 +163,16 @@ function pidsWhere(pred: (argv: string[]) => boolean): number[] {
   return out;
 }
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test((() => { try { return readFileSync(`/proc/${pid}/status`, "latin1"); } catch { return "State:\tZ"; } })());
+/** True once `pid` has exited (or is a zombie) within `ms`. The chain SIGKILLs its process group when it marks itself dead, and
+ *  the kernel finishes that kill asynchronously, so a check made the instant the state flips can still see the process. */
+async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
+  const end = now() + ms;
+  while (alive(pid)) {
+    if (now() >= end) return false;
+    await sleep(50);
+  }
+  return true;
+}
 
 // ── TLS stub upstream ───────────────────────────────────────────────────────────────────────────────────────
 function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2SecureServer> {
@@ -810,7 +820,7 @@ ROWS["hook-killed-latch"] = async () => {
       await sleep(100);
       st = egressChainStatus(c.conversationId);
     }
-    const injectorGone = !alive(c.injectorPid);
+    const injectorGone = await goneWithin(c.injectorPid);
     const inject1 = await rawConnect(c.forwarder.port, `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: Basic ${Buffer.from(`${c.workspaceId}:${c.forwarder.token}`).toString("base64")}\r\n\r\n`);
     const inject2 = await curl(c, "https://github.com/o/r.git/info/refs?service=git-upload-pack");
     const other = await curl(c, `https://${OTHER_HOST}/`);
@@ -849,7 +859,8 @@ ROWS["hook-hung-watchdog"] = async () => {
       st = egressChainStatus(c.conversationId);
     }
     const deadAfterMs = now() - t0;
-    const observed = { status: r.status, clientMs: r.ms, credentialedUpstream: S.upstream.filter((u) => credentialed(c, u)).length, state: st?.state ?? null, stage: st?.stage ?? null, deadAfterMs, hookGone: !alive(c.hookPid), injectorGone: !alive(c.injectorPid) };
+    const [hookGone, injectorGone] = await Promise.all([goneWithin(c.hookPid), goneWithin(c.injectorPid)]);
+    const observed = { status: r.status, clientMs: r.ms, credentialedUpstream: S.upstream.filter((u) => credentialed(c, u)).length, state: st?.state ?? null, stage: st?.stage ?? null, deadAfterMs, hookGone, injectorGone };
     const ok = r.status !== 200 && observed.credentialedUpstream === 0 && st?.state === "ended" && st.stage === "probe-timeout" && observed.hookGone && observed.injectorGone;
     return { verdict: verdict(ok), expected: { status: "not 200", credentialedUpstream: 0, state: "ended", stage: "probe-timeout", hookGone: true, injectorGone: true }, observed };
   } finally {
@@ -872,7 +883,8 @@ ROWS["dispose-web-off"] = async () => {
     await sleep(500);
     const r = await rawConnect(c.forwarder.port, `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: Basic ${Buffer.from(`${c.workspaceId}:${c.forwarder.token}`).toString("base64")}\r\n\r\n`);
     const st = egressChainStatus(c.conversationId);
-    const observed = { state: st?.state ?? null, cause: st?.cause ?? null, connectStatus: r.status, hookGone: !alive(c.hookPid), injectorGone: !alive(c.injectorPid), chainDirExists: existsSync(c.dir), credentialedUpstream: S.upstream.filter((u) => credentialed(c, u)).length };
+    const [hookGone, injectorGone] = await Promise.all([goneWithin(c.hookPid), goneWithin(c.injectorPid)]);
+    const observed = { state: st?.state ?? null, cause: st?.cause ?? null, connectStatus: r.status, hookGone, injectorGone, chainDirExists: existsSync(c.dir), credentialedUpstream: S.upstream.filter((u) => credentialed(c, u)).length };
     const ok = st?.state === "ended" && st.cause === "web-off" && r.status === 503 && observed.hookGone && observed.injectorGone && !observed.chainDirExists && observed.credentialedUpstream === 0;
     return { verdict: verdict(ok), expected: { state: "ended", cause: "web-off", connectStatus: 503, hookGone: true, injectorGone: true, chainDirExists: false }, observed };
   } finally {
