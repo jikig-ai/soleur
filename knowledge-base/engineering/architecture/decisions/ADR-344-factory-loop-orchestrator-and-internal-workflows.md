@@ -57,17 +57,51 @@ The logical architecture is explicitly separated into **five distinct layers** �
 2. **Scoped, versioned project context on every stage dispatch:** Every short-lived stage execution MUST receive a **scoped, versioned project context projection (`projectContextRef`)** derived from the Persistent AI CTO's canonical project knowledge & memory **in addition to** the task-specific `artifactManifest`. Fresh execution sessions clear conversational noise while preserving engineering continuity — preventing short-lived sessions from reintroducing the exact context loss the Persistent AI CTO exists to eliminate.
 3. **Provider factories hold zero engineering authority:** `OrchestratorFactory`, `AgentHarnessFactory`, and `RuntimeFactory` are pure swap/isolation seams; all engineering strategy, architectural constraints, and prioritization originate solely from the Persistent AI CTO (bounded by Founder approvals).
 
-### 1. Outer Loop State Machine & Internal Workflows Contract
+### 1. Durable Execution State Machine & Internal Workflows Contract
 
-Extract deterministic workflow routing out of LLM prose into the **Factory Loop Orchestrator** executing **internal-only** declarative **Workflow definitions** (`plugins/soleur/workflows/*.yaml` referencing modular `stages/*.md` shared with CLI `SKILL.md` wrappers) via the **Stage executor**:
+Extract deterministic workflow routing out of LLM prose into the **Factory Loop Orchestrator** executing **internal-only** declarative **Workflow definitions** (`plugins/soleur/workflows/*.yaml` referencing modular `stages/*.md` shared with CLI `SKILL.md` wrappers) via the **Stage executor**.
+
+**Separation of stage vs. lifecycle status:** `RunState` explicitly separates **what** the workflow is doing (`stage: Stage`) from its **recoverable execution lifecycle status** (`status: RunStatus`), so asynchronous waits, crash recovery, retries, cancellations, and escalations are modeled as first-class durable states:
 
 ```ts
 type Stage = "brainstorm" | "plan" | "implement" | "ci_gate" | "review" | "compound" | "ship";
+
+type RunStatus =
+  | "queued"            // admitted; waiting for initial dispatch or concurrency slot
+  | "running"           // stage actively executing inside Stage executor
+  | "waiting_approval"  // suspended on ADR-309 authenticated web-app approval card
+  | "waiting_ci"        // suspended awaiting external CI suite webhook for headSha
+  | "paused_andon"      // suspended at ship gate while repoState.mainHealth === "red"
+  | "completed"         // terminal: shipped and verified live
+  | "escalated"         // terminal: breaker tripped; Knowledge-only diff + action-required
+  | "cancelled"         // terminal: explicitly cancelled by Founder or AI CTO
+  | "failed";           // terminal: unrecoverable infrastructure/invariant error
 
 type ProjectContextRef = {
   kbSha: string;                  // exact canonical KB commit SHA curated by Persistent AI CTO
   sliceIds: string[];             // stage-scoped arch, history, roadmap, constraints & ops slices
   constraintsDigest: string;      // hash of active ADRs / non-negotiable engineering constraints
+};
+
+type WaitState = {
+  kind: "approval" | "ci" | "andon_release";
+  correlationId: string;          // approvalId, checkSuiteId/headSha, or repoId
+  sinceIso: string;
+  expiresAtIso: string;           // deterministic wait-timeout deadline
+};
+
+type TerminalReason = {
+  kind:
+    | "completed"
+    | "retry_cap"
+    | "budget_cap"
+    | "ttl_exceeded"
+    | "approval_rejected"
+    | "infra_error"
+    | "user_cancelled"
+    | "andon_escalation";
+  summary: string;
+  knowledgeDiffSha?: string;      // set when escalated with a Knowledge-only diff
 };
 
 type WorkflowStageSpec = {
@@ -84,25 +118,58 @@ type RunState = {
   runId: string;
   tenantId: string;
   repoId: string;
-  stage: Stage;
-  headSha: string;                // pins reviewPassedSha & approvedSha
-  reviewPassedSha: string | null;
+  stateVersion: number;           // monotonic optimistic-concurrency guard against stale replays
+  idempotencyKey: string;         // deduplicates retried dispatches for (runId, stage, attempt)
+  stage: Stage;                   // WHAT the workflow is doing (or where it paused/terminated)
+  status: RunStatus;              // EXECUTION STATUS of the durable run
+  headSha: string | null;         // current PR branch head SHA (null prior to first push)
+  reviewPassedSha: string | null; // must equal headSha before compound/ship; cleared on new push
+  approvedSha: string | null;     // must equal headSha for SHA-pinned release approval; cleared on new push
+  approvalId: string | null;      // active or last ADR-309 approval card correlation ID
   projectContextRef: ProjectContextRef; // REQUIRED: versioned engineering context preserved across resets
+  waitingFor: WaitState | null;   // non-null iff status in waiting_approval | waiting_ci | paused_andon
+  terminalReason: TerminalReason | null; // non-null iff status in completed | escalated | cancelled | failed
   counters: { implRetries: number; replanCount: number; ciRetries: number };
   spentCents: number;             // synced to real-time credit/cap ledger
+  timestamps: { createdAtIso: string; updatedAtIso: string; deadlineAtIso: string };
   artifactManifest: { planPath?: string; findingsPath?: string; failureClass?: string };
 };
 ```
 
+**Durable state transitions & recovery rules:**
+
+| Current `(stage, status)` | Event / Condition | Next `(stage, status)` | Required Invariant / Side Effect |
+|---|---|---|---|
+| `(brainstorm, queued)` | Spend cap ok & dispatched | `(brainstorm, running)` | Increment `stateVersion`; inject `projectContextRef` |
+| `(plan, running)` | Plan artifact ready; scope approval required | `(plan, waiting_approval)` | Set `approvalId` + `waitingFor(approval)`; suspend via `waitForEvent` |
+| `(plan, waiting_approval)` | Approved in auth web session | `(implement, running)` | Clear `waitingFor`; record decision; reset execution context |
+| `(plan, waiting_approval)` | Rejected or wait timeout expired | `(plan, escalated)` or `(plan, cancelled)` | Set `terminalReason(approval_rejected \| ttl_exceeded)`; notify AI CTO |
+| `(implement, running)` | Branch pushed (`newHeadSha`) | `(ci_gate, waiting_ci)` | Update `headSha = newHeadSha`; **invalidate `reviewPassedSha = null` and `approvedSha = null`**; set `waitingFor(ci)` |
+| `(ci_gate, waiting_ci)` | `INFRA_FAIL` (flake / rate limit) | `(ci_gate, waiting_ci)` or `(ci_gate, escalated)` | `$0` LLM deterministic backoff; escalate on `expiresAtIso` timeout |
+| `(ci_gate, waiting_ci)` | `CODE_FAIL` (`ciRetries < 2`) | `(implement, running)` | Increment `ciRetries`; attach `failureClass` to `artifactManifest` |
+| `(ci_gate, waiting_ci)` | `GREEN` for `headSha` | `(review, running)` | Clear `waitingFor`; dispatch RO Review with `projectContextRef` + `headSha` |
+| `(review, running)` | `PASS(headSha)` | `(compound, running)` | Pin `reviewPassedSha = headSha` |
+| `(review, running)` | `CODE_FIX` (`implRetries < 2`) | `(implement, running)` | Increment `implRetries`; attach `findingsPath` |
+| `(review, running)` | `DESIGN_FLAW` (`replanCount < 1`) | `(plan, running)` | Increment `replanCount`; route to Persistent AI CTO for plan revision |
+| `(compound, running)` | KB learnings committed; high-risk release | `(ship, waiting_approval)` | Pin `approvalId` to `headSha`; set `waitingFor(approval)` |
+| `(ship, waiting_approval)` | Approved for `headSha` | `(ship, running)` | Verify `approvedSha === headSha === reviewPassedSha` |
+| `(ship, running)` | `repoState.mainHealth === "red"` | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; suspend until `main.green` event |
+| `(ship, paused_andon)` | `main.green` event received | `(ship, running)` | Re-verify / rebase; if `headSha` changes, invalidate SHAs and re-enter `ci_gate` |
+| `(ship, running)` | Merged & Tenant GHA deploy green | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; notify AI CTO → Founder |
+| `(any, active)` | Retry cap, `spentCents >= maxCents`, or `now >= deadlineAtIso` | `(current, escalated)` | Commit Knowledge-only diff (`knowledgeDiffSha`), open `action-required`, notify AI CTO |
+| `(any, non-terminal)` | Founder / AI CTO cancel | `(current, cancelled)` | Abort active stage handle; set `terminalReason(user_cancelled)` |
+| `(any, non-terminal)` | Unrecoverable runtime/storage fault | `(current, failed)` | Emit Sentry + WORM audit event; set `terminalReason(infra_error)` |
+
 **Core invariants:**
 
-1. **Reset execution context, never engineering context:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Execution context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`), while **every** stage receives both a fresh scoped, versioned `projectContextRef` (from the Persistent AI CTO's canonical KB) and the compact task-specific `artifactManifest` (never raw prior transcripts).
-2. **One unified RW runner + one stripped-down RO Review harness:** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, no shell/writes, fixed budget, changed-lines severity verdict — aligned with `ADR-339`).
-3. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
-4. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL breaker exits cleanly to `ESCALATED`: opens `action-required` and commits a **Knowledge-only diff** (findings/learnings, never broken code).
-5. **SHA-pinned approvals & Risk-Gated Landing:** Every `Review PASS` and founder approval card (`ADR-309`, authenticated web session only) binds to `headSha`; any new push invalidates prior approval. Maps 1:1 to Amélie's **4 founder approval cards**; all loop mechanics stay invisible to non-technical founders.
-6. **Loop 5 — Automated `Main Guard` Andon Cord:** Serialize `ship:${repoId}` (`limit: 1` for Partners 1–5; Merge Queue `ALLGREEN` on multi-PR repos) behind `repoState.mainHealth === "green"`. On red `main`, automatically pause queued `ship` transitions (leaving non-ship `Plan/Implement/Review` runs active) and dispatch **1 priority `main_repair` run** reusing the exact same CI Classifier + Fixer Workflow (hotfix or auto-revert + `enqueue(jump: true)`, escalating `ci/main-broken` if still red after 1 attempt).
-7. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
+1. **Orthogonal `stage` vs. `status` & monotonic recovery:** Every state transition MUST advance `stateVersion` atomically and verify `waitingFor` / `terminalReason` invariants (`waitingFor !== null` iff `status` is a waiting/paused state; `terminalReason !== null` iff `status` is terminal). Duplicate or out-of-order callbacks carrying a stale `stateVersion` or mismatched `headSha` MUST be ignored idempotently.
+2. **Reset execution context, never engineering context:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Execution context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`), while **every** stage receives both a fresh scoped, versioned `projectContextRef` (from the Persistent AI CTO's canonical KB) and the compact task-specific `artifactManifest` (never raw prior transcripts).
+3. **One unified RW runner + one stripped-down RO Review harness:** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, no shell/writes, fixed budget, changed-lines severity verdict — aligned with `ADR-339`).
+4. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
+5. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL (`deadlineAtIso`) breaker transitions cleanly to `status: "escalated"`: opens `action-required`, notifies the Persistent AI CTO, and commits a **Knowledge-only diff** (`knowledgeDiffSha`, never broken code).
+6. **Strict SHA-pinning for `reviewPassedSha` and `approvedSha`:** Every `Review PASS` sets `reviewPassedSha = headSha` and every release approval card (`ADR-309`, authenticated web session only) sets `approvedSha = headSha`. **Any push or rebase that changes `headSha` MUST immediately clear both `reviewPassedSha` and `approvedSha` to `null`**, preventing stale approvals or reviews from ever merging unreviewed code.
+7. **Loop 5 — Automated `Main Guard` Andon Cord:** Serialize `ship:${repoId}` (`limit: 1` for Partners 1–5; Merge Queue `ALLGREEN` on multi-PR repos) behind `repoState.mainHealth === "green"`. On red `main`, queued `ship` runs transition to `status: "paused_andon"` (leaving non-ship `Plan/Implement/Review` runs active) while **1 priority `main_repair` run** reuses the exact same CI Classifier + Fixer Workflow (hotfix or auto-revert + `enqueue(jump: true)`, escalating `ci/main-broken` if still red after 1 attempt).
+8. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, `projectContextRef`, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
 
 ### 2. Swappable-Provider Factory Principle (`OrchestratorFactory`, `RuntimeFactory`, `AgentHarnessFactory`)
 
