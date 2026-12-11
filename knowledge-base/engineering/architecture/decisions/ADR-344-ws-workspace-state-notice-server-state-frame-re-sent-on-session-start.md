@@ -52,6 +52,16 @@ pins the call sites and their order.
   in the usual case. The client's identical-state check makes repeats free.
 - A user whose worktree is already on the web host's disk learns of an outage only at session end (V8 dissent), and
   markers are host-local: a session routed to another web host shows that host's state.
-- An old client during a rolling deploy drops the unknown frame at the zod boundary.
-- Surfaces without a chat socket (KB browser, scheduled runs, support chat) show no card; they still get the agent
-  directive and the pre-push check. Tracked in #13993; the multi-host marker erasure residual in #13992.
+- An old client during a rolling deploy drops the unknown frame at the zod boundary, and `ws-client.ts` reports it to
+  Sentry as `ws-unknown-event`. With the store enabled every session start sends the frame (`null` included), so an
+  old browser bundle reports one `ws-unknown-event` per session start until the tab is refreshed. Not paged.
+- Surfaces without a chat socket (KB browser, scheduled runs, support chat) show no card; the pre-push check still
+  applies to every save. The support chat also gets no agent directive: `cc-dispatcher.ts` appends it only when the
+  persona runs the repo lifecycle (`runRepoLifecycle`), and support does not. Tracked in #13993; the multi-host marker
+  erasure residual in #13992.
+- Markers live inside a worktree generation, and each web deploy mounts a fresh generation. A redeploy discards
+  unmarked trees and every `overlay-pending` card. A generation holding any `backup-pending` marker is retained on
+  disk, unreachable by the app (no card, no directive), and paged as `generation_retained_backup_pending`. Deleting a
+  retained generation destroys the only copy of those changes and is `Operator-reserved:`. A follow-up
+  (#TBD-D1-FOLLOWUP) adds a merge-pipeline workflow that backs up the marked trees of a retained generation (CTO
+  ruling D1, amending V5).

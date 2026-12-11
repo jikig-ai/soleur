@@ -2632,8 +2632,11 @@ Sessions keep working on the web host's local copy; nothing is refused.
 - **When it clears.** The card goes away at the first session start after a save succeeds. A card after a rescue
   clears one session later; the tester learns how to get the set-aside work back from the 3a message (R2), by asking
   Soleur in chat.
-- **Not covered.** Today, the KB browser, scheduled runs and the support chat show no card; data safety and the agent
-  notice still apply there (#13993). Marker erasure covers only the host that runs it (#13992).
+- **Not covered.** Today, the KB browser, scheduled runs and the support chat show no card (#13993). The pre-push
+  check still applies to every save. The support chat also gets no agent notice: `cc-dispatcher.ts` appends it only
+  when the persona runs the repo lifecycle (`runRepoLifecycle`), and support does not. Marker erasure covers only the
+  host that runs it (#13992). A redeploy changes what users see: see
+  [Hold web redeploys](#hold-web-redeploys-while-storage-is-down-13891).
 
 ### Outage flow: page to tester message (#13891)
 
@@ -2642,30 +2645,70 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
 1. **The page.** Sentry alert `git-data-unavailable` (rule `sentry_alert.git_data_unavailable`, ops
    `git-data-unavailable` and `git-data-store-tip-rescued`, tags `reason`, `phase`, `user_id_hash`) emails the
    operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`. If the host-side
-   `stage:luks_reopen` fatal also fired, work the table above in parallel.
+   `stage:luks_reopen` fatal also fired, work the table above in parallel. The page's message is static; `reason` and
+   `phase` are tags, so each op has ONE Sentry issue for the whole outage: read the reasons from the tag values, not
+   from separate issues.
+
+   `reason=other` lumps a pre-push check failure, a replication queue shed and a refused replication together. Read
+   the companion line in Better Stack to tell them apart:
+
+   ```bash
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'pre-push store check failed'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'queue_shed'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'replication refused'
+   ```
+
 2. **Who is exposed.** List the hashed users on the issue, then hash each tester's user id and match:
    `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --tag-values <issue-id> user_id_hash`, then, from
    `apps/web-platform`, `doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag <tester-user-uuid>`.
    No SSH and no database read of tester data.
 3. **Message them.** Variant 1 of the tester template within about 30 minutes, to the matched testers only. Variant 2
    at each promised "Next update by".
-4. **Whose work was set aside.** Repeat step 2 on the `git-data-store-tip-rescued` issue, if one exists. Those testers
-   get pick-list R2 in variant 3a.
-5. **All-clear.** After storage has answered for about 15 minutes (the `soleur-git-data-host-prd` heartbeat is up and,
-   after a reboot, a `luks_reopen_ok` row exists) and at least one session has ended with no new event on the
-   `git-data-unavailable` issue (`scripts/sentry-issue.sh <issue-id>`, read `lastSeen`), send 3a (history checked) or
-   3b (not checked).
+4. **Whose work was set aside (the set-aside lookup).** Repeat step 2 on the `git-data-store-tip-rescued` issue, if
+   one exists. Those testers get pick-list R2 in variant 3a; a tester the lookup ran for and did not list gets R1.
+5. **All-clear.** After storage has answered for about 15 minutes and at least one session has ended with no new event
+   on the `git-data-unavailable` issue (`scripts/sentry-issue.sh <issue-id>`, read `lastSeen`), send 3a (set-aside
+   lookup ran) or 3b (it could not run). "Storage has answered" means both reads below pass:
+
+   ```bash
+   # The soleur-git-data-host-prd heartbeat reads up (read scope only):
+   doppler run --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
+     env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+     'BS_TOKEN="$BETTERSTACK_API_TOKEN_READONLY" exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-git-data-host-prd'
+   # After a reboot only: a luks_reopen_ok row exists since the outage started:
+   doppler run -p soleur -c prd -- bash scripts/sentry-issue.sh --host-events soleur-git-data --stage luks_reopen_ok \
+     --start <outage start, e.g. 2026-12-11T09:00:00> --end <now>
+   ```
+
+   The first is the [Liveness heartbeat](#liveness-heartbeat-9438) `--status` read; the second is the success-row read
+   under the boot-reopen table above.
 
 ### Hold web redeploys while storage is down (#13891)
 
-A web redeploy while the store is down risks the only copy of a session's unsaved changes. Worktrees and markers live
-on the persistent worktree mount (`infra/ci-deploy.sh` requires `WORKTREE_HOST_ROOT=/mnt/data/worktrees`), so they
-should survive, but that was not proven for every deploy path; the hold is the stricter choice.
+A web redeploy does not keep worktrees or markers. Each deploy mounts a fresh worktree generation: `infra/ci-deploy.sh`
+creates a new `prod-<ts>` directory under `WORKTREE_HOST_ROOT=/mnt/data/worktrees`, binds its `worktrees/` onto the
+container's `WORKTREE_ROOT` (`/var/lib/soleur/worktrees`), and reaps the previous generation after the swap. The
+markers live inside the generation (`<WORKTREE_ROOT>/.soleur-markers/`). So a redeploy:
+
+- **discards** every unmarked tree and every `overlay-pending` card. The user's next session starts from a fresh clone
+  with no card;
+- **retains on disk** a generation that holds any `backup-pending` marker (or whose marker probe errors), and pages
+  `generation_retained_backup_pending` (warning; error once 3 or more generations are retained). The marked trees are
+  the only copy of those users' unsaved changes, and the app cannot reach them: the new container mounts only the new
+  generation, so the user sees no card and the agent gets no notice for them.
+
+- `Operator-reserved:` deleting a retained generation. It destroys the only copy of the unsaved changes in it. A
+  follow-up (#TBD-D1-FOLLOWUP) adds a merge-pipeline workflow that backs up the marked trees of a retained generation;
+  until it lands, leave retained generations in place.
+
+The hold keeps the changes reachable by the app until storage is back and they have been saved:
 
 1. At the first page: `gh workflow disable web-platform-release.yml`.
 2. Re-enable only after 15 minutes of healthy storage plus one quiet session end (outage flow step 5):
    `gh workflow enable web-platform-release.yml`.
-3. A redeploy that cannot wait (a security fix) is the operator's call; note it on the incident.
+3. A redeploy that cannot wait (a security fix) is the operator's call. Its cost is the list above: every unmarked
+   tree and every stale-project card goes, and every marked tree becomes unreachable from the app until the follow-up
+   backup runs. Note it on the incident, with the `generation_retained_backup_pending` event if one fired.
 
 ## Breach-triage trigger
 
