@@ -4221,8 +4221,8 @@ export const realSdkQueryFactory: QueryFactory = async (
     // #11637 PR-3b2 (F95; CTO fork 9; review B1, B2): a live chain's session gets the fixed-body askpass and its own CA bundle
     // (system roots + the session CA; the chain root is out of the sandbox's sight) beside it: `.git` when it is a real
     // directory, else the workspace root. The bundle has a random name, is kept per session, and is removed at an orderly
-    // teardown (`releaseBrokerSessionCa`); a bundle a crash or restart left behind is swept by the workspace's next
-    // `prepareBrokerSessionFiles` (review D-N1). Both carry no secret: the askpass prints GIT_INSTALLATION_TOKEN, the stand-in.
+    // teardown (`releaseBrokerSessionCa`); a bundle a forced exit (SIGKILL, OOM) left behind is swept, once older than 2 h, by
+    // the workspace's next `prepareBrokerSessionFiles` (review D-N1, fr2 DI2-1). Both carry no secret: the askpass prints GIT_INSTALLATION_TOKEN, the stand-in.
     // `prepareBrokerSessionFiles` writes through the no-follow writer and reports a failure itself (op `broker-session-files`).
     let brokerCaBundlePath: string | undefined;
     if (brokerChain && webEgress && mode.sandboxWrite !== "none") {

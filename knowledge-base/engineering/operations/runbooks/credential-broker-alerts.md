@@ -79,7 +79,7 @@ That covers no-approval, pending, cap, denied-recently, a consume rejection such
 | (a) | `internal` / `body-shape`, `pending-no-id`, `create-outcome`, `exception`, `stand-in`, `none`, `unknown` | A defect in the broker core or the carrier: a body in the wrong shape, a pending row with no id, a create outcome no create produces, an exception inside the core, or a credential stand-in the byte scan cannot vouch for. | Not an operator fault. Open an issue with the subreason, `request_id`, `source` and `class`. Many events from one release mean a regression: turn the flag off for the affected workspaces with `soleur:flag-set-role`. |
 | (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
 | (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
-| (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, search Better Stack for `op:channel-dep-timeout` for the session: it names the request type that missed its deadline (the first per type per chain; later ones are counted in `dep_timeouts` on the chain's end line). `fell-back` (answered from the env mirror) is not paged. |
+| (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, search Better Stack for `op:channel-dep-timeout` for the session: it is logged when the dispatcher took longer than the hook's own deadline for that request (`deadline_ms` 3000 for list and consume, 5000 for flag, web access and create; the first per type per chain, later ones counted in `dep_timeouts` on the chain's end line). The hook can refuse earlier, when the shared 4.5 s revocation budget runs out first. That refusal leaves no line; then read host_metrics for the window. `fell-back` (answered from the env mirror) is not paged. |
 
 RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
 
@@ -134,8 +134,10 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 **Meaning.** A chain that was live stopped. It fires only from the watchdog or an exit handler that finds the chain still
 live (F3): a disposal (web access off, flag off, session end, the token's expiry) never fires it. The chain is then
 disposed. Its process group is killed, its token revoked and its directory removed. The session loses broker GitHub
-access: the agent gets a one-time notice, and while the session's forwarder still runs, a 503 with the chain-dead text on
-its next GitHub request (after `forwarder-exit` there is no forwarder to answer, so the request fails to connect). A new
+access: the agent gets a one-time notice, and while the session's forwarder still runs, its next GitHub request gets a
+fixed 503. `git` and `gh` report that as a proxy error or HTTP 503 and do not show the reply body; the notice is what
+explains the cause to the agent (after `forwarder-exit` there is no forwarder to answer, so the request fails to
+connect). A new
 conversation gets a new chain.
 
 | Stage | What stopped | Read first |
@@ -160,7 +162,7 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   GitHub egress, platform tools unaffected). `b1-refused`: expected while the B-1 seam refuses every chain, which it
   does until PR-3c. `mint-failed`: the scoped installation token could not be minted (GitHub App). `spawn-failed`: the
   chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line (warn level, so it reaches Better
-  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set); a `spawn-failed` refusal raised before any spawn carries the pre-spawn step in `extra.step` instead. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its read failed) and `flag-unreadable` (the flag read failed or fell back while the `FLAG_CREDENTIAL_BROKER` mirror reads 1) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also reported once per process per subreason per debounce window, with no workspace or conversation id: `feature:egress-chain op:flag-unreadable` (tag `subreason`, `extra.flagsmith_configured`) at error level while the mirror reads 1, and at warning level for a failed read while the mirror reads 0 (CTO fix-round R2). `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back. The rule for
+  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set); a `spawn-failed` refusal raised before any spawn carries the pre-spawn step in `extra.step` instead. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its read failed) and `flag-unreadable` (the flag read failed or fell back while the `FLAG_CREDENTIAL_BROKER` mirror reads 1) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also reported, with no workspace or conversation id, as `feature:egress-chain op:flag-unreadable` (tags `mirror` and `subreason`; `extra.flagsmith_configured`), once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1, a warning for a failed read while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2). Only `mirror:1` is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back. The rule for
   `mint-failed` and `spawn-failed` lands with PR-3c (#13946).
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
   `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
@@ -200,8 +202,26 @@ gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 
 | Stage | Meaning | Action |
 |---|---|---|
-| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner | Re-run the job. If it repeats, the runner image changed: read the setup step's log. |
+| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner, or the pinned inputs (`iron-proxy-cosign.env`, the digest pin) are missing or malformed | Read the setup step's log first. If a pinned input changed in the release commit, do not re-run: review that change as you would a `verify` failure. Otherwise re-run the job; if it repeats, the runner image changed. |
 | `login` | GHCR refused the workflow token | Check that the release job still has its `packages` permission and that the `jikig-ai/iron-proxy` package still grants this repository read access. |
 | `pull` | The pinned digest is not at the GHCR mirror | Run `iron-proxy-image-mirror.yml` (its `verify` mode first) and compare its digest with the pin in `apps/web-platform/infra/iron-proxy-image.provenance.md`. |
 | `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Open a security issue with the run link. |
 | `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Treat it as a supply-chain event: open a security issue with the run link. |
+
+## The broker flag is unreadable while the mirror reads 1 (`flag-unreadable`)
+
+**Layer:** Sentry, `feature:egress-chain op:flag-unreadable` with tag `mirror:1`, at error level. It is reported at most
+once per 5 minutes per process per subreason, and `extra.flagsmith_configured` says whether the process has a
+Flagsmith client.
+The per-session `chain-refused` lines at stage `flag-unreadable` are info only.
+
+**User effect.** New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push, pull request and read
+tools keep working, and running sessions are unaffected (CPO fix-round-2 P6).
+
+**Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
+window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore
+the client configuration and redeploy. Setting the mirror `FLAG_CREDENTIAL_BROKER` to 0 is not an outage fix while
+any production workspace has the flag on: it hands every session today's unscoped token (CTO R1).
+
+**If the window passes 30 minutes,** the incident owner posts the user-effect sentence above on the support channel
+in force.

@@ -73,7 +73,7 @@ import {
   brokerSpawnInput,
   readBrokerFlagForDispatch,
   resolveBrokerPosture,
-  sessionScopeOrRefuse,
+  __sessionScopeOrRefuseForTests as sessionScopeOrRefuse,
   startBrokerChain,
 } from "@/server/credential-broker/b1-seam";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
@@ -277,13 +277,29 @@ describe("the scope check after the seam (CTO R8)", () => {
     expect(h.notices).toEqual([[CONV, "scope-empty", { repoNotConnected: true }]]);
   });
 
-  it("a scope: returned as is, nothing recorded, and no admission (it is a plain scope, not a spawnable admission)", async () => {
-    const scope = sessionScopeOrRefuse(session());
-    expect(scope).toEqual({ repositories: ["acme/widgets"], tokenRepositoryNames: ["widgets"], permissions: BROKER_TOKEN_PERMISSIONS });
+  it("a scope: returned with the narrowed installation id, nothing recorded, and no admission (it is not a spawnable admission)", async () => {
+    const r = sessionScopeOrRefuse(session());
+    expect(r).toEqual({
+      scope: { repositories: ["acme/widgets"], tokenRepositoryNames: ["widgets"], permissions: BROKER_TOKEN_PERMISSIONS },
+      installationId: 4242,
+    });
     expect(h.refusals).toEqual([]);
-    const out = await startBrokerChain({ ...session(), scope } as never, { spawnForwarder: vi.fn(), armForwarder: vi.fn(), channelDepsFactory: vi.fn() } as never);
+    if ("kind" in r) throw new Error("expected a scope");
+    const out = await startBrokerChain({ ...session(), scope: r.scope } as never, { spawnForwarder: vi.fn(), armForwarder: vi.fn(), channelDepsFactory: vi.fn() } as never);
     expect(out).toMatchObject({ kind: "refused", stage: "spawn-failed" });
     expect(h.spawns).toBe(0);
+  });
+
+  // Review fr2 TS2-1 / AR2-1 (CTO fr2 R6): the scope check can dispose a live chain as `superseded` (it records a refusal), so
+  // it is not exported; the test seam is `__sessionScopeOrRefuseForTests`, and no other server file names it.
+  it("no file under server/ other than b1-seam.ts names sessionScopeOrRefuse", () => {
+    const named = trackedProductionSources()
+      .filter((s) => s.file.startsWith("server/") && s.text.includes("sessionScopeOrRefuse"))
+      .map((s) => s.file);
+    expect(named).toEqual([SEAM]);
+    const seam = readFileSync(join(APP, SEAM), "utf8");
+    expect(seam).not.toMatch(/export (async )?function sessionScopeOrRefuse\b/);
+    expect(seam).toContain("export const __sessionScopeOrRefuseForTests = sessionScopeOrRefuse;");
   });
 
   it("no other stage passes the marker", () => {
@@ -314,7 +330,8 @@ describe("the cold-dispatch flag read (TD-N2)", () => {
   });
 });
 
-// CTO R2: an unreadable flag read reports once per subreason per process per debounce window, with no workspace or conversation
+// CTO R2 (amended by CTO fr2 R2): an unreadable flag read reports once per process per mirror value per subreason per debounce
+// window (tags `mirror` and `subreason`), with no workspace or conversation
 // id: error level while the mirror is 1 (every repo session loses GitHub), a warn for a failed read at mirror 0 (a swallowed
 // exception), nothing for a fell-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured).
 describe("the unreadable-flag report (CTO R2)", () => {
@@ -330,11 +347,11 @@ describe("the unreadable-flag report (CTO R2)", () => {
     expect(ctx).toMatchObject({
       feature: "egress-chain",
       op: "flag-unreadable",
-      extra: { subreason: "fell-back", flagsmith_configured: false },
-      fingerprint: ["egress-chain-flag-unreadable", "fell-back"],
+      fingerprint: ["egress-chain-flag-unreadable", "mirror-1", "fell-back"],
     });
-    expect(Object.keys((ctx as { extra: object }).extra).sort()).toEqual(["flagsmith_configured", "subreason"]);
-    expect(cls).toBe("egress-chain-flag-unreadable:fell-back");
+    expect((ctx as { extra: object }).extra).toEqual({ flagsmith_configured: false });
+    expect((ctx as { tags: object }).tags).toEqual({ mirror: "1", subreason: "fell-back" });
+    expect(cls).toBe("egress-chain-flag-unreadable:mirror-1:fell-back");
     expect(typeof key).toBe("string");
     for (const id of [CONV, WS, USER]) expect(JSON.stringify(h.errorReports[0])).not.toContain(id);
   });
@@ -343,7 +360,8 @@ describe("the unreadable-flag report (CTO R2)", () => {
     h.mirror = true;
     h.configured = true;
     unreadable("read-failed");
-    expect(h.errorReports[0]![1]).toMatchObject({ extra: { subreason: "read-failed", flagsmith_configured: true } });
+    expect((h.errorReports[0]![1] as { extra: object }).extra).toEqual({ flagsmith_configured: true });
+    expect((h.errorReports[0]![1] as { tags: object }).tags).toEqual({ mirror: "1", subreason: "read-failed" });
   });
 
   it("100 unreadable dispatches: one report", () => {
@@ -358,14 +376,43 @@ describe("the unreadable-flag report (CTO R2)", () => {
     unreadable("read-failed");
     unreadable("fell-back");
     unreadable("read-failed");
-    expect(h.errorReports.map((r) => (r[1] as { extra: { subreason: string } }).extra.subreason)).toEqual(["read-failed", "fell-back"]);
+    expect(h.errorReports.map((r) => (r[1] as { tags: { subreason: string } }).tags.subreason)).toEqual(["read-failed", "fell-back"]);
   });
 
   it("mirror 0, read-failed: one warn report and the posture stays off", () => {
     expect(unreadable("read-failed")).toEqual({ kind: "off" });
     expect(h.errorReports).toEqual([]);
     expect(h.warnReports).toHaveLength(1);
-    expect(h.warnReports[0]![1]).toMatchObject({ feature: "egress-chain", op: "flag-unreadable", extra: { subreason: "read-failed", flagsmith_configured: false } });
+    expect(h.warnReports[0]![1]).toMatchObject({
+      feature: "egress-chain",
+      op: "flag-unreadable",
+      tags: { mirror: "0", subreason: "read-failed" },
+      extra: { flagsmith_configured: false },
+      fingerprint: ["egress-chain-flag-unreadable", "mirror-0", "read-failed"],
+    });
+    expect(h.warnReports[0]![3]).toBe("egress-chain-flag-unreadable:mirror-0:read-failed");
+  });
+
+  // Review fr2 OB2-4 (CTO fr2 R2): the mirror value is part of the fingerprint, the debounce class and the tags, so a mirror-0
+  // warning neither joins nor holds back the mirror-1 outage report, and an alert can filter on the `mirror` tag.
+  it("mirror 0 read-failed, then mirror 1 read-failed in the same window: two reports, the second at error level, with different fingerprints", () => {
+    unreadable("read-failed");
+    h.mirror = true;
+    unreadable("read-failed");
+    expect(h.warnReports).toHaveLength(1);
+    expect(h.errorReports).toHaveLength(1);
+    const warnFp = (h.warnReports[0]![1] as { fingerprint: string[] }).fingerprint;
+    const errorFp = (h.errorReports[0]![1] as { fingerprint: string[] }).fingerprint;
+    expect(warnFp).not.toEqual(errorFp);
+    expect(errorFp).toEqual(["egress-chain-flag-unreadable", "mirror-1", "read-failed"]);
+  });
+
+  it("the tags are exactly { mirror, subreason } and carry no id", () => {
+    h.mirror = true;
+    unreadable("read-failed");
+    const tags = (h.errorReports[0]![1] as { tags: Record<string, string> }).tags;
+    expect(tags).toEqual({ mirror: "1", subreason: "read-failed" });
+    for (const id of [CONV, WS, USER]) expect(JSON.stringify(tags)).not.toContain(id);
   });
 
   it("mirror 0, fell-back: no report", () => {

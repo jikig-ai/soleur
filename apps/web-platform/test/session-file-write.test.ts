@@ -27,8 +27,11 @@ import {
   BROKER_CA_ORPHAN_AGE_MS,
   brokerCaBundle,
   prepareBrokerSessionFiles,
+  BROKER_CA_SWEEP_MAX_ENTRIES,
+  BROKER_CA_SWEEP_MAX_MATCHES,
   releaseBrokerSessionCa,
   __resetBrokerSessionFilesForTests,
+  __sweepOrphanCaBundlesForTests,
 } from "@/server/broker-session-files";
 
 const VICTIM_BODY = "victim file: must never be truncated or rewritten\n";
@@ -286,6 +289,50 @@ describe("the crash-leftover CA bundle sweep (review D-N1)", () => {
     for (const o of others) expect(existsSync(o), o).toBe(true);
   });
 
+  // Review fr2 PF2-1 / SE2-1 (CTO fr2 R4): the sweep is bounded. Every entry read counts toward the entry cap; a name that
+  // matches, is not held and reaches lstat counts toward the match cap.
+  const hex = (i: number) => i.toString(16).padStart(32, "0");
+  test("the caps are 512 entries and 16 matches", () => {
+    expect(BROKER_CA_SWEEP_MAX_ENTRIES).toBe(512);
+    expect(BROKER_CA_SWEEP_MAX_MATCHES).toBe(16);
+  });
+
+  test("1,000 young matching names: 16 handled, at most 512 entries read, none removed", () => {
+    const git = join(ws, ".git");
+    for (let i = 0; i < 1000; i++) plant(git, `.soleur-session-ca-${hex(i)}.pem`, "new");
+    const r = __sweepOrphanCaBundlesForTests(git, Date.now());
+    expect(r.handled).toBe(16);
+    expect(r.scanned).toBeLessThanOrEqual(512);
+    expect(readdirSync(git).filter((n) => n.startsWith(".soleur-session-ca-"))).toHaveLength(1000);
+  });
+
+  test("2,000 names that do not match: exactly 512 entries read, none handled", () => {
+    const git = join(ws, ".git");
+    for (let i = 0; i < 2000; i++) writeFileSync(join(git, `planted-${i}`), "");
+    expect(__sweepOrphanCaBundlesForTests(git, Date.now())).toEqual({ scanned: 512, handled: 0 });
+  });
+
+  test("an old orphan among 20 entries is removed", () => {
+    const git = join(ws, ".git");
+    for (let i = 0; i < 19; i++) writeFileSync(join(git, `other-${i}`), "");
+    const orphan = plant(git, caName("7"));
+    const r = __sweepOrphanCaBundlesForTests(git, Date.now());
+    expect(existsSync(orphan)).toBe(false);
+    expect(r).toEqual({ scanned: 20, handled: 1 });
+  });
+
+  // Review fr2 DI2-2: a `.git` swapped for a link can steer the sweep into a directory it reaches under another path. The held
+  // check is by basename (128 random bits), so a held bundle older than 2 h is kept whatever path the sweep reaches it by.
+  test("a held bundle older than 2 h, reached through a symlinked alias of its directory, is NOT removed", () => {
+    const a = prepare(CONV_A);
+    if (!a) throw new Error("setup");
+    utimesSync(a.caBundlePath, OLD, OLD);
+    const alias = join(root, "alias");
+    symlinkSync(join(ws, ".git"), alias);
+    const r = __sweepOrphanCaBundlesForTests(alias, Date.now());
+    expect(existsSync(a.caBundlePath)).toBe(true);
+    expect(r.handled).toBe(0);
+  });
 });
 
 // Review Q-N12: the record is on globalThis (the custom-server bundle and a Next route bundle are two module instances, #12585).

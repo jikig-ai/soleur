@@ -12,9 +12,9 @@
  * Residual (security S-N1): `.git` is checked once, and every later path still goes through it. An agent that swaps `.git` for
  * a symlink after the `lstat` makes the open, the rename, the old-bundle sweep and a later teardown unlink follow it as a
  * directory, into any directory the dispatcher's uid can write. There the dispatcher can create the tmp file and its final
- * file; the rename can replace an existing `.soleur-askpass.sh` (with the same bytes and mode: the only file of that name is
- * another workspace's askpass); the sweep and the unlink can remove a CA bundle (a random name only the dispatcher creates).
- * No existing file is ever opened, truncated or written through. Node has no `openat`, so the window is not closed further.
+ * file; the rename can replace an existing `.soleur-askpass.sh` with the fixed askpass body and mode (normally another
+ * workspace's askpass); the sweep and the unlink can remove a file named like a CA bundle that is older than 2 h. No existing
+ * file is ever opened, truncated or written through. Node has no `openat`, so the window is not closed further.
  */
 import { closeSync, constants, fchmodSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";

@@ -50,7 +50,14 @@ import * as Sentry from "@sentry/nextjs";
 
 import { GITHUB_INJECT_HOSTS } from "./credential-broker/inject-hosts";
 import { vendAgentText } from "./credential-broker/vend-agent-text";
-import { VEND_BODY_CAP_BYTES } from "./credential-broker/vend-limits";
+import {
+  VEND_BODY_CAP_BYTES,
+  VEND_CONSUME_DEADLINE_MS,
+  VEND_CREATE_HOOK_DEADLINE_MS,
+  VEND_FLAG_READ_DEADLINE_MS,
+  VEND_LIST_DEADLINE_MS,
+  VEND_WEB_READ_DEADLINE_MS,
+} from "./credential-broker/vend-limits";
 import {
   CHAIN_FILES,
   CHANNEL_DEP_DEADLINE_MS,
@@ -173,9 +180,12 @@ type RefusedAuditFields = Extract<HookMessage, { type: "audit.refused" }>["field
  * stops waiting at that deadline and answers `error.res` (no code), so no reply reaches the hook after its own
  * `CHANNEL_REQUEST_TIMEOUT_MS`; a call that settles later is ignored.
  *
- * Logging (CTO fix-round R6): a deadline pass is logged here, the first per request type per chain as a warn
- * `channel-dep-timeout` line, the rest counted onto the chain's end line (`dep_timeouts`). A dep that rejects is NOT logged
- * here: each dep reports its own failures (PR-3c).
+ * Logging (CTO fix-round R6, amended by CTO fr2 R1): a call that passes the hook's own deadline for its request type
+ * (`HOOK_SIDE_DEADLINE_MS`: 3 s for list and consume, 5 s for flag, web access and create) is logged here, the first per
+ * request type per chain as a warn `channel-dep-timeout` line carrying that deadline, the rest counted onto the chain's end
+ * line (`dep_timeouts`). The hook has given up by then, so the line marks the request the agent saw refused. The 25 s
+ * backstop above adds no second line. A refusal the hook makes earlier, when the shared revocation budget runs out first,
+ * leaves no line. A dep that rejects is NOT logged here: each dep reports its own failures (PR-3c).
  */
 export interface EgressChainChannelDeps {
   readFlag(): Promise<Reply<"readFlag.res">["flag"]>;
@@ -913,7 +923,20 @@ function send(rt: ChainRuntime, msg: DispatcherMessage): boolean {
 /** The hook's requests: the messages that carry an id the reply echoes (`HOOK_REQUEST_TYPES`; `probe.ok` answers the dispatcher instead). */
 type HookRequest = Extract<HookMessage, { type: HookRequestType }>;
 
-/** `withinDepDeadline`'s rejection, told apart from a dep's own rejection (CTO fix-round R6). */
+/**
+ * The hook core's own deadline per request type (CTO fr2 R1; vend-limits.ts, enforced in intercept.ts and vend-decision.ts):
+ * a dep call still pending past it has already been given up on by the hook, so it is logged as `channel-dep-timeout`.
+ * Typed over `HookRequestType`, so a new request type must name its deadline here.
+ */
+export const HOOK_SIDE_DEADLINE_MS: Readonly<Record<HookRequestType, number>> = {
+  readFlag: VEND_FLAG_READ_DEADLINE_MS,
+  readWebAccess: VEND_WEB_READ_DEADLINE_MS,
+  listLive: VEND_LIST_DEADLINE_MS,
+  consume: VEND_CONSUME_DEADLINE_MS,
+  createVend: VEND_CREATE_HOOK_DEADLINE_MS,
+};
+
+/** `withinDepDeadline`'s rejection: it carries no `code`, so the backstop's reply is `error.res` with none (A4). */
 class DepDeadlineError extends Error {
   constructor() {
     super("egress chain dep deadline");
@@ -939,18 +962,18 @@ function withinDepDeadline<T>(rt: ChainRuntime, p: Promise<T>): Promise<T> {
 }
 
 /**
- * A dep call passed its deadline (CTO fix-round R6). The agent can trigger the requests on every git or gh connection, so the
- * first per request type per chain is a warn line and the rest are counted for the end line (`dep_timeouts`). No Sentry event:
- * the hook's fault path already reports a channel failure.
+ * A dep call passed the hook's deadline for its request type (CTO fix-round R6, fr2 R1). The agent can trigger the requests on
+ * every git or gh connection, so the first per request type per chain is a warn line and the rest are counted for the end line
+ * (`dep_timeouts`). No Sentry event: the hook's fault path already reports a channel failure.
  */
-function noteDepTimeout(rec: ChainRecord, rt: ChainRuntime, request: HookRequestType): void {
+function noteDepTimeout(rec: ChainRecord, rt: ChainRuntime, request: HookRequestType, deadlineMs: number): void {
   if (rt.depTimeoutLogged.has(request)) {
     rt.depTimeouts.set(request, (rt.depTimeouts.get(request) ?? 0) + 1);
     return;
   }
   rt.depTimeoutLogged.add(request);
   log.warn(
-    { feature: "egress-chain", op: "channel-dep-timeout", session: rec.conversationId, generation: rec.generation, request, deadline_ms: CHANNEL_DEP_DEADLINE_MS },
+    { feature: "egress-chain", op: "channel-dep-timeout", session: rec.conversationId, generation: rec.generation, request, deadline_ms: deadlineMs },
     "egress chain channel dep timed out",
   );
 }
@@ -958,6 +981,11 @@ function noteDepTimeout(rec: ChainRecord, rt: ChainRuntime, request: HookRequest
 async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promise<void> {
   const id = m.id;
   let reply: DispatcherMessage;
+  // CTO fr2 R1: the hook gives up at its own per-type deadline, well before the 25 s backstop; log the pass there.
+  const hookDeadline = HOOK_SIDE_DEADLINE_MS[m.type];
+  const slowTimer = rt.io.setTimeout(() => {
+    if (rec.rt === rt) noteDepTimeout(rec, rt, m.type, hookDeadline);
+  }, hookDeadline);
   try {
     switch (m.type) {
       case "readFlag":
@@ -982,9 +1010,10 @@ async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promi
       }
     }
   } catch (err) {
-    if (err instanceof DepDeadlineError && rec.rt === rt) noteDepTimeout(rec, rt, m.type);
     const code = (err as { code?: unknown } | null)?.code;
     reply = { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id, ...(typeof code === "string" && ERROR_CODE.test(code) ? { code } : {}) };
+  } finally {
+    rt.io.clearTimeout(slowTimer);
   }
   if (rec.rt !== rt) return; // disposed while the dispatcher-side call ran
   // A reply the schema refuses (a dep returned a shape outside the closed set) is answered as an error, never sent raw.

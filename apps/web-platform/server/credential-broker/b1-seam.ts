@@ -27,10 +27,18 @@
  * `step` it failed at (`PRE_SPAWN_STEPS`, never error text). A scope-empty refusal passes the dispatcher's "repository not
  * connected" read to the tombstone's notice marker only, never to the report (CTO R8).
  *
- * The one family it reports (CTO R2): an unreadable flag read (`reportBrokerFlagUnreadable`), debounced per subreason per
- * process, with no workspace or conversation id. Error level while the mirror is 1 (every repo-lifecycle session is refused
- * its GitHub credential); a warn for a failed read at mirror 0 (a swallowed exception); nothing for a fell-back read at
- * mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured, the normal deploy without it).
+ * The one family it reports (CTO R2, fr2 R2): an unreadable flag read (`reportBrokerFlagUnreadable`), with no workspace or
+ * conversation id, once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1
+ * (every repo-lifecycle session is refused its GitHub credential), a warning for a failed read while it reads 0 (a swallowed
+ * exception), nothing for a fallen-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured,
+ * the normal deploy without it). Tags `mirror` and `subreason`; `extra.flagsmith_configured`.
+ *
+ * Exports beyond those above (review fr2 AR2-1): `reportBrokerFlagUnreadable` (its one caller is `resolveBrokerPosture`; its
+ * rows drive it through the posture), `readBrokerFlagForDispatch` (the dispatcher's cold-dispatch flag leg; a throw is a failed read),
+ * `brokerSpawnInput` (the pure spawn input `startBrokerChain` passes, exported for its identity pin), `B1_REFUSAL_CONDITIONS`
+ * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM`, and `__sessionScopeOrRefuseForTests`:
+ * a test seam only; it records the scope-empty tombstone and can dispose a live chain as `superseded`; its one production
+ * caller is `resolveBrokerPosture`.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -133,8 +141,11 @@ function refused(
 const FLAG_UNREADABLE_DEBOUNCE_KEY = "broker-posture";
 
 /**
- * CTO R2: an unreadable broker flag read, reported once per subreason per process per `MIRROR_DEBOUNCE_MS`, with no workspace
- * or conversation id. Mirror 1: error level (either subreason). Mirror 0: a warn for `read-failed` only. Never throws.
+ * CTO R2 (amended by CTO fr2 R2): an unreadable broker flag read, reported once per process per mirror value per subreason per
+ * `MIRROR_DEBOUNCE_MS` window, with no workspace or conversation id. Mirror 1: error level (either subreason). Mirror 0: a warn
+ * for `read-failed` only. The mirror value is in the fingerprint, the debounce class and the tags (`mirror`, `subreason`, both
+ * closed sets), so a mirror-0 warning never joins or holds back a mirror-1 outage, and an alert can filter on `mirror:1`.
+ * Never throws.
  */
 export function reportBrokerFlagUnreadable(subreason: "read-failed" | "fell-back", mirror: boolean): void {
   if (!mirror && subreason === "fell-back") return;
@@ -148,13 +159,14 @@ export function reportBrokerFlagUnreadable(subreason: "read-failed" | "fell-back
     const ctx = {
       feature: "egress-chain",
       op: "flag-unreadable",
-      extra: { subreason, flagsmith_configured: flagsmithConfigured },
-      fingerprint: ["egress-chain-flag-unreadable", subreason],
+      tags: { mirror: mirror ? "1" : "0", subreason },
+      extra: { flagsmith_configured: flagsmithConfigured },
+      fingerprint: ["egress-chain-flag-unreadable", mirror ? "mirror-1" : "mirror-0", subreason],
       message: mirror
         ? "credential-broker: the broker flag could not be read with the mirror at 1; repo-lifecycle sessions get no GitHub credential"
         : "credential-broker: the broker flag read failed with the mirror at 0; the session keeps today's credential",
     };
-    const errorClass = `egress-chain-flag-unreadable:${subreason}`;
+    const errorClass = `egress-chain-flag-unreadable:mirror-${mirror ? 1 : 0}:${subreason}`;
     if (mirror) mirrorWithDebounce(null, ctx, FLAG_UNREADABLE_DEBOUNCE_KEY, errorClass);
     else mirrorWarnWithDebounce(null, ctx, FLAG_UNREADABLE_DEBOUNCE_KEY, errorClass);
   } catch {
@@ -208,9 +220,9 @@ export function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPosture
     if (reads.webEntitled !== true) return refused(s.conversationId, "web-off");
     const decision = b1Admit({ workspaceId: s.workspaceId });
     if (!decision.admit) return refused(s.conversationId, "b1-refused", { workspaceId: s.workspaceId, condition: decision.condition });
-    const scope = sessionScopeOrRefuse(s);
-    if ("kind" in scope) return scope;
-    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: s.installationId as number, scope });
+    const r = sessionScopeOrRefuse(s);
+    if ("kind" in r) return r;
+    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: r.installationId, scope: r.scope });
     admissions.add(admission);
     return { kind: "admitted", admission };
   } catch {
@@ -219,17 +231,24 @@ export function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPosture
 }
 
 /**
- * The scope check after the seam admitted: the session's repository scope, or the recorded `scope-empty` refusal. Only this
- * refusal carries the "repository not connected" notice marker (CTO R8). It issues no admission (a scope is not spawnable:
- * `startBrokerChain` accepts only an admission `resolveBrokerPosture` issued).
+ * The scope check after the seam admitted: the session's repository scope with its installation id (narrowed to a number by
+ * the null check, review fr2 TS2-1), or the recorded `scope-empty` refusal. Only this refusal carries the "repository not
+ * connected" notice marker (CTO R8). It issues no admission (a scope is not spawnable: `startBrokerChain` accepts only an
+ * admission `resolveBrokerPosture` issued). Not exported (CTO fr2 R6): recording the refusal can dispose a live chain as
+ * `superseded`, so its one production caller is `resolveBrokerPosture`.
  */
-export function sessionScopeOrRefuse(s: BrokerSessionInput): SessionRepoScope | Extract<BrokerPosture, { kind: "refused" }> {
+function sessionScopeOrRefuse(
+  s: BrokerSessionInput,
+): { scope: SessionRepoScope; installationId: number } | Extract<BrokerPosture, { kind: "refused" }> {
   const scope = sessionRepoScope(s.repoUrl);
   if (s.installationId === null || scope === null) {
     return refused(s.conversationId, "scope-empty", undefined, { repoNotConnected: s.repoNotConnected });
   }
-  return scope;
+  return { scope, installationId: s.installationId };
 }
+
+/** Test seam only (CTO fr2 R6): the scope check, which records the scope-empty tombstone. Never import it from production. */
+export const __sessionScopeOrRefuseForTests = sessionScopeOrRefuse;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The chain

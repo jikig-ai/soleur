@@ -262,7 +262,8 @@ export interface BrokerLiveEnv {
  * The trust keys of the brokerLive row, all set to the CA bundle (review B1, design-architecture P2-1): `SSL_CERT_FILE` for
  * Go (`gh`) and OpenSSL clients, `GIT_SSL_CAINFO` for git (it REPLACES libcurl's roots, hence a bundle, not the CA alone), and
  * `NODE_EXTRA_CA_CERTS` for Node. The CI session rows (test/infra/egress-chain/session-rows.ts) take these values from
- * `buildAgentEnv`, so the measured trust is the production trust.
+ * `buildAgentEnv`. The Claude Code CLI process inherits these keys too, not only its sandboxed tool children (CTO R7): the SDK
+ * session's env is the CLI's env, so the CLI's own model calls trust this bundle (server/broker-session-files.ts).
  */
 export const BROKER_LIVE_TRUST_ENV = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"] as const;
 

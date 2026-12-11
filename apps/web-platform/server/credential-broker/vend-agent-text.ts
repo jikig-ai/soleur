@@ -173,8 +173,10 @@ export function vendCreateRefusalReason(
 /**
  * The live chain's prompt section (#11637 PR-3b2 review CPO P6; moved here from b1-seam.ts by review R-B). The dispatcher
  * appends it ONLY when the session's broker chain is live, as the last GitHub section, after the baseline prompt, the kb-sync
- * held line and the GitHub-read addendum, so its first paragraph overrides every earlier GitHub statement in the prompt (CPO
- * fix-round P2, P3: the no-push rule, the "never run `git push`" held-line text and GH_403's automatic-retry promise). The
+ * held line and the GitHub-read addendum, so its first paragraph overrides the earlier GitHub statements it names (CPO
+ * fix-round P2, P3: the no-push rule, the "never run `git push`" held-line text and GH_403's automatic-retry promise). It
+ * overrides nothing else: `ccPushPromptAddendum` stays authoritative for `github_push_branch` ("the only way to push a
+ * branch" when that tool is listed), which the push bullet below agrees with. The
  * dispatcher reaches it through the B-1 seam's re-export; it is not in cc-dispatcher.ts because the approval runner census
  * reads any quoted tool name there as a registration. Every bullet is a pre-flag-on measurement item on #13946.
  */

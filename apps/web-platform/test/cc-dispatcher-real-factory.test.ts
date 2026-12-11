@@ -511,7 +511,7 @@ vi.mock("@/server/credential-broker/b1-seam", async (importOriginal) => {
     ...actual,
     resolveBrokerPosture: ((...a: Parameters<typeof actual.resolveBrokerPosture>) => {
       if (brokerRow.scopeAfterSeam) {
-        const scope = actual.sessionScopeOrRefuse(a[0]);
+        const scope = actual.__sessionScopeOrRefuseForTests(a[0]);
         return "kind" in scope ? scope : { kind: "admitted", admission: {} };
       }
       return brokerRow.posture ?? actual.resolveBrokerPosture(...a);
@@ -2202,7 +2202,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
 
   // Review S-N2 (security F-2): the askpass directory is chosen by `sessionFileDir` (lstat, never followed) on a REAL workspace:
   // `.git` when it is a real directory, the workspace root without one, and a planted `.git` symlink refuses the write (no
-  // askpass, `askpass-write` reported with the errno name only) while the Query is still built.
+  // askpass, `askpass-write` reported with the workspace id, the errno name and the error class only) while the Query is still built.
   describe("the askpass directory (review S-N2)", () => {
     let root: string;
     let ws: string;
@@ -2233,7 +2233,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(askpassReports()).toEqual([]);
     });
 
-    it("a planted .git symlink: no askpass write, askpass-write reported with the errno name only, the Query still built", async () => {
+    it("a planted .git symlink: no askpass write, askpass-write reported with exactly the workspace id, the errno name and the error class, the Query still built", async () => {
       const outside = join(root, "outside");
       mkdirSync(outside);
       symlinkSync(outside, join(ws, ".git"));
@@ -2243,7 +2243,9 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       const reports = askpassReports();
       expect(reports).toHaveLength(1);
       expect(reports[0]![0]).toBeNull();
-      expect(reports[0]![1]).toMatchObject({ feature: "cc-dispatcher", op: "askpass-write", extra: { code: "ELOOP" } });
+      expect(reports[0]![1]).toMatchObject({ feature: "cc-dispatcher", op: "askpass-write" });
+      // Review fr2 TD F2 (CLO L30): the exact field set, so a free-text field (name, message) or a dropped class goes red.
+      expect(reports[0]![1].extra).toEqual({ workspaceId: "user-1", code: "ELOOP", error_class: "Error" });
       expect(JSON.stringify(reports[0])).not.toContain(root);
       expect(mockQuery).toHaveBeenCalledOnce();
     });
@@ -2765,6 +2767,104 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(prompt()).not.toContain("restores `gh`");
     });
 
+    // Review fr2 AN2-1 / TD F1: the public-repository branch (read tools registered) takes the addendum, whose remedy also
+    // follows the posture the dispatcher passes in. The private rows above reach only the unavailable line.
+    const READ_ADDENDUM_HEAD = "## GitHub access while Agent web access is on";
+    const PUBLIC = () => {
+      mockApprovalFlag.mockResolvedValue(false); // the push tool stays out of these rows
+      mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
+      mockGithubApiGet.mockImplementation(async (...a: unknown[]) => {
+        const [, path, opts] = a as [number, string, { redirect?: string } | undefined];
+        if (opts?.redirect === "manual" && path === "/repos/acme/widgets") return { private: false };
+        return { default_branch: "trunk" };
+      });
+    };
+    it("P1: flag 0 (posture off), web on, public repository with the read tools: the addendum keeps the web-access-off remedy (control)", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PUBLIC();
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), READ_ADDENDUM_HEAD)).toBe(1);
+      expect(prompt()).toContain("which restores `gh` and removes web browsing");
+    });
+    it("P1: flag 1 refused, web on, public repository with the read tools: the addendum has no web-access-off remedy", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PUBLIC();
+      brokerRow.posture = { kind: "refused", stage: "b1-refused", generation: 3 };
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), READ_ADDENDUM_HEAD)).toBe(1);
+      expect(prompt()).not.toContain("restores `gh`");
+    });
+    it("P1: live, public repository with the read tools: the addendum has no web-access-off remedy, and BROKER_LIVE comes after it", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PUBLIC();
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      const p = prompt();
+      expect(count(p, READ_ADDENDUM_HEAD)).toBe(1);
+      expect(p).not.toContain("restores `gh`");
+      expect(count(p, BROKER_LIVE)).toBe(1);
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.indexOf(READ_ADDENDUM_HEAD));
+    });
+
+    // Review fr2 AN2-3: the chain notice hook (PostToolUse and PostToolUseFailure, matcher Bash, one shared instance) rides
+    // every session whose flag read on and that has a generation to key on: refused (the tombstone's), admitted-not-live and
+    // live (the chain start's). Flag 0 (posture off): no hook at all.
+    const noticeHooks = () => {
+      const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ matcher?: string; hooks: unknown[] }> | undefined>;
+      const failure = hooks.PostToolUseFailure;
+      const post = (hooks.PostToolUse ?? []).filter((e) => failure?.some((f) => f.hooks[0] === e.hooks[0]));
+      return { failure, post };
+    };
+    const expectNoticeHook = () => {
+      const { failure, post } = noticeHooks();
+      expect(failure).toHaveLength(1);
+      expect(failure![0]!.matcher).toBe("Bash");
+      expect(failure![0]!.hooks).toHaveLength(1);
+      expect(post).toHaveLength(1);
+      expect(post[0]!.matcher).toBe("Bash");
+    };
+    it("AN2-3: the notice hook is registered for a live chain", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      expectNoticeHook();
+    });
+    it("AN2-3: the notice hook is registered for an admitted session whose chain did not go live", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = { kind: "refused", stage: "spawn-failed", generation: 5 };
+      await realSdkQueryFactory(makeArgs());
+      expectNoticeHook();
+    });
+    it("AN2-3: the notice hook is registered for a refused session", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      brokerRow.posture = { kind: "refused", stage: "b1-refused", generation: 3 };
+      await realSdkQueryFactory(makeArgs());
+      expectNoticeHook();
+    });
+    it("AN2-3: flag 0 (posture off): no notice hook", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      await realSdkQueryFactory(makeArgs());
+      const { failure, post } = noticeHooks();
+      expect(failure).toBeUndefined();
+      expect(post).toEqual([]);
+    });
+
     // CPO fix-round P2, P3: BROKER_LIVE comes after every earlier GitHub statement it overrides: the kb-sync held line's
     // "never run `git push`" (not-registered route) and GH_403's automatic-retry promise.
     it("P2: live with a kb-sync held line (not-registered route): BROKER_LIVE after the held line", async () => {
@@ -2870,7 +2970,11 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(count(p, BROKER_LIVE)).toBe(1);
       expect(p).not.toContain("## GitHub access unavailable in this session");
       expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.indexOf("## Web access enabled for this session"));
-      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.lastIndexOf("github_read_"));
+      // Review fr2 AN2-3: no read tools are registered here, so the read section present is the unavailable line; its anchor
+      // must be found (>= 0) for the ordering to mean anything. The registered-tools order is pinned by the public P1 live row.
+      const readLine = p.indexOf("do not work in this session by design");
+      expect(readLine).toBeGreaterThanOrEqual(0);
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(readLine);
       expect(mockBuildAgentEnv).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ brokerLive: expect.objectContaining({ caBundlePath: brokerRow.files!.caBundlePath }) }));
     });
 

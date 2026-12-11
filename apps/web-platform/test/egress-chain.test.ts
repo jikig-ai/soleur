@@ -31,6 +31,16 @@ vi.mock("@/server/logger", async () => {
   return { default: child, createChildLogger: () => child };
 });
 vi.mock("@/server/observability", () => ({ reportSilentFallback: vi.fn(), warnSilentFallback: vi.fn(), mirrorWithDebounce: vi.fn(), MIRROR_DEBOUNCE_MS: 5 * 60 * 1000 }));
+/** Review fr2 TD F3: a test can make `rmSync` throw for one path (the chain directory); every other call is the real one. */
+const fsFault = vi.hoisted(() => ({ rmSync: null as null | ((path: unknown) => void) }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const rmSync = ((...a: Parameters<typeof actual.rmSync>) => {
+    fsFault.rmSync?.(a[0]);
+    return actual.rmSync(...a);
+  }) as typeof actual.rmSync;
+  return { ...actual, rmSync, default: { ...actual, rmSync } };
+});
 vi.mock("@sentry/nextjs", () => ({ addBreadcrumb: vi.fn(), captureException: vi.fn(), captureMessage: vi.fn() }));
 vi.mock("@/server/github-app", () => {
   class ScopedMintError extends Error {
@@ -47,12 +57,20 @@ vi.mock("@/server/github-app", () => {
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
-import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
+import {
+  VEND_BODY_CAP_BYTES,
+  VEND_CONSUME_DEADLINE_MS,
+  VEND_CREATE_HOOK_DEADLINE_MS,
+  VEND_FLAG_READ_DEADLINE_MS,
+  VEND_LIST_DEADLINE_MS,
+  VEND_WEB_READ_DEADLINE_MS,
+} from "@/server/credential-broker/vend-limits";
 import {
   CHAIN_DEAD_STAGES,
   CHAIN_DEAD_TEXT,
   CHAIN_END_CAUSES,
   disposeEgressChain,
+  HOOK_SIDE_DEADLINE_MS,
   EGRESS_CHAIN_ROOT,
   EGRESS_INJECTOR_PATH,
   egressChainStatus,
@@ -414,6 +432,7 @@ beforeEach(() => {
   __resetEgressChainsForTests();
 });
 afterEach(() => {
+  fsFault.rmSync = null;
   __resetEgressChainsForTests();
   vi.useRealTimers();
 });
@@ -1143,25 +1162,78 @@ describe("the dispatcher bounds each channel dep call (A4)", () => {
   });
 });
 
-// CTO fix-round R6: a dep timeout is logged once per request type per chain at warn, the rest counted onto the end line.
-describe("channel dep timeouts are logged once per request type per chain (CTO fix-round R6)", () => {
+// CTO fix-round R6, amended by CTO fr2 R1: a dep call is logged when it passes the HOOK's own deadline for its request type
+// (the hook has given up by then), once per request type per chain at warn, the rest counted onto the end line. The
+// dispatcher's 25 s backstop still answers error.res, and adds no second line.
+describe("channel dep timeouts are logged once per request type per chain (CTO fix-round R6, fr2 R1)", () => {
   const hang = () => vi.fn(() => new Promise<never>(() => {}));
+  const slow = <T>(ms: number, value: T) => vi.fn(() => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms)));
   const timeouts = () => logged.filter((l) => l.obj.op === "channel-dep-timeout");
   const ask = (type: "listLive" | "readFlag", id: number) => world.hook.channel.emitFromHook({ v: 1, type, id });
+  const replies = (id: number) => world.hook.channel.fromDispatcher.filter((m) => m.type !== "probe" && "id" in m && m.id === id);
+  const line = (gen: number, request: string, deadline: number) => ({
+    level: "warn",
+    obj: { feature: "egress-chain", op: "channel-dep-timeout", session: CID, generation: gen, request, deadline_ms: deadline },
+    msg: "egress chain channel dep timed out",
+  });
 
-  it("a listLive past the deadline: one warn line with the request type and deadline, and the reply is error.res with no code", async () => {
+  it("the per-type deadlines are the hook core's (vend-limits.ts)", () => {
+    expect(HOOK_SIDE_DEADLINE_MS).toEqual({
+      readFlag: VEND_FLAG_READ_DEADLINE_MS,
+      readWebAccess: VEND_WEB_READ_DEADLINE_MS,
+      listLive: VEND_LIST_DEADLINE_MS,
+      consume: VEND_CONSUME_DEADLINE_MS,
+      createVend: VEND_CREATE_HOOK_DEADLINE_MS,
+    });
+    expect(HOOK_SIDE_DEADLINE_MS).toEqual({ readFlag: 5000, readWebAccess: 5000, listLive: 3000, consume: 3000, createVend: 5000 });
+  });
+
+  it("a listLive answered at 3,001 ms: one warn with deadline_ms 3000, and the reply is the real listLive.res", async () => {
+    await live(world, { channel: channelDeps({ listLive: slow(3001, []) }) });
+    const gen = egressChainStatus(CID)!.generation;
+    ask("listLive", 21);
+    await vi.advanceTimersByTimeAsync(3002);
+    expect(timeouts()).toEqual([line(gen, "listLive", 3000)]);
+    expect(replies(21)).toEqual([{ v: 1, type: "listLive.res", id: 21, rows: [] }]);
+  });
+
+  it("a listLive answered at 2,999 ms: no line", async () => {
+    await live(world, { channel: channelDeps({ listLive: slow(2999, []) }) });
+    ask("listLive", 22);
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    expect(timeouts()).toEqual([]);
+    expect(replies(22)).toEqual([{ v: 1, type: "listLive.res", id: 22, rows: [] }]);
+  });
+
+  it("a readFlag answered at 5,001 ms: one warn with deadline_ms 5000", async () => {
+    await live(world, { channel: channelDeps({ readFlag: slow(5001, { on: true as const }) }) });
+    const gen = egressChainStatus(CID)!.generation;
+    ask("readFlag", 23);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(timeouts()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3);
+    expect(timeouts()).toEqual([line(gen, "readFlag", 5000)]);
+  });
+
+  it("a listLive still unanswered at 25 s: exactly one line (at the hook's deadline), and the reply is error.res with no code", async () => {
     await live(world, { channel: channelDeps({ listLive: hang() }) });
     const gen = egressChainStatus(CID)!.generation;
     ask("listLive", 11);
     await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
-    expect(timeouts()).toEqual([
-      {
-        level: "warn",
-        obj: { feature: "egress-chain", op: "channel-dep-timeout", session: CID, generation: gen, request: "listLive", deadline_ms: CHANNEL_DEP_DEADLINE_MS },
-        msg: "egress chain channel dep timed out",
-      },
+    expect(timeouts()).toEqual([line(gen, "listLive", VEND_LIST_DEADLINE_MS)]);
+    expect(replies(11)).toEqual([{ v: 1, type: "error.res", id: 11 }]);
+  });
+
+  it("50 slow listLive calls (each answered at 3,001 ms): 1 warn, and dep_timeouts 49 on the end line", async () => {
+    await live(world, { channel: channelDeps({ listLive: slow(3001, []) }) });
+    const gen = egressChainStatus(CID)!.generation;
+    for (let i = 0; i < 50; i++) ask("listLive", 400 + i);
+    await vi.advanceTimersByTimeAsync(3002);
+    expect(timeouts()).toEqual([line(gen, "listLive", 3000)]);
+    disposeEgressChain(CID, "web-off");
+    expect(logged.filter((l) => l.obj.op === "chain-ended")).toEqual([
+      { level: "warn", obj: { feature: "egress-chain", op: "chain-ended", session: CID, generation: gen, cause: "web-off", dep_timeouts: { listLive: 49 } }, msg: "egress chain ended" },
     ]);
-    expect(world.hook.channel.fromDispatcher.filter((m) => m.type !== "probe" && "id" in m && m.id === 11)).toEqual([{ v: 1, type: "error.res", id: 11 }]);
   });
 
   it("50 timeouts of one type: 1 warn, and dep_timeouts 49 on the end line; another type gets its own warn", async () => {
@@ -1184,6 +1256,17 @@ describe("channel dep timeouts are logged once per request type per chain (CTO f
     expect(timeouts()).toEqual([]);
     disposeEgressChain(CID, "web-off");
     expect(logged.filter((l) => l.obj.op === "chain-ended")).toEqual([]);
+  });
+
+  // Review fr2 TD F4: the deadline timer outlives a dispose; its timeout must not log (or count) for the ended chain.
+  it("a dep still pending when the chain is disposed: no channel-dep-timeout line after the deadline", async () => {
+    await live(world, { channel: channelDeps({ listLive: hang() }) });
+    ask("listLive", 13);
+    await vi.advanceTimersByTimeAsync(1);
+    disposeEgressChain(CID, "web-off");
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    expect(timeouts()).toEqual([]);
+    expect(world.hook.channel.fromDispatcher.filter((m) => m.type !== "probe" && "id" in m && m.id === 13)).toEqual([]);
   });
 
   it("the counts ride on SOLEUR_EGRESS_CHAIN_DEAD", async () => {
@@ -1480,6 +1563,20 @@ describe("cleanup emitters send an errno code, never the error (CLO L22)", () =>
     reapOrphanEgressChains(world.io());
     expect(sentryCalls().filter((o) => o.op === "reap-kill")).toEqual([
       { feature: "egress-chain", op: "reap-kill", message: "egress chain reaper could not kill an orphan", extra: { pid, code: "ESRCH", error_class: "Error" } },
+    ]);
+    noText();
+  });
+
+  // Review fr2 TD F3: the chain directory's removal at release is the one cleanup emitter no row drove.
+  it("dir-cleanup: null error, extra exactly { conversationId, code, error_class }", async () => {
+    const { dir } = await live();
+    fsFault.rmSync = (path) => {
+      if (path === dir) throw errno("EACCES");
+    };
+    disposeEgressChain(CID, "web-off");
+    fsFault.rmSync = null;
+    expect(sentryCalls().filter((o) => o.op === "dir-cleanup")).toEqual([
+      { feature: "egress-chain", op: "dir-cleanup", message: "egress chain directory cleanup failed", extra: { conversationId: CID, code: "EACCES", error_class: "Error" } },
     ]);
     noText();
   });

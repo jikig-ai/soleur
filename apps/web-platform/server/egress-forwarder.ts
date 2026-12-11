@@ -438,6 +438,7 @@ async function spawnEgressForwarderUnscrubbed(
   proc.on("exit", (code, signal) => {
     if (egressForwarders.get(conversationId)?.proc === proc) {
       egressForwarders.delete(conversationId);
+      logRouteEventsSuppressed(conversationId, entry);
       // #11637 PR-3b2 (R5, R22, Guard 11): a forwarder that dies mid-session takes the chain's inject route with it, so the
       // chain is dead (stage forwarder-exit; markChainDead acts only on a live chain). Before its bind (port still 0) no
       // chain can exist yet: that exit is the spawn's failure (spawn-failed), never chain-dead.
@@ -549,6 +550,7 @@ async function spawnEgressForwarderUnscrubbed(
     // registry entry (concurrent-spawn race — same conversationId).
     if (egressForwarders.get(conversationId)?.proc === proc) {
       egressForwarders.delete(conversationId);
+      logRouteEventsSuppressed(conversationId, entry);
     }
     proc.kill();
     rmSync(join(egressTokenDir(), token), { force: true });
@@ -625,6 +627,20 @@ export async function armEgressForwarder(conversationId: string, arm: EgressForw
   });
 }
 
+/**
+ * #11637 PR-3b2 (review fr2 OB2-2): the suppressed route-event counts, written once when the registry entry is removed: by
+ * teardown, by the forwarder's own exit, or by a failed bind. Each site calls it only after its identity-guarded delete, so one
+ * entry is reported at most once; the map is cleared as well, so a later call for the same entry writes nothing.
+ */
+function logRouteEventsSuppressed(conversationId: string, entry: RegistryEntry): void {
+  if (entry.routeEventsSuppressed.size === 0) return;
+  log.warn(
+    { feature: "egress-forwarder", op: "route-events-suppressed", session: conversationId, route_events_suppressed: Object.fromEntries(entry.routeEventsSuppressed) },
+    "egress-forwarder: chain route events suppressed",
+  );
+  entry.routeEventsSuppressed.clear();
+}
+
 /** #11637 PR-3b2 (R5, F3, R22): the literal cause each teardown site passes; the chain's own ends (chain-dead, token-expiry) are not teardowns. */
 export type EgressTeardownCause = Exclude<ChainEndCause, "chain-dead" | "token-expiry">;
 
@@ -642,12 +658,7 @@ export function teardownEgressForwarder(conversationId: string, cause: EgressTea
   const entry = egressForwarders.get(conversationId);
   if (!entry) return;
   egressForwarders.delete(conversationId);
-  if (entry.routeEventsSuppressed.size > 0) {
-    log.warn(
-      { feature: "egress-forwarder", op: "route-events-suppressed", session: conversationId, route_events_suppressed: Object.fromEntries(entry.routeEventsSuppressed) },
-      "egress-forwarder: chain route events suppressed",
-    );
-  }
+  logRouteEventsSuppressed(conversationId, entry);
   try {
     entry.proc.kill("SIGTERM");
   } catch (err) {

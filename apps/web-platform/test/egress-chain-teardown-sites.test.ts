@@ -287,8 +287,8 @@ describe("Guard 11 mutation matrix (each RED)", () => {
   it("1: an egressForwarders.delete outside the chokepoint without the identity guard", () => {
     const m = mutate(
       fwd,
-      "    if (egressForwarders.get(conversationId)?.proc === proc) {\n      egressForwarders.delete(conversationId);\n    }\n    proc.kill();",
-      "    egressForwarders.delete(conversationId);\n    proc.kill();",
+      "    if (egressForwarders.get(conversationId)?.proc === proc) {\n      egressForwarders.delete(conversationId);\n      logRouteEventsSuppressed(conversationId, entry);\n    }\n    proc.kill();",
+      "    egressForwarders.delete(conversationId);\n    logRouteEventsSuppressed(conversationId, entry);\n    proc.kill();",
     );
     expect(deleteViolations(m)).not.toEqual([]);
   });

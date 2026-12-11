@@ -563,3 +563,187 @@ Ruled by CTO (fix-round R9, 2026-12-11): **(b), the closed enum plus a reviewed 
 - Moving the list into a new shared leaf module: more change, and the census row would just move to that file.
 
 **Dissent:** none. One small cost: the subreason list is written out twice, but the protocol.test.ts pin keeps the two copies equal.
+
+### Fix round 2 (2026-12-11)
+
+Ruled by CLO (fix-round-2 L32, 2026-12-11): Yes, a sentence is needed, but in item 14 only. Item 10 already states the rule without tying it to the workspace's flag ("If the read fails or falls back while the mirror reads 1, the session is refused at stage `flag-unreadable`"), and that is accurate against `resolveBrokerPosture` at 7c2423e04e. Item 14 places the refusal only inside the flag-on case, and gate B-1 is per-org. Read together, they suggest the refusal is limited to flag-on, Jikigai-owned workspaces, but the mirror applies to all of production. Insert this text in item 14 immediately after "because a failed or fallen-back read then refuses at stage `flag-unreadable`.": "That refusal does not depend on the workspace's own flag, which a failed or fallen-back read does not return. While the mirror reads 1, every session that runs the repository lifecycle and is cold-dispatched while reads fail or fall back is refused at stage `flag-unreadable`, in every production workspace. That includes workspaces whose flag is off and workspaces outside gate B-1's per-org list. Such a session gets no GitHub token in its sandbox (item 10). A session already running keeps the posture of its cold dispatch, and the dispatcher-side GitHub tools keep their own token. The effect is on availability only: no token is minted and no personal data reaches a new recipient." Copy the same sentence into the plan's description of the `flag-unreadable` refusal. No frontmatter change is needed, because item 14 was itself added 2026-12-11 and the `addendum_2026_12_05` key already records that. It is not an undertaking issue. Gate A-2 holds because the refusal can never turn a vend on. Gate A-1 holds because the proxy and `NO_PROXY` variables stay today's, as item 10 says. Terms and Conditions section 10.2 gives no availability undertaking and no SLA. It is not a personal-data breach under Art. 4(12), and the Art. 32(1)(b) availability limb is not engaged, because no personal data is lost or made unavailable: the repository and the workspace data stay where they are, and the only loss is the in-sandbox write credential while Flagsmith reads fail. Whether this fail-closed reach across production is acceptable as a product decision belongs to the CTO and CPO, not to legal. I will re-screen this sentence against the merging head at L-i.
+
+Ruled by CPO (fix-round-2 P6, 2026-12-11): Yes, the fail-closed reach to flag-off workspaces is acceptable at flag-on, on the conditions below. Keep the code as it is at 7c2423e04e; nothing in this ruling changes code. Four reasons. (1) The session is degraded, not down: `github_push_branch`, `create_pull_request` and the `github_read_*`/`github_list_*` tools keep working, so the agent can still read, push and open a pull request. (2) It is bounded: only cold dispatches while Flagsmith reads fail, plus the 30 s cache, and running sessions are unaffected. (3) The `refused` notice already tells the truth, as P4 ruled, so no new notice is needed. (4) The alternative silently reopens the exposure during exactly the window the broker exists for. One trade-off is accepted on the record: while flag-on covers Jikigai-owned workspaces only (DPIA state B), outside users carry the availability cost of a protection that only Jikigai workspaces get. That is acceptable only because the window is short and the loss is partial, so the conditions below are binding. Neither a status-page line nor a new user-facing notice is required. The conditions, as #13946 lines: "D1 flag-unreadable (CPO P6-a): no process may run with the prd mirror at 1 and no Flagsmith client configured, because every read then falls back and every repository-lifecycle session is refused for the life of the process, which is an outage, not a degradation. Before the prd mirror is set to 1, and after every prd deploy while it reads 1, confirm that no `feature:egress-chain op:flag-unreadable` event with `extra.flagsmith_configured: false` has fired (the CTO picks the mechanism). This is in addition to the existing D1 alert-rule line." / "D1 flag-unreadable (CPO P6-b): before the prd mirror is set to 1, pull 30 days of prd Flagsmith read-failed and fell-back events yourself from Sentry/Better Stack. Record the count, the longest continuous window and the read date in decision-challenges.md. If the longest window is over 10 minutes or the windows add up to over 30 minutes, the CPO re-rules before the flip." / "D1 flag-unreadable (CPO P6-c): credential-broker-alerts.md gets a section for `flag-unreadable` at mirror 1. (i) The fix is to restore Flagsmith reads. Setting the mirror to 0 is not an outage fix while any prd workspace has the flag on (CTO R1). (ii) User effect, in one sentence: new repository sessions lose in-sandbox `git`/`gh` to GitHub; the push, pull request and read tools keep working; running sessions are unaffected. (iii) If the window passes 30 minutes, the incident owner posts that sentence on the support channel in force." / "D1 flag-unreadable (CPO P6-d): add a test confirming that a conversation refused at `flag-unreadable` gets a fresh posture at its next cold dispatch once reads answer. If it stays refused for its whole life, the CPO reopens P4 for a `flag-unreadable` notice that tells the user to start a new conversation." / "D1 flag-unreadable (CPO P6-e): this acceptance covers DPIA state B only. The CPO re-rules before tenant flag-on (state C), or after any real `flag-unreadable` incident at mirror 1 that lasts over 30 minutes, whichever comes first."
+
+Ruled by CTO (fix-round-2 R1, 2026-12-11): **Decision:** the third option, amended so that no new event appears. `channel-dep-timeout` fires when a dep call passes the hook's own deadline for that request type, not the 25 s dispatcher backstop. The deadlines are:
+
+| Request | Deadline | Constant |
+|---|---|---|
+| `readFlag` | 5,000 ms | `VEND_FLAG_READ_DEADLINE_MS` |
+| `readWebAccess` | 5,000 ms | `VEND_WEB_READ_DEADLINE_MS` |
+| `listLive` | 3,000 ms | `VEND_LIST_DEADLINE_MS` |
+| `consume` | 3,000 ms | `VEND_CONSUME_DEADLINE_MS` |
+| `createVend` | 5,000 ms | `VEND_CREATE_HOOK_DEADLINE_MS` (3,000 + 2,000) |
+
+`CHANNEL_DEP_DEADLINE_MS` stays at 25,000 ms, and the `error.res` reply behaviour does not change.
+
+**Rationale:**
+- I checked the hook side. These constants are the deadlines the hook core enforces:
+  - `vend-limits.ts:28-34`;
+  - `intercept.ts:391, 407, 476`;
+  - `vend-decision.ts:124, 161, 186`.
+- The dispatcher already imports from `vend-limits` (`egress-chain.ts:53`), so no boundary moves.
+- The op name and its fields (`session`, `generation`, `request`, `deadline_ms`) stay the same, so memo item 4 needs no change. The per-type, per-chain debounce stays too, so volume stays at most 5 warn lines per chain.
+
+**In-PR work:**
+1. In `server/egress-chain.ts`, add `const HOOK_SIDE_DEADLINE_MS: Readonly<Record<HookRequestType, number>>` with the five values above. Typing it over `HookRequestType` makes TypeScript require all five entries.
+2. In `answer()`:
+   - Before the `switch`, start `rt.io.setTimeout(() => { if (rec.rt === rt) noteDepTimeout(rec, rt, m.type, HOOK_SIDE_DEADLINE_MS[m.type]); }, HOOK_SIDE_DEADLINE_MS[m.type])`.
+   - Clear that timer in a `finally`.
+   - Remove the `noteDepTimeout` call from the `DepDeadlineError` catch. A call that reaches 25 s has already been logged once at the hook deadline, so keeping it would count it twice.
+3. `noteDepTimeout` takes the deadline as a parameter, and `deadline_ms` carries it.
+4. Update the header at `egress-chain.ts` around lines 172-177 to match.
+5. Tests in `test/egress-chain.test.ts`, with fake timers:
+   - `listLive` answering at 3,001 ms: one warn with `deadline_ms: 3000`, and the reply is the real `listLive.res`, not `error.res`.
+   - `listLive` at 2,999 ms: no line.
+   - `readFlag` at 5,001 ms: a warn with `deadline_ms: 5000`.
+   - A dep still unanswered at 25 s: exactly one line, and the reply is `error.res` with no code.
+   - 50 slow `listLive` calls: 1 warn, and `dep_timeouts: { listLive: 49 }` on the end line.
+   - Keep the existing "a dep rejection is not a timeout" row.
+   - The existing row at about line 1160 changes `deadline_ms` from `CHANNEL_DEP_DEADLINE_MS` to `VEND_LIST_DEADLINE_MS`.
+   - Add a mutation row: replacing the per-type deadline with `CHANNEL_DEP_DEADLINE_MS` must turn the 3,001 ms row red.
+6. Replace the runbook's group (c) row with: "search Better Stack for `op:channel-dep-timeout` for the session: it is logged when the dispatcher took longer than the hook's own deadline for that request (`deadline_ms` 3000 for list and consume, 5000 for flag, web access and create). The hook can refuse earlier, when the shared 4.5 s revocation budget runs out first. That refusal leaves no line; then read host_metrics for the window."
+
+**Rejected alternatives:**
+- Keeping R6 with only a runbook caveat: the 5-25 s band, which is the case this item is about, would stay silent.
+- Lowering `CHANNEL_DEP_DEADLINE_MS`: it changes replies on a protocol constant to fix a logging gap. The request types have different hook deadlines, so one value cannot match them all. The hook has already given up by then, so the earlier reply gains nothing.
+- A separate `channel-dep-slow` op: it would add an event to memo item 4 and send the change to the CLO for no extra information.
+
+**Dissent:** the residual stays as stated: a refusal caused by the shared budget, below the per-type deadline, leaves no line.
+
+Ruled by CTO (fix-round-2 R2, 2026-12-11): **Decision:** I approve the split by mirror value and amend R2. `reportBrokerFlagUnreadable` in `server/credential-broker/b1-seam.ts` sets these:
+
+| Field | Value |
+|---|---|
+| `fingerprint` | `["egress-chain-flag-unreadable", mirror ? "mirror-1" : "mirror-0", subreason]` |
+| debounce class (`errorClass`) | `` `egress-chain-flag-unreadable:mirror-${mirror ? 1 : 0}:${subreason}` `` |
+| `tags` | `{ mirror: mirror ? "1" : "0", subreason }` |
+| `extra` | `{ flagsmith_configured }` |
+
+`subreason` becomes a tag. It is a closed set of two values, and `vend-audit.ts:45` already tags a `subreason` the same way. This also fixes the runbook's "tag `subreason`" claim (OB2-3) in code.
+
+**Rationale:**
+- I checked the code. The fingerprint and debounce key are shared today (`b1-seam.ts:152, 157-159`).
+- `mirrorWithDebounce` keys its debounce on `${key}:${errorClass}`. Splitting the class therefore also fixes a third problem: after a flip from 0 to 1, the first error-level report could be held back by up to 5 minutes.
+- Every rule in `infra/sentry/issue-alerts.tf` filters on `tagged_event`. None uses a level condition, and I have not checked whether the pinned provider supports one. So the alert needs a tag to filter on, not a level filter.
+
+**In-PR work:**
+1. Make the change above.
+2. Tests in `b1-seam.test.ts` (rows at about lines 320-370):
+   - mirror 0 `read-failed`, then mirror 1 `read-failed` within 5 minutes: two reports, the second at error level;
+   - the two fingerprints differ;
+   - the tags are exactly `{ mirror, subreason }` and carry no id;
+   - keep the existing rows: 100 calls give 1 report, and mirror 0 with `fell-back` gives none.
+   - Add a mutation row: dropping the mirror from the `errorClass` must turn the flip row red.
+3. Runbook: "`feature:egress-chain op:flag-unreadable` (tags `mirror` and `subreason`; `extra.flagsmith_configured`); only `mirror:1` is an outage."
+4. In ADR-325, the plan and the PR body, replace "once per process per subreason" (OB2-5) with "once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1, a warning for a failed read while it reads 0, nothing for a fallen-back read at mirror 0".
+5. Update the header line in `b1-seam.ts` (around line 30) to say the same.
+6. The memo item 4 wording is `soleur:legal:clo`'s to approve: at `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md:256`, change "(`extra`: `subreason`, `flagsmith_configured`)" to "(tags `mirror` (`0`/`1`) and `subreason`; `extra`: `flagsmith_configured`)". The engineering reading: both tags are closed sets of configuration state and carry no personal data.
+
+**#13946 line (replaces the R2 line):** "D1 flag-unreadable: before the prd mirror is set to 1, an applied `sentry_alert` in `infra/sentry/issue-alerts.tf` filters (logic `all`) `feature eq egress-chain`, `op eq flag-unreadable` and `mirror eq 1`. It triggers on `event_frequency_count { interval = "1h", value = 0 }`, not on `first_seen_event`, because an unresolved issue left over from an earlier outage would silence a first-seen trigger. It uses an unused `frequency_minutes`, and it is read back after apply."
+
+**Rejected alternatives:**
+- A level filter: no precedent in this repository, and the provider's support is unverified.
+- A separate op for the mirror-0 warning: it renames an event that memo item 4 enumerates, for the same result as a tag.
+- Keeping `subreason` in `extra` only: a Sentry search by subreason would stay impossible.
+
+**Dissent:** this costs one CLO wording check on memo item 4.
+
+Ruled by CTO (fix-round-2 R3, 2026-12-11): **Decision:** the R7 decision (accept) stands. Its facts are restated, and they are broader than the dissent says.
+
+**Rationale:** the bundle directory belongs to the workspace, not to the user:
+- `workspacePathForWorkspaceId` returns `join(getWorkspaceWorktreeRoot(), workspaceId)` (`server/workspace-resolver.ts:798-803`).
+- `sessionFileDir` resolves to `<ws>/.git` or the workspace root (`session-file-write.ts:34-47`).
+
+So every concurrent conversation in that workspace writes its bundle into one directory the agent can write, including conversations of another member of a team workspace.
+
+The worst case is lost availability, never a leak:
+- The agent can make its own session's model and git calls fail.
+- It can do the same to another concurrent conversation in the same workspace, including another member's. That conversation's git then fails TLS to every host, because `GIT_SSL_CAINFO` replaces libcurl's roots. Its `gh` and CLI model calls fail too, depending on when they read the file.
+- Adding a CA gains nothing, because the agent holds no network position on another session's routes.
+- This adds nothing to the trust that already exists: every member's agent can already rewrite the shared working tree and its `.git`.
+- No other workspace is reachable once R4's basename check lands.
+
+**In-PR work:** use this wording in three places:
+- the ADR-325 amendment "Trust keys reach the CLI process", replacing "the only result is that its own session's model or git calls fail";
+- the `server/broker-session-files.ts` header, replacing "the worst case is the agent breaking its own session's model and git calls";
+- the R7 row in decision-challenges.md, by appending this correction.
+
+No code or test change.
+
+**Rejected alternatives:** "same user" (the security seat's wording) is false for team workspaces.
+
+**Dissent:** none.
+
+Ruled by CTO (fix-round-2 R4, 2026-12-11): **Decision:** approve the bounded synchronous sweep with your caps, and approve the basename check.
+
+**Constants:**
+- `BROKER_CA_SWEEP_MAX_ENTRIES = 512`: every directory entry read counts toward it.
+- `BROKER_CA_SWEEP_MAX_MATCHES = 16`: only names that match the regex, are not held, and reach `lstat` count toward it.
+
+**Implementation:**
+- `opendirSync(dir)`, then `readSync()` in a loop, with `closeSync()` in a `finally`. Stop at either cap.
+- The held set becomes `new Set([...caCopies.values()].map((p) => basename(p)))` and is checked against `name`, not the joined path.
+
+**Rationale:**
+- I checked the code. It runs an uncapped `readdirSync` and an `lstatSync` for every match (`broker-session-files.ts:82-103`), and the held check compares full paths, which a `.git` swap gets around.
+- Each name carries 128 random bits, so the basename is a sufficient identity.
+- Cost at the caps, from the seat's measurements (about 1.2 µs per entry read, 4-9 µs per `lstat`, about 88 µs per `unlink`): 512 entries cost about 0.6 ms and 16 `lstat` plus 16 `unlink` about 1.6 ms. That is under about 2.5 ms per chain start, against 1-3.4 s today.
+
+**In-PR work:**
+1. Make the change in `server/broker-session-files.ts`. The sweep returns `{ scanned, handled }` and is exported as `__sweepOrphanCaBundlesForTests`, following the `__emitNarrationForTests` precedent at `cc-dispatcher.ts:1426`.
+2. The header states:
+   - the two caps;
+   - that the sweep scans in directory order, so planted names can keep it from reaching a real orphan, and the cost of that is leftover public-certificate files only;
+   - that the held check is by basename because of the `.git` swap (DI2-2).
+3. Tests:
+   - 1,000 young matching names: `handled === 16` and `scanned <= 512`;
+   - 2,000 names that do not match: `scanned === 512`;
+   - an old orphan among 20 entries is removed (keep the existing row);
+   - a bundle that is held and older than 2 h, reached through a symlinked alias of its directory, is NOT removed.
+   - Add a mutation row: putting back the full-path held check must turn that last row red.
+
+**Rejected alternatives:**
+- An async `fs.promises.opendir` sweep: it would race the next prepare and teardown in the same directory, for a saving of about 2 ms.
+- The seat's larger caps (4,096 entries and 64 matches): an 8x worse bound, with no benefit in a `.git` directory that holds few entries.
+
+**Dissent:** none.
+
+Ruled by CTO (fix-round-2 R5, 2026-12-11): **Decision:** R3's frequency claim is restated as follows.
+
+> A cold dispatch pays the delay when the `prd:<workspaceId>` snapshot is not in the 30 s cache (`getRuntimeSnapshot`, `lib/feature-flags/server.ts:284-290`). The cache is written only when a read settles, and nothing coalesces reads still in flight. So every cold dispatch of that workspace that starts while a slow read is pending runs its own read and pays the same delay. The delays run in parallel, not one after another. Once a read settles, its answer is cached for 30 s, including the env-fallback answer of a failed read. Dispatches that start after that are fast until the entry expires or the 1,000-entry LRU evicts it.
+
+**Rationale:** checked at `server.ts:286-289`: a cache get, then an awaited fetch, then a cache set, with no in-flight map.
+
+**In-PR work:** write this wording in two places:
+- a correction under the R3 row in decision-challenges.md;
+- one clause in the plan's "Live at merge" line (plan line 785): "per cold dispatch whose workspace snapshot is not cached, including each dispatch that starts while a slow read is pending".
+
+The `cc-dispatcher.ts` and `server.ts` comments make no claim about frequency, so they stay. No code or test change.
+
+**Rejected alternatives:** adding single-flight coalescing to `getRuntimeSnapshot` would change every runtime flag's read path outside this PR, for the same reason R3 rejected touching the shared client.
+
+**Dissent:** none.
+
+Ruled by CTO (fix-round-2 R6, 2026-12-11): **Decision:** approved, with one amendment. The export is renamed to the repository's test-seam form, so that a production import would stand out.
+
+**Rationale:** the function is not a pure scope check. `refused()` calls `refuseEgressChain`, which calls `disposeEgressChain(conversationId, "superseded")` on any chain that is still starting or live (`egress-chain.ts:654-655`). A production caller outside `resolveBrokerPosture` could therefore end a live chain. Its only outside caller today is the test (`cc-dispatcher-real-factory.test.ts:514`).
+
+**In-PR work in `server/credential-broker/b1-seam.ts`:**
+1. `sessionScopeOrRefuse` is no longer exported. Its return type becomes `{ scope: SessionRepoScope; installationId: number } | Extract<BrokerPosture, { kind: "refused" }>`, narrowed by the `s.installationId === null` check.
+2. `resolveBrokerPosture` builds the admission from `r.scope` and `r.installationId`, with no `as number` cast (closes TS2-1).
+3. Add `export const __sessionScopeOrRefuseForTests = sessionScopeOrRefuse;`, following the precedent at `cc-dispatcher.ts:1426`.
+4. The module header lists it: "a test seam only; it records the scope-empty tombstone and can dispose a live chain as `superseded`; its one production caller is `resolveBrokerPosture`". In the same header, also list the other exports AR2-1 found undocumented.
+5. Update the callers:
+   - `test/credential-broker/b1-seam.test.ts`, lines 76 and 264-281, assert the new shape;
+   - the mock in `test/cc-dispatcher-real-factory.test.ts` at about line 514 uses `actual.__sessionScopeOrRefuseForTests`.
+6. Add one row to `b1-seam.test.ts`: no file under `server/` except `b1-seam.ts` contains `sessionScopeOrRefuse`.
+
+**Rejected alternatives:** keeping the plain export with only a header note. Nothing would catch a second production caller that could dispose a live chain.
+
+**Dissent:** none.

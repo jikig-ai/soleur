@@ -964,9 +964,10 @@ describe("server/egress-forwarder.ts: route events are debounced per forwarder, 
   const routeWarns = (session: string) => logged.filter((l) => l.level === "warn" && l.obj.session === session && l.msg === "egress-forwarder: chain route event");
   const spawnWith = async (session: string, events: string[]) => {
     writeFileSync(EVENTS, `${events.join("\n")}\n`);
-    await spawnEgressForwarder(session, WS, undefined, { chain: true });
+    const handle = await spawnEgressForwarder(session, WS, undefined, { chain: true });
     // `arm-refused` is written last: once its first warn is logged, every earlier line was handled.
     await until(() => routeWarns(session).some((l) => l.obj.op === "arm-refused"), `${session}'s events`);
+    return handle;
   };
   const suppressedLine = (session: string) => logged.filter((l) => l.obj.op === "route-events-suppressed" && l.obj.session === session);
 
@@ -992,5 +993,25 @@ describe("server/egress-forwarder.ts: route events are debounced per forwarder, 
     teardownEgressForwarder("conv-a", "session-end");
     teardownEgressForwarder("conv-b", "session-end");
     expect(logged.filter((l) => l.obj.op === "route-events-suppressed")).toEqual([]);
+  }, 15000);
+
+  // Review fr2 OB2-2 / CQ2-F4 / SE2-3: a forwarder that exits on its own (here killed from outside, never through teardown)
+  // still writes its suppressed counts, once; a teardown after it finds no entry and writes nothing more.
+  it("a forwarder that exits by itself writes the suppressed counts once, and a later teardown does not repeat them", async () => {
+    const { pid } = await spawnWith("conv-a", ["sni-inject-host", "sni-inject-host", "sni-inject-host", "arm-refused"]);
+    expect(pid).toBeGreaterThan(0);
+    expect(suppressedLine("conv-a")).toEqual([]);
+    process.kill(pid!, "SIGKILL");
+    await until(() => logged.some((l) => l.obj.op === "forwarder-exit" && l.obj.conversationId === "conv-a"), "conv-a's forwarder exit");
+    const expected = [
+      {
+        level: "warn",
+        obj: { feature: "egress-forwarder", op: "route-events-suppressed", session: "conv-a", route_events_suppressed: { "sni-inject-host": 2 } },
+        msg: "egress-forwarder: chain route events suppressed",
+      },
+    ];
+    expect(suppressedLine("conv-a")).toEqual(expected);
+    teardownEgressForwarder("conv-a", "session-end");
+    expect(suppressedLine("conv-a")).toEqual(expected);
   }, 15000);
 });
