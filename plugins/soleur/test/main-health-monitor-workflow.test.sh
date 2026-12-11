@@ -1250,7 +1250,6 @@ else:
 # apt / likec4 / `npm -g` classes (F1). Both files are parsed with PyYAML: ci.yml mentions
 # `npm ci` in comments, and key order varies.
 import copy, glob, json, posixpath
-import yaml
 
 ci_path = sys.argv[5]
 repo_root = os.path.dirname(manifest_dir)
@@ -1406,8 +1405,8 @@ def perm_violations(doc):
     return out
 
 try:
-    _mon_doc = yaml.safe_load(raw)
-    _ci_doc = yaml.safe_load(open(ci_path).read())
+    _mon_doc = _load(raw)
+    _ci_doc = _load(open(ci_path).read())
 except Exception as e:  # a parse failure is a red, never a skipped row
     _mon_doc, _ci_doc = None, None
     bad("(PAR) both workflows parse as YAML", f"{type(e).__name__}: {e}")
