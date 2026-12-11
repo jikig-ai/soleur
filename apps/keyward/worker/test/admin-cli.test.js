@@ -165,12 +165,12 @@ describe("keyward-admin ack-recovery", () => {
     expect(await pastedRMatches(shown.slice(0, -2), h)).toBe(false);
   });
 
-  async function enrolledWithR(rBytes) {
+  async function enrolledWithR(rBytes, ageR = "AGE-CIPHERTEXT-OF-R") {
     const env = makeEnv();
     const k = await cliKeys();
     expect((await call(env, await adminRequest("window", windowBody({ label: "prd", "pin-ipv4": IP }), k.full, { base: BASE }))).status).toBe(200);
     const host = await genKey();
-    const e = await enroll(env, host, { label: "prd", ip: IP, age_r: "AGE-CIPHERTEXT-OF-R", r_sha256: await sha256Hex(rBytes) });
+    const e = await enroll(env, host, { label: "prd", ip: IP, age_r: ageR, r_sha256: await sha256Hex(rBytes) });
     expect(e.status).toBe(200);
     const status = async () => (await call(env, await adminRequest("status", {}, k.full, { base: BASE }))).json;
     const posted = [];
@@ -180,84 +180,203 @@ describe("keyward-admin ack-recovery", () => {
       if (r.status !== 200) throw new AdminRefusal(r.status, r.json?.reason ?? "?");
       return r.json;
     };
-    return { env, k, status, posted, post };
+    // What the host's keyward_enroll line carries: sha256(R) and sha256 of the exact age_r bytes.
+    const expected = { expectRSha256: await sha256Hex(rBytes), expectAgeRSha256: await sha256Hex(ageR) };
+    return { env, k, status, posted, post, expected };
+  }
+
+  // Runs ackRecoveryCore with counters on every side effect.
+  async function ackWith(w, { status, decrypt = () => R, prompt = async () => b64(R), ...rest } = {}) {
+    const calls = { decrypt: 0, prompt: 0 };
+    const out = [];
+    let err;
+    let res;
+    try {
+      res = await ackRecoveryCore({
+        label: "prd",
+        status: status ?? (await w.status()),
+        key: w.k.full,
+        base: BASE,
+        decrypt: (ct) => (calls.decrypt++, decrypt(ct)),
+        write: (s) => out.push(s),
+        prompt: async (q) => (calls.prompt++, prompt(q)),
+        post: w.post,
+        ...w.expected,
+        ...rest,
+      });
+    } catch (e) {
+      err = e;
+    }
+    return { err, res, calls, out };
   }
 
   test("round trip through the CLI request builder: shown, pasted back, acknowledged", async () => {
-    const { k, status, posted, post } = await enrolledWithR(R);
-    const out = [];
-    const res = await ackRecoveryCore({
-      label: "prd",
-      status: await status(),
-      key: k.full,
-      base: BASE,
+    const w = await enrolledWithR(R);
+    const { err, res, out } = await ackWith(w, {
       decrypt: (ct) => {
         expect(ct).toBe("AGE-CIPHERTEXT-OF-R");
         return R;
       },
-      write: (s) => out.push(s),
-      prompt: async () => b64(R),
-      post,
     });
+    expect(err).toBeUndefined();
     expect(res).toEqual({ acked: true });
-    expect(posted).toEqual(["/v1/admin/ack-recovery"]);
+    expect(w.posted).toEqual(["/v1/admin/ack-recovery"]);
     expect(out.join("")).toContain(b64(R));
-    const after = (await status()).labels.find((l) => l.label === "prd").recovery;
+    const after = (await w.status()).labels.find((l) => l.label === "prd").recovery;
     expect(after.acked).toBe(true);
     expect(after.age_r).toBeUndefined();
   });
 
   test("a wrong paste sends nothing", async () => {
-    const { k, status, posted, post } = await enrolledWithR(R);
-    const run = ackRecoveryCore({
-      label: "prd",
-      status: await status(),
-      key: k.full,
-      base: BASE,
-      decrypt: () => R,
-      write: () => {},
-      prompt: async () => new TextDecoder().decode(R),
-      post,
-    });
-    await expect(run).rejects.toThrow(/does not match; nothing sent/);
-    expect(posted).toEqual([]);
-    expect((await status()).labels[0].recovery.acked).toBe(false);
+    const w = await enrolledWithR(R);
+    const { err } = await ackWith(w, { prompt: async () => new TextDecoder().decode(R) });
+    expect(err?.message).toMatch(/does not match; nothing sent/);
+    expect(w.posted).toEqual([]);
+    expect((await w.status()).labels[0].recovery.acked).toBe(false);
   });
 
   test("an R that is not 32 bytes is never printed nor acknowledged", async () => {
     const short = R.subarray(0, 31);
-    const { k, status, posted, post } = await enrolledWithR(short);
-    const out = [];
-    let asked = false;
-    const run = ackRecoveryCore({
-      label: "prd",
-      status: await status(),
-      key: k.full,
-      base: BASE,
-      decrypt: () => short,
-      write: (s) => out.push(s),
-      prompt: async () => {
-        asked = true;
-        return b64(short);
-      },
-      post,
-    });
-    await expect(run).rejects.toThrow(/expected 32/);
+    const w = await enrolledWithR(short);
+    const { err, out, calls } = await ackWith(w, { decrypt: () => short, prompt: async () => b64(short) });
+    expect(err?.message).toMatch(/expected 32/);
     expect(out).toEqual([]);
-    expect(asked).toBe(false);
-    expect(posted).toEqual([]);
+    expect(calls.prompt).toBe(0);
+    expect(w.posted).toEqual([]);
   });
 
-  test("an R whose sha256 differs from the enrolled one is never printed", async () => {
-    const { k, status, posted, post } = await enrolledWithR(R);
-    const out = [];
+  // --- B6 / F5: the host's keyward_enroll values gate the ack ---------------------------
+  const OTHER_HEX = "c".repeat(64);
+  const keywardHashesIn = async (msg, status, R2) => {
+    const rec = status.labels.find((l) => l.label === "prd").recovery;
+    return [rec.r_sha256, await sha256Hex(rec.age_r), ...(R2 ? [await sha256Hex(R2)] : [])].filter((h) => msg.includes(h));
+  };
+
+  test("keyward's r_sha256 differs from --expect-r-sha256: refused before decrypt, nothing shown or sent, no keyward hash printed", async () => {
+    const w = await enrolledWithR(R);
+    const real = await w.status();
+    const st = structuredClone(real);
+    st.labels[0].recovery.r_sha256 = OTHER_HEX; // a substituted record
+    expect(st.labels[0].recovery.r_sha256).not.toBe(real.labels[0].recovery.r_sha256);
+    const { err, calls, out } = await ackWith(w, { status: st });
+    expect(err).toBeInstanceOf(AdminError);
+    expect(exitCodeFor(err)).toBe(1);
+    expect(err.message).toMatch(/r_sha256 .*differs from --expect-r-sha256/);
+    expect(err.message).toContain(w.expected.expectRSha256); // the operator's own value may be echoed
+    expect(err.message).toMatch(/newest replace run/);
+    expect(err.message).toMatch(/never by matching status/);
+    expect(await keywardHashesIn(err.message.replaceAll(w.expected.expectRSha256, ""), st)).toEqual([]);
+    expect([calls.decrypt, calls.prompt, out.length, w.posted.length]).toEqual([0, 0, 0, 0]);
+  });
+
+  test("keyward's age_r was substituted (same r_sha256): refused on the age_r hash before decrypt", async () => {
+    const w = await enrolledWithR(R);
+    const real = await w.status();
+    const st = structuredClone(real);
+    st.labels[0].recovery.age_r = "AGE-CIPHERTEXT-OF-ANOTHER-R";
+    expect(st.labels[0].recovery.age_r).not.toBe(real.labels[0].recovery.age_r);
+    expect(st.labels[0].recovery.r_sha256).toBe(real.labels[0].recovery.r_sha256);
+    const { err, calls, out } = await ackWith(w, { status: st });
+    expect(err?.message).toMatch(/age_r .*differs from --expect-age-r-sha256/);
+    expect(await keywardHashesIn(err.message.replaceAll(w.expected.expectRSha256, "").replaceAll(w.expected.expectAgeRSha256, ""), st)).toEqual([]);
+    expect([calls.decrypt, calls.prompt, out.length, w.posted.length]).toEqual([0, 0, 0, 0]);
+  });
+
+  test("the decrypted R does not match --expect-r-sha256: refused before anything is written, no sha256(R) printed", async () => {
+    const w = await enrolledWithR(R);
     const other = new Uint8Array(32).fill(7);
-    const run = ackRecoveryCore({ label: "prd", status: await status(), key: k.full, base: BASE, decrypt: () => other, write: (s) => out.push(s), prompt: async () => b64(other), post });
-    await expect(run).rejects.toThrow(/does not match the enrolled r_sha256/);
-    expect(out).toEqual([]);
-    expect(posted).toEqual([]);
+    const { err, calls, out } = await ackWith(w, { decrypt: () => other, prompt: async () => b64(other) });
+    expect(err?.message).toMatch(/decrypted R does not match --expect-r-sha256/);
+    expect(err.message).not.toContain(await sha256Hex(other));
+    expect(await keywardHashesIn(err.message.replaceAll(w.expected.expectRSha256, "").replaceAll(w.expected.expectAgeRSha256, ""), await w.status(), other)).toEqual([]);
+    expect(calls.decrypt).toBe(1);
+    expect([calls.prompt, out.length, w.posted.length]).toEqual([0, 0, 0]);
+  });
+
+  test("an age_r ending in a newline is hashed exactly as the host does (no trim)", async () => {
+    const ageR = "AGE-CIPHERTEXT-OF-R\n";
+    const exact = await enrolledWithR(R, ageR);
+    expect((await ackWith(exact)).res).toEqual({ acked: true });
+    const trimmed = await enrolledWithR(R, ageR);
+    const { err } = await ackWith(trimmed, { expectAgeRSha256: await sha256Hex(ageR.trim()) });
+    expect(err?.message).toMatch(/differs from --expect-age-r-sha256/);
+    expect(trimmed.posted).toEqual([]);
+  });
+
+  test("uppercase expected values are accepted (must-pass)", async () => {
+    const w = await enrolledWithR(R);
+    const { res, err } = await ackWith(w, { expectRSha256: w.expected.expectRSha256.toUpperCase(), expectAgeRSha256: w.expected.expectAgeRSha256.toUpperCase() });
+    expect(err).toBeUndefined();
+    expect(res).toEqual({ acked: true });
+  });
+
+  test("ackRecoveryCore without expectations throws instead of acking (the .js callers are not type-checked)", async () => {
+    for (const bad of [{ expectRSha256: undefined }, { expectAgeRSha256: undefined }, { expectRSha256: "abc" }, { expectAgeRSha256: "z".repeat(64) }]) {
+      const w = await enrolledWithR(R);
+      const { err, calls } = await ackWith(w, bad);
+      expect(err).toBeInstanceOf(AdminError);
+      expect(calls.decrypt).toBe(0);
+      expect(w.posted).toEqual([]);
+    }
+  });
+
+  test("parseArgs: ack-recovery takes both --expect-* flags and refuses a missing or malformed one (exit 64)", () => {
+    const H = "a".repeat(64);
+    expect(parseArgs(["ack-recovery", "--label", "prd", "--expect-r-sha256", H, "--expect-age-r-sha256", H.toUpperCase()]).flags).toEqual({
+      label: "prd",
+      "expect-r-sha256": H,
+      "expect-age-r-sha256": H,
+    });
+    for (const [argv, re] of [
+      [["ack-recovery", "--label", "prd"], /--expect-r-sha256 is required/],
+      [["ack-recovery", "--label", "prd", "--expect-r-sha256", H], /--expect-age-r-sha256 is required/],
+      [["ack-recovery", "--label", "prd", "--expect-age-r-sha256", H], /--expect-r-sha256 is required/],
+      [["ack-recovery", "--label", "prd", "--expect-r-sha256", H.slice(1), "--expect-age-r-sha256", H], /--expect-r-sha256 must be 64 hex/],
+      [["ack-recovery", "--label", "prd", "--expect-r-sha256", H, "--expect-age-r-sha256", `${H.slice(1)}g`], /--expect-age-r-sha256 must be 64 hex/],
+    ]) {
+      let err;
+      try {
+        parseArgs(argv);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(UsageError);
+      expect(err.message).toMatch(re);
+      expect(err.message).toMatch(/keyward_enroll line, never from status/);
+    }
+  });
+
+  // A subprocess with stdin closed, a hard timeout and KEYWARD_URL at a foreign origin:
+  // exit 64 proves the flag check ran before stdin, any key or the network.
+  const CLI = join(import.meta.dir, "../../bin/keyward-admin.ts");
+  const runCli = (args) =>
+    spawnSync(process.execPath, ["--no-env-file", CLI, ...args], {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 20000,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: dir, KEYWARD_HOME: join(dir, "no-home"), KEYWARD_URL: "https://example.invalid" },
+    });
+
+  test("ack-recovery without a well-formed --expect-* exits 64 before stdin or any key is read (subprocess)", () => {
+    const H = "b".repeat(64);
+    for (const args of [["--label", "prd"], ["--label", "prd", "--expect-r-sha256", H], ["--label", "prd", "--expect-r-sha256", "xyz", "--expect-age-r-sha256", H]]) {
+      const r = spawnResult(runCli(["ack-recovery", ...args]));
+      expect(r.status).toBe(64);
+      expect(r.stderr).toMatch(/--expect-(age-)?r-sha256/);
+    }
+    // Control: with both flags well formed, the next check (ORIGIN) refuses, with exit 1.
+    const ok = spawnResult(runCli(["ack-recovery", "--label", "prd", "--expect-r-sha256", H, "--expect-age-r-sha256", H]));
+    expect(ok.status).toBe(1);
+    expect(ok.stderr).toMatch(/differs from the committed ORIGIN/);
+    expect(existsSync(join(dir, "no-home"))).toBe(false);
   });
 });
+
+function spawnResult(r) {
+  if (r.error) throw r.error; // a timeout is a failure, never a pass
+  return r;
+}
 
 describe("keyward-admin safety", () => {
   test("refuses non-https URLs", () => {

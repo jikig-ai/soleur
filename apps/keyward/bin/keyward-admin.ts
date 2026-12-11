@@ -176,7 +176,7 @@ const COMMAND_FLAGS: Record<string, Record<string, "value" | "bool">> = {
   lock: { "lock-key": "bool", reason: "value" },
   arm: {},
   status: {},
-  "ack-recovery": { label: "value" },
+  "ack-recovery": { label: "value", "expect-r-sha256": "value", "expect-age-r-sha256": "value" },
   deploy: { "minter-token-file": "value", "accept-state-etag": "value" },
   preflight: {},
   smoke: {},
@@ -205,8 +205,30 @@ export function parseArgs(argv: string[]) {
     i++;
   }
   if (flags["no-pin"] === true && flags["pin-ipv4"] !== undefined) throw new UsageError("window: give --pin-ipv4 or --no-pin, not both");
+  // B6: both expected hashes are required and checked here, before stdin, any key or
+  // the network. Lowercased, so the later comparisons are exact.
+  if (cmd === "ack-recovery") for (const n of ACK_EXPECT_FLAGS) flags[n] = expectHex(flags[n], n, UsageError);
   return { cmd, flags };
 }
+
+// --- ack-recovery expected values (B6, CTO F5) -------------------------------------------
+const ACK_EXPECT_FLAGS = ["expect-r-sha256", "expect-age-r-sha256"] as const;
+const HEX64_RE = /^[0-9a-fA-F]{64}$/;
+const EXPECT_SOURCE = "take it from the host's keyward_enroll line, never from status";
+
+// A 64-hex expected value, lowercased; anything else throws (UsageError from the
+// command line, AdminError from a direct ackRecoveryCore call).
+function expectHex(v: unknown, flag: string, E: new (m: string) => AdminError = AdminError): string {
+  if (v === undefined) throw new E(`ack-recovery: --${flag} is required: ${EXPECT_SOURCE}`);
+  if (typeof v !== "string" || !HEX64_RE.test(v)) throw new E(`ack-recovery: --${flag} must be 64 hex characters: ${EXPECT_SOURCE}`);
+  return v.toLowerCase();
+}
+
+// Every expected-value refusal ends with this. It never quotes a hash keyward supplied
+// or one computed from keyward's data: a refused value must not be pasteable back as an
+// expected value (the laundering path).
+const ACK_REFUSED_NEXT =
+  "Take the keyward_enroll line only from the stdout of the newest replace run for this label, never by matching status (a replayed older record would match an older line); if that newest line does not match, reopen the window with --discard-unacked-recovery and run the replace again, never try older lines. Re-check that the value came from the keyward_enroll line (not keyward_escrow, never status); if it did, keyward's record may be substituted (README, ack-recovery refused)";
 
 const flagStr = (f: Record<string, string | true>, k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
 const fullKeyPath = () => join(keywardHome(), "admin-full.key");
@@ -453,6 +475,9 @@ export async function pastedRMatches(paste: string, rSha256: string): Promise<bo
 }
 
 // The ack-recovery flow without a terminal, age or network, so it is testable.
+// Order (CTO F5): the expected values' shape, keyward's r_sha256, sha256 of keyward's
+// exact age_r bytes (no trim: the host hashes it verbatim), decrypt, length, sha256(R);
+// only then is R shown. Any mismatch sends nothing.
 export async function ackRecoveryCore({
   label,
   status,
@@ -462,9 +487,13 @@ export async function ackRecoveryCore({
   key,
   base,
   post,
+  expectRSha256,
+  expectAgeRSha256,
 }: {
   label: string;
   status: any;
+  expectRSha256: string;
+  expectAgeRSha256: string;
   decrypt: (ageR: string) => Uint8Array;
   prompt: (q: string) => Promise<string>;
   write: (s: string) => void;
@@ -472,18 +501,22 @@ export async function ackRecoveryCore({
   base?: string;
   post: (req: Request) => Promise<any>;
 }) {
+  const wantR = expectHex(expectRSha256, "expect-r-sha256");
+  const wantAgeR = expectHex(expectAgeRSha256, "expect-age-r-sha256");
   const entry = (status?.labels ?? []).find((l: any) => l?.label === label);
   if (!entry?.recovery) throw new AdminError(`no recovery record for ${label}`);
   if (entry.recovery.acked) throw new AdminError(`${label}: recovery already acknowledged`);
   if (typeof entry.recovery.age_r !== "string") throw new AdminError(`${label}: no age_r in status`);
+  if (entry.recovery.r_sha256 !== wantR) throw new AdminError(`${label}: keyward's r_sha256 differs from --expect-r-sha256 ${wantR}: do not ack; nothing sent. ${ACK_REFUSED_NEXT}`);
+  if ((await sha256Hex(entry.recovery.age_r)) !== wantAgeR)
+    throw new AdminError(`${label}: the sha256 of keyward's age_r differs from --expect-age-r-sha256 ${wantAgeR}: do not ack; nothing sent. ${ACK_REFUSED_NEXT}`);
   const R = decrypt(entry.recovery.age_r);
   const shown = recoveryRToBase64(R);
-  const got = await sha256Hex(R);
-  if (got !== entry.recovery.r_sha256) throw new AdminError(`${label}: sha256(R) ${got} does not match the enrolled r_sha256 ${entry.recovery.r_sha256}`);
+  if ((await sha256Hex(R)) !== wantR) throw new AdminError(`${label}: the decrypted R does not match --expect-r-sha256 ${wantR}: do not ack; nothing sent. ${ACK_REFUSED_NEXT}`);
   write(`\nR for ${label}, base64 of ${R_BYTES} raw bytes (copy it to the password manager now):\n\n  ${shown}\n\n`);
   const paste = await prompt("Paste R back from the password manager to confirm it was saved: ");
-  if (!(await pastedRMatches(paste, got))) throw new AdminError("the pasted R does not match; nothing sent. Run ack-recovery again.");
-  return post(await adminRequest("ack-recovery", { label, r_sha256: got }, key, base ? { base } : {}));
+  if (!(await pastedRMatches(paste, wantR))) throw new AdminError("the pasted R does not match; nothing sent. Run ack-recovery again.");
+  return post(await adminRequest("ack-recovery", { label, r_sha256: wantR }, key, base ? { base } : {}));
 }
 
 async function ackRecovery(f: Record<string, string | true>) {
@@ -501,6 +534,8 @@ async function ackRecovery(f: Record<string, string | true>) {
       label,
       status,
       key,
+      expectRSha256: f["expect-r-sha256"] as string,
+      expectAgeRSha256: f["expect-age-r-sha256"] as string,
       decrypt: (ageR) => {
         const ct = join(dir, "r.age");
         writeFileSync(ct, ageR, { mode: 0o600 });
