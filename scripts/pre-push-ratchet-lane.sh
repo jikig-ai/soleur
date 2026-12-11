@@ -807,6 +807,23 @@ members_run=0; members_red=0; budget_stop=0
 # members_hard_red: RED members plus TIMEOUTs NOT sampled overloaded. members_timeout_over:
 # TIMEOUTs sampled at load1 > cores. UNMEASURED needs red>0 with hard_red==0.
 members_hard_red=0; members_timeout_over=0
+# tally_member <name> <log> <verdict> <timeout-s>: both dispatch loops count a
+# member here (retained log + tail for a non-PASS, then the red / hard-red /
+# overloaded-TIMEOUT tallies) so the two loops cannot drift. Reads TL_OVER.
+tally_member() {
+  local tn="$1" tlog="$2" tv="$3" tto="$4"
+  if [[ "$tv" != "PASS" ]]; then
+    retain_log "$tn" "$tlog"
+    if [[ "$tv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$tto"
+    else tail -5 "$tlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
+  fi
+  members_run=$((members_run + 1))
+  if [[ "$tv" != "PASS" ]]; then
+    members_red=$((members_red + 1))
+    if [[ "$tv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
+    else members_hard_red=$((members_hard_red + 1)); fi
+  fi
+}
 [[ -n "$TO_BIN" ]] || say "bounds=unbounded reason=no-timeout-binary"
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   IFS='|' read -r name tier argv <<<"$row"
@@ -869,17 +886,7 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   _extra="${_reason:+trigger=$_reason}"
   if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="${_extra:+$_extra }$TL_FIELD"; fi
   member_line "$name" "$tier" "$mv" "$((_e - _s))" "$_extra"
-  if [[ "$mv" != "PASS" ]]; then
-    retain_log "$name" "$mlog"
-    if [[ "$mv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$timeout_n"
-    else tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
-  fi
-  members_run=$((members_run + 1))
-  if [[ "$mv" != "PASS" ]]; then
-    members_red=$((members_red + 1))
-    if [[ "$mv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
-    else members_hard_red=$((members_hard_red + 1)); fi
-  fi
+  tally_member "$name" "$mlog" "$mv" "$timeout_n"
 done
 
 # --- Branch-touched suite tier ------------------------------------------------------
@@ -1033,17 +1040,7 @@ while IFS= read -r bf; do
   _extra=""
   if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="$TL_FIELD"; fi
   member_line "$bname" "branch" "$mv" "$((_e - _s))" "$_extra"
-  if [[ "$mv" != "PASS" ]]; then
-    retain_log "$bname" "$mlog"
-    if [[ "$mv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$MEMBER_TIMEOUT"
-    else tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
-  fi
-  members_run=$((members_run + 1))
-  if [[ "$mv" != "PASS" ]]; then
-    members_red=$((members_red + 1))
-    if [[ "$mv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
-    else members_hard_red=$((members_hard_red + 1)); fi
-  fi
+  tally_member "$bname" "$mlog" "$mv" "$MEMBER_TIMEOUT"
 done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
