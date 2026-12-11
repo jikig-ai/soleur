@@ -744,8 +744,9 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
   "is disabled for this session. Do NOT run `gh` or git network commands " +
   "(push/fetch/pull/ls-remote) — they will fail with a network error, and " +
   "the platform will not retry them. If the user asks for GitHub " +
-  "operations, tell them to connect a repository first (Workspace settings " +
-  "→ Connect repository).";
+  "operations, tell them to connect a repository first (the workspace owner " +
+  "selects Set Up Project in the Project section of Workspace settings, and " +
+  "then the user starts a new conversation).";
 
 // feat-open-web-egress (#9534) — appended ONLY to an entitled session (the
 // webEgress handle's presence is the entitled+forwarder-verified condition).

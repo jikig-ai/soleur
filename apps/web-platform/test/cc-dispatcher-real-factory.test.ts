@@ -13,6 +13,8 @@
 // lives in a sibling file (`cc-dispatcher-bash-gate.test.ts`).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
@@ -2512,6 +2514,11 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(opts.systemPrompt).toContain(
         "GitHub access unavailable in this session",
       );
+      // The directions name the control that exists (CPO 2026-12-11, #11637 task 5.3): the settings
+      // project card's "Set Up Project", never a "Connect repository" control no page renders.
+      expect(opts.systemPrompt).toContain("selects Set Up Project in the Project section of Workspace settings");
+      expect(opts.systemPrompt).not.toContain("Connect repository");
+      expect(readFileSync(join(__dirname, "..", "components", "settings", "project-setup-card.tsx"), "utf8")).toMatch(/^\s*Set Up Project\s*$/m);
       // Posture log mirrors the closed state.
       const postureCalls = mockLogInfo.mock.calls.filter(
         ([, msg]) => msg === "Concierge sandbox GitHub egress posture",
