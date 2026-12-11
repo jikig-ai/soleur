@@ -1,4 +1,26 @@
-"""Guard 4: LUKS weak cipher/key-size detection and cryptsetup argv parsing."""
+"""Guard 4: LUKS cipher/key-size detection (MB-P7 / MB-P7b) and cryptsetup argv parsing.
+
+Static-Extractor Contract (#13767 / #13772 / ADR-343)
+-----------------------------------------------------
+Guarantees: inspects every non-test `cryptsetup ... luksFormat` invocation under
+`apps/*/infra/` written as a direct command, backslash continuation, double-quoted
+or unquoted `$(...)` / backtick substitution, subshell/process-substitution
+segment, YAML sequence/mapping/block (`|`/`>`)/flow-array/multiline scalar, or
+wrapped via modeled shell/process wrappers (`sudo`, `env`, `timeout`, `nice`,
+`ionice`, `command`, `exec`, `nohup`, `setsid`, `stdbuf`, `flock`, `chroot`,
+`xargs`, `systemd-run`, `doppler run`, `su`, `runuser`, `sh`/`bash`/`dash` `-c`/
+`<<<`, `eval`), skipping exhaustive `cryptsetup 2.x` value-taking options.
+
+Stated Residuals (outside this static extractor's scope):
+  R1: Runtime-computed command names or indirect dispatch (`$CMD luksFormat`,
+      shell functions defined elsewhere, Python/Node `subprocess` calls).
+  R2: Unmodeled third-party/custom CLI wrappers outside the explicit table above
+      or value-taking flags added in future wrapper releases.
+  R3: Non-shell/non-YAML source files (`.tf`, `.py`, `.ts`) embedding
+      `cryptsetup luksFormat` in string literals, and non-`luksFormat` actions
+      such as `cryptsetup reencrypt --encrypt`.
+  R4: Recursive shell-string indirection deeper than 5 nesting levels.
+"""
 
 from __future__ import annotations
 
@@ -515,7 +537,7 @@ _WRAPPER_ARG_OPTS = {
             "--role", "--type", "--command-timeout", "--other-user",
         }
     ),
-    "env": frozenset({"-u", "-C", "--unset", "--chdir"}),
+    "env": frozenset({"-u", "-C", "-a", "--unset", "--chdir", "--argv0"}),
     "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}),
@@ -524,7 +546,7 @@ _WRAPPER_ARG_OPTS = {
     "nohup": frozenset(),
     "setsid": frozenset(),
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
-    "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}),
+    "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "--start", "--length"}),
     "chroot": frozenset({"--userspec", "--groups"}),
     "xargs": frozenset(
         {
@@ -547,12 +569,13 @@ _WRAPPER_ARG_OPTS = {
 # `--silent` and `--preserve-env` are intentionally excluded).
 _DOPPLER_RUN_ARG_OPTS = frozenset(
     {
-        "-p", "--project", "-c", "--config", "--token", "-f", "--fallback",
-        "--format", "--mount", "--mount-format", "--mount-max-reads",
-        "--mount-template", "--name-transformer", "--only-secrets",
-        "--passphrase", "--dynamic-ttl", "--api-host", "--attempts",
-        "--config-dir", "--dashboard-host", "--dns-resolver-address",
-        "--dns-resolver-proto", "--dns-resolver-timeout", "--scope",
+        "-p", "--project", "-c", "--config", "-t", "--token", "--timeout",
+        "--fallback", "--format", "--mount", "--mount-format",
+        "--mount-max-reads", "--mount-template", "--name-transformer",
+        "--only-secrets", "--passphrase", "--dynamic-ttl", "--api-host",
+        "--attempts", "--config-dir", "--dashboard-host",
+        "--dns-resolver-address", "--dns-resolver-proto",
+        "--dns-resolver-timeout", "--scope",
     }
 )
 
@@ -582,35 +605,41 @@ def _scan_wrapper_options(
     *,
     allow_env_assign: bool = False,
     payload_short: str | None = None,
-    payload_long: str | None = None,
-) -> tuple[int, str | None, bool]:
+    payload_longs: frozenset[str] = frozenset(),
+) -> tuple[int, str | None, bool, bool]:
     """Scan ONLY a wrapper's own options from `cmd[start:]` up to `--` or the
-    first positional operand. Returns `(next_index, payload_or_None, saw_dashdash)`.
+    first positional operand. Returns `(next_index, payload_or_None, saw_dashdash, saw_user_opt)`.
     Never scans past the wrapper's own options into the wrapped command's flags."""
     j = start
     n = len(cmd)
+    saw_user_opt = False
     while j < n:
         tok = cmd[j]
         if tok == "--":
-            return j + 1, None, True
-        if payload_long is not None:
-            if tok == payload_long:
-                return j + 2, (cmd[j + 1] if j + 1 < n else None), False
-            if tok.startswith(payload_long + "="):
-                return j + 1, tok.split("=", 1)[1], False
+            return j + 1, None, True, saw_user_opt
+        if payload_longs:
+            if tok in payload_longs:
+                return j + 2, (cmd[j + 1] if j + 1 < n else None), False, saw_user_opt
+            for pl in payload_longs:
+                if tok.startswith(pl + "="):
+                    return j + 1, tok.split("=", 1)[1], False, saw_user_opt
         if payload_short is not None and tok == f"-{payload_short}":
-            return j + 2, (cmd[j + 1] if j + 1 < n else None), False
+            return j + 2, (cmd[j + 1] if j + 1 < n else None), False, saw_user_opt
+        if tok in ("-u", "--user") or tok.startswith("--user="):
+            saw_user_opt = True
         if tok in arg_opts:
             j += 2
             continue
         if tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
             step = 1
             for idx_c, ch in enumerate(tok[1:]):
+                if ch == "u":
+                    saw_user_opt = True
                 if payload_short is not None and ch == payload_short:
                     rest = tok[idx_c + 2 :]
                     if rest:
-                        return j + 1, rest, False
-                    return j + 2, (cmd[j + 1] if j + 1 < n else None), False
+                        return j + 1, rest, False, saw_user_opt
+                    return j + 2, (cmd[j + 1] if j + 1 < n else None), False, saw_user_opt
                 if f"-{ch}" in arg_opts:
                     if idx_c == len(tok) - 2:
                         step = 2
@@ -621,7 +650,7 @@ def _scan_wrapper_options(
             j += 1
             continue
         break
-    return j, None, False
+    return j, None, False, saw_user_opt
 
 
 def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str | None]:
@@ -629,8 +658,9 @@ def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str |
     assignments, `doppler run [--]`, and standard command wrappers from one
     simple command, stopping strictly at each wrapper's own option boundary.
     Returns `(unwrapped_cmd, string_payload_or_None)` so payload wrappers
-    (`env -S`, `flock -c`, `su`/`runuser -c`, `doppler run --command`, `eval`,
-    `sh`/`bash -c`) never collide with the wrapped command's own flags."""
+    (`env -S`, `flock -c`, `su`/`runuser -c`/`--session-command`,
+    `doppler run --command`, `eval`, `sh`/`bash -c`) never collide with the
+    wrapped command's own flags."""
     cleaned: list[str] = []
     i, n = 0, len(tokens)
     while i < n:
@@ -655,8 +685,8 @@ def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str |
         if base == "eval" and len(cmd) >= 2:
             return cmd, " ".join(cmd[1:])
         if base == "doppler" and len(cmd) >= 3 and cmd[1] == "run":
-            j, payload, _ = _scan_wrapper_options(
-                cmd, 2, _DOPPLER_RUN_ARG_OPTS, payload_long="--command"
+            j, payload, _, _ = _scan_wrapper_options(
+                cmd, 2, _DOPPLER_RUN_ARG_OPTS, payload_longs=frozenset({"--command"})
             )
             if payload is not None:
                 return cmd, payload
@@ -668,17 +698,17 @@ def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str |
             break
         arg_opts = _WRAPPER_ARG_OPTS[base]
         if base == "env":
-            j, payload, _ = _scan_wrapper_options(
+            j, payload, _, _ = _scan_wrapper_options(
                 cmd, 1, arg_opts, allow_env_assign=True,
-                payload_short="S", payload_long="--split-string",
+                payload_short="S", payload_longs=frozenset({"--split-string"}),
             )
             if payload is not None:
                 return cmd, payload
             cmd = cmd[j:]
             continue
         if base == "flock":
-            j, payload, saw_dd = _scan_wrapper_options(
-                cmd, 1, arg_opts, payload_short="c", payload_long="--command"
+            j, payload, saw_dd, _ = _scan_wrapper_options(
+                cmd, 1, arg_opts, payload_short="c", payload_longs=frozenset({"--command"})
             )
             if payload is not None:
                 return cmd, payload
@@ -696,27 +726,29 @@ def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str |
             cmd = cmd[j:]
             continue
         if base in ("su", "runuser"):
-            j, payload, saw_dd = _scan_wrapper_options(
-                cmd, 1, arg_opts, payload_short="c", payload_long="--command"
+            su_payload_longs = frozenset({"--command", "--session-command"})
+            j, payload, saw_dd, saw_u = _scan_wrapper_options(
+                cmd, 1, arg_opts, payload_short="c", payload_longs=su_payload_longs
             )
             if payload is not None:
                 return cmd, payload
-            if saw_dd:
+            if saw_dd or (base == "runuser" and saw_u):
+                # `runuser -u <user> [--] <cmd...>` executes <cmd...> directly;
+                # never re-scan <cmd...>'s flags as runuser options.
                 cmd = cmd[j:]
                 continue
-            # Handle `su <user> -c <payload>` (optional positional login name before -c)
+            # Handle `su <user> -c <payload>` / `su <user> --session-command <payload>`
             if j + 1 < len(cmd):
-                _, payload2, saw_dd2 = _scan_wrapper_options(
-                    cmd, j + 1, arg_opts, payload_short="c", payload_long="--command"
+                j2, payload2, saw_dd2, _ = _scan_wrapper_options(
+                    cmd, j + 1, arg_opts, payload_short="c", payload_longs=su_payload_longs
                 )
                 if payload2 is not None:
                     return cmd, payload2
                 if saw_dd2:
-                    j2, _, _ = _scan_wrapper_options(cmd, j + 1, arg_opts)
                     cmd = cmd[j2:]
                     continue
             break
-        j, _, _ = _scan_wrapper_options(cmd, 1, arg_opts)
+        j, _, _, _ = _scan_wrapper_options(cmd, 1, arg_opts)
         if base in ("timeout", "chroot") and j < len(cmd):
             j += 1  # skip duration / NEWROOT positional arg
         cmd = cmd[j:]
@@ -918,6 +950,28 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
                     out.append(ln + " " + " ".join(cont))
                     i = j
                     continue
+        # Multi-line YAML mapping-key plain/quoted scalar
+        # (e.g., `content: cryptsetup\n  luksFormat ...` or `- content: "cryptsetup\n  luksFormat ..."`).
+        m_map_sc = _YAML_MAP_SCALAR_RE.match(s)
+        if m_map_sc and not m_map_sc.group(1).strip().startswith("["):
+            lead = len(ln) - len(ln.lstrip(" "))
+            key_indent = lead + (len(s) - len(s[1:].lstrip(" ")) if s.startswith(("- ", "-\t")) else 0)
+            j = i + 1
+            cont_m: list[str] = []
+            while j < n:
+                nxt = lines[j]
+                ns = nxt.strip()
+                if not ns:
+                    break
+                n_indent = len(nxt) - len(nxt.lstrip(" "))
+                if n_indent <= key_indent or ns.startswith(("- ", "-\t", "#")) or _YAML_MAP_KEY_RE.match(ns):
+                    break
+                cont_m.append(ns)
+                j += 1
+            if cont_m:
+                out.append(ln + " " + " ".join(cont_m))
+                i = j
+                continue
         out.append(ln)
         i += 1
     return out
