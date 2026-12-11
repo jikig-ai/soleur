@@ -497,10 +497,12 @@ t18_fetchfail_deny() {
   assert_deny "T18 fetch failure fail-closed" "$incidents" "$out" "${exit_code:-0}"
   local reason
   reason=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')
-  if [[ "$reason" == *"git fetch"* ]]; then
-    pass "T18b deny reason cites fetch failure"
+  # The deleted-branch sentence (#13974 review A3): once origin/<b> is gone the fetch can never succeed,
+  # so the reason must not leave "retry the fetch" as the only advice.
+  if [[ "$reason" == *"git fetch"* && "$reason" == *"origin/feat-nonet was deleted"*"fresh worktree on origin/main"* ]]; then
+    pass "T18b deny reason cites fetch failure and the deleted-branch recovery"
   else
-    fail "T18b deny reason does not cite fetch: '$reason'"
+    fail "T18b deny reason does not cite fetch and the deleted-branch recovery: '$reason'"
   fi
   TOTAL=$((TOTAL + 1))
   rm -rf "$tmp"

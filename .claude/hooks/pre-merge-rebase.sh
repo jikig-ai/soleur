@@ -1262,6 +1262,33 @@ if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodu
   fi
 fi
 
+# Deleted-remote-branch skip (#13974 review A2). After a squash-merge deletes
+# origin/<branch>, a target-less merge from the merged branch's checkout (state L)
+# still finds main past its merge-base, so the sync below would merge origin/main
+# and `git push origin HEAD`, recreating the deleted branch on origin. Ask origin
+# for the branch by its full refname (`refs/heads/` keeps it out of flag position):
+# rc 2 (no such ref) skips the sync and says why; any other answer (present, a
+# timeout, a read failure) keeps today's sync. Bounded like the PR lookup above.
+# Asked only when the stale tracking ref refs/remotes/origin/<b> still exists,
+# i.e. the branch WAS pushed and is now gone; a never-pushed branch keeps today's
+# sync (its push creates the branch, which is what a first merge attempt wants).
+_gone_rc=0
+if git -C "$WORK_DIR" rev-parse --verify -q "refs/remotes/origin/$CURRENT_BRANCH" >/dev/null 2>&1; then
+  _gone_to=()
+  if command -v timeout >/dev/null 2>&1; then _gone_to=(timeout -k 2 20)
+  elif command -v gtimeout >/dev/null 2>&1; then _gone_to=(gtimeout -k 2 20); fi
+  GIT_TERMINAL_PROMPT=0 ${_gone_to[@]+"${_gone_to[@]}"} git -C "$WORK_DIR" ls-remote --exit-code origin "refs/heads/$CURRENT_BRANCH" >/dev/null 2>&1 || _gone_rc=$?
+fi
+if [[ "$_gone_rc" -eq 2 ]]; then
+  jq -n --arg branch "$CURRENT_BRANCH" --arg qnote "$_Q_NOTE" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      additionalContext: ("Pre-merge hook: origin/" + $branch + " no longer exists (the PR merged or its branch was deleted); skipped the origin/main sync so no push recreates it. Run post-merge steps from a fresh worktree on origin/main." + $qnote)
+    }
+  }'
+  exit 0
+fi
+
 # Serialize against concurrent main-sync attempts (sibling sessions
 # pre-flighting `gh pr merge --auto` from a different worktree). Lock name
 # is `rebase-main` per plan §Implementation Phases for the hook surface,

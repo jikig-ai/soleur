@@ -1317,6 +1317,38 @@ _t_pr5_case() { # <label> <unpushed: 0|1>
 t_pr5_own_checkout_syncs() { _t_pr5_case "T-PR5 own checkout at PR head → allowed" 0; }
 t_pr5b_own_checkout_unpushed_trailer() { _t_pr5_case "T-PR5b own checkout, unpushed trailer commit → allowed" 1; }
 
+# --- T-GONE1: state L on a squash-merged branch never pushes it back (#13974 review A2) ------------------
+# A target-less merge (state L) from a branch whose PR squash-merged and whose remote branch was deleted:
+# main advanced past the merge-base (the squash itself), so the sync would `git merge origin/main` and
+# `git push origin HEAD`, recreating the deleted branch on origin. The hook now asks
+# `ls-remote --exit-code origin refs/heads/<b>` before the sync and, on rc 2, skips it and says why.
+t_gone1_state_l_no_push_after_remote_delete() {
+  local tmp; tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _prf_setup "$tmp"
+  _prf_wt "$tmp" feat-x
+  local wt="$tmp/wt-feat-x"
+  sed -i '1s/.*/branch-l1/' "$wt/file.txt"
+  git -C "$wt" commit -aq -m "feat: file change" -m "Reviewed-By-Soleur: soleur:review"
+  git -C "$wt" push -q origin feat-x
+  # The squash-merge lands the branch's change on main; then the remote branch is deleted.
+  git -C "$tmp/root" worktree add -q --detach "$tmp/sq" main
+  sed -i '1s/.*/branch-l1/' "$tmp/sq/file.txt"
+  git -C "$tmp/sq" commit -aq -m "feat: file change (#4250)"
+  git -C "$tmp/sq" push -q origin HEAD:main
+  git -C "$tmp/root" worktree remove --force "$tmp/sq"
+  git -C "$tmp/origin.git" update-ref -d refs/heads/feat-x
+  local head; head=$(git -C "$wt" rev-parse HEAD)
+  _prf_run "$tmp" "$wt" "gh pr merge --squash"
+  _assert_allowed "T-GONE1 state L, remote branch deleted → allowed"
+  local ok=1
+  git -C "$tmp/origin.git" rev-parse --verify -q refs/heads/feat-x >/dev/null && ok=0
+  [[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] || ok=0
+  [[ "$(_prf_context)" == *"origin/feat-x no longer exists"* ]] || ok=0
+  _verdict "T-GONE1 no sync merge, no push recreating origin/feat-x, and the skip is reported" "$ok" \
+    "context=$(_prf_context) origin_feat_x=$(git -C "$tmp/origin.git" rev-parse --verify -q refs/heads/feat-x || echo absent) head_moved=$([[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] && echo no || echo yes)"
+}
+
 # --- T-PR6: a non-hex headRefOid never becomes a revision ---------------------
 t_pr6_non_hex_oid() {
   local tmp; tmp=$(mktemp -d)
@@ -4193,6 +4225,7 @@ for _case in \
   t_pr4_no_sync_on_other_branch \
   t_pr5_own_checkout_syncs \
   t_pr5b_own_checkout_unpushed_trailer \
+  t_gone1_state_l_no_push_after_remote_delete \
   t_pr6_non_hex_oid \
   t_pr7_gh_fails_legacy \
   t_pr8_same_name_diverged \
@@ -4338,7 +4371,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=155
+EXPECTED_CASES=156
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2
