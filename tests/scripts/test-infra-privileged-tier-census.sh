@@ -14,14 +14,18 @@
 #            outside the loader) and AC7b (the state-bucket writers are Tier B, their backend
 #            credentials come from `TF_STATE_AWS_*` first, and every local `.sh` state-writer
 #            sources its ambient `AWS_*` pair from a Tier-B name too — limb 3, G1k, #10990).
-#   Guard 2  every `doppler run` reachable from a Tier-B job carries `--preserve-env`, so a value
+#   Guard 2  every `doppler run` reachable from a Tier-B job carries `--preserve-env` when it
+#            reads a branch-writable config or must preserve loader-exported pins, so a value
 #            the loader exported is never replaced by a same-named value from a Tier-A-writable
 #            Doppler config (ADR-241 D6). `DOPPLER_TOKEN_WRITE` has read/write on `prd_terraform`
 #            until operator step O11, so until then a branch actor can still plant a value there;
 #            `--preserve-env` makes a planted value inert BY CONSTRUCTION rather than by trusting
-#            that nobody plants one.
+#            that nobody plants one. The single carved-out invocation is the generic bulk-read
+#            mode inside scripts/lib/doppler-read.sh: it exists to inject the canonical root
+#            config (soleur/prd in practice), where a stale caller value must NOT win, and its
+#            direct behavioral suite pins the no-preserve contract.
 #   Guard 4  THE HIGHEST-SEVERITY GUARD IN THIS FILE. Every `removed { from = … }` block in
-#            `apps/web-platform/infra/*.tf` and `apps/web-platform/infra/git-data-root-key/*.tf`
+#            `apps/web-platform/infra/*.tf`, `.../git-data-root-key/*.tf` and `.../lb-staging/*.tf`
 #            carries `lifecycle { destroy = false }` and is reached by the apply that owns its
 #            root. `doppler_secret.github_app_id` and `doppler_secret.github_app_private_key` pin
 #            `config = "prd"` — they are the soleur-ai App's LIVE RUNTIME IDENTITY, the key the web
@@ -194,12 +198,29 @@ CHECK_GIT = (os.path.abspath(GHDIR) == os.path.abspath(os.path.join(REPO, ".gith
              and os.path.exists(os.path.join(REPO, ".git")))
 
 # ── constants (plan Phase 1 item 1) ────────────────────────────────────────────────
-ENV_SECRETS = ["DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN_WRITE", "DOPPLER_TOKEN_GIT_DATA_ROOT", "DOPPLER_TOKEN_INFRA_APP"]
-TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2",
+ENV_SECRETS = ["DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN_WRITE", "DOPPLER_TOKEN_GIT_DATA_ROOT", "DOPPLER_TOKEN_INFRA_APP",
+               # #9927 D2-2 / #12158 — the inngest write-path replacement. ENVIRONMENT-scoped on
+               # `inngest-cutover` (main-only + required-reviewer), so any job naming it is Tier-B
+               # classified and must declare a Tier-B `environment:` (the G1b/G1c rows).
+               "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE", "DOPPLER_TOKEN_DEPLOY_CHANNEL",
+               # #13623-B -- the R2 read token for soleur-r2-account-tokens/prd, an environment secret on
+               # `infra-privileged`. G8e pins WHO names it; this membership makes G1b/G1c force a literal
+               # Tier-B environment on any job that does.
+               "DOPPLER_TOKEN_R2_ACCOUNT_TOKENS"]
+# #9294 PR-B — the deploy-channel family. Tier-B membership is what makes G1g's
+# no-non-loader-read row apply to the trio: a `doppler secrets get <trio>` with
+# `-c prd_terraform` (or a prd_terraform DOPPLER_CONFIG env) outside the loader
+# is RED. The job-level environment boundary is G1l. Split literals: this file's
+# own embedded scanner machinery already carries counted invocation shapes, so a
+# contiguous literal trio stem would key census rows here. Name-keyed rather than
+# positional: appending another Tier-B name must never change which names G1l owns.
+DEPLOY_CHANNEL_TRIO_NAMES = ["WEBHOOK_" + "DEPLOY_SECRET", "CF_ACCESS_" + "CLIENT_ID", "CF_ACCESS_" + "CLIENT_SECRET"]
+TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR",
                 "GITHUB_INFRA_APP_ID", "GITHUB_INFRA_APP_INSTALLATION_ID", "GITHUB_INFRA_APP_PRIVATE_KEY",
                 "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY",
-                "GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY"]
-TIER_B_ENVIRONMENTS = {"infra-privileged", "web-platform-infra-apply", "inngest-cutover", "workspaces-luks-cutover"}
+                "GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY",
+                *DEPLOY_CHANNEL_TRIO_NAMES]
+TIER_B_ENVIRONMENTS = {"infra-privileged", "web-platform-infra-apply", "inngest-cutover", "workspaces-luks-cutover", "deploy-channel"}
 PRIV_STATE_BUCKET = "soleur-terraform-state"
 LOADER_REL = os.path.join("actions", "infra-credentials", "action.yml")
 GUARD4_ROOTS = ["apps/web-platform/infra", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/lb-staging"]
@@ -215,9 +236,10 @@ DOPPLER_RUN = re.compile(r"doppler\s+run\b")
 # `doppler run` wrapper fail-closes" is a sentence, not an invocation. A census anchored on the bare
 # token scores every one of those, so the anchor is SYNTACTIC: the token must sit where a command
 # can start (line start, or after `|`, `;`, `&&`, `||`, `(`, `$(`, `{`, `!`, `then`, `do`, `else`,
-# optionally behind VAR=value prefixes), on a line that is not a shell comment.
+# optionally behind VAR=value prefixes and one `timeout N[smhd]` prefix, #12742 R3), on a line that is not a shell comment.
+# Guard 2's `doppler run` census does not rely on this list: it counts every hit in shell code (in_code), see invocations().
 CMD_POS = re.compile(r"(?:^|[|;&({!]|\$\(|&&|\|\||\bthen\b|\bdo\b|\belse\b)\s*"
-                     r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]*\s+)*$")
+                     r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]*\s+)*(?:timeout\s+[0-9]+[smhd]?\s+)?$")
 
 HEREDOC_OPEN = re.compile(r"<<-?\s*[\"\']?([A-Za-z_][A-Za-z0-9_]*)[\"\']?")
 
@@ -245,9 +267,39 @@ def in_quotes(line, idx):
         i += 1
     return sq or dq
 
-def cmd_sites(body, pat):
+def in_code(line, idx):
+    """True when `idx` is in shell CODE: outside every quoted span, or inside a `$( )` command
+    substitution (which re-opens code even inside double quotes: `OUT="$(doppler run ...)"`).
+    A stack scanner, unlike in_quotes, because the substitution nests."""
+    st = ["c"]
+    i = 0
+    while i < idx and i < len(line):
+        c, top = line[i], st[-1]
+        if c == "\\" and top != "s":
+            i += 2
+            continue
+        if top == "s":
+            if c == "'":
+                st.pop()
+        elif c == "$" and line[i + 1:i + 2] == "(":
+            st.append("p")
+            i += 1
+        elif top == "d":
+            if c == '"':
+                st.pop()
+        elif c == "'":
+            st.append("s")
+        elif c == '"':
+            st.append("d")
+        elif c == ")" and top == "p":
+            st.pop()
+        i += 1
+    return st[-1] in ("c", "p")
+
+def cmd_sites(body, pat, any_pos=False):
     """(line, match) for every `pat` hit that sits in command position on a non-comment,
-    non-HEREDOC line.
+    non-HEREDOC line. With any_pos, a hit in shell CODE (in_code) counts whatever precedes it;
+    only a hit inside a quoted string still needs CMD_POS (Guard 2's fail-closed census).
 
     The heredoc skip is load-bearing, not tidiness. This repo's workflows print operator
     instructions out of heredocs and `echo` bodies -- "re-run wrapped in `doppler run -p
@@ -292,7 +344,7 @@ def cmd_sites(body, pat):
             # census to exactly those.
             if printing and in_quotes(line, m.start()):
                 continue
-            if CMD_POS.search(line[:m.start()]):
+            if CMD_POS.search(line[:m.start()]) or (any_pos and in_code(line, m.start())):
                 yield line, m
         if h:
             pending = h.group(1)
@@ -424,6 +476,18 @@ def env_arms(raw):
 class Job(object):
     pass
 
+def wf_triggers(doc):
+    """A workflow's trigger NAMES, from every `on:` form: a scalar, a list or a mapping (#13054 review:
+    the mapping-only read left `on: [pull_request_target]` with no triggers, so G1f never looked)."""
+    on = doc.get("on") if "on" in doc else doc.get(True)
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, list):
+        return {str(x) for x in on}
+    if isinstance(on, dict):
+        return {str(k) for k in on}
+    return set()
+
 jobs = []
 for rel, (doc, text) in sorted(docs.items()):
     wenv = {k: str(v) for k, v in (doc.get("env") or {}).items()}
@@ -435,10 +499,11 @@ for rel, (doc, text) in sorted(docs.items()):
         j.id = "%s::%s" % (rel, jn)
         j.env = dict(wenv); j.env.update({k: str(v) for k, v in (body.get("env") or {}).items()})
         j.has_env_key = "environment" in body
-        j.arms = env_arms(body.get("environment"))
+        j.env_raw = body.get("environment")
+        j.arms = env_arms(j.env_raw)
         j.steps = [s for s in (body.get("steps") or []) if isinstance(s, dict)]
         j.dump = jdump(body)
-        j.triggers = list((doc.get("on") or doc.get(True) or {}).keys()) if isinstance(doc.get("on") or doc.get(True), dict) else []
+        j.triggers = sorted(wf_triggers(doc))
         jobs.append(j)
 
 def resolve(j, s):
@@ -476,7 +541,7 @@ def tf_files(root):
     d = os.path.join(REPO, root)
     if os.path.isdir(d):
         for f in sorted(os.listdir(d)):
-            if f.endswith(".tf"):
+            if f.endswith(".tf") and not f.startswith("."):  # Terraform ignores dotfiles
                 res.append(os.path.join(d, f))
     return res
 
@@ -493,9 +558,11 @@ def tf_roots():
                 roots.add(os.path.relpath(dp, REPO))
     return sorted(roots)
 
-def block_bodies(text, opener):
+def block_bodies(text, opener, src=None):
     """Brace-counted bodies of every block whose opening line matches `opener` (a compiled regex
-    anchored at line start, optional indentation allowed for the removed/moved openers). Returns (match, body)."""
+    anchored at line start, optional indentation allowed for the removed/moved openers). Returns (match, body).
+    `src`, when given, is a same-length original of `text`: braces are counted on `text` (a scrubbed copy) and
+    the body is sliced from `src`, so a brace inside a string or heredoc cannot move a block's end."""
     res = []
     for m in opener.finditer(text):
         i = text.index("{", m.end() - 1) if "{" not in m.group(0) else m.start() + m.group(0).index("{")
@@ -508,7 +575,7 @@ def block_bodies(text, opener):
                 if depth == 0:
                     break
             k += 1
-        res.append((m, text[i + 1:k]))
+        res.append((m, (text if src is None else src)[i + 1:k]))
     return res
 
 RES_OPEN = re.compile(r'^resource\s+"([A-Za-z0-9_]+)"\s+"([A-Za-z0-9_]+)"\s*\{', re.M)
@@ -561,8 +628,9 @@ tf_root_files = {r: tf_files(r) for r in tf_roots()}
 n_tf = sum(len(v) for v in tf_root_files.values())
 print("IPT_TF_SCANNED=%d" % n_tf, file=sys.stderr)
 
-# environment name map + main policies
-env_name_of, main_policy_envs = {}, set()
+# environment name map + main policies (env_body_of keeps each env resource's body so
+# G1d-bis can inspect its deployment_branch_policy block)
+env_name_of, env_body_of, main_policy_envs = {}, {}, set()
 policy_bodies = []
 for r, fl in tf_root_files.items():
     for p in fl:
@@ -573,6 +641,7 @@ for r, fl in tf_root_files.items():
                 lit = re.search(r'^\s*environment\s*=\s*"([^"]+)"', b, re.M)
                 if lit:
                     env_name_of[nm] = lit.group(1)
+                    env_body_of[lit.group(1)] = b
             elif typ == "github_repository_environment_deployment_policy":
                 policy_bodies.append(b)
 for b in policy_bodies:
@@ -604,9 +673,44 @@ tierb = [j for j in jobs if j.tier_b]
 print("IPT_TIERB=%s" % " ".join(sorted(j.id for j in tierb)), file=sys.stderr)
 
 # ── Guard 1 ────────────────────────────────────────────────────────────────────────
-no_env = [j.id for j in tierb if not j.has_env_key]
+# A local reusable-workflow CALLER (`uses: ./.github/workflows/<f>.yml`) cannot carry `environment:`
+# (GitHub rejects the key on a calling job), yet it MUST pass an environment secret by name: one the
+# caller does not pass resolves to "" in the called workflow, with no error (GitHub docs, "Reuse
+# workflows" -> using environment secrets; #12873 dropped it to satisfy this row, so the bastion
+# route read an empty token and HELD). Such a caller is covered when the called file is a
+# `workflow_call` workflow in this census and at least one of its jobs is Tier B, and every Tier-B
+# job there declares an `environment:` whose arms are all Tier-B environments: that environment
+# gates the run and supplies the secret's value. A remote `uses:` (`owner/repo/...@ref`) is never
+# covered, because its jobs are not in this census. Two more limits (#13054 security review, 3 rounds):
+#   * the caller's triggers must ALL be in an ALLOWLIST of events a third party cannot start with
+#     their own code in reach. The called job runs with the CALLER's `github` context, and G1f reads
+#     only the called job's own trigger (`workflow_call`), so it never sees a head checkout. Events
+#     that run on the DEFAULT-BRANCH ref while carrying PR or fork data (`pull_request_target`,
+#     `workflow_run`, `issue_comment`, `check_suite`, `issues`, ...) are admitted by the main-only
+#     policy. A caller that is itself `workflow_call` runs in its TOP caller's context, which this
+#     row cannot see from the middle, so nested chains fail closed. A denylist missed the events
+#     nobody listed, so this is an allowlist; widen it only with a reason per event;
+#   * a "caller" that also carries `steps:`, `runs-on:` or `environment:` is not a pure call (GitHub
+#     rejects one), so its own body must not ride on the callee's environment.
+REUSABLE_CALLER_ALLOWED_TRIGGERS = {"push", "workflow_dispatch", "schedule"}
+REUSABLE_LOCAL = re.compile(r"^\./\.github/(workflows/[^/@\s]+\.ya?ml)$")
+def reusable_caller_covered(j):
+    m = REUSABLE_LOCAL.match(str(j.body.get("uses") or "").strip())
+    if not m:
+        return False
+    if any(k in j.body for k in ("steps", "runs-on", "environment")):
+        return False
+    if not j.triggers or not set(j.triggers) <= REUSABLE_CALLER_ALLOWED_TRIGGERS:
+        return False
+    called = [c for c in jobs if c.rel == m.group(1)]
+    tb = [c for c in called if c.tier_b]
+    return (bool(called) and "workflow_call" in called[0].triggers and bool(tb)
+            and all(c.has_env_key and c.arms and all(a in TIER_B_ENVIRONMENTS for a in c.arms) for c in tb))
+no_env = [j.id for j in tierb if not j.has_env_key and not reusable_caller_covered(j)]
 check("G1b: every Tier-B job declares an `environment:` key (AC2b; a Tier-B job with none reads no "
-      "environment secret and fails closed the moment the legacy fallback goes) [%d Tier-B jobs]" % len(tierb),
+      "environment secret and fails closed the moment the legacy fallback goes; a local reusable-workflow "
+      "caller, which cannot carry one, is covered when every Tier-B job it calls declares a Tier-B "
+      "environment) [%d Tier-B jobs]" % len(tierb),
       not no_env, no_env[:8])
 
 # (#9755) An EMPTY arm (`|| ''` / `|| ""`) is a resolvable outcome but not an environment NAME:
@@ -638,6 +742,23 @@ no_policy = [e for e in want_policy if e not in main_policy_envs]
 check("G1d: every tier_b_environment, and every environment a Tier-B job declares, has a Terraform "
       "`github_repository_environment_deployment_policy` with branch_pattern = \"main\" [%d .tf files]" % n_tf,
       n_tf >= 1 and not no_policy, "missing=%s scanned_tf=%d" % (no_policy[:8], n_tf))
+
+# G1d-bis (#9294 review round 1) -- G1d proves the policy RESOURCE names main; the block that
+# ACTIVATES the custom-branch list lives on the `github_repository_environment` itself. Dropping
+# `deployment_branch_policy { custom_branch_policies = true }` leaves the named list unread and
+# the environment admits every branch (deploy-channel-environment.tf calls the pairing
+# load-bearing). The raw resource body is parsed like the scan above -- comments-in-.tf is a
+# documented residual; terraform-target-parity.test.ts strips comments and covers the ratchet
+# members, so a comment cannot satisfy this row for them.
+G1D_CUSTOM = re.compile(r"deployment_branch_policy\s*\{[^{}]*\bcustom_branch_policies\s*=\s*true", re.S)
+no_custom = sorted(e for e in want_policy
+                   if not any(env == e and G1D_CUSTOM.search(body)
+                              for env, body in env_body_of.items()))
+check("G1d-bis: every G1d-covered environment's `github_repository_environment` resource carries "
+      "`deployment_branch_policy { custom_branch_policies = true }` -- the block that ACTIVATES "
+      "the named main-only list (G1d proves the policy resource; without the block the env "
+      "admits all branches) [%d env resources]" % len(env_body_of),
+      n_tf >= 1 and not no_custom, "missing=%s" % no_custom[:8])
 
 dyn = sorted({rel for rel, (doc, _t) in docs.items() if DYNAMIC.search(jdump(doc))})
 check("G1e: no toJSON(secrets) / secrets[...] dynamic secret access anywhere (it would hand every "
@@ -708,10 +829,11 @@ G1J_USES = re.compile(r"^[ \t]*-?[ \t]*uses:[ \t]*\./\.github/actions/infra-cred
 # including the unbound `|| ''` one that binds no environment, where ENV-scoped secrets are
 # unreachable but these three are not. The name set: DOPPLER_TOKEN_WRITE and
 # DOPPLER_TOKEN_GIT_DATA_ROOT, plus DOPPLER_TOKEN_INNGEST_ARM — a third repo-scoped read/write
-# Doppler token (github_actions_secret, inngest-arm-write-token.tf). Case-insensitive: the
+# Doppler token (github_actions_secret, inngest-arm-write-token.tf) — and DOPPLER_TOKEN_INNGEST_FLIP_READ,
+# the repo-scoped READ-ONLY flip-flag token (#9927): read-only, but repo-scoped, so an unbound `|| ''` consumer still resolves it. Case-insensitive: the
 # secrets context resolves `secrets.doppler_token_write` as happily as the canonical spelling.
 REPO_SCOPED_PRIV = re.compile(
-    r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_WRITE|DOPPLER_TOKEN_GIT_DATA_ROOT|DOPPLER_TOKEN_INNGEST_ARM)(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_WRITE|DOPPLER_TOKEN_GIT_DATA_ROOT|DOPPLER_TOKEN_INNGEST_ARM|DOPPLER_TOKEN_INNGEST_FLIP_READ)(?![A-Za-z0-9_])",
     re.I)
 g1j_jobs, g1j_bad = [], []
 for j in jobs:
@@ -761,6 +883,72 @@ check("G1j: every job that calls the infra-credentials loader declares a Tier-B 
       % (len(g1j_jobs), g1j_steps, g1j_raw),
       len(g1j_jobs) > 0 and g1j_steps == g1j_raw and not g1j_bad,
       "bad=%s jobs=%d steps=%d raw=%d" % (g1j_bad[:8], len(g1j_jobs), g1j_steps, g1j_raw))
+
+# (#9927 D2-2 / #12158, CTO D1b/D1c build pins) — the environment-scoped-name clause. The new
+# write token reaches CI ONLY as the `inngest-cutover` environment secret
+# DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE: its name may appear ONLY in cutover-inngest.yml, ONLY on
+# steps gated to rollback or resume, and NEVER in the shared Tier-B loader (a loader carriage
+# or a second file would re-widen delivery beyond the gated environment). Case-insensitive:
+# the secrets context resolves `secrets.doppler_token_inngest_cutover_write` too.
+NEW_WRITE_SECRET_RE = re.compile(r"(?<![A-Za-z0-9_])doppler_token_inngest_cutover_write(?![A-Za-z0-9_])", re.I)
+g1k_bad = []
+for rel, (doc, text) in docs.items():
+    if not NEW_WRITE_SECRET_RE.search(text):
+        continue
+    if rel != os.path.join("workflows", "cutover-inngest.yml"):
+        g1k_bad.append("%s names DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE outside cutover-inngest.yml" % rel)
+        continue
+    for jj in [x for x in jobs if x.rel == rel]:
+        for st in jj.steps:
+            if NEW_WRITE_SECRET_RE.search(jdump(st)):
+                cond = str(st.get("if") or "")
+                if not ("rollback" in cond and "resume" in cond):
+                    g1k_bad.append("%s::%s step names DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE without a rollback/resume `if:`"
+                                   % (rel, st.get("name") or "<unnamed>"))
+check("G1k: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE appears only in cutover-inngest.yml, only on "
+      "rollback/resume-gated steps, never in the Tier-B loader (D2-2 env-scoped-name clause)",
+      not g1k_bad, g1k_bad[:8])
+
+# (#9294 PR-B) G1l — the deploy-channel family boundary. A workflow job may name the trio only
+# when it declares a LITERAL Tier-B environment: post-migration the narrow loader exports the
+# family as ambient job env, so every legitimate naming site is a job bound to `deploy-channel`
+# (or another Tier-B member). "Names" means ANY occurrence in the job's serialized body — a
+# `secrets.<trio>` bind, a `doppler` read of a trio name, an `env:`/`with:`/`run:` mention — or a
+# workflow-level `env:`/`secrets:`/`on:` block naming the family, which attributes the name to
+# EVERY job in that file. An `${{ }}` environment expression is NOT a literal env: its result
+# arms are parsed per dispatch and a naming job behind one could still resolve a non-Tier-B arm,
+# so expression-env jobs must not name the family at all (cutover-inngest drops it entirely).
+# The lookarounds keep `WEBHOOK_DEPLOY_SECRET_NEXT` (the rotation machinery, excluded) and the
+# `_NOT_SET` placeholder names from matching.
+TRIO_NAMES = DEPLOY_CHANNEL_TRIO_NAMES
+# Case-insensitive: the secrets context resolves case-insensitively, so a lowercase
+# `secrets.webhook_deploy_secret` bind is the same acquisition (structural-enumeration seat,
+# #13006 review). Overcounting lowercase inert text is the safe direction for a boundary guard.
+TRIO_REF = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(x) for x in TRIO_NAMES) + r")(?![A-Za-z0-9_])", re.I)
+g1l_bad = []
+for rel, (doc, _t) in sorted(docs.items()):
+    if not isinstance(doc, dict):
+        continue
+    wf_names = bool(TRIO_REF.search(jdump({"env": doc.get("env"), "secrets": doc.get("secrets"),
+                                           "on": doc.get("on") or doc.get(True)})))
+    for j in [x for x in jobs if x.rel == rel]:
+        if not (wf_names or TRIO_REF.search(j.dump)):
+            continue
+        # Literalness is enforced on the RAW value, not the parsed arms: `env_arms` extracts a
+        # quoted literal out of an expression, so `${{ inputs.e || 'deploy-channel' }}` yields the
+        # same single in-set arm as the scalar — while resolving to a caller-controlled or empty
+        # environment at runtime (test-design reviewer P1, structural-enumeration row 17). A job
+        # whose environment is an expression of any shape may not name the family, full stop; the
+        # D-6 cutover expression arms are unaffected because those jobs carry no trio reference.
+        if not (j.has_env_key and j.arms and len(j.arms) == 1 and j.arms[0] in TIER_B_ENVIRONMENTS
+                and "${{" not in str(j.env_raw)):
+            g1l_bad.append(j.id)
+check("G1l: no workflow job names the deploy-channel trio unless it declares a LITERAL Tier-B "
+      "environment — a `secrets.<trio>` bind, a `doppler` read of a trio name, or a workflow-level "
+      "`env:`/`secrets:`/`on:` block all count as naming; an `${{ }}` arm expression is not literal "
+      "(its arms could resolve a non-member), and the trio names are TIER_B_NAMES members so a "
+      "prd_terraform `doppler secrets get` outside the loader is separately banned by G1g",
+      not g1l_bad, sorted(set(g1l_bad))[:8])
 
 # AC7b limb 2 — every writer of the shared state bucket is Tier B
 writers = []
@@ -1059,8 +1247,15 @@ def invocations(body):
     """Each `doppler run` invocation's own argument text: from the token up to the ` -- ` separator
     or the end of its (continuation-joined) line. `[^\\n]` in an ERE is a bracket expression
     excluding backslash and the letter n, not "any char but newline", so the slice is taken by
-    index rather than by a negated class."""
-    for line, m in cmd_sites(body, DOPPLER_RUN):
+    index rather than by a negated class.
+
+    FAIL CLOSED ON THE PREFIX (#12742 round 2): every `doppler run` in shell code is an invocation,
+    whatever precedes it (`timeout -k 5 90`, `timeout 1m30s`, `env -u X`, `nice`, `exec`), so a
+    wrapper prefix CMD_POS does not list cannot hide a flagless leg. Only a comment, a heredoc
+    body, an echo/printf argument, or a quoted string not in command position is data.
+    RESIDUAL: a quoted `sh -c 'exec doppler run ...'` behind a non-CMD_POS word is still read as
+    data (the operator prose in quoted messages is indistinguishable from it statically)."""
+    for line, m in cmd_sites(body, DOPPLER_RUN, any_pos=True):
         rest = line[m.end():]
         k = rest.find(" -- ")
         yield line[m.start():m.end() + (k if k != -1 else len(rest))]
@@ -1073,6 +1268,14 @@ def script_targets(body):
         if not p.endswith(".sh"):
             continue
         yield raw, p
+
+def generic_root_bulk_read(inv, script_path):
+    """The one intentional no-preserve invocation: scripts/lib/doppler-read.sh's generic
+    run mode. It injects canonical root config (soleur/prd at its production call sites),
+    where Doppler values must override stale caller env. All prd_terraform/loader-pin uses
+    still require --preserve-env; the mode's behavioral suite pins this exception."""
+    return (script_path == "scripts/lib/doppler-read.sh"
+            and re.match(r"^doppler\s+run\s+-p\s+\"\$_p\"\s+-c\s+\"\$_c\"\s*$", inv.strip()))
 
 missing_flag, unresolved, n_runs, n_scripts = [], [], 0, 0
 for j in tierb:
@@ -1097,10 +1300,12 @@ for j in tierb:
             sbody = open(full, encoding="utf-8", errors="replace").read()
             for inv in invocations(sbody):
                 n_runs += 1
-                if "--preserve-env" not in inv:
+                if "--preserve-env" not in inv and not generic_root_bulk_read(inv, p):
                     missing_flag.append("%s via %s: %s" % (j.id, p, inv.strip()[:60]))
-check("G2a: every `doppler run` reachable from a Tier-B job carries --preserve-env, inline or through "
-      "one level of `bash <repo-path>` [%d invocations, %d scripts resolved]" % (n_runs, n_scripts),
+check("G2a: every `doppler run` reachable from a Tier-B job carries --preserve-env when it reads a "
+      "branch-writable config or protects loader pins (the canonical-root generic bulk-read mode is "
+      "the single pinned exception), inline or through one level of `bash <repo-path>` "
+      "[%d invocations, %d scripts resolved]" % (n_runs, n_scripts),
       not missing_flag, sorted(set(missing_flag))[:8])
 check("G2b: every `bash <repo-path>` a Tier-B job invokes resolves to a tracked script (fail closed)",
       not unresolved, sorted(set(unresolved))[:8])
@@ -1498,7 +1703,11 @@ check("G4e: every step that reads GITHUB_APP_PRIVATE_KEY from Doppler refuses th
 #
 # Three properties, from the ADR's own wording: every MUTATING step carries the guard, no step
 # is ENABLED by it, and the input-validation / interlock / typo-guard steps stay UNCONDITIONAL.
-PLAN_ONLY_JOBS = {"web_host_replace", "git_data_host_replace"}
+# bastion_host_replace (#12879, F5): the bastion replace body (reusable bastion-host-replace.yml); its
+# plan_only notice comes from the unconditional summary step, so no step is ENABLED by the input.
+# inngest_host_replace (#13360): plan_only is the no-go rehearsal that prints the inherited-flag finding,
+# the interlock verdicts, the live id and the exact dispatch command before the operator types the go.
+PLAN_ONLY_JOBS = {"web_host_replace", "git_data_host_replace", "bastion_host_replace", "inngest_host_replace"}
 # The apply is wrapped (`doppler run ... -- terraform apply`), so `terraform apply` is NOT at
 # a command boundary and cmd_sites correctly refuses it. Reuse the census's own APPLY matcher
 # -- the same one G1h derives the state-writer set from -- and add host contact on top.
@@ -1573,14 +1782,7 @@ G6_LOCK_REL = os.path.join("apps", "web-platform", "infra", ".terraform.lock.hcl
 G6_PR_TRIGGERS = {"pull_request", "pull_request_target"}
 
 def g6_triggers(doc):
-    on = doc.get("on") if "on" in doc else doc.get(True)
-    if isinstance(on, str):
-        return {on}
-    if isinstance(on, list):
-        return {str(x) for x in on}
-    if isinstance(on, dict):
-        return {str(k) for k in on}
-    return set()
+    return wf_triggers(doc)
 
 def g6_tier_b(j):
     """Main-only by construction: every `environment:` arm is a main-policied Tier-B environment
@@ -1806,7 +2008,9 @@ check("G6d: no workflow, action or reachable script mints a Doppler token on sol
 # for every possible HCL or shell spelling (a `local-exec` provisioner, a `data "external"`, a
 # remote module, an out-of-tree root, an inline `sh -c` mint). The boundary that holds for those is
 # the one ADR-241 D2/D11 state: the main-only environment policy plus review of main.
-G7_LIT = re.compile(r'"soleur-infra-app"')
+G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens")
+G7_NAMES = ", ".join(G7_PROJECTS)
+G7_LIT = re.compile(r'"(?:%s)"' % "|".join(G7_PROJECTS))
 # Doppler resource types that hold a value, mint a credential, grant a reader or copy values out. The
 # G6 set (which also fails a stateful resource with NO project) plus the types that only matter when
 # they name this project.
@@ -1818,26 +2022,42 @@ G7_EXTRA = re.compile(r"^doppler_(?:rotated_secret_[a-z_]+|service_account(?:_id
 G7_PLAIN_PROJECT = re.compile(r'^(?:"[A-Za-z0-9_-]+"|doppler_(?:project|config|environment)\.[A-Za-z0-9_]+\.(?:name|project))$')
 g7_bad_c = []
 g7_blocks = []
+# (#13627 review) G7k reads lifecycle blocks from a SCRUBBED body: comments and heredoc bodies blanked
+# (hcl_code_only) and every brace inside a quoted string blanked, so `description = "see {issue"` cannot
+# carry a block's end into the next resource and heredoc text cannot pass for a lifecycle block. Same
+# length as the original, so block boundaries come from the scrubbed text and G7c still reads the original.
+def g7_scrub(text):
+    return re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m: m.group(0).replace("{", " ").replace("}", " "), hcl_code_only(text))
+g7_code = {}
 for rel, t in g6_tf:
     t = re.sub(r"/\*.*?\*/", "", t, flags=re.S)  # block comments are not HCL; g6_code strips whole-line # and // only
-    for m, b in block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN):
+    sc = g7_scrub(t)
+    for m, b in block_bodies(sc, RES_OPEN, src=t) + block_bodies(sc, DATA_OPEN, src=t):
         g7_blocks.append((rel, "data" if m.group(0).startswith("data") else "resource", m.group(1), m.group(2), b))
-g7_tainted = {"doppler_project.%s" % nm for _r, kind, typ, nm, b in g7_blocks
-              if kind == "resource" and typ == "doppler_project"
-              and re.search(r'^\s*name\s*=\s*"soleur-infra-app"\s*(?:(?:#|//).*)?$', b, re.M)}
-g7_declared = bool(g7_tainted)
+        g7_code[(rel, m.group(1), m.group(2))] = sc[m.end():m.end() + len(b)]
+g7_declared = {p for p in G7_PROJECTS
+               if any(kind == "resource" and typ == "doppler_project"
+                      and re.search(r'^\s*name\s*=\s*"%s"\s*(?:(?:#|//).*)?$' % re.escape(p), b, re.M)
+                      for _r, kind, typ, nm, b in g7_blocks)}
 # The tainted address set is derived from the declaring block, so a renamed label or an environment/config
-# aliasing the project does not leave a reference the guard cannot see.
-while True:
-    grown = set()
-    for _r, kind, typ, nm, b in g7_blocks:
-        addr = "doppler_%s.%s" % (typ[len("doppler_"):], nm)
-        if kind == "resource" and typ in ("doppler_environment", "doppler_config") and addr not in g7_tainted \
-           and (G7_LIT.search(b) or re.search(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in g7_tainted), b)):
-            grown.add(addr)
-    if not grown:
-        break
-    g7_tainted |= grown
+# aliasing the project does not leave a reference the guard cannot see. One resolver, called with every G7
+# project for G7c and with one project at a time for G7k, so both rows read the same membership.
+def g7_resolve(projects):
+    lit = re.compile(r'"(?:%s)"' % "|".join(re.escape(p) for p in projects))
+    tainted = {"doppler_project.%s" % nm for _r, kind, typ, nm, b in g7_blocks
+               if kind == "resource" and typ == "doppler_project"
+               and re.search(r'^\s*name\s*=\s*"(?:%s)"\s*(?:(?:#|//).*)?$' % "|".join(re.escape(p) for p in projects), b, re.M)}
+    while True:
+        grown = set()
+        for _r, kind, typ, nm, b in g7_blocks:
+            addr = "doppler_%s.%s" % (typ[len("doppler_"):], nm)
+            if kind == "resource" and typ in ("doppler_environment", "doppler_config") and addr not in tainted \
+               and (lit.search(b) or (tainted and re.search(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in tainted), b))):
+                grown.add(addr)
+        if not grown:
+            return tainted
+        tainted |= grown
+g7_tainted = g7_resolve(G7_PROJECTS)
 g7_addr = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in sorted(g7_tainted))) if g7_tainted else None
 for rel, kind, typ, nm, b in g7_blocks:
     if not (G6_STATEFUL.match(typ) or G7_EXTRA.match(typ)):
@@ -1850,16 +2070,80 @@ for rel, kind, typ, nm, b in g7_blocks:
     pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", b, re.M)
     if not pm or not G7_PLAIN_PROJECT.match(pm.group(1)):
         g7_bad_c.append("%s %s %s.%s project is not a literal or a Doppler resource reference" % (rel, kind, typ, nm))
-# `.tf.json` is not read by tf_files (and terraform fmt ignores it): refuse any that names the project.
+# `.tf.json` is not read by tf_files (and terraform fmt ignores it): refuse any that names the
+# project, AND refuse one that co-declares a github_* secret/variable resource type and the
+# deploy-channel surface -- the G7c2 seed spelled in JSON, which no resource-block limb ever
+# parses. That second hit lands in g7_bad_gha so the row whose prose describes the bypass is
+# the one that reports it. G7_DC_SEED and G7_GHA_TEXT are defined here so this loop and the
+# G7c2 limbs below share them; G7_GHA_TEXT is the text-search twin of the ^$-anchored G7_GHA.
+# The `(?<![A-Za-z0-9])` lookbehind on deploy[-_]channel keeps `redeploy-channel` /
+# `undeploy_channel` text inside a matching body out. `\b` would be wrong here: `_` is a
+# word character, so `\b` would also exclude the idiomatic prefixed label
+# `prd_deploy_channel`/`x_deploy_channel` (word-char before `deploy`), re-opening the
+# sibling-file seed path. Excluding only alphanumerics keeps every prefixed label matching
+# (`...deploy_channel...`, `"deploy-channel"`, `prd_deploy_channel`), and a
+# `github_repository_environment` resource's own label is out of the seed limb's window
+# anyway because that limb only reads bodies of G7_GHA-TYPE resources.
+G7_DC_SEED = re.compile(r"(?<![A-Za-z0-9])deploy[-_]channel|DOPPLER_TOKEN_DEPLOY_CHANNEL", re.I)
+G7_GHA_TEXT = re.compile(r"github_(?:actions|dependabot|codespaces)_\w*(?:secret|variable)")
+g7_bad_gha = []
 for r in sorted(tf_root_files):
     for f in sorted(os.listdir(os.path.join(REPO, r))):
-        if f.endswith(".tf.json") and "soleur-infra-app" in open(os.path.join(REPO, r, f), encoding="utf-8", errors="replace").read():
-            g7_bad_c.append("%s/%s names the project" % (r, f))
-check("G7c: soleur-infra-app is declared (project, name soleur-infra-app) and no root declares a stateful "
-      "doppler_* resource on it, through any alias of its project/environment/config (or one whose project "
-      "cannot be shown to be another project) [%d .tf files, declared=%s, %d tainted addresses]"
-      % (len(g6_tf), g7_declared, len(g7_tainted)),
-      len(g6_tf) >= 1 and g7_declared and not g7_bad_c, "tf=%d bad=%s" % (len(g6_tf), g7_bad_c[:5]))
+        if not f.endswith(".tf.json"):
+            continue
+        body = open(os.path.join(REPO, r, f), encoding="utf-8", errors="replace").read()
+        if any(p in body for p in G7_PROJECTS):
+            g7_bad_c.append("%s/%s names a narrow D11 project" % (r, f))
+        if G7_GHA_TEXT.search(body) and G7_DC_SEED.search(body):
+            g7_bad_gha.append("%s/%s (a .tf.json co-declares a github_* secret/variable and the "
+                              "deploy-channel surface)" % (r, f))
+check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #13623 the third) and no "
+      "root declares a stateful doppler_* resource on any of them, through any alias of its "
+      "project/environment/config (or one whose project cannot be shown to be another project) "
+      "[%d .tf files, declared=%s, %d tainted addresses]"
+      % (G7_NAMES, len(g6_tf), sorted(g7_declared), len(g7_tainted)),
+      len(g6_tf) >= 1 and g7_declared == set(G7_PROJECTS) and not g7_bad_c, "tf=%d bad=%s" % (len(g6_tf), g7_bad_c[:5]))
+
+# G7c2 (#9294 review round 1 + fix round, ADR-241 D11) -- two limbs around the same hazard:
+# a TF-written GitHub secret lands its plaintext in Tier-A-readable state, or TF-seeds the
+# env secret the tier move routes DOPPLER_TOKEN_DEPLOY_CHANNEL through (the settled decision
+# puts it on the environment via `gh secret set --env`, never .tf).
+#   narrow-file    a file that DECLARES a narrow D11 project is the carrier's own manifest:
+#                  NO github_actions_* / github_dependabot_* / github_codespaces_* secret or
+#                  variable resource may be declared there at ANY scope -- repo, environment,
+#                  organization or user (the first draft named only the repo/environment
+#                  spellings and left the `organization_` types unmatched; fix round 2 adds
+#                  the codespaces family, whose plaintext_value is the same state/seed bypass).
+#   seed-anywhere  in ANY scanned .tf file, a member of the same family whose body names the
+#                  deploy-channel surface (the `deploy-channel` environment literal, a
+#                  `...deploy_channel...` label reference, or DOPPLER_TOKEN_DEPLOY_CHANNEL)
+#                  TF-seeds the env secret from a sibling file the narrow-file limb never
+#                  inspects. This is deliberately NOT a blanket repo ban: repo-level
+#                  `github_actions_secret` is the legitimate publication shape elsewhere
+#                  (anthropic-ci-key.tf, cf-pages.tf, inngest-arm-write-token.tf).
+# The `.tf.json` twin of the seed limb lives in the refusal loop above: the JSON spelling is
+# the same bypass the block parser cannot see. G7_DC_SEED and g7_bad_gha are defined there so
+# that loop feeds this row's bucket; G7_GHA stays here next to the limbs that match on it.
+G7_GHA = re.compile(r"^github_(?:actions|dependabot|codespaces)_(?:(?:environment|organization|user)_)?(?:secret|variable)$")
+g7_narrow_files = {rel for rel, kind, typ, _nm, b in g7_blocks
+                   if kind == "resource" and typ == "doppler_project"
+                   and re.search(r'^\s*name\s*=\s*"(?:%s)"\s*(?:(?:#|//).*)?$' % "|".join(G7_PROJECTS), b, re.M)}
+g7_bad_gha += ["%s resource %s.%s (declared in a narrow-project file)" % (rel, typ, nm)
+               for rel, kind, typ, nm, _b in g7_blocks
+               if kind == "resource" and rel in g7_narrow_files and G7_GHA.match(typ)]
+g7_bad_gha += ["%s resource %s.%s (references the deploy-channel surface)" % (rel, typ, nm)
+               for rel, kind, typ, nm, b in g7_blocks
+               if kind == "resource" and rel not in g7_narrow_files
+               and G7_GHA.match(typ) and G7_DC_SEED.search(b)]
+check("G7c2: no .tf file declaring a narrow D11 project (soleur-infra-app, soleur-deploy-channel) "
+      "also declares a github_actions_* / github_dependabot_* / github_codespaces_* secret or "
+      "variable resource at any scope (repo, environment, organization, user), no such resource "
+      "in ANY scanned .tf file names the deploy-channel surface (deploy-channel / deploy_channel / "
+      "DOPPLER_TOKEN_DEPLOY_CHANNEL), and no .tf.json co-declares the family type and that surface "
+      "-- a TF-written secret lands in Tier-A-readable state and bypasses the operator mint "
+      "[%d narrow files]" % len(g7_narrow_files),
+      bool(g7_narrow_files) and not g7_bad_gha,
+      "files=%s bad=%s" % (sorted(g7_narrow_files), g7_bad_gha[:5]))
 
 G7_MINT = re.compile(r"\bdoppler\b[^\n]*?\b(?:configs[ \t]+tokens|service-tokens)\b[^\n]*?\bcreate\b")
 G7_REST_MINT = re.compile(r"api\.doppler\.com/v3/configs/config/tokens")
@@ -1868,21 +2152,21 @@ for where, b in g6_bodies:
     for line in CONT.sub(" ", b).split("\n"):
         if re.match(r"\s*#", line):
             continue
-        if G7_REST_MINT.search(line) and "soleur-infra-app" in line:
+        if G7_REST_MINT.search(line) and any(p in line for p in G7_PROJECTS):
             g7_bad_d.append(where)
         if G7_MINT.search(line):
             # a literal project (quoted or not, on either side of the verb), or a project the guard cannot name
             vals = re.findall(r"(?:^|\s)(?:-p|--project)(?:[= ]+|(?=\S))[\"']?([^\s\"']+)", line) \
                 + re.findall(r"DOPPLER_PROJECT=[\"']?([^\s\"']+)", line)
-            if "soleur-infra-app" in line or any(v.startswith("$") for v in vals):
+            if any(p in line for p in G7_PROJECTS) or any(v.startswith("$") for v in vals):
                 g7_bad_d.append(where)
 # The bootstrap script that mints the read token is the one place a token is stored. It must store
 # it only at ENVIRONMENT level: a repository-level secret is reachable from any branch's workflow. Scripts are
 # found by their literal (archived ones included: archiving the spec directory must not retire the guard).
 g7_scripts = [f for f in sorted(glob.glob(os.path.join(REPO, "knowledge-base", "project", "specs", "**", "bootstrap.sh"), recursive=True))
-              if "soleur-infra-app" in open(f, encoding="utf-8", errors="replace").read()]
+              if any(p in open(f, encoding="utf-8", errors="replace").read() for p in G7_PROJECTS)]
 G7_STORE = re.compile(r"\bgh\s+secret\s+set\b")
-G7_ENV_OK = re.compile(r"(?:^|\s)(?:--env|-e)[ =]+[\"']?(?:infra-privileged|\$\{?GH_ENVIRONMENT\}?)[\"']?(?:\s|$)")
+G7_ENV_OK = re.compile(r"(?:^|\s)(?:--env|-e)[ =]+[\"']?(?:infra-privileged|deploy-channel|inngest-cutover|\$\{?GH_ENVIRONMENT\}?)[\"']?(?:\s|$)")
 G7_OTHER_STORE = re.compile(r"\bsoleur_op_gh_secret_set\b|\bgh\s+variable\s+set\b|\bgh\s+api\b[^\n]*(?:-X|--method)[ =]+PUT\b[^\n]*(?:actions|dependabot)/secrets")
 for f in g7_scripts:
     src = open(f, encoding="utf-8", errors="replace").read()
@@ -1892,14 +2176,15 @@ for f in g7_scripts:
         if re.match(r"\s*#", code):
             continue
         if G7_STORE.search(code) and not G7_ENV_OK.search(code):
-            g7_bad_d.append("%s:%d gh secret set without --env infra-privileged" % (rel, i))
+            g7_bad_d.append("%s:%d gh secret set without --env <a Tier-B env>" % (rel, i))
         if G7_OTHER_STORE.search(code):
             g7_bad_d.append("%s:%d a store that is not an environment-level `gh secret set --env`" % (rel, i))
-    if re.search(r"\$\{?GH_ENVIRONMENT\}?", src) and not re.search(r'^GH_ENVIRONMENT="infra-privileged"\s*$', src, re.M):
-        g7_bad_d.append("%s: GH_ENVIRONMENT is not pinned to infra-privileged" % rel)
-check("G7d: no workflow, action or reachable script mints a Doppler token on soleur-infra-app (a quoted, "
-      "variable or flag-first project included), and the bootstrap script stores it only with "
-      "`gh secret set --env infra-privileged` [%d bootstrap script(s)]" % len(g7_scripts),
+    if re.search(r"\$\{?GH_ENVIRONMENT\}?", src) and not re.search(r'^GH_ENVIRONMENT="(?:infra-privileged|deploy-channel|inngest-cutover)"\s*$', src, re.M):
+        g7_bad_d.append("%s: GH_ENVIRONMENT is not pinned to a Tier-B environment" % rel)
+check("G7d: no workflow, action or reachable script mints a Doppler token on a narrow D11 project "
+      "(soleur-infra-app or soleur-deploy-channel; a quoted, variable or flag-first project included), "
+      "and the bootstrap script stores it only with `gh secret set --env <Tier-B env>` "
+      "[%d bootstrap script(s)]" % len(g7_scripts),
       not g7_bad_d and (len(g7_scripts) >= 1 or not CHECK_GIT), "scripts=%d bad=%s" % (len(g7_scripts), sorted(set(g7_bad_d))[:5]))
 
 # G6e / G6m -- a Tier-B job's plan and its logs stay private. The saved plan carries every variable
@@ -1948,12 +2233,59 @@ g6_bad_n = sorted({rel for rel, t in g6_scan if G6_XREF.search(t)})
 check("G6n: no workflow, action, reachable script, .tf, .tmpl or cloud-init file carries a Doppler "
       "reference `${soleur-github-app.` [%d files scanned]" % len(g6_scan), not g6_bad_n, g6_bad_n[:5])
 
-# G7e -- no Doppler cross-project reference to the soleur-infra-app project (`${soleur-infra-app.prd.X}`): a reference
-# resolves with the READER's permissions, which would copy the App key into a project a branch-reachable token reads.
-G7_XREF = re.compile(r"\$\$?\{\s*soleur-infra-app\.")
+# G7e -- no Doppler cross-project reference to a narrow D11 project (`${soleur-infra-app.prd.X}`,
+# `${soleur-deploy-channel.prd.X}`): a reference resolves with the READER's permissions, which would copy
+# the value into a project a branch-reachable token reads.
+G7_XREF = re.compile(r"\$\$?\{\s*(?:%s)\." % "|".join(G7_PROJECTS))
 g7_bad_e = sorted({rel for rel, t in g6_scan if G7_XREF.search(t)})
 check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file carries a Doppler reference "
-      "`${soleur-infra-app.` [%d files scanned]" % len(g6_scan), not g7_bad_e, g7_bad_e[:5])
+      "%s [%d files scanned]" % (" or ".join("`${%s.`" % p for p in G7_PROJECTS), len(g6_scan)),
+      not g7_bad_e, g7_bad_e[:5])
+
+# G7k (#13623-A, ADR-241 D11) -- a narrow D11 project and its environment cannot be destroyed by a plan. Each
+# G7 project, resolved ON ITS OWN by g7_resolve (so a renamed label or an environment alias stays a member), must
+# resolve at least one doppler_project and at least one doppler_environment, and every such member must carry
+# `prevent_destroy = true` inside its own `lifecycle` block (a whole-line comment is not HCL: g6_code drops it).
+# Per-project PRESENCE, not a total count and not an exact set: a second, protected environment stays GREEN, and
+# deleting one project's environment cannot hide behind another project's extra one. doppler_project,
+# doppler_environment and (#13627 review) doppler_config are quantified over, read from scrubbed bodies (g7_scrub);
+# an environment or config whose `project` is not plain is refused; a github_repository_environment is out of scope.
+G7_LIFECYCLE_OPEN = re.compile(r'^[ \t]*lifecycle\s*\{', re.M)
+G7_PREVENT = re.compile(r'^\s*prevent_destroy\s*=\s*true\s*(?:(?:#|//).*)?$', re.M)
+g7_bad_k, g7_k_members = [], 0
+# (#13627 review) An environment or config whose `project` is a variable, a local or a module output cannot
+# be resolved to a project, so it could join a G7 project unseen: refused repo-wide (all are plain today).
+for rel, kind, typ, nm, b in g7_blocks:
+    if kind == "resource" and typ in ("doppler_environment", "doppler_config"):
+        # The SCRUBBED body: a heredoc line `project = "x"` above the real one cannot answer for it.
+        pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", g7_code.get((rel, typ, nm), b), re.M)
+        if not pm or not G7_PLAIN_PROJECT.match(pm.group(1)):
+            g7_bad_k.append("%s %s.%s project is not a literal or a Doppler resource reference" % (rel, typ, nm))
+# (#13719) G7k also covers soleur-github-app: built like the G7 projects and holding the only copy of the live
+# runtime App key, but its shape differs from the narrow-D11 rows (G7c/G7d/G7e), so it joins G7k alone.
+G7K_PROJECTS = G7_PROJECTS + ("soleur-github-app",)
+for p in G7K_PROJECTS:
+    p_res = g7_resolve((p,))
+    p_mem = [(rel, typ, nm, b) for rel, kind, typ, nm, b in g7_blocks
+             if kind == "resource" and typ in ("doppler_project", "doppler_environment", "doppler_config")
+             and "%s.%s" % (typ, nm) in p_res]
+    for need in ("doppler_project", "doppler_environment"):
+        if not any(typ == need for _rel, typ, _nm, _b in p_mem):
+            g7_bad_k.append("%s resolves no %s" % (p, need))
+    for rel, typ, nm, b in p_mem:
+        g7_k_members += 1
+        cb = g7_code.get((rel, typ, nm), b)
+        # A brace the scrub cannot see (a quote nested in `${...}`) would carry this body into the next
+        # top-level block and borrow its lifecycle. A body holding a column-0 top-level keyword has done that.
+        if re.search(r"^(?:resource|data|module|locals|variable|output|provider|terraform|import|moved|removed)\b", cb, re.M):
+            g7_bad_k.append("%s %s.%s (%s) body runs into the next top-level block" % (rel, typ, nm, p))
+            continue
+        if not any(G7_PREVENT.search(lb) for _m, lb in block_bodies(cb, G7_LIFECYCLE_OPEN)):
+            g7_bad_k.append("%s %s.%s (%s) has no lifecycle { prevent_destroy = true }" % (rel, typ, nm, p))
+check("G7k: every narrow D11 project (%s) resolves at least one doppler_project and one doppler_environment, "
+      "each resolved project/environment/config carries lifecycle { prevent_destroy = true }, and no environment "
+      "or config names its project through a variable or local [%d members]" % (", ".join(G7K_PROJECTS), g7_k_members),
+      not g7_bad_k, g7_bad_k[:5])
 
 # G7f (#9321, ADR-241 D11) -- every call of the App-token composite is exactly ONE of two source shapes, and the
 # composite itself offers nothing else:
@@ -1983,6 +2315,9 @@ check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 # 3 -> 4 (2026-10-11, #9454 item 4, ADR-285): weakness-miner.yml::open-pr, the third narrow-shape caller
 # (the fourth overall; apply-github-infra.yml is the broad one). Unlike the two release jobs it
 # authors the weekly digest PR as the App.
+# 4 -> 5 (2026-12-03, #13445): scheduled-terraform-drift.yml::drift-check, the fourth narrow-shape caller
+# (infra/github leg only, administration:read on soleur) for the read-only Actions event policy --check.
+# 5 -> 4 (2026-12-04, #13457 / #13520): scheduled-terraform-drift.yml::drift-check no longer mints (its admin-scoped Actions event policy probe was removed; the CLA outcome check uses GITHUB_TOKEN with actions: read).
 G7F_COMP_REL = "actions/mint-infra-app-token/action.yml"
 G7F_NARROW, G7F_BROAD = "soleur-infra-app", "soleur-infra-privileged"
 G7F_NARROW_TOK, G7F_BROAD_TOK = "DOPPLER_TOKEN_INFRA_APP", "DOPPLER_TOKEN_INFRA_PRIVILEGED"
@@ -2094,6 +2429,118 @@ check("G7f: every mint-infra-app-token call is the narrow shape (no doppler-proj
       not g7f_bad,
       "clauses=%s callers=%s bad=%s" % (sorted({b[1:b.index("]")] for b in g7f_bad}), sorted(g7f_callers), sorted(set(g7f_bad))[:4]))
 
+# G7i (#9294, ADR-241 D11) -- the infra-credentials loader's NARROW arm, one clause per property:
+#   allow-list       `doppler-project` admits exactly {soleur-infra-privileged, soleur-deploy-channel}
+#                    plus a `*` arm that exits non-zero, so an attacker-chosen or typo'd project name
+#                    is refused before any Doppler call;
+#   empty-token      the narrow arm's first act is `-z "${DP_DEPLOY_CHANNEL:-}"` -> the shared
+#                    no_credential_source verdict and `exit 1`, BEFORE the download line;
+#   no-download      the arm makes a `doppler secrets download` at all;
+#   read-shape       that read names `-p soleur-deploy-channel -c prd` explicitly;
+#   argv-totality    EVERY `doppler` invocation inside the arm names
+#                    `-p soleur-deploy-channel -c prd` -- a second call pointed at another project
+#                    or config is a reach the presence check alone would never see. The site
+#                    regex is `doppler` + whitespace, ANY subcommand: a verb-less
+#                    `doppler secrets -p <other> -c <other>` is still a real read the old
+#                    verb-anchored pattern never counted. The `doppler-project` /
+#                    `doppler-token-*` input names cannot false-match -- a hyphen is not
+#                    whitespace, and cmd_sites' command-position plus print/echo carve-outs
+#                    keep prose and printed instructions out. DOCUMENTED RESIDUAL:
+#                    wrapper-prefixed invocations (`env`, `command`, `exec`, `nice`, `time`,
+#                    `sudo` ahead of `doppler`), a quoted or escaped `doppler` token, an
+#                    interpreter-fed heredoc body, env-name indirection (`environment = var.x`)
+#                    and the long-flag `--project`/`--config` spellings are all out of window
+#                    -- the last two fail CLOSED (a false-red on a compliant call is the safe
+#                    direction); the wrappers, quoting and heredoc bodies fail open and stay a
+#                    residual of the census spelling;
+#   no-prd_terraform the arm names no prd_terraform at all -- a read there is the reach the
+#                    move removes;
+#   arm-totality     the arm keeps its terminal `emit source "tier_b_deploy_channel"`. The
+#                    extractor counts line-initial `if`/`fi`, so a `fi` inside a heredoc or a
+#                    multi-line string mid-arm would truncate the arm silently and blind the
+#                    limbs above -- the arm is ours and carries the invariant that it contains
+#                    NO line-initial `if`/`fi` inside strings or heredocs; this clause is what
+#                    fails LOUD if that invariant is ever violated.
+# The loader's own suite (infra-credentials.test.sh rows dc1-dc9) drives these behaviourally; this row
+# pins the STRUCTURE so a refactor cannot drop a limb silently. `if`/`fi` depth counting delimits the
+# arm; comments are stripped first, so a mention in prose cannot satisfy or trip a clause.
+G7I_DOPPLER = re.compile(r"\bdoppler\s")
+g7i_bad = []
+_ld2 = docs.get(LOADER_REL)
+if _ld2 is None:
+    g7i_bad.append("[composite-missing] the loader %s was not found" % LOADER_REL)
+else:
+    _ldc = "\n".join(l for l in "\n".join(step_bodies(_ld2[0])).split("\n")
+                     if not l.lstrip().startswith("#"))
+    cm = re.search(r'case\s+"?\$(?:\{DP_PROJECT[^"}]*\}|PROJECT)"?\s+in\b(.*?)\besac\b', _ldc, re.S)
+    if cm is None:
+        g7i_bad.append("[allow-list] no `case` dispatch on the project variable found")
+    else:
+        alts = set()
+        for am in re.finditer(r'([A-Za-z0-9_-]+(?:\|[A-Za-z0-9_-]+)*)\)\s*;;', cm.group(1)):
+            alts |= set(am.group(1).split("|"))
+        if alts != {"soleur-infra-privileged", "soleur-deploy-channel"}:
+            g7i_bad.append("[allow-list] project alternatives are %s, not exactly the two" % sorted(alts))
+        sm = re.search(r'(^|\n)\s*\*\s*\)(.*?);;', cm.group(1), re.S)
+        if sm is None or "exit 1" not in sm.group(2):
+            g7i_bad.append("[allow-list] no `*` arm exiting non-zero")
+    ls = _ldc.split("\n")
+    # The arm is a BLOCK: its `if` line ends in `then`. A one-line `if …; then …; fi` that merely names the
+    # project in a compound test (#13623-B's pre-split `r2_tok` refusal) is not the arm, and taking it as the
+    # arm start lost the `fi` count. Fail-closed direction: an arm written on one line reds arm-missing.
+    si = next((i for i, l in enumerate(ls)
+               if re.match(r"\s*if\b", l) and "PROJECT" in l and '"soleur-deploy-channel"' in l
+               and re.search(r"\bthen\s*$", l)), None)
+    g7i_arm = ""
+    if si is None:
+        g7i_bad.append("[arm-missing] no arm selecting soleur-deploy-channel")
+    else:
+        depth, ei = 0, None
+        for i in range(si, len(ls)):
+            s = ls[i].lstrip()
+            # A one-line `if …; then …; fi` opens and closes on its own line (#13626's in-arm opt-in refusal):
+            # net zero, so it can neither end the arm early nor leave it unclosed.
+            if re.match(r"if\b", s) and not re.search(r"[;\s]fi\s*;?\s*$", s):
+                depth += 1
+            elif re.match(r"fi\b", s):
+                depth -= 1
+                if depth == 0:
+                    ei = i
+                    break
+        if ei is None:
+            g7i_bad.append("[arm-missing] the narrow arm's `fi` was not found")
+        else:
+            g7i_arm = "\n".join(ls[si:ei + 1])
+    if g7i_arm:
+        di = g7i_arm.find("doppler secrets download")
+        if di < 0:
+            g7i_bad.append("[no-download] the narrow arm makes no `doppler secrets download`")
+            pre = g7i_arm
+        else:
+            pre = g7i_arm[:di]
+        if not (re.search(r'-z\s+"?\$\{DP_DEPLOY_CHANNEL:-\}"?', pre)
+                and "no_credential_source" in pre and "exit 1" in pre):
+            g7i_bad.append("[empty-token] no `-z DP_DEPLOY_CHANNEL` no_credential_source refusal before the first doppler call")
+        if "prd_terraform" in g7i_arm:
+            g7i_bad.append("[no-prd_terraform] the arm names prd_terraform")
+        if not (re.search(r"-p\s+soleur-deploy-channel\b", g7i_arm) and re.search(r"-c\s+prd\b", g7i_arm)):
+            g7i_bad.append("[read-shape] the arm does not read soleur-deploy-channel/prd explicitly")
+        for _line, _m in cmd_sites(g7i_arm, G7I_DOPPLER):
+            if not (re.search(r"-p\s+soleur-deploy-channel\b", _line)
+                    and re.search(r"-c\s+prd\b", _line)):
+                g7i_bad.append("[argv-totality] a doppler invocation inside the arm lacks "
+                               "`-p soleur-deploy-channel -c prd`: %s" % _line.strip()[:80])
+        if not re.search(r'emit\s+source\s+"?tier_b_deploy_channel', g7i_arm):
+            g7i_bad.append("[arm-totality] the arm lost its terminal `emit source "
+                           "\"tier_b_deploy_channel\"` -- a line-initial `fi` inside a string "
+                           "or heredoc truncated it, or the emit itself was dropped")
+check("G7i: the loader's narrow arm admits exactly {soleur-infra-privileged, soleur-deploy-channel} "
+      "before any Doppler call, refuses an empty deploy-channel token with the named "
+      "no_credential_source verdict first, points EVERY `doppler` invocation inside the arm "
+      "(any subcommand, verb-less forms included) at soleur-deploy-channel/prd, and never "
+      "reads prd_terraform (behavioural proof: infra-credentials.test.sh dc1-dc9)",
+      not g7i_bad, "clauses=%s" % sorted({b[1:b.index("]")] for b in g7i_bad}))
+
 # G6l -- the provider fact the state-residency argument rests on.
 g6_lock = os.path.join(REPO, G6_LOCK_REL)
 g6_ver = ""
@@ -2149,24 +2596,734 @@ G6_OPTIN_EXPECTED = ({"workflows/apply-deploy-pipeline-fix.yml::apply",
                       "workflows/apply-web-platform-infra.yml::web_host_create",
                       "workflows/apply-web-platform-infra.yml::web_host_replace"}
                      if CHECK_GIT else {"workflows/tierb-apply.yml::apply"})
-g6_optin = set()
-for j in jobs:
-    for s in j.steps:
-        if "infra-credentials" in str(s.get("uses") or "") and \
-           str((s.get("with") or {}).get("github-app-runtime-token", "")).strip().lower() == "true":
-            g6_optin.add(j.id)
-check("G6q: exactly the delivering jobs opt in to the token (github-app-runtime-token: true) [%d opted in, %d expected]"
-      % (len(g6_optin), len(G6_OPTIN_EXPECTED)), g6_optin == G6_OPTIN_EXPECTED,
-      "missing=%s extra=%s" % (sorted(G6_OPTIN_EXPECTED - g6_optin), sorted(g6_optin - G6_OPTIN_EXPECTED)))
+# ONE loader identity for G6q, G8a and G8b (#13199 P3 review): any `uses:` whose `.github`-relative
+# target is the loader, however it is spelled -- local, `..`-spelled, or a remote
+# owner/repo/.github/...@ref pin (g7f_target normalises all three). G8b then requires the one
+# canonical spelling, so a variant is counted here AND refused there.
+G8_LOADER_TARGET, G8_LOADER_CANON = "actions/infra-credentials", "./.github/actions/infra-credentials"
+G8_OPTIN_KEYS = ("r2-account-tokens", "github-app-runtime-token", "doppler-token-tf", "doppler-token-r2-account-tokens")
+def is_loader(uses):
+    return g7f_target(uses) == G8_LOADER_TARGET
 
-# G6s -- the verifier-side identity pin on the verify whose rc 0 hands out the key (CTO ruling (b)).
+# RAW scalars for the opt-in values (#13199 P3 review): yaml.safe_load turns `yes`/`on`/`True` into a
+# bool, which the walker used to read back as "true" -- green for a value the loader refuses. This
+# loader drops ONLY the bool resolver, so every unquoted scalar stays the string Actions passes on.
+class _G8StrLoader(yaml.SafeLoader):
+    pass
+_G8StrLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
+    for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+_g8_raw = {}
+def raw_doc(rel, text):
+    """The _G8StrLoader parse of one docs entry, parsed ONCE and shared by raw_steps, G8e and G8h (perf P3:
+    G8e used to re-parse all ~120 docs, ~5.8s CPU per run)."""
+    if rel not in _g8_raw:
+        try:
+            d = yaml.load(text, Loader=_G8StrLoader)
+        except Exception:
+            d = None
+        _g8_raw[rel] = d if isinstance(d, dict) else {}
+    return _g8_raw[rel]
+def raw_steps(j):
+    jobs_ = raw_doc(j.rel, j.wtext).get("jobs")
+    body = jobs_.get(j.name) if isinstance(jobs_, dict) else None
+    st_ = body.get("steps") if isinstance(body, dict) else None
+    return [x for x in (st_ or []) if isinstance(x, dict)]
+
+# The OPT-IN WALKER, shared by G6q and G8a (#13199 P3, S2). A loader step counts as opted in to
+# <key> whenever the key is PRESENT and its RAW value is anything other than the literal `false`: a
+# literal-`true`-only count is blind to an `${{ ... }}` expression that evaluates to "true" at run
+# time. Values are compared by EXACT string (no strip, no bool coercion) against an expected
+# (job -> value) map, so an expression where `true` belongs, a `yes`, or a `' true'` reds as well.
+def loader_optins(key):
+    got = {}
+    for j in jobs:
+        for st in raw_steps(j):
+            if not is_loader(st.get("uses")):
+                continue
+            w = st.get("with")
+            if not isinstance(w, dict) or key not in w:
+                continue
+            v = "" if w[key] is None else str(w[key])
+            if v != "false":
+                got[j.id] = v
+    return got
+
+def optin_diff(got, want):
+    return "missing=%s extra=%s wrong-value=%s" % (
+        sorted(set(want) - set(got)), sorted(set(got) - set(want)),
+        sorted("%s=%s" % (k, got[k]) for k in got if k in want and got[k] != want[k]))
+
+G6_OPTIN_MAP = {k: "true" for k in G6_OPTIN_EXPECTED}
+g6_optin = loader_optins("github-app-runtime-token")
+check("G6q: exactly the delivering jobs opt in to the token (github-app-runtime-token: true; any value but the "
+      "literal false counts) [%d opted in, %d expected]" % (len(g6_optin), len(G6_OPTIN_EXPECTED)),
+      g6_optin == G6_OPTIN_MAP, optin_diff(g6_optin, G6_OPTIN_MAP))
+
+# G8a (#13199 P3) -- the EXACT set of jobs that opt in to the two account-wide R2 tokens, with the
+# exact value each carries. The drift job opts in only on its web-root leg, by exactly this
+# expression; its matrix must still list that leg, or a renamed directory leaves an opt-in that
+# never fires (and the web leg's R2 refresh 401s). To add a job: the `with:` line on its loader
+# step AND this map, in the same PR (runbook infra-credential-tiers-8209.md, "R2 account tokens").
+R2_DRIFT_EXPR = "${{ matrix.directory == 'apps/web-platform/infra' }}"
+R2_OPTIN_EXPECTED = ({"workflows/apply-web-platform-infra.yml::apply": "true",
+                      "workflows/apply-deploy-pipeline-fix.yml::apply": "true",
+                      "workflows/scheduled-terraform-drift.yml::drift-check": R2_DRIFT_EXPR}
+                     if CHECK_GIT else
+                     {"workflows/tierb-apply.yml::apply": "true",
+                      "workflows/tierb-drift.yml::drift-check": R2_DRIFT_EXPR})
+r2_optin = loader_optins("r2-account-tokens")
+g8a_bad = []
+for jid, v in sorted(r2_optin.items()):
+    if v != R2_DRIFT_EXPR:
+        continue
+    jb = next((j for j in jobs if j.id == jid), None)
+    strat = jb.body.get("strategy") if jb else None
+    mat = strat.get("matrix") if isinstance(strat, dict) else None
+    dirs = mat.get("directory") if isinstance(mat, dict) else None
+    flat = [str(d) for d in dirs] if isinstance(dirs, list) else []
+    if "apps/web-platform/infra" not in flat:
+        g8a_bad.append("%s: matrix.directory does not list apps/web-platform/infra" % jid)
+check("G8a: exactly the R2-managing jobs opt in to r2-account-tokens, each with its exact value, and the drift "
+      "job's matrix still lists the web root [%d opted in, %d expected]" % (len(r2_optin), len(R2_OPTIN_EXPECTED)),
+      r2_optin == R2_OPTIN_EXPECTED and not g8a_bad,
+      "%s %s" % (optin_diff(r2_optin, R2_OPTIN_EXPECTED), g8a_bad))
+
+# ── G8c / G8d / G8e / G8g (#13626, #13623-B) ──────────────────────────────────────
+# DOPPLER_TOKEN_TF is WITHHELD by the loader unless a job opts in with `doppler-token-tf` (#13626). A
+# withhold is a fail-closed gate, so it needs a REVERSE census as well as an exact map: G8c pins the
+# reviewed map, G8d derives the needs set from the tree and asserts the two are equal, so neither can
+# move alone (learning 2026-12-01-a-fail-closed-gate-must-census-the-callers-that-can-never-satisfy-it).
+# The stand-in literal is READ from the loader's `readonly DTF_STANDIN='...'` line, never copied here (pattern
+# P2): a census-own copy let the loader's literal change while every reader still refused the old one. G8g reds
+# unless exactly one such line exists.
+_dtf_loader = docs.get(LOADER_REL)
+DTF_STANDIN_LINES = re.findall(r"readonly DTF_STANDIN='([^']+)'", _dtf_loader[1]) if _dtf_loader else []
+DTF_STANDIN = DTF_STANDIN_LINES[0] if len(DTF_STANDIN_LINES) == 1 else None
+DTF_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_TF|TF_VAR_doppler_token_tf)(?![A-Za-z0-9_])")
+# The ONE read predicate, shared by G8d's shell scan and G8g (structural F2, quality F8). A READ is a `$NAME` /
+# `${NAME` expansion or a `${{ env.NAME }}` expression; a bare name (a message string, an allow-list, a
+# --preserve-env list) is NOT one, so a refusal sentence naming the token cannot mark every caller of the script
+# that prints it as needing the token. `${!NAME*}` (a NAME listing) is not a read either. G8d's step `env:`/`if:`
+# limb keeps DTF_NAME_RE: there a bare name is an expression operand. RESIDUAL: an indirect read (`printenv
+# NAME`, `${!var}` with var=NAME) is not seen.
+_DTF_NAMES = r"(?:DOPPLER_TOKEN_TF|TF_VAR_doppler_token_tf)"
+DTF_READ_RE = re.compile(r"\$\{?%s(?![A-Za-z0-9_])|\$\{\{\s*env\.%s\s*\}\}" % (_DTF_NAMES, _DTF_NAMES))
+DTF_PROVIDER = re.compile(r"\bdoppler_token\s*=\s*var\.doppler_token_tf\b")
+# D4: a job NEEDS the token iff it runs one of these on a doppler-provider root (whatever its -target
+# list: every root variable resolves before -target pruning), or a run step / invoked or sourced script
+# reads either name. `output`, `state`, `init`, `validate`, `fmt` and `show` read no provider config.
+# `console` was measured on Terraform 1.17.2 (2026-12-08, scratch root with `provider "doppler" {
+# doppler_token = var.doppler_token_tf }` and the variable unset): rc=0, the provider is not configured,
+# so it is not-needs.
+DTF_NEEDS_VERBS = {"plan", "apply", "destroy", "import", "refresh"}
+DTF_DREAD = re.compile(r"doppler-read\.sh[\"']?\s+(tf|tfapply)\b")
+DTF_CD = re.compile(r"(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b)\s*(?:cd|pushd)\s+([^\s;&|)]+)")
+DTF_SRC = re.compile(r"(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b)\s*(?:source|\.)\s+([^\s;&|)]*(?:/|\.sh)[^\s;&|)]*)")
+DTF_SH_TOKEN = re.compile(r"[^\s\"'`;|&()<>=,]+\.sh(?![\w.-])")
+DTF_ASSIGN = re.compile(r"^\s*(?:export\s+|readonly\s+|local\s+|declare\s+(?:-[a-zA-Z]+\s+)?)?([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"`]*\"|'[^']*'|[^\s\"'`;|&()]*)\s*(?:#.*)?$")
+DTF_UNRES = "\x00"
+DTF_WS = "\x01"
+
+dtf_roots = sorted(r for r in tf_roots() if any(DTF_PROVIDER.search(read_tf(p)) for p in tf_files(r)))
+
+def dtf_dequote(line):
+    """Unquote every quoted WORD that holds no whitespace (`"$GITHUB_WORKSPACE/scripts/x.sh"`, `-chdir="$D"`),
+    so a quoted path or flag is read as code while a quoted sentence (operator prose) stays data for in_code.
+    A script's own directory (`$(dirname "$0")`, `$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)`) is first
+    folded to the one-word `$__DIR__`, which the script-relative resolution strips."""
+    line = re.sub(r"\$\(\s*dirname\s+[^()]*\)", "$__DIR__", line)
+    line = re.sub(r"\$\(\s*cd\s+\"?\$__DIR__\"?\s*&&\s*pwd\s*\)", "$__DIR__", line)
+    line = re.sub(r'"([^"\s]*)"', r"\1", line)
+    return re.sub(r"'([^'\s]*)'", r"\1", line)
+
+def dtf_expand(s, envmap, leg):
+    """`s` with every expression and shell variable expanded from the job/step env, the leg's matrix values and
+    the run body's literal assignments. The workspace becomes DTF_WS; anything unknown becomes DTF_UNRES."""
+    s = str(s)
+    for _ in range(4):
+        s0 = s
+        s = re.sub(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}", lambda m: str(leg.get(m.group(1), DTF_UNRES)), s)
+        s = re.sub(r"\$\{\{\s*github\.workspace\s*\}\}", DTF_WS, s)
+        s = re.sub(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", lambda m: envmap.get(m.group(1), DTF_UNRES), s)
+        s = re.sub(r"\$\{\{[^}]*\}\}", DTF_UNRES, s)
+        s = re.sub(r"\$\{GITHUB_WORKSPACE(?::-[^}]*)?\}|\$GITHUB_WORKSPACE\b", DTF_WS, s)
+        s = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}$]*)\}", lambda m: envmap.get(m.group(1), m.group(2)), s)
+        s = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)",
+                   lambda m: envmap.get(m.group(1) or m.group(2), DTF_UNRES), s)
+        if s == s0:
+            break
+    return s
+
+def dtf_path(raw, cwd, envmap, leg):
+    """A repo-relative directory/file for `raw` seen from `cwd`, '/abs' for a path outside the repo, or None."""
+    if cwd is None:
+        return None
+    p = dtf_expand(raw.strip("\"'"), envmap, leg)
+    if DTF_UNRES in p or "$" in p:
+        return None
+    if p.startswith(DTF_WS):
+        p = p[len(DTF_WS):].lstrip("/")
+    elif p.startswith("/"):
+        return "/" + posixpath.normpath(p).lstrip("/")
+    else:
+        p = posixpath.join(cwd, p)
+    p = posixpath.normpath(p) if p else "."
+    return "" if p == "." else p
+
+DTF_PASSTHROUGH = "scripts/lib/doppler-read.sh"  # its `terraform "$@"` is modelled at the caller by DTF_DREAD
+
+def dtf_scan(text, cwd, envmap, leg, src, depth, origin, acc, seen):
+    """Walk one shell text: record needs reasons and unclassified sites in `acc`. `src` is None for a run body,
+    else the repo path of the script being read. A run body's invoked scripts are read (depth 1), and the
+    files those scripts source (depth 2), one level each by contract."""
+    envmap = dict(envmap)
+    for raw in sh_code_lines(text):
+        am = DTF_ASSIGN.match(raw)
+        if am:
+            v = am.group(2)
+            envmap[am.group(1)] = v[1:-1] if v[:1] == "'" else dtf_expand(v.strip('"'), envmap, leg)
+        line = dtf_dequote(raw)
+        if DTF_READ_RE.search(line):
+            acc["needs"].append("%s reads the token" % origin)
+        for m in DTF_CD.finditer(line):
+            if in_code(line, m.start(1)):
+                cwd = dtf_path(m.group(1), cwd, envmap, leg)
+        printing = PRINTS.match(line.lstrip()) is not None
+        for m in SH_TF.finditer(line):
+            if (printing and in_quotes(line, m.start())) or not in_code(line, m.start()):
+                continue
+            words = re.split(r"[;|&)]", line[m.end():], maxsplit=1)[0].split()
+            chdir, verb = None, None
+            for w in words:
+                if w.startswith("-chdir="):
+                    chdir = w[len("-chdir="):]
+                elif w.startswith("-"):
+                    continue
+                else:
+                    verb = w
+                    break
+            if verb is None or not re.match(r"^[a-z][a-z-]*$", verb):
+                if verb is not None and "$" in verb and src != DTF_PASSTHROUGH:
+                    acc["unclassified"].append("%s: terraform %s (verb not literal)" % (origin, verb[:30]))
+                continue
+            if verb not in DTF_NEEDS_VERBS:
+                continue
+            d = dtf_path(chdir, cwd, envmap, leg) if chdir is not None else cwd
+            if d is None:
+                acc["unclassified"].append("%s: terraform %s in an unresolvable directory" % (origin, verb))
+            elif d in dtf_roots:
+                acc["needs"].append("%s: terraform %s on %s" % (origin, verb, d))
+        for m in DTF_DREAD.finditer(line):
+            if in_code(line, m.start()):
+                nxt = (line[m.end():].split() or [""])[0]
+                if nxt in DTF_NEEDS_VERBS or "$" in nxt:
+                    acc["needs"].append("%s: doppler-read.sh %s %s (apps/web-platform/infra)" % (origin, m.group(1), nxt))
+        if depth >= 2:
+            continue
+        refs = [m.group(0) for m in DTF_SH_TOKEN.finditer(line) if in_code(line, m.start())] if depth == 0 else []
+        refs += [m.group(1) for m in DTF_SRC.finditer(line) if in_code(line, m.start(1))]
+        for ref in dict.fromkeys(refs):
+            if any(c in ref for c in "*?[") or "://" in ref:
+                continue
+            if re.search(r"\$\{?(RUNNER_TEMP|TMPDIR|TMP)\b", ref):
+                continue  # a runner-local script written by a heredoc in this same body, which was read above
+            cands = [dtf_path(ref, cwd, envmap, leg), dtf_path(ref, "", envmap, leg)]
+            if depth == 1:
+                # a script's own `source "$(dirname "$0")/lib/x.sh"` / `"$SCRIPT_DIR/x.sh"` is script-relative
+                rel = re.sub(r"^(?:\$\((?:[^()]|\([^()]*\))*\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)/", "", ref.strip("\"'"))
+                cands += [posixpath.normpath(posixpath.join(posixpath.dirname(src), rel)), posixpath.normpath(rel)]
+            hits = [c for c in cands if c and not c.startswith("/") and "$" not in c
+                    and os.path.isfile(os.path.join(REPO, c))]
+            if not hits:
+                if depth == 0:
+                    acc["unclassified"].append("%s: invoked script %s does not resolve to a repo file" % (origin, ref[:60]))
+                else:
+                    acc["unclassified"].append("%s: sourced file %s does not resolve to a repo file" % (origin, ref[:60]))
+                continue
+            sp = hits[0]
+            if (sp, depth, cwd) in seen:
+                continue
+            seen.add((sp, depth, cwd))
+            stext = open(os.path.join(REPO, sp), encoding="utf-8", errors="replace").read()
+            dtf_scan(stext, cwd, envmap, leg, sp, depth + 1, "%s via %s" % (origin, sp), acc, seen)
+
+def dtf_legs(j):
+    """One dict per matrix leg (the cartesian product of the list-valued keys); [{}] for a plain job."""
+    strat = j.body.get("strategy")
+    mat = strat.get("matrix") if isinstance(strat, dict) else None
+    if not isinstance(mat, dict):
+        return [{}]
+    keys = [k for k, v in mat.items() if isinstance(v, list) and k not in ("include", "exclude")]
+    legs = [{}]
+    for k in keys:
+        legs = [dict(l, **{k: str(v)}) for l in legs for v in mat[k]]
+    return legs
+
+def dtf_composite(uses):
+    """(rel, doc) of the LOCAL composite action a `uses:` names, or None. The loader is excluded: it is the
+    token's producer (it names DOPPLER_TOKEN_TF to export or withhold it), not a consumer."""
+    t = g7f_target(uses)
+    if t is None or not str(uses).strip().startswith("./") or t == G8_LOADER_TARGET:
+        return None
+    for rel in (t + "/action.yml", t + "/action.yaml"):
+        if rel in docs:
+            return rel, docs[rel][0]
+    return None
+
+# Composite nesting bound. It exists for TERMINATION (a composite that uses itself, directly or through another,
+# would recurse forever: `seen` is keyed on scripts, not composites). 3 = headroom over the measured tree: on
+# 2026-12-09 no local composite uses another (a workflow step calling a composite is the deepest chain). A composite
+# one past the bound is not skipped: its job is UNCLASSIFIED and G8d reds, so the bound can never hide a need.
+DTF_COMPOSITE_DEPTH = 3
+
+def dtf_steps(steps, jenv, jwd, leg, origin, acc, seen, depth=0):
+    """Scan a step list: a run body as dtf_scan does, and a LOCAL composite action's `runs.steps[].run` the
+    same way (TD-F4 / arch P3), its `${{ inputs.X }}` bound from the caller's `with:` (else the input's default)
+    and `${{ github.action_path }}` to the action directory. A nested composite's own `with:` is bound the same
+    way, so an input passed through two levels resolves. Nested composites are followed to DTF_COMPOSITE_DEPTH;
+    one past it is UNCLASSIFIED (reds), never skipped."""
+    for i, s in enumerate(steps):
+        if not isinstance(s, dict):
+            continue
+        envmap = dict(jenv)
+        envmap.update({k: str(v) for k, v in (s.get("env") or {}).items()})
+        envmap = {k: dtf_expand(v, jenv, leg) for k, v in envmap.items()}
+        extra = jdump({k: s.get(k) for k in ("env", "if") if k in s})
+        if DTF_NAME_RE.search(extra):
+            acc["needs"].append("%s %d env/if names the token" % (origin, i))
+        if s.get("uses"):
+            comp = dtf_composite(s.get("uses"))
+            if comp is None:
+                continue
+            crel, cdoc = comp
+            if depth >= DTF_COMPOSITE_DEPTH:
+                acc["unclassified"].append("%s %d: composite %s nested deeper than %d (not followed)"
+                                           % (origin, i, crel, DTF_COMPOSITE_DEPTH))
+                continue
+            ins = {k: "" if (v or {}).get("default") is None else str(v["default"])
+                   for k, v in (cdoc.get("inputs") or {}).items() if isinstance(v, dict) or v is None}
+            ins.update({k: str(v) for k, v in (s.get("with") or {}).items()})
+            ins = {k: dtf_expand(v, envmap, leg) for k, v in ins.items()}
+            apath = DTF_WS + "/.github/" + posixpath.dirname(crel)
+            def bind(v, ins=ins, apath=apath):
+                v = re.sub(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}", lambda m: ins.get(m.group(1), DTF_UNRES), str(v))
+                return re.sub(r"\$\{\{\s*github\.action_path\s*\}\}|\$\{?GITHUB_ACTION_PATH\}?", apath, v)
+            runs_ = cdoc.get("runs")
+            csteps = [dict(cs, **{k: bind(cs[k]) for k in ("run", "working-directory") if k in cs},
+                           env={k: bind(v) for k, v in (cs.get("env") or {}).items()},
+                           **({"with": {k: bind(v) for k, v in cs["with"].items()}}
+                              if isinstance(cs.get("with"), dict) else {}))
+                      for cs in ((runs_.get("steps") or []) if isinstance(runs_, dict) else []) if isinstance(cs, dict)]
+            # a composite step's directory is the workspace root, not the caller's defaults.run
+            dtf_steps(csteps, envmap, "", leg, "%s %d via %s" % (origin, i, crel), acc, seen, depth + 1)
+            continue
+        wd = s.get("working-directory") or jwd
+        cwd = dtf_path(str(wd), "", envmap, leg) if wd else ""
+        dtf_scan(str(s.get("run") or ""), cwd, envmap, leg, None, 0, "%s %d" % (origin, i), acc, seen)
+
+def dtf_job(j):
+    """(needed legs, all legs, unclassified) for one job."""
+    legs = dtf_legs(j)
+    needed, uncl, why = [], [], {}
+    jwd = ((j.body.get("defaults") or {}).get("run") or {}).get("working-directory") or ""
+    for leg in legs:
+        acc = {"needs": [], "unclassified": []}
+        seen = set()
+        dtf_steps(j.steps, j.env, jwd, leg, "step", acc, seen)
+        if acc["needs"]:
+            needed.append(leg)
+            why[jdump(leg)] = acc["needs"][:2]
+        uncl += acc["unclassified"]
+    return needed, legs, sorted(set(uncl)), why
+
+def dtf_value(needed, legs):
+    """The exact opt-in value the derivation demands: "true" when every leg needs the token, else the expression
+    selecting exactly the needed legs (the drift job's web-leg form), else None."""
+    if not needed:
+        return None
+    if len(needed) == len(legs):
+        return "true"
+    conds = []
+    for leg in needed:
+        conds.append(" && ".join("matrix.%s == '%s'" % (k, v) for k, v in sorted(leg.items())))
+    return "${{ %s }}" % " || ".join(conds)
+
+def is_broad_loader(st):
+    """A loader step on the broad (Tier-B / legacy) arm: the deploy-channel arm never exports the token."""
+    if not is_loader(st.get("uses")):
+        return False
+    w = st.get("with")
+    return not (isinstance(w, dict) and str(w.get("doppler-project", "")) == "soleur-deploy-channel")
+
+dtf_pop = [j for j in jobs if any(is_broad_loader(st) for st in raw_steps(j))]
+dtf_derived, dtf_uncl, dtf_why = {}, [], {}
+for j in dtf_pop:
+    _needed, _legs, _uncl, _why = dtf_job(j)
+    _v = dtf_value(_needed, _legs)
+    if _v is not None:
+        dtf_derived[j.id] = _v
+        dtf_why[j.id] = next(iter(_why.values()))[0]
+    dtf_uncl += ["%s: %s" % (j.id, u) for u in _uncl]
+
+# G8c (#13626) -- the EXACT doppler-token-tf map, values included (the reviewed literal G8d checks the tree
+# against). The drift job opts in on its web-root leg only, by the R2 expression. To add a job: its loader
+# step's `doppler-token-tf: true` AND this map, in the same PR (runbook infra-credential-tiers-8209.md).
+DTF_OPTIN_EXPECTED = ({"workflows/%s::%s" % (f, jn): "true" for f, jns in (
+                          ("apply-deploy-pipeline-fix.yml", ("apply",)),
+                          ("apply-web-platform-infra.yml", (
+                              "apply", "inngest_host", "inngest_host_replace", "registry_host_replace",
+                              "registry_region_migrate", "registry_luks_recut", "git_data_host_replace",
+                              "workspaces_luks_cutover", "workspaces_luks_recut", "web_host_create", "web_host_replace",
+                              "git_data_host_create", "ci_ssh_token_replace", "inngest_link_flag", "vector_redeliver")),
+                          ("bastion-host-create.yml", ("bastion_host_create",)),
+                          ("bastion-host-replace.yml", ("bastion_host_replace",)),
+                          ("cf-lb-overlay.yml", ("ga_overlay", "ga_monitor_fix", "ga_monitor_https", "ga_pool_update")),
+                          ("apply-git-data-root-key.yml", ("apply",)),
+                          ("git-data-rung2-rehearsal.yml", ("rehearse", "teardown")),
+                          ("inngest-provision-rehearsal.yml", ("rehearse", "teardown")),
+                          ("inngest-key-rotate.yml", ("apply1", "reboot", "apply2")),
+                          ("key-rotate.yml", ("apply", "clear")),
+                          ("mint-origin-ca-cert.yml", ("mint",)),
+                          ("web-host-escrow-diagnose.yml", ("escrow-check",)))
+                       for jn in jns}
+                      if CHECK_GIT else {"workflows/tierb-apply.yml::apply": "true"})
+DTF_OPTIN_EXPECTED["workflows/%s::drift-check" % ("scheduled-terraform-drift.yml" if CHECK_GIT else "tierb-drift.yml")] = R2_DRIFT_EXPR
+dtf_optin = loader_optins("doppler-token-tf")
+g8c_bad = []
+for jid, v in sorted(dtf_optin.items()):
+    if v != R2_DRIFT_EXPR:
+        continue
+    jb = next((j for j in jobs if j.id == jid), None)
+    if jb is None or {"directory": "apps/web-platform/infra"} not in dtf_legs(jb):
+        g8c_bad.append("%s: matrix.directory does not list apps/web-platform/infra" % jid)
+check("G8c: exactly the jobs that need DOPPLER_TOKEN_TF opt in to doppler-token-tf, each with its exact value, and "
+      "the drift job's matrix still lists the web root [%d opted in, %d expected]" % (len(dtf_optin), len(DTF_OPTIN_EXPECTED)),
+      dtf_optin == DTF_OPTIN_EXPECTED and not g8c_bad,
+      "%s %s" % (optin_diff(dtf_optin, DTF_OPTIN_EXPECTED), g8c_bad))
+
+# G8d (#13626) -- the REVERSE census: the needs set DERIVED from the tree equals both the G8c map and the
+# opt-ins actually written, so a job that needs the token and does not opt in (it would plan with the inert
+# stand-in and die on a 401), or a job that opts in without needing it (needless reach), reds. Derivation
+# (D4): every broad-arm loader job; a terraform plan/apply/destroy/import/refresh whose directory (resolved from
+# working-directory, `cd`, `-chdir=`, job/workflow `env:` and the matrix leg) is a root whose provider takes
+# `doppler_token = var.doppler_token_tf` (roots discovered from *.tf, never listed), or a `doppler-read.sh
+# tf|tfapply` call (it pins apps/web-platform/infra), or a read of either token name -- in a run body, in a
+# LOCAL composite action's `runs.steps[].run` (read like a run body, nested composites to DTF_COMPOSITE_DEPTH), in a repo
+# script either of those invokes, or in a file that script sources (one level each). An unresolvable terraform
+# directory, a non-literal terraform verb, an unresolvable invoked/sourced script, or a composite nested deeper than
+# DTF_COMPOSITE_DEPTH is UNCLASSIFIED and reds. A READ is DTF_READ_RE (an expansion, never a bare name in a message).
+# RESIDUALS (each fails CLOSED: the job gets the stand-in and dies, it never leaks): a script RUN (not sourced)
+# by an invoked script, i.e. beyond the followed depth; a non-.sh reader (py/ts/js) of the token; a terraform
+# call inside a heredoc body; one inside a quoted `bash -c '...'` string (the last two are read as data); and an
+# indirect read (`printenv NAME`, `${!var}`), which DTF_READ_RE does not see. The composite nesting bound is NOT
+# a residual: a composite one level past DTF_COMPOSITE_DEPTH (3) reds as unclassified, it is never skipped.
+# DTF_MUST_NEED pins the jobs that touch user volumes or rotate keys: a same-diff removal of a job's opt-in, its
+# G8c entry and its derivation together cannot withhold the token from them (CPO, decision-challenges.md).
+DTF_MUST_NEED = ({"workflows/apply-web-platform-infra.yml::%s" % n for n in (
+                     "workspaces_luks_cutover", "workspaces_luks_recut", "registry_luks_recut",
+                     "inngest_host_replace", "registry_host_replace", "git_data_host_replace")} |
+                 {"workflows/inngest-key-rotate.yml::apply1", "workflows/inngest-key-rotate.yml::apply2",
+                  "workflows/key-rotate.yml::apply"}
+                 if CHECK_GIT else {"workflows/tierb-apply.yml::apply"})
+g8d_bad = []
+if dtf_derived != DTF_OPTIN_EXPECTED:
+    g8d_bad.append("derived-vs-G8c-map: %s" % optin_diff(dtf_derived, DTF_OPTIN_EXPECTED))
+# The CAUSE of each derived need that disagrees with the map or the opt-ins (its first reason), so a mismatch
+# names the job and why it needs the token, not merely that the sets differ.
+_g8d_odd = (set(dtf_derived) ^ set(DTF_OPTIN_EXPECTED)) | (set(dtf_derived) ^ set(dtf_optin))
+if any(k in dtf_why for k in _g8d_odd):
+    g8d_bad.append("why=%s" % {k: dtf_why[k][:120] for k in sorted(_g8d_odd) if k in dtf_why})
+if dtf_derived != dtf_optin:
+    g8d_bad.append("opted-in-vs-derived: %s" % optin_diff(dtf_optin, dtf_derived))
+if not DTF_MUST_NEED <= set(dtf_derived):
+    g8d_bad.append("pinned-not-derived=%s" % sorted(DTF_MUST_NEED - set(dtf_derived)))
+if dtf_uncl:
+    g8d_bad.append("unclassified=%s" % dtf_uncl[:4])
+# Root floor 5 (measured 2026-12-09): apps/keyward/infra, apps/web-platform/infra and its git-data-root-key,
+# inngest-provision-rehearsal and rung2-rehearsal roots.
+if len(dtf_roots) < (5 if CHECK_GIT else 1):
+    g8d_bad.append("doppler-provider roots=%d" % len(dtf_roots))
+if len(dtf_pop) < max(1, len(DTF_OPTIN_EXPECTED)):
+    g8d_bad.append("broad loader jobs scanned=%d" % len(dtf_pop))
+check("G8d: the doppler-token-tf opt-ins equal the needs set derived from the tree (terraform plan/apply/destroy/"
+      "import/refresh on a doppler-provider root, or a read of the token, in a run body, a local composite action or an invoked/sourced "
+      "script), with no unclassified job [%d broad loader jobs, %d roots, %d derived needs]"
+      % (len(dtf_pop), len(dtf_roots), len(dtf_derived)),
+      not g8d_bad, " ".join(g8d_bad))
+
+# G8e (#13623-B) -- exactly the three R2 jobs name the R2 read token, and only as the value of the loader
+# step's `doppler-token-r2-account-tokens` input; the drift job's value is exactly its web-leg expression (an
+# exact-string match: no whitespace normalisation). Every parsed YAML value under workflows/ and actions/ is
+# walked (job/step/workflow env:, with:, run:, if:), with SEC_REF's spelling tolerance plus the bracket form;
+# the loader's own action.yml is the consumer and is excluded from the walk. Dynamic access
+# (`toJSON(secrets)`, `secrets[...]` with a computed key) is the G1e limb. ENV_SECRETS membership makes
+# G1b/G1c force a Tier-B environment on any job naming it, independently of this row. Outside workflows/,
+# only the allow-listed files may name the secret at all.
+R2T_NAME = "DOPPLER_TOKEN_R2_ACCOUNT_TOKENS"
+R2T_INPUT = "doppler-token-r2-account-tokens"
+R2T_REF = re.compile(r"secrets\s*(?:\.\s*%s(?![A-Za-z0-9_])|\[\s*['\"]%s['\"]\s*\])" % (R2T_NAME, R2T_NAME), re.I)
+R2T_PLAIN = "${{ secrets.%s }}" % R2T_NAME
+R2T_DRIFT = "${{ matrix.directory == 'apps/web-platform/infra' && secrets.%s || '' }}" % R2T_NAME
+R2T_EXPECTED = {jid: (R2T_DRIFT if v == R2_DRIFT_EXPR else R2T_PLAIN) for jid, v in R2_OPTIN_EXPECTED.items()}
+R2T_ALLOW = {"tests/scripts/test-infra-privileged-tier-census.sh", ".github/actions/infra-credentials/action.yml",
+             ".github/actions/infra-credentials/infra-credentials.test.sh",
+             "apps/web-platform/infra/variables.tf",          # the cf_api_token_r2* scope ledger (comments only)
+             "scripts/encryption-posture-ledger.json"}        # the posture ledger's delivery row
+def r2t_walk(node, path, sink, pat=R2T_REF):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            r2t_walk(v, path + [str(k)], sink, pat)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            r2t_walk(v, path + [i], sink, pat)
+    elif node is not None and pat.search(str(node)):
+        sink.append((path, str(node)))
+g8e_refs, g8e_bad = {}, []
+for rel, (doc, text) in sorted(docs.items()):
+    if rel.startswith(G8_LOADER_TARGET + "/"):
+        continue
+    sink = []
+    raw = raw_doc(rel, text)
+    r2t_walk(raw, [], sink)
+    for path, val in sink:
+        ok_site = (rel.startswith("workflows/") and len(path) == 6 and path[0] == "jobs" and path[2] == "steps"
+                   and path[4] == "with" and path[5] == R2T_INPUT)
+        if ok_site:
+            st = ((raw.get("jobs") or {}).get(path[1]) or {}).get("steps")[path[3]]
+            ok_site = isinstance(st, dict) and is_loader(st.get("uses"))
+        if not ok_site:
+            g8e_bad.append("%s names the R2 read token at %s (only a loader step's %s input may)"
+                           % (rel, ".".join(str(x) for x in path), R2T_INPUT))
+            continue
+        jid = "%s::%s" % (rel, path[1])
+        g8e_refs.setdefault(jid, []).append(val)
+for jid, vals in sorted(g8e_refs.items()):
+    if jid not in R2T_EXPECTED:
+        g8e_bad.append("%s is not an R2 job" % jid)
+    elif vals != [R2T_EXPECTED[jid]]:
+        g8e_bad.append("%s passes %r (want exactly %r)" % (jid, vals, R2T_EXPECTED[jid]))
+    if jid not in r2_optin:
+        g8e_bad.append("%s names the R2 read token without opting in to r2-account-tokens" % jid)
+if set(g8e_refs) != set(R2T_EXPECTED):
+    g8e_bad.append("jobs naming it=%d want the G8a set %s" % (len(g8e_refs), sorted(set(R2T_EXPECTED) - set(g8e_refs))))
+if CHECK_GIT:
+    r = subprocess.run(["git", "-C", REPO, "grep", "-l", "-I", "-i", R2T_NAME], capture_output=True, text=True)
+    g8e_outside = [l for l in r.stdout.split("\n") if l]
+else:
+    g8e_outside = []
+    for dp, dn, fn in os.walk(REPO):
+        dn[:] = [d for d in dn if d not in SH_SKIP_DIRS]
+        for f in fn:
+            p = os.path.join(dp, f)
+            if R2T_NAME.lower() in open(p, encoding="utf-8", errors="replace").read().lower():
+                g8e_outside.append(os.path.relpath(p, REPO))
+for rel in sorted(g8e_outside):
+    if (rel.startswith(".github/workflows/") or rel in R2T_ALLOW or rel.startswith("knowledge-base/")
+            or rel.endswith(".md")):
+        continue
+    g8e_bad.append("%s names the R2 read token outside workflows/ and the allow-list" % rel)
+check("G8e: exactly the R2 jobs name secrets.%s, each only as its loader step's %s input with its exact value "
+      "(the drift job's web-leg expression), and no file outside workflows/ and the allow-list names it "
+      "[%d jobs naming it, %d expected]" % (R2T_NAME, R2T_INPUT, len(g8e_refs), len(R2T_EXPECTED)),
+      not g8e_bad, g8e_bad[:5])
+
+# G8g (#13626, user-impact F3) -- every repo script, and every workflow or local composite `run:` body, that READS
+# the token also NAMES the loader's withheld stand-in. The stand-in matches `^dp\.pt\.` on purpose, so a
+# shape-only check accepts it and the job would die on an opaque 401; the named refusal turns a future G8d
+# misclassification into a diagnosable verdict. This row checks PRESENCE of the literal in the reader (or in a
+# file it sources), not that a refusal precedes each read: a reader whose literal sits only in a setup check
+# (key-rotate.sh) satisfies it. The literal is the loader's own (DTF_STANDIN above). A READ is DTF_READ_RE, the
+# predicate G8d's shell scan uses (`$NAME`, `${NAME`, `${{ env.NAME }}`); a name in prose, an allow-list
+# (`case "$v" in ...|TF_VAR_doppler_token_tf)`), a --preserve-env list or a `${!NAME*}` listing is not.
+# RESIDUAL: an indirect read (`printenv NAME`, `${!var}`) is not seen.
+# Population: every `.sh` (comments and heredoc bodies excluded; knowledge-base/ excluded; test suites excluded
+# BY FILENAME only, `*.test.sh` / `test-*.sh`, since tests/scripts/lib/ holds gate scripts workflows run), plus
+# every workflow job step and local composite step `run:` body (the loader, the token's producer, excluded).
+# Reader floor 6 (measured 2026-12-09): scripts/{inngest-key-rotate,key-rotate,mint-origin-ca-cert,
+# web-host-escrow-preflight}.sh, apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh, and the
+# inngest-provision-rehearsal.yml teardown step "Assert no scratch Doppler environment remains".
+G8G_SKIP = SH_SKIP_DIRS | {"knowledge-base"}
+def g8g_is_test(rel):
+    f = posixpath.basename(rel)
+    return f.endswith(".test.sh") or f.startswith("test-")
+def g8g_sources(text, rel):
+    for line in sh_code_lines(text):
+        line = dtf_dequote(line)
+        for m in DTF_SRC.finditer(line):
+            if not in_code(line, m.start(1)):
+                continue
+            ref = m.group(1).strip("\"'")
+            tail = re.sub(r"^(?:\$\((?:[^()]|\([^()]*\))*\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)/", "", ref)
+            for c in (posixpath.normpath(posixpath.join(posixpath.dirname(rel), tail)), posixpath.normpath(tail)):
+                if os.path.isfile(os.path.join(REPO, c)):
+                    yield c
+                    break
+g8g_units = []  # (label, repo-relative path for source resolution, text)
+for dp, dn, fn in os.walk(REPO):
+    dn[:] = [d for d in dn if d not in G8G_SKIP]
+    for f in fn:
+        rel = os.path.relpath(os.path.join(dp, f), REPO).replace(os.sep, "/")
+        if f.endswith(".sh") and not g8g_is_test(rel):
+            g8g_units.append((rel, rel, open(os.path.join(REPO, rel), encoding="utf-8", errors="replace").read()))
+for rel, (doc, text) in sorted(docs.items()):
+    if rel.startswith(G8_LOADER_TARGET + "/"):
+        continue
+    runs_ = doc.get("runs")
+    jobs_ = doc.get("jobs")
+    for jn, body in sorted(jobs_.items() if isinstance(jobs_, dict) else []):
+        for i, st in enumerate((body.get("steps") or []) if isinstance(body, dict) else []):
+            if isinstance(st, dict) and st.get("run"):
+                g8g_units.append(("%s::%s step %d" % (rel, jn, i), ".github/" + rel, str(st["run"])))
+    for i, st in enumerate((runs_.get("steps") or []) if isinstance(runs_, dict) else []):
+        if isinstance(st, dict) and st.get("run"):
+            g8g_units.append(("%s step %d" % (rel, i), ".github/" + rel, str(st["run"])))
+g8g_pop, g8g_bad = [], []
+if DTF_STANDIN is None:
+    g8g_bad.append("%s has %d `readonly DTF_STANDIN='...'` lines, want exactly 1 (the literal this row checks for)"
+                   % (LOADER_REL, len(DTF_STANDIN_LINES)))
+for label, srel, text in g8g_units:
+    code = "\n".join(sh_code_lines(text))
+    if not DTF_READ_RE.search(code):
+        continue
+    g8g_pop.append(label)
+    if DTF_STANDIN is not None and (DTF_STANDIN in code or any(
+            DTF_STANDIN in "\n".join(sh_code_lines(open(os.path.join(REPO, s), encoding="utf-8", errors="replace").read()))
+            for s in g8g_sources(text, srel))):
+        continue
+    g8g_bad.append(label)
+check("G8g: every repo script and workflow/composite run body that reads DOPPLER_TOKEN_TF names the loader's withheld "
+      "stand-in (the literal read from the loader's readonly DTF_STANDIN line), itself or in a file it sources -- "
+      "presence of the refusal literal, not proof that it guards each read [%d readers]" % len(g8g_pop),
+      len(g8g_pop) >= (6 if CHECK_GIT else 1) and not g8g_bad,
+      "readers=%d missing-refusal=%s" % (len(g8g_pop), sorted(g8g_bad)[:6]))
+
+# G8h (#13626 structural S1/S2) -- WHERE secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED may be bound. That token reads
+# soleur-infra-privileged/prd, which holds the REAL DOPPLER_TOKEN_TF and the broad R2 copies, so a job binding it
+# outside the loader (a step env:, a non-loader Tier-B job) reaches what G8c/G8d withhold, with no row firing.
+# Every parsed YAML value under workflows/ and actions/ is walked as G8e walks (any key, any depth; SEC_REF's
+# spelling tolerance plus the bracket form). A `description:` is excluded ONLY at the schema positions GitHub
+# never evaluates (g8h_is_schema_text): `on.workflow_call.{inputs,secrets,outputs}.<n>.description` and
+# `on.workflow_dispatch.inputs.<n>.description` in a workflow; the top-level `description` and
+# `{inputs,outputs}.<n>.description` in an action. A step `env:`/`with:` key that happens to be named
+# `description` IS evaluated and handed to the step, so it is judged like any other site (four-seat P2, mutants
+# m6/m6w/m8). The ONLY sites allowed are the shapes present on 2026-12-09 (the receipt prints each shape's
+# live count; only loader >= 1 is gated, the counts are not pinned):
+#   loader   a loader step's `with: doppler-token-infra-privileged`, any value (the loader consumes it in-process);
+#   mint     `with: doppler-token` on a mint-infra-app-token step with `doppler-project: soleur-infra-privileged`
+#            (G7f's broad shape: apply-github-infra.yml::apply);
+#   pass     `jobs.<j>.secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED` on a job calling a LOCAL reusable workflow, the
+#            value exactly the same-named secret (apply-web-platform-infra.yml -> bastion-host-create/-replace).
+#            At runtime it carries '': the secret is environment-only and a calling job cannot declare
+#            `environment:` (it matters only if a repo/org secret of that name is ever created). The callee is a
+#            workflow under workflows/, so its own binding sites are re-walked by this same row;
+#   present  an `env:` value that is exactly the presence boolean `${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED != '' }}`
+#            (git-data-cutover.yml::cutover): a bit, never the value.
+# Any other site reds, naming file::job and the path. A new shape is a reviewed edit here.
+INFRA_PRIV = "DOPPLER_TOKEN_INFRA_PRIVILEGED"
+G8H_REF = re.compile(r"secrets\s*(?:\.\s*%s(?![A-Za-z0-9_])|\[\s*['\"]%s['\"]\s*\])" % (INFRA_PRIV, INFRA_PRIV), re.I)
+G8H_PLAIN = re.compile(r"^\$\{\{\s*secrets\s*\.\s*%s\s*\}\}$" % INFRA_PRIV, re.I)
+G8H_PRESENT = re.compile(r"^\$\{\{\s*secrets\s*\.\s*%s\s*!=\s*''\s*\}\}$" % INFRA_PRIV, re.I)
+def g8h_is_schema_text(rel, path):
+    """True only for a `description:` at a schema position GitHub never evaluates (never a step env:/with: key)."""
+    if not path or path[-1] != "description":
+        return False
+    if rel.startswith("actions/"):
+        return len(path) == 1 or (len(path) == 3 and path[0] in ("inputs", "outputs"))
+    return (len(path) == 5 and path[0] == "on"
+            and ((path[1] == "workflow_call" and path[2] in ("inputs", "secrets", "outputs"))
+                 or (path[1] == "workflow_dispatch" and path[2] == "inputs")))
+def g8h_shape(raw, path, val):
+    """The allowed shape name for one binding site, or None."""
+    jb = ((raw.get("jobs") or {}).get(path[1]) if len(path) > 1 and path[0] == "jobs" and isinstance(raw.get("jobs"), dict)
+          else None)
+    if not isinstance(jb, dict):
+        jb = None
+    if jb is not None and len(path) == 6 and path[2] == "steps" and path[4] == "with":
+        st = (jb.get("steps") or [])[path[3]]
+        if isinstance(st, dict) and is_loader(st.get("uses")) and path[5] == "doppler-token-infra-privileged":
+            return "loader"
+        if (isinstance(st, dict) and g7f_is_comp(st.get("uses")) and path[5] == "doppler-token"
+                and str((st.get("with") or {}).get("doppler-project", "")) == G7F_BROAD):
+            return "mint"
+    if (jb is not None and len(path) == 4 and path[2] == "secrets" and str(path[3]).upper() == INFRA_PRIV
+            and str(jb.get("uses") or "").startswith("./.github/workflows/") and G8H_PLAIN.match(val)):
+        return "pass"
+    if len(path) >= 2 and path[-2] == "env" and G8H_PRESENT.match(val):
+        return "present"
+    return None
+g8h_sites, g8h_bad = {}, []
+for rel, (doc, text) in sorted(docs.items()):
+    sink = []
+    raw = raw_doc(rel, text)
+    r2t_walk(raw, [], sink, G8H_REF)
+    for path, val in sink:
+        if g8h_is_schema_text(rel, path):
+            continue
+        shape = g8h_shape(raw, path, val.strip())
+        who = "%s::%s" % (rel, path[1]) if len(path) > 1 and path[0] == "jobs" else rel
+        if shape is None:
+            g8h_bad.append("%s binds secrets.%s at %s (%r): not the loader input, the mint broad shape, a named "
+                           "workflow_call pass-through or the presence boolean"
+                           % (who, INFRA_PRIV, ".".join(str(x) for x in path), val.strip()[:80]))
+        else:
+            g8h_sites[shape] = g8h_sites.get(shape, 0) + 1
+check("G8h: secrets.%s is bound only as a loader step's doppler-token-infra-privileged input, the mint-infra-app-token "
+      "broad shape, a named workflow_call pass-through or the presence boolean [%s]"
+      % (INFRA_PRIV, ", ".join("%s=%d" % kv for kv in sorted(g8h_sites.items())) or "no sites"),
+      g8h_sites.get("loader", 0) >= 1 and not g8h_bad, g8h_bad[:4])
+
+# G8b (#13199 P3, R6/S5; #13626) -- every job that opts into r2-account-tokens, github-app-runtime-token or
+# doppler-token-tf has EXACTLY ONE loader step: every loader run writes the stand-ins (R2, App token, and the
+# DOPPLER_TOKEN_TF stand-in) before its split, so a later loader step overwrites the delivered value. The
+# opt-in inputs it guards include the R2 read token's doppler-token-r2-account-tokens. The population is the
+# union of the three opt-in maps, asserted equal to the expected
+# union, asserted EQUAL to the expected union as a set (not a count). Further clauses, each closing a
+# way around the job walk: (ii) every loader step anywhere is spelled exactly G8_LOADER_CANON (a
+# remote pin or a `..` path would run a different loader than the one this suite tests); (iii) no
+# step passes an opt-in input to anything but the loader (a renamed copy); (iv) no composite action
+# at ANY depth under actions/, other than the loader, uses the loader or carries its R2 names, read
+# from parsed YAML. Reusable (workflow_call) workflows are walked as jobs already and are not banned.
+g8b_pop = set(r2_optin) | set(g6_optin) | set(dtf_optin)
+g8b_want = set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED) | set(DTF_OPTIN_EXPECTED)
+g8b_bad = []
+for j in jobs:
+    for st in raw_steps(j):
+        u = str(st.get("uses") or "")
+        if is_loader(u) and u != G8_LOADER_CANON:
+            g8b_bad.append("%s spells the loader %r, not %s" % (j.id, u, G8_LOADER_CANON))
+        w = st.get("with")
+        if not is_loader(u) and isinstance(w, dict) and any(k in w for k in G8_OPTIN_KEYS):
+            g8b_bad.append("%s passes an opt-in input to %r, not the loader" % (j.id, u))
+    if j.id in g8b_pop:
+        k = sum(1 for st in raw_steps(j) if is_loader(st.get("uses")))
+        if k != 1:
+            g8b_bad.append("%s has %d loader steps" % (j.id, k))
+for rel, (doc, text) in sorted(docs.items()):
+    if not rel.startswith("actions/") or rel.startswith(G8_LOADER_TARGET + "/"):
+        continue
+    runs_ = doc.get("runs")
+    for st in ((runs_.get("steps") or []) if isinstance(runs_, dict) else []):
+        if isinstance(st, dict) and is_loader(st.get("uses")):
+            g8b_bad.append("composite %s uses the loader" % rel)
+    ins = doc.get("inputs")
+    if (isinstance(ins, dict) and any(k in ins for k in G8_OPTIN_KEYS)) or "CF_API_TOKEN_R2" in text:
+        g8b_bad.append("composite %s carries the loader's R2 opt-in or names (a copy?)" % rel)
+check("G8b: every opted-in job (r2-account-tokens, github-app-runtime-token or doppler-token-tf) has exactly one loader step, every "
+      "loader step is spelled %s, and no other action wraps or copies the loader [%d opted-in jobs, %d expected]"
+      % (G8_LOADER_CANON, len(g8b_pop), len(g8b_want)),
+      g8b_pop == g8b_want and not g8b_bad,
+      "missing=%s extra=%s %s" % (sorted(g8b_want - g8b_pop), sorted(g8b_pop - g8b_want), g8b_bad[:5]))
+
+# G6s -- the verifier-side identity pin on the verify whose rc 0 hands out the key (CTO ruling (b),
+# widened for #13471 dual-org soak: jikig-ai/soleur + soleur-ai/soleur).
 # Every cosign verify inside ci-deploy.sh's verify_image_signature carries
 # --certificate-github-workflow-ref=refs/heads/main and --certificate-github-workflow-repository=
-# jikig-ai/soleur (the CALLER's run, which a branch cannot forge), and its identity regexp has no
-# `refs/tags` arm. `"$NAME"` operands resolve to the file's single assignment of NAME.
+# "$_wf_repo" enclosed inside `for _wf_repo in "${COSIGN_WORKFLOW_REPOSITORIES[@]}"; do ... done`
+# (tracking do/done nesting depth, zero _wf_repo= reassignments), where COSIGN_WORKFLOW_REPOSITORIES
+# is literally ("jikig-ai/soleur" "soleur-ai/soleur"), and its identity regexp has no `refs/tags` arm.
 G6S_REL = os.path.join("apps", "web-platform", "infra", "ci-deploy.sh")
-G6S_WANT = {"--certificate-github-workflow-ref": "refs/heads/main",
-            "--certificate-github-workflow-repository": "jikig-ai/soleur"}
+G6S_WANT_REPOS = ('readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")')
 g6s_path = os.path.join(REPO, G6S_REL)
 g6s_bad, g6s_calls = [], 0
 if os.path.isfile(g6s_path):
@@ -2183,25 +3340,49 @@ if os.path.isfile(g6s_path):
         if len(defs) != 1:
             return "\x00%d assignments of %s\x00" % (len(defs), vm.group(1))
         return g6s_val(defs[0])
+    repo_arr_defs = re.findall(r"^\s*readonly\s+-a\s+COSIGN_WORKFLOW_REPOSITORIES=\([^\n]*\)\s*$", g6s_text, re.M)
+    if len(repo_arr_defs) != 1 or repo_arr_defs[0].strip() != G6S_WANT_REPOS:
+        g6s_bad.append("COSIGN_WORKFLOW_REPOSITORIES=%r (want exact %s)" % (repo_arr_defs, G6S_WANT_REPOS))
     if not g6s_fm:
         g6s_bad.append("no verify_image_signature() function")
     else:
-        for ln in g6s_fm.group(1).replace("\\\n", " ").split("\n"):
+        body = g6s_fm.group(1)
+        if re.search(r"\b_wf_repo\s*=", body):
+            g6s_bad.append("disallowed assignment to _wf_repo inside verify_image_signature")
+        wf_loop_depth = 0
+        in_wf_loop = False
+        for ln in body.replace("\\\n", " ").split("\n"):
+            stripped = ln.strip()
+            if stripped.startswith("#"):
+                continue
+            code = ln.split("#", 1)[0]
+            if re.search(r'\bfor\s+_wf_repo\s+in\s+"\$\{COSIGN_WORKFLOW_REPOSITORIES\[@\]\}"\s*;\s*do\b', code):
+                in_wf_loop = True
+                wf_loop_depth = 1
+                continue
+            if in_wf_loop:
+                wf_loop_depth += len(re.findall(r'(?:^|[;\s])do(?=$|[;\s])', code))
+                wf_loop_depth -= len(re.findall(r'(?:^|[;\s])done(?=$|[;\s])', code))
+                if wf_loop_depth <= 0:
+                    in_wf_loop = False
+                    wf_loop_depth = 0
             if "#" in ln.split("--certificate", 1)[0] or "--certificate-identity" not in ln:
                 continue
             g6s_calls += 1
-            flags = {fm.group(1): g6s_val(fm.group(2)) for fm in
-                     re.finditer(r"(--certificate-[a-z-]+)=(\"[^\"]*\"|'[^']*'|\S+)", ln)}
-            for f, want in G6S_WANT.items():
-                if flags.get(f) != want:
-                    g6s_bad.append("%s=%r (want %s)" % (f, flags.get(f), want))
-            idv = flags.get("--certificate-identity-regexp", flags.get("--certificate-identity", ""))
+            raw_flags = {fm.group(1): fm.group(2).strip().strip("\"'") for fm in
+                         re.finditer(r"(--certificate-[a-z-]+)=(\"[^\"]*\"|'[^']*'|\S+)", ln)}
+            if g6s_val(raw_flags.get("--certificate-github-workflow-ref", "")) != "refs/heads/main":
+                g6s_bad.append("--certificate-github-workflow-ref=%r (want refs/heads/main)" % raw_flags.get("--certificate-github-workflow-ref"))
+            if raw_flags.get("--certificate-github-workflow-repository") != "$_wf_repo" or not in_wf_loop:
+                g6s_bad.append("--certificate-github-workflow-repository=%r in_wf_loop=%s (want $_wf_repo inside COSIGN_WORKFLOW_REPOSITORIES loop)"
+                               % (raw_flags.get("--certificate-github-workflow-repository"), in_wf_loop))
+            idv = g6s_val(raw_flags.get("--certificate-identity-regexp", raw_flags.get("--certificate-identity", "")))
             if not idv or "refs/tags" in idv or "\x00" in idv:
                 g6s_bad.append("identity=%r (must resolve, with no refs/tags arm)" % idv[:120])
 else:
     g6s_bad.append("%s not found" % G6S_REL)
 check("G6s: every cosign verify in ci-deploy.sh verify_image_signature (the key decision) pins the caller's "
-      "workflow ref to refs/heads/main and the repository to jikig-ai/soleur, with no refs/tags identity arm "
+      "workflow ref to refs/heads/main and loops repository over exact (jikig-ai/soleur soleur-ai/soleur), with no refs/tags identity arm "
       "[%d verify calls]" % g6s_calls, g6s_calls >= 1 and not g6s_bad, g6s_bad[:5])
 
 # G6u -- every systemd unit or drop-in that loads the web host's credential file unsets the
@@ -2230,7 +3411,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=48  # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=61  # 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -2286,9 +3467,9 @@ materialize_base_dir() {
   local _rd="$1" _ref="$2" _dest="$3" _rc=0 _lst _f _r="" _n _why=""
   assert_fixture_dir "$_rd"
   assert_fixture_dir "$_dest"
-  mkdir -p "$_dest/apps/web-platform/infra/git-data-root-key" || { _rc=1; _why="mkdir"; }
+  mkdir -p "$_dest/apps/web-platform/infra/git-data-root-key" "$_dest/apps/web-platform/infra/lb-staging" || { _rc=1; _why="mkdir"; }
   if [ "$_rc" -eq 0 ]; then
-    for _r in apps/web-platform/infra apps/web-platform/infra/git-data-root-key; do
+    for _r in apps/web-platform/infra apps/web-platform/infra/git-data-root-key apps/web-platform/infra/lb-staging; do
       _lst="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
         git -C "$_rd" ls-tree -r --name-only "$_ref" -- "$_r" 2>/dev/null)" || { _why="ls-tree"; _rc=1; break; }
       [ -n "$_lst" ] || { _why="empty-listing"; _rc=1; break; }
@@ -2342,7 +3523,7 @@ fi
 FIX="$T/fix"; assert_fixture_dir "$FIX"
 mkdir -p "$FIX/tree/.github/workflows" "$FIX/tree/.github/actions/infra-credentials" \
          "$FIX/tree/.github/actions/mint-infra-app-token" \
-         "$FIX/tree/scripts" "$FIX/tree/apps/web-platform/infra/git-data-root-key" \
+         "$FIX/tree/scripts/lib" "$FIX/tree/apps/web-platform/infra/git-data-root-key" \
          "$FIX/tree/apps/web-platform/scripts" "$FIX/tree/apps/cla-evidence/infra" \
          "$FIX/base/apps/web-platform/infra/git-data-root-key" \
   || { printf 'FAIL SETUP: fixture mkdir\n' >&2; exit 1; }
@@ -2354,14 +3535,49 @@ name: "Infra credentials (tiered)"
 description: "fixture loader"
 inputs:
   doppler-token-infra-privileged:
+    description: "Pass secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED (G8h MUST-PASS: schema text, never evaluated)"
+    required: false
+    default: ""
+  doppler-project:
+    required: false
+    default: "soleur-infra-privileged"
+  doppler-token-deploy-channel:
     required: false
     default: ""
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        DP_PROJECT: ${{ inputs.doppler-project }}
+        DP_DEPLOY_CHANNEL: ${{ inputs.doppler-token-deploy-channel }}
       run: |
         set -euo pipefail
+        # #9294: the fixture mirrors the live loader's narrow arm so the G7i
+        # structural row has a real dispatch + arm to read in the control tree.
+        # (Review round 1: the default is normalized once into $PROJECT, like the
+        # live loader, and the arm ends at the same terminal emit the arm-totality
+        # clause reads.)
+        PROJECT="${DP_PROJECT:-soleur-infra-privileged}"
+        # #13626: the withheld stand-in, the ONE copy G8g reads the literal from (the readers below name it).
+        readonly DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+        case "$PROJECT" in
+          soleur-infra-privileged|soleur-deploy-channel) ;;
+          *)
+            echo "::error title=infra-privileged::verdict=doppler_project_refused"
+            exit 1
+            ;;
+        esac
+        if [[ "$PROJECT" == "soleur-deploy-channel" ]]; then
+          if [[ -z "${DP_DEPLOY_CHANNEL:-}" ]]; then
+            echo "::error title=infra-privileged::verdict=no_credential_source"
+            exit 1
+          fi
+          payload="$(DOPPLER_TOKEN="$DP_DEPLOY_CHANNEL" doppler secrets download \
+            --no-file --format json -p soleur-deploy-channel -c prd)"
+          emit source "tier_b_deploy_channel"
+          exit 0
+        fi
         # The fixture loader must actually ALIAS, because G1i's `${AWS_ACCESS_KEY_ID:-...}`
         # exemption is LICENSED by `loader_aliases` reading this file. With `run: echo loader`
         # here, that licence was False in the control and in every mutant -- so the branch 21
@@ -2392,6 +3608,9 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           github-app-runtime-token: true
+          r2-account-tokens: true
+          doppler-token-tf: true
+          doppler-token-r2-account-tokens: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}
       - name: Extract backend credentials
         run: |
           set -euo pipefail
@@ -2399,6 +3618,11 @@ jobs:
           SECRET="${TF_STATE_AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)}"
           printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
+      - name: Read the provider token (G8g run-body reader)
+        run: |
+          T="${DOPPLER_TOKEN_TF:-}"
+          [[ "$T" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]] && { echo "::error::withheld stand-in; add doppler-token-tf: true"; exit 1; }
+          test -n "$T"
       - name: Terraform apply
         working-directory: ${{ env.INFRA_DIR }}
         run: |
@@ -2410,6 +3634,71 @@ jobs:
               -target=doppler_service_token.write \
               -target=github_actions_secret.doppler_token_write
           bash scripts/tierb-helper.sh
+EOF
+
+# (#13199 P3) The drift-shaped R2 opt-in: a matrix job that opts in only on its web-root leg, by
+# the exact expression G8a expects. G8a also reads this job's matrix for that leg.
+# (#13626) It is also G8d's must-PASS matrix case: every leg plans `${{ matrix.directory }}`, only the
+# web leg is a doppler-provider root (providers.tf below), so the derivation demands exactly the web-leg
+# expression for doppler-token-tf, and G8e reads its web-leg R2 read-token expression. The new keys sit
+# BEFORE r2-account-tokens so the g8b-second-loader-step append still lands between two steps.
+cat > "$FIX/tree/.github/workflows/tierb-drift.yml" <<'EOF'
+name: fixture tier-b drift
+on: workflow_dispatch
+jobs:
+  drift-check:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    strategy:
+      matrix:
+        directory:
+          - apps/web-platform/infra
+          - apps/web-platform/infra/sentry
+    steps:
+      - uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-tf: ${{ matrix.directory == 'apps/web-platform/infra' }}
+          doppler-token-r2-account-tokens: ${{ matrix.directory == 'apps/web-platform/infra' && secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || '' }}
+          r2-account-tokens: ${{ matrix.directory == 'apps/web-platform/infra' }}
+      - name: Terraform plan (every leg)
+        working-directory: ${{ matrix.directory }}
+        run: terraform plan -input=false -lock=false
+EOF
+
+# A local reusable-workflow pair (#12873): the caller passes the environment secret BY NAME and
+# carries no `environment:` (GitHub rejects one on a calling job); the called job declares it. G1b
+# must read this compliant, which makes the control (H0) the positive case for the caller rule.
+cat > "$FIX/tree/.github/workflows/tierb-reusable-caller.yml" <<'EOF'
+name: fixture tier-b reusable caller
+on: workflow_dispatch
+jobs:
+  call:
+    uses: ./.github/workflows/tierb-reusable-called.yml
+    secrets:
+      DOPPLER_TOKEN_INFRA_PRIVILEGED: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+EOF
+
+cat > "$FIX/tree/.github/workflows/tierb-reusable-called.yml" <<'EOF'
+name: fixture tier-b reusable called
+on:
+  workflow_call:
+    secrets:
+      DOPPLER_TOKEN_INFRA_PRIVILEGED:
+        description: "The caller passes secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED by name (G8h MUST-PASS: schema text)"
+        required: true
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+      - name: Presence check (G8h's presence-boolean shape)
+        env:
+          PRIV_PRESENT: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED != '' }}
+        run: test "$PRIV_PRESENT" = true
 EOF
 
 cat > "$FIX/tree/.github/workflows/tierb-mapping.yml" <<'EOF'
@@ -2609,6 +3898,8 @@ EOF
 # their PASS branch against the live tree -- every mutating step there already carries the
 # guard -- so without this the three rows would be green whether the checks worked or were
 # deleted outright.
+# (#13626 G8h) The step `T:` bindings use DOPPLER_TOKEN_WRITE, an ENV_SECRETS member, so the jobs stay Tier-B
+# classified: a step env binding secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is exactly what G8h refuses.
 cat > "$FIX/tree/.github/workflows/replace.yml" <<'EOF'
 name: fixture replace paths
 on:
@@ -2635,14 +3926,14 @@ jobs:
           set -euo pipefail
           doppler run --preserve-env -p soleur -c prd_terraform -- terraform plan
         env:
-          T: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          T: ${{ secrets.DOPPLER_TOKEN_WRITE }}
       - name: Terraform apply (web-host replace)
         if: inputs.plan_only != true
         run: |
           set -euo pipefail
           doppler run --preserve-env -p soleur -c prd_terraform -- terraform apply -auto-approve
         env:
-          T: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          T: ${{ secrets.DOPPLER_TOKEN_WRITE }}
   git_data_host_replace:
     runs-on: ubuntu-24.04
     environment: infra-privileged
@@ -2665,7 +3956,7 @@ jobs:
           set -euo pipefail
           doppler run --preserve-env -p soleur -c prd_terraform -- terraform apply -auto-approve
         env:
-          T: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          T: ${{ secrets.DOPPLER_TOKEN_WRITE }}
 EOF
 
 cat > "$FIX/tree/scripts/tierb-helper.sh" <<'EOF'
@@ -2712,6 +4003,11 @@ cat > "$FIX/tree/apps/web-platform/infra/environments.tf" <<'EOF'
 resource "github_repository_environment" "infra_privileged" {
   repository  = "soleur"
   environment = "infra-privileged"
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
 }
 resource "github_repository_environment_deployment_policy" "infra_privileged_main" {
   repository     = "soleur"
@@ -2721,6 +4017,11 @@ resource "github_repository_environment_deployment_policy" "infra_privileged_mai
 resource "github_repository_environment" "web_platform_infra_apply" {
   repository  = "soleur"
   environment = "web-platform-infra-apply"
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
 }
 resource "github_repository_environment_deployment_policy" "web_platform_infra_apply_main" {
   repository     = "soleur"
@@ -2730,6 +4031,11 @@ resource "github_repository_environment_deployment_policy" "web_platform_infra_a
 resource "github_repository_environment" "inngest_cutover" {
   repository  = "soleur"
   environment = "inngest-cutover"
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
 }
 resource "github_repository_environment_deployment_policy" "inngest_cutover_main" {
   repository     = "soleur"
@@ -2739,11 +4045,71 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 resource "github_repository_environment" "workspaces_luks_cutover" {
   repository  = "soleur"
   environment = "workspaces-luks-cutover"
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
 }
 resource "github_repository_environment_deployment_policy" "workspaces_luks_cutover_main" {
   repository     = "soleur"
   environment    = github_repository_environment.workspaces_luks_cutover.environment
   branch_pattern = "main"
+}
+# #9294: the narrow deploy-channel carrier — same main-only, reviewer-less shape.
+resource "github_repository_environment" "deploy_channel" {
+  repository  = "soleur"
+  environment = "deploy-channel"
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+resource "github_repository_environment_deployment_policy" "deploy_channel_main" {
+  repository     = "soleur"
+  environment    = github_repository_environment.deploy_channel.environment
+  branch_pattern = "main"
+}
+EOF
+
+# G8d (#13626): the web root is a doppler-provider root, discovered from this line (never from a list), so
+# tierb-apply::apply and the drift job's web leg NEED the token. The root-key fixture root has no such
+# line, so its apply job is the derived not-needs case.
+cat > "$FIX/tree/apps/web-platform/infra/providers.tf" <<'EOF'
+provider "doppler" {
+  doppler_token = var.doppler_token_tf
+}
+EOF
+
+# G8g (#13626): the two compliant reader shapes -- the stand-in refusal inline, and through a sourced
+# shared helper (which itself reads the token, so it is a reader too and carries the literal).
+cat > "$FIX/tree/scripts/dtf-reader.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+T="${DOPPLER_TOKEN_TF:-}"
+if [[ "$T" == "dp.pt.tierAplaceholderNotARealToken0000000000" ]]; then
+  echo "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf" >&2
+  exit 1
+fi
+EOF
+
+cat > "$FIX/tree/scripts/dtf-reader-shared.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=lib/dtf-refusal.sh
+source "$(dirname "$0")/lib/dtf-refusal.sh"
+dtf_refuse_standin
+printf '%s' "${TF_VAR_doppler_token_tf:-}" > /dev/null
+EOF
+
+cat > "$FIX/tree/scripts/lib/dtf-refusal.sh" <<'EOF'
+#!/usr/bin/env bash
+dtf_refuse_standin() {
+  if [[ "${DOPPLER_TOKEN_TF:-}" == "dp.pt.tierAplaceholderNotARealToken0000000000" ]]; then
+    echo "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf" >&2
+    exit 1
+  fi
 }
 EOF
 
@@ -2853,16 +4219,25 @@ cat > "$FIX/tree/apps/web-platform/infra/github-app-runtime-project.tf" <<'EOF'
 resource "doppler_project" "github_app_runtime" {
   name        = "soleur-github-app"
   description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_environment" "github_app_runtime_prd" {
   project = doppler_project.github_app_runtime.name
   slug    = "prd"
   name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_config" "github_app_runtime_prd_retired" {
   project     = doppler_project.github_app_runtime.name
   environment = doppler_environment.github_app_runtime_prd.slug
   name        = "prd_retired"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 EOF
 
@@ -2870,11 +4245,56 @@ cat > "$FIX/tree/apps/web-platform/infra/infra-app-project.tf" <<'EOF'
 resource "doppler_project" "infra_app" {
   name        = "soleur-infra-app"
   description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_environment" "infra_app_prd" {
   project = doppler_project.infra_app.name
   slug    = "prd"
   name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+EOF
+
+cat > "$FIX/tree/apps/web-platform/infra/deploy-channel-environment.tf" <<'EOF'
+# The fixture mirror of the narrow deploy-channel carrier: containers only, no
+# secret-bearing doppler_* resources (G7c forbids them on this project too).
+resource "doppler_project" "deploy_channel" {
+  name        = "soleur-deploy-channel"
+  description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_environment" "deploy_channel_prd" {
+  project = doppler_project.deploy_channel.name
+  slug    = "prd"
+  name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+EOF
+
+# The fixture mirror of the third narrow carrier (#13623-A): containers only, both protected (G7k).
+cat > "$FIX/tree/apps/web-platform/infra/r2-account-tokens-project.tf" <<'EOF'
+resource "doppler_project" "r2_account_tokens" {
+  name        = "soleur-r2-account-tokens"
+  description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_environment" "r2_account_tokens_prd" {
+  project = doppler_project.r2_account_tokens.name
+  slug    = "prd"
+  name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 EOF
 
@@ -2939,19 +4359,25 @@ EOF
 # G6s: the key decision's cosign verify, pinned on the caller's run (post-review ci-deploy.sh shape).
 cat > "$FIX/tree/apps/web-platform/infra/ci-deploy.sh" <<'EOF'
 #!/usr/bin/env bash
-readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/jikig-ai/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
+readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/(jikig-ai|soleur-ai)/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
 readonly COSIGN_WORKFLOW_REF="refs/heads/main"
-readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/soleur"
+readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")
 verify_image_signature() {
-  if docker run --rm "$COSIGN_IMAGE" verify --offline \
-       --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
-       --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
-       --certificate-github-workflow-repository="$COSIGN_WORKFLOW_REPOSITORY" \
-       --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
-       "$repo_digest" >/dev/null; then
-    printf '%s' "$repo_digest"
-    return 0
-  fi
+  local _wf_repo
+  for _wf_repo in "${COSIGN_WORKFLOW_REPOSITORIES[@]}"; do
+    while true; do
+      if docker run --rm "$COSIGN_IMAGE" verify --offline \
+           --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
+           --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
+           --certificate-github-workflow-repository="$_wf_repo" \
+           --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
+           "$repo_digest" >/dev/null; then
+        printf '%s' "$repo_digest"
+        return 0
+      fi
+      break
+    done
+  done
   return 3
 }
 EOF
@@ -3247,6 +4673,97 @@ if mutate g1-2j-empty-arm-inngest-arm-token "$MUTDIR/tree/.github/workflows/tier
   fixcensus "$MUTDIR" "$T/mut/g1-2j.tsv" ""
   mutant_red g1-2j-empty-arm-inngest-arm-token wf_row "$T/mut/g1-2j.tsv" "G1j:"
 fi
+# Row 2k — DOPPLER_TOKEN_INNGEST_FLIP_READ (the repo-scoped read-only flip-flag token, #9927) is in the
+# same ban set: a job OUTSIDE the one that binds it, running on an unbound `|| ''` dispatch, must not consume it.
+MUTDIR="$(fixcopy g1-2k)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-2k-empty-arm-inngest-flip-read-token "$MUTDIR/tree/.github/workflows/tierb-conditional.yml" 4 '/- run: echo done/a\      - name: Privileged noop\n        env:\n          X: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}\n        run: echo x'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-2k.tsv" ""
+  mutant_red g1-2k-empty-arm-inngest-flip-read-token wf_row "$T/mut/g1-2k.tsv" "G1j:"
+fi
+# ── Guard 1l mutation rows (#9294 PR-B — the trio boundary) ──────────────────────────────
+# Row g1l-1 — a bare `secrets.WEBHOOK_DEPLOY_SECRET` bind in a job with no `environment:`.
+MUTDIR="$(fixcopy g1l-1)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo x\n        env:\n          T: ${{ secrets.WEBHOOK_DEPLOY_''SECRET }}\n' > "$MUTDIR/tree/.github/workflows/zz-trio-noenv.yml"
+if fixture_written g1l-1-bare-trio-bind-no-environment "$MUTDIR/tree/.github/workflows/zz-trio-noenv.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-1.tsv" ""
+  mutant_red g1l-1-bare-trio-bind-no-environment wf_row "$T/mut/g1l-1.tsv" "G1l:"
+fi
+# Row g1l-2 — the `deploy_channel_main` policy resource deleted while `deploy-channel` stays in
+# TIER_B_ENVIRONMENTS: the census proves the main-only env from the `.tf`, not from its own list.
+MUTDIR="$(fixcopy g1l-2)"; assert_fixture_dir "$MUTDIR"
+if mutate g1l-2-deploy-channel-policy-removed "$MUTDIR/tree/apps/web-platform/infra/environments.tf" 5 '/^resource "github_repository_environment_deployment_policy" "deploy_channel_main"/,/^\}/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-2.tsv" ""
+  mutant_red g1l-2-deploy-channel-policy-removed wf_row "$T/mut/g1l-2.tsv" "G1d:"
+fi
+# Row g1l-3 — a compliant `deploy-channel` trio job beside a bare one: the guard must not stop at
+# the compliant member.
+MUTDIR="$(fixcopy g1l-3)"; assert_fixture_dir "$MUTDIR"
+# The fixture's trio literals are assembled, not contiguous: this file's embedded scanner text
+# already carries counted invocation shapes, so a contiguous stem would key census rows here.
+_TRIO_F1='WEBHOOK_DEPLOY_''SECRET' _TRIO_F2='CF_ACCESS_''CLIENT_ID'
+cat > "$MUTDIR/tree/.github/workflows/zz-trio-mixed.yml" <<EOF
+name: zz mixed trio
+on: workflow_dispatch
+jobs:
+  bare:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          T: \${{ secrets.${_TRIO_F1} }}
+  bound:
+    runs-on: ubuntu-24.04
+    environment: deploy-channel
+    steps:
+      - run: echo x
+        env:
+          T: \${{ secrets.${_TRIO_F2} }}
+EOF
+if fixture_written g1l-3-compliant-member-does-not-excuse "$MUTDIR/tree/.github/workflows/zz-trio-mixed.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-3.tsv" ""
+  mutant_red g1l-3-compliant-member-does-not-excuse wf_row "$T/mut/g1l-3.tsv" "G1l:"
+fi
+# Row g1l-4 — every trio name trips the row (CF_ACCESS_CLIENT_ID, not only the HMAC key), and a
+# non-member environment is not a literal Tier-B env.
+MUTDIR="$(fixcopy g1l-4)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    environment: some-unlisted-env\n    steps:\n      - run: echo x\n        env:\n          T: ${{ secrets.CF_ACCESS_''CLIENT_ID }}\n' > "$MUTDIR/tree/.github/workflows/zz-trio-badenv.yml"
+if fixture_written g1l-4-non-tier-b-env-trio-bind "$MUTDIR/tree/.github/workflows/zz-trio-badenv.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-4.tsv" ""
+  mutant_red g1l-4-non-tier-b-env-trio-bind wf_row "$T/mut/g1l-4.tsv" "G1l:"
+fi
+# Row g1l-5 — a `doppler secrets get WEBHOOK_DEPLOY_SECRET -c prd_terraform` outside the loader:
+# the trio names are TIER_B_NAMES members now, so G1g's no-non-loader-read row owns the red even
+# on a job bound to a literal Tier-B env (G1l stays green for it — the two rows split the proof).
+MUTDIR="$(fixcopy g1l-5)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    environment: deploy-channel\n    steps:\n      - run: doppler secrets get WEBHOOK_DEPLOY_''SECRET -p soleur -c prd_terraform --plain\n' > "$MUTDIR/tree/.github/workflows/zz-trio-doppler.yml"
+if fixture_written g1l-5-trio-doppler-prd-terraform-read "$MUTDIR/tree/.github/workflows/zz-trio-doppler.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-5.tsv" ""
+  mutant_red g1l-5-trio-doppler-prd-terraform-read wf_row "$T/mut/g1l-5.tsv" "G1g:"
+fi
+# Row g1l-6 — the single-literal expression bypass: `${{ inputs.e || 'deploy-channel' }}` parses to
+# the same one in-set arm as the scalar but resolves to a caller-controlled environment.
+MUTDIR="$(fixcopy g1l-6)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    environment: ${{ inputs.e || '"'"'deploy-channel'"'"' }}\n    steps:\n      - run: echo x\n        env:\n          T: ${{ secrets.WEBHOOK_DEPLOY_''SECRET }}\n' > "$MUTDIR/tree/.github/workflows/zz-trio-exprenv.yml"
+if fixture_written g1l-6-single-literal-expression-env "$MUTDIR/tree/.github/workflows/zz-trio-exprenv.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-6.tsv" ""
+  mutant_red g1l-6-single-literal-expression-env wf_row "$T/mut/g1l-6.tsv" "G1l:"
+fi
+# Row g1l-7 — `cond && 'deploy-channel'` with no false arm: one in-set literal, yet a falsy
+# condition resolves to NO environment.
+MUTDIR="$(fixcopy g1l-7)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    environment: ${{ github.ref == '"'"'refs/heads/main'"'"' && '"'"'deploy-channel'"'"' }}\n    steps:\n      - run: echo x\n        env:\n          T: ${{ secrets.CF_ACCESS_''CLIENT_ID }}\n' > "$MUTDIR/tree/.github/workflows/zz-trio-condenv.yml"
+if fixture_written g1l-7-conditional-no-false-arm "$MUTDIR/tree/.github/workflows/zz-trio-condenv.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-7.tsv" ""
+  mutant_red g1l-7-conditional-no-false-arm wf_row "$T/mut/g1l-7.tsv" "G1l:"
+fi
+# Row g1l-8 — the lowercase bind: the secrets context resolves case-insensitively, so
+# `secrets.webhook_deploy_secret` is the same acquisition and must red identically.
+MUTDIR="$(fixcopy g1l-8)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo x\n        env:\n          T: ${{ secrets.webhook_deploy_''secret }}\n' > "$MUTDIR/tree/.github/workflows/zz-trio-lower.yml"
+if fixture_written g1l-8-lowercase-trio-bind "$MUTDIR/tree/.github/workflows/zz-trio-lower.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-8.tsv" ""
+  mutant_red g1l-8-lowercase-trio-bind wf_row "$T/mut/g1l-8.tsv" "G1l:"
+fi
 # Row 3 — delete the `workspaces_luks_cutover_main` policy while the environment stays in the set.
 MUTDIR="$(fixcopy g1-3)"; assert_fixture_dir "$MUTDIR"
 if mutate g1-3-policy-deleted "$MUTDIR/tree/apps/web-platform/infra/environments.tf" 5 '/^resource "github_repository_environment_deployment_policy" "workspaces_luks_cutover_main"/,/^\}/d'; then
@@ -3279,6 +4796,64 @@ MUTDIR="$(fixcopy g1-8)"; assert_fixture_dir "$MUTDIR"
 if mutate g1-8-environment-deleted "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml" 1 '/^    environment: web-platform-infra-apply$/d'; then
   fixcensus "$MUTDIR" "$T/mut/g1-8.tsv" ""
   mutant_red g1-8-environment-deleted wf_row "$T/mut/g1-8.tsv" "G1b:"
+fi
+# Rows 8b-8d (#12873) — the reusable-caller cover must not stretch. Each mutant makes the CALLER the
+# only uncovered job: the called workflow stays free of G1b reds of its own.
+# 8b: the called workflow has no Tier-B job, so no environment gates the secret it is handed.
+MUTDIR="$(fixcopy g1-8b)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non:\n  workflow_call:\n    secrets:\n      DOPPLER_TOKEN_INFRA_PRIVILEGED:\n        required: false\njobs:\n  work:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo x\n' > "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml"
+if fixture_written g1-8b-reusable-called-has-no-tierb-job "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8b.tsv" ""
+  mutant_red g1-8b-reusable-called-has-no-tierb-job wf_row "$T/mut/g1-8b.tsv" "G1b:"
+fi
+# 8c: a REMOTE reusable workflow: its jobs are outside this census, so nothing proves an environment.
+MUTDIR="$(fixcopy g1-8c)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8c-reusable-caller-remote "$MUTDIR/tree/.github/workflows/tierb-reusable-caller.yml" 2 's|^    uses: \./\.github/workflows/tierb-reusable-called\.yml$|    uses: other-org/other-repo/.github/workflows/tierb-reusable-called.yml@0123456789abcdef0123456789abcdef01234567|'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8c.tsv" ""
+  mutant_red g1-8c-reusable-caller-remote wf_row "$T/mut/g1-8c.tsv" "G1b:"
+fi
+# 8d: the called file is not a `workflow_call` workflow, so it is not what the caller runs.
+MUTDIR="$(fixcopy g1-8d)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8d-reusable-called-not-workflow-call "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml" 2 's/^  workflow_call:$/  workflow_dispatch:/'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8d.tsv" ""
+  mutant_red g1-8d-reusable-called-not-workflow-call wf_row "$T/mut/g1-8d.tsv" "G1b:"
+fi
+# 8e (security review): a caller on `pull_request_target`. The called job runs with the caller's
+# context (default-branch ref, so the main-only policy admits it) and G1f reads only its own
+# `workflow_call` trigger, so a head checkout there would pass every row if this caller were covered.
+MUTDIR="$(fixcopy g1-8e)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8e-reusable-caller-on-pull-request-target "$MUTDIR/tree/.github/workflows/tierb-reusable-caller.yml" 2 's/^on: workflow_dispatch$/on: [pull_request_target]/'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8e.tsv" ""
+  mutant_red g1-8e-reusable-caller-on-pull-request-target wf_row "$T/mut/g1-8e.tsv" "G1b:"
+fi
+# 8f (security review): a "caller" that also carries its own `steps:` is not a pure call, so its body
+# must not ride on the callee's environment.
+MUTDIR="$(fixcopy g1-8f)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8f-reusable-caller-with-steps "$MUTDIR/tree/.github/workflows/tierb-reusable-caller.yml" 2 '$a\    steps:\n      - run: echo x'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8f.tsv" ""
+  mutant_red g1-8f-reusable-caller-with-steps wf_row "$T/mut/g1-8f.tsv" "G1b:"
+fi
+# 8g (security review, round 2): one level of indirection. A pull_request_target workflow calls the
+# caller, which is now `workflow_call` and forwards the secret; every job runs in the TOP context.
+MUTDIR="$(fixcopy g1-8g)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8g-reusable-caller-is-itself-workflow-call "$MUTDIR/tree/.github/workflows/tierb-reusable-caller.yml" 2 's/^on: workflow_dispatch$/on: workflow_call/'; then
+  printf 'name: zz\non: pull_request_target\njobs:\n  top:\n    uses: ./.github/workflows/tierb-reusable-caller.yml\n' > "$MUTDIR/tree/.github/workflows/zz-top.yml"
+  fixcensus "$MUTDIR" "$T/mut/g1-8g.tsv" ""
+  mutant_red g1-8g-reusable-caller-is-itself-workflow-call wf_row "$T/mut/g1-8g.tsv" "G1b:"
+fi
+# 8h (security review, round 2): a `workflow_run` caller: default-branch context, and its head_sha
+# can name a fork PR's code.
+MUTDIR="$(fixcopy g1-8h)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8h-reusable-caller-on-workflow-run "$MUTDIR/tree/.github/workflows/tierb-reusable-caller.yml" 2 's/^on: workflow_dispatch$/on: workflow_run/'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8h.tsv" ""
+  mutant_red g1-8h-reusable-caller-on-workflow-run wf_row "$T/mut/g1-8h.tsv" "G1b:"
+fi
+# 8i (security review, round 3): `issue_comment` runs on the default-branch ref and anyone can comment
+# on a PR; no denylist named it, which is why the trigger check is an allowlist.
+MUTDIR="$(fixcopy g1-8i)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-8i-reusable-caller-on-issue-comment "$MUTDIR/tree/.github/workflows/tierb-reusable-caller.yml" 2 's/^on: workflow_dispatch$/on: [workflow_dispatch, issue_comment]/'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-8i.tsv" ""
+  mutant_red g1-8i-reusable-caller-on-issue-comment wf_row "$T/mut/g1-8i.tsv" "G1b:"
 fi
 # Row 9 (U5) — an environment OUTSIDE tier_b_environments: a name O3 never seeds, so GitHub
 # auto-creates it with no branch policy at all.
@@ -3627,6 +5202,39 @@ if mutate g2-2-second-run-no-flag "$MUTDIR/tree/.github/workflows/tierb-apply.ym
   fixcensus "$MUTDIR" "$T/mut/g2-2.tsv" ""
   mutant_red g2-2-second-run-no-flag wf_row "$T/mut/g2-2.tsv" "G2a:"
 fi
+# Row 2b (#12742 R3) — a SECOND `doppler run` behind a `timeout N` prefix, without the flag. CMD_POS must
+# read `timeout 90 doppler run` as a command, or every time-bounded leg escapes the census.
+MUTDIR="$(fixcopy g2-2b)"; assert_fixture_dir "$MUTDIR"
+if mutate g2-2b-timeout-prefixed-run-no-flag "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          bash scripts\/tierb-helper\.sh$/a\          OUT="$(timeout 90 doppler run -p soleur -c prd_terraform -- terraform output -raw x)"'; then
+  fixcensus "$MUTDIR" "$T/mut/g2-2b.tsv" ""
+  mutant_red g2-2b-timeout-prefixed-run-no-flag wf_row "$T/mut/g2-2b.tsv" "G2a:"
+fi
+# Rows 2c-2g (#12742 round 2) — G2a fails closed on the PREFIX: a flagless `doppler run` behind any wrapper CMD_POS
+# does not list (timeout options, a unit-suffixed duration, `env -u`, a quoted command substitution) still reds.
+g2_prefix_row() { # <name> <the added run line>
+  MUTDIR="$(fixcopy "$1")"; assert_fixture_dir "$MUTDIR"
+  if mutate "$1" "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 "/^          bash scripts\/tierb-helper\.sh\$/a\\          $2"; then
+    fixcensus "$MUTDIR" "$T/mut/$1.tsv" ""
+    mutant_red "$1" wf_row "$T/mut/$1.tsv" "G2a:"
+  fi
+}
+g2_prefix_row g2-2c-timeout-kill-after-no-flag 'timeout -k 5 90 doppler run -p soleur -c prd_terraform -- terraform output -raw x'
+g2_prefix_row g2-2d-timeout-preserve-status-no-flag 'timeout --preserve-status 90 doppler run -p soleur -c prd_terraform -- terraform output -raw x'
+g2_prefix_row g2-2e-timeout-1m30s-no-flag 'timeout 1m30s doppler run -p soleur -c prd_terraform -- terraform output -raw x'
+g2_prefix_row g2-2f-env-unset-no-flag 'env -u X doppler run -p soleur -c prd_terraform -- terraform output -raw x'
+g2_prefix_row g2-2g-quoted-substitution-no-flag 'OUT="$(timeout -k 5 90 doppler run -p soleur -c prd_terraform -- terraform output -raw x)"'
+# Row 2h (control, must stay GREEN): `doppler run` inside quoted operator prose (a message variable, a case-arm echo)
+# is data, so the fail-closed prefix rule neither reds G2a nor counts it as an invocation.
+MUTDIR="$(fixcopy g2-2h)"; assert_fixture_dir "$MUTDIR"
+if mutate g2-2h-quoted-prose-stays-data "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 '/^          bash scripts\/tierb-helper\.sh$/a\          LEVER="route back: doppler run -p soleur -c prd_terraform -- terraform output -raw x"\n          case 1 in 5) echo "read '"'"'doppler run -p soleur -c prd -- y'"'"' first" ;; esac'; then
+  fixcensus "$MUTDIR" "$T/mut/g2-2h.tsv" ""
+  _g2n() { grep -oE '^ok	G2a: .*\[[0-9]+ invocations' "$1" | grep -oE '[0-9]+ invocations'; }
+  if [ -n "$(_g2n "$T/control.tsv")" ] && [ "$(_g2n "$T/mut/g2-2h.tsv")" = "$(_g2n "$T/control.tsv")" ]; then
+    pass "M-g2-2h-quoted-prose: quoted operator prose naming \`doppler run\` stays data (G2a green, invocation count unchanged)"
+  else
+    fail "M-g2-2h-quoted-prose: G2a read quoted prose as an invocation" "$(grep G2a "$T/mut/g2-2h.tsv" | cut -c1-240)"
+  fi
+fi
 # Row 3 — the flag removed from a `doppler run` inside the script a Tier-B job invokes by
 # `bash scripts/<x>.sh`. A census that skips script indirection stays green here.
 MUTDIR="$(fixcopy g2-3)"; assert_fixture_dir "$MUTDIR"
@@ -3925,7 +5533,7 @@ fi
 # except b8's orphan HEAD (which exercises the fallback arm). Only the
 # G4c TSV row is read — unrelated fixture-row verdicts are out of scope by convention.
 G4GIT="$T/g4git"; assert_fixture_dir "$G4GIT"
-mkdir -p "$G4GIT/repo/apps/web-platform/infra/git-data-root-key" "$G4GIT/repo/.github" \
+mkdir -p "$G4GIT/repo/apps/web-platform/infra/git-data-root-key" "$G4GIT/repo/apps/web-platform/infra/lb-staging" "$G4GIT/repo/.github" \
   || { printf 'FAIL SETUP: g4git mkdir\n' >&2; exit 1; }
 cp -r "$FIX/tree/.github/." "$G4GIT/repo/.github/" \
   || { printf 'FAIL SETUP: g4git .github copy\n' >&2; exit 1; }
@@ -3936,6 +5544,11 @@ resource "terraform_data" "base_b2" {}
 EOF
 cat > "$G4GIT/repo/apps/web-platform/infra/git-data-root-key/main.tf" <<'EOF'
 resource "terraform_data" "base_rk" {}
+EOF
+# The third GUARD4_ROOTS member (#11652): every fixture ref must carry lb-staging, or the materializer's empty-listing
+# arm reds each leg 'base unavailable' (fail-closed by design; the fixture models a repo where all three roots exist).
+cat > "$G4GIT/repo/apps/web-platform/infra/lb-staging/main.tf" <<'EOF'
+resource "terraform_data" "base_lb" {}
 EOF
 # _g4git — git against the fixture repo under the env -u scrub convention (hook-reachable code).
 _g4git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$G4GIT/repo" "$@"; }
@@ -4326,6 +5939,394 @@ if fixture_written g6q-fourth-opt-in "$MUTDIR/tree/.github/workflows/zz-g6q.yml"
   fixcensus "$MUTDIR" "$T/mut/g6q-extra.tsv" ""
   mutant_red g6q-fourth-opt-in wf_row "$T/mut/g6q-extra.tsv" "G6q:"
 fi
+# Row q (S2, #13199 P3) — an expression where `true` belongs: a literal-true-only walker missed it.
+MUTDIR="$(fixcopy g6q-expr)"; assert_fixture_dir "$MUTDIR"
+if mutate g6q-opt-in-expression "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 "s/^          github-app-runtime-token: true\$/          github-app-runtime-token: \${{ github.event_name == 'push' }}/"; then
+  fixcensus "$MUTDIR" "$T/mut/g6q-expr.tsv" ""
+  mutant_red g6q-opt-in-expression wf_row "$T/mut/g6q-expr.tsv" "G6q:"
+fi
+# G8a (#13199 P3) — the R2 opt-in map: an opt-in dropped, the drift expression widened to `true`,
+# the drift matrix losing its web-root leg, and a third job opting in.
+MUTDIR="$(fixcopy g8a-drop)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-opt-in-dropped "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          r2-account-tokens: true$/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-drop.tsv" ""
+  mutant_red g8a-opt-in-dropped wf_row "$T/mut/g8a-drop.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8a-widen)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-drift-expression-widened "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's/^          r2-account-tokens: \$\{\{ matrix\.directory == .apps\/web-platform\/infra. \}\}$/          r2-account-tokens: true/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-widen.tsv" ""
+  mutant_red g8a-drift-expression-widened wf_row "$T/mut/g8a-widen.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8a-leg)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-matrix-web-leg-renamed "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's/^          - apps\/web-platform\/infra$/          - apps\/web-platform\/infra-renamed/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-leg.tsv" ""
+  mutant_red g8a-matrix-web-leg-renamed wf_row "$T/mut/g8a-leg.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8a-extra)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  extra:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n          r2-account-tokens: true\n' > "$MUTDIR/tree/.github/workflows/zz-g8a.yml"
+if fixture_written g8a-third-opt-in "$MUTDIR/tree/.github/workflows/zz-g8a.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-extra.tsv" ""
+  mutant_red g8a-third-opt-in wf_row "$T/mut/g8a-extra.tsv" "G8a:"
+fi
+# G8b (#13199 P3) — a second loader step in an opted-in job (it would re-export the stand-in over
+# the delivered value), and a composite that wraps the loader.
+MUTDIR="$(fixcopy g8b-second)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-second-loader-step "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 1 "/^          r2-account-tokens: \\\$\\{\\{ matrix/a\\      - uses: ./.github/actions/infra-credentials"; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-second.tsv" ""
+  mutant_red g8b-second-loader-step wf_row "$T/mut/g8b-second.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-wrap)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-wrap"
+printf 'name: zz wrap\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/infra-credentials\n' > "$MUTDIR/tree/.github/actions/zz-wrap/action.yml"
+if fixture_written g8b-composite-wraps-loader "$MUTDIR/tree/.github/actions/zz-wrap/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-wrap.tsv" ""
+  mutant_red g8b-composite-wraps-loader wf_row "$T/mut/g8b-wrap.tsv" "G8b:"
+fi
+# (#13199 P3 review) the loader-identity and raw-value holes: a YAML `yes`, a `..`-spelled loader, a
+# remote-pinned loader, a renamed copy taking the opt-in input, and a NESTED composite wrapper.
+MUTDIR="$(fixcopy g8a-yes)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-yaml-yes-value "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 's/^          r2-account-tokens: true$/          r2-account-tokens: yes/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-yes.tsv" ""
+  mutant_red g8a-yaml-yes-value wf_row "$T/mut/g8a-yes.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8b-dotdot)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-dotdot-loader-spelling "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's|^      - uses: \./\.github/actions/infra-credentials$|      - uses: ./.github/actions/../actions/infra-credentials|'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-dotdot.tsv" ""
+  mutant_red g8b-dotdot-loader-spelling wf_row "$T/mut/g8b-dotdot.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-remote)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-remote-pinned-loader "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's|^      - uses: \./\.github/actions/infra-credentials$|      - uses: jikig-ai/soleur/.github/actions/infra-credentials@0123456789abcdef0123456789abcdef01234567|'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-remote.tsv" ""
+  mutant_red g8b-remote-pinned-loader wf_row "$T/mut/g8b-remote.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-copy)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-renamed-copy-takes-opt-in "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's|^      - uses: \./\.github/actions/infra-credentials$|      - uses: ./.github/actions/infra-creds-copy|'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-copy.tsv" ""
+  mutant_red g8b-renamed-copy-takes-opt-in wf_row "$T/mut/g8b-copy.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-nested)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz/nested"
+printf 'name: zz nested\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/../actions/infra-credentials\n' > "$MUTDIR/tree/.github/actions/zz/nested/action.yml"
+if fixture_written g8b-nested-composite-wraps-loader "$MUTDIR/tree/.github/actions/zz/nested/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-nested.tsv" ""
+  mutant_red g8b-nested-composite-wraps-loader wf_row "$T/mut/g8b-nested.tsv" "G8b:"
+fi
+# ── G8c / G8d (G8f) / G8e / G8g (#13626, #13623-B) ──────────────────────────────────
+# G8c -- the doppler-token-tf map: an opt-in dropped (row 11: the fixture's DTF_MUST_NEED job, so G8d reds
+# too), an opt-in on a not-needs job (row 5: G8c AND G8d, so the derivation cannot be "everything needs"),
+# the drift expression widened to `true` (every non-doppler leg would receive the token), and a YAML `yes`.
+MUTDIR="$(fixcopy g8c-drop)"; assert_fixture_dir "$MUTDIR"
+if mutate g8c-opt-in-dropped "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g8c-drop.tsv" ""
+  mutant_red g8c-opt-in-dropped wf_row "$T/mut/g8c-drop.tsv" "G8c:"
+  mutant_red g8d-pinned-job-opt-in-dropped wf_row "$T/mut/g8c-drop.tsv" "G8d:"
+fi
+MUTDIR="$(fixcopy g8c-extra)"; assert_fixture_dir "$MUTDIR"
+if mutate g8c-not-needs-job-opts-in "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml" 1 '/^          doppler-token-infra-privileged:/a\          doppler-token-tf: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8c-extra.tsv" ""
+  mutant_red g8c-not-needs-job-opts-in wf_row "$T/mut/g8c-extra.tsv" "G8c:"
+  mutant_red g8d-not-needs-job-opts-in wf_row "$T/mut/g8c-extra.tsv" "G8d:"
+fi
+MUTDIR="$(fixcopy g8c-widen)"; assert_fixture_dir "$MUTDIR"
+if mutate g8c-drift-expression-widened "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's/^          doppler-token-tf: \$\{\{ matrix\.directory == .apps\/web-platform\/infra. \}\}$/          doppler-token-tf: true/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8c-widen.tsv" ""
+  mutant_red g8c-drift-expression-widened wf_row "$T/mut/g8c-widen.tsv" "G8c:"
+  mutant_red g8d-drift-non-doppler-legs-opted-in wf_row "$T/mut/g8c-widen.tsv" "G8d:"
+fi
+MUTDIR="$(fixcopy g8c-yes)"; assert_fixture_dir "$MUTDIR"
+if mutate g8c-yaml-yes-value "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 's/^          doppler-token-tf: true$/          doppler-token-tf: yes/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8c-yes.tsv" ""
+  mutant_red g8c-yaml-yes-value wf_row "$T/mut/g8c-yes.tsv" "G8c:"
+fi
+# G8d -- the derivation. G8f, THE UNSEEN-INSTANCE MUTANT: a brand-new job that applies the doppler root with no
+# opt-in (written first: the row exists to catch the job nobody listed).
+MUTDIR="$(fixcopy g8f-unseen)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  unseen:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - working-directory: apps/web-platform/infra\n        run: terraform apply -input=false -auto-approve\n' > "$MUTDIR/tree/.github/workflows/zz-g8f.yml"
+if fixture_written g8f-unseen-instance "$MUTDIR/tree/.github/workflows/zz-g8f.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8f-unseen.tsv" ""
+  mutant_red g8f-unseen-instance wf_row "$T/mut/g8f-unseen.tsv" "G8d:"
+fi
+# Row 2 -- a SECOND needs job in a file whose first job is compliant (the walk must not stop at a member).
+MUTDIR="$(fixcopy g8d-second)"; assert_fixture_dir "$MUTDIR"
+if mutate g8d-second-member "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 9 '$a\  apply_second:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - working-directory: ${{ env.INFRA_DIR }}\n        run: terraform destroy -input=false -auto-approve'; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-second.tsv" ""
+  mutant_red g8d-second-member wf_row "$T/mut/g8d-second.tsv" "G8d:"
+fi
+# Row 3 -- the read is two hops away: the job's script SOURCES a scripts/lib helper that reads the token.
+MUTDIR="$(fixcopy g8d-src)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  src:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - run: bash "${GITHUB_WORKSPACE}/scripts/zz-caller.sh"\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-src.yml"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nsource "$(dirname "$0")/lib/zz-token.sh"\nzz_token\n' > "$MUTDIR/tree/scripts/zz-caller.sh"
+printf '#!/usr/bin/env bash\nzz_token() { printf %%s "${DOPPLER_TOKEN_TF:?}" > /dev/null; }\n' > "$MUTDIR/tree/scripts/lib/zz-token.sh"
+if fixture_written g8d-sourced-helper-reads-token "$MUTDIR/tree/scripts/lib/zz-token.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-src.tsv" ""
+  mutant_red g8d-sourced-helper-reads-token wf_row "$T/mut/g8d-src.tsv" "G8d:"
+fi
+# Row 4 -- a terraform apply whose directory cannot be resolved is UNCLASSIFIED, and reds for that reason.
+MUTDIR="$(fixcopy g8d-uncl)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  uncl:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - run: terraform -chdir="$NOWHERE_DIR" apply -input=false -auto-approve\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-uncl.yml"
+if fixture_written g8d-unresolvable-directory "$MUTDIR/tree/.github/workflows/zz-g8d-uncl.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-uncl.tsv" ""
+  mutant_red g8d-unresolvable-directory wf_row "$T/mut/g8d-uncl.tsv" "G8d:"
+  if grep -qF 'unclassified=' < <(grep -F 'G8d:' "$T/mut/g8d-uncl.tsv"); then
+    pass "M-g8d-unresolvable-directory: G8d names the job UNCLASSIFIED (the cause), not merely red"
+  else
+    fail "M-g8d-unresolvable-directory: G8d did not name the unresolvable directory as unclassified" "$(grep -F 'G8d:' "$T/mut/g8d-uncl.tsv" | cut -c1-240)"
+  fi
+fi
+# Row 6 -- dispatch: an empty workflow tree scans zero broad loader jobs, and G8d (and G8e's empty reference
+# scan) red on their population floors, not vacuously green.
+mutant_red g8d-empty-population wf_row "$T/empty-gh.tsv" "G8d:"
+mutant_red g8e-empty-reference-scan wf_row "$T/empty-gh.tsv" "G8e:"
+# Row 7 -- the root's provider line is gone: the root-discovery floor (and the derivation) reds.
+MUTDIR="$(fixcopy g8d-root)"; assert_fixture_dir "$MUTDIR"
+if mutate g8d-root-provider-line-dropped "$MUTDIR/tree/apps/web-platform/infra/providers.tf" 1 '/doppler_token = var\.doppler_token_tf/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-root.tsv" ""
+  mutant_red g8d-root-provider-line-dropped wf_row "$T/mut/g8d-root.tsv" "G8d:"
+fi
+# Row 8 -- an invoked script applies the doppler root without naming the token (user-impact F1).
+MUTDIR="$(fixcopy g8d-sh-apply)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  shapply:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - run: bash scripts/zz-apply.sh\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-shapply.yml"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nterraform -chdir=apps/web-platform/infra apply -input=false -auto-approve\n' > "$MUTDIR/tree/scripts/zz-apply.sh"
+if fixture_written g8d-script-applies-root "$MUTDIR/tree/scripts/zz-apply.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-sh-apply.tsv" ""
+  mutant_red g8d-script-applies-root wf_row "$T/mut/g8d-sh-apply.tsv" "G8d:"
+fi
+# Row 9 -- an invoked script calls the operator lever `doppler-read.sh tfapply` (it pins the web root).
+MUTDIR="$(fixcopy g8d-sh-dread)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  shdread:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - run: bash scripts/zz-dread.sh\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-shdread.yml"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nbash scripts/lib/doppler-read.sh tfapply apply -input=false -auto-approve\n' > "$MUTDIR/tree/scripts/zz-dread.sh"
+if fixture_written g8d-script-calls-tfapply "$MUTDIR/tree/scripts/zz-dread.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-sh-dread.tsv" ""
+  mutant_red g8d-script-calls-tfapply wf_row "$T/mut/g8d-sh-dread.tsv" "G8d:"
+fi
+# G8e -- the R2 read token: a third job names it, a step env: carries it, the bracket form in a run body, the drift
+# job passes the bare secret, a job names it with no r2-account-tokens opt-in (the g8a-drop tree), a file outside
+# workflows/ names it, and a Tier-A job names it (ENV_SECRETS -> G1b).
+MUTDIR="$(fixcopy g8e-extra)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  extra:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n          doppler-token-r2-account-tokens: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}\n' > "$MUTDIR/tree/.github/workflows/zz-g8e.yml"
+if fixture_written g8e-third-job-names-token "$MUTDIR/tree/.github/workflows/zz-g8e.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8e-extra.tsv" ""
+  mutant_red g8e-third-job-names-token wf_row "$T/mut/g8e-extra.tsv" "G8e:"
+fi
+MUTDIR="$(fixcopy g8e-env)"; assert_fixture_dir "$MUTDIR"
+if mutate g8e-token-in-step-env "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 '/^      - name: Extract backend credentials$/a\        env:\n          R2T: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g8e-env.tsv" ""
+  mutant_red g8e-token-in-step-env wf_row "$T/mut/g8e-env.tsv" "G8e:"
+fi
+MUTDIR="$(fixcopy g8e-bracket)"; assert_fixture_dir "$MUTDIR"
+if mutate g8e-bracket-form-in-run "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 "\$a\\          test -n \"\${{ secrets['DOPPLER_TOKEN_R2_ACCOUNT_TOKENS'] }}\""; then
+  fixcensus "$MUTDIR" "$T/mut/g8e-bracket.tsv" ""
+  mutant_red g8e-bracket-form-in-run wf_row "$T/mut/g8e-bracket.tsv" "G8e:"
+fi
+MUTDIR="$(fixcopy g8e-bare)"; assert_fixture_dir "$MUTDIR"
+if mutate g8e-drift-passes-bare-secret "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's/^          doppler-token-r2-account-tokens: .*$/          doppler-token-r2-account-tokens: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8e-bare.tsv" ""
+  mutant_red g8e-drift-passes-bare-secret wf_row "$T/mut/g8e-bare.tsv" "G8e:"
+fi
+mutant_red g8e-token-without-r2-opt-in wf_row "$T/mut/g8a-drop.tsv" "G8e:"
+MUTDIR="$(fixcopy g8e-outside)"; assert_fixture_dir "$MUTDIR"
+printf '#!/usr/bin/env bash\nprintf %%s "${DOPPLER_TOKEN_R2_ACCOUNT_TOKENS:-}" > /dev/null\n' > "$MUTDIR/tree/scripts/zz-r2t.sh"
+if fixture_written g8e-named-outside-workflows "$MUTDIR/tree/scripts/zz-r2t.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g8e-outside.tsv" ""
+  mutant_red g8e-named-outside-workflows wf_row "$T/mut/g8e-outside.tsv" "G8e:"
+fi
+MUTDIR="$(fixcopy g8e-tiera)"; assert_fixture_dir "$MUTDIR"
+if mutate g8e-token-secret-in-a-tier-a-job "$MUTDIR/tree/.github/workflows/tiera.yml" 1 '$a\          T: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g8e-tiera.tsv" ""
+  mutant_red g8e-token-secret-in-a-tier-a-job wf_row "$T/mut/g8e-tiera.tsv" "G1b:"
+fi
+# G8g -- a reader loses its stand-in refusal: inline (row 10), and inside the shared helper it sources.
+MUTDIR="$(fixcopy g8g-inline)"; assert_fixture_dir "$MUTDIR"
+if mutate g8g-inline-refusal-dropped "$MUTDIR/tree/scripts/dtf-reader.sh" 2 's/dp\.pt\.tierAplaceholderNotARealToken0000000000//'; then
+  fixcensus "$MUTDIR" "$T/mut/g8g-inline.tsv" ""
+  mutant_red g8g-inline-refusal-dropped wf_row "$T/mut/g8g-inline.tsv" "G8g:"
+fi
+MUTDIR="$(fixcopy g8g-helper)"; assert_fixture_dir "$MUTDIR"
+if mutate g8g-helper-refusal-dropped "$MUTDIR/tree/scripts/lib/dtf-refusal.sh" 2 's/dp\.pt\.tierAplaceholderNotARealToken0000000000//'; then
+  fixcensus "$MUTDIR" "$T/mut/g8g-helper.tsv" ""
+  mutant_red g8g-helper-refusal-dropped wf_row "$T/mut/g8g-helper.tsv" "G8g:"
+fi
+# G8g (pattern P2) -- the LOADER's stand-in changes while every reader still names the old one: G8g reads the
+# literal from the loader, so it reds (a census-own copy of the literal stayed green here).
+MUTDIR="$(fixcopy g8g-standin)"; assert_fixture_dir "$MUTDIR"
+if mutate g8g-loader-standin-changed "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 2 "s/^( +readonly DTF_STANDIN='dp\.pt\.tierAplaceholderNotARealToken)0000000000'\$/\1V2zzzzzzzz'/"; then
+  fixcensus "$MUTDIR" "$T/mut/g8g-standin.tsv" ""
+  mutant_red g8g-loader-standin-changed wf_row "$T/mut/g8g-standin.tsv" "G8g:"
+fi
+# G8g (observability P3) -- a workflow run body that reads the token loses its stand-in refusal.
+MUTDIR="$(fixcopy g8g-runbody)"; assert_fixture_dir "$MUTDIR"
+if mutate g8g-run-body-refusal-dropped "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 "s/'dp\.pt\.tierAplaceholderNotARealToken0000000000'/''/"; then
+  fixcensus "$MUTDIR" "$T/mut/g8g-runbody.tsv" ""
+  mutant_red g8g-run-body-refusal-dropped wf_row "$T/mut/g8g-runbody.tsv" "G8g:"
+fi
+# G8d (test-design F4 / arch P3) -- a LOCAL composite action runs terraform plan on the doppler root, called from a
+# job that does not opt in: the derivation reads the composite's run body, so the job is a derived need and reds.
+MUTDIR="$(fixcopy g8d-comp)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-tfplan" || { printf 'FAIL SETUP: g8d-comp mkdir\n' >&2; exit 1; }
+printf 'name: zz tfplan\ndescription: fixture composite\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: terraform -chdir=apps/web-platform/infra plan -input=false -lock=false\n' > "$MUTDIR/tree/.github/actions/zz-tfplan/action.yml"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  comp:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - uses: ./.github/actions/zz-tfplan\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-comp.yml"
+if fixture_written g8d-composite-runs-terraform "$MUTDIR/tree/.github/actions/zz-tfplan/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-comp.tsv" ""
+  mutant_red g8d-composite-runs-terraform wf_row "$T/mut/g8d-comp.tsv" "G8d:"
+fi
+# The CAUSE, not merely red (test-design F): the named row is red AND its detail carries every needle (the job and
+# the reason). A mutant two causes both red hides a deleted limb; this pins the limb under test.
+g8_cause() { # <name> <tsv> <row-prefix> <needle>...
+  local name="$1" tsv="$2" row="$3" line n; shift 3
+  line="$(awk -F'\t' -v p="$row" 'index($2, p) == 1 && $1 != "ok" { print $3 }' "$tsv")"
+  for n in "$@"; do
+    case "$line" in
+      *"$n"*) ;;
+      *) fail "M-$name: $row is not red BECAUSE of [$n]" "$(printf '%s' "$line" | cut -c1-300)"; return 0 ;;
+    esac
+  done
+  pass "M-$name: $row names the cause, not merely red ($*)"
+}
+g8_cause g8d-composite-runs-terraform "$T/mut/g8d-comp.tsv" "G8d:" \
+  "zz-g8d-comp.yml::comp': 'step 1 via actions/zz-tfplan/action.yml 0: terraform plan on apps/web-platform/infra"
+# G8d composite follow (test-design F): `${{ inputs.X }}` bound from the caller's `with:` (bind() dropped leaves the
+# -chdir unresolvable: UNCLASSIFIED, not this reason), `${{ github.action_path }}` (the composite's own script), and
+# a nested composite passing the input through a second `with:` (nesting depth 2).
+MUTDIR="$(fixcopy g8d-cin)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-tfin" || { printf 'FAIL SETUP: g8d-cin mkdir\n' >&2; exit 1; }
+printf 'name: zz tfin\ndescription: fixture composite\ninputs:\n  dir:\n    required: true\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: terraform -chdir=${{ inputs.dir }} plan -input=false -lock=false\n' > "$MUTDIR/tree/.github/actions/zz-tfin/action.yml"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  cin:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - uses: ./.github/actions/zz-tfin\n        with:\n          dir: apps/web-platform/infra\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-cin.yml"
+if fixture_written g8d-composite-input-from-with "$MUTDIR/tree/.github/actions/zz-tfin/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-cin.tsv" ""
+  mutant_red g8d-composite-input-from-with wf_row "$T/mut/g8d-cin.tsv" "G8d:"
+  g8_cause g8d-composite-input-from-with "$T/mut/g8d-cin.tsv" "G8d:" \
+    "zz-g8d-cin.yml::cin': 'step 1 via actions/zz-tfin/action.yml 0: terraform plan on apps/web-platform/infra"
+fi
+MUTDIR="$(fixcopy g8d-ap)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-ap" || { printf 'FAIL SETUP: g8d-ap mkdir\n' >&2; exit 1; }
+printf 'name: zz ap\ndescription: fixture composite\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: bash "${{ github.action_path }}/plan.sh"\n' > "$MUTDIR/tree/.github/actions/zz-ap/action.yml"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nterraform -chdir=apps/web-platform/infra plan -input=false -lock=false\n' > "$MUTDIR/tree/.github/actions/zz-ap/plan.sh"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  ap:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - uses: ./.github/actions/zz-ap\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-ap.yml"
+if fixture_written g8d-composite-action-path-script "$MUTDIR/tree/.github/actions/zz-ap/plan.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-ap.tsv" ""
+  mutant_red g8d-composite-action-path-script wf_row "$T/mut/g8d-ap.tsv" "G8d:"
+  g8_cause g8d-composite-action-path-script "$T/mut/g8d-ap.tsv" "G8d:" \
+    "zz-g8d-ap.yml::ap': 'step 1 via actions/zz-ap/action.yml 0 via .github/actions/zz-ap/plan.sh: terraform plan on apps/web-platform/infra"
+fi
+MUTDIR="$(fixcopy g8d-nest)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-outer" "$MUTDIR/tree/.github/actions/zz-inner" || { printf 'FAIL SETUP: g8d-nest mkdir\n' >&2; exit 1; }
+printf 'name: zz inner\ndescription: fixture composite\ninputs:\n  dir:\n    required: true\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: terraform -chdir=${{ inputs.dir }} plan -input=false -lock=false\n' > "$MUTDIR/tree/.github/actions/zz-inner/action.yml"
+printf 'name: zz outer\ndescription: fixture composite\ninputs:\n  dir:\n    required: true\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/zz-inner\n      with:\n        dir: ${{ inputs.dir }}\n' > "$MUTDIR/tree/.github/actions/zz-outer/action.yml"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  nest:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - uses: ./.github/actions/zz-outer\n        with:\n          dir: apps/web-platform/infra\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-nest.yml"
+if fixture_written g8d-composite-nested-depth-2 "$MUTDIR/tree/.github/actions/zz-outer/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-nest.tsv" ""
+  mutant_red g8d-composite-nested-depth-2 wf_row "$T/mut/g8d-nest.tsv" "G8d:"
+  g8_cause g8d-composite-nested-depth-2 "$T/mut/g8d-nest.tsv" "G8d:" \
+    "zz-g8d-nest.yml::nest': 'step 1 via actions/zz-outer/action.yml 0 via actions/zz-inner/action.yml 0: terraform plan on apps/web-platform/infra"
+fi
+# G8d nesting bound (simplicity 2, arch, quality F10) -- a composite that uses ITSELF: the bound terminates the
+# walk, and the job is UNCLASSIFIED (red), never silently skipped.
+MUTDIR="$(fixcopy g8d-loop)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-loop" || { printf 'FAIL SETUP: g8d-loop mkdir\n' >&2; exit 1; }
+printf 'name: zz loop\ndescription: fixture composite\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/zz-loop\n' > "$MUTDIR/tree/.github/actions/zz-loop/action.yml"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  loop:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - uses: ./.github/actions/zz-loop\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-loop.yml"
+if fixture_written g8d-composite-past-nesting-bound "$MUTDIR/tree/.github/actions/zz-loop/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-loop.tsv" ""
+  mutant_red g8d-composite-past-nesting-bound wf_row "$T/mut/g8d-loop.tsv" "G8d:"
+  g8_cause g8d-composite-past-nesting-bound "$T/mut/g8d-loop.tsv" "G8d:" "unclassified=" "zz-g8d-loop.yml::loop: step 1 via" \
+    "composite actions/zz-loop/action.yml nested deeper than 3"
+fi
+# G8d positive control (structural F2, m5c) -- a broad-loader job that never opts in runs a helper whose only
+# mentions of the token are a refusal SENTENCE and a `${!NAME*}` listing (no expansion). It must STAY GREEN on G8d
+# (a bare-name match derived it as a need, pushing the author to over-grant the real token) and on G8g (the
+# listing is not a read).
+MUTDIR="$(fixcopy g8d-m5c)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/scripts/lib/doppler-read.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  run) printf 'doppler-read.sh: run refused: %s holds DOPPLER_TOKEN_TF; use the loader opt-in instead\n' "${2:-}" >&2; exit 2 ;;
+  names) printf '%s\n' "${!DOPPLER_TOKEN_TF*}" ;;
+  get) doppler secrets get "$4" -p "$2" -c "$3" --plain ;;
+esac
+EOF
+printf 'name: zz\non: workflow_dispatch\njobs:\n  m5c:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n      - run: bash scripts/lib/doppler-read.sh get soleur prd SENTRY_DSN\n' > "$MUTDIR/tree/.github/workflows/zz-g8d-m5c.yml"
+if fixture_written g8d-message-mention-is-not-a-read "$MUTDIR/tree/scripts/lib/doppler-read.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g8d-m5c.tsv" ""
+  for _r in G8d: G8g:; do
+    if awk -F'\t' -v p="$_r" 'index($2, p) == 1 && $1 == "ok" { f = 1 } END { exit !f }' "$T/mut/g8d-m5c.tsv"; then
+      pass "M-g8d-message-mention-is-not-a-read: $_r stays GREEN (a named-but-unread token is not a need or a reader)"
+    else
+      fail "M-g8d-message-mention-is-not-a-read: $_r reds a script that names the token but never expands it" \
+        "$(grep -F "$_r" "$T/mut/g8d-m5c.tsv" | cut -c1-300)"
+    fi
+  done
+fi
+# G8g (test-design F) -- a LOCAL composite's run body reads the token with no stand-in refusal: only G8g's
+# composite-unit loop sees it (delete that loop and this stays green).
+MUTDIR="$(fixcopy g8g-comp)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-dtfread" || { printf 'FAIL SETUP: g8g-comp mkdir\n' >&2; exit 1; }
+printf 'name: zz dtfread\ndescription: fixture composite\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: test -n "${DOPPLER_TOKEN_TF:-}"\n' > "$MUTDIR/tree/.github/actions/zz-dtfread/action.yml"
+if fixture_written g8g-composite-run-body-reader "$MUTDIR/tree/.github/actions/zz-dtfread/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8g-comp.tsv" ""
+  mutant_red g8g-composite-run-body-reader wf_row "$T/mut/g8g-comp.tsv" "G8g:"
+  g8_cause g8g-composite-run-body-reader "$T/mut/g8g-comp.tsv" "G8g:" "actions/zz-dtfread/action.yml step 0"
+fi
+# G8g (quality F8) -- a run body reads the token as a `${{ env.NAME }}` expression, with no stand-in refusal.
+MUTDIR="$(fixcopy g8g-envexpr)"; assert_fixture_dir "$MUTDIR"
+if mutate g8g-env-expression-read "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '$a\      - run: test -n "${{ env.DOPPLER_TOKEN_TF }}"'; then
+  fixcensus "$MUTDIR" "$T/mut/g8g-envexpr.tsv" ""
+  mutant_red g8g-env-expression-read wf_row "$T/mut/g8g-envexpr.tsv" "G8g:"
+  g8_cause g8g-env-expression-read "$T/mut/g8g-envexpr.tsv" "G8g:" "workflows/tierb-apply.yml::apply step 4"
+fi
+# G8h (structural S1/S2) -- secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED bound outside the allowed shapes: m1, a step env:
+# in a loader job that never opted in (the real DOPPLER_TOKEN_TF is one `doppler secrets get` away); m2, a new
+# Tier-B job with NO loader binding it for a `doppler run`; and the empty tree (no binding site scanned).
+MUTDIR="$(fixcopy g8h-m1)"; assert_fixture_dir "$MUTDIR"
+if mutate g8h-step-env-binds-broad-token "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml" 1 '/^          PRIV_PRESENT: /a\          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-m1.tsv" ""
+  mutant_red g8h-step-env-binds-broad-token wf_row "$T/mut/g8h-m1.tsv" "G8h:"
+fi
+MUTDIR="$(fixcopy g8h-m2)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  noloader:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - env:\n          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n        run: doppler run --preserve-env -p soleur-infra-privileged -c prd -- bash -c true\n' > "$MUTDIR/tree/.github/workflows/zz-g8h-m2.yml"
+if fixture_written g8h-non-loader-tier-b-job-binds-broad-token "$MUTDIR/tree/.github/workflows/zz-g8h-m2.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-m2.tsv" ""
+  mutant_red g8h-non-loader-tier-b-job-binds-broad-token wf_row "$T/mut/g8h-m2.tsv" "G8h:"
+fi
+mutant_red g8h-empty-binding-scan wf_row "$T/empty-gh.tsv" "G8h:"
+# G8h (four-seat P2) -- the broad token under a key that happens to be named `description`, at a position GitHub
+# EVALUATES: m6 a run step's env: (exported as $description), m6w a third-party action's with:, m8 the same env:
+# inside a workflow_call callee. The schema-position descriptions in the control (the loader input, the callee's
+# workflow_call secret) stay green (H0), so the skip is narrowed, not deleted.
+MUTDIR="$(fixcopy g8h-m6)"; assert_fixture_dir "$MUTDIR"
+if mutate g8h-step-env-description-key "$MUTDIR/tree/.github/workflows/marketplace-verify.yml" 3 '$a\      - env:\n          description: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n        run: DOPPLER_TOKEN="$description" doppler secrets download --no-file -p soleur-infra-privileged -c prd > /dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-m6.tsv" ""
+  mutant_red g8h-step-env-description-key wf_row "$T/mut/g8h-m6.tsv" "G8h:"
+  g8_cause g8h-step-env-description-key "$T/mut/g8h-m6.tsv" "G8h:" \
+    "workflows/marketplace-verify.yml::verify binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED at jobs.verify.steps.2.env.description"
+fi
+MUTDIR="$(fixcopy g8h-m6w)"; assert_fixture_dir "$MUTDIR"
+if mutate g8h-third-party-with-description-key "$MUTDIR/tree/.github/workflows/marketplace-verify.yml" 3 '$a\      - uses: actions/github-script@v7\n        with:\n          description: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-m6w.tsv" ""
+  mutant_red g8h-third-party-with-description-key wf_row "$T/mut/g8h-m6w.tsv" "G8h:"
+  g8_cause g8h-third-party-with-description-key "$T/mut/g8h-m6w.tsv" "G8h:" \
+    "workflows/marketplace-verify.yml::verify binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED at jobs.verify.steps.2.with.description"
+fi
+MUTDIR="$(fixcopy g8h-m8)"; assert_fixture_dir "$MUTDIR"
+if mutate g8h-callee-env-description-key "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml" 1 '/^          PRIV_PRESENT: /a\          description: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-m8.tsv" ""
+  mutant_red g8h-callee-env-description-key wf_row "$T/mut/g8h-m8.tsv" "G8h:"
+  g8_cause g8h-callee-env-description-key "$T/mut/g8h-m8.tsv" "G8h:" \
+    "workflows/tierb-reusable-called.yml::work binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED at jobs.work.steps.1.env.description"
+fi
+# G8b (#13626) -- the DTF population: a second loader step in a job opted in to doppler-token-tf ONLY (its R2
+# opt-in removed in the same edit, so the R2 population cannot be what reds), and the new opt-in input passed to
+# a step that is not the loader.
+MUTDIR="$(fixcopy g8b-dtf-second)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-dtf-only-job-second-loader-step "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 '/^          r2-account-tokens: \$\{\{ matrix/d; /^          doppler-token-r2-account-tokens:/a\      - uses: ./.github/actions/infra-credentials'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-dtf-second.tsv" ""
+  mutant_red g8b-dtf-only-job-second-loader-step wf_row "$T/mut/g8b-dtf-second.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-dtf-input)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-dtf-input-to-non-loader "$MUTDIR/tree/.github/workflows/marketplace-verify.yml" 1 '/^          installation-id: "166065653"$/a\          doppler-token-tf: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-dtf-input.tsv" ""
+  mutant_red g8b-dtf-input-to-non-loader wf_row "$T/mut/g8b-dtf-input.tsv" "G8b:"
+fi
 # Row s — the caller-ref pin dropped; the tag arm restored; the repository value resolved and wrong.
 MUTDIR="$(fixcopy g6s-ref)"; assert_fixture_dir "$MUTDIR"
 if mutate g6s-workflow-ref-flag-dropped "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 1 '/--certificate-github-workflow-ref=/d'; then
@@ -4338,9 +6339,14 @@ if mutate g6s-identity-tag-arm "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.s
   mutant_red g6s-identity-tag-arm wf_row "$T/mut/g6s-tag.tsv" "G6s:"
 fi
 MUTDIR="$(fixcopy g6s-repo)"; assert_fixture_dir "$MUTDIR"
-if mutate g6s-repository-value "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 2 's/^readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai\/soleur"$/readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai\/soleur-fork"/'; then
+if mutate g6s-repository-value "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 2 's/^readonly -a COSIGN_WORKFLOW_REPOSITORIES=\("jikig-ai\/soleur" "soleur-ai\/soleur"\)$/readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai\/soleur-fork" "soleur-ai\/soleur")/'; then
   fixcensus "$MUTDIR" "$T/mut/g6s-repo.tsv" ""
   mutant_red g6s-repository-value wf_row "$T/mut/g6s-repo.tsv" "G6s:"
+fi
+MUTDIR="$(fixcopy g6s-repo3)"; assert_fixture_dir "$MUTDIR"
+if mutate g6s-repository-third-entry "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 2 's/^readonly -a COSIGN_WORKFLOW_REPOSITORIES=\("jikig-ai\/soleur" "soleur-ai\/soleur"\)$/readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai\/soleur" "soleur-ai\/soleur" "evil-fork\/soleur")/'; then
+  fixcensus "$MUTDIR" "$T/mut/g6s-repo3.tsv" ""
+  mutant_red g6s-repository-third-entry wf_row "$T/mut/g6s-repo3.tsv" "G6s:"
 fi
 # Row u — a credential-file loader without the unset.
 MUTDIR="$(fixcopy g6u)"; assert_fixture_dir "$MUTDIR"
@@ -4501,7 +6507,8 @@ fi
 # `-e` short flag and a continuation line, plus an unrelated stateful resource whose text and comments mention the project.
 MUTDIR="$(fixcopy g7-must-pass)"; assert_fixture_dir "$MUTDIR"
 g7_script "$MUTDIR" archive/20260101-feat-g7 'printf %s "$T" | gh secret set DOPPLER_TOKEN_INFRA_APP \
-  -e infra-privileged -R jikig-ai/soleur'
+  -e infra-privileged -R jikig-ai/soleur
+printf %s "$T" | gh secret set DOPPLER_TOKEN_DEPLOY_CHANNEL --env inngest-cutover -R jikig-ai/soleur'
 printf '# soleur-infra-app is documented here\n/* resource "doppler_secret" "x" { project = "soleur-infra-app" } */\nresource "doppler_secret" "ok" {\n  project = "soleur"  // not soleur-infra-app\n  config  = "prd"\n  name    = "K"\n  value   = "mentions soleur-infra-app only in a value"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-g7-ok.tf"
 fixcensus "$MUTDIR" "$T/mut/g7-pass.tsv" ""
 if awk -F'\t' 'index($2, "G7c:") == 1 && $1 == "ok" { c = 1 } index($2, "G7d:") == 1 && $1 == "ok" && index($2, "[1 bootstrap script(s)]") { d = 1 } END { exit (c && d) ? 0 : 1 }' "$T/mut/g7-pass.tsv"; then
@@ -4694,7 +6701,7 @@ if mutate g7f-h4-lowercase-narrow-token "$MUTDIR/tree/.github/workflows/release.
   fi
 fi
 # G7 row PRESENCE (a count floor cannot tell a renamed or dropped row from a duplicated one), as G6h2 does for Guard 6.
-G7_ROW_IDS="G7c G7d G7e G7f"
+G7_ROW_IDS="G7c G7c2 G7d G7e G7f G7i G7k"
 g7_present() { rows_present "$1" "$G7_ROW_IDS"; }
 if g7_present "$T/live.tsv" && g7_present "$T/control.tsv"; then
   pass "G7h2: every named G7 row id ($G7_ROW_IDS) is present in the live and the control census"
@@ -4716,6 +6723,314 @@ if [ "$(grep -c . "$T/mut/g7h2-f.tsv")" -eq "$(( $(grep -c . "$T/control.tsv") -
   mutant_red g7h2-g7f-row-missing g7_present "$T/mut/g7h2-f.tsv"
 else
   fail "M-g7h2-g7f-row-missing: the removal did not land on exactly one line"
+fi
+
+# ── #13623-A G7k mutants: every G7 project's doppler_project and doppler_environment carry prevent_destroy ──
+# Each mutant is pinned to its CAUSE (the member or the missing type named in G7k's detail), so a G7k that reds
+# for some other reason cannot pass a row. Rows 1-6 are Guard 4's mutation matrix in the plan.
+# shellcheck disable=SC2317,SC2329  # invoked indirectly through mutant_red
+g7k_red_because() { # <tsv> <detail substring> — 1 only when G7k is present, not ok, and its detail names the cause
+  [ -s "$1" ] || { printf 'UNRESOLVED: census TSV %s is missing or empty\n' "$1" >&2; return 2; }
+  awk -F'\t' -v w="$2" 'index($2, "G7k:") == 1 && $1 != "ok" && index($3, w) > 0 { f = 1 } END { exit f ? 1 : 0 }' "$1"
+}
+G7K_R2="apps/web-platform/infra/r2-account-tokens-project.tf"
+G7K_DC="apps/web-platform/infra/deploy-channel-environment.tf"
+G7K_R2_ENV='/^resource "doppler_environment" "r2_account_tokens_prd"/,/^}/'
+# 1 -- the new environment loses prevent_destroy.
+MUTDIR="$(fixcopy g7k-1)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-prevent-destroy-dropped "$MUTDIR/tree/$G7K_R2" 1 "${G7K_R2_ENV}{/^    prevent_destroy = true\$/d}"; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-1.tsv" ""
+  mutant_red g7k-r2-env-prevent-destroy-dropped g7k_red_because "$T/mut/g7k-1.tsv" "doppler_environment.r2_account_tokens_prd (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 2 -- an EXISTING member (deploy-channel's environment) loses it: the row covers every G7 project, not only the new one.
+MUTDIR="$(fixcopy g7k-2)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-dc-env-prevent-destroy-dropped "$MUTDIR/tree/$G7K_DC" 1 '/^resource "doppler_environment" "deploy_channel_prd"/,/^}/{/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-2.tsv" ""
+  mutant_red g7k-dc-env-prevent-destroy-dropped g7k_red_because "$T/mut/g7k-2.tsv" "doppler_environment.deploy_channel_prd (soleur-deploy-channel) has no lifecycle"
+fi
+# 3 -- `prevent_destroy = false` on the new project.
+MUTDIR="$(fixcopy g7k-3)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-project-prevent-destroy-false "$MUTDIR/tree/$G7K_R2" 2 '/^resource "doppler_project" "r2_account_tokens"/,/^}/s/^(    prevent_destroy = )true$/\1false/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-3.tsv" ""
+  mutant_red g7k-r2-project-prevent-destroy-false g7k_red_because "$T/mut/g7k-3.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 4 -- the real line removed and a commented copy added in its place. The landing is asserted INSIDE the targeted
+# lifecycle block (one commented line there, no live one), and the project block's live line is left alone, so the
+# verdict cannot come from a mutation that merely changed the file somewhere else.
+MUTDIR="$(fixcopy g7k-4)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-prevent-destroy-only-in-comment "$MUTDIR/tree/$G7K_R2" 2 "${G7K_R2_ENV}s/^(    )prevent_destroy = true\$/\\1# prevent_destroy = true/"; then
+  if awk '/^resource "doppler_environment" "r2_account_tokens_prd"/ { r = 1 } r && /^  lifecycle \{$/ { l = 1 }
+          r && l && /^    # prevent_destroy = true$/ { c++ } r && l && /^    prevent_destroy = true$/ { u++ }
+          r && l && /^  \}$/ { l = 0 } r && /^\}$/ { r = 0 } END { exit (c == 1 && u == 0) ? 0 : 1 }' "$MUTDIR/tree/$G7K_R2" \
+     && [ "$(grep -c '^    prevent_destroy = true$' "$MUTDIR/tree/$G7K_R2")" -eq 1 ]; then
+    pass "M-g7k-r2-env-prevent-destroy-only-in-comment: both edits landed inside the environment's lifecycle block; the project's live line is intact"
+    fixcensus "$MUTDIR" "$T/mut/g7k-4.tsv" ""
+    mutant_red g7k-r2-env-prevent-destroy-only-in-comment g7k_red_because "$T/mut/g7k-4.tsv" "doppler_environment.r2_account_tokens_prd (soleur-r2-account-tokens) has no lifecycle"
+  else
+    fail "M-g7k-r2-env-prevent-destroy-only-in-comment: the edits did not land inside the targeted lifecycle block"
+  fi
+fi
+# 5 -- the resolver's own dispatch: the project literal no longer matches, so it resolves 0 members. Per-project
+# presence (row 6's clause) is what reds it; a quantifier over the resolved members alone would be vacuously green.
+MUTDIR="$(fixcopy g7k-5)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-resolves-no-member "$MUTDIR/tree/$G7K_R2" 2 's/"soleur-r2-account-tokens"/"soleur-r2-account-tokens-x"/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-5.tsv" ""
+  mutant_red g7k-r2-resolves-no-member g7k_red_because "$T/mut/g7k-5.tsv" "soleur-r2-account-tokens resolves no doppler_project"
+fi
+# 6 -- the new environment deleted and a second (protected) environment added to deploy-channel, so the TOTAL member
+# count stays 6. Per-project presence reds it; a total count would not.
+MUTDIR="$(fixcopy g7k-6)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-deleted "$MUTDIR/tree/$G7K_R2" 8 "${G7K_R2_ENV}d"; then
+  printf 'resource "doppler_environment" "deploy_channel_stg" {\n  project = doppler_project.deploy_channel.name\n  slug    = "stg"\n  name    = "Staging"\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n' >> "$MUTDIR/tree/$G7K_DC"
+  _g7k6="$(cat "$MUTDIR/tree/apps/web-platform/infra/infra-app-project.tf" "$MUTDIR/tree/$G7K_DC" "$MUTDIR/tree/$G7K_R2" | grep -cE '^resource "doppler_(project|environment)" ')"
+  if [ "$(grep -c '^resource "doppler_environment" ' "$MUTDIR/tree/$G7K_DC")" -eq 2 ] && [ "$_g7k6" -eq 6 ]; then
+    MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-dc-second-env-added: deploy-channel carries two environments and the carriers' member total stays 6"
+    fixcensus "$MUTDIR" "$T/mut/g7k-6.tsv" ""
+    mutant_red g7k-r2-env-deleted-count-unchanged g7k_red_because "$T/mut/g7k-6.tsv" "soleur-r2-account-tokens resolves no doppler_environment"
+  else
+    fail "M-g7k-dc-second-env-added: the second environment did not land (envs in deploy-channel / member total = $_g7k6)"
+  fi
+fi
+# (#13627 review) 7-10: what the row could not see before its bodies were scrubbed and its member set widened.
+# 7 -- a `{` inside the project's description, with the project's prevent_destroy removed. Unscrubbed, the stray
+# brace carried the project's body into the environment block and borrowed ITS lifecycle.
+MUTDIR="$(fixcopy g7k-7)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-project-brace-in-string "$MUTDIR/tree/$G7K_R2" 3 '/^resource "doppler_project" "r2_account_tokens"/,/^}/{s/^(  description = ")/\1see {issue /;/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-7.tsv" ""
+  mutant_red g7k-r2-project-brace-in-string g7k_red_because "$T/mut/g7k-7.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 8 -- the environment's real prevent_destroy removed and the same text carried by a heredoc attribute.
+MUTDIR="$(fixcopy g7k-8)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-prevent-destroy-in-heredoc "$MUTDIR/tree/$G7K_R2" 5 "${G7K_R2_ENV}{s/^  name    = \"Production\"\$/  name    = <<EOT\\n  lifecycle {\\n    prevent_destroy = true\\n  }\\nEOT/;/^    prevent_destroy = true\$/d}"; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-8.tsv" ""
+  mutant_red g7k-r2-env-prevent-destroy-in-heredoc g7k_red_because "$T/mut/g7k-8.tsv" "doppler_environment.r2_account_tokens_prd (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 9 -- a second environment whose project is a local: it cannot be resolved to a project, so it is refused.
+MUTDIR="$(fixcopy g7k-9)"; assert_fixture_dir "$MUTDIR"
+printf 'locals {\n  r2 = "soleur-r2-account-tokens"\n}\n\nresource "doppler_environment" "r2_account_tokens_stg" {\n  project = local.r2\n  slug    = "stg"\n  name    = "Staging"\n}\n' >> "$MUTDIR/tree/$G7K_R2"
+if grep -q '^  project = local.r2$' "$MUTDIR/tree/$G7K_R2"; then
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-env-project-via-local: an environment naming its project through a local added"
+  fixcensus "$MUTDIR" "$T/mut/g7k-9.tsv" ""
+  mutant_red g7k-env-project-via-local g7k_red_because "$T/mut/g7k-9.tsv" "doppler_environment.r2_account_tokens_stg project is not a literal"
+else
+  fail "M-g7k-env-project-via-local: the environment did not land"
+fi
+# 10 -- an unprotected doppler_config on the new project (a branch config holds owner-entered values too).
+MUTDIR="$(fixcopy g7k-10)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "doppler_config" "r2_account_tokens_prd_branch" {\n  project     = doppler_project.r2_account_tokens.name\n  environment = doppler_environment.r2_account_tokens_prd.slug\n  name        = "prd_branch"\n}\n' >> "$MUTDIR/tree/$G7K_R2"
+if grep -q '^resource "doppler_config" "r2_account_tokens_prd_branch"' "$MUTDIR/tree/$G7K_R2"; then
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-config-unprotected: an unprotected doppler_config on the r2 project added"
+  fixcensus "$MUTDIR" "$T/mut/g7k-10.tsv" ""
+  mutant_red g7k-config-unprotected g7k_red_because "$T/mut/g7k-10.tsv" "doppler_config.r2_account_tokens_prd_branch (soleur-r2-account-tokens) has no lifecycle"
+else
+  fail "M-g7k-config-unprotected: the config did not land"
+fi
+# 11 -- a `{` the scrub cannot blank (a quote nested in an interpolation) and the project's prevent_destroy removed.
+MUTDIR="$(fixcopy g7k-11)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-project-brace-in-interpolation "$MUTDIR/tree/$G7K_R2" 3 '/^resource "doppler_project" "r2_account_tokens"/,/^}/{s/^(  description = ")/\1${"{"} /;/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-11.tsv" ""
+  mutant_red g7k-r2-project-brace-in-interpolation g7k_red_because "$T/mut/g7k-11.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) body runs into the next top-level block"
+fi
+# 12 (#13719) -- the runtime App project's retired-key config loses prevent_destroy.
+MUTDIR="$(fixcopy g7k-12)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-runtime-config-unprotected "$MUTDIR/tree/apps/web-platform/infra/github-app-runtime-project.tf" 1 '/^resource "doppler_config" "github_app_runtime_prd_retired"/,/^}/{/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-12.tsv" ""
+  mutant_red g7k-runtime-config-unprotected g7k_red_because "$T/mut/g7k-12.tsv" "doppler_config.github_app_runtime_prd_retired (soleur-github-app) has no lifecycle { prevent_destroy = true }"
+fi
+# Harness MUST-RED: the fixture carrier of the new project missing, so G7c reads the project as undeclared.
+MUTDIR="$(fixcopy g7k-h1)"; assert_fixture_dir "$MUTDIR"
+rm -f "$MUTDIR/tree/$G7K_R2"
+if [ ! -e "$MUTDIR/tree/$G7K_R2" ] && [ -s "$FIX/tree/$G7K_R2" ]; then
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-h1-carrier-missing: the r2-account-tokens fixture carrier removed from a pristine copy"
+  fixcensus "$MUTDIR" "$T/mut/g7k-h1.tsv" ""
+  mutant_red g7k-h1-carrier-missing wf_row "$T/mut/g7k-h1.tsv" "G7c:"
+else
+  fail "M-g7k-h1-carrier-missing: the carrier removal did not land"
+fi
+# Harness MUST-PASS: prevent_destroy after a create_before_destroy line in the same lifecycle block, and a
+# github_repository_environment (no prevent_destroy, as in the real deploy-channel-environment.tf) beside the
+# narrow carrier. G7k quantifies over doppler_project/doppler_environment/doppler_config only, so it stays GREEN.
+MUTDIR="$(fixcopy g7k-h2)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-h2-create-before-destroy-first "$MUTDIR/tree/$G7K_R2" 1 "${G7K_R2_ENV}s/^(    )prevent_destroy = true\$/\\1create_before_destroy = true\\n\\1prevent_destroy = true/"; then
+  printf 'resource "github_repository_environment" "deploy_channel" {\n  repository  = "soleur"\n  environment = "deploy-channel"\n}\n' >> "$MUTDIR/tree/$G7K_DC"
+  # (#13627 fix round) the compliant twins of mutants 9 and 10: a protected environment whose project is a
+  # plain literal, and a protected doppler_config. A checker refusing every literal or every config reds here.
+  printf 'resource "doppler_environment" "r2_literal" {\n  project = "soleur-r2-account-tokens"\n  slug    = "stg"\n  name    = "stg"\n\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n\nresource "doppler_config" "r2_prd_branch" {\n  project     = doppler_project.r2_account_tokens.name\n  environment = doppler_environment.r2_account_tokens_prd.slug\n  name        = "prd_branch"\n\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n' >> "$MUTDIR/tree/$G7K_R2"
+  if grep -q '^resource "github_repository_environment" "deploy_channel"' "$MUTDIR/tree/$G7K_DC" \
+     && grep -q '^resource "doppler_config" "r2_prd_branch"' "$MUTDIR/tree/$G7K_R2"; then
+    MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-h2-github-environment-beside: an unprotected github_repository_environment added to the deploy-channel carrier"
+    fixcensus "$MUTDIR" "$T/mut/g7k-h2.tsv" ""
+    if awk -F'\t' 'index($2, "G7k:") == 1 && $1 == "ok" { k = 1 } END { exit k ? 0 : 1 }' "$T/mut/g7k-h2.tsv"; then
+      pass "M-g7k-h2-must-pass: G7k stays GREEN on prevent_destroy after create_before_destroy, an unprotected non-Doppler resource, a literal-project environment and a protected doppler_config"
+    else
+      fail "M-g7k-h2-must-pass: G7k reds a compliant input" "$(grep -F 'G7k:' "$T/mut/g7k-h2.tsv" | cut -c1-240)"
+    fi
+  else
+    fail "M-g7k-h2-github-environment-beside: the github_repository_environment did not land"
+  fi
+fi
+
+# ── #9294 deploy-channel mutants: the second G7 project and the G7i narrow arm ────────
+# Each row proves a clause or a project membership binds: a stateful resource on the new
+# project (G7c), a CI mint naming it (G7d), a cross-project reference (G7e), and the
+# three narrow-arm limbs (G7i). Without these, widening the guard's literals could have
+# shipped untested on exactly the project the whole change exists to protect.
+MUTDIR="$(fixcopy g7c-dc)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "doppler_secret" "dc_leak" {\n  project = doppler_project.deploy_channel.name\n  config  = "prd"\n  name    = "X"\n  value   = "x"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-dc.tf"
+if fixture_written g7c-dc-secret-on-project "$MUTDIR/tree/apps/web-platform/infra/zz-dc.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c-dc.tsv" ""
+  mutant_red g7c-dc-secret-on-project wf_row "$T/mut/g7c-dc.tsv" "G7c:"
+fi
+
+MUTDIR="$(fixcopy g7d-dc)"; assert_fixture_dir "$MUTDIR"
+if mutate g7d-dc-token-mint "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          bash scripts\/tierb-helper\.sh$/a\          doppler configs tokens create g7-dc -p soleur-deploy-channel -c prd --plain > /dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7d-dc.tsv" ""
+  mutant_red g7d-dc-token-mint wf_row "$T/mut/g7d-dc.tsv" "G7d:"
+fi
+
+MUTDIR="$(fixcopy g7e-dc)"; assert_fixture_dir "$MUTDIR"
+if mutate g7e-dc-cross-project-reference "$MUTDIR/tree/.github/workflows/tiera.yml" 1 '$a\          doppler secrets set K='"'"'${soleur-deploy-channel.prd.KEY}'"'"' -p soleur -c prd_terraform --silent >/dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7e-dc.tsv" ""
+  mutant_red g7e-dc-cross-project-reference wf_row "$T/mut/g7e-dc.tsv" "G7e:"
+fi
+
+MUTDIR="$(fixcopy g7i-al)"; assert_fixture_dir "$MUTDIR"
+if mutate g7i-allowlist-drop "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 2 \
+   's/\|soleur-deploy-channel\)/)/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7i-al.tsv" ""
+  mutant_red g7i-allowlist-drop wf_clause "$T/mut/g7i-al.tsv" "G7i:" allow-list
+fi
+
+MUTDIR="$(fixcopy g7i-tok)"; assert_fixture_dir "$MUTDIR"
+if mutate g7i-empty-token-neutered "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 2 \
+   's/-z "\$\{DP_DEPLOY_CHANNEL:-\}"/-n "nonempty"/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7i-tok.tsv" ""
+  mutant_red g7i-empty-token-neutered wf_clause "$T/mut/g7i-tok.tsv" "G7i:" empty-token
+fi
+
+MUTDIR="$(fixcopy g7i-prdtf)"; assert_fixture_dir "$MUTDIR"
+if mutate g7i-prd-terraform-read "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 2 \
+   's/-c prd\)/-c prd_terraform)/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7i-prdtf.tsv" ""
+  mutant_red g7i-prd-terraform-read wf_clause "$T/mut/g7i-prdtf.tsv" "G7i:" no-prd_terraform
+fi
+
+# Review round 1: the new G7i totality limbs. The first appends a SECOND `doppler`
+# invocation inside the arm pointed at a different project+config -- presence-style
+# limbs stay green on it; only argv-totality can fire (no-prd_terraform must not).
+MUTDIR="$(fixcopy g7i-argv)"; assert_fixture_dir "$MUTDIR"
+if mutate g7i-argv-second-read "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 1 \
+   '/-p soleur-deploy-channel -c prd\)/a\          doppler secrets download --no-file --format json -p soleur -c stg > \/dev\/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7i-argv.tsv" ""
+  mutant_red g7i-argv-second-read wf_clause "$T/mut/g7i-argv.tsv" "G7i:" argv-totality no-prd_terraform
+fi
+
+# The second plants a `fi`-initial line inside a `<<-` heredoc mid-arm: the extractor's
+# if/fi depth count ends the arm there, the terminal emit falls outside it, and only
+# arm-totality can fire (no-download must not -- the download precedes the insertion).
+# The inserted lines stay INDENTED so the fixture's run: | block still parses as YAML.
+MUTDIR="$(fixcopy g7i-trunc)"; assert_fixture_dir "$MUTDIR"
+if mutate g7i-arm-truncated-by-heredoc-fi "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 3 \
+   '/emit source "tier_b_deploy_channel"/i\          cat <<-HDEOF\n          fi\n          HDEOF'; then
+  fixcensus "$MUTDIR" "$T/mut/g7i-trunc.tsv" ""
+  mutant_red g7i-arm-truncated-by-heredoc-fi wf_clause "$T/mut/g7i-trunc.tsv" "G7i:" arm-totality no-download
+fi
+
+# Fix round (structural-enum seat): a `doppler` invocation WITHOUT a verb the old
+# site regex named -- `doppler secrets -p soleur -c stg` is a real read the
+# `secrets get|download|set|run` alternation skipped. argv-totality must still fire
+# (no-prd_terraform must not: stg is not prd_terraform).
+MUTDIR="$(fixcopy g7i-argvnv)"; assert_fixture_dir "$MUTDIR"
+if mutate g7i-argv-verbless-read "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 1 \
+   '/-p soleur-deploy-channel -c prd\)/a\          doppler secrets -p soleur -c stg > \/dev\/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7i-argvnv.tsv" ""
+  mutant_red g7i-argv-verbless-read wf_clause "$T/mut/g7i-argvnv.tsv" "G7i:" argv-totality no-prd_terraform
+fi
+
+# G7c2: a github_actions_* secret resource INSIDE the file that declares the narrow
+# project -- the TF-seeded bypass the new row exists to ban. Sibling narrow-project
+# files stay clean, so G7c2 alone reds.
+MUTDIR="$(fixcopy g7c2-gha)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_actions_secret" "dc_seed" {\n  repository      = "soleur"\n  secret_name     = "DOPPLER_TOKEN_DEPLOY_CHANNEL"\n  plaintext_value = "seed"\n}\n' >> "$MUTDIR/tree/apps/web-platform/infra/deploy-channel-environment.tf"
+if fixture_written g7c2-gha-secret-in-narrow-file "$MUTDIR/tree/apps/web-platform/infra/deploy-channel-environment.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-gha.tsv" ""
+  mutant_red g7c2-gha-secret-in-narrow-file wf_row "$T/mut/g7c2-gha.tsv" "G7c2:"
+fi
+
+# Fix round: the same seed in a SIBLING .tf that declares no narrow project -- the
+# narrow-file limb alone never saw it; the seed-anywhere limb is the only row that
+# can red it.
+MUTDIR="$(fixcopy g7c2-sib)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_actions_environment_secret" "dc_seed" {\n  repository      = "soleur"\n  environment     = "deploy-channel"\n  secret_name     = "DOPPLER_TOKEN_DEPLOY_CHANNEL"\n  plaintext_value = "seed"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-seed.tf"
+if fixture_written g7c2-gha-env-secret-sibling-file "$MUTDIR/tree/apps/web-platform/infra/zz-gha-seed.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-sib.tsv" ""
+  mutant_red g7c2-gha-env-secret-sibling-file wf_row "$T/mut/g7c2-sib.tsv" "G7c2:"
+fi
+
+# Fix round: the ORGANIZATION spelling the first G7_GHA draft never named, inside the
+# narrow-declaring file. The body names no deploy-channel surface, so only the widened
+# type set can red it.
+MUTDIR="$(fixcopy g7c2-org)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_actions_organization_secret" "dc_org" {\n  secret_name     = "ORG_SEED"\n  plaintext_value = "seed"\n  visibility      = "all"\n}\n' >> "$MUTDIR/tree/apps/web-platform/infra/deploy-channel-environment.tf"
+if fixture_written g7c2-gha-org-secret-in-narrow-file "$MUTDIR/tree/apps/web-platform/infra/deploy-channel-environment.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-org.tsv" ""
+  mutant_red g7c2-gha-org-secret-in-narrow-file wf_row "$T/mut/g7c2-org.tsv" "G7c2:"
+fi
+
+# Fix round 2: the CODESPACES family the widened G7_GHA now names, inside the
+# narrow-declaring file. The body names no deploy-channel surface, so only the
+# widened type set can red it (same isolation as the organization mutant).
+MUTDIR="$(fixcopy g7c2-cs)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_codespaces_secret" "cs_seed" {\n  secret_name     = "CS_SEED"\n  plaintext_value = "seed"\n}\n' >> "$MUTDIR/tree/apps/web-platform/infra/deploy-channel-environment.tf"
+if fixture_written g7c2-codespaces-secret-in-narrow-file "$MUTDIR/tree/apps/web-platform/infra/deploy-channel-environment.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-cs.tsv" ""
+  mutant_red g7c2-codespaces-secret-in-narrow-file wf_row "$T/mut/g7c2-cs.tsv" "G7c2:"
+fi
+
+# Fix round 2: the same env-secret seed in `.tf.json` spelling -- tf_files never
+# reads JSON and terraform fmt ignores it, so no resource-block limb sees it; the
+# co-mention arm of the `.tf.json` refusal loop is the only row that can red it.
+MUTDIR="$(fixcopy g7c2-js)"; assert_fixture_dir "$MUTDIR"
+printf '{"resource":{"github_actions_environment_secret":{"dc_seed":{"repository":"soleur","environment":"deploy-channel","secret_name":"DOPPLER_TOKEN_DEPLOY_CHANNEL","plaintext_value":"seed"}}}}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-seed.tf.json"
+if fixture_written g7c2-tfjson-env-secret-seed "$MUTDIR/tree/apps/web-platform/infra/zz-gha-seed.tf.json"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-js.tsv" ""
+  mutant_red g7c2-tfjson-env-secret-seed wf_row "$T/mut/g7c2-js.tsv" "G7c2:"
+fi
+
+# Fix round 3 verification: the `\b`-anchored seed regex missed the idiomatic prefixed
+# label `prd_deploy_channel` (`_` is a word character, so `\b` fails before `deploy`) --
+# a sibling-file env-secret seed spelling its target that way evaded both limbs. The
+# `(?<![A-Za-z0-9])` lookbehind matches it; this mutant proves the prefixed shape reds.
+MUTDIR="$(fixcopy g7c2-pref)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_actions_environment_secret" "pref_seed" {\n  secret_name     = "DOPPLER_TOKEN_DEPLOY_CHANNEL"\n  environment     = "prd_deploy_channel"\n  plaintext_value = "seed"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-pref.tf"
+if fixture_written g7c2-prefixed-label-seed "$MUTDIR/tree/apps/web-platform/infra/zz-gha-pref.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-pref.tsv" ""
+  mutant_red g7c2-prefixed-label-seed wf_row "$T/mut/g7c2-pref.tsv" "G7c2:"
+fi
+# MUST-PASS twin: the lookbehind must still exclude the alphanumeric-prefixed
+# `redeploy-channel`/`undeploy_channel` -- a guard that reds every `...deploy-channel...`
+# substring would false-positive on those unrelated environment names inside a secret
+# body. G7c2 has to stay GREEN here (only its row is checked; the fixture is otherwise
+# the compliant control).
+MUTDIR="$(fixcopy g7c2-nopref)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_actions_environment_secret" "redeploy_seed" {\n  secret_name     = "REDEPLOY_TOKEN"\n  environment     = "redeploy-channel"\n  plaintext_value = "seed"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-redeploy.tf"
+if fixture_written g7c2-redeploy-exclusion "$MUTDIR/tree/apps/web-platform/infra/zz-gha-redeploy.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-nopref.tsv" ""
+  if awk -F'\t' 'index($2, "G7c2:") == 1 && $1 == "ok" { c = 1 } END { exit c ? 0 : 1 }' "$T/mut/g7c2-nopref.tsv"; then
+    pass "M-g7c2-redeploy-exclusion-must-pass: G7c2 stays GREEN on an env-secret body mentioning redeploy-channel (alphanumeric prefix excluded by the lookbehind)"
+  else
+    fail "M-g7c2-redeploy-exclusion-must-pass: G7c2 reds an unrelated redeploy-channel mention" "$(grep -E '^(FAIL)' "$T/mut/g7c2-nopref.tsv" | cut -c1-240)"
+  fi
+fi
+
+# G1d-bis: drop ONLY the `deployment_branch_policy { custom_branch_policies = true }`
+# block from one environment -- G1d's policy RESOURCE survives, so the new row is the
+# only one that can see the named list is no longer activated.
+MUTDIR="$(fixcopy g1d-bis)"; assert_fixture_dir "$MUTDIR"
+if mutate g1d-bis-custom-policies-dropped "$MUTDIR/tree/apps/web-platform/infra/environments.tf" 4 \
+   '/github_repository_environment" "deploy_channel"/,$ { /deployment_branch_policy \{/,/^  \}/d }'; then
+  fixcensus "$MUTDIR" "$T/mut/g1dbis.tsv" ""
+  mutant_red g1d-bis-custom-policies-dropped wf_row "$T/mut/g1dbis.tsv" "G1d-bis:"
 fi
 
 # G6h2 — PRESENCE of every named G6 row (a count floor cannot tell a renamed or dropped row from
@@ -4852,7 +7167,33 @@ fi
 #   sentinel), g1-2e (run:-inline secrets interpolation), g1-2f (job-level env:), g1-2g
 #   (caller-job secrets: block), g1-2h (secrets: inherit), g1-2i (lowercase spelling),
 #   g1-2j (DOPPLER_TOKEN_INNGEST_ARM name); 1 landing each. Measured: 163 ran.
-MUTANT_FLOOR=163
+# 163 -> 164 (#9927 review): g1-2k (DOPPLER_TOKEN_INNGEST_FLIP_READ name in REPO_SCOPED_PRIV); 1 landing.
+# 164 -> 170 (#9294): the second G7 project (soleur-deploy-channel) and the G7i narrow arm — g7c-dc,
+#   g7d-dc, g7e-dc (1 landing each), g7i-allowlist-drop, g7i-empty-token-neutered, g7i-prd-terraform-read
+#   (1 landing each). Measured: 170 ran.
+# 170 -> 174 (#9294 review round 1): g7i-argv-second-read (1 landing), g7i-arm-truncated-by-heredoc-fi
+#   (3-line landing), g7c2-gha-secret-in-narrow-file (fixture-written), g1d-bis-custom-policies-dropped
+#   (4-line landing). Measured: 174 ran.
+# 174 -> 177 (#9294 fix round, structural-enum seat): g7i-argv-verbless-read (1 landing — a verb-less
+#   `doppler secrets -p soleur -c stg` in the arm evaded the verb-anchored site regex),
+#   g7c2-gha-env-secret-sibling-file (fixture-written: a deploy-channel TF-seed in a sibling .tf
+#   declaring no narrow project), g7c2-gha-org-secret-in-narrow-file (fixture-written: the
+#   `organization_` spelling the first G7_GHA draft never named). Measured: 177 ran.
+# 177 -> 179 (#9294 fix round 2): g7c2-codespaces-secret-in-narrow-file (fixture-written: the
+#   `github_codespaces_*` family's plaintext_value is the same state/seed bypass the
+#   actions/dependabot-only set missed) and g7c2-tfjson-env-secret-seed (fixture-written: the
+#   `.tf.json` seed spelling no resource-block limb parses). 1 landing each. Measured: 179 ran.
+# 179 -> 180 (#9294 fix round 3 verification): g7c2-prefixed-label-seed — the `\b` anchor on
+#   G7_DC_SEED missed `prd_deploy_channel` (underscore is a word character); the
+#   `(?<![A-Za-z0-9])` lookbehind matches it. 1 landing. Measured: 180 ran.
+# 180 -> 181: g7c2-redeploy-exclusion (must-pass fixture: an alphanumeric-prefixed
+#   `redeploy-channel` mention in a secret body must NOT red — pins the exclusion side
+#   of the lookbehind). 1 landing. Measured: 181 ran.
+# 164 -> 165 (#12742 R3): g2-2b (a `timeout 90 doppler run` without --preserve-env); 1 landing.
+# 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
+#   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
+# 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
+MUTANT_FLOOR=269  # 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -4907,7 +7248,57 @@ _ran=$((passes + fails))
 # 402 -> 404 (#9755): g1-2b (1 landing + 1 verdict). Measured: 404 ran.
 # 404 -> 406 (#9755 review): g1-2c (1 landing + 1 verdict). Measured: 406 ran.
 # 406 -> 420 (#9755 review round 2): g1-2d..g1-2j (7 landings + 7 verdicts). Measured: 420 ran.
-FLOOR=420
+# 420 -> 422 (#9927 review): g1-2k (1 landing + 1 verdict). Measured: 422 ran.
+# 422 -> 435 (#9294): live G7i (in the census, not an assertion), 6 landings + 6 verdicts for the
+#   deploy-channel mutants, +1 for the G7h2 string now naming five row ids. Measured: 435 ran.
+# 435 -> 445 (#9294 review round 1): live G7c2 and G1d-bis (2 census rows = 2 assertions), four new
+#   mutants (4 landings + 4 verdicts). The g7-must-pass fixture gains an inngest-cutover store line
+#   inside its one verdict (0). Measured: 445 ran.
+# 445 -> 451 (#9294 fix round): three new mutants (3 landings + 3 verdicts). G7c2 widened in place
+#   (organization + dependabot spellings, plus a second limb over every scanned .tf naming the
+#   deploy-channel surface) and G7i's argv-totality now counts every `doppler` site, verb-less
+#   included — same row ids, no new rows, so CENSUS_ROWS and G7_ROW_IDS are unchanged.
+#   Measured: 451 ran.
+# 451 -> 455 (#9294 fix round 2): two new mutants (2 landings + 2 verdicts). G7_GHA widened in
+#   place to the codespaces family (repo, organization and user scopes) and the `.tf.json`
+#   refusal loop gained a co-mention arm feeding G7c2 — same row ids, no new rows, so
+#   CENSUS_ROWS and G7_ROW_IDS are unchanged. Measured: 455 ran.
+# 455 -> 457 (#9294 fix round 3 verification): G7_DC_SEED's `\b` anchor missed the idiomatic
+#   prefixed label `prd_deploy_channel` (`_` is a word character); switched to a
+#   `(?<![A-Za-z0-9])` lookbehind and added g7c2-prefixed-label-seed (1 landing + 1 verdict).
+#   Measured: 457 ran.
+# 457 -> 459: g7c2-redeploy-exclusion must-pass twin (1 landing + 1 verdict) — pins the
+#   alphanumeric-prefix exclusion so the lookbehind can't regress to a bare substring
+#   match without reding the suite. Measured: 459 ran.
+# 459 -> 460 (main merge): main added the G1k check for the env-scoped
+#   DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE (#9927 D2-2 / #12158). Measured: 460 ran.
+# 422 -> 424 (#12742 R3): g2-2b (1 landing + 1 verdict). Measured: 425 ran (the floor sat one below).
+# 425 -> 437 (#12742 round 2): g2-2c..g2-2g (5 landings + 5 verdicts), g2-2h (1 landing + 1 must-stay-green). Measured: 437 ran.
+# 460 + 14 -> 474 (main merge into #12876): this PR's 15 rows above were measured on a base that already ran
+#   G1k (its 425, one over the 424 floor), and main counts G1k in its 459 -> 460 step. Measured: 474 ran.
+# 474 -> 507 (#9294 PR-B review round): G1l (1 live census assertion) + g1l-1..8 mutation rows (8 landings +
+#   8 verdicts; the 3 pre-existing rows count too) + the D-8/third-env-arm rows already in this diff. The floor
+#   had sat at 474 while the suite measured 501+ — exactly the drift the test-design reviewer flagged: the
+#   floor is a minimum-only backstop, so it must be raised in the same diff as the rows it counts.
+#   Measured: 507 ran.
+# 507 -> 509 (#13471): g6s-repository-third-entry mutant (1 landing + 1 verdict).
+# 509 -> 525 (#13199 P3): rows G8a and G8b (2) and 7 mutants (landing + verdict each, 14). Measured: 525 ran.
+# 525 -> 535 (#13199 P3 review): 5 mutants (landing + verdict each, 10). Measured: 535 ran.
+# 535 -> 555 (#13623-A): live G7k (1), G7k mutants 1-6 and the two harness rows (10 landings + 7 verdicts + the mutant-4 placement check + the must-PASS verdict). Measured: 555 ran.
+# 555 -> 563 (#13627 review): G7k mutants 7-10 (landing + verdict each, 8). Measured: 563 ran.
+# 563 -> 565 (#13627 fix round): G7k mutant 11 (landing + verdict).
+# 565 -> 567 (#13719): G7k mutant 12 (landing + verdict).
+# 567 -> 620 (#13626, #13623-B): live G8c/G8d/G8e/G8g (4), 21 landings, 27 verdicts (G8c x4 + their G8d twins x3,
+#   G8f and 7 G8d rows incl. the empty-population drive, G8e x7 incl. the empty-scan drive and the no-opt-in
+#   verdict on the g8a-drop tree, G1b for the Tier-A job, G8g x2, G8b x2) and the g8d-unresolvable-directory
+#   cause check (1). Measured: 620 ran.
+# 620 -> 632 (#13626 review): live G8h (1), 5 landings, 6 verdicts (G8g x2, G8d composite, G8h m1/m2/empty-gh).
+#   Measured: 632 ran.
+# 632 -> 663 (#13626 review round 2): 10 landings, 11 verdicts (9 RED: G8d composite input/action_path/nesting
+#   depth 2/past the nesting bound, G8g composite reader and env-expression read, G8h m6/m6w/m8; 2 must-stay-GREEN:
+#   G8d and G8g on m5c) and 10 cause checks (g8_cause, incl. the pre-existing g8d-composite-runs-terraform).
+#   Measured: 663 ran.
+FLOOR=663
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

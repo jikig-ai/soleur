@@ -11,12 +11,13 @@
  */
 import { execFileSync } from "node:child_process";
 import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-env";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
+  spawns: 0,
   getRuntimeFlag: vi.fn(),
   createShare: vi.fn(),
   currentWorkspace: { value: "00000000-0000-4000-8000-000000000001" },
@@ -28,6 +29,23 @@ const m = vi.hoisted(() => ({
   notifyApprovalRequested: vi.fn(async (_id: string, _ws: string, _exp: string | null) => true),
 }));
 
+// A spawn counter over child_process (delegating to the real one): the gate's HEAD read must execute no process at all.
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const count =
+    <T extends (...a: never[]) => unknown>(fn: T) =>
+    (...a: Parameters<T>) => {
+      m.spawns++;
+      return fn(...a);
+    };
+  return {
+    ...actual,
+    execFile: count(actual.execFile as (...a: never[]) => unknown),
+    execFileSync: count(actual.execFileSync as (...a: never[]) => unknown),
+    spawn: count(actual.spawn as (...a: never[]) => unknown),
+    spawnSync: count(actual.spawnSync as (...a: never[]) => unknown),
+  };
+});
 vi.mock("@/lib/supabase/service", () => ({ createServiceClient: (...a: unknown[]) => m.createServiceClient(...a) }));
 vi.mock("@/lib/supabase/tenant", () => ({ getFreshTenantClient: (...a: unknown[]) => m.getFreshTenantClient(...a) }));
 vi.mock("@/server/approval/notify", () => ({ notifyApprovalRequested: (...a: unknown[]) => (m.notifyApprovalRequested as (...x: unknown[]) => Promise<boolean>)(...a) }));
@@ -51,13 +69,19 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
 import { clearAllWaiters } from "@/server/approval/waiters";
+import { reportSilentFallback } from "@/server/observability";
+import { APPROVAL_OPS } from "@/server/approval/ops";
 import { CONVERSATION_ID, MESSAGE_ID, OTHER_WORKSPACE_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 const HEAD = "d".repeat(40);
+/** The registered `approval-head-read-failed` op, exactly as `reportApprovalOp` hands it to the sink: own message, reason as tag and extra, no Error. */
+const headReadFailed = (reason: string) =>
+  [null, { feature: "approval-queue", op: "approval-head-read-failed", message: APPROVAL_OPS.headReadFailed.message, tags: { reason }, extra: { reason } }] as const;
 const REPO = "example-org/example-repo";
 const HASH = "a".repeat(64);
 
@@ -333,6 +357,83 @@ describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, n
     const d = createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: empty, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
     await expect(d.resolveServerDerived(TOOLS.pushBranch, {})).rejects.toThrow();
   });
+
+  const depsFor = (dir: string) =>
+    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+  const bindingFor = (dir: string) => depsFor(dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" });
+
+  it("ADR-309 9b: a planted .git/commondir naming another repository does not redirect the bound sha (control: git itself is redirected)", async () => {
+    const a = repo(1);
+    const b = repo(2);
+    writeFileSync(join(a.dir, ".git", "commondir"), `${join(b.dir, ".git")}\n`);
+    // Control: the pre-9b read (git run in the workspace with the server's environment) returns the OTHER repository's HEAD.
+    expect(git(a.dir, "rev-parse", "HEAD")).toBe(b.head);
+    const before = m.spawns;
+    expect(await bindingFor(a.dir)).toEqual({ repo: REPO, headSha: a.head });
+    expect(m.spawns).toBe(before);
+  });
+
+  it("ADR-309 9b: an inherited server GIT_DIR naming another repository does not redirect the bound sha", async () => {
+    const a = repo(1);
+    const b = repo(2);
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(b.dir, ".git");
+    try {
+      expect(await bindingFor(a.dir)).toEqual({ repo: REPO, headSha: a.head });
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
+  });
+
+  it("ADR-309 9b: the read spawns no process", async () => {
+    const a = repo(1);
+    const before = m.spawns;
+    await bindingFor(a.dir);
+    expect(m.spawns).toBe(before);
+  });
+
+  it("ADR-309 9b: a worktree-style .git FILE and a symlinked .git are not approvable, and each refusal is reported with a closed reason", async () => {
+    const file = repo(1);
+    const moved = join(mkdtempSync(join(tmpdir(), "gate-deps-moved-")), "git");
+    roots.push(moved);
+    renameSync(join(file.dir, ".git"), moved);
+    writeFileSync(join(file.dir, ".git"), `gitdir: ${moved}\n`);
+    await expect(bindingFor(file.dir)).rejects.toThrow();
+    expect(reportSilentFallback).toHaveBeenLastCalledWith(...headReadFailed("git_dir_not_plain"));
+
+    const link = repo(1);
+    const copy = join(mkdtempSync(join(tmpdir(), "gate-deps-copy-")), "git");
+    roots.push(copy);
+    renameSync(join(link.dir, ".git"), copy);
+    symlinkSync(copy, join(link.dir, ".git"));
+    await expect(bindingFor(link.dir)).rejects.toThrow();
+    expect(reportSilentFallback).toHaveBeenLastCalledWith(...headReadFailed("git_dir_not_plain"));
+  });
+
+  it("ADR-309 9b: an unborn HEAD is reported as ref_unresolvable and never passes a path or the Error to the reporter", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gate-deps-unborn-"));
+    roots.push(dir);
+    git(dir, "init", "-q", "-b", "main");
+    mkdirSync(join(dir, "x"));
+    vi.mocked(reportSilentFallback).mockClear();
+    await expect(bindingFor(dir)).rejects.toThrow();
+    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    const [err, opts] = vi.mocked(reportSilentFallback).mock.calls[0];
+    expect(err).toBeNull();
+    expect([err, opts]).toEqual(headReadFailed("ref_unresolvable"));
+    expect(JSON.stringify(opts)).not.toContain(dir);
+  });
+
+  it("ADR-309 9b: a 64-hex HEAD is refused by the reader (never displayed), a normal read reports nothing", async () => {
+    const a = repo(1);
+    vi.mocked(reportSilentFallback).mockClear();
+    await bindingFor(a.dir);
+    expect(reportSilentFallback).not.toHaveBeenCalled();
+    writeFileSync(join(a.dir, ".git", "HEAD"), `${"a".repeat(64)}\n`);
+    await expect(bindingFor(a.dir)).rejects.toThrow();
+    expect(reportSilentFallback).toHaveBeenLastCalledWith(...headReadFailed("not_hex40"));
+  });
 });
 
 describe("createApprovalGateDeps: viewerRole", () => {
@@ -343,12 +444,19 @@ describe("createApprovalGateDeps: viewerRole", () => {
     expect(tenant.rpcCalls).toEqual([{ fn: "is_workspace_owner", args: { p_workspace_id: WORKSPACE_ID, p_user_id: USER_ID } }]);
   });
 
-  it("is 'member' for false, null and any non-true answer", async () => {
+  it("is 'member' for false, null and any non-true answer: a clean `false` is a member, every other non-true answer (null, undefined, 'true', 1, an object) is a failed read", async () => {
     const { deps, tenant } = makeDeps();
-    for (const data of [false, null, undefined, "true", 1, { owner: true }]) {
+    tenant.rpcAnswer = { data: false, error: null };
+    expect(await deps.viewerRole()).toBe("member");
+    for (const data of [null, undefined, "true", 1, { owner: true }]) {
       tenant.rpcAnswer = { data, error: null };
-      expect(await deps.viewerRole(), String(data)).toBe("member");
+      await expect(deps.viewerRole(), String(data)).rejects.toThrow("viewer role read failed");
     }
+  });
+
+  it("a null tenant (a denied principal) is a failed read, never a silent member", async () => {
+    const { deps } = makeDeps({ tenantClient: async () => null as never });
+    await expect(deps.viewerRole()).rejects.toThrow("viewer role read failed");
   });
 
   it("a read error is thrown (the gate reports it and shows the read-only card); it is never an owner", async () => {

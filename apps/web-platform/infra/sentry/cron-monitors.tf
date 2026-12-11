@@ -192,6 +192,26 @@ resource "sentry_cron_monitor" "cron_kb_template_health" {
   timezone                = "UTC"
 }
 
+# #13620 (ADR-341, Guard 2): Inngest-fired via
+# `apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts`.
+# Liveness of the keyward deploy watcher: its findings page through
+# sentry_alert.keyward_refusal_or_watch, but a watcher that stops running raises
+# nothing there, and silence would read as "deploy matches main". The handler
+# checks in `error` on any blind read and `ok` otherwise. Slug matches
+# SENTRY_MONITOR_SLUG in the handler; crontab matches its trigger
+# ("23 * * * *"); margin and runtime mirror cron_kb_template_health above.
+resource "sentry_cron_monitor" "cron_keyward_deploy_watch" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "cron-keyward-deploy-watch"
+  schedule                = { crontab = "23 * * * *" }
+  checkin_margin_minutes  = 30
+  max_runtime_minutes     = 10
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+
 # scheduled-realtime-probe is GHA-fired (.github/workflows/scheduled-realtime-probe.yml,
 # on.schedule "0 7 * * *"), so it is subject to GitHub Actions scheduler
 # reliability gaps. On 2026-05-26 GitHub dropped the scheduled run ENTIRELY
@@ -220,8 +240,8 @@ resource "sentry_cron_monitor" "scheduled_realtime_probe" {
 # the server's /v1/functions registry to classify + self-restore dropped (H9a) /
 # de-planned (H9b) cron triggers, but that introspection API is loopback-gated
 # and unreachable from the app container (health=200, /v1/functions=404), and the
-# self-heal is redundant with --poll-interval 60 (#4652) + the per-function cron
-# monitors. The function now just posts ok=true every 4h: its own check-in proves
+# self-heal was retired (#4682): the server's cron health check re-syncs a lost schedule, and
+# the per-function cron monitors page. The function now just posts ok=true every 4h: its own check-in proves
 # the inngest cron scheduler is alive enough to fire it. So THIS monitor pages
 # only on a MISSED check-in (scheduler dead / function dropped), never on ok=false.
 # 4-hourly (0 */4 * * *) — 120-min margin per the Inngest ≤2-min jitter.
@@ -451,6 +471,49 @@ resource "sentry_cron_monitor" "scheduled_inngest_probe_heartbeat" {
   project                 = data.sentry_project.web_platform.slug
   name                    = "scheduled-inngest-probe-heartbeat"
   schedule                = { crontab = "*/15 * * * *" }
+  checkin_margin_minutes  = 60
+  max_runtime_minutes     = 6
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+
+# #11631: GHA-fired via .github/workflows/scheduled-deadman-heartbeat-feeder.yml (on.schedule '0 * * * *' is the
+# FALLBACK; the PRIMARY trigger is the web server's watchdog dispatch clock, ADR-248, one workflow_dispatch per
+# hourly UTC slot — see WATCHDOG_DISPATCH_TABLE). The workflow is the repo-side feeder for the archive-fed
+# dead-man heartbeats betteruptime_heartbeat.luks_monitor_host_timer, betteruptime_heartbeat.claude_cost_capture
+# and betteruptime_heartbeat.inngest_luks_key_probe_deadman (#12230 c1), the first two of which
+# replaced two native logs alerts (the luks one waited for a once-a-day row and read `Current value: 0`
+# through 33 healthy nights, #11048; the cost one fires a few times a day, n=4 in 24 h): it beats a heartbeat
+# only while a qualifying row exists in the Logs hot-plus-archive window of the retired alert. A MISSED check-in
+# here means the feeder went dark (clock + fallback both dead, workflow disabled), and the heartbeats then time
+# out and page; a `status=error` check-in means a target's beat was WITHHELD or the feeder could not decide
+# (no qualifying row, query fault, delivery fault, or a feeder bug): on its own it does not separate a dark
+# host from a broken feeder. The run log marker lines `deadman-feeder: target=<t> verdict=<v>` do: read the
+# verdict to tell the host (`no_qualifying_row`) from the feeder (`query_failed`, `beat_failed`, `no_marker`,
+# `trap_remapped`, `unreachable`).
+# GHA-fired by the web watchdog clock, NOT Inngest: each heartbeat is the sole paging surface for a check on the
+# Inngest execution host, so an Inngest-fired feeder would blame the timer or the cost path for a scheduler fault
+# (ADR-248 amendment, eligibility clause 2).
+#
+# checkin_margin_minutes = 60 is the parity ceiling (MAX_MARGIN_MINUTES in sentry-monitor-iac-parity.test.ts), so
+# there is NO headroom left to widen later: 12 min clock worst case + 40.6 min measured runner-queue max (2438 s
+# over 40 runs of the zot watchdog, 2026-09-24 — the parity test's QUEUE_ALLOWANCE_MINUTES of 30 is the asserted
+# floor, this uses the observed max) + 6 min runtime (max_runtime_minutes = 6; the job's `timeout-minutes: 6`)
+# = 58.6 min <= 60. Under the `schedule:` fallback alone (one run every 2-7 h, measured) this monitor reports
+# missed and the heartbeats page: that is the intended "clock dark" signal. A dead trigger opens a Sentry issue
+# within interval + margin = 60 + 60 = 120 min. Re-measure the queue tail once this workflow has history, before
+# changing the margin:
+#   for id in $(gh run list --workflow scheduled-deadman-heartbeat-feeder.yml --limit 40 --json databaseId --jq '.[].databaseId'); do
+#     gh api repos/jikig-ai/soleur/actions/runs/$id/jobs --jq '[.jobs[] | select(.started_at != null) | ((.started_at|fromdate) - (.created_at|fromdate))] | max'; done | sort -n
+# Slug MUST match `monitor-slug` in the workflow's sentry-heartbeat step (scheduled-deadman-heartbeat-feeder).
+# Routing: declared UNROUTED under the two-PR rule — cron-monitor-alerts.tf `local.cron_monitor_alert_unrouted`;
+# a follow-up PR moves it into monitor_ids after three measured check-ins (tracked on #11672).
+resource "sentry_cron_monitor" "scheduled_deadman_heartbeat_feeder" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "scheduled-deadman-heartbeat-feeder"
+  schedule                = { crontab = "0 * * * *" }
   checkin_margin_minutes  = 60
   max_runtime_minutes     = 6
   failure_issue_threshold = 1
@@ -850,13 +913,61 @@ resource "sentry_cron_monitor" "scheduled_supabase_watchdog" {
 # heartbeat means the sweep_approvals() RPC failed (the next tick retries). The cron runs with the
 # `approval-queue` flag OFF as well, so the monitor is live from the first deploy. Pure database RPC plus
 # generic push, no claude-eval spawn: the 30-min margin and 10-min runtime of the Inngest small-cron
-# cohort. Slug MUST match SENTRY_MONITOR_SLUG in the handler. Routing to cron_monitor_failure follows the
-# two-PR rule (cron_monitor_alert_unrouted in cron-monitor-alerts.tf).
+# cohort. Slug MUST match SENTRY_MONITOR_SLUG in the handler. Routed into cron_monitor_failure
+# (cron-monitor-alerts.tf, #12293): this monitor is the only cover for a dropped or dead sweep function
+# (scheduled_inngest_cron_watchdog covers only whole-scheduler death), because the gate_unanswered alert is
+# emitted by the sweep itself.
 resource "sentry_cron_monitor" "scheduled_approval_expiry" {
   organization            = var.sentry_org
   project                 = data.sentry_project.web_platform.slug
   name                    = "scheduled-approval-expiry"
   schedule                = { crontab = "*/5 * * * *" }
+  checkin_margin_minutes  = 30
+  max_runtime_minutes     = 10
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+
+# 2026-10-23 (#8211 PR-B2): Inngest-fired via
+# `apps/web-platform/server/inngest/functions/cron-git-data-erasure-redrive.ts`.
+# Re-drives the durable git-data pending-erasure ledger (migration 182) every 15 minutes. A MISSED
+# check-in means the re-drive stopped (scheduler dead / function dropped) while owed Art. 17
+# erasures sit in the ledger. There is NO independent cover for that mode: the age gauge and the
+# 20/28-day escalation events are emitted BY the cron, so a dead cron emits none of them; this
+# monitor's missed-check-in issue is the only signal, and it is routed into cron_monitor_failure
+# (cron-monitor-alerts.tf, #10914). The handler heartbeats ok:true when the run completed its
+# bookkeeping (a host refusal is the ledger's normal state, not a cron failure) and ?status=error
+# when any stage failed (seed, claim, owner check, resolve, record or the age read). No in_progress
+# check-in is sent, so max_runtime_minutes is inert. 15-min crontab matches the handler; the 30-min
+# margin and 10-min runtime mirror the Inngest small-cron cohort (scheduled-approval-expiry). Slug
+# MUST match SENTRY_MONITOR_SLUG in the handler.
+resource "sentry_cron_monitor" "scheduled_git_data_erasure_redrive" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "scheduled-git-data-erasure-redrive"
+  schedule                = { crontab = "*/15 * * * *" }
+  checkin_margin_minutes  = 30
+  max_runtime_minutes     = 10
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+
+# 2026-11-05 (#8839): Inngest-fired via
+# `apps/web-platform/server/inngest/functions/cron-agent-spawn-stale-settle.ts`.
+# The stale-Working backstop itself is a monitored cron — if the scheduler stops
+# firing it, a lost run sits on "Working" undetected exactly when the sweep is
+# needed. Posts ok=false only when the select step failed. No in_progress
+# check-in, so max_runtime_minutes is inert. 15-min crontab matches the handler;
+# the 30-min margin and 10-min runtime mirror the Inngest small-cron cohort
+# (scheduled-approval-expiry, scheduled-git-data-erasure-redrive). Slug MUST
+# match SENTRY_MONITOR_SLUG in the handler.
+resource "sentry_cron_monitor" "scheduled_agent_spawn_stale_settle" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "scheduled-agent-spawn-stale-settle"
+  schedule                = { crontab = "*/15 * * * *" }
   checkin_margin_minutes  = 30
   max_runtime_minutes     = 10
   failure_issue_threshold = 1

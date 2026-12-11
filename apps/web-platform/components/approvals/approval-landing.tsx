@@ -41,26 +41,46 @@ export function ApprovalLanding({
   view,
   initial,
   requestCount,
+  requester,
+  actionSha256,
 }: {
   approvalId: string;
   view: ApprovalCardView | null;
   initial: ApprovalLandingRow;
   requestCount: number;
+  /**
+   * Who raised the request (#9601), computed by the server component (this client component never imports the labeler,
+   * which would drag the service-role client into the browser bundle). Absent when none applies or the lookup failed.
+   */
+  requester?: string;
+  /**
+   * A credential vend row's bound `action_sha256` (#11637 PR-3a), passed by the server component for vend rows only. The card
+   * echoes it on Approve; a tool-call row never has one, so its decide body is exactly `{ decision }`.
+   */
+  actionSha256?: string;
 }) {
   const [row, setRow] = useState(initial);
   const [outcome, setOutcome] = useState<ApprovalDecideOutcomeWire | undefined>(undefined);
 
   const onDecide = useCallback(
-    async (decision: ApprovalDecisionWire): Promise<boolean> => {
+    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<boolean> => {
       let res: Response;
       try {
         res = await fetch(`/api/approvals/${approvalId}/decide`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ decision }),
+          body: JSON.stringify(shownActionSha256 !== undefined ? { decision, shownActionSha256 } : { decision }),
         });
       } catch {
         return false;
+      }
+      // 409 = the vend approve was refused because this page did not show the current request (AP409). Nothing was
+      // recorded and the row is unchanged: the card shows the out-of-date alert and offers a reload.
+      if (res.status === 409) {
+        const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
+        if (body?.outcome !== "stale") return false;
+        setOutcome("stale");
+        return true;
       }
       if (!res.ok) return false;
       const parsed = parseDecideResponse(await res.json().catch(() => null));
@@ -93,6 +113,7 @@ export function ApprovalLanding({
       expiresAt={row.expiresAt}
       requestCount={requestCount}
       viewerRole="owner"
+      requester={requester}
       // The landing page has no live socket and cannot see the agent's wait: it never claims the agent is waiting or
       // continuing. An approved request is "ask your agent again" until the row says it was used (`consumed`).
       agentWaiting={false}
@@ -101,6 +122,7 @@ export function ApprovalLanding({
       expiredAfterApproval={row.status === "expired" && row.decidedAt !== null}
       revoked={row.revoked}
       decidedLabel={decidedLabel}
+      actionSha256={actionSha256}
       onDecide={onDecide}
     />
   );

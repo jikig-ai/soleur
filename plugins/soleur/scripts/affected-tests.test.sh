@@ -596,11 +596,17 @@ Usage: bash scripts/test-all.sh [--affected] [--full]
   --print-selection   print the suites this diff selects; runs nothing
 USAGE
 }
+fake_sidecar() { # F4: record the hand-over, and write FAKE_RUNNER_SIDECAR (@NOW / @LATE epochs) into it
+  [[ -n "${SOLEUR_PJ_PROVISIONAL_FILE:-}" ]] && printf '%s\n' "$SOLEUR_PJ_PROVISIONAL_FILE" >> "${FAKE_DIR:?}/sidecar-path.log"
+  [[ -n "${FAKE_RUNNER_SIDECAR:-}" && -n "${SOLEUR_PJ_PROVISIONAL_FILE:-}" ]] || return 0
+  local now late; now="$(date +%s)"; late=$((now + 100000))
+  printf '%b' "$FAKE_RUNNER_SIDECAR" | sed "s/@NOW/$now/g; s/@LATE/$late/g" >> "$SOLEUR_PJ_PROVISIONAL_FILE"
+}
 for a in "$@"; do
   case "$a" in
     --print-selection) printf 'AFFECTED_SELECTED\tsuite\taffected\n'; exit 0 ;;
-    --affected) exit "${FAKE_RUNNER_AFFECTED_RC:-${FAKE_RUNNER_RC:-0}}" ;;
-    --full) exit "${FAKE_RUNNER_FULL_RC:-${FAKE_RUNNER_RC:-0}}" ;;
+    --affected) fake_sidecar; exit "${FAKE_RUNNER_AFFECTED_RC:-${FAKE_RUNNER_RC:-0}}" ;;
+    --full) fake_sidecar; exit "${FAKE_RUNNER_FULL_RC:-${FAKE_RUNNER_RC:-0}}" ;;
     --capacity) printf 'measured_runs=0\n'; exit 0 ;;
     --help|-h) usage; exit 0 ;;
     *) echo "runner stub: unexpected argv: $a" >&2; exit 64 ;;
@@ -689,6 +695,8 @@ reset_fakes() {
   export FAKE_PYTEST_COLLECTED="" FAKE_PYTEST_DESELECTED=""
   export FAKE_TURBO_RC=0 FAKE_TURBO_EXPECT=""
   export FAKE_RUNNER_RC=0 FAKE_RUNNER_AFFECTED_RC="" FAKE_RUNNER_FULL_RC=""
+  export FAKE_RUNNER_SIDECAR=""
+  : > "$TESTROOT/sidecar-path.log"
   export FAKE_PM_TEST_RC=0
   export FAKE_GIT_FAIL_OTHERS=0 FAKE_GIT_FAIL_VERB=""
   export FAKE_CT_RC=0 FAKE_CT_SLEEP="" FAKE_CT_NOLEDGER=0
@@ -698,9 +706,9 @@ RSEQ=0; RC=0; OUT=""
 _run_gate() { # <PATH> <repo> <kind:gate|explain|selfcheck> [gate args…]
   local p="$1" repo="$2" kind="$3"; shift 3
   RSEQ=$((RSEQ + 1))
-  ( cd "$repo" && env -u CLAUDE_PLUGIN_ROOT \
+  ( cd "$repo" && env -u CLAUDE_PLUGIN_ROOT ${RUN_UNSET_CI:+-u CI} \
       PATH="$p" \
-      FAKE_LOG="$CALLS" FAKE_DIR="$TESTROOT" \
+      FAKE_LOG="$CALLS" FAKE_DIR="$TESTROOT" ${RUN_TMPDIR:+TMPDIR="$RUN_TMPDIR"} \
       REAL_NODE="$REAL_NODE" REAL_PY="$REAL_PY" REAL_GIT="$REAL_GIT" \
       bash "$SUT" "$@" ) > "$TESTROOT/outs/$RSEQ.out" 2>&1
   RC=$?
@@ -1156,6 +1164,40 @@ want_rc 0 "D2: mixed diff exits 0 via real selection"
 want_no_out "D2: mixed diff is never inert" 'NO_TESTS_AFFECTED'
 want_call "D2: the code file was selected" 'related.*util\.ts'
 
+# D2r [rename-away]: `git mv src/a.ts docs/a.md` under default rename detection lists
+# only the destination (inert docs) and exits NO_TESTS_AFFECTED although a code file
+# left the tree; --no-renames lists the OLD path too, so the diff is no longer inert.
+R_RENC="$(mk_repo rename-away-committed)"; seed_js "$R_RENC"; seal_base "$R_RENC"
+mkdir -p "$R_RENC/docs"
+assert_fixture_dir "$R_RENC"; git -C "$R_RENC" mv src/a.ts docs/a.md
+git -C "$R_RENC" commit -q -m "move code under docs"
+reset_fakes; run_gate "$R_RENC" gate
+want_no_out "D2r: a committed code->docs rename is never inert" 'NO_TESTS_AFFECTED'
+R_RENS="$(mk_repo rename-away-staged)"; seed_js "$R_RENS"; seal_base "$R_RENS"
+mkdir -p "$R_RENS/docs"
+assert_fixture_dir "$R_RENS"; git -C "$R_RENS" mv src/a.ts docs/a.md
+reset_fakes; run_gate "$R_RENS" gate
+want_no_out "D2r: a staged code->docs rename is never inert" 'NO_TESTS_AFFECTED'
+
+# D2g [hidden gitlink]: under a .gitmodules `ignore = all` a plain diff omits a gitlink
+# change, so README.md + a bumped submodule pointer read as docs-only and exit
+# NO_TESTS_AFFECTED. --ignore-submodules=none lists the gitlink, so the diff is not inert.
+R_GL="$(mk_repo gitlink-hidden)"; seed_js "$R_GL"; seal_base "$R_GL"
+assert_fixture_dir "$R_GL"
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n\tignore = all\n' > "$R_GL/.gitmodules"
+printf 'readme\n' > "$R_GL/README.md"
+git -C "$R_GL" add .gitmodules README.md
+git -C "$R_GL" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub
+git -C "$R_GL" commit -q -m "gitlink base"
+git -C "$R_GL" update-ref refs/remotes/origin/main HEAD
+mkdir -p "$R_GL/sub"
+printf 'readme two\n' > "$R_GL/README.md"
+git -C "$R_GL" add README.md
+git -C "$R_GL" update-index --cacheinfo 160000,2222222222222222222222222222222222222222,sub
+git -C "$R_GL" commit -q -m "bump sub and readme"
+reset_fakes; run_gate "$R_GL" gate
+want_no_out "D2g: README.md plus a hidden gitlink bump is never inert" 'NO_TESTS_AFFECTED'
+
 # D3 [G1-1]: the native selector returns nothing for a code diff → full fallback,
 # never a zero-test green. rc 0 is acceptable ONLY with mode=full and a named
 # reason; rc 4 is an acceptable loud refusal.
@@ -1283,7 +1325,14 @@ GITFAILBIN="$TESTROOT/bin-gitfail"; mkdir -p "$GITFAILBIN"
 ln -sf "$BIN"/* "$GITFAILBIN/"
 cat > "$GITFAILBIN/git" <<'SHIM'
 #!/usr/bin/env bash
-if [[ -n "${FAKE_GIT_FAIL_VERB:-}" ]]; then
+# The gate's entry read `git ls-files -u` (the unmerged-index refusal) is spared: a
+# FAKE_GIT_FAIL_VERB=ls-files row targets the content-trigger scan leg, and failing
+# the entry read would refuse (unmerged-index-unreadable) before that leg runs.
+_spare=0
+if [[ "${FAKE_GIT_FAIL_VERB:-}" == ls-files ]]; then
+  for _a in "$@"; do [[ "$_a" == "-u" ]] && _spare=1; done
+fi
+if [[ -n "${FAKE_GIT_FAIL_VERB:-}" ]] && (( ! _spare )); then
   for _a in "$@"; do
     if [[ "$_a" == "$FAKE_GIT_FAIL_VERB" ]]; then
       echo "stub git: simulated $FAKE_GIT_FAIL_VERB failure" >&2
@@ -1717,6 +1766,108 @@ want_out "E3: marker says toolchain-missing" 'AFFECTED_GATE_SELF_CHECK toolchain
 reset_fakes; run_gate "$R_CONTROL" gate --help
 want_rc 0 "E4: --help exits 0"
 want_field "E4: mode is help" mode 'help'
+
+# ====================== unmerged index refuses (J-a Guard 4) ===================
+# An index holding unmerged entries (stages 1/2/3) is a half-finished merge: a
+# green run on it tests a tree nobody will commit. The gate refuses rc 4
+# reason=unmerged-index after argument parsing, reads the list with
+# `git ls-files -u` (every conflict shape: UU, AA, UD/DU), refuses
+# reason=unmerged-index-unreadable when that read fails, and runs normally once
+# the merge is staged (MERGE_HEAD alone is not a refusal).
+#
+# mk_conflict_repo <name> <content|addadd|moddel> — feature merges `other` and the
+# merge is left unresolved. content: both sides edit src/a.ts; addadd: both add
+# src/added.ts; moddel: feature edits src/a.ts, other deletes it.
+mk_conflict_repo() {
+  local name="$1" kind="$2" r
+  r="$(mk_repo "$name")"; seed_js "$r"; seal_base "$r"
+  assert_fixture_dir "$r"
+  git -C "$r" checkout -q -b other main
+  case "$kind" in
+    content) commit_chg "$r" src/a.ts 'export const a = 2;' ;;
+    addadd)  commit_chg "$r" src/added.ts 'export const b = 2;' ;;
+    moddel)  git -C "$r" rm -q src/a.ts; git -C "$r" commit -q -m "delete src/a.ts" ;;
+  esac
+  git -C "$r" checkout -q feature
+  case "$kind" in
+    content|moddel) commit_chg "$r" src/a.ts 'export const a = 3;' ;;
+    addadd)         commit_chg "$r" src/added.ts 'export const b = 3;' ;;
+  esac
+  git -C "$r" merge -q --no-edit other >/dev/null 2>&1
+  printf '%s' "$r"
+}
+unmerged_count() { git -C "$1" ls-files -u | wc -l | tr -d ' '; }
+
+R_UM="$(mk_conflict_repo unmerged-content content)"
+_n="$(unmerged_count "$R_UM")"
+if [[ "$_n" == "3" ]]; then pass "U0 (unmerged): harness — the content conflict holds stages 1/2/3 (ls-files -u = 3)"
+else fail "U0 (unmerged): harness — the content conflict fixture has $_n unmerged entries, want 3"; fi
+reset_fakes; run_gate "$R_UM" gate
+want_rc 4 "U1 (unmerged): an unmerged index refuses rc 4"
+want_out "U1 (unmerged): the refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
+# shellcheck disable=SC2016 # the backticks are literal remedy text, not an expansion
+want_out "U1 (unmerged): the remedy names git ls-files -u" '^  remedy: .*`git ls-files -u` must print nothing'
+want_no_call "U1 (unmerged): no runner ran on the conflicted tree" 'vitest'
+
+# U5: the check sits after argument parsing — --help still prints usage.
+reset_fakes; run_gate "$R_UM" gate --help
+want_rc 0 "U5 (unmerged): --help on a conflicted repo exits 0"
+want_out "U5 (unmerged): --help on a conflicted repo prints usage" '^ +--self-check +validate config'
+want_field "U5 (unmerged): --help on a conflicted repo is mode=help" mode 'help'
+
+# U4 control: the same merge, staged — MERGE_HEAD present, nothing unmerged.
+assert_fixture_dir "$R_UM"
+git -C "$R_UM" add -A
+if git -C "$R_UM" rev-parse -q --verify MERGE_HEAD >/dev/null && [[ "$(unmerged_count "$R_UM")" == "0" ]]; then
+  pass "U4 (unmerged): harness — the staged merge keeps MERGE_HEAD and has no unmerged entry"
+else fail "U4 (unmerged): harness — the staged-merge fixture lost MERGE_HEAD or still has unmerged entries"; fi
+reset_fakes; run_gate "$R_UM" gate
+want_rc 0 "U4 (unmerged): a staged merge runs normally"
+want_no_out "U4 (unmerged): a staged merge is not refused as unmerged" 'reason=unmerged-index'
+want_call "U4 (unmerged): the runner ran on the staged merge" 'vitest	(run|related)'
+
+# U2: add/add (AA) — stages 2 and 3 only.
+R_UM_AA="$(mk_conflict_repo unmerged-addadd addadd)"
+_n="$(unmerged_count "$R_UM_AA")"
+if [[ "$_n" == "2" ]]; then pass "U2 (unmerged): harness — the add/add conflict holds stages 2/3"
+else fail "U2 (unmerged): harness — the add/add fixture has $_n unmerged entries, want 2"; fi
+reset_fakes; run_gate "$R_UM_AA" gate
+want_rc 4 "U2 (unmerged): an add/add conflict refuses rc 4"
+want_out "U2 (unmerged): the add/add refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
+
+# U2b: an UNRESOLVED modify/delete (UD) — stages 1 and 2.
+R_UM_MD="$(mk_conflict_repo unmerged-moddel moddel)"
+_n="$(unmerged_count "$R_UM_MD")"
+if [[ "$_n" == "2" ]]; then pass "U2b (unmerged): harness — the modify/delete conflict holds stages 1/2"
+else fail "U2b (unmerged): harness — the modify/delete fixture has $_n unmerged entries, want 2"; fi
+reset_fakes; run_gate "$R_UM_MD" gate
+want_rc 4 "U2b (unmerged): an unresolved modify/delete refuses rc 4"
+want_out "U2b (unmerged): the modify/delete refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
+
+# U6 must-PASS non-canonical: the deleted side taken with `git rm`.
+assert_fixture_dir "$R_UM_MD"
+git -C "$R_UM_MD" rm -q src/a.ts >/dev/null 2>&1
+_n="$(unmerged_count "$R_UM_MD")"
+if [[ "$_n" == "0" ]]; then pass "U6 (unmerged): harness — git rm resolved the modify/delete"
+else fail "U6 (unmerged): harness — $_n unmerged entries remain after git rm"; fi
+reset_fakes; run_gate "$R_UM_MD" gate
+want_rc 0 "U6 (unmerged): a modify/delete resolved by git rm runs normally"
+want_no_out "U6 (unmerged): a git rm resolution is not refused as unmerged" 'reason=unmerged-index'
+
+# U3: an index git cannot read fails closed (the customer-CI shape: a corrupt
+# checkout). A not-a-repo root never reaches this check — it stops at no-base-ref.
+R_UM_BAD="$(mk_repo unmerged-garbage-index)"; seed_js "$R_UM_BAD"; seal_base "$R_UM_BAD"
+printf 'garbage-not-an-index' > "$R_UM_BAD/.git/index"
+if git -C "$R_UM_BAD" ls-files -u >/dev/null 2>&1; then
+  fail "U3 (unmerged): harness — git still reads the garbage index"
+else pass "U3 (unmerged): harness — git ls-files -u fails on the garbage index"; fi
+reset_fakes; run_gate "$R_UM_BAD" gate
+want_rc 4 "U3 (unmerged): an unreadable index refuses rc 4"
+want_out "U3 (unmerged): the refusal names reason=unmerged-index-unreadable" '^AFFECTED_GATE_REFUSED reason=unmerged-index-unreadable$'
+# shellcheck disable=SC2016 # the backticks are literal remedy text, not an expansion
+want_out "U3 (unmerged): the unreadable remedy names git ls-files -u" '^  remedy: .*`git ls-files -u` must print nothing'
+want_no_call "U3 (unmerged): no runner ran on the unreadable index" 'vitest'
+unset _n
 
 # ============================ portability (source scan) ========================
 # The contract bans specific spellings in the gate source; scanned over the SUT and
@@ -2334,6 +2485,155 @@ reset_fakes; run_gate "$R_H3" gate
 want_marker "H3: unarmed marker is unchanged" "$CT_RUN"
 unset R_CTE1 R_A1 R_A4 R_A5 R_P1 R_P2 R_D1 R_I1 R_I2 R_U1 R_U2 R_U3 R_U4 R_X1 R_X1U R_X2 R_B1 R_R1 R_V1 R_W1 R_W2 R_W3 R_W4 R_W5 R_W6 R_W7 R_W8 R_W9 R_W10 R_W11 R_W12 R_W13 R_W14 R_W15 R_T12C R_T1 R_T2 R_T3 R_T4 R_T5 R_T6 R_T7 R_T8 R_T9 R_T10A R_T10B R_T10C R_T11 R_T11B R_T12 R_T12B R_T14 R_T15 R_T15B R_H1 R_H2 R_H3
 
+# ============================ F4: a budget kill reports a visible red (#12013) ===
+# The runner appends one `label<TAB>rc<TAB>epoch` record per provisional red to the sidecar the gate
+# hands it (SOLEUR_PJ_PROVISIONAL_FILE). On a budget kill (124/137) a record with a non-zero rc (1..255)
+# stamped BEFORE the deadline means the run was already red: rc 1 reason=failed-before-budget. Anything
+# else stays rc 6. The expected pairs below are literals, independent of the implementation.
+mk_f4_repo() { # <name> [pool] — delegated runner, CI detected, 60 s budget
+  local r; r="$(mk_repo "$1")"; write_runner_capable "$r"; seed_js "$r"; seed_ci "$r"
+  write_config "$r" '{"budget_seconds": 60}'
+  [[ "${2:-}" == pool ]] && printf '# SOLEUR_TEST_JOBS\n' >> "$r/scripts/test-all.sh"
+  seal_base "$r"; commit_chg "$r" src/f4.js "f4"
+  printf '%s' "$r"
+}
+f4_run() { # <repo> <sidecar-text> [runner-rc]
+  reset_fakes; export FAKE_RUNNER_RC="${3:-124}" FAKE_RUNNER_SIDECAR="$2"; run_gate "$1" gate
+}
+R_F4="$(mk_f4_repo f4)"
+f4_run "$R_F4" ''
+want_rc 6 "F4a: control - kill with no sidecar record keeps the deferral"
+want_field "F4a: reason stays budget-deferred" reason 'budget-deferred'
+f4_run "$R_F4" 'suite-a\t1\t@NOW\n'
+want_rc 1 "F4b: control - a real red before the kill is a failure, not a deferral"
+want_field "F4b: reason is failed-before-budget" reason 'failed-before-budget'
+f4_run "$R_F4" 'suite-a\t1\t@NOW\n' 137
+want_rc 1 "F4b2: the same holds for a 137 kill"
+# The runner records only its own `failed` class (rc 128 and 193..255 are reds, a named signal never
+# reaches the file); the gate reader therefore accepts any numeric rc in 1..255.
+f4_run "$R_F4" 'suite-a\t255\t@NOW\n'
+want_rc 1 "F4c: a runner-classed failure above 127 (255) is a red"
+f4_run "$R_F4" 'suite-a\t128\t@NOW\n'
+want_rc 1 "F4c2: rc 128 (a plain failure under ADR-177) is a red"
+f4_run "$R_F4" 'suite-a\t1000\t@NOW\nsuite-b\t18446744073709551617\t@NOW\n'
+want_rc 6 "F4c3: an rc above 255 or too long for an exit status is malformed, never a red"
+f4_run "$R_F4" 'suite-a\t256\t@NOW\n'
+want_rc 6 "F4c4: rc 256 (three digits, above an exit status) is not a red - the numeric bound is load-bearing"
+f4_run "$R_F4" 'suite-a\t1\t18446744073709551617\n'
+want_rc 6 "F4c5: a 20-digit epoch that would wrap in bash arithmetic is malformed - the length bound is load-bearing"
+f4_run "$R_F4" 'suite-a\t0\t@NOW\nsuite-b\t2\t@NOW\n'
+want_rc 1 "F4d: a benign record first and a real red second is a failure"
+f4_run "$R_F4" 'suite-a\t1\t@NOW\nsuite-b\t0\t@NOW\n'
+want_rc 1 "F4d2: a real red first and a benign record last is still a failure (not last-record-only)"
+f4_run "$R_F4" 'suite-a\t1\t@LATE\nsuite-b\t1\t@NOW\n'
+want_rc 1 "F4d3: a late record first does not disable a timely red after it"
+f4_run "$R_F4" 'suite-a\t1\t@NOW\nsuite-b\t1\t@LATE\n'
+want_rc 1 "F4d4: a timely red first is not cancelled by a late record after it"
+f4_run "$R_F4" 'suite-a\t1\t@LATE\n'
+want_rc 6 "F4e: a record stamped after the deadline (kill-induced exit) is ignored"
+f4_run "$R_F4" 'garbage line\nsuite-a\tabc\t@NOW\nsuite-b\t1\tnotanumber\nsuite-c\t\t@NOW\n'
+want_rc 6 "F4f: malformed records are unresolved, never a red"
+f4_run "$R_F4" 'suite-a\t08\t@NOW\n'
+want_rc 1 "F4g: a leading-zero rc is parsed as decimal (10#) and counts as a red"
+f4_run "$R_F4" 'suite-a\t0\t@NOW\n'
+want_rc 6 "F4g2: rc 0 is not a red"
+f4_run "$R_F4" 'suite-a\t1\t@NOW\n' 0
+want_rc 0 "F4h: a runner that exited 0 is untouched by a sidecar record"
+f4_run "$R_F4" 'suite-a\t1\t@NOW\n' 1
+want_rc 1 "F4h2: a plain runner failure keeps rc 1"
+want_field "F4h2: with the ordinary reason" reason 'failed'
+# the stale-file arm: the gate reads ITS OWN fresh mktemp, never a guessable path.
+# The planted files must sit in the directory the gate's own mktemp uses (its TMPDIR), or the arm could
+# never fail: the gate is run with TMPDIR pointed at a directory holding the guessable names.
+assert_fixture_dir "$TESTROOT"
+_f4tmp="$TESTROOT/f4tmp"; mkdir -p "$_f4tmp"; assert_fixture_dir "$_f4tmp"
+_now="$(date +%s)"
+printf 'suite-a\t1\t%s\n' "$_now" > "$_f4tmp/affected-provisional"
+printf 'suite-a\t1\t%s\n' "$_now" > "$_f4tmp/affected-provisional.stale"
+printf 'suite-a\t1\t%s\n' "$_now" > "$_f4tmp/sidecar"
+printf 'suite-a\t1\t%s\n' "$_now" > "$_f4tmp/provisional"
+RUN_TMPDIR="$_f4tmp" f4_run "$R_F4" ''
+want_rc 6 "F4i: a stale red left at a guessable path in the gate's TMPDIR is never read"
+unset _now _f4tmp
+# hand-over: the gate sets the variable in BOTH branches of the delegated call, to its own path,
+# and removes that file afterwards (the gate owns it).
+f4_run "$R_F4" ''
+_p1="$(head -n 1 "$TESTROOT/sidecar-path.log")"
+if [[ -n "$_p1" ]]; then pass "F4j: the plain branch hands the runner a sidecar path"; else fail "F4j: the plain branch handed no SOLEUR_PJ_PROVISIONAL_FILE"; fi
+if [[ -n "$_p1" && ! -e "$_p1" ]]; then pass "F4j2: the gate removed its sidecar on exit"; else fail "F4j2: sidecar left behind: '$_p1'"; fi
+R_F4P="$(mk_f4_repo f4pool pool)"
+RUN_UNSET_CI=1 f4_run "$R_F4P" 'suite-a\t1\t@NOW\n'
+want_rc 1 "F4k: the pool-width branch hands the path over too (red before kill -> 1)"
+if [[ -n "$(head -n 1 "$TESTROOT/sidecar-path.log")" ]]; then pass "F4k2: pool branch recorded a sidecar path"; else fail "F4k2: pool branch handed no sidecar path"; fi
+unset _p1
+# a caller's exported value never reaches an arm other than the delegated runner call (custom command here).
+R_F4E="$(mk_repo f4env)"; seed_js "$R_F4E"; mkdir -p "$R_F4E/scripts"
+cat > "$R_F4E/scripts/envprobe.sh" <<'FIX'
+#!/usr/bin/env bash
+printf '%s' "${SOLEUR_PJ_PROVISIONAL_FILE-unset}" > "${FAKE_DIR:?}/pj-env.txt"
+exit 0
+FIX
+chmod +x "$R_F4E/scripts/envprobe.sh"
+write_config "$R_F4E" '{"test_command": "bash scripts/envprobe.sh"}'
+seal_base "$R_F4E"; commit_chg "$R_F4E" src/util.ts 'export const u = 2;'
+reset_fakes; rm -f "$TESTROOT/pj-env.txt"
+export SOLEUR_PJ_PROVISIONAL_FILE=/caller/leaked-sidecar; run_gate "$R_F4E" gate; unset SOLEUR_PJ_PROVISIONAL_FILE
+if [[ "$(cat "$TESTROOT/pj-env.txt" 2>/dev/null)" == "unset" ]]; then pass "F4m: a caller's SOLEUR_PJ_PROVISIONAL_FILE is not inherited by the custom command"; else fail "F4m: custom command saw '$(cat "$TESTROOT/pj-env.txt" 2>/dev/null || echo '<no reading>')'"; fi
+unset R_F4 R_F4P R_F4E
+# header contract: the new reason is named where the other reasons are (parity with the code).
+if grep -q 'failed-before-budget' "$SUT"; then pass "F4l: the gate header documents failed-before-budget"; else fail "F4l: header lacks failed-before-budget"; fi
+if grep -q 'failed-before-budget' "$(dirname "$SUT")/lib/affected-tests/common.sh"; then pass "F4l2: the reason catalog lists failed-before-budget"; else fail "F4l2: catalog lacks failed-before-budget"; fi
+# contract text (#13353 retro): a runner signal-killed under host contention with no red is a missing
+# measurement with a per-suite CI receipt path. The contract is a repo document, not part of the gate,
+# so it resolves from REPO_ROOT (AFFECTED_TESTS_SUT can relocate $SUT). Sections are whitespace-
+# normalized and matched with here-strings (never `producer | grep -q` under pipefail).
+_contract="$REPO_ROOT/plugins/soleur/skills/ship/references/affected-gate-contract.md"
+_exit_sec="$(awk '/^## Exit contract/{f=1; print; next} f && /^## /{exit} f' "$_contract" 2>/dev/null | grep -E '^\| 1 \|' | tr '\n' ' ' | tr -s ' ' || true)"
+if grep -qF -- '](#rc-1-runner-signal-under-contention)' <<<"$_exit_sec"; then pass "F4n: the Exit contract rc 1 row links the contended runner-signal path"; else fail "F4n: the Exit contract rc 1 row lacks the #rc-1-runner-signal-under-contention link"; fi
+# The link above resolves only while the heading is exactly this text: a suffixed heading changes the slug.
+if [[ "$(grep -cxF '### rc 1 runner-signal under contention' "$_contract" 2>/dev/null || true)" == "1" ]]; then pass "F4n2: the link target heading exists exactly once, unsuffixed"; else fail "F4n2: the heading '### rc 1 runner-signal under contention' is missing, renamed or duplicated (dead anchor)"; fi
+# Comments are stripped from the whole file BEFORE slicing (a comment opened above the heading cannot hide
+# the section, and a needle inside a comment cannot stand in for the rule). The slice ends at the next
+# level-2 OR level-3 heading, so a later sibling section cannot supply a needle. The section is then split
+# into sentence fragments at `.`/`;`/`:` + space, and each rule fragment must occur as a WHOLE fragment
+# exactly once: a word inserted before or after a clause ("Do not" -> "You need not", "... unless X")
+# changes the fragment and reds it. An unterminated `<!--` strips to end of input. Residuals (stated, not
+# pinned): an ADDED sentence that contradicts a pinned one stays green, including one ending in `.`/`;`/`:`
+# inserted right before a pinned sentence; a heading inside a code fence is not detected. Those are the
+# limits of a text pin (cq-assert-anchor-not-bare-token).
+_rs_sec="$(perl -0pe 's/<!--.*?(?:-->|\z)//gs' "$_contract" 2>/dev/null | awk '/^### rc 1 runner-signal under contention$/{f=1; next} f && /^##+ /{exit} f' | tr '\n' ' ' | tr -s ' ' | perl -pe 's/([.;:]) +/$1\n/g' || true)"
+if [[ -n "${_rs_sec//[[:space:]]/}" ]]; then pass "F4n2: the rc 1 runner-signal under contention section exists"; else fail "F4n2: the rc 1 runner-signal under contention section is missing or empty"; fi
+# shellcheck disable=SC2016  # the fragments quote literal markdown backticks; nothing should expand
+for _needle in \
+  'This path applies only when all three hold:' \
+  'the gate exits rc 1 with `reason=runner-signal`;' \
+  'the runner was signal-killed (137/143) and no red was printed (no `[FAIL]` line, no completed suite with a non-zero `rc=`);' \
+  'and the host was contended, shown by printed evidence (a `[contention] BANNER CAPACITY_CONTENDED` line, or the run or kernel log shows the OOM killer).' \
+  'Do not retry locally on the same box while the contention banner holds.' \
+  'Do not ask the operator to free memory (`hr-technical-fork-is-not-an-operator-question`).' \
+  'A run counts only if its `headSha` equals `git rev-parse HEAD`;' \
+  'a later push needs a new run.' \
+  'A `pull_request` run tests the merge ref, so it counts only while `origin/main` is an ancestor of HEAD (`git fetch --no-tags --quiet origin main && git merge-base --is-ancestor origin/main HEAD`).' \
+  'If no run counts, dispatch one on the branch (`gh workflow run infra-validation.yml --ref <branch>`;' \
+  'a dispatched run tests HEAD itself) and arm a watch on it (`hr-dispatch-async-must-arm-watch`).' \
+  'The run is a receipt only for suites it actually ran.' \
+  'A suite the local shard selected counts only if that run'\''s logs show it ran:' \
+  'Any selected suite the run skipped, cancelled or does not include stays owed.' \
+  'Pay each owed suite with a CI run that includes it, or run it alone once the contention banner clears.' \
+  'Until then the gate is not passed and ship does not mark the PR ready.' \
+  'Compare each red suite, never a whole leg, by suite name to main'\''s latest run in which that suite ran, on a commit at or after `git merge-base origin/main HEAD`.' \
+  'A red suite stops the pipeline, the same as a local red.' \
+  'It is pre-existing only when main'\''s run shows it red with the same `FAIL` lines, read from the full per-suite logs (`gh run download <id> -n infra-suite-logs-<idx>`), never from the job-log excerpt.' \
+  'A pre-existing red still needs a tracking issue, filed and linked in the PR Test plan before going on (`wg-when-tests-fail-and-are-confirmed-pre`).' \
+  '"local infra shard not completed (signal-killed under contention);' \
+  'receipt = <workflow> run <id> on <sha>".' \
+  'If the repo has no such workflow, rc 1 stays stop-and-fix.' \
+  'This path does not change `battery-owed.sh`.' \
+  'An operator `ci-is-the-gate` token still does not waive the infra surface while #6480 is open.'; do
+  if [[ "$(grep -cxF -- "$_needle" <<<"$_rs_sec" || true)" == "1" ]]; then pass "F4n2: the section states, as a whole sentence: $_needle"; else fail "F4n2: the section lacks, or has altered or duplicated, the sentence: $_needle"; fi
+done
+unset _contract _exit_sec _rs_sec _needle
+
 # ============================ cross-run contract ===============================
 # G1-10: every run path emits the marker — a second exit site that fires before the
 # emit leaves a run with no AFFECTED_GATE line, and these loops catch it.
@@ -2371,6 +2671,8 @@ unset _kind _rc _of _xfail _badword
 
 # Floor = the full count less a little slack for the rows that
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-467}"
+# +28 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
+# +26 for U0-U6 (the unmerged-index refusal, J-a Guard 4).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-553}"
 
 

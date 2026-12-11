@@ -562,34 +562,37 @@ describe("Harness — the guard's own dispatch", () => {
  *
  * FLOORS ARE MEASURED, NOT INHERITED. The plan quoted 1.1.12 / 2.0.2 / 3.0.1 /
  * 4.0.1 — the patched set for ONE advisory (GHSA-v6h2-p8h4-qcjw, LOW). The
- * GitHub advisory API returns SEVEN advisories for this package, FOUR of them
- * HIGH. The union of their vulnerable ranges, re-derived 2026-08-20 via
- * `gh api "/advisories?ecosystem=npm&affects=brace-expansion"`, is what is
- * encoded below; the plan's 1.1.12 is vulnerable to three HIGH advisories.
+ * maintainer advisory set now contains eleven advisories for this package,
+ * six of them HIGH. The union below was re-derived 2026-12-02 from the
+ * maintainer repository advisories plus the global GitHub advisory feed;
+ * the plan's 1.1.12 is vulnerable to several later HIGH advisories.
  *
  *   GHSA-v6h2-p8h4-qcjw  LOW       <=1.1.11, <=2.0.1, =3.0.0, =4.0.0
  *   GHSA-f886-m6hf-6m8v  MODERATE  <1.1.13, <2.0.3, <3.0.2, >=4.0.0 <5.0.5
  *   GHSA-jxxr-4gwj-5jf2  MODERATE  >=5.0.0 <5.0.6
  *   GHSA-832h-xg76-4gv6  HIGH      <1.1.7
- *   GHSA-3jxr-9vmj-r5cp  HIGH      <1.1.16, <2.1.2, >=3.0.0 <5.0.7
- *   GHSA-mh99-v99m-4gvg  HIGH      <1.1.17, <2.1.3, <3.0.3, >=4.0.0 <5.0.8
- *   GHSA-rgw5-rvv9-x895  HIGH      <1.1.18, <2.1.4, <3.0.6, >=4.0.0 <5.0.9
+ *   GHSA-3jxr-9vmj-r5cp  MODERATE  <1.1.16, >=2.0.0 <2.1.2, >=3.0.0 <5.0.7
+ *   GHSA-mh99-v99m-4gvg  HIGH      <1.1.17, >=2.0.0 <2.1.3, >=3.0.0 <3.0.3, >=4.0.0 <5.0.7
+ *   GHSA-rgw5-rvv9-x895  HIGH      <1.1.18, >=2.0.0 <2.1.4, >=3.0.0 <3.0.6, >=4.0.0 <5.0.9
+ *   GHSA-6j4f-fj2g-mc7p  HIGH      <1.1.19, >=2.0.0 <2.1.5, >=3.0.0 <3.0.7, >=4.0.0 <5.0.10
+ *   GHSA-qhr7-859c-m2p7  HIGH      <1.1.20, >=2.0.0 <2.1.6, >=3.0.0 <3.0.8, >=4.0.0 <5.0.11
+ *   GHSA-q2hr-2g5m-vwhr  MODERATE  <1.1.21, >=2.0.0 <2.1.7, >=3.0.0 <3.0.9, >=4.0.0 <5.0.12
+ *   GHSA-6jwq-xf8q-xcwh  HIGH      <1.1.22, >=2.0.0 <2.1.8, >=3.0.0 <3.0.10, >=4.0.0 <5.0.13
  *
- * NO 3.x OR 4.x RELEASE CLEARS ALL SEVEN. This is deliberately not the same
- * claim as "no patched 3.x exists": GHSA-rgw5 names 3.0.6 as its own
- * first_patched and npm ships it under dist-tag `maintenance-v3`. But
- * GHSA-3jxr's range is `>=3.0.0 <5.0.7`, which swallows every 3.x and every
- * 4.x including 3.0.6 — so those lines have no version this table could
+ * NO 3.x OR 4.x RELEASE CLEARS ALL ELEVEN. This is deliberately not the same
+ * claim as "no patched 3.x exists": the maintenance line has later patched
+ * releases, but GHSA-3jxr's range is `>=3.0.0 <5.0.7`, which swallows every
+ * 3.x and every 4.x. Those lines therefore have no version this table could
  * encode, and `null` (fail closed, must move to the 5.x line) stays correct.
  * An unknown future major also fails closed rather than passing unexamined —
  * re-check the advisory feed and update this table deliberately.
  */
 const BRACE_EXPANSION_FLOORS: Record<number, string | null> = {
-  1: "1.1.18",
-  2: "2.1.4",
-  3: null, // 3.0.6 exists but sits inside GHSA-3jxr — must move to the 5.x line
-  4: null, // no 4.x release exists outside GHSA-3jxr/GHSA-rgw5 — same move
-  5: "5.0.9",
+  1: "1.1.22",
+  2: "2.1.8",
+  3: null, // 3.0.10 exists but sits inside GHSA-3jxr — must move to the 5.x line
+  4: null, // GHSA-3jxr covers every 4.x below 5.0.7 — same move
+  5: "5.0.13",
 };
 
 function semverGte(a: string, b: string): boolean {
@@ -636,10 +639,12 @@ describe("Guard 3 — the dependency tree stays repaired", () => {
   it("resolves every brace-expansion at or above its own line's patched floor", () => {
     expect.assertions(2);
     const found = braceExpansionResolutions();
-    // Anti-vacuity floored at the MEASURED population, not at 1. At >= 1 the matcher
-    // could be narrowed until two of the three resolutions were unwatched and this
-    // still passed.
-    expect(found.length).toBeGreaterThanOrEqual(3);
+    // Anti-vacuity floored at the MEASURED population. The 2026-11-01 medium/low
+    // batch consolidated every minimatch on 11.x, which wants brace-expansion ^5 —
+    // majors 1 and 2 were evacuated (no consumer), so exactly one copy remains.
+    // The drain guard's ("web-platform","brace-expansion",1|2) rows read (absent)
+    // as the reintroduction ratchet; this floor keeps the surviving line examined.
+    expect(found.length).toBeGreaterThanOrEqual(1);
     const verdicts = found.map(({ path, version }) => {
       const major = Number(version.split(".")[0]);
       const floor = Object.prototype.hasOwnProperty.call(
@@ -666,29 +671,28 @@ describe("Guard 3 — the dependency tree stays repaired", () => {
     // is fine; a top-level one is the defect.
     //
     // SCOPE, stated honestly: this asserts apps/web-platform ONLY. The repo
-    // ROOT package.json carries a top-level blanket `"brace-expansion":
-    // "^1.1.16"` (and a top-level `"js-yaml": "^4.3.1"`) right now, in exactly
-    // the shape forbidden here — an earlier version of this comment claimed
-    // the root used only a scoped override, which was false. Root is not
-    // covered because its blanket is inert there: its sole minimatch is 3.1.5,
-    // which wants ^1 anyway, and its resolved 1.1.18 is floored independently
-    // by scripts/assert-dependabot-drain.py's ("root", "brace-expansion", 1)
-    // row. Widening this guard to root is a deliberate separate change, not
-    // something to infer from this test's name.
+    // ROOT package.json carried a top-level blanket `"brace-expansion":
+    // "^1.1.16"` (and still carries a top-level `"js-yaml": "^4.3.2"`) — the
+    // brace-expansion pin was REMOVED 2026-11-01 when the minimatch@11
+    // consolidation left it consumerless (it also forced minimatch@11's own
+    // ^5.0.12 edge down to 1.1.21). Root is still not covered by this guard:
+    // its resolved copies are floored by scripts/assert-dependabot-drain.py's
+    // ("root", "brace-expansion", 1|5) rows. Widening this guard to root is a
+    // deliberate separate change, not something to infer from this test's name.
     expect(readPkg().overrides?.["brace-expansion"]).toBeUndefined();
   });
 
-  it("nests the three major lines independently instead of flattening them", () => {
+  it("resolves only the major lines consumers still need — no flattened or orphaned copies", () => {
     expect.assertions(1);
-    // The property wanted is that removing the blanket override let each consumer keep
-    // the major its minimatch needs — minimatch@3 wants ^1, rimraf's minimatch@9 wants
-    // ^2, minimatch@10 wants ^5. Asserting it as a SET rather than as
-    // `rimraf?.version` avoids a failure mode that names the wrong cause: rimraf is a
-    // TRANSITIVE dependency, so a Dependabot bump that drops it entirely would red this
-    // with "expected undefined to be '2'" under a test claiming the 2.x line regressed.
+    // The property wanted is that each resolved copy sits on a major some consumer
+    // actually needs. The 2026-11-01 medium/low batch consolidated every minimatch
+    // on 11.x (brace-expansion ^5), evacuating the 1.x and 2.x lines — minimatch@3
+    // (wanted ^1), rimraf's minimatch@9 (wanted ^2) and minimatch@10 are all gone.
+    // Asserting the exact set catches BOTH directions: a reintroduced old line
+    // (["1","5"]) and a flattening to a wrong single major (["1"] or ["2"]).
     expect(
       [...new Set(braceExpansionResolutions().map((r) => r.version.split(".")[0]))].sort(),
-    ).toEqual(["1", "2", "5"]);
+    ).toEqual(["5"]);
   });
 
   it("expands a brace glob without the `expand is not a function` crash", () => {

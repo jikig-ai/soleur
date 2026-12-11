@@ -25,16 +25,26 @@ on:
     # cases; the canonical evidence record is content-addressed and
     # immutable per the R2 Lock Rule (R2 does not implement the S3 Object Lock API).
     types: [created, edited, deleted]
+# pull_request_target is allowed by a repo Actions policy — canonical: scripts/actions-event-policy-canonical.json (#13445); a trigger change here must change it too.
 
 permissions:
   contents: read
   pull-requests: write
   statuses: write
 
-# Per-PR serialization. issue_comment events fire concurrently with
-# synchronize on noisy PRs; this group coalesces them.
+# Concurrency groups keep one running and one pending run; a newer pending run
+# cancels the older, even with cancel-in-progress: false.
+# - pull_request_target reports the REQUIRED cla-evidence check on the PR head,
+#   so it is keyed per PR + head SHA: no comment or other head can displace it (#13115).
+# - issue_comment stays coalesced per PR: a run polls the API for up to 30s, so
+#   an uncoalesced comment burst could exhaust the repository's GITHUB_TOKEN budget.
+#   Revisit before the evidence write is revived (#7816): a displaced comment
+#   run records nothing.
+# No write needs serializing: the two paths write disjoint objects and the
+# R2 PUTs are conditional.
+# Guard: apps/web-platform/test/cla-evidence/concurrency-group.test.ts
 concurrency:
-  group: cla-evidence-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: cla-evidence-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.pull_request.head.sha || 'comment' }}
   cancel-in-progress: false
 
 jobs:
@@ -97,7 +107,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 

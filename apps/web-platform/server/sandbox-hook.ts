@@ -4,11 +4,19 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { isPathInWorkspace } from "./sandbox";
 import { containsSensitiveEnvAccess } from "./bash-sandbox";
-import { isFileTool, extractToolPath } from "./tool-path-checker";
+import { isFileTool, pathFieldsEscape } from "./tool-path-checker";
 import { patternEscapesWorkspace } from "./tool-pattern-checker";
 import { logPermissionDecision } from "./permission-log";
+import {
+  createGitCarrierDenyReporter,
+  GIT_CARRIER_DENY_MESSAGE,
+  GIT_CARRIER_DENY_REASON,
+  gitCarrierMatch,
+} from "./git-carrier-guard";
 
 export function createSandboxHook(workspacePath: string): HookCallback {
+  // #9600 — one budgeted reporter per hook instance (a session) for the `.git` file-tool deny.
+  const reportGitCarrierDeny = createGitCarrierDenyReporter();
   return async (input, _toolUseID, _options) => {
     const preInput = input as PreToolUseHookInput;
     const toolInput = preInput.tool_input as Record<string, unknown>;
@@ -18,11 +26,10 @@ export function createSandboxHook(workspacePath: string): HookCallback {
     // Uses shared FILE_TOOLS list from tool-path-checker.ts.
     // Includes LS, NotebookRead, and NotebookEdit (#891).
     if (isFileTool(toolName)) {
-      const filePath = extractToolPath(toolInput ?? {});
-
       // Empty path is allowed through -- Glob/Grep default to CWD (workspacePath),
-      // and Read/Write/Edit require file_path so the SDK rejects empty values.
-      const pathEscapes = !!filePath && !isPathInWorkspace(filePath, workspacePath);
+      // and Read/Write/Edit require file_path so the SDK rejects empty values. EVERY present
+      // location field is checked, not just the first truthy one (#10455).
+      const pathEscapes = pathFieldsEscape(toolInput ?? {}, (p) => isPathInWorkspace(p, workspacePath));
       const patternEscapes = !pathEscapes && patternEscapesWorkspace(toolName, toolInput ?? {});
       if (pathEscapes || patternEscapes) {
         // A distinct reason: an absolute Glob pattern is an attempt to ENUMERATE a directory (the egress
@@ -42,6 +49,25 @@ export function createSandboxHook(workspacePath: string): HookCallback {
             permissionDecision: "deny" as const,
             permissionDecisionReason:
               "Access denied: file path outside workspace boundary",
+          },
+        };
+      }
+    }
+
+    // --- Git config-carrier guard (#9600) ---
+    // Write / Edit / NotebookEdit into any `.git` path plants a repo-local config that the auto-approved
+    // git reads would execute. Plain deny; `git config` through Bash still reaches the review card.
+    {
+      const carrierMatch = gitCarrierMatch(toolName, toolInput, workspacePath);
+      if (carrierMatch) {
+        logPermissionDecision("sandbox-hook", toolName, "deny", "git-carrier-path");
+        reportGitCarrierDeny(toolName, "sandbox-hook", carrierMatch);
+        return {
+          systemMessage: GIT_CARRIER_DENY_MESSAGE,
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse" as const,
+            permissionDecision: "deny" as const,
+            permissionDecisionReason: GIT_CARRIER_DENY_REASON,
           },
         };
       }

@@ -69,7 +69,9 @@
 # comment that mentions change_protection.
 #
 # ANCHOR (stated, not hidden): these pins and this guard land in one diff, so one diff can weaken
-# both. THIS SUITE IS ADVISORY until it is promoted to a required check (#9927). The required-check anchor
+# both. THIS SUITE IS REQUIRED since #9927 item 10: it is registered in scripts/test-all.sh (want_scripts), so it runs in the required
+# `test` check through test-scripts, and the G2f pin in the parity test keeps that registration from being dropped (one diff can still
+# edit both: consistency, not integrity). The independent anchor for the attribute lines
 # is the G2e attribute pin in plugins/soleur/test/terraform-target-parity.test.ts (the parity test), an
 # independent re-implementation, in another language and with its own lexer, of what must not be weakenable
 # in one diff. The census (G4h / G4_PROTECTED in tests/scripts/test-infra-privileged-tier-census.sh) pins
@@ -656,7 +658,7 @@ finish() {
     printf '[FATAL] accounting identity: passes(%s) + fails(%s) != cases(%s) - a verdict was discarded\n' "$passes" "$fails" "$cases" >&2
     exit 1
   fi
-  MIN_CASES=89
+  MIN_CASES=90
   if [ "$cases" -lt "$MIN_CASES" ]; then
     printf '[FATAL] anti-vacuity floor: only %s cases ran, floor is %s\n' "$cases" "$MIN_CASES" >&2
     exit 1
@@ -781,10 +783,11 @@ path_control() { # <name> <path>
 path_control "H1d control (lexer entry removed)" "$LEXER_REL"
 path_control "H1e control (runbook entry removed)" "$RUNBOOK_REL"
 
-# H2: the one-line read-back command (identified by `protection.delete`) is carried by the postmerge skill
-# AND the runbook, and nothing else ties the copies. Byte equality of the FIRST fenced block in each file whose
-# body holds that substring. Both docs are edited by hand, so a drifted copy (a different volume id, a
-# dropped exit code) would make the skill assert the wrong thing about the sole copy's protection.
+# H2: the one-line read-back command (identified by `protection.delete`) lives in the runbook as the SINGLE
+# source of truth; the postmerge skill points at it instead of carrying a copy (the de-duplication this row's
+# byte-parity predecessor pinned against drift — an absent copy cannot drift). The verdict: the runbook must
+# carry the block, AND the skill must carry either no `protection.delete` fence at all or one byte-identical
+# to the runbook's. A divergent reintroduced copy reds exactly as drift did before.
 SKILL_REL="plugins/soleur/skills/postmerge/SKILL.md"
 readback_of() { # <md-file> -> the first fenced block containing `protection.delete`, fences excluded
   awk '
@@ -792,33 +795,46 @@ readback_of() { # <md-file> -> the first fenced block containing `protection.del
     inf { buf = buf $0 "\n"; if (index($0, "protection.delete")) hit = 1 }
   ' "$1" 2>/dev/null
 }
-readback_parity() { # <skill-md> <runbook-md> -> 1 (both found, byte-identical) | 0
+readback_verdict() { # <skill-md> <runbook-md> -> 1 (source present; copy absent or byte-identical) | 0
   local d a b rc=0
   d="$(mktemp -d "$SUITE_TMP/rb.XXXXXX")" || { printf 'FATAL: mktemp -d failed\n' >&2; exit 2; }
   assert_fixture_dir "$d"
   readback_of "$1" > "$d/skill.txt"
   readback_of "$2" > "$d/runbook.txt"
   a="$(wc -c < "$d/skill.txt")"; b="$(wc -c < "$d/runbook.txt")"
-  if [ "$a" -gt 0 ] && [ "$b" -gt 0 ] && cmp -s "$d/skill.txt" "$d/runbook.txt"; then echo 1; else echo 0; fi
+  if [ "$b" -gt 0 ] && { [ "$a" -eq 0 ] || cmp -s "$d/skill.txt" "$d/runbook.txt"; }; then echo 1; else echo 0; fi
   drop_tree "$d"
 }
 cases=$((cases + 1))
-if [ "$(readback_parity "$REPO_ROOT/$SKILL_REL" "$REPO_ROOT/$RUNBOOK_REL")" = 1 ]; then
+if [ "$(readback_verdict "$REPO_ROOT/$SKILL_REL" "$REPO_ROOT/$RUNBOOK_REL")" = 1 ]; then
   pass
 else
-  fail "H2: the read-back command in $SKILL_REL differs from (or is missing beside) the one in $RUNBOOK_REL; they must be byte-identical"
+  fail "H2: $RUNBOOK_REL lost the read-back block, or $SKILL_REL carries a copy that differs from it (absent-or-identical required)"
 fi
-# H2 control: a runbook copy whose volume id differs must NOT be judged equal.
+# H2 control 1: a reintroduced skill copy whose volume id differs must be judged a violation (the comparator
+# still discriminates a drifted copy). The copy is synthesized from the runbook block with the id mutated.
 cases=$((cases + 1))
 h2_dir="$(mktemp -d "$SUITE_TMP/h2.XXXXXX")" || { printf 'FATAL: mktemp -d failed\n' >&2; exit 2; }
 assert_fixture_dir "$h2_dir"
-sed -E '/protection\.delete/ s#/v1/volumes/[0-9]+#/v1/volumes/1#' "$REPO_ROOT/$RUNBOOK_REL" > "$h2_dir/runbook.md" 2>/dev/null
-if cmp -s "$REPO_ROOT/$RUNBOOK_REL" "$h2_dir/runbook.md"; then
+{ printf '```\n'; readback_of "$REPO_ROOT/$RUNBOOK_REL" | sed -E 's#/v1/volumes/[0-9]+#/v1/volumes/1#'; printf '```\n'; } > "$h2_dir/skill.md"
+if [ "$(readback_of "$h2_dir/skill.md")" = "$(readback_of "$REPO_ROOT/$RUNBOOK_REL")" ]; then
   fail "H2 control: the volume-id mutation changed nothing (vacuous row)"
-elif [ "$(readback_parity "$REPO_ROOT/$SKILL_REL" "$h2_dir/runbook.md")" = 0 ]; then
+elif [ "$(readback_verdict "$h2_dir/skill.md" "$REPO_ROOT/$RUNBOOK_REL")" = 0 ]; then
   pass
 else
-  fail "H2 control: a runbook read-back with a different volume id was judged byte-identical (H2 is blind)"
+  fail "H2 control: a drifted reintroduced skill copy was judged compliant (H2 is blind to copies)"
+fi
+# H2 control 2: a runbook whose block no longer carries the substring extracts EMPTY — with the skill also
+# carrying nothing the verdict must still be a violation: double-absence is the source-of-truth lost, never a pass.
+cases=$((cases + 1))
+rm -f "$h2_dir/runbook.md"
+sed 's/protection\.delete/protection__delete/g' "$REPO_ROOT/$RUNBOOK_REL" > "$h2_dir/runbook.md"
+if cmp -s "$REPO_ROOT/$RUNBOOK_REL" "$h2_dir/runbook.md"; then
+  fail "H2 control: the substring mutation changed nothing (vacuous row)"
+elif [ "$(readback_verdict "$REPO_ROOT/$SKILL_REL" "$h2_dir/runbook.md")" = 0 ]; then
+  pass
+else
+  fail "H2 control: a runbook stripped of the read-back block was judged compliant (double-absence passes vacuously)"
 fi
 drop_tree "$h2_dir"
 # R4

@@ -62,15 +62,19 @@
 # under any other TEST_GROUP):
 #
 #   test-webplat        matrix 1/2..2/2  VITEST_SHARD   (vitest native shard)
+#   test-webplat-mutations  matrix x5 battery/rows legs  direct battery invocation (#12626/#13318)
 #   test-bun            1 leg            TEST_GROUP=bun
-#   test-scripts        matrix 1/8..8/8  SCRIPTS_SHARD  (ADR-240 manifest, n=8)
+#   test-scripts        matrix 1/12..12/12  SCRIPTS_SHARD  (ADR-240 manifest, n=12)
 #   test-scripts-heavy  matrix 1/3..3/3  SCRIPTS_SHARD  (ADR-240 manifest, n=3)
 #   test-infra          1 leg            TEST_GROUP=infra (default -P width)
-#   report              needs all five   tracker + mintwatch + Sentry check-in
+#   report              needs all six    tracker + mintwatch + Sentry check-in
 #
 # Coverage vs `TEST_GROUP=all`: `all` = scripts + scripts-heavy + bun + webplat
-# + the diff-gated nested infra runner. The five leg jobs cover the same
-# registration set (want_* group arms are identical to `all`'s), and the nested
+# + the diff-gated nested infra runner. The six leg jobs cover the same
+# registration set (want_* group arms are identical to `all`'s — the three
+# webplat mutation batteries register in the webplat arm but skip_suite-decline
+# under VITEST_SHARD, so the dedicated test-webplat-mutations legs carry them
+# via direct battery invocation; see #12626), and the nested
 # infra runner — which fires under `all` only on an infra-touching diff — is
 # covered unconditionally by the explicit test-infra leg instead. On `main`
 # (empty diff) nothing changes; on a branch dry-run the old shape ran the infra
@@ -116,9 +120,10 @@ concurrency:
   # is what makes a missed run legible either way.
   cancel-in-progress: false
 
+# Read-only by default: the six legs run third-party code (the kb-semantic tree loads onnxruntime and
+# sharp) and never touch issues. Only `report` (the filer and closer) gets issues: write (#12990 review).
 permissions:
   contents: read
-  issues: write
 
 # TOOLCHAIN PINS — the legs run the suites of EVERY ci.yml shard, so between
 # them their environments are the UNION of those shards' toolchains.
@@ -158,7 +163,7 @@ permissions:
 env:
   GITLEAKS_VERSION: "8.24.2"
   GITLEAKS_SHA256: "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
-  LIKEC4_VERSION: "1.50.0"
+  LIKEC4_VERSION: "1.60.0"
   TERRAFORM_VERSION: "1.10.5"
 
 jobs:
@@ -167,7 +172,7 @@ jobs:
   # ---------------------------------------------------------------------------
   test-webplat:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -185,7 +190,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -196,22 +201,22 @@ jobs:
       - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
         run: |
           set -euo pipefail
-          npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts   # literals, not env: see TOOLCHAIN PINS
+          npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts   # literals, not env: see TOOLCHAIN PINS
           likec4 --version
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
-      # 10-min step ceiling: leg p90 ~4.37 min (ci.yml's test-webplat measure)
-      # x1.5 = 6.6 -> floor 10. See the TIMEOUT BUDGET block on test-infra.
+      # 30-min step ceiling: measured leg_max ~17.2 min (uncensored ci.yml run
+      # 41408788451, webplat 2/2 — the suite set outgrew the 4.37-min p90 this
+      # used to cite) x1.5 = 25.8 -> roundup5 30; job = step + 20 = 50 (#9457).
       - name: Run test suite
         id: suite
-        timeout-minutes: 10
+        timeout-minutes: 30
         env:
           TEST_GROUP: webplat
           VITEST_SHARD: ${{ matrix.shard }}
@@ -266,7 +271,173 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # LEG: bun-side suites — mirrors ci.yml's test-bun toolchain.
+  # LEG: the three web-platform mutation batteries — mirrors ci.yml's
+  # test-webplat-mutations job (#12626). VITEST_SHARD partitions vitest only,
+  # so the batteries' unconditional registrations in the webplat group ran IN
+  # FULL on every vitest shard — the duplicated serial cost that killed every
+  # scheduled webplat leg at the 30-min step ceiling since 2026-11-10. The
+  # runner now skip_suite-declines them under VITEST_SHARD and this job carries
+  # the coverage: five matrix children (three approval rows arms plus the two
+  # unsplit batteries), invoked DIRECTLY (the shard-totality-mutations shape),
+  # not through scripts/test-all.sh — its
+  # VITEST_SHARD gate would decline the registrations here too, and a group
+  # run would re-run the whole webplat suite set a third time.
+  #
+  # 20-min step ceiling after the #13318 rows split: measured worst rows-arm
+  # row loop ~430s + all controls ~95s + setup/install slack puts a normal arm
+  # near 10.5min, so x1.5+roundup5 yields 20min without preserving the unsplit
+  # 45min ceiling. Job = step + 20 = 40 — under test-scripts-heavy's 85, so the
+  # run envelope and the Sentry literals are unchanged.
+  # ---------------------------------------------------------------------------
+  test-webplat-mutations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - battery: approval-guard1-mutation
+            rows: "1-180"
+          - battery: approval-guard1-mutation
+            rows: "181-285"
+          - battery: approval-guard1-mutation
+            rows: "286-432"
+          - battery: destroy-ask-mutation
+          - battery: home-census-mutations
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
+        with:
+          bun-version-file: ".bun-version"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web-platform/package-lock.json
+
+      - name: Install web-platform dependencies
+        run: npm ci --ignore-scripts
+        working-directory: apps/web-platform
+
+      - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
+        run: |
+          set -euo pipefail
+          npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts   # literals, not env: see TOOLCHAIN PINS
+          likec4 --version
+
+      - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        run: |
+          set -euo pipefail
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --version
+
+      - name: Compute leg identity
+        id: leg
+        env:
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+          leg_id="mut-$MATRIX_BATTERY"
+          if [ -n "$MATRIX_ROWS" ]; then leg_id="$leg_id-rows-$MATRIX_ROWS"; fi
+          echo "leg_id=$leg_id" >> "$GITHUB_OUTPUT"
+
+      - name: Run mutation battery
+        id: suite
+        timeout-minutes: 20
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set +e
+          t0=$SECONDS
+          mkdir -p "$RUNNER_TEMP/leg-report"
+          args=()
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+          if [ -n "$MATRIX_ROWS" ]; then
+            args+=(--rows "$MATRIX_ROWS")
+          fi
+          bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/leg-report/capture.txt"
+          rc=${PIPESTATUS[0]}
+          elapsed=$((SECONDS - t0))
+          set -e
+          # The step's OWN elapsed seconds (#8112). A step the ceiling kills never
+          # reaches this line, so an absent figure marks that sample as CENSORED.
+          echo "elapsed_s=${elapsed}" >> "$GITHUB_OUTPUT"
+          # The batteries emit none of the runner's own verdict tokens, so
+          # without this a completed-but-FAILING leg lands in the filer's else
+          # arm titled "did not complete" instead of "tests failing" (#12626
+          # review). Emit the runner's `RED <path>` verdict on non-zero exit;
+          # a censored leg never reaches this line, which preserves the
+          # complete-vs-timeout split the filer relies on.
+          if (( rc != 0 )); then
+            echo "RED apps/web-platform/test/${{ matrix.battery }}.test.sh" | tee -a "$RUNNER_TEMP/leg-report/capture.txt"
+          fi
+          exit "$rc"
+
+      - name: Stage leg report
+        if: always()
+        env:
+          LEG_ID: ${{ steps.leg.outputs.leg_id }}
+          SUITE_OUTCOME: ${{ steps.suite.outcome }}
+          SUITE_ELAPSED_S: ${{ steps.suite.outputs.elapsed_s }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/leg-report"
+          [[ -f "$RUNNER_TEMP/leg-report/capture.txt" ]] || : > "$RUNNER_TEMP/leg-report/capture.txt"
+          {
+            printf 'outcome=%s\n' "$SUITE_OUTCOME"
+            if [[ "$SUITE_ELAPSED_S" =~ ^[0-9]+$ ]]; then
+              printf 'elapsed_s=%s\n' "$SUITE_ELAPSED_S"
+            else
+              printf 'elapsed_s=\n'
+            fi
+          } > "$RUNNER_TEMP/leg-report/status.env"
+          # Per-leg machine-readable verdict (see the webplat leg's copy).
+          # ${LEG_ID}_elapsed_s is emitted only when purely numeric — suite
+          # children inherit $GITHUB_OUTPUT.
+          EL=""
+          if [[ "$SUITE_ELAPSED_S" =~ ^[0-9]+$ ]]; then EL=" ${LEG_ID}_elapsed_s=${SUITE_ELAPSED_S}"; fi
+          echo "::notice title=main-health-outcomes::SOLEUR_MAIN_HEALTH ${LEG_ID}=${SUITE_OUTCOME}${EL}"
+
+      - name: Upload leg report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: monitor-leg-${{ steps.leg.outputs.leg_id }}
+          path: ${{ runner.temp }}/leg-report/
+          if-no-files-found: error
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # LEG: bun-side suites — mirrors ci.yml's test-bun toolchain. The install set is
+  # pinned by the (PAR) row of plugins/soleur/test/main-health-monitor-workflow.test.sh:
+  # every `npm ci` directory and cache-dependency-path entry of ci.yml's same-named job
+  # must also appear here (#12990 — the kb-semantic install was missing, so the AT4
+  # probe, forced on by CI=true, failed with ERR_MODULE_NOT_FOUND).
   # ---------------------------------------------------------------------------
   test-bun:
     runs-on: ubuntu-24.04
@@ -281,14 +452,31 @@ jobs:
         with:
           bun-version-file: ".bun-version"
 
+      # keyward-host (apps/keyward/host, #13762): the Go toolchain go.mod pins. test.sh
+      # sets GOTOOLCHAIN=local and fails closed under CI without go. No step
+      # timeout-minutes and no module cache here: check (6) and mutation M12 in
+      # plugins/soleur/test/main-health-monitor-workflow.test.sh read the FIRST step
+      # ceiling and the FIRST cache-dependency-path in this job as the suite's own.
+      - name: Setup Go (keyward-host)
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/keyward/host/go.mod
+          cache: false
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            plugins/soleur/lib/kb-semantic/package-lock.json
 
       - name: Install root dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install kb-semantic dependencies
+        working-directory: plugins/soleur/lib/kb-semantic
         run: npm ci --ignore-scripts
 
       # 10-min floor; ci.yml's test-bun p90 is under 2 min.
@@ -341,18 +529,19 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # LEGS: the light scripts group, 8-way on the ADR-240 manifest.
-  # Leg membership comes from scripts/suite-shard-legs.tsv (n=8), not from
+  # LEGS: the light scripts group, 12-way on the ADR-240 manifest.
+  # Leg membership comes from scripts/suite-shard-legs.tsv (n=12), not from
   # position — the same manifest ci.yml's test-scripts consumes. Every leg under
-  # ~600 s of predicted suite time (#9307); untabled labels hash-fallback.
+  # ~1100 s of predicted suite time (K=12 reprice, 2026-11; #9449 was the K=8
+  # bump); untabled labels hash-fallback.
   # ---------------------------------------------------------------------------
   test-scripts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
     env:
       # Same two-channel shape as ci.yml: TEST_GROUP is a step env naming WHICH
       # suites exist, SCRIPTS_SHARD is a job env naming WHICH SLICE this leg
@@ -366,7 +555,7 @@ jobs:
       - name: Install gitleaks (pinned, sha-verified)
         run: |
           set -euo pipefail
-          curl -sSLo gitleaks.tgz \
+          curl --fail --retry 5 --retry-all-errors -sSLo gitleaks.tgz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz gitleaks
@@ -377,7 +566,7 @@ jobs:
       - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
         run: |
           set -euo pipefail
-          npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts
+          npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
           likec4 --version
 
       - name: Setup Bun
@@ -388,11 +577,14 @@ jobs:
       - name: Allow unprivileged user namespaces (read-recorder network-namespace rows)
         run: sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      # 15-min step ceiling: ~9.5 min predicted suite time per leg at K=8 (every
-      # leg under 600 s, #9307) x1.5 = 14.25 -> roundup5 15.
+      # 60-min step ceiling: measured leg_max ~37.6 min (uncensored ci.yml run
+      # 41408788451, scripts shard 5/8 — legs were being killed at the old
+      # 15-min ceiling, #9457) x1.5 = 56.4 -> roundup5 60; job = step + 20 = 80.
+      # Post-K=12 the light legs pack to ~18 min, so the ceiling's headroom
+      # grew — the 37.6-min measurement stays as the derivation record.
       - name: Run test suite
         id: suite
-        timeout-minutes: 15
+        timeout-minutes: 60
         env:
           TEST_GROUP: scripts
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -459,7 +651,7 @@ jobs:
       - name: Install gitleaks (pinned, sha-verified)
         run: |
           set -euo pipefail
-          curl -sSLo gitleaks.tgz \
+          curl --fail --retry 5 --retry-all-errors -sSLo gitleaks.tgz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz gitleaks
@@ -647,20 +839,23 @@ jobs:
   # ---------------------------------------------------------------------------
   # REPORT: the single owner of the tracker and the Sentry check-in.
   # `if: always()` is load-bearing: a failed or cancelled leg must never skip
-  # the reporter. `needs` lists every leg job; the five results plus the
+  # the reporter. `needs` lists every leg job; the six results plus the
   # downloaded per-leg capture+status artifacts are the whole input.
   # ---------------------------------------------------------------------------
   report:
-    needs: [test-webplat, test-bun, test-scripts, test-scripts-heavy, test-infra]
+    needs: [test-webplat, test-webplat-mutations, test-bun, test-scripts, test-scripts-heavy, test-infra]
     if: always()
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 15
     env:
       # The leg ids the reporter expects artifacts for — one per matrix leg plus
       # the two singleton legs. The static guard derives this list from the
-      # matrix literals and the fixed legs; a matrix resize without an update
-      # here is a RED, not a drift.
-      EXPECTED_LEGS: "webplat-0 webplat-1 bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 heavy-0 heavy-1 heavy-2 infra"
+      # committed manifests' n= lines, the mut matrix literals, and the fixed
+      # legs; a matrix resize without an update here is a RED, not a drift.
+      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-180 mut-approval-guard1-mutation-rows-181-285 mut-approval-guard1-mutation-rows-286-432 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
     steps:
       # `actions/checkout` is required ONLY for the sentry-heartbeat composite —
       # a local `uses: ./` action resolves from the runner's workspace, which a
@@ -743,6 +938,7 @@ jobs:
         if: always()
         env:
           R_WEBPLAT: ${{ needs.test-webplat.result }}
+          R_MUT: ${{ needs.test-webplat-mutations.result }}
           R_BUN: ${{ needs.test-bun.result }}
           R_SCRIPTS: ${{ needs.test-scripts.result }}
           R_HEAVY: ${{ needs.test-scripts-heavy.result }}
@@ -756,13 +952,14 @@ jobs:
           done
           {
             echo "webplat=${R_WEBPLAT}"
+            echo "mut=${R_MUT}"
             echo "bun=${R_BUN}"
             echo "scripts=${R_SCRIPTS}"
             echo "heavy=${R_HEAVY}"
             echo "infra=${R_INFRA}"
             echo "legs=${reported}/${expected}"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=main-health-outcomes::SOLEUR_MAIN_HEALTH webplat=${R_WEBPLAT} bun=${R_BUN} scripts=${R_SCRIPTS} heavy=${R_HEAVY} infra=${R_INFRA} mint=${{ steps.mintwatch.outputs.verdict }} legs=${reported}/${expected}"
+          echo "::notice title=main-health-outcomes::SOLEUR_MAIN_HEALTH webplat=${R_WEBPLAT} mut=${R_MUT} bun=${R_BUN} scripts=${R_SCRIPTS} heavy=${R_HEAVY} infra=${R_INFRA} mint=${{ steps.mintwatch.outputs.verdict }} legs=${reported}/${expected}"
 
       - name: Create issue on failure
         # `!= 'success'`, not `== 'failure'` — a job/step timeout is `cancelled`
@@ -783,12 +980,14 @@ jobs:
         # #9082 — the mint verdict is a third red input, disjoint with the
         # suites': a mint-red run with green suites reaches the dedicated mint
         # arm below, not the suite arms.
-        if: ${{ !cancelled() && !inputs.dry_run && (needs.test-webplat.result != 'success' || needs.test-bun.result != 'success' || needs.test-scripts.result != 'success' || needs.test-scripts-heavy.result != 'success' || needs.test-infra.result != 'success' || steps.mintwatch.outputs.verdict == 'red') }}
+        if: ${{ !cancelled() && !inputs.dry_run && (needs.test-webplat.result != 'success' || needs.test-webplat-mutations.result != 'success' || needs.test-bun.result != 'success' || needs.test-scripts.result != 'success' || needs.test-scripts-heavy.result != 'success' || needs.test-infra.result != 'success' || steps.mintwatch.outputs.verdict == 'red') }}
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
+          REPO_FULL: ${{ github.repository }}
           R_WEBPLAT: ${{ needs.test-webplat.result }}
+          R_MUT: ${{ needs.test-webplat-mutations.result }}
           R_BUN: ${{ needs.test-bun.result }}
           R_SCRIPTS: ${{ needs.test-scripts.result }}
           R_HEAVY: ${{ needs.test-scripts-heavy.result }}
@@ -812,6 +1011,7 @@ jobs:
           # hypothetical: #1357 was "main branch tests failing due to GitHub API
           # rate limiting" — this query's own failure condition, on this repo.
           rc=0
+          # dedupe: fail-closed — deliberate rc: an unreadable list declines to file rather than risk a duplicate ci/main-broken tracker (the #1357 rate-limit failure mode, documented above).
           OPEN_JSON=$(gh issue list --label "ci/main-broken" --state open \
             --json number,body --limit 100) || rc=$?
           if [[ "$rc" -ne 0 ]]; then
@@ -1157,6 +1357,18 @@ jobs:
             -e 's/([Aa]uthorization: *)(Basic|Bearer) +[A-Za-z0-9._~+\/=-]+/\1\2 <redacted>/g' \
             -e 's#(postgres(ql)?|redis|amqp)://[^:@/[:space:]]+:[^@[:space:]]+@#\1://<redacted>:<redacted>@#g')
 
+          # Rolling push-run red rate on main (#9830): last 50 COMPLETED ci.yml
+          # push runs — the queue-vs-push gap this tracker exists to watch.
+          # CTO-ruled target: ≤2%. One gh call; a blip degrades to the
+          # literal `unavailable`, never an invented number.
+          # `-L 100` is the fetch bound the #8593 enumeration gate reads
+          # (`--paginate`/`-L ≥100`); the jq slice then keeps the LAST 50
+          # COMPLETED runs — the rolling window the rate is defined on.
+          RED_RATE=$(gh run list -R "$REPO_FULL" --workflow ci.yml --branch main --event push -L 100 \
+            --json status,conclusion \
+            --jq '[.[] | select(.status == "completed")][0:50] as $c | "\([$c[] | select(.conclusion == "failure")] | length)/\($c | length)"' \
+            2>/dev/null || echo "unavailable")
+
           # A longer fence than any the captured output can contain, so a triple
           # backtick in a test's own output cannot terminate the block early and
           # corrupt the region an agent parses.
@@ -1167,7 +1379,8 @@ jobs:
             echo ""
             echo "${LEDE}"
             echo ""
-            echo "Step outcomes: \`webplat=${R_WEBPLAT:-<never ran>}\` \`bun=${R_BUN:-<never ran>}\` \`scripts=${R_SCRIPTS:-<never ran>}\` \`heavy=${R_HEAVY:-<never ran>}\` \`infra=${R_INFRA:-<never ran>}\` \`mint=${MINT_VERDICT:-unknown}\` \`legs=${N_REPORTED} reported\`"
+            echo "Step outcomes: \`webplat=${R_WEBPLAT:-<never ran>}\` \`mut=${R_MUT:-<never ran>}\` \`bun=${R_BUN:-<never ran>}\` \`scripts=${R_SCRIPTS:-<never ran>}\` \`heavy=${R_HEAVY:-<never ran>}\` \`infra=${R_INFRA:-<never ran>}\` \`mint=${MINT_VERDICT:-unknown}\` \`legs=${N_REPORTED} reported\`"
+            echo "Main-branch push red rate (rolling 50 completed ci.yml push runs, target ≤2%): \`${RED_RATE}\`"
             echo ""
             echo "### ${HEADING}"
             echo ""
@@ -1212,7 +1425,7 @@ jobs:
               # a runner that measured nothing about what terminated the suite.
               echo "${LEDE}"
               echo ""
-              echo "Step outcomes: \`webplat=${R_WEBPLAT:-<never ran>}\` \`bun=${R_BUN:-<never ran>}\` \`scripts=${R_SCRIPTS:-<never ran>}\` \`heavy=${R_HEAVY:-<never ran>}\` \`infra=${R_INFRA:-<never ran>}\` \`mint=${MINT_VERDICT:-unknown}\` \`legs=${N_REPORTED} reported\`"
+              echo "Step outcomes: \`webplat=${R_WEBPLAT:-<never ran>}\` \`mut=${R_MUT:-<never ran>}\` \`bun=${R_BUN:-<never ran>}\` \`scripts=${R_SCRIPTS:-<never ran>}\` \`heavy=${R_HEAVY:-<never ran>}\` \`infra=${R_INFRA:-<never ran>}\` \`mint=${MINT_VERDICT:-unknown}\` \`legs=${N_REPORTED} reported\`"
               echo ""
               echo "### ${HEADING}"
               echo ""
@@ -1279,7 +1492,7 @@ jobs:
         # `!cancelled()` and NOT `always()` for the same reason the filer uses
         # it: `always()` would close the tracker regardless of the suite
         # verdict (the (3b) check pins that). The conjuncts still gate the body.
-        if: ${{ !cancelled() && !inputs.dry_run && needs.test-webplat.result == 'success' && needs.test-bun.result == 'success' && needs.test-scripts.result == 'success' && needs.test-scripts-heavy.result == 'success' && needs.test-infra.result == 'success' && steps.mintwatch.outputs.verdict != 'red' }}
+        if: ${{ !cancelled() && !inputs.dry_run && needs.test-webplat.result == 'success' && needs.test-webplat-mutations.result == 'success' && needs.test-bun.result == 'success' && needs.test-scripts.result == 'success' && needs.test-scripts-heavy.result == 'success' && needs.test-infra.result == 'success' && steps.mintwatch.outputs.verdict != 'red' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -1291,6 +1504,7 @@ jobs:
           # permanent orphan.
           SENTINEL='<!-- soleur:main-health-monitor -->'
           rc=0
+          # dedupe: fail-closed — deliberate rc: an unreadable list declines to close rather than retire a live tracker on a blind read.
           OPEN_JSON=$(gh issue list --label "ci/main-broken" --state open \
             --json number,body --limit 100) || rc=$?
           if [[ "$rc" -ne 0 ]]; then
@@ -1335,7 +1549,7 @@ jobs:
           monitor-slug: main-health-monitor
           # #9082 — the mint verdict joins the heartbeat's measured-red set, with
           # the same fail-open polarity as the closer: `unknown` is not `red`.
-          status: ${{ (needs.test-webplat.result == 'success' && needs.test-bun.result == 'success' && needs.test-scripts.result == 'success' && needs.test-scripts-heavy.result == 'success' && needs.test-infra.result == 'success' && steps.mintwatch.outputs.verdict != 'red') && 'ok' || 'error' }}
+          status: ${{ (needs.test-webplat.result == 'success' && needs.test-webplat-mutations.result == 'success' && needs.test-bun.result == 'success' && needs.test-scripts.result == 'success' && needs.test-scripts-heavy.result == 'success' && needs.test-infra.result == 'success' && steps.mintwatch.outputs.verdict != 'red') && 'ok' || 'error' }}
           sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
           sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}

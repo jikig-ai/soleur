@@ -635,7 +635,7 @@ fi
 _fs_items=(); _fs_cause=""
 if command -v perl >/dev/null 2>&1 && [[ -r "$_FS_PL" ]]; then
   while IFS= read -r -d '' _fs_x; do _fs_items+=("$_fs_x"); done \
-    < <(_fs_rc=0; printf '%s' "$COMMAND" | perl "$_FS_PL" 2>/dev/null || _fs_rc=$?; printf 'RC\0%s\0' "$_fs_rc")
+    < <(_fs_rc=0; printf '%s' "$COMMAND" 2>/dev/null | perl "$_FS_PL" 2>/dev/null || _fs_rc=$?; printf 'RC\0%s\0' "$_fs_rc")
 else
   _fs_cause="noperl"
 fi
@@ -783,7 +783,7 @@ _gate_one_filing() {
   # EXEMPT ONLY a positively-identified OWNER/REPO whose owner is not ours:
   # anything else -- an expansion, an unrecognized spelling -- stays gated.
   if [[ "$has_repo" == 1 && "$repo" =~ ^([A-Za-z0-9-]+)/[A-Za-z0-9._-]+$ \
-        && "${BASH_REMATCH[1]}" != "jikig-ai" ]]; then
+        && "${BASH_REMATCH[1]}" != "jikig-ai" && "${BASH_REMATCH[1]}" != "soleur-ai" ]]; then
     return 0
   fi
 
@@ -899,7 +899,7 @@ _gate_one_filing() {
         rel=" Pass an absolute path: a relative path resolves against the hook's working directory, not yours."
       fi
       _fg_deny "wg-defer-only-after-inline-triage" "--body-file unreadable at ${bodyfile}" \
-        "BLOCKED: --body-file names ${bodyfile}, which this gate cannot read, so the filing justification cannot be verified. Write the body file first (a separate step), then run gh issue create. Reading from stdin (-F -) is not supported here for the same reason.${rel}${sfx}"
+        "BLOCKED: --body-file names ${bodyfile}, which this gate cannot read, so the filing justification cannot be verified. Write the body file first (a separate step), then run gh issue create. Reading from stdin (-F -) is not supported here for the same reason.${rel} Write the body with the Write tool under the worktree (for example .soleur/runs/<run>/issue-body.md) and pass its literal absolute path.${sfx}"
     fi
   fi
 

@@ -188,6 +188,9 @@ ALLOWLIST: dict[str, str] = {
     "/usr/local/bin/inngest-doublefire-probe.sh":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
+    "/usr/local/bin/inngest-archive-stale-apps.sh":
+        "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
+        "receives it via the sibling's host-id re-fire, not cloud-init.",
     "/etc/systemd/system/vector.service.d/10-vector-doppler-token.conf":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
@@ -284,7 +287,7 @@ for name, body in hcl_blocks(srv, "terraform_data"):
                "two terraform_data resources must not resolve to one identity")
         ssh_resources[nk] = body
 
-FLOOR_RESOURCES = 24  # +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
+FLOOR_RESOURCES = 29  # +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
 if len(ssh_resources) >= FLOOR_RESOURCES:
     ok(f"1: swept {len(ssh_resources)} SSH-connected terraform_data resources (floor {FLOOR_RESOURCES})")
 else:
@@ -319,8 +322,10 @@ else:
        "CI genuinely gained another route, the forward, the firewall and the -target lists "
        "must change FIRST, and this check with them.")
 
-# The web-2 sibling class (#9151 / #7103-B4). The vetted web-2 dialer set is exactly four
-# resources today (the fourth, web_bash_synthetic_install_web2 (#10455 b), delivers the runtime Bash synthetic to the RUNNING
+# The web-2 sibling class (#9151 / #7103-B4). The vetted web-2 dialer set is exactly seven
+# resources today (disk_monitor_install_web2 (#13311) delivers disk-monitor.sh with zero credential material;
+# host_kernel_marker_install_web2 (#12007) delivers the SOLEUR_HOST_KERNEL collector and carries no credential material;
+# the fifth, nonlocal_bind_sysctl_web2; the fourth, web_bash_synthetic_install_web2 (#10455 b), delivers the runtime Bash synthetic to the RUNNING
 # web-2 and derives its env file on the host from the probe env file web-probe-envwrite.sh wrote at birth, so the resource itself
 # carries no credential material); the first three: deploy_pipeline_fix_web2, (#9534) egress_gateway_web2 — the latter
 # delivers the squid gateway to the RUNNING web-2 (replace-only delivery would leave an
@@ -335,7 +340,7 @@ else:
 # carries all three — the failure that puts the prd credential on a host the issue
 # explicitly scopes out of this change.
 W2_DIALERS = [n for n, b in ssh_resources.items() if re.search(DIAL_W2, b)]
-W2_ALLOWED = {"deploy_pipeline_fix_web2", "egress_gateway_web2", "journald_persistent_web2", "web_bash_synthetic_install_web2"}
+W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2"}
 w2_bad_key = [n for n in W2_DIALERS
               if not re.search(r'host_key\s*=\s*local\.web_2_ssh_host_key', ssh_resources[n])]
 # Credential-boundary token set, widened at review: a bare `doppler_token` covers
@@ -396,7 +401,6 @@ ONLY_JUSTIFIED = {
     "container_restart_monitor_install@web-2": "birth-covered: predates web-2 birth (#5417)",
     "cosign_trusted_root@web-2": "birth-covered: predates web-2 birth",
     "cron_egress_firewall@web-2": "birth-covered (units/allowlist) + partial twin: the five cron-egress files (resolver, allowlist-cidr, post-apply assert, loader, gw deny-CIDRs) hot-deliver via deploy_pipeline_fix_web2 (#9393, #9534)",
-    "disk_monitor_install@web-2": "birth-covered: predates web-2 birth",
     "docker_seccomp_config@web-2": "birth-covered: predates web-2 birth",
     "fail2ban_tuning@web-2": "birth-covered: predates web-2 birth",
     "git_data_probe_install@web-2": "birth-covered: predates web-2 birth",
@@ -459,10 +463,10 @@ else:
 # armed-but-unreachable mapping — a name, not a value; asserted separately.)
 _hooks_args = re.search(r'hooks_json\s*=\s*templatefile\([^,]+,\s*\{(.*?)\}', srv, re.S)
 hooks_injected = bool(_hooks_args and re.search(r'(?i)doppler|token\b',
-                                              re.sub(r'\bwebhook_deploy_secret\b', '',
+                                              re.sub(r'\bwebhook_deploy_secret(?:_next)?\b', '',
                                                      _hooks_args.group(1))))
 if _hooks_args is not None and not hooks_injected:
-    ok("1: hooks.json's templatefile arg map carries no credential reference beyond webhook_deploy_secret")
+    ok("1: hooks.json's templatefile arg map carries no credential reference beyond the webhook_deploy_secret pair")
 else:
     no(f"1: hooks_json templatefile args gained a credential reference — a rendered value would "
        f"ride the sanctioned base64 delivery to web-2: {_hooks_args.group(1) if _hooks_args else 'hooks_json local not found'!r}")
@@ -830,7 +834,7 @@ for dest in sorted(all_dests):
 # extractor is fail-closed by over-extraction by design, and the path is genuinely installed
 # on the fresh-boot path by soleur-host-bootstrap.sh, so it clears §2 truthfully rather than
 # needing an exception. Measured, not assumed: origin/main sweeps 57, this tree sweeps 59.
-FLOOR_DESTS = 84  # +5 #10455: the web_bash_synthetic_install_web2 destinations not already swept (measured, margin-zero); +16 #9151: the web-2 sibling's destinations not already swept via the web-1 bridge (7 FILE_MAP scripts, 4 drop-in confs, 5 others — measured, margin-zero); +4 #9534: egress_gateway writes (squid.conf, auth helper, deny CIDRs, bootstrap script)
+FLOOR_DESTS = 89  # +1 #12742: /usr/local/bin/inngest-archive-stale-apps.sh (FILE_MAP running-host artifact; measured, margin-zero); +3 #12007: /usr/local/bin/host-kernel-marker.sh and its .service/.timer (fresh-boot writer = soleur-host-bootstrap.sh install loops; measured, margin-zero); +1 #12167 PR-G: /etc/sysctl.d/99-soleur-nonlocal-bind.conf (web-1 and web-2 share it; fresh-boot writer = cloud-init write_files; measured, margin-zero); +5 #10455: the web_bash_synthetic_install_web2 destinations not already swept (measured, margin-zero); +16 #9151: the web-2 sibling's destinations not already swept via the web-1 bridge (7 FILE_MAP scripts, 4 drop-in confs, 5 others — measured, margin-zero); +4 #9534: egress_gateway writes (squid.conf, auth helper, deny CIDRs, bootstrap script)
 if len(all_dests) >= FLOOR_DESTS:
     if not uncovered:
         ok(f"2: all {len(all_dests)} SSH-written destinations have a fresh-boot writer "
@@ -1373,7 +1377,7 @@ else:
        "inherit an EXT_RESIDENCE member's exemption: " + ", ".join(dup_addrs))
 
 ssh_blocks = [(loc, b, a) for loc, b, a, _k in blocks if not is_winrm(b)]
-FLOOR_BLOCKS = 27  # floor = census: 23 server.tf + 1 ci-ssh-key.tf + 3 workspaces-luks.tf (#8632/#8706/#9123/#9151/#9529/#10455); slack below census lets blocks vanish unflagged
+FLOOR_BLOCKS = 31  # +2 #12007 (host_kernel_marker_install + _web2); +2 #12167 PR-G (nonlocal_bind_sysctl + _web2; the pre-existing one-block slack is preserved, measured 32 vs floor 31 after both). floor = census: 23 server.tf + 1 ci-ssh-key.tf + 3 workspaces-luks.tf (#8632/#8706/#9123/#9151/#9529/#10455); slack below census lets blocks vanish unflagged
 if len(ssh_blocks) >= FLOOR_BLOCKS:
     ok(f"G2: swept {len(ssh_blocks)} SSH connection blocks (floor {FLOOR_BLOCKS})")
 else:

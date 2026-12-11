@@ -89,7 +89,7 @@ pass() { PASS=$((PASS + 1)); echo "  [ok] $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  [FAIL] $1" >&2; printf '%s\n' "$1" >> "$FAILLOG"; }
 
 for _required in "$RUNNER" "$AFF_LIB" "$REL_LIB" "$RWB_LIB"; do
-  [[ -f "$_required" ]] || { echo "ERROR: $_required missing — the suite cannot run" >&2; exit 1; }
+  [[ -f "$_required" ]] || { echo "ERROR: $_required missing — the suite cannot run" >&2; exit 2; }
 done
 
 # ---------------------------------------------------------------------------
@@ -106,7 +106,7 @@ FAILLOG="$_real_faillog"
 if (( PASS != _self_pass + 1 )) || (( FAIL != _self_fail + 1 )) || (( _self_logged != 1 )); then
   printf '\n[FATAL] instrument self-test failed: pass moved %d, fail moved %d, log lines %d\n' \
     "$((PASS - _self_pass))" "$((FAIL - _self_fail))" "$_self_logged" >&2
-  exit 1
+  exit 2
 fi
 PASS=$_self_pass; FAIL=$_self_fail; cases=0
 
@@ -159,7 +159,7 @@ old = '_diff_touches() {'
 assert s.count(old) == 1, f"expected exactly one '{old}', found {s.count(old)}"
 s = s.replace(old, (
     '[[ -n "${SANDBOX_DIFF_NAMES+x}" ]] && _diff_names="$SANDBOX_DIFF_NAMES"\n'
-    '[[ -n "${SANDBOX_LIVE_UNTRACKED:-}" && "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_names="${_diff_names}\n$(git ls-files --others --exclude-standard 2>/dev/null)"\n'
+    '[[ -n "${SANDBOX_LIVE_UNTRACKED:-}" && "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_names="${_diff_names}\n$(git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null)"\n'
     '[[ -n "${SANDBOX_DETECT_OK:-}" ]] && _diff_detect_ok="$SANDBOX_DETECT_OK"\n'
     '[[ -n "${SANDBOX_HEAD_OK:-}" ]] && _diff_head_ok="$SANDBOX_HEAD_OK"\n'
     '[[ -n "${SANDBOX_PREFIXES+x}" ]] && TEST_RELEVANCE_PREFIXES=($SANDBOX_PREFIXES)\n'
@@ -175,7 +175,7 @@ s = s.replace(old, (
 #     set stands in for a successful index read, so both detection arms set;
 #     a real failure path is exercised through SANDBOX_DETECT_OK instead.
 #     Never shipped inline — the shipped staged branch documents the anchor.
-staged_anchor = '$(git -c core.quotePath=false diff --cached --name-status -M 2>/dev/null || true)"'
+staged_anchor = '$(git -c core.quotePath=false diff --cached --name-status -M --ignore-submodules=none 2>/dev/null || true)"'
 assert s.count(staged_anchor) == 1, f"expected exactly one staged -M anchor, found {s.count(staged_anchor)}"
 s = s.replace(staged_anchor, staged_anchor + '''
   [[ -n "${SANDBOX_STAGED_NAMES+x}" ]] \\
@@ -333,46 +333,26 @@ echo "== test-all-affected: mutation matrix =="
 # tiling 1..DECLARED_TOTAL is asserted by plugins/soleur/test/scripts-shard-totality.test.sh.
 # A DECLARED_TOTAL bump and the registered-range re-split land in the same commit.
 DECLARED_TOTAL=38   # the gated `# ---` row blocks below (a .. th8m); setup/floors are unconditional
-ROWS_LO=1; ROWS_HI=0   # ROWS_HI=0 = unset = all declared blocks
-_seen_rows_flag=0
-while (( $# )); do
-  case "$1" in
-    --rows)
-      shift
-      if [[ ! "${1:-}" =~ ^[0123456789]{1,9}-[0123456789]{1,9}$ ]]; then
-        echo "ERROR: --rows requires a decimal range A-B (got '${1:-<missing>}')" >&2
-        exit 2
-      fi
-      if (( _seen_rows_flag == 1 )); then
-        echo "ERROR: --rows given twice — a range must be stated once" >&2
-        exit 2
-      fi
-      _seen_rows_flag=1
-      ROWS_LO=$((10#${1%-*})); ROWS_HI=$((10#${1#*-}))
-      ;;
-    *)
-      echo "ERROR: unknown argument '$1' (usage: $0 [--rows A-B])" >&2
-      exit 2
-      ;;
-  esac
-  shift
-done
-if (( _seen_rows_flag == 1 )) && ! (( 1 <= ROWS_LO && ROWS_LO <= ROWS_HI && ROWS_HI <= DECLARED_TOTAL )); then
-  echo "ERROR: --rows ${ROWS_LO}-${ROWS_HI} is out of bounds: need 1 <= A <= B <= ${DECLARED_TOTAL} declared blocks." >&2
-  exit 2
-fi
-# in_range: called once per gated row block, in file order. _site_seq counts gated blocks;
-# EXECUTED counts dispatched blocks. No per-site ordinal — the block order IS the declared
-# order and the end-of-file _site_seq == DECLARED_TOTAL check is the add/delete guard; a reorder keeps coverage total but silently re-maps which range covers which rows — a balance skew, not a gap.
-_site_seq=0; EXECUTED=0
-in_range() {
-  _site_seq=$(( _site_seq + 1 ))
-  if (( ROWS_HI == 0 )) || (( ROWS_LO <= _site_seq && _site_seq <= ROWS_HI )); then
-    EXECUTED=$(( EXECUTED + 1 ))
-    return 0
-  fi
-  return 1
-}
+ROWS_UNIT=blocks
+# S4 per-block case floors (#11647): ROWS_COUNT_VAR names the counter in_range
+# snapshots per gate call; ROWS_BLOCK_CASES carries one declared `>=` minimum
+# per gated ordinal (index = ordinal-1). The declared counts are each block's
+# straight-line cases+= sites — loop-driven blocks (rc/re/tg/th census rows)
+# declare only their unconditional floor so legitimate case growth cannot
+# false-fire. Ordinals map to blocks: 1 a, 2 b, 3 c, 4 d, 5 e, 6 f, 7 g, 8 h,
+# 9 i, 10 j, 11 k, 12 k2-k4, 13 rc*, 14 re*, 15 l, 16 m, 17 n, 18 o, 19 p,
+# 20 q, 21 r, 22 s, 23 t, 24 u, 25 x, 26 w, 27 v, 28 y/z, 29 z8, 30 sc, 31 sc9,
+# 32 t1-t10/m*, 33 p1-p6/m4, 34 q1-q4/m6, 35 q7-q9, 36 tg, 37 th, 38 th6*/th8.
+ROWS_COUNT_VAR=cases
+ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 11 3 5 4 4 )
+# shellcheck source=scripts/lib/rows-range.sh
+source "$REPO_ROOT/scripts/lib/rows-range.sh"
+rows_parse_args "$@"
+# in_range (from the lib): called once per gated row block, in file order. _site_seq counts
+# gated blocks; EXECUTED counts dispatched blocks. No per-site ordinal — the block order IS the
+# declared order and the end-of-file _site_seq == DECLARED_TOTAL check is the add/delete guard;
+# a reorder keeps coverage total but silently re-maps which range covers which rows — a balance
+# skew, not a gap.
 
 # Whole-prefix sweep, not a named list — a named GIT_* list went stale within
 # a day once already (sc9's comment). The subshell keeps the unsets out of the
@@ -1710,7 +1690,7 @@ if in_range; then
 # a new file under a declared prefix are otherwise invisible to the diff blob.
 cases=$((cases + 1))
 _untr_block="$(awk '/^if \(\( _AFFECTED == 1 \)\); then/{f=1} f&&/^fi$/{exit} f' "$RUNNER")"
-if grep -qF 'git ls-files --others --exclude-standard 2>/dev/null' <<<"$_untr_block" \
+if grep -qF 'git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null' <<<"$_untr_block" \
   && ! grep -qE 'ls-files --others --exclude-standard --' <<<"$_untr_block"; then
   pass "w1: affected mode appends the UNSCOPED untracked list to _diff_names"
 else
@@ -2941,10 +2921,10 @@ cases=$((cases + 1))
 _f1_floor=$(sed -n 's/^_MIN_ALWAYS_ON_DECLARED=\([0-9][0-9]*\)$/\1/p' "$RUNNER")
 # shellcheck source=/dev/null
 _f1_count=$( ( source "$AFF_LIB" >/dev/null 2>&1; echo "${#ALWAYS_ON_SUITES[@]}" ) )
-if [[ "$_f1_floor" == "115" && "$_f1_count" =~ ^[0-9]+$ ]] && (( _f1_count >= _f1_floor && _f1_count - _f1_floor <= 5 )); then
-  pass "f1: _MIN_ALWAYS_ON_DECLARED is pinned at 115 (#10664 + #9763 + #9947 + #9814 + #8875 + #10331 + #7893 + #10399 feature-map pair registrations + #10861 grep-q-pipe-guard: 120-count minus the slack of 5) and ALWAYS_ON_SUITES ($_f1_count) meets it"
+if [[ "$_f1_floor" == "113" && "$_f1_count" =~ ^[0-9]+$ ]] && (( _f1_count >= _f1_floor && _f1_count - _f1_floor <= 5 )); then
+  pass "f1: _MIN_ALWAYS_ON_DECLARED is pinned at 113 (#10664 + #9763 + #9947 + #9814 + #8875 + #10331 + #7893 + #10399 feature-map pair registrations + #10861 grep-q-pipe-guard + #11662 anti-regrow pair - #11648 eight >10s drifted labels withdrawn to edge-selection + #9826 image-cve claim-guard and verdict-consumers pair + #10448 boundary-prefix wholesale dir-glob sweep + #9659 lint-gh-dedupe-shape + #12348 advisory-id/safe-status live scan (its unit suite is edge-selected, CTO ruling E5) + #12494 allowlist-diff - #11556 image-cve-public-claim-guard - #13849 rename-guard withdrawn to edge-selection: 118-count minus the slack of 5) and ALWAYS_ON_SUITES ($_f1_count) meets it"
 else
-  fail "f1: floor='${_f1_floor}' (want 115) always-on count='${_f1_count}' (need floor <= count <= floor + 5; move the floor to count - 5 here and in the runner together)"
+  fail "f1: floor='${_f1_floor}' (want 113) always-on count='${_f1_count}' (need floor <= count <= floor + 5; move the floor to count - 5 here and in the runner together)"
 fi
 
 fi
@@ -3137,6 +3117,25 @@ if [[ "$_f2b_rows" == "1" ]]; then
   pass "f2b: scripts/test-affected-kb-consumers selects on a knowledge-base path with class edge:declared"
 else
   fail "f2b: expected kb-consumers selected=1 edge:declared on a kb path; got $_f2b_rows"
+fi
+
+# f2c/f2d: scripts/rename-guard was demoted to edge-selection by #13849 (13,568 ms > 10 s cap):
+#          declined on a docs-only diff (README.md, reusing $_q4) and selected when its SUT changes.
+cases=$((cases + 1))
+_f2c_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"scripts/rename-guard"$'\t'"0"$'\t'"edge:declared"$'\t' <<<"$_q4" || true)
+if [[ "$_f2c_rows" == "1" ]]; then
+  pass "f2c: scripts/rename-guard is declined on a docs-only diff with class edge:declared (exactly one row)"
+else
+  fail "f2c: expected scripts/rename-guard selected=0 edge:declared on README.md; got $_f2c_rows"
+fi
+cases=$((cases + 1))
+_f2d=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+  bash "$RUNNER" --print-selection --paths=apps/web-platform/scripts/rename-guard.sh 2>/dev/null) || true
+_f2d_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"scripts/rename-guard"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2d" || true)
+if [[ "$_f2d_rows" == "1" ]]; then
+  pass "f2d: scripts/rename-guard selects on apps/web-platform/scripts/rename-guard.sh with class edge:declared"
+else
+  fail "f2d: expected scripts/rename-guard selected=1 edge:declared on rename-guard.sh; got $_f2d_rows"
 fi
 
 # m6: the paths override is dead — q2's selection must now be empty.
@@ -3403,19 +3402,22 @@ else
 fi
 
 # The receipt carries the minted edge verbatim (real index, print arm). The
-# family is seven since #9294: the five tg walkers, repo-write-boundary.test.sh (#9969),
-# and the trio-baseline census, whose declared array carries the same ^glob:knowledge-base/**.sh edge
-# (it scans the CODE files under the knowledge base, never its prose).
+# family is nine since #11648: the five tg walkers, repo-write-boundary.test.sh (#9969),
+# the trio-baseline census (declared array carries the same ^glob:knowledge-base/**.sh edge —
+# it scans the CODE files under the knowledge base, never its prose), plus
+# grep-q-pipe-guard.test.sh and lint-gh-argv-arg-live, whose #11648 demotion edge sets each
+# carry ^glob:knowledge-base/**.sh (the guard sweeps kb code files; the linter os.walks every
+# tracked .sh). All nine decline a kb .md line, so each row lands here with selected=0.
 # The probe and needle are COMPOSED — a literal `knowledge-base/<path>` here is a
 # fixture the kb-consumers oracle would otherwise charge to this suite as a read.
 cases=$((cases + 1))
 _tg_rcpt_n=$(cd "$REPO_ROOT" && env -u CI -u TEST_GROUP SOLEUR_DISABLE_SESSION_STATE=1 timeout 300 \
   bash "$RUNNER" --print-selection --paths="knowledge""-base/project/specs/foo.md" all 2>/dev/null \
   | awk -F'\t' '$1=="AFFECTED_SELECTED" && index($5, "^glob:knowledge" "-base/**.sh") && $3=="0" {n++} END{print n+0}')
-if [[ "$_tg_rcpt_n" == "7" ]]; then
-  pass "tg6: the seven kb-.sh glob: walkers' kb-.md AFFECTED_SELECTED rows carry the ^glob: edge, selected=0"
+if [[ "$_tg_rcpt_n" == "9" ]]; then
+  pass "tg6: the nine kb-.sh glob: walkers' kb-.md AFFECTED_SELECTED rows carry the ^glob: edge, selected=0"
 else
-  fail "tg6: ^glob: sel=0 rows: ${_tg_rcpt_n} (want 7)"
+  fail "tg6: ^glob: sel=0 rows: ${_tg_rcpt_n} (want 9)"
 fi
 
 fi
@@ -3683,7 +3685,10 @@ done
 #        select .md (dir prefixes cover any extension) — excluded by the same
 #        deliberate literal set.
 while IFS= read -r _sandbox_probe; do
-  _th_is_prefix_root "$_sandbox_probe" && continue
+  # .claude-plugin's *.md is corpus via the declared glob:.claude-plugin/**.md
+  # edge (minted by the #11779 always-on demotion), not a dir prefix — it is
+  # excluded alongside the prefix roots, by literal, same doctrine.
+  _th_is_prefix_root "$_sandbox_probe" || [[ "$_sandbox_probe" == ".claude-plugin" ]] && continue
   cases=$((cases + 1))
   SANDBOX_LIB=with-lib run_arm \
     "SANDBOX_DIFF_NAMES=${_sandbox_probe}/x.md" \
@@ -3746,10 +3751,29 @@ _th6_missing=$(
       || echo "repo-write-boundary.test.sh:${_r}$(_th6_declined AFFECTED_SCRIPTS_LIB_REPO_WRITE_BOUNDARY_TEST_SH_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
     _th6_root_covered AFFECTED_TESTS_SCRIPTS_TRIO_BASELINE_CENSUS_PATHS "$_r" .sh \
       || echo "trio-baseline-census:${_r}$(_th6_declined AFFECTED_TESTS_SCRIPTS_TRIO_BASELINE_CENSUS_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
+    _th6_root_covered AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS "$_r" .sh \
+      || echo "grep-q-pipe-guard:${_r}$(_th6_declined AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
+    _th6_root_covered AFFECTED_SCRIPTS_LINT_GH_ARGV_ARG_LIVE_PATHS "$_r" .sh \
+      || echo "lint-gh-argv-arg-live:${_r}$(_th6_declined AFFECTED_SCRIPTS_LINT_GH_ARGV_ARG_LIVE_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
+    # The two per-root `glob:<root>/**.gitignore` lists (#11810 edges and the
+    # gitleaks-rules T13 edges), censused against the same live root set.
+    _th6_root_covered AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS "$_r" .gitignore \
+      || echo "grep-q-pipe-guard(.gitignore):${_r}$(_th6_declined AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
+    _th6_root_covered AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS "$_r" .gitignore \
+      || echo "gitleaks-rules(.gitignore):${_r}$(_th6_declined AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
   done <<<"$_TH_ROOTS"
+  # The root `.gitignore` is a dir-less file, so no per-root glob above covers
+  # it: both `.gitignore` lists must carry the literal member.
+  for _a in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS; do
+    _members=()
+    eval "_members=(\${${_a}[@]+\"\${${_a}[@]}\"})"
+    _hit=0
+    for _m in "${_members[@]+"${_members[@]}"}"; do [[ "$_m" == ".gitignore" ]] && _hit=1; done
+    [[ "$_hit" == 1 ]] || echo "${_a}:root-.gitignore-literal-missing"
+  done
 )
 if [[ -z "$_th6_missing" ]]; then
-  pass "th6: every tracked top-level root is edge-covered by all three corpus suites and by the trio-baseline census"
+  pass "th6: every tracked top-level root is edge-covered by every censused corpus suite and the trio-baseline census, and both .gitignore lists carry the root .gitignore literal"
 else
   fail "th6: uncovered roots — ${_th6_missing//$'\n'/ }"
 fi
@@ -4235,14 +4259,7 @@ fi
 # the gate dispatched exactly the range — a deleted block cannot hide behind
 # the conservation check above.
 EXPECTED_EXECUTED=$(( ROWS_HI == 0 ? DECLARED_TOTAL : ROWS_HI - ROWS_LO + 1 ))
-if (( _site_seq != DECLARED_TOTAL )); then
-  echo "[FATAL] range gate: $_site_seq gated blocks reached in_range, expected $DECLARED_TOTAL — a row block was added or deleted without re-splitting the registered --rows ranges" >&2
-  exit 2
-fi
-if (( EXECUTED != EXPECTED_EXECUTED )); then
-  echo "[FATAL] range gate: $EXECUTED blocks dispatched, expected $EXPECTED_EXECUTED for --rows ${ROWS_LO}-${ROWS_HI} — the gate mis-selected" >&2
-  exit 2
-fi
+rows_gate_floor   # shared lib: _site_seq == declared total, EXECUTED == EXPECTED_EXECUTED, >= 1
 # The floor embeds the live _TH_ROOTS census (~3 cases per tracked top-level
 # dir across th4/th4b/th4c): a top-level-dir REMOVAL shrinks the corpus
 # legitimately — recompute the literal rather than misdiagnosing truncation.
@@ -4252,7 +4269,7 @@ fi
 # dispatched block must produce >=1 case. Dispatch completeness is already
 # asserted by _site_seq==DECLARED_TOTAL + EXECUTED==EXPECTED_EXECUTED + the
 # PASS+FAIL conservation check above; a full (unranged) run keeps MIN_CASES.
-MIN_CASES=243
+MIN_CASES=245
 if (( ROWS_HI == 0 )); then MIN_ARM_CASES=$MIN_CASES; else MIN_ARM_CASES=$EXPECTED_EXECUTED; fi
 if (( cases < MIN_ARM_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_ARM_CASES ranged floor (MIN_CASES=$MIN_CASES full / $EXPECTED_EXECUTED dispatched blocks); a row block went missing" >&2

@@ -8,24 +8,35 @@
  * test/approval/decide-boundary.test.ts walks the import graph to hold that line.
  */
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { createServiceClient } from "@/lib/supabase/service";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
 import { COMMIT_SHA_RE, type ServerDerived } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
 import { notifyApprovalRequested } from "./notify";
+import { reportApprovalOp } from "./ops";
 import type { ApprovalGateDeps } from "./gate-types";
 import type { ExecutionGrants } from "./grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type ApprovalRpcClient } from "./service";
+import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
+import { readWorkspaceHeadSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
-const execFileAsync = promisify(execFile);
-
-/** The workspace HEAD that `pushBranch` pushes (`HEAD:refs/heads/<branch>`): binding it content-addresses the pushed commits. */
+/**
+ * The workspace HEAD that `pushBranch` pushes (the pinned approved sha): binding it content-addresses the pushed commits.
+ * ADR-309 flip item 9b: read as data by `readWorkspaceHeadSha` (no git child, no environment, no repo config), not with
+ * `git rev-parse HEAD` run in the server process under agent-controlled configuration. A refusal is reported with its closed
+ * reason (the registered `approval-head-read-failed` op; never the Error, never a path) and rethrown, so the existing `approval-bind-failed` report from the gate flow
+ * still fires and the gate still denies; no card is created.
+ */
 async function gitHeadSha(workspacePath: string): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: workspacePath, timeout: 10_000 });
-  const sha = stdout.trim();
+  let sha: string;
+  try {
+    sha = readWorkspaceHeadSha(workspacePath);
+  } catch (err) {
+    const reason = err instanceof WorkspaceHeadUnreadable ? err.reason : "head_unreadable";
+    reportApprovalOp("headReadFailed", null, { tags: { reason }, extra: { reason } });
+    throw err;
+  }
   if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");
   return sha;
 }
@@ -47,7 +58,7 @@ export interface CreateApprovalGateDepsArgs {
   /** `owner/name` of the connected repository, or "" when none is connected. */
   repoSlug: string;
   workspacePath: string;
-  /** The per-session execution grants (created once in agent-runner, shared with the tool builders). */
+  /** The execution grants: one per user message in agent-runner, one per Query in the cc dispatcher; shared with the tool builders. */
   grants: ExecutionGrants;
   /** Test seams. */
   isEnabled?: () => Promise<boolean>;
@@ -60,7 +71,7 @@ export interface CreateApprovalGateDepsArgs {
 
 export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): ApprovalGateDeps {
   let service: ApprovalRpcClient | null = null;
-  const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => createServiceClient() as unknown as ApprovalRpcClient))());
+  const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => toApprovalRpcClient(createServiceClient())))());
   const tenant = (): Promise<TenantLike> =>
     args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike>);
   const headSha = args.headSha ?? gitHeadSha;
@@ -116,9 +127,13 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
 
     async viewerRole() {
       const t = await tenant();
+      // A null tenant (a denied principal) is a failed role read, exactly as in the reattach closure.
+      if (!t) throw new Error("viewer role read failed");
       const { data, error } = await t.rpc("is_workspace_owner", { p_workspace_id: args.workspaceId, p_user_id: args.userId });
-      // A read error is thrown (the gate reports it and shows the read-only card); only a clean `true` is an owner.
+      // A read error is thrown (the gate reports it and shows the read-only card); only a boolean answer is a role: a null /
+      // undefined / garbage payload is a failed read, never a silent "member".
       if (error) throw new Error("viewer role read failed");
+      if (typeof data !== "boolean") throw new Error("viewer role read failed");
       return data === true ? "owner" : "member";
     },
   };

@@ -103,8 +103,8 @@ const APP_ROOT = "/app";
  *  excluded: it is bound per-slug (below) so sibling transcripts never
  *  appear. Session-scoped dirs (todos/, shell-snapshots/, statsig/, ...)
  *  get fresh `--dir`s — they are per-session state and need no persistence. */
-const HOME_STATE_FILES = [".credentials.json", "settings.json"] as const;
-const HOME_SESSION_DIRS = [
+export const HOME_STATE_FILES = [".credentials.json", "settings.json"] as const;
+export const HOME_SESSION_DIRS = [
   "todos",
   "shell-snapshots",
   "statsig",
@@ -114,8 +114,9 @@ const HOME_SESSION_DIRS = [
   "file-history",
 ] as const;
 
-/** The CLI's transcript dir encoding: cwd path with `/` → `-`. */
-function claudeProjectSlug(cwd: string): string {
+/** The CLI's transcript dir encoding: cwd path with `/` → `-`. Exported (never duplicated) for the
+ *  Art. 17 transcript reap in `reapWorkspaceTenantArtifacts` (server/workspace.ts, #13364 T1). */
+export function claudeProjectSlug(cwd: string): string {
   return cwd.replaceAll("/", "-");
 }
 

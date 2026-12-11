@@ -19,7 +19,7 @@ set -uo pipefail
 
 HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pkill-self-match-guard.sh"
 VERDICTS=()
-MIN_ASSERTIONS=139
+MIN_ASSERTIONS=143
 
 pass() { VERDICTS+=("PASS"); printf '  ok   %s\n' "$1"; }
 fail() { VERDICTS+=("FAIL"); printf '  FAIL %s\n' "$1"; }
@@ -325,6 +325,29 @@ out="$(jq -nc '{tool_name:"Bash", tool_input:{command:"pgrep -af lonelyprocess"}
 grep -q '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"' <<<"$out" \
   && pass "A39 lib absent → -f arm still denies" || fail "A39 lib absent: -f arm did not deny"
 rm -rf "$LIBLESS"
+
+# r13707 (R-S2): the -f arm's reason carries a hint for searching for or writing
+# the spelling; detection is origin/main's raw scan, so a heredoc body naming the
+# spelling is still DENIED (a prose-heredoc exemption was tried and reverted).
+echo "--- r13707: -f reason hint; heredoc prose still denies ---"
+run_case "H1 cat heredoc body naming the spelling" \
+  "cat > /tmp/n.md <<'EOF'${NL}A note: never run pgrep -f run-registered-suites in a poller.${NL}EOF" deny
+run_case "H2 git commit -m \"\$(cat <<'EOF' value form naming the spelling" \
+  "git commit -m \"\$(cat <<'EOF'${NL}docs: why pkill -f self-matches${NL}EOF${NL})\"" deny
+H3="grep -rn 'pgrep -f' plugins/soleur/skills/ship/references/"
+r="$(jq -nc --arg c "$H3" '{tool_name:"Bash", tool_input:{command:$c}}' | bash "$HOOK" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
+[[ "$r" == 'BLOCKED: `pgrep -f`'* && "$r" == *$'\n\nSearching for or writing this text, not running it? In a search pattern, break the token with a bracket around the flag letter (`-[f]`). In prose (a commit message, a PR body, a heredoc), write the text to a file with the Write tool and pass `--body-file <file>` or `-F <file>`, or break the token — this check scans the whole command, heredoc bodies included.' ]] \
+  && pass "H3 search literal denied; reason keeps its opening line and ends with the hint" \
+  || fail "H3 reason lacks the hint paragraph: ${r: -200}"
+
+# FR-2: the ps arm's hint must not claim heredoc bodies are scanned (that arm strips them).
+H4='ps aux | grep foo-daemon'
+r="$(jq -nc --arg c "$H4" '{tool_name:"Bash", tool_input:{command:$c}}' | bash "$HOOK" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
+[[ "$r" == *$'Only WRITING about this shape (a commit message, a PR body, an issue comment)? Write the text to a file with the Write tool and pass `--body-file <file>` or `-F <file>`, or break the token.' && "$r" != *'heredoc bodies included'* ]] \
+  && pass "H4 ps-arm hint names the Write tool and --body-file and makes no heredoc claim" \
+  || fail "H4 ps-arm hint wrong: ${r: -300}"
 
 # Telemetry: the read-only arm emits exactly one ledger line under its own rule
 # id; the -f arm emits none. Asserted as a DELTA against the sandbox ledger the

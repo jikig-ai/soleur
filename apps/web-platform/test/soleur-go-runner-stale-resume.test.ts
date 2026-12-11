@@ -274,3 +274,214 @@ describe("consumeStream — stale-resume discriminator (#9538)", () => {
     expect(captured!.contextResetNotice).toBe("RESET-NOTICE");
   });
 });
+
+describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQueries (#13389/#9544)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("prepends >8KB pendingReplayContext once post-wrapUserInput (preserving 8192-char live budget) and clears for warm Turn 2", async () => {
+    const pushed: unknown[] = [];
+    const mock = createMockQuery();
+    const bigReplay =
+      "<prior-conversation>\n[User]: " + "R".repeat(10_000) + "\n</prior-conversation>";
+    const runner = createSoleurGoRunner({
+      queryFactory: (factoryArgs) => {
+        factoryArgs.setReplayContext?.(bigReplay);
+        void (async () => {
+          for await (const msg of factoryArgs.prompt) {
+            pushed.push(msg);
+          }
+        })();
+        return mock.query;
+      },
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+    const events = makeEvents();
+    const longLive = "L".repeat(6000);
+
+    await runner.dispatch({
+      ...dispatchArgs(events),
+      userMessage: longLive,
+    });
+    await runner.dispatch({
+      ...dispatchArgs(events),
+      userMessage: "second turn",
+    });
+    await flushMicrotasks(20);
+
+    expect(pushed).toHaveLength(2);
+    const first = (pushed[0] as { message: { content: string } }).message.content;
+    const second = (pushed[1] as { message: { content: string } }).message.content;
+    expect(first.startsWith(`${bigReplay}\n\n`)).toBe(true);
+    expect(first.length).toBeGreaterThan(16_000);
+    expect(first).toContain(`<user-input>\n${longLive}\n</user-input>`);
+    expect(second).not.toContain("<prior-conversation>");
+    expect(second).toContain("second turn");
+    mock.finish();
+    runner.closeAllForShutdown();
+  });
+
+  it("wires setReplayContext only when DispatchArgs.replayContext is absent, and forwards currentMessageId", async () => {
+    const mock = createMockQuery();
+    let seenSetReplay: unknown = "unset";
+    let seenMsgId: string | undefined;
+    const pushed: unknown[] = [];
+    const runner = createSoleurGoRunner({
+      queryFactory: (factoryArgs) => {
+        seenSetReplay = factoryArgs.setReplayContext;
+        seenMsgId = factoryArgs.currentMessageId;
+        void (async () => {
+          for await (const msg of factoryArgs.prompt) pushed.push(msg);
+        })();
+        return mock.query;
+      },
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+
+    await runner.dispatch({
+      ...dispatchArgs(makeEvents()),
+      currentMessageId: "msg-42",
+      replayContext: "<prior-conversation>\n[User]: from-retry\n</prior-conversation>",
+    });
+    await flushMicrotasks(20);
+
+    expect(seenSetReplay).toBeUndefined();
+    expect(seenMsgId).toBe("msg-42");
+    const first = (pushed[0] as { message: { content: string } }).message.content;
+    expect(first.startsWith("<prior-conversation>\n[User]: from-retry\n</prior-conversation>\n\n")).toBe(true);
+  });
+
+  it("seeds state.sessionId = null when queryFactory invokes onResumeDropped (so SDKUserMessage.session_id is '' and DispatchResult.resumeSessionId is undefined)", async () => {
+    const pushed: unknown[] = [];
+    const mock = createMockQuery();
+    const runner = createSoleurGoRunner({
+      queryFactory: (factoryArgs) => {
+        factoryArgs.onResumeDropped?.();
+        void (async () => {
+          for await (const msg of factoryArgs.prompt) pushed.push(msg);
+        })();
+        return mock.query;
+      },
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+
+    const res = await runner.dispatch(dispatchArgs(makeEvents(), "sess-A"));
+    await flushMicrotasks(20);
+
+    expect(res.resumeSessionId).toBeUndefined();
+    expect(pushed).toHaveLength(1);
+    expect((pushed[0] as { session_id: string }).session_id).toBe("");
+  });
+
+  it("serializes concurrent cold-start dispatches via startingQueries barrier, exposes hasActiveQuery during factory await, and releases before rethrow on factory error", async () => {
+    let resolveFactory!: (q: ReturnType<typeof createMockQuery>["query"]) => void;
+    let factoryCalls = 0;
+    const pushed: unknown[] = [];
+    const mock = createMockQuery();
+
+    const runner = createSoleurGoRunner({
+      queryFactory: (factoryArgs) => {
+        factoryCalls += 1;
+        factoryArgs.setReplayContext?.("<prior-conversation>\n[User]: prev\n</prior-conversation>");
+        void (async () => {
+          for await (const msg of factoryArgs.prompt) pushed.push(msg);
+        })();
+        return new Promise((res) => {
+          resolveFactory = res;
+        });
+      },
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+
+    const p1 = runner.dispatch({ ...dispatchArgs(makeEvents()), userMessage: "turn-1" });
+    await flushMicrotasks(5);
+    expect(runner.hasActiveQuery("conv-stale")).toBe(true);
+
+    const p2 = runner.dispatch({ ...dispatchArgs(makeEvents()), userMessage: "turn-2" });
+    await flushMicrotasks(5);
+    expect(factoryCalls).toBe(1);
+
+    resolveFactory(mock.query);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    await flushMicrotasks(20);
+
+    expect(factoryCalls).toBe(1);
+    expect(r1.queryReused).toBe(false);
+    expect(r2.queryReused).toBe(true);
+    expect(pushed).toHaveLength(2);
+    expect((pushed[0] as { message: { content: string } }).message.content).toContain("turn-1");
+    expect((pushed[0] as { message: { content: string } }).message.content).toContain("<prior-conversation>");
+    expect((pushed[1] as { message: { content: string } }).message.content).toContain("turn-2");
+    expect((pushed[1] as { message: { content: string } }).message.content).not.toContain("<prior-conversation>");
+
+    // Factory error releases barrier BEFORE rethrow so hasActiveQuery is false in catch
+    const failRunner = createSoleurGoRunner({
+      queryFactory: async () => {
+        throw new Error("factory boom");
+      },
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+    let activeInCatch: boolean | null = null;
+    try {
+      await failRunner.dispatch(dispatchArgs(makeEvents()));
+    } catch {
+      activeInCatch = failRunner.hasActiveQuery("conv-stale");
+    }
+    expect(activeInCatch).toBe(false);
+    mock.finish();
+    runner.closeAllForShutdown();
+  });
+
+  it("cancels in-flight startingQueries on closeConversation/closeAllForShutdown, fires onCloseQuery teardown, and exposes hasWarmQuery=false while starting", async () => {
+    let resolveFactory!: (q: ReturnType<typeof createMockQuery>["query"]) => void;
+    const mock = createMockQuery();
+    const closeSpy = vi.spyOn(mock.query, "close");
+    const onCloseQuery = vi.fn();
+    const pushed: unknown[] = [];
+
+    const runner = createSoleurGoRunner({
+      queryFactory: (factoryArgs) => {
+        void (async () => {
+          for await (const msg of factoryArgs.prompt) pushed.push(msg);
+        })();
+        return new Promise((res) => {
+          resolveFactory = res;
+        });
+      },
+      onCloseQuery,
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+
+    const p = runner.dispatch(dispatchArgs(makeEvents()));
+    await flushMicrotasks(5);
+    expect(runner.hasActiveQuery("conv-stale")).toBe(true);
+    expect(runner.hasWarmQuery?.("conv-stale")).toBe(false);
+
+    // Stop / disconnect arrives mid-startup while queryFactory is awaiting DB/workspace
+    runner.closeConversation("conv-stale", "disconnected");
+    resolveFactory(mock.query);
+    await p;
+    await flushMicrotasks(10);
+
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect(onCloseQuery).toHaveBeenCalledWith({
+      conversationId: "conv-stale",
+      userId: "user-A",
+      reason: "disconnected",
+    });
+    expect(runner.hasActiveQuery("conv-stale")).toBe(false);
+    expect(runner.activeQueriesSize()).toBe(0);
+    expect(pushed).toHaveLength(0);
+  });
+});

@@ -20,17 +20,19 @@
 #   equal to git_data_host_replace's group in apply-web-platform-infra.yml.
 # Guard 7 — the workflow's inputs are exactly {confirm, mode, lineage}; DRY_RUN/ROLLBACK/CONFIRM_WIPE carrying a
 #   non-default value exits 5 with an EMPTY timeline.
-# Bridge — the "Decode CI SSH private key" step exports exactly {CI_SSH_KEYFILE, WEB_HOST_SSH} on
-#   the server-ip branch and exactly {TF_VAR_ci_ssh_private_key} on the terraform branch.
+# Bridge (#12867 J-a) — the decode, generate and bash-mode export steps run in sequence with this
+#   workflow's git-data-key and git-data-pin: exactly {BRIDGE_SSH_CONFIG, CI_SSH_KEYFILE, GIT_DATA_SSH,
+#   WEB_HOST_SSH}, both invocations `ssh -F <generated config>`; any server-ip but web-1's is refused
+#   before a key lands; the terraform branch's decode exports exactly {CI_SSH_KEYFILE, TF_VAR_ci_ssh_private_key}.
 # Workflow (D-6 / AC9) — parsed as YAML (`on:` read through the True-key lookup); step GATING is
 #   pinned (no continue-on-error before the script step; only teardown and summary carry if:); the
-#   key-fetch, ssh_config, secrets-check and teardown step bodies are EXECUTED, not grepped.
+#   key-fetch, secrets-check and teardown step bodies are EXECUTED, not grepped.
 # Runtime arm — the real script against real OpenSSH in the pinned ubuntu:24.04 image, including
-#   the workflow's own ssh_config writer end to end through a web-1 jump, both hops host-key
+#   the bridge's generated ssh_config end to end through the jump, both hops host-key
 #   PINNED (#7226), and the H4 verdict host_key_mismatch reason=changed|unknown|alg from real ssh
 #   error text. Under CI=true a missing docker is a FAILURE.
 # Host-key pin (#7226, plan D3/H4) — WEB_HOST_SSH fixtures carry the bridge's pinned form; the
-#   ssh_config writer is executed with the shared write-known-hosts.sh and both Host blocks are
+#   bridge's generator is executed with the shared write-known-hosts.sh and both hops are
 #   resolved by real `ssh -G`; _access_reason's H4 branches key on ssh's exit code (255) plus
 #   line-anchored patterns, so hostile banner text cannot pick a verdict.
 #
@@ -1494,23 +1496,38 @@ if [ "$(grep -c 'DRY_RUN\|ROLLBACK\|CONFIRM_WIPE' "$T/g7dry_run-0.out")" -ge 1 ]
   pass "G7: the refusal names the variable, never its value"
 else fail "G7: the refusal printed a value or no variable" "$(tr '\n' '|' < "$T/g7dry_run-0.out")"; fi
 
-# ── BRIDGE — the "Decode CI SSH private key" export set ───────────────────────────────
+# ── BRIDGE — the decode, generate and bash-mode export steps, EXECUTED (#12867 J-a) ────────────
+# Since J-a the bridge writes ONE pinned ssh_config (write-ssh-config.sh) that serves WEB_HOST_SSH and,
+# given this workflow's git-data-key and git-data-pin, GIT_DATA_SSH. The three run bodies are extracted
+# from action.yml and run in sequence, the way the composite runs them; what they export and what real
+# OpenSSH (`ssh -G`) resolves from the config are the assertions.
 # The committed web-1 pin's key line (comments skipped), and the shared writer both callers use.
 WEB1_PIN="$(awk '/^[[:space:]]*(#|$)/ { next } { print }' "$DIR/web-1-ssh-host-key.pub" | tr -d '\r')"
-WKH="$(dirname "$ACTION")/write-known-hosts.sh"
-[ -n "$WEB1_PIN" ] && [ -f "$WKH" ] || { printf 'FAIL SETUP: web-1 pin file or %s missing\n' "$WKH" >&2; exit 1; }
-python3 - "$ACTION" "$T/decode.sh" <<'PY' > "$T/g2.count"
+ACTION_DIR="$(dirname "$ACTION")"
+WKH="$ACTION_DIR/write-known-hosts.sh"
+GEN="$ACTION_DIR/write-ssh-config.sh"
+[ -n "$WEB1_PIN" ] && [ -f "$WKH" ] && [ -f "$GEN" ] || { printf 'FAIL SETUP: web-1 pin file, %s or %s missing\n' "$WKH" "$GEN" >&2; exit 1; }
+# web-1's private address, read from the generator's target table (its one literal site), never restated here.
+WEB1_IP="$(bash "$GEN" --print-web-targets | awk -v t=web-1 '$1 == t { print $2 }')"
+[[ "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] || { printf 'FAIL SETUP: the generator printed no web-1 address\n' >&2; exit 1; }
+GD_IP=10.0.1.20
+python3 - "$ACTION" "$T" <<'PY' > "$T/g2.count"
 import sys, yaml
 act = yaml.safe_load(open(sys.argv[1]))
-bodies = [s["run"] for s in (act.get("runs") or {}).get("steps") or []
-          if str(s.get("name", "")).startswith("Decode CI SSH private key") and s.get("run")]
-if len(bodies) == 1: open(sys.argv[2], "w").write(bodies[0])
-print(len(bodies))
+steps = (act.get("runs") or {}).get("steps") or []
+want = {"decode": "Decode CI SSH private key", "generate": "Generate the jump ssh_config",
+        "export": "Open the forwards and NAT (Terraform mode) or export the ssh invocations (bash mode)"}
+n = []
+for k, prefix in want.items():
+    bodies = [s["run"] for s in steps if str(s.get("name", "")).startswith(prefix) and s.get("run")]
+    if len(bodies) == 1: open("%s/bridge-%s.sh" % (sys.argv[2], k), "w").write(bodies[0])
+    n.append(str(len(bodies)))
+print(",".join(n))
 PY
-if [ "$(cat "$T/g2.count")" != 1 ]; then
-  fail "BR: extracted $(cat "$T/g2.count") 'Decode CI SSH private key' run bodies, expected exactly 1" "never a pass on zero"
+if [ "$(cat "$T/g2.count")" != 1,1,1 ]; then
+  fail "BR: extracted $(cat "$T/g2.count") (decode,generate,export) run bodies, expected exactly 1,1,1" "never a pass on zero"
 else
-  pass "BR: extracted exactly one 'Decode CI SSH private key' run body"
+  pass "BR: extracted exactly one decode, one generate and one export run body from action.yml"
   mkdir -p "$T/g2bin" || { printf 'FAIL SETUP: mkdir g2bin\n' >&2; exit 1; }
   cat > "$T/g2bin/doppler" <<'SHIM'
 #!/usr/bin/env bash
@@ -1518,52 +1535,121 @@ else
 cat "$G2_KEY"
 SHIM
   chmod +x "$T/g2bin/doppler"
+  # The git-data pin the flag precheck would have written: a key generated at test time.
+  ssh-keygen -q -t ed25519 -N '' -C gd-pin-fixture -f "$T/gd-pin-key" || { printf 'FAIL SETUP: ssh-keygen gd pin\n' >&2; exit 1; }
+  GD_PIN="$(cut -d' ' -f1,2 "$T/gd-pin-key.pub")"
   # _names <env-file> — NAMEs from both NAME=value and NAME<<DELIM forms, sorted, comma-joined.
   _names() {
     awk 'inh { if ($0 == delim) inh = 0; next }
          match($0, /^[A-Za-z_][A-Za-z0-9_]*<</) { print substr($0, 1, RLENGTH - 2); delim = substr($0, RLENGTH + 1); inh = 1; next }
          match($0, /^[A-Za-z_][A-Za-z0-9_]*=/) { print substr($0, 1, RLENGTH - 1) }' "$1" | LC_ALL=C sort -u | paste -sd, -
   }
-  _g2_run() { # <label> <server-ip-input> <tmp-root>
-    local label="$1" sip="$2" troot="$3"
+  _envval() { sed -n "s/^$1=//p" "$2" | tail -1; }
+  # _g2_run <label> <server-ip-input> <tmp-root> — decode, then (bash mode, decode green) generate with this
+  # workflow's git-data-key and git-data-pin, then export: the composite's order, each step's env as action.yml
+  # binds it, the earlier steps' $GITHUB_ENV exports passed forward.
+  _g2_run() {
+    local label="$1" sip="$2" troot="$3" kf cfg
     assert_fixture_dir "$troot"
-    mkdir -p "$troot" || { printf 'FAIL SETUP: mkdir %s\n' "$troot" >&2; exit 1; }
-    rm -f "$troot/k" "$troot/k.pub"
+    rm -rf "$troot"; mkdir -p "$troot/rt" || { printf 'FAIL SETUP: mkdir %s/rt\n' "$troot" >&2; exit 1; }
     ssh-keygen -q -t ed25519 -N '' -C "g2-$label" -f "$troot/k" || { printf 'FAIL SETUP: ssh-keygen\n' >&2; exit 1; }
+    printf 'fixture-root-key\n' > "$troot/rt/gd-root-key"; printf '%s\n' "$GD_PIN" > "$troot/rt/git-data.pin"
     : > "$troot/github_env"
-    rm -rf "$troot/rt"; mkdir -p "$troot/rt" || { printf 'FAIL SETUP: mkdir %s/rt\n' "$troot" >&2; exit 1; }
     env -i PATH="$T/g2bin:/usr/bin:/bin" TMPDIR="$troot" GITHUB_ENV="$troot/github_env" G2_KEY="$troot/k" \
-      RUNNER_TEMP="$troot/rt" GITHUB_WORKSPACE="$ROOT" ACTION_PATH="$(dirname "$ACTION")" \
-      DOPPLER_TOKEN=fixture SERVER_IP_INPUT="$sip" bash --noprofile --norc -eo pipefail "$T/decode.sh" > "$troot/stdout" 2>&1
-    G2_RC=$?; G2_ENV="$troot/github_env"
+      RUNNER_TEMP="$troot/rt" GITHUB_WORKSPACE="$ROOT" ACTION_PATH="$ACTION_DIR" \
+      DOPPLER_TOKEN=fixture SERVER_IP_INPUT="$sip" bash --noprofile --norc -eo pipefail "$T/bridge-decode.sh" > "$troot/stdout" 2>&1
+    G2_RC=$?; G2_ENV="$troot/github_env"; G2_GEN_RC=-; G2_EXP_RC=-
+    [ "$G2_RC" = 0 ] && [ -n "$sip" ] || return 0
+    kf="$(_envval CI_SSH_KEYFILE "$G2_ENV")"
+    env -i PATH=/usr/bin:/bin HOME="$troot" GITHUB_ENV="$G2_ENV" RUNNER_TEMP="$troot/rt" GITHUB_WORKSPACE="$ROOT" \
+      ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$kf" \
+      GIT_DATA_KEY_INPUT="$troot/rt/gd-root-key" GIT_DATA_PIN_INPUT="$troot/rt/git-data.pin" \
+      bash --noprofile --norc -eo pipefail "$T/bridge-generate.sh" >> "$troot/stdout" 2>&1
+    G2_GEN_RC=$?
+    [ "$G2_GEN_RC" = 0 ] || return 0
+    cfg="$(_envval BRIDGE_SSH_CONFIG "$G2_ENV")"
+    env -i PATH=/usr/bin:/bin HOME="$troot" GITHUB_ENV="$G2_ENV" RUNNER_TEMP="$troot/rt" ACTION_PATH="$ACTION_DIR" \
+      HOLDER=web-1 PUBLIC_IPS= SERVER_IP_INPUT="$sip" GIT_DATA_KEY_INPUT="$troot/rt/gd-root-key" BRIDGE_SSH_CONFIG="$cfg" \
+      bash --noprofile --norc -eo pipefail "$T/bridge-export.sh" >> "$troot/stdout" 2>&1
+    G2_EXP_RC=$?
   }
-  # Two server-ip values and two temp roots: the export set must not depend on either.
-  for variant in 10.0.1.10 10.0.1.99; do
-    _g2_run "sip-$variant" "$variant" "$T/g2-$variant"
+  # Two temp roots for the accepted address: the export set must not depend on either.
+  for variant in a b; do
+    _g2_run "sip-$variant" "$WEB1_IP" "$T/g2-$variant"
     _got="$(_names "$G2_ENV")"
-    _kf="$(sed -n 's/^CI_SSH_KEYFILE=//p' "$G2_ENV")"
-    _kh="$T/g2-$variant/rt/web-1.known_hosts"
-    _want_inv="ssh -F /dev/null -i ${_kf} -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${_kh} -o HostKeyAlias=web-1 -o HostKeyAlgorithms=ecdsa-sha2-nistp256 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -l root"
-    if [ "$G2_RC" = 0 ] && [ "$_got" = "CI_SSH_KEYFILE,WEB_HOST_SSH" ]; then
-      pass "BR (server-ip $variant): server-ip branch exports exactly {CI_SSH_KEYFILE, WEB_HOST_SSH}"
-    else fail "BR (server-ip $variant): export set is [$_got] (rc=$G2_RC), expected CI_SSH_KEYFILE,WEB_HOST_SSH" "$(tail -3 "$T/g2-$variant/stdout" | tr '\n' '|' | sed 's/::/: :/g')"; fi
-    if [ -n "$_kf" ] && [ "$(sed -n 's/^WEB_HOST_SSH=//p' "$G2_ENV")" = "$_want_inv" ] && cmp -s "$_kf" "$T/g2-$variant/k"; then
-      pass "BR (server-ip $variant): WEB_HOST_SSH is byte-equal to the pinned invocation (plan D3) and the keyfile holds the key"
-    else fail "BR (server-ip $variant): WEB_HOST_SSH value or keyfile content changed" "got=[$(sed -n 's/^WEB_HOST_SSH=//p' "$G2_ENV")] want=[$_want_inv]"; fi
-    # The runtime arm drives real OpenSSH with THIS invocation (key and known_hosts as placeholders),
-    # so its host-key rows test exactly what the bridge exports.
-    if [ -n "$_kf" ]; then
-      sed -n 's/^WEB_HOST_SSH=//p' "$G2_ENV" | sed "s#${_kf}#@KEY@#; s#${_kh}#@KH@#" > "$T/bridge-inv.tmpl"
-    fi
-    if [ "$(cat "$_kh" 2>/dev/null)" = "web-1 $WEB1_PIN" ] && [ "$(stat -c %a "$_kh" 2>/dev/null)" = 444 ]; then
-      pass "BR (server-ip $variant): \$RUNNER_TEMP/web-1.known_hosts is exactly 'web-1 <committed pin>', mode 444"
-    else fail "BR (server-ip $variant): the web-1 known_hosts file differs" "[$(head -c 200 "$_kh" 2>/dev/null)]"; fi
+    _kf="$(_envval CI_SSH_KEYFILE "$G2_ENV")"; _cfg="$(_envval BRIDGE_SSH_CONFIG "$G2_ENV")"
+    if [ "$G2_RC/$G2_GEN_RC/$G2_EXP_RC" = 0/0/0 ] && [ "$_got" = "BRIDGE_SSH_CONFIG,CI_SSH_KEYFILE,GIT_DATA_SSH,WEB_HOST_SSH" ]; then
+      pass "BR (root $variant): bash mode with git-data-key and git-data-pin exports exactly {BRIDGE_SSH_CONFIG, CI_SSH_KEYFILE, GIT_DATA_SSH, WEB_HOST_SSH} (no SERVER_IP, no TF_VAR)"
+    else fail "BR (root $variant): export set is [$_got] (rc=$G2_RC/$G2_GEN_RC/$G2_EXP_RC), expected BRIDGE_SSH_CONFIG,CI_SSH_KEYFILE,GIT_DATA_SSH,WEB_HOST_SSH" "$(tail -3 "$T/g2-$variant/stdout" | tr '\n' '|' | sed 's/::/: :/g')"; fi
+    if [ -n "$_kf" ] && [ "$_cfg" = "$T/g2-$variant/rt/jump-ssh-config" ] && [ "$(_envval WEB_HOST_SSH "$G2_ENV")" = "ssh -F $_cfg" ] \
+       && [ "$(_envval GIT_DATA_SSH "$G2_ENV")" = "ssh -F $_cfg" ] && cmp -s "$_kf" "$T/g2-$variant/k" && [ "$(stat -c %a "$_kf")" = 600 ]; then
+      pass "BR (root $variant): WEB_HOST_SSH and GIT_DATA_SSH are both exactly 'ssh -F <\$RUNNER_TEMP/jump-ssh-config>', and the 0600 keyfile holds the key"
+    else fail "BR (root $variant): the invocations or the keyfile differ" "web=[$(_envval WEB_HOST_SSH "$G2_ENV")] gd=[$(_envval GIT_DATA_SSH "$G2_ENV")] cfg=[$_cfg]"; fi
+    # The runtime arm drives real OpenSSH with THIS invocation (the config path as a placeholder).
+    if [ -n "$_cfg" ]; then _envval WEB_HOST_SSH "$G2_ENV" | sed "s#${_cfg}#@CFG@#" > "$T/bridge-inv.tmpl"; fi
   done
+  # SC rows (the former workflow-side ssh_config writer's properties, now the bridge's): read from root a.
+  SC_CFG="$T/g2-a/rt/jump-ssh-config"; SC_KH="$SC_CFG.known_hosts"; SR="$T/g2-a"
+  if [ -f "$SC_CFG" ] && [ "$(stat -c %a "$SC_CFG")" = 600 ]; then pass "SC1: the bridge's generator writes the config, mode 600"
+  else fail "SC1: no 0600 config was written" "$(tr '\n' '|' < "$SR/stdout" | sed 's/::/: :/g' | tail -c 300)"; fi
+  if [ "$(head -n 1 "$SC_KH" 2>/dev/null)" = "web-1 $WEB1_PIN" ] && grep -qxF "git-data $GD_PIN" "$SC_KH" 2>/dev/null \
+     && [ "$(stat -c %a "$SC_KH" 2>/dev/null)" = 444 ] && [ "$(grep -c . "$SC_KH")" = 3 ]; then
+    pass "SC7: <config>.known_hosts is 'web-1 <committed pin>' first, holds 'git-data <precheck pin>', three pins in all, mode 444 (the shared writer, once per alias)"
+  else fail "SC7: the known_hosts file differs" "[$(tr '\n' '|' < "$SC_KH" 2>/dev/null | cut -c1-300)]"; fi
+  _gw="$(ssh -G -F "$SC_CFG" "$WEB1_IP" 2>/dev/null)"; _gg="$(ssh -G -F "$SC_CFG" "$GD_IP" 2>/dev/null)"
+  _kfa="$(_envval CI_SSH_KEYFILE "$SR/github_env")"
+  if grep -qx 'hostkeyalias web-1' <<< "$_gw" && grep -qx 'hostkeyalgorithms ecdsa-sha2-nistp256' <<< "$_gw" \
+     && grep -qx 'stricthostkeychecking true' <<< "$_gw" && grep -qx "userknownhostsfile $SC_KH" <<< "$_gw" \
+     && grep -qx 'globalknownhostsfile /dev/null' <<< "$_gw" && grep -qx 'user root' <<< "$_gw" \
+     && [ "$(grep '^identityfile ' <<< "$_gw")" = "identityfile $_kfa" ] && ! grep -q '^proxyjump ' <<< "$_gw" \
+     && grep -qx 'hostkeyalias git-data' <<< "$_gg" && grep -qx 'hostkeyalgorithms ssh-ed25519' <<< "$_gg" \
+     && grep -qx 'stricthostkeychecking true' <<< "$_gg" && grep -qx "userknownhostsfile $SC_KH" <<< "$_gg" \
+     && grep -qx 'globalknownhostsfile /dev/null' <<< "$_gg" && grep -qx 'updatehostkeys false' <<< "$_gg" \
+     && [ "$(grep '^identityfile ' <<< "$_gg")" = "identityfile $SR/rt/gd-root-key" ] && grep -qx 'identitiesonly yes' <<< "$_gg" \
+     && grep -qx 'proxyjump jump' <<< "$_gg" && grep -qx 'user root' <<< "$_gg" && grep -qx 'forwardagent no' <<< "$_gw"; then
+    pass "SC2/SC3: real OpenSSH (ssh -G) resolves web-1's address to the jump block (alias web-1, ECDSA, the CI key only, no proxy) and git-data to the root key alone via ProxyJump jump (alias git-data, ED25519); both strict against the one known_hosts, global known_hosts /dev/null"
+  else fail "SC2/SC3: ssh -G resolution differs" "web=$(grep -E '^(hostkeyalias|identityfile|proxyjump) ' <<< "$_gw" | tr '\n' '|') gd=$(grep -E '^(hostkeyalias|identityfile|proxyjump) ' <<< "$_gg" | tr '\n' '|')"; fi
+  # The refusals, each with NOTHING written: the generate step alone, re-run against root a's state.
+  _sc_gen() { # <label> <ci-keyfile> <git-data-key> <git-data-pin>
+    local r="$T/sc-$1"
+    assert_fixture_dir "$r"
+    rm -rf "$r"; mkdir -p "$r/rt" || { printf 'FAIL SETUP: mkdir sc\n' >&2; exit 1; }
+    : > "$r/github_env"
+    env -i PATH=/usr/bin:/bin HOME="$r" GITHUB_ENV="$r/github_env" RUNNER_TEMP="$r/rt" GITHUB_WORKSPACE="$ROOT" \
+      ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$2" GIT_DATA_KEY_INPUT="$3" GIT_DATA_PIN_INPUT="$4" \
+      bash --noprofile --norc -eo pipefail "$T/bridge-generate.sh" > "$r/stdout" 2>&1
+    SC_RC=$?; SCR_CFG="$r/rt/jump-ssh-config"; SCR_OUT="$r/stdout"
+  }
+  _sc_refused() { [ "$SC_RC" != 0 ] && [ ! -e "$SCR_CFG" ] && [ ! -e "$SCR_CFG.known_hosts" ] && grep -qxF "::error title=write-ssh-config::verdict=ssh_config_refused reason=$1" "$SCR_OUT"; }
+  _sc_gen nokey "$T/sc-nokey/absent" "$SR/rt/gd-root-key" "$SR/rt/git-data.pin"
+  if _sc_refused ci_key_unreadable; then pass "SC4: no CI keyfile -> ssh_config_refused reason=ci_key_unreadable, nothing written"
+  else fail "SC4: the generator ran without the CI keyfile" "rc=$SC_RC $(tr '\n' '|' < "$SCR_OUT" | sed 's/::/: :/g' | cut -c1-300)"; fi
+  _sc_gen noroot "$_kfa" "$T/sc-noroot/absent" "$SR/rt/git-data.pin"
+  if _sc_refused git_data_key_unreadable; then pass "SC5: no root key file -> ssh_config_refused reason=git_data_key_unreadable, nothing written"
+  else fail "SC5: the generator ran without the root key" "rc=$SC_RC $(tr '\n' '|' < "$SCR_OUT" | sed 's/::/: :/g' | cut -c1-300)"; fi
+  mkdir -p "$T/sc bad" && printf 'k\n' > "$T/sc bad/ci-key"
+  _sc_gen unsafe "$T/sc bad/ci-key" "$SR/rt/gd-root-key" "$SR/rt/git-data.pin"
+  if _sc_refused ci_key_path_invalid; then pass "SC6: a keyfile path with a space -> ssh_config_refused reason=ci_key_path_invalid, nothing written"
+  else fail "SC6: an unsafe path reached the config" "rc=$SC_RC $(tr '\n' '|' < "$SCR_OUT" | sed 's/::/: :/g' | cut -c1-300)"; fi
+  _sc_gen nopin "$_kfa" "$SR/rt/gd-root-key" ""
+  if [ "$SC_RC" != 0 ] && [ ! -e "$SCR_CFG" ] && grep -qF 'git_data_pin_absent' "$SCR_OUT"; then
+    pass "SC8: git-data-key without git-data-pin -> git_data_pin_absent, git-data never dialled unpinned, nothing written"
+  else fail "SC8: the generator ran with a key and no pin" "rc=$SC_RC $(tr '\n' '|' < "$SCR_OUT" | sed 's/::/: :/g' | cut -c1-300)"; fi
+  printf '%s extra@host\n' "$GD_PIN" > "$T/badpin"
+  _sc_gen badpin "$_kfa" "$SR/rt/gd-root-key" "$T/badpin"
+  if _sc_refused pin_refused; then pass "SC9: a malformed git-data pin -> the shared writer refuses (ssh_config_refused reason=pin_refused), nothing written"
+  else fail "SC9: a malformed git-data pin reached the config" "rc=$SC_RC $(tr '\n' '|' < "$SCR_OUT" | sed 's/::/: :/g' | cut -c1-300)"; fi
+  # Fail-closed on the address: any server-ip but web-1's is refused before a key lands.
+  _g2_run sip-other 10.0.1.99 "$T/g2-other"
+  if [ "$G2_RC" != 0 ] && [ ! -s "$G2_ENV" ] && [ -z "$(ls -A "$T/g2-other/rt" | grep -v -e '^gd-root-key$' -e '^git-data.pin$')" ] \
+     && grep -qF '::error::server_ip_refused' "$T/g2-other/stdout"; then
+    pass "BR (server-ip 10.0.1.99): an address other than web-1's is refused (server_ip_refused) with nothing exported and no keyfile written"
+  else fail "BR (server-ip 10.0.1.99): a foreign server-ip was not refused before the key landed" "rc=$G2_RC env=[$(_names "$G2_ENV")] rt=[$(ls -A "$T/g2-other/rt" | tr '\n' ' ')]"; fi
   _g2_run tf "" "$T/g2-tf"
   _got="$(_names "$G2_ENV")"
-  if [ "$G2_RC" = 0 ] && [ "$_got" = "TF_VAR_ci_ssh_private_key" ]; then
-    pass "BR: terraform branch exports exactly {TF_VAR_ci_ssh_private_key} (heredoc form parsed)"
-  else fail "BR: terraform branch export set is [$_got] (rc=$G2_RC), expected TF_VAR_ci_ssh_private_key" "$(tail -3 "$T/g2-tf/stdout" | tr '\n' '|' | sed 's/::/: :/g')"; fi
+  if [ "$G2_RC" = 0 ] && [ "$_got" = "CI_SSH_KEYFILE,TF_VAR_ci_ssh_private_key" ]; then
+    pass "BR: terraform branch's decode exports exactly {CI_SSH_KEYFILE, TF_VAR_ci_ssh_private_key} (heredoc form parsed)"
+  else fail "BR: terraform branch export set is [$_got] (rc=$G2_RC), expected CI_SSH_KEYFILE,TF_VAR_ci_ssh_private_key" "$(tail -3 "$T/g2-tf/stdout" | tr '\n' '|' | sed 's/::/: :/g')"; fi
 fi
 
 # ── MODE VERBS (PR2) — freeze / unfreeze / probe over the same shims ──────────────────
@@ -1929,20 +2015,21 @@ pos = {
     "flip_preconditions": idx(lambda s: s.get("id") == "flip_preconditions"),
     "bridge": idx(lambda s: s.get("uses") == BRIDGE),
     "key_fetch": idx(lambda s: s.get("id") == "key_fetch"),
-    "ssh_config": idx(lambda s: s.get("id") == "ssh_config"),
     "host_proof": idx(lambda s: isinstance(s.get("env"), dict) and s["env"].get("MODE") == "proof"),
     "refs": idx(lambda s: s.get("id") == "refs"),
     "freeze": idx(lambda s: isinstance(s.get("env"), dict) and s["env"].get("MODE") == "freeze"),
     "flag_write": idx(lambda s: s.get("id") == "flag_write"),
-    "redeploy": idx(lambda s: isinstance(s.get("run"), str) and "dispatch-web-redeploy/track.sh" in s["run"] and not s.get("if") == "always()"),
+    "tiered_creds": idx(lambda s: s.get("id") == "tiered_creds"),
+    "trio_preflight": idx(lambda s: str(s.get("name") or "").startswith("Webhook trio preflight")),
+    "redeploy": idx(lambda s: isinstance(s.get("run"), str) and "dispatch-web-redeploy/track.sh" in s["run"] and "TRACK_PREFLIGHT" not in s["run"] and not s.get("if") == "always()"),
     "unfreeze": idx(lambda s: isinstance(s.get("env"), dict) and s["env"].get("MODE") == "unfreeze"),
     "probe": idx(lambda s: isinstance(s.get("env"), dict) and s["env"].get("MODE") == "probe"),
     "teardown": idx(lambda s: s.get("name") == "Tear down cloudflared SSH bridge"),
     "finalizer": idx(lambda s: s.get("name") and "Finalizer" in s["name"]),
 }
 single = all(len(v) == 1 for v in pos.values())
-order = ["confirm", "checkout", "doppler", "flag_precheck", "secrets_check", "flip_preconditions", "bridge", "key_fetch", "ssh_config", "host_proof", "refs", "freeze", "flag_write", "redeploy", "unfreeze", "probe", "finalizer", "teardown"]
-check("D-6: each step exists exactly once, in order confirm < checkout < doppler < flag precheck < secrets check < preconditions < bridge < key fetch < ssh_config < proof < refs assertion < freeze < flag write < redeploy < unfreeze < probe < finalizer < teardown (the finalizer runs BEFORE the bridge teardown — its unfreeze arm needs the SSH path alive)",
+order = ["confirm", "checkout", "doppler", "flag_precheck", "secrets_check", "tiered_creds", "trio_preflight", "flip_preconditions", "key_fetch", "bridge", "host_proof", "refs", "freeze", "flag_write", "redeploy", "unfreeze", "probe", "finalizer", "teardown"]
+check("D-6: each step exists exactly once, in order confirm < checkout < doppler < flag precheck < secrets check < tier-b loader < trio preflight < preconditions < key fetch < bridge (the root key exists before the bridge generates the config that names it, #12867 J-a) < proof < refs assertion < freeze < flag write < redeploy < unfreeze < probe < finalizer < teardown (the finalizer runs BEFORE the bridge teardown — its unfreeze arm needs the SSH path alive)",
       single and [pos[k][0] for k in order] == sorted(pos[k][0] for k in order), {k: v for k, v in pos.items()})
 def step(k):
     return steps[pos[k][0]] if len(pos[k]) == 1 else {}
@@ -1954,6 +2041,15 @@ check("WF-pinfault: the pin-fault read GETs organizations/jikigai-eu/workflows/1
       _fpcode.count('"${host}/api/0/organizations/jikigai-eu/workflows/1310055/"') == 1
       and "alert-rules" not in _fpcode and "https://sentry.io" not in _fpcode,
       [_fpcode.count("workflows/1310055"), "alert-rules" in _fpcode, "https://sentry.io" in _fpcode])
+# #11704 (CTO F9): the new_sessions_paused read binds the Better Stack credential under a DIFFERENT name at step level (BS_DOPPLER_TOKEN) and
+# hands it to the reader per command, so no step-level DOPPLER_TOKEN is visible to the Sentry read, gh or any other command of the step. The
+# behaviour is pinned by the EXECUTED PS rows; this row pins the binding and that the block is the step's last gate before the final echo.
+_fpenv = _fp.get("env") or {}
+_fprun = _fp.get("run") or ""
+_i_deny = _fprun.find('ver_le "$GIT_DATA_DENY_FLOOR" "$running"'); _i_mark = _fprun.find("# new_sessions_paused (#11704)"); _i_echo = _fprun.find('echo "preconditions clear')
+check("WF-pausegate: the flip preconditions step binds BS_DOPPLER_TOKEN: secrets.DOPPLER_TOKEN and no step-level DOPPLER_TOKEN, and the new_sessions_paused block sits after the deny-floor check and before the final echo",
+      _fpenv.get("BS_DOPPLER_TOKEN") == "${{ secrets.DOPPLER_TOKEN }}" and "DOPPLER_TOKEN" not in _fpenv
+      and -1 < _i_deny < _i_mark < _i_echo, [sorted(k for k in _fpenv if "DOPPLER" in k), _i_deny, _i_mark, _i_echo])
 b = step("bridge")
 check("WF3: bridge passes server-ip from env.WEB_HOST_PRIVATE_IP", (b.get("with") or {}).get("server-ip") == "${{ env.WEB_HOST_PRIVATE_IP }}", (b.get("with") or {}).get("server-ip"))
 check("WF4: the bridge is gated to the host-touching modes (not redeploy; not a nothing-rollback)",
@@ -1970,18 +2066,26 @@ check("WF-secrets: secrets check tests presence only ({DOPPLER_TOKEN_PRESENT, GI
 kf = step("key_fetch")
 check("AC9: key fetch binds exactly {DOPPLER_TOKEN: secrets.DOPPLER_TOKEN_GIT_DATA_ROOT}, gated off redeploy",
       kf.get("env") == {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN_GIT_DATA_ROOT }}"} and "!= 'redeploy'" in str(kf.get("if")), (kf.get("env"), kf.get("if")))
-cf = step("ssh_config")
-check("WF-sshcfg: the ssh_config writer has no env: and is gated to host-touching modes", bool(cf) and "env" not in cf and "!= 'redeploy'" in str(cf.get("if")), cf.get("if"))
+# #12867 J-a: the bridge's generator is the ONLY ssh_config writer. The bridge gets the root key and the precheck's
+# pin as inputs, so GIT_DATA_SSH reaches the steps through the bridge's $GITHUB_ENV export; no step writes a config
+# of its own, and no step binds GIT_DATA_SSH (a step-level value would shadow the bridge's) in ANY job.
+_bw = b.get("with") or {}
+_allsteps = [x for j in jobs.values() for x in (j.get("steps") or [])]
+_gdenv = [x.get("name") for x in _allsteps if isinstance(x.get("env"), dict) and "GIT_DATA_SSH" in x["env"]]
+_ownwriter = [x.get("name") for x in _allsteps if str(x.get("id", "")).endswith("ssh_config") or "gd-ssh-config" in str(x.get("run", ""))]
+check("WF-sshcfg: the bridge takes git-data-key = runner.temp/gd-root-key and git-data-pin = runner.temp/git-data.pin; no step in any job writes its own ssh_config or binds GIT_DATA_SSH at step level",
+      _bw.get("git-data-key") == "${{ runner.temp }}/gd-root-key" and _bw.get("git-data-pin") == "${{ runner.temp }}/git-data.pin"
+      and not _gdenv and not _ownwriter and bool(_allsteps), [_bw.get("git-data-key"), _bw.get("git-data-pin"), _gdenv, _ownwriter])
 r = step("host_proof")
-check("WF6: the host-side proof step binds {WEB_HOSTS, GIT_DATA_SSH, MODE=proof, CUTOVER_LINEAGE=cutover-<run_id>, CONTAINER_PROBE=1 for the flip only}",
-      r.get("env") == {"WEB_HOSTS": "${{ env.WEB_HOST_PRIVATE_IP }}", "GIT_DATA_SSH": "ssh -F ${{ runner.temp }}/gd-ssh-config", "MODE": "proof", "CUTOVER_LINEAGE": "cutover-${{ github.run_id }}", "CONTAINER_PROBE": "${{ steps.confirm.outputs.mode == 'flip' && '1' || '' }}"}, r.get("env"))
+check("WF6: the host-side proof step binds {WEB_HOSTS, MODE=proof, CUTOVER_LINEAGE=cutover-<run_id>, CONTAINER_PROBE=1 for the flip only} (GIT_DATA_SSH comes from the bridge)",
+      r.get("env") == {"WEB_HOSTS": "${{ env.WEB_HOST_PRIVATE_IP }}", "MODE": "proof", "CUTOVER_LINEAGE": "cutover-${{ github.run_id }}", "CONTAINER_PROBE": "${{ steps.confirm.outputs.mode == 'flip' && '1' || '' }}"}, r.get("env"))
 check("WF10: the proof step runs the script, mode-gated to proof|flip — unfreeze is EXCLUDED (the proof refuses a held sentinel, which is unfreeze's only reason to exist)",
       str(r.get("run", "")).strip() == "bash apps/web-platform/infra/git-data-cutover.sh"
       and "proof" in str(r.get("if")) and "'unfreeze'" not in str(r.get("if")), (r.get("run"), r.get("if")))
 fw0 = step("flag_write")
 rs = step("refs")
-check("WF-refs: the refs assertion step binds exactly {WEB_HOSTS, GIT_DATA_SSH, MODE=refs_assert} (no CUTOVER_LINEAGE, so a held sentinel is never tolerated as resume arm A; no CONTAINER_PROBE), runs the script once, and is gated to refs_assert alone (never a nothing-to-rollback run)",
-      rs.get("env") == {"WEB_HOSTS": "${{ env.WEB_HOST_PRIVATE_IP }}", "GIT_DATA_SSH": "ssh -F ${{ runner.temp }}/gd-ssh-config", "MODE": "refs_assert"}
+check("WF-refs: the refs assertion step binds exactly {WEB_HOSTS, MODE=refs_assert} (GIT_DATA_SSH comes from the bridge) (no CUTOVER_LINEAGE, so a held sentinel is never tolerated as resume arm A; no CONTAINER_PROBE), runs the script once, and is gated to refs_assert alone (never a nothing-to-rollback run)",
+      rs.get("env") == {"WEB_HOSTS": "${{ env.WEB_HOST_PRIVATE_IP }}", "MODE": "refs_assert"}
       and str(rs.get("run", "")).strip() == "bash apps/web-platform/infra/git-data-cutover.sh"
       and str(rs.get("if")) == "steps.confirm.outputs.mode == 'refs_assert' && steps.flag_precheck.outputs.nothing_to_rollback != '1'"
       and "continue-on-error" not in rs, (rs.get("env"), rs.get("if")))
@@ -2071,12 +2175,9 @@ check("WF-finalizer: the finalizer binds BOTH tokens it needs (write seam + prd_
       fz.get("env"))
 body = td.get("run") or ""
 code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
-check("WF8: teardown deletes the NAT rule, kills cloudflared, shreds the CI keyfile, the root key, the ssh_config, the known_hosts and the pin, each guarded",
-      all(t in code for t in ('[[ -n "${SERVER_IP:-}" ]]', 'iptables -t nat -D OUTPUT', '[[ -n "${CLOUDFLARED_PID:-}" ]]',
-                              '[[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]', 'shred -u "$CI_SSH_KEYFILE"',
-                              '[[ -f "$RUNNER_TEMP/gd-root-key" ]]', 'shred -u "$RUNNER_TEMP/gd-root-key"',
-                              '[[ -f "$RUNNER_TEMP/gd-ssh-config" ]]', 'shred -u "$RUNNER_TEMP/gd-ssh-config"',
-                              '"$RUNNER_TEMP/gd-known-hosts"', '"$RUNNER_TEMP/git-data.pin"')))
+check("WF8: teardown runs the bridge's own teardown.sh (NAT rules, cloudflared, the CI keyfile, the generated ssh_config and its known_hosts), then shreds the root key and the pin, each guarded, and exits 0 (behaviour: the executed TD row)",
+      all(t in code for t in ('bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh', '"$RUNNER_TEMP/gd-root-key"', '"$RUNNER_TEMP/git-data.pin"',
+                              'if [[ -f "$f" ]]; then', 'shred -u "$f"', 'exit 0')) and str(td.get("if")) == "always()", [code[:200], td.get("if")])
 dumped = json.dumps(wf)
 SECRET_RE = r"secrets\s*(?:\.\s*([A-Za-z0-9_]+)|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])"
 def secrets_in(obj):
@@ -2119,9 +2220,67 @@ remote = [u for u in uses if not re.search(r"uses:\s+\./", u)]
 local = [re.sub(r"^(-\s+)?uses:\s+", "", u) for u in uses if re.search(r"uses:\s+\./", u)]
 NOTIFY_ACTION = "./.github/actions/notify-ops-email"
 INFRA_CREDS_ACTION = "./.github/actions/infra-credentials"
-check("AC9 pins: every remote uses: is @<40 hex> # v… (%d remote, exactly four: three checkouts and the Doppler install), and the only local actions are the bridge (once per gated job), the Tier-B credential loader (the wipe job, once) and the notify composite" % len(remote),
-      len(remote) == 4 and all(re.search(r"uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v", u) for u in remote) and sorted(local) == sorted([BRIDGE, BRIDGE, INFRA_CREDS_ACTION, NOTIFY_ACTION]),
+check("AC9 pins: every remote uses: is @<40 hex> # v… (%d remote, exactly four: three checkouts and the Doppler install), and the only local actions are the bridge (once per gated job), the Tier-B credential loader (once per job that needs the webhook trio: the cutover job since #9294, and the wipe job) and the notify composite" % len(remote),
+      len(remote) == 4 and all(re.search(r"uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v", u) for u in remote) and sorted(local) == sorted([BRIDGE, BRIDGE, INFRA_CREDS_ACTION, INFRA_CREDS_ACTION, NOTIFY_ACTION]),
       (remote, local))
+# #9294 G1: the cutover job's redeploy and its finalizer unwind take the webhook trio from the loader's env export, so the loader step
+# must exist exactly once, run BEFORE the first flag write (a flip that dies after writing the flag still unwinds with a trio in env),
+# and be fed the Tier-B read token. The redeploy/unwind steps themselves read no store (track.sh refuses an absent trio).
+csteps = (jobs.get("cutover") or {}).get("steps") or []
+c_loader = [i for i, st in enumerate(csteps) if isinstance(st, dict) and st.get("uses") == INFRA_CREDS_ACTION]
+c_flag = [i for i, st in enumerate(csteps) if isinstance(st, dict) and "DOPPLER_TOKEN_GIT_DATA_FLAG" in (st.get("env") or {})]   # a BINDING of the write token (the presence check names it inside an expression, under another key)
+check("AC9/G1: the cutover job loads the Tier-B credentials exactly once, before the first step that can write the flag, with the Tier-B read token and the legacy verifier token",
+      len(c_loader) == 1 and bool(c_flag) and c_loader[0] < min(c_flag)
+      and (csteps[c_loader[0]].get("with") or {}) == {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}"},
+      (c_loader, c_flag))
+cstep_runs = "\n".join(str(st.get("run") or "") for st in csteps if isinstance(st, dict))
+# The alternation is built from fragments on purpose: this file is in the census's exempt class, and a literal trio name inside a
+# `doppler secrets get` regex would be a read shape that needs a baseline row (a new key needs a reserved @allow).
+_trio_re = r"doppler secrets get (WEBHOOK_DEPLOY_(SECRET)|CF_ACCESS_CLIENT_(ID|SECRET)|CI_SSH_ACCESS_TOKEN_(ID|SECRET))"
+check("AC9/G1: no cutover step reads the webhook trio from a store (no `doppler secrets get` of it, no prd_terraform fallback to the ci_ssh token)",
+      not re.search(_trio_re, cstep_runs), "")
+# The loader runs only in the modes that dispatch a redeploy (proof and unfreeze never reach track.sh, so a revoked Tier-B token must not
+# stop an unfreeze), carries an id the preflight reads, and is skipped when the precheck said there is nothing to roll back.
+_REDEPLOY_MODES_IF = "steps.flag_precheck.outputs.nothing_to_rollback != '1' && (steps.confirm.outputs.mode == 'flip' || steps.confirm.outputs.mode == 'rollback' || steps.confirm.outputs.mode == 'redeploy')"
+_ld = csteps[c_loader[0]] if len(c_loader) == 1 else {}
+check("AC9/G1: the loader step has id tiered_creds and runs only for flip|rollback|redeploy (exact if:), never for proof or unfreeze",
+      _ld.get("id") == "tiered_creds" and " ".join(str(_ld.get("if") or "").split()) == _REDEPLOY_MODES_IF, (_ld.get("id"), _ld.get("if")))
+# The trio preflight: after the loader, before the freeze and before every step that can write the flag, same gating, fed the loader's source
+# output, and it applies track.sh's own credential checks in preflight mode (so the workflow names no trio member).
+c_pre = [i for i, st in enumerate(csteps) if isinstance(st, dict) and str(st.get("name") or "").startswith("Webhook trio preflight")]
+c_freeze = [i for i, st in enumerate(csteps) if isinstance(st, dict) and "apps/web-platform/infra/git-data-cutover.sh" in str(st.get("run") or "")]
+_pr = csteps[c_pre[0]] if len(c_pre) == 1 else {}
+_prun = "\n".join(l for l in str(_pr.get("run") or "").splitlines() if not l.lstrip().startswith("#"))
+check("AC9/G1: exactly one trio preflight step, after the loader and before the freeze and every flag-writing step, gated like the loader, fed steps.tiered_creds.outputs.source, running track.sh in TRACK_PREFLIGHT mode and refusing unless source is tier_b",
+      len(c_pre) == 1 and bool(c_freeze) and len(c_loader) == 1 and c_loader[0] < c_pre[0] < min(c_freeze + c_flag)
+      and " ".join(str(_pr.get("if") or "").split()) == _REDEPLOY_MODES_IF
+      and (_pr.get("env") or {}) == {"LOADER_SOURCE": "${{ steps.tiered_creds.outputs.source }}"}
+      and 'TRACK_PREFLIGHT=1 bash .github/actions/dispatch-web-redeploy/track.sh' in _prun and '"$LOADER_SOURCE" != "tier_b"' in _prun and "exit 1" in _prun,
+      (c_loader, c_pre, c_freeze, c_flag, _pr.get("env")))
+# EXECUTED (user-impact P1, #9294 PR-2): the preflight body run for real. The loader's legacy arm, and a Tier-B project without the trio,
+# both refuse BEFORE anything is frozen or written; a complete well-formed trio passes. The body runs under the workflow's shell flags
+# with an empty environment (no ambient credential can satisfy it), against the repository's own track.sh.
+import os, subprocess
+_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(wf_path))))
+def _run_pre(src, trio):
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LOADER_SOURCE": src}
+    env.update(trio)
+    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(_pr.get("run") or "")], cwd=_root, env=env, capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout + r.stderr
+_full = {"WEBHOOK_DEPLOY" + "_SECRET": "k" * 32, "CF_ACCESS_CLIENT" + "_ID": "idid.access", "CF_ACCESS_CLIENT" + "_SECRET": "s" * 40}
+_rc_legacy, _o_legacy = _run_pre("legacy", _full)
+_rc_empty, _o_empty = _run_pre("tier_b", {})
+_rc_part, _o_part = _run_pre("tier_b", {k: v for k, v in _full.items() if not k.endswith("_ID")})
+_rc_ok, _o_ok = _run_pre("tier_b", _full)
+check("AC9/G1 EXEC: the preflight body refuses source=legacy (even with a full trio in env), a tier_b job with no trio, and a tier_b job missing one name, each naming precondition_trio_absent, and passes a complete trio",
+      len(c_pre) == 1 and _rc_legacy == 1 and "precondition_trio_absent" in _o_legacy and _rc_empty == 1 and "precondition_trio_absent" in _o_empty
+      and _rc_part == 1 and "precondition_trio_absent" in _o_part and _rc_ok == 0 and "precondition_trio_absent" not in _o_ok,
+      (_rc_legacy, _rc_empty, _rc_part, _rc_ok, _o_empty[-120:]))
+_rd = [st for st in csteps if isinstance(st, dict) and "dispatch-web-redeploy/track.sh" in str(st.get("run") or "") and "TRACK_PREFLIGHT" not in str(st.get("run") or "") and st.get("if") != "always()"]
+_rdrun = "\n".join(l for l in str((_rd[0] if len(_rd) == 1 else {}).get("run") or "").splitlines() if not l.lstrip().startswith("#"))
+_rt = _rdrun.find('touch "$RUNNER_TEMP/cutover-progress/redeploy_confirmed"')
+check("AC9/G1: the same-version redeploy step touches redeploy_confirmed only AFTER track.sh returns (set -e: a failed redeploy never marks), which the finalizer's rollback arm reads",
+      len(_rd) == 1 and 0 <= _rdrun.find("bash .github/actions/dispatch-web-redeploy/track.sh") < _rt, (len(_rd), _rt))
 # --- notify-failure (Guard 2, #8211 plan): a failed, stranded or cancelled cutover always reaches the
 # notify path, a clean run never does, and the path carries no workspace id, no free-text input and no
 # privileged credential. The finalizer and the notify body are EXECUTED below (NB/FZ rows); these rows pin
@@ -2214,7 +2373,7 @@ _nbstep = next((x for x in nsteps if x.get("id") == "body"), {}); _nbcode = _nbs
 check("WF-notify-plain: the notify body step's source has no backtick and no command substitution (a backtick in its double-quoted verdict strings would run as a command under set -e and kill the one job that must not fail)",
       bool(_nbcode) and "`" not in _nbcode and "$(" not in _nbcode, [("`" in _nbcode), ("$(" in _nbcode)])
 # Step bodies for the executed rows.
-for k in ("key_fetch", "ssh_config", "secrets_check", "teardown", "finalizer", "flag_write", "unfreeze", "flip_preconditions"):
+for k in ("key_fetch", "secrets_check", "teardown", "finalizer", "flag_write", "unfreeze", "flip_preconditions"):
     s = step(k)
     if isinstance(s.get("run"), str):
         open("%s/%s.sh" % (steps_dir, k), "w").write(s["run"])
@@ -2242,7 +2401,7 @@ while IFS=$'\t' read -r v name detail; do
   _wf_n=$((_wf_n + 1))
   if [ "$v" = ok ]; then pass "$name"; else fail "$name" "$detail"; fi
 done < "$T/wf.tsv"
-[ "$_wf_n" -eq 60 ] || fail "WF: $_wf_n workflow verdicts were produced (expected exactly 60) — the YAML leg crashed, or a row was added or deleted without restating the count" "$(head -c 300 "$T/wf.err")"
+[ "$_wf_n" -eq 67 ] || fail "WF: $_wf_n workflow verdicts were produced (expected exactly 67) — the YAML leg crashed, or a row was added or deleted without restating the count" "$(head -c 300 "$T/wf.err")"
 
 # ── WORKFLOW STEPS, EXECUTED ──────────────────────────────────────────────────────────
 # Per-name Doppler shim: answers per project/config/secret AND per flag presence, mirroring the
@@ -2344,6 +2503,240 @@ FPCASES
   else fail "FP3: an unpinned SENTRY_API_HOST reached the network or did not refuse" "$_fp_bad"; fi
 fi
 
+# new_sessions_paused precondition (#11704, CTO F1/F2/F8/F9): EXECUTE the real block of the `Flip preconditions` step (the step head through the
+# one-line fail(), plus the bytes from the marker comment to the line before the final "preconditions clear" echo) against a fake Better Stack
+# reader and PATH shims for doppler and sleep. The SQL cannot be validated offline; its live dry run is recorded in the PR (shape only).
+PSD="$T/ps"; assert_fixture_dir "$PSD"; rm -rf "$PSD"; mkdir -p "$PSD/ws/scripts/lib" "$PSD/bin" "$PSD/seq" || { printf 'FAIL SETUP: mkdir ps\n' >&2; exit 1; }
+cp "$ROOT/scripts/lib/betterstack-read-classify.sh" "$PSD/ws/scripts/lib/betterstack-read-classify.sh" || { printf 'FAIL SETUP: classify lib\n' >&2; exit 1; }
+cat > "$PSD/bin/doppler" <<'SHIM'
+#!/usr/bin/env bash
+printf 'doppler %s\n' "$*" >> "$PS_DIR/log"
+if [ "${DOPPLER_TOKEN:-}" = "fixture-bs-token" ]; then echo "token=bound" >> "$PS_DIR/log"; else echo "token=wrong" >> "$PS_DIR/log"; fi
+[ "${1:-}" = run ] || exit 64
+shift; while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; shift
+exec "$@"
+SHIM
+cat > "$PSD/bin/sleep" <<'SHIM'
+#!/usr/bin/env bash
+printf 'sleep %s\n' "$*" >> "$PS_DIR/log"
+SHIM
+cat > "$PSD/ws/scripts/betterstack-query.sh" <<'SHIM'
+#!/usr/bin/env bash
+d="${PS_DIR:?}"
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/count"
+printf '%s\n' "${1:-}" >> "$d/sql"
+[ -f "$d/seq/$n.out" ] || n=1
+cat "$d/seq/$n.out"
+[ -f "$d/seq/$n.err" ] && cat "$d/seq/$n.err" >&2
+echo "reader-stderr-canary-77 BETTERSTACK_QUERY_PASSWORD=hunter2" >&2
+exit "$(cat "$d/seq/$n.rc")"
+SHIM
+chmod +x "$PSD/bin/doppler" "$PSD/bin/sleep" "$PSD/ws/scripts/betterstack-query.sh"
+ps_build() { # <flip_preconditions.sh> — head through fail(), then the new block, then the end marker
+  sed -n '1,/^[[:space:]]*fail() {/p' "$1" > "$PSD/slice.sh"
+  sed -n '/^[[:space:]]*# new_sessions_paused (#11704)/,/^[[:space:]]*echo "preconditions clear/p' "$1" | sed '$d' > "$PSD/block.sh"
+  cat "$PSD/block.sh" >> "$PSD/slice.sh"
+  printf '\necho PS_REACHED_END\n' >> "$PSD/slice.sh"
+}
+ps_set() { printf '%s' "$3" > "$PSD/seq/$1.out"; printf '%s' "$2" > "$PSD/seq/$1.rc"; } # <attempt> <reader-rc> <stdout>
+ps_row() { printf '{"leg":"%s","age_s":%s,"p":%s}\n' "$1" "$2" "$3"; } # <leg> <age_s> <p>
+ps_reset() { rm -f "$PSD"/seq/* "$PSD/count" "$PSD"/bs-pause-err.*; : > "$PSD/log"; : > "$PSD/sql"; }
+ps_run() {
+  (cd "$PSD/ws" && env -i PATH="$PSD/bin:/usr/bin:/bin" RUNNER_TEMP="$PSD" GITHUB_WORKSPACE="$PSD/ws" BS_DOPPLER_TOKEN=fixture-bs-token PS_DIR="$PSD" \
+    bash --noprofile --norc -eo pipefail "$PSD/slice.sh" > "$PSD/out" 2>&1)
+  PS_RC=$?
+  PS_READS="$(cat "$PSD/count" 2>/dev/null || echo 0)"; PS_SLEEPS="$(grep -c '^sleep 20$' "$PSD/log" || true)"
+}
+# ps_check <rc-want> <verdict|none> <reads> <sleeps> <reached 0|1> — 0 when the last run matches; PS_WHY says what differed.
+ps_check() {
+  local bad=""
+  [ "$PS_RC" = "$1" ] || bad="$bad rc=$PS_RC"
+  if [ "$2" = none ]; then ! grep -q 'verdict=' "$PSD/out" || bad="$bad verdict-present"
+  else
+    grep -qF "::error title=git-data-cutover preconditions::verdict=$2" "$PSD/out" || bad="$bad no-verdict-$2"
+    grep -q '^remedy: ' "$PSD/out" || bad="$bad no-remedy"
+  fi
+  [ "$PS_READS" = "$3" ] || bad="$bad reads=$PS_READS"
+  [ "$PS_SLEEPS" = "$4" ] || bad="$bad sleeps=$PS_SLEEPS"
+  if [ "$5" = 1 ]; then grep -q '^PS_REACHED_END$' "$PSD/out" || bad="$bad end-not-reached"
+  else ! grep -q 'PS_REACHED_END' "$PSD/out" || bad="$bad end-reached"; fi
+  ! grep -q 'token=wrong' "$PSD/log" || bad="$bad token-not-bound"
+  ! grep -qE 'fixture-bs-token|hunter2|reader-stderr-canary' "$PSD/out" || bad="$bad secret-or-stderr-in-output"
+  # the reader's stderr temp file (and its .rows sibling) is removed on every path (RUNNER_TEMP is $PSD here)
+  ! ls "$PSD"/bs-pause-err.* >/dev/null 2>&1 || bad="$bad stderr-tempfile-left"
+  PS_WHY="$bad"; [ -z "$bad" ]
+}
+case_ps1() { # <step.sh> — both legs fresh and green: passes; one read; the exact SQL; the token bound per command
+  ps_build "$1"; ps_reset
+  ps_set 1 0 "$(ps_row web-2 30 1; ps_row web-1 40 1; ps_row web-2 90 1; ps_row web-1 100 1)"
+  ps_run
+  ps_check 0 none 1 0 1 || return 1
+  grep -qF "IN ('soleur-web-platform','soleur-inngest-prd')" "$PSD/sql" && grep -qF "= 'soleur-web-2'" "$PSD/sql" \
+    && grep -qF 'INTERVAL 2 MINUTE' "$PSD/sql" && grep -qF 'remote($BS_TABLE)' "$PSD/sql" \
+    && grep -qF "match(raw,'agent_sessions_live=[0-9]+ cc_queries=[0-9]+ legacy_sessions=[0-9]+ starting=[0-9]+ new_sessions_paused=[01] refused_since_last=[0-9]+')" "$PSD/sql" \
+    && grep -q 'token=bound' "$PSD/log" || { PS_WHY="sql-pin"; return 1; }
+  # the rest of the query contract the fake reader cannot enforce (it ignores the SQL): the age is computed server-side, p is an
+  # integer extracted behind the closed-grammar match, the window is a `dt >` bound, the row cap and the output format are literal.
+  grep -qF "dateDiff('second', dt, now()) AS age_s" "$PSD/sql" \
+    && grep -qF "toUInt8OrNull(extract(raw,'new_sessions_paused=([01])')) AS p" "$PSD/sql" \
+    && grep -qF 'WHERE dt > now() - INTERVAL 2 MINUTE' "$PSD/sql" \
+    && grep -qF 'ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow' "$PSD/sql" || { PS_WHY="sql-pin-2"; return 1; }
+  # the reader call is scoped to the three query secrets (as inngest-config-drift.yml does) with the token handed over per command
+  grep -qF 'doppler run --preserve-env -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- bash scripts/betterstack-query.sh' "$PSD/log" \
+    || { PS_WHY="reader-not-scoped"; return 1; }
+}
+case_ps2() { # web-1 carries a 0 row OLDER than its newest 1 row: refused at once, no retry; the remedy is the owner-only command with its real path
+  ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 20 1; ps_row web-1 50 1; ps_row web-1 80 0; ps_row web-2 10 1)"
+  ps_run; ps_check 1 pause_not_on 1 0 0 || return 1
+  grep -qF 'remedy: Owner action (agents must not run it): bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd on, then ask the owner to re-dispatch' "$PSD/out" \
+    && [ -f "$ROOT/plugins/soleur/skills/flag-set-role/scripts/flip.sh" ] || { PS_WHY="remedy-content"; return 1; }
+}
+case_ps3() { # the 0 row on web-2 only
+  ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 20 1; ps_row web-2 10 1; ps_row web-2 90 0)"
+  ps_run; ps_check 1 pause_not_on 1 0 0
+}
+case_ps4() { # web-1 newest row aged 90 s: the F8 bound, three reads
+  ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 90 1; ps_row web-1 110 1; ps_row web-2 10 1)"
+  ps_run; ps_check 1 pause_unread 3 2 0
+}
+case_ps5() { # no row for web-2 after three reads; the remedy names the read-only check
+  ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 20 1)"
+  ps_run; ps_check 1 pause_unread 3 2 0 || return 1
+  # distinct clauses of the remedy text (each exists in the workflow's pause_unread message), not the bare word "owner"
+  local _r; _r="$(grep '^remedy: ' "$PSD/out")"
+  grep -qF 'Read-only check (an agent may run it; it needs the Doppler prd_terraform query secrets): bash scripts/betterstack-query.sh' <<<"$_r" \
+    && grep -qF 'so the owner checks the web hosts' <<<"$_r" \
+    && grep -qF 'class=credentials-rejected (or a SOLEUR_CREDENTIAL_REFUSED line above) needs the owner to fix the BETTERSTACK_QUERY_* secrets in Doppler prd_terraform' <<<"$_r" \
+    || { PS_WHY="remedy-content"; return 1; }
+}
+case_ps75() { # the newest row exactly 75 s old is still fresh: one read, passes (the bound is -gt 75, not -ge)
+  ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 75 1; ps_row web-1 95 1; ps_row web-2 10 1)"
+  ps_run; ps_check 0 none 1 0 1
+}
+case_ps76() { # 76 s is stale: three reads, pause_unread (one second over the 75 s bound)
+  ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 76 1; ps_row web-1 96 1; ps_row web-2 10 1)"
+  ps_run; ps_check 1 pause_unread 3 2 0
+}
+case_ps_negzero() { # a =0 row whose age is negative or non-integer is still a pause that is not on, never a bare unreadable answer
+  local _l
+  for _l in '{"leg":"web-1","age_s":-5,"p":0}' '{"leg":"web-2","age_s":1.5,"p":0}' '{"leg":"web-2","age_s":"x","p":"0"}'; do
+    ps_build "$1"; ps_reset; ps_set 1 0 "$(ps_row web-1 20 1; ps_row web-2 10 1; printf '%s\n' "$_l")"
+    ps_run; ps_check 1 pause_not_on 1 0 0 || { PS_WHY="$PS_WHY [$_l]"; return 1; }
+  done
+}
+case_ps_trunc() { # 199 green rows pass; 200 rows hit the LIMIT 200 cap, so an older =0 row could be hidden: pause_unread after ONE read, no sleep (a full page cannot change in 20 s)
+  local _i _rows
+  _rows="$(_i=0; while [ "$_i" -lt 199 ]; do ps_row "web-$((_i % 2 + 1))" "$((10 + _i % 50))" 1; _i=$((_i + 1)); done)"
+  ps_build "$1"; ps_reset; ps_set 1 0 "$_rows"; ps_run; ps_check 0 none 1 0 1 || { PS_WHY="$PS_WHY [199 rows]"; return 1; }
+  _rows="$(_i=0; while [ "$_i" -lt 200 ]; do ps_row "web-$((_i % 2 + 1))" "$((10 + _i % 50))" 1; _i=$((_i + 1)); done)"
+  ps_reset; ps_set 1 0 "$_rows"; ps_run; ps_check 1 pause_unread 1 0 0 || { PS_WHY="$PS_WHY [200 rows]"; return 1; }
+  grep -qF 'truncated' "$PSD/out" || { PS_WHY="$PS_WHY [200 rows: cause truncated not named]"; return 1; }
+}
+case_ps_refused() { # the reader's SOLEUR_CREDENTIAL_REFUSED line is surfaced (a refusal reads as a refusal); its other stderr is not
+  ps_build "$1"; ps_reset; ps_set 1 2 ""; printf 'SOLEUR_CREDENTIAL_REFUSED reader=betterstack reason=fixture\n' > "$PSD/seq/1.err"
+  ps_run; ps_check 1 pause_unread 3 2 0 || return 1
+  grep -q '^SOLEUR_CREDENTIAL_REFUSED reader=betterstack reason=fixture$' "$PSD/out" || { PS_WHY="refusal-not-surfaced"; return 1; }
+}
+if [ ! -s "$T/steps/flip_preconditions.sh" ]; then
+  fail "PS0: the flip preconditions step body was not extracted" "never a pass on zero"
+else
+  ps_build "$T/steps/flip_preconditions.sh"
+  if [ ! -s "$PSD/block.sh" ]; then fail "PS0: the new_sessions_paused block (marker comment '# new_sessions_paused (#11704)') is absent from the step" "RED until the block exists"; fi
+  if case_ps1 "$T/steps/flip_preconditions.sh"; then pass "PS1: both legs fresh (newest 30/40 s) and every row 1 -> the block passes after exactly one read; the SQL names both web-1 host names, web-2, INTERVAL 2 MINUTE and the full closed-grammar match; the reader ran with the token bound per command"
+  else fail "PS1: the green pause path or its SQL differs" "$PS_WHY"; fi
+  if case_ps2 "$T/steps/flip_preconditions.sh"; then pass "PS2: a 0 row older than the newest 1 row on web-1 refuses with verdict=pause_not_on plus a remedy: line, after one read, without sleeping, never reaching the end"
+  else fail "PS2: an older 0 row did not refuse as pause_not_on" "$PS_WHY"; fi
+  if case_ps3 "$T/steps/flip_preconditions.sh"; then pass "PS3: the same 0 row on web-2 only refuses with verdict=pause_not_on (the second leg is judged)"
+  else fail "PS3: a 0 row on web-2 did not refuse" "$PS_WHY"; fi
+  if case_ps4 "$T/steps/flip_preconditions.sh"; then pass "PS4: web-1 newest row 90 s old (all rows 1) refuses with verdict=pause_unread after three reads and two sleeps (the F8 75 s bound)"
+  else fail "PS4: a stale newest row did not refuse as pause_unread" "$PS_WHY"; fi
+  if case_ps5 "$T/steps/flip_preconditions.sh"; then pass "PS5: no row for web-2 (web-1 green) refuses with verdict=pause_unread after three reads and two sleeps"
+  else fail "PS5: a missing leg did not refuse as pause_unread" "$PS_WHY"; fi
+  # PS6 — the reader exits non-zero on every attempt: pause_unread, the class token, no credential text.
+  _ps_bad=""
+  for spec in "1|reader-exit-1|" "22|credentials-rejected|Code: 516 Authentication failed" "124|transport|"; do
+    IFS='|' read -r _rc _cls _body <<<"$spec"
+    ps_reset; ps_set 1 "$_rc" "$_body"; ps_run
+    ps_check 1 pause_unread 3 2 0 && grep -qF "class=$_cls" "$PSD/out" || _ps_bad="$_ps_bad [rc=$_rc cls=$_cls: $PS_WHY]"
+  done
+  if [ -z "$_ps_bad" ]; then pass "PS6: a reader failing on every attempt (rc 1, 22, 124) refuses with verdict=pause_unread and the bs_read_classify token (reader-exit-1, credentials-rejected, transport); no credential or reader stderr text reaches the log"
+  else fail "PS6: a failing reader did not refuse as pause_unread with its class" "$_ps_bad"; fi
+  # PS7 — fails once, then valid (quoted integers, as ClickHouse JSONEachRow may emit 64-bit values): passes on attempt 2.
+  ps_reset; ps_set 1 1 ""; ps_set 2 0 "$(printf '%s\n' '{"leg":"web-1","age_s":"12","p":1}' '{"leg":"web-2","age_s":"9","p":"1"}')"; ps_run
+  if ps_check 0 none 2 1 1; then pass "PS7: a reader failing on attempt 1 and valid on attempt 2 passes after one sleep (quoted integers accepted)"
+  else fail "PS7: the retry did not recover" "$PS_WHY"; fi
+  # PS8 — a non-integer or missing p / age_s, an unknown leg, a non-JSON line: pause_unread (fail closed), never a pass.
+  _ps_bad=""
+  while IFS= read -r _line; do
+    ps_reset; ps_set 1 0 "$(ps_row web-1 20 1; ps_row web-2 10 1; printf '%s\n' "$_line")"; ps_run
+    ps_check 1 pause_unread 3 2 0 || _ps_bad="$_ps_bad [$_line: $PS_WHY]"
+  done <<'PSBAD'
+{"leg":"web-1","age_s":10}
+{"leg":"web-1","age_s":10,"p":null}
+{"leg":"web-1","age_s":10,"p":"x"}
+{"leg":"web-1","age_s":10,"p":2}
+{"leg":"web-2","age_s":"abc","p":1}
+{"leg":"web-2","age_s":null,"p":1}
+{"leg":"web-2","age_s":1.5,"p":1}
+{"leg":"web-3","age_s":10,"p":1}
+<html>not json</html>
+PSBAD
+  if [ -z "$_ps_bad" ]; then pass "PS8: a missing, null or non-integer p / age_s, an unknown leg or a non-JSON line among otherwise green rows refuses with verdict=pause_unread (fail closed)"
+  else fail "PS8: a malformed row did not fail closed" "$_ps_bad"; fi
+  # PS9 — static pins on the block that no behavioural row can see: no xtrace, stderr never discarded, nothing but integers and labels printed.
+  # (Position is the WF-pausegate census row; the guarded reader and the per-command token are exercised by PS1/PS6.)
+  _ps_bad=""
+  [ -s "$PSD/block.sh" ] || _ps_bad="$_ps_bad [empty-block]"
+  ! grep -qE 'set[[:space:]]+-[a-zA-Z]*x|set[[:space:]]+-o[[:space:]]+xtrace' "$PSD/block.sh" || _ps_bad="$_ps_bad [xtrace]"
+  ! grep -qF '2>/dev/null' "$PSD/block.sh" || _ps_bad="$_ps_bad [stderr-discarded]"
+  ! grep -qE 'BS_DOPPLER_TOKEN|pause_rows|pause_tsv|BS_ERR' < <(grep -E '(^|[;[:space:]])(echo|fail)[[:space:]]' "$PSD/block.sh") || _ps_bad="$_ps_bad [prints-rows-or-token]"
+  if [ -z "$_ps_bad" ]; then pass "PS9: the block has no xtrace, never discards stderr and prints no rows or credential"
+  else fail "PS9: a static pin of the pause block failed" "$_ps_bad"; fi
+  # PS10 — the 75 s bound is exact: a newest row at 75 s passes after one read, at 76 s refuses after three.
+  if case_ps75 "$T/steps/flip_preconditions.sh" && case_ps76 "$T/steps/flip_preconditions.sh"; then pass "PS10: web-1 newest row exactly 75 s old passes after one read and 76 s refuses with verdict=pause_unread after three reads (the bound is -gt 75)"
+  else fail "PS10: the 75 s freshness bound is not exact" "$PS_WHY"; fi
+  # PS11 — a =0 row with a negative or non-integer age is a pause that is not on, not an unreadable answer.
+  if case_ps_negzero "$T/steps/flip_preconditions.sh"; then pass "PS11: a valid =0 row with a negative, fractional or quoted-text age refuses with verdict=pause_not_on after one read (the zero is counted before the age check)"
+  else fail "PS11: a =0 row with a bad age was not classed pause_not_on" "$PS_WHY"; fi
+  # PS12 — a full LIMIT 200 answer could hide an older =0 row.
+  if case_ps_trunc "$T/steps/flip_preconditions.sh"; then pass "PS12: 199 green rows pass and 200 rows (the LIMIT 200 cap) refuse with verdict=pause_unread after exactly one read and no sleep (a full page cannot change in 20 s), because truncation could hide an older =0 row"
+  else fail "PS12: the 200-row truncation guard differs" "$PS_WHY"; fi
+  # PS13 — the credential-refusal marker is surfaced, the rest of the reader's stderr is not.
+  if case_ps_refused "$T/steps/flip_preconditions.sh"; then pass "PS13: a reader exit carrying SOLEUR_CREDENTIAL_REFUSED surfaces that one line and still refuses with verdict=pause_unread; the other reader stderr stays out of the log"
+  else fail "PS13: the credential-refusal line was not surfaced" "$PS_WHY"; fi
+  # M-ps-*: each mutant edits ONE line of a COPY of the workflow; the named case runs over the mutant's extracted step body and must go RED.
+  ps_mut() { # <name> <diff-lines> <sed -E program> <case-fn>
+    local name="$1" want="$2" expr="$3" fn="$4" sd
+    if mutate "$name" "$WF" "$want" "$expr"; then
+      sd="$T/mut/steps-$name"; mkdir -p "$sd"
+      python3 "$T/wf.py" "$MUTANT" "$IV" "$APPLY_WF" "$sd" > "$T/mut/wf-$name.tsv" 2>&1
+      if [ -s "$sd/flip_preconditions.sh" ]; then mutant_red "$name" "$fn" "$sd/flip_preconditions.sh"
+      else fail "M-$name: no flip_preconditions body was extracted from the mutant" "$(head -c 200 "$T/mut/wf-$name.tsv")"; fi
+    fi
+  }
+  ps_mut ps-removed 53 '/^ +# new_sessions_paused \(#11704\)/,/^ +echo "preconditions clear/{/^ +echo "preconditions clear/!d}' case_ps2
+  ps_mut ps-zero-ignored 2 's#^( +)if \[ "\$pause_zero" -gt 0 \]; then fail pause_not_on#\1if [ "$pause_zero" -gt 999999 ]; then fail pause_not_on#' case_ps2
+  ps_mut ps-empty-passes 2 's#\[ "\$pn" -eq 0 \] \|\| ##' case_ps5
+  ps_mut ps-fresh-bound 2 's#^( +pause_max_age=)75$#\1600#' case_ps4
+  ps_mut ps-grammar-loosened 2 "s#match\\(raw,'agent_sessions_live=[^)]*\\)#positionCaseInsensitive(raw,'new_sessions_paused=') > 0#" case_ps1
+  ps_mut ps-bound-ge 2 's#\[ "\$pa" -gt "\$pause_max_age" \]#[ "$pa" -ge "$pause_max_age" ]#' case_ps75
+  ps_mut ps-bound-widened 2 's#^( +pause_max_age=)75$#\189#' case_ps76
+  ps_mut ps-limit-1 2 's# LIMIT 200 FORMAT JSONEachRow# LIMIT 1 FORMAT JSONEachRow#' case_ps1
+  ps_mut ps-trunc-bound 2 's#\[ "\$pause_total" -ge 200 \]#[ "$pause_total" -gt 200 ]#' case_ps_trunc
+  ps_mut ps-trunc-retries 2 's#(pause_unread="\$\{pause_unread:-truncated\}"); break; fi#\1; fi#' case_ps_trunc
+  ps_mut ps-zero-after-age 2 's#^( +)\$3 == "0" \{ z\[\$1\]\+\+ \}#\1$3 == "0" \&\& $2 ~ /^[0-9]+$/ { z[$1]++ }#' case_ps_negzero
+  ps_mut ps-refused-hidden 2 's#^( +)grep -m1 .\^SOLEUR_CREDENTIAL_REFUSED. "\$BS_ERR" >&2 \|\| true#\1true#' case_ps_refused
+  ps_mut ps-err-kept 2 '/^ +pause_sql=/,/^ +if \[ "\$pause_zero" -gt 0 \]; then fail pause_not_on/s#rm -f "\$BS_ERR" "\$BS_ERR\.rows"#: keep#' case_ps1
+  # 6 diff lines, not 2: #9943's liveness block adds two more `--only-secrets` doppler reads
+  # (BETTERSTACK_API_TOKEN_READONLY for the heartbeat, BETTERSTACK_QUERY_* for the post-boot
+  # state=ok read) — the mutation strips all three, so the diff is 3 lines x 2.
+  ps_mut ps-secrets-unscoped 6 's# --only-secrets [A-Z_,]+##' case_ps1
+  if mutate ps-token-step-level "$WF" 2 's#^( +)BS_DOPPLER_TOKEN: \$\{\{ secrets\.DOPPLER_TOKEN \}\}$#\1DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}#'; then
+    python3 "$T/wf.py" "$MUTANT" "$IV" "$APPLY_WF" "$T/mut" > "$T/mut/wf-ps-token.tsv" 2>&1
+    mutant_red ps-token-step-level wf_row "$T/mut/wf-ps-token.tsv" "WF-pausegate:"
+  fi
+fi
+
 # Key fetch.
 if [ ! -s "$T/steps/key_fetch.sh" ]; then
   fail "KF: the key fetch step body was not extracted" "never a pass on zero"
@@ -2411,109 +2804,8 @@ PY
   else fail "KF: the key fetch ran under xtrace" "rc=$KF_RC"; fi
 fi
 
-# ssh_config writer — its output is resolved by the REAL OpenSSH (`ssh -G`), not grepped alone.
-if [ ! -s "$T/steps/ssh_config.sh" ]; then
-  fail "SC: the ssh_config step body was not extracted" "never a pass on zero"
-else
-  # The git-data pin the flag precheck would have written: a key generated at test time.
-  ssh-keygen -q -t ed25519 -N '' -C gd-pin-fixture -f "$T/gd-pin-key" || { printf 'FAIL SETUP: ssh-keygen gd pin\n' >&2; exit 1; }
-  GD_PIN="$(cut -d' ' -f1,2 "$T/gd-pin-key.pub")"
-  _sc_run() { # <label> <ci-keyfile-path-or-empty> [write-root-key=1] [git-data.pin content|ABSENT]
-    SR="$T/sc-$1"
-    assert_fixture_dir "$SR"
-    rm -rf "$SR"; mkdir -p "$SR/rt" || { printf 'FAIL SETUP: mkdir sc\n' >&2; exit 1; }
-    [ "${3:-1}" = 1 ] && printf 'fixture-root-key\n' > "$SR/rt/gd-root-key"
-    [ "${4-$GD_PIN}" = ABSENT ] || printf '%s\n' "${4-$GD_PIN}" > "$SR/rt/git-data.pin"
-    printf 'fixture-ci-key\n' > "$SR/ci-key"
-    env -i PATH=/usr/bin:/bin HOME="$SR" RUNNER_TEMP="$SR/rt" GITHUB_WORKSPACE="$ROOT" ${2:+CI_SSH_KEYFILE="$2"} \
-      bash --noprofile --norc -eo pipefail "$T/steps/ssh_config.sh" > "$SR/stdout" 2>&1
-    SC_RC=$?; SC_CFG="$SR/rt/gd-ssh-config"; SC_KH="$SR/rt/gd-known-hosts"
-  }
-  _sc_run good "$T/sc-good/ci-key"
-  if [ "$SC_RC" = 0 ] && [ -f "$SC_CFG" ] && [ "$(stat -c %a "$SC_CFG")" = 600 ]; then pass "SC1: the writer succeeds and the config is mode 600"
-  else fail "SC1: the ssh_config writer failed" "rc=$SC_RC $(tr '\n' '|' < "$SR/stdout" | sed 's/::/: :/g')"; fi
-  _sc_struct="$(python3 - "$SC_CFG" "$SR/rt/gd-root-key" "$T/sc-good/ci-key" "$SC_KH" <<'PY'
-import sys, re
-try: lines = open(sys.argv[1]).read().splitlines()
-except Exception as e: print("unreadable"); sys.exit()
-cfg, rootkey, cikey, kh = sys.argv[1:5]
-blocks = {}; cur = None; problems = []; order = []
-for l in lines:
-    s = l.strip()
-    if not s: continue
-    kw = s.split(None, 1)[0].lower()
-    if kw in ("host", "match"):
-        cur = s; order.append(s); blocks[cur] = []; continue
-    if cur is None: problems.append("option outside a block: " + s); continue
-    blocks[cur].append(s)
-if order != ["Host 10.0.1.10", "Host 10.0.1.20"]: problems.append("host lines %r" % order)
-HARD = ["IdentitiesOnly yes", "BatchMode yes", "LogLevel INFO", "ForwardAgent no", "ClearAllForwardings yes",
-        "PermitLocalCommand no", "ControlPath none", "UpdateHostKeys no", "StrictHostKeyChecking yes",
-        "UserKnownHostsFile " + kh, "GlobalKnownHostsFile /dev/null", "User root"]
-# Host-key pin (#7226): each block trusts exactly its own alias and algorithm.
-PIN = {"Host 10.0.1.10": ["HostKeyAlias web-1", "HostKeyAlgorithms ecdsa-sha2-nistp256"],
-       "Host 10.0.1.20": ["HostKeyAlias git-data", "HostKeyAlgorithms ssh-ed25519"]}
-# The TOFU forms, built by concatenation (the tree-wide TOFU guard scans for the literals).
-TOFU = ["stricthostkeychecking " + "accept" + "-new", "stricthostkeychecking " + "no", "userknownhostsfile " + "/dev/" + "null"]
-want_id = {"Host 10.0.1.10": cikey, "Host 10.0.1.20": rootkey}
-for h, opts in blocks.items():
-    for o in HARD + PIN.get(h, ["?"]):
-        if o not in opts: problems.append("%s lacks %s" % (h, o))
-    for o in opts:
-        if " ".join(o.lower().split()) in TOFU: problems.append("%s carries a TOFU option %r" % (h, o))
-    for k in ("stricthostkeychecking", "userknownhostsfile", "hostkeyalias", "hostkeyalgorithms", "globalknownhostsfile"):
-        if sum(1 for o in opts if o.lower().split()[0] == k) != 1: problems.append("%s: %s not exactly once" % (h, k))
-    ids = [o for o in opts if o.lower().startswith("identityfile ")]
-    if ids != ["IdentityFile " + want_id.get(h, "?")]: problems.append("%s identityfiles %r" % (h, ids))
-    if any("%" in o for o in opts): problems.append("%s carries a %% token" % h)
-pc20 = [o for o in blocks.get("Host 10.0.1.20", []) if o.lower().startswith("proxycommand ")]
-if pc20 != ["ProxyCommand ssh -F %s -W 10.0.1.20:22 10.0.1.10" % cfg]: problems.append("proxycommand %r" % pc20)
-if any(o.lower().startswith("proxy") for o in blocks.get("Host 10.0.1.10", [])): problems.append("web block has a proxy")
-want_ct = {"Host 10.0.1.10": ["ConnectTimeout 10"], "Host 10.0.1.20": ["ConnectTimeout 20"]}
-for h, want in want_ct.items():
-    got = [o for o in blocks.get(h, []) if o.lower().startswith("connecttimeout")]
-    if got != want: problems.append("%s connecttimeout %r" % (h, got))
-print("OK" if not problems else "; ".join(problems))
-PY
-)"
-  if [ "$_sc_struct" = OK ]; then pass "SC2: exactly Host 10.0.1.10 then Host 10.0.1.20 (no Host */Match), one IdentityFile each, literal ProxyCommand, ConnectTimeout 10 on the web-1 hop and 20 on git-data, every hardening option in both, each block pinned to its own alias and algorithm, no TOFU option"
-  else fail "SC2: ssh_config structure differs" "$_sc_struct"; fi
-  if [ "$(cat "$SC_KH" 2>/dev/null)" = "web-1 $WEB1_PIN
-git-data $GD_PIN" ] && [ "$(stat -c %a "$SC_KH" 2>/dev/null)" = 444 ]; then
-    pass "SC7: \$RUNNER_TEMP/gd-known-hosts is exactly 'web-1 <committed pin>' then 'git-data <precheck pin>', mode 444 (the shared writer, twice)"
-  else fail "SC7: the known_hosts file differs" "[$(tr '\n' '|' < "$SC_KH" 2>/dev/null | cut -c1-300)]"; fi
-  _g20="$(ssh -G -F "$SC_CFG" 10.0.1.20 2>/dev/null)"; _g10="$(ssh -G -F "$SC_CFG" 10.0.1.10 2>/dev/null)"
-  if grep -qxF "proxycommand ssh -F $SC_CFG -W 10.0.1.20:22 10.0.1.10" <<< "$_g20" \
-     && [ "$(grep '^identityfile ' <<< "$_g20")" = "identityfile $SR/rt/gd-root-key" ] && grep -qx 'user root' <<< "$_g20" \
-     && [ "$(grep '^identityfile ' <<< "$_g10")" = "identityfile $T/sc-good/ci-key" ] && ! grep -q '^proxycommand ' <<< "$_g10" \
-     && grep -qx 'identitiesonly yes' <<< "$_g20" && grep -qx 'forwardagent no' <<< "$_g10" \
-     && grep -qx 'connecttimeout 10' <<< "$_g10" && grep -qx 'connecttimeout 20' <<< "$_g20" \
-     && grep -qx 'hostkeyalias web-1' <<< "$_g10" && grep -qx 'hostkeyalias git-data' <<< "$_g20" \
-     && grep -qx 'hostkeyalgorithms ecdsa-sha2-nistp256' <<< "$_g10" && grep -qx 'hostkeyalgorithms ssh-ed25519' <<< "$_g20" \
-     && grep -qx 'stricthostkeychecking true' <<< "$_g10" && grep -qx 'stricthostkeychecking true' <<< "$_g20" \
-     && grep -qx "userknownhostsfile $SC_KH" <<< "$_g10" && grep -qx "userknownhostsfile $SC_KH" <<< "$_g20" \
-     && grep -qx 'globalknownhostsfile /dev/null' <<< "$_g20" && grep -qx 'updatehostkeys false' <<< "$_g20"; then
-    pass "SC3: real OpenSSH (ssh -G) resolves git-data to the root key via the web-1 ProxyCommand (connect 20 s), and web-1 to the CI key with no proxy (connect 10 s); both strict, one known_hosts, aliases web-1/git-data, algorithms ecdsa-sha2-nistp256/ssh-ed25519"
-  else fail "SC3: ssh -G resolution differs" "$(printf '%s' "$_g20" | grep -E '^(proxycommand|identityfile|user) ' | tr '\n' '|')"; fi
-  _sc_run nokey ""
-  if [ "$SC_RC" != 0 ] && [ ! -e "$SC_CFG" ] && grep -qF 'verdict=ssh_config_key_absent' "$SR/stdout"; then pass "SC4: CI_SSH_KEYFILE unset -> ssh_config_key_absent, nothing written"
-  else fail "SC4: the writer ran without the CI keyfile" "rc=$SC_RC"; fi
-  _sc_run noroot "$T/sc-noroot/ci-key" 0
-  if [ "$SC_RC" != 0 ] && [ ! -e "$SC_CFG" ]; then pass "SC5: no root key file -> refused, nothing written"
-  else fail "SC5: the writer ran without the root key" "rc=$SC_RC"; fi
-  mkdir -p "$T/sc bad" && printf 'k\n' > "$T/sc bad/ci-key"
-  _sc_run unsafe "$T/sc bad/ci-key"
-  if [ "$SC_RC" != 0 ] && [ ! -e "$SC_CFG" ] && grep -qF 'verdict=ssh_config_path_unsafe' "$SR/stdout"; then pass "SC6: a keyfile path with a space -> ssh_config_path_unsafe, nothing written"
-  else fail "SC6: an unsafe path reached the config" "rc=$SC_RC"; fi
-  _sc_run nopin "$T/sc-nopin/ci-key" 1 ABSENT
-  if [ "$SC_RC" != 0 ] && [ ! -e "$SC_CFG" ] && [ ! -e "$SC_KH" ] && grep -qxF '::error title=git-data-cutover ssh_config::verdict=git_data_host_key_unavailable reason=absent' "$SR/stdout"; then
-    pass "SC8: no \$RUNNER_TEMP/git-data.pin -> git_data_host_key_unavailable reason=absent, no known_hosts and no ssh_config written"
-  else fail "SC8: the writer ran without the git-data pin" "rc=$SC_RC $(tr '\n' '|' < "$SR/stdout" | sed 's/::/: :/g')"; fi
-  _sc_run badpin "$T/sc-badpin/ci-key" 1 "$GD_PIN extra@host"
-  if [ "$SC_RC" != 0 ] && [ ! -e "$SC_CFG" ] && grep -qxF '::error title=git-data-cutover ssh_config::verdict=git_data_host_key_unavailable reason=invalid' "$SR/stdout"; then
-    pass "SC9: a malformed git-data pin -> the shared writer refuses, reason=invalid, no ssh_config written"
-  else fail "SC9: a malformed git-data pin reached the config" "rc=$SC_RC $(tr '\n' '|' < "$SR/stdout" | sed 's/::/: :/g')"; fi
-fi
+# The ssh_config rows (SC1-SC9) run with the BRIDGE rows above: since #12867 J-a the bridge's generator is the
+# only ssh_config writer, executed there with this workflow's git-data-key and git-data-pin.
 
 # Secrets check — the root token's absence is its own verdict.
 if [ ! -s "$T/steps/secrets_check.sh" ]; then
@@ -2533,10 +2825,13 @@ else
 fi
 
 # Teardown — EXECUTED with PATH stubs for sudo/iptables/shred (kill is the builtin, aimed at a
-# real sleeping fixture process). The key file and the ssh_config must be gone afterwards.
+# real sleeping fixture process whose comm is cloudflared, the one name the bridge's teardown.sh
+# will stop). Since #12867 J-a the body runs the bridge's own teardown.sh from the workspace root,
+# then shreds this job's scratch. The key files, the generated config and its known_hosts must be gone.
 mkdir -p "$T/tdbin" || { printf 'FAIL SETUP: mkdir tdbin\n' >&2; exit 1; }
 cat > "$T/tdbin/sudo" <<'SHIM'
 #!/usr/bin/env bash
+[ "${1:-}" = -n ] && shift
 exec "$@"
 SHIM
 cat > "$T/tdbin/iptables" <<'SHIM'
@@ -2549,28 +2844,42 @@ printf 'shred %s\n' "$*" >> "$TD_LOG"
 [ "${1:-}" = -u ] && [ -n "${2:-}" ] && rm -f -- "$2"
 SHIM
 chmod +x "$T/tdbin/sudo" "$T/tdbin/iptables" "$T/tdbin/shred"
+cp /bin/sleep "$T/tdbin/cloudflared" || { printf 'FAIL SETUP: cp sleep\n' >&2; exit 1; }
+# teardown.sh pins its own PATH, so the stubs are reached only through a copy whose ONE PATH line puts
+# tdbin first (teardown.test.sh's own pattern), placed in a workspace-shaped tree the body's relative
+# `bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh` resolves in.
+assert_fixture_dir "$T/td-ws"
+mkdir -p "$T/td-ws/.github/actions/cf-tunnel-ssh-bridge" || { printf 'FAIL SETUP: mkdir td-ws\n' >&2; exit 1; }
+python3 -I - "$ROOT/.github/actions/cf-tunnel-ssh-bridge/teardown.sh" "$T/td-ws/.github/actions/cf-tunnel-ssh-bridge/teardown.sh" "$T/tdbin" <<'PY' \
+  || { printf 'FAIL SETUP: the teardown.sh PATH line anchor is missing or repeated\n' >&2; exit 1; }
+import re, sys
+s = open(sys.argv[1]).read()
+s2, n = re.subn(r'(?m)^PATH=/usr/sbin:/usr/bin:/sbin:/bin$', 'PATH=' + sys.argv[3] + ':/usr/sbin:/usr/bin:/sbin:/bin', s)
+if n != 1: sys.exit(1)
+open(sys.argv[2], "w").write(s2)
+PY
 case_teardown() { # <teardown-body-file>
   local body="$1" pid
   TDR="$T/td-run"
   assert_fixture_dir "$TDR"
   rm -rf "$TDR"; mkdir -p "$TDR/rt" || { printf 'FAIL SETUP: mkdir td\n' >&2; exit 1; }
   [ -s "$body" ] || { TD_DETAIL="no teardown body extracted"; return 1; }
-  printf 'k\n' > "$TDR/rt/gd-root-key"; printf 'c\n' > "$TDR/rt/gd-ssh-config"; printf 'ci\n' > "$TDR/ci-key"; : > "$TDR/log"
-  printf 'kh\n' > "$TDR/rt/gd-known-hosts"; printf 'pin\n' > "$TDR/rt/git-data.pin"; chmod 0444 "$TDR/rt/gd-known-hosts" "$TDR/rt/git-data.pin"
-  sleep 60 & pid=$!
-  env -i PATH="$T/tdbin:/usr/bin:/bin" HOME="$TDR" RUNNER_TEMP="$TDR/rt" TD_LOG="$TDR/log" SERVER_IP=10.0.1.10 \
-    CLOUDFLARED_PID="$pid" CI_SSH_KEYFILE="$TDR/ci-key" bash --noprofile --norc -e "$body" > "$TDR/stdout" 2>&1
+  printf 'k\n' > "$TDR/rt/gd-root-key"; printf 'c\n' > "$TDR/rt/jump-ssh-config"; printf 'ci\n' > "$TDR/ci-key"; : > "$TDR/log"
+  printf 'kh\n' > "$TDR/rt/jump-ssh-config.known_hosts"; printf 'pin\n' > "$TDR/rt/git-data.pin"; chmod 0444 "$TDR/rt/jump-ssh-config.known_hosts" "$TDR/rt/git-data.pin"
+  "$T/tdbin/cloudflared" 60 & pid=$!
+  ( cd "$T/td-ws" && env -i PATH="$T/tdbin:/usr/bin:/bin" HOME="$TDR" RUNNER_TEMP="$TDR/rt" TD_LOG="$TDR/log" BRIDGE_NAT_RULES=10.0.1.12:2222 \
+    CLOUDFLARED_PID="$pid" CI_SSH_KEYFILE="$TDR/ci-key" BRIDGE_SSH_CONFIG="$TDR/rt/jump-ssh-config" bash --noprofile --norc -e "$body" ) > "$TDR/stdout" 2>&1
   TD_RC=$?
   local alive=1; kill -0 "$pid" 2>/dev/null || alive=0
   [ "$alive" = 1 ] && kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
   TD_DETAIL="rc=$TD_RC alive=$alive files=[$(ls -A "$TDR/rt" | tr '\n' ' ')] log=[$(tr '\n' '|' < "$TDR/log")]"
-  [ "$TD_RC" = 0 ] && [ ! -e "$TDR/rt/gd-root-key" ] && [ ! -e "$TDR/rt/gd-ssh-config" ] && [ ! -e "$TDR/ci-key" ] && [ "$alive" = 0 ] \
-    && [ ! -e "$TDR/rt/gd-known-hosts" ] && [ ! -e "$TDR/rt/git-data.pin" ] \
-    && grep -qxF 'iptables -t nat -D OUTPUT -d 10.0.1.10 -p tcp --dport 22 -j REDIRECT --to-ports 2222' "$TDR/log"
+  [ "$TD_RC" = 0 ] && [ ! -e "$TDR/rt/gd-root-key" ] && [ ! -e "$TDR/rt/jump-ssh-config" ] && [ ! -e "$TDR/ci-key" ] && [ "$alive" = 0 ] \
+    && [ ! -e "$TDR/rt/jump-ssh-config.known_hosts" ] && [ ! -e "$TDR/rt/git-data.pin" ] \
+    && grep -qxF 'iptables -t nat -D OUTPUT -d 10.0.1.12 -p tcp --dport 22 -j REDIRECT --to-ports 2222' "$TDR/log"
 }
 if case_teardown "$T/steps/teardown.sh"; then
-  pass "TD: the teardown body, executed, removes the root key, the ssh_config, the CI keyfile, the known_hosts and the pin (both 0444), kills cloudflared and deletes the NAT rule"
+  pass "TD: the teardown body, executed (the bridge's teardown.sh, then this job's scratch), removes the root key, the generated ssh_config, the CI keyfile, the known_hosts and the pin (both 0444), stops cloudflared and deletes the recorded NAT rule"
 else fail "TD: the executed teardown left key material or the bridge behind" "$TD_DETAIL"; fi
 
 # ── NB / FZ — the notify body and the finalizer, EXECUTED (#8211 review: the census pinned their SPELLING
@@ -2690,12 +2999,16 @@ case_fz() { # <finalizer-body-file>
   fz_expect "FZ3 flip, flag-off write fails" 1 "ran=1 recovery_failed=1 " 0 || return 1
   fz_run "$body" flip success "flag_written freeze_held cutover_at_written"
   fz_expect "FZ4 flip, concluded" 0 "ran=1 " 0 || return 1
-  fz_run "$body" rollback success "flag_written"
+  fz_run "$body" rollback success "flag_written redeploy_confirmed"
   fz_expect "FZ5 rollback, its own unfreeze succeeded: no second unfreeze, no output" 0 "ran=1 " 0 || return 1
-  fz_run "$body" rollback failure "flag_written" STUB_UNFREEZE_RC=1
+  fz_run "$body" rollback failure "flag_written redeploy_confirmed" STUB_UNFREEZE_RC=1
   fz_expect "FZ6 rollback, unfreeze failed and the retry fails" 1 "freeze_held=1 ran=1 recovery_failed=1 " 1 || return 1
-  fz_run "$body" rollback skipped "flag_written"
+  fz_run "$body" rollback skipped "flag_written redeploy_confirmed"
   fz_expect "FZ6b rollback, unfreeze skipped and the retry succeeds" 0 "ran=1 " 1 || return 1
+  # FZ6c (#9294 PR-2, user-impact P1): a rollback that wrote the flag off and never confirmed the same-version redeploy leaves the
+  # fleet on the flag-on env while Doppler says off; the finalizer must say so (recovery_failed) instead of "unwind complete".
+  fz_run "$body" rollback skipped "flag_written"
+  fz_expect "FZ6c rollback, flag written but the redeploy never confirmed: RECOVERY_FAILED (the retry unfreeze still runs)" 1 "ran=1 recovery_failed=1 " 1 || return 1
   fz_run "$body" unfreeze failure ""
   fz_expect "FZ7 unfreeze mode, the step failed: the sentinel may still be held" 0 "freeze_held=1 ran=1 " 0 || return 1
   fz_run "$body" unfreeze success ""
@@ -2723,9 +3036,9 @@ case_fz() { # <finalizer-body-file>
   [[ "$FZ_LOGTXT" != *"flagwrite"* ]] && [[ "$FZ_LOGTXT" != *"track"* ]] || { FZ_WHY="FZ13 a timer-only failure unwound a concluded flip: $FZ_DETAIL"; return 1; }
   fz_run "$body" unfreeze failure "" GC_TIMER_FAILED=1
   fz_expect "FZ14 unfreeze mode, gc timer stopped: no freeze_held" 0 "gc_timer_stopped=1 ran=1 " 0 || return 1
-  fz_run "$body" rollback failure "flag_written" GC_TIMER_FAILED=1 STUB_UNFREEZE_RC=6
+  fz_run "$body" rollback failure "flag_written redeploy_confirmed" GC_TIMER_FAILED=1 STUB_UNFREEZE_RC=6
   fz_expect "FZ15 rollback, timer still stopped after the finalizer's retry" 0 "gc_timer_stopped=1 ran=1 " 1 || return 1
-  fz_run "$body" rollback failure "flag_written" GC_TIMER_FAILED=1 STUB_UNFREEZE_RC=0
+  fz_run "$body" rollback failure "flag_written redeploy_confirmed" GC_TIMER_FAILED=1 STUB_UNFREEZE_RC=0
   fz_expect "FZ16 rollback, the finalizer's retry heals the timer: silent" 0 "ran=1 " 1 || return 1
   fz_run "$body" flip failure "flag_written freeze_held" GC_TIMER_FAILED=1 STUB_UNFREEZE_RC=6
   fz_expect "FZ17 flip failed later with the timer stopped: unwound, but no freeze_held / recovery_failed" 0 "gc_timer_stopped=1 ran=1 " 1 || return 1
@@ -2739,11 +3052,11 @@ case_fz() { # <finalizer-body-file>
   # FZ20/FZ21: the finalizer's OWN child unfreeze exiting 6 (no step flag: a flip/rollback that failed before the unfreeze step).
   fz_run "$body" flip failure "flag_written freeze_held" STUB_UNFREEZE_RC=6
   fz_expect "FZ20 flip failed early, the finalizer's own unfreeze finds the timer stuck: gc word, not a freeze" 0 "gc_timer_stopped=1 ran=1 " 1 || return 1
-  fz_run "$body" rollback failure "flag_written" STUB_UNFREEZE_RC=6
+  fz_run "$body" rollback failure "flag_written redeploy_confirmed" STUB_UNFREEZE_RC=6
   fz_expect "FZ21 rollback failed early, the finalizer's own unfreeze finds the timer stuck: gc word, not a freeze" 0 "gc_timer_stopped=1 ran=1 " 1 || return 1
   # FZ22: two child unfreezes in one finalizer (rollback + a freeze_held marker): a held sentinel on the FIRST must not be re-labelled
   # a timer-only failure by a rc-6 SECOND (the word invariant holds across calls, not only within one).
-  fz_run "$body" rollback failure "flag_written freeze_held" STUB_UNFREEZE_RC=5 STUB_UNFREEZE_RC2=6
+  fz_run "$body" rollback failure "flag_written freeze_held redeploy_confirmed" STUB_UNFREEZE_RC=5 STUB_UNFREEZE_RC2=6
   fz_expect "FZ22 rollback, first unfreeze held then the second finds the timer stuck: freeze_held + recovery_failed, no gc word" 1 "freeze_held=1 ran=1 recovery_failed=1 " 2 || return 1
   return 0
 }
@@ -3360,8 +3673,10 @@ if mutate c7-teardown-success "$WF" 2 '/^      - name: Tear down cloudflared SSH
   python3 "$T/wf.py" "$MUTANT" "$IV" "$APPLY_WF" "$T/mut" > "$T/mut/wf-c7c.tsv" 2>&1
   mutant_red c7-teardown-success wf_row "$T/mut/wf-c7c.tsv" "WF-gating:"
 fi
-# C7 row 4 — teardown stops shredding the ssh_config (content rows are grep-free here: executed).
-if mutate c7-teardown-keeps-config "$WF" 2 's#^            shred -u "\$RUNNER_TEMP/gd-ssh-config" 2>/dev/null \|\| true$#            true#'; then
+# C7 row 4 — the cutover teardown stops running the bridge's teardown.sh, so the generated ssh_config and the
+# CI keyfile survive (content rows are grep-free here: executed). The wipe job's W13 copy passes the variables
+# under env -i on a continuation line, so only the cutover job's bare call matches.
+if mutate c7-teardown-keeps-config "$WF" 2 's#^          bash \.github/actions/cf-tunnel-ssh-bridge/teardown\.sh$#          true#'; then
   rm -f "$T/mut/teardown.sh"
   python3 "$T/wf.py" "$MUTANT" "$IV" "$APPLY_WF" "$T/mut" > "$T/mut/wf-c7d.tsv" 2>&1
   # The mutant's teardown body must have been extracted, or the case goes RED for the wrong reason.
@@ -3849,12 +4164,15 @@ else
   cp "$SCRIPT" "$T/rt/git-data-cutover.sh" || { printf 'FAIL SETUP: cp script\n' >&2; exit 1; }
   cp "$DIR/git-data-container-probe.sh" "$T/rt/git-data-container-probe.sh" || { printf 'FAIL SETUP: cp probe body\n' >&2; exit 1; }
   cp "$DIR/git-data-transport-wrapper.sh" "$T/rt/wrapper.sh" || { printf 'FAIL SETUP: cp wrapper\n' >&2; exit 1; }
-  if [ -s "$T/steps/ssh_config.sh" ]; then cp "$T/steps/ssh_config.sh" "$T/rt/sshcfg.sh"; else : > "$T/rt/sshcfg.sh"; fi
+  # The bridge's own "Generate the jump ssh_config" body (extracted by the BR rows) and its generator.
+  if [ -s "$T/bridge-generate.sh" ]; then cp "$T/bridge-generate.sh" "$T/rt/sshcfg.sh"; else : > "$T/rt/sshcfg.sh"; fi
   cp "$WKH" "$T/rt/wkh.sh" || { printf 'FAIL SETUP: cp write-known-hosts.sh\n' >&2; exit 1; }
-  # The bridge's exported WEB_HOST_SSH (captured by the BR rows); the plan-D3 literal if the
-  # decode step could not be run (the BR rows then already fail).
-  if grep -q '@KEY@' "$T/bridge-inv.tmpl" 2>/dev/null && grep -q '@KH@' "$T/bridge-inv.tmpl"; then cp "$T/bridge-inv.tmpl" "$T/rt/web-inv.tmpl"
-  else printf '%s\n' 'ssh -F /dev/null -i @KEY@ -o StrictHostKeyChecking=yes -o UserKnownHostsFile=@KH@ -o HostKeyAlias=web-1 -o HostKeyAlgorithms=ecdsa-sha2-nistp256 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -l root' > "$T/rt/web-inv.tmpl"; fi
+  cp "$GEN" "$T/rt/gen.sh" || { printf 'FAIL SETUP: cp write-ssh-config.sh\n' >&2; exit 1; }
+  cp "$DIR/web-2-ssh-host-key.pub" "$T/rt/web2.pub" || { printf 'FAIL SETUP: cp the web-2 pin\n' >&2; exit 1; }
+  # The bridge's exported WEB_HOST_SSH (captured by the BR rows, the config path as @CFG@); the
+  # contract's literal if the bridge steps could not be run (the BR rows then already fail).
+  if grep -q '@CFG@' "$T/bridge-inv.tmpl" 2>/dev/null; then cp "$T/bridge-inv.tmpl" "$T/rt/web-inv.tmpl"
+  else printf '%s\n' 'ssh -F @CFG@' > "$T/rt/web-inv.tmpl"; fi
   cat > "$T/rt/drive.sh" <<'DRV'
 set -u
 export DEBIAN_FRONTEND=noninteractive
@@ -3869,21 +4187,26 @@ ssh-keygen -A >/dev/null 2>&1
 ssh-keygen -q -t ed25519 -N '' -f /tmp/k && cp /tmp/k.pub /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
 # Host-key pins (#7226): every sshd here serves the container's own host keys. The web-1 pin is
 # its ECDSA key in the committed file's shape (a header comment, then the key line); the git-data
-# pin is its ED25519 key, as the flag precheck writes it. The workflow's writer runs from a
-# GITHUB_WORKSPACE-shaped tree, exactly as the ssh_config step calls it.
+# pin is its ED25519 key, as the flag precheck writes it. The bridge's generator (#12867 J-a) runs
+# from a GITHUB_WORKSPACE-shaped tree, exactly as the bridge calls it; web-2's committed pin rides
+# along (the generator pins every web host), and nothing here dials web-2.
 mkdir -p /ws/.github/actions/cf-tunnel-ssh-bridge /ws/apps/web-platform/infra
 install -m 755 /work/wkh.sh /ws/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh
+install -m 755 /work/gen.sh /ws/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh
+install -m 644 /work/web2.pub /ws/apps/web-platform/infra/web-2-ssh-host-key.pub
 { echo '# fixture: container ECDSA host key'; cut -d' ' -f1,2 /etc/ssh/ssh_host_ecdsa_key.pub; } > /ws/apps/web-platform/infra/web-1-ssh-host-key.pub
 cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub > /tmp/gd.pin
-bash /work/wkh.sh web-1 /ws/apps/web-platform/infra/web-1-ssh-host-key.pub /tmp/web.kh >/dev/null || { echo FIXTURE_PIN_FAILED; exit 101; }
 ssh-keygen -q -t ecdsa -b 256 -N '' -f /tmp/other-ecdsa && ssh-keygen -q -t ed25519 -N '' -f /tmp/other-ed25519
-cut -d' ' -f1,2 /tmp/other-ecdsa.pub > /tmp/other-ecdsa.pin
-bash /work/wkh.sh web-1 /tmp/other-ecdsa.pin /tmp/web-wrong.kh >/dev/null || { echo FIXTURE_PIN_FAILED; exit 101; }
-: > /tmp/web-empty.kh
 cut -d' ' -f1,2 /tmp/other-ed25519.pub > /tmp/gd-wrong.pin
-# pinned_web <keyfile> <known_hosts> [ssh args...] — the bridge's exported bash-mode WEB_HOST_SSH
-# (the BR rows capture it from action.yml's decode step), with this fixture's key and known_hosts.
-pinned_web() { local k="$1" kh="$2" t; shift 2; t="$(cat /work/web-inv.tmpl)"; t="${t//@KEY@/$k}"; printf '%s%s' "${t//@KH@/$kh}" "${*:+ $*}"; }
+# web-1's private address, from the generator's own table (an alias of its `Host jump` block).
+WEB1="$(bash /ws/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh --print-web-targets | awk -v t=web-1 '$1 == t { print $2 }')"
+# gen_cfg <workspace> <out>: the generator, holder web-1, the CI key /tmp/k. /ws2 holds ANOTHER ECDSA key as
+# web-1's pin (a wrong pin); web-empty.cfg's known_hosts is emptied after generation (no pin at all).
+gen_cfg() { bash "$1/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" --holder web-1 --ci-key /tmp/k --out "$2" >/dev/null; }
+cp -a /ws /ws2 && cut -d' ' -f1,2 /tmp/other-ecdsa.pub > /ws2/apps/web-platform/infra/web-1-ssh-host-key.pub
+# pinned_web <config> [ssh args...] — the bridge's exported bash-mode WEB_HOST_SSH (the BR rows capture it
+# from action.yml's export step) with this fixture's generated config.
+pinned_web() { local c="$1" t; shift; t="$(cat /work/web-inv.tmpl)"; printf '%s%s' "${t//@CFG@/$c}" "${*:+ $*}"; }
 sshd_on() { # addr port extra-option...
   local a="$1" p="$2"; shift 2
   # stdout/stderr to /dev/null: a backgrounded child holding the $(...) pipe open makes the
@@ -3891,6 +4214,8 @@ sshd_on() { # addr port extra-option...
   /usr/sbin/sshd -D -o ListenAddress="$a" -p "$p" -o PasswordAuthentication=no -o PermitRootLogin=prohibit-password "$@" -E "/tmp/sshd-$a-$p.log" >/dev/null 2>&1 &
   echo $!
 }
+{ [ -n "$WEB1" ] && gen_cfg /ws /tmp/web.cfg && gen_cfg /ws2 /tmp/web-wrong.cfg && gen_cfg /ws /tmp/web-empty.cfg \
+  && chmod u+w /tmp/web-empty.cfg.known_hosts && : > /tmp/web-empty.cfg.known_hosts; } || { echo FIXTURE_PIN_FAILED; exit 101; }
 WEB_OK=$(sshd_on 127.0.0.1 2201)
 WEB_NOFWD=$(sshd_on 127.0.0.1 2202 -o AllowTcpForwarding=no)
 # Serves ONLY its ED25519 host key: a client pinned to ECDSA cannot negotiate (H4 reason=alg).
@@ -3899,19 +4224,19 @@ GD=$(sshd_on 127.0.0.2 22)
 sleep 1
 echo FIXTURE_OK
 row() { printf '%s=%s\n' "$1" "$2" >> /out/rows; }
-drive() { # label web-port [known_hosts]
+drive() { # label web-port [config] — web-1's address resolves to the config's jump block (127.0.0.1); -p picks the sshd
   local s e rc
   s=$(date +%s)
-  env -i PATH=/usr/sbin:/usr/bin:/bin HOME=/root WEB_HOSTS=127.0.0.1 GIT_DATA_HOST=127.0.0.2 \
-    WEB_HOST_SSH="$(pinned_web /tmp/k "${3:-/tmp/web.kh}" -p "$2")" \
+  env -i PATH=/usr/sbin:/usr/bin:/bin HOME=/root WEB_HOSTS="$WEB1" GIT_DATA_HOST=127.0.0.2 \
+    WEB_HOST_SSH="$(pinned_web "${3:-/tmp/web.cfg}" -p "$2")" \
     bash /work/git-data-cutover.sh > "/out/$1.out" 2>&1
   rc=$?; e=$(date +%s)
   row "$1_rc" "$rc"; row "$1_elapsed" "$((e - s))"
 }
 drive r1 2201
 drive r2 2202
-drive rhkc 2201 /tmp/web-wrong.kh
-drive rhku 2201 /tmp/web-empty.kh
+drive rhkc 2201 /tmp/web-wrong.cfg
+drive rhku 2201 /tmp/web-empty.cfg
 drive rhka 2203
 kill "$GD"; wait "$GD" 2>/dev/null
 drive r3 2201
@@ -3928,12 +4253,11 @@ sleep 1
 drive r4 2201
 kill "$WEB_OK" "$WEB_NOFWD" "$WEB_EDONLY" 2>/dev/null
 
-# ── The workflow's own ssh_config, end to end: web-1 (10.0.1.10) authorizes ONLY the CI key,
-# git-data (10.0.1.20) ONLY the root key, and a root session's PATH (/usr/local/sbin first) finds a
+# ── The bridge's generated ssh_config, end to end: the jump listener (127.0.0.1:2222, cloudflared's stand-in,
+# reaching web-1) authorizes ONLY the CI key, git-data (10.0.1.20) ONLY the root key, and a root session's PATH (/usr/local/sbin first) finds a
 # fixture findmnt/find that record the remote commands. The script itself runs with
 # PATH=/usr/sbin:/usr/bin:/bin, so the fixtures are reached only through sshd.
 ipok=1
-ip addr add 10.0.1.10/32 dev lo >/dev/null 2>&1 || ipok=0
 ip addr add 10.0.1.20/32 dev lo >/dev/null 2>&1 || ipok=0
 row ip_ok "$ipok"
 ssh-keygen -q -t ed25519 -N '' -f /tmp/ci && ssh-keygen -q -t ed25519 -N '' -f /tmp/gdroot
@@ -3973,27 +4297,34 @@ plant_fence() {
   printf '#!/bin/sh\nexit 1\n' > /mnt/git-data/hooks/pre-receive && chown root:root /mnt/git-data/hooks/pre-receive && chmod 0755 /mnt/git-data/hooks/pre-receive
   git config --system core.hooksPath /mnt/git-data/hooks
 }
-W1=$(sshd_on 10.0.1.10 22 -o AuthorizedKeysFile=/etc/ssh/ak-web)
+W1=$(sshd_on 127.0.0.1 2222 -o AuthorizedKeysFile=/etc/ssh/ak-web)
 G1=$(sshd_on 10.0.1.20 22 -o AuthorizedKeysFile=/etc/ssh/ak-gd)
 sleep 1
 install -m 600 /tmp/gdroot /rt/gd-root-key
 cp /tmp/gd.pin /rt/git-data.pin
-env -i PATH=/usr/bin:/bin HOME=/root RUNNER_TEMP=/rt GITHUB_WORKSPACE=/ws CI_SSH_KEYFILE=/tmp/ci bash --noprofile --norc -eo pipefail /work/sshcfg.sh > /out/sshcfg.out 2>&1
+# The bridge's generate step, with this workflow's git-data-key and git-data-pin inputs.
+gen_step() { # <runner-temp>
+  : > "$1/github_env"
+  env -i PATH=/usr/bin:/bin HOME=/root RUNNER_TEMP="$1" GITHUB_ENV="$1/github_env" GITHUB_WORKSPACE=/ws \
+    ACTION_PATH=/ws/.github/actions/cf-tunnel-ssh-bridge HOLDER=web-1 CI_SSH_KEYFILE=/tmp/ci \
+    GIT_DATA_KEY_INPUT="$1/gd-root-key" GIT_DATA_PIN_INPUT="$1/git-data.pin" bash --noprofile --norc -eo pipefail /work/sshcfg.sh
+}
+gen_step /rt > /out/sshcfg.out 2>&1
 row sshcfg_rc "$?"
-# The same writer run with a WRONG git-data pin (another ED25519 key) into a second RUNNER_TEMP.
+# The same step run with a WRONG git-data pin (another ED25519 key) into a second RUNNER_TEMP.
 mkdir -p /rt2 && install -m 600 /tmp/gdroot /rt2/gd-root-key && cp /tmp/gd-wrong.pin /rt2/git-data.pin
-env -i PATH=/usr/bin:/bin HOME=/root RUNNER_TEMP=/rt2 GITHUB_WORKSPACE=/ws CI_SSH_KEYFILE=/tmp/ci bash --noprofile --norc -eo pipefail /work/sshcfg.sh > /out/sshcfg2.out 2>&1
+gen_step /rt2 > /out/sshcfg2.out 2>&1
 row sshcfg2_rc "$?"
-accepted() { grep -c 'Accepted publickey for root' "/tmp/sshd-$1-22.log" 2>/dev/null || true; }
+accepted() { grep -c 'Accepted publickey for root' "/tmp/sshd-$1.log" 2>/dev/null || true; }
 drive2() { # label [runner-temp]
   local wb gb
-  wb=$(accepted 10.0.1.10); gb=$(accepted 10.0.1.20)
+  wb=$(accepted 127.0.0.1-2222); gb=$(accepted 10.0.1.20-22)
   : > /out/remote.log
-  env -i PATH=/usr/sbin:/usr/bin:/bin HOME=/root WEB_HOSTS=10.0.1.10 CONTAINER_PROBE=1 \
-    WEB_HOST_SSH="$(pinned_web /tmp/ci /tmp/web.kh)" \
-    GIT_DATA_SSH="ssh -F ${2:-/rt}/gd-ssh-config" bash /work/git-data-cutover.sh > "/out/$1.out" 2>&1
+  env -i PATH=/usr/sbin:/usr/bin:/bin HOME=/root WEB_HOSTS="$WEB1" CONTAINER_PROBE=1 \
+    WEB_HOST_SSH="$(pinned_web "${2:-/rt}/jump-ssh-config")" \
+    GIT_DATA_SSH="$(pinned_web "${2:-/rt}/jump-ssh-config")" bash /work/git-data-cutover.sh > "/out/$1.out" 2>&1
   row "$1_rc" "$?"
-  row "$1_web_accepted" "$(( $(accepted 10.0.1.10) - wb ))"; row "$1_gd_accepted" "$(( $(accepted 10.0.1.20) - gb ))"
+  row "$1_web_accepted" "$(( $(accepted 127.0.0.1-2222) - wb ))"; row "$1_gd_accepted" "$(( $(accepted 10.0.1.20-22) - gb ))"
   cp /out/remote.log "/out/$1.remote"
 }
 # The canonical host (ADR-239): the store served by the mapper, and the bootstrap's marker holding
@@ -4044,7 +4375,7 @@ DRV
   gd_apt_state_arm "$T/aptstate" "$APT_BUDGET_S" || { echo "FIXTURE-FAIL: the shared apt budget could not be armed" >&2; exit 2; }
   timeout -k 10 480 docker run --rm --cap-add NET_ADMIN --name "$_cname" -v /mnt/git-data -v "$GD_APT_STATE:/work/apt" -v "$T/rt/drive.sh:/work/drive.sh:ro" \
     -v "$T/rt/git-data-cutover.sh:/work/git-data-cutover.sh:ro" -v "$T/rt/git-data-container-probe.sh:/work/git-data-container-probe.sh:ro" -v "$T/rt/sshcfg.sh:/work/sshcfg.sh:ro" -v "$T/rt/wrapper.sh:/work/wrapper.sh:ro" \
-    -v "$T/rt/wkh.sh:/work/wkh.sh:ro" -v "$T/rt/web-inv.tmpl:/work/web-inv.tmpl:ro" \
+    -v "$T/rt/wkh.sh:/work/wkh.sh:ro" -v "$T/rt/gen.sh:/work/gen.sh:ro" -v "$T/rt/web2.pub:/work/web2.pub:ro" -v "$T/rt/web-inv.tmpl:/work/web-inv.tmpl:ro" \
     -v "$T/rt/out:/out" "$UBUNTU_BASE" bash /work/drive.sh > "$T/rt/stdout" 2>&1
   DRC=$?
   docker rm -f "$_cname" >/dev/null 2>&1 || true
@@ -4071,18 +4402,18 @@ DRV
     [ "$(_rv r4_listening)" = 1 ] && pass "R4a: the non-SSH listener was bound before the probe (R4b is not a refused connect)" || fail "R4a: the non-SSH listener never bound" "$(_rctx r4)"
     { [ "$(_rv r4_rc)" = 3 ] && _acc r4 git-data-jump failed && ! grep -q 'connect failed' "$T/rt/out/r4.out"; } \
       && pass "R4b (negative control): a non-SSH listener is jump failed — the banner rule can fail" || fail "R4b: a non-SSH listener was accepted as a banner, or was never reached" "$(_rctx r4)"
-    { [ "$(_rv rhkc_rc)" = 3 ] && grep -qE '^\[git-data-cutover\] ACCESS role=web host=127\.0\.0\.1 verdict=host_key_mismatch rc=255 reason=changed$' "$T/rt/out/rhkc.out"; } \
+    { [ "$(_rv rhkc_rc)" = 3 ] && grep -qE "^\\[git-data-cutover\\] ACCESS role=web host=${WEB1_IP//./\\.} verdict=host_key_mismatch rc=255 reason=changed\$" "$T/rt/out/rhkc.out"; } \
       && pass "RHK1: real OpenSSH, web-1 pinned to ANOTHER ECDSA key -> role=web verdict=host_key_mismatch reason=changed, exit 3" || fail "RHK1: a wrong web-1 pin was not host_key_mismatch reason=changed" "rc=$(_rv rhkc_rc) $(_rctx rhkc)"
-    { [ "$(_rv rhku_rc)" = 3 ] && grep -qE '^\[git-data-cutover\] ACCESS role=web host=127\.0\.0\.1 verdict=host_key_mismatch rc=255 reason=unknown$' "$T/rt/out/rhku.out"; } \
+    { [ "$(_rv rhku_rc)" = 3 ] && grep -qE "^\\[git-data-cutover\\] ACCESS role=web host=${WEB1_IP//./\\.} verdict=host_key_mismatch rc=255 reason=unknown\$" "$T/rt/out/rhku.out"; } \
       && pass "RHK2: real OpenSSH, an EMPTY known_hosts -> reason=unknown (never trusted on first use)" || fail "RHK2: an empty known_hosts was not host_key_mismatch reason=unknown" "rc=$(_rv rhku_rc) $(_rctx rhku)"
-    { [ "$(_rv rhka_rc)" = 3 ] && grep -qE '^\[git-data-cutover\] ACCESS role=web host=127\.0\.0\.1 verdict=host_key_mismatch rc=255 reason=alg$' "$T/rt/out/rhka.out"; } \
+    { [ "$(_rv rhka_rc)" = 3 ] && grep -qE "^\\[git-data-cutover\\] ACCESS role=web host=${WEB1_IP//./\\.} verdict=host_key_mismatch rc=255 reason=alg\$" "$T/rt/out/rhka.out"; } \
       && pass "RHK3: real OpenSSH, an sshd serving only ED25519 to a client pinned to ECDSA -> reason=alg" || fail "RHK3: an algorithm mismatch was not host_key_mismatch reason=alg$(_ll_hint)" "rc=$(_rv rhka_rc) $(_rctx rhka)"
     { [ "$(_rv sshcfg2_rc)" = 0 ] && [ "$(_rv rhkg_rc)" = 3 ] && _acc rhkg web ok && _acc rhkg git-data-jump ok \
       && grep -qE '^\[git-data-cutover\] ACCESS role=git-data-auth host=10\.0\.1\.20 verdict=host_key_mismatch rc=255 reason=changed$' "$T/rt/out/rhkg.out" \
       && [ "$(_rv rhkg_gd_accepted)" = 0 ]; } \
-      && pass "RHK4: the workflow's ssh_config with a WRONG git-data pin -> web ok, jump ok, git-data-auth host_key_mismatch reason=changed, and git-data never saw the root key" || fail "RHK4: a wrong git-data pin was not refused at git-data-auth" "sshcfg2=$(_rv sshcfg2_rc) rc=$(_rv rhkg_rc) gd=$(_rv rhkg_gd_accepted) $(_rctx rhkg)"
+      && pass "RHK4: the bridge's generated ssh_config with a WRONG git-data pin -> web ok, jump ok, git-data-auth host_key_mismatch reason=changed, and git-data never saw the root key" || fail "RHK4: a wrong git-data pin was not refused at git-data-auth" "sshcfg2=$(_rv sshcfg2_rc) rc=$(_rv rhkg_rc) gd=$(_rv rhkg_gd_accepted) $(_rctx rhkg)"
     { [ "$(_rv ip_ok)" = 1 ] && [ "$(_rv sshcfg_rc)" = 0 ]; } \
-      && pass "R5-fixture: 10.0.1.10/10.0.1.20 bound in the container and the workflow's ssh_config writer ran (rc 0)" || fail "R5-fixture: address binding or the ssh_config writer failed" "ip=$(_rv ip_ok) sshcfg=$(_rv sshcfg_rc) $(tr '\n' '|' < "$T/rt/out/sshcfg.out" 2>/dev/null | sed 's/::/: :/g')"
+      && pass "R5-fixture: git-data's 10.0.1.20 bound in the container and the bridge's generate step ran (rc 0)" || fail "R5-fixture: address binding or the bridge's generate step failed" "ip=$(_rv ip_ok) sshcfg=$(_rv sshcfg_rc) $(tr '\n' '|' < "$T/rt/out/sshcfg.out" 2>/dev/null | sed 's/::/: :/g')"
     { [ "$(_rv r5_rc)" = 0 ] && _acc r5 web ok && _acc r5 git-data-jump ok && _acc r5 git-data-auth ok && _sto r5 store-mounted ok && _sto r5 store-on-mapper ok && _sto r5 store-verified ok && _sto r5 store-empty ok && _sto r5 fence-shape ok && _sto r5 container-probe ok; } \
       && pass "R5a/AC2 runtime: real OpenSSH through the generated ssh_config, BOTH hops strictly pinned — access ok x3, store probes ok x4 (the mapper, a bound marker), fence ok on a real root:git 0750 tree, the container probe's docker exec answered over the same pinned hop, exit 0" || fail "R5a: the end-to-end read-only proof did not exit 0" "rc=$(_rv r5_rc) $(_rctx r5)"
     [ "$(cat "$T/rt/out/r5.remote" 2>/dev/null)" = "findmnt -n -o SOURCE --mountpoint /mnt/git-data
@@ -4093,7 +4424,7 @@ findmnt -no SOURCE -T /mnt/git-data/hooks
 findmnt -no SOURCE -T /mnt/git-data/hooks/pre-receive" ] \
       && pass "R5b: on git-data the commands observed are exactly the mount read, the store session's source and UUID reads and its count, and the fence's two findmnt -T reads" || fail "R5b: unexpected remote commands" "$(tr '\n' '|' < "$T/rt/out/r5.remote" 2>/dev/null)"
     { [ "$(_rv r5_web_accepted)" = 7 ] && [ "$(_rv r5_gd_accepted)" = 4 ] && [ "$(sort -u "$T/rt/out/docker.log" 2>/dev/null)" = "exec -i -u 1001:1001 -e GDCP_REPO_ROOT=/mnt/git-data/repositories soleur-web-platform sh -s" ]; } \
-      && pass "R5c: web-1 accepted 7 CI-key logins (web, jump, the ProxyCommand hop of auth/findmnt/store session/fence, and the container probe's docker exec, always as uid 1001 with the one argv); git-data accepted 4 root-key logins" || fail "R5c: login counts differ" "web=$(_rv r5_web_accepted) gd=$(_rv r5_gd_accepted)"
+      && pass "R5c: the jump (web-1) accepted 7 CI-key logins (web, jump, the ProxyJump hop of auth/findmnt/store session/fence, and the container probe's docker exec, always as uid 1001 with the one argv); git-data accepted 4 root-key logins" || fail "R5c: login counts differ" "web=$(_rv r5_web_accepted) gd=$(_rv r5_gd_accepted)"
     { [ "$(_rv r6_rc)" = 5 ] && _sto r6 store-empty store_not_empty; } \
       && pass "R6a: a real ws-1.git under /mnt/git-data/repositories -> store_not_empty, exit 5" || fail "R6a: a non-empty store passed" "rc=$(_rv r6_rc) $(_rctx r6)"
     grep -qxF "find -H /mnt/git-data/repositories -mindepth 1 -maxdepth 1 ! -name .*.init.lock ! -name .init.lock ! -name lost+found -printf ." "$T/rt/out/r6.remote" \
@@ -4156,7 +4487,10 @@ fi
 # Group C (#11072): plus cp-stderr-dropped and cp-first-host-only = 2, so exactly 173.
 # #8211 PR-G: plus cp-keyshape-unmapped, cpb-normalise-dropped, cpb-keygen-unchecked, cpb-linefloor-dropped, cpb-shape-markers-dropped, cpb-blank-trim-dropped = 6, so exactly 179.
 # PR-G review round: plus cpb-first-check-dropped, cpb-last-check-dropped, cpb-floor-raised = 3, so exactly 182.
-MUTANT_FLOOR=182
+# #11704: plus the six M-ps-* mutants (ps-removed, ps-zero-ignored, ps-empty-passes, ps-fresh-bound, ps-grammar-loosened, ps-token-step-level) = 6, so exactly 188 (measured).
+# #11713 review: plus ps-bound-ge, ps-bound-widened (the exact 75 s bound), ps-limit-1 (the LIMIT 200 pin), ps-trunc-bound (a full 200-row answer refuses), ps-zero-after-age (a =0 row with a bad age is pause_not_on), ps-refused-hidden (the credential-refusal line is surfaced), ps-err-kept (the stderr temp file is removed), ps-secrets-unscoped (--only-secrets) = 8, so exactly 196 (measured).
+# #11713 fix round: plus ps-trunc-retries (a full 200-row answer ends the retry loop at once; the mutant removes the break) = 1, so exactly 197 (measured).
+MUTANT_FLOOR=197
 if [ "$MUTANTS_RUN" -ne "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: %s mutants executed, the floor is exactly %s — a matrix row did not land, was deleted, or was added without restating the floor.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -4193,7 +4527,14 @@ fi
 # PR-G review round: CPX16-CPX19 (4) + 3 mutants x 2 (6) = 10 more: 764 -> 774.
 # #8211 (remote URL path): CPU1 (1): 774 -> 775.
 # #11431 (refs_assert): P4b (1) and two standalone workflow verdicts (WF-refs, WF-flagwrite-refs; the workflow verdict count 58 -> 60): 775 -> 778. The G5 census, N-outputs, N-exprs, AC9 and D-6 were restated in place.
-FLOOR=778
+# #11704 (new_sessions_paused precondition): PS1-PS9 (9) + the WF-pausegate census verdict (1; the workflow verdict count 60 -> 61) + 6 mutants x 2 (12) = 22 more: 778 -> 800, measured.
+# #11713 review: PS9 trimmed to its three kept static pins (still one row); PS10 (75/76 bound), PS11 (=0 row with a bad age), PS12 (199/200 rows), PS13 (credential-refusal line) = +4, plus 8 mutants x 2 (16) = 20 more: 800 -> 820, measured. The remedy-content, SQL-pin, --only-secrets and temp-file checks sit inside case_ps1/2/5 and ps_check and add no row.
+# #11713 fix round: plus the ps-trunc-retries mutant x 2 = 2 (PS12 and PS5 gained clauses inside existing rows): 820 -> 822 (measured).
+# #9294 G1 (PR-2): the cutover job loads the Tier-B trio (six AC9/G1 rows: single loader, no store read, loader gating, trio preflight, executed preflight, redeploy marker): 822 -> 828 (measured post-merge).
+# #12867 J-a: the bridge's generator replaced the workflow's own ssh_config writer; BR 8 -> 7 rows (decode, generate and export run
+# together: one extraction row, two accepted roots x2, the refused address, the terraform branch) and SC 9 -> 8 (SC2 and SC3 merged
+# into one ssh -G row over both hops); the WF/TD/C7/runtime rows were restated in place: 828 -> 826 (measured).
+FLOOR=826
 _ran=$((passes + fails + SKIPPED))
 if [ "$_ran" -ne "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: %s assertions ran/declared, the floor is exactly %s — cases were deleted, added without restating the floor, skipped, or the suite exited early.\n' "$_ran" "$FLOOR" >&2

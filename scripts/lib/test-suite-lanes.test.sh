@@ -12,6 +12,10 @@
 #   4. No label appears in the override table twice.
 #   5. The two contract edges: lane_tokens_conflict says `*` conflicts with
 #      everything (the drain barrier) and disjoint token sets do not conflict.
+#   6. The replay arms' explicit override: empty tokens, equal to the derived set
+#      minus lock:test-all (#12013).
+#   7. Start-first order (#12013): the replay arms start with the pool, in the
+#      runner's real registration stream (see the section for the contract).
 
 set -euo pipefail
 
@@ -39,6 +43,7 @@ fi
 # 1. Every emitted label resolves — lane_tokens_for must always answer.
 unresolvable=0
 declare -A seen_label=()
+declare -A tok_of=()   # label -> token set, kept for section 7 (no second fork per label)
 for r in "${rows[@]}"; do
   # TAB-split, not whitespace: labels like `apps/web-platform [unit]` contain
   # spaces and are one field in the SUITE_COMMAND record.
@@ -47,6 +52,7 @@ for r in "${rows[@]}"; do
   [[ -n "${seen_label[$label]:-}" ]] && continue
   seen_label[$label]=1
   toks="$(lane_tokens_for "$label" "${fields[@]:2}" 2>/dev/null)" || { unresolvable=$((unresolvable + 1)); continue; }
+  tok_of[$label]="$toks"
 done
 # Union in every `run_suite` literal in the runner source: conditionally
 # emitted registrations (`apps/web-platform [unit]` relevance-declines to a
@@ -111,6 +117,45 @@ else
   fail "lane_tokens_conflict contract violated"
 fi
 
+# 5b. The star predicate (#12231): one tokenizer for the park and the conflict rule. `*` as any whitespace-separated word is a star
+#     (space, tab, newline-first-line like lane_tokens_conflict's read -ra); a token merely containing `*`, or an empty set, is not.
+h_ok=1
+star_row() {  # <expect star: 1|0> <set> — has_star must match AND lane_tokens_conflict must agree against an unrelated set
+  local want="$1" set="$2" got=0 conf=0
+  lane_tokens_has_star "$set" && got=1
+  lane_tokens_conflict "$set" "zzz:unrelated" && conf=1
+  lane_tokens_conflict "zzz:unrelated" "$set" && conf=$(( conf + 1 ))
+  if (( got != want )) || (( conf != want * 2 )); then
+    printf '  5b row wrong: set=%q want-star=%s has_star=%s conflict-hits=%s (want %s)\n' "$set" "$want" "$got" "$conf" "$(( want * 2 ))"
+    h_ok=0
+  fi
+}
+star_row 1 "*"
+star_row 1 "artifact:x *"
+star_row 1 "* artifact:x"
+star_row 1 $'artifact:x\t*'
+star_row 1 $'*\nartifact:x'          # a star on the first line is a star
+star_row 0 ""
+star_row 0 "artifact:x lock:y"
+star_row 0 "a*b"
+star_row 0 "artifact:*"
+star_row 0 "*x"                       # a token merely STARTING with * is not the star token
+star_row 0 "**"
+star_row 0 $'artifact:x\n*'          # read -ra reads the first line only: a later-line star is invisible to BOTH functions
+if (( h_ok == 1 )); then
+  pass "lane_tokens_has_star: a * word in any whitespace position (first line) is a star; a token containing or starting with * and an empty set are not; it agrees with lane_tokens_conflict row by row"
+else
+  fail "lane_tokens_has_star contract violated"
+fi
+
+# Sections 6 and 7 (the replay arms' empty-override reservation and their start-first order, #12013) retired
+# with the S4 evidence layer on 2026-11-09: the arm suite, its lane_declare overrides and its registrations are
+# all gone, so the checks had nothing left to pin. The lane table's remaining override set is verified by
+# sections 1-5 above (resolve, label-membership, reason, uniqueness, conflict contract).
+
+# Dispatch floor, reported directly (never through fail()): deleting a block of assertions lowers PASSES.
+# 7 assertions from sections 0-5 (census + five lane contracts). The replay-arm sections retired with S4.
+(( PASSES < 7 )) && { printf '[FATAL] only %s assertions passed, expected at least 7\n' "$PASSES"; exit 1; }
 echo ""
 echo "=== test-suite-lanes: $PASSES passed, $FAILURES failed ==="
 (( FAILURES == 0 )) || exit 1

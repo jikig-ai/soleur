@@ -300,7 +300,7 @@ here about redaction as scoped to `zot-log-shipper.sh`.
     field — through `{time:…,level:<word>,message:` — never on the whole line, or a header value
     can mint a repository that never completes.
 
-  Consumed by the attribution lead in `scripts/followthroughs/zot-fill-rate-7341.sh`'s `FAIL`
+  Consumed by the attribution lead in `scripts/followthroughs/zot-fill-rate-probe.sh`'s `FAIL`
   arm, which reports counts and unmatched repositories as a **lead rather than a verdict**:
   shipper-side row loss (the four classes are cap-exempt against their own 17-per-tick ceiling),
   `--limit` truncation dropping the window's oldest rows first, and the trailing window edge each

@@ -53,9 +53,11 @@ beforeEach(() => {
   process.env.WORKTREE_ROOT = wtRoot;
   process.env.SOLEUR_PLUGIN_PATH = "/nonexistent";
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.doUnmock("child_process");
+  const { __resetReapGuardForTests } = await import("../server/workspace-reap-guard");
+  __resetReapGuardForTests();
   vi.resetModules();
   if (saved.ws === undefined) delete process.env.WORKSPACES_ROOT;
   else process.env.WORKSPACES_ROOT = saved.ws;

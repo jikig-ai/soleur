@@ -151,9 +151,10 @@ steps = job.get("steps") or []
 
 LOADER = "./.github/actions/infra-credentials"
 loaders = [s for s in steps if str(s.get("uses", "")).startswith("./")]
-chk("S5", "the loader step passes ONLY doppler-token-infra-privileged (no legacy token, no app-token opt-in)",
+chk("S5", "the loader step passes ONLY doppler-token-infra-privileged and the doppler-token-tf opt-in (the preflight reads the token, #13626; no legacy token, no app-token opt-in)",
     len(loaders) == 1 and loaders[0].get("uses") == LOADER
-    and loaders[0].get("with") == {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}"},
+    and loaders[0].get("with") == {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}",
+                                   "doppler-token-tf": True},
     [s.get("with") for s in loaders])
 checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
 uses_ok = all(

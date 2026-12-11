@@ -916,3 +916,454 @@ The #8450 amendment above rejects a job-level `if:` or `needs:` on `e2e` (a fail
 ## Addendum 2026-10-09 (ADR-276 S3, #9728): the required `test` aggregator is red by design on one event class
 
 ADR-276's S3 stage makes the `test` aggregator conclude red, with the message `draft: full battery owed at ready`, in a `pull_request` run of a draft PR while the repository variable `CI_DRAFT_LIGHT` is `on` (Option R; the heavy families are skipped by a `draft-light` job and the aggregator exits 1 before its final check). It is never red on `merge_group` or `push`, and the `ready_for_review` run is always full. A required context is therefore not "pending or skipped-green" on any event: it reports, red, until the ready run's newer `test` row replaces it (the newest row per name decides, measured on the S3 entry-gate probe: BLOCKED while a newer row is pending, CLEAN once it is green). S2 left one named exception for `e2e`; this is the second class of deliberate red on a required context.
+
+## Amendment — 2026-11-06 (#12089): the 16 small required guards consolidated into three umbrella contexts
+
+The 16 small-guard contexts listed in the pre-amendment inventory were folded
+into **three required umbrella contexts** — the lever-3 consolidation of the
+CI-congestion-relief plan — reducing the CI Required context set from 23 to 10
+(the two CLA contexts are untouched, so the file-level total across both
+rulesets is 25 → 12):
+
+| Umbrella context | Producer job | Folded members (former contexts / job names) |
+| --- | --- | --- |
+| `guards-ruleset` | `.github/workflows/ci.yml` job `guards-ruleset` (`name: guards-ruleset`) | `adr-ordinals`, `rule-body-lint`, `tc-document-sha-guard`, `marketplace-manifest-guard`, `service-role-allowlist-gate`, `credential-path-guard`, `lockfile-sync`, `grok-fidelity` |
+| `quality-guards` | `.github/workflows/pr-quality-guards.yml` job `quality-guards` (`name: quality-guards`) | `enforce`, `markdown-lint`, `guard-script-fixture-tests` (context `Bash fixture tests for guard scripts`), `workflow-yaml-strict` (step `workflow-duplicate-keys`, added 2026-11-07, #12283) |
+| `secret-guards` | `.github/workflows/secret-scan.yml` job `secret-guards` (`name: secret-guards`) | `scan` (`gitleaks scan`), `lint-fixture-content` (`lint fixture content`), `waiver-discipline` (`waiver discipline (issue:#NNN trailer)`), `rename-guard` (`rename-guard (allowlist destinations)`), `allowlist-diff` (`allowlist-diff (.gitleaks.toml paths surface)`) |
+
+Each folded guard is a **member step** of its umbrella: it keeps its step
+`name:`, its `env:`/conditions (job-level event conditions were pushed down
+onto the member steps), and gains an `id:` (its kebab-case member name) plus
+`if: ${{ !cancelled() }}` so one red member never hides its siblings. Each
+umbrella ends in an `aggregate` step that prints every member's verdict and
+exits non-zero iff any member failed — an all-skipped member on an event it
+owes a verdict on is a failure, never a pass. Advisory folds land in the same
+diff: `guards-advisory` (ci.yml) covers `sandbox-canary-capture-gate`,
+`plugin-root-propagation-gate` and `harness-discovery` (the folded job's
+`continue-on-error` moved to per-step `continue-on-error`, preserving the
+run-conclusion guarantee `web-platform-release.yml` relies on);
+`quality-advisory` (pr-quality-guards.yml) covers the eight advisory
+Block-* members (five of them detect-gated) plus `constraint-gates` and
+`auto-close-scan`.
+
+**Paired-edit contract satisfied.** This ADR's Sharp Edge 1 requires that a
+required-context rename and its producer land in the same PR. The rename was
+atomic in one PR: the workflow producers (`guards-ruleset`, `quality-guards`,
+`secret-guards` — each always-run on `pull_request`, `push` and `merge_group`,
+with NO job-level event `if:`), the Terraform declaration
+(`infra/github/ruleset-ci-required.tf`), the canonical JSON
+(`scripts/ci-required-ruleset-canonical-required-status-checks.json`), the
+synthetic-check SSOT (`scripts/required-checks.txt`, with per-member compound
+#6049 justifications) and the wall-clock bounds TSV
+(`scripts/required-check-wallclock-bounds.tsv`, re-seeded
+`max(member bound) + Σ member p90_dur`, margin 0.30) all changed together. At
+no commit does a required name lack a `merge_group` producer — the
+pend-forever deadlock class the 2026-06-30 amendment records.
+
+**Self-merge path (this PR's own landing).** While this PR is open the live
+ruleset still requires the 16 old context names — which this branch's
+workflows no longer produce — so the PR's head reports only the new umbrella
+names and the old names stay Expected-forever. `gh pr merge --auto` would arm
+an entry that can never dequeue (its merge_group candidate contains the new
+workflows and produces only the new names; the entry ejects at the 120-min
+timeout). The landing path is therefore `gh pr merge --admin` once the 10
+reporting CI-required contexts (3 umbrellas + 7 unrenamed) are green —
+cla-check/cla-evidence report via merge-queue-cla-synthetics and are
+unaffected — the old-name
+pending rows are expected-by-design, not a broken run. Note that
+`plugins/soleur/scripts/admin-merge-ready.sh` exits not-ready on the ABSENT
+old context names (it waits on required names that will never report), so the
+self-merge runs as a raw `gh pr merge --admin` operator command outside the
+skill gate. Post-merge,
+`apply-github-infra.yml` applies the renamed set (~minutes) and the
+transition-hazard recipe below covers in-flight queue entries.
+
+**Transition hazard and re-queue recipe.** Entries already inside the merge
+queue when this apply lands carry a stale required-context set: their
+`merge_group` runs post `guards-ruleset`/`quality-guards`/`secret-guards`,
+not the old names, so a queued entry evaluated against the OLD required list
+pends on names that will never report. The hazard window is wider than the
+queue snapshot at apply time: entries ENQUEUED between this PR's merge and
+the `apply-github-infra.yml` run land under the OLD ruleset (still live until
+the apply) while their `merge_group` candidate already contains the new
+workflows — the same pend-forever shape, created post-merge. Re-check the
+queue after the apply completes, not just before merging. The recipe is
+symmetric for both directions: dequeue and re-enqueue the affected entries —
+remove each entry from the queue and re-add it (`gh pr merge --auto` re-arm),
+so its queue evaluation starts against the new context set. Entries whose
+`merge_group` run was already green under the old set are unaffected; only
+in-flight or freshly-enqueued candidates need the re-arm. Open PRs NOT in
+the queue also report the old-name pending rows: they produce the new names
+only after a re-run or an update-branch (their last check-suite predates the
+rename), which is expected and clears on their next push.
+
+**Full-revert recipe.** Revert the merge commit of this PR on `main`. The
+`apply-github-infra.yml` path then restores the 16 old required contexts from
+the reverted Terraform in the same apply, and the reverted workflows resume
+producing the old names — a symmetric paired edit. Any merge-queue entries
+queued under the umbrella names then face the mirror-image stale-context
+problem; apply the symmetric re-queue recipe (dequeue, re-enqueue) so their
+candidates are evaluated against the restored 16-name set.
+
+**Context↔job inventory after this amendment** (CI Required, 10 contexts):
+`test`, `e2e`, `guards-ruleset` (ci.yml); `dependency-review`,
+`quality-guards` (pr-quality-guards.yml);
+`skill-security-scan PR gate` (codeql.yml); `secret-guards` (secret-scan.yml);
+`tenant-integration-required` (tenant-integration.yml);
+`sentry-destroy-required` (apply-sentry-infra.yml);
+`vendor-pin-required` (vendor-pin-verify.yml). The CLA Required ruleset
+(`cla-check`, `cla-evidence`) is unchanged.
+
+## Addendum 2026-11-07 (#12283, Ref #9927): `quality-guards` gains a fourth member, `workflow-yaml-strict`
+
+The `quality-guards` umbrella (2026-11-06 amendment above) now has four member
+guards: `enforce`, `markdown-lint`, `guard-script-fixture-tests` and
+**`workflow-yaml-strict`** (step id `workflow-duplicate-keys`, run by
+`.github/scripts/check-workflow-duplicate-keys.py`). The member is a strict
+duplicate-key parse of every `.github/workflows/*.{yml,yaml}` and
+`.github/actions/**/action.{yml,yaml}`. It exists because a merge candidate
+whose `ci.yml` carried two `fetch-depth` keys in one `with:` mapping merged
+cleanly in git, could not be loaded by GitHub Actions (a failed `push` run on
+the queue temp ref, no `merge_group` run, the required `test` context never
+reported) and stalled the queue for 175 minutes (#12283). `quality-guards`
+already reports on `merge_group` and does not depend on `ci.yml` loading, so a
+red member there ejects the candidate in minutes (except for a duplicate in the
+host file itself, which takes tens of minutes; see the host-file residual below).
+
+No required context is added or renamed and no ruleset, Terraform or canonical
+JSON changes, so the Sharp Edge 1 paired-edit contract is not triggered; the
+three-umbrella inventory table above changes only by its `quality-guards`
+member list. The #6049 per-member disposition for the new member (CONTENT-SCOPED,
+UNREACHABLE from the bot `ALLOWED_PATHS = {weakness-digest.md}`: the scan
+surface is `.github/workflows` and `.github/actions`, intersection empty) is
+recorded in `scripts/required-checks.txt`. The member's verdict reaches the
+required context only through the `member workflow-yaml-strict` row of the
+`aggregate` step, which `scripts/lint-umbrella-aggregate.sh` enforces.
+
+### Review rulings on the guard (PR #12295, 2026-11-07)
+
+- **Key identity.** GitHub compares mapping keys as case-insensitive strings on every mapping
+  (actions/runner `TemplateReader.cs` builds an `OrdinalIgnoreCase` key set per mapping; verified
+  2026-11-07 against lines 180 and 307 of that file), so the
+  guard's identity for a scalar key is its text with ASCII letters folded to upper case: `Fetch-Depth`
+  and `fetch-depth` collide, `on` and `"true"` do not, and the merge key `<<` is an ordinary key. The
+  earlier residual limited to `with:` and `env:` input names was wrong and is withdrawn. The fold is
+  ASCII-only (Python `upper()` would equate sharp-s with `SS`, which `OrdinalIgnoreCase` does not), so
+  non-ASCII case variants and non-scalar keys remain a stated false-GREEN residual. Plain scalar keys
+  that read as a YAML 1.2 core null, bool, int or float (`1`, `1.0`, `0xA`, `~`, `null`, `true`, an
+  empty key) are converted to strings by GitHub before its duplicate check, so the guard does not
+  compare them: each is itself a finding (quote it or rename it), no canonicalization is emulated, and
+  `on`, `off`, `yes`, `no` (plain strings in YAML 1.2) are untouched. A lone numeric key is flagged
+  although GitHub would accept it (deliberate over-strictness; the real tree has none).
+- **File set.** The `yml` and `yaml` suffixes are matched case-insensitively; a dangling or unreadable
+  entry named like a workflow is an unparseable finding (only directories are skipped). Composite
+  actions outside `.github/actions` stay unscanned, with a suite tripwire row asserting none is tracked.
+- **Host-file residual.** The guard cannot protect its own host file: a duplicate key in
+  `pr-quality-guards.yml` stops `quality-guards` from reporting at all. The host file's own duplicate
+  is caught by this script's real-tree row in `ci.yml` `test`, not by `quality-guards`; that residual
+  reopens if `ci.yml`'s gate is narrowed. The latency differs from the other members: the red reaches
+  `test` through the heavy leg (`timeout-minutes: 60`), so it arrives in tens of minutes, not minutes
+  (still well under the 175-minute incident). No ruleset change and no new required workflow. A PR that
+  edits the script, the step or the aggregate row is caught by review, not by the guard (the same trust
+  model as the other three members); the CODEOWNERS rows added for the script and its suite are routing
+  text only (the ruleset has no `require_code_owner_review`), not a second reviewer.
+- **PyYAML.** PyYAML is assumed preinstalled on `ubuntu-latest`, not verified. The guard prints
+  `pyyaml=<version>` on every summary line (that run output is the evidence), exits 2 if it is missing,
+  and has no pip fallback.
+
+## Amendment — 2026-11-08 (#12396): `parked-hold`, a server-side member step for the `parked` label
+
+Status: the `parked` merge hold (the label, the `.claude/hooks/ship-operator-step-gate.sh` text matcher and the
+drain-prs triage tier from #12197/#12342) was a best-effort local guardrail. This amendment adds the server-side
+check. Ruled by CTO agent, 2026-11-08 (R1, T1 to T3 in the feature's decision record). Append-only.
+
+- **Decision.** Two member steps join the `secret-guards` umbrella in `.github/workflows/secret-scan.yml`:
+  `parked-hold` (runs `scripts/ci-parked-hold.sh`) and `parked-hold-selftest` (runs
+  `scripts/ci-parked-hold.test.sh` against a stubbed `gh`, no `GH_TOKEN`, no network). Each carries the
+  step-level condition `!cancelled() && (pull_request || merge_group)` exactly as `waiver-discipline` does,
+  and each has its own `member ... 'pull_request,merge_group'` line in the `aggregate` step
+  (`scripts/lint-umbrella-aggregate.sh` check (a) is satisfied; the lint gained the parsed key allow-list and the aggregate-shape rules, see the structural invariant below). No job-level
+  `if:`. No Terraform, ruleset, canonical-JSON or `required-checks.txt` list change: the required context is
+  still the umbrella `secret-guards`, so this PR applies nothing to production.
+- **Why hosted in `secret-guards`.** `secret-scan.yml` already triggers on `labeled`/`unlabeled`; `ci.yml` does
+  not, and adding the types there would re-run the whole suite on every label event under
+  `cancel-in-progress`. A new top-level required context would need a ruleset apply, a canonical-JSON edit and a
+  bot synthetic for no gain over a member of an existing umbrella. The semantic misfit (a label hold inside a
+  secret scanner) is accepted and recorded in `scripts/required-checks.txt`.
+- **Evaluation.** The labels are read LIVE (`gh api repos/<repo>/pulls/<n>`), never from the event payload
+  (a re-run reuses a stale payload). Label names compare case-insensitively. The response body must name the
+  expected PR number and carry a label array, or the check fails closed. One bounded retry (two attempts) so a
+  single transient API 5xx does not stall the queue; a persistent failure, an unparseable body, a missing PR or a
+  non-matching queue ref fails closed with a fixed annotation (never label text or a body). On `merge_group` the
+  PR number comes from `github.event.merge_group.head_ref` with the `mg_arm` regex of
+  `scripts/ci-oracle-review.sh`. Unlike `mg_arm`, the check does not enumerate queue entries: with SQUASH each
+  position runs its own `merge_group` build, and each build judges the PR named by its own ref.
+  The failure annotation is fixed text that tells a reader not to lift the hold (`PR #N is held for the operator
+  (label parked). Do not remove the label, merge or arm auto-merge; the operator removes it. A draft PR is held
+  anyway.`); the three "label state unreadable" annotations end `re-run the check (this is not a parked hold)`.
+  Neither carries label text or a response body.
+- **Structural invariant (member step keys and the aggregate).** `scripts/lib/umbrella-member.sh` `member()` reads
+  each step's `conclusion`, and `continue-on-error: true` makes a failed step's conclusion `success` (the failure
+  survives only in `outcome`, which `member()` prints but does not judge); a `shell:` template that never runs the
+  command is a second one-key neutraliser. On either parked-hold step either would disarm the hold with the
+  umbrella still green. It is pinned twice, from the PARSED workflow (PyYAML), not from a text match, so no YAML
+  spelling of a key (bare, double-quoted, single-quoted, first key of a list item, flow mapping, job level) gets past
+  it. `scripts/lint-umbrella-aggregate.sh` allow-lists the job keys and step keys of every umbrella (a required
+  umbrella may carry no `continue-on-error`, `shell`, `defaults` or job-level `if`; a `uses:` must be an
+  `owner/repo@<40-hex>` action, so a local composite action cannot hide a step); restricts each member step's
+  `if:` to `!cancelled()` plus an allow-listed set of comparison atoms (a `&& false`, a trailing comment naming
+  `!cancelled()` and a top-level `||` are rejected); requires every `member` call to match one strict shape whose
+  4th and 5th arguments are exactly the `conclusion` and `outcome` expressions of the ids in the 3rd (a constant
+  or another step's verdict is rejected); and requires the aggregate to be a fixed statement sequence ending in
+  the `if [ "$failed" -ne 0 ]` tail (an early `exit`, a statement after the tail, `|| true` between the `||` links
+  are rejected). `scripts/ci-parked-hold.test.sh` re-pins the two parked-hold steps and the job by the same
+  parsed allow-list and feeds the lint one mutated copy of the workflows per rule (sections D and G, each
+  mutation-proven in a sandbox copy). The lint also allow-lists the TOP-LEVEL keys of the three umbrella workflows
+  (`name`, `on`, `permissions`, `concurrency`, `env`, `jobs`), so a workflow-level `defaults.run.shell` is rejected
+  like the job-level one (measured: none of the three files carries a top-level `defaults:`); it rejects `BASH_ENV`,
+  `ENV`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `BASH_FUNC_*` and `GITHUB_*` names in any `env` mapping (workflow, job or
+  step) of an umbrella, except the two `GITHUB_*` names the tree measured in use (`GITHUB_BASE_REF`,
+  `GITHUB_REPOSITORY`) (a `BASH_ENV` file holding an EXIT trap turns the aggregate's `exit 1` into success);
+  pins the aggregate step's `env` to exactly `EVENT_NAME: ${{ github.event_name }}`; rejects a step with both `uses`
+  and `run`, and an empty `jobs:` (a clean annotated failure, not a traceback); and its census reads `*.yml` and
+  `*.yaml`. The tree was swept: the only umbrella that uses `continue-on-error` is the advisory `guards-advisory`
+  (several of its steps, the harness-discovery ones; the number is deliberately not written here, re-measure with
+  the one-liner in the lint header; not a required context), which the lint exempts by name from that one key.
+  `quality-advisory` is NOT exempt from it (it has none); it is allowed only its job-level `if`/`needs`.
+  PyYAML is a dependency of the lint and of the suite that runs it in the `secret-guards` job: its presence on the
+  runner (`ubuntu-24.04` for `secret-guards`, `ubuntu-latest` for `test-scripts`) is assumed, not installed or
+  verified here, exactly as the required `workflow-duplicate-keys` member already assumes it. The assumption has
+  precedent in the same `test-scripts` job: `git grep -n 'import yaml' scripts` finds
+  `scripts/digest-oracle-guard.test.sh:55`, `scripts/ci-draft-light.test.sh:60` and
+  `scripts/ci-push-dedupe.test.sh:67`, each of which hard-fails (exit 2) when `import yaml` fails. The lint prints
+  `pyyaml=<version>` on success (that run output is the evidence), and a missing PyYAML fails the lint (exit 2)
+  rather than skipping it; a missing PyYAML would also turn the required `parked-hold-selftest` member red, because
+  section G of the suite runs the lint.
+  Residuals this does NOT close: (i) a member group is an OR over its arms, so a dead arm next to a live sibling of
+  the same member (for example `scan-install`, which runs on every event) stays green; (ii) the `run:` bodies of
+  member steps are not inspected by the lint (the parked-hold steps' bodies are executed by section E of the
+  suite, the others are not); (iii) a never-true event comparison inside an allow-listed `if:` atom cannot be
+  detected; (iv) there is no check that `secret-guards` has a single producer.
+- **What "server-side enforced" means.** The check binds auto-merge, the merge queue and every identity subject
+  to the required checks, including Actions tokens and the `schedule` skill's `gh pr merge --squash --auto`.
+  Draft status stays the first hold (`gh pr ready` flips it with no check; this check covers parked-and-ready).
+  `admin-merge-ready.sh` grades every required context, so a parked PR is red there with no edit.
+- **Stated residuals (not hidden).**
+  1. Any identity with triage access can run `gh pr edit --remove-label parked`; that fires `unlabeled`, and the
+     re-run is green. An allowlist of the last unlabeling actor (`issues/N/events`) was considered and left out
+     as scope.
+  2. The ruleset's bypass actors (OrganizationAdmin and Admin role, `pull_request` mode) are not bound: an
+     admin-credentialed `gh pr merge --admin` passes. `admin-merge-ready.sh` is the shipped gate for that path.
+  3. A `parked` label applied by an Actions actor with `GITHUB_TOKEN` fires no `labeled` run (a GitHub rule), so
+     a parked bot PR keeps its fabricated-green `secret-guards` synthetic until its `merge_group` run. The only
+     live bot-PR producer today (`weakness-miner.yml` through `bot-pr-with-synthetic-checks`) passes no labels.
+     A later HUMAN label fires a real `labeled` run that supersedes the synthetic; for a `GITHUB_TOKEN`-created PR
+     that is unverified, and the flip evidence is defined in `scripts/required-checks.txt`.
+  4. Each queue entry is judged by its own `merge_group` build (queue grouping `ALLGREEN`,
+     `max_entries_to_merge = 3`): a label added to an entry AFTER its build ran is not seen. Mitigation is dequeue
+     per `plugins/soleur/skills/ship/references/merge-queue-dequeue.md`.
+  5. CODEOWNERS rows for `scripts/ci-parked-hold.sh`, `scripts/ci-parked-hold.test.sh` and
+     `scripts/lib/umbrella-member.sh` route review but are advisory until branch protection enforces code-owner
+     review (the ruleset has no `require_code_owner_review`). A PR that removes the member is judged by its own
+     weakened workflow file; that is the limit of any in-repo check, and review is the control.
+  6. An unreadable GitHub API fails closed: a transient outage is cleared by a re-run, a prolonged one by an
+     admin bypass.
+  7. A seconds-wide window between the label write and the new check-run: until the `labeled` run reports, the
+     previous green `secret-guards` run is still the latest, so an auto-merge that fires inside that window is
+     not held.
+  8. Renaming or deleting the `parked` label disarms the check: it matches the literal name, so a renamed label
+     is no longer seen and a deleted one is gone. (The local hook also blocks `gh label delete|edit` on a
+     checkout that carries it, which is defence in depth only.)
+  9. A stacked PR whose base is not `main` is outside the ruleset (it targets `main` only), so neither the
+     required context nor this check binds it.
+- **ASSUMPTION to re-check (ADR-270 per-position build).** The decision not to enumerate queue entries rests on
+  this premise: each `merge_group` entry pays its own cumulative build under `ALLGREEN`, and a grouped `head_ref`
+  names only the deepest member. If `grouping_strategy` (or `max_entries_to_merge`) changes so that one build
+  covers several entries, a lower entry's label is no longer judged by its own build and this check must
+  enumerate the entries as `mg_arm` does. The queue-ref regex is parity-pinned to the one in
+  `scripts/ci-oracle-review.sh` and `scripts/merge-queue-cla-verify.sh` by `scripts/ci-parked-hold.test.sh`.
+- **Local hook.** `.claude/hooks/ship-operator-step-gate.sh` stays as defence in depth; its header and the
+  drain-prs skill no longer call the hold best-effort-only but point at this check. The follow-through probe
+  `scripts/followthroughs/parked-merge-hold-enforcement-12342.sh` (it re-evaluated this very route) is deleted.
+- **Hook cost measured (item 5, 2026-11-08).** The hook with a PATH-stubbed `gh`, `gh pr merge <n> --squash`
+  statements chained with `;`, median of five runs on a host at load average about 41 (so absolute numbers are
+  inflated): 1 statement 218 ms, 10 statements 577 ms, 100 statements 4954 ms (about 47 ms per statement, one
+  stubbed `gh pr view` per statement). The 100-statement run exceeds the 200 ms threshold ruled in T3, so the
+  per-statement cost is tracked in #12449 rather than fixed here.
+- **Accepted residual, 2026-11-10 (#12449).** Ruled by CTO agent, 2026-11-10: stated residual 2 (the ruleset's admin bypass lets an admin-credentialed `gh pr merge --admin` pass a parked PR) is accepted with no ruleset change, because every CODEOWNERS entry names one code owner, so a code-owner review rule would block every PR that identity authors (GitHub does not let an author approve their own PR) while the bypass stayed, and both agent merge paths are already gated by `admin-merge-ready.sh` and the local hook.
+
+## Addendum 2026-11-29 (#13123): `guards-ruleset` gains a member, `kb-archive`
+
+Ruled by CTO agent, 2026-11-29 (option 2b of the two routes in #13123). The KB-archive rule
+(`wg-kb-artifacts-archived-in-pr`) had only the PreToolUse hook `.claude/hooks/ship-kb-archive-gate.sh`, which
+reads command text, so `bash -c 'gh pr merge …'` or `gh api -X PUT …/merge` never reached it. Its postmerge
+backstop compares a merge with itself and finds nothing (#12686). A client deny-list for indirection shapes was
+rejected: the set of spellings is open. The required umbrella `guards-ruleset` now carries a member step
+`kb-archive` that runs `scripts/ci-kb-archive-gate.sh` over the diff, so the spelling of the merge is irrelevant.
+
+- **What it judges.** Added, modified and type-changed paths under `knowledge-base/project/{specs,plans,brainstorms}`
+  outside each root's own `archive/` (and `specs/.gitkeep`), from `merge-base(base, head)` to the head. `pull_request`
+  uses the PR head against `refs/remotes/origin/main`; `merge_group` uses the queue head against its base.
+  `merge_group` always enforces; `pull_request` enforces unless the payload says `draft: true`, which prints a notice.
+  An unreadable input fails and is never read as clean.
+- **The one hatch** is the PR label `kb-archive-exempt`, read live with the job token (a job-level
+  `pull-requests: read`; no other member `run:` step is given the token). The hook's `SOLEUR_SKIP_KB_ARCHIVE_GATE=1` does not bypass CI.
+- **Hosting.** `guards-ruleset` is already required and pinned to the Actions app, runs on both events, and checks out
+  full history. No ruleset, Terraform, canonical-JSON, synthetic-check or context-name change; the #6049 disposition
+  (CONTENT-SCOPED, UNREACHABLE) is in `scripts/required-checks.txt`. It is the umbrella's first event-conditional
+  member: the step `if:` names `pull_request` and `merge_group`, and the aggregate row carries the same scope, so a
+  skip on either event fails the umbrella.
+- **Two copies of one predicate.** The hook keeps its own census. `scripts/ci-kb-archive-gate.test.sh` drives both over
+  the same commits and fails when they disagree; a shared library would give the fail-open hook a new dependency.
+- **Residuals.**
+  1. A ruleset bypass actor using raw `--admin` or the UI is not bound.
+  2. A PR that edits the check, the program of an earlier step, or `scripts/lib/umbrella-member.sh` is judged by its own
+     copy, and a new workflow file whose job is named `guards-ruleset` posts a second context of that name (the umbrella
+     lint does not look for one; `probe-merge-group-coverage.sh` in the `test` check catches a literal duplicate name, not one built by an
+     expression, and the PR's own copy of it runs). CODEOWNERS routes review and does not enforce it; `admin-merge-ready.sh` refuses edits under
+     `.github/workflows/` and `.github/actions/`, not under `scripts/`.
+  3. A label added after the `merge_group` build ran is not seen (dequeue and requeue), nor is one removed after an
+     exempt build. The label is not bound to a sha: live rows pushed after labelling stay exempt.
+  4. Whether a later entry's base excludes an exempt earlier entry is unverified if `max_entries_to_build` is raised
+     above 1. Re-check this when that value changes.
+  5. A draft run's green persists until a newer non-draft run reports, and a re-run of a draft run replays `draft: true`
+     as the newest check run on that head. A check run belongs to a sha, so a second PR on the same head can reuse a
+     draft or exempt PR's green. The `merge_group` build enforces in each case; an admin merge on that green does not.
+  6. A pull request whose base is not `main` is compared with `origin/main`, so it inherits its parent branch's live
+     rows (fails closed, as the hook does).
+  7. Any identity with triage access can apply `kb-archive-exempt`. The exempt pass prints a warning and the rows.
+  8. A run of `ci.yml` on an event outside the member's scope (today `workflow_dispatch`, and `push`, which runs only on main) posts a `guards-ruleset` whose
+     `kb-archive` member is out of scope. On the PR head it is the newest check run, which `admin-merge-ready.sh` reads,
+     and the queue still enforces. On the queue ref itself the per-sha concurrency group serialises it with the
+     `merge_group` run; their order and which of the two the queue would count are unverified.
+  9. The hook has no `--ignore-submodules=none` and resolves the short `origin/main` ref, so a gitlink under
+     `ignore = all` or a tag named `origin/main` blinds it, and it skips a root that itself becomes a symlink, a file or
+     a gitlink. Its code is unchanged by the ruling; the member covers all three.
+  10. The census reads literal tracked paths. A symlink in place of `knowledge-base` or `knowledge-base/project` is not
+      under the three pathspecs (the sibling member `cve-safe-status` fails the umbrella on both shapes), a path that
+      differs only in case is a different path, and `specs/.gitkeep` is exempt by name whatever it contains.
+  11. On `pull_request` a criss-cross history can give a merge base that already holds a live path the merge would
+      re-add. The `merge_group` run judges the exact landing diff. The queue squashes, but nothing enforces a
+      linear main: a bypass merge can add a merge commit (#12670 did).
+- **Landing.** A pull request with live rows that is open when this lands keeps its earlier green until a new (not re-run)
+  run; the queue build judges it with main's workflow and ejects it unless it is labelled, and an admin merge on the old green does not. #13006 and #12888 were the two
+  non-draft ones measured on 2026-11-29.
+
+## Addendum 2026-12-03 (#13445): Actions event policies are script-managed, a bounded AP-001 exception
+
+**Bounded exception: a GitHub setting the provider cannot manage is script-managed.** Since 2026-12-02 GitHub blocks
+`pull_request_target` on public repositories without an Actions event policy, and the required CLA checks stopped
+starting. The `integrations/github` provider has no Actions-policy resource (locked 6.12.1, latest 6.13.0; upstream
+PR #3725 closed unmerged 2026-11-25), so the two repository policies (ids 20687 and 20709) live as
+`scripts/actions-event-policy-canonical.json`, the idempotent `scripts/apply-actions-event-policy.sh`
+(`--check` | `--apply`), a twice-daily read-only `--check` on the `infra/github` leg of
+`scheduled-terraform-drift.yml`, and the required static guard `scripts/lint-actions-event-policy.py` in
+`guards-ruleset`. `--apply` is an operator-authorized live write; no workflow writes these policies. The exception
+covers only a setting with no provider resource; everything with one stays in this root. It is registered as AP-029 in
+`knowledge-base/engineering/architecture/principles-register.md` (a narrow AP-001 exception, AP-019 precedent).
+
+> **Superseded 2026-12-04 (#13457):** the clause "a twice-daily read-only `--check` on the `infra/github` leg of
+> `scheduled-terraform-drift.yml`". The policy GET needs Administration: write for a GitHub App token, so the probe got
+> HTTP 403 on every run; it was removed. The `infra/github` leg now checks CLA run outcomes instead, and `--check` is a
+> local maintainer tool. See the 2026-12-04 addendum below.
+
+| Alternative | Verdict |
+|---|---|
+| `Mastercard/restapi` provider in `infra/github` | Rejected: third-party code beside the App key, token in state and posted plan output, weaker `-lockfile=readonly` |
+| `terraform_data` + `local-exec` | Rejected: runs the write with the apply credential, hides the API in HCL |
+| Auto-apply on merge | Rejected: needs a standing `administration:write` token |
+| Catch-all default-deny policy | Rejected: enumerates every workflow's events, relies on an undocumented wildcard |
+
+Measured: creating any policy lifts GitHub's default block for the whole repository, so the static guard is the sole
+control against a new `pull_request_target` workflow. Residual: one diff can add such a workflow together with its
+canonical entry (or edit the guard), and code-owner review is not ruleset-enforced on this repo.
+
+**Revisit** when `integrations/github` ships an Actions-policy resource, or GitHub ships a deny-list rule type. Detail,
+commands and rollback: `infra/github/README.md#actions-event-policies`.
+
+## Addendum 2026-12-04 (#13457, #13520): the live policy probe is replaced by a CLA run-outcome check
+
+Ruled by CTO agent, 2026-12-04 (recorded on #13520). The 2026-12-03 addendum put a read-only `--check` on the
+`infra/github` leg of `scheduled-terraform-drift.yml`, minted with a read-only Administration grant. GitHub's
+"Permissions required for GitHub Apps" page lists repository Administration **write** for
+`GET /repos/{owner}/{repo}/actions/policies` and `.../{policy_id}`, so the first scheduled run after the policies PR
+merged (run 47282951228, 2026-12-04 06:39 UTC) got HTTP 403 and reported `verdict=unverifiable`; a read-only `--check`
+with an operator token returns `clean`. The probe could never pass as built.
+
+**Decision.** Remove the probe (its App-token mint, check, issue filer and close steps) instead of widening the mint.
+The `infra/github` leg runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`,
+no App token). It reads the `pull_request_target` runs of `cla.yml` and `cla-evidence.yml` and returns one verdict:
+
+- `drift` when a run ended `startup_failure` in the last 26h, OR the newest completed `pull_request_target` run did;
+- `no-evidence` when a watched workflow has no completed `pull_request_target` run, or none in 7 days;
+- `unverifiable` when a read failed or a response was malformed (never read as clean);
+- `clean` otherwise, and only when both workflows were evaluated.
+
+Any non-clean verdict files or comments on `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`
+(label `infra-drift`), sends the ops email and sets the Sentry check-in to `error`; a `clean` run closes that issue.
+`scripts/apply-actions-event-policy.sh` and the canonical JSON stay for local use (`--check` with a repo admin's
+`gh auth token`; `--apply` stays operator-authorized).
+
+**Why.** An admin-write token minted twice a day for a read with no security impact is the wrong trade. Any one
+policy lifts GitHub's default block repo-wide (measured 2026-12-03), so the policies are not the boundary; the
+required lint `scripts/lint-actions-event-policy.py` in `guards-ruleset` is. What the live state can break is
+availability, and a refused CLA start (`startup_failure`) is that failure observed directly.
+
+| Alternative | Verdict |
+|---|---|
+| Widen the drift mint to Administration: write | Rejected: a standing admin-write mint on `soleur` twice a day to read a setting that is not the boundary |
+| Keep the probe with the read grant | Rejected: 403 on every run, a permanent `unverifiable` page |
+| Fold the CLA signal into the generic `infra: drift detected in github` issue | Rejected: its remedy is `terraform apply` and it never auto-closes |
+
+**Residual.** Policy configuration is no longer compared by automation: a change that leaves the CLA runs starting,
+or a narrowed `dev-ledger-reconcile` policy (that workflow is not watched, #13528), is unseen until a local `--check`.
+
+**Revisit** when the CLA workflows leave `pull_request_target` (#13480): remove the check step, its issue filer and
+close arm, the three reporter `if:` disjuncts, the Sentry status term and the job's `actions: read`, and close any
+open issue with the CLA title (the check's test pins its watched paths to the canonical, so that PR goes red until
+it does). Also revisit if GitHub scopes the default block per policy: the policies would then become a boundary and
+an automated configuration comparison would earn its admin-write cost.
+
+**Review round, 2026-12-04 (PR #13526; ruled by CTO agent, appended rather than rewritten).** The check described
+above gained these reads and arms before merge; it now makes 9 GETs per run:
+
+- **R1, `issue_comment` window.** A third read per watched workflow: `issue_comment` runs that ended
+  `startup_failure` in the last 26h are `drift`. `issue_comment` is covered by that window only, with no staleness
+  or newest-run arm, because its runs follow PR comments, not every PR.
+- **R2, `STALE_DAYS` 7 -> 2.** `no-evidence` now fires when a watched workflow has no completed
+  `pull_request_target` run in 2 days (the longest gap over 60 days was 20.74h). The "none in 7 days" bullet above
+  reads "none in 2 days" from this round on.
+- **R7, workflow state.** One GET per watched workflow (`repos/{owner}/{repo}/actions/workflows/<file>`): a `state`
+  other than `active` is `drift` (a disabled CLA workflow never starts); a failed or malformed read is
+  `unverifiable`.
+- **R8, `skipped`.** A newest completed `pull_request_target` run that concluded `skipped` is `drift`: a skipped
+  required check counts as passing, so it would let unsigned PRs merge. `cancelled` stays clean.
+- **R9, positive control.** One GET per run lists `cla.yml`'s `pull_request_target` runs with
+  `status=startup_failure` and no date bound; zero results, or a result whose conclusion is not `startup_failure`,
+  is `unverifiable`. It proves the undocumented `status=startup_failure` filter is still honoured. It goes loud
+  (`unverifiable` on every run) once the historical `startup_failure` runs leave GitHub's run retention; how long
+  GitHub keeps them listed is unverified.
+
+Recovery steps for blocked PRs live in `infra/github/README.md#cla-startup-failure-recovery`.
+
+**Fix round, 2026-12-04 (PR #13526; re-ruled by CTO agent on evidence from the review's fix round; appended, the
+R2 and R8 bullets above stand as the record of the earlier ruling).** The check now makes 11 GETs per run:
+
+- **R2', `STALE_DAYS` back to 7.** Three 2026 gaps with zero completed `pull_request_target` runs on both CLA
+  workflows were measured (73h, 96h and 110h; only `GITHUB_TOKEN`-created bot PRs were opened, which trigger no
+  workflows, so nobody was blocked). At 2 days each would have paged `no-evidence` several times; at 5 days the
+  margin over the longest gap is about one 12h check. The R7 `state` read is the fast detector for a disabled
+  workflow. Dissent: a suppression `state` does not show goes unseen for up to 7 days; flip back to 2 days with
+  lower-severity labels if human PRs get no CLA run while `state` is `active`.
+- **R8', `skipped` window.** One more read per watched workflow: `pull_request_target` runs that ended `skipped`
+  in the last 26h are `drift` (every returned run must have concluded `skipped`, else `unverifiable`). The
+  newest-run term stays. Reason: an `if:` that skips only fork PRs is hidden within minutes by the next bot run
+  when only the newest run is read; zero `skipped` `pull_request_target` runs were ever recorded, so the window
+  raises no false pages.
+
+**Correction note, 2026-12-04.** The opening paragraph's "the first scheduled run after the policies PR merged (run
+47282951228, 2026-12-04 06:39 UTC)" is inexact: that run was the first after the merge but was dispatched manually
+by an operator (`workflow_dispatch`, actor a user, created 2026-12-04T06:38:56Z), not scheduled. Its result
+(HTTP 403, `verdict=unverifiable`) stands. And "sets the Sentry check-in to `error`" needs a qualifier: the
+check-in's monitor slug is shared by the sibling drift legs, so a sibling leg's `ok` can resolve this leg's
+`error`; the CLA issue and the ops email are the durable channels (per-leg liveness is #13538).

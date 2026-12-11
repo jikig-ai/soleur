@@ -40,6 +40,7 @@ spot.
 | 3 | `apps/web-platform/infra/canary-bundle-claim-check.sh` fetches the deployed login chunk and asserts the inlined Supabase JWT has canonical claims (`iss=supabase`, `role=anon`, ref shape) | inlined build-arg corruption (the #3007 regression class) — runs without a browser, catches what Layer 1 cannot see | enforced |
 | 4 | GitHub App key check (#8609), after the bwrap probes and last before promotion: the env-file holds exactly one `GITHUB_APP_PRIVATE_KEY` line that is not `EVICTED_SEE_ADR_241`, then `docker exec soleur-web-platform-canary /bin/sh -c '… exec /usr/bin/env -i PATH=… GITHUB_APP_ID=… GITHUB_APP_PRIVATE_KEY=… /usr/local/bin/node /app/scripts/github-app-key-probe.mjs'` (only those two variables reach an absolute-path node, so no `prd`-set `PATH`/`NODE_*`/`LD_*`/proxy/CA variable picks the interpreter or hooks TLS) prints exactly one of `github_app_key_probe=ok`, `github_app_key_probe=transport`, or `github_app_key_probe=rejected reason=<no_app_id\|unparseable_key\|http_401\|http_404\|wrong_app\|http_other>` | a missing, evicted, wrong or other-App key reaching production (`reason=canary_github_app_key_missing` / `canary_github_app_key_rejected`); `transport` and an absent script (rc 127) promote, each with a Sentry warning | enforced |
 | 5 | Inngest link TLS layer (#10136, ADR-294), **only while `INNGEST_LINK_TLS` is on or `pending`**: five checks inside the canary container (an https `INNGEST_BASE_URL` in `docker inspect`; one in-container fetch of the URL the container was handed; a real in-container `inngest.send` of `soleur.tls-canary.ping`; a CA-withheld negative control; a non-empty registry over https) | a container that was handed https but cannot complete a verified handshake (empty or wrong CA file, missing `:8443` egress accept, Node not trusting the pinned certificate) — invisible to a host-side `curl --cacert`, which proves neither container egress nor Node trust | **adopting — enforced from the first flag-on deploy** |
+| 6 | Weight-free KB semantic canary probe (#13311, ADR-337; promoted per CTO Ruling T2 after #13455 72h soak): `docker exec soleur-web-platform-canary env -i PATH=/usr/local/bin:/usr/bin:/bin node /app/scripts/kb-semantic-canary-probe.mjs` verifies baked ONNX model SHA256 integrity, `@huggingface/transformers` module resolution, and `node:sqlite` FTS5 without loading weights (`<15 MiB` RSS) | corrupted/missing baked model weights, broken `@huggingface/transformers` resolution, or broken `node:sqlite` FTS5 before swap (`reason=canary_kb_semantic_probe_failed`); `probe_absent` (`pre_rc != 0`) and `#4941` infra exit codes (`124/125/126/127/137/143` -> `verdict=infra_error`) stay non-blocking | **enforced — promoted post-#13455** |
 
 Layer 1 is the cheapest broad-coverage gate. Layer 2 is the ONLY layer
 that exercises the production browser environment — including webpack's
@@ -147,6 +148,17 @@ chose the legacy link (flag absent): the default path is the old `http://10.0.1.
    (item 4) and, per host, the `class=resolved` and `class=canary_ok` rows (see the per-host flip read in [inngest-server.md](inngest-server.md)).
 7. **A broken gate blocks ordinary releases while the flag is on** (the resolver fails the deploy rather than downgrade to http).
    Rollback: `inngest-link-flip.yml` with `action=off`, then a redeploy.
+
+### Registered: the KB semantic canary probe (Layer 6, #13311, ADR-337)
+
+1. **Where:** `run_kb_semantic_canary_probe` in `apps/web-platform/infra/ci-deploy.sh`, called in its own `CANARY_HEALTHY` gate block strictly after `inngest_link_canary_check` and strictly before non-blocking `run_sdk_bash_smoke || true`. Runs only against `soleur-web-platform-canary` under `env -i PATH=/usr/local/bin:/usr/bin:/bin` and closes flock FD `200>&-` with a `15s` default `timeout` (`KB_SEMANTIC_CANARY_PROBE_TIMEOUT`).
+2. **Verdicts and blocking rules:**
+   - `verdict=ok rc=0 blocking=true detail=...` — exit `0` (exit-code classification only; Node 22 `node:sqlite` `ExperimentalWarning` on stderr does not fail the gate). Deploy promotes.
+   - `verdict=probe_absent pre_rc=<N> non_blocking=true` — in-container `test -f /app/scripts/kb-semantic-canary-probe.mjs` exited non-zero (e.g. rollback to a pre-Stage-3 image). Skips `node` and promotes cleanly.
+   - `verdict=infra_error rc=<N> non_blocking=true detail=...` — probe exited with one of the `#4941` infrastructure exit codes (`124` timeout, `125` docker daemon error, `126` not executable, `127` command not found, `137` SIGKILL/OOM killer, `143` SIGTERM). Non-blocking so transient host/daemon hiccups never falsely roll back a healthy deploy.
+   - `verdict=fail rc=<N> blocking=true detail=...` — any other non-zero exit sets `CANARY_FAIL_REASON="canary_kb_semantic_probe_failed"`, returns `1`, tears down only `soleur-web-platform-canary`, skips `run_sdk_bash_smoke`, logs `DEPLOY_ROLLBACK: ... (reason=canary_kb_semantic_probe_failed)`, writes `exit_code=1` + `reason=canary_kb_semantic_probe_failed` via `final_write_state`, and exits `1` (previous prod container keeps serving).
+3. **No-SSH triage:** Check the failing `web-platform-release.yml` run for `reason=canary_kb_semantic_probe_failed` and inspect the sanitized `detail=` JSON per host via `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep KB_SEMANTIC_CANARY_PROBE | jq -r '. as $r | .raw | fromjson? | select(.SYSLOG_IDENTIFIER == "ci-deploy") | "\($r.dt) \(.host_name) \(.message)"'`.
+4. **Tests:** `ci-deploy.test.sh` rows `KB-1..KB-9` (`ci-deploy-test-07-relay-hostkey-footer.sh`, `MOCK_KB_SEMANTIC_PROBE_*` in `ci-deploy-test-01-bootstrap-and-mocks.sh`).
 
 ## Removing a probe
 
@@ -481,25 +493,39 @@ kill-switch needs explicit CTO acknowledgement and a time box; it is not a routi
 
 **Which helper step failed, and what the tenant sees (#10455 c, e).** The helper embedded in the vendored `claude` binary
 prints `apply-seccomp: <step>: <strerror>` on a failing step. Measured on `claude-agent-sdk` 0.3.284 (the same 17 strings
-are in `claude-code` 2.1.293): 16 `<step>` literals plus the errno-less `observe sendmsg failed`. Runtime order,
+are in `claude-code` 2.1.293; 21 strings at 0.3.311, see the 2026-11-04 note below): 16 `<step>` literals plus the errno-less `observe sendmsg failed`. Runtime order,
 recorded 2026-10-19 with an `LD_PRELOAD` interposer around the helper (not recalled from source):
 `unshare(CLONE_NEWPID|CLONE_NEWNS)` attempt, `unshare(CLONE_NEWUSER)`, `write /proc/self/setgroups`, `write
 /proc/self/uid_map`, `write /proc/self/gid_map`, `unshare(CLONE_NEWPID|CLONE_NEWNS) after userns`, `fork` (the PID-namespace
 init), then in the init `prctl(PR_SET_DUMPABLE)`, `mount(MS_PRIVATE)`, `mount(/proc)`, `prctl(PR_CAP_AMBIENT_CLEAR_ALL)`,
 `fork(worker)`; the worker then runs `prctl(PR_SET_NO_NEW_PRIVS)`, `prctl(PR_SET_SECCOMP)`, `execvp`; both waiting
-processes print `waitpid` AFTER the tenant command ran. All 16 are classified (`helper_userns_eperm` for the userns step,
-`helper_step_eperm` for the rest) and page `agent_sandbox_bash_denial`. The 15 steps before the tenant command
+processes print `waitpid` AFTER the tenant command ran. All 16 (at 0.3.284) are classified (`helper_userns_eperm` for the userns step,
+`helper_step_eperm` for the rest) and page `agent_sandbox_bash_denial`. The pre-command steps (15 at 0.3.284, 18 at 0.3.311; see the 2026-11-04 note below)
 (`HELPER_STEPS_PRE_COMMAND`: everything above up to and including `execvp`) can trigger the tenant notice; only `waitpid`
 (`HELPER_STEPS_POST_COMMAND`), which prints after the command ran, never does. (CTO ruling 2026-10-19: widened from the 11 steps
 before `fork(worker)`, because the measured order runs `fork(worker)`, both `prctl` steps and `execvp` before the tenant command;
 flip `execvp` out to make it 14 only if a measured argv shows the helper execs the tenant argv directly.) A test re-reads the binary's strings and reds when this list and the binary disagree in either direction, so an SDK
 bump that adds a step surfaces in CI rather than as an unclassified line.
 
+> **Re-measured 2026-11-04 (#12026; SDK 0.3.311 / CLI 2.1.311, one shared binary).** The helper is now the `claude` binary itself,
+> entered by `argv0=apply-seccomp` through `/proc/self/fd/3`. The pool holds 21 strings: 19 `<step>` literals (the 16 above plus
+> `prctl(PR_SET_NO_NEW_PRIVS, stub)`, `prctl(PR_SET_SECCOMP, stub)` and `prctl(PR_SET_SECCOMP, namespaces)`) and 2 errno-less lines
+> (`observe sendmsg failed` and a non-fatal `could not set user.max_user_namespaces (%s); ...` warning). An `LD_PRELOAD` interposer
+> run on 2026-11-04 shows, per process, all three new `prctl` steps before the `execvp` of the tenant command (the outer process applies the stub
+> pair to itself after the init `fork`; the worker applies a second filter next to the existing one), so the pre-command set is 18 and
+> `waitpid` stays the only post-command step. The text above describes 0.3.284 / 2.1.293 and is kept as the dated record; inline parentheticals marked 0.3.311 were added on 2026-11-04. The two outer-process `stub` prctl steps run concurrently with the init, so their order relative to the command's output is not measured; they are classified pre-command because the notice only fires on a single-line tool_result.
+
+> **Re-read 2026-11-10 (#12514; SDK 0.3.321 / CLI 2.1.321, one shared binary).** The step counts above were re-read from the
+> 0.3.321 binary and are unchanged: the same 21 helper strings (19 `<step>` literals plus the 2 errno-less lines), so the
+> pre-command set stays 18 and `waitpid` the only post-command step. The bridge anchors are unchanged too (`allowAllUnixSockets:` 12,
+> `network.allowAllUnixSockets` 4, `TCP6-LISTEN:${` 1). Source: `knowledge-base/project/specs/archive/20261110-145948-feat-one-shot-12514-claude-code-cli-fable-bump/phase-r-evidence.md`
+> row 1.8. The `LD_PRELOAD` runtime order was not re-run on 0.3.321.
+
 In autonomous sessions the streamed `command_stream` text of a Bash result that is, as a whole, ONE error-flagged
 pre-exec sandbox line is replaced by: "Platform notice: command execution
 is temporarily unavailable on our side. This is a platform issue, not a problem with your project." The rewrite needs that single
 line to START with `bwrap:` plus a space (and carry EPERM / `Operation not permitted`), or to be an exact-allowlisted `apply-seccomp: <step>:
-Operation not permitted` line for one of the 15 pre-command steps (any classified helper step except `waitpid`); a line that merely
+Operation not permitted` line for one of the pre-command steps (18 at 0.3.311) (any classified helper step except `waitpid`); a line that merely
 CONTAINS "bwrap" (`rm: cannot remove 'bwrap': Operation not permitted`) is never rewritten. The mirror event is
 emitted first from the raw output. The SDK-visible tool_result is not rewritable, so the model still sees the raw line and a
 system-prompt directive (`BASH_UNAVAILABLE_PROMPT_DIRECTIVE`) tells it not to echo it, to retry the same command ONCE only
@@ -523,8 +549,7 @@ line-anchored, nothing trailing), is debounced per user (keyed with the error co
 keep one incident open, suppressing new pages (see the alert's entry in `betterstack-log-query.md`; mitigation tracked
 in #10455). The same forgery can reach the tenant notice: the notice requires the SDK's error flag, a single non-blank
 line and a pre-command helper step, but a command that ran and exited non-zero can print that line. That residual is accepted, which
-is why the notice does not claim the command did not run. The deploy-time smoke (#10453), not tenant text, is the authoritative signal; the email only prompts the check above. The wake path for both alerts is email-only on
-the Better Stack free tier until the ADR-260 Slack integration is verified.
+is why the notice does not claim the command did not run. The deploy-time smoke (#10453), not tenant text, is the authoritative signal; the alert only prompts the check above. Wake path for both alerts: email plus an inferred Slack post (a post is not a guaranteed page); see **Slack wake check, dashboard read 2026-11-05** below.
 
 **Slack wake check, run 2026-10-19 (#10455 d), read-only.** Two reads with the read-only token (Doppler `soleur/prd_terraform`,
 `BETTERSTACK_API_TOKEN_READONLY`; counts and flags only, nothing written):
@@ -546,6 +571,21 @@ doppler run -p soleur -c prd_terraform -- bash -c 'printf "Authorization: Bearer
 
 What an agent cannot establish is whether the dashboard routes team alerts to the connected Slack workspace; that is a
 property of the dashboard integration settings, not of anything this repository applies, and it stays open on #10455.
+
+**Slack wake check, dashboard read 2026-11-05 (#10455 item 4).** This supersedes the 2026-10-19 conclusion above that nothing here
+claims Slack wakes. It was read from the Better Stack dashboard (the 2026-10-19 API reads could not show it). **Observed:** the Slack integration is connected (Incidents product, single-channel mode,
+channel `#error-found`, workspace Soleur.ai), and the incident for the Logs alert `soleur-egress-gw-probe-fail-prd` (2026-11-04) shows
+Slack posts on its timeline at incident start and at auto-resolve, next to the email sends. **Inferred:** the integration is account-wide
+and the Logs alerts take a team-level escalation target (the 2026-10-19 read above shows one on all 17 alerts at that date;
+`betterstack-logs-alerts.tf` sets `team_name = "Your team"` on the free tier), so Logs-alert
+incidents reach Slack, including `agent_sandbox_bash_denial` and `faithful_canary_sandbox_broken`, which were not separately observed.
+**Flags (this finding changes none):** those two alerts carry `email = true` with `push`, `call`, `sms` and `critical_alert` false and no
+escalation policy in `betterstack-logs-alerts.tf` (other Logs alerts in that file also arm `push`); the Slack post comes from the
+Incidents integration, not from an alert flag.
+**Limits:** a Slack post is not proof of a phone push or a read (a push depends on the Slack client's notification settings; the
+2026-10-22 heartbeat incidents were posted to the channel and still went unseen, ADR-298), and Logs-alert escalation policies stay gated
+off on the free tier (`var.betterstack_paid_tier`). To repeat the check, read the timeline of a recent Logs-alert incident in the
+dashboard.
 
 ## Tenant-visible: no-egress AF_UNIX deny (#10455 a), runtime flag `agent-sandbox-unix-deny`
 

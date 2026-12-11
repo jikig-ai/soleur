@@ -20,7 +20,8 @@
 import { z, type ZodError } from "zod";
 import { CREDENTIAL_SCHEMES } from "@/lib/auth-scheme";
 import { reportSilentFallback } from "@/lib/client-observability";
-import { APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES } from "@/lib/approval-wire";
+import { APPROVAL_SHA256_HEX_RE, APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, APPROVAL_WIRE_VEND_TOOL } from "@/lib/approval-wire";
+import { REQUESTER_LABEL_MAX_LENGTH } from "@/lib/approval-copy";
 import {
   type WSMessage,
   WORKFLOW_END_STATUSES,
@@ -266,6 +267,8 @@ const approvalDecideSchema = z.strictObject({
   type: z.literal("approval_decide"),
   approvalId: z.uuid(),
   decision: z.enum(["approve", "deny"]),
+  // #11637 PR-3a: the vend card echoes the row's action_sha256 on approve (mig 198 refuses a vend approve without it).
+  shownActionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
 });
 // `abort_turn` (feat-abort-conversation-web PR1, plan §1.2): user-initiated
 // Stop. `userId` is intentionally NOT a wire field — strictObject + the
@@ -402,6 +405,47 @@ const autonomousPostureSchema = z.strictObject({
   autonomous: z.boolean(),
 });
 // #4672 — durable approval request card and status (server→client). Not a buffered family: no `seq`.
+const approvalViewSpansSchema = z.array(z.strictObject({ text: z.string(), code: z.boolean() }));
+// #11637 PR-3a: the credential vend card's structured view (mirror of `VendView`, server/approval/render.ts).
+const approvalCardVendViewSchema = z.strictObject({
+  kind: z.enum(["git-push", "rest"]),
+  what: z.enum(["push", "request"]),
+  title: approvalViewSpansSchema,
+  subLine: z.string(),
+  warnings: z.array(
+    z.strictObject({
+      kind: z.enum(["force-push", "branch-delete"]),
+      title: approvalViewSpansSchema,
+      body: approvalViewSpansSchema,
+      note: z.string().nullable(),
+    }),
+  ),
+  changes: z.array(
+    z.strictObject({
+      chip: z.string(),
+      forcePush: z.boolean(),
+      branch: z.string(),
+      ref: z.string(),
+      old: z.string(),
+      new: z.string(),
+      oldNone: z.boolean(),
+      newNone: z.boolean(),
+    }),
+  ),
+  changesLabel: z.string().nullable(),
+  changesHelper: z.string().nullable(),
+  rows: z.array(
+    z.strictObject({
+      label: z.string(),
+      helper: z.string().nullable(),
+      lines: z.array(z.string()),
+      inline: z.boolean(),
+      methodChip: z.string().nullable(),
+      notes: z.array(z.string()),
+    }),
+  ),
+  targets: z.array(z.string()),
+});
 const approvalCardViewSchema = z.strictObject({
   tool: z.string(),
   title: z.string(),
@@ -415,18 +459,28 @@ const approvalCardViewSchema = z.strictObject({
   approveLabel: z.literal("Approve"),
   denyLabel: z.literal("Deny"),
   danger: z.boolean(),
+  vend: approvalCardVendViewSchema.optional(),
 });
 const approvalRequestSchema = z.strictObject({
   type: z.literal("approval_request"),
   approvalId: z.uuid(),
   conversationId: z.string(),
   toolName: z.string(),
-  view: approvalCardViewSchema,
+  view: approvalCardViewSchema.nullable(),
   status: z.enum(["pending", "approved"]),
   expiresAt: z.string(),
   requestCount: z.number().int().nonnegative(),
   viewerRole: z.enum(["owner", "member"]),
   agentWaiting: z.boolean().optional(),
+  // The longest label the server sends: 320 = 64 (local part) + "@" + 255 (domain). Shared with the labeler.
+  requester: z.string().min(1).max(REQUESTER_LABEL_MAX_LENGTH).optional(),
+  // #11637 PR-3a (CTO F15): the credential vend row's action_sha256, which the vend card echoes on approve.
+  actionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
+}).superRefine((f, ctx) => {
+  // Present exactly for the vend name: a vend card without it could not approve, a tool-call card never sends one.
+  if ((f.toolName === APPROVAL_WIRE_VEND_TOOL) !== (f.actionSha256 !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["actionSha256"], message: "actionSha256 is carried exactly by a credential vend card" });
+  }
 });
 const approvalStatusSchema = z.strictObject({
   type: z.literal("approval_status"),
@@ -564,6 +618,9 @@ const errorSchema = z.strictObject({
       "delegation_hourly_cap_exceeded",
       "delegation_daily_cap_exceeded",
       "delegation_cross_tenant",
+      // #11599 — authentication mode unresolved (deterministic) / unavailable (transient); not credential-blocked.
+      "auth_mode_unresolved",
+      "auth_mode_unavailable",
     ])
     .optional(),
   gateId: z.string().optional(),

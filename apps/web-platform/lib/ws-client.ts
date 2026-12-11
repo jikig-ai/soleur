@@ -4,6 +4,7 @@ import { useState, useEffect, useReducer, useMemo, useRef, useCallback } from "r
 import { createClient } from "@/lib/supabase/client";
 import {
   WS_CLOSE_CODES,
+  isAuthModeErrorCode,
   isCredentialErrorCode,
   type WSMessage,
   type ConversationContext,
@@ -112,7 +113,7 @@ interface UseWebSocketReturn {
   sendReviewGateResponse: (gateId: string, selection: string) => boolean;
   /** #4672 — the Owner's decision on a durable approval request. Returns false when the socket is not open (nothing was
    *  sent): the card then shows a static error and never an optimistic state. The reply arrives as `approval_status`. */
-  sendApprovalDecide: (approvalId: string, decision: "approve" | "deny") => boolean;
+  sendApprovalDecide: (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string) => boolean;
   /** feat-bash-autonomous-default-on: client→server ack for the first-run
    *  autonomous-mode disclosure soft-gate. Selection is "Got it" /
    *  "Keep autonomous on" / "Ask me each time". Releases the held command. */
@@ -1293,6 +1294,23 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
             return;
           }
 
+          // #11599 — the conversation's authentication mode could not be resolved. NOT a credential block: the key is fine, so
+          // no teardown and the composer stays enabled. The turn did not complete (mark the message, as the credential branch
+          // does); the card clears on the next send. The deterministic code's exit is a new conversation (the mode is fixed per
+          // conversation); the transient one says to send again, so it carries no action. Placed after the credential branch
+          // so the teardown source gate is unaffected.
+          if (isAuthModeErrorCode(msg.errorCode)) {
+            dispatch({ type: "mark_last_user_unanswered" });
+            setLastError({
+              code: msg.errorCode,
+              message: msg.message,
+              ...(msg.errorCode === "auth_mode_unresolved"
+                ? { action: { label: "Start a new conversation", href: "/dashboard/chat/new" } }
+                : {}),
+            });
+            return;
+          }
+
           // #11525 — the rebind `resume_session` was REFUSED: ONLY the genuine
           // "Conversation not found" counts. Drop the id, show no extra bubble,
           // mirror once, and let the surface fall back ONCE to `startSession`
@@ -2182,6 +2200,11 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         mirrorRefusedSend();
         return false;
       }
+      // #11599 — a new turn supersedes the authentication-mode card of the previous one. Scoped to those two codes: every
+      // other error keeps its existing lifecycle. After the refusals above, so a send that never leaves keeps the card.
+      setLastError((prev) =>
+        prev && isAuthModeErrorCode(prev.code) ? null : prev,
+      );
       // Order is deliberate: the not-OPEN refusal above returns BEFORE
       // `reset_connection`. `unrecoverable` is entered from a non-transient close
       // (socket CLOSED, no reconnect) or `stream_replay{incomplete}` (socket
@@ -2238,11 +2261,19 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   );
 
   const sendApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny"): boolean => {
+    (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      // No optimistic dispatch: the card settles only from the server's approval_status reply (fail closed).
-      ws.send(JSON.stringify({ type: "approval_decide", approvalId, decision } satisfies WSMessage));
+      // No optimistic dispatch: the card settles only from the server's approval_status reply (fail closed). The shown hash
+      // is a key only when the vend card sent one (#11637 PR-3a): a tool-call decide frame is unchanged.
+      ws.send(
+        JSON.stringify({
+          type: "approval_decide",
+          approvalId,
+          decision,
+          ...(shownActionSha256 !== undefined ? { shownActionSha256 } : {}),
+        } satisfies WSMessage),
+      );
       return true;
     },
     [],

@@ -98,7 +98,8 @@ echo ""
 echo "TS8: real-commit baseline against 7e6f6726 (uptime-alerting motivating commit)"
 if git -C "$REPO_ROOT" rev-parse --verify --quiet '7e6f6726^{commit}' >/dev/null; then
   EXPECTED='["apps/web-platform/infra"]'
-  ACTUAL=$(git -C "$REPO_ROOT" diff --name-only 7e6f6726^..7e6f6726 | detect_infra_dirs)
+  # The shipped construction (#12332): NUL-delimited, rename-free, submodule-honest, then the same chain the step runs.
+  ACTUAL=$(git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --name-only 7e6f6726^..7e6f6726 | tr '\0' '\n' | detect_infra_dirs)
   assert_eq "$EXPECTED" "$ACTUAL" "real-commit 7e6f6726 → [apps/web-platform/infra]"
 else
   echo "  SKIP: commit 7e6f6726 not present (shallow clone) — TS1-TS7 cover the shape matrix"
@@ -172,7 +173,10 @@ echo "TS13b: sentinel census — the on-disk set is exactly the reviewed grant"
 # extended to name the new root.
 SENTINEL_SET=$(find "$REPO_ROOT/apps" "$REPO_ROOT/infra" -name .pr-plan-skip 2>/dev/null \
   | sed "s|^$REPO_ROOT/||" | sort)
-assert_eq "apps/cla-evidence/infra/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
+# apps/keyward/infra: granted by ADR-341 (CTO D2) — applied only from the operator's
+# machine with an attended deploy token that no CI credential holds (#13620).
+assert_eq "apps/cla-evidence/infra/.pr-plan-skip
+apps/keyward/infra/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
 echo ""
 
 echo "TS14: plan job consumes plan_directories, never outputs.directories (consumer pinning)"
@@ -196,6 +200,14 @@ assert_contains "$DIRS_STEP" 'plan_directories=' "dirs step emits plan_directori
 assert_contains "$DIRS_STEP" 'printf '"'"'directories=%s\n'"'"' "$DIRS"' "directories ← \$DIRS"
 assert_contains "$DIRS_STEP" 'printf '"'"'plan_directories=%s\n'"'"' "$PLAN_DIRS"' "plan_directories ← \$PLAN_DIRS"
 assert_contains "$DIRS_STEP" 'is_plan_skipped() { [ -f "$1/.pr-plan-skip" ] && [ -s "$1/.pr-plan-skip" ]; }' "predicate is -f && -s"
+echo ""
+
+echo "TS15b: the dirs step reads its diff through the NUL construction in BOTH arms, with the scoped pipefail (#12332)"
+# Executed behaviour (C-quoted names, rename-away, gitlink, failing git) is pinned by changed-path-readers.test.sh; this row pins that the
+# construction is present where THIS suite extracts the step, once per arm (the pull_request arm and the push arm).
+NUL_READS=$(printf '%s\n' "$DIRS_STEP" | grep -cF 'CHANGED=$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only' || true)
+assert_eq "2" "$NUL_READS" "push arm and pull_request arm each capture the NUL-delimited diff first"
+assert_eq "0" "$(printf '%s\n' "$DIRS_STEP" | grep -cE '^[[:space:]]*DIRS=\$\(git diff' || true)" "no arm pipes a bare git diff into the chain"
 echo ""
 
 echo "TS16: empty input → empty plan matrix [] (parity with TS7)"
@@ -228,6 +240,47 @@ assert_contains "$BLOCK_OUT" '::warning::excluding apps/cla-evidence/infra from 
   "the sentinel root still gets its exclusion annotation"
 assert_eq 'plan_directories=["apps/web-platform/infra"]' "$(cat "$FIX_PLAN/ts18-output")" \
   "plan_directories excludes only the sentinel root"
+echo ""
+
+# --- TS19-TS21: the keyward append (#13620) — a worker- or CLI-only diff still validates apps/keyward/infra ---
+# Guard 3 (apps/keyward/infra/main.test.sh) scans apps/keyward/worker/src, but no .tf moves on a worker-only
+# PR, so detect_infra_dirs alone yields []. The dirs step appends the root when the diff touches
+# apps/keyward/(worker|bin)/. These rows run the SHIPPED append block (not a mirror) on that output.
+KW_BLOCK=$(awk '/^          if grep -qE .\^apps\/keyward\/\(worker\|bin\)\//{f=1} f{print} f&&/^          fi$/{exit}' \
+  "$REPO_ROOT/.github/workflows/infra-validation.yml" | sed -E 's/^          //')
+assert_contains "$KW_BLOCK" 'DIRS=$(printf '"'"'%s'"'"' "$DIRS" | jq -c '"'"'. + ["apps/keyward/infra"] | unique'"'"')' \
+  "extracted the shipped keyward append block"
+KW_SCRIPT="$FIX_PLAN/kw-block.sh"
+printf '%s\nprintf '"'"'%%s'"'"' "$DIRS"\n' "$KW_BLOCK" > "$KW_SCRIPT"
+# Usage: kw_dirs <newline-separated changed paths> — the dirs step's DIRS after the append.
+kw_dirs() {
+  local changed="$1" dirs
+  dirs=$(printf '%s\n' "$changed" | detect_infra_dirs)
+  CHANGED="$changed" DIRS="$dirs" bash -e "$KW_SCRIPT"
+}
+
+echo "TS19: worker-only diff (apps/keyward/worker/src/x.js) → [apps/keyward/infra]"
+assert_eq '[]' "$(printf '%s\n' "apps/keyward/worker/src/x.js" | detect_infra_dirs)" \
+  "the generic infra filter alone yields [] (why the append exists)"
+assert_eq '["apps/keyward/infra"]' "$(kw_dirs "apps/keyward/worker/src/x.js")" \
+  "worker-only diff validates apps/keyward/infra"
+echo ""
+
+echo "TS20: bin-only diff (apps/keyward/bin/keyward-admin.ts) → [apps/keyward/infra]"
+# bin/** runs `validate` for apps/keyward/infra (fmt, validate, and the Guard 3 suite), but Guard 3 itself
+# scans apps/keyward/worker/src only — it proves nothing about the operator CLI. Pin that scan root so a
+# future widening or narrowing is a visible edit here.
+assert_eq '["apps/keyward/infra"]' "$(kw_dirs "apps/keyward/bin/keyward-admin.ts")" \
+  "bin-only diff validates apps/keyward/infra"
+assert_eq "1" "$(grep -cxF 'SRC_DIR="$(cd "$INFRA_DIR/../worker/src" && pwd)"' "$REPO_ROOT/apps/keyward/infra/main.test.sh" || true)" \
+  "Guard 3's scan root is apps/keyward/worker/src (not bin/)"
+echo ""
+
+echo "TS21: keyward append controls — non-worker keyward path adds nothing; mixed diff dedups"
+assert_eq '[]' "$(kw_dirs "apps/keyward/README.md")" "apps/keyward/README.md → []"
+assert_eq '["apps/keyward/infra","apps/web-platform/infra"]' \
+  "$(kw_dirs "$(printf '%s\n' "apps/keyward/infra/worker.tf" "apps/keyward/worker/src/index.js" "apps/web-platform/infra/a.tf")")" \
+  "infra + worker diff → apps/keyward/infra once, sorted with the other root"
 echo ""
 
 print_results

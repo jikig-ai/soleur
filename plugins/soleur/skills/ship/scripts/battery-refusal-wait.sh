@@ -57,9 +57,13 @@
 #
 # INFRA. The apps/web-platform/infra tree has no required CI check (#6480), so CI is NOT its
 # gate and a deferral there would delete the only blocking one. The predicate follows
-# scripts/test-all.sh (the `_diff_names` assembly and `_infra_in_diff`): the same two triggers,
+# scripts/test-all.sh (the `_diff_names` assembly and `_infra_in_diff`): the same three triggers (#13826 added the refusals both apply steps source),
 # rename SOURCES included (`--name-status -M`), untracked files included, unanchored substring
-# match. It is STRICTER on failure: any git read that fails, a grep that errors, or an empty
+# match. Each `git diff` read ends in --ignore-submodules=none (a gitlink hidden by config or a
+# committed ignore=all is still listed; #12332). The NUL-delimited form (-z --no-renames) is
+# deliberately NOT used here: the unanchored substring match is blind to C-quoting and
+# `--name-status -M` already lists rename sources, so the predicate keeps following test-all.sh.
+# It is STRICTER on failure: any git read that fails, a grep that errors, or an empty
 # change set is "unresolved". Git runs from the repo root with the same GIT_* variables cleared
 # as the runner. The suite pins both trigger literals against the live runner.
 #
@@ -270,16 +274,16 @@ done
 infra_state() { # echoes clean | infra | unresolved
   local top names="" out lit rc hit=0
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo unresolved; return 0; }
-  out="$(git -C "$top" -c core.quotePath=false diff --name-only origin/main...HEAD 2>/dev/null)" || { echo unresolved; return 0; }
+  out="$(git -C "$top" -c core.quotePath=false diff --name-only origin/main...HEAD --ignore-submodules=none 2>/dev/null)" || { echo unresolved; return 0; }
   names="${names}
 ${out}"
-  out="$(git -C "$top" -c core.quotePath=false diff --name-only HEAD 2>/dev/null)" || { echo unresolved; return 0; }
+  out="$(git -C "$top" -c core.quotePath=false diff --name-only HEAD --ignore-submodules=none 2>/dev/null)" || { echo unresolved; return 0; }
   names="${names}
 ${out}"
-  out="$(git -C "$top" -c core.quotePath=false diff --name-status -M HEAD 2>/dev/null)" || { echo unresolved; return 0; }
+  out="$(git -C "$top" -c core.quotePath=false diff --name-status -M HEAD --ignore-submodules=none 2>/dev/null)" || { echo unresolved; return 0; }
   names="${names}
 ${out}"
-  out="$(git -C "$top" -c core.quotePath=false diff --name-status -M origin/main...HEAD 2>/dev/null)" || { echo unresolved; return 0; }
+  out="$(git -C "$top" -c core.quotePath=false diff --name-status -M origin/main...HEAD --ignore-submodules=none 2>/dev/null)" || { echo unresolved; return 0; }
   names="${names}
 ${out}"
   out="$(git -C "$top" ls-files --others --exclude-standard 2>/dev/null)" || { echo unresolved; return 0; }
@@ -287,7 +291,7 @@ ${out}"
 ${out}"
   # A branch with nothing to test is not "clean": an empty change set means a read went wrong.
   [[ -n "${names//[[:space:]]/}" ]] || { echo unresolved; return 0; }
-  for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml'; do
+  for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh'; do
     grep -qF -- "$lit" <<<"$names"; rc=$?
     case "$rc" in
       0) hit=1 ;;

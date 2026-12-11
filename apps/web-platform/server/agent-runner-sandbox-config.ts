@@ -293,9 +293,10 @@ const ENTITLED_EGRESS_DOMAINS = Object.freeze([
 //     them; model calls unaffected — see plan §corrections).
 //   - every ALLOWED_SERVICE_ENV_VARS name — the full BYOK service-token
 //     census (STRIPE_SECRET_KEY, GITHUB_TOKEN, DOPPLER_TOKEN, …).
-// `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL` are deliberately ABSENT: they
-// are `/dev/null` neutralizations, and denying them would undo the
-// neutralization (plan review correction (a)).
+// Every GIT_CARRIER_ENV_PIN name (GIT_CONFIG_NOSYSTEM/GLOBAL/COUNT/KEY_0/VALUE_0) is deliberately
+// ABSENT: they are git-config neutralizations and the safe.bareRepository pin (#9600), and denying
+// them would unset the pin for sandboxed commands (plan review correction (a); asserted in
+// test/web-egress.test.ts against Object.keys(GIT_CARRIER_ENV_PIN)).
 // Deduped: GITHUB_TOKEN appears in BOTH the fixed list and
 // ALLOWED_SERVICE_ENV_VARS (plan review correction (b)). The two Anthropic
 // auth vars are absent on purpose — the W1 baseline denies them for every
@@ -441,8 +442,10 @@ export function sessionTranscriptDirs(env: Record<string, string | undefined> = 
  * `opts.allowGithubEgress` widens ONLY `network.allowedDomains` to the
  * exact GitHub hosts. Callers must derive it from entitled-token
  * presence (`Boolean(ghToken)`), never pass `true` unconditionally —
- * the sandbox proxy denies all other hosts either way
- * (`allowManagedDomainsOnly` stays on).
+ * for every other host the sandbox proxy ASKS canUseTool
+ * (`SandboxNetworkAccess {host}`), and the explicit arm in
+ * permission-callback.ts denies it (#12585; ADR-278 addendum 2026-11-18).
+ * `allowManagedDomainsOnly` stays on.
  */
 export function buildAgentSandboxConfig(
   workspacePath: string,

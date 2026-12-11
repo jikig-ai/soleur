@@ -20,11 +20,13 @@
 
 import { serve } from "inngest/next";
 import { inngest } from "@/server/inngest/client";
+import { dispatchPlacementAwarePost } from "@/server/inngest/exec-forward-client";
 import { agentOnSpawnRequested, agentOnSpawnSettle } from "@/server/inngest/functions/agent-on-spawn-requested";
 import { cfoOnPaymentFailed } from "@/server/inngest/functions/cfo-on-payment-failed";
 import { cronActionRequiredSla } from "@/server/inngest/functions/cron-action-required-sla";
 import { cronActionsQueueHealthDispatch } from "@/server/inngest/functions/cron-actions-queue-health-dispatch";
 import { cronAgentNativeAudit } from "@/server/inngest/functions/cron-agent-native-audit";
+import { cronAgentSpawnStaleSettle } from "@/server/inngest/functions/cron-agent-spawn-stale-settle";
 import { slaIssueProcess } from "@/server/inngest/functions/sla-issue-process";
 import { cronAnthropicCostReport } from "@/server/inngest/functions/cron-anthropic-cost-report";
 import { cronAnthropicCreditProbe } from "@/server/inngest/functions/cron-anthropic-credit-probe";
@@ -48,6 +50,7 @@ import { cronEmailIngressProbe } from "@/server/inngest/functions/cron-email-ing
 import { cronExpensesVerifyBy } from "@/server/inngest/functions/cron-expenses-verify-by";
 import { cronFollowThroughMonitor } from "@/server/inngest/functions/cron-follow-through-monitor";
 import { cronGhPagesCertReissue } from "@/server/inngest/functions/cron-gh-pages-cert-reissue";
+import { cronGitDataErasureRedrive } from "@/server/inngest/functions/cron-git-data-erasure-redrive";
 import { cronGithubAppDriftGuard } from "@/server/inngest/functions/cron-github-app-drift-guard";
 import { cronGithubCidrRefresh } from "@/server/inngest/functions/cron-github-cidr-refresh";
 import { cronGrowthAudit } from "@/server/inngest/functions/cron-growth-audit";
@@ -55,6 +58,7 @@ import { cronGrowthExecution } from "@/server/inngest/functions/cron-growth-exec
 import { cronInngestConfigDrift } from "@/server/inngest/functions/cron-inngest-config-drift";
 import { cronInngestCronWatchdog } from "@/server/inngest/functions/cron-inngest-cron-watchdog";
 import { cronKbTemplateHealth } from "@/server/inngest/functions/cron-kb-template-health";
+import { cronKeywardDeployWatch } from "@/server/inngest/functions/cron-keyward-deploy-watch";
 import { cronLegalAudit } from "@/server/inngest/functions/cron-legal-audit";
 import { cronLinkedinTokenCheck } from "@/server/inngest/functions/cron-linkedin-token-check";
 import { cronMainHealthMonitor } from "@/server/inngest/functions/cron-main-health-monitor";
@@ -105,8 +109,8 @@ import { workspaceReconcileOnPush } from "@/server/inngest/functions/workspace-r
 // serveOrigin (serveHost in v3 — renamed in inngest@4) makes EVERY registration
 // path — container boot, the server's
 // --poll-interval sync, AND the in-loop loopback PUT — report the canonical public
-// URL, so a standalone inngest restart self-recovers (the #5160 design intent that
-// the loopback PUT alone could not achieve).
+// URL (the #5160 design intent that the loopback PUT alone could not achieve). The
+// --poll-interval sync re-pings only rows with a stored error (#12787).
 //
 // HARDCODED, not env-derived: #5182 read this from `process.env.NEXT_PUBLIC_APP_URL`
 // and was a silent no-op — Next.js statically inlines `process.env.NEXT_PUBLIC_*` at
@@ -133,6 +137,7 @@ const handlers = serve({
     cronActionsQueueHealthDispatch,
     slaIssueProcess,
     cronAgentNativeAudit,
+    cronAgentSpawnStaleSettle,
     cronAnthropicCostReport,
     cronAnthropicCreditProbe,
     cronApprovalExpiry,
@@ -155,6 +160,7 @@ const handlers = serve({
     cronExpensesVerifyBy,
     cronFollowThroughMonitor,
     cronGhPagesCertReissue,
+    cronGitDataErasureRedrive,
     cronGithubAppDriftGuard,
     cronGithubCidrRefresh,
     cronGrowthAudit,
@@ -162,6 +168,7 @@ const handlers = serve({
     cronInngestConfigDrift,
     cronInngestCronWatchdog,
     cronKbTemplateHealth,
+    cronKeywardDeployWatch,
     cronLegalAudit,
     cronLinkedinTokenCheck,
     cronMainHealthMonitor,
@@ -221,4 +228,20 @@ const handlers = serve({
 // interval throwing uncaughtExceptions); inngest@4 fixes createStream
 // upstream (`cancel()` clears the interval, a `closed` flag gates enqueue),
 // so POST is the bare SDK handler again.
-export const { GET, POST, PUT } = handlers;
+//
+// #9137 (ADR-033 amendment 2026-11-10): POST is composed through the
+// placement-aware dispatcher — every step POST is classified by ?fnId against
+// EXECUTION_PLACEMENT and executed locally (portable, or pinned on the exec
+// host), forwarded verbatim to the exec host over pinned TLS (pinned on a
+// non-exec host), or refused fail-closed (unestablished exec identity, a marked
+// call on a non-exec host, or an unsigned forward attempt). GET/PUT
+// registration bypasses the dispatcher entirely and a `?probe=<non-empty>`
+// POST short-circuits to local execution inside it (an empty `?probe=` is a
+// run request to the SDK — truthiness parity, review #12554) — the
+// composition below is the ONLY placement hook, so the registration semantics
+// pinned by #5159 (SERVE_HOST) are untouched on any host.
+// dispatchPlacementAwarePost reads env at call time (module-load throws would
+// break `next build`, which loads this file without runtime env).
+export const { GET, PUT } = handlers;
+export const POST: typeof handlers.POST = (req, res) =>
+  dispatchPlacementAwarePost(req, res, handlers.POST);

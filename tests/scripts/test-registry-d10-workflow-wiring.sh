@@ -157,14 +157,14 @@ fi
 DARK_RE='doppler.*APP_DOMAIN_BASE'
 
 # ALLOWLIST — enumerated and commented so each exclusion is visible rather than accidental.
-# Both are OUT of the recut chain and deferred:
+# OUT of the recut chain and deferred:
 #   * cf-tunnel-ssh-bridge/action.yml  — derives ssh.<base>; not invoked by this dispatch.
-#   * "Resolve known-good image digest off-host" — the web-host birth/replace sites, whose
-#     conversion was deliberately cut (a host replace is live during this incident).
 declare -a ALLOWED_FILES=( "cf-tunnel-ssh-bridge/action.yml" )
 # name:expected-count. The count is PINNED, not merely non-zero: a PARTIAL conversion (one of
-# the two sites) previously left the row green reporting "1 deferred read(s)".
-declare -a ALLOWED_WORKFLOW_STEPS=( "Resolve known-good image digest off-host:2" )
+# the two sites) previously left the row green reporting "1 deferred read(s)". The
+# "Resolve known-good image digest off-host" exemption was REMOVED when its conversion
+# landed — re-add here only with a pinned count and a deferral rationale.
+declare -a ALLOWED_WORKFLOW_STEPS=( )
 
 violations=""
 scan_targets="$(find "${ROOT}/.github/actions" -name 'action.y*ml' 2>/dev/null; printf '%s\n' "$WORKFLOW")"
@@ -347,6 +347,7 @@ fi
 # the workflow's own to change, and a value pin would only mirror the workflow into this file.
 # Exit 1 is always in the tested population (the header's non-zero codes UNION {1}): it is exercised and
 # barred from the `*)` arm even if the header row for 1 were dropped, and its annotation must name the manifest.
+# It is also compared like any other code: the header table must list 1 exactly when a die/exit site emits it.
 #
 # Also covered here (#10932 residuals 2 and 3): the Restore summary step (`w9_summary_check` runs its body for
 # success, cancelled, failure and an empty outcome and pins its `if` and env); every `die` / `exit` word in the
@@ -354,14 +355,15 @@ fi
 # (`w9_computed_sites`, which also pins the die() body to its reviewed shape, W9_DIE_BODY); and the verdict
 # swap (a nested run of this suite on a drop1 workflow must print the FAIL line carrying the drop1 control's observed
 # detail, and `w9_expect` / `w9_verdict` have canaries). NOT covered: a die whose code arrives through `eval`, an
-# indirect call (a command held in a variable) or a name split by quoting; `kill`, `exec` and errexit exits; the
-# engine's own prose; and, for the summary step, anything outside that one step (another step or a workflow-level
+# indirect call (a command held in a variable) or a name split by quoting; `kill`, `exec` and errexit exits;
+# implicit exits (`return N`, an unbound variable, a failed `${x:?}`); a `die N` / `exit N` that is text rather than
+# a live call (a trailing comment, a heredoc line, a dead branch); code 0; the engine's own prose; and, for the summary step, anything outside that one step (another step or a workflow-level
 # `env` / `defaults` writing or changing the summary, an earlier step failing before the restore step runs).
 #
 # The population is DERIVED (tests/scripts/lib/restore-engine-header.sh): the engine's header
 # table must equal the codes its own `die N` / `exit N` sites emit. Exit 1 follows the rule in
-# that lib: always exercised, never compared. The controls apply one mutation to the workflow text
-# (or one stray `die` to the engine) and require the same check to refuse it.
+# that lib: always exercised, and compared like any other code. The controls apply one mutation to the workflow
+# text (or to the engine) and require the same check to refuse it.
 # shellcheck source=tests/scripts/lib/restore-engine-header.sh
 source "${ROOT}/tests/scripts/lib/restore-engine-header.sh"
 RESTORE_ENGINE="${ROOT}/scripts/registry-restore-from-ghcr.sh"
@@ -492,6 +494,15 @@ elif k == "drop1": once("\n" + re.search(r'\n( *1\) echo [^\n]*)', seg).group(1)
 elif k == "manifest":
     a1 = re.search(r'\n( *1\) echo [^\n]*)', seg).group(1)
     once(a1, re.sub("(?i)manifest", "pin set", a1))
+elif k == "unv6":
+    a6 = re.search(r'\n( *6\) echo [^\n]*)', seg).group(1)
+    once(a6, re.sub("(?i)unverified", "unchecked", a6))
+elif k == "nodeploy":
+    a6 = re.search(r'\n( *6\) echo [^\n]*)', seg).group(1)
+    once(a6, a6.replace("do not deploy", "proceed"))
+elif k == "reword6":
+    a6 = re.search(r'\n( *6\) echo [^\n]*)', seg).group(1)
+    once(a6, a6.replace("store UNVERIFIED, do not deploy until a re-run exits 0", "Store Unverified; Do Not Deploy until a re-run exits 0"))
 elif k == "envextra": once("GH_TOKEN_FOR_ENGINE: ${{ secrets.GITHUB_TOKEN }}", "GH_TOKEN_FOR_ENGINE: ${{ secrets.GITHUB_TOKEN }}\n          SHELLOPTS: xtrace")
 elif k == "envswap": once("DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_PRD }}", "DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}")
 elif k == "dead": once("\n" + arm, ""); once('\n          case "$rc" in', '\n          if false; then echo "::error::restore FAILED exit 78 (TRACED INVOCATION)"; fi\n          case "$rc" in')
@@ -622,8 +633,8 @@ w9_check() { # <workflow text> <engine text>: prints one problem per line; no ou
   local wf="$1" eng="$2" envm jobm jif body hdr emit maxv code line want tested keys xrc sites
   w9_p=""
   [[ -n "$eng" ]] || { echo "the restore engine is missing or empty at ${RESTORE_ENGINE}"; return; }
-  hdr="$(restore_header_codes <<<"$eng" | grep -vx 1)"; emit="$(restore_emit_codes <<<"$eng" | grep -vx 1)"
-  [[ "$hdr" == "$emit" ]] || w9_add "the engine header table (${hdr//$'\n'/ }) differs from the codes its die/exit sites emit (${emit//$'\n'/ }), both without 1"
+  hdr="$(restore_header_codes <<<"$eng")"; emit="$(restore_emit_codes <<<"$eng")"
+  [[ "$hdr" == "$emit" ]] || w9_add "the engine header table (${hdr//$'\n'/ }) differs from the codes its die/exit sites emit (${emit//$'\n'/ })"
   sites="$(w9_computed_sites <<<"$eng")"
   [[ -z "$sites" ]] || w9_add "computed die/exit site or census problem (restore_emit_codes reads literal codes only, so the comparison above cannot see it): ${sites//$'\n'/ ; }. A hit on prose or a message: reword it to avoid the words die and exit. A real code: write a literal die N / exit N. die-body-changed: the die() body no longer matches W9_DIE_BODY; review the change, then update that pin in this suite."
   tested="$({ echo 1; restore_header_codes <<<"$eng"; } | sort -un)"
@@ -664,6 +675,8 @@ w9_check() { # <workflow text> <engine text>: prints one problem per line; no ou
       2|5) grep -qiF 'failed locally' <<<"$line" || w9_add "the annotation for exit ${code} does not name the local login failure" ;;
       1)   grep -qiF 'manifest' <<<"$line" || w9_add "the annotation for exit 1 does not name the manifest fault" ;;
       78)  grep -qiF 'traced invocation' <<<"$line" || w9_add "the annotation for exit 78 does not say traced invocation" ;;
+      6)   grep -qiF 'store unverified' <<<"$line" || w9_add "the annotation for exit 6 does not say store unverified"
+           grep -qiF 'do not deploy until a re-run exits 0' <<<"$line" || w9_add "the annotation for exit 6 does not say do not deploy until a re-run exits 0" ;;
     esac
   done
   w9_parse "$(w9_run "$body" "3 3 0")"
@@ -690,7 +703,7 @@ w9_drop1_mut=""; w9_drop1_out=""
 for w9_c in "drop78|exit 78 fell" "dead|exit 78 fell" "nested|exit 78 fell" "subject|fell to the *) arm" \
   "clobber|step exited 0" "sticky3|recovered retry" "exit0|step exited 0" "trap|step exited 0" "max0|recovered retry" \
   "wrongscript|engine called 0 times" "dopabort|doppler failure" "traced|invoked traced" "args|wrong arguments" "stepkeys|step keys" \
-  "drop1|exit 1 fell" "manifest|does not name the manifest fault" "envswap|credential env" "envextra|credential env drifted" \
+  "drop1|exit 1 fell" "manifest|does not name the manifest fault" "unv6|exit 6 does not say store unverified" "nodeploy|exit 6 does not say do not deploy until" "envswap|credential env" "envextra|credential env drifted" \
   "jobif|job-level if" "ifor|job-level if" "jobcoe|job-level keys" "jobctr|job-level keys"; do
   w9_mut="$(timeout 30 python3 -I -c "$W9_PY" "mutate:${w9_c%%|*}" "$RESTORE_STEP" <<<"$RESTORE_WF_TEXT")"
   if [[ -z "$w9_mut" || "$w9_mut" == "$RESTORE_WF_TEXT" ]]; then
@@ -700,11 +713,37 @@ for w9_c in "drop78|exit 78 fell" "dead|exit 78 fell" "nested|exit 78 fell" "sub
   [[ "${w9_c%%|*}" == drop1 ]] && w9_drop1_mut="$w9_mut" && w9_drop1_out="$w9_out"
   _report "W9 control ${w9_c%%|*}: refused" "$(w9_expect "${w9_c#*|}" "$w9_out")" "expected a refusal naming '${w9_c#*|}', got: ${w9_out:-<nothing>}"
 done
+# Must-PASS control (#11667): exit 6 may be reworded, case and punctuation included, while it keeps both clauses; a
+# check that refuses every rewording would pass every refusal control above. A landed mutation adds exactly one row.
+w9_mut="$(timeout 30 python3 -I -c "$W9_PY" "mutate:reword6" "$RESTORE_STEP" <<<"$RESTORE_WF_TEXT")"
+if [[ -z "$w9_mut" || "$w9_mut" == "$RESTORE_WF_TEXT" ]]; then
+  _report "W9 control reword6: the mutation landed" fail "the mutation did not change the workflow"
+else
+  w9_out="$(w9_check "$w9_mut" "$RESTORE_ENGINE_TEXT")"
+  _report "W9 control reword6: accepted" "$(w9_verdict "$w9_out")" "a compliant rewording of exit 6 was refused: ${w9_out}"
+fi
 # One more code than the engine's header or its die/exit sites carry, so the control cannot go stale
 # when the engine legitimately gains a code of its own.
 w9_hi=$(( $({ restore_header_codes <<<"$RESTORE_ENGINE_TEXT"; restore_emit_codes <<<"$RESTORE_ENGINE_TEXT"; } | sort -n | tail -1) + 1 ))
 w9_out="$(w9_check "$RESTORE_WF_TEXT" "${RESTORE_ENGINE_TEXT}"$'\n'"die ${w9_hi} \"a code the header does not list\"")"
 _report "W9 control engine-extra-code: refused" "$(w9_expect differs "$w9_out")" "expected a refusal naming 'differs', got: ${w9_out:-<nothing>}"
+# Exit 1 is compared like any other code (#11667): dropping its header row, or every one of its emit sites,
+# must be refused. Each control mutates the real engine text; a mutation that did not land is a failure row
+# of its own, and a landed one adds exactly one passing row.
+w9_mut="$(sed -E '/^#[[:space:]]+1[[:space:]][[:space:]]+[A-Za-z]/d' <<<"$RESTORE_ENGINE_TEXT")"
+if [[ "$w9_mut" == "$RESTORE_ENGINE_TEXT" ]]; then
+  _report "W9 control eng-hdr-row1-removed: the mutation landed" fail "removing the header row for code 1 did not change the engine text"
+else
+  w9_out="$(w9_check "$RESTORE_WF_TEXT" "$w9_mut")"
+  _report "W9 control eng-hdr-row1-removed: refused" "$(w9_expect differs "$w9_out")" "expected a refusal naming 'differs', got: ${w9_out:-<nothing>}"
+fi
+w9_mut="$(sed -E '/^[[:space:]]*#/! s/\b(die|exit) 1\b/\1 2/g' <<<"$RESTORE_ENGINE_TEXT")"
+if [[ "$w9_mut" == "$RESTORE_ENGINE_TEXT" ]]; then
+  _report "W9 control eng-emit-sites1-removed: the mutation landed" fail "rewriting the die/exit 1 sites did not change the engine text"
+else
+  w9_out="$(w9_check "$RESTORE_WF_TEXT" "$w9_mut")"
+  _report "W9 control eng-emit-sites1-removed: refused" "$(w9_expect differs "$w9_out")" "expected a refusal naming 'differs', got: ${w9_out:-<nothing>}"
+fi
 
 # W9c controls (residual 3b): each appends ONE line to the real engine text and requires the census to name exactly it.
 # The census on the unmutated text must be empty first, so the appended line is the only thing that can have produced the offender.
@@ -808,7 +847,10 @@ else _report "W9v meta-control: a drop1 workflow makes the real W9 row print its
 # Measured: neutering `_report` to `return 0` reported "0 passed, 0 failed" and exit 0 — a
 # suite asserting nothing is byte-indistinguishable from one that passed, because `fails` is a
 # single unguarded integer. Pinned EXACTLY: a `>=` re-opens the hole on the next added row.
-EXPECTED_ASSERTIONS=89
+# 90 base + 3 exit-6 controls (unv6, nodeploy, reword6) = 93. Base dropped 91 -> 90 when the
+# "Resolve known-good image digest off-host" allowlist pin row was removed with its exemption
+# (the conversion landed; W4 count verified 0 dark reads in both steps).
+EXPECTED_ASSERTIONS=93
 if [[ "$fails" -eq 0 && "$passes" -ne "$EXPECTED_ASSERTIONS" ]]; then
   printf '  FAIL anti-vacuity: %d assertions passed, expected exactly %d — rows were added, removed, or silenced\n' \
     "$passes" "$EXPECTED_ASSERTIONS"

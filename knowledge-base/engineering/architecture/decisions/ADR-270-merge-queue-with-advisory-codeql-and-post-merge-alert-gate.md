@@ -218,7 +218,7 @@ Adopt option A, as declarative IaC in `infra/github/ruleset-ci-required.tf`:
 | `min_entries_to_merge` | `1` | Merge a green candidate immediately. |
 | `min_entries_to_merge_wait_minutes` | `0` | The provider default (5) would add five minutes to every merge. |
 | `max_entries_to_build` | `2` | Speculation (the point of the queue) with bounded runner contention: each entry runs all 25 contexts, so three parallel builds is about 3x the jobs. Raise to 3 only after the canary shows contention is not binding. |
-| `check_response_timeout_minutes` | `75` | Must exceed the slowest required check on `merge_group` including runner start spread: PR wall-clock max 32.8 min plus ADR-032's 2026-09-14 measurement of a 28-minute (1708 s) maximum start spread on a drained group puts spread plus critical path near 43 min. The earlier value (15) was sized on an 8-minute critical path; an under-set value dequeues a green PR and re-creates the starvation. Raised from 60 to 75 on 2026-10-11 after canary item 5 measured a 60.5-minute success (see "Addendum 2026-10-11"). The stall probe threshold is 45 minutes, below this, so a stuck entry can be reported before the queue ejects it silently (best-effort: see "Stall probe"). |
+| `check_response_timeout_minutes` | `120` | Must exceed the slowest required check on `merge_group` including runner start spread: PR wall-clock max 32.8 min plus ADR-032's 2026-09-14 measurement of a 28-minute (1708 s) maximum start spread on a drained group puts spread plus critical path near 43 min. The earlier value (15) was sized on an 8-minute critical path; an under-set value dequeues a green PR and re-creates the starvation. Raised from 60 to 75 on 2026-10-11 after canary item 5 measured a 60.5-minute success (see "Addendum 2026-10-11"). Raised again from 75 to 120 on 2026-11-03 (see "Addendum 2026-11-03"). The stall probe threshold is 45 minutes, below this, so a stuck entry can be reported before the queue ejects it silently (best-effort: see "Stall probe"). |
 
 The values equal the `.tf`, the DR skeleton and the `infra/github/README.md`
 table; the parity gate in `tests/scripts/test-audit-ruleset-bypass.sh` (successor
@@ -276,8 +276,8 @@ fire `push` workflows); queue merges are not token pushes, and canary 6 checks i
 `merge-queue-stall-check.yml` files `merge-queue stall: PR #N` (labels
 `merge-queue-stall` and `action-required`, with agent-runnable `gh api graphql` and
 `gh run list --event merge_group` commands in the body) for a queue entry pending
-past 45 minutes, below the 75-minute timeout. It ages only entries at
-`position <= max_entries_to_build` (2), because an entry deeper in a healthy drain
+past 45 minutes, below the 120-minute timeout. It ages only entries at
+`position <= max_entries_to_build` (now 1 — see Addendum 2026-11-09), because an entry deeper in a healthy drain
 waits its turn and can pass 45 minutes from `enqueuedAt` without being stalled
 (`position` being 1-based is assumed, not yet observed on a live entry; if it is
 0-based the filter admits one extra entry, a false positive, not a miss). Detection
@@ -285,7 +285,7 @@ latency is the threshold plus the schedule delivery delay, and GitHub `schedule:
 delivery on this repository is degraded: the sibling `*/15` workflow
 `scheduled-inngest-health.yml` measured a median gap of about 275 min (n=59 fires,
 max about 479) and `scheduled-actions-queue-health.yml` (`*/30`) gaps of 2.7 to 6 h.
-Against the 30-minute window between threshold and timeout the probe will often miss a
+Against the window between threshold and timeout (30 minutes when written, 75 since the 2026-11-03 raise to 120) the probe will often miss a
 stuck entry, so no issue is not proof of a healthy queue; it is best-effort. A filed
 issue is a SUSPECTED stall that needs verification, not a confirmed one: the age counts
 from `enqueuedAt`, so an entry promoted to position 1 or 2 after waiting behind others,
@@ -594,7 +594,7 @@ order.
    fence sync pushes per merged PR (before and after the queue).
 10. Measure the `schedule`-event gap of `merge-queue-stall-check.yml`
     (`gh run list --workflow merge-queue-stall-check.yml --event schedule`) against
-    the 30-minute window between the 45-minute threshold and the 75-minute timeout;
+    the 75-minute window between the 45-minute threshold and the 120-minute timeout;
     a wider median gap makes Follow-up (a) the next change (Follow-up (a) landed; the
     dispatched-run spacing and runner-start latency are measured on #9482 after merge).
 
@@ -683,6 +683,28 @@ to 30 minutes. The Parameters row, the "Stall probe" section and canary item 10 
 above (Canary results of 2026-10-04, item 5's measurement text, the 2026-10-09 amendment quotation) are left as
 written. Raise again if a success approaches 75. The live value is verified after the apply on #9454.
 
+### Addendum 2026-11-03 (#12030): `check_response_timeout_minutes` 75 to 120
+
+On 2026-11-03 one PR was ejected from the queue twice. The first ejection (`failed_checks`) was an unrelated 5-minute
+`actions/checkout` hang in the `tenant-integration-required` aggregator. The second (`checks_timed_out`) was runner
+starvation: the entry joined the queue at 20:09:01Z and was removed at 21:28:29Z, 79 minutes later, while its
+`merge_group` CI run was still waiting on runners. Its `test-scripts` shards queued 10-28 minutes before starting and
+the aggregate `test` job queued another 17 minutes; the aggregate began 7 seconds after the removal and went green.
+At 21:32Z the repository sat at 60 jobs running and 222 queued across 77 active runs, consistent with a 60
+concurrent-job cap that I recall for the Team plan and did not verify against the plan documentation. Passing
+`merge_group` CI runs that afternoon took 43-55 minutes, so 75 had no margin once runner wait added more than about 20
+minutes.
+
+Decision: raise the value to 120 in the same Terraform root as a stopgap; the operator asked for it in session on
+2026-11-03. This is not sized by the "longest observed success plus about 15 minutes" rule of the 2026-10-11 addendum,
+because the longest observation (79 minutes) is a removal, not a success. Cost of the choice: a hung entry now holds the
+queue up to 45 minutes longer than at 75, and the entry behind it is rebuilt after the ejection. The stall probe
+threshold stays 45 minutes, so the window between threshold and timeout widens from 30 to 75 minutes. The Parameters
+row, the "Stall probe" section and canary item 10 state the new value; dated records above are left as written. The
+demand side (the concurrency cap, per-run job fan-out, cancelled-run waste, `merge_group` rebuilds) is tracked in #12030
+and may make a smaller value correct again. The live value is verified after the apply.
+Re-verified 2026-11-04: Team = 60 concurrent jobs on standard runners (<https://docs.github.com/en/actions/reference/limits>); this supersedes the unverified recall above.
+
 ### Addendum 2026-10-20 (#9869, #9868): `--step` and the pre-merge hook refuse an armed BEHIND PR on a merge-queue repo
 
 Decision: the two writers the 2026-10-09 addendum left unguarded now carry the same refusal, and the always-injected rule
@@ -768,6 +790,8 @@ and nothing else. It runs on `workflow_run: completed` of either apply workflow 
 deduplicated `apply-delivery-gap` issue (a table keyed by workflow and push SHA, with the printed dispatch command). A gap is
 a green run (the issue is the page); a failed or partial read is a red run plus an `apply-delivery-gap-degraded` issue,
 because a run triggered by a queue-made push has no human actor.
+
+> **Amended 2026-11-30 (#13166):** the issue prints a dispatch command for `deploy-fix` rows only; an `infra` row points at "Re-running" in `apply-web-platform-infra-red-run.md`.
 
 Why the two fixes stay deferred (tracked by the still-open #10033 and #8167): merging the two workflows would change the sole
 serializer of lock-less R2 state; a re-dispatch follower writes production and would have to honour two kill switches;
@@ -978,3 +1002,297 @@ the heading "Canary measurements (flip `adopting` to `accepted` when these hold)
 `adopting` until one clean pass" are superseded by this amendment, not rewritten.
 The pending measurements keep being recorded on #9454 as each completes; a measured failure of item 1 (the admin
 bypass) still triggers the rollback recipe above regardless of this status.
+
+### Addendum 2026-10-31 (#11678): `max_entries_to_merge` 1→3 + the queue-jump path
+
+**What changed.** `max_entries_to_merge` raised 1→3 under the Raise checklist above,
+in the same PR that lands `scripts/merge-queue-jump.sh` (a deliberate queue-jump
+path via GraphQL `enqueuePullRequest(jump: true)`).
+
+**Mechanism semantics (verified against GitHub docs, not assumed).** Merge limits
+batch merge *landings*, not `merge_group` *builds* — GitHub documents "Merge limits
+do not combine merge_group builds." Under ALLGREEN every queued position still pays
+its own cumulative candidate build, so the raise amortizes merge boundaries and
+post-merge work (push CI / deploy / alert-gate per group), not per-PR build wait
+(`max_entries_to_build = 2`, unchanged, is the build-concurrency knob and stays a
+canary-gated separate lever).
+
+**Enumeration design (Raise checklist item 1).** The CLA synthetic's verifier
+(`scripts/merge-queue-cla-verify.sh`) no longer trusts the single `pr-<N>` in
+`merge_group.head_ref` — that names only the deepest member. Members are the
+queue entries at `position <=` the entry whose `headCommit.oid == HEAD_SHA`
+(the headCommit binding anchors which entry owns this candidate; positions-≤
+the named PR's entry is the documented fallback). Fail-closed invariants:
+pagination must be fully consumed (`first:100`, `hasNextPage` dies), the member
+set must be non-empty, and the named PR must appear and be maximal (a
+non-deepest naming would silently skip the tail — the under-enumeration hole).
+Each member's own `headRefOid` (the entry's recorded queued head — a pushed PR
+would have been dequeued) must carry completed/success `cla-check` +
+`cla-evidence` from app 15368. Backward compatibility: singleton groups verify
+identically, so the verifier greens during the merge→apply window while the
+live value is still 1.
+
+**Guard changes.** Guard-2's safety pin became a sanctioned-set check `{1,3}`
+(the adoption window: a value-only 1↔3 PR needs no guard edit; removing `1`
+from the set is a separate deliberate act after soak). T-mq-1.m9 now mutates to
+an *unsanctioned* value. A grouped-shape fixture row (Q9) pins that a deeper
+member's `merge_group` run is judged on its own delta (`HEAD^1` = the shallower
+member's candidate), and the five `pr-<N>-` triage sites carry the grouped-ref
+caveat (member lookups correlate by `headSha`/`createdAt` when the
+`startswith("…/pr-<N>-")` select is empty).
+
+**Timeout re-derivation (checklist item 3).** `check_response_timeout_minutes`
+stays 75: the clock is per-candidate-build, not per-queue-dwell — a member's
+candidate build is dispatched at its position like a singleton's, and the
+measured bound (p95 44.1, longest success 60.5, canary item 5) is unchanged by
+grouping. Recorded keep-75 justification (the value later moved to 120, see "Addendum 2026-11-03"); if the canary shows the ejection
+clock counting from enqueue rather than build dispatch, re-derive before any
+further raise.
+
+**Open measurements for the canary** (agent-run, no SSH; record-as-observed):
+grouped `merge_group.head_ref` shape and which member `pr-<N>` names; whether
+in-flight group members stay listed in `mergeQueue.entries` while building;
+ALLGREEN bisection-vs-group-atomic ejection (the 0.85^N sizing assumes
+group-atomic); per-PR squash commit shape and push-event count per group
+(ADR-276 dedupe interaction); `headCommit.oid == HEAD_SHA` correlation on a
+real group.
+
+**Queue-jump path.** `scripts/merge-queue-jump.sh` is a deliberate operator
+act (`--reason` attribution comment, `--yes` on non-TTY, `expectedHeadOid`
+re-pinned after confirmation, distinct jumped-but-unattributed exit code),
+runbook at `knowledge-base/engineering/operations/runbooks/merge-queue-jump.md`.
+A jump keeps the integrated merge-queue checks (unlike `--admin`), rebuilds
+every in-flight entry, and — because it renumbers positions mid-verify — is
+the reason the enumeration binds by `headCommit` rather than by name alone.
+Rollback note: a queue-OFF arm remains the kill switch (the tf comment's
+block-removal recipe); a value-only 3→1 rollback is green by the {1,3}
+sanctioned set.
+
+### Addendum 2026-11-01 (#11678, #11768): grouped-landing canary — ejection stopped, `members=3` observed
+
+**What was observed.** The first live grouped candidate builds ran on
+2026-11-01 after the #11753 hotfix (01:55Z). Nine consecutive
+`merge-queue-cla-synthetics.yml` runs succeeded post-hotfix — every
+`tampered pairing is refused` rejection ends at 01:45Z, pre-hotfix. One run
+logged `members=3` (`41269037117`, 03:24Z), six logged `members=2`
+(`41264507975`, `41268398857`, `41270354718`, `41271524552`, `41273043596`,
+`41277558939`), and two logged `members=1` (`41263787987`, `41277321658`).
+Grouping applied to the candidate build, not the landing: the members=3
+group dissolved before landing and its members merged individually
+(03:44Z / 04:02Z / 05:03Z, composition drifting between reads —
+`min_entries_to_merge` unraised, so no member waits for its group).
+
+**Grouped `merge_group.head_ref` shape and which member `pr-<N>` names.**
+Every grouped candidate's head_ref is
+`gh-readonly-queue/main/pr-<deepest>-<embedded-oid>` where `pr-<deepest>` names
+the deepest member of the group — `pr-11756` for the members=3 group
+(`merge-queue-cla-verify=OK members=3 anchor=headCommit
+embedded=0e8a6ebb0242538b67953fd44f72a89fab715012 pr11734@b073c17123
+pr11728@263f0dd5b2 pr11756@3fd3d716d4` —
+`gh-readonly-queue/main/pr-11756-0e8a6ebb0242538b67953fd44f72a89fab715012`),
+`pr-11763` for the `pr11691@… pr11763@…` pair (run `41277558939`). The
+embedded oid is the
+queue-minted precomputed squash of the group's shallowest member
+(`0e8a6ebb02…` equals #11734's landing squash, minted before that landing
+ran) — on every observed run it names the base the deeper candidates build
+on, not the group's tip — and it is provenance, exactly the #11753
+semantics: the binding stayed `anchor=headCommit` on every observed run.
+
+**In-flight member listing.** `mergeQueue.entries` listed every in-flight
+member while the group built: the members=3 run enumerated
+`pr11734@b073c17123 pr11728@263f0dd5b2 pr11756@3fd3d716d4` from the live queue
+read, so member enumeration holds under grouping.
+
+**Per-member squash commit shape and push-event count.** Each member landed
+as its own single squash commit on `main` — `0e8a6ebb02` (#11734),
+`95231bda1b` (#11756), `4366c47940` (#11728) — and each produced its own
+`codeql-main-alert-gate.yml` push run (03:44Z, 04:02Z, 05:03Z respectively):
+push-event count per group is N, one per member landing, so the ADR-276
+alert-gate dedupe sees per-member events rather than one group event.
+
+**`headCommit.oid == HEAD_SHA` correlation.** Held on a real group — the
+`anchor=headCommit` marker verified on every post-hotfix run while the
+minted ref-embedded oid diverged from `HEAD_SHA` on rebuilt and multi-member
+candidates exactly as the hotfix predicted. No entry was bound by the
+embedded value.
+
+**ALLGREEN bisection-vs-group-atomic ejection.** Still unobserved — no
+post-hotfix ejection exists to discriminate the 0.85^N sizing assumption.
+Recorded open.
+
+**Residual.** #11688 was ejected pre-hotfix (`failed_checks` at 01:14Z) and
+has not re-entered the queue at write time: `isInMergeQueue=false`,
+auto-merge disarmed, `mergeStateStatus` `DIRTY`. Re-arm is the PR owner's
+action (owners were notified on #11688); its only failing check is the
+advisory `affected-index-ratchet` (the drift this PR files). #11739 and
+#11734 re-armed and landed: mergedAt 03:24Z (squash `4393472919`) and 03:44Z
+(squash `0e8a6ebb02`).
+
+### Addendum 2026-11-03: follower detection-only contract partially superseded by ADR-318
+
+The 2026-10-23 addendum records the apply-delivery-gap follower as "detection only — applies nothing, dispatches nothing". ADR-318 adds a bounded redrive arm: a `redrive` job holding `actions: write` may re-dispatch `apply-deploy-pipeline-fix.yml --ref main` when every deploy-fix gap row is `evicted-before-start` and nothing is in flight. `cancelled-mid-run` stays human-only; the `infra` key stays manual. The `follow` job and this ADR's merge-queue/advisory-gate decisions are unchanged.
+
+### Addendum 2026-11-04 (#12065, #12066): one filer, two triggers — the daily sweep now runs the gate script
+
+The daily `codeql-to-issues.yml` `check-alerts` job is no longer a second
+filer with its own inline `gh`/`jq` body. It is a second **trigger** of
+`scripts/codeql-main-alert-gate.sh`: the job is a pinned-SHA sparse checkout
+of the script plus one `run:` step, invoked with `SWEEP=true`. The
+convergence design, the degraded-signal subsumption, and the rejected
+alternatives are the CTO ruling on issue #12004 (comment 6625921398,
+2026-11-04).
+
+**Sweep mode.** `SWEEP=true` makes `SHA` optional: when empty the script
+resolves main HEAD itself (`repos/{repo}/commits/main`, one bounded
+`fetch_page` call, the 40-hex re-validated, failure degrades `api-error`)
+and skips phases 1–2 — there is no pushed commit to wait on, so the
+check-run and analyses-settle waits do not apply. Phase 3 is byte-identical
+in both modes: ref-scoped open critical/high alert read, bot-authored
+`sec: CodeQL alert #N` dedupe, `LABELS_P1` tracker filing. Sweep-filed
+trackers therefore carry the same `type/security` + `priority/p1-high` +
+`action-required` set as push-filed ones and the two modes still cannot
+double-file. The `check-alerts` run carries `DEADLINE_SECONDS=240` under
+`timeout-minutes: 10` and a `dry_run` dispatch input mirrored to `DRY_RUN`;
+`permissions` gained `contents: read` for the checkout.
+
+**The `|| true` residual is retired.** The accepted-residual line above —
+the cron "swallows API errors with `|| true` today, Follow-up (b)" — no
+longer holds. The inline body that swallowed them is deleted; a failed read
+in sweep mode degrades through the same `degrade` machinery as push mode
+and upserts a durable page. The difference between the two triggers is now
+exactly the degraded-issue title, not the failure semantics.
+
+**Two degraded titles.** `upsert_degraded` is mode-aware: push mode upserts
+`codeql-gate-degraded` as before; sweep mode upserts `codeql-sweep-degraded`
+— same `LABELS_P2` (`meta/machinery`, `type/security`, `priority/p2-medium`,
+`action-required`), same upsert-and-comment dedupe, body naming the
+scheduled sweep rather than a push. A red scheduled run now pages the same
+way a red push run does; neither title masks the other's signal.
+
+**`fixed`-state reaper.** `close-orphans` previously reaped a tracker only
+when every referenced alert was `dismissed`; GitHub marks remediated alerts
+`fixed` (the `state` enum is `open|dismissed|fixed`), so fixed-alert
+trackers accumulated as permanently open `type/security` issues and
+inflated the 200-row `--limit` dedupe population both triggers read. The
+predicate now accepts `dismissed` or `fixed` per referenced alert, the
+close comment reads "dismissed or fixed", and the recorded per-alert reason
+carries the actual state. `keep-open` and lookup-failure still keep the
+tracker open.
+
+### Addendum 2026-11-09 (#12508): authored bot PRs enqueue explicitly — the #12489 counter-instance
+
+The 2026-10-07 addendum ("enqueue while BEHIND") measured that GitHub enqueues
+an armed PR whose head is behind `main` on its own under
+`strict_required_status_checks_policy`, and Decision 5's queue-mode design
+rests on it ("no explicit enqueue and no ruleset change"). PR #12489 is a
+counter-instance. On 2026-11-09 the publish workflow authored the
+`vinngest-v1.1.70` pin-bump PR, armed auto-merge at 13:30Z with every required
+check SUCCESS — and it never entered the queue: `isInMergeQueue: false`,
+`mergeStateStatus: BLOCKED` at 18:47Z+, 5h20m and counting, while the pin-drift
+guard ran red on every head carrying the tag (`test-infra` monitor leg, run
+42670134044; `deploy-script-tests` on #12506). An armed auto-merge request on a
+BEHIND head does not self-update and, on this evidence, does not reliably
+self-enqueue either; the un-bounded remediation was a human noticing and
+pushing an update.
+
+Decision: the machinery that authors a PR with armed auto-merge enqueues it
+explicitly. `bump-inngest-bootstrap-pin.sh`, immediately after a successful
+`gh pr merge --auto --squash` arm (and only in the arm branch — the
+mirror_only/withheld paths are unchanged), resolves the PR's GraphQL node id
+and calls `enqueuePullRequest` (`pullRequestId` only; `jump` is never set —
+the jump variant is operator-urgency tooling, see
+`knowledge-base/engineering/operations/runbooks/merge-queue-jump.md`) as the
+already-minted soleur-infra App token — the actor ADR-285 requires, since
+`github-actions[bot]`-armed enqueues receive zero `merge_group` runs. A
+rejection (permission, already-queued, schema drift) warns and continues:
+armed auto-merge remains the fallback, strictly better than the no-enqueue
+path it replaces. The red window for a pin bump is thereby bounded by one
+`merge_group` CI cycle instead of a human-in-the-loop interval.
+
+Scope: this addendum records a counter-instance to the self-enqueue
+measurement as it applies to authored bot PRs and rules that this repo's
+authoring machinery enqueues explicitly. It does not amend the Phase 7
+queue-wait design, which waits for the same self-enqueue on human/agent PRs
+and still needs no explicit enqueue of its own; whether #12489's stall was a
+general regression or specific to App-authored arming is unmeasured. The
+dated bodies above are left as written.
+
+### Addendum 2026-11-11 (#12579): the explicit-enqueue arm's precondition and observed refusal
+
+Post-merge verification of #12510 on the fabricated mint `vinngest-v1.1.72`
+(PR #12562) produced the first live observation of the 2026-11-09 explicit
+enqueue: the mutation fired ~5s after PR open and was actively refused by
+GitHub while the required check `quality-guards` was still pending — with
+`autoMergeRequest.enabledAt` already set and the head 0 commits behind `main`,
+so neither "not armed" nor "behind head" was the cause. The refusal reason was
+unobservable because the script piped the GraphQL stderr to `/dev/null`; the
+run carried only the generic `::warning::…was rejected` annotation (#12579).
+
+The confirmed precondition: `enqueuePullRequest` refuses while the PR's
+branch-protection requirements are unmet — the documented refusal for a
+pending required check is `Pull request Required status check "<name>" is
+expected.` Admission gates on the required-check SET, not on the head rollup
+being green: #12520 sat in the queue at position 2 with three FAILURE
+conclusions on non-required `deploy-script-tests*` contexts (learning
+`knowledge-base/project/learnings/2026-11-10-merge-queue-admission-is-not-pr-head-green.md`).
+Consequence: on a PR armed ~5s after open, required checks are ~always still
+pending, so a refusal there is expected noise — the warn-and-continue arm is
+correct, and armed auto-merge is the designed path once checks go green. The
+arm's expected-success surface is the already-green head where armed
+auto-merge does not self-enqueue — the #12489 counter-instance it was built
+for.
+
+Shipped with this addendum: the rejection reason is captured (`2>&1`),
+flattened, control-stripped and bounded to 300 chars inside the `::warning::`
+annotation, and the script's comment block records this precondition — so an
+unexpected refusal class is now distinguishable in the run log per-run.
+
+Deferred: moving the enqueue to a retry-on-check-complete step is tracked at
+#12652, with re-evaluation criteria — (a) a refusal observed while required
+checks are green, or (b) another authored pin-bump PR sitting armed + green +
+not-queued (the #12489 shape), which would prove armed auto-merge's
+self-enqueue still has a gap the explicit arm is placed too early to cover.
+
+Resolved 2026-11-12: #12652 closed not-planned after the fabricated mint
+`vinngest-v1.1.73` post-merge verification (PR #12700, build run
+43310087556, bump job 131504429142). Neither criterion materialized. The live
+`::warning::` surfaced the refusal reason — a third textual shape, the
+GraphQL UNPROCESSABLE form `Pull request 11 of 11 required status checks
+have not succeeded: 4 expected. 2 of 2 required status checks are queued.`
+(same pending-required-check class; checks were not green at call time). And
+armed auto-merge self-enqueued the PR at first-green — `isInMergeQueue`
+false→true and `mergeStateStatus` BEHIND→CLEAN in one ≤91s poll window —
+even though the head had gone BEHIND mid-checks when #12536 merged under it,
+the exact precondition under which #12489 sat armed 5h20m. Armed auto-merge
+covers the green-at-call-time case including the BEHIND variant; the explicit
+arm stays as residual cover for green + met-protection + no self-enqueue, and
+the `::warning::` line is the monitoring surface that would surface a
+green-time refusal for re-evaluation. Residual measured on this very PR: a
+merge-queue EJECTION disarms auto-merge outright (`autoMergeRequest` removed)
+— #12700 was ejected by a merge-group flake at 23:05Z and sat
+green+CLEAN+disarmed until a manual re-arm re-enqueued it; that stall class
+is tracked at #12724.
+
+### Addendum 2026-11-09: `max_entries_to_build` 2→1 shipped on the lever-E verdict (#12269)
+
+The #12269 measured experiment's 28-day decision gate (SINCE=2026-10-12T16:09:07Z) counted **27 cancelled `merge_group` `ci.yml` runs** (FLIP threshold ≥2; clustered 19+3 on the 2026-11-06/07 congestion burst — the waste premise the earlier 12h decline window could not see materialized at burst traffic). The gate was OR'd with a demand-share signal; the cancelled-run count alone decided it.
+
+**Shipped:** `max_entries_to_build` 2→1 on all four parity surfaces (`infra/github/ruleset-ci-required.tf`, `scripts/create-ci-required-ruleset.sh`, `infra/github/README.md`, `.github/workflows/merge-queue-stall-check.yml` `MAX_ENTRIES_TO_BUILD`). Guard-2 (`T-mq-1`) now sanctions `max_entries_to_build ∈ {1,2}` in both directions — a value-only 1↔2 PR needs no guard edit; `T-mq-1.m14` pins an unsanctioned value to RED and `m15` pins both sanctioned values to GREEN.
+
+**Hazards recorded:** (a) serialized drain — one `merge_group` build in flight at a time; the `test` merge_group p50 (~49m before-window floor) is the soak metric, watched by `scripts/followthroughs/mq-lever-e-verdict-12269.sh` (exit 5 = revert warranted, filed on #12269 with `earliest=<merge>+21d`); (b) stall-probe coverage narrows to `position <= 1` — deeper queued entries pending past 45 min are expected under serialization and no longer reported as stalls.
+
+**Revert recipe:** one PR restoring `2` on the same four surfaces; `apply-github-infra.yml` auto-applies on merge.
+
+**Attribution sample (review pass).** Three sampled cancelled runs (42292851112, 42285771527, 42330322542) had all 42–44 jobs started and ran ~44–50 min before cancellation — in-flight builds discarded by group reformation (repeated same-PR queue refs on 2026-11-06). The flip removes second-build speculation but NOT head-build reformation churn; net benefit is what the soak measures.
+
+**Known hazard — promotion false-positive.** Under `position <= 1` a depth-≥2 entry promotes to head already past the 45-min enqueuedAt threshold during congestion, filing a SUSPECTED stall at the start of its own legitimate build. Filings dedupe per PR and self-close on merge via the drain step; the fix (age from the correlated `merge_group` run's `createdAt` when `headCommit.oid` is non-null) is tracked as a follow-up issue.
+
+**Probe rework (review pass).** The soak probe was reworked after the design-validity pass: inputs are derived in-probe (tracker via the watch's own find-or-file; flip timestamp via `git log -S` pickaxe — `SOLEUR_FT_*` env is a reserved sweeper prefix and `secrets=` forwards names not values), the tracker parse reads the real 8-column seconds schema, and `Report refreshed:` is the postdate carrier (the body has no per-row window column).
+
+### Addendum 2026-11-29 (#13165): the draft run's red `test` counts as pending in the queue wait
+
+The 2026-10-07 amendment (#9710) counts an idle tick when no REQUIRED check is pending. The red `test` row a draft run
+leaves on a readied head is neither pending nor absent, so the wait expired and the fallback sync cancelled the battery
+deciding `test`. The wait now takes the verdict the failure scan of the same tick read from `ci-head-verdict.sh`
+(ADR-276): the row counts as pending on `pending-full`, and on `no-run` for at most 5 ticks per poll. The bound and the
+states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns them. Nothing else in the amendment changes.
