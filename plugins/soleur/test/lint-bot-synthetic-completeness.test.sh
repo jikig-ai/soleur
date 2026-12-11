@@ -770,11 +770,16 @@ assert_eq "0" "$rc" "(y) unmatched-quote-only input is still a valid population"
 echo ""
 
 # Test (z): a literal CR byte inside a YAML literal block scalar is a line
-# break to every conforming YAML parser (PyYAML demonstrated ScannerError on
-# this shape; GitHub's parser shares the normalization), so the byte cannot
-# statically reach the shell text — inline coverage of a CR-bearing name via
-# literal content is impossible in principle and the lint must fail CLOSED red.
-# The positive control for CR-key exactness is (z2), which carries the byte
+# break to every conforming YAML parser (YAML 1.2.2 section 5.4), and scalar
+# content line breaks normalize to one LF — so the byte cannot statically
+# reach the shell text as CR content. The post-CR fragment here is space-
+# padded past the block indent, keeping the file VALID YAML: the scalar then
+# carries `evil<LF>  realcheck` where the config requires `evil<CR>realcheck`.
+# Exact-key coverage is impossible in principle through this channel, so the
+# lint must fail CLOSED red — and specifically through the coverage-comparison
+# path (missing synthetic check-runs), not the parse-error path: a mutant
+# whose detection is neutered noise-skips green, so both assertions bite. The
+# positive control for CR-key exactness is (z2), which carries the byte
 # through the YAML double-quoted \\r escape.
 echo "Test (z): literal-CR block-scalar coverage evidence is impossible and fails closed"
 WF=$(setup_wf_dir "z")
@@ -794,7 +799,7 @@ lines = [
     b"        run: |",
     b"          gh pr create --title test",
     b"          gh api repos/foo/check-runs \\",
-    b"            -f name=\"" + name + b"\" \\",
+    b"            -f name=\"evil\r            realcheck\" \\",
     b"            -f head_sha=\"$SHA\"",
 ]
 open(wf, "wb").write(b"\n".join(lines) + b"\n")
@@ -802,7 +807,7 @@ PY
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(z) literal-CR coverage evidence exits red, not green"
-assert_contains_sanitized "$output" "FAIL" "(z) literal-CR impossibility is loud, not a silent skip"
+assert_contains_sanitized "$output" "missing synthetic check-runs" "(z) failure is the coverage-comparison path, not a parse error or silent skip"
 
 # Test (z2): the CR byte CAN reach shell text through the YAML double-quoted
 # \\r escape — the scalar then genuinely carries the byte, and exact-key
@@ -827,7 +832,8 @@ PY
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "0" "$rc" "(z2) YAML-escaped embedded-CR exact-key synthetic coverage is green"
-assert_contains_sanitized "$output" "evil realcheck" "(z) embedded-CR key remains visible once sanitization flattens CR for output"
+assert_contains_sanitized "$output" "ok: $WF/scheduled-cr-escape.yml (all 1 synthetics present)" "(z2) green is scrutiny — the file was scanned and passed completeness, not noise-skipped"
+assert_contains_sanitized "$output" "evil realcheck" "(z2) embedded-CR key remains visible once sanitization flattens CR for output"
 echo ""
 
 # Test (za): a multiline PLAIN scalar folds its continuation lines into the
@@ -919,13 +925,13 @@ YAML
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(zd) backslash-continuation split with incomplete posts exits 1"
-assert_contains_sanitized "$output" "FAIL:" "(zd) backslash-continuation split is not misclassified as a skip"
+assert_contains_sanitized "$output" "missing synthetic" "(zd) backslash-continuation split is not misclassified as a skip"
 echo ""
 
-# Test (ze): negative control — the join accumulator is an over-approximation,
-# but non-adjacent tokens must not false-positive. `gh pr` inside one quoted
-# string and an unrelated `create-x` function name never form the invocation,
-# so the file stays a skip.
+# Test (ze): negative control — token reconstruction must not false-positive
+# on non-adjacent tokens. `gh pr` inside one quoted string and an unrelated
+# `create-x` function name never form the invocation, so the file stays a
+# skip.
 echo "Test (ze): non-adjacent gh pr / create tokens do not false-positive the join"
 WF=$(setup_wf_dir "ze")
 CONF="$TMPDIR_BASE/ze/required-checks.txt"
@@ -950,4 +956,139 @@ assert_eq "0" "$rc" "(ze) non-adjacent token file exits 0"
 assert_contains_sanitized "$output" "skip:" "(ze) non-adjacent tokens are still classified as a skip"
 echo ""
 
-print_results 73
+# Test (zf): YAML anchor/alias reuse — the same run scalar reached through an
+# alias is resolved by the YAML parser, so detection must fire on the aliased
+# step exactly as on the anchored one.
+echo "Test (zf): anchor/alias run scalar is still shell PR creation"
+WF=$(setup_wf_dir "zf")
+CONF="$TMPDIR_BASE/zf/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-alias.yml" << 'YAML'
+name: AliasReuse
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: &script gh pr create --title test && gh api repos/foo/check-runs -f name=test
+      - name: Rerun
+        run: *script
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zf) aliased run scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zf) aliased run scalar is not misclassified as a skip"
+echo ""
+
+# Test (zg): CRLF file bytes — YAML normalizes CRLF line breaks before scalar
+# construction, so a workflow saved with Windows line endings must scan
+# identically to its LF twin.
+echo "Test (zg): CRLF workflow bytes are still shell PR creation"
+WF=$(setup_wf_dir "zg")
+CONF="$TMPDIR_BASE/zg/required-checks.txt"
+setup_config_file "$CONF"
+python3 - "$WF/scheduled-crlf.yml" <<'PY'
+import sys
+body = (
+    "name: CrlfBytes\non: schedule\njobs:\n  audit:\n    steps:\n"
+    "      - name: Create and partially post\n"
+    "        run: gh pr create --title test && gh api repos/foo/check-runs -f name=test\n"
+)
+open(sys.argv[1], "w", newline="").write(body.replace("\n", "\r\n"))
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zg) CRLF workflow with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zg) CRLF workflow is not misclassified as a skip"
+echo ""
+
+# Test (zh): a double-quoted mapping key is the same key to every conforming
+# YAML parser — the spelling variant must not escape extraction.
+echo "Test (zh): quoted run key is still shell PR creation"
+WF=$(setup_wf_dir "zh")
+CONF="$TMPDIR_BASE/zh/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-quoted-key.yml" << 'YAML'
+name: QuotedKey
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        "run": gh pr create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zh) quoted-key run scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zh) quoted-key run scalar is not misclassified as a skip"
+echo ""
+
+# Test (zi): an explicit indentation indicator is valid block-scalar syntax;
+# the folding and content boundaries shift but the scalar is the same shell
+# text.
+echo "Test (zi): indentation-indicator block scalar is still shell PR creation"
+WF=$(setup_wf_dir "zi")
+CONF="$TMPDIR_BASE/zi/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-indent2.yml" << 'YAML'
+name: IndentIndicator
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: >2
+           gh pr
+           create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zi) indentation-indicator scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zi) indentation-indicator scalar is not misclassified as a skip"
+echo ""
+
+# Test (zj): shell quote concatenation — quoting the middle of a word still
+# yields ONE word to the shell, spelling the subcommand. The tokenizer must
+# reconstruct the concatenation exactly as bash does; splitting at quote
+# boundaries would miss the token.
+echo "Test (zj): quote-concatenated subcommand is still shell PR creation"
+WF=$(setup_wf_dir "zj")
+CONF="$TMPDIR_BASE/zj/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-quote-concat.yml" << 'YAML'
+name: QuoteConcat
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: gh pr cre'a'te --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zj) quote-concatenated subcommand with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zj) quote-concatenated subcommand is not misclassified as a skip"
+echo ""
+
+# Test (zk): a spaced mapping key `run :` is valid YAML — the separation
+# spaces before the colon do not change the key.
+echo "Test (zk): space-before-colon run key is still shell PR creation"
+WF=$(setup_wf_dir "zk")
+CONF="$TMPDIR_BASE/zk/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-spaced-key.yml" << 'YAML'
+name: SpacedKey
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run : gh pr create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zk) spaced-key run scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "missing synthetic" "(zk) spaced-key run scalar is not misclassified as a skip"
+echo ""
+
+print_results 86

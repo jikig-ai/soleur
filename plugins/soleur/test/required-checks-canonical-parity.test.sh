@@ -623,8 +623,14 @@ if len(runs) != 1:
     sys.exit(1)
 shell_text = runs[0]
 
-golden = open(golden_path, encoding="utf-8").read()
-if shell_text != golden:
+# Byte-for-byte comparison, not text equality: universal-newline decoding
+# would silently normalize a CRLF/CR-corrupted golden into equality, so the
+# golden is read as raw bytes and the extracted scalar is encoded once. YAML
+# block scalars never carry CR bytes in content (section 5.4 normalization),
+# so a byte-exact golden is stable across checkout platforms only because the
+# extraction side can never produce CR bytes either.
+golden = open(golden_path, "rb").read()
+if shell_text.encode("utf-8") != golden:
     # Report the first divergence for developer ergonomics; never more than a
     # few lines, and the bytes are committer-controlled rather than hostile in
     # this diagnostic context.
