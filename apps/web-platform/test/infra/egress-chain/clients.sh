@@ -29,6 +29,17 @@ source "$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.sh" || { echo "client
 action="$1"; shift
 [[ -n "${PROBE_FIXTURE:-}" && "$PROBE_FIXTURE" == /* ]] || { echo "clients.sh: PROBE_FIXTURE must be an absolute path" >&2; exit 64; }
 
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 # The CGI variables `git http-backend` reads are GIT_-prefixed and the sweep removes them: keep them across it.
 cgi_root="${PROBE_GIT_PROJECT_ROOT:-}"
 git_fixture_env "$PROBE_FIXTURE" || { echo "clients.sh: git_fixture_env refused $PROBE_FIXTURE" >&2; exit 70; }
@@ -40,6 +51,9 @@ case "$action" in
     root="$1"
     bare="$root/o/r.git"
     seed="$PROBE_FIXTURE/seed"
+    assert_fixture_dir "$root"
+    assert_fixture_dir "$bare"
+    assert_fixture_dir "$seed"
     mkdir -p "$root/o" "$seed" || exit 1
     git init -q --bare -b main "$bare" || exit 1
     git -C "$bare" config http.receivepack true || exit 1
@@ -51,6 +65,8 @@ case "$action" in
     # o/big.git: one incompressible 20 MiB blob, so a clone's upload-pack response is larger than 16 MiB (CTO Q7 row).
     big="$root/o/big.git"
     bigseed="$PROBE_FIXTURE/bigseed"
+    assert_fixture_dir "$big"
+    assert_fixture_dir "$bigseed"
     mkdir -p "$bigseed" || exit 1
     git init -q --bare -b main "$big" || exit 1
     git init -q -b main "$bigseed" || exit 1

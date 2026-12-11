@@ -35,9 +35,20 @@ for tool in node git gh curl openssl sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup missing tool: $tool" >&2; exit 2; }
 done
 
+# shellcheck disable=SC2329  # called from cleanup, which the EXIT trap invokes
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/egress-chain-measure.XXXXXXXX")"
 # shellcheck disable=SC2329  # invoked by the EXIT trap
-cleanup() { rm -rf "$WORK"; }
+cleanup() { assert_fixture_dir "$WORK"; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 if [[ -z "$BINARY" ]]; then

@@ -1,7 +1,7 @@
 /**
  * The egress chain's channel protocol (#11637 PR-3b2; CTO G13, R7, R16, Q3; CLO memo section 15 item 8, L20): the closed,
  * versioned, typed message set between the dispatcher (`server/egress-chain.ts`) and the per-session hook process
- * (`server/egress-adapters/iron-proxy/main.ts`). Neither core nor adapter owns it (R7): it imports only zod and types from
+ * (the adapter entry `HOOK_ENTRY` in `scripts/build-egress-bundles.mjs`). Neither core nor adapter owns it (R7): it imports only zod and types from
  * the core's contract seam, so it adds no core or transport module to either side's closure.
  *
  * Wire: newline-delimited JSON over the hook's fd 3 (`stdio[3] = "pipe"` at spawn, `new net.Socket({ fd: 3 })` in the

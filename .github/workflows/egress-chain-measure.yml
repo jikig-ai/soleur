@@ -198,10 +198,10 @@ jobs:
       # The bwrap-dev-shm row reproduces the SDK sandbox's argument order; ubuntu-24.04 ships no bwrap and restricts
       # unprivileged user namespaces through AppArmor, so both are set up here (the row reports `inconclusive` otherwise).
       - name: Install bubblewrap and allow unprivileged user namespaces (bwrap-dev-shm row)
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap
+          bash .github/scripts/apt-install-retry.sh bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Premise probe (every row against the pinned binary)

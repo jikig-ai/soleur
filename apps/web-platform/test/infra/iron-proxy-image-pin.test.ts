@@ -1913,6 +1913,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/server/egress-adapters/iron-proxy/translate.ts",
     "apps/web-platform/server/egress-adapters/iron-proxy/types.ts",
     "apps/web-platform/server/egress-adapters/iron-proxy/transform.proto",
+    // PR-3b2 phase 3: the hook process entry and its gRPC service (they name the injector in comments)
+    "apps/web-platform/server/egress-adapters/iron-proxy/hook-service.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/main.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/proto.ts",
   ];
   const ALLOWED_PREFIXES = [
     "knowledge-base/",
@@ -1931,6 +1935,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     // review of #13848 (CLO L1, by name): the table's CONNECT-routing row 12g and the real-git reply test name the adapter in comments
     "apps/web-platform/test/credential-broker/conformance/cases.ts",
     "apps/web-platform/test/credential-broker/git-reply-real-git.test.ts",
+    // PR-3b2 phase 3: the hook bundle build names the adapter's entry path (a build script; not shipped to any host)
+    "apps/web-platform/scripts/build-egress-bundles.mjs",
     ".github/workflows/iron-proxy-image-mirror.yml",
     // crane pin parity list (a test; not shipped to any host)
     "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
@@ -1985,10 +1991,11 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
   }, 60_000);
 
-  it("under server/, only the five iron-proxy adapter source files are admitted, by exact path", () => {
-    const ADAPTER_FILE = /^apps\/web-platform\/server\/egress-adapters\/iron-proxy\/(?:handler\.ts|route\.ts|translate\.ts|types\.ts|transform\.proto)$/;
-    expect(IRON_PROXY_ADAPTER_FILES.length).toBe(5);
-    expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(5);
+  it("under server/, only the eight iron-proxy adapter source files are admitted, by exact path", () => {
+    const ADAPTER_FILE = /^apps\/web-platform\/server\/egress-adapters\/iron-proxy\/(?:handler\.ts|route\.ts|translate\.ts|types\.ts|transform\.proto|hook-service\.ts|main\.ts|proto\.ts)$/;
+    // PR-3b2 phase 3 added the hook process entry, its gRPC service and the proto loader (5 -> 8); CLO L-i re-screens the widening.
+    expect(IRON_PROXY_ADAPTER_FILES.length).toBe(8);
+    expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(8);
     for (const f of IRON_PROXY_ADAPTER_FILES) expect(ADAPTER_FILE.test(f), f).toBe(true);
     // No prefix may reach into server/ (a prefix admits files nobody reviewed). CLO C1 (P3-7a): a prefix reaches into server/ if
     // it starts below server/ OR is itself a prefix of server/ (an ancestor admits all of it).
