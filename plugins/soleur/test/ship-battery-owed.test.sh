@@ -1345,11 +1345,15 @@ for _mode in bare token-only; do
   L19O="$(grep -F 'SKIPPABLE' <<<"$O19O" | grep -F 'operator declared CI the gate' || true)"
   assert_eq "1" "$(printf '%s\n' "$L19O" | grep -c 'SKIPPABLE')" "T19b-obligations ($_mode) one token SKIPPABLE line printed"
   for _ph in "repo-wide ratchet lane is still owed before ready" \
-    "the repo-wide guards of ready-run-wait.md" \
+    "every guard in ready-run-wait.md" \
     "the closed-set token sweeps" \
     "test-affected-kb-consumers when a suite file changed" \
     "the lane above already runs the workflow-consumer suites"; do
     assert_eq "1" "$(grep -oF -- "$_ph" <<<"$L19O" | grep -c '' | tr -d ' ')" "T19b-obligations ($_mode) names '$_ph' exactly once"
+    # A phrase pinned mid-sentence survives a negation in front of it ("no repo-wide ratchet lane is still owed"), so
+    # the word right before each phrase must not be a negator.
+    _neg=0; for _n in not no never; do grep -qF -- " $_n $_ph" <<<"$L19O" && _neg=1; done
+    assert_eq "0" "$_neg" "T19b-obligations ($_mode) '$_ph' is not preceded by not/no/never"
   done
 done
 
@@ -1887,4 +1891,4 @@ reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 492
+print_results 502

@@ -21,7 +21,7 @@
 # stub lane and a fast `sleep`. The mock `gh` is argv-exact: every call the fences make is modelled with its exact
 # argv, anything else exits 64 and lands in a refusal log that every row asserts empty.
 #
-#   bash ready-ratchet-lane-fence.test.sh       driver: 6 extraction rows + 60 behaviour rows + the mutation matrix
+#   bash ready-ratchet-lane-fence.test.sh       driver: 6 extraction rows + 65 behaviour rows + the mutation matrix
 #   RLF_DOC=<doc> RLF_ONLY=<row> bash ...       one run over a (mutant) doc, used by the mutation rows
 #   RLF_WRAPPER=<wrapper> RLF_ONLY=<row> bash ... one run over a (mutant) repo-scanning guards wrapper
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -141,7 +141,7 @@ run_block() {
   local blk="$1" cwd="${2:-$REPO}" bin="${3:-$BIN}" to="${4:-20}"
   OUT="$(cd "$cwd" && "$REAL_TIMEOUT" "$to" env PATH="$bin" GH_DIR="$R/gh" LANE_CALLS="$R/calls" LANE_OUT_FILE="$R/lane.out" \
     LANE_RC_FILE="$R/lane.rc" REAL_SLEEP="$REAL_SLEEP" LANE_DELAY="${LANE_DELAY:-}" LANE_KILL="${LANE_KILL:-}" LANE_LINGER="${LANE_LINGER:-}" \
-    CLAUDE_PLUGIN_ROOT="${RB_ROOT-$R/plugin}" bash "$BLK/$blk.sh" 2>&1)"; RC=$?
+    PREPUSH_LANE_BUDGET="${RLF_BUDGET:-}" CLAUDE_PLUGIN_ROOT="${RB_ROOT-$R/plugin}" bash "$BLK/$blk.sh" 2>&1)"; RC=$?
 }
 # pf_says <rc> <output>: the stub token-sweep preflight under $R/plugin prints <output> and exits <rc>.
 pf_says() {
@@ -392,7 +392,8 @@ if (( EXTRACT_OK )); then
     row "T13 control: an ignored node_modules is not a dirty tree -> TOKEN_SWEEP ok" $?; fi
   # ---- Guard 3 (UNMEASURED): a member killed at its timeout on an overloaded host is not a branch defect. The lane's
   # member line carries `load=<x>/<n> overloaded=yes|no`; the block reads that token and never recomputes the load.
-  RETRY_LINE='READY_LANE retry: re-run the launch block once with export PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600 in the same Bash call; a second UNMEASURED leaves the PR a draft: say so in chat and wait for load to fall'
+  RETRY_LINE='READY_LANE retry: re-run the launch block once with export PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600 in the same Bash call; on lane still running wait again, never relaunch'
+  SPENT_LINE='READY_LANE retry spent: leave the PR a draft'
   if want R26; then mk_row r26
     lane_says $'RATCHET_LANE member=slow tier=conditional verdict=TIMEOUT seconds=900 load=32.00/16 overloaded=yes\nRATCHET_LANE verdict=UNMEASURED members=1 timeout=1 seconds=901 merge=ok hint=\'host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600\'' 3
     full; ! ok_line && [[ ! -e "$STATE_DIR/verdict" ]] \
@@ -419,6 +420,36 @@ if (( EXTRACT_OK )); then
     lane_says "RATCHET_LANE verdict=ABORT members=1 red=1 seconds=1810 reason=budget-exceeded hint='retry=load'" 2
     full; ! ok_line && grep -qx 'READY_LANE refuse: lane ABORT reason=budget-exceeded' <<<"$VERDICT" && ! grep -q 'READY_LANE retry' <<<"$VERDICT"
     row "R30 a budget ABORT without the retry=load field (one only inside hint=) -> refuse, no retry line" $?; fi
+  # AN-2: the single retry is machine-visible. The launcher records the budget it ran with in ratchet-ready/bounds
+  # (`default` when PREPUSH_LANE_BUDGET is unset); a run launched with raised bounds prints the retry-spent line instead.
+  if want R31; then mk_row r31
+    lane_says $'RATCHET_LANE member=slow tier=conditional verdict=TIMEOUT seconds=900 load=32.00/16 overloaded=yes\nRATCHET_LANE verdict=UNMEASURED members=1 timeout=1 seconds=901 merge=ok' 3
+    full; ! ok_line && [[ "$(cat "$STATE_DIR/bounds" 2>/dev/null)" == default ]] && grep -qxF "$RETRY_LINE" <<<"$VERDICT" \
+      && ! grep -q 'retry spent' <<<"$VERDICT"
+    row "R31 a first run (no PREPUSH_LANE_BUDGET) records bounds=default; UNMEASURED -> the retry line, no retry-spent line" $?; fi
+  if want R32; then mk_row r32
+    lane_says $'RATCHET_LANE member=slow tier=conditional verdict=TIMEOUT seconds=1800 load=32.00/16 overloaded=yes\nRATCHET_LANE verdict=UNMEASURED members=1 timeout=1 seconds=1801 merge=ok' 3
+    RLF_BUDGET=3600 full; ! ok_line && [[ ! -e "$STATE_DIR/verdict" && "$(cat "$STATE_DIR/bounds" 2>/dev/null)" == 3600 ]] \
+      && grep -qxF "$SPENT_LINE" <<<"$VERDICT" && ! grep -q 'READY_LANE retry:' <<<"$VERDICT"
+    row "R32 a run launched with raised bounds; UNMEASURED -> the retry-spent line, no retry line, no verdict file" $?; fi
+  if want R33; then mk_row r33
+    lane_says 'RATCHET_LANE verdict=ABORT members=1 red=0 seconds=3610 reason=budget-exceeded retry=load' 2
+    RLF_BUDGET=3600 full; ! ok_line && grep -qx 'READY_LANE refuse: lane ABORT reason=budget-exceeded' <<<"$VERDICT" \
+      && grep -qxF "$SPENT_LINE" <<<"$VERDICT" && ! grep -q 'READY_LANE retry:' <<<"$VERDICT"
+    row "R33 a run launched with raised bounds; ABORT retry=load -> the retry-spent line, no retry line" $?; fi
+  # SEC-2: the overloaded-TIMEOUT lookup reads only the lane's own member lines, never an indented tail of a member log.
+  if want R34; then mk_row r34
+    lane_says $'RATCHET_LANE member=broken tier=fast verdict=RED seconds=2\n    RATCHET_LANE member=broken tier=fast verdict=TIMEOUT seconds=300 load=32.00/16 overloaded=yes\nRATCHET_LANE verdict=RED members=1 red=1 seconds=2 merge=ok' 1
+    echo '130 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" && ! grep -q 'unmeasured' <<<"$VERDICT"
+    row "R34 a RED member whose tailed log holds an indented overloaded-TIMEOUT look-alike -> branch-red, not unmeasured" $?; fi
+  # PAT-7: the retry line's three bounds are the ones the lane's UNMEASURED hint names (two copies, one value set).
+  if want R35; then
+    bset() { grep -oE 'PREPUSH_LANE_[A-Z_]+=[0-9]+' | sort | tr '\n' ' '; }
+    LB="$(grep -F 'host overloaded at the timeout' "$REPO_ROOT/scripts/pre-push-ratchet-lane.sh" | bset)"
+    DB="$(grep -F 'RETRY="READY_LANE retry:' "$BLK/verdict.sh" | bset)"
+    OUT="lane: $LB / doc: $DB"; [[ -n "$LB" && "$LB" == "$DB" && "$(wc -w <<<"$DB")" == 3 ]]
+    row "R35 the retry line's three bounds equal the bounds the lane's UNMEASURED hint names" $?; fi
   # ---- Guard 1 (plan 2026-12-11 keyward slice-B retro): the repo-scanning ready guards read the checkout being readied.
   # The `ready-repo-guards` block must invoke scripts/ready-repo-scanning-guards.sh by its top-level path, never a suite
   # under ${CLAUDE_PLUGIN_ROOT}; the wrapper's argv must equal CI's registration and the lane member's; run from a
@@ -678,15 +709,19 @@ PY
   gmrow GU2 doc R27 red "an overloaded TIMEOUT member is read as branch-red" 'if [ -n "$UL" ]; then' 'if false; then'
   gmrow GU3 doc R30 red "the ABORT retry line drops its retry=load condition" '*" reason=budget-exceeded retry=load"|*" reason=budget-exceeded retry=load "*) echo "$RETRY" ;;' '*) echo "$RETRY" ;;'
   gmrow GU4 doc R26 red "UNMEASURED falls to the catch-all refusal with no retry line" '"RATCHET_LANE verdict=UNMEASURED"*)' '"RATCHET_LANE verdict=UNMEASURED-x"*)'
+  gmrow GU5 doc R32 red "a raised-bounds run still prints the retry line" 'RETRY="READY_LANE retry spent: leave the PR a draft"' ':'
+  gmrow GU6 doc R32 red "the launcher stops recording its bounds" 'echo "${PREPUSH_LANE_BUDGET:-default}" > "$D/bounds"' ':'
+  gmrow GU7 doc R34 red "the overloaded-TIMEOUT lookup is not line-anchored" "'/^RATCHET_LANE member=/ && \$2 == m" "'\$1 == \"RATCHET_LANE\" && \$2 == m"
+  gmrow GU8 doc R35 red "the retry line's budget drifts from the lane hint" 'PREPUSH_LANE_BUDGET=3600 in the same Bash call' 'PREPUSH_LANE_BUDGET=3601 in the same Bash call'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 6 extraction rows + 60 behaviour rows (31 R incl. R26-R30, G1, G5, G7, T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B5) + 72
-# mutation rows (55 G4-*, 13 Guard 1 GM*/GP*, 4 Guard 3 GU*) = 138. A mutant run (RLF_ONLY)
+# 6 extraction rows + 65 behaviour rows (36 R incl. R26-R35, G1, G5, G7, T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B5) + 76
+# mutation rows (55 G4-*, 13 Guard 1 GM*/GP*, 8 Guard 3 GU*) = 147. A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=138
+FLOOR=147
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1

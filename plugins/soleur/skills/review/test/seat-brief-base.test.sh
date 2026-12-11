@@ -83,7 +83,7 @@ PINS=(
   'prodwrite|Never put a prod-write verb|Never put a prod-write verb in Bash text; a test fixture whose body needs one is written with the Write tool.'
   'denysub|A deny saying|A deny saying `a subagent cannot run or approve a production write` means stop: return the exact command to the lead and never re-spell it.'
   'output|Never print a whole file|Never print a whole file: read ranges of at most 60 lines, tails only, and about 25 tool calls in all.'
-  'nobg|Never start background shell work|Never start background shell work, and never end a turn while your own background work runs.'
+  'nobg|Never start background shell work|Never start background shell work or a Monitor, and never end a turn while your own background work runs.'
   'fgsuite|Run each suite in one foreground Bash call|Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.'
   'onlynamed|Run only the suites your question names|Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.'
   'findings|Write the final reply only after|Write the final reply only after the findings file exists.'
