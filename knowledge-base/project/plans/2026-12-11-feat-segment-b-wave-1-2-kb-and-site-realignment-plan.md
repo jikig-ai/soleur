@@ -38,7 +38,7 @@ Waves 2b, 3 and 4 (partner mode in the app, legal and runtime gates, the Figma V
 **Cut List (Phase 0.6b).**
 - Rewriting the 85 historical marketing audit files and 34 distribution files. Cut: no reader treats them as current truth; they are dated records. P3 is bought by the canonical docs plus the content-pipeline inputs.
 - ADR edits for "BYOK". Cut: in ADRs, BYOK names the technical key and encryption model, not the commercial tier. The billing change belongs to Wave 3.
-- A new pause switch for the content crons. Cut: the generator selects topics from `seo-refresh-queue.md` and falls back to a hard-coded topic. Changing those two inputs buys P4 without a new mechanism (CTO ruling pending, see Phase 1).
+- A new pause switch for the content crons. Cut: the generator selects topics from `seo-refresh-queue.md` and falls back to a hard-coded topic. Changing those two inputs buys P4 without a new mechanism (confirmed by the CTO ruling below, item 3).
 - A Security page. Cut from Wave 2: the wireframe nav links to one, but no page exists. Point the nav item at the existing legal and security sections, or drop it, rather than authoring a new page (see Phase 2).
 - App price copy (`apps/web-platform/components/concurrency/upgrade-copy.ts`, billing section). Cut: in-app plans are live Stripe prices for existing accounts and move with the billing work in Wave 3. The new /pricing page keeps a line for existing customers instead.
 
@@ -101,3 +101,37 @@ Waves 2b, 3 and 4 (partner mode in the app, legal and runtime gates, the Figma V
 **Community overlap (Phase 1.5b).** Five community skills overlap; built-in agents already cover the same ground: `soleur:sales:deal-architect`, `soleur:marketing:copywriter`, `soleur:marketing:conversion-optimizer`, `soleur:marketing:brand-architect` and the `soleur:seo-aeo` skill. Nothing is installed. Side finding: the discovery agent reports that claudepluginhub.com now returns an `items` array instead of `plugins`. Tracked as a follow-up (see Deferrals).
 
 **CLAUDE.md conventions.** Never run `git add -A`. Read before editing. Docs validators must stay inside `plugins/soleur/docs/**` so CI path filters run them.
+
+## Technical Rulings (CTO agent, 2026-12-11)
+
+These four rulings are binding inputs to the rest of this plan.
+
+1. **Where the application form sends its data.**
+   - The static /pricing page posts a plain HTML form to a new web-platform route, `app.soleur.ai/api/apply`.
+   - The route reuses the waitlist route's protections: a honeypot, a rate limit keyed only on `cf-connecting-ip`, and generic error replies. It checks every answer against an allow-list and caps the length of every text field.
+   - It writes one row to a new `beta_applications` table. Row-level security denies every reader; only the server's service role can insert.
+   - It then redirects the browser to the matching soleur.ai page: received, or not a fit yet.
+   - Buttondown receives only an email address and a tag, and only when the applicant ticks an opt-in box.
+   - The route gets its own origin allow-list for `https://soleur.ai`. Do not add soleur.ai to `PRODUCTION_ORIGINS` in `lib/auth/validate-origin.ts`.
+   - The docs CSP `form-action` in `_includes/base.njk` must allow `https://app.soleur.ai`.
+   - The team reviews applications in Supabase Studio. The route may also send a notice that carries no personal data. No admin screen is built.
+   - Never stored: IP address, user agent or referrer, exact revenue (bands only), team size other than as a band, GitHub usernames, phone number, postal address, or which regulated category applies.
+   - The "something else" free text is untrusted input. Never render it as HTML, and fence it as data before any agent reads it.
+   - Retention is decided by the CLO. The privacy-policy section and the Article 30 record ship in the same PR that makes the form live.
+2. **Where "not a fit yet" is decided.**
+   - The browser shows the screen at once; the server re-checks every submission and makes the final call.
+   - If a not-a-fit applicant opts in, only their email and the tag `regulated-waitlist` go to Buttondown's double opt-in.
+   - Otherwise nothing is stored, nothing is sent, and no log line or Sentry event carries the email.
+3. **Content generator.**
+   - No pause switch.
+   - Move every old-positioning row out of `knowledge-base/marketing/seo-refresh-queue.md` into a deferred file that the generator does not read. A "deferred" label in place is not enough, because selection ignores labels.
+   - Add Segment B rows with no `generated_date`.
+   - Replace the STEP 1b fallback string in `cron-content-generator.ts`.
+   - **Deadline:** the queue move must be on main before **2026-12-15 10:00 UTC**, the generator's next run. If Wave 1 cannot merge by then, the queue move ships on its own in a small PR first.
+   - Backstop: a Wave 2 drift guard also scans newly added blog files.
+4. **Split into separate PRs.**
+   - **Wave 1** stays on PR #13979: the knowledge-base rewrite, the queue move and the fallback string.
+   - **Wave 2a** goes on a new branch after Wave 1: the `/api/apply` route, the migration, the privacy-policy text and the Article 30 record. It must be merged and confirmed live in production first.
+   - **Wave 2b** comes next: the site rewrite, the form wiring, the drift guards and the screenshot gate.
+   - The docs site and the app deploy separately, so a combined PR could put a form live that posts to a route that does not exist yet.
+   - Record the storage decision as an ADR when Wave 2a starts, via `soleur:architecture`.
