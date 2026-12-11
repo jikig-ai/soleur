@@ -1,0 +1,290 @@
+// #13891 (keyward B-3, CTO V7/V8/U4) — server delivery of the workspace storage state frame and the agent directive.
+//
+// Behaviour runs against REAL marker files in an mkdtemp WORKTREE_ROOT (the resolver is not mocked); the call-site
+// rows are source censuses over the two dispatch runners and ws-handler, in the style of the
+// BASH_UNAVAILABLE_PROMPT_DIRECTIVE placement test (a runner too heavy to boot here; a source scan sees the order).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import type { WSMessage } from "@/lib/types";
+import { writeGitDataMarker, clearGitDataMarker } from "@/server/git-data-markers";
+import { WORKSPACE_STORAGE_PROMPT_DIRECTIVES } from "@/server/git-data-availability";
+import {
+  sendWorkspaceStorageNotice,
+  replicateWithWorkspaceStorageNotice,
+  workspaceStoragePromptDirective,
+} from "@/server/workspace-storage-notice";
+
+const USER = "754ee124-706a-4f21-a4f4-e828257b0380";
+const OTHER_USER = "0d3c1f2e-1111-4a2b-8c3d-444455556666";
+const WS = "6f1e2d3c-aaaa-4bbb-8ccc-ddddeeeeffff";
+const CONV = "c0ffee00-0000-4000-8000-000000000001";
+
+let sandbox: string;
+
+beforeEach(() => {
+  sandbox = mkdtempSync(join(tmpdir(), "ws-storage-notice-"));
+  vi.stubEnv("WORKTREE_ROOT", join(sandbox, "wt"));
+  vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(sandbox, { recursive: true, force: true });
+});
+
+type Sent = Array<[string, WSMessage]>;
+function recorder(open = true): { send: (u: string, m: WSMessage) => boolean; sent: Sent } {
+  const sent: Sent = [];
+  return { sent, send: (u, m) => (sent.push([u, m]), open) };
+}
+
+describe("sendWorkspaceStorageNotice — state snapshot on session start / reattach", () => {
+  it("sends null when no marker exists (the explicit no-card state)", () => {
+    const r = recorder();
+    sendWorkspaceStorageNotice(r.send, { userId: USER, conversationId: CONV, workspaceId: WS });
+    expect(r.sent).toEqual([[USER, { type: "workspace_storage_notice", variant: null, conversationId: CONV }]]);
+  });
+
+  it("sends backup_failed for a backup-pending marker", () => {
+    writeGitDataMarker("backup-pending", WS, USER);
+    const r = recorder();
+    sendWorkspaceStorageNotice(r.send, { userId: USER, conversationId: CONV, workspaceId: WS });
+    expect(r.sent[0]?.[1]).toEqual({ type: "workspace_storage_notice", variant: "backup_failed", conversationId: CONV });
+  });
+
+  it("stale_workspace wins over backup_failed (strongest marker)", () => {
+    writeGitDataMarker("backup-pending", WS, USER);
+    writeGitDataMarker("overlay-pending", WS, USER);
+    const r = recorder();
+    sendWorkspaceStorageNotice(r.send, { userId: USER, conversationId: CONV, workspaceId: WS });
+    expect(r.sent[0]?.[1]).toMatchObject({ variant: "stale_workspace" });
+  });
+
+  it("is per user: a teammate's marker never shows on this user's card", () => {
+    writeGitDataMarker("overlay-pending", WS, OTHER_USER);
+    const r = recorder();
+    sendWorkspaceStorageNotice(r.send, { userId: USER, conversationId: CONV, workspaceId: WS });
+    expect(r.sent[0]?.[1]).toMatchObject({ variant: null });
+  });
+
+  it("flag off: sends nothing, even with a leftover marker", () => {
+    writeGitDataMarker("overlay-pending", WS, USER);
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    const r = recorder();
+    sendWorkspaceStorageNotice(r.send, { userId: USER, conversationId: CONV, workspaceId: WS });
+    expect(r.sent).toEqual([]);
+  });
+});
+
+describe("replicateWithWorkspaceStorageNotice — live session-end frame", () => {
+  const ids = { userId: USER, conversationId: CONV, workspaceId: WS };
+
+  it("a failed save that writes backup-pending sends backup_failed once and rethrows", async () => {
+    const r = recorder();
+    const boom = new Error("replication failed");
+    await expect(
+      replicateWithWorkspaceStorageNotice(r.send, ids, async () => {
+        writeGitDataMarker("backup-pending", WS, USER);
+        throw boom;
+      }),
+    ).rejects.toBe(boom);
+    expect(r.sent).toEqual([[USER, { type: "workspace_storage_notice", variant: "backup_failed", conversationId: CONV }]]);
+  });
+
+  it("a closed socket is not retried or queued (live-only frame)", async () => {
+    const r = recorder(false);
+    await replicateWithWorkspaceStorageNotice(r.send, ids, async () => {
+      writeGitDataMarker("backup-pending", WS, USER);
+      return "ok";
+    });
+    expect(r.sent).toHaveLength(1);
+  });
+
+  it("a save that clears the last marker sends null", async () => {
+    writeGitDataMarker("backup-pending", WS, USER);
+    const r = recorder();
+    const out = await replicateWithWorkspaceStorageNotice(r.send, ids, async () => {
+      clearGitDataMarker("backup-pending", WS, USER);
+      return { status: "ok" as const };
+    });
+    expect(out).toEqual({ status: "ok" });
+    expect(r.sent).toEqual([[USER, { type: "workspace_storage_notice", variant: null, conversationId: CONV }]]);
+  });
+
+  it("an unchanged state sends nothing (stale_workspace stays the strongest after a failed save)", async () => {
+    writeGitDataMarker("overlay-pending", WS, USER);
+    const r = recorder();
+    await expect(
+      replicateWithWorkspaceStorageNotice(r.send, ids, async () => {
+        writeGitDataMarker("backup-pending", WS, USER);
+        throw new Error("x");
+      }),
+    ).rejects.toThrow("x");
+    expect(r.sent).toEqual([]);
+  });
+
+  it("a rescue that keeps the overlay marker while clearing backup-pending moves the card to stale_workspace", async () => {
+    writeGitDataMarker("overlay-pending", WS, USER);
+    writeGitDataMarker("backup-pending", WS, USER);
+    const r = recorder();
+    await replicateWithWorkspaceStorageNotice(r.send, ids, async () => {
+      clearGitDataMarker("backup-pending", WS, USER);
+    });
+    expect(r.sent).toEqual([]); // stale_workspace before and after: the card already says so
+  });
+
+  it("flag off: runs the save and sends nothing", async () => {
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    const r = recorder();
+    const out = await replicateWithWorkspaceStorageNotice(r.send, ids, async () => {
+      writeGitDataMarker("backup-pending", WS, USER);
+      return 7;
+    });
+    expect(out).toBe(7);
+    expect(r.sent).toEqual([]);
+  });
+});
+
+// The directive's OWN section, matched by its heading. A whole-prompt `toContain("temporarily unavailable on our
+// side")` would pass with this directive emptied, because BASH_UNAVAILABLE_PROMPT_DIRECTIVE carries that phrase (SE6).
+function section(prompt: string, heading = "## Project history notice"): string | null {
+  const at = prompt.indexOf(`${heading}\n`);
+  if (at < 0) return null;
+  const rest = prompt.slice(at + heading.length + 1);
+  const next = rest.search(/\n## /);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () => {
+  function build(): string {
+    const d = workspaceStoragePromptDirective(USER, WS);
+    return `## Command execution unavailable\nSay it is temporarily unavailable on our side.${d ? `\n\n${d}` : ""}`;
+  }
+
+  it("is absent with no marker", () => {
+    expect(workspaceStoragePromptDirective(USER, WS)).toBeNull();
+    expect(section(build())).toBeNull();
+  });
+
+  it("stale_workspace: says files may be missing, never recreate without asking, and names the rescue branches", () => {
+    writeGitDataMarker("overlay-pending", WS, USER);
+    const s = section(build());
+    expect(s).not.toBeNull();
+    expect(s).toMatch(/may be missing/);
+    expect(s).toMatch(/do not recreate or restore them without asking/i);
+    expect(s).toContain("soleur-store-tip-");
+    expect(s).toMatch(/merge only after the user agrees/);
+    expect(s).toMatch(/Do not tell the user that their work is saved or backed up/);
+    expect(s).toMatch(/temporarily unavailable on our side/);
+  });
+
+  it("backup_failed: forbids claiming the work is saved, without the rescue sentence", () => {
+    writeGitDataMarker("backup-pending", WS, USER);
+    const s = section(build());
+    expect(s).toMatch(/Do not tell the user that their work is saved or backed up/);
+    expect(s).toMatch(/temporarily unavailable on our side/);
+    expect(s).not.toContain("soleur-store-tip-");
+  });
+
+  it("returns exactly the fixed constant (no dynamic text)", () => {
+    writeGitDataMarker("backup-pending", WS, USER);
+    expect(workspaceStoragePromptDirective(USER, WS)).toBe(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.backup_failed);
+  });
+
+  it("flag off: no directive even with a leftover marker", () => {
+    writeGitDataMarker("overlay-pending", WS, USER);
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    expect(workspaceStoragePromptDirective(USER, WS)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Census: who sends the frame, in which order, and which runners append the directive.
+// ---------------------------------------------------------------------------
+
+const SERVER = resolve(__dirname, "../server");
+const read = (rel: string): string => readFileSync(join(SERVER, rel), "utf8");
+
+function serverFiles(dir = SERVER): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...serverFiles(p));
+    else if (/\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(relative(SERVER, p));
+  }
+  return out;
+}
+
+/** Strips `//` line comments and block comments so a commented-out call never counts. */
+function code(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/([^:"'`])\/\/[^\n]*/g, "$1");
+}
+
+describe("census — delivery and directive call sites", () => {
+  // The dispatch runners that build an agent prompt and run the repo lifecycle. Every other importer of
+  // ensureWorkspaceRepoCloned is a repo-lifecycle helper with no chat socket or prompt of its own.
+  const DISPATCH_ALLOWLIST = ["agent-runner.ts", "cc-dispatcher.ts"];
+  // (Files that only NAME it in a comment are not importers: comments are stripped before matching.)
+  const EXCLUDED_ENSURE_IMPORTERS = [
+    "cc-reprovision.ts", // per-dispatch re-provision helper, called from cc-dispatcher (which sends the state)
+    "ensure-workspace-repo.ts", // the definer (writes the overlay marker)
+    "inngest/functions/workspace-reconcile-on-push.ts", // background reconcile: no chat socket, no prompt
+    "repo-readiness-self-heal.ts", // readiness heal, called from the dispatch runners
+  ];
+
+  it("every ensureWorkspaceRepoCloned importer is either a dispatch runner or explicitly excluded", () => {
+    const importers = serverFiles().filter((f) => /\bensureWorkspaceRepoCloned\b/.test(code(read(f))));
+    expect(importers.sort()).toEqual([...DISPATCH_ALLOWLIST, ...EXCLUDED_ENSURE_IMPORTERS].sort());
+  });
+
+  it("the helper is imported by exactly the two dispatch runners plus ws-handler (session start / reattach)", () => {
+    const users = serverFiles().filter(
+      (f) => f !== "workspace-storage-notice.ts" && /from "\.\/workspace-storage-notice"|from "@\/server\/workspace-storage-notice"/.test(read(f)),
+    );
+    expect(users.sort()).toEqual([...DISPATCH_ALLOWLIST, "ws-handler.ts"].sort());
+  });
+
+  it.each(DISPATCH_ALLOWLIST)("%s sends the state AFTER its ensureWorkspaceRepoCloned call (the fresh-graft marker)", (f) => {
+    const src = code(read(f));
+    const ensure = src.search(/await ensureWorkspaceRepoCloned\(/);
+    const send = src.search(/sendWorkspaceStorageNotice\(/);
+    expect(ensure).toBeGreaterThan(-1);
+    expect(send).toBeGreaterThan(ensure);
+  });
+
+  it.each(DISPATCH_ALLOWLIST)("%s wraps every replicateToGitData call in the session-end notice", (f) => {
+    const src = code(read(f));
+    const calls = src.match(/replicateToGitData\(/g) ?? [];
+    expect(calls.length).toBeGreaterThan(0);
+    const wrapped = src.match(/replicateWithWorkspaceStorageNotice\([\s\S]{0,400}?replicateToGitData\(/g) ?? [];
+    expect(wrapped.length).toBe(calls.length);
+  });
+
+  it.each(DISPATCH_ALLOWLIST)("%s appends the directive to the system prompt", (f) => {
+    expect(code(read(f))).toMatch(/[sS]ystemPrompt \+= `\\n\\n\$\{storageDirective\}`/);
+    expect(code(read(f))).toMatch(/const storageDirective = workspaceStoragePromptDirective\(/);
+  });
+
+  it("ws-handler sends the state after EVERY session_started / session_resumed and on the resume_stream reattach", () => {
+    const src = code(read("ws-handler.ts"));
+    const starts = [...src.matchAll(/type: "session_(?:started|resumed)",/g)].map((m) => m.index ?? 0);
+    expect(starts.length).toBeGreaterThanOrEqual(3);
+    for (const at of starts) {
+      const tail = src.slice(at);
+      const nextBreak = tail.search(/\n\s*break;|\n\s*case "/);
+      const block = nextBreak < 0 ? tail : tail.slice(0, nextBreak);
+      expect(block, `no storage notice after the frame at offset ${at}`).toMatch(/reattachWorkspaceStorageNotice\(/);
+    }
+    // resume_stream (transient reconnect) re-sends too: the reattach site precedes the replay loop.
+    const resume = src.slice(src.indexOf("async function handleResumeStream"));
+    expect(resume.indexOf("reattachWorkspaceStorageNotice(")).toBeGreaterThan(-1);
+    expect(resume.indexOf("reattachWorkspaceStorageNotice(")).toBeLessThan(resume.indexOf("streamReplayBuffer.replayFrom"));
+  });
+
+  it("the frame is never buffered for replay", () => {
+    expect(read("stream-replay-buffer.ts")).not.toContain("workspace_storage_notice");
+  });
+});

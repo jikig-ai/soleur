@@ -186,6 +186,11 @@ import {
 import { resolveRepoReadinessWithSelfHeal } from "./repo-readiness-self-heal";
 import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resolver";
 import { replicateToGitData } from "./git-data-replication";
+import {
+  replicateWithWorkspaceStorageNotice,
+  sendWorkspaceStorageNotice,
+  workspaceStoragePromptDirective,
+} from "./workspace-storage-notice";
 import { resolveHostId } from "./host-identity";
 import {
   acquireAndHoldWorktreeLease,
@@ -1945,13 +1950,20 @@ async function replicateAndReleaseCcWorktreeLease(
   }
   try {
     if (isGitDataStoreEnabled()) {
-      const outcome = await replicateToGitData({
-        workspacePath: record.workspacePath,
-        workspaceId: record.workspaceId,
-        worktreeId: resolveWorktreeId(userId),
-        leaseGeneration: record.handle.leaseGeneration,
-        userId,
-      });
+      // #13891 (CTO V7) — the save's effect on the user's card goes out live: `backup_failed` when it failed, `null`
+      // when it cleared the last marker (a closed socket simply drops it; the next session start re-sends the state).
+      const outcome = await replicateWithWorkspaceStorageNotice(
+        defaultSendToClient,
+        { userId, conversationId, workspaceId: record.workspaceId },
+        () =>
+          replicateToGitData({
+            workspacePath: record.workspacePath,
+            workspaceId: record.workspaceId,
+            worktreeId: resolveWorktreeId(userId),
+            leaseGeneration: record.handle.leaseGeneration,
+            userId,
+          }),
+      );
       // B13 (#6982 review): a SHED is not a completed push. Replication is
       // session-end-coupled, so a shed delta is never replicated later — "later" does not
       // exist on this path. `replicateToGitData` already reports the shed itself; recording
@@ -3049,6 +3061,16 @@ export const realSdkQueryFactory: QueryFactory = async (
         );
       }
     }
+    // #13891 (CTO V7) — the workspace storage state AFTER the clone/overlay above: a fresh graft whose overlay fetch
+    // could not reach the git-data store has just written the overlay marker. `session_started` has necessarily gone out
+    // before a turn dispatches, so the client keeps the frame. Support never runs the repo lifecycle and has no WS card.
+    if (mode.runRepoLifecycle && args.persona !== "support") {
+      sendWorkspaceStorageNotice(defaultSendToClient, {
+        userId: args.userId,
+        conversationId: args.conversationId,
+        workspaceId: activeWorkspaceId,
+      });
+    }
 
     // #5733 Phase 1b, moved after the heal by #12910 (CTO rulings T8, T8a) — the
     // agent-readiness self-stop for the strands the post-heal gate below cannot
@@ -3712,6 +3734,12 @@ export const realSdkQueryFactory: QueryFactory = async (
   effectiveSystemPrompt += `\n\n${GH_403_PROMPT_DIRECTIVE}`;
   // #10455 c — plain-language handling of a sandbox start failure (carves out the verbatim rule above).
   effectiveSystemPrompt += `\n\n${BASH_UNAVAILABLE_PROMPT_DIRECTIVE}`;
+  // #13891 (U4, V5) — while a git-data marker holds for this user's worktree, tell the agent not to claim the work is
+  // saved (and, for a stale workspace, not to recreate missing files and how to bring back rescued work). Fixed text.
+  const storageDirective = workspaceStoragePromptDirective(args.userId, activeWorkspaceId);
+  if (storageDirective && mode.runRepoLifecycle) {
+    effectiveSystemPrompt += `\n\n${storageDirective}`;
+  }
   // feat-reasoning-chat-boxes (#5370) — narrate/summarize are always registered,
   // so the directive is appended unconditionally (mirrors GH_403's "always-on").
   effectiveSystemPrompt += `\n\n${NARRATION_PROMPT_DIRECTIVE}`;

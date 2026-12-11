@@ -80,6 +80,7 @@ import {
   workspacePathForWorkspaceId,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
+import { sendWorkspaceStorageNotice } from "./workspace-storage-notice";
 import { resolveHostId } from "./host-identity";
 import { resolveSessionRoute } from "./session-router";
 import { proxyClientToOwner } from "./session-proxy";
@@ -1740,6 +1741,8 @@ async function handleResumeStream(
 
     // #4672 — approval cards are not in the replay ring; re-send the live ones from the table.
     reattachApprovals(userId, verifiedConvId, { tenant });
+    // #13891 — the workspace storage card is not in the replay ring either (live-only); re-send the current state.
+    reattachWorkspaceStorageNotice(userId, verifiedConvId, { tenant });
 
     const { frames, status } = streamReplayBuffer.replayFrom(verifiedConvId, ackSeq);
     if (status === "incomplete") {
@@ -1799,6 +1802,33 @@ function replayBufferedDebugEvents(
       sendToClient(userId, { ...frame, replayed: true });
     }
   }
+}
+
+/**
+ * #13891 (keyward B-3, CTO V7) — send the workspace storage state (the card, or `null`) on every session start and
+ * reattach, AFTER `session_started` / `session_resumed` went out (the client binds the conversation there and drops an
+ * earlier frame). Fire-and-forget: a workspace-resolution failure is reported and never delays or fails the attach.
+ * Reads nothing while the git-data store is disabled.
+ */
+function reattachWorkspaceStorageNotice(
+  userId: string,
+  conversationId: string,
+  workspace: { workspaceId: string } | { tenant: Parameters<typeof resolveCurrentWorkspaceId>[1] },
+): void {
+  if (!isGitDataStoreEnabled()) return;
+  if ("workspaceId" in workspace) {
+    sendWorkspaceStorageNotice(sendToClient, { userId, conversationId, workspaceId: workspace.workspaceId });
+    return;
+  }
+  void resolveCurrentWorkspaceId(userId, workspace.tenant)
+    .then((workspaceId) => sendWorkspaceStorageNotice(sendToClient, { userId, conversationId, workspaceId }))
+    .catch((err) => {
+      reportSilentFallback(err, {
+        feature: "git-data-availability",
+        op: "storage-notice-reattach-failed",
+        extra: { conversationId },
+      });
+    });
 }
 
 /**
@@ -2031,6 +2061,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             // ring is gone).
             replayBufferedDebugEvents(userId, row.id);
             reattachApprovals(userId, row.id, { tenant: tenantResume });
+            reattachWorkspaceStorageNotice(userId, row.id, { tenant: tenantResume });
 
             log.info({ userId, conversationId: row.id }, "start_session resumed by context_path");
             break;
@@ -2182,6 +2213,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           conversationId: session.pending.id,
           capabilities: WS_CAPABILITIES,
         });
+        // #13891 — a new conversation still shows the user's workspace storage state (e.g. an unsaved earlier session).
+        reattachWorkspaceStorageNotice(userId, session.pending.id, { workspaceId: slotWorkspaceId });
         resetIdleTimer(userId, session);
         log.debug("session_started sent to client");
       } catch (err) {
@@ -2404,6 +2437,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         // frames (marked `replayed`; no-op when the ring is gone).
         replayBufferedDebugEvents(userId, msg.conversationId);
         reattachApprovals(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
+        reattachWorkspaceStorageNotice(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
       } catch (err) {
         Sentry.captureException(err);
         log.error({ userId, err }, "resume_session error");
