@@ -66,6 +66,7 @@ import {
   remoteJson,
   resolveDeployAccount,
   rotateCore,
+  rotationMode,
   sanitizeRemote,
   run as runCommand,
   smokeCore,
@@ -194,7 +195,27 @@ const BASE = ORIGIN;
 const IP = "203.0.113.7";
 // A 401 signature refusal as the CLI prints it, and withRotationHint's hint (CTO RV11).
 const JSON401 = '{"error":"refused","status":401,"reason":"signature"}';
-const HINT = `a rotation is pending: run ${PROMOTE_CMD}`;
+// X9: lock --lock-key is agent-safe, but the step it names is operator-only.
+const HINT = `a rotation is pending; operator: run ${PROMOTE_CMD}`;
+// X1c: the longest string a regex on the unsafe class (\p{Cc}) was run over by replace,
+// replaceAll, split, match or matchAll while fn ran: any whole-body strip shows here.
+async function longestUnsafeRegexRun(fn) {
+  const syms = [Symbol.replace, Symbol.split, Symbol.match, Symbol.matchAll];
+  const orig = syms.map((s) => RegExp.prototype[s]);
+  let longest = 0;
+  syms.forEach((s, i) => {
+    RegExp.prototype[s] = function (str, ...rest) {
+      if (this.source.includes("\\p{Cc}")) longest = Math.max(longest, String(str).length);
+      return orig[i].call(this, str, ...rest);
+    };
+  });
+  try {
+    await fn();
+  } finally {
+    syms.forEach((s, i) => (RegExp.prototype[s] = orig[i]));
+  }
+  return longest;
+}
 
 // A real `bun keyward-admin` child process. The preload (test-only) gives the child this
 // test's ADMIN_KEYS (KW_TEST_ADMIN_KEYS) and sends its ORIGIN requests to a Bun.serve fake
@@ -356,6 +377,17 @@ describe("keyward-admin ack-recovery", () => {
     const after = (await w.status()).labels.find((l) => l.label === "prd").recovery;
     expect(after.acked).toBe(true);
     expect(after.age_r).toBeUndefined();
+  });
+
+  test("X6: a status whose labels is not an array is 'no recovery record' (exit 1), never a TypeError; nothing decrypted or sent", async () => {
+    const w = await enrolledWithR(R);
+    for (const labels of ["prd", { find: 1 }, 7]) {
+      const { err, calls } = await ackWith(w, { status: { labels } });
+      expect(err).toBeInstanceOf(AdminError);
+      expect(err.message).toBe("no recovery record for prd");
+      expect(calls).toEqual({ decrypt: 0, prompt: 0 });
+    }
+    expect(w.posted).toEqual([]);
   });
 
   test("a wrong paste sends nothing", async () => {
@@ -864,6 +896,9 @@ describe("keyward-admin sanitizeRemote (CTO H8)", () => {
     ["interlinear annotation U+FFF9-U+FFFB", "a\ufff9b\ufffbc", "abc"],
     ["soft hyphen U+00AD", "a\u00adb", "ab"],
     ["a tag character U+E0041 (astral) goes whole, no lone surrogate left", "a\udb40\udc41b\udb40\udc7fc", "abc"],
+    // X1a: a lone surrogate half (Cs) goes too, so two halves never join into one character.
+    ["lone surrogate halves (Cs)", "a\udb40b\udc41c", "abc"],
+    ["lone halves around a stripped U+200B", "ok\udb40\u200b\udc41", "ok"],
     // F47: printable non-ASCII survives unchanged.
     ["e-acute kept", "caf\u00e9", "caf\u00e9"],
     ["no-break space U+00A0 kept (just past C1)", "a\u00a0b", "a\u00a0b"],
@@ -882,10 +917,31 @@ describe("keyward-admin sanitizeRemote (CTO H8)", () => {
     expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(out)).toBe(false);
   });
 
-  test("the length is capped at 200 and a non-string is stringified", () => {
+  test("the length is capped at 200 and a non-string is written as its JSON", () => {
     expect(sanitizeRemote("x".repeat(500)).length).toBe(200);
-    expect(sanitizeRemote({ a: 1 })).toBe("[object Object]");
+    expect(sanitizeRemote({ a: 1 })).toBe('{"a":1}');
     expect(sanitizeRemote(undefined)).toBe("undefined");
+    expect(sanitizeRemote(10n)).toBe("<invalid>"); // JSON.stringify throws on a BigInt
+  });
+
+  test("X1a: lone surrogate halves around a stripped character never reach the terminal as one astral Cf character (readResponse)", async () => {
+    let e;
+    await readResponse("/v1/admin/lock", new Response(JSON.stringify({ error: "refused", reason: "ok\udb40​\udc41" }), { status: 423 })).catch((x) => (e = x));
+    expect(e).toBeInstanceOf(AdminRefusal);
+    expect(e.reason).toBe("ok");
+    expect(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(formatFatal(e))).toBe(false);
+  });
+
+  test("X1d: a refusal whose reason or error is not a string ({toString: 0}) stays a refusal (exit 3), shown as its JSON", async () => {
+    let e;
+    await readResponse("/v1/admin/lock", new Response('{"error":"refused","reason":{"toString":0}}', { status: 423 })).catch((x) => (e = x));
+    expect(e).toBeInstanceOf(AdminRefusal);
+    expect(exitCodeFor(e)).toBe(3);
+    expect(e.reason).toBe('{"toString":0}');
+    let other;
+    await readResponse("/x", new Response('{"error":{"toString":0}}', { status: 500 })).catch((x) => (other = x));
+    expect(other).toBeInstanceOf(AdminError);
+    expect(other.message).toBe('/x -> 500 {"toString":0}');
   });
 
   test("readResponse passes a refusal reason and an error body through it", async () => {
@@ -903,56 +959,45 @@ describe("keyward-admin sanitizeRemote (CTO H8)", () => {
   });
 
   // E9: keyward chooses these bodies, so their length is unbounded. The unsafe class is never
-  // run over a whole body (String.prototype.replace is watched for it), and the output is the
-  // same as stripping the whole body and then capping it.
-  const longestUnsafeReplace = async (fn) => {
-    const replace = String.prototype.replace;
-    let longest = 0;
-    String.prototype.replace = function (pat, rep) {
-      if (pat instanceof RegExp && pat.source.includes("\\p{Cc}")) longest = Math.max(longest, this.length);
-      return replace.call(this, pat, rep);
-    };
-    try {
-      await fn();
-    } finally {
-      String.prototype.replace = replace;
-    }
-    return longest;
-  };
+  // run over a whole body by replace, replaceAll, split, match or matchAll
+  // (longestUnsafeRegexRun), and the output is the same as stripping the whole body and then
+  // capping it.
   const BIG = "\u009bx‮".repeat(34000); // > 100k UTF-16 units
   const WANT = "x".repeat(200);
 
   test("E9: a 100k 502 body (readResponse) and a 100k non-JSON /health body (smoke) are cut without stripping the whole body", async () => {
     let other;
-    const a = await longestUnsafeReplace(() => readResponse("/x", new Response(BIG, { status: 502 })).catch((e) => (other = e)));
+    const a = await longestUnsafeRegexRun(() => readResponse("/x", new Response(BIG, { status: 502 })).catch((e) => (other = e)));
     expect(other.message).toBe(`/x -> 502 ${WANT}`);
     expect(a).toBeLessThanOrEqual(400);
     const d = { env: { PATH: "/bin" }, need: () => {}, run: () => ({ status: 0, stdout: "200" }), fetch: async () => new Response(BIG), sleep: async () => {}, statusJson: async () => ({}) };
     let health;
-    const b = await longestUnsafeReplace(() => smokeCore(d, { pq: false }).catch((e) => (health = e)));
+    const b = await longestUnsafeRegexRun(() => smokeCore(d, { pq: false }).catch((e) => (health = e)));
     expect(health.message).toBe(`/health returned non-JSON: ${WANT}`);
     expect(b).toBeLessThanOrEqual(400);
   });
 
-  test("E9: capCodePoints and sanitizeRemote call the String iterator's next() at most 201 times on a 1e6 input", () => {
+  // X1b: a body of unsafe characters only is searched once, never walked code point by code point.
+  test.each([
+    ["capCodePoints, 1e6 x", capCodePoints, "x".repeat(1e6), WANT],
+    ["sanitizeRemote, 1e6 x", sanitizeRemote, "x".repeat(1e6), WANT],
+    ["sanitizeRemote, 1e6 U+200B", sanitizeRemote, "​".repeat(1e6), ""],
+  ])("E9: %s calls the String iterator's next() at most 201 times", (_, f, big, want) => {
     const iter = String.prototype[Symbol.iterator];
-    const big = "x".repeat(1e6);
-    for (const f of [capCodePoints, sanitizeRemote]) {
-      let nexts = 0;
-      String.prototype[Symbol.iterator] = function () {
-        const it = iter.call(this);
-        return { next: () => (nexts++, it.next()), [Symbol.iterator]() { return this; } };
-      };
-      let out;
-      try {
-        out = f(big);
-      } finally {
-        String.prototype[Symbol.iterator] = iter;
-      }
-      expect(out).toBe(WANT);
-      expect(nexts).toBeGreaterThan(0);
-      expect(nexts).toBeLessThanOrEqual(201);
+    let nexts = 0;
+    String.prototype[Symbol.iterator] = function () {
+      const it = iter.call(this);
+      return { next: () => (nexts++, it.next()), [Symbol.iterator]() { return this; } };
+    };
+    let out;
+    try {
+      out = f(big);
+    } finally {
+      String.prototype[Symbol.iterator] = iter;
     }
+    expect(out).toBe(want);
+    if (want) expect(nexts).toBeGreaterThan(0); // the spy sees the walk
+    expect(nexts).toBeLessThanOrEqual(201);
   });
 });
 
@@ -1172,6 +1217,10 @@ describe("keyward-admin exit codes", () => {
     expect(h0).toBeGreaterThan(-1);
     expect(src.slice(h0, h1)).toContain("--promote"); // HELP is what was cut out
     expect((src.slice(0, h0) + src.slice(h1)).split("--promote").length - 1).toBe(1);
+    // X6: the README quotes the message as the CLI prints it, the whole command line.
+    const readme = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
+    expect(readme).toContain(`\`applied, but … run ${PROMOTE_CMD}\``);
+    expect(readme).not.toMatch(/`[^`\n]*run rotate-admin-keys --promote[^`\n]*`/);
   });
 });
 
@@ -1632,6 +1681,42 @@ describe("keyward-admin rotate-admin-keys (B5, CTO F3b, G2)", () => {
     if (matchingNew.length) expect(r.e.message).not.toMatch(DELETES_A_NEW);
   });
 
+  // X2: a rollback (README, Rollback) after a promote, one `mv -n` skipped, the rotation PR
+  // reverted and merged: the full .old is back as .new (matching the reverted keys), the
+  // lock key still holds the refused rotated key beside its .old.
+  test("X2: a rollback with one mv -n skipped and the revert merged: rotate, deploy and promote name the skipped move, never --promote or a password-manager restore", async () => {
+    const home = await rv8Home({ full: { cur: "N", new: "O" }, lock: { cur: "N", old: "O" } }, "O");
+    const lock = join(home, NAME.lock);
+    const skipped = `mv -n '${lock}.old' '${lock}.new'`;
+    const r = await rotate(home);
+    const d = await rotationMode(home).then(() => undefined, (x) => x);
+    const p = await promoteCore({ home, env: {}, execArgv: [], signedStatus: async () => { throw new Error("sent"); }, sleep: async () => {}, err: () => {} }).then(() => undefined, (x) => x);
+    for (const e of [r.e, d, p]) {
+      expect(e).toBeInstanceOf(AdminError);
+      expect(e.message).toContain(skipped);
+      expect(e.message).not.toContain(PROMOTE_CMD);
+      expect(e.message).not.toMatch(/restore them from the password manager/);
+    }
+    // The named move is the repair: deploy then runs the reverse rotation.
+    renameSync(`${lock}.old`, `${lock}.new`);
+    expect(await rotationMode(home)).toBe("rotation");
+  });
+
+  // X5: rotate refuses while any .old exists, so a lost key's repair names every .old.
+  test.each([
+    ["the other key idle", { full: { new: "N", old: "O" }, lock: { cur: "N" } }, ["full"]],
+    ["the other key's .old kept too", { full: { new: "N", old: "O" }, lock: { cur: "N", old: "O" } }, ["full", "lock"]],
+  ])("X5, E1e: an .old and a .new without the current file, %s: the lost-key repair names every .old in the home", async (_, layout, roles) => {
+    const home = await rv8Home(layout, "N");
+    const olds = roles.map((r) => join(home, `${NAME[r]}.old`));
+    const cur = join(home, NAME.full);
+    const c = await classifyKey(home, "full");
+    expect(c.state).toBe("invalid");
+    expect(c.reason).toBe(
+      `${olds[0]} exists but ${cur} does not: restore ${cur} from the password manager; if the key is lost, store ${olds.join(" and ")} ${olds.length > 1 ? "each " : ""}under its own password-manager entry, delete ${olds.length > 1 ? "them" : "it"}, then run rotate-admin-keys`,
+    );
+  });
+
   test("rotate, both .new pending but not matching the committed keys (PR not merged): re-prints, generates nothing", async () => {
     const home = await rv8Home({ full: { cur: "O", new: "N" }, lock: { cur: "O", new: "N" } }, "O");
     const r = await rotate(home);
@@ -1741,12 +1826,11 @@ describe("keyward-admin rotate-admin-keys --promote (B5, CTO F1, F3a, H1, H2)", 
     ]);
     await isPromoted(w);
     expect(w.err.join("")).toMatch(/^promoted: admin-full\.key and admin-lock\.key now hold the new keys/m);
-    // E3: the .old files hold the OLD keys: delete them only once cmp shows the password
-    // manager holds each old key (and the new keys are stored).
-    const line = w.err.join("");
-    for (const r of ["full", "lock"]) expect(line).toContain(`pass show keyward/${NAME[r]} | cmp - '${join(w.home, `${NAME[r]}.old`)}'`);
-    expect(line).toContain(`keyward/admin-*.key.retired-<date>`);
-    expect(line).not.toContain("*.key.old");
+    // E3, X7: the .old files hold the OLD keys: the line names them and cites README step 6,
+    // whose check (and its rollback variant) it does not duplicate.
+    expect(w.err.join("")).toBe(
+      "promoted: admin-full.key and admin-lock.key now hold the new keys; the old keys are in admin-full.key.old and admin-lock.key.old: delete them only after the check in README step 6 (Rotating the admin keys)\n",
+    );
     expect(w.sleeps).toEqual([]);
   });
 
@@ -1895,7 +1979,7 @@ describe("keyward-admin rotate-admin-keys --promote (B5, CTO F1, F3a, H1, H2)", 
       rmSync(join(w.home, "admin-lock.key.new"));
       linkSync(join(w.home, "admin-full.key"), join(w.home, "admin-full.key.old"));
       renameSync(join(w.home, "admin-full.key.new"), join(w.home, "admin-full.key"));
-    }, /^half a rotation: \S+admin-lock\.key\.new does not exist and \S+admin-lock\.key is not the committed key; restore \S+admin-lock\.key\.new from the password-manager entry holding the key committed in config\.js$/],
+    }, /^half a rotation: \S+admin-lock\.key\.new does not exist and \S+admin-lock\.key is not the committed key; restore \S+admin-lock\.key\.new from the password-manager entry holding the key committed in config\.js; if the key is lost, store \S+admin-full\.key\.old under its own password-manager entry, delete it, then run rotate-admin-keys$/],
   ])("%s refuses before anything is sent", async (_, edit, re) => {
     const w = await promoteWorld();
     edit(w);
@@ -1926,12 +2010,19 @@ describe("keyward-admin rotate-admin-keys --promote (B5, CTO F1, F3a, H1, H2)", 
       }
       renameSync(join(w.home, "admin-full.key.old"), join(w.home, "admin-full.key.new"));
     }, "admin-full.key.new"],
+    // X3: the lock .new is the rotated key, but this checkout's ADMIN_KEYS are still the old pair.
+    ["a stale checkout: the full key done, the lock .new the rotated key, ADMIN_KEYS still the old pair", (w) => {
+      linkSync(join(w.home, "admin-full.key"), join(w.home, "admin-full.key.old"));
+      renameSync(join(w.home, "admin-full.key.new"), join(w.home, "admin-full.key"));
+      Object.assign(ADMIN_KEYS, { full: w.old.full.pubB64, lock: w.old.lock.pubB64 });
+    }, "admin-lock.key.new"],
   ])("E5: %s: rollback first, then restore %s from its keyward/*.new entry and run --promote; never 'delete'", async (_, edit, restore) => {
     const w = await promoteWorld();
     edit(w);
     const { e } = await promote(w.deps());
     expect(e).toBeInstanceOf(AdminError);
-    expect(e.message).toMatch(/^cannot promote: half a key pair while a rotation is in flight \(.+\): rolling back\? keep \S+\.key\.new and write \S+\.key\.new too \(README, Rollback\); otherwise /);
+    // X3: a checkout older than the rotation PR is named before any restore.
+    expect(e.message).toMatch(/^cannot promote: half a key pair while a rotation is in flight \(.+\): rolling back\? keep \S+\.key\.new and write \S+\.key\.new too \(README, Rollback\); if this checkout predates the rotation PR, update it to origin\/main and re-run; otherwise /);
     expect(e.message).toContain(`restore ${join(w.home, restore)} from the password-manager entry keyward/${restore}`);
     expect(e.message).toContain(`then run ${PROMOTE_CMD}`);
     expect(e.message).not.toMatch(/(^|[^r] )delete /);
@@ -3044,6 +3135,7 @@ function deployWorld(opts = {}) {
   const curlEnvs = [];
   const audits = [];
   const gitArgs = [];
+  const gitEnvs = [];
   const shArgs = [];
   const signals = new EventEmitter();
   const exitCodes = [];
@@ -3065,7 +3157,7 @@ function deployWorld(opts = {}) {
         cmd = "terraform";
         args = args0.slice(3);
       }
-      if (cmd === "git") gitArgs.push(args);
+      if (cmd === "git") gitArgs.push(args), gitEnvs.push(o.env);
       const sub = cmd === "terraform" ? args[0] : cmd === "git" ? args[4] : "";
       const key = sub ? `${cmd} ${sub}` : cmd;
       events.push(`run:${key}`);
@@ -3141,7 +3233,7 @@ function deployWorld(opts = {}) {
       throw new Error(`exit ${code}`);
     },
   };
-  return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
+  return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, gitEnvs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
 }
 
 const KEY_EVENT = /^(doppler:KEYWARD_CF_ACCOUNT_ID|fetch:.*|run:bash|run:curl|store:.*|run:terraform (init|plan|show|apply)|tty|smoke:.*|promote:.*|exit:.*)$/;
@@ -3553,6 +3645,9 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
     expect(m).toContain(`(${"[2K"}${"r".repeat(197)})`);
     const own = new AdminError(`x${"y".repeat(300)}`);
     expect(appliedMessage("smoke", own, "normal")).toContain(`(${own.message})`);
+    // X10: a thrown non-Error with a message shows that message, never "[object Object]".
+    expect(appliedMessage("smoke", { message: "synthetic\x1b[2K boom" }, "rotation")).toContain("(synthetic[2K boom)");
+    expect(appliedMessage("smoke", "plain", "rotation")).toContain("(plain)");
   });
 
   test.each([
@@ -3698,9 +3793,33 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
     await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
       const e = await main(["status"]).then(() => undefined, (x) => x);
       expect(e?.message).toStartWith(`missing: ${join(home, "admin-full.key")} (${old} exists but neither `);
-      expect(e?.message).toContain(`if the key is lost, store ${old} under its own password-manager entry, delete it, then run rotate-admin-keys`);
+      // X5: the lock key's .old is kept too, and rotate refuses while either exists.
+      expect(e?.message).toContain(`if the key is lost, store ${old} and ${join(home, "admin-lock.key.old")} each under its own password-manager entry, delete them, then run rotate-admin-keys`);
       expect(e?.message).not.toContain(PROMOTE_CMD);
     });
+  });
+
+  test("X4: a missing admin-full.key with only a matching admin-full.key.new (admin-lock.key current, not committed) names the half-pair repair rotate, deploy and promote give", async () => {
+    const home = keyHome();
+    const o = await newKeyPair();
+    const n = { full: await newKeyPair(), lock: await newKeyPair() };
+    putKey(join(home, "admin-full.key.new"), n.full);
+    putKey(join(home, "admin-lock.key"), o);
+    Object.assign(ADMIN_KEYS, { full: n.full.pubB64, lock: n.lock.pubB64 });
+    const lone = `half a key pair: ${join(home, "admin-full.key.new")} matches the committed key but ${join(home, "admin-lock.key.new")} is missing: restore ${join(home, "admin-lock.key.new")} from the password-manager entry holding the key committed in config.js and re-run`;
+    await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
+      const e = await main(["status"]).then(() => undefined, (x) => x);
+      expect(e?.message).toBe(`missing: ${join(home, "admin-full.key")} (${lone})`);
+    });
+    expect((await rotationMode(home).then(() => undefined, (x) => x))?.message).toBe(`refusing to deploy: ${lone}. Nothing was sent`);
+  });
+
+  test("X13: a missing admin-full.key in a 0755 home is refused as the home itself, never as a repair", async () => {
+    const home = keyHome();
+    chmodSync(home, 0o755);
+    const e = await loadPrivateKey(join(home, "admin-full.key")).then(() => undefined, (x) => x);
+    expect(e).toBeInstanceOf(AdminError);
+    expect(e.message).toBe(`refusing ${home}: mode 755 is readable by group or others (chmod 700 ${home})`);
   });
 
   test("E1c: a classification refusal (a 0644 .new) is surfaced as the repair, never swallowed into 'restore ... rotate-admin-keys'", async () => {
@@ -3801,7 +3920,9 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
 
   // E10: smoke's summary line counts labels only when keyward sent an array; a labels
   // object whose "length" is terminal text never reaches stdout.
-  test("E10: main smoke with a status whose labels is {length: <C1 and bidi text>} prints labels 0 and no Cc/Cf/Zl/Zp", async () => {
+  // X14: smokeCore on the production deps (signed status through the fake Worker) with a
+  // no-op sleep, so the 5 s wait for the refusal event costs nothing.
+  test("E10: smoke with a status whose labels is {length: <C1 and bidi text>} prints labels 0 and no Cc/Cf/Zl/Zp", async () => {
     const h = await homeWith();
     ADMIN_KEYS.full = h.old.full.pubB64;
     ADMIN_KEYS.lock = h.old.lock.pubB64;
@@ -3809,16 +3930,20 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
       serve: SMOKE_SERVE,
       edit: (path, r) => (path === "/v1/admin/status" && r.status === 200 ? Response.json({ ...r.json, labels: { length: "\u009b31m‮" } }) : null),
     });
+    const slept = [];
     try {
-      const r = await viaMain(h.home, fw, ["smoke"], { bin: stubCurlBin() });
+      const r = await withProcessEnv({ ...CLEAN_ENV, KEYWARD_HOME: h.home, KEYWARD_URL: undefined, PATH: `${stubCurlBin()}:${process.env.PATH}` }, () =>
+        routeOrigin(fw.url, () => captureIo(() => smokeCore({ ...realDeps(), sleep: async (ms) => slept.push(ms) }))),
+      );
       expect(r.e).toBeUndefined();
+      expect(slept).toEqual([5000]);
       const out = r.stdout.join("\n");
       expect(JSON.parse(out)).toEqual({ health: "ok", unsigned_status: 401, labels: 0, locked: false });
       expect(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(out)).toBe(false);
     } finally {
       fw.srv.stop(true);
     }
-  }, 30000);
+  });
 });
 
 describe("keyward-admin CLI entry point (import.meta.main, A3)", () => {
@@ -3901,6 +4026,20 @@ describe("keyward-admin withRotationHint (CTO L2, RV11)", () => {
       expect(e.hint).toBeUndefined();
     }
     expect(await withRotationHint(Promise.resolve(7), home)).toBe(7);
+  });
+
+  // X11, CTO RV11: the home is classified (the key files read) only after a 401 signature.
+  test("X11: the classifier runs only after a 401 signature: never for another refusal, an error or a success", async () => {
+    const home = await homeLaid(PENDING, "N");
+    const seen = [];
+    const classify = async (h) => (seen.push(h), { full: await classifyKey(h, "full"), lock: await classifyKey(h, "lock") });
+    for (const err of [new AdminRefusal(423, "locked"), new AdminRefusal(401, "nonce"), new AdminError("unreachable: synthetic")])
+      expect(await withRotationHint(Promise.reject(err), home, classify).then(() => undefined, (x) => x)).toBe(err);
+    expect(await withRotationHint(Promise.resolve(7), home, classify)).toBe(7);
+    expect(seen).toEqual([]);
+    const e = await withRotationHint(Promise.reject(SIG()), home, classify).then(() => undefined, (x) => x);
+    expect(seen).toEqual([home]);
+    expect(e.hint).toBe(HINT);
   });
 
   test("a throw while classifying (a missing or a 0755 home) rethrows the original refusal unchanged", async () => {
@@ -4124,6 +4263,16 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(existsSync(join(w.infra, ".terraform"))).toBe(true);
   });
 
+  test("X9: every git call runs with no terminal prompt and ssh in batch mode, so preflight can never wait for input", async () => {
+    const w = deployWorld({ env: { GIT_TERMINAL_PROMPT: "1", GIT_SSH_COMMAND: "ssh -o BatchMode=no" } });
+    expect((await pre(w)).code).toBe(0);
+    expect(w.gitEnvs.length).toBeGreaterThan(0);
+    for (const env of w.gitEnvs) {
+      expect(env.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(env.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
+    }
+  });
+
   test("preflight tolerates exactly the init-cache line in the ignored listing; deploy does not need to", async () => {
     const listing = (extra) => ({ run: { "git status": (a) => ({ status: 0, stdout: a.includes("--ignored") ? ["!! apps/keyward/infra/.terraform/", ...extra].join("\n") : "" }) } });
     const ok = await pre(deployWorld(listing([])));
@@ -4252,23 +4401,15 @@ describe("keyward-admin smokeCore", () => {
   });
 
   // K10: keyward chooses the /health body, so its length is unbounded. The escape runs on at
-  // most 200 code points (String.prototype.replace is watched for the unsafe-class regex),
-  // and the message is the same text as capping remoteJson's whole output.
+  // most 200 code points (longestUnsafeRegexRun), and the message is the same text as
+  // capping remoteJson's whole output.
   test("K10: a huge non-ok /health body is capped before the escape and again after it; the message is unchanged", async () => {
     const health = { status: "degraded", pad: "\u200b\u009b".repeat(50000) };
     const w = smokeWorld({}, health);
-    const replace = String.prototype.replace;
-    let longest = 0;
-    String.prototype.replace = function (pat, rep) {
-      if (pat instanceof RegExp && pat.source.includes("\\p{Cc}")) longest = Math.max(longest, this.length);
-      return replace.call(this, pat, rep);
-    };
     let err;
-    try {
+    const longest = await longestUnsafeRegexRun(async () => {
       err = await smokeCore(w.d, { pq: false }).then(() => undefined, (e) => e);
-    } finally {
-      String.prototype.replace = replace;
-    }
+    });
     expect(err).toBeInstanceOf(AdminError);
     expect(err.message).toBe(`/health: ${[...remoteJson(health)].slice(0, 200).join("")}`);
     expect(longest).toBeGreaterThan(0);
@@ -4366,14 +4507,31 @@ describe("keyward-admin B-1b docs (HELP and README anchors)", () => {
     expect(safe).toContain("only after a 401 signature refusal does it also read admin-full.key");
     const op = section("## Operating");
     expect(op).not.toContain("or when `admin-lock.key` is missing");
-    expect(op).toContain("only after a 401 `signature` refusal does it also read both admin keys");
+    // X15: classifyKey reads each key's .new, or its current file when there is no .new.
+    expect(op).toContain("only after a 401 `signature` refusal does it also read each admin key's `.new` file, or the key itself when it has no `.new`");
+    // X8: missingRepair names the entry, rotate-admin-keys and KEYWARD_HOME: never "only its entry".
+    expect(op).toContain("a missing `admin-lock.key` gets the fixed repair (its password-manager entry, `rotate-admin-keys` if the key is lost, or `KEYWARD_HOME`) without reading any other key file");
+    expect(README).not.toContain("names only its password-manager entry");
     const rot = section("### Rotating the admin keys");
     expect(rot).toContain("when `admin-full.key` is missing, the commands that load it (all but `lock --lock-key`)");
-    expect(rot).toContain("A missing `admin-lock.key` names only its password-manager entry.");
+    expect(rot.replace(/\s+/g, " ")).toContain("on a 401 `signature` refusal they also read each admin key's `.new` file, or the key itself when it has no `.new`");
   });
 
   test("E7: README exit 3: the JSON is the first stderr line and a hint line may follow", () => {
     expect(section("## Operating")).toContain('3 keyward refused (the first stderr line is the JSON `{"error":"refused","status":N,"reason":"..."}`; a `keyward-admin: <hint>` line may follow)');
+  });
+
+  test("X9: HELP exit 3: the JSON is the first stderr line and a hint line may follow", () => {
+    expect(HELP.replace(/\s+/g, " ")).toContain('3 keyward refused: the first stderr line is {"error":"refused","status":N,"reason":"..."}; a "keyward-admin: <hint>" line may follow');
+  });
+
+  test("X7: after a rollback each .old holds the refused key: it is checked against the refused or .new entry; step 6 skips a .old already gone", () => {
+    const rot = section("### Rotating the admin keys").replace(/\s+/g, " ");
+    for (const r of ["full", "lock"])
+      expect(rot).toContain(`pass show keyward/admin-${r}.key.refused-<today> | cmp - "$KEYWARD_HOME"/admin-${r}.key.old # before step 6: keyward/admin-${r}.key.new`);
+    expect(rot).toContain("After a rollback each `.old` file holds the refused rotated key, not the old one, so step 6's check cannot pass on it");
+    expect(rot).not.toContain("then delete the `.old` files as in step 6");
+    expect(rot).toContain("Skip the lines of a `.old` that does not exist");
   });
 
   test("E2, E3: rollback case 1 removes the new pair only after `not deployed yet` or `do not match`; step 6 checks each .old against the password manager first", () => {
