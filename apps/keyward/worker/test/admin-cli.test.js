@@ -73,6 +73,10 @@ import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../src/config.js";
 import { b64, sha256Hex, verifySignature } from "../src/crypto.js";
 import { call, captureFetch, enroll, genKey, makeEnv } from "./helpers.js";
 
+// Taken once at module load (a beforeEach snapshot would adopt a leak as its baseline):
+// the last test of this file checks no suite left ADMIN_KEYS changed.
+const ADMIN_KEYS_AT_LOAD = Object.freeze({ ...ADMIN_KEYS });
+
 let dir;
 let saved;
 let cap;
@@ -2264,6 +2268,8 @@ const DELETE_PLAN = {
 // deployWorld commits their public halves to ADMIN_KEYS and writes the private halves
 // 0600 into its home, as an operator's machine after keygen would hold them.
 const WORLD_KEYS = { full: await newKeyPair(), lock: await newKeyPair() };
+// The pair a rotation moves to (rotation-mode deploy tests).
+const WORLD_NEW_KEYS = { full: await newKeyPair(), lock: await newKeyPair() };
 
 // One fake world: every dependency records an event; files live under the test's dir.
 function deployWorld(opts = {}) {
@@ -2276,9 +2282,16 @@ function deployWorld(opts = {}) {
   mkdirSync(join(infra, ".terraform"), { recursive: true });
   const home = join(base, "home");
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  if (opts.keys !== false) {
+  if (opts.adminKeys !== false) {
     writeFileSync(join(home, "admin-full.key"), `${WORLD_KEYS.full.privB64}\n`, { mode: 0o600 });
     writeFileSync(join(home, "admin-lock.key"), `${WORLD_KEYS.lock.privB64}\n`, { mode: 0o600 });
+  }
+  // rotation: the .new pair is in the home and its public keys are committed (PR merged).
+  if (opts.rotation) {
+    writeFileSync(join(home, "admin-full.key.new"), `${WORLD_NEW_KEYS.full.privB64}\n`, { mode: 0o600 });
+    writeFileSync(join(home, "admin-lock.key.new"), `${WORLD_NEW_KEYS.lock.privB64}\n`, { mode: 0o600 });
+    ADMIN_KEYS.full = WORLD_NEW_KEYS.full.pubB64;
+    ADMIN_KEYS.lock = WORLD_NEW_KEYS.lock.pubB64;
   }
   // $XDG_RUNTIME_DIR/keyward/{deploy,minter}-token: the only token paths deploy accepts.
   const xdg = join(base, "xdg");
@@ -2377,8 +2390,12 @@ function deployWorld(opts = {}) {
       return {};
     },
     smoke: async (o) => {
-      events.push(`smoke:pq=${o.pq}`);
+      events.push(`smoke:pq=${o.pq}${o.retrySignature ? ",retry" : ""}`);
       if (opts.smokeError) throw opts.smokeError;
+    },
+    promote: async (o) => {
+      events.push(`promote:retry=${o.retry}`);
+      if (opts.promoteError) throw opts.promoteError;
     },
     signals,
     exit: (code) => {
@@ -2390,7 +2407,7 @@ function deployWorld(opts = {}) {
   return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
 }
 
-const KEY_EVENT = /^(doppler:KEYWARD_CF_ACCOUNT_ID|fetch:.*|run:bash|run:curl|store:.*|run:terraform (init|plan|show|apply)|tty|smoke:.*|exit:.*)$/;
+const KEY_EVENT = /^(doppler:KEYWARD_CF_ACCOUNT_ID|fetch:.*|run:bash|run:curl|store:.*|run:terraform (init|plan|show|apply)|tty|smoke:.*|promote:.*|exit:.*)$/;
 const keyEvents = (events) => events.filter((e) => KEY_EVENT.test(e));
 const anyTerraform = (events) => events.some((e) => e.startsWith("run:terraform"));
 
@@ -2639,6 +2656,206 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
   });
 });
 
+describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
+  const ROTATION_ORDER_TAIL = ["tty", "store:head", "run:terraform apply", "store:head", "run:curl", "promote:retry=true", "smoke:pq=false,retry"];
+  const noTokenRead = (w) => existsSync(w.deployFile) && !w.events.some((e) => e.startsWith("doppler:") || e.startsWith("fetch:"));
+  async function deployMsg(w, f = {}) {
+    let err;
+    const { lines } = await captureStderr(() => deployCore(f, w.d).catch((e) => (err = e)));
+    return { err, lines };
+  }
+
+  test("normal mode is unchanged: no promote, smoke without retry", async () => {
+    const w = deployWorld();
+    const { err, lines } = await deployMsg(w);
+    expect(err).toBeUndefined();
+    expect(keyEvents(w.events).slice(-3)).toEqual(["store:head", "run:curl", "smoke:pq=false"]);
+    expect(lines.join("\n")).not.toMatch(/rotation mode/);
+  });
+
+  test("rotation mode: announced before the confirm; apply, re-pin, post-apply PQ, promote, smoke (with the signature retry)", async () => {
+    const w = deployWorld({ rotation: true });
+    const { err, lines } = await deployMsg(w);
+    expect(err).toBeUndefined();
+    expect(keyEvents(w.events).slice(-ROTATION_ORDER_TAIL.length)).toEqual(ROTATION_ORDER_TAIL);
+    const i = lines.findIndex((l) => l === "rotation mode: deploy will promote admin-full.key.new and admin-lock.key.new after the apply");
+    expect(i).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a lost-key rotation (no current admin keys at all) deploys in rotation mode: no pre-apply step loads admin-full.key", async () => {
+    const w = deployWorld({ adminKeys: false, rotation: true });
+    expect(existsSync(join(w.home, "admin-full.key"))).toBe(false);
+    const { err } = await deployMsg(w);
+    expect(err).toBeUndefined();
+    expect(w.events).toContain("promote:retry=true");
+  });
+
+  test("normal mode allows an absent admin-lock.key (it may live off this machine)", async () => {
+    const w = deployWorld();
+    rmSync(join(w.home, "admin-lock.key"));
+    expect((await deployMsg(w)).err).toBeUndefined();
+  });
+
+  test.each([
+    ["admin-full.key matches no committed key", (w) => writeFileSync(join(w.home, "admin-full.key"), `${WORLD_NEW_KEYS.full.privB64}\n`), /admin-full\.key does not match/, false],
+    ["no admin-full.key and no .new", (w) => rmSync(join(w.home, "admin-full.key")), /admin-full\.key/, false],
+    ["a present admin-lock.key that matches nothing", (w) => writeFileSync(join(w.home, "admin-lock.key"), `${WORLD_NEW_KEYS.lock.privB64}\n`), /admin-lock\.key does not match/, false],
+    ["half a .new pair", (w) => writeFileSync(join(w.home, "admin-full.key.new"), `${WORLD_NEW_KEYS.full.privB64}\n`, { mode: 0o600 }), /admin-full\.key\.new/, false],
+    ["a .new pair that matches nothing committed (PR not merged)", (w) => {
+      writeFileSync(join(w.home, "admin-full.key.new"), `${WORLD_NEW_KEYS.full.privB64}\n`, { mode: 0o600 });
+      writeFileSync(join(w.home, "admin-lock.key.new"), `${WORLD_NEW_KEYS.lock.privB64}\n`, { mode: 0o600 });
+    }, /do not match the committed ADMIN_KEYS/, false],
+  ])("normal checkout, %s: refused before any token read or terraform command", async (_, edit, re, promote) => {
+    const w = deployWorld();
+    edit(w);
+    const { err } = await deployMsg(w);
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toMatch(re);
+    expect(err.message.includes("rotate-admin-keys --promote")).toBe(promote);
+    expect(anyTerraform(w.events)).toBe(false);
+    expect(noTokenRead(w)).toBe(true);
+  });
+
+  test.each([
+    ["half-promoted (full renamed, lock still .new)", (w) => {
+      linkSync(join(w.home, "admin-full.key"), join(w.home, "admin-full.key.old"));
+      renameSync(join(w.home, "admin-full.key.new"), join(w.home, "admin-full.key"));
+    }, true],
+    ["a promote stopped after its link (resume)", (w) => linkSync(join(w.home, "admin-full.key"), join(w.home, "admin-full.key.old")), true],
+    ["an .old beside a .new that is not its current file", (w) => writeFileSync(join(w.home, "admin-lock.key.old"), `${WORLD_KEYS.full.privB64}\n`, { mode: 0o600 }), false],
+    ["only one .new matches", (w) => writeFileSync(join(w.home, "admin-lock.key.new"), `${WORLD_KEYS.full.privB64}\n`), false],
+  ])("rotation checkout, %s: refused before any token read or terraform command", async (_, edit, promote) => {
+    const w = deployWorld({ rotation: true });
+    edit(w);
+    const { err } = await deployMsg(w);
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toMatch(/^refusing to deploy: /);
+    expect(err.message.includes("run rotate-admin-keys --promote")).toBe(promote);
+    expect(anyTerraform(w.events)).toBe(false);
+    expect(noTokenRead(w)).toBe(true);
+  });
+
+  test("leftover .old files of a finished rotation do not block a normal deploy", async () => {
+    const w = deployWorld();
+    writeFileSync(join(w.home, "admin-full.key.old"), `${WORLD_NEW_KEYS.full.privB64}\n`, { mode: 0o600 });
+    writeFileSync(join(w.home, "admin-lock.key.old"), `${WORLD_NEW_KEYS.lock.privB64}\n`, { mode: 0o600 });
+    expect((await deployMsg(w)).err).toBeUndefined();
+    expect(w.events).not.toContain("promote:retry=true");
+  });
+
+  test.each([
+    ["promote", { promoteError: new AdminError("the Worker still refuses admin-full.key.new after 60 s (7 tries 10 s apart); re-run rotate-admin-keys --promote in a minute; nothing renamed") }],
+    ["smoke", { smokeError: new AdminRefusal(401, "signature") }],
+  ])("rotation mode: a failed %s after the apply says 'applied, but' and names rotate-admin-keys --promote", async (step, opts) => {
+    const w = deployWorld({ rotation: true, ...opts });
+    const { err } = await deployMsg(w);
+    expect(err.message).toMatch(new RegExp(`^applied, but ${step} failed \\(.+\\): the Worker is live; run rotate-admin-keys --promote, then keyward-admin smoke$`));
+    expect(err.message).not.toMatch(/deploy first/);
+    expect(exitCodeFor(err)).toBe(1);
+  });
+
+  test("rotation mode: the real post-apply PQ check failing (curl exit 35) says promote now, it needs no PQ check (H1); promote does not run", async () => {
+    const w = deployWorld({ rotation: true, run: { curl: (a, { state }) => (state.etag === NEW ? { status: 35, stdout: "000" } : { status: 0, stdout: "404" }) } });
+    const { err } = await deployMsg(w);
+    expect(err.message).toMatch(/^applied, but the post-apply PQ check failed \(no X25519MLKEM768 handshake \(curl_exit=35\) with .+\): the Worker is live and accepts only the new keys; run rotate-admin-keys --promote now \(it needs no PQ check\), then investigate the PQ path before keyward-admin smoke$/);
+    expect(w.events).not.toContain("promote:retry=true");
+  });
+
+  test("normal mode: the same PQ failure keeps today's text", async () => {
+    const w = deployWorld({ run: { curl: (a, { state }) => (state.etag === NEW ? { status: 35, stdout: "000" } : { status: 0, stdout: "404" }) } });
+    const { err } = await deployMsg(w);
+    expect(err.message).toMatch(/^applied, but no X25519MLKEM768 handshake \(curl_exit=35\) with \S+: the Worker is live; re-run keyward-admin smoke$/);
+  });
+
+  test("rotation mode: an applyWithRepin failure keeps its --accept-state-etag text and names --promote", async () => {
+    const w = deployWorld({ rotation: true, pin: PIN, etag: PIN, run: { "terraform apply": (a, { state }) => ((state.etag = OTHER), { status: 1, stdout: "" }) } });
+    const { err } = await deployMsg(w);
+    expect(err.message).toMatch(/^terraform apply failed \(exit 1\) and the state changed .*--accept-state-etag/);
+    expect(err.message).toMatch(/; this is a rotation deploy: once the apply has succeeded, run rotate-admin-keys --promote before smoke$/);
+    const n = deployWorld({ pin: PIN, etag: PIN, run: { "terraform apply": (a, { state }) => ((state.etag = OTHER), { status: 1, stdout: "" }) } });
+    expect((await deployMsg(n)).err.message).not.toMatch(/rotation deploy/);
+  });
+
+  test("rotation mode, no changes (a re-run after a crash between apply and promote): promote, then smoke with its own PQ check", async () => {
+    const w = deployWorld({ rotation: true, run: { "terraform plan": () => ({ status: 0, stdout: "" }) } });
+    const { err } = await deployMsg(w);
+    expect(err).toBeUndefined();
+    expect(keyEvents(w.events).slice(-4)).toEqual(["run:terraform init", "run:terraform plan", "promote:retry=true", "smoke:pq=true,retry"]);
+  });
+
+  test("H7 reverse rotation: .old renamed to .new with the reverted keys committed deploys in rotation mode and promotes (real promoteCore)", async () => {
+    // After a promote: current = the new pair, .old = the old pair. Roll back: .old -> .new.
+    const w = deployWorld({ adminKeys: false });
+    for (const r of ["full", "lock"]) {
+      writeFileSync(join(w.home, NAME[r]), `${WORLD_NEW_KEYS[r].privB64}\n`, { mode: 0o600 });
+      writeFileSync(join(w.home, `${NAME[r]}.new`), `${WORLD_KEYS[r].privB64}\n`, { mode: 0o600 });
+    }
+    // deployWorld already committed WORLD_KEYS: the revert PR is merged.
+    const signed = [];
+    w.d.promote = (o) => promoteCore({ home: w.home, env: {}, signedStatus: async (p) => (signed.push(p.split("/").pop()), {}), sleep: async () => {}, err: () => {} }, o);
+    const { err } = await deployMsg(w);
+    expect(err).toBeUndefined();
+    expect(signed).toEqual(["admin-full.key.new"]);
+    for (const r of ["full", "lock"]) {
+      expect(readFileSync(join(w.home, NAME[r]), "utf8").trim()).toBe(WORLD_KEYS[r].privB64);
+      expect(readFileSync(join(w.home, `${NAME[r]}.old`), "utf8").trim()).toBe(WORLD_NEW_KEYS[r].privB64);
+    }
+  });
+
+  test("rollback before any rotation deploy applied: rm the .new files and the reverted checkout deploys in normal mode", async () => {
+    const w = deployWorld({ rotation: true });
+    rmSync(join(w.home, "admin-full.key.new"));
+    rmSync(join(w.home, "admin-lock.key.new"));
+    ADMIN_KEYS.full = WORLD_KEYS.full.pubB64;
+    ADMIN_KEYS.lock = WORLD_KEYS.lock.pubB64;
+    const { err } = await deployMsg(w);
+    expect(err).toBeUndefined();
+    expect(w.events).not.toContain("promote:retry=true");
+  });
+
+  test("status and lock --lock-key never fall back to a .new key: with only .new files they fail 'missing:'", async () => {
+    const home = keyHome();
+    putKey(join(home, "admin-full.key.new"), await newKeyPair());
+    putKey(join(home, "admin-lock.key.new"), await newKeyPair());
+    await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
+      for (const argv of [["status"], ["lock", "--lock-key"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"]]) {
+        await expect(main(argv)).rejects.toThrow(/^missing: .*admin-(full|lock)\.key$/);
+      }
+    });
+  });
+});
+
+describe("keyward-admin smokeCore signature retry (rotation mode, CTO PR4)", () => {
+  const world = (fails) => {
+    const sleeps = [];
+    let n = 0;
+    const d = {
+      env: { PATH: "/bin" },
+      need: () => {},
+      run: () => ({ status: 0, stdout: "200" }),
+      fetch: async (url) => (String(url).endsWith("/health") ? Response.json({ status: "ok" }) : new Response('{"error":"refused"}', { status: 401 })),
+      sleep: async (ms) => sleeps.push(ms),
+      statusJson: async () => {
+        if (++n <= fails) throw new AdminRefusal(401, "signature");
+        return { telemetry_failures: { count: 0 }, labels: [] };
+      },
+    };
+    return { d, sleeps, calls: () => n };
+  };
+
+  test("retrySignature: one 401 signature on the first status is retried after 10 s", async () => {
+    const w = world(1);
+    await smokeCore(w.d, { pq: false, retrySignature: true });
+    expect(w.sleeps).toEqual([10000, 5000]);
+  });
+
+  test("without retrySignature the same 401 fails smoke at once", async () => {
+    const w = world(1);
+    await expect(smokeCore(w.d, { pq: false })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(w.calls()).toBe(1);
+  });
+});
+
 describe("keyward-admin deploy tokens (CTO D6)", () => {
   test("KEYWARD_DEPLOY_TOKEN_FILE is required: no default path, and the refusal names the runtime path", async () => {
     const w = deployWorld({ env: { KEYWARD_DEPLOY_TOKEN_FILE: undefined } });
@@ -2665,7 +2882,7 @@ describe("keyward-admin deploy tokens (CTO D6)", () => {
   });
 
   test("a token path other than $XDG_RUNTIME_DIR/keyward/deploy-token (an admin-full.key-like file) is refused before any read", async () => {
-    const w = deployWorld({ keys: false });
+    const w = deployWorld({ adminKeys: false });
     // Synthetic stand-in, mode 0644: a read would fail differently, so the message proves no read happened.
     const key = join(w.home, "admin-full.key");
     writeFileSync(key, "SYNTHETIC_NOT_A_REAL_KEY_".padEnd(48, "x"), { mode: 0o644 });
@@ -2676,7 +2893,7 @@ describe("keyward-admin deploy tokens (CTO D6)", () => {
   });
 
   test("--minter-token-file must be exactly $XDG_RUNTIME_DIR/keyward/minter-token; a symlink there to another file is refused too", async () => {
-    const w = deployWorld({ keys: false });
+    const w = deployWorld({ adminKeys: false });
     const key = join(w.home, "admin-full.key");
     writeFileSync(key, "SYNTHETIC_NOT_A_REAL_KEY_".padEnd(48, "x"), { mode: 0o600 });
     await expect(deployCore({ "minter-token-file": key }, w.d)).rejects.toThrow(/the minter-token must be \$XDG_RUNTIME_DIR\/keyward\/minter-token/);
@@ -2943,5 +3160,12 @@ describe("keyward-admin --help", () => {
     for (const s of ["--accept-state-etag", "preflight", "bun --no-env-file apps/keyward/bin/keyward-admin.ts deploy", '"$XDG_RUNTIME_DIR/keyward/deploy-token"', "Every command refuses a KEYWARD_URL other than ORIGIN"]) expect(HELP).toContain(s);
     expect(HELP).not.toMatch(/zone/i);
     expect(parseArgs(["deploy", "--accept-state-etag", PIN]).flags).toEqual({ "accept-state-etag": PIN });
+  });
+});
+
+describe("keyward-admin ADMIN_KEYS leak guard (runs last)", () => {
+  test("every suite restored ADMIN_KEYS: they equal the copy taken at module load", () => {
+    expect({ ...ADMIN_KEYS }).toEqual({ ...ADMIN_KEYS_AT_LOAD });
+    expect(ADMIN_KEYS_AT_LOAD.full).toBeString();
   });
 });

@@ -1034,6 +1034,17 @@ export async function pqPreflight(fetchFn: FetchFn, runFn: Runner, env: Env = pr
 // After the apply the Worker is live: the same PQ-only curl must reach /health with
 // 200 within 12 tries 5 s apart. It retries only while the route is not up yet and
 // stops at once on a refused handshake. A failure here is not a deploy failure.
+// A pqPostApply failure: the message is the normal-mode text; detail is the bare cause,
+// which a rotation-mode deploy words differently (CTO H1).
+export class PostApplyError extends AdminError {
+  constructor(
+    message: string,
+    readonly detail: string,
+  ) {
+    super(message);
+  }
+}
+
 export async function pqPostApply(runFn: Runner, sleep: (ms: number) => Promise<unknown> = Bun.sleep, env: Env = process.env): Promise<void> {
   let last = "";
   let allTimeouts = true;
@@ -1042,16 +1053,19 @@ export async function pqPostApply(runFn: Runner, sleep: (ms: number) => Promise<
     const c = runFn("curl", pqCurlArgs(), { capture: true, env: toolEnv(env) });
     const code = c.stdout.trim();
     if (c.status === 0 && code === "200") return;
-    if (HANDSHAKE_REFUSED.has(c.status))
-      throw new AdminError(`applied, but no ${PQ_KEX} handshake (curl_exit=${c.status}) with ${ORIGIN}: the Worker is live; re-run keyward-admin smoke`);
+    if (HANDSHAKE_REFUSED.has(c.status)) {
+      const detail = `no ${PQ_KEX} handshake (curl_exit=${c.status}) with ${ORIGIN}`;
+      throw new PostApplyError(`applied, but ${detail}: the Worker is live; re-run keyward-admin smoke`, detail);
+    }
     if (c.status !== 28) allTimeouts = false;
     last = c.status === 0 ? `/health answered ${code}` : `curl_exit=${c.status}`;
     const notUp = c.status === 0 ? code === "404" || /^52\d$/.test(code) : ROUTE_NOT_UP.has(c.status);
-    if (!notUp) throw new AdminError(`applied, smoke failed (${last}): the Worker is live; re-run keyward-admin smoke`);
+    if (!notUp) throw new PostApplyError(`applied, smoke failed (${last}): the Worker is live; re-run keyward-admin smoke`, last);
   }
   // A path that silently drops the larger hybrid ClientHello shows up as a timeout, not as exit 35.
   const why = allTimeouts ? `every try timed out (curl_exit=28): the ${PQ_KEX} handshake may be blocked on this network path` : `last ${last}`;
-  throw new AdminError(`applied, smoke failed (${ORIGIN} not up after 12 tries 5 s apart; ${why}): re-run keyward-admin smoke`);
+  const detail = `${ORIGIN} not up after 12 tries 5 s apart; ${why}`;
+  throw new PostApplyError(`applied, smoke failed (${detail}): re-run keyward-admin smoke`, detail);
 }
 
 // Guard 6: deploy refuses state it did not write. The pin is the ETag of the state
@@ -1483,7 +1497,8 @@ export type DeployDeps = {
   ttyLine: (prompt: string) => Promise<string>;
   sleep: (ms: number) => Promise<unknown>;
   statusJson: () => Promise<any>;
-  smoke: (opts: { pq: boolean }) => Promise<void>;
+  smoke: (opts: { pq: boolean; retrySignature?: boolean }) => Promise<void>;
+  promote: (opts: { retry: boolean }) => Promise<unknown>;
   signals: SignalSource;
   exit: (code: number) => void;
 };
@@ -1544,6 +1559,58 @@ function assertTokenShape(v: string, path: string) {
 // without persisting the state.
 export const APPLY_NOHUP = ["-c", 'trap "" HUP; exec terraform "$@"', "sh"];
 
+// --- deploy's key mode (CTO F2, G1) --------------------------------------------------------
+export type KeyMode = "normal" | "rotation";
+
+/**
+ * Pick deploy's key mode before the apply. normal: admin-full.key (and admin-lock.key when
+ * present) match the committed keys and no .new exists. rotation: both keys are pending
+ * (no .old; the current file may be absent) and both .new keys match. Anything else
+ * refuses here, so a promote run after the apply cannot refuse on local files.
+ */
+export async function rotationMode(home: string): Promise<KeyMode> {
+  const refuse = (why: string, promote = false) =>
+    new AdminError(`refusing to deploy: ${why}${promote ? "; run rotate-admin-keys --promote (a rotation deploy already applied)" : ""}. Nothing was sent`);
+  const k = { full: await classifyKey(home, "full"), lock: await classifyKey(home, "lock") };
+  for (const r of ROLES) if (k[r].state === "invalid") throw refuse(k[r].reason as string);
+  const news = ROLES.filter((r) => toPromote(k[r]));
+  if (news.length === 0) {
+    if (!k.full.verifies) throw refuse(k.full.hasCur ? `${k.full.cur} does not match the committed ADMIN_KEYS.full (update this checkout to origin/main, or restore the key from the password manager)` : `missing: ${k.full.cur}`);
+    if (k.lock.hasCur && !k.lock.verifies) throw refuse(`${k.lock.cur} does not match the committed ADMIN_KEYS.lock (restore it from the password manager)`);
+    return "normal";
+  }
+  if (ROLES.some((r) => k[r].state === "resume" || k[r].state === "done"))
+    throw refuse(`a promote stopped half-way (${ROLES.map((r) => `${ADMIN_KEY_FILES[r]}: ${k[r].state}`).join(", ")})`, true);
+  if (news.length === 1) throw refuse(`half a key pair: ${k[news[0]].neu} exists without its partner`);
+  const stale = ROLES.filter((r) => !k[r].verifies).map((r) => k[r].neu);
+  if (stale.length)
+    throw refuse(`${stale.join(" and ")} do not match the committed ADMIN_KEYS: merge the rotation PR and update this checkout to origin/main first, or, if no rotation deploy applied, roll back (README, Rotating the admin keys)`);
+  return "rotation";
+}
+
+export type AppliedStep = "pq" | "promote" | "smoke";
+// A failure after the apply: the Worker is live. Formatted once, per key mode.
+export class AppliedError extends AdminError {
+  constructor(
+    readonly step: AppliedStep,
+    readonly cause: unknown,
+    mode: KeyMode,
+  ) {
+    super(AppliedError.format(step, cause, mode));
+  }
+  static format(step: AppliedStep, e: any, mode: KeyMode): string {
+    const what = e instanceof AdminRefusal ? `keyward refused ${e.json()}` : sanitizeRemote(e?.message ?? String(e));
+    if (mode === "normal") {
+      if (e instanceof AdminError && e.message.startsWith("applied, ")) return e.message;
+      return `applied, but the post-apply check failed (${what}): the Worker is live; re-run keyward-admin smoke, not deploy`;
+    }
+    if (step === "pq")
+      return `applied, but the post-apply PQ check failed (${e instanceof PostApplyError ? e.detail : what}): the Worker is live and accepts only the new keys; run rotate-admin-keys --promote now (it needs no PQ check), then investigate the PQ path before keyward-admin smoke`;
+    return `applied, but ${step} failed (${what}): the Worker is live; run rotate-admin-keys --promote, then keyward-admin smoke`;
+  }
+}
+const ROTATION_APPLY_NOTE = "; this is a rotation deploy: once the apply has succeeded, run rotate-admin-keys --promote before smoke";
+
 // The deploy sequence: environment checks, local and git checks, the token read, the
 // account tripwire, token verify, custody audit, PQ check, state guard, then
 // init/plan/confirm/state re-check/apply/re-pin, then the post-apply PQ check and smoke.
@@ -1562,6 +1629,9 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
   const minterFile = minterGiven === undefined ? null : tokenPath(d.env, minterGiven, "minter-token");
   const acceptEtag = flagStr(f, "accept-state-etag");
   localChecks(d);
+  // Before any token is read: the key mode decides what runs after the apply.
+  const mode = await rotationMode(d.home);
+  if (mode === "rotation") console.error("rotation mode: deploy will promote admin-full.key.new and admin-lock.key.new after the apply");
 
   let planDir: string | null = null;
   let auditHome: string | null = null;
@@ -1673,21 +1743,35 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
       if ((await d.ttyLine('Type "deploy keyward" to apply this plan: ')) !== "deploy keyward") throw new AdminError("not confirmed; nothing applied");
       await recheckState(store, guard.pin);
       const apply = () => d.run("sh", [...APPLY_NOHUP, "apply", "-input=false", plan], { env, cwd: d.infra }).status;
-      await defer(() => applyWithRepin(apply, store, pinPath, guard.pin, d.infra, { sleep: d.sleep }), "terraform apply succeeded and its state was re-pinned before exiting");
+      const applyStep = async () => {
+        try {
+          return await applyWithRepin(apply, store, pinPath, guard.pin, d.infra, { sleep: d.sleep });
+        } catch (e: any) {
+          if (mode === "rotation" && e instanceof AdminError) throw new AdminError(`${e.message}${ROTATION_APPLY_NOTE}`);
+          throw e;
+        }
+      };
+      await defer(applyStep, "terraform apply succeeded and its state was re-pinned before exiting");
       applied = true;
     },
     { signals: d.signals, exit: d.exit },
   );
-  if (!applied) return d.smoke({ pq: true });
-  // The Worker is live from here: anything that fails says "applied, " first.
-  try {
-    await pqPostApply(d.run, d.sleep, d.env);
-    await d.smoke({ pq: false }); // pqPostApply was the post-apply PQ check
-  } catch (e: any) {
-    if (e instanceof AdminError && e.message.startsWith("applied, ")) throw e;
-    const what = e instanceof AdminRefusal ? `keyward refused ${e.json()}` : (e?.message ?? String(e));
-    throw new AdminError(`applied, but the post-apply check failed (${what}): the Worker is live; re-run keyward-admin smoke, not deploy`);
-  }
+  const rotation = mode === "rotation";
+  if (!applied && !rotation) return d.smoke({ pq: true });
+  // The Worker is live from here (in rotation mode with no changes, a previous run applied):
+  // anything that fails says "applied, " first. Rotation mode promotes before smoke, and
+  // smoke retries a signature 401 (an edge may still answer with the old version).
+  const step = async (s: AppliedStep, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      throw new AppliedError(s, e, mode);
+    }
+  };
+  if (applied) await step("pq", () => pqPostApply(d.run, d.sleep, d.env));
+  if (rotation) await step("promote", () => d.promote({ retry: true }));
+  // After the apply, pqPostApply was the PQ check; a no-change re-run measures it in smoke.
+  await step("smoke", () => d.smoke({ pq: !applied, ...(rotation ? { retrySignature: true } : {}) }));
 }
 
 type Verdict = "pass" | "refused" | "unmeasured" | "skipped";
@@ -1754,7 +1838,11 @@ export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra"
 }
 
 // smoke: the PQ check (unless deploy just ran it), /health, one unsigned probe, signed status.
-export async function smokeCore(d: Pick<DeployDeps, "env" | "need" | "run" | "fetch" | "sleep" | "statusJson">, { pq = true }: { pq?: boolean } = {}): Promise<void> {
+export async function smokeCore(
+  d: Pick<DeployDeps, "env" | "need" | "run" | "fetch" | "sleep" | "statusJson">,
+  { pq = true, retrySignature: retrySig = false }: { pq?: boolean; retrySignature?: boolean } = {},
+): Promise<void> {
+  const statusJson = () => retrySignature(d.statusJson, d.sleep, retrySig);
   refuseInterceptionEnv(d.env);
   assertOriginPinned(d.env);
   d.need("curl");
@@ -1762,13 +1850,13 @@ export async function smokeCore(d: Pick<DeployDeps, "env" | "need" | "run" | "fe
   console.error("== smoke: the unsigned status probe below is refused by design and emits ONE keyward refusal event (reason=signature), so ONE refusal page arrives. That page is this smoke test.");
   const h: any = await (await d.fetch(`${ORIGIN}/health`, { signal: AbortSignal.timeout(20000) })).json();
   if (h?.status !== "ok") throw new AdminError(`/health: ${JSON.stringify(h)}`);
-  const before = await d.statusJson();
+  const before = await statusJson();
   const c0 = before?.telemetry_failures?.count;
   if (!Number.isInteger(c0)) throw new AdminError("status has no telemetry_failures.count");
   const unsigned = await d.fetch(`${ORIGIN}/v1/admin/status`, { method: "POST", body: JSON.stringify({ nonce: "smoke-unsigned-000", not_after: 0 }), signal: AbortSignal.timeout(20000) });
   if (unsigned.status !== 401) throw new AdminError(`unsigned status returned ${unsigned.status}, expected 401`);
   await d.sleep(5000);
-  const st = await d.statusJson();
+  const st = await statusJson();
   const c1 = st?.telemetry_failures?.count;
   if (!Number.isInteger(c1)) throw new AdminError("status has no telemetry_failures.count");
   if (c1 > c0) throw new AdminError(`telemetry_failures.count rose ${c0} -> ${c1}: keyward could not deliver the refusal event to Sentry`);
@@ -1802,6 +1890,7 @@ export function realDeps(): DeployDeps {
     sleep: (ms) => Bun.sleep(ms),
     statusJson,
     smoke: (o) => smokeCore(d, o),
+    promote: (o) => promoteCore({ ...realPromoteDeps(), home: d.home, env: d.env, sleep: d.sleep }, o),
     signals: process,
     exit: (code) => process.exit(code),
   };
