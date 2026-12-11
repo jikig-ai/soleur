@@ -185,9 +185,24 @@ export function classifyGitDataUnavailable(err: unknown, via: "git" | "ssh"): Gi
   }
 }
 
-function emitOnMessagePath(op: (typeof GIT_DATA_PAGING_OPS)[number], message: string, tags: Record<string, string>, extra: Record<string, string | number>): void {
+/**
+ * One paging event on the MESSAGE path. The message is static per op, so one outage is one Sentry issue per op (the
+ * runbook's `--tag-values` and all-clear reads see every user on it); `reason` and `phase` travel as tags. The tags are
+ * mirrored into `extra` because `reportSilentFallback`'s pino line carries `extra`, never `tags` (the pin-fault
+ * precedent), so Better Stack sees them too. Never throws.
+ */
+function emitOnMessagePath(
+  op: (typeof GIT_DATA_PAGING_OPS)[number],
+  message: string,
+  userId: string,
+  fields: Record<string, string>,
+  extraOnly: Record<string, number> = {},
+): void {
   let reported = false;
+  let extra: Record<string, string | number> = { ...fields, ...extraOnly };
   try {
+    const tags = { ...fields, user_id_hash: hashUserIdForSentryTag(userId) };
+    extra = { ...tags, ...extraOnly };
     Sentry.withIsolationScope((scope) => {
       scope.clearBreadcrumbs();
       reported = true;
@@ -198,7 +213,7 @@ function emitOnMessagePath(op: (typeof GIT_DATA_PAGING_OPS)[number], message: st
     // Never captured in the ambient scope, whose breadcrumbs belong to other sessions.
     if (reported) return;
     try {
-      logger.error({ feature: GIT_DATA_UNAVAILABLE_FEATURE, op, ...tags, ...extra }, message);
+      logger.error({ feature: GIT_DATA_UNAVAILABLE_FEATURE, op, ...extra }, message);
     } catch {
       // review: swallowed — nothing left to report through.
     }
@@ -214,30 +229,23 @@ export function reportGitDataUnavailable(args: {
   phase: GitDataAvailabilityPhase;
   userId: string;
 }): void {
-  try {
-    emitOnMessagePath(
-      "git-data-unavailable",
-      `git-data store unavailable (${args.reason}) at ${args.phase}: the user's project history is not current`,
-      { reason: args.reason, phase: args.phase, user_id_hash: hashUserIdForSentryTag(args.userId) },
-      {},
-    );
-  } catch {
-    // review: swallowed — paging must never fail the session.
-  }
+  emitOnMessagePath(
+    "git-data-unavailable",
+    "git-data store unavailable: the user's project history is not current",
+    args.userId,
+    { reason: args.reason, phase: args.phase },
+  );
 }
 
 /** Page: the pre-push check kept `count` store tips on rescue branches (U6). The count only, never a sha. */
 export function reportGitDataStoreTipRescued(args: { phase: GitDataAvailabilityPhase; userId: string; count: number }): void {
-  try {
-    emitOnMessagePath(
-      "git-data-store-tip-rescued",
-      "git-data pre-push check kept newer store history on rescue branches",
-      { phase: args.phase, user_id_hash: hashUserIdForSentryTag(args.userId) },
-      { count: args.count },
-    );
-  } catch {
-    // review: swallowed — paging must never fail the session.
-  }
+  emitOnMessagePath(
+    "git-data-store-tip-rescued",
+    "git-data pre-push check kept newer store history on rescue branches",
+    args.userId,
+    { phase: args.phase },
+    { count: args.count },
+  );
 }
 
 /** The card for this user's worktree: the strongest marker present (V7), else null. Never throws. */

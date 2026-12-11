@@ -226,6 +226,23 @@ describe("reportGitDataUnavailable / reportGitDataStoreTipRescued (V4, U6; Guard
     expect(ctx.extra).toMatchObject({ count: 2 });
   });
 
+  it("the message is static per op: one Sentry issue per op for a whole outage (reason and phase are tags only)", () => {
+    reportGitDataUnavailable({ reason: "store_offline", phase: "session_start", userId: USER });
+    reportGitDataUnavailable({ reason: "other", phase: "session_end", userId: USER });
+    const [m1, m2] = sentry.captureMessage.mock.calls.map((c) => c[0] as string);
+    expect(m1).toBe(m2);
+    for (const word of ["store_offline", "other", "session_start", "session_end"]) expect(m1).not.toContain(word);
+  });
+
+  it("the tags are mirrored into extra, so the pino line (Better Stack) carries them too", () => {
+    reportGitDataUnavailable({ reason: "store_frozen", phase: "session_end", userId: USER });
+    reportGitDataStoreTipRescued({ phase: "session_end", userId: USER, count: 3 });
+    const extras = sentry.captureMessage.mock.calls.map((c) => (c[1] as { extra: Record<string, unknown> }).extra);
+    expect(extras[0]).toMatchObject({ reason: "store_frozen", phase: "session_end", user_id_hash: hashUserIdForSentryTag(USER) });
+    expect(extras[1]).toMatchObject({ phase: "session_end", user_id_hash: hashUserIdForSentryTag(USER), count: 3 });
+    expect(JSON.stringify(extras)).not.toContain(USER);
+  });
+
   it("the two ops are exactly the paging ops (the rule's `op in` list)", () => {
     expect([...GIT_DATA_PAGING_OPS]).toEqual(["git-data-unavailable", "git-data-store-tip-rescued"]);
   });
