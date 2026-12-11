@@ -180,6 +180,7 @@ plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh
 plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	6338	measured
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	5286	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	219	measured
+plugins/soleur/skills/review/test/fix-round-cap.test.sh	1658	floor
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	870	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	32284	measured
 plugins/soleur/skills/review/test/seat-brief-base.test.sh	1658	floor
