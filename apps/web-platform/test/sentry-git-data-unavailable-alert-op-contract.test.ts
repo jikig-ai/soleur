@@ -152,13 +152,18 @@ describe("paging-op census — one writer in the app (#13891, Guard 2)", () => {
     });
   }
 
-  it("the page functions are called at the replication catch, the shed, the rescue, and the overlay failure", () => {
+  it("the page functions are called at the replication catch, the shed, the rescue, the overlay failure, and the rescue-heads cap", () => {
     const calls = (fn: string) =>
       [...code].flatMap(([f, src]) => [...src.matchAll(new RegExp(`\\b${fn}\\(`, "g"))].map(() => f)).filter(
         (f) => f !== "server/git-data-availability.ts",
       );
     expect(calls("reportGitDataUnavailable").sort()).toEqual(
-      ["server/ensure-workspace-repo.ts", "server/git-data-replication.ts", "server/git-data-replication.ts"].sort(),
+      [
+        "server/ensure-workspace-repo.ts",
+        "server/git-data-client.ts", // review D3(b): more than 256 rescue heads at a fresh clone
+        "server/git-data-replication.ts",
+        "server/git-data-replication.ts",
+      ].sort(),
     );
     expect(calls("reportGitDataStoreTipRescued")).toEqual(["server/git-data-replication.ts"]);
   });

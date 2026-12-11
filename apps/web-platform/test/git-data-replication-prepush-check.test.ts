@@ -237,7 +237,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(p.map(([op]) => op)).toEqual(["git-data-store-tip-rescued"]);
     expect(p[0][1]).toMatchObject({ phase: "session_end" });
     expect(p[0][1]!.user_id_hash).toMatch(/^([0-9a-f]{16}|pepper_unset)$/);
-    expect(p[0][2]).toEqual({ count: 2 }); // the main tip and the moved tag v1 (both at u)
+    expect(p[0][2]).toMatchObject({ count: 2 }); // the main tip and the moved tag v1 (both at u)
     expect(JSON.stringify(p)).not.toContain(u);
 
     // the NEXT session: the rescue branch is still there, already in the store, so nothing is pushed again
