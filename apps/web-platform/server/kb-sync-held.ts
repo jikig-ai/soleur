@@ -40,6 +40,7 @@ import { runIsolatedGitLocal } from "./git-isolated-local";
 import type { IsolatedPushDir } from "./git-hardened-env";
 import { KB_EXCLUDE_PATHSPEC } from "./kb-root";
 import { createChildLogger } from "./logger";
+import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 
 const log = createChildLogger("kb-sync-held");
 
@@ -57,16 +58,23 @@ export const HELD_COUNT_BUDGET_MS = 5_000;
 export const HELD_DIFF_CONCURRENCY = 4;
 /** The branch prefix the legacy self-heal set work aside on (`server/workspace-sync.ts`, the recovery-branch block). */
 export const RECOVERED_REF_PREFIX = "refs/heads/soleur/recovered-kb-sync-";
-/** The branch prefix the git-data overlay parks a rescued store tip on (`soleur-store-tip-<12 hex>`, ensure-workspace-repo). */
-export const STORE_TIP_REF_PREFIX = "refs/heads/soleur-store-tip-";
+/**
+ * The branch prefix a rescued store tip is parked on (`soleur-store-tip-<12 hex>`, by the session-start overlay and the
+ * session-end pre-push check). Derived from the writer's own constant so the two can never drift (#13891 B17).
+ */
+export const STORE_TIP_REF_PREFIX = `refs/heads/${RESCUE_BRANCH_PREFIX}`;
 
 /** Why a count is null (D39(b)): the closed `nullCause` of the `kb-sync.held-files` line. */
 export type HeldNullCause = "recovered_unreadable" | "no_merge_base" | "git_failed" | "invalid_rev" | "budget";
 
 const RECOVERED_LEAF = /^recovered-kb-sync-[0-9A-Za-z_-]{1,64}$/;
-const STORE_TIP_LEAF = /^soleur-store-tip-[0-9a-f]{12}$/;
+const STORE_TIP_PREFIX_RE = RESCUE_BRANCH_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A rescue-branch leaf as `rescueBranchName` writes it (exported for the parity test). */
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the input is a module constant, metachars escaped
+export const STORE_TIP_LEAF = new RegExp(`^${STORE_TIP_PREFIX_RE}[0-9a-f]{12}$`);
 const RECOVERED_REF = /^refs\/heads\/soleur\/recovered-kb-sync-[0-9A-Za-z_-]{1,64}$/;
-const STORE_TIP_REF = /^refs\/heads\/soleur-store-tip-[0-9a-f]{12}$/;
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the input is a module constant, metachars escaped
+export const STORE_TIP_REF = new RegExp(`^refs/heads/${STORE_TIP_PREFIX_RE}[0-9a-f]{12}$`);
 const LOOSE_REF_MAX_BYTES = 64;
 const PACKED_REFS_MAX_BYTES = 1024 * 1024;
 
