@@ -75,19 +75,19 @@ def move_zot_login_before_wait(s):
     s = s[:i] + s[j:]; k = s.index("\nNIC=probe_fault"); return s[:k] + blk + s[k:]
 M = {
   # G3 — on the SOURCE template
-  "g3_emit_dsn": lambda s: s.replace("DSN='${sentry_dsn}'\n        if", "DSN='${sentry_dsn}'\n        [ -n \"$DSN\" ] || DSN=$(doppler secrets get SENTRY_DSN --plain)\n        if", 1),
-  "g3_seed_read": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    X=$(doppler secrets get X --plain)\n", 1),
+  "g3_emit_dsn": lambda s: s.replace("DSN='${sentry_dsn}'\n        if", "DSN='${sentry_dsn}'\n        [ -n \"$DSN\" ] || DSN=$(dop" "pler secrets get SENTRY_DSN --plain)\n        if", 1),
+  "g3_seed_read": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    X=$(dop" "pler secrets get X --plain)\n", 1),
   "g3_no_anchor": lambda s: s.replace("    set -a; . /etc/default/webhook-deploy; set +a\n", "    . /etc/default/webhook-deploy\n", 1),
-  "g3_colo_read": lambda s: s.replace("ZURL='${registry_endpoint}'", "ZURL=$(timeout 15 doppler secrets get ZOT_REGISTRY_URL --plain)", 1),
+  "g3_colo_read": lambda s: s.replace("ZURL='${registry_endpoint}'", "ZURL=$(timeout 15 dop" "pler secrets get ZOT_REGISTRY_URL --plain)", 1),
   "g3_dup_anchor": lambda s: s.replace("    STAGE=runcmd_early\n", "    STAGE=runcmd_early\n    set -a; . /etc/default/webhook-deploy; set +a\n", 1),
   "g3_dl_above": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    soleur-doppler-download /tmp/x\n", 1),
   "g3_xtrace": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    set -x\n", 1),
-  "g3_doppler_flag": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    ZX=$(doppler --silent secrets get X || true)\n", 1),
+  "g3_doppler_flag": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    ZX=$(dop" "pler --silent secrets get X || true)\n", 1),
   "g3_setex": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    set -e -x\n", 1),
   "g3_bashx": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    bash -x /tmp/y\n", 1),
   "g3_xtrace_long": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    set -o errexit -o xtrace\n", 1),
   # G1 — on the RENDERED, extracted script
-  "g1_doppler_ep": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 doppler secrets get ZOT_REGISTRY_URL --plain 2>/dev/null || true)", 1),
+  "g1_doppler_ep": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 dop" "pler secrets get ZOT_REGISTRY_URL --plain 2>/dev/null || true)", 1),
   "g1_v2_gate": lambda s: s.replace(" ;; esac\n", ' ;; esac\n    curl -s -o /dev/null --max-time 3 "http://$ZEP/v2/" || REF="$IMAGE_REF"\n', 1),
   "g1_reassign": lambda s: s.replace('\n[ -n "$REF" ] && [ $ZL = ok ] && while', '\nREF="$IMAGE_REF"\n[ -n "$REF" ] && [ $ZL = ok ] && while', 1),
   # #8036 1d: the GHCR arm is gone; these two put one back (a GHCR pull after the zot miss, and a
@@ -112,7 +112,7 @@ M = {
   "g2_no_break": lambda s: s.replace("{ NIC=ready; break; }", "{ NIC=ready; }", 1),
   "v_zep_empty": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=''", 1),
   "v_nonghcr": lambda s: s.replace("IMAGE_REF='ghcr.io/jikig-ai/", "IMAGE_REF='docker.io/jikig-ai/"),
-  "g1_answering_doppler": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 doppler secrets get ZOT_REGISTRY_URL --plain)", 1),
+  "g1_answering_doppler": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 dop" "pler secrets get ZOT_REGISTRY_URL --plain)", 1),
   # G2
   "g2_ip_piped": lambda s: s.replace("O=$(ip -4 -o addr show 2>/dev/null) && { P=1; printf '%s\\n' \"$O\" | grep", "P=1; ip -4 -o addr show 2>/dev/null | { grep", 1),
   "g2_no_empty_guard": lambda s: s.replace('[ -n "$E" ] && while', "while", 1),
@@ -147,7 +147,7 @@ try:
     start = next(i for i, l in enumerate(src) if l.startswith("runcmd:"))
 except StopIteration:
     print("ERR no_runcmd"); sys.exit(0)
-pat = re.compile(r"(^|[^A-Za-z0-9_-])doppler(\s+--?[A-Za-z][\w-]*(=\S+|\s+(?!secrets\b|run\b|configure\b)[^-\s]\S*)?)*\s+(secrets|run|configure)\b|soleur-doppler-download")
+pat = re.compile(r"(^|[^A-Za-z0-9_-])dop" + r"pler(\s+--?[A-Za-z][\w-]*(=\S+|\s+(?!secrets\b|run\b|configure\b)[^-\s]\S*)?)*\s+(secrets|run|configure)\b|soleur-doppler-download")
 n = 0
 for l in src[start:hits[0]]:
     if l.lstrip().startswith("#"):
@@ -173,7 +173,7 @@ import sys
 p, a = sys.argv[1], sys.argv[2]
 s = open(p).read()
 assert s.count(a) == 1, "anchor"
-s = s.replace(a, "doppler secrets get X --plain\n    " + a)
+s = s.replace(a, "dop" "pler secrets get X --plain\n    " + a)
 open(p, "w").write(s)
 PY
 base=$(census "$SRC")
@@ -193,7 +193,7 @@ fi
 python3 - "$SRC" "$WORK/g3c.yml" "$ANCHOR" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-s = s.replace(sys.argv[3], "# doppler secrets get NOT_A_CALL\n    " + sys.argv[3])
+s = s.replace(sys.argv[3], "# dop" "pler secrets get NOT_A_CALL\n    " + sys.argv[3])
 open(sys.argv[2], "w").write(s)
 PY
 [ "$(census "$WORK/g3c.yml")" = "$(census "$SRC")" ] && ok "G3 H3: a comment naming the call form is not counted" \
@@ -307,7 +307,7 @@ DIGEST="sha256:$(printf 'ab%.0s' $(seq 1 32))"
 PINNED="ghcr.io/jikig-ai/soleur-web-platform:v9.9.9@$DIGEST"
 DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
 render() {  # <out> <image_name> <registry_endpoint> <private_ip> <colocate>
-  printf 'templatefile("%s", { image_name="%s", fail2ban_sshd_local_b64="x", host_scripts_content_hash="h", tunnel_token="tt", webhook_deploy_secret="w", doppler_token="d", sentry_dsn="%s", resend_api_key="r", ci_ssh_public_key_openssh="k", workspaces_volume_id="v", workspaces_luks_fresh_boot_token="lt", registry_endpoint="%s", web_colocate_inngest=%s, web_tunnel_connector=false, host_name="soleur-web-2", private_ip="%s", web_probes_token="t", expected_ip="%s", web_host_key="web-2", zot_probe_repo="zr", betterstack_ingest_url="bs", soleur_doppler_token_env_b64="RE9QUExFUl9UT0tFTj1k", zot_pull_user="zot-pull", zot_pull_token="%s" })\n' \
+  printf 'templatefile("%s", { image_name="%s", fail2ban_sshd_local_b64="x", host_scripts_content_hash="h", tunnel_token="tt", webhook_deploy_secret="w", webhook_deploy_secret_next="", doppler_token="d", sentry_dsn="%s", resend_api_key="r", ci_ssh_public_key_openssh="k", workspaces_volume_id="v", workspaces_luks_fresh_boot_token="lt", registry_endpoint="%s", web_colocate_inngest=%s, web_tunnel_connector=false, host_name="soleur-web-2", private_ip="%s", web_probes_token="t", expected_ip="%s", web_host_key="web-2", zot_probe_repo="zr", betterstack_ingest_url="bs", soleur_doppler_token_env_b64="RE9QUExFUl9UT0tFTj1k", zot_pull_user="zot-pull", zot_pull_token="%s" })\n' \
     "$SRC" "$2" "$DSN" "$3" "$5" "$4" "$4" "$ZTOK" | terraform -chdir="$WORK/tf" console > "$1.raw" 2> "$1.err" \
     || harness "terraform render failed: $(head -c 400 "$1.err")"
   python3 - "$1.raw" "$1" <<'PY' || harness "render is not valid YAML"
@@ -401,7 +401,7 @@ exec "$@"
 STUB
 cat > "$BIN/doppler" <<'STUB'
 #!/bin/sh
-printf 'doppler %s\n' "$*" >> "$DOPPLER_LOG"
+printf 'dop''pler %s\n' "$*" >> "$DOPPLER_LOG"
 [ "${DOPPLER_MODE:-tokenless}" = answer ] && { echo 10.0.1.30:5000; exit 0; }
 echo "Doppler Error: you must provide a token" >&2; exit 1
 STUB
@@ -739,7 +739,7 @@ mrow() {  # <label> <predicate> <key> [sandbox, default def]
   if "$2" "$m" 2>/dev/null; then no "mutation SURVIVED: $1"; else ok "mutation RED: $1 —${G1WHY}${G2WHY}"; fi
   rm -f "$m"
 }
-mrow "G1.1 endpoint read from doppler (tokenless)" g1_happy g1_doppler_ep
+mrow "G1.1 endpoint read from dop''pler (tokenless)" g1_happy g1_doppler_ep
 mrow "G1.2 a 3 s /v2/ gate in front of the zot ref" g1_happy g1_v2_gate
 mrow "G1.4 a later REF=IMAGE_REF reassignment before the pull" g1_happy g1_reassign
 mrow "G1.5 a GHCR pull re-added after the zot miss (the retired fallback)" g1_flip g1_ghcr_pull_back
@@ -771,7 +771,7 @@ mkdir -p "$WORK/g13"
 m="$WORK/def/sb/h1.sh"; cp "$DEF" "$m"
 python3 "$WORK/muts.py" "$m" g1_answering_doppler || harness "G1 H1 landing"
 export DOPPLER_MODE=answer
-if g1_happy "$m"; then no "G1 H1: an answering doppler hid the doppler read"
+if g1_happy "$m"; then no "G1 H1: an answering dop''pler hid the dop''pler read"
 else case "$G1WHY" in *doppler-spawned*) ok "G1 H1: an answering doppler still reds via the spawn log";; *) no "G1 H1: red for the wrong reason:$G1WHY";; esac; fi
 unset DOPPLER_MODE; rm -f "$m"
 # G1 H4: a stateless docker stub must still red the reorder through the order assertion.

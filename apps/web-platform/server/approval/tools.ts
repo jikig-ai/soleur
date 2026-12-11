@@ -1,8 +1,9 @@
 /**
  * Slice-1 approval tool set (#4672) and the Guard 2 census.
  *
- * `APPROVAL_REQUIRED_TOOLS` are the gated platform tools whose gate becomes a durable, action-bound approval
- * request (when the `approval-queue` flag is on). Every OTHER gated tool in `TOOL_TIER_MAP` must be listed in
+ * `APPROVAL_REQUIRED_TOOLS` are the eight gated platform tools whose gate becomes a durable, action-bound approval
+ * request (when the `approval-queue` flag is on), plus one `blocked` name that is not a tool, the credential vend
+ * (`CREDENTIAL_VEND_TOOL`, below). Every OTHER gated tool in `TOOL_TIER_MAP` must be listed in
  * `APPROVAL_EXEMPT_TOOLS` with a one-line reason, so a newly added gated tool cannot silently stay on the old
  * in-memory path: the census test (test/approval/tools-census.test.ts) fails until it is classified.
  *
@@ -14,7 +15,8 @@
 
 const P = "mcp__soleur_platform__";
 
-export const APPROVAL_REQUIRED_TOOLS = [
+/** The eight approval-required TOOL-CALL names: each is a registered platform tool with a canonical spec and a card. */
+export const APPROVAL_TOOL_CALL_TOOLS = [
   `${P}email_send`,
   `${P}email_reply`,
   `${P}email_suppress`,
@@ -25,7 +27,22 @@ export const APPROVAL_REQUIRED_TOOLS = [
   `${P}workspace_set_autonomous`,
 ] as const;
 
-export type ApprovalToolName = (typeof APPROVAL_REQUIRED_TOOLS)[number];
+/** A tool-call approval name (the eight). `SPECS`, `PHRASES` and `CanonicalAction.tool` are typed over this. */
+export type ApprovalToolName = (typeof APPROVAL_TOOL_CALL_TOOLS)[number];
+
+/**
+ * The credential broker's vend name (#11637, ADR-311 D4). It is the one `blocked`-tier member of
+ * `APPROVAL_REQUIRED_TOOLS`: never registered as a tool, so a model call naming it is denied before any approval
+ * or card code on both runners, and `readCcMcpAllowlist` throws on it. It is a non-tool name: the broker's
+ * `server/credential-broker/vend-decision.ts` lists and consumes its rows, and since PR-3a the card surfaces (render,
+ * view-model, reattach) show its rows with their own vend card. See the ADR-309 addendum of 2026-11-19.
+ */
+export const CREDENTIAL_VEND_TOOL = `${P}credential_vend` as const;
+
+export const APPROVAL_REQUIRED_TOOLS = [...APPROVAL_TOOL_CALL_TOOLS, CREDENTIAL_VEND_TOOL] as const;
+
+/** Any approval-required name: the eight tool-call names plus the vend name. */
+export type ApprovalRequiredName = ApprovalToolName | typeof CREDENTIAL_VEND_TOOL;
 
 /**
  * The push tool's name, used by the cc push builder and the github tools. The Owner-only rule for the in-memory card when the
@@ -34,9 +51,16 @@ export type ApprovalToolName = (typeof APPROVAL_REQUIRED_TOOLS)[number];
 export const GITHUB_PUSH_BRANCH_TOOL = `${P}github_push_branch` satisfies ApprovalToolName;
 
 const REQUIRED = new Set<string>(APPROVAL_REQUIRED_TOOLS);
+const TOOL_CALL = new Set<string>(APPROVAL_TOOL_CALL_TOOLS);
 
-export function isApprovalRequiredTool(toolName: string): toolName is ApprovalToolName {
+/** True for all nine approval-required names, the vend included (the cc allowlist throw and the census read this). */
+export function isApprovalRequiredTool(toolName: string): toolName is ApprovalRequiredName {
   return REQUIRED.has(toolName);
+}
+
+/** True for the eight tool-call names only: the tool-call canonicalizer, the PHRASES card and re-attach read this (the vend has its own card). */
+export function isToolCallApprovalTool(toolName: string): toolName is ApprovalToolName {
+  return TOOL_CALL.has(toolName);
 }
 
 const SLICE2 = "stays on the in-memory review gate in slice 1; candidate for a later slice";

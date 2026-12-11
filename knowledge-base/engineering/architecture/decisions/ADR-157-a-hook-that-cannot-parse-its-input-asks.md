@@ -203,3 +203,7 @@ so the deny cannot block its own repair. Every other failure still asks.
 ## Addendum — 2026-10-23 (#10696): a failed simulation of the commit's own staging also denies
 
 A chained `git add ... && git commit`, `commit -a` or pathspec commit is scanned against a simulated would-be index (ADR-301); a simulation failure (timeout, gitleaks error, refused config or environment, content from outside the tree) **denies** with a named cause and repair, with no bypass (the harness hook timeout is non-blocking, so an expiry-bypass equals a crash). This supersedes "keeps its existing allow plus bypass row" above for the simulated path only; the contract, causes and residuals are indexed in ADR-301.
+
+## Addendum — 2026-12-02 (#13331): the review-seat guard denies, inside a seat only
+
+`plugins/soleur/hooks/review-seat-guard.sh` is a third scoped exception, indexed in ADR-339. Inside a review seat, a command the lexer cannot read, or a missing jq or perl, is a **deny** (`RS-PARSE`): a defer there silently ends the subagent (measured; an ask in a headless seat was not measured), and the seat is report-only, so the deny never blocks its own repair. An unparseable hook envelope still **asks**. Outside a seat the guard exits 0 with no output; an envelope with no `agent_type` text and no `\u` escape exits before jq or perl runs, while a non-review subagent's envelope is read with jq first.

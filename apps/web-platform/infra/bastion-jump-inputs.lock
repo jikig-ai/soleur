@@ -1,0 +1,8 @@
+# bastion-jump-inputs.lock (#12867 PR B): the bastion's jump reach and ssh source as bastion.tf derives them
+# (local.bastion_jump_targets = every var.web_hosts private_ip plus git-data's, sorted; local.bastion_ssh_source_ip
+# = the one web host with tunnel_connector). bastion.test.sh JUMP compares this file with the values
+# bastion-lint.py derives from variables.tf and git-data.tf. A PR that moves either value updates this file and
+# owns a "bastion replace follows" hold: the running bastion keeps the old PermitOpen, nft set and source
+# until it is replaced (runbook bastion-host.md).
+jump_targets 10.0.1.10 10.0.1.11 10.0.1.20
+ssh_source_ip 10.0.1.11

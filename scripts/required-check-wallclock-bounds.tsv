@@ -41,20 +41,54 @@
 # time. Durations from the #12089 tracker table (dispatch 42231989547),
 # rounded UP to the next minute; margin 0.30 unchanged.
 #
+# ROW SEED (2026-11-17, oracle-review-required, #12329): the check went required via
+# #12329 (2026-11-08) without a bound row — every scheduled watch run
+# flagged `unbound` until this landed. Seed = measured p90 of the last ~30
+# completed+success ci.yml runs per surface (probe dry-run 2026-11-17):
+# PR p90 139 s (n=30) / merge_group p90 100 s (n=29), rounded UP to the
+# next minute -> 180/120; margin 0.30 unchanged.
+#
+# ROW SEED (2026-11-19, tenant-integration-required, #12755): the 300 s PR
+# bound mis-seeded the check's bimodal latency. Probe dry-run
+# 2026-11-19T11:02Z, last ~30 completed+success ci.yml runs per surface
+# (755 qualifying samples, 0 failed/empty check-runs reads;
+# sentinel drift=46676c5b3076ed42ea8133c737b3b44cdc06bf2d):
+# PR p90 915 s (n=26, p50 51, p90 dur 21) / merge_group p90 70 s (n=30,
+# p50 50, p90 dur 21). The population is bimodal: 23/26 PR samples at
+# 11-76 s; the 915-970 s slow mode is the path-gated tenant-integration
+# suite's needs-chain wait (suite ~835-910 s, aggregator ~20 s later),
+# not queue congestion — same-run independent siblings stayed <=355 s.
+# merge_group skips the suite (tenant=false), so its bound stays 180.
+# Seed = next-minute ceiling of measured p90 -> 960 (next-minute of
+# 915) / 180 (unchanged MQ bound); margin 0.30 unchanged.
+#
+# ROW RE-SEED (test, #13104): post-#12964 K=12 calibration. Probe
+# `--print-report --dry-run` reported 2026-11-30T12:05:35Z over the last 30
+# completed+success `ci.yml` runs per surface (830 qualifying samples, 0
+# failed/empty check-runs reads): PR n=30 p50=1685 s p90=2192 s
+# duration_p90=4 s / merge_group n=30 p50=1702 s p90=2091 s duration_p90=4 s.
+# Sample windows: PR 2026-11-28T22:48:44Z through 2026-11-30T11:02:34Z;
+# merge_group 2026-11-28T12:00:29Z through 2026-11-30T11:20:48Z. Seed =
+# next-minute ceiling of measured p90 -> 2220/2100; margin 0.30 unchanged.
+# The umbrella's own execution stays seconds; the bound prices queue plus
+# the serialized predecessor wall clock.
+#
 # Blank lines and #-comments are ignored. A row with an unparsable number or a
 # wrong column count is a cannot-establish error in the probe, never a silent
 # skip.
 #
 # check_name	pr_bound_s	mq_bound_s	margin_frac
-test	3300	2820	0.30
+test	2220	2100	0.30
 dependency-review	360	180	0.30
 e2e	720	480	0.30
 skill-security-scan PR gate	300	120	0.30
 guards-ruleset	660	900	0.30
 quality-guards	900	660	0.30
 secret-guards	360	240	0.30
-tenant-integration-required	300	180	0.30
+tenant-integration-required	960	180	0.30
 sentry-destroy-required	180	120	0.30
 vendor-pin-required	180	120	0.30
+oracle-review-required	180	120	0.30
 cla-check	240	120	0.30
 cla-evidence	180	120	0.30
+rundevoo-destroy-required	180	120	0.30

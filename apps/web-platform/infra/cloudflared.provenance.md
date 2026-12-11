@@ -14,8 +14,12 @@ the private keys of eight eMudhra (emSign) intermediate CA certificates are
 compromised; cloudflared `>= 2026.10.2` removes them from the trusted set. Every
 CI bridge run downloads the pinned `cloudflared-linux-amd64` release binary and
 sha256-verifies it before opening the tunnel — a stale pin re-ships the
-vulnerable client to the management plane. Treat every row below as
-load-bearing.
+vulnerable client to the management plane. **Go toolchain co-invariant (#13770,
+ADR-343):** any pinned release MUST also be built with **Go >= 1.24** (`2026.10.4`
+ships on Go 1.27.3), which enables `X25519MLKEM768` by default in `crypto/tls` for
+`cloudflared access tcp` (which rejects `--post-quantum`) and supports strict hybrid
+PQ mode (`TUNNEL_POST_QUANTUM=true`) on the `web-2` `cloudflared tunnel run`
+connector. Treat every row below as load-bearing.
 
 | Field | Value |
 |---|---|

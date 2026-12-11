@@ -2,7 +2,8 @@
 title: "Zot private-network accepted-risk record (#10136)"
 status: record
 date: 2026-11-05
-related: [10136, 10538, 10479, 8624, 6897]
+related: [10136, 10538, 10479, 8624, 6897, 13688, 10205]
+addenda: ["2026-12-09 owner confirmation in the A7 form (#13688; #10136 comment 7544706876; CLO agent ruling 2026-12-09): see 'Owner confirmation' and the marker under 'What this does not do'"]
 ---
 
 # Zot private-network accepted-risk record (#10136)
@@ -64,6 +65,33 @@ Pending — the ci-hygiene-batch PR's single named operator step. Per the A7 mec
 
 Until the owner confirms, the ledger rows cite the ruling plus this posted-for-confirmation record.
 
+> **Superseded 2026-12-09 (#13688), as to "Pending" and "Until the owner confirms":** confirmed in the A7 form, as recorded below.
+
+Confirmed in the A7 form (CLO ruling 2026-11-02; precedent #10136 comment 6582099901). CLO agent ruling 2026-12-09:
+the A7 bar is met.
+
+- **Relay.** #10136 comment 7544706876, posted by a Claude Code agent at 2026-12-09T08:11:15Z on the owner's
+  instruction given in session on 2026-12-09 between 08:05Z and 08:10Z. The owner did not type it into the
+  thread. The line "SIGNED BY OWNER (human, not an agent)" is not used and is not claimed.
+- **Owner's words, verbatim.** «I confirm the registry private-network risk record». Then, shown the sentence
+  below and asked whether to post it as their words, «Yes, post as written».
+- **Sentence the owner confirmed unchanged.** Agent-drafted: the CLO agent drafted it on 2026-12-07 (zot-arc
+  residuals decision record), and #13688 carried it. Before confirming, the owner was told that it states they
+  read the record text.
+
+  > On 2026-11-06 I confirmed the zot accepted-risk record in #10136 comment 6645392554 (two zot links, plain
+  > HTTP on the private network, accepted until 2027-01-31). Comment 6680118696 records that confirmation. I read
+  > the record text before confirming.
+
+- **What this evidences.** The owner's own words are a confirmation of this record given on 2026-12-09. The
+  statements about 2026-11-06 (that the owner confirmed then, and read the text first) are agent-drafted and
+  were adopted by the owner on 2026-12-09. No owner words from 2026-11-06 exist, and comment 6680118696 quotes
+  none. The relay does not say that the record text was shown again on 2026-12-09.
+- **Effect.** The terms are unchanged: two zot links, accepted until 2027-01-31, with the void triggers above.
+  The acceptance did not lapse. What was missing was evidence of the confirmation (CLO agent ruling 2026-12-07).
+  From 2026-12-09 the record stands confirmed in the owner's own words. For 2026-11-06 it rests on comment
+  6680118696 together with the owner's adoption of the sentence above.
+
 ## What this does not do
 
 - It does not cover leg 2 of the Inngest channel (the A7 record covers it, until 2026-11-12 and
@@ -71,3 +99,5 @@ Until the owner confirms, the ledger rows cite the ruling plus this posted-for-c
   flexible-SSL finding (#10479), or any other link.
 - It does not close #10136; the issue closes when the owner confirmation lands and the ledger PR
   merges.
+
+  > **Superseded 2026-12-09 (#13688), as to "the issue closes when the owner confirmation lands":** #10136 was closed on 2026-11-06 at 07:58:06Z with comment 6680118696, before the confirmation was evidenced in the A7 form. That evidence is #10136 comment 7544706876 (2026-12-09). The issue stays closed.

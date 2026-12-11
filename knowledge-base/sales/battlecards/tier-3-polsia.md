@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-06-08
+last_updated: 2026-12-01
 last_reviewed: 2026-06-08
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,8 @@ convergence_risk: High
 ---
 
 # Battlecard: Polsia
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-06-08 to 2026-07-22 and must be re-checked before use in a live deal.
 
 > **[2026-06-08 Cascade update]** **Trajectory reversed.** The 2026-05-30 read ("ARR fell to $450K, ambiguous trajectory") is superseded: per the 2026-06-08 full-tier scan, Polsia **raised $30M at a $250M valuation (Sound Ventures lead, True Ventures participating, May 2026)**, and newer third-party reports cite ~$10M ARR / 7,600 customers / 85% month-two retention. Figures across sources remain contradictory (a Feb 2026 Mixergy interview implied ~$689K run-rate), so **treat all revenue/customer counts as marketing/unverified — the funding round is the verifiable signal.** The "growing slower / churning out" framing from the prior note no longer holds; reps must NOT claim Polsia is shrinking. Pricing unchanged: $49/mo base + 20% revenue share.
 
@@ -76,6 +78,7 @@ convergence_risk: High
 
 | Objection | Response |
 |-----------|----------|
+| "Both of you depend on Anthropic / Claude Code. What if I switch tools?" | "Soleur's knowledge base is portable plain files in your own repo, not locked to one tool or cloud. Soleur runs across five publicly supported harnesses — Claude Code, Grok Build, Codex, Devin CLI, and OpenCode — so switching tools does not mean losing what the organization has learned." *(Rep note: 7 harnesses exist in code; Cursor support is partial — do not promise Cursor or Antigravity.)* |
 | "Polsia provisions all infrastructure -- servers, email, Stripe, GitHub. Soleur doesn't." | "Polsia's infrastructure provisioning is part of the fully autonomous model -- you give up control in exchange for convenience. Soleur assumes you control your own infrastructure. For serious founders building real companies, infrastructure ownership matters. You choose your hosting, your payment processor, your email provider. The AI organization runs on top of infrastructure you own." |
 | "80% AI, 20% taste is the right balance." | "If that ratio works for you, Polsia is well-designed for it. Soleur's philosophy is different: AI handles 100% of execution, but the founder provides 100% of judgment. The compound skill doesn't just execute -- it captures what you decided and why, building institutional memory that makes every future decision better informed. The 20% taste model treats human input as a filter. The founder-as-decision-maker model treats human judgment as the compounding asset." |
 | "Polsia is growing faster. Why back the smaller player?" | "Polsia is well-funded -- $30M at a $250M valuation -- and validates the market. We're not competing on size; we're competing on operating model. Polsia's revenue share model creates friction at scale (a founder earning $10k/month pays $2k to Polsia). Their fully autonomous output quality is a bet that 'good enough' automation beats 'excellent' human-guided execution. We believe the premium end of the CaaS market -- founders who care about quality, control, and compounding knowledge they own in git -- is where the long-term value lives." |
@@ -94,4 +97,4 @@ Review monthly. Polsia is the most direct CaaS competitor.
 
 ---
 
-_Updated: 2026-06-08 (cascade from full six-tier scan). Source: competitive-intelligence.md (2026-06-08)._
+*Updated: 2026-12-01 (staleness note, lock-in/harness answer). Prior: 2026-06-08 (cascade from full six-tier scan). Source: competitive-intelligence.md (2026-06-08).*

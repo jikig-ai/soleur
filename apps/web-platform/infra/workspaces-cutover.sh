@@ -772,7 +772,7 @@ app_canary() {
   WL_READYZ_CAPACITY="$(wl_capacity_of "$MOUNT")"; export WL_READYZ_CAPACITY
   if ! wl_probe_readyz "http://127.0.0.1:3000/internal/readyz"; then
     emit_drift "${WL_READYZ_REASON:-readyz_unreachable}"
-    die "/internal/readyz did not certify the repointed volume after restart (reason=${WL_READYZ_REASON:-readyz_unreachable} code=${WL_PROBE_LAST_CODE} writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED}) — cannot confirm the container is serving user data from \$MOUNT. /health alone is a 200-always liveness probe and CANNOT fail on an empty or unmounted \$MOUNT (C13)"
+    die "/internal/readyz did not certify the repointed volume after restart (reason=${WL_READYZ_REASON:-readyz_unreachable} code=${WL_PROBE_LAST_CODE} writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown}) — cannot confirm the container is serving user data from \$MOUNT. /health alone is a 200-always liveness probe and CANNOT fail on an empty or unmounted \$MOUNT (C13)"
   fi
   log "app canary PASSED — /health 200 and /internal/readyz ready=true (workspaces writable + populated)"
 }

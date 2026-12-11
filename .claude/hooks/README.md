@@ -552,7 +552,8 @@ helper itself errors.
 | `worktree-write-guard.sh` | 1 | `guardrails-worktree-write-guard` |
 | `pkill-self-match-guard.sh` | 2 | `pkill-self-match-guard-readonly` (the `-f` arm emits none) |
 | `browser-snapshot-credential-guard.sh` — **ships in `plugins/soleur/hooks/`**, not here, because `${CLAUDE_PLUGIN_ROOT}` resolves into the installed plugin and a script under `.claude/` never reaches a customer (#7947). Its suite lives here because `.claude/hooks/*.test.sh` is an auto-globbed suite path. | 1 | — (plain deny) |
-| `destructive-command-guard.sh` — **ships in `plugins/soleur/hooks/`**, not here, for the same reason as the snapshot guard above (W2, #9601, ADR-277). A PreToolUse hook on `^Bash$` that lexes the command (vendored `lib/shell-argv.pl`) and **asks** before `terraform\|tofu destroy` / `apply -destroy` and a force-push or delete of a default branch, and **denies** a recursive `rm` of `/`, an ancestor of home or home itself (an ask for the working directory or an ancestor). Not decided, by design: obfuscation, a plain `terraform apply`, secret writes, SQL, non-Bash tools (Devin `exec`); it is a seatbelt, not a boundary. Hosted sessions disable it through `AGENT_ENV_OVERRIDES`. Its suites (`destructive-command-guard-hook.test.sh`, `destructive-command-guard-mutation.test.sh`, `shell-argv-parity.test.sh`) live in `plugins/soleur/test/`. | 1 | `recursive-delete-home` (deny), `recursive-delete-workdir`, `infra-destroy`, `default-branch-force-push`, `unresolved-cd-before-destructive`, `unparsed-wrapper`, `wrapper-depth` (asks); input the guard cannot check in full asks under `command-not-parsed`, `envelope-unreadable`, `lexer-empty`, `bound`; a missing dependency asks under `guard-degraded-jq-missing`, `guard-degraded-perl-missing`; when `jq` cannot build the output, `guard-output-fallback` keeps the decision (a deny stays a deny) |
+| `destructive-command-guard.sh` — **ships in `plugins/soleur/hooks/`**, not here, for the same reason as the snapshot guard above (W2, #9601, ADR-277). A PreToolUse hook on `^Bash$` that lexes the command (vendored `lib/shell-argv.pl`) and **asks** before `terraform\|tofu destroy` / `apply -destroy` and a force-push or delete of a default branch, and **denies** a recursive `rm` of `/`, an ancestor of home or home itself (an ask for the working directory or an ancestor). Not decided, by design: obfuscation, a plain `terraform apply`, secret writes, SQL, non-Bash tools (Devin `exec`); it is a seatbelt, not a boundary. Hosted sessions disable it through `AGENT_ENV_OVERRIDES`. Its suites (`destructive-command-guard-hook.test.sh`, `destructive-command-guard-mutation.test.sh`, `shell-argv-parity.test.sh`) live in `plugins/soleur/test/`. | 1 | `recursive-delete-home` (deny), `recursive-delete-workdir`, `infra-destroy`, `default-branch-force-push`, `unresolved-cd-before-destructive`, `unparsed-wrapper`, `wrapper-depth` (asks); input the guard cannot check in full asks under `command-not-parsed`, `envelope-unreadable`, `lexer-empty`, `bound`; a clock-only trip on a command where nothing matched (the hook's 6 s deadline or the parser's 2 s alarm, no size cap tripped), or a check process that failed while resolving a path (unless a deny was found; this also overrides an ask-rule match), denies under `bound-deadline` with the tail "Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by && or ; or a line break that does not end in a backslash, never inside quotes, brackets, a pipe, an \|\| list, a loop, an if, a case or a heredoc. Start every part with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.", followed by the person's part every reason carries (run it in their own terminal, the `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` kill switch, and the issues URL to report a wrong flag); a missing dependency asks under `guard-degraded-jq-missing`, `guard-degraded-perl-missing`; when `jq` cannot build the output, `guard-output-fallback` keeps the decision (a deny stays a deny) |
+| `review-seat-guard.sh` — **ships in `plugins/soleur/hooks/`** (#13331, ADR-339). A PreToolUse hook on `^Bash$` that decides only inside a `soleur:engineering:review:*` subagent or `git-history-analyzer` (envelope `agent_type`) and **denies** any call that does not begin with the credential-strip prefix (which moves `HOME`, the XDG dirs and the D-Bus address to a dead path and resets git's credential helpers), reaches a named network or credential client or a remote git verb, runs a shell or interpreter on a variable, globbed, stdin or non-`.sh` operand, changes a prefix variable or drops it (`env -i`, `exec -c`), writes git (a seat's sandbox git goes through `scripts/soleur-sandbox.sh git`, which checks the path), or is only `cd`; the rule list and its spellings are in the hook header. Never asks inside a seat (a deferred call ends the subagent). Hosted sessions disable it through `AGENT_ENV_OVERRIDES`. Suite: `plugins/soleur/test/review-seat-guard-hook.test.sh`. | 1 | `RS-PREFIX`, `RS-NET`, `RS-SHELL`, `RS-REASSIGN`, `RS-WRITE`, `RS-CD`, `RS-PARSE` (deny); an unparseable envelope asks (ADR-157) |
 
 ### PreToolUse rewriters (no deny semantics)
 
@@ -803,9 +804,9 @@ slot, so a write started as a monitor does not bypass the gate.
 | `rule_id` | matches |
 |---|---|
 | `prod-write-defer-git-push-main` | `git push origin {main,master,HEAD:main,HEAD:master}` incl. `-f`, `--force-with-lease`, refspec, env-prefix, wrapped via `-- <cmd>`, chained `&&`/`;` |
-| `prod-write-defer-terraform-apply` | `terraform apply` and `tofu apply` (same anchors) |
+| `prod-write-defer-terraform-apply` | `terraform apply` and `tofu apply`, incl. options before `apply` (`terraform -chdir=infra apply`; CTO ruling D7) (same anchors) |
 | `prod-write-defer-operator-ack-script` | a write-mode invocation of any operator script that gates its production writes on the operator-script library's TTY ack (#8486, ADR-249): `flag-create`/`flag-delete` (dir-qualified, or bare after `cd` into the skill dir), `flip.sh`, `set-role.sh`, `provision-hetzner.sh`, `audit-sentry-extra-text-references.sh --apply`. Direct execution, interpreter words, `doppler run --`, `bash -c`, and PTY wrappers (`script`, `unbuffer`, `expect`, `pty.spawn`, `yes \|`) all match. Every call in the command is evaluated; `--dry-run` escapes only within that call's own argument tail, never under a PTY wrapper; a reader (`cat`, `grep`, `git`, …) escapes unless the command pipes into a shell. Fails CLOSED on its own error. Population pinned to `plugins/soleur/test/fixtures/operator-ack-arms.tsv` by set identity (Guard 3 in the `.test.sh`). |
-| `prod-write-defer-doppler-secrets-stdout` | `doppler secrets {set,delete} ... --config {prd,prd_terraform,prd_orchestration,dev,ci}` (rejects `prd-staging`, equals-form `--config=prd`, `--help`/`-h`); widened 2026-05-18 via #4029 — `delete` renders the post-deletion surviving-secrets table to stdout, leaking value chunks from sibling secrets; `prd_orchestration` added at PR review since tenant-* runbooks operate against it |
+| `prod-write-defer-doppler-secrets-stdout` | `doppler secrets {set,delete,upload} ... --config {prd,prd_terraform,prd_orchestration,dev,ci}`, the equals form `--config=prd`, and a `DOPPLER_CONFIG=prd` prefix with no flag (the last three added by CTO ruling D7; rejects `prd-staging`, `--help`/`-h`); widened 2026-05-18 via #4029 — `delete` renders the post-deletion surviving-secrets table to stdout, leaking value chunks from sibling secrets; `prd_orchestration` added at PR review since tenant-* runbooks operate against it |
 
 **Expansion gate.** New entries normally land only after 2-week dry-run
 telemetry. `prod-write-defer-operator-ack-script` is the exception: after #8486
@@ -820,6 +821,8 @@ Regex engine: bash ERE with POSIX `[[:space:]]`. Anchor
 `knowledge-base/project/learnings/2026-05-12-cross-session-lock-lease-bash-primitives.md`.
 
 ### Modes
+
+A matched call whose envelope carries a non-empty (or non-string, or unreadable) `agent_id` is a subagent and is DENIED with `kind: "deny_subagent"` (dry-run: `would_deny_subagent`, allow) before the bypass and modes below apply, because a subagent cannot approve a defer and a defer silently ends its run (ja-wf-02, ADR-249 §Decision item 5): a liveness fix, not containment. The deny covers only commands the matcher above recognises (canonical spellings after `^`, `&&`, `||`, `;`, `(` or ` -- `); spellings after a single pipe or a newline, `bash -c`, other wrappers, absolute paths and unlisted doppler shapes are not matched (#13907), and a single- or double-dash `help`/`h` word anywhere in the command (terraform also `version`/`v`) escapes the terraform and doppler rules, the only two entries in `READONLY_FLAG_PATTERNS`; the git-push-to-main rule has no such escape (#8662).
 
 - **`SOLEUR_DEFER_DRYRUN=1`** (dry-run; introduced in PR #3787, demoted from default to opt-in in PR #3800). Match → emit
   `kind: "would_defer"`, return `{}` (allow). Collects telemetry without
@@ -942,11 +945,15 @@ of `ship-operator-step-gate.sh`. Wired in the PreToolUse(Bash) chain after
 - **Fail-open:** non-merge command, no PR, no soak signal in the corpus, a tracker
   that can't be resolved (gh error), an HTML-comment override
   `<!-- gate-override: soak-followthrough-enrollment -->`, or
-  `SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1`.
+  `SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1`. An override whose paragraph (or, when
+  the marker stands alone, the next paragraph) matches `SESSION_EXECUTOR_RE` is
+  void (PR #12865). A human-gated decision is an exit-5 probe, not an override.
 - **Fail-closed (deny):** a soak signal is present AND ≥1 referenced **OPEN**
   tracker is definitively unenrolled (missing the `follow-through` label, the
   `<!-- soleur:followthrough … -->` directive, or its on-disk
-  `scripts/followthroughs/*.sh`). Closed trackers are exempt.
+  `scripts/followthroughs/*.sh`). Closed trackers are exempt. Also: the override is
+  void and no referenced tracker is OPEN and enrolled; a tracker `gh` cannot read
+  proves nothing there. Deleting the void override clears this (accepted residual).
 - `SOAK_RE` is kept **byte-identical** to the SKILL gate's regex; the parity is
   asserted by `plugins/soleur/test/ship-soak-followthrough-enrollment-gate.test.ts`.
 - **Why:** 2026-06-29 — PR #5671 (#5673) and PR #5675 (#5689) both shipped
@@ -960,15 +967,103 @@ A PreToolUse(Bash) hook on `gh pr merge`. GitHub's issue-closing parser reads th
 **PR title, the PR body and the squash commit body**, so a closing keyword in any
 of the three auto-closes on merge. Two checks, evaluated in this order:
 
-**Squash-body override.** On `--squash`, a `--body-file <path>` replaces the
-concatenated branch commit messages, so those never land on `main`. The hook
-scans that file **instead of** the commit bodies — the override is scanned, never
-trusted, so a contaminated one is denied exactly as a contaminated commit body
-is. It must be `--body-file`, not inline `--body`: quoted command bodies are
-blanked before scanning, so an inline override is one the hook cannot read.
-Non-`--squash` merges, and unreadable paths, fall back to the commit bodies.
-Added in #7516, where the hook denied the very remedy its own deny text
-prescribed.
+**Body file, subject and commit bodies.** A `--body-file <path>` is scanned
+**in addition to** the PR's commit bodies, never instead of them. Every pflag
+spelling counts: `--body-file p`, `--body-file=p`, `-F p`, `-Fp`, `-F=p`, and a
+boolean bundle ending in `F` (`-sF p`, `-dsFp`). The path may be quoted or
+backslash-escaped (`--body-file "/p/sp ace/b.md"`, `-F '/p/b.md'`): the value is
+read from the quote-token copy of the merge segment, in which each quoted span is
+one opaque token, so quoted text inside a commit message still cannot forge a
+merge or an override. A relative path is always scanned at the payload cwd (where
+gh runs unless the command moves it), not the hook's own cwd, when that file
+exists. The hook does not model the shell's directory: when any command text
+precedes the merge's `gh` (a `cd`, a subshell, `env -C`, a launcher, an
+assignment), it also announces that gh may run elsewhere and asks for an absolute
+path. Scanning a file gh may not send can only add a block; the file gh does send
+from another directory is not read (the stated residual). Only the `gh pr merge` segment counts: in
+`git commit -F x && gh pr merge`, `x` is a commit message file. The
+`--subject`/`-t` value (the squash commit subject) is scanned as a further
+surface. The repo's squash message setting is `COMMIT_MESSAGES` and merges go
+through a `SQUASH` merge queue, so the branch commit messages can still reach
+`main` whatever the body file says (#13373). The commits are read from
+`gh pr view --json commits`, not local `HEAD`; a failed read or an empty list
+denies with `reason=commit_bodies_unreadable`, and a list of 100 or more (gh's
+page cap, so possibly truncated) denies with `reason=commit_list_truncated`. A
+contaminated body file is denied exactly as a contaminated commit body is. It
+must be `--body-file`, not inline `--body`: an inline override, a body file
+named `-` (stdin), and a path the hook cannot read (one carrying an unexpanded
+`$VAR`) are announced and the commit bodies are scanned regardless. The PR
+scanned is the first positional argument of `gh pr merge` wherever it sits
+(`gh pr merge --squash --auto 5`); one carrying an unexpanded `$VAR` falls back to
+the current branch's PR, announced. The command-position anchor
+(`lib/gh-merge-anchor.sh`) is shared with `ship-kb-archive-gate.sh`; that hook's
+header says which of the two misses which spelling. Added in #7516; widened to
+always scan both surfaces in #13373.
+
+**The shared anchor lib (#13387 R5-2, R5-3, R6-3 to R6-8, R7-6 to R7-9, R8-2 to R8-4).**
+`lib/gh-merge-anchor.sh` carries the anchor fragments, the whole anchor
+`_MERGE_RE`, its one terminator `_MERGE_END` (`merge` then a space, `;`, `&`,
+`|`, `)`, a redirection `<` or `>`, or the line end, so `gh pr merge; echo ok`,
+`(gh pr merge)` and `gh pr merge>log` are merges and `gh pr merge-x` is not),
+the test `gh_merge_has`, the counter `gh_merge_count`, the continuation join
+`gh_merge_join`, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for these
+two hooks only (`ship-unpushed-commits-gate.sh`, `pre-merge-rebase.sh` and
+`guardrails.sh` keep their own anchor for now; #13456 moves them). Both hooks'
+gates and counts go through `gh_merge_has` and `gh_merge_count`; the archive
+gate's census readers append a named argument tail to `_MERGE_RE`; the tails
+are not terminators, so those readers rely on `gh_merge_has` having matched
+first. `gh_merge_join` deletes each line continuation as bash does: a
+backslash-newline counts only when that backslash is not itself escaped
+(`a\\` then a newline is a literal backslash and a separator) and not in a `#`
+comment (a comment ends at its newline). It runs perl only for text holding a
+backslash-newline. The scan hook joins its quote-blanked text with it; the
+archive gate joins its raw command once, and its plain copy's merge flag and
+count, its substitution copy and its census all read that joined text, so a
+merge a continuation hides from one reading cannot cancel a hidden one in
+another (`echo \` then a newline then `gh pr merge 1` is an echo argument in
+both hooks).
+`gh_merge_subst_copy` reads each unquoted `$(...)` or `$((...))` as one
+placeholder word, so `GH_TOKEN=$(gh auth token) gh pr merge 5`,
+`env GH_TOKEN=$(…) gh pr merge 5` and `timeout $((60)) gh pr merge 5` are seen.
+It keeps a substitution, `$(...)` or `$((...))`, as is only when its body holds
+a `gh … pr merge` in command position (`out=$(gh pr merge 5)`); a body that
+merely names `merge` (`$(git merge-base HEAD main)`) is collapsed like any
+other. That copy only adds a deny, never clears one: when the plain copy holds
+no merge, the copy is judged; when the copy holds more merges than a plain copy
+that holds one, a merge sits behind the substitution where neither hook can
+check it, so both deny with `reason=hidden_merge`. The archive gate judges the
+copy in the same process (one census per call). Each hook builds a copy only
+when its continuation-joined text holds `$(` (bash deletes a backslash-newline
+before it reads `$(`, so `GH_TOKEN=$\<newline>(gh auth token)` counts): the scan
+hook tests its two plain copies, the archive gate its joined command. When the
+lib is missing or was sourced before
+`lib/incidents.sh`, each hook stands down through `hook_stand_down` (in
+`lib/incidents.sh`, so it exists when the anchor lib does not), and only for a
+command that names `merge`: exit 0, a `[<hook>]`-prefixed `systemMessage`
+naming the remedy (restore the lib from main or fix the source order; do not
+merge until the hook runs) and a `degraded` incident row with no command text,
+not a stderr line nobody sees. When `hook_stand_down` is unavailable, each hook
+prints a fixed `systemMessage` saying so: the scan hook, which sources
+`lib/incidents.sh` optionally, says `lib/incidents.sh missing or lacks
+hook_stand_down`; the archive gate, which sources it fail-hard, says
+`lib/incidents.sh lacks hook_stand_down (out of date)`. The `merge` check for
+that stand-down reads different text in each hook: the scan hook tests its
+quote-blanked command (`$SCAN_J`, so a quoted commit message that names merge
+does not count), the archive gate its raw command. Both hooks also stand down
+this way before the payload is parsed: the scan hook when jq or
+`lib/hook-input.sh` is missing, the archive gate when `lib/hook-input.sh` lacks
+`hook_parse_input`. There the `merge` check reads only the payload's command
+(`hook_payload_command` in `lib/incidents.sh`: jq where it runs, the
+`"command":"…"` field's text otherwise), never `cwd`, the transcript path or
+the description, so a worktree path that names merge does not fire it. Only the
+first merge of a command is scanned here; a command holding more says so in a
+`systemMessage`.
+
+**Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
+pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This
+hook and the canonical scanner do not parse negation either; they flag the line.
+Because the commit messages land on `main`, clearing one takes a message-only
+history rewrite plus `git push --force-with-lease`, and both deny texts say so.
 
 1. **follow-through label gate** — denies a close of any form (standalone or
    prose-embedded) when the target issue is **OPEN** and carries
@@ -992,7 +1087,7 @@ The hook header points here for the authoritative map. In lifecycle order:
 | `follow-through-directive-gate.sh` | `gh issue create --label follow-through` | denies **creating** a tracker without a valid sweeper directive |
 | `/ship` Phase 6 | pre-`gh pr create` | blocks any auto-close match whose issue is outside the PR's intended set — **broader** than this hook's prose arm (it flags standalone closes too) |
 | `pr-quality-guards.yml` (`auto-close-scan` job, folded #8902) | `pull_request` events | **observational only** (always exits 0; its header says so) |
-| `ship-soak-followthrough-gate.sh` | `gh pr ready` / `merge --auto` | denies when a referenced tracker is **missing** sweeper enrollment |
+| `ship-soak-followthrough-gate.sh` | `gh pr ready` / `merge --auto` | denies when a referenced tracker is **missing** sweeper enrollment, or an override names a session-held executor and no tracker is enrolled |
 | **this hook** | plain `gh pr merge` | denies when a referenced issue **has** the `follow-through` label |
 
 The last two read the same label with **inverse** intent and can both fire on
@@ -1041,6 +1136,9 @@ to silence a narrow false positive is how a guard goes quietly dark.
 | `CLAUDE_HOOK_BYPASS=1` (+ `_REASON`) | `prod-write-defer-gate.sh` | The prod-write defer. Requires a reason and is audit-logged — see the F2 section above. |
 | `SOLEUR_DISABLE_GREP_REWRITE=1` | `grep-rewrite.sh` | The `grep()` prefix rewrite. Not a denial override — it disarms the **rewrite** disposition, restoring the ugrep shim and with it the 9.5 GB blowup (#7163). Listed here because it is the rollback lever for a hook on the hot path of every Bash call, and is read as the hook's first executable statement so it works even when the hook's own dependencies are broken. **Operator-only, and requires a session restart** — a PreToolUse hook is spawned by the `claude` process, so an inline `VAR=1 <cmd>` or an `export` from a Bash call cannot reach it (measured). An agent needing per-call escape uses `command grep`, which bypasses both the shim and this rewrite. |
 | `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` | `plugins/soleur/hooks/destructive-command-guard.sh` | The whole guard: exits 0 with no output, as the hook's first executable statement (before any dependency probe). Exactly `1` only; empty, `0` and anything else leave it on. **Operator-only, and requires a session restart** — the hook is spawned by the `claude` process, so an inline `VAR=1 <cmd>` or an `export` from a Bash call cannot reach it. Set it in the shell that starts the session, or in a settings-level `env` block (`settings.json` `"env"`), which no Bash guard sees and which an agent that can edit a settings file can also use: this is a seatbelt, not a boundary (ADR-277, D2/D5). Hosted sessions set it through `AGENT_ENV_OVERRIDES`. |
+| `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S` | `plugins/soleur/hooks/destructive-command-guard.sh` | **Tests only; never set it in a session.** A test seam, not an override: a value `0`-`5` LOWERS the guard's deadline (never raises it). `0` refuses every Bash call that reaches the parser under `bound-deadline` (a blank or comment-only command has no record and is not refused); `1`-`5` trips only on a host slow enough to reach that many seconds. The reason names the variable. Any other value is ignored. Unset it and restart the session. |
+| `SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD` | `plugins/soleur/hooks/destructive-command-guard.sh` | **Tests only; never set it in a session.** A test seam, not an override: a value `1`-`9` makes the guard stop reading after that many simple commands as if its clock ran out, so a longer command is refused under `bound-deadline` (or asked after a match; a deny already found in the part read stays that deny), and the reason names the variable. Any other value is ignored. Unset it and restart the session. |
+| `SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` | `plugins/soleur/hooks/review-seat-guard.sh` | The whole guard: exits 0 with no output as its first statement. Exactly `1` only. Operator-only and requires a session restart, like `SOLEUR_DISABLE_DESTRUCTIVE_GUARD`. Hosted sessions set it through `AGENT_ENV_OVERRIDES` (ADR-339). |
 
 Not denial overrides, documented elsewhere in this file: `SOLEUR_DEFER_DRYRUN`
 (F2 mode switch), `SOLEUR_DISABLE_AGENT_TOKEN_TEE`, `SOLEUR_DISABLE_SKILL_LOGGER`,

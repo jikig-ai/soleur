@@ -466,7 +466,7 @@ fi
 
 # ── §1: resource enumeration and host-pinning ────────────────────────────────────────
 expect_red "M1 (§1 floor: a provisioner deleted)" server.tf \
-  "1: swept only 27 SSH-connected" '
+  "1: swept only 28 SSH-connected" '
 import re
 m = re.search(r"resource \"terraform_data\" \"orphan_reaper_install\" \{", s)
 assert m, "anchor missing"
@@ -504,7 +504,7 @@ s = s.replace(old, "    host        = local.web1_ip\n    user        = \"root\"\
 # Repointing the sibling's dial to web-1 removes it from W2_DIALERS, so the presence check
 # (deploy_pipeline_fix_web2 present=) fires -- the class rule, not the pin check.
 expect_red "M4a (§1: web-2 sibling repointed to web-1)" server.tf \
-  "web-2 dialers=['deploy_pipeline_fix_web2', 'egress_gateway_web2', 'host_kernel_marker_install_web2', 'journald_persistent_web2', 'nonlocal_bind_sysctl_web2']" '
+  "web-2 dialers=['deploy_pipeline_fix_web2', 'disk_monitor_install_web2', 'egress_gateway_web2', 'host_kernel_marker_install_web2', 'journald_persistent_web2', 'nonlocal_bind_sysctl_web2']" '
 old = "    host        = hcloud_server.web[\"web-2\"].ipv4_address"
 assert old in s
 s = s.replace(old, "    host        = hcloud_server.web[\"web-1\"].ipv4_address", 1)
@@ -544,9 +544,9 @@ s = s.replace(old, "    local.soleur_doppler_token_env_b64,\n" + old, 1)
 # SANCTIONED delivery — the block-level grep cannot see it.
 expect_red "M4e (§1: credential arg injected into hooks_json templatefile)" server.tf \
   "templatefile args gained a credential reference" '
-old = "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret = var.webhook_deploy_secret\n  })"
+old = "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret      = var.webhook_deploy_secret\n    webhook_deploy_secret_next = var.webhook_deploy_secret_next\n  })"
 assert old in s
-s = s.replace(old, "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret = var.webhook_deploy_secret\n    doppler_token = var.doppler_token\n  })", 1)
+s = s.replace(old, "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret      = var.webhook_deploy_secret\n    webhook_deploy_secret_next = var.webhook_deploy_secret_next\n    doppler_token = var.doppler_token\n  })", 1)
 '
 
 # `script`/`scripts` remote-exec args (review enumeration 2a): an uploaded script writes
@@ -1036,11 +1036,11 @@ s = s.replace(a, a + """
 # sweeps -- the anchor still attributes this case to FLOOR_DESTS, which is what the rule requires.
 # The expected count tracks FLOOR_DESTS - 1 and must be re-derived whenever the baseline
 # moves: 56 while the baseline was 57, 58 since #7539 took it to 59, 78 since #9534 took
-# it to 79, 83 since #10455 took it to 84, 84 since #12167 PR-G took it to 85, 87 since #12007 took it to 88. A stale literal here does
+# it to 79, 83 since #10455 took it to 84, 84 since #12167 PR-G took it to 85, 87 since #12007 took it to 88, 88 since #12742 took it to 89. A stale literal here does
 # not fail loudly -- the guard still goes red, just via a different message -- so the battery
 # reports "red but NOT via <expected>" and the mutation stops being attributed to this floor.
 expect_red "M30 (§2 floor: one delivered artifact removed)" server.tf \
-  "2: swept only 87 destinations" '
+  "2: swept only 88 destinations" '
 blk = """  provisioner "file" {
     source      = "${path.module}/cron-egress-alarm@.service"
     destination = "/etc/systemd/system/cron-egress-alarm@.service"

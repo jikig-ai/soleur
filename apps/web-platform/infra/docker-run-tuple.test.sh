@@ -537,6 +537,34 @@ kill_row K32m-first-boot-no-private-ip-env 'm_del first-boot "-e SOLEUR_HOST_PRI
 kill_row K32n-first-boot-private-ip-literal 'm_repl first-boot "-e SOLEUR_HOST_PRIVATE_IP=\${private_ip}" "-e SOLEUR_HOST_PRIVATE_IP=10.0.1.10"' "ENV_NAME: SOLEUR_HOST_PRIVATE_IP value '10.0.1.10' in cloud-init.yml first-boot" '!ci-deploy.sh' '#1'
 kill_row K32o-first-boot-private-ip-other-var 'm_repl first-boot "-e SOLEUR_HOST_PRIVATE_IP=\${private_ip}" "-e SOLEUR_HOST_PRIVATE_IP=\${other_ip}"' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_PRIVATE_IP=${other_ip} in cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
 
+# --- #12910 (T10, round-2 Q3): SOLEUR_HOST_KEY is $HOST_KEY on prod and a literal EMPTY on the canary and on first-boot.
+kill_row K33a-prod-no-host-key-env     'm_del prod "-e SOLEUR_HOST_KEY"'                  'MISSING_DECLARED: env SOLEUR_HOST_KEY missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K33b-prod-host-key-literal    'm_repl prod "-e SOLEUR_HOST_KEY=\"\$HOST_KEY\"" "-e SOLEUR_HOST_KEY=web-1"' "ENV_NAME: SOLEUR_HOST_KEY value 'web-1' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K33c-canary-host-key-prod-var 'm_repl canary "-e SOLEUR_HOST_KEY=" "-e SOLEUR_HOST_KEY=\"\$HOST_KEY\""' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_KEY=$HOST_KEY in ci-deploy.sh canary' '!prod' '#1'
+kill_row K33d-canary-no-host-key-env   'm_del canary "-e SOLEUR_HOST_KEY"'                'MISSING_DECLARED: env SOLEUR_HOST_KEY missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K33e-first-boot-host-key      'm_repl first-boot "-e SOLEUR_HOST_KEY=" "-e SOLEUR_HOST_KEY=web-1"' "ENV_NAME: SOLEUR_HOST_KEY value 'web-1' in cloud-init.yml first-boot" '!ci-deploy.sh' '#1'
+kill_row K33f-first-boot-no-host-key-env 'm_del first-boot "-e SOLEUR_HOST_KEY"'           'MISSING_DECLARED: env SOLEUR_HOST_KEY missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K33g-first-boot-host-key-templated 'm_repl first-boot "-e SOLEUR_HOST_KEY=" "-e SOLEUR_HOST_KEY=\${web_host_key}"' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_KEY=${web_host_key} in cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+
+# --- #13365 (PR-3a, R-PR3-CLAUDE-MOUNT): disjoint sibling per-generation LUKS worktrees & .claude binds on all 3
+# --- tuples, plus closed-world root helpers soleur-worktrees-prep and soleur-worktrees-reap.
+kill_row K34a-canary-no-worktrees-vol     'm_del canary ":/var/lib/soleur/worktrees"'     'MISSING_DECLARED: volume ${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K34b-canary-no-claude-vol        'm_del canary ":/home/soleur/.claude"'          'MISSING_DECLARED: volume ${CANARY_WORKTREE_DIR}/claude:/home/soleur/.claude missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K34c-prod-no-worktrees-vol       'm_del prod ":/var/lib/soleur/worktrees"'       'MISSING_DECLARED: volume ${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K34d-prod-no-claude-vol          'm_del prod ":/home/soleur/.claude"'            'MISSING_DECLARED: volume ${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K34e-first-boot-no-worktrees-vol 'm_del first-boot ":/var/lib/soleur/worktrees"' 'MISSING_DECLARED: volume /mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K34f-first-boot-no-claude-vol    'm_del first-boot ":/home/soleur/.claude"'      'MISSING_DECLARED: volume /mnt/data/worktrees/first-boot/claude:/home/soleur/.claude missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K34g-prod-wrong-worktree-var     'm_repl prod "\${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees" "\${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees"' 'UNPARSEABLE_OPTION: -v ${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees in ci-deploy.sh prod' '!canary' '#1'
+kill_row K34h-first-boot-wrong-wt-path    'm_repl first-boot "/mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees" "/tmp/worktrees:/var/lib/soleur/worktrees"' 'UNKNOWN_OPTION: -v /tmp/worktrees:/var/lib/soleur/worktrees in cloud-init.yml first-boot' 'MISSING_DECLARED: volume /mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#2'
+kill_row K34i-prep-privileged             'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none --privileged -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'carries the option --privileged'
+kill_row K34j-prep-extra-vol              'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v /:/host -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for -v'
+kill_row K34k-reap-unallowlisted-env      'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e LD_PRELOAD=/x \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for -e'
+kill_row K34l-reap-swapped-image          'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"REAP_MODE=\$mode\" -e \"TARGET_GEN=\$target_gen\" evil/img -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'starts a different image'
+kill_row K34m-prep-missing-network-none   'm_frepl "$CI_DEPLOY_REL" "--name soleur-worktrees-prep --network=none" "--name soleur-worktrees-prep"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'is missing required option --network none'
+kill_row K34n-prep-duplicate-site         'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh expected exactly 1 exempt docker run for soleur-worktrees-prep, got 2'
+kill_row K34o-prep-bad-prefix             'm_append "$CI_DEPLOY_REL" "sudo docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'unexpected command prefix'
+kill_row K34p-reap-dup-rm                 'm_append "$CI_DEPLOY_REL" "docker run --rm --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"REAP_MODE=\$mode\" -e \"TARGET_GEN=\$target_gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'carries duplicate option --rm'
+
 # --- must-PASS rows (non-canonical shapes of the SAME posture) ------------------------------------
 pass_row P1-reordered-equals      'm_secopts_last prod; m_repl prod "--restart unless-stopped" "--restart=unless-stopped"; m_repl prod "--log-driver journald" "--log-driver=journald"'
 pass_row P2-other-memory          'm_repl prod "--memory \"\$PROD_MEMORY_CAP\"" "--memory 3g"'
@@ -550,6 +578,7 @@ pass_row P10-if-then-canary       'm_repl canary "docker run -d" "if docker run 
 pass_row P11-arithmetic-shift-no-docker 'm_append_lines "$CI_DEPLOY_REL" "x=\$(( 1 <<3 ))" "echo done"'
 pass_row P12-token-mount-first-env-long 'm_del prod "-v /var/lib/soleur/egress-tokens"; m_ins_at prod "-v /mnt/data/workspaces:/workspaces" "-v /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens \\"; m_repl prod "-e SOLEUR_EGRESS_REAPER=1" "--env SOLEUR_EGRESS_REAPER=1"'
 pass_row P13-switch-named-in-comment 'm_append "$CI_DEPLOY_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset everywhere"; m_append "$CLOUD_INIT_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset"'
+pass_row P14-ci-deploy-fragment-is-test-bytes 'm_write apps/web-platform/infra/ci-deploy-test-99-synthetic.sh "docker run --name soleur-web-platform img"'
 pass_row P9-trailing-comment      'm_repl prod "; then" "; then # trailing note"'
 
 # ---------------------------------------------------------------------------------------
@@ -733,7 +762,8 @@ h1_stub classify check_options '[]' \
   K31a-canary-relay-publish-var K31b-canary-relay-publish-all K31c-prod-relay-publish-all-interfaces K31g-prod-bind-host-ip K31h-prod-bind-other-literal K31m-canary-bind-not-empty K31p-canary-port-env K31q-first-boot-relay-publish \
   K32b-prod-private-ip-literal K32c-prod-private-ip-empty K32d-prod-private-ip-wrong-var K32e-canary-private-ip-set K32f-canary-private-ip-var \
   K32i-prod-exec-publish-all-interfaces K32j-prod-exec-publish-fallback-open K32k-canary-exec-publish K32l-first-boot-exec-publish \
-  K32n-first-boot-private-ip-literal K32o-first-boot-private-ip-other-var
+  K32n-first-boot-private-ip-literal K32o-first-boot-private-ip-other-var \
+  K34g-prod-wrong-worktree-var K34h-first-boot-wrong-wt-path
 h1_stub declared check_declared '[]' \
   K24a-prod-no-workspaces-vol K24b-prod-no-plugin-vol K24c-prod-no-host-id-env K24d-prod-no-second-port K24e-prod-no-tls-port \
   K25a-prod-no-token-mount K25b-prod-no-reaper-env K25c-first-boot-no-token-mount \
@@ -744,7 +774,8 @@ h1_stub declared check_declared '[]' \
   K29a-canary-no-init K29b-canary-no-memory K29c-canary-no-memory-swap K29d-canary-no-env-file \
   K29e-prod-no-restart K29f-prod-no-log-driver K29g-prod-no-add-host \
   K31d-prod-no-relay-publish K31j-prod-no-bind-env K31k-prod-no-port-env K31o-canary-no-bind-env \
-  K32a-prod-no-private-ip-env K32g-canary-no-private-ip-env K32h-prod-no-exec-publish K32m-first-boot-no-private-ip-env
+  K32a-prod-no-private-ip-env K32g-canary-no-private-ip-env K32h-prod-no-exec-publish K32m-first-boot-no-private-ip-env \
+  K34a-canary-no-worktrees-vol K34b-canary-no-claude-vol K34c-prod-no-worktrees-vol K34d-prod-no-claude-vol K34e-first-boot-no-worktrees-vol K34f-first-boot-no-claude-vol
 h1_stub census check_count '[]' \
   K05-prod-renamed K06-fourth-site-dup K11-heredoc-all K16-missing-cloud-init K20h-main-file-symlink
 h1_stub projection check_projection '[]' \
@@ -757,7 +788,9 @@ h1_stub unclassified check_census_extra '[]' \
   K21e-create-with-pid K21f-cosign-cap-add K21g-cosign-host-mount K21h-cosign-root-user K21i-cosign-other-network \
   K21j-cosign-image-swapped K21k-heredoc-single-quoted-opener K21l-heredoc-backslash-opener K21q-setsid-wrapped-docker \
   K22a-heredoc-in-multiline-quote K22b-heredoc-in-nested-quote K22c-wrapper-with-user-arg K22d-wrapper-flock \
-  K22e-wrapper-runuser K22f-create-other-image K22g-create-unlisted-variable-image K22h-create-subst-image K21r-case-paren-label K21s-eval-lower-docker-var
+  K22e-wrapper-runuser K22f-create-other-image K22g-create-unlisted-variable-image K22h-create-subst-image K21r-case-paren-label K21s-eval-lower-docker-var \
+  K34i-prep-privileged K34j-prep-extra-vol K34k-reap-unallowlisted-env K34l-reap-swapped-image \
+  K34m-prep-missing-network-none K34n-prep-duplicate-site K34o-prep-bad-prefix K34p-reap-dup-rm
 
 # ---------------------------------------------------------------------------------------
 # H2: the ledger. passes + fails must equal the rows executed (a verdict silently discarded would break it),
@@ -768,7 +801,7 @@ if [ "$((PASS + FAIL))" -ne "$ROWS" ]; then
   printf '[FATAL] accounting identity: passes(%s) + fails(%s) != rows(%s) - a verdict was discarded\n' "$PASS" "$FAIL" "$ROWS" >&2
   exit 1
 fi
-MIN_ROWS=359
+MIN_ROWS=399  # #13365 (PR-3a): +32 (16 kill rows K34a..K34p + 16 H1 stub rows)
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1

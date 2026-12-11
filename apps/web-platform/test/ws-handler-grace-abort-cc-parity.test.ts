@@ -64,6 +64,7 @@ vi.mock("../server/cc-dispatcher", () => ({
   getCcStartSessionRateLimiter: vi.fn(),
   handleInteractivePromptResponseCase: vi.fn(),
   hasActiveCcQuery: vi.fn(),
+  hasWarmCcQuery: vi.fn(),
   resolveCcBashGate: vi.fn(),
   drainAutonomousDisclosureGates: vi.fn(),
   markConversationAcked: vi.fn(),
