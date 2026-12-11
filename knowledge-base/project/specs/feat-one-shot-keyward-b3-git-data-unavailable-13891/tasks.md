@@ -11,7 +11,7 @@ Lane: `cross-domain` (default; no `spec.md` carries a lane for this branch). App
 
 ## Phase 0: Setup
 
-- [ ] 0.1 Load `soleur:typescript-node`, `soleur:nextjs-react`, `soleur:ai-elements`; read the `.pen` screenshots.
+- [x] 0.1 Load `soleur:typescript-node`, `soleur:nextjs-react`, `soleur:ai-elements`; read the `.pen` screenshots.
 
 ## Phase 1: Data safety (CPO C1, C10; CTO V1, V2, V3; CLO L1) — `fix(data-safety):` commits, SHA range in PR body
 
@@ -31,21 +31,21 @@ Lane: `cross-domain` (default; no `spec.md` carries a lane for this branch). App
 
 ## Phase 4: Wire frame and client (V7, CPO C9)
 
-- [ ] 4.1 RED: zod and exhaustiveness tests; `test/chat-surface-workspace-storage-notice.test.tsx`.
-- [ ] 4.2 GREEN: `lib/types.ts` (two variants, nullable), `lib/ws-zod-schemas.ts`, `lib/ws-client.ts` (arm, conversation filter, `ChatAction`), `lib/chat-state-machine.ts`, `components/chat/chat-surface.tsx` (card, reconnect-strip wording), `components/chat/chat-copy.ts` (verbatim from `approved-copy.md`, two rows).
+- [x] 4.1 RED: zod and exhaustiveness tests; `test/chat-surface-workspace-storage-notice.test.tsx`.
+- [x] 4.2 GREEN: `lib/types.ts` (two variants, nullable), `lib/ws-zod-schemas.ts`, `lib/ws-client.ts` (arm, conversation filter, `ChatAction`), `lib/chat-state-machine.ts`, `components/chat/chat-surface.tsx` (card, reconnect-strip wording), `components/chat/chat-copy.ts` (verbatim from `approved-copy.md`, two rows).
 
 ## Phase 5: Server wiring and directive
 
-- [ ] 5.1 RED: `test/workspace-storage-notice-dispatch.test.ts` (ordering after `session_started`, state incl. `null`, live `backup_failed`, census allowlist, section-scoped directive asserts).
-- [ ] 5.2 GREEN: `server/cc-dispatcher.ts`, `server/agent-runner.ts`, `server/ws-handler.ts`; union-widening sweep.
+- [x] 5.1 RED: `test/workspace-storage-notice-dispatch.test.ts` (ordering after `session_started`, state incl. `null`, live `backup_failed`, census allowlist, section-scoped directive asserts).
+- [x] 5.2 GREEN: `server/cc-dispatcher.ts`, `server/agent-runner.ts`, `server/ws-handler.ts`; union-widening sweep.
 
 ## Phase 6: Support and docs
 
-- [ ] 6.1 Template verbatim from `approved-copy.md` (3a: in-chat recovery line, V5); confirm "end one session the usual way" for the cc runner.
-- [ ] 6.2 Runbooks: onboarding link; cutover runbook link, corrected "What users see", outage flow, redeploy hold.
-- [ ] 6.3 New ADR (provisionally ADR-344; re-derive from fresh `origin/main`) via `soleur:architecture create`; ADR-025 Related line.
-- [ ] 6.4 Art. 30 register check for the marker identifier (L1).
-- [ ] 6.5 Comments on #11716 and #13890; follow-up issue for non-chat surfaces.
+- [x] 6.1 Template verbatim from `approved-copy.md` (3a: in-chat recovery line, V5); confirm "end one session the usual way" for the cc runner.
+- [x] 6.2 Runbooks: onboarding link; cutover runbook link, corrected "What users see", outage flow, redeploy hold.
+- [x] 6.3 New ADR (provisionally ADR-344; re-derive from fresh `origin/main`) via `soleur:architecture create`; ADR-025 Related line.
+- [x] 6.4 Art. 30 register check for the marker identifier (L1).
+- [x] 6.5 Comments on #11716 and #13890; follow-up issue for non-chat surfaces.
 
 ## Phase 7: Verify
 
