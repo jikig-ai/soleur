@@ -147,3 +147,10 @@ no modeled edge (a CI operation on an existing host, not a new data-flow between
 against all three `.c4` files; no model delta, so no `.c4` validation-test run is required.
 
 See also ADR-283 (#9438): git-data gains a host-originated liveness heartbeat, a `dedicated-host-boot` row that rides `git-data-host-replace`. From that row on, the guard DOES require the reprovision path for git-data; the sentence above ("does not by itself require the path") describes the state before it.
+
+## Addendum — 2026-11-29 (#13113)
+
+A row's `-replace` line may live in a local reusable workflow that the choice's job calls. The guard resolves it per
+choice (`hasReplaceRoute`): only a job whose whole `if:` selects that `apply_target` choice counts, and one local `uses:`
+hop is followed. A `-replace` line in any other job, in a YAML comment or in a step name no longer satisfies a row. An
+`echo` of the literal, a step-level `if:` and a callee's own `if:` are not inspected.

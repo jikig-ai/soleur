@@ -42,8 +42,11 @@ export function reasonToMessage(reason: string | undefined): string {
     // `unknown` = the RPC resolved ok=false with no reason (contract drift,
     // mirrored to Sentry by the wrapper); treat it like a transient fault rather
     // than letting it fall through to the generic dead-end (the bug this fixes).
+    // `invitation_read_failed` = both routes' 503 when the invitation read
+    // before the RPC fails (mirrored to Sentry by the route).
     case "rpc_failed":
     case "unknown":
+    case "invitation_read_failed":
       return "Something went wrong on our end. Please try again in a moment.";
 
     // ---- unmapped (incl. invalid_body/invalid_json client bugs) ----

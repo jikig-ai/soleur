@@ -139,8 +139,8 @@ yes "the zot endpoint literal equals the parent's registry_private_ip operand" \
 
 # ── 5. Render parity: checksums copied from the parent must equal it ──────────
 for pair in \
-  'inngest_cli_sha256:52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5' \
-  'inngest_cli_sha256_arm64:58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5' \
+  'inngest_cli_sha256:9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8' \
+  'inngest_cli_sha256_arm64:71107537849881dc460d526f0850c6fdc63505f4df71006e9c063cbccf97f4b6' \
   'vector_sha256:8a3cc62d18ec88bb8433159d1d3455d3c77fefff73ce46d4f8cc464e100f65f1' \
   'vector_sha256_arm64:365bab73244780083eb95b3e42161a9179f23a0811ffa6180f613c3af06ed8e6' \
   ; do

@@ -20,6 +20,11 @@ if [[ "${_SOLEUR_SESSION_STATE_LOADED:-}" == "1" ]]; then
 fi
 _SOLEUR_SESSION_STATE_LOADED=1
 
+# The state root used when there is no repository. No hook reads it, so
+# record_hold refuses to write there. _session_state_root prints the same path as
+# a literal (the fixture scanner reads its emit): change both together.
+readonly _SOLEUR_ORPHAN_ROOT=/tmp/soleur-session-state-orphan
+
 # Kill switch (matches SOLEUR_DISABLE_* idiom). When set to 1, every function
 # in this module short-circuits to a no-op so operators can disable the lock
 # layer in emergencies without surgery.
@@ -36,6 +41,7 @@ _session_state_root() {
   fi
   local common
   common=$(git rev-parse --git-common-dir 2>/dev/null) || {
+    # The same literal as _SOLEUR_ORPHAN_ROOT above (record_hold compares against that constant): change both together.
     printf '/tmp/soleur-session-state-orphan\n'
     return 0
   }
@@ -50,7 +56,8 @@ _session_state_init_dirs() {
   LOCK_DIR="$root/locks"
   LEASE_DIR="$root/leases"
   LOG_DIR="$root/logs"
-  mkdir -p "$LOCK_DIR" "$LEASE_DIR" "$LOG_DIR" 2>/dev/null || true
+  HOLD_DIR="$root/holds"
+  mkdir -p "$LOCK_DIR" "$LEASE_DIR" "$LOG_DIR" "$HOLD_DIR" 2>/dev/null || true
 }
 
 # Hard-fail predicate. flock from util-linux is required. macOS polyfill
@@ -699,6 +706,148 @@ _lease_release_safe() {
 }
 
 # ---------------------------------------------------------------------------
+# Session-hold record (#13602 plan items 10/11; ADR-342). One file per branch:
+#   $(git rev-parse --git-common-dir)/soleur-session-state/holds/<branch, / -> ->.hold
+# holding one `Operator-authorizes: ...` line (ship/references/operator-holds.md
+# grammar), `branch=<full branch>` and `recorded_at=<UTC ISO-8601>`. `a/b` and `a-b`
+# share a file name, so every reader compares the stored `branch=` exactly. In THIS
+# repository .claude/hooks/pre-merge-rebase.sh refuses a merge or ready of the held
+# branch unless the owner's latest message is a go holding nothing but that exact
+# command; elsewhere the record is advisory. A pre-merge mistake guard; scope and
+# residuals in ADR-342.
+#
+# None of the hold functions honours the SOLEUR_DISABLE_SESSION_STATE kill switch: a
+# disabled layer must not silently drop, hide or keep a hold (the lease lesson,
+# where acquire_lease returns 0 and writes nothing when disabled).
+#
+#   record_hold <branch> <text>  0 written and read back whole; 2 bad args (empty
+#                                branch, a key outside [A-Za-z0-9._-], empty or
+#                                multi-line text) or no repository (the orphan root
+#                                no hook reads); 3 key collision (prints
+#                                SOLEUR_SESSION_HOLD_KEY_COLLISION branch=<new> existing=<old>);
+#                                1 the write or its read-back failed (prints
+#                                SOLEUR_SESSION_HOLD_WRITE_FAILED), incl. a concurrent writer winning.
+#   read_hold <branch>           0 and prints the Operator-authorizes line when a record
+#                                exists for exactly <branch>; 1 none; 2 a record file
+#                                exists but cannot be read or has no Operator-authorizes line.
+#   hold_path <branch>           prints the record's path, whether or not it exists.
+#   clear_hold <branch>          0 removed, or no record for <branch> (gh not called);
+#                                4 refused (prints SOLEUR_SESSION_HOLD_CLEAR_REFUSED
+#                                branch=<b> state=<s> file=<path>[ next=owner-removes-by-hand|owner-deletes-remote-branch-then-retry]).
+#                                It clears when `gh pr view <branch>` reads MERGED with
+#                                mergedAt at or after the record's recorded_at, or CLOSED
+#                                (never merged) with closedAt at or after recorded_at AND the
+#                                head branch gone from origin (`git ls-remote --exit-code`
+#                                rc 2), since a closed PR with its branch can be reopened.
+#                                No clock tolerance: a reused branch name's earlier PR must
+#                                not lift a newer hold. A record with no recorded_at predates
+#                                the field: the time check is skipped. next=owner-removes-by-hand
+#                                marks a refusal that no go or retry can lift; next=owner-deletes-remote-branch-then-retry marks a closed PR whose
+#                                branch still exists: the OWNER deletes it (an agent must not delete the owner's branch).
+# ---------------------------------------------------------------------------
+_hold_file() {  # <branch> -> path; 1 when the branch cannot be a key
+  local branch="$1" key
+  [[ -n "$branch" ]] || return 1
+  key="${branch//\//-}"
+  _validate_worktree_name "$key" || return 1
+  _session_state_init_dirs
+  printf '%s/%s.hold\n' "$HOLD_DIR" "$key"
+}
+
+record_hold() {
+  local branch="${1:-}" text="${2:-}" file existing tmp
+  if [[ -z "$text" || "$text" == *$'\n'* || "$text" == *$'\r'* ]]; then
+    echo "session-state: record_hold needs one non-empty line of hold text" >&2
+    return 2
+  fi
+  file=$(_hold_file "$branch") || {
+    echo "session-state: record_hold: branch '$branch' cannot be a hold key" >&2
+    return 2
+  }
+  [[ "$text" == Operator-authorizes:* ]] || text="Operator-authorizes: $text"
+  if [[ -f "$file" ]]; then
+    existing=$(grep -m1 '^branch=' "$file" 2>/dev/null | cut -d= -f2-)
+    if [[ "$existing" != "$branch" ]]; then
+      echo "SOLEUR_SESSION_HOLD_KEY_COLLISION branch=$branch existing=${existing:-unreadable}"
+      return 3
+    fi
+  fi
+  local root body
+  root=$(_session_state_root)
+  if [[ -z "${SOLEUR_SESSION_STATE_ROOT:-}" && "$root" == "$_SOLEUR_ORPHAN_ROOT" ]]; then
+    echo "session-state: record_hold: not in a git repository; no hook would read this record" >&2
+    return 2
+  fi
+  body=$(printf '%s\nbranch=%s\nrecorded_at=%s' "$text" "$branch" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+  # mktemp in the same directory, so the rename is atomic and a reader sees the old file or the new one.
+  tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || tmp=""  # lint-trap-ownership: ok — a sourced library must not own the caller's EXIT trap; removed on every failure path, renamed on success; a kill leaves one <name>.hold.XXXXXX file that no *.hold glob reads
+  if [[ -z "$tmp" ]] || ! printf '%s\n' "$body" > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$file" 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f "$tmp" 2>/dev/null
+  fi
+  # Read back the WHOLE record: a stale older record, or a concurrent writer that won the rename, is a failure.
+  if [[ "$(cat "$file" 2>/dev/null)" != "$body" ]]; then
+    echo "SOLEUR_SESSION_HOLD_WRITE_FAILED branch=$branch file=$file"
+    return 1
+  fi
+  return 0
+}
+
+hold_path() {
+  _hold_file "${1:-}"
+}
+
+read_hold() {
+  local branch="${1:-}" file stored line
+  file=$(_hold_file "$branch") || return 1
+  [[ -e "$file" ]] || return 1
+  [[ -r "$file" ]] || return 2
+  stored=$(grep -m1 '^branch=' "$file" 2>/dev/null | cut -d= -f2-)
+  [[ "$stored" == "$branch" ]] || return 1
+  line=$(grep -m1 '^Operator-authorizes:' "$file" 2>/dev/null) || return 2
+  printf '%s\n' "$line"
+  return 0
+}
+
+# <pr json> <recorded_at> <field>: 0 when the PR's <field> time is at or after recorded_at.
+# An empty recorded_at (a record older than the field) skips the check.
+_hold_event_after() {
+  [[ -z "$2" ]] && return 0
+  jq -e --arg r "$2" --arg f "$3" '(.[$f] | fromdateiso8601) >= ($r | fromdateiso8601)' <<<"$1" >/dev/null 2>&1
+}
+
+clear_hold() {
+  local branch="${1:-}" file rc=0 state="" next=""
+  file=$(_hold_file "$branch") || return 0
+  read_hold "$branch" >/dev/null || rc=$?
+  [[ "$rc" == 1 ]] && return 0
+  local to=()
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 20)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 20); fi
+  local rec_at json ok="" lsrc=0
+  rec_at=$(grep -m1 '^recorded_at=' "$file" 2>/dev/null | cut -d= -f2-)
+  json=$(${to[@]+"${to[@]}"} gh pr view "$branch" --json state,mergedAt,closedAt 2>/dev/null) || json=""
+  state=$(jq -r '.state // "" | strings' <<<"$json" 2>/dev/null | tr -cd 'A-Z_' | head -c 32)
+  if [[ "$state" == "MERGED" ]]; then
+    if _hold_event_after "$json" "$rec_at" mergedAt; then ok=1; else state="MERGED-before-hold"; next="owner-removes-by-hand"; fi
+  elif [[ "$state" == "CLOSED" ]]; then
+    if ! jq -e '.mergedAt == null' <<<"$json" >/dev/null 2>&1 || ! _hold_event_after "$json" "$rec_at" closedAt; then
+      state="CLOSED-before-hold"; next="owner-removes-by-hand"
+    else
+      ${to[@]+"${to[@]}"} git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || lsrc=$?
+      if [[ "$lsrc" == 2 ]]; then ok=1
+      elif [[ "$lsrc" == 0 ]]; then state="CLOSED-branch-on-remote"; next="owner-deletes-remote-branch-then-retry"
+      else state="CLOSED-remote-unknown"; fi
+    fi
+  fi
+  if [[ -z "$ok" ]]; then
+    echo "SOLEUR_SESSION_HOLD_CLEAR_REFUSED branch=$branch state=${state:-unknown} file=$file${next:+ next=$next}"
+    return 4
+  fi
+  rm -f "$file"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # Headless visibility helper (sub-PR 2 will reuse this).
 # ---------------------------------------------------------------------------
 # If fd 2 is not a TTY AND CLAUDECODE is set (we are running under `claude --bg`
@@ -733,7 +882,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   fn="${1:-}"
   shift || true
   case "$fn" in
-    acquire_lock|release_lock|acquire_lock_shared|acquire_lease|release_lease|is_lease_active|sweep_orphan_leases|headless_or_stderr|with_lock)
+    acquire_lock|release_lock|acquire_lock_shared|acquire_lease|release_lease|is_lease_active|sweep_orphan_leases|headless_or_stderr|with_lock|record_hold|read_hold|hold_path|clear_hold)
       "$fn" "$@"
       ;;
     "")

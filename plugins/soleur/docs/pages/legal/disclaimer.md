@@ -1,6 +1,6 @@
 ---
 title: "Disclaimer"
-description: "Warranty disclaimers and limitation of liability for Soleur."
+description: "Soleur's Disclaimer: warranty disclaimers, limitation of liability, and the limits of AI-generated output when using the Soleur platform."
 layout: base.njk
 permalink: legal/disclaimer/
 ---

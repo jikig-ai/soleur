@@ -4,8 +4,8 @@ Census date: 2026-10-21. Corpus definition (enforced by `test/manifest.test.sh`,
 which re-derives this set from `git ls-files` — a new member with no row here is a
 CI failure):
 
-- `.claude/hooks/**/*.sh`, excluding `*.test.sh` and files under `/test/` — **57 files**.
-- `scripts/lint-*`, excluding `*.test.sh`, `*.baseline.txt`, `*.highwater*` — **48 files**.
+- `.claude/hooks/**/*.sh`, excluding `*.test.sh` and files under `/test/` — **59 files**.
+- `scripts/lint-*`, excluding `*.test.sh`, `*.baseline.txt`, `*.highwater*` — **53 files**.
 
 ## Verdicts
 
@@ -16,7 +16,7 @@ CI failure):
 | `soleur-coupled` | The guard's *purpose* is Soleur's: it enforces a Soleur rule id, a Soleur corpus path, a vendor in Soleur's stack, or Soleur telemetry/workflow machinery. Not shipped. |
 
 **Counts:** hooks — 0 generic / 10 generic-after-extraction / 48 soleur-coupled.
-lints — 9 generic / 8 generic-after-extraction / 31 soleur-coupled.
+lints — 10 generic / 8 generic-after-extraction / 35 soleur-coupled.
 
 The canonical emit pair `plugins/soleur/scripts/precommit-guard.sh` +
 `plugins/soleur/scripts/lib/wrapper-boundary.sh` is NOT in the census set (it
@@ -48,6 +48,7 @@ template rather than shipping the monolith.
 | `kb-domain-allowlist-guard.sh` | soleur-coupled | `knowledge-base/` domain allowlist — Soleur corpus structure. |
 | `lib/context-sanitize.sh` | generic-after-extraction | Pure display-boundary sanitizer already byte-twinned plugin-side (v2). |
 | `lib/freeze-lock.sh` | soleur-coupled | `guardrails.sh` freeze-state machinery. |
+| `lib/gh-merge-anchor.sh` | soleur-coupled | Shared `gh pr merge` command-position anchor for `pre-merge-auto-close-scan.sh` and `ship-kb-archive-gate.sh` (#13387); gates Soleur's merge-time hooks only. |
 | `lib/hook-input.sh` | generic-after-extraction | Harness-generic hook-stdin parser (ADR-156/157). v1 templates self-contain their parse, so it is not emitted; a v2 hook needing it must inline it. |
 | `lib/hook-tool-kind.sh` | generic-after-extraction | Devin→Claude tool-kind map (#8205) — harness-generic, not Soleur-domain (v2). |
 | `lib/incidents.sh` | soleur-coupled | The `emit_incident` sink — the corpus's named coupling; emitted guards strip its calls. |
@@ -57,6 +58,7 @@ template rather than shipping the monolith.
 | `lib/monitor-sig.sh` | soleur-coupled | Monitor-ledger signature shared by the two monitor hooks. |
 | `lib/technical-fork-cues.sh` | soleur-coupled | Cue vocabulary for `hr-technical-fork-is-not-an-operator-question`. |
 | `lib/test-incident-sandbox.sh` | soleur-coupled | Test sandbox for `incidents.sh`. |
+| `lib/filing-dry-run.sh` | soleur-coupled | Asks the filing hooks what they would decide for a `gh issue create` without running gh (ja-nc-03); reads Soleur's `.claude/settings.json` hook wiring and incident ledger. A diagnostic, not a guard. |
 | `memory-backstop-mutation-battery.sh` | soleur-coupled | Mutation battery for `memory-backstop.sh`; needs a live systemd user bus. |
 | `memory-backstop-resolve.sh` | soleur-coupled | Shim resolving the newest `memory-backstop.sh` across checkouts. |
 | `memory-backstop.sh` | soleur-coupled | Soleur `~/.claude` memory protection. |
@@ -90,10 +92,11 @@ template rather than shipping the monolith.
 | `supabase-loopback-warn.sh` | soleur-coupled | Supabase vendor stack check (ADR-153). |
 | `worktree-write-guard.sh` | generic-after-extraction | Blocks writes to the main checkout while worktrees exist — repo-generic idea (v2); couplings = `incidents.sh`/`hook-input.sh` sourcing. |
 
-## Census — `scripts/lint-*` (51)
+## Census — `scripts/lint-*` (53)
 
 | File | Verdict | Rationale |
 |---|---|---|
+| `lint-actions-event-policy.py` | soleur-coupled | `pull_request_target` allowlist lint: workflow triggers vs Soleur's `scripts/actions-event-policy-canonical.json` (#13445). |
 | `lint-agents-compound-sync.sh` | soleur-coupled | AGENTS budget contract across the plugin corpus. |
 | `lint-agents-enforcement-tags.py` | soleur-coupled | AGENTS `[hook-enforced:]`/`[skill-enforced:]` tag registry. |
 | `lint-agents-rule-budget.py` | soleur-coupled | `AGENTS.{md,rules.md}` byte budgets. |
@@ -123,6 +126,7 @@ template rather than shipping the monolith.
 | `lint-legal-registers.sh` | soleur-coupled | `knowledge-base/legal/` registers. |
 | `lint-legal-scope-block-placement.sh` | soleur-coupled | Legal scope-block placement + the same mirror dir. |
 | `lint-migrated-rule-ids.sh` | soleur-coupled | AGENTS rule-id migration registry. |
+| `lint-orphan-consumed-workflows.txt` | soleur-coupled | Data companion of the orphan-test lint: consumed-workflow manifest driving the enumeration-parity census (#9340). |
 | `lint-orphan-test-suites.sh` | generic-after-extraction | **v1 `orphan-test` source.** The `git ls-files '*.test.sh'` producer is generic; couplings = `scripts/test-all.sh` runner name, `TEST_GROUP`/`SCRIPTS_SHARD` labels, `apps/web-platform/infra/` surfaces. |
 | `lint-questionnaire-identity.sh` | soleur-coupled | `knowledge-base/project/questionnaires/` identity guard. |
 | `lint-rejected-register.sh` | soleur-coupled | `knowledge-base/project/rejected/` no-list guard. |

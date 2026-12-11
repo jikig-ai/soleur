@@ -6,6 +6,18 @@
  * those and fails when either side drifts.
  */
 
+/**
+ * The credential broker's vend name, client-safe (#11637). Equal to `CREDENTIAL_VEND_TOOL` in server/approval/tools.ts
+ * (wire-parity test). An `approval_request` frame carries `actionSha256` exactly when its `toolName` is this name.
+ */
+export const APPROVAL_WIRE_VEND_TOOL = "mcp__soleur_platform__credential_vend" as const;
+
+/**
+ * An approval row's `action_sha256` (and the shown hash echoed for it): 64 LOWER-case hex characters, the exact form the
+ * database CHECK and `decide_approval` accept. One definition for every TypeScript check, client and server.
+ */
+export const APPROVAL_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
 export const APPROVAL_WIRE_STATUSES = ["pending", "approved", "rejected", "expired", "consumed"] as const;
 export type ApprovalWireStatus = (typeof APPROVAL_WIRE_STATUSES)[number];
 
@@ -17,6 +29,8 @@ export const APPROVAL_WIRE_DECIDE_OUTCOMES = [
   "revoked",
   "expired",
   "closed",
+  // #11637 PR-3a: a credential vend approve refused because the card did not show the current request (AP409).
+  "stale",
 ] as const;
 export type ApprovalDecideOutcomeWire = (typeof APPROVAL_WIRE_DECIDE_OUTCOMES)[number];
 

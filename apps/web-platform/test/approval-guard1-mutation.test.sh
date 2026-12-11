@@ -117,32 +117,85 @@
 #   hardened spawn site (server/git-auth.ts), the second spawn site, the hardened `rev-parse` commit check (server/push-branch.ts,
 #   test/push-branch-hardened.test.ts) and the gate's no-git HEAD reader (server/approval/workspace-head.ts).
 #
-# Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--only <ERE over mutant ids>] [--list] [--check-anchors]
+# Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--rows A-B | --only <ERE over mutant ids> | --list | --check-anchors]
 # Exit: 0 all verdicts as designed; 1 a finding; 2 setup failure; 3 inconclusive (a mutant could not be judged).
-# Time: one targeted vitest file per mutant (~3-12 s each, ~25 min for the full table); the budget below is a WARN, never a verdict.
+# Time: one targeted vitest file per mutant (~3-12 s each, ~21 min measured for the full table; rows arms are ~9-12 min in CI); the budget below is a WARN, never a verdict.
+#
+# --rows A-B is the authoritative CI arm contract (#13318): an inclusive ordinal range over the mutant table,
+# mutually exclusive with the debug modes because those modes never emit an authoritative full-coverage verdict.
+# Unflagged remains the full battery. The shared parser refuses malformed, repeated, unknown and out-of-bounds
+# rows usage with exit 2; in_range below is called once per table row in table order and rows_gate_floor reconciles
+# the declared space at EOF.
 set -uo pipefail
 
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$APP/../.." && pwd)"
+DECLARED_TOTAL=432
+ROWS_UNIT=rows
+# shellcheck source=scripts/lib/rows-range.sh
+source "$REPO/scripts/lib/rows-range.sh"
+
+ROWS_ARGV=()
+DEBUG_ARGV=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rows)
+      if [ $# -ge 2 ]; then ROWS_ARGV+=(--rows "$2"); shift 2; else ROWS_ARGV+=(--rows); shift; fi
+      ;;
+    *) DEBUG_ARGV+=("$1"); shift ;;
+  esac
+done
+# Reseat argv twice at top level: first exactly the rows pair for the shared parser,
+# then the pre-scanned legacy debug argv. rows_parse_args sees no legacy arguments,
+# while the legacy parser sees no rows pair it would misread as unknown.
+set -- "${ROWS_ARGV[@]}"
+rows_parse_args "$@"
+if [ "$_seen_rows_flag" = 1 ]; then WALL_BUDGET_S=1100; fi
+set -- "${DEBUG_ARGV[@]}"
+
 ONLY=""
 LIST=0
 CHECK_ANCHORS=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --only) ONLY="${2:-}"; shift 2 ;;
+    --only)
+      if [ $# -lt 2 ]; then printf 'ERROR: --only requires an ERE value\n' >&2; exit 2; fi
+      ONLY="$2"; shift 2
+      ;;
     --list) LIST=1; shift ;;
     --check-anchors) CHECK_ANCHORS=1; shift ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+if [ "$_seen_rows_flag" = 1 ] && { [ -n "$ONLY" ] || [ "$LIST" = 1 ] || [ "$CHECK_ANCHORS" = 1 ]; }; then
+  printf 'ERROR: --rows is mutually exclusive with --only, --list and --check-anchors (a debug-filtered arm is not authoritative coverage)\n' >&2
+  exit 2
+fi
+ROWS_FLOOR_REACHED=0
+rows_floor_guard() {
+  if [ "$_seen_rows_flag" = 1 ] && [ "$ROWS_FLOOR_REACHED" != 1 ]; then
+    printf '[FATAL] authoritative rows arm exited before rows_gate_floor completed — the arm cannot prove its declared coverage\n' >&2
+    return 2
+  fi
+  return 0
+}
+rows_prefloor_exit_trap() {
+  rc=$?
+  rows_floor_guard || rc=2
+  exit "$rc"
+}
+if [ "$_seen_rows_flag" = 1 ]; then
+  trap rows_prefloor_exit_trap EXIT
+fi
 
-for t in python3 jq tar cmp diff timeout; do
+for t in python3 jq tar cmp diff timeout realpath; do
   command -v "$t" >/dev/null 2>&1 || { printf 'HALT: required tool missing: %s (a skipped mutation battery reads as a pass)\n' "$t"; exit 2; }
 done
 VITEST="$APP/node_modules/.bin/vitest"
 [ -x "$VITEST" ] || { printf 'HALT: %s is missing; run npm ci in apps/web-platform first\n' "$VITEST"; exit 2; }
 
-SB="$(mktemp -d "${TMPDIR:-/var/tmp}/approval-g1-mut.XXXXXXXX")" || exit 2
+SB="$(mktemp -d "$(dirname "$REPO")/approval-g1-mut.XXXXXXXX")" || exit 2
 # Canonical assert_fixture_dir — byte-identical copy (fixture-scan.py requires the verbatim body).
 assert_fixture_dir() {
   case "${1-}" in
@@ -155,7 +208,14 @@ assert_fixture_dir() {
   esac
 }
 assert_fixture_dir "$SB"
-cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
+cleanup() {
+  rc=$?
+  assert_fixture_dir "$SB"
+  rm -rf "$SB"
+  rows_floor_guard || rc=2
+  exit "$rc"
+}
 trap cleanup EXIT
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -180,6 +240,7 @@ def M(id, file, edits, test, kill=None, equivalent=None, residual=None, blast=No
 
 GF = "server/approval/gate-flow.ts"
 CANON = "server/approval/canonical.ts"
+HK = "server/approval/hash-key.ts"  # #11637 PR-3b1 (F81): the pepper read and the HKDF derivation moved out of canonical.ts
 SVC = "server/approval/service.ts"
 WAIT = "server/approval/waiters.ts"
 TOOLS = "server/approval/tools.ts"
@@ -202,13 +263,17 @@ CCD = "server/cc-dispatcher.ts"
 GAUTH = "server/git-auth.ts"
 HENV = "server/git-hardened-env.ts"
 ISOD = "server/git-isolated-push-dir.ts"
+ISOL = "server/git-isolated-local.ts"  # the token-free isolated runner the commit check moved onto (#12600)
+DISP = "server/git-isolated-dispose.ts"  # disposeIsolated, extracted from push-branch.ts (#12718)
 WH = "server/approval/workspace-head.ts"
 GHARD = "server/inngest/functions/_git-hardening.ts"
 RPB = "server/resolve-protected-branches.ts"
+VAK = "server/credential-broker/vend-audit-keys.ts"
 
 T_GF = "test/approval/gate-flow.test.ts"
 T_RES = "test/approval/gate-flow-resolver-snapshot.test.ts"
 T_CAN = "test/approval/canonical.test.ts"
+T_HK = "test/approval/hash-key.test.ts"
 T_WAIT = "test/approval/waiters.test.ts"
 T_SVC = "test/approval/service.test.ts"
 T_MIG = "test/approval/migration-180-approval-request.test.ts"
@@ -236,11 +301,15 @@ T_CCP = "test/cc-github-push.test.ts"
 T_RF = "test/cc-dispatcher-real-factory.test.ts"
 T_HARD = "test/push-branch-hardened.test.ts"
 T_GAH = "test/git-auth-hardened-env.test.ts"
+T_CFC = "test/approval/cc-approval-fail-closed.test.ts"
 T_GAU = "test/git-auth-hardened.test.ts"
 T_ISO = "test/git-isolated-push-dir.test.ts"
 T_WH = "test/approval/workspace-head.test.ts"
 T_CSC = "test/server/inngest/cron-safe-commit.test.ts"
 T_LPO = "test/approval/legacy-push-owner-fallback.test.ts"
+T_CANV = "test/approval/canonical-vend.test.ts"
+T_VAUD = "test/credential-broker/vend-audit.test.ts"
+T_VDEC = "test/credential-broker/vend-decision.test.ts"
 STATIC = "static:probe"
 
 # Test-name fragments reused by several rows.
@@ -294,6 +363,80 @@ M("G1-RV1-sql-trigger-drops-the-revoke-edge", SQL, E("       ('approved', 'expir
 M("G1-RV2-sql-decide-deny-no-longer-revokes", SQL, E("       SET status = 'rejected', revoked_at = now(), revoked_by = auth.uid()\n", "       SET status = 'approved', revoked_at = now(), revoked_by = auth.uid()\n"), T_MIG, [K_REVOKE])
 M("G1-RV3-ts-machine-drops-the-revoke-edge", SVC, E('  ["approved", "rejected"],\n', ""), T_SVC, ["allows exactly pending->approved|rejected|expired, approved->consumed|expired and the Owner revoke approved->rejected"])
 M("G1-RV4-decide-outcome-revoked-unknown", DECIDE, E('"conflict", "revoked", "expired"', '"conflict", "expired"'), T_SVC, ["maps every outcome and keeps the not-authorised error distinct"])
+# #11637 PR-3a: migration 198 replaced decide_approval, create_approval_request and the guard, and added
+# create_vend_approval_request; the live functions are 198's. Each row mutates 198 and is killed by the 198 shape test,
+# which holds 198's bodies equal to 180's plus the reviewed edits (198-body-edits.ts) and pins the CHECK and grants.
+# Guards 1-2 of the PR-3a plan (CTO F27). The SQL behaviour itself is proven live in
+# test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts (rls-authz-fuzz.yml), which no battery can run.
+M198 = "supabase/migrations/198_approval_request_vend_surfaces.sql"
+T_198 = "test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"
+K198_DECIDE = "body: decide_approval"
+K198_CREATE = "body: create_approval_request"
+K198_VEND = "body: create_vend_approval_request"
+K198_GUARD = "body: approval_request_guard"
+K198_CHECK = "exactly one vend shown-hash CHECK, with the IS NOT NULL conjunct"
+M("G198-4-decide-without-owner-check", M198, E("  v_ok := FOUND AND COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);", "  v_ok := FOUND;"), T_198, [K198_DECIDE])
+M("G198-4b-decide-owner-polarity-inverted", M198, E("  v_ok := FOUND AND COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);", "  v_ok := FOUND AND NOT COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);"), T_198, [K198_DECIDE])
+M("G198-2b-decide-accepts-overdue", M198, E("  IF v_row.status IN ('pending', 'approved') AND v_row.expires_at <= now() THEN", "  IF FALSE THEN"), T_198, [K198_DECIDE])
+M("G198-9b-decide-closed-flag-never-refuses", M198, E("  IF NOT FOUND OR v_closed THEN", "  IF NOT FOUND THEN"), T_198, [K198_DECIDE])
+M("G198-RV2-decide-deny-no-longer-revokes", M198, E("       SET status = 'rejected', revoked_at = now(), revoked_by = auth.uid()\n", "       SET status = 'approved', revoked_at = now(), revoked_by = auth.uid()\n"), T_198, [K198_DECIDE])
+M("G198-CAP1-tool-call-conversation-cap-dropped", M198, E("AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 500 THEN"), T_198, [K198_CREATE])
+M("G198-CAP2-tool-call-workspace-cap-dropped", M198, E("AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 20 THEN", "AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 2000 THEN"), T_198, [K198_CREATE])
+M("G198-CAP3-vend-conversation-cap-dropped", M198, E("AND tool_name = 'mcp__soleur_platform__credential_vend') >= 5 THEN", "AND tool_name = 'mcp__soleur_platform__credential_vend') >= 500 THEN"), T_198, [K198_VEND])
+M("G198-CAP4-caps-not-per-class", M198, E("           AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "           AND true) >= 5 THEN"), T_198, [K198_CREATE])
+M("G198-N1-notify-window-slides-again", M198, E("       AND x.notify_sent_at > now() - interval '10 minutes'", "       AND x.created_at > now() - interval '10 minutes'", count=2, nth=1), T_198, [K198_CREATE])
+M("G198-N2-notify-sent-at-not-write-once", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     THEN"), T_198, [K198_GUARD])
+M("G198-ST1-deny-window-from-decided-at", M198, E("       AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds';", "       AND COALESCE(decided_at, revoked_at) > now() - interval '3600 seconds';", count=2, nth=1), T_198, [K198_VEND])
+M("G198-ST2-deny-stickiness-dropped", M198, E("    IF v_denied_at IS NOT NULL THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", "    IF false THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", count=2, nth=1), T_198, [K198_VEND])
+# CTO F55: the re-check after the INSERT (a deny that committed while the INSERT waited); CTO F57: the lift instant and the
+# previous status the caller reads.
+M("G198-ST3-deny-recheck-after-insert-dropped", M198, E("    IF v_denied_at IS NOT NULL THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", "    IF false THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", count=2, nth=2), T_198, [K198_VEND, "create_vend_approval_request re-checks the deny block AFTER its INSERT"])
+M("G198-ST4-lift-hint-not-utc", M198, E("HINT = to_char((v_denied_at + interval '3600 seconds') AT TIME ZONE 'UTC',", "HINT = to_char((v_denied_at + interval '3600 seconds'),", count=2, nth=1), T_198, [K198_VEND])
+M("G198-PS1-previous-status-dropped", M198, E("'previous_status', v_prev);", "'previous_status', NULL);"), T_198, [K198_VEND, "create_vend_approval_request re-checks the deny block AFTER its INSERT, and returns previous_status"])
+M("G198-TTL-vend-ttl-widened", M198, E("     'pending', now() + interval '3600 seconds'", "     'pending', now() + interval '86400 seconds'"), T_198, [K198_VEND])
+# Guard 1 (vend approve requires the shown hash)
+M("G198-G1-1-vend-check-dropped", M198, E("""ALTER TABLE public.approval_request
+  ADD CONSTRAINT approval_request_vend_shown_hash_check
+  CHECK (tool_name <> 'mcp__soleur_platform__credential_vend'
+         OR status NOT IN ('approved', 'consumed')
+         OR (shown_action_sha256 IS NOT NULL AND shown_action_sha256 = action_sha256))
+  NOT VALID;
+""", ""), T_198, [K198_CHECK])
+M("G198-G1-6-vend-check-not-null-conjunct-dropped", M198, E("         OR (shown_action_sha256 IS NOT NULL AND shown_action_sha256 = action_sha256))\n  NOT VALID;", "         OR (shown_action_sha256 = action_sha256))\n  NOT VALID;"), T_198, [K198_CHECK])
+M("G198-G1-2-decide-skips-hash-comparison", M198, E("     AND (p_shown_action_sha256 IS NULL OR p_shown_action_sha256 <> v_row.action_sha256) THEN", "     AND false THEN"), T_198, [K198_DECIDE])
+M("G198-G1-2b-decide-accepts-missing-hash", M198, E("     AND (p_shown_action_sha256 IS NULL OR p_shown_action_sha256 <> v_row.action_sha256) THEN", "     AND (p_shown_action_sha256 <> v_row.action_sha256) THEN"), T_198, [K198_DECIDE])
+M("G198-G1-4c-shown-hash-in-identity-list", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at\n     OR NEW.shown_action_sha256 IS DISTINCT FROM OLD.shown_action_sha256 THEN"), T_198, [K198_GUARD])
+M("G198-G1-7-guard-lets-non-vend-set-shown-hash", M198, E("          OR NEW.tool_name <> 'mcp__soleur_platform__credential_vend') THEN", "          ) THEN"), T_198, [K198_GUARD])
+# Guard 2 (vend rows are created only by the vend RPC)
+M("G198-G2-1-create-accepts-vend", M198, E("""  IF p_tool_name = 'mcp__soleur_platform__credential_vend' THEN
+    RAISE EXCEPTION 'approval: credential vend requests are created by create_vend_approval_request' USING ERRCODE = '22023';
+  END IF;
+""", ""), T_198, [K198_CREATE])
+M("G198-G2-2-vend-rpc-granted-to-authenticated", M198, E("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role;", "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role, authenticated;"), T_198, ["create_vend_approval_request: definer, search_path pinned to public, pg_temp, service_role only, no tool-name argument (CTO F56)"])
+# CTO F56: the vend RPC takes no tool name and writes the vend name itself; the mutant writes another class's name.
+M("G198-G2-3-vend-rpc-inserts-another-name", M198, E("(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__credential_vend', p_action_sha256, p_canonical_action,", "(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__send_email', p_action_sha256, p_canonical_action,"), T_198, [K198_VEND, "no tool-name argument (CTO F56)"])
+# #11534 (task 8.1 of #11637): migration 199 replaced anonymise_approval_request so it returns the DISTINCT rows it touched.
+# Each row mutates 199 and is killed by the 199 shape test, which holds 199's body equal to 180's plus the reviewed edits
+# (199-body-edits.ts). Anchored on the condition with the effect (learning 2026-12-07). The behaviour (return 4 / 1 / 0,
+# and the unchanged erasure) is proven live by rls-fuzz F1-F3 in approval-request-vend-surfaces.integration.test.ts,
+# which no battery can run.
+M199 = "supabase/migrations/199_approval_request_anonymise_count.sql"
+T_199 = "test/supabase-migrations/199-approval-request-anonymise-count.test.ts"
+K199_BODY = "applying the edit list to 180's body gives 199's body byte-for-byte"
+M("G199-1-count-adds-deleted-rows-twice", M199, E("    RETURN affected - v_overlap + deleted;\n", "    RETURN affected + deleted;\n"), T_199, [K199_BODY, "subtracted only inside the memberless branch"])
+M("G199-2-overlap-filter-dropped", M199, E("  SELECT count(*), count(*) FILTER (WHERE workspace_id = p_user_id)\n", "  SELECT count(*), count(*)\n"), T_199, [K199_BODY])
+M("G199-3-overlap-subtracted-outside-the-memberless-branch", M199, E("  END IF;\n\n  RETURN affected;\n", "  END IF;\n\n  RETURN affected - v_overlap;\n"), T_199, [K199_BODY])
+M("G199-4-scrub-update-matches-nothing", M199, E("     WHERE requested_by_user_id = p_user_id\n        OR decided_by = p_user_id\n        OR revoked_by = p_user_id\n    RETURNING workspace_id\n", "     WHERE false\n    RETURNING workspace_id\n"), T_199, [K199_BODY])
+M("G199-5-memberless-delete-removed", M199, E("    DELETE FROM public.approval_request WHERE workspace_id = p_user_id;\n", ""), T_199, [K199_BODY, "keeps the substrings verify/180 checks on every release"])
+# verify/199's ordered LIKE is the live-catalog pin of the fix; dropping it leaves only the NOT LIKE, which 180's body also
+# fails but a body with neither form (a zero return) passes. Killed by the 199 test's verify block, anchored on the pattern.
+V199 = "supabase/verify/199_approval_request_anonymise_count.sql"
+M("G199-6-verify-ordered-like-removed", V199, E("prosrc LIKE '%count(*) FILTER (WHERE workspace_id = p_user_id)%INTO affected, v_overlap%IF NOT EXISTS%RETURN affected - v_overlap + deleted;%END IF;%RETURN affected;%'\n                         AND prosrc NOT LIKE", "prosrc NOT LIKE"), T_199, ["two rows: presence through to_regprocedure, and the fix in the live prosrc"])
+# AC-A16 (#11534): the one approval RPC adapter. Both mutants keep the type and the call shape; the unit test sees them.
+RPCC = "server/approval/rpc-client.ts"
+T_RPCC = "test/approval/rpc-client.test.ts"
+M("G1-RPC1-adapter-detaches-rpc-from-its-client", RPCC, E("  return { rpc: (fn, args) => client.rpc(fn, args) };", "  const { rpc } = client;\n  return { rpc: (fn, args) => rpc(fn, args) };"), T_RPCC, ["calls rpc as a method of the client"])
+M("G1-RPC2-adapter-drops-the-arguments", RPCC, E("  return { rpc: (fn, args) => client.rpc(fn, args) };", "  return { rpc: (fn, _args) => client.rpc(fn) };"), T_RPCC, ["forwards the name and the arguments exactly"])
 # Pending caps (CTO ruling 4)
 M("G1-CAP1-sql-conversation-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()) >= 5 THEN
@@ -321,23 +464,62 @@ M("G1-C9-non-finite-number-hashed", CANON, E('if (!Number.isFinite(value)) throw
 M("G1-C10-reply-recipient-unbound", CANON, E("server: z.object({ recipient: nonEmpty }),", "server: null,"), T_CAN, ["email_reply binds the server-derived recipient that is absent from the model input"])
 M("G1-C11-pushed-commit-unbound", CANON, E("server: z.object({ repo: nonEmpty, headSha: sha }),", "server: z.object({ repo: nonEmpty }),"), T_CAN, ["github_push_branch is versioned and carries every input and server-derived field"])
 M("G1-C12-reply-to-field-stripped", CANON, E("      replyTo: z.string().optional(),\n", ""), T_CAN, ["email_send is versioned and carries every input and server-derived field"])
-M("G1-C13-hash-ignores-action-tool-mismatch", CANON, E("if (input.toolName !== input.action.tool || !APPROVAL_REQUIRED_TOOLS", "if (!APPROVAL_REQUIRED_TOOLS"), T_CAN, ["rejects a tool name that is not the action's tool"])
-# Keyed hash (CTO ruling 5): the fail-closed key dependency.
-M("G1-K1-unset-pepper-falls-back-to-unkeyed-hash", CANON, [
-    E('import { createHmac, hkdfSync } from "node:crypto";', 'import { createHash, createHmac, hkdfSync } from "node:crypto";'),
-    E('  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");',
-      '  if (!(pepper ?? process.env.SENTRY_USERID_PEPPER)) return createHash("sha256").update(text, "utf8").digest("hex");\n  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");')],
+M("G1-C13-hash-ignores-action-tool-mismatch", CANON, E("if (input.toolName !== input.action.tool || !isHashableAction(input.action)) {", "if (!isHashableAction(input.action)) {"), T_CAN, ["rejects a tool name that is not the action's tool"])
+# Keyed hash (CTO ruling 5): the fail-closed key dependency. #11637 PR-3b1 (F76, F81): the pepper read, the HKDF derivation and the
+# env-default hmacActionText live in hash-key.ts; canonical.ts keeps the HMAC construction (hmacActionTextWithKey) under an injected key.
+M("G1-K1-unset-pepper-falls-back-to-unkeyed-hash", HK, [
+    E('import { hkdfSync } from "node:crypto";', 'import { createHash, hkdfSync } from "node:crypto";'),
+    E('  return hmacActionTextWithKey(text, deriveApprovalHashKey(pepper));',
+      '  if (!(pepper ?? process.env.SENTRY_USERID_PEPPER)) return createHash("sha256").update(text, "utf8").digest("hex");\n  return hmacActionTextWithKey(text, deriveApprovalHashKey(pepper));')],
   T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
-M("G1-K2-key-unavailable-not-raised", CANON, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) pepper = "unset";'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
+M("G1-K2-key-unavailable-not-raised", HK, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) pepper = "unset";'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
 M("G1-K3-hash-is-the-unkeyed-sha256", CANON, [
-    E('import { createHmac, hkdfSync } from "node:crypto";', 'import { createHash, createHmac, hkdfSync } from "node:crypto";'),
-    E('  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");', '  void createHmac;\n  return createHash("sha256").update(text, "utf8").digest("hex");')],
+    E('import { createHmac } from "node:crypto";', 'import { createHash, createHmac } from "node:crypto";'),
+    E('  return createHmac("sha256", key).update(text, "utf8").digest("hex");', '  void createHmac;\n  return createHash("sha256").update(text, "utf8").digest("hex");')],
   T_CAN, ["hashes a real canonicalised action to the externally computed HMAC, and NOT to the unkeyed sha256"])
-M("G1-K4-key-domain-separation-changed", CANON, E('const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";', 'const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v2";'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
+M("G1-K4-key-domain-separation-changed", HK, E('const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";', 'const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v2";'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
 M("G1-K5-gate-key-failure-is-not-a-deny", GF, E('      a.logDecision(a.toolName, "deny", "approval bind failed");\n      return deny(APPROVAL_UNAVAILABLE_DENY);\n    }\n    if (aborted()) return denyAborted();', '      a.logDecision(a.toolName, "deny", "approval bind failed");\n      return a.allow(snapshot);\n    }\n    if (aborted()) return denyAborted();'), T_GF, KEYUNAV)
-M("G1-K6-hkdf-derivation-skipped-pepper-used-as-the-key", CANON, E('return Buffer.from(hkdfSync("sha256", Buffer.from(pepper, "utf8"), Buffer.alloc(0), HASH_KEY_INFO, 32));', 'void hkdfSync;\n  return Buffer.from(pepper, "utf8");'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
-M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", CANON, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) return Buffer.alloc(0);'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
+# PR-3b1: the pepper is tiled to 32 bytes, so the injected-key length check (G1-K9) does not fail every hash first; the KAT is the detector.
+M("G1-K6-hkdf-derivation-skipped-pepper-used-as-the-key", HK, E('return Buffer.from(hkdfSync("sha256", Buffer.from(pepper, "utf8"), Buffer.alloc(0), HASH_KEY_INFO, 32));', 'void hkdfSync;\n  return Buffer.alloc(32, Buffer.from(pepper, "utf8"));'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
+M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", HK, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) return Buffer.alloc(0);'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
 M("G1-K8-key-unavailable-reported-under-the-shared-gate-failure-op", GF, E('reportApprovalOp("keyUnavailable", null, { ...op, extra: { code } });', 'reportApprovalOp("gateFailed", null, { ...op, extra: { code } });'), T_GF, KEYUNAV)
+# #11637 PR-3b1 (F76): the injected key must be exactly 32 bytes; a short or long key is key_unavailable, never a hash.
+M("G1-K9-injected-key-length-unchecked", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["-byte non-zero key throws key_unavailable (length check)"])
+# Review of #13848 (CTO R4): an all-zero 32-byte key is no derived key; it is key_unavailable, never a hash.
+M("G1-K10-injected-all-zero-key-accepted", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["an all-zero 32-byte key throws key_unavailable; one non-zero byte hashes"])
+# #11637 PR-3a task 5.3 (plan item 9, AC-A13): the vend builder's refusals (canonical-vend.test.ts), the audit validator's
+# outcome rule and hash anchors (vend-audit.test.ts) and the closed RPC-code list (vend-decision.test.ts). Each refusal row in
+# those files sits beside a must-pass control. CTO F52 replaced the generic REST path and query validators with the
+# VEND_REST_ENDPOINTS allowlist: their rows (G1-CV5..CV9, G1-CV15) are retired with the code, and G1-CV16..CV22 guard the table.
+K_PUSHOPT = ["a push option with a space throws", "a push option with a non-ASCII letter throws", "a push option with a DEL byte throws"]
+M("G1-CV1-push-option-not-printable", CANON, E("push_options: z.array(printable(256)).max(16),", "push_options: z.array(z.string().max(256)).max(16),"), T_CANV, K_PUSHOPT)
+M("G1-CV2-owner-cap-raised-to-40", CANON, E("(?:[a-z0-9-]{0,38})", "(?:[a-z0-9-]{0,39})"), T_CANV, ["an owner of 40 characters throws in both kinds (GitHub's maximum is 39)"])
+M("G1-CV3-owner-half-accepts-uppercase", CANON, E("/^[a-z0-9](?:[a-z0-9-]{0,38})\\/", "/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})\\/"), T_CANV, ["an uppercase letter in the owner half throws in both kinds", 'a repository "Example-Org/example-repo" throws in both kinds'])
+M("G1-CV4-name-half-accepts-uppercase", CANON, E("[a-z0-9._-]{1,100}$/", "[a-zA-Z0-9._-]{1,100}$/"), T_CANV, ["an uppercase letter in the name half throws in both kinds"])
+# CTO F52: the vend REST allowlist (canonical.ts VEND_REST_ENDPOINTS). Each widening is killed by a must-refuse row of
+# canonical-vend.test.ts that sits beside the "rest: must-pass endpoint" rows.
+M("G1-CV16-rest-endpoint-table-widened", CANON, E('  { method: "POST", path: "/repos/{repo}/pulls" },', '  { method: "POST", path: "/repos/{repo}/pulls" },\n  { method: "POST", path: "/repos/{repo}/issues" },'), T_CANV, ["rest: a path that is the issues collection throws"])
+M("G1-CV17-rest-path-prefix-match", CANON, E('new RegExp(`^${parts.join("")}$`)', 'new RegExp(`^${parts.join("")}`)'), T_CANV, ["rest: a path that is a trailing slash throws", "rest: a path that is a trailing slash after comments throws"])
+M("G1-CV18-rest-accepts-put", CANON, E("e.method === method", '(e.method === method || method === "PUT")'), T_CANV, ["rest: the method PUT throws"])
+M("G1-CV19-rest-accepts-a-non-empty-query", CANON, E('query: z.literal(""),', "query: z.string(),"), T_CANV, ["rest: the non-empty query "])
+M("G1-CV20-rest-accepts-the-uploads-host", CANON, E('host: z.literal("api.github.com"),', 'host: z.enum(["api.github.com", "uploads.github.com"]),'), T_CANV, ["rest: the uploads host throws", "uploads.github.com: git-push false, rest false"])
+M("G1-CV21-rest-issue-number-accepts-zero", CANON, E('"[1-9][0-9]{0,9}"', '"[0-9]{1,10}"'), T_CANV, ["rest: a path that is issue 0 throws", "rest: a path that is an issue number with a leading zero throws"])
+M("G1-CV22-rest-path-not-bound-to-the-repository", CANON, E("escapeRegExp(repository)", '"[a-z0-9-]+/[a-z0-9._-]+"'), T_CANV, ["rest: a path that is another repository throws", "rest: a path that is a repository that starts the same throws", "rest: a path that is the pulls of a sibling repository throws"])
+M("G1-CV23-rest-repository-not-escaped", CANON, E('p === "{repo}" ? escapeRegExp(repository) :', 'p === "{repo}" ? repository :'), T_CANV, ["rest: a path that is a dotted repository with the dot swapped throws"])
+M("G1-CV10-hashable-skips-the-own-text-comparison", CANON, E("return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);", "return parsed.success;"), T_CANV, ["an action the builder would refuse is not hashable (Q2)", "an action whose v or tool is inherited, not its own, is not hashable"])
+M("G1-CV11-audit-outcome-rule-open", VAK, E('outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),', "outcome: (v) => v,"), T_VAUD, ["outcome keeps only vended and refused; any other value is dropped"])
+M("G1-CV12-audit-hash-start-unanchored", VAK, E("const HASH = /^(?:", "const HASH = /(?:"), T_VAUD, ["action_sha256 with a prefix character is dropped", "action_sha256 with 13 hex is dropped"])
+M("G1-CV13-audit-hash-end-unanchored", VAK, E("{12})$/;", "{12})/;"), T_VAUD, ["action_sha256 with a suffix character is dropped", "action_sha256 with 13 hex is dropped"])
+M("G1-CV14-rpc-code-swapped-same-length", VAK, E('"57014", "57P01", "57P03",', '"57014", "57P01", "57P04",'), T_VDEC, ["the reason, consume-subreason and RPC-code sets are closed"])
+# #11637 PR-3a review (CTO F54, F57, F60): the vend create's read-back, its REST body size and its deadline.
+VCR = "server/credential-broker/vend-create.ts"
+T_VCR = "test/credential-broker/vend-create.test.ts"
+K_VCR_BACK = "a returned row of another conversation or class is create-mismatch (CTO R4); one filed for another requester is binding-invalid (CTO F54)"
+M("G1-VC1-create-readback-skips-class", VCR, E(" || out.approval.tool_name !== CREDENTIAL_VEND_TOOL) {", ") {"), T_VCR, [K_VCR_BACK])
+M("G1-VC2-create-readback-skips-requester", VCR, E("    if (out.approval.requested_by_user_id !== b.requesterUserId) {", "    if (false) {"), T_VCR, [K_VCR_BACK])
+M("G1-VC3-rest-body-size-optional", VCR, E('  if (r.kind === "rest" && r.bodyBytes === undefined) return { ok: false, reason: "invalid-action" };\n', ""), T_VCR, ["a REST request without its body size is invalid-action (CTO F57)"])
+M("G1-VC5-create-readback-skips-conversation", VCR, E(" || out.approval.conversation_id !== b.conversationId", ""), T_VCR, [K_VCR_BACK])
+M("G1-VC4-create-deadline-unbounded", VCR, E("      VEND_CREATE_DEADLINE_MS,\n", "      VEND_CREATE_DEADLINE_MS * 1000,\n"), T_VCR, ["is approval-unavailable/create-timeout (CTO F60)"])
 
 # ---- 3. The gated flow: allow() input, snapshot, card source, binding ------------------------------------------------------
 GRANT_PUT = "putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });"
@@ -432,7 +614,7 @@ M("G1-1e-consume-rpc-drops-hash", SVC, E("p_hash: p.hash,", "p_hash: p.id,"), T_
 M("G1-5j-allow-when-consume-rpc-errors", SVC, E('if (res.error) return { consumed: false, reason: "rpc_error", ...(res.error.code ? { code: res.error.code } : {}) };', "if (res.error) return { consumed: true };"), T_SVC, ["fails closed: an rpc error, a null payload or an unknown shape is a rejection, never a consume"])
 M("G1-5k-allow-when-consume-rpc-throws", SVC, E('} catch (e) {\n    return { consumed: false, reason: "rpc_error", ...(e instanceof Error && e.name ? { code: e.name } : {}) };\n  }', '} catch (e) {\n    return { consumed: true };\n  }'), T_GF, ["a consume that throws, or answers with anything but boolean true, is a deny"])
 M("G1-5l-truthy-rpc-payload-consumes", SVC, E("if (isObj(d) && d.consumed === true) return { consumed: true };", "if (isObj(d) && d.consumed) return { consumed: true };"), T_SVC, ["fails closed: an rpc error, a null payload or an unknown shape is a rejection, never a consume"])
-M("G1-1f-malformed-hash-reaches-the-database", SVC, E('if (!HASH_RE.test(p.hash)) return { consumed: false, reason: "bad_request" };', ""), T_SVC, ["refuses to call the rpc with a hash that is not 64 lowercase hex (never consume on a malformed bind)"])
+M("G1-1f-malformed-hash-reaches-the-database", SVC, E('if (!APPROVAL_SHA256_HEX_RE.test(p.hash)) return { consumed: false, reason: "bad_request" };', ""), T_SVC, ["refuses to call the rpc with a hash that is not 64 lowercase hex (never consume on a malformed bind)"])
 
 # ---- 7. The wait loop -----------------------------------------------------------------------------------------------------------
 M("G1-W1-transient-read-error-decides-approved", WAIT, E("          readErrors += 1;\n          lastReadError = err;\n        }", '          return { kind: "decided", status: "approved" };\n        }'), T_WAIT, ["waitForDecision a transient read error continues until the deadline and never allows"])
@@ -443,8 +625,13 @@ M("G1-W5-pending-read-counts-as-decided", WAIT, E('if (s && s !== "pending") ret
 M("G1-W6-abort-during-sleep-not-honoured", WAIT, E('if (r === "aborted" || deps.signal.aborted) return { kind: "aborted", readErrors, lastReadError };', 'if (false) return { kind: "aborted", readErrors, lastReadError };'), T_WAIT, equivalent="the next loop iteration begins with the signal check before any read, so dropping the post-race abort check only adds one no-op iteration; surveyed abort points: before the loop, during a read, during the sleep, after the wake; each ends in the same aborted result with no extra read")
 
 # ---- 8. Tool set and census (matrix row 7; Guard 2 rows) --------------------------------------------------------------------------
+# G1-7a is anchored on the closing line of `APPROVAL_TOOL_CALL_TOOLS` (the eight tool-call names; #11637 split the credential
+# vend name out into `APPROVAL_REQUIRED_TOOLS = [...APPROVAL_TOOL_CALL_TOOLS, CREDENTIAL_VEND_TOOL]`, a one-line spread).
 M("G1-7a-slice1-tool-removed-from-required-set", TOOLS, E("  `${P}workspace_set_autonomous`,\n] as const;", "] as const;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"])
-M("G1-7b-nothing-is-approval-required", TOOLS, E("return REQUIRED.has(toolName);", "return false;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"])
+M("G1-7b-nothing-is-approval-required", TOOLS, E("return REQUIRED.has(toolName);", "return false;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"], blast=0.6)  # 19/37 = 0.514 measured (#11637: the nine-name set test plus the CC_MCP_ALLOWLIST loop over nine names, each a real detector of this row), plus margin
+# #11637 Guard 1 row 1: the credential vend name re-tiered from `blocked` to `gated` reds the backstop arm (b) of the vend
+# describe on both runners (the default-deny arm (a) stays green: the vend is still not registered).
+M("G1-7g-vend-retiered-to-gated-reaches-the-gate", "server/tool-tiers.ts", E('"mcp__soleur_platform__credential_vend": "blocked",', '"mcp__soleur_platform__credential_vend": "gated",'), T_CFC, ["vend injected into platformToolNames: denied as blocked", "every one is gated except the vend, blocked"])
 M("G1-7c-gated-tool-listed-in-allowed-tools", "server/tool-tiers.ts", E('return getToolTier(fqn) === "auto-approve";', 'return getToolTier(fqn) !== "blocked";'), T_BA, ["unit census every hand-listed gated entry is absent even when handed to the filter explicitly", "unit census the booted universe is exactly the registered tools; each is in the table; auto-approve ones are pre-approved and gated ones are not"])
 M("G1-7d-runner-loses-the-approval-wiring", "server/agent-runner.ts", E("approval: createApprovalGateDeps({", "approvalOff: createApprovalGateDeps({"), T_RC, ["runner registration census the legacy runner wires the approval dependency into its canUseTool deps"])
 M("G1-7e-runner-grants-not-shared-with-a-builder", "server/agent-runner.ts", E("buildWorkspaceSettingsTools({\n      userId,\n      grants: approvalGrants,\n", "buildWorkspaceSettingsTools({\n      userId,\n"), T_RC, ["runner registration census the legacy runner creates ONE per-session ExecutionGrants and hands the same object to the gate and the three grant-reading builders (ADR-309 ExecutionGrants)"])
@@ -513,7 +700,7 @@ M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.servi
 M("G1-GD22-factory-head-read-in-the-process-cwd", WH, E("    const ws = realpathSync(workspacePath);", '    const ws = realpathSync(".");'), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD23-factory-head-body-not-newline-stripped", WH, E("    loose = stripOneNewline(readSmallRegularFile(refPath, REF_MAX_BYTES));", "    loose = readSmallRegularFile(refPath, REF_MAX_BYTES);"), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD25-factory-default-tenant-client-is-built-for-the-workspace", GD, E("getFreshTenantClient(args.userId)", "getFreshTenantClient(args.workspaceId)"), T_GD, ["the default tenant client is getFreshTenantClient(userId): the USER id, never the workspace id"])
-M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("createServiceClient() as unknown as ApprovalRpcClient", "({}) as unknown as ApprovalRpcClient"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
+M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("toApprovalRpcClient(createServiceClient())", "toApprovalRpcClient({ rpc: async () => ({ data: null, error: null }) })"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
 M("G1-GD27-factory-default-notifier-gets-the-user-not-the-workspace", GD, E("(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.workspaceId, expiresAt)", "(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.userId, expiresAt)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD28-factory-default-notifier-is-not-the-real-notify-path", GD, E("args.notifyRequested ?? notifyApprovalRequested", "args.notifyRequested ?? (async () => true)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD24-factory-head-shape-unchecked", GD, E('if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");', ""), T_GD, equivalent="`readWorkspaceHeadSha` returns a value only after `HEX40.test` passed on it (classifyBody, classifyHeadBody and packedRefSha each return the matched 40-hex string and throw for everything else, a 64-hex id included), and `COMMIT_SHA_RE` admits exactly that shape plus 64-hex, so the gate-side check can never reject what the reader returned; surveyed input shapes: a symbolic HEAD to a loose ref, a detached HEAD, a packed-only branch, a 64-hex body (the reader throws not_hex40 first), a garbage body (the reader throws first). No input reaches the shape check with a non-sha. Defence in depth for a future change of the reader.")
@@ -570,7 +757,7 @@ M("G1-HD7-hardened-args-drop-the-follow-tags-reset", HENV, E('  "-c",\n  "push.f
 M("G1-HD8-isolated-dir-allows-an-alternates-chain-file", ISOD, E('        if (name === "info" && (e.name === "alternates" || e.name === "http-alternates")) {\n          throw new IsolatedPushDirRefusal("object_store_redirect");\n        }\n', ""), T_ISO, ["objects/info/alternates present (git follows the chain)", "objects/info/http-alternates present (git follows the chain)"])
 M("G1-HD9-isolated-dir-follows-object-store-entry-symlinks", ISOD, E('        if (kind === "other") throw new IsolatedPushDirRefusal("object_store_redirect");\n', ""), T_ISO, ["a symlinked pack file", "a symlinked loose OBJECT inside a fan-out directory"])
 M("G1-HD10-isolated-dir-accepts-a-symlinked-git-dir", ISOD, E('  if (wrapFs(() => realpathSync(gitDir)) !== gitDir) throw new IsolatedPushDirRefusal("git_dir_not_plain");\n', ""), T_ISO, ["a symlinked .git to a complete copy"])
-M("G1-HD11-hardened-commit-check-unbounded", PUSH, E("          timeout: HARDENED_COMMIT_CHECK_TIMEOUT_MS,\n", ""), T_HARD, ["from the isolated directory (no cwd), after ONE commit check in that directory and NO git config call"])
+M("G1-HD11-hardened-commit-check-unbounded", PUSH, E("    timeoutMs: HARDENED_COMMIT_CHECK_TIMEOUT_MS,\n", ""), T_HARD, ["from the isolated directory (no cwd), after ONE commit check in that directory and NO git config call"])
 M("G1-HD12-hardened-isolation-guard-runs-after-the-token-mint", GAUTH, E('  if (hardened !== undefined) {\n    assertIsolatedPushDir(hardened);\n    if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");\n  }\n\n  const token = await generateInstallationToken(installationId);\n', '  const token = await generateInstallationToken(installationId);\n  if (hardened !== undefined) {\n    assertIsolatedPushDir(hardened);\n    if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");\n  }\n'), T_GAH, ["hardened: runs with cwd = the isolated directory, placed after the option spread (a caller cwd is refused, never overridden)", "hardened: a stray true, an unbranded object, a relative or unsafe path and a missing option are refused BEFORE a token is minted"])
 M("G1-HD13-shared-hardening-args-lose-the-hooks-path", GHARD, E('"core.hooksPath=/dev/null"', '"core.sparseCheckout=false"'), T_CSC, ["R-8c: `-c core.attributesFile=/dev/null`, `core.fsmonitor=false` and `core.hooksPath=/dev/null` each hold on their own"])  # the isolated push reads no hooks directory at all (9b), so the shared constant is defence in depth for the cc push and LIVE for the Inngest handler steps; the Inngest consumer test is the detector that still measures it
 M("G1-HD14-hardened-env-allowlist-gains-a-server-secret", HENV, E('  "SSL_CERT_DIR",\n];', '  "SSL_CERT_DIR",\n  "ANTHROPIC_API_KEY",\n];'), T_GAH, ["hardened: the child env is EXACTLY the allowlist (those that are set) + the shared hardening env + the pins + the askpass wiring"])
@@ -578,7 +765,7 @@ M("G1-HD16-isolated-dir-walk-skips-the-loose-fan-out-directories", ISOD, E('    
 # ---- 12e. ADR-309 flip item 9b: the isolated GIT_DIR push and the no-git workspace HEAD reader (Guard 1 of the 9b plan: the git child that carries the token reads no config, hook, ref, index or redirect file from the workspace) ----
 M("G1-ISO1-env-git-dir-is-not-the-isolated-directory", HENV, E("  env.GIT_DIR = dir.gitDir;\n", '  env.GIT_DIR = dir.alternateObjectDirectory.replace(/\\/objects$/, "");\n'), T_GAH, ["hardened: no process.env canary, no proxy var and no GIT_SSH_COMMAND reaches the child; GIT_DIR is the isolated directory"])
 M("G1-ISO2-creator-copies-the-workspace-config", ISOD, E('writeFileSync(join(dir, "config"), ISOLATED_CONFIG, { mode: 0o600 });', 'writeFileSync(join(dir, "config"), readSmallRegularFile(join(objects, "..", "config"), SHALLOW_MAX_BYTES), { mode: 0o600 });'), T_ISO, ["writes exactly HEAD, config and empty object/ref directories, with the workspace objects as the only alternate"])
-M("G1-ISO3-hardened-commit-check-runs-with-the-server-env", PUSH, E("      env: buildIsolatedGitEnv(isolated),\n", "      env: process.env,\n"), T_HARD, ["EVERY git child of a hardened push runs from the isolated directory, never with the workspace as cwd or GIT_DIR"], blast=0.6)  # 27/50 measured: handing the commit-check child process.env breaks every test that reads that child's env
+M("G1-ISO3-hardened-commit-check-runs-with-the-server-env", ISOL, E("            env,\n", "            env: process.env,\n"), T_HARD, ["EVERY git child of a hardened push runs from the isolated directory, never with the workspace as cwd or GIT_DIR"], blast=0.6)  # 49/83 measured (fix round 4, on the shared runner): handing the runner's child process.env breaks every test that reads that child's env
 M("G1-ISO4-commit-absent-refusal-leaks-the-directory", PUSH, E('  disposeIsolated(isolated);\n  if (check === "absent") {', '  if (check === "absent") {'), T_HARD, ["a valid sha that is not in the object store is refused (reason commit_absent) and the directory is removed", "removed after a creator refusal and after a commit-check refusal (asserted by path non-existence)"])
 M("G1-ISO5-dispose-skipped-after-the-push", PUSH, E("  } finally {\n    disposeIsolated(isolated);\n  }", "  } finally {\n  }"), T_HARD, ["removed after success", "removed after a push failure, and the surfaced text is path-stripped"])
 M("G1-ISO6-askpass-script-written-outside-the-isolated-directory", GAUTH, E("hardened ? writeAskpassScriptTo(hardened.gitDir) : writeAskpassScript();", "hardened ? writeAskpassScript() : writeAskpassScript();"), T_GAH, ["hardened: the askpass script lives INSIDE the isolated directory (not $HOME) and is gone after the call"])
@@ -615,14 +802,14 @@ M("G1-ISO35-over-cap-store-reads-as-tamper", ISOD, E('        if (--budget < 0) 
 M("G1-ISO36-too-large-store-reads-as-commit-unavailable", PUSH, E('  "shallow_invalid",\n]);', '  "shallow_invalid",\n  "object_store_too_large",\n]);'), T_HARD, ["an object store above the walk cap is infrastructure (object_store_too_large) with its own static text, not a tamper refusal"])
 M("G1-ISO37-unknown-refusal-reason-reads-as-commit-unavailable", PUSH, E('    if (TAMPER_REASONS.has(reason)) {', '    if (reason !== "setup_failed" && reason !== "env_path_unsafe") {'), T_HARD, ["a refusal reason push-branch does not know defaults to the plain infrastructure error (never to 'commit not available')"])
 M("G1-ISO38-commit-check-blocks-the-event-loop", PUSH, E('  const check = await checkCommitPresent(isolated, commitSha);', '  (await import("node:child_process")).execFileSync("true");\n  const check = await checkCommitPresent(isolated, commitSha);'), T_HARD, ["the commit check is ASYNC (the event loop is not blocked): the hardened path runs no execFileSync at all"], blast=0.75)  # 59/83 measured (47/70 before review round 2): the injected sync call is recorded in execCalls, which most flow tests assert on exactly
-M("G1-ISO39-commit-check-timeout-reads-as-failed", PUSH, E('          if (e.killed === true || e.signal === "SIGTERM") return resolve("timeout");\n', ""), T_HARD, ["a timeout (killed by the 10 s bound) is infrastructure, NOT commit_absent"])
-M("G1-ISO40-any-commit-check-failure-reads-as-commit-absent", PUSH, E('          resolve(e.code === 1 ? "absent" : "failed");', '          resolve("absent");'), T_HARD, ["git missing from PATH (spawn ENOENT) is infrastructure, NOT commit_absent", "EMFILE on spawn is infrastructure, NOT commit_absent", "exit status 128 (a broken object store) is infrastructure, NOT commit_absent", "a REAL spawn failure (git not found on PATH) is commit_check_failed, not commit_absent"])
-M("G1-ISO41-exit-status-one-is-not-commit-absent", PUSH, E('          resolve(e.code === 1 ? "absent" : "failed");', '          resolve(e.code === 2 ? "absent" : "failed");'), T_HARD, ["exit status 1 (git's answer for 'not a valid commit here') IS commit_absent"])
+M("G1-ISO39-commit-check-timeout-reads-as-failed", PUSH, E('  if (r.timedOut) return "timeout";\n', ""), T_HARD, ["a timeout (killed by the 10 s bound) is infrastructure, NOT commit_absent"])
+M("G1-ISO40-any-commit-check-failure-reads-as-commit-absent", PUSH, E('  return r.code === 1 ? "absent" : "failed";', '  return "absent";'), T_HARD, ["git missing from PATH (spawn ENOENT) is infrastructure, NOT commit_absent", "EMFILE on spawn is infrastructure, NOT commit_absent", "exit status 128 (a broken object store) is infrastructure, NOT commit_absent", "a REAL spawn failure (git not found on PATH) is commit_check_failed, not commit_absent"])
+M("G1-ISO41-exit-status-one-is-not-commit-absent", PUSH, E('  return r.code === 1 ? "absent" : "failed";', '  return r.code === 2 ? "absent" : "failed";'), T_HARD, ["exit status 1 (git's answer for 'not a valid commit here') IS commit_absent"])
 M("G1-ISO42-a-github-403-does-not-classify-as-auth", PUSH, E('|returned error: 40[13]|Invalid username or token|Permission to .+ denied/i.test(', '|Invalid username or token/i.test('), T_HARD, ["the REAL GitHub 403 (no contents:write) classifies as auth, not other"])
 M("G1-ISO43-a-connect-timeout-classifies-as-timeout", PUSH, E('|| e?.code === "ETIMEDOUT") return "timeout";', '|| e?.code === "ETIMEDOUT" || /timed out/i.test(stderr)) return "timeout";'), T_HARD, ["a connect timeout (nothing landed) is NOT class timeout and does not say the push MAY HAVE been pushed"])
 M("G1-ISO44-agent-chosen-names-are-matched-by-the-classifier", PUSH, E('  for (const line of redactAgentNames(stderr, names).split(/\\r?\\n/)) {\n', '  for (const line of stderr.split(/\\r?\\n/)) {\n'), T_HARD, ["a branch named non-fast-forward echoed by the host cannot forge the class (agent-chosen names are not matched)"])
 M("G1-ISO45-refusal-reason-is-not-a-searchable-tag", PUSH, E('    tags: { reason },\n    extra: { reason },\n', '    extra: { reason },\n'), T_HARD, ["a valid sha that is not in the object store is refused (reason commit_absent) and the directory is removed"])
-M("G1-ISO46-dispose-failure-reported-by-class-name", PUSH, E('    const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";', '    const cls = (err as Error | undefined)?.name ?? "unknown";'), T_HARD, ["a throwing dispose() with an errno code is reported by that code (the class name would always be 'Error')"])
+M("G1-ISO46-dispose-failure-reported-by-class-name", DISP, E('    const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";', '    const cls = (err as Error | undefined)?.name ?? "unknown";'), T_HARD, ["a throwing dispose() with an errno code is reported by that code (the class name would always be 'Error')"])
 M("G1-ISO47-push-failure-report-has-no-own-message", PUSH, E('      message: PUSH_FAILED_MESSAGE,\n', ""), T_HARD, ["the REAL GitHub 403 (no contents:write) classifies as auth, not other"])
 M("G1-ISO48-push-timeout-text-does-not-warn-the-branch-may-exist", PUSH, E('MAY HAVE been pushed to the remote. Ask the user to check the remote branch before asking for a new approval.', 'MAY have landed.'), T_HARD, ["a timeout says the push MAY have landed (never reads as 'nothing landed') and is reported as class timeout"])
 M("G1-ISO49-infrastructure-error-text-is-static-no-cause", PUSH, E('const PREPARE_FAILED_TEXT = "Push could not be prepared (server-side setup problem)";', 'const PREPARE_FAILED_TEXT = "Push could not be prepared";'), T_HARD, ["an unusable HOME is a plain static error (no path, no cause), reported as setup_failed, with no /tmp fallback"])
@@ -649,11 +836,13 @@ M("G1-ISO69-vanished-objects-directory-is-skipped-too", ISOD, E('      if (mayBe
 M("G1-ISO70-any-scan-error-reads-as-gone", ISOD, E('      if (mayBeGone && isEnoent(err)) return;\n', '      if (mayBeGone) return;\n'), T_ISO, ["every other errno on that scan stays an infrastructure refusal"])
 M("G1-ISO71-root-list-drops-the-resolved-form", ISOD, E('    out.add(resolveIfExists(trimmed));\n', ""), T_ISO, ["a root that is itself a symlink: HOME, PATH and SSL_CERT_*", "the same holds for a symlinked WORKTREE_ROOT and a symlinked TMPDIR"])
 M("G1-ISO72-root-check-drops-the-as-written-path", ISOD, E('roots.some((root) => isUnder(resolved, root) || isUnder(path, root))', 'roots.some((root) => isUnder(resolved, root))'), T_ISO, ["a PATH entry INSIDE a root that is a symlink pointing OUTSIDE it is refused"])
-M("G1-ISO73-commit-check-accepts-any-printed-sha", PUSH, E('resolve(String(stdout).trim() === commitSha ? "present" : "absent")', 'resolve("present")'), T_HARD, ["an annotated-tag OBJECT sha is not the approved commit"])
-M("G1-ISO74-synchronous-check-throw-reads-as-commit-absent", PUSH, E('      } catch {\n        resolve("failed");\n      }', '      } catch {\n        resolve("absent");\n      }'), T_HARD, ["a SYNCHRONOUS throw from the commit check is infrastructure"])
-M("G1-ISO75-commit-check-import-outside-the-try", PUSH, E('  try {\n    // Imported lazily, like inflight-checkpoint.ts, so that sibling test files which mock `child_process` with factories lacking\n    // `execFile` still load this module (a missing export then fails only on use, inside this try, and never at import time).\n    const { execFile } = await import("node:child_process");\n', '  const { execFile } = await import("node:child_process");\n  try {\n'), T_HARD, ["the commit check's lazy import runs INSIDE the try"])
+M("G1-ISO73-commit-check-accepts-any-printed-sha", PUSH, E('return r.stdout.toString("utf8").trim() === commitSha ? "present" : "absent";', 'return "present";'), T_HARD, ["an annotated-tag OBJECT sha is not the approved commit"])
+M("G1-ISO74-synchronous-check-throw-reads-as-commit-absent", ISOL, E('      } catch {\n        resolve(fail());\n      }', '      } catch {\n        resolve({ code: 1, stdout: Buffer.alloc(0), stderr: "", timedOut: false });\n      }'), T_HARD, ["a SYNCHRONOUS throw from the commit check is infrastructure"])
+M("G1-ISO75-commit-check-import-outside-the-try", ISOL, E('  try {\n    // Throws (before anything runs) on a handle that is not a creator-made isolated directory.\n    const env = buildIsolatedGitEnv(isolated);\n    const { execFile } = await import("node:child_process");\n', '  const { execFile } = await import("node:child_process");\n  try {\n    // Throws (before anything runs) on a handle that is not a creator-made isolated directory.\n    const env = buildIsolatedGitEnv(isolated);\n'), T_HARD, ["the commit check's lazy import runs INSIDE the try"])
 M("G1-ISO76-too-large-store-shares-the-generic-text", PUSH, E('reason === "object_store_too_large" ? OBJECT_STORE_TOO_LARGE_TEXT : PREPARE_FAILED_TEXT', 'PREPARE_FAILED_TEXT'), T_HARD, ["an object store above the walk cap is infrastructure (object_store_too_large) with its own static text"])
 M("G1-ISO77-leaf-gains-a-side-effect-import", HENV, E('import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";\n', 'import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";\nimport "./logger";\n'), T_GAH, ["git-hardened-env.ts is a leaf"])
+M("G1-ISO78-isolated-runner-child-unbounded", ISOL, E("            timeout: opts.timeoutMs ?? ISOLATED_LOCAL_TIMEOUT_MS,\n", ""), T_HARD, ["from the isolated directory (no cwd), after ONE commit check in that directory and NO git config call"])  # fix round 4: HD11 now drops only the 10 s override (the runner default still bounds the child); this row removes the runner's own bound
+M("G1-ISO79-isolated-runner-kill-not-classified-as-timeout", ISOL, E('            if (e.killed === true || e.signal === "SIGTERM") return resolve({ ...fail(true), stderr: errText });\n', ""), T_HARD, ["a timeout (killed by the 10 s bound) is infrastructure, NOT commit_absent"])  # fix round 4: ISO39's twin at the line that classifies the kill
 M("G1-WH13-packed-refs-bound-is-64-kib", WH, E('const PACKED_REFS_MAX_BYTES = 1024 * 1024;', 'const PACKED_REFS_MAX_BYTES = 64 * 1024;'), T_WH, ["a ~500 KiB packed-refs file"])
 M("G1-WH14-packed-ref-sha-is-not-hex-checked", WH, E('    if (HEX40.test(sha)) return sha;\n    throw new WorkspaceHeadUnreadable("ref_invalid");\n', '    return sha;\n'), T_WH, ["a packed-refs entry whose first 40 characters are not lowercase hex"])
 M("G1-WH15-reader-gains-a-side-effect-import", WH, E('import { join, sep } from "node:path";\n', 'import { join, sep } from "node:path";\nimport "./canonical";\n'), T_WH, ["imports only node:fs and node:path"])
@@ -701,8 +890,8 @@ K_PAY_SUBMIT = ["gate-flow payload wiring the submitted request carries the REQU
 M("G1-PL1-requester-is-the-conversation", GF, E("requestedByUserId: a.userId,", "requestedByUserId: a.conversationId,"), T_PAY, K_PAY_SUBMIT)
 M("G1-PL2-submit-binds-the-user-as-the-conversation", GF, E("        conversationId: a.conversationId,\n        requestedByUserId: a.userId,", "        conversationId: a.userId,\n        requestedByUserId: a.userId,"), T_PAY, K_PAY_SUBMIT)
 M("G1-PL3-submit-carries-an-empty-canonical-action", GF, E("        canonicalAction: action,\n", "        canonicalAction: { ...action, fields: {} },\n"), T_PAY, K_PAY_SUBMIT)
-M("G1-PL4-card-expiry-is-blank", GF, E("          expiresAt: submitted.approval.expires_at,\n          requestCount", '          expiresAt: "",\n          requestCount'), T_PAY, ["the approval_request card carries the row's own expires_at"])
-M("G1-PL5-card-request-count-is-constant", GF, E("          requestCount: submitted.requestCount,\n          viewerRole,", "          requestCount: 1,\n          viewerRole,"), T_PAY, ["the approval_request card carries the row's own expires_at, the request count"])
+M("G1-PL4-card-expiry-is-blank", GF, E("            expiresAt: submitted.approval.expires_at,\n            requestCount", '            expiresAt: "",\n            requestCount'), T_PAY, ["the approval_request card carries the row's own expires_at"])
+M("G1-PL5-card-request-count-is-constant", GF, E("            requestCount: submitted.requestCount,\n            viewerRole,", "            requestCount: 1,\n            viewerRole,"), T_PAY, ["the approval_request card carries the row's own expires_at, the request count"])
 M("G1-PL6-dispatch-gets-the-cards-expiry", GF, E("                expiresAt: submitted.expiresAt,\n", "                expiresAt: submitted.approval.expires_at,\n"), T_PAY, ["the onRequested dispatch gets the approval id, the created and notify verdicts and the DATABASE's expiresAt (not the card's)"])
 
 # ---- 14. Art. 17 erasure emitters: a literal null first argument (round-2 Q2) ---------------------------------------------------
@@ -778,13 +967,23 @@ if [ $((PASS - p0)) -ne 1 ] || [ $((FAIL - f0)) -ne 1 ]; then printf 'HALT: the 
 PASS=$p0 FAIL=$f0
 
 PRISTINE="$SB/.pristine"
-REPO="$(cd "$APP/../.." && pwd)"
 APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
-# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
-ln -s "$REPO/plugins" "$SB/plugins" || exit 2
-# Some suites read knowledge-base (read-only symlink as well).
-[ -d "$REPO/knowledge-base" ] && { ln -s "$REPO/knowledge-base" "$SB/knowledge-base" || exit 2; }
+# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*; the buildAllowedTools judge also
+# enumerates plugin skill/agent/command frontmatter. Copy exactly those narrow trees: copying is deliberate because a
+# plugin symlink would make plugins/../knowledge-base and root markdown realpath-reachable from the sandbox.
+mkdir -p "$SB/plugins/soleur/test" && cp -a "$REPO/plugins/soleur/test/lib" "$SB/plugins/soleur/test/lib" || exit 2
+for plugin_part in skills agents commands; do
+  cp -a "$REPO/plugins/soleur/$plugin_part" "$SB/plugins/soleur/$plugin_part" || exit 2
+done
+# Deliberately no live knowledge-base symlink. This sandbox is path hygiene, not OS confinement: absolute host paths
+# remain reachable to the test process, so the mechanical import/access census is the proof that no mutation judge
+# consumes allowlisted checkout markdown. Suites that exercise knowledge-base behavior synthesize their own fixture
+# repositories; if a future judge genuinely needs live KB input, its control run must fail here until re-proved.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
 
 # Tracked-file status of the WHOLE app tree before and after: the battery must leave no mutated source behind.
 git_status() { git -C "$APP" status --porcelain -- . 2>/dev/null | sort; }
@@ -793,7 +992,49 @@ assert_fixture_dir "$SB"
 
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
-ln -s "$APP/node_modules" "$APPCOPY/node_modules" || exit 2
+# A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
+# the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
+# cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the
+# harness falls back to a real byte copy; it never silently reintroduces the portal.
+cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
+if cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+  rm -f "$cp_err" || exit 2
+else
+  hardlink_err="$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+  rm -rf -- "$APPCOPY/node_modules" || { printf 'HALT: partial hardlink node_modules copy could not be removed before byte-copy fallback\n'; exit 2; }
+  if cp -a "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+    printf 'WARN: hardlink node_modules copy unavailable; using a byte copy instead (hardlink cp stderr: [%s])\n' "$hardlink_err"
+    rm -f "$cp_err" || exit 2
+  else
+    printf 'HALT: could not copy node_modules into the mutation sandbox; hardlink cp stderr: [%s]; byte cp stderr: [%s]\n' "$hardlink_err" "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+    exit 2
+  fi
+fi
+rm -rf -- "$APPCOPY/node_modules/.vite" "$APPCOPY/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
+sandbox_real="$(realpath "$SB")" || exit 2
+symlink_escape=""
+while IFS= read -r -d '' sandbox_link; do
+  link_target="$(realpath "$sandbox_link" 2>/dev/null)" || { symlink_escape="$sandbox_link (unresolved)"; break; }
+  case "$link_target" in
+    "$sandbox_real"|"$sandbox_real"/*) ;;
+    *) symlink_escape="$sandbox_link -> $link_target"; break ;;
+  esac
+done < <(find "$SB" -type l -print0)
+if [ -n "$symlink_escape" ]; then
+  printf 'HALT: mutation sandbox symlink escapes its root: %s\n' "$symlink_escape"
+  exit 2
+fi
+# Repeat after population, not only before it: a later copy/link must fail control immediately.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
+for root_md in "$SB"/*.md; do
+  if [ -e "$root_md" ] || [ -L "$root_md" ]; then
+    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void\n'
+    exit 2
+  fi
+done
 # Pristine copies of every file any mutant edits.
 while IFS= read -r f; do
   [ "$f" = "null" ] && continue
@@ -983,10 +1224,42 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 371 rows today (#12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=371
+# 432 rows today (review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
+# any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
+# G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
+MIN_MUTANTS=432
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
+if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
+if [ "$(jq -r '.[].id' "$MUTANTS" | sort | uniq -d | wc -l)" != 0 ]; then printf 'HALT: mutant table row ids are not unique — exact arm membership would be ambiguous\n' >&2; exit 2; fi
+
+# Explicit survivor-class census. The table rows carry the reasons; these ids are the census a range
+# intersects. A reclassified or newly surviving row without a deliberate edit here is a harness failure,
+# never a silent change in one arm's expected verdicts.
+EQUIVALENT_IDS=(
+  G1-R4-allow-on-unknown-outcome
+  G1-W6-abort-during-sleep-not-honoured
+  G1-GD24-factory-head-shape-unchecked
+  G1-ISO7b-hardened-child-cwd-before-the-option-spread
+)
+RESIDUAL_IDS=(
+  G1-F5-flag-truthy-is-on
+  G1-DB3-template-built-rpc-name-in-a-tool-builder
+)
+actual_eq_ids="$(jq -r '.[] | select(.equivalent != null) | .id' "$MUTANTS" | sort | tr '\n' ' ')"
+actual_resid_ids="$(jq -r '.[] | select(.residual != null) | .id' "$MUTANTS" | sort | tr '\n' ' ')"
+expected_eq_ids="$(printf '%s\n' "${EQUIVALENT_IDS[@]}" | sort | tr '\n' ' ')"
+expected_resid_ids="$(printf '%s\n' "${RESIDUAL_IDS[@]}" | sort | tr '\n' ' ')"
+if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expected_resid_ids" ]; then
+  printf 'HALT: survivor-class census drifted (equivalent table=[%s] census=[%s]; residual table=[%s] census=[%s])\n'     "$actual_eq_ids" "$expected_eq_ids" "$actual_resid_ids" "$expected_resid_ids" >&2
+  exit 2
+fi
+MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
+if [ "$MUST_KILL_ROWS" != 426 ]; then printf 'HALT: must-kill census is %s, expected 426\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
+for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
+for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
 
 # --- Harness row (a-anchor): a missing anchor must fail the apply step.
 BOGUS="$SB/bogus.json"
@@ -1002,10 +1275,12 @@ declare -A FLOOR=(
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
   ["test/approval/canonical.test.ts"]=81
+  ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: rows G1-K9 (the injected key's 32-byte check) and G1-K10 (the all-zero key)
   ["test/approval/waiters.test.ts"]=19
   ["test/approval/service.test.ts"]=26
-  ["test/approval/migration-180-approval-request.test.ts"]=91
-  ["test/approval/tools-census.test.ts"]=34
+  ["test/approval/migration-180-approval-request.test.ts"]=92
+  ["test/approval/tools-census.test.ts"]=37  # #11637: the nine-name set, the vend tier and the vend sweep self-test
+  ["test/approval/cc-approval-fail-closed.test.ts"]=47  # #11637: the vend describe (2 arms x 2 runners x 2 queue states, a must-pass and the floor)
   ["test/approval/runner-census.test.ts"]=17
   ["test/approval/flag.test.ts"]=5
   ["test/approval/decide-boundary.test.ts"]=52
@@ -1033,6 +1308,13 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
+  ["test/approval/rpc-client.test.ts"]=5  # #11534: rows G1-RPC1..2 (AC-A16 adapter); +2 H13 fresh-object and prototype tests
+  ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=16  # #11534: rows G199-1..6 (16 shape tests: review dropped the tautological unlisted-change test, added the base-body premise and the rollback-doc pointer tests)
+  ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
+  ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
+  ["test/credential-broker/vend-audit.test.ts"]=40  # #11637 PR-3a task 5.3: rows G1-CV11..CV13 (CTO F57: 2 fewer reasons, 2 fewer it.each cases; was 42)
+  ["test/credential-broker/vend-decision.test.ts"]=105  # #11637 PR-3a task 5.3: row G1-CV14
+  ["test/credential-broker/vend-create.test.ts"]=24  # #11637 PR-3a review: rows G1-VC1..VC5 (26 by the test-design seat's count; floor below it)
 )
 for tf in $(jq -r '.[].test' "$MUTANTS" | sort -u); do
   if [ "$tf" = "static:probe" ]; then
@@ -1065,12 +1347,14 @@ while IFS=$'\t' read -r rid rtf rkill; do
   if [ "$rtf" = "static:probe" ]; then names="$SB/names.probe"; else names="$SB/names.$(basename "$rtf")"; fi
   CHECKED=$((CHECKED + 1))
   if python3 - "$names" "$rkill" <<'PYK'
-import json, sys
+import base64, json, sys
 names = open(sys.argv[1], encoding="utf-8").read().split("\n")
-sys.exit(0 if all(any(k in n for n in names) for k in json.loads(sys.argv[2])) else 1)
+sys.exit(0 if all(any(k in n for n in names) for k in json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))) else 1)
 PYK
   then ok "control: $rid: every named detector test exists and is green"; else bad "control: $rid: a named detector test is not among the passed tests of $rtf (renamed or deleted?)"; fi
-done < <(jq -r '.[] | select((.kill | length) > 0) | [.id, .test, (.kill | tojson)] | @tsv' "$MUTANTS")
+# The kill list travels base64-encoded: `@tsv` doubles every backslash, so a test name holding a `"` (JSON `\"`) would reach
+# json.loads as `\\"` and end the string early. base64 has no character @tsv rewrites.
+done < <(jq -r '.[] | select((.kill | length) > 0) | [.id, .test, (.kill | tojson | @base64)] | @tsv' "$MUTANTS")
 
 # Presence of the plan's must-PASS case (harness row b): the control is only meaningful if it is there.
 CHECKED=$((CHECKED + 1))
@@ -1081,9 +1365,36 @@ else
 fi
 
 # --- Mutants.
+# Range expectations are ordinal intersections with the explicit survivor census above. They are exact,
+# not floors: a partial arm must reproduce precisely the must-kill/equivalent/residual membership of the
+# rows it dispatched. The unconditional assertion base is captured after every control so the post-loop
+# check is unconditional-base + one assertion per dispatched mutant + the two post-loop harness checks.
+RANGE_SELECTED_EXPECT=0 RANGE_EQUIV_EXPECT=0 RANGE_RESID_EXPECT=0
+RANGE_EQUIV_IDS_EXPECTED=()
+RANGE_RESID_IDS_EXPECTED=()
+while IFS=$'\t' read -r row_ord row_id; do
+  if [ "$ROWS_HI" = 0 ] || { [ "$row_ord" -ge "$ROWS_LO" ] && [ "$row_ord" -le "$ROWS_HI" ]; }; then
+    RANGE_SELECTED_EXPECT=$((RANGE_SELECTED_EXPECT + 1))
+    if [ "${IS_EQUIVALENT_ROW[$row_id]:-}" = 1 ]; then RANGE_EQUIV_EXPECT=$((RANGE_EQUIV_EXPECT + 1)); RANGE_EQUIV_IDS_EXPECTED+=("$row_id"); fi
+    if [ "${IS_RESIDUAL_ROW[$row_id]:-}" = 1 ]; then RANGE_RESID_EXPECT=$((RANGE_RESID_EXPECT + 1)); RANGE_RESID_IDS_EXPECTED+=("$row_id"); fi
+  fi
+done < <(jq -r 'to_entries[] | [.key + 1, .value.id] | @tsv' "$MUTANTS")
+RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RESID_EXPECT))
+if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
+if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
+CHECKS_BEFORE_MUTANTS=$CHECKED
+MIN_UNCONDITIONAL_CHECKS=425
+if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
+  printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
+  exit 1
+fi
+
 KILLED=0 SURVIVED_EQ=0 SURVIVED_RES=0 UNRESOLVED=0 SELECTED=0
+SURVIVED_EQ_IDS=()
+SURVIVED_RES_IDS=()
 for ((i = 0; i < TOTAL; i++)); do
   id="$(jq -r ".[$i].id" "$MUTANTS")"
+  in_range "$((i + 1))" || continue
   if [ -n "$ONLY" ] && ! [[ "$id" =~ $ONLY ]]; then continue; fi
   SELECTED=$((SELECTED + 1))
   file="$(jq -r ".[$i].file" "$MUTANTS")"
@@ -1115,12 +1426,12 @@ for ((i = 0; i < TOTAL; i++)); do
 
   CHECKED=$((CHECKED + 1))
   if [ -n "$equiv" ]; then
-    if [ "$verdict" = SURVIVED ]; then ok "$id: equivalent, survives as documented ($equiv)"; SURVIVED_EQ=$((SURVIVED_EQ + 1)); else bad "$id: listed equivalent but the verdict is $verdict ($detail)"; fi
+    if [ "$verdict" = SURVIVED ]; then ok "$id: equivalent, survives as documented ($equiv)"; SURVIVED_EQ=$((SURVIVED_EQ + 1)); SURVIVED_EQ_IDS+=("$id"); else bad "$id: listed equivalent but the verdict is $verdict ($detail)"; fi
     [ "$verdict" = UNRESOLVED ] && UNRESOLVED=$((UNRESOLVED + 1))
     continue
   fi
   if [ -n "$resid" ]; then
-    if [ "$verdict" = SURVIVED ]; then ok "$id: RESIDUAL GAP, survives and is reported ($resid)"; SURVIVED_RES=$((SURVIVED_RES + 1)); else bad "$id: listed as a residual gap but the verdict is $verdict ($detail): move the row to the must-kill table"; fi
+    if [ "$verdict" = SURVIVED ]; then ok "$id: RESIDUAL GAP, survives and is reported ($resid)"; SURVIVED_RES=$((SURVIVED_RES + 1)); SURVIVED_RES_IDS+=("$id"); else bad "$id: listed as a residual gap but the verdict is $verdict ($detail): move the row to the must-kill table"; fi
     [ "$verdict" = UNRESOLVED ] && UNRESOLVED=$((UNRESOLVED + 1))
     continue
   fi
@@ -1145,9 +1456,15 @@ check "the app tree's tracked-file status is unchanged by the battery (no mutate
 
 ELAPSED=$(( $(date +%s) - START ))
 [ "$ELAPSED" -le "$WALL_BUDGET_S" ] || printf '[WARN] wall time %ss exceeds the %ss budget (a slow runner is not a defect)\n' "$ELAPSED" "$WALL_BUDGET_S"
+rows_gate_floor
+ROWS_FLOOR_REACHED=1
+if [ "$ROWS_HI" = 0 ]; then RANGE_DESC="full 1-$DECLARED_TOTAL"; else RANGE_DESC="$ROWS_LO-$ROWS_HI"; fi
+printf 'rows range=%s expected-rows=%s expected-classes must-kill=%s equivalent=%s[%s] residual=%s[%s] expected-checks=%s unconditional-check-base=%s\n' \
+  "$RANGE_DESC" "$EXPECTED_ROWS" "$RANGE_MUST_KILL_EXPECT" "$RANGE_EQUIV_EXPECT" "$(printf '%s,' "${RANGE_EQUIV_IDS_EXPECTED[@]}")" \
+  "$RANGE_RESID_EXPECT" "$(printf '%s,' "${RANGE_RESID_IDS_EXPECTED[@]}")" "$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))" "$CHECKS_BEFORE_MUTANTS"
 printf '\nmutants selected=%s killed=%s equivalent-survivors=%s residual-gaps=%s unresolved=%s; checks=%s pass=%s fail=%s; %ss\n' "$SELECTED" "$KILLED" "$SURVIVED_EQ" "$SURVIVED_RES" "$UNRESOLVED" "$CHECKED" "$PASS" "$FAIL" "$ELAPSED"
 
-# A --only run is a partial battery: it has its own verdict and never reaches the full-run floor below.
+# A --only run is a partial battery: it has its own verdict and never reaches the authoritative floors below.
 if [ -n "$ONLY" ]; then
   if [ "$UNRESOLVED" -gt 0 ]; then exit 3; fi
   if [ "$FAIL" -gt 0 ]; then exit 1; fi
@@ -1156,20 +1473,51 @@ fi
 
 # Verdict classes of a full run: exactly the documented survivors (4 equivalent: G1-R4, G1-W6, G1-GD24, G1-ISO7b; 2 residual gaps:
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
-EXPECT_EQUIV=4
-EXPECT_RESID=2
-MIN_KILLED=365
-if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
-  printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
-  exit 1
+# A rows arm uses the exact ordinal intersection instead: the full-run literals stay authoritative only for the unflagged run.
+if [ "$_seen_rows_flag" = 1 ]; then
+  actual_eq_set="$(printf '%s\n' "${SURVIVED_EQ_IDS[@]}" | sort | tr '\n' ' ')"
+  expected_eq_set="$(printf '%s\n' "${RANGE_EQUIV_IDS_EXPECTED[@]}" | sort | tr '\n' ' ')"
+  actual_resid_set="$(printf '%s\n' "${SURVIVED_RES_IDS[@]}" | sort | tr '\n' ' ')"
+  expected_resid_set="$(printf '%s\n' "${RANGE_RESID_IDS_EXPECTED[@]}" | sort | tr '\n' ' ')"
+  if [ "$actual_eq_set" != "$expected_eq_set" ] || [ "$actual_resid_set" != "$expected_resid_set" ]; then
+    printf '[FATAL] range survivor membership: rows=%s equivalent actual=[%s] exact=[%s]; residual actual=[%s] exact=[%s]\n' \
+      "$RANGE_DESC" "$actual_eq_set" "$expected_eq_set" "$actual_resid_set" "$expected_resid_set" >&2
+    exit 1
+  fi
+  if [ "$SURVIVED_EQ" != "$RANGE_EQUIV_EXPECT" ] || [ "$SURVIVED_RES" != "$RANGE_RESID_EXPECT" ] || [ "$KILLED" != "$RANGE_MUST_KILL_EXPECT" ]; then
+    printf '[FATAL] range verdict classes: rows=%s killed=%s (exact %s) equivalent=%s (exact %s) residual=%s (exact %s)\n' \
+      "$RANGE_DESC" "$KILLED" "$RANGE_MUST_KILL_EXPECT" "$SURVIVED_EQ" "$RANGE_EQUIV_EXPECT" "$SURVIVED_RES" "$RANGE_RESID_EXPECT" >&2
+    exit 1
+  fi
+else
+  EXPECT_EQUIV=4
+  EXPECT_RESID=2
+  MIN_KILLED=426
+  if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
+    printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
+    exit 1
+  fi
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 794 = 421 checks before the mutant loop (19 harness, 36 controls, 365 rows with a named detector, harness row b = 421; the 6 equivalent / residual rows name none) + 371 mutants + 2 after the loop (tracked-status, harness row c). #12597 added 1 control (legacy-push-owner-fallback.test.ts), 15 named-detector checks and 15 mutants (was 763; review added 5 + 5).
-MIN_CHECKS=794
-if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
-  exit 1
+# 925 = 491 checks before the mutant loop (19 harness + 45 control files + 426 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=491) + 432 mutants + 2 after the loop
+# (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
+# Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
+# that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
+if [ "$_seen_rows_flag" = 1 ]; then
+  EXPECTED_CHECKS=$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))
+  if [ "$CHECKED" != "$EXPECTED_CHECKS" ]; then
+    printf '[FATAL] range assertion accounting: rows=%s checks=%s exact %s (unconditional base %s + expected rows %s + post-loop 2): the battery is vacuous or overcounted\n' \
+      "$RANGE_DESC" "$CHECKED" "$EXPECTED_CHECKS" "$CHECKS_BEFORE_MUTANTS" "$EXPECTED_ROWS" >&2
+    exit 1
+  fi
+else
+  MIN_CHECKS=925
+  if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
+    printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
+    exit 1
+  fi
 fi
 if [ $((PASS + FAIL)) -lt "$CHECKED" ]; then printf 'HALT: pass+fail (%s) is below the checks counted (%s)\n' "$((PASS + FAIL))" "$CHECKED"; exit 1; fi
 if [ "$UNRESOLVED" -gt 0 ]; then exit 3; fi

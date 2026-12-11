@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-28
+last_updated: 2026-12-09
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: cfo
@@ -282,6 +282,34 @@ Derived view over the authoritative expense ledger at `knowledge-base/operations
 > COGS 85.33% gross / 85.02% net, all-in 46.97% gross / 45.86% net (each ~0.2 pt worse, as
 > predicted). The #9237 soak/arm follow-through rides on top.
 
+> **[2026-11-17 Review note — Sentry line re-read, #12844]** Out-of-cycle, against
+> `expenses.md@2026-11-17`. A live read of `GET /customers/jikigai-eu/` (period 2026-11-17 to
+> 2026-12-16) puts the Sentry line at **$54.06**: $29 base + $21.06 cron (28 active monitors,
+> 27 billable × $0.78) + $4.00 uptime (5 monitors, 4 billable × $1.00), accrued. The 73.56 it
+> replaces was anchored `@2026-08-03`; most of the drop is the 2026-10-29 monitor prune, and only
+> the $4.00/mo uptime is #12844's saving (ADR-328: Sentry keeps 1 uptime monitor, the production
+> app). The 2026-11-17 invoice of $84.48 is billing lag from the prune. Totals that sum the Sentry
+> line, recomputed from this file's own rows (the 22 COGS rows sum to 380.07; R&D subtotal 939.85):
+> Product COGS **380.07 − 73.56 + 54.06 = 360.57**; all-in floor **360.57 + 939.85 = ≥1,300.42**
+> (≥992.42 on #8611's post-fix projection, 360.57 + 631.85). Break-even: COGS ⌈360.57 ÷ 49⌉ =
+> ⌈7.36⌉ = **8** and ⌈360.57 ÷ 48⌉ = ⌈7.51⌉ = **8**; all-in ⌈1,300.42 ÷ 49⌉ = ⌈26.54⌉ = **27** and
+> ⌈1,300.42 ÷ 48⌉ = ⌈27.09⌉ = **28**, so no boundary moves against the 2026-11-16 basis. Margins at
+> 50 users: COGS (2,450 − 360.57) ÷ 2,450 = **85.28%** gross, (2,400 − 360.57) ÷ 2,400 = **84.98%**
+> net; all-in (2,450 − 1,300.42) ÷ 2,450 = **≤46.92%** gross, (2,400 − 1,300.42) ÷ 2,400 =
+> **≤45.82%** net (≤58.65% on the post-fix projection). The Totals list, Break-Even, margin and
+> Gate #4 sections below still read the 2026-09-29 basis (359.47 / 1,299.32), as the 2026-11-16
+> correction left them, and are re-derived at the next monthly review. Projection: the 2026-12-16
+> invoice is $50.06 to $55.06 (the top end if the new app monitor counts as a sixth uptime monitor
+> this period), depending on whether the accrued $4.00 uptime is refunded
+> (unverified); steady state **$50.06/mo** ($29 + 27 × $0.78), giving COGS 356.57 and all-in
+> ≥1,296.42 (8 / 8 and 27 / 28 users); **$53.18/mo** once #12386 adds 4 host-kernel cron monitors
+> ($29 + 31 × $0.78), giving COGS 359.69 and all-in ≥1,299.54 (8 / 8 and 27 / 28). That re-route
+> replaces the 2026-11-16 correction's pending change (2): the 4 paused heartbeats no longer buy a
+> second $20.00 Better Stack pack. The #12827 Responder 2→1 break-even figures in the 2026-11-16
+> correction were derived on the 73.56 Sentry line. Re-derived on this basis: the cut gives COGS
+> 326.57, **7** users at both $49 and $48 (8 on the old basis), and all-in ≥1,266.42, **26** users at
+> $49 and **27** at $48.
+
 ## Monthly Burn
 
 Monthly burn is split into two scopes: **R&D / dev tooling** (investments that accelerate engineering, not per-user product delivery) and **product COGS** (infrastructure and services consumed in running the product for paying users). This split is load-bearing for break-even math and for the gross-margin-at-scale claim in §5. Reporting a single blended number either collapses under scrutiny (the small-number framing omits real recurring costs) or misrepresents product economics (the large-number framing taxes product margins with engineering-accelerator spend). The split is defensible and carries forward cleanly into pricing conversations.
@@ -372,18 +400,68 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 | Hetzner Volume (inngest, 10 GB) | 0.62 [expenses.md@2026-07-17] | `expenses.md` (FX-basis corrected — #6602). **RETIRED 2026-10-09 (#8285): the ledger row is `retired`. The 0.62 stays in the derived totals until the next monthly review re-derives them (immaterial: about 0.2% of Product COGS).** |
 | Hetzner Volume (inngest LUKS, 10 GB) | 0.62 [expenses.md@2026-09-18] | `expenses.md` (#6894 — the additive cutover target; bills concurrently with the row above until the backstop is retired, #8285 — retired 2026-10-09, so this is now the only Inngest volume line) |
 | Hetzner Primary IPv4 (inngest) | 0.54 [expenses.md@2026-07-16] | `expenses.md` |
+| Hetzner CPX12 (bastion) | 10.25 [expenses.md@2026-12-02] | `expenses.md` (ADR-327, #12866, #13113; catalog estimate) |
+| Hetzner Primary IPv4 (bastion) | 0.54 [expenses.md@2026-11-28] | `expenses.md` (#12866; catalog estimate) |
 | Supabase Pro + Custom Domain | 35.00 [expenses.md@2026-04-19] | `expenses.md` |
 | Supabase Inngest project (`soleur-inngest-prd`, Micro compute) | 10.00 [expenses.md@2026-07-16] | `expenses.md` |
 | Supabase compute add-on — Small (prd app project, `ifsccnjhymdmidffkzhl`) | 5.00 [expenses.md@2026-09-29] | `expenses.md` (live `ci_small` since 2026-09-29; Small $15/mo vs Micro ~$10/mo Pro-credited → net delta) |
 | Plausible Analytics (Growth) | 9.00 [expenses.md@2026-04-19] | `expenses.md` (EUR 9) |
 | Anthropic API (cron-ux-audit) | 15.00 [expenses.md@2026-07-30] | `expenses.md` (one cron; figure unverified since 2026-04-19 — see the Anthropic note below this table) |
 | Cloudflare `soleur.ai` domain (amortized $70/yr ÷ 12) | 5.83 [expenses.md@2026-04-19] | `expenses.md` |
-| Sentry Team (error tracking + cron monitors, $29 base + $44.56 PAYG: 52 × $0.78 cron-monitor seats + 4 × $1.00 uptime monitors) | 73.56 [expenses.md@2026-08-03] | `expenses.md` (live-verified — see note) |
-| Better Stack | 68.00 [expenses.md@2026-08-16] | `expenses.md` (active paid observability plan; exact tier and renewal date unverified) |
+| Sentry Team (error tracking + cron monitors, $29 base + $25.06 PAYG: 27 × $0.78 cron-monitor seats + 4 × $1.00 uptime monitors accrued this period) | 54.06 [expenses.md@2026-11-17] | `expenses.md` (live-verified 2026-11-17; 50.06 steady state once uptime is 1 monitor of 1 included, ADR-328 — see the 2026-11-17 review note) |
+| Better Stack Responder (2 licenses × $34) | 68.00 [expenses.md@2026-11-16] | `expenses.md` (invoice-read; 34.00 after the pending 2→1 cut, #12827) |
+| Better Stack (heartbeats $20.00 + Logs Europe PAYG $0.60) | 20.60 [expenses.md@2026-11-16] | `expenses.md` (invoice-read; logs vary month to month) |
 | Resend Pro (outbound + transactional email, 50K emails/mo) | 20.00 [expenses.md@2026-06-16] | `expenses.md` (estimate — verify on next invoice) |
 | Proton Mail Workspace Standard (2 users — `ops@soleur.ai` intake) | 14.00 [expenses.md@2026-07-16] | `expenses.md` (estimate — confirm exact monthly rate from Proton billing) |
+| Cloudflare Load Balancing (Basic, 2 endpoints) | 5.00 [expenses.md@2026-11-29] | `expenses.md` (#12983; bought 2026-11-29, charged amount not read from an invoice) |
 | Flagsmith | 45.00 [expenses.md@2026-09-22] | `expenses.md` (active monthly subscription; upgraded after reaching the prior account limit) |
-| **Subtotal Product COGS** | **359.47 [expenses.md@2026-09-29]** | |
+| Cloudflare Workers Paid (keyward account) | 5.00 [expenses.md@2026-12-09] | `expenses.md` (#13799; read from the dedicated account's subscriptions, not from an invoice) |
+| **Subtotal Product COGS** | **381.36 [expenses.md@2026-12-09]** | |
+
+> **2026-11-16 Better Stack correction.** `expenses.md` now splits Better Stack by invoice line
+> (the 2026-11-14 invoice): **Better Stack Responder 68.00** (2 Responder licenses at $34) and
+> **Better Stack 20.60** (heartbeats $20.00 + Logs Europe PAYG $0.60). The vendor total is **88.60**,
+> or about **54.60** after the pending 2→1 license cut (#12827). Line-and-anchor update, as on
+> 2026-09-29: the table gains the 20.60 line and Product COGS moves **359.47 → 380.07** (+5.7%), all-in
+> floor **≥1,299.32 → ≥1,319.92**. The Per-User Summary, Break-Even, margin and Gate #4 figures below
+> still read 359.47 / 1,299.32 and are re-derived at the next monthly review; their user counts do not
+> change: COGS 380.07 is **8** users at both $49 and $48, all-in ≥1,319.92 is **27** at $49 and **28**
+> at $48. Two pending changes each cross a boundary, so whichever lands first requires a full
+> re-derivation: (1) the 2→1 cut (all-in ≥1,285.92 is **27** at $48, down from 28); (2) unpausing the 4
+> paused heartbeats (+$20; with 2 licenses COGS 400.07 is **9** users at both prices and all-in
+> ≥1,339.92 is **28** at $49; after the cut it is COGS 366.07, 8 users, and all-in ≥1,305.92, 27 at $49
+> and 28 at $48). This supersedes the 2026-09-28 review note's "the seat was **still declined** … the
+> deferred row stands". The earlier review note's "Better Stack's paid observability plan
+> (**+$68/month**, active since 2026-08-16)" equals the 2-license Responder line on this invoice;
+> whether the 2026-08-16 charge was that same line is not verified (see `expenses.md`).
+
+> **2026-11-28 bastion (#12866).** Line-and-anchor update: COGS **360.57 → 367.04** (+1.79%), all-in
+> floor **≥1,300.42 → ≥1,306.89**. Counts unchanged on the booked rows: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48.
+> After the pending Responder cut: 333.04 (7 at both) and ≥1,272.89 (26 / 27). Earlier notes'
+> projections exclude this +6.47. The retired 0.62 Inngest line remains; Totals and the sections below
+> still read the 2026-09-29 basis (359.47 / 1,299.32) until the next monthly review. Near boundary: the
+> unbooked web-2 rows (+22.83) or git-data rows (+22.21) would each take COGS to 9 users at $48 (#6460).
+
+> **2026-11-29 Load Balancing (#12983).** Line-and-anchor update: COGS **367.04 → 372.04** (+1.36%), all-in floor
+> **≥1,306.89 → ≥1,311.89**. Counts unchanged on the booked rows: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48. The
+> 2026-11-28 note's pending-cut projection is superseded, and two counts in it move: after the cut 338.04 (7 at $49, 8 at
+> $48) and ≥1,277.89 (27 / 27). Near boundary, also moved: the unbooked web-2 rows (394.87) or git-data rows (394.25) would
+> each take COGS to 9 users at both prices (#6460). Totals and the sections below still read the 2026-09-29 basis (359.47 /
+> 1,299.32) until the next monthly review.
+
+> **2026-12-02 bastion type (#13113), landed.** The D3 bastion replace (run 46976006201) retired the cx23 row and booked the
+> cpx12 row: 5.93 → 10.25, COGS **372.04 → 376.36** (+1.16%), all-in floor **≥1,311.89 → ≥1,316.21**. Counts unchanged: COGS 8 at $49 and $48; all-in 27
+> at $49, 28 at $48. After the pending cut, 342.36 (7 / 8) and ≥1,282.21 (27 / 27). The unbooked web-2 or git-data rows still
+> take COGS to 9 at both prices (399.19 / 398.57). Totals still read the 2026-09-29 basis until the next monthly review.
+
+> **2026-12-09 keyward Workers Paid (#13799).** Line-and-anchor update: the keyward Worker's dedicated Cloudflare account
+> bills Workers Paid at $5/month (the old `approved-not-billing` 0.00 row is replaced). It is COGS: it runs the git-data key
+> release, a service consumed in running the product. COGS **376.36 → 381.36** (+1.33%), all-in floor **≥1,316.21 →
+> ≥1,321.21**. The subtotal row read 372.04 because the 2026-12-02 note did not carry its +4.32 into the table; the rows
+> sum to 381.36 now. Counts unchanged on the booked rows: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48. One pending
+> projection moves: after the Responder cut, COGS is 347.36, **8** users at $49 (was 7) and 8 at $48; all-in ≥1,287.21 stays
+> 27 / 27. The unbooked web-2 or git-data rows still take COGS to 9 at both prices (404.19 / 403.57). Totals still read the
+> 2026-09-29 basis until the next monthly review.
 
 > **Proton Mail is COGS, not overhead (#6538, 2026-07-16).** The row is easy to read as
 > G&A — it is not. Proton delivers `ops@soleur.ai`, the company operational address that
@@ -492,8 +570,8 @@ Each row is a trigger that forces a spend upgrade. "Upgrade delta" is the monthl
 | Resend Pro | $20.00 [expenses.md@2026-06-16] (active; outbound + transactional, 50K emails/mo) | >50K emails/mo | Resend Scale-tier overage (delta TBD at trigger) | `expenses.md` (estimate — verify on next invoice) |
 | Buttondown | $0 [expenses.md@2026-04-19] (free tier) | >100 newsletter subscribers | +$9.00/mo (Basic) | `expenses.md` |
 | Plausible Analytics | $9.00 [expenses.md@2026-04-19] (Growth, EUR 9) | >10K pageviews/mo | Tier upgrade on Plausible Growth ladder — delta TBD at trigger | `expenses.md` |
-| Sentry Team | $73.56 [expenses.md@2026-08-03] (active; $29 base + $44.56 PAYG for 52 billable cron-monitor seats + 4 billable uptime monitors, live-verified) | Further cron-monitor growth — each new scheduled workflow adds $0.78/mo, uncapped (`reserved = 1`) | $30.44/mo residual PAYG headroom (**≈39 more monitors**) before the $75 cap binds; at the cap, **all monitors deactivate at renewal** | `expenses.md` |
-| Better Stack | $68.00 [expenses.md@2026-08-16] (active; exact paid tier unverified) | Vendor plan limit or invoice establishes the next tier | Delta unknown until current tier and limits are verified | `expenses.md` |
+| Sentry Team | $54.06 [expenses.md@2026-11-17] (active; $29 base + $25.06 PAYG accrued this period: 27 billable cron-monitor seats × $0.78 + 4 billable uptime monitors × $1.00, live-verified; $50.06 steady state with uptime at 1 monitor of 1 included, ADR-328) | Further cron-monitor growth — each new scheduled workflow adds $0.78/mo, uncapped (`reserved = 1`); each Sentry uptime monitor beyond the 1 included adds $1.00/mo (ADR-328); the 4 host-kernel cron monitors of #12386 add $3.12/mo | $49.94/mo residual PAYG headroom this period (**≈64 more monitors**) before the $75 cap (last read 2026-08-03) binds; at the cap, **all monitors deactivate at renewal** | `expenses.md` |
+| Better Stack | $88.60 [expenses.md@2026-11-16] (Responder 68.00 + heartbeats/logs 20.60, invoice-read) | Active heartbeats above the next multiple of 10 (18 active of 22 today, `soleur-bastion-prd` armed 2026-12-02; the 4 paused `soleur-host-kernel-*` heartbeats are re-routed to per-host Sentry cron monitors when #12386 arms them, so they stay out of the active count and no second pack is bought: $3.12/mo on Sentry instead of $20/mo here); logs ingest above the included 3 GB. Uptime monitors: 9 of 10 included after #12844 (ADR-328) | +$20/mo per additional 10 active heartbeats; about $0.60 per extra GB of logs (PAYG) | `expenses.md` |
 | Claude Code Max 20x token ceiling | $400.00 [expenses.md@2026-04-19] (2 seats, flat) | Cumulative loop usage hits the Max-20x rolling token/usage ceiling → forces a 3rd seat or API spillover | +$200/mo (seat 3) or metered API overage | #5086 exposure note — no automated quota signal exists today; re-evaluate on sustained rate-limit/slowdown symptoms |
 
 Pre-planned upgrade exposure at "first paying customer" is **+$100/mo (X API Basic)** [expenses.md@2026-05-21]. Better Stack, Resend, and Sentry are active baseline costs counted in COGS above. Buttondown's trigger fires on volume.

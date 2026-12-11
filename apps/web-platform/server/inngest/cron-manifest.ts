@@ -60,6 +60,7 @@ export const EXPECTED_CRON_FUNCTIONS: string[] = [
   "cron-inngest-config-drift",
   "cron-inngest-cron-watchdog",
   "cron-kb-template-health",
+  "cron-keyward-deploy-watch",
   "cron-legal-audit",
   "cron-linkedin-token-check",
   "cron-machinery-drain",

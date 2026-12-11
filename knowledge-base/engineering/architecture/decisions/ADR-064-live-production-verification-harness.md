@@ -181,7 +181,9 @@ Two harness-runnability facts pinned by a live MCP/system-Chrome repro (#5485):
   set `LIVE_VERIFY_BROWSER_CHANNEL` (e.g. `chrome`) or `LIVE_VERIFY_BROWSER_PATH`
   (an explicit executable path, which wins over the channel) to point at a system
   browser. Both are **optional** — unset on ubuntu-latest CI, where the bundled
-  chromium installs cleanly, so the GH-Action re-home substrate is unaffected. A
+  chromium installs cleanly, so the GH-Action re-home substrate is unaffected.
+  (Superseded 2026-12-08 for the runner image: the live-verify job is pinned to
+  `ubuntu-24.04`; see Amendment 2026-12-08.) A
   launch failure now surfaces as the distinct, diagnosable
   `CANT-RUN:browser-launch:<error.name>` (fail-loud, never a silent fallback).
 - **A server-side send REJECTION is CANT-RUN, not FAIL.** The harness subscribes
@@ -375,3 +377,36 @@ TTY-gated, migration tracked #9387).
 runner-browser section and amendment) were each reviewed and describe the v1 stage; they are
 history, superseded for posture by the blockquote under §Decision. The flip to blocking is
 PR #5576 (commit 2686235be9); run 27786435514 was the first real PASS that unblocked it.
+
+## Amendment 2026-12-08 — live-verify runner pinned to ubuntu-24.04 (#13706)
+
+**Status: Accepted (changes the runner, reverses nothing).**
+
+**What broke.** The `live-verify` job ran on the floating `ubuntu-latest` label. When GitHub moved
+that label to ubuntu-26.04, the lockfile's Playwright (1.58.2) had no chromium build for it.
+`npx playwright install --with-deps chromium` failed, the harness step was skipped, and the
+triggered release observed (run 47928496359) went red with `CANT-RUN:no-result-line` without
+verifying anything; any triggered release would hit the same install failure. The cached
+`playwright-core@1.58.2` platform list holds ubuntu20.04/22.04/24.04 only; 1.61.0 is the first
+stable release that adds ubuntu26.04 (1.60.0 does not).
+
+**Rejected: a platform override.** The QA skill's browser preflight
+(`plugins/soleur/skills/qa/references/browser-preflight.md`, #6254) retries the install with
+`PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64` on 26.04. That is a local-session workaround:
+it fakes the platform at install time only, and runs a 24.04 browser build on an OS nobody tested
+it on. A production verification gate needs the runner its browser was built for, so the job is
+pinned instead.
+
+**The pin.** `runs-on: ubuntu-24.04`. No step, `if:`, env or classification changed. The
+host-isolation property in §Substrate is unchanged: it is still a GitHub-hosted runner, one
+version back.
+
+**Undo trigger (CTO ruling).** Move back to a 26.04 runner only when BOTH hold: the lockfile
+Playwright supports `ubuntu26.04-x64`, moved in lockstep with the ci.yml `e2e` container tag and
+digest, AND GitHub has announced the ubuntu-24.04 image's retirement. Tracked by #13753.
+
+**Guards.** `plugins/soleur/test/playwright-host-runner-pin.test.sh` (its header states the
+property and its accepted limits) and the follow-through probe
+`scripts/followthroughs/live-verify-runner-pin-13706.sh`, which is enrolled on #13706 at ship and
+closes it only when a job labelled exactly `ubuntu-24.04` ends its harness log on
+`RESULT: PASS`.

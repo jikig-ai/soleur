@@ -164,7 +164,7 @@ The primary development lifecycle, invocable directly or via `/soleur:go`:
 | `social-distribute` | Distribute blog articles across 5 social platforms |
 | `community` | Community engagement scripts (structurally incomplete -- no SKILL.md) |
 
-### Development Style (4)
+### Development Style (5)
 
 | Skill | Purpose |
 |-------|---------|
@@ -172,6 +172,7 @@ The primary development lifecycle, invocable directly or via `/soleur:go`:
 | `andrew-kane-gem-writer` | Write Ruby gems following Andrew Kane's patterns |
 | `dspy-ruby` | Build type-safe LLM applications with DSPy.rb |
 | `frontend-design` | Create production-grade frontend interfaces |
+| `nextjs-react` | Next.js and React guidance for plan, work and review |
 
 ### Architecture (2)
 

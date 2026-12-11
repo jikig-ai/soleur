@@ -20,6 +20,7 @@ import { RailSlotProvider, RailCollapsedProvider, RAIL_EXPAND_EVENT } from "@/co
 import { RailResizeHandle } from "@/components/dashboard/rail-resize-handle";
 import { useRailWidth, railMaxPx, RAIL_MIN_PX } from "@/hooks/use-rail-width";
 import { segmentToDrillLevel } from "@/hooks/segment-to-drill-level";
+import { isRouteActive } from "@/lib/route-active";
 import { useNavResume } from "@/hooks/use-nav-resume";
 import { MembershipRevokedScreen } from "@/components/dashboard/membership-revoked-screen";
 import { NoApiKeyBanner } from "@/components/dashboard/no-api-key-banner";
@@ -145,7 +146,7 @@ export function DashboardShell({
   // "kb" | "settings" | "chat"), so its active state is a direct pathname
   // check — `drill === "releases"` would be a TS error.
   const RELEASES_HREF = "/dashboard/releases";
-  const releasesActive = pathname.startsWith(RELEASES_HREF);
+  const releasesActive = isRouteActive(pathname, RELEASES_HREF);
   // The widen affordance applies to ANY expanded rail (every drill state),
   // subordinate to collapse. `kbExpanded` and `mainExpanded` are a structural
   // PARTITION of "expanded" (drill === "kb" XOR drill !== "kb"), so at most one
@@ -465,10 +466,9 @@ export function DashboardShell({
                 // section-root href so deep docs keep the gold treatment.
                 const href =
                   item.href === "/dashboard/kb" ? kbEntryHref : item.href;
-                const active =
-                  item.href === "/dashboard"
-                    ? pathname === "/dashboard" || drill === "chat"
-                    : pathname.startsWith(item.href);
+                const active = isRouteActive(pathname, item.href, {
+                  exact: item.href === "/dashboard",
+                });
                 const Icon = NAV_ICONS[item.href] ?? GridIcon;
 
                 return (
@@ -664,43 +664,55 @@ export function DashboardShell({
           duplicated the icon-rail collapse, which is now the only minimized
           state.) */}
 
-      {/* Main content — inert when drawer is open for focus trapping */}
-      <main
-        id="main-content"
-        tabIndex={-1}
-        ref={mainRef}
-        className="flex-1 overflow-y-auto bg-soleur-bg-base"
-        inert={drawerOpen || undefined}
-      >
-        {/* Payment banners */}
-        {subscriptionStatus === "unpaid" && (
-          <div className="border-b border-red-800/50 bg-red-950/30 px-4 py-3">
-            <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">
-              <p className="text-sm text-soleur-text-primary">
-                <span className="font-medium text-red-400">Your subscription is unpaid.</span>{" "}
-                Your account is in read-only mode.
-              </p>
-              <NavLink
-                href="/dashboard/settings"
-                className="shrink-0 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-soleur-text-on-accent hover:bg-red-500"
-              >
-                Resolve Payment
-              </NavLink>
+      {/* Content column: in-flow PWA utility strip above <main> so notices
+          never float over the chat composer, Jump-to-latest, or SupportLauncher
+          FAB while keeping h-full chat/KB children sized to the remaining height. */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* PWA progressive-enhancement chrome: update / install / iOS A2HS
+            utility bar. Renders 0px when standalone or idle; inert while the
+            mobile drawer is open so focus stays trapped in the drawer. */}
+        <div inert={drawerOpen || undefined} className="shrink-0">
+          <PwaControls onRestoreFocus={() => mainRef.current?.focus({ preventScroll: true })} />
+        </div>
+
+        {/* Main content — inert when drawer is open for focus trapping */}
+        <main
+          id="main-content"
+          tabIndex={-1}
+          ref={mainRef}
+          className="min-h-0 flex-1 overflow-y-auto bg-soleur-bg-base focus:outline-none"
+          inert={drawerOpen || undefined}
+        >
+          {/* Payment banners */}
+          {subscriptionStatus === "unpaid" && (
+            <div className="border-b border-red-800/50 bg-red-950/30 px-4 py-3">
+              <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">
+                <p className="text-sm text-soleur-text-primary">
+                  <span className="font-medium text-red-400">Your subscription is unpaid.</span>{" "}
+                  Your account is in read-only mode.
+                </p>
+                <NavLink
+                  href="/dashboard/settings"
+                  className="shrink-0 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-soleur-text-on-accent hover:bg-red-500"
+                >
+                  Resolve Payment
+                </NavLink>
+              </div>
             </div>
-          </div>
-        )}
-        <PaymentWarningBanner subscriptionStatus={subscriptionStatus} />
-        {/* Recovery banner (#4715): an invitee who abandoned at /invite reaches
-            /dashboard with the accept RPC never called. Self-gates via
-            /api/workspace/pending-invites and backs off on chat routes (which
-            already mount the banner server-side). */}
-        <PendingInviteBannerRecovery />
-        {/* Keyless / delegated-but-keyless degraded-state banner (#4642).
-            Self-gates via /api/byok/effective-status — renders nothing for
-            users with a usable key. */}
-        <NoApiKeyBanner />
-        {children}
-      </main>
+          )}
+          <PaymentWarningBanner subscriptionStatus={subscriptionStatus} />
+          {/* Recovery banner (#4715): an invitee who abandoned at /invite reaches
+              /dashboard with the accept RPC never called. Self-gates via
+              /api/workspace/pending-invites and backs off on chat routes (which
+              already mount the banner server-side). */}
+          <PendingInviteBannerRecovery />
+          {/* Keyless / delegated-but-keyless degraded-state banner (#4642).
+              Self-gates via /api/byok/effective-status — renders nothing for
+              users with a usable key. */}
+          <NoApiKeyBanner />
+          {children}
+        </main>
+      </div>
 
       <SignOutConfirmModal
         open={signOutModalOpen}
@@ -712,10 +724,6 @@ export function DashboardShell({
       {/* AC-FLOW2: terminal overlay rendered when ws.close(4012) fires. Mount
           once at the dashboard root so it survives across route changes. */}
       <MembershipRevokedScreen />
-
-      {/* PWA progressive-enhancement chrome: update pill / install button / iOS
-          A2HS card. Renders null when standalone or when nothing is offerable. */}
-      <PwaControls />
     </div>
     {/* Command layer (feat-web-app-shortcuts) — portal-rendered (Radix), so
         placement inside the provider is positional only. Both no-op when the

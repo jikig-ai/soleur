@@ -86,6 +86,7 @@ import {
   TIER2_DEFERRED_CRONS,
   verifyScheduledIssueCreated,
 } from "@/server/inngest/functions/_cron-shared";
+import { EXPECTED_CRON_FUNCTIONS } from "@/server/inngest/cron-manifest";
 import type { Octokit } from "@octokit/core";
 import {
   ANTHROPIC_CREDIT_EXHAUSTED_FEATURE,
@@ -187,6 +188,15 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
   // erasure retry. Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
   it("git-data-erasure-redrive (#8211, ledger re-drive) is NOT in the deferred set", () => {
     expect(TIER2_DEFERRED_CRONS.has("cron-git-data-erasure-redrive")).toBe(false);
+  });
+
+  // #13620 (ADR-341): cron-keyward-deploy-watch is the hourly drift watcher for the keyward Worker (read-only Cloudflare
+  // GETs, no git, no PR). Never Tier-2 deferred: a deferred tick is an unwatched hour on the service holding the KEKs.
+  // Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("keyward-deploy-watch (#13620, drift watcher) is NOT in the deferred set", () => {
+    // The membership check is what this row adds over the size-0 pin below: a renamed or misspelt id reds here.
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-keyward-deploy-watch");
+    expect(TIER2_DEFERRED_CRONS.has("cron-keyward-deploy-watch")).toBe(false);
   });
 
   // #6657: cron-gh-pages-cert-reissue is an event-triggered live-infra
@@ -626,6 +636,19 @@ describe("#6143 — campaign-calendar comment-bump coupling invariant", () => {
 });
 
 describe("resolveOutputAwareOk", () => {
+  it("#12847 fix round: a mid-run plugin reseed is not-ok even with the issue present (no commit of a mixed tree)", async () => {
+    const octokit = octokitReturning([{ updated_at: "2026-05-31T09:30:00.000Z" }]);
+    const ok = await resolveOutputAwareOk({
+      spawnOk: false,
+      pluginReseeded: true,
+      label: "scheduled-growth-audit",
+      runStartedAt: RUN_START,
+      cronName: "cron-growth-audit",
+      octokit,
+    });
+    expect(ok).toBe(false);
+  });
+
   it("issue present + spawn ok → ok:true, no event", async () => {
     const octokit = octokitReturning([
       { updated_at: "2026-05-31T09:30:00.000Z" },

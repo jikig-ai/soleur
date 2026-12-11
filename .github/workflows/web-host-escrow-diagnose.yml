@@ -39,6 +39,7 @@ jobs:
         uses: ./.github/actions/infra-credentials
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-tf: true
 
       - name: Escrow readiness check (read-only)
         run: |

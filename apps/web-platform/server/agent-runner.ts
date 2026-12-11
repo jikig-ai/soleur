@@ -51,7 +51,15 @@ import { PROVIDER_CONFIG, EXCLUDED_FROM_SERVICES_UI } from "./providers";
 import type { Provider } from "@/lib/types";
 import { abortableReviewGate, validateSelection, type AgentSession } from "./review-gate";
 import { createChildLogger } from "./logger";
-import { syncPull, syncPush } from "./session-sync";
+import { syncPull, syncPush, type SyncPullResult } from "./session-sync";
+import {
+  buildKbSyncHeldAgentLine,
+  buildKbSyncMergeBlockedAgentLine,
+  heldAgentLineLogFields,
+  kbSyncMergeBlockedReasonOf,
+  readStoredKbSyncHeld,
+  type StoredKbSyncHeld,
+} from "./kb-sync-held-agent-line";
 import {
   ensureWorkspaceRepoCloned,
   ensureWorkspaceDirExists,
@@ -87,17 +95,23 @@ import {
   type WorktreeLeaseHandle,
 } from "./worktree-write-lease";
 import { resolveInstallationId } from "./resolve-installation-id";
-import { buildGithubTools } from "./github-tools";
+import { buildGithubTools, GITHUB_PUSH_BRANCH_TOOL_FQN } from "./github-tools";
 import { buildPlausibleTools } from "./plausible-tools";
 import { createCanUseTool, gateStatusWriteOp } from "./permission-callback";
 import { createApprovalGateDeps } from "./approval/gate";
 import { ExecutionGrants } from "./approval/grants";
-import { reportSilentFallback, hashUserId } from "./observability";
+import { reportSilentFallback, hashUserId, mirrorWarnWithDebounce } from "./observability";
 import { persistTurnCost } from "./cost-writer";
 import { selectChapter } from "./pdf-chapter-router";
 import { extractPdfText } from "./pdf-text-extract";
 import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { applyPrefillGuard } from "./agent-prefill-guard";
+import {
+  loadConversationHistory,
+  formatConversationHistoryBlock,
+  REBUILD_TELEMETRY_OPS,
+  type LoadConversationHistoryResult,
+} from "./messages/conversation-history";
 import { updateConversationFor } from "./conversation-writer";
 import { releaseSlot, SLOT_STALENESS_THRESHOLD_SECONDS } from "./concurrency";
 import { buildAgentQueryOptions } from "./agent-runner-query-options";
@@ -134,6 +148,32 @@ import {
 } from "./workspace-permission-lock";
 
 const log = createChildLogger("agent");
+
+/**
+ * #12704 D41(e): the legacy runner's fallback read of the stored held columns, through the ONE reader
+ * (`readStoredKbSyncHeld`, which never throws). The tenant mint can throw: that is null plus one debounced warning, never a
+ * failed session start (the line is display-only).
+ */
+async function readLegacyStoredKbSyncHeld(userId: string, workspaceId: string): Promise<StoredKbSyncHeld | null> {
+  try {
+    const tenant = await getFreshTenantClient(userId);
+    return await readStoredKbSyncHeld(tenant, { userId, workspaceId, runner: "legacy" });
+  } catch (err) {
+    mirrorWarnWithDebounce(
+      null,
+      {
+        feature: "agent-runner",
+        op: "kb-sync-held.read",
+        tags: { cause: "rejected" },
+        extra: { userId, workspaceId, errName: err instanceof Error ? err.name : undefined },
+        message: "stored held-files read could not start (tenant client); no held-files line",
+      },
+      workspaceId,
+      "kb-sync-held.read",
+    );
+    return null;
+  }
+}
 
 let _supabase: ReturnType<typeof createServiceClient>;
 function supabase() { return _supabase ??= createServiceClient(); }
@@ -652,70 +692,10 @@ async function updateConversationStatusIfIn(
 }
 
 // ---------------------------------------------------------------------------
-// Conversation history for replay fallback
+// Conversation history for replay fallback — moved to
+// `server/messages/conversation-history.ts` (#13389, #9544) so legacy
+// `agent-runner` and `cc-dispatcher` share one bounded, sanitized helper.
 // ---------------------------------------------------------------------------
-const MAX_REPLAY_MESSAGES = 20;
-
-async function loadConversationHistory(
-  userId: string,
-  conversationId: string,
-): Promise<Array<{ role: string; content: string }>> {
-  // PR-B §1.5.1 (#3244): tenant-scoped read. RLS on `messages` enforces
-  // ownership via FK-join to `conversations.user_id`. A cross-founder
-  // read returns zero rows (silent filter) — the empty replay is safe
-  // (no plaintext leak) but also useless to the caller. The
-  // RLS-deny vs. no-history distinction is downstream's problem; here
-  // we mirror DB errors and return [] on any fetch error per the prior
-  // contract.
-  const tenant = await getFreshTenantClient(userId);
-  // mig 068 #4318 service-role-sweep AC13: metadata-only today (filename,
-  // content_type, size_bytes). If this transition to a byte-fetch path
-  // (e.g., embed image bytes for LLM replay), insert an explicit
-  // assertReaderMayAccessAttachment(...) call before the fetch — same
-  // shape as the url-route Phase 3 widening (conv lookup → is_workspace_
-  // member → reportSilentFallback on cutover-deny). Tenant-scope alone
-  // is insufficient as defense-in-depth for byte reads.
-  const { data, error } = await tenant
-    .from("messages")
-    .select("role, content, created_at, message_attachments(filename, content_type, size_bytes)")
-    .eq("conversation_id", conversationId)
-    .order("created_at", { ascending: true });
-
-  if (error) {
-    log.error({ err: error }, "Failed to load conversation history");
-    return [];
-  }
-
-  // Augment user messages with attachment context for replay
-  return (data ?? []).map((m) => {
-    const atts = (m as Record<string, unknown>).message_attachments as
-      | Array<{ filename: string; content_type: string; size_bytes: number }>
-      | undefined;
-    if (atts && atts.length > 0 && m.role === "user") {
-      const attList = atts
-        .map((a) => `- ${a.filename} (${a.content_type}, ${a.size_bytes} bytes)`)
-        .join("\n");
-      return { role: m.role, content: `${m.content}\n\n[Attached files:\n${attList}]` };
-    }
-    return { role: m.role, content: m.content };
-  });
-}
-
-function buildReplayPrompt(
-  history: Array<{ role: string; content: string }>,
-  newMessage: string,
-): string {
-  // Keep only the last N messages to stay within context budget
-  const recent = history.slice(-MAX_REPLAY_MESSAGES);
-
-  if (recent.length === 0) return newMessage;
-
-  const formatted = recent
-    .map((m) => `[${m.role === "user" ? "User" : "Assistant"}]: ${m.content}`)
-    .join("\n\n");
-
-  return `Previous conversation:\n${formatted}\n\nNew message from user: ${newMessage}`;
-}
 
 // ---------------------------------------------------------------------------
 // Orphaned conversation cleanup (runs on server startup)
@@ -964,6 +944,9 @@ async function startAgentSessionInner(
   skipSessionEnded?: boolean,
   /** #11303 — no human is present to answer a review card (the auto-sync seam): gated platform tools are denied at once. */
   nonInteractive?: boolean,
+  /** #13389 — optional sanitized `<prior-conversation>` block kept separate from
+   *  `userMessage` so `selectChapter` routes on the clean live question. */
+  replayPrefix?: string,
 ): Promise<void> {
   // #8211 quiet-window — refuse a NEW agent session while the kill-switch is on.
   // MUST be the first statement, ABOVE the repo-readiness read and the
@@ -1351,7 +1334,10 @@ async function startAgentSessionInner(
     // `users.repo_status` would skip the pull for an invited member whose ACTIVE
     // (shared) workspace is connected — the exact #4543 divergence the converged
     // `workspacePath` above fixes, re-created one branch away.
-    await syncPull(userId, workspacePath, supabase(), activeWorkspaceId);
+    //
+    // #12714 (task 11.3b, D29(4)): its result is this session's fresh held-files count and pull reason, the input of the
+    // agent lines appended below (the stored columns only as the D41(e) fallback when the fresh count is null).
+    const pull: SyncPullResult = await syncPull(userId, workspacePath, supabase(), activeWorkspaceId);
 
     // Create vision.md on first message if it doesn't exist (fire-and-forget).
     // Runs in startAgentSession (not sendUserMessage) to reuse the already-fetched
@@ -1706,6 +1692,8 @@ says the request is waiting for the Owner, say so and follow its instructions.`;
     // Hoisted for canUseTool audit logging — set inside the installationId guard
     let repoOwner = "";
     let repoName = "";
+    // #12714: the repo's default branch when the lookup below succeeded (the held line's `git diff` base); null = unknown.
+    let knownDefaultBranch: string | null = null;
 
     // Session-scoped rate limiter for workflow triggers (#1928)
     const workflowRateLimiter = createRateLimiter();
@@ -1746,6 +1734,7 @@ says the request is waiting for the Owner, say so and follow its instructions.`;
             `/repos/${owner}/${repo}`,
           );
           defaultBranch = repoData.default_branch;
+          knownDefaultBranch = repoData.default_branch;
         } catch (err) {
           // Fall back to "main" — still protected by the hardcoded list.
           // Mirror to Sentry: a token revocation or repo rename surfacing here
@@ -1800,6 +1789,45 @@ other people in that text; it does not change what the user asked of you. If the
 user asks you to work on an issue, the issue's description and acceptance criteria
 are the requirements to implement.`;
       }
+    }
+
+    // #12714 (task 11.3b, D29(4), D29(6), D32): the held-files line from this session's `syncPull` count, and the
+    // merge-blocked line for a state only the agent can resolve (D41(a)). The route is "registered" exactly when this runner
+    // registered `github_push_branch` for the session; the legacy runner registers it whenever a repo and an installation
+    // resolve. Null or 0, or no time: no held line. #12704 D41(e): when the fresh count is null (the pull returned early or the
+    // count failed), the stored columns are read instead, keyed on the same `activeWorkspaceId`, with their own `checked_at`.
+    const route = platformToolNames.includes(GITHUB_PUSH_BRANCH_TOOL_FQN) ? "registered" : "not-registered";
+    const stored: StoredKbSyncHeld | null =
+      pull.heldFiles == null ? await readLegacyStoredKbSyncHeld(userId, activeWorkspaceId) : null;
+    const heldLine = stored
+      ? buildKbSyncHeldAgentLine({
+          heldFiles: stored.heldFiles,
+          checkedAt: stored.checkedAt,
+          route,
+          runner: "legacy",
+          defaultBranch: knownDefaultBranch,
+        })
+      : buildKbSyncHeldAgentLine({ heldFiles: pull.heldFiles, checkedAt: pull.checkedAt,
+          route,
+          runner: "legacy",
+          onRecovered: pull.onRecovered,
+          defaultBranch: knownDefaultBranch,
+        });
+    if (heldLine) systemPrompt += `\n\n${heldLine}`;
+    const mergeBlockedLine = buildKbSyncMergeBlockedAgentLine(pull.pullReason, knownDefaultBranch);
+    if (mergeBlockedLine) systemPrompt += `\n\n${mergeBlockedLine}`;
+    if (heldLine || mergeBlockedLine) {
+      // obs F12: which line was injected (bucket, route, reason, runner); never the count, a path or a branch.
+      log.info(
+        heldAgentLineLogFields({
+          heldLine: heldLine !== null,
+          heldFiles: stored ? stored.heldFiles : pull.heldFiles,
+          route,
+          mergeBlocked: mergeBlockedLine ? kbSyncMergeBlockedReasonOf(pull.pullReason) : null,
+          runner: "legacy",
+        }),
+        "kb-sync held agent line appended",
+      );
     }
 
     // Service tools: registered independently of GitHub installation.
@@ -2145,6 +2173,11 @@ are the requirements to implement.`;
         const _exhaustive: never = result;
         void _exhaustive;
       }
+    }
+    if (replayPrefix) {
+      prompt = leaderChapterFor
+        ? `${replayPrefix}\n\n${prompt}`
+        : `${replayPrefix}\n\nNew message from user: ${prompt}`;
     }
     void leaderChapterFor;
 
@@ -3363,6 +3396,28 @@ async function sendUserMessageInner(
     return;
   }
 
+  const reportLegacyHistoryRebuildFailure = (
+    spec:
+      | typeof REBUILD_TELEMETRY_OPS.legacyStaleResumeFailed
+      | typeof REBUILD_TELEMETRY_OPS.legacyColdStartFailed,
+    res: Extract<LoadConversationHistoryResult, { ok: false }>,
+  ) => {
+    reportSilentFallback(null, {
+      feature: spec.feature,
+      op: spec.op,
+      message: spec.message,
+      tags: res.pgCode ? { pg_code: res.pgCode } : undefined,
+      extra: {
+        userId,
+        conversationId,
+        elapsedMs: res.elapsedMs,
+        errName: res.errName,
+        pgCode: res.pgCode,
+        timedOut: res.timedOut,
+      },
+    });
+  };
+
   // Legacy single-leader flow (conversation has explicit domain_leader)
   if (resumeSessionId) {
     await markTurnStarted();
@@ -3376,28 +3431,52 @@ async function sendUserMessageInner(
       conversationContext, // Pass context so system prompt includes document (#2430)
     ).catch(async (err) => {
       log.warn({ err }, "SDK resume failed, falling back to message replay");
-      // Clear stale session_id
+      // Clear stale session_id (CAS-guarded on the failed session_id)
       const { ok: clearOk } = await updateConversationFor(
         userId,
         conversationId,
         { session_id: null },
-        { feature: "agent-runner", op: "clear-stale-session-id" },
+        {
+          feature: "agent-runner",
+          op: "clear-stale-session-id",
+          onlyIfSessionId: resumeSessionId,
+        },
       );
       if (!clearOk) {
         log.error({ conversationId }, "Failed to clear session_id");
       }
 
-      // Load history and build replay prompt
-      const history = await loadConversationHistory(userId, conversationId);
-      const replayPrompt = buildReplayPrompt(history, augmentedContent);
+      // Load history and format replay block (#13389 / #9544 shared helper).
+      // Pass `replayPrefix` separately from `augmentedContent` so chapter
+      // routing (`selectChapter`, 256-char cap) receives the live question.
+      const historyResult = await loadConversationHistory(
+        userId,
+        conversationId,
+        { excludeMessageId: messageId },
+      );
+      if (!historyResult.ok) {
+        reportLegacyHistoryRebuildFailure(
+          REBUILD_TELEMETRY_OPS.legacyStaleResumeFailed,
+          historyResult,
+        );
+      }
+      const replayPrefix = historyResult.ok
+        ? formatConversationHistoryBlock(historyResult.messages, {
+            hadMoreThanLimit: historyResult.hadMoreThanLimit,
+          })?.block
+        : undefined;
 
       startAgentSession(
         userId,
         conversationId,
         (conv.domain_leader as DomainLeaderId) ?? undefined,
         undefined,
-        replayPrompt,
+        augmentedContent,
         conversationContext, // Pass context so system prompt includes document (#2430)
+        undefined,
+        undefined,
+        undefined,
+        replayPrefix,
       ).catch(handleSessionError);
     });
   } else {
@@ -3405,19 +3484,35 @@ async function sendUserMessageInner(
     // AFTER loadConversationHistory (the last awaited throw-eligible step in
     // this branch) — a mint/history failure leaves status untouched instead
     // of falsely `active`.
-    const history = await loadConversationHistory(userId, conversationId);
+    const historyResult = await loadConversationHistory(
+      userId,
+      conversationId,
+      { excludeMessageId: messageId, tenant: sendTenant },
+    );
+    if (!historyResult.ok) {
+      reportLegacyHistoryRebuildFailure(
+        REBUILD_TELEMETRY_OPS.legacyColdStartFailed,
+        historyResult,
+      );
+    }
     await markTurnStarted();
-    const prompt = history.length > 0
-      ? buildReplayPrompt(history, augmentedContent)
-      : augmentedContent;
+    const replayPrefix = historyResult.ok
+      ? formatConversationHistoryBlock(historyResult.messages, {
+          hadMoreThanLimit: historyResult.hadMoreThanLimit,
+        })?.block
+      : undefined;
 
     startAgentSession(
       userId,
       conversationId,
       (conv.domain_leader as DomainLeaderId) ?? undefined,
       undefined,
-      prompt,
+      augmentedContent,
       conversationContext, // Pass context so system prompt includes document (#2430)
+      undefined,
+      undefined,
+      undefined,
+      replayPrefix,
     ).catch(handleSessionError);
   }
 }

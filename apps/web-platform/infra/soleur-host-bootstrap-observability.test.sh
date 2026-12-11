@@ -31,6 +31,7 @@ _qgrep() { grep "$@" >/dev/null; }
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOT="$DIR/soleur-host-bootstrap.sh"
 CI="$DIR/cloud-init.yml"
+BASTION_CI="$DIR/bastion-cloud-init.yml"  # #12866: the bastion emits the same boot-stage message
 WF="$DIR/../../../.github/workflows/apply-web-platform-infra.yml"
 # The fresh-host boot-trail reader, EXTRACTED from web_host_create's inline `run:` block so
 # the web_host_replace path (#6969) executes the same bytes. Every assertion below that is
@@ -318,6 +319,7 @@ else
     "soleur-host-bootstrap failed:$BOOT" \
     "soleur-host-bootstrap complete:$BOOT" \
     "soleur-cloud-init boot stage:$BOOT" \
+    "soleur-cloud-init boot stage:$BASTION_CI" \
     "app image served by zot:$CI"; do
     msg="${pair%%:*}"; src="${pair##*:}"
     if grep -qF -- "$msg" "$src"; then
@@ -405,16 +407,148 @@ done
 # with the same awk extraction used for $JOB — a whole-file grep would let either job's
 # invocation satisfy the assertion about the other, which is the vacuous-pass shape the
 # $JOB extraction was written to prevent.
-for prov_job in web_host_create web_host_replace; do
-  PROV="$(awk -v want="^  ${prov_job}:" '/^  [A-Za-z0-9_-]+:/ { cap = ($0 ~ want) } /^  #/ { cap = 0 } cap' "$WF" || true)"
+# bastion_host_create (#12866) reaches the reader through scripts/lib/bastion-boot-verify.sh, which
+# #12879's replace job shares; it counts only when the job SOURCES that library and the library
+# names the reader, so dropping either link turns the row red.
+# Its BODY lives in the reusable bastion-host-create.yml (apply-web-platform-infra.yml is at its byte
+# gate, #8361); the caller job in $WF is pinned by terraform-target-parity.test.ts.
+BBV="$DIR/../../../scripts/lib/bastion-boot-verify.sh"
+BWF="$DIR/../../../.github/workflows/bastion-host-create.yml"
+# #12879: the replace route's body, likewise reusable (its caller job sits in $WF).
+BRWF="$DIR/../../../.github/workflows/bastion-host-replace.yml"
+# The birth-readiness interlock both bastion routes call (F1, #12879).
+BBR="$DIR/../../../scripts/lib/bastion-birth-readiness.sh"
+for prov_job in web_host_create web_host_replace bastion_host_create bastion_host_replace; do
+  JWF="$WF"; [ "$prov_job" = bastion_host_create ] && JWF="$BWF"; [ "$prov_job" = bastion_host_replace ] && JWF="$BRWF"
+  PROV="$(awk -v want="^  ${prov_job}:" '/^  [A-Za-z0-9_-]+:/ { cap = ($0 ~ want) } /^  #/ { cap = 0 } cap' "$JWF" || true)"
   if [ -z "$PROV" ]; then
-    no "AC8d: no ${prov_job} job in $(basename "$WF") — a provisioning path that does not exist cannot surface a boot trail"
+    no "AC8d: no ${prov_job} job in $(basename "$JWF") — a provisioning path that does not exist cannot surface a boot trail"
   elif grep -qF 'apps/web-platform/infra/scripts/fresh-host-boot-trail.sh' <<<"$PROV"; then
     ok "AC8d: ${prov_job} wires the extracted boot-trail reader"
+  elif grep -qE '^\s*source "\$\{GITHUB_WORKSPACE\}/scripts/lib/bastion-boot-verify\.sh"' <<<"$PROV" \
+       && grep -qE '^\s*bastion_boot_verify ' <<<"$(grep -v '^\s*#' <<<"$PROV")" \
+       && grep -qF 'apps/web-platform/infra/scripts/fresh-host-boot-trail.sh' "$BBV"; then
+    ok "AC8d: ${prov_job} wires the boot-trail reader through scripts/lib/bastion-boot-verify.sh"
   else
     no "AC8d: ${prov_job} does not invoke scripts/fresh-host-boot-trail.sh — a green apply is not a green boot, and without this call the job cannot tell the two apart"
   fi
 done
+
+# ── AC8e (#12866): the bastion birth's step WIRING ─────────────────────────────────────────
+#
+# The rows above prove the reader and the library work and that the job names them. None proves
+# the job CALLS them on the outcome that matters: a verify step whose `if:` drops the failed-apply
+# arm leaves a half-applied, unverified bastion running with no armed heartbeat (#12879), and every
+# library suite stays green (review, pattern P2-1: both that mutation and a 10-minute timeout
+# survived five suites). Each row reads the COMMENT-STRIPPED job block and anchors on a whole line,
+# so a comment or a second, unrelated occurrence cannot satisfy it. Each step is scoped from its own
+# `- name:` line to the next, so one step's line cannot satisfy a row about another.
+bjob_of() { awk '/^  bastion_host_create:/{c=1;next} c&&/^  [A-Za-z0-9_-]+:/{c=0} c' "$1" | grep -v '^[[:space:]]*#' || true; }
+bstep() { # <job text> <exact step name>: that step's lines
+  awk -v n="      - name: $2" '/^      - (name|uses):/{c=($0 == n)} c' <<<"$1"
+}
+# One predicate per property, so the mutation rows below drive the SAME code the real rows do.
+ac8e_verify_if() { grep -qxF "        if: \${{ !cancelled() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure') }}" \
+  < <(bstep "$1" "Verify the bastion boot (power off on anything but ready)"); }
+ac8e_apply_gated() { grep -qxF '        if: inputs.plan_only != true' < <(bstep "$1" "Terraform apply (bastion birth)"); }
+BJOB="$(bjob_of "$BWF")"
+[ -n "$BJOB" ] || no "AC8e: no bastion_host_create job in $(basename "$BWF")"
+for id in apply verify boot_anchor cancel_poweroff; do
+  if [ "$(grep -cxE "        id: ${id}" <<<"$BJOB")" -eq 1 ]; then ok "AC8e: exactly one step carries id ${id}"; else no "AC8e: step id ${id} is missing or duplicated (the summary and verify read steps.${id})"; fi
+done
+if ac8e_verify_if "$BJOB"; then ok "AC8e: verify runs on a SUCCESSFUL or a FAILED apply (a failed apply may still have created the server)"; else no "AC8e: the verify step's if: must be exactly !cancelled() && (apply success || apply failure)"; fi
+VSTEP="$(bstep "$BJOB" "Verify the bastion boot (power off on anything but ready)")"
+for kv in 'APPLY_OUTCOME: ${{ steps.apply.outcome }}' 'BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}' \
+          'SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}' 'GH_TOKEN: ${{ github.token }}'; do
+  if grep -qxF "          ${kv}" <<<"$VSTEP"; then ok "AC8e: verify binds ${kv%%:*}"; else no "AC8e: verify must bind '${kv}'"; fi
+done
+if grep -qxF '          bastion_boot_verify "${BOOT_TRAIL_SINCE:-}" "${APPLY_OUTCOME:-}" bastion-host-create "${PRE_IDS:-}" || rc=$?' <<<"$VSTEP" \
+   && grep -qxF '          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}' <<<"$VSTEP"; then
+  ok "AC8e: verify calls bastion_boot_verify with the anchor, the apply outcome, the dispatch label and the pre-apply id set (#12879)"
+else
+  no "AC8e: verify must call bastion_boot_verify \"\${BOOT_TRAIL_SINCE:-}\" \"\${APPLY_OUTCOME:-}\" bastion-host-create \"\${PRE_IDS:-}\" with PRE_IDS bound from steps.preids"
+fi
+if ac8e_apply_gated "$BJOB" \
+   && grep -qxF '        if: inputs.plan_only != true' < <(bstep "$BJOB" "Stamp boot-trail run anchor (bastion create)"); then
+  ok "AC8e: plan_only stops the anchor and the apply (the verify, pin and cancel steps follow the apply's outcome)"
+else
+  no "AC8e: the anchor and apply steps must each carry if: inputs.plan_only != true"
+fi
+if grep -qxF "        if: \${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}" \
+   < <(bstep "$BJOB" "Power off on cancel (unverified bastion)"); then
+  ok "AC8e: a cancelled run that reached the apply powers an unverified bastion off"
+else
+  no "AC8e: the cancel power-off step's if: must be cancelled() && apply not skipped && verify not success && not plan_only"
+fi
+# The interlock's token-shape predicate is the READER's, byte for byte (LC_ALL=C included), so the
+# interlock never admits a token the reader then refuses (review, simplicity 8 / pattern P3-3).
+# Since #12879 (F1) the interlock body lives in scripts/lib/bastion-birth-readiness.sh, which both routes call.
+want_bo="$(grep -E '^_bearer_ok\(\) \{' "$TRAIL" | head -1)" || want_bo=""
+got_bo="$(grep -E '^[[:space:]]*_bearer_ok\(\) \{' "$BBR" | sed 's/^[[:space:]]*//' | head -1)" || got_bo=""
+if [ -n "$want_bo" ] && [ "$got_bo" = "$want_bo" ]; then ok "AC8e: the interlock's _bearer_ok is byte-identical to the reader's"; else no "AC8e: the interlock's _bearer_ok ('${got_bo}') differs from the reader's ('${want_bo}')"; fi
+if grep -qxF '          bastion_birth_readiness bastion-host-create' < <(bstep "$BJOB" "Birth-readiness interlock (emitter present, boot-trail token bound and well-formed)"); then
+  ok "AC8e: the birth's interlock step calls bastion_birth_readiness bastion-host-create"
+else
+  no "AC8e: the birth's interlock step must call bastion_birth_readiness bastion-host-create"
+fi
+TO="$(awk '/^  bastion_host_create:/{c=1;next} c&&/^  [A-Za-z0-9_-]+:/{c=0} c&&/^    timeout-minutes: [0-9]+$/{print $2; exit}' "$BWF")"
+if [[ "$TO" =~ ^[0-9]+$ ]] && [ "$TO" -ge 45 ]; then ok "AC8e: job timeout-minutes ($TO) is read (the budget row lives in kernel-currency.test.sh)"; else no "AC8e: bastion_host_create timeout-minutes unreadable or below 45 ('${TO}')"; fi
+# Mutation rows: the two edits the review drove past five suites must now red THESE predicates.
+M1="$(sed "s/ || steps.apply.outcome == 'failure')/)/" <<<"$BJOB")"
+if [ "$M1" != "$BJOB" ] && ! ac8e_verify_if "$M1"; then ok "AC8e (mutation): dropping the failed-apply arm from verify's if: is caught"; else no "AC8e (mutation): dropping the failed-apply arm was NOT caught (or did not land)"; fi
+M2="$(awk '/^      - name: Terraform apply \(bastion birth\)$/{a=1} a&&/^        if: inputs.plan_only != true$/{a=0; next} {print}' <<<"$BJOB")"
+if [ "$M2" != "$BJOB" ] && ! ac8e_apply_gated "$M2"; then ok "AC8e (mutation): removing plan_only from the apply step is caught"; else no "AC8e (mutation): removing plan_only from the apply step was NOT caught (or did not land)"; fi
+# The structural-enumeration seat's workflow mutation matrix (review, #12866): W01/W04/W11/W15 each
+# survived every suite on c994a02f38. Each predicate reads the comment-stripped bastion job.
+ac8e_gate_closed() { # <job> <gate fn>: `if ! <fn> tfplan.json; then` ... `exit 1` ... `fi`, no continue-on-error
+  bstep "$1" "Terraform plan (scoped bastion birth) + birth gate + stock preflight" | awk -v want="          if ! $2 tfplan.json; then" '
+    $0 == want { inb = 1; seen++; next }
+    inb && $0 == "            exit 1" { ex = 1 }
+    inb && $0 == "          fi" { inb = 0 }
+    END { exit !(seen == 1 && ex) }'
+}
+ac8e_no_coe() { ! grep -qE '^[[:space:]]*continue-on-error:' <<<"$1"; }
+ac8e_verify_exit() { grep -qxF '          exit "$rc"' < <(bstep "$1" "Verify the bastion boot (power off on anything but ready)"); }
+ac8e_no_concurrency() { ! grep -qE '^[[:space:]]*concurrency:' <<<"$1"; }
+for gate in bastion_host_birth_gate stock_preflight_gate; do
+  if ac8e_gate_closed "$BJOB" "$gate"; then ok "AC8e: a ${gate} refusal exits 1 (the bare call is the if! condition)"; else no "AC8e: the plan step must read 'if ! ${gate} tfplan.json; then' with an 'exit 1' before its 'fi'"; fi
+done
+if ac8e_no_coe "$BJOB"; then ok "AC8e: no step of the bastion job carries continue-on-error (a gate's exit 1 stops the run)"; else no "AC8e: a continue-on-error in the bastion job lets a refused gate fall through to the apply"; fi
+if ac8e_verify_exit "$BJOB"; then ok "AC8e: verify exits with boot-verify's own return code"; else no "AC8e: the verify step must end 'exit \"\$rc\"' (a hard-coded exit hides a not-ready verdict)"; fi
+if ac8e_no_concurrency "$BJOB" && ! grep -qE '^concurrency:' "$BWF"; then
+  ok "AC8e: neither the reusable file nor the bastion job declares concurrency (the caller's workflow-level group serialises it with the per-merge apply)"
+else
+  no "AC8e: a concurrency: in bastion-host-create.yml splits the lock (the R2 backend has no state lock) or can cancel the caller"
+fi
+# W01: the gate wrapped so its refusal can never reach the `if !`.
+M3="$(sed 's/^          if ! bastion_host_birth_gate tfplan.json; then$/          if ! { bastion_host_birth_gate tfplan.json || true; }; then/' <<<"$BJOB")"
+if [ "$M3" != "$BJOB" ] && ! ac8e_gate_closed "$M3" bastion_host_birth_gate; then ok "AC8e (mutation W01): a gate call neutered with '|| true' is caught"; else no "AC8e (mutation W01): '|| true' around the birth gate was NOT caught (or did not land)"; fi
+M4="$(sed '/^      - name: Terraform plan (scoped bastion birth)/a\        continue-on-error: true' <<<"$BJOB")"
+if [ "$M4" != "$BJOB" ] && ! ac8e_no_coe "$M4"; then ok "AC8e (mutation W01b): continue-on-error on the gated plan step is caught"; else no "AC8e (mutation W01b): continue-on-error on the plan step was NOT caught (or did not land)"; fi
+# W04: a quoted 'true' compares a boolean input to a string, so the step runs on every rehearsal.
+M5="$(sed "/^      - name: Terraform apply (bastion birth)\$/,/^        id: apply\$/ s/^        if: inputs.plan_only != true\$/        if: inputs.plan_only != 'true'/" <<<"$BJOB")"
+if [ "$M5" != "$BJOB" ] && ! ac8e_apply_gated "$M5"; then ok "AC8e (mutation W04): plan_only compared to the STRING 'true' on the apply is caught"; else no "AC8e (mutation W04): != 'true' on the apply step was NOT caught (or did not land)"; fi
+M6="$(sed 's/^          exit "\$rc"$/          exit 0/' <<<"$BJOB")"
+if [ "$M6" != "$BJOB" ] && ! ac8e_verify_exit "$M6"; then ok "AC8e (mutation W11): verify's exit \"\$rc\" -> exit 0 is caught"; else no "AC8e (mutation W11): exit \"\$rc\" -> exit 0 was NOT caught (or did not land)"; fi
+M7="$(sed 's/^    timeout-minutes: 60$/    concurrency: { group: bastion-birth, cancel-in-progress: false }\n    timeout-minutes: 60/' <<<"$BJOB")"
+if [ "$M7" != "$BJOB" ] && ! ac8e_no_concurrency "$M7"; then ok "AC8e (mutation W15): a job-level concurrency: on the bastion job is caught"; else no "AC8e (mutation W15): a job-level concurrency: was NOT caught (or did not land)"; fi
+
+# ── AC8f (#12879): the bastion REPLACE body ─────────────────────────────────────────────────────
+# The replace body's step wiring (ids and order, exact if: strings, the gate/stock/TOCTOU refusals, the
+# boot-verify and cancel calls, continue-on-error) is pinned by tests/scripts/test-bastion-host-replace-workflow.sh,
+# which executes the real step bodies (CTO ruling Q-R4 consolidated it there). The rows kept here are
+# the ones that suite does not hold: the interlock's call, no concurrency, and the job timeout.
+rjob_of() { awk '/^  bastion_host_replace:/{c=1;next} c&&/^  [A-Za-z0-9_-]+:/{c=0} c' "$1" | grep -v '^[[:space:]]*#' || true; }
+RJOB="$(rjob_of "$BRWF")"
+[ -n "$RJOB" ] || no "AC8f: no bastion_host_replace job in $(basename "$BRWF")"
+if grep -qxF '          bastion_birth_readiness bastion-host-replace' < <(bstep "$RJOB" "Birth-readiness interlock (emitter present, boot-trail token bound and well-formed)"); then
+  ok "AC8f: the replace interlock step calls bastion_birth_readiness bastion-host-replace"
+else
+  no "AC8f: the replace interlock step must call bastion_birth_readiness bastion-host-replace"
+fi
+if ac8e_no_concurrency "$RJOB" && ! grep -qE '^concurrency:' "$BRWF"; then ok "AC8f: neither bastion-host-replace.yml nor its job declares concurrency"; else no "AC8f: a concurrency: in bastion-host-replace.yml splits the lock or can cancel the caller"; fi
+RTO="$(awk '/^  bastion_host_replace:/{c=1;next} c&&/^  [A-Za-z0-9_-]+:/{c=0} c&&/^    timeout-minutes: [0-9]+$/{print $2; exit}' "$BRWF")"
+if [[ "$RTO" =~ ^[0-9]+$ ]] && [ "$RTO" -ge 45 ]; then ok "AC8f: job timeout-minutes ($RTO) is read (the budget row lives in kernel-currency.test.sh)"; else no "AC8f: bastion_host_replace timeout-minutes unreadable or below 45 ('${RTO}')"; fi
 
 # ── AC13 (#6090 follow-up, retargeted by #7946): the surfacing step binds its token from
 # the WORKFLOW ENV, never from Doppler — and names the unbound case rather than self-skipping.
@@ -481,7 +615,7 @@ fi
 _ac13_tmp="$(mktemp -d)"
 # The one owning trap in this file (lint-trap-tempfile-ownership): the block below also removes
 # the directory on its normal path, so this exists for a death between allocation and that rm.
-trap 'rm -rf "${_ac13_tmp:-}" "${F5_D:-}"' EXIT
+trap 'rm -rf "${_ac13_tmp:-}" "${F5_D:-}" "${PQ_D:-}"' EXIT
 mkdir -p "$_ac13_tmp/bin"
 printf '#!/usr/bin/env bash\necho invoked >> "%s/doppler-called"; exit 1\n' "$_ac13_tmp" > "$_ac13_tmp/bin/doppler"
 chmod +x "$_ac13_tmp/bin/doppler"
@@ -1310,11 +1444,347 @@ else
 fi
 rm -rf "$F5_D"
 
-# ADR-193 floor at the MEASURED green count (124 after #9639 F5; 113 on 2026-09-11, #7946 review): a lower bound,
+# (#13770, Guard 2) cloudflared PostQuantumStrict drop-in authoring (STAGE=cloudflared_pq),
+# fail-closed STAGE=assert_baked checks, and JWT-scrubbed soleur-wait-ready timeout diagnostics.
+PQ_D="$(mktemp -d)"
+
+pq_gak_ln="$(awk '!/^[[:space:]]*#/ && /chmod 0755 \/usr\/local\/bin\/soleur-github-app-key-check/{print NR; exit}' "$BOOT")"
+pq_stage_ln="$(awk '!/^[[:space:]]*#/ && /^STAGE=cloudflared_pq/{print NR; exit}' "$BOOT")"
+pq_assert_ln="$(awk '!/^[[:space:]]*#/ && /^STAGE=assert_baked$/{print NR; exit}' "$BOOT")"
+pq_ok_ln="$(awk '!/^[[:space:]]*#/ && /\/run\/soleur-hostscripts\.ok/{ln=NR} END{print ln}' "$BOOT")"
+if [ -n "$pq_gak_ln" ] && [ -n "$pq_stage_ln" ] && [ -n "$pq_assert_ln" ] && [ -n "$pq_ok_ln" ] \
+   && [ "$pq_gak_ln" -lt "$pq_stage_ln" ] && [ "$pq_stage_ln" -lt "$pq_assert_ln" ] && [ "$pq_assert_ln" -lt "$pq_ok_ln" ]; then
+  ok "PQ-1: STAGE=cloudflared_pq sits after soleur-github-app-key-check and before STAGE=assert_baked < hostscripts.ok"
+else
+  no "PQ-1: STAGE=cloudflared_pq ordering invalid (gak=$pq_gak_ln pq=$pq_stage_ln assert=$pq_assert_ln ok=$pq_ok_ln)"
+fi
+
+# Extract STAGE=cloudflared_pq block (up to STAGE=assert_baked) and run in unprivileged /bin/sh sandbox.
+PQ_BIN="$PQ_D/bin"
+PQ_ETC="$PQ_D/etc/systemd/system/cloudflared.service.d"
+mkdir -p "$PQ_BIN" "$PQ_D/etc/systemd/system"
+cat > "$PQ_BIN/install" <<'INSTEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PQ_INSTALL_LOG"
+dir="" mode=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -d) shift ;;
+    -o|-g) shift 2 ;;
+    -m) mode="$2"; shift 2 ;;
+    *) dir="$1"; shift ;;
+  esac
+done
+[ -n "$dir" ] && mkdir -p "$dir"
+[ -n "$mode" ] && [ -n "$dir" ] && chmod "$mode" "$dir"
+INSTEOF
+cat > "$PQ_BIN/chown" <<'CHOWNEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PQ_CHOWN_LOG"
+exit 0
+CHOWNEOF
+chmod 0755 "$PQ_BIN/install" "$PQ_BIN/chown"
+
+PQ_STAGE_SH="$PQ_D/stage-pq.sh"
+awk '/^STAGE=cloudflared_pq/{on=1} /^STAGE=assert_baked$/{on=0} on{print}' "$BOOT" \
+  | sed "s|/etc/systemd/system/cloudflared.service.d|$PQ_ETC|g" > "$PQ_STAGE_SH"
+
+PQ_INSTALL_LOG="$PQ_D/install.log"
+PQ_CHOWN_LOG="$PQ_D/chown.log"
+: > "$PQ_INSTALL_LOG"
+: > "$PQ_CHOWN_LOG"
+pq_rc=0
+if [ -s "$PQ_STAGE_SH" ]; then
+  PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" || pq_rc=$?
+else
+  pq_rc=99
+fi
+PQ_CONF="$PQ_ETC/10-post-quantum.conf"
+PQ_EXPECTED="$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')"
+if [ "$pq_rc" -eq 0 ] && [ ! -L "$PQ_CONF" ] && [ -f "$PQ_CONF" ] \
+   && [ "$(stat -c %a "$PQ_CONF")" = "644" ] \
+   && [ "$(cat "$PQ_CONF")" = "$PQ_EXPECTED" ] \
+   && grep -qF -- '-d -o root -g root -m 0755' "$PQ_INSTALL_LOG" \
+   && grep -qF -- 'root:root' "$PQ_CHOWN_LOG"; then
+  ok "PQ-2: STAGE=cloudflared_pq atomically authors exact 0644 root:root 10-post-quantum.conf (TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60)"
+else
+  no "PQ-2: STAGE=cloudflared_pq sandbox authoring failed (rc=$pq_rc body=$(cat "$PQ_CONF" 2>/dev/null || echo ABSENT))"
+fi
+
+pq_leftovers="$(find "$PQ_ETC" -maxdepth 1 -name '.10-post-quantum.conf.*' 2>/dev/null | wc -l || echo 99)"
+if [ "$pq_rc" -eq 0 ] && [ "$pq_leftovers" -eq 0 ]; then
+  ok "PQ-2b: STAGE=cloudflared_pq leaves zero temp files after atomic rename"
+else
+  no "PQ-2b: leftover temp files in $PQ_ETC (rc=$pq_rc count=$pq_leftovers)"
+fi
+
+# Symlink-safety in STAGE=cloudflared_pq: pre-planted file symlink AND dir symlink must fail closed.
+mkdir -p "$PQ_ETC"
+PQ_SYM_TARGET="$PQ_D/sym-target.txt"
+printf 'UNTOUCHED\n' > "$PQ_SYM_TARGET"
+rm -f "$PQ_CONF"
+ln -s "$PQ_SYM_TARGET" "$PQ_CONF"
+pq_sym_rc=0
+if [ -s "$PQ_STAGE_SH" ]; then
+  PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" 2>/dev/null || pq_sym_rc=$?
+else
+  pq_sym_rc=0
+fi
+if [ "$pq_sym_rc" -ne 0 ] && grep -qxF 'UNTOUCHED' "$PQ_SYM_TARGET"; then
+  ok "PQ-3a: STAGE=cloudflared_pq fails closed on pre-planted file symlink without clobbering target"
+else
+  no "PQ-3a: STAGE=cloudflared_pq did not reject pre-planted file symlink (rc=$pq_sym_rc)"
+fi
+
+PQ_SYM_DIR_TARGET="$PQ_D/sym-dir-target"
+mkdir -p "$PQ_SYM_DIR_TARGET"
+rm -rf "$PQ_ETC"
+ln -s "$PQ_SYM_DIR_TARGET" "$PQ_ETC"
+pq_dir_sym_rc=0
+if [ -s "$PQ_STAGE_SH" ]; then
+  PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" 2>/dev/null || pq_dir_sym_rc=$?
+else
+  pq_dir_sym_rc=0
+fi
+if [ "$pq_dir_sym_rc" -ne 0 ] && [ ! -e "$PQ_SYM_DIR_TARGET/10-post-quantum.conf" ]; then
+  ok "PQ-3b: STAGE=cloudflared_pq fails closed on pre-planted directory symlink (cloudflared.service.d)"
+else
+  no "PQ-3b: STAGE=cloudflared_pq did not reject directory symlink (rc=$pq_dir_sym_rc)"
+fi
+rm -f "$PQ_ETC"
+PATH="$PQ_BIN:$PATH" PQ_INSTALL_LOG="$PQ_INSTALL_LOG" PQ_CHOWN_LOG="$PQ_CHOWN_LOG" /bin/sh -eu "$PQ_STAGE_SH" 2>/dev/null
+
+# Extract STAGE=assert_baked cloudflared-10-post-quantum.conf check block strictly INSIDE STAGE=assert_baked..hostscripts.ok
+PQ_ASSERT_SH="$PQ_D/assert-pq.sh"
+awk '/^STAGE=assert_baked$/{in_ab=1} /\/run\/soleur-hostscripts\.ok/{in_ab=0} in_ab && /^FAILED_FILE=cloudflared-10-post-quantum\.conf$/{on=1} on && /^$/{exit} on{print}' "$BOOT" \
+  | sed "s|/etc/systemd/system/cloudflared.service.d|$PQ_ETC|g" > "$PQ_ASSERT_SH"
+
+pq_run_assert() {
+  [ -s "$PQ_ASSERT_SH" ] || return 99
+  /bin/sh -eu "$PQ_ASSERT_SH" 2>/dev/null
+}
+
+if pq_run_assert; then
+  ok "PQ-4a: STAGE=assert_baked passes on valid 0644 drop-in"
+else
+  no "PQ-4a: STAGE=assert_baked failed on valid drop-in"
+fi
+
+# Mutant 1: missing file
+rm -f "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4b: STAGE=assert_baked rejects missing 10-post-quantum.conf"
+else
+  no "PQ-4b: STAGE=assert_baked accepted missing drop-in"
+fi
+
+# Mutant 2: symlink file
+printf '%s\n' "$PQ_EXPECTED" > "$PQ_SYM_TARGET"
+chmod 0644 "$PQ_SYM_TARGET"
+ln -s "$PQ_SYM_TARGET" "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4c: STAGE=assert_baked rejects symlink 10-post-quantum.conf"
+else
+  no "PQ-4c: STAGE=assert_baked accepted symlink drop-in"
+fi
+rm -f "$PQ_CONF"
+
+# Mutant 3: world-writable mode 0666
+printf '%s\n' "$PQ_EXPECTED" > "$PQ_CONF"
+chmod 0666 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4d: STAGE=assert_baked rejects mode 0666 drop-in"
+else
+  no "PQ-4d: STAGE=assert_baked accepted mode 0666 drop-in"
+fi
+
+# Mutant 4: missing [Service] header
+printf 'Environment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4e: STAGE=assert_baked rejects drop-in missing [Service] header"
+else
+  no "PQ-4e: STAGE=assert_baked accepted drop-in missing [Service]"
+fi
+
+# Mutant 5a: wrong value false
+printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=false\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4f: STAGE=assert_baked rejects TUNNEL_POST_QUANTUM=false"
+else
+  no "PQ-4f: STAGE=assert_baked accepted TUNNEL_POST_QUANTUM=false"
+fi
+
+# Mutant 5b: commented-out decoy
+printf '[Service]\n# Environment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4g: STAGE=assert_baked rejects commented # Environment=TUNNEL_POST_QUANTUM=true decoy"
+else
+  no "PQ-4g: STAGE=assert_baked accepted commented decoy"
+fi
+
+# Mutant 5c: wrong section order (Environment before [Service]) or trailing override
+printf 'Environment=TUNNEL_POST_QUANTUM=true\n[Service]\nTimeoutStartSec=60\n' > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+if ! pq_run_assert; then
+  ok "PQ-4h: STAGE=assert_baked rejects out-of-order [Service] section"
+else
+  no "PQ-4h: STAGE=assert_baked accepted out-of-order [Service] section"
+fi
+
+# Mutant 5d: second drop-in 20-override.conf present alongside valid 10-post-quantum.conf
+printf '%s\n' "$PQ_EXPECTED" > "$PQ_CONF"
+chmod 0644 "$PQ_CONF"
+printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=false\n' > "$PQ_ETC/20-override.conf"
+if ! pq_run_assert; then
+  ok "PQ-4i: STAGE=assert_baked rejects stray 20-override.conf drop-in"
+else
+  no "PQ-4i: STAGE=assert_baked accepted stray 20-override.conf drop-in"
+fi
+rm -f "$PQ_ETC/20-override.conf"
+
+# Mutant 5e: directory symlink on cloudflared.service.d
+mv "$PQ_ETC" "$PQ_D/real-cfpq"
+ln -s "$PQ_D/real-cfpq" "$PQ_ETC"
+if ! pq_run_assert; then
+  ok "PQ-4j: STAGE=assert_baked rejects symlink cloudflared.service.d directory"
+else
+  no "PQ-4j: STAGE=assert_baked accepted symlink cloudflared.service.d directory"
+fi
+rm -f "$PQ_ETC"
+mv "$PQ_D/real-cfpq" "$PQ_ETC"
+
+# PQ-5: soleur-wait-ready service timeout captures redacted journalctl + systemctl show (unit state LAST so tail -c 180 preserves it) BEFORE fatal emit, using strict-argv fakes.
+PQ_WR="$PQ_D/soleur-wait-ready"
+awk '/^cat > \/usr\/local\/bin\/soleur-wait-ready/{on=1; next} /^WAITEOF$/{on=0} on{print}' "$BOOT" > "$PQ_WR"
+chmod 0755 "$PQ_WR"
+PQ_WR_BIN="$PQ_D/wr-bin"
+PQ_DETAIL_DIR="$PQ_D/detail"
+PQ_REFUSE_LOG="$PQ_D/refuse.log"
+mkdir -p "$PQ_WR_BIN" "$PQ_DETAIL_DIR"
+: > "$PQ_REFUSE_LOG"
+cat > "$PQ_WR_BIN/systemctl" <<'SYSEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PQ_SYS_LOG"
+if [ "$*" = "is-active --quiet cloudflared" ]; then
+  exit 3
+elif [ "$*" = "show -p ActiveState,SubState,Result,ExecMainStatus cloudflared" ]; then
+  printf 'ActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=1\n'
+  exit 0
+else
+  printf 'REFUSED systemctl: %s\n' "$*" >> "$PQ_REFUSE_LOG"
+  exit 64
+fi
+SYSEOF
+cat > "$PQ_WR_BIN/journalctl" <<'JRNEOF'
+#!/bin/sh
+if [ "$*" != "-u cloudflared -n 5 --no-pager -o cat" ]; then
+  printf 'REFUSED journalctl: %s\n' "$*" >> "$PQ_REFUSE_LOG"
+  exit 64
+fi
+printf 'Starting cloudflared --token="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhIjoiYiJ9.eq_sig_123"\n'
+printf 'ENV TUNNEL_TOKEN="tok_raw_secret_value_999" {"a":"acct","t":"tid","s":"c2VjcmV0K2Jhc2U2NC9wYWQ="}\n'
+printf 'BareJWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.bare+sig/val=\n'
+printf 'ERR Failed to establish QUIC PQ handshake with edge (padded diagnostic line 1234567890123456789012345678901234567890)\n'
+exit 0
+JRNEOF
+cat > "$PQ_WR_BIN/sleep" <<'SLPEOF'
+#!/bin/sh
+exit 0
+SLPEOF
+cat > "$PQ_WR_BIN/soleur-boot-emit" <<'EMITEOF'
+#!/bin/sh
+printf '%s\n' "$*" > "$PQ_EMIT_ARGS"
+if [ -s "$SOLEUR_STAGE_DETAIL_DIR/$1" ]; then
+  printf 'PRESENT\n' > "$PQ_EMIT_PRE_DETAIL"
+else
+  printf 'MISSING\n' > "$PQ_EMIT_PRE_DETAIL"
+fi
+exit 0
+EMITEOF
+chmod 0755 "$PQ_WR_BIN/systemctl" "$PQ_WR_BIN/journalctl" "$PQ_WR_BIN/sleep" "$PQ_WR_BIN/soleur-boot-emit"
+
+PQ_SYS_LOG="$PQ_D/sys.log"
+PQ_EMIT_ARGS="$PQ_D/emit.args"
+PQ_EMIT_PRE_DETAIL="$PQ_D/emit.pre_detail"
+: > "$PQ_SYS_LOG"
+: > "$PQ_EMIT_ARGS"
+: > "$PQ_EMIT_PRE_DETAIL"
+wr_rc=0
+PATH="$PQ_WR_BIN:$PATH" SOLEUR_STAGE_DETAIL_DIR="$PQ_DETAIL_DIR" PQ_SYS_LOG="$PQ_SYS_LOG" \
+  PQ_EMIT_ARGS="$PQ_EMIT_ARGS" PQ_EMIT_PRE_DETAIL="$PQ_EMIT_PRE_DETAIL" PQ_REFUSE_LOG="$PQ_REFUSE_LOG" \
+  /bin/sh "$PQ_WR" service cloudflared cloudflared_ready || wr_rc=$?
+PQ_DET_FILE="$PQ_DETAIL_DIR/cloudflared_ready"
+PQ_TAIL180="$(tail -c 180 "$PQ_DET_FILE" 2>/dev/null || true)"
+if [ "$wr_rc" -eq 1 ] && [ ! -s "$PQ_REFUSE_LOG" ] \
+   && grep -qxF 'cloudflared_ready fatal' "$PQ_EMIT_ARGS" \
+   && grep -qxF 'PRESENT' "$PQ_EMIT_PRE_DETAIL" \
+   && grep -qF 'ActiveState=activating' <<<"$PQ_TAIL180" \
+   && grep -qF 'ExecMainStatus=1' <<<"$PQ_TAIL180" \
+   && grep -qF 'QUIC PQ handshake' "$PQ_DET_FILE"; then
+  ok "PQ-5a: soleur-wait-ready writes detail BEFORE fatal emit with strict argv and unit state surviving tail -c 180"
+else
+  no "PQ-5a: soleur-wait-ready detail/ordering failed (rc=$wr_rc refuse=$(cat "$PQ_REFUSE_LOG") pre=$(cat "$PQ_EMIT_PRE_DETAIL") tail180=$PQ_TAIL180)"
+fi
+
+if [ -s "$PQ_DET_FILE" ] \
+   && [ "$(stat -c %a "$PQ_DETAIL_DIR")" = "700" ] \
+   && [ "$(stat -c %a "$PQ_DET_FILE")" = "600" ] \
+   && ! grep -qF 'eyJhbGci' "$PQ_DET_FILE" \
+   && ! grep -qF 'eq_sig_123' "$PQ_DET_FILE" \
+   && ! grep -qF 'tok_raw_secret_value_999' "$PQ_DET_FILE" \
+   && ! grep -qF 'c2VjcmV0K2Jhc2U2NC9wYWQ=' "$PQ_DET_FILE" \
+   && ! grep -qF 'bare+sig/val=' "$PQ_DET_FILE" \
+   && grep -qF -- '--token REDACTED' "$PQ_DET_FILE" \
+   && grep -qF 'TUNNEL_TOKEN=REDACTED' "$PQ_DET_FILE" \
+   && grep -qF '"s":"REDACTED"' "$PQ_DET_FILE" \
+   && grep -qF 'REDACTED_JWT' "$PQ_DET_FILE"; then
+  ok "PQ-5b: soleur-wait-ready writes 0700/0600 detail and scrubs quoted --token=, TUNNEL_TOKEN=, JSON secret s, and bare Base64 JWTs"
+else
+  no "PQ-5b: soleur-wait-ready perms or redaction failed (dmode=$(stat -c %a "$PQ_DETAIL_DIR" 2>/dev/null) fmode=$(stat -c %a "$PQ_DET_FILE" 2>/dev/null) det=$(cat "$PQ_DET_FILE" 2>/dev/null || echo ABSENT))"
+fi
+
+# PQ-5c: Directly exercise extracted soleur-boot-emit central BRE redactor on quoted --token, TUNNEL_TOKEN, JSON "s", and Base64 JWTs
+PQ_BE="$PQ_D/soleur-boot-emit"
+awk '/^cat > \/usr\/local\/bin\/soleur-boot-emit/{on=1; next} /^EMITEOF$/{on=0} on{print}' "$BOOT" \
+  | sed -e 's|@@SOLEUR_SENTRY_DSN@@|https://pub@o1.ingest.de.sentry.io/1|' -e 's|@@SOLEUR_HOST_NAME@@|soleur-web-3|' > "$PQ_BE"
+chmod 0755 "$PQ_BE"
+PQ_BE_BIN="$PQ_D/be-bin"
+PQ_BE_DET="$PQ_D/be-detail"
+PQ_BE_BODY="$PQ_D/be-body.json"
+mkdir -p "$PQ_BE_BIN" "$PQ_BE_DET"
+cat > "$PQ_BE_BIN/curl" <<'CURLEOF'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-d" ]; then printf '%s' "$2" > "$PQ_BE_BODY"; shift 2; else shift; fi
+done
+exit 0
+CURLEOF
+chmod 0755 "$PQ_BE_BIN/curl"
+printf 'run --token="tok_quoted_1" TUNNEL_TOKEN="tt_quoted_2" {"s":"c2VjcmV0K2Jhc2U2NC8="} eyJhbGciOiJIUzI1NiJ9.eyJhIjoiYiJ9.sig+val/pad=\n' > "$PQ_BE_DET/cloudflared_ready"
+PATH="$PQ_BE_BIN:$PATH" SOLEUR_STAGE_DETAIL_DIR="$PQ_BE_DET" PQ_BE_BODY="$PQ_BE_BODY" /bin/sh "$PQ_BE" cloudflared_ready fatal
+if [ -s "$PQ_BE_BODY" ] \
+   && ! grep -qF 'tok_quoted_1' "$PQ_BE_BODY" \
+   && ! grep -qF 'tt_quoted_2' "$PQ_BE_BODY" \
+   && ! grep -qF 'c2VjcmV0K2Jhc2U2NC8=' "$PQ_BE_BODY" \
+   && ! grep -qF 'sig+val/pad=' "$PQ_BE_BODY" \
+   && grep -qF -- '--token REDACTED' "$PQ_BE_BODY" \
+   && grep -qF 'TUNNEL_TOKEN=REDACTED' "$PQ_BE_BODY" \
+   && grep -qF 'REDACTED_JWT' "$PQ_BE_BODY"; then
+  ok "PQ-5c: extracted soleur-boot-emit central BRE redactor scrubs quoted --token, TUNNEL_TOKEN, JSON secret s, and Base64 JWTs"
+else
+  no "PQ-5c: soleur-boot-emit central BRE redactor leaked or failed (body=$(cat "$PQ_BE_BODY" 2>/dev/null || echo ABSENT))"
+fi
+
+rm -rf "$PQ_D"
+
+# ADR-193 floor at the MEASURED green count (187 after #13770 PQ Guard 2 hardened rows; 164 after the #12866 review AC8e rows and W-matrix; 138 after #12866 bastion rows; 124 after #9639 F5; 113 on 2026-09-11, #7946 review): a lower bound,
 # so adding rows never trips it, and a gutted suite (a deleted block, an extraction that
 # matched nothing and skipped every row inside its `if`) cannot report 0 failed over nothing.
 # Reported with printf + exit 1 DIRECTLY, never through ok()/no() -- the floor polices those.
-MIN_ASSERTIONS=131
+MIN_ASSERTIONS=187
 if (( pass + fail < MIN_ASSERTIONS )); then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
   exit 1

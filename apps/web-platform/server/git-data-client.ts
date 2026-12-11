@@ -26,6 +26,8 @@
 // mirrored to Sentry — both surface under `feature: "git-data-authz"` so on-call
 // can query `feature:git-data-authz op:*-deny` without SSH (Observability §).
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { getFreshTenantClient, RuntimeAuthError } from "@/lib/supabase/tenant";
 import {
   hashUserId,
@@ -47,7 +49,7 @@ import {
   gitDataRemoteUrl,
   resolveGitDataHostKeyPin,
 } from "@/server/git-data-replication";
-import { assertSafeWorktreeId } from "@/server/worktree-write-lease";
+import { assertSafeWorktreeId, resolveWorktreeId } from "@/server/worktree-write-lease";
 
 /**
  * Thrown when a git-data access (fetch or push) is refused because the acting
@@ -293,4 +295,102 @@ export async function fetchFromGitData(params: {
     hostKeyPin,
     { cwd: workspacePath, timeout: 60_000 },
   );
+}
+
+/**
+ * The refspec of the DSAR export fetch (#13366; CLO ruling of 2026-12-02 on co-members): the SUBJECT'S OWN worktree
+ * namespace only, `refs/soleur/worktrees/<subject user id>/heads/*` (the worktree id IS the user id,
+ * `resolveWorktreeId`), the `soleur-store-tip-*` rescue heads included (an Art. 15/20 export wants every saved tip,
+ * unlike the overlay's `negativeRescue`). A co-member's namespace is never named, so none of its refs or objects is
+ * fetched. Tags are not fetched (`--no-tags`, and no tag refspec). The tips land under `refs/export/<worktree>/heads/*`.
+ */
+export function exportFetchRefspec(worktreeId: string): string {
+  assertSafeWorktreeId(worktreeId);
+  return `+refs/soleur/worktrees/${worktreeId}/heads/*:refs/export/${worktreeId}/heads/*`;
+}
+
+/**
+ * Bound of the export fetch (one attempt; the caller retries a transient failure up to 3 times). Larger than the
+ * overlay fetch's 60 s because the export takes every saved tip of the subject's namespace at once, rescue heads
+ * included, and runs in a background job, not on a session start.
+ */
+export const EXPORT_FETCH_TIMEOUT_MS = 120_000;
+
+export type ExportFetchResult = { status: "fetched" } | { status: "store_disabled" };
+
+/**
+ * Create a fresh, empty, non-bare repository at `destDir` without running `git init`: an inert minimal layout
+ * (`HEAD`, `config`, `objects/`, `refs/`). No template directory is copied (so no hook can ride in), and no host git
+ * exec site is added for a one-shot directory the server itself creates. `destDir` must not exist yet.
+ */
+export function initExportRepo(destDir: string): void {
+  mkdirSync(destDir, { mode: 0o700 });
+  const gitDir = join(destDir, ".git");
+  mkdirSync(gitDir, { mode: 0o700 });
+  for (const d of ["objects", "refs", join("refs", "heads"), join("refs", "tags")]) {
+    mkdirSync(join(gitDir, d), { mode: 0o700 });
+  }
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n", { mode: 0o600 });
+  writeFileSync(
+    join(gitDir, "config"),
+    "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n",
+    { mode: 0o600 },
+  );
+}
+
+/**
+ * Authorized fetch of the subject's OWN worktree namespace of `workspaceId` from the git-data store into a fresh
+ * repository at `destDir`, for the DSAR export (#13366, plan Phase 4, architecture P1-1; X1, CLO co-member ruling).
+ * `fetchFromGitData` cannot be reused: it maps into remote-tracking refs and excludes the rescue tips.
+ *
+ * Same boundary as `fetchFromGitData`: the store flag first, the workspace id shape, the membership check on the
+ * subject's own `userId` (fail-closed, {@link GitDataAuthorizationError}), the transport key, the host-key pin, the
+ * explicit URL built from the authorized id, and the url-rewrite preflight on `destDir` (which is created here, so the
+ * preflight reads a real git config). Unlike `fetchFromGitData`, a disabled store is a distinct RESULT, not a silent
+ * return, so the export can tell "no store on this host" apart from "fetched nothing". `signal` (the export job's)
+ * kills the fetch when the job is aborted.
+ */
+export async function fetchWorkspaceForExport(params: {
+  userId: string;
+  workspaceId: string;
+  destDir: string;
+  signal?: AbortSignal;
+}): Promise<ExportFetchResult> {
+  if (!isGitDataStoreEnabled()) return { status: "store_disabled" };
+  const { userId, workspaceId, destDir, signal } = params;
+  assertSafeWorkspaceId(workspaceId);
+  const refspec = exportFetchRefspec(resolveWorktreeId(userId));
+
+  const authorized = await authorizeGitDataAccess({ userId, workspaceId, op: "fetch" });
+  if (!authorized) {
+    throw new GitDataAuthorizationError(
+      "fetch",
+      "not-member",
+      "git-data export fetch refused (membership denied)",
+    );
+  }
+
+  const transportKey = readGitDataKeyEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY");
+  if (!transportKey) {
+    throw new Error(
+      "git-data: GIT_TRANSPORT_SSH_PRIVATE_KEY is unset — cannot fetch from the " +
+        "git-data host. It is delivered to the container from Doppler prd.",
+    );
+  }
+  const remoteUrl = gitDataRemoteUrl(workspaceId);
+  const hostKeyPin = resolveGitDataHostKeyPin();
+
+  initExportRepo(destDir);
+  assertNoUrlRewrite(destDir);
+  await gitWithPrivateKeyAuth(
+    // `--update-shallow`: the store is shallow (see fetchFromGitData). `--no-tags`: only the namespace refspec lands.
+    ["fetch", "--update-shallow", "--no-tags", remoteUrl, refspec],
+    transportKey,
+    hostKeyPin,
+    // gitWithPrivateKeyAuth spreads its options into `execFile`, which honours `signal` (the child is killed on
+    // abort). A unit test (dsar-workspace-source.test.ts, X3) asserts the signal reaches gitWithPrivateKeyAuth (mocked
+    // there); the hand-off from it to `execFile` rests on that spread and is not asserted.
+    { cwd: destDir, timeout: EXPORT_FETCH_TIMEOUT_MS, signal },
+  );
+  return { status: "fetched" };
 }

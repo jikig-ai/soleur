@@ -2,7 +2,7 @@
 # Follow-through probe: host kernel patch cadence (Ref #12008, item 2). NOTIFY-ONLY.
 #
 # It runs the #12007 reader (plugins/soleur/skills/cve-exposure/scripts/host-state.sh, unmodified) and decides, per host row,
-# whether the host is past its patch and reboot cadence. The cadence numbers are the four constants below; the
+# whether the host is past its patch and reboot cadence. The cadence numbers are the five constants below; the
 # runbook (knowledge-base/engineering/operations/runbooks/host-kernel-patch-cadence.md) names this file for them and
 # never copies the numbers.
 #
@@ -14,8 +14,12 @@
 #                         problem, an argument
 #   (78 under xtrace.) This probe NEVER exits 0 or 1: it must not close the tracker and must not read as a failure.
 #
-# Rows. The five REQUIRED_ROLES must each appear once. IGNORED_ROLES are rows the reader prints for hosts that are
-# default-off and have no emitter and no cadence; they are skipped, never graded. Any other role is a problem
+# Rows. The six REQUIRED_ROLES must each appear once. IGNORED_ROLES are rows the reader prints for hosts that have
+# no emitter and no cadence: the default-off dogfood host. They are skipped, never graded. The bastion is required
+# since #13157 gave it its own kernel marker and Logs source (the reader suite's km_census arm for it reads emits; the
+# suite's tie case fails if the arm and these lists move apart). Until the bastion's source is minted, connected and
+# first written, its row is unknown (or silent), so in that window this probe prints cannot-establish (exit 3) unless
+# another host is overdue: review-needed (exit 5) outranks it, so an overdue host still pages. Any other role is a problem
 # (fail closed), and the suite pins the reader's role table against these two lists, so a role the reader adds or
 # renames fails in the change that causes it.
 #
@@ -61,13 +65,14 @@ esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 
-# Cadence per host class, in days. The owner edits these four lines; the runbook points here.
+# Cadence per host class, in days. The owner edits these five lines; the runbook points here.
 readonly CADENCE_DAYS_WEB=30
 readonly CADENCE_DAYS_INNGEST=30
 readonly CADENCE_DAYS_REGISTRY=30
 readonly CADENCE_DAYS_GIT_DATA=45
+readonly CADENCE_DAYS_BASTION=30
 
-REQUIRED_ROLES='web-1 web-2 inngest registry git-data'
+REQUIRED_ROLES='web-1 web-2 inngest registry git-data bastion'
 IGNORED_ROLES='grok-dogfood'
 
 emit() { # token -> prints the one fixed line and exits; an unrecognised token can only print cannot-establish
@@ -93,6 +98,7 @@ cadence_days() {
     inngest) printf '%s' "$CADENCE_DAYS_INNGEST" ;;
     registry) printf '%s' "$CADENCE_DAYS_REGISTRY" ;;
     git-data) printf '%s' "$CADENCE_DAYS_GIT_DATA" ;;
+    bastion) printf '%s' "$CADENCE_DAYS_BASTION" ;;
   esac
 }
 
@@ -102,7 +108,7 @@ classify_row() { # role marker_state kernel_state uptime_s -> overdue | within |
   [[ "$days" =~ ^[0-9]{1,4}$ ]] || { echo unknown; return; }   # a required role with no cadence arm can never be within
   [ "$ms" = fresh ] && [ "$ks" = observed ] || { echo unknown; return; }
   [[ "$up" =~ ^[0-9]{1,12}$ ]] || { echo unknown; return; }
-  if [ "$up" -le $((days * 86400)) ]; then echo within; return; fi
+  if [ "$up" -le $((10#$days * 86400)) ]; then echo within; return; fi   # 10#: a cadence of 08 is decimal
   echo overdue
 }
 

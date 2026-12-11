@@ -16,7 +16,7 @@ n-mismatched table degrades to the old positional round-robin — coverage
 never depends on the table. The three heaviest suites live in the dedicated
 `test-scripts-heavy` matrix (#8006) with their own manifest
 `scripts/suite-shard-legs-heavy.tsv` under the identical contract; the
-light group runs K=8. Regenerate the manifests when legs skew or when
+light group runs K=12. Regenerate the manifests when legs skew or when
 `scripts-shard-manifest.test.sh` reds. For a suite add/remove use
 `python3 scripts/regenerate-shard-manifest.py --incremental --write`
 (`--group heavy` for the heavy table) — incumbent rows pin verbatim and only
@@ -28,7 +28,7 @@ rows; for leg-balance corrections use the full
 
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
-| `test-scripts` | K=8 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-36/37-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
+| `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-36/37-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
 | `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | battery floor ≈ 9 min + setup |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
@@ -74,16 +74,28 @@ benchmark the lookup, not the parse.
 # timing fetch; the durations table takes only the parity delta (stale rows
 # out, new labels in at floor with src=floor; measured rows byte-identical) —
 # the manifest diff is exactly the added/removed rows. Refuses
-# --run/--runs/--timings-dir.
+# --run/--runs/--timings-dir/--event.
 python3 scripts/regenerate-shard-manifest.py --incremental --write
 python3 scripts/regenerate-shard-manifest.py --group heavy --incremental --write
-# Full regen — the balance-correction path; median over the last 5 green main
-# runs. This is the only mode that rebalances incumbents and the only one that
-# re-aggregates the durations tables from fresh measurements.
+# Full regen — the balance-correction path; median over the last 5 green
+# merge_group runs of ci.yml (the ci.yml groups default --event to
+# merge_group: only queue runs carry the full required battery — push runs on
+# main are selection-reduced and ship no suite-timings artifacts. Override
+# with --event {auto,push,merge_group}; infra-validation keeps its
+# main-branch population). This is the only mode that rebalances incumbents
+# and the only one that re-aggregates the durations tables from fresh
+# measurements. A committed --write whose sample contains ZERO measured rows
+# is refused (exit 2) — pass --allow-all-floor only when an all-floor rewrite
+# is genuinely intended.
 python3 scripts/regenerate-shard-manifest.py --runs 5 --write
 python3 scripts/regenerate-shard-manifest.py --run <green-ci-run-id> --write   # single-run override
 python3 scripts/regenerate-shard-manifest.py --group heavy --runs 5 --write
-# With --timings-dir (offline inputs) re-list the newest green main runs right
+# Changing K itself is a bigger sweep than the matrix literal: grep the repo
+# for RESTATED copies of the count (`eight legs`, `K=8`, `range(8)`, `x8`,
+# `legs=18`, `/18`, `scripts-7`-adjacent lists) across workflows, tests,
+# fixture censuses (EXPECTED_LEGS and its mirrors), and this file — a guard
+# that restates the count stays green on the stale value (#12964 review).
+# With --timings-dir (offline inputs) re-list the newest green merge_group runs right
 # before --write and require "0 at floor" in the dry-run summary: a suite that
 # landed after your staged runs is priced at the floor until a run carries its
 # timing, and the leg it shares then looks lighter than it is (#9449).
@@ -96,7 +108,9 @@ python3 scripts/regenerate-shard-manifest.py --group infra --runs 5 --write
 ```
 
 Without `--write` it prints predicted per-leg totals and the incumbent diff.
-`--runs N` (default 5) aggregates the N most recent green main runs by
+`--runs N` (default 5) aggregates the N most recent green runs in the
+resolved `--event` population (merge_group for the ci.yml groups, main-branch
+runs for infra) by
 **median** per label — a sustained drift moves a weight, a one-run contention
 spike does not; `--timings-dir` (repeatable — one run per dir) reads local
 `suite-timings.tsv` files instead. Sticky-LPT keeps incumbent legs within 5%
@@ -111,7 +125,11 @@ problem.
 **Floor rule (#9232).** A registered label absent from every timing input is
 still tabled — at `floor_ms`, the median of the group's measured labels, or
 `DEFAULT_SUITE_MS = 60000` when nothing measured at all (an all-floor,
-count-balanced manifest with a WARN — never a die). Floor rows carry
+count-balanced manifest with a WARN). One bound: a *committed* `--write`
+whose sample carries zero `src=measured` rows refuses outright — an all-floor
+rewrite of committed prices was exactly what a battery-less `--runs` sample
+produced; `--allow-all-floor` acknowledges the intent (redirected emissions
+stay ungated — fixtures and local packs). Floor rows carry
 `src=floor` in the durations table so a later aggregation re-derives the
 estimate rather than entrenching it as a measurement.
 
@@ -157,6 +175,119 @@ deliberately NOT in `resolve-regenerable-conflicts.sh`'s RESOLVABLE-SET:
 regeneration needs `gh` plus a chosen green run id, which the pure-local
 resolver cannot supply — this path stays manual.
 
+### Re-price one row from merge_group medians (#12780)
+
+Use this to re-price ONE existing `src=measured` row of `scripts/suite-durations.tsv` or
+`scripts/suite-durations-heavy.tsv` to its CI `merge_group` median, ms field only. Every
+generator pricing mode re-aggregates the whole table, and `--incremental` fetches no timings,
+so a one-row re-price is a hand edit. Why that edit is sanctioned, and its bounds: ADR-242,
+amendment 2026-11-26. Precedent: #12419 (replay-a, `measured` 1033094 → 160004 ms from three
+green merge_group runs; it predates this recipe and ran no drift gate).
+
+Out of bounds for this recipe, use the generator instead: adding a row, turning a `floor` or
+`estimate` row into `measured`, and any re-price whose gate violations name another label. The
+infra table (`apps/web-platform/infra/suite-durations.tsv`) is out of scope too; its re-measure
+path is in `run-registered-suites.sh` beside its bound.
+
+**Heavy table.** The commands below are for the light table. For
+`scripts/suite-durations-heavy.tsv`, change every step: download `-p 'suite-timings-scripts-heavy-*'`,
+read per-run values from `suite-timings-scripts-heavy-[0-9]*`, copy
+`scripts/suite-shard-legs-heavy.tsv` wherever the light legs file is copied, use
+`scripts/suite-durations-heavy.tsv` wherever the light table is named (including the `git show`
+in step 3), and pass `--group heavy` to every generator call in steps 1, 3 and 4. Leaving out
+`--group heavy` is not harmless: step 3 then gates the light set and passes a heavy edit it
+should refuse, and step 4 rewrites the committed light manifest and writes light labels into the
+heavy table.
+
+1. **Measure in scratch.** List green merge_group runs, download each run's timings into its own
+   dir, and keep the newest 5 that received artifacts (at least 3; artifacts live 14 days). Then
+   let the generator take the median, writing to scratch only, and read the one row by exact
+   label (repeat `--timings-dir` once per kept run). Later steps reuse `$WORK`; if your shell
+   does not keep variables between commands, re-set `WORK=<the printed path>` first.
+
+   ```bash
+   WORK="$(mktemp -d)"; echo "$WORK"
+   gh run list -R jikig-ai/soleur --workflow ci.yml --event merge_group \
+     --status success -L 100 --json databaseId --jq '.[].databaseId'
+   # per run id, newest first:
+   gh run download <id> -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D "$WORK/r<id>"
+   cp scripts/suite-shard-legs.tsv "$WORK/legs.tsv"
+   python3 scripts/regenerate-shard-manifest.py \
+     --timings-dir "$WORK/r<id1>" --timings-dir "$WORK/r<id2>" --timings-dir "$WORK/r<id3>" \
+     --manifest "$WORK/legs.tsv" --durations-out "$WORK/fresh.tsv" --write
+   awk -F'\t' -v l='<label>' '$1 == l' "$WORK/fresh.tsv"
+   # per-run values (max across legs, failed and skipped rows dropped; 0 = not timed):
+   for d in "$WORK"/r*; do
+     printf '%s\t' "${d##*/r}"
+     cat "$d"/suite-timings-scripts-[0-9]*/suite-timings.tsv | awk -F'\t' -v l='<label>' \
+       '$1 == l && $3 !~ /^(FAIL|KILLED|TRIPWIRE|skip=)/ { if ($2 + 0 > m) m = $2 + 0 } END { print m + 0 }'
+   done
+   ```
+
+   Go on only if the `fresh.tsv` row's third field is `measured` and the per-run list shows a
+   non-zero value in at least 3 kept runs. Otherwise stop: the runs carry no measurement for
+   this label, and the row's value would be a floor. Take the median from the generator, not
+   by hand.
+
+2. **Edit the one row.** In the committed table, replace only the ms field of
+   `<label><TAB><ms><TAB>measured` with the median from step 1. Leave the label, `src`, row
+   order, headers and every other row as they are. Then confirm the edited row is the measured
+   one: `diff <(awk -F'\t' -v l='<label>' '$1 == l' "$WORK/fresh.tsv") <(awk -F'\t' -v l='<label>' '$1 == l' scripts/suite-durations.tsv)`
+   must print nothing. The gate in step 3 bounds growth only; a decrease of any size passes it.
+
+3. **Gate it (required, scratch only).**
+
+   ```bash
+   : "${WORK:?set WORK to the step 1 path}"
+   git show "$(git merge-base HEAD origin/main)":scripts/suite-durations.tsv > "$WORK/base.tsv"
+   cp scripts/suite-shard-legs.tsv "$WORK/gate-legs.tsv"
+   python3 scripts/regenerate-shard-manifest.py --incremental \
+     --durations scripts/suite-durations.tsv --baseline-durations "$WORK/base.tsv" \
+     --manifest "$WORK/gate-legs.tsv" --durations-out "$WORK/gate-out.tsv" --write
+   ```
+
+   Exit 0 with `0 moved` means accepted. The gate refuses (exit 2, `weight drift refusal`) a row
+   that grows more than 1.5x and by more than 10000 ms, or a total measured growth above 10
+   percent. If it refuses, read each violation line it prints. Go on only if every line is
+   about the row you re-seated (its `per-suite drift '<label>'` line and/or the
+   `total measured weight` line when only your row changed), and then run step 4 with
+   `--allow-growth` so the generator writes the `# growth-acked=` stamp into the in-tree table
+   (never type the stamp by hand). Paste the violation lines into the commit message next to the
+   run ids. If any line names another label, stop: this recipe does not acknowledge that
+   growth, so use the full `--timings-dir … --write` regen instead.
+
+4. **Refresh the provenance headers in the tree.** This committed write runs the same drift gate
+   against the merge-base:
+
+   ```bash
+   python3 scripts/regenerate-shard-manifest.py --incremental \
+     --durations scripts/suite-durations.tsv --write   # add --allow-growth on the step 3 refusal path
+   ```
+
+   Without `--allow-growth` it must print `already in parity — untouched` for the durations
+   table and `0 moved`. The manifest diff is header lines only: `generated-at`, `default-weight-ms`
+   when the measured median moved, and `generated-from-run(s)` if the manifest last came from a
+   full regen. The table's own headers stay as they were, so its `generated-from-runs` no longer
+   covers the re-seated row; that is why the run ids go in the commit message. With
+   `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
+   -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
+   (N = the violation lines from step 3), and the table's `# generated-at=`,
+   `# default-weight-ms=` (when the measured median moved) and `# growth-acked=` lines change
+   too (the new stamp replaces any existing one).
+
+5. **Verify and commit.** Run the table's consumers, at least
+   `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
+   `bash scripts/test-all-corpus-weight-budget.test.sh` and
+   `bash scripts/test-all-fast-tier-budget.test.sh`
+   (`grep -l 'suite-durations' scripts/*.test.sh plugins/soleur/test/*.sh` lists the rest). A
+   price that crosses the 600000 ms per-suite cap, or makes a `scripts/suite-weight-exemptions.tsv`
+   row stale, reconciles that ledger in the same commit (#12419 deleted one). Commit the row, the
+   manifest header lines and, on the `--allow-growth` path, the table's changed header lines
+   together. The commit message carries the run ids, the step 1 per-run values and step 4's
+   stdout (its `drift gate:` lines and its `already in parity` or `wrote` line). Nothing in CI
+   re-runs the gate, so that pasted output is the reviewer's evidence that step 4 ran on the
+   edited table.
+
 ## The drift watch (`shard-balance-watch`, #11564)
 
 A weekly advisory probe (`Tue 09:41 UTC` + `workflow_dispatch`) samples the
@@ -179,11 +310,14 @@ flagged-set hash changes, resolution comment + close on all-clear.
 Why `merge_group` and `--timings-dir`, not `--runs`: `push-dedupe` elides the
 shards job on main `push` runs, so they routinely carry no timings artifacts;
 merge_group runs are the canonical as-merged full-matrix run and artifacts
-live 14 days. To re-price by hand: `gh run download <id> -R jikig-ai/soleur
--p 'suite-timings-scripts-*' -D <dir>` per run, then the same
-`--timings-dir` invocation — the probe's measurement path and the regen path
-are one generator. `bash scripts/watch-shard-balance-11564.sh --dry-run`
-prints findings and posts nothing; `--print-report` prints the raw rows.
+live 14 days. To re-price the whole table from the probe's population:
+`gh run download <id> -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D <dir>`
+per run, then `--timings-dir <dir> … --write` (without `--drift-report`; the
+probe's measurement path and the regen path are one generator). That
+re-aggregates every row. To re-price one row, use
+[the one-row recipe](#re-price-one-row-from-merge_group-medians-12780)
+instead. `bash scripts/watch-shard-balance-11564.sh --dry-run` prints
+findings and posts nothing; `--print-report` prints the raw rows.
 Retirement checklist: the workflow header.
 
 ## The wall-clock ratchet (`wallclock-p90-watch`, #11774)
@@ -325,7 +459,7 @@ span to the NEXT registered mark.
   records per-row elapsed seconds in its replay table so the next boundary
   choice is a data lookup.
 
-- **2026-10-03 K=7→K=8 bump (#9307):** a K=7 dry-run on the five newest main
+- **2026-10-03 K=7→K=8 bump (#9449, umbrella #9307):** a K=7 dry-run on the five newest main
   runs (37111686980, 37112007418, 37116885720, 37130724002, 37148301745)
   predicts every leg at 651.0-657.7 s of suite time (10.9-11.0 min), above
   the ~10-min target, so the matrix moved to K=8 and the manifest was
@@ -431,6 +565,31 @@ span to the NEXT registered mark.
   artifact); evidence posted as an issue comment. 1 floor row in the
   measured table: `tests/scripts/cf-lb-overlay-gate` (registered after the
   staged runs — no CI timing yet).
+- **2026-11-12 post-#12654 re-price + Lever-A re-rank (epic #11556 AC
+  chain):** five fresh green `merge_group` runs — 43308874521,
+  43286327218 (post-`34634d7431`), 43278615612, 43185108804, 43138951876 —
+  all 8 light + 3 heavy legs present per run (runs 43275115845 and
+  43272862450 had already lost their timing artifacts to expiry and
+  contribute nothing). `--drift-report`: 140 floor→measured rows and 2
+  measured-price breaches — `followthroughs/pr-battery-gate-saving-9323`
+  11,826→149,646 ms (12.6×) and `test/sync-pr-behind.test.sh`
+  32,366→161,367 ms (5.0×). Incumbent-manifest leg sums observed
+  371–2,469 s vs the 1,789 s perfect-bound — the skew the committed
+  prices hid. `--write --allow-growth` (32 violations acknowledged, the
+  gate's recorded channel): total measured weight 9.45 M→14.32 M ms,
+  42 rows re-seated, predicted legs 1,761–1,817 s (spread 89 s). The
+  stale `ci-push-dedupe-soak-9512` row reconciled 185,400→**81,308 ms**
+  (run medians 63,170 / 69,116 / 81,308 / 81,427 / 97,965 — the earlier
+  single-run observation of 80,676 ms was within noise of the median).
+  Heavy group: zero drift rows, no write. **Fresh top-15 suite medians
+  (ms):** test-all-group-affected 424,950; real-sdk-ask-probe-workflow
+  397,520; monitor-pr-checks 394,189; ci-head-verdict 357,205;
+  launch-check/issues-resume 296,569; git-commit-secret-scan 250,950;
+  test-all-infra-coverage-notice 231,458; destructive-command-guard-mutation
+  195,532; ci-push-dedupe 191,818; check-web-host-escrow-config 191,632;
+  git-data-birth-readiness-gate 184,390; playwright-mcp-redact-proxy
+  179,156; betterstack-roundtrip-latency 166,467; ship-phase-7-poll-fixtures
+  163,409; sync-pr-behind 161,367.
 - **2026-11-08 post-#12296 re-price (replay-a only, exemption dropped):**
   after the observation-window retirement, 3 green merge_group runs
   42447940669 / 42442159415 / 42439386564 carried arm medians (ms):
@@ -444,6 +603,205 @@ span to the NEXT registered mark.
   deferred to the #11679 umbrella. Headers refreshed by a real
   `--incremental --durations` pass (no `--runs 5`: same drifter trap as
   the 2026-10-31 entry).
+- **2026-11-17 `oracle-review-required` bound-row seed:** the check went
+  required via #12329 (2026-11-08) without a
+  `required-check-wallclock-bounds.tsv` row, so every scheduled
+  wallclock-p90-watch run since flagged `unbound` (a required context with
+  no bound row is itself a ratchet finding). Probe dry-run 2026-11-17,
+  last ~30 completed+success `ci.yml` runs per surface: PR p90 **139 s**
+  (n=30, p50 35, p90 dur 28) / merge_group p90 **100 s** (n=29, p50 27,
+  p90 dur 29) — the sentinel's latency is queue+predecessor serialization,
+  its execution is sub-30 s. Committed bounds 180/120 (next-minute
+  ceilings) at margin 0.30 — comfortably inside the epic goals
+  (PR ≤ 1200 s / MQ ≤ 900 s).
+- **2026-11-19 K=8→K=12 light-matrix reprice (#12964):** five green
+  `merge_group` runs — 44422317370, 44367783886, 44361074603,
+  44341020337, 44334556285 — each carrying 762 timed labels over 8
+  light + 3 heavy artifact dirs (a sixth green run, 44485722708, was a
+  reduced 25-job battery with no timing artifacts and was excluded).
+  Motivation: median `test` umbrella wall ~37 min — critical path was a
+  light leg (run 44422317370's `test-scripts (5/8)` at ~37.7 min).
+  Fresh-median simulation: K=8 repacks to ~26.6 min/leg (the serial-work
+  floor itself, not balance, was the binding constraint); K=10 worst leg
+  1,506 s; K=14 ~911.9 s. Chosen **K=12**: all 12 legs 1,028.8–1,082.0 s
+  (~17.1–18.0 min) of predicted suite time, spread 53.2 s — inside the
+  <30-min target with headroom, while K=14 buys ~2.5 min more for +2
+  runners/run. `--write --allow-growth` (4 violations acknowledged, the
+  gate's recorded channel): 758 tabled, 758 measured, 0 at floor
+  (1,520 ms), total measured weight 12,765,937 ms, 246 rows re-seated.
+  Heavy group repriced from the same runs: 0 moved (three atomic legs —
+  `tests/scripts/registry-gate-mutation-battery` median 744.9 s binds
+  the heavy wall at ~12.4 min, under the K=12 light wall; the observed
+  1,133 s on run 44422317370 was a spike, range 731–1,133 s). Both
+  matrix consumers moved in lockstep: `ci.yml` `test-scripts` and
+  `main-health-monitor.yml` `test-scripts`. Same-diff generator
+  hardening: `--event {auto,push,merge_group}` (ci.yml groups now
+  default --runs to merge_group — push runs carry no suite-timings
+  artifacts) and a committed-write refusal on zero `src=measured` rows
+  (ack: `--allow-all-floor`).
+- **2026-11-19 `tenant-integration-required` PR bound re-seed:** the
+  300 s bound mis-seeded a bimodal population — probe dry-run
+  2026-11-19T11:02Z (755 qualifying samples, 0 failed check-runs reads;
+  sentinel `drift=46676c5b…`): PR p90 **915 s** (n=26, p50 51, p90 dur 21)
+  / merge_group p90 **70 s** (n=30, p50 50, p90 dur 21). 23/26 PR
+  samples sat at 11–76 s; the 3-sample slow mode at 915–970 s
+  (2026-11-18T14:52Z, 14:56Z, 23:08Z) is the path-gated
+  tenant-integration suite's own needs-chain — the heavy suite ran
+  ~835–910 s and the aggregator completed ~20 s later. Discriminator:
+  same-run *independent* sibling checks stayed ≤~355 s while the
+  needs-chain umbrellas ran longer inside their own bounds
+  (`quality-guards` ~478–556 s, `test` ~2228 s), so this is leg
+  serialization, not queue congestion; p90 dur 21 s rules out an
+  aggregator execution regression. NOSAMPLE classes: 3 earlier-batch
+  exclusions (check completed before the sampled run's `created_at`) +
+  1 suite cancelled mid-flight on 2026-11-18T11:45Z (trigger
+  unattributed — the job was executing, so not the third-arrival
+  pending-entry eviction arm; recorded as an accepted residual). The
+  2026-11-13 breach (~900 s) was the same slow mode rolling through the
+  window, not a transient. Re-seeded to 960/180 (next-minute ceiling of
+  p90; margin 0.30 unchanged) — `merge_group` emits `tenant=false` and
+  skips the heavy suite, so the MQ bound stays 180. Headroom is thin
+  (~50 s of margin-adjusted cover vs the suite's 19-min cap); #12905's
+  test-set narrowing is the structural follow-up.
+- **2026-11-30 `test` umbrella wallclock re-seed (#13104):** first post-K12
+  recalibration of the umbrella row. Probe `--print-report --dry-run`
+  reported 2026-11-30T12:05:35Z over the last 30 completed+success `ci.yml`
+  runs per surface: 830 qualifying samples, 0 failed/empty check-runs reads,
+  0 flagged findings. `test` measured PR p90 **2192 s** (n=30, p50 1685,
+  p90 dur 4) / merge_group p90 **2091 s** (n=30, p50 1702, p90 dur 4).
+  Windows were entirely post-#12964: PR 2026-11-28T22:48:44Z through
+  2026-11-30T11:02:34Z; merge_group 2026-11-28T12:00:29Z through
+  2026-11-30T11:20:48Z. Re-seeded to
+  **2220/2100** (next-minute ceilings of p90; margin 0.30 unchanged), so the
+  breach lines tighten from 4290/3666 s to 2886/2730 s. The umbrella's own
+  execution remains seconds; this is queue plus serialized predecessor wall
+  clock, not a test-runtime budget. Scope boundary: the mutation-battery
+  narrowing/splitting evaluation in #13104 remains separate follow-up work.
+  This entry neither implements that follow-up nor closes #13104; #12905 is
+  the separate tenant-integration narrowing issue and is not altered here.
+
+- **2026-12-01 `approval-guard1-mutation` rows-split re-price (#12717):**
+  these direct mutation-battery jobs emit no `suite-timings-*` artifacts, so
+  the honest measurement source is the jobs API on green `merge_group` runs.
+  Seven fresh successful runs — 46740171780, 46734369507, 46727039510,
+  46721536853, 46713698951, 46705889131, 46692090730 — measured
+  `test-webplat-mutations (approval-guard1-mutation)` durations of
+  **1654 / 1266 / 1213 / 1267 / 1242 / 1245 / 1501 s** (sorted
+  1213, 1242, 1245, 1266, 1267, 1501, 1654): median **1266 s = 21.1 min**,
+  latest **1654 s = 27.6 min**. The deferred `--rows` split threshold is
+  therefore still met. #12717 files rather than lands the split because its
+  acceptance criteria also require the `test` aggregator conclusion and
+  matrix leg-count contract to remain unchanged; the implementation was
+  filed as #13318 and needs the arm-split checklist below plus deliberate
+  updates to the workflow mirrors that census mutation legs. Review of the
+  same seven-run sample added an important economic qualification: approval
+  was never the umbrella critical path because a `test-scripts` sibling
+  finished later, so #13318 must validate same-run critical-path benefit and
+  duplicated fixed control/setup cost before implementing the split. The
+  applicability classifier added in the same issue saves setup+battery cost
+  only on qualifying markdown-only pull requests (action-independent: opened,
+  synchronize, reopened and ready_for_review alike) and does not reduce the
+  merge-queue measurement above.
+- **2026-12-10 `approval-guard1-mutation` rows-split post-merge measurement
+  (#13318/#13374):** merge commit `ae1bb0f4338155c553f76ca86d5f8b7a9ffc0dab`
+  split the 430-row approval table into `1-180`, `181-285`, and `286-430`.
+  The first fully green real `merge_group` validation, run **48516153316**,
+  measured the arms at **501 / 701 / 498 s** respectively (longest **701 s =
+  11.7 min**). The next fully green real `merge_group` validation, run
+  **48537647371**, measured **460 / 687 / 533 s** (longest **687 s = 11.5
+  min**). Both green runs kept the arm union exact: selected
+  `180+105+145=430`, killed `178+102+144=424`, equivalent survivors
+  `1+2+1=4`, residual gaps `1+1+0=2`, unresolved `0`; per-arm assertion
+  counts were exactly `670`, `595`, and `635` against the measured
+  `unconditional-check-base=488`. Two intervening real `merge_group`
+  attempts corroborated the duration shape at arm level even though their
+  umbrella runs were failed by unrelated pre-existing flakes: run
+  **48522972247** measured **673 / 784 / 521 s** before failing
+  `test-scripts (10/12)` on #13892, and run **48529642468** measured
+  **524 / 770 / 513 s** before failing `test-scripts (3/12)` on #9791.
+  The worst approval arm across those four attempts was therefore **784 s =
+  13.1 min**, well below the ~20-minute goal. Approval did not bind the
+  `test` umbrella in any of the four samples. In run 48516153316 the
+  longest approval arm completed at 09:48:01Z while `test-scripts (11/12)`
+  ran until 10:14:26Z (**2287 s**) and `test` completed at 10:14:31Z; in
+  run 48537647371 the longest approval arm completed at 11:51:55Z while
+  `test-scripts (12/12)` ran until 12:14:09Z (**1934 s**) and `test`
+  completed at 12:15:12Z. In both intervening attempts the approval arms
+  had completed while `test-scripts` siblings were still running. The moved
+  critical path is therefore factual, but these samples are not a re-seed
+  population for the umbrella row. Runner-start evidence is mixed rather
+  than free: approval-arm start spread was **1 s** in run 48516153316,
+  **19 s** in run 48522972247, **161 s** in the heavily loaded run
+  48529642468, and **2 s** in run 48537647371. The duplicated control cost
+  remains real and visible in every arm as the 488-assertion unconditional
+  control base.
+
+- **2026-12-10 K=12 full rebalance & dual-group re-price (#13849, epic
+  #11556):** re-priced `scripts/suite-durations.tsv` (834/834 measured from
+  the 5-run sample + 1 incremental floor row from `#13836` added at merge
+  sync = 835 rows, floor `1658 ms`, measured total `16,204,602 ms`) and
+  `scripts/suite-durations-heavy.tsv` (3/3 measured, `0` at floor
+  `512902 ms`, total `1,615,774 ms`, `0 moved`) from the five newest
+  artifact-bearing green `merge_group` `ci.yml` runs — `48516153316`,
+  `48463435357`, `48450637398`, `48444516876`, `48436820413`
+  (`local:48516153316,48463435357,48450637398,48444516876,48436820413`).
+  Baseline incumbent `LEG_OBSERVED` ranged `1,051.6 s` (leg `6/12`) to
+  `2,224.2 s` (leg `11/12`, `1.647x` `BOUND_PERFECT = 1,350.4 s`), spread
+  `1,172.6 s` (`19.5 min`). Sticky-LPT moved 59 light suites, packing all 12
+  legs to `1,330.2–1,397.8 s` (predicted spread `67.5 s`, `1.035x`
+  `BOUND_PERFECT`); leg `11/12` dropped `2,224.2 s -> 1,362.6 s` (`-861.5 s`
+  predicted; replayed 5-run actuals `1,019.1–1,374.3 s`). Replaying the five
+  runs against the new packing flags `leg 2/12` (`1,400.6 s` med /
+  `1,946.3 s` slow-VM max, hosting `scripts/test-all-affected-b` at
+  `575.2 s`, `24.8 s` below the `600 s` cap) and `leg 3/12` (`1,334.5 s` med
+  / `1,906.8 s` max, hosting `scripts/test-all-affected-d` +
+  `destructive-command-guard-mutation`) as the widest post-merge slow-VM
+  tails to watch (`tests/scripts/no-tofu-ssh-mutation` moved from leg `3/12`
+  to `leg 5/12`; `scripts/lint-orphan-test-suites-mutations-b` on leg `11/12`
+  measured `523.8 s` = `2.44x` arm `-a`, both arms `< 600 s` and noted on
+  epic `#11556` per CTO ruling 2026-12-10 Option A1). Heavy medians:
+  `registry-gate-mutation-battery` `838,762 ms` (within
+  `[739,242..961,014] ms`), `battery-tag-authorship-mutations` `512,902 ms`,
+  `.github/scripts/test/run-all.sh` `264,110 ms`. Light `--allow-growth`
+  acknowledged 21 G1 drift-gate violations (`# growth-acked=`): total
+  measured `13,442,189 -> 16,204,602 ms` (`+20.6%`) plus 20 per-suite drifts:
+  `.claude/hooks/pre-merge-auto-close-scan.test.sh` (`9799 -> 44051 ms`),
+  `.claude/hooks/ship-kb-archive-gate.test.sh` (`22444 -> 62273 ms`),
+  `.claude/hooks/ship-unpushed-commits-gate.test.sh` (`2509 -> 50743 ms`),
+  `plugins/soleur/skills/cve-exposure/test/host-state.test.sh`
+  (`24608 -> 54170 ms`),
+  `plugins/soleur/skills/review/test/review-scan-gate.test.sh`
+  (`874 -> 32284 ms`), `plugins/soleur/test/cloudflare-readonly.test.sh`
+  (`304104 -> 470538 ms`),
+  `plugins/soleur/test/destructive-command-guard-hook.test.sh`
+  (`101692 -> 154741 ms`), `plugins/soleur/test/gitleaks-rules.test.sh`
+  (`11205 -> 26124 ms`), `scripts/infra-credentials-loader`
+  (`2232 -> 62327 ms`), `scripts/learning-retrieval-bench`
+  (`1116 -> 27997 ms`), `scripts/lint-encryption-posture`
+  (`11471 -> 24400 ms`), `scripts/lint-orphan-test-suites-mutations-b`
+  (`257480 -> 523755 ms`), `scripts/pre-push-ratchet-lane`
+  (`10803 -> 22168 ms`), `scripts/test-affected-kb-consumers`
+  (`200070 -> 358060 ms`), `tests/scripts/argv-bearer-sweep`
+  (`122589 -> 266939 ms`), `tests/scripts/cf-lb-overlay-gate`
+  (`4568 -> 34325 ms`), `tests/scripts/deploy-access-token-forget`
+  (`1250 -> 12765 ms`), `tests/scripts/infra-privileged-tier-census`
+  (`23942 -> 43205 ms`), `tests/scripts/no-tofu-ssh-mutation`
+  (`62740 -> 361931 ms`, `PRICE_DRIFT_ROW`), and `tests/scripts/scratch-residue`
+  (`40600 -> 141908 ms`). Downstream reconciliations: deleted
+  `scripts/test-all-infra-coverage-notice` (`542,140 ms <= 600,000 ms`) from
+  `scripts/suite-weight-exemptions.tsv`; per amended CTO ruling (2026-12-10
+  Option A), demoted `scripts/rename-guard` (`13,568 ms`, `>10 s` on 5/5
+  runs) from `ALWAYS_ON_SUITES` to `edge:declared` (`_MIN_ALWAYS_ON_DECLARED`
+  `114 -> 113`, `f1` `113`, `f2c`/`f2d` selection/decline rows added,
+  `test-affected-kb-consumers.baseline.txt` +4 `argv-code` rows) while
+  keeping `plugins/soleur/test/debug-probe-residue.test.sh` in
+  `ALWAYS_ON_SUITES` (`9,449 ms <= 10,000 ms`, 118 suites = `182,851 ms <=
+  300,000 ms`); updated `pr-battery-gate-saving-9323.test.sh`
+  `realized_saving_min=` literals (`62.4 -> 71.4`, `24.6 -> 27.2`). Follow-up
+  issues filed: #13881 (`tests/scripts/no-tofu-ssh-mutation`, moved to leg
+  `5/12`, `<= 180 s` median / `< 300 s` max) and #13882
+  (`plugins/soleur/test/debug-probe-residue.test.sh`, eliminate `54.5 s`
+  slow-VM spikes via P2/P1 prefilter to keep every run `<= 10 s`).
 
 ## Runner-availability data (why extra legs are not free)
 
@@ -530,7 +888,23 @@ cannot execute.
    anchors if the argv lines moved; add declared edges in
    `scripts/lib/test-affected-paths.sh` for every newly flagged (suite, path)
    pair (the accept-table path retired with S4, 2026-11-09).
-6. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
+6. **Adding a row to a `ci.yml` `rows:` matrix battery** (no re-split, the
+   last arm only grows) still touches every literal mirror of the arm list.
+   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432): in the
+   battery, `DECLARED_TOTAL`, `MIN_MUTANTS`, the must-kill census check and
+   `MIN_KILLED` (when the row is must-kill), and `MIN_CHECKS` with its
+   comment (a new control file or named-detector row also moves the base;
+   a rows arm prints it as `unconditional-check-base=`); the last arm in
+   `.github/workflows/ci.yml` and in `.github/workflows/main-health-monitor.yml`
+   (both `rows:` and the `EXPECTED_LEGS` leg name); and the literal arm lists
+   in `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` (including its
+   out-of-bounds `--rows 1-<total+1>` probe),
+   `plugins/soleur/test/main-health-monitor-workflow.test.sh`,
+   `scripts/test-all-webplat-gate.test.sh`, and the mutation anchors in
+   `plugins/soleur/test/scripts-shard-totality-mutations.sh`. CI never runs
+   the battery without `--rows`, so `MIN_KILLED` and `MIN_CHECKS` are checked
+   only by a local full run.
+7. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
    `scripts/suite-durations.tsv` — never `measured`. An estimate supplies
    weight but stays out of the floor median and the measured-only drift
    accounting; it upgrades to `measured` only when a `--runs`/`--timings-dir`

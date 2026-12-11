@@ -1,7 +1,8 @@
 # web-2 SSH host key pin (#9151, ADR-237). ECDSA-P256: the algorithm Terraform's Go client
-# negotiates. Consumed by local.web_2_ssh_host_key and the deploy_pipeline_fix_web2 sibling.
-# captured: 2026-11-08T19:14:06Z by scripts/capture-web-2-host-key.sh (ssh-keyscan -T 10 -t ecdsa, direct to
+# negotiates. Consumed through local.web_2_ssh_host_key by the running-web-2 Terraform SSH
+# resources and by CI's validated write-known-hosts.sh strict-probe path.
+# captured: 2026-12-10T19:56:44Z by scripts/capture-web-2-host-key.sh (ssh-keyscan -T 10 -t ecdsa, direct to
 #   web-2's public :22 from an ADMIN_IPS egress, not via Cloudflare)
-# fingerprint: SHA256:+XVboH77jLWXHsCSimMKVijy5k0EYlZ3gh6zSO4NpDE
+# fingerprint: SHA256:28aA9PV2S5GUua0t+XALpk+rG+dzAa1ebWkk0PCO7CI
 # cross-check: no prior known_hosts entry for this IP
-ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCS1PDbBXsn25+ikt11wnPimwyr/AegW1VmQxpI3B2xz5QN6mBHcQrkDgXZCxdAURM1R90oJJK45vdXMVIjvHnc=
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHSxvgpD8fkYhFwJvFwcWQ1pb1tS6/RMIxfzadGUkDAi77ZK8PsK9F+53xgpKAON8HjhDPaMQx6McDbhSGNYEzw=

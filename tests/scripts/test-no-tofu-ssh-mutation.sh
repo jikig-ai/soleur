@@ -10,8 +10,10 @@
 #   a Guard 1 hit)
 #
 #   row  mutation                                                        expected
-#   1    the bridge's pinned SHKC=yes flipped back to accept-new          RED
-#   2    enumeration over an empty tree (0 files scanned)                RED
+#   1    the generator's pinned `SHKC yes` (write-ssh-config.sh's       RED
+#        `Host *` block) flipped back to accept-new
+#   2    enumeration over an empty tree (0 files scanned): guard 1's     RED
+#        floor, guard 2's dial and census floors, guard 7's 0-bridge-job floor
 #   3    bridge compliant; lower-case `shkc no` in a NEW file            RED
 #   4    ssh_config-form `UKHF /dev/null` in git-data-cutover.yml        RED
 #   5    a TOFU literal re-added to git-auth.ts (no allow-list entry     RED
@@ -30,6 +32,25 @@
 #   A-pass  KHC none                                                     PASS
 #   D-<dir> one hit planted in a new file under plugins/ apps/ scripts/ .github/ tests/  RED
 #   H-a  guard's verdict stubbed to `exit 0`: the row-1 must-RED check must itself fail
+#
+#   Guard 2 (J-a, #12867: no raw dial outside the generator; no role field)
+#   G2-1  `-o HostKey-Alias=web-1` added to a workflow ssh line (luks-verify)  RED (per-file count)
+#   G2-1b `-o UserKnown-HostsFile=` appended to the same line                  RED (override arm)
+#   G2-2  compliant files, then `-W 10.0.1.11:22` in a second, NEW script      RED (that file)
+#   G2-3  an allow-listed file loses its hit (server.tf's comment)             RED (zero-hit entry)
+#   G2-4  `jump = true` added back to a tftest fixture                         RED (role-field census)
+#   G2-5  the dispatch: 0 files scanned                                        RED (row 2's run)
+#   G2-P* one NEW file per dial pattern (-W, alias, proxy, 127.0.0.1 login,    RED once per pattern
+#         --to-ports 22NN; #20: localhost, -l root / -p 22NN, a second --hostname ssh., -W $VAR)
+#         and per override pattern (-o pin, -J)
+#   G2-ok a proxy directive added INSIDE the generator, and `-j REDIRECT`      PASS
+#
+#   Guard 7 (J-a, T9: every bridge job tears the bridge down with teardown.sh)
+#   G7-1  a bridge job's teardown step loses `if: always()` (jump-dial-probe)  RED
+#   G7-2  the W13 `env -i` teardown omits BRIDGE_NAT_RULES                     RED (env-pass row)
+#   G7-3  a bridge job's teardown no longer runs teardown.sh (luks-verify)     RED
+#   G7-4  a step AFTER the teardown dials ${WEB_HOST_SSH}                      RED
+#   G7-5  the dispatch: the sweep finds 0 bridge jobs                          RED (row 2's run)
 #   H-b  SHKC=yes + UKHF=/tmp/kh                                         PASS
 #   K-pass  keyscan into a variable / into ssh-keygen -lf                PASS
 #
@@ -121,16 +142,18 @@ if ! _check_pass; then
 fi
 _report "baseline (unmutated copy) -> PASS" ok
 
-BRIDGE="$COPY/.github/actions/cf-tunnel-ssh-bridge/action.yml"
+# Since J-a (#12867) the bridge's ONLY ssh_config writer is the generator; its final `Host *` block
+# prints the pin as the quoted directive `'SHKC yes'` (one printf argument per directive).
+BRIDGE="$COPY/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
 _mutate_bridge() {
   cp "$BRIDGE" "$WORK/bridge.orig"
-  sed -i "s/${SHKC}=yes/${SHKC}=${AN}/" "$BRIDGE"
+  sed -i "s/'${SHKC} yes'/'${SHKC} ${AN}'/" "$BRIDGE"
   ! cmp -s "$BRIDGE" "$WORK/bridge.orig"
 }
 
 # Row 1
-if _mutate_bridge; then _row_red "row 1 bridge pin flipped to ${AN}" "cf-tunnel-ssh-bridge/action.yml"
-else _report "row 1 precondition" bad "(bridge carries no ${SHKC}=yes to flip)"; _restore; fi
+if _mutate_bridge; then _row_red "row 1 generator pin flipped to ${AN}" "cf-tunnel-ssh-bridge/write-ssh-config.sh"
+else _report "row 1 precondition" bad "(generator carries no '${SHKC} yes' to flip)"; _restore; fi
 
 # Row 2: empty enumeration (0 files). Run the copy's guard pointed at an empty repo.
 if NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1; then
@@ -141,6 +164,13 @@ elif grep -q 'scanned files: 0' "$WORK/out" && grep -q 'scanned-file floor' "$WO
 else
   _report "row 2 empty enumeration -> RED for the right reasons" bad; sed 's/^/    /' "$WORK/out" >&2
 fi
+# G2-5 / G7-5: the same empty-tree run, read for the J-a guards' own floors.
+if grep -q 'guard 2 scanned-file floor: 0 <' "$WORK/out" && grep -q 'guard 2 role-field census floor: 0 <' "$WORK/out"; then
+  _report "G2-5 guard 2 over 0 files -> RED (dial and census floors)" ok
+else _report "G2-5 guard 2 over 0 files -> RED" bad; sed 's/^/    /' "$WORK/out" >&2; fi
+if grep -q 'TEARDOWN floor: 0 bridge job(s) found' "$WORK/out"; then
+  _report "G7-5 guard 7 over 0 bridge jobs -> RED (floor)" ok
+else _report "G7-5 guard 7 over 0 bridge jobs -> RED" bad; sed 's/^/    /' "$WORK/out" >&2; fi
 
 # Row 3
 mkdir -p "$COPY/scripts"
@@ -207,7 +237,10 @@ _arm 10 "keyscan | dd of="                 "$KS h | dd of=/root/.ssh/kh status=n
 _arm 11 "keyscan | sponge"                 "$KS h | sponge /root/.ssh/kh"
 _arm 12 "${KHC}=<command>"                 "ssh -o ${KHC}=/usr/local/bin/print-keys host true"
 _arm 13 "ssh_config ${KHC} <command>"      "  ${KHC} /usr/local/bin/print-keys %H"
-_plant scripts/zz-arm-pass.txt "ssh -o ${KHC}=none host true"
+# The guard-1 PASS rows (A-pass, row 10, H-b) plant into *.test.sh paths: guard 1 scans them, and guard 2's
+# override arm (zero `-o` pin overrides in CI-dial code, J-a) excludes test fixtures, so each row still
+# measures guard 1's verdict on the spelling alone.
+_plant scripts/zz-arm-pass.test.sh "ssh -o ${KHC}=none host true"
 _row_pass "A-pass ${KHC}=none"
 
 # D-<dir>: the enumeration reaches every top-level code directory.
@@ -217,11 +250,11 @@ for d in plugins apps scripts .github tests; do
 done
 
 # Row 10
-printf 'ssh -o %s=/dev/null host true\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.sh"
+printf 'ssh -o %s=/dev/null host true\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.test.sh"
 _row_pass "row 10 ${GKHF}=/dev/null alone"
 
 # H-b
-printf 'ssh -o %s=yes -o %s=/tmp/kh host true\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.sh"
+printf 'ssh -o %s=yes -o %s=/tmp/kh host true\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.test.sh"
 _row_pass "H-b ${SHKC}=yes + ${UKHF}=/tmp/kh"
 
 # K-pass: a keyscan captured by command substitution (the capture-script shape) and a
@@ -231,6 +264,80 @@ printf 'pin="$(%s -T 10 -t ecdsa 192.0.2.1 2>/dev/null)"\n%s -t ecdsa 192.0.2.1 
   > "$COPY/scripts/zz-mutation-kpass.sh"
 _row_pass "K-pass keyscan into a variable / into ssh-keygen -lf"
 
+# ── Guard 2 (J-a) ─────────────────────────────────────────────────────────────────────────────────
+HKA="HostKey""Alias"; PJ="Proxy""Jump"; PC="Proxy""Command"; LO="root""@127.0.0.1"; TP="--to""-ports"
+LV="$COPY/.github/workflows/workspaces-luks-verify.yml"
+LV_LINE='            ${WEB_HOST_SSH} -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \'
+# _mutate_line <file> <exact-line> <replacement>: replace ONE whole line; fails when the line is absent.
+_mutate_line() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+lines = open(p).read().split("\n")
+hits = [i for i, l in enumerate(lines) if l == old]
+if len(hits) != 1: sys.exit(1)
+lines[hits[0]] = new
+open(p, "w").write("\n".join(lines))
+PY
+}
+if _mutate_line "$LV" "$LV_LINE" "${LV_LINE% \\} -o ${HKA}=web-1 \\"; then
+  _row_red "G2-1 -o ${HKA}=web-1 added to a workflow ssh line" ".github/workflows/workspaces-luks-verify.yml: 1 raw SSH dial hit(s)"
+else _report "G2-1 precondition" bad "(the luks-verify bounded ssh line is absent)"; _restore; fi
+if _mutate_line "$LV" "$LV_LINE" "${LV_LINE% \\} -o ${UKHF}=/tmp/kh \\"; then
+  _row_red "G2-1b -o ${UKHF}= appended to a generated-config dial" "guard 2 override arm: 1 line(s)"
+else _report "G2-1b precondition" bad "(the luks-verify bounded ssh line is absent)"; _restore; fi
+_plant scripts/zz-g2-compliant.sh 'ssh -F "$BRIDGE_SSH_CONFIG" web-2 true'
+_plant scripts/zz-g2-dial.sh "ssh -F cfg -""W 10.0.1.11:22 jump"
+_row_red "G2-2 a -W to a private host in a second, NEW script" "scripts/zz-g2-dial.sh: 1 raw SSH dial hit(s)"
+ST="$COPY/apps/web-platform/infra/server.tf"
+if grep -q "${PC}" "$ST"; then
+  sed -i "s/${PC}/proxy settings/" "$ST"
+  _row_red "G2-3 an allow-listed file loses its hit (zero-hit entry)" "guard 2 dial allow-list entry 'apps/web-platform/infra/server.tf'"
+else _report "G2-3 precondition" bad "(server.tf carries no ${PC} comment)"; _restore; fi
+printf '\n# mutation G2-4\n# web_hosts = { w = { jump = true } }\n%s\n' "ju""mp = true" >> "$COPY/apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl"
+_row_red "G2-4 jump = true added back to a tftest fixture" "guard 2 role-field census: a web host carries a jump role field"
+_g2p() { # <n> <label> <line>
+  _plant "scripts/zz-g2p-$1.sh" "$3"
+  _row_red "G2-P$1 $2" "scripts/zz-g2p-$1.sh"
+}
+_g2p 1 "-W to a private host"        "ssh -""W 10.0.1.20:22 web"
+_g2p 2 "${HKA} git-data (ssh_config)" "  ${HKA} git-data"
+_g2p 3 "${PJ}"                       "  ${PJ} web-1"
+_g2p 4 "${PC}"                       "  ${PC} nc %h %p"
+_g2p 5 "a login to the jump listener" "ssh ${LO} -p 2222 true"
+_g2p 6 "a ${TP} 22NN NAT"            "sudo iptables -t nat -A OUTPUT -d 1.2.3.4 -p tcp --dport 22 -j REDIRECT ${TP} 2232"
+_g2p 7 "-o ${GKHF}= (override)"      "ssh -o ${GKHF}=/dev/null -F cfg web-2 true"
+_g2p 8 "-o ${SHKC}=no (override)"    "ssh -F cfg -o ${SHKC}=no web-2 true"
+_g2p 9 "-J (override)"               "ssh -""J jump web-2 true"
+# P10, P11 and P14 each match ONE pattern (fix round 3, test-design F4): a line matching two kept a row red when one arm
+# was reverted, so the localhost, -l root and -p 22NN arms were each unguarded.
+_g2p 10 "a login to localhost (#20)"  "ssh root""@localhost true"
+_g2p 11 "-l root (#20)"               "ssh -""l root host true"
+_g2p 14 "-p 22NN (#20)"               "ssh -""p 2223 host true"
+_g2p 12 "a second ssh. listener (#20)" "cloudflared access tcp --host""name ssh.example.test --url 127.0.0.1:2223"
+_g2p 13 "-W to a variable host (#20)" "ssh -""W \"\${HOST}:22\" web"
+printf '# %s jump: a comment inside the generator\n' "$PJ" >> "$BRIDGE"
+_plant scripts/zz-g2-iptables.sh "sudo iptables -t nat -D OUTPUT -d 1.2.3.4 -p tcp --dport 22 -j REDIRECT"
+_row_pass "G2-ok a proxy directive inside the generator, and iptables -j alone"
+
+# ── Guard 7 (J-a) ─────────────────────────────────────────────────────────────────────────────────
+PR="$COPY/.github/workflows/jump-dial-probe.yml"
+if _mutate_line "$PR" "        if: always()" "        if: success()"; then
+  _row_red "G7-1 a bridge job's teardown loses if: always()" "jump-dial-probe.yml job=probe: the teardown step 'Tear down the SSH bridge' is not if: always()"
+else _report "G7-1 precondition" bad "(jump-dial-probe.yml carries no single if: always() line)"; _restore; fi
+GD="$COPY/.github/workflows/git-data-cutover.yml"
+if grep -qF ' BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}"' "$GD"; then
+  sed -i 's/ BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}"//' "$GD"
+  _row_red "G7-2 the W13 env -i teardown omits BRIDGE_NAT_RULES" "does not pass BRIDGE_NAT_RULES"
+else _report "G7-2 precondition" bad "(git-data-cutover.yml passes no BRIDGE_NAT_RULES)"; _restore; fi
+if [[ "$(grep -c 'run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh' "$LV")" == 1 ]]; then
+  sed -i 's|run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh|run: echo "teardown skipped"|' "$LV"
+  _row_red "G7-3 a bridge job's teardown no longer runs teardown.sh" "workspaces-luks-verify.yml job=verify: no step after the bridge runs"
+else _report "G7-3 precondition" bad "(luks-verify has no single teardown.sh step)"; _restore; fi
+# shellcheck disable=SC2016  # the ${WEB_HOST_SSH} is literal workflow text
+printf '\n      - name: late dial\n        run: ${WEB_HOST_SSH} "$WEB_HOST" true\n' >> "$PR"
+_row_red "G7-4 a step after the teardown dials through the bridge" "step 'late dial' dials through the bridge AFTER its teardown"
+
 # H-a: neuter the guard's verdict, then apply row 1. The must-RED check must now FAIL
 # (return non-zero), proving the harness cannot be satisfied by a guard that always passes.
 sed -i '0,/^set -euo pipefail$/s//set -euo pipefail\nexit 0/' "$GUARD"
@@ -238,7 +345,7 @@ if _mutate_bridge; then
   if _check_red; then _report "H-a stubbed guard is caught" bad "(must-RED check still succeeded)"
   else _report "H-a stubbed guard (exit 0) fails the row-1 must-RED check" ok; fi
 else
-  _report "H-a precondition" bad "(bridge carries no ${SHKC}=yes to flip)"
+  _report "H-a precondition" bad "(generator carries no '${SHKC} yes' to flip)"
 fi
 _restore
 
