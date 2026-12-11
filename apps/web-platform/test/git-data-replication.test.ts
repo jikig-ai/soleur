@@ -55,6 +55,15 @@ vi.mock("../server/git-data-markers", async (importOriginal) => ({
   writeGitDataMarker: (...a: unknown[]) => markerWrite(...(a as [])),
   clearGitDataMarker: (...a: unknown[]) => markerClear(...(a as [])),
 }));
+// Availability pages (#13891, CTO V4/U6): the emit is covered in git-data-availability.test.ts and the
+// real-git pre-push suite; here they are spies, so `reportSilentFallback` keeps counting replication reports only.
+const pageUnavailable = vi.fn();
+const pageRescued = vi.fn();
+vi.mock("../server/git-data-availability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-data-availability")>()),
+  reportGitDataUnavailable: (...a: unknown[]) => pageUnavailable(...a),
+  reportGitDataStoreTipRescued: (...a: unknown[]) => pageRescued(...a),
+}));
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: vi.fn(async () => ({ rpc: rpcMock })),
   RuntimeAuthError: class RuntimeAuthError extends Error {},
@@ -81,6 +90,8 @@ beforeEach(() => {
   gitPush.mockClear().mockResolvedValue(Buffer.from(""));
   sshProvision.mockClear().mockResolvedValue(Buffer.from(""));
   reportSilentFallback.mockClear();
+  pageUnavailable.mockClear();
+  pageRescued.mockClear();
   execFileSyncMock.mockClear().mockReturnValue(Buffer.from(""));
   rpcMock.mockClear().mockResolvedValue({ data: true, error: null });
   vi.stubEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY", "transport-key");
@@ -422,6 +433,8 @@ describe("replicateToGitData — gated on", () => {
     const opts = reportSilentFallback.mock.calls[0][1] as { feature: string; op: string };
     expect(opts.feature).toBe("worktree_lease");
     expect(opts.op).toBe("git_data_replication_push");
+    // (#13891, CTO V4) the backup-pending write paged exactly once: not a store outage, so reason other
+    expect(pageUnavailable.mock.calls).toEqual([[{ reason: "other", phase: "session_end", userId: USER }]]);
   });
 
   // (#8211 fix-forward 2) ONE retry, on a POSITIVE-MATCH transient class only. The
@@ -776,6 +789,7 @@ describe("replicateToGitData — concurrency limiter (#6982 W6)", () => {
 
     // (#13891, CTO V1/V4) ...and the user's card must be able to say so: a shed writes backup-pending.
     expect(markerWrite).toHaveBeenCalledWith("backup-pending", "ws-shed", "wt-1");
+    expect(pageUnavailable).toHaveBeenCalledWith(expect.objectContaining({ reason: "other", phase: "session_end" }));
     // ...and the shed must be OBSERVABLE. A silent shed is indistinguishable from a bug.
     expect(reportSilentFallback).toHaveBeenCalled();
     const opts = reportSilentFallback.mock.calls.at(-1)?.[1] as {

@@ -43,6 +43,11 @@ import { assertSafeWorktreeId } from "./worktree-write-lease";
 import { authorizeGitDataAccess, GitDataAuthorizationError } from "./git-data-client";
 import { createRescueBranch, FULL_SHA_RE, RESCUE_BRANCH_PREFIX, rescueBranchName } from "./git-data-rescue";
 import { clearGitDataMarker, writeGitDataMarker } from "./git-data-markers";
+import {
+  classifyGitDataUnavailable,
+  reportGitDataStoreTipRescued,
+  reportGitDataUnavailable,
+} from "./git-data-availability";
 
 const log = createChildLogger("git-data-replication");
 
@@ -943,6 +948,7 @@ async function replicateUnderChain(params: {
   if (!slot) {
     // (#13891, CTO V1/V4) A shed leaves this session's changes un-replicated: the user's card says so.
     writeGitDataMarker("backup-pending", workspaceId, worktreeId);
+    reportGitDataUnavailable({ reason: "other", phase: "session_end", userId });
     // SHED — do not block session end. Reported rather than silently dropped: a shed is a
     // real capacity signal, and a gap nobody can see is indistinguishable from a bug
     // (cq-silent-fallback-must-mirror-to-sentry).
@@ -1054,6 +1060,8 @@ async function replicateUnderChain(params: {
     // (#13891, CTO V2) The unconditional pre-push store check: on EVERY call, after provisioning and the
     // url guard, before the step-1 rescue listing (which then carries any rescue branch it created).
     const { rescued } = await prePushStoreCheck({ workspacePath, worktreeId, pushTarget, transportKey, hostKeyPin });
+    // (#13891, CTO U6) Newer store history was kept on rescue branches: page (the count only, never a sha).
+    if (rescued > 0) reportGitDataStoreTipRescued({ phase: "session_end", userId, count: rescued });
     const pushArgs = ["push", "--force", pushTarget, refspecs.heads, refspecs.tags, ...pushOptions];
     const rescuePushArgs = ["push", "--force", "--atomic", pushTarget, refspecs.rescue, ...pushOptions];
     // True if EITHER step took its single transient retry; reported as a bit on the success marker.
@@ -1208,6 +1216,9 @@ async function replicateUnderChain(params: {
       });
       throw err instanceof Error ? err : new Error(String(err));
     }
+    // (#13891, CTO V4) Every backup-pending write except a pin fault pages, so the card's "We've been
+    // alerted" is true by construction. The classifier only names the reason tag.
+    reportGitDataUnavailable({ reason: classifyGitDataUnavailable(err, via) ?? "other", phase: "session_end", userId });
     // (#13891, CTO V3) The pre-push store check could not prove the main push safe, so it did not run.
     // Its own op, so triage reads "the check stopped a push", not "the push failed".
     if (err instanceof GitDataPrePushCheckError) {

@@ -279,8 +279,9 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
         expect(git(storeB, ["for-each-ref", "--format=%(refname)"])).not.toContain("soleur-store-tip");
         if (withRescue) expect(git(ws, ["rev-parse", RESCUE])).toBe(tip);
 
-        // 6. exactly one report, the refusal, and neither it nor the thrown error carries a path of B
-        expect(reportedOps()).toEqual(["git_data_replication_refused"]);
+        // 6. exactly one refusal report, plus the availability page of the backup-pending write (#13891, CTO V4:
+        //    every marker write pages, reason `other` here), and neither carries a path of B
+        expect(reportedOps()).toEqual(["git-data-unavailable", "git_data_replication_refused"]);
         expect(reportText()).not.toContain(storeB);
         expect(String((err as Error).message)).not.toContain(storeB);
       });

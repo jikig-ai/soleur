@@ -146,6 +146,13 @@ function useMarkerRoot(): void {
   vi.stubEnv("WORKTREE_ROOT", path.join(root, "worktrees"));
 }
 
+/** (#13891, CTO V4/U6) The paging events this run sent: [op, tags, extra]. */
+const pages = () =>
+  H.report.mock.calls
+    .map((c) => c[1] as { feature?: string; op?: string; tags?: Record<string, string>; extra?: Record<string, unknown> })
+    .filter((o) => o.feature === "git-data-availability")
+    .map((o) => [o.op, o.tags, o.extra] as const);
+
 describe("pre-push store check on real shallow repositories (Guard 3)", () => {
   it("must-PASS: a clean store (nothing to check) pushes main and creates no rescue head", async () => {
     build();
@@ -154,6 +161,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(pushCalls()).toHaveLength(1); // ... and one main push followed
     expect(git(store, ["rev-parse", storeHead("main")])).toBe(git(ws, ["rev-parse", "main"]));
     expect(storeRefs()).not.toContain("soleur-store-tip-");
+    expect(pages()).toEqual([]); // nothing rescued, nothing failed: no page
   });
 
   it("store AHEAD and the tip is missing locally (the overlay-failed slice): fetched, rescued, rescue head pushed BEFORE main", async () => {
@@ -188,6 +196,13 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(git(ws, ["rev-parse", "refs/tags/v1"])).toBe(c1);
     // the local rescue branch was deleted after its confirmed push (F21)
     expect(git(ws, ["for-each-ref", "refs/heads/soleur-store-tip-*"])).toBe("");
+    // (U6) exactly one rescue page: the count only, never a sha
+    const p = pages();
+    expect(p.map(([op]) => op)).toEqual(["git-data-store-tip-rescued"]);
+    expect(p[0][1]).toMatchObject({ phase: "session_end" });
+    expect(p[0][1]!.user_id_hash).toMatch(/^([0-9a-f]{16}|pepper_unset)$/);
+    expect(p[0][2]).toEqual({ count: 2 }); // the main tip and the moved tag v1 (both at u)
+    expect(JSON.stringify(p)).not.toContain(u);
   });
 
   it("DIVERGED with the store tip present locally (merge-base behind local HEAD): rescued, not reset", async () => {
@@ -300,6 +315,10 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     const ops = H.report.mock.calls.map((c) => (c[1] as { op?: string }).op);
     expect(ops).toContain("git_data_prepush_check_failed");
     expect(ops).not.toContain("git_data_replication_push");
+    // (V4) the backup-pending write paged exactly once; the check fault is not a store outage: reason other
+    expect(pages().map(([op, tags]) => [op, tags?.reason, tags?.phase])).toEqual([
+      ["git-data-unavailable", "other", "session_end"],
+    ]);
   });
 
   it("markers: success clears backup-pending; overlay-pending is cleared only when the check made ZERO rescues", async () => {

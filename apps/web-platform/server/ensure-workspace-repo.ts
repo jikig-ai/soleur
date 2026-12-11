@@ -26,6 +26,8 @@ import {
   preserveStoreTip as preserveStoreTipWith,
 } from "@/server/git-data-rescue";
 import { clearGitDataMarker, writeGitDataMarker } from "@/server/git-data-markers";
+import { classifyGitDataUnavailable, reportGitDataUnavailable } from "@/server/git-data-availability";
+import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 
 const log = createChildLogger("ensure-workspace-repo");
 
@@ -461,6 +463,16 @@ export async function ensureWorkspaceRepoCloned(
         const authzRefusal = (err as { name?: unknown } | null)?.name === "GitDataAuthorizationError";
         if (worktreeId !== null && (isFirstSessionStoreMiss(err) || authzRefusal)) {
           clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
+        } else if (worktreeId !== null && classifyGitDataPinFault(err, "git") === null) {
+          // (#13891, CTO V4) The marker stays: this user's session runs on a stale workspace. Page now, so the
+          // card's "We've been alerted" is true. A pin fault keeps the marker but sends nothing here
+          // (`git_data_host_key_pin_fault` already pages). Paged at the retained marker, not at the pre-fetch
+          // write, which every session makes.
+          reportGitDataUnavailable({
+            reason: classifyGitDataUnavailable(err, "git") ?? "other",
+            phase: "session_start",
+            userId,
+          });
         }
         if (isFirstSessionStoreMiss(err)) {
           // Expected, self-healing (see isFirstSessionStoreMiss): info, no identifiers.

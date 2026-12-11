@@ -78,6 +78,7 @@ import {
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
 import { hasGitDataMarker } from "@/server/git-data-markers";
 import { GitDataAuthorizationError } from "@/server/git-data-client";
+import { GitDataHostKeyPinError } from "@/server/git-data-pin-fault";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
 import { gitDataPushRefspecs } from "@/server/git-data-replication";
 
@@ -287,7 +288,15 @@ describe("overlay ancestry gate on real shallow repositories", () => {
 describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kept only when the overlay failed", () => {
   const overlayMarker = () => hasGitDataMarker("overlay-pending", WS_ID, H.WT);
   let seenBeforeFetch: boolean | null = null;
-  async function driveWith(fetchBehaviour: "store" | "throw-offline" | "throw-first-miss" | "throw-authz") {
+  /** (#13891, V4) The availability pages sent: [op, reason, phase]. */
+  const pages = () =>
+    H.reportSilentFallback.mock.calls
+      .map((c) => c[1] as { feature?: string; op?: string; tags?: Record<string, string> })
+      .filter((o) => o.feature === "git-data-availability")
+      .map((o) => [o.op, o.tags?.reason, o.tags?.phase]);
+  async function driveWith(
+    fetchBehaviour: "store" | "throw-offline" | "throw-first-miss" | "throw-authz" | "throw-pin-fault",
+  ) {
     seenBeforeFetch = null;
     __setGraftForTests(async (workspacePath) => {
       git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, workspacePath]);
@@ -297,7 +306,9 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
       if (fetchBehaviour === "throw-offline") {
         throw Object.assign(new Error("Command failed: git fetch"), {
           code: 128,
-          stderr: "remote: git-data transport: git-data store is not mounted at /mnt/git-data\nfatal: Could not read from remote repository.\n",
+          stderr:
+            "remote: git-data transport: git-data store is not mounted at /mnt/git-data — refusing transport on an " +
+            "unmounted store (fail-closed)\nfatal: Could not read from remote repository.\n",
         });
       }
       if (fetchBehaviour === "throw-first-miss") {
@@ -307,6 +318,7 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
         });
       }
       if (fetchBehaviour === "throw-authz") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      if (fetchBehaviour === "throw-pin-fault") throw new GitDataHostKeyPinError("pin_absent", { storeEnabled: true });
       const fetch = gitDataFetchRefspecs(H.WT);
       git(workspacePath, ["fetch", "-q", "--update-shallow", `file://${store}`, fetch.heads, fetch.negativeRescue, fetch.tags]);
     };
@@ -318,6 +330,7 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     await expect(driveWith("store")).resolves.toBe("ok");
     expect(seenBeforeFetch).toBe(true);
     expect(overlayMarker()).toBe(false);
+    expect(pages()).toEqual([]);
   });
 
   it("M2 a clean overlay that RESCUED a non-descendant store tip also clears it", async () => {
@@ -335,6 +348,7 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     rmSync(ws, { recursive: true, force: true });
     await expect(driveWith("throw-first-miss")).resolves.toBe("ok");
     expect(overlayMarker()).toBe(false);
+    expect(pages()).toEqual([]);
   });
 
   it("M4 a store that cannot be reached KEEPS the marker; the GitHub clone still stands (fail-soft)", async () => {
@@ -343,12 +357,22 @@ describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kep
     expect(seenBeforeFetch).toBe(true);
     expect(overlayMarker()).toBe(true);
     expect(existsSync(join(ws, ".git"))).toBe(true);
+    // (V4) the retained marker paged once, reason from the wrapper's own refusal line
+    expect(pages()).toEqual([["git-data-unavailable", "store_offline", "session_start"]]);
+  });
+
+  it("M6 a pin fault KEEPS the marker but sends no availability page (git_data_host_key_pin_fault already pages)", async () => {
+    buildBase();
+    await expect(driveWith("throw-pin-fault")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([]);
   });
 
   it("M5 an authorization refusal writes nothing (the marker written before the fetch is removed)", async () => {
     buildBase();
     await expect(driveWith("throw-authz")).resolves.toBe("ok");
     expect(overlayMarker()).toBe(false);
+    expect(pages()).toEqual([]);
   });
 });
 
