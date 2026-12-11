@@ -198,9 +198,17 @@ else:
 # A partial reference set means one leg's verdict is silently dropped from the
 # filer, closer or heartbeat. The report job's needs: list is also asserted:
 # a leg missing from it makes the report run BEFORE the leg finishes.
-_rep = re.search(r'^  report:\s*\n(?P<b>(?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)',
-                 stripped + "\n", re.M)
-_rep_body = _rep.group("b") if _rep else ""
+# The one job-block regex: every per-job body below (this check, (6), (12c), (S1)...) is cut by
+# it, through _job_blocks or _in_job. A 2-space-indented `name:` line opens a block.
+_JOB_BLOCK_RE = r'^  {job}:\s*\n(?P<b>(?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)'
+
+def _job_blocks(text):
+    return {m.group(1): m.group("b") for m in
+            re.finditer(_JOB_BLOCK_RE.format(job=r'([A-Za-z0-9_-]+)'), text + "\n", re.M)}
+
+_jobs_blocks = _job_blocks(stripped)
+_rep = "report" in _jobs_blocks
+_rep_body = _jobs_blocks.get("report", "")
 _needs_decl = re.search(r'^    needs:\s*\[(?P<l>[^\]]*)\]', _rep_body, re.M)
 _declared = [x.strip() for x in (_needs_decl.group("l").split(",") if _needs_decl else [])]
 _missing_decl = [j for j in LEG_JOBS if j not in _declared]
@@ -234,19 +242,21 @@ else:
 # step: a setup step with its own ceiling (keyward-host's Setup Go, #13942 S1) spends job
 # budget the suite then cannot use. An untimed step counts 0. The one untimed step with a
 # real worst case is the apt step in test-webplat / test-webplat-mutations, bounded at
-# 690 s by apt-install-retry.sh (W5), which leaves >= 8.5 of the 15 minutes after a suite
-# kill (CTO RV1). The suite's own ceiling is the step with `id: suite`, never the first in
-# the job, and keeps the 10-minute leg floor. The run's envelope (what Sentry's
+# 690 s by apt-install-retry.sh (W5): this check guarantees 15 - 11.5 = 3.5 minutes after a
+# suite kill; the 8.5 left today comes from those two legs' 20-min slack (CTO RV1). The
+# suite's own ceiling is the step with `id: suite`, never the first in the job, and keeps
+# the 10-minute leg floor. The run's envelope (what Sentry's
 # max_runtime/margin must cover) is the SLOWEST leg's job ceiling plus the report job's.
 # Read from parsed YAML, not an indent regex, so `- timeout-minutes: 5` as a step's first
 # key and a quoted value both count; a ceiling that is not a whole number is a problem.
 import yaml
 MARGIN = 15
-_JOB_BLOCK_RE = r'^  {job}:\s*\n(?P<b>(?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)'
+# The C loader when this PyYAML has it: the (6-C*) rows re-parse a mutated workflow each, and
+# the pure-Python loader costs ~100 ms per parse. `stripped` itself is parsed once (_stripped_doc).
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-def _job_blocks(text):
-    return {m.group(1): m.group("b") for m in
-            re.finditer(_JOB_BLOCK_RE.format(job=r'([A-Za-z0-9_-]+)'), text + "\n", re.M)}
+def _load(text):
+    return yaml.load(text, Loader=_YAML_LOADER)
 
 def _jobs(doc):
     """A document that is not a mapping, or has no `jobs` mapping, is ZERO jobs (trips the
@@ -267,14 +277,14 @@ def _minutes(v):
         return v
     return int(v) if isinstance(v, str) and re.fullmatch(r'\s*\d+\s*', v) else -1
 
-def _job_ceiling(text, job):
-    j = _jobs(yaml.safe_load(text)).get(job)
+def _job_ceiling(doc, job):
+    j = _jobs(doc).get(job)
     return _minutes(j.get("timeout-minutes")) if isinstance(j, dict) else None
 
-def ceiling_problems(text):
-    """Every check (6) problem in a workflow text, plus the (job, ceiling, step sum) rows the
-    checker actually visited; ([], rows) means clean."""
-    jobs = _jobs(yaml.safe_load(text))
+def ceiling_problems(text, doc=None):
+    """Every check (6) problem in a workflow text (or its already-parsed `doc`), plus the
+    (job, ceiling, step sum) rows the checker actually visited; ([], rows) means clean."""
+    jobs = _jobs(_load(text) if doc is None else doc)
     p, seen = [], []
     for j in LEG_JOBS:
         job = jobs.get(j)
@@ -301,14 +311,15 @@ def ceiling_problems(text):
         if sv < 10:
             p.append(f"{j}: suite step {sv} < the 10-min leg floor")
     rj = jobs.get("report")
-    if _minutes(rj.get("timeout-minutes") if isinstance(rj, dict) else None) in (None, -1):
-        p.append("report: no job-level timeout-minutes")
+    rv = _minutes(rj.get("timeout-minutes")) if isinstance(rj, dict) else None
+    if rv is None or rv < 0:
+        p.append("report: no job-level timeout-minutes" if rv is None else "report: job timeout-minutes is not a whole number")
     return p, seen
 
-_jobs_blocks = _job_blocks(stripped)
-_ceil_p, _ceil_seen = ceiling_problems(stripped)
-_report_job = _job_ceiling(stripped, "report")
-_leg_job_max = max([_job_ceiling(stripped, _j) or 0 for _j in LEG_JOBS] or [0])
+_stripped_doc = _load(stripped)
+_ceil_p, _ceil_seen = ceiling_problems(stripped, _stripped_doc)
+_report_job = _job_ceiling(_stripped_doc, "report")
+_leg_job_max = max([_job_ceiling(_stripped_doc, _j) or 0 for _j in LEG_JOBS] or [0])
 _ROW6 = f"(6) each leg's job ceiling dominates the sum of its declared step ceilings + {MARGIN}, suite floor 10, report ceiling declared"
 if _ceil_p:
     bad(_ROW6, "; ".join(_ceil_p))
@@ -350,11 +361,24 @@ def _c_first_key_step(before_name, minutes):
                       b, count=1, flags=re.M)
     return f
 
+def _pristine_steps(job):
+    j = _jobs(_stripped_doc).get(job)
+    return [s for s in ((j.get("steps") if isinstance(j, dict) else None) or []) if isinstance(s, dict)]
+
 def _pristine_step(job, name):
-    for s in _jobs(yaml.safe_load(stripped)).get(job, {}).get("steps") or []:
-        if isinstance(s, dict) and s.get("name") == name:
+    for s in _pristine_steps(job):
+        if s.get("name") == name:
             return _minutes(s.get("timeout-minutes")) or 0
     return 0
+
+def _pristine_sum(job):
+    """The job's declared step-ceiling sum, from the pristine parse -- NOT from the checker's own
+    _ceil_seen, so a checker that sums one job's steps wrongly cannot also write its own needle."""
+    return sum(_minutes(s.get("timeout-minutes")) or 0 for s in _pristine_steps(job))
+
+# test-webplat's untimed apt step (the step installing bubblewrap), located by its pristine run text.
+_wp_apt = next((s.get("name") for s in _pristine_steps("test-webplat")
+                if "apt-install-retry.sh" in str(s.get("run", "")) and s.get("timeout-minutes") is None), None)
 
 _seen = {j: (jv, t) for j, jv, t in _ceil_seen}
 _bun_j, _bun_t = _seen.get("test-bun", (0, 0))
@@ -379,6 +403,18 @@ _C_ROWS = [
      (_sum_needle("test-bun", _bun_t + 10),)),
     ("C8", "test-bun's Setup Go ceiling quoted as \"10\" is counted", _in_job("test-bun", _c_step_ceiling("Setup Go (keyward-host)", '"10"')),
      (_sum_needle("test-bun", _bun_t - _bun_go + 10),)),
+    ("C10", "test-bun's Setup Go ceiling set to 7.5 (not a whole number)", _in_job("test-bun", _c_step_ceiling("Setup Go (keyward-host)", "7.5")),
+     ("test-bun: step timeout-minutes not a whole number: Setup Go (keyward-host)",)),
+    ("C11", "report loses its job-level timeout-minutes", _in_job("report", lambda b: re.sub(r'^    timeout-minutes:\s*\d+\s*\n', "", b, count=1, flags=re.M)),
+     ("report: no job-level timeout-minutes",)),
+    ("C12", "report's job ceiling set to 7.5", _in_job("report", lambda b: re.sub(r'^(    timeout-minutes:\s*)\d+', r'\g<1>7.5', b, count=1, flags=re.M)),
+     ("report: job timeout-minutes is not a whole number",)),
+    ("C13", "report's job ceiling set to -5", _in_job("report", lambda b: re.sub(r'^(    timeout-minutes:\s*)\d+', r'\g<1>-5', b, count=1, flags=re.M)),
+     ("report: job timeout-minutes is not a whole number",)),
+    ("C14", "test-webplat's untimed apt step gains a 10-minute ceiling (needle from the pristine parse)",
+     _in_job("test-webplat", _c_step_ceiling(_wp_apt, 10)) if _wp_apt else (lambda t: t),
+     (f"test-webplat: job {_job_ceiling(_stripped_doc, 'test-webplat')} < sum of declared step ceilings "
+      f"{_pristine_sum('test-webplat') + 10} + {MARGIN} = {_pristine_sum('test-webplat') + 10 + MARGIN}",)),
 ] + [
     (f"C9-{_j}", f"{_j}'s job ceiling lowered to one under its step sum + {MARGIN}",
      _in_job(_j, (lambda n: lambda b: re.sub(r'^(    timeout-minutes:\s*)\d+', r'\g<1>' + str(n), b, count=1, flags=re.M))(_seen.get(_j, (0, 0))[1] + MARGIN - 1)),
@@ -878,15 +914,14 @@ else:
 # off the other.
 def _job_runs_on_all(text):
     out = {}
-    for _m in re.finditer(r'^  ([A-Za-z0-9_-]+):\s*\n((?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', text + "\n", re.M):
-        r = re.search(r'^    runs-on:\s*(\S+)\s*$', _m.group(2), re.M)
-        out[_m.group(1)] = r.group(1) if r else None
+    for _name, _body in _job_blocks(text).items():
+        r = re.search(r'^    runs-on:\s*(\S+)\s*$', _body, re.M)
+        out[_name] = r.group(1) if r else None
     return out
 
 _iv_raw = open(infra_validation_path).read()
 _iv_stripped = "\n".join(l for l in _iv_raw.splitlines() if not re.match(r'^\s*#', l))
-_iv_m = re.search(r'^  deploy-script-tests:\s*\n((?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', _iv_stripped + "\n", re.M)
-_iv_ro = re.search(r'^    runs-on:\s*(\S+)\s*$', _iv_m.group(1), re.M).group(1) if _iv_m else None
+_iv_ro = _job_runs_on_all(_iv_stripped).get("deploy-script-tests")
 _ro_map = {k: v for k, v in _job_runs_on_all(stripped).items() if k in LEG_JOBS + ("report",)}
 _bad_ro = {k: v for k, v in _ro_map.items() if v != _iv_ro or (v and "latest" in v)}
 if _iv_ro and not _bad_ro and len(_ro_map) == 7:
@@ -2665,7 +2700,10 @@ fi
 # Raised to 219 in #13969's review (F15-F17): 6-C5..C8 (a timed step after the suite, a missing job
 # ceiling, the first-key and quoted spellings) and one 6-C9 row per leg job; a dirty pristine (6) still
 # emits all 14 C rows as red.
-MIN_ASSERTIONS=219
+# Raised to 224 in #13969's fix round 1 (G3a-G3c): 6-C10 (a non-whole step ceiling), 6-C11..C13 (report
+# ceiling missing, 7.5, -5) and 6-C14 (test-webplat's apt step, needle from the pristine parse); a dirty
+# pristine (6) still emits all 19 C rows as red.
+MIN_ASSERTIONS=224
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

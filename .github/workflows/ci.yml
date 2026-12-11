@@ -1921,8 +1921,9 @@ jobs:
       # keyward-host.yml's repro job (go.sum re-derived on an empty module cache).
       # GOCACHE (build outputs) is restored unverified. A cache saved by a PR run is scoped
       # to that PR's ref, so only main-ref runs write the cache other refs restore.
-      # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2 so a stalled cache segment
-      # becomes a cache-miss warning inside this step's 5-min ceiling, not a step kill.
+      # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2: on github.com, cache service
+      # v2 downloads through the Azure SDK, whose per-segment timeout this sets; a stall
+      # becomes a cache-miss warning. On v1/GHES only the 30 s socket timeout applies.
       - name: Setup Go (keyward-host)
         timeout-minutes: 5
         env:

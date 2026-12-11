@@ -460,8 +460,9 @@ jobs:
       # keyward-host.yml's repro job (go.sum re-derived on an empty module cache).
       # GOCACHE (build outputs) is restored unverified. A cache saved by a PR run is scoped
       # to that PR's ref, so only main-ref runs write the cache other refs restore.
-      # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2 so a stalled cache segment
-      # becomes a cache-miss warning inside this step's 5-min ceiling, not a step kill.
+      # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2: on github.com, cache service
+      # v2 downloads through the Azure SDK, whose per-segment timeout this sets; a stall
+      # becomes a cache-miss warning. On v1/GHES only the 30 s socket timeout applies.
       - name: Setup Go (keyward-host)
         timeout-minutes: 5
         env:
@@ -744,8 +745,9 @@ jobs:
   #              timed step after it; an untimed step counts 0) + 15 (stage/
   #              upload/notice + cancel margin) — check (6) of the suite named
   #              below. The untimed apt step in test-webplat/-mutations is
-  #              bounded at 690 s by apt-install-retry.sh (W5), so >= 8.5 of
-  #              the 15 min survive a suite kill.
+  #              bounded at 690 s by apt-install-retry.sh (W5): check (6)
+  #              guarantees 15 - 11.5 = 3.5 min survive a suite kill; the 8.5
+  #              left today comes from those two legs' 20-min slack.
   #   envelope = max(leg_job) + report(15); Sentry max_runtime = envelope,
   #              checkin_margin = envelope + 25 — both kept in lockstep by the
   #              static guard (G2) in
