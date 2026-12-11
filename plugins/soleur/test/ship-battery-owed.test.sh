@@ -1337,6 +1337,22 @@ O19L="$(run_gate_args_out "$W19a" "$H19a")"
 assert_has "$O19L" "required contexts present and green" "T19b-lane (control precondition) the bare no-token run printed the CI-evidence SKIPPABLE"
 assert_lacks "$O19L" "ratchet lane" "T19b-lane (control) the CI-evidence SKIPPABLE does not name the ratchet lane"
 
+# --- T19b-obligations: the token's SKIPPABLE names every pre-ready obligation it does not defer, each once ---
+# Both entry points (ship Phase 4's bare run and --token-only) reach the same message; each phrase is counted on the
+# SKIPPABLE line itself, so a dropped phrase reds as 0 and a duplicated one as 2.
+for _mode in bare token-only; do
+  if [[ "$_mode" == bare ]]; then O19O="$(run_gate_args_out "$W19b2" "$S19b2")"; else O19O="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")"; fi
+  L19O="$(grep -F 'SKIPPABLE' <<<"$O19O" | grep -F 'operator declared CI the gate' || true)"
+  assert_eq "1" "$(printf '%s\n' "$L19O" | grep -c 'SKIPPABLE')" "T19b-obligations ($_mode) one token SKIPPABLE line printed"
+  for _ph in "repo-wide ratchet lane is still owed before ready" \
+    "the repo-wide guards of ready-run-wait.md" \
+    "the closed-set token sweeps" \
+    "test-affected-kb-consumers when a suite file changed" \
+    "the workflow-consumer suites when the diff touches .github/workflows/"; do
+    assert_eq "1" "$(grep -oF -- "$_ph" <<<"$L19O" | grep -c '' | tr -d ' ')" "T19b-obligations ($_mode) names '$_ph' exactly once"
+  done
+done
+
 # --- T19c: the infra surface still wins --------------------------------------
 new_fixture_root R19c; W19c="$(build_fixture "$R19c")"; S19c="$R19c/stub"
 in_fixture "$W19c" bash -c 'mkdir -p apps/web-platform/infra && printf x > apps/web-platform/infra/deploy.sh && git add -A && git commit --quiet -m infra' || true
@@ -1871,4 +1887,4 @@ reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 480
+print_results 492
