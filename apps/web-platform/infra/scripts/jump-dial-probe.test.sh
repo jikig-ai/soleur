@@ -20,7 +20,8 @@
 #
 # Rows: P* must-PASS (holder web-1, holder bastion); M1-M6 the Guard 6 mutation matrix (row 7, the bridge
 # up-check, lives in .github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh); E* other verdicts;
-# A* argv of the dials; S* the step summary; C* cross-checks; W* the workflow's shape.
+# A* argv of the dials; S* the step summary; C* cross-checks; W* the workflow's shape; RH* the J-b1 via-web-2
+# rehearsal arm (#12867, plan U2): each terminal reason, the holder refusal, the stage order and the re-check.
 #
 # Run: bash apps/web-platform/infra/scripts/jump-dial-probe.test.sh
 # Env: JDP_PROBE overrides the probe under test (default: the committed script).
@@ -126,20 +127,27 @@ while (( i < ${#args[@]} )); do
 done
 if (( g )); then exec "$REAL_SSH" "$@"; fi
 mode_of() { awk -v k="$1" -v a="$2" '$1 == k && $2 == a { m = $3 } END { print (m == "" ? "ok" : m) }' "$STUB_SCENARIO" 2>/dev/null; }
+# `hkn <alias> <n> <mode>`: the n-th dial of <alias> uses <mode> (the rehearsal's re-check rows).
+mode_n() { awk -v a="$1" -v n="$2" '$1 == "hkn" && $2 == a && $3 == n { m = $4 } END { print m }' "$STUB_SCENARIO" 2>/dev/null; }
 res() { "$REAL_SSH" -G -F "$cfg" "$1" 2>/dev/null | awk -v k="$2" '$1 == k { print $2; exit }'; }
 label() { case "$(res "$1" hostkeyalgorithms | cut -d, -f1)" in ecdsa-sha2-nistp256) echo ECDSA ;; ssh-ed25519) echo ED25519 ;; *) echo UNKNOWN ;; esac; }
-jump_ok_lines() { # the healthy jump hop of a ProxyJump dial (debug and verbose lines naming 127.0.0.1)
+jump_ok_lines() { # the healthy hop of a ProxyJump dial (debug and verbose lines naming 127.0.0.1); the hop is <alias>'s own ProxyJump
   printf "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222.\n"
   printf "debug1: kex: algorithm: %s\n" "${1:-curve25519-sha256}"
-  printf "debug1: Host '%s' is known and matches the %s host key.\n" "$(res jump hostkeyalias)" "$(label jump)"
+  printf "debug1: Host '%s' is known and matches the %s host key.\n" "$(res "$pj" hostkeyalias)" "$(label "$pj")"
   printf 'Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".\n'
 }
 if [[ -n "$w" ]]; then
   # The banner read through the jump: stdout is the target's first line.
-  if [[ "$(mode_of banner "${w%:22}")" == ok ]]; then printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n'; fi
+  case "$(mode_of banner "${w%:22}")" in
+    ok) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n' ;;
+    ok255) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n'; exit 255 ;;   # a hop closes after the banner
+  esac
   exit 0
 fi
 m="$(mode_of hk "$alias")"
+cnt_f="${STUB_SCENARIO}.count.${alias}"; cnt=$(( $(cat "$cnt_f" 2>/dev/null || echo 0) + 1 )); echo "$cnt" > "$cnt_f"
+mn="$(mode_n "$alias" "$cnt")"; [[ -n "$mn" ]] && m="$mn"
 pj="$(res "$alias" proxyjump)"
 hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$alias" hostname)"; lb="$(label "$alias")"
 {
@@ -165,6 +173,12 @@ hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$ali
     jumprefused)
       printf '%s@127.0.0.1: Permission denied (publickey).\n' "$(res jump user)"
       printf 'Connection closed by UNKNOWN port 65535\n' ;;
+    bastionrefused)  # the rehearsal: the bastion hop (jump, through via-web-2) refuses the CI key
+      printf '%s@%s: Permission denied (publickey).\n' "$(res jump user)" "$(res jump hostname)"
+      printf 'Connection closed by UNKNOWN port 65535\n' ;;
+    permitopen)      # the rehearsal: the bastion's PermitOpen refuses the -W to a target
+      printf 'channel 0: open failed: administratively prohibited: open failed\n'
+      printf 'stdio forwarding failed\n' ;;
     pqjump_fail)
       jump_ok_lines "sntrup761x25519-sha512@openssh.com"
       printf 'ssh: connect to host %s port 22: Connection timed out\n' "$hn" ;;
@@ -321,6 +335,123 @@ run_probe e4 "$CFG_W1" "hk web-2 unreachable"
 check "E4 a target that never answers: hostkey=unreachable, the next target still runs" test \
   "$(grep -c 'target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com' "$OUT")|$(last)" = "1|$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
+# ── RH*: the via-web-2 rehearsal arm (J-b1, #12867, plan U2) ─────────────────────────────────────
+# The rehearsal config is the REAL generator's --rehearsal-via output, written beside the bridge's config as
+# <BRIDGE_SSH_CONFIG>.rehearsal (the workflow's own path). The committed holder is read from a sandbox tree's
+# tunnel.tf, so the arm's holder gate is driven without touching the repo: the probe, jump-dial.sh and
+# jump-holder.sh are copied into it unchanged.
+RP="SOLEUR_JUMP_REHEARSAL v=1 via=web-2"
+RCFG_DIR="$SANDBOX/cfg-rh"; mkdir -p "$RCFG_DIR"
+RBASE="$RCFG_DIR/jump-ssh-config"; gen_cfg web-1 "$RBASE"
+bash "$TGEN" --holder bastion --rehearsal-via web-2 --ci-key "$K/ci" --out "$RBASE.rehearsal" --git-data-pin "$GD_PIN" >/dev/null 2>&1 \
+  || { printf 'FAIL SETUP: the generator refused --rehearsal-via web-2\n' >&2; exit 1; }
+# rh_tree <dir> <holder|-> : a sandbox repo root carrying the probe, its two libraries and a tunnel.tf (or none).
+rh_tree() {
+  local d="$1" h="$2"
+  assert_fixture_dir "$d"
+  mkdir -p "$d/apps/web-platform/infra/scripts" "$d/scripts/lib"
+  cp "$PROBE" "$d/apps/web-platform/infra/scripts/jump-dial-probe.sh"
+  cp "$DIAL_LIB" "$REPO_ROOT/scripts/lib/jump-holder.sh" "$d/scripts/lib/"
+  if [[ "$h" != - ]]; then printf 'locals {\n  jump_holder = "%s"\n}\n' "$h" > "$d/apps/web-platform/infra/tunnel.tf"; fi
+}
+rh_tree "$SANDBOX/rh-web1" web-1
+rh_tree "$SANDBOX/rh-bastion" bastion
+rh_tree "$SANDBOX/rh-none" -
+# run_rh <name> <tree> <base-cfg> [scenario...] -- the probe from <tree> with JUMP_PROBE_ARM=via-web-2.
+run_rh() {
+  local name="$1" tree="$2" cfg="$3"; shift 3
+  local d="$SANDBOX/run-$name" l
+  assert_fixture_dir "$d"; mkdir -p "$d"; : > "$d/scenario"
+  for l in "$@"; do printf '%s\n' "$l" >> "$d/scenario"; done
+  : > "$d/argv"; : > "$d/summary"
+  OUT="$d/out"; LOG="$d/argv"; SUM="$d/summary"; RC=0
+  env -i PATH="$BIN:/usr/bin:/bin" HOME="$d" TMPDIR="$d" REAL_SSH="$REAL_SSH" STUB_LOG="$d/argv" \
+    STUB_SCENARIO="$d/scenario" BRIDGE_SSH_CONFIG="$cfg" GITHUB_STEP_SUMMARY="$d/summary" JUMP_PROBE_ARM=via-web-2 \
+    bash --noprofile --norc "$tree/apps/web-platform/infra/scripts/jump-dial-probe.sh" > "$OUT" 2>"$d/err" || RC=$?
+}
+rlast() { grep '^SOLEUR_JUMP_REHEARSAL ' "$OUT" | tail -n 1; }
+rstages() { grep '^SOLEUR_JUMP_REHEARSAL .* stage=' "$OUT" | sed -E 's/.* stage=([a-z0-9-]+) .*/\1/' | paste -sd' ' -; }
+ndials() { grep -vcE '^-G ' "$LOG" || true; }
+dials_of() { grep -cE -- "-o PreferredAuthentications=none $1 true\$" "$LOG" || true; }
+W1T="$SANDBOX/rh-web1"
+
+run_rh rh1 "$W1T" "$RBASE"
+check "RH1 all stages ok: exit 0, verdict=PASS reason=ok hops=3 targets=3 ok=3" test "$RC:$(rlast)" = "0:$RP verdict=PASS reason=ok hops=3 targets=3 ok=3"
+check "RH1 stage order: via-entry via-web-2 jump web-1 web-2 git-data" test "$(rstages)" = "via-entry via-web-2 jump web-1 web-2 git-data"
+check "RH1 the hop and bastion lines" test "$(grep '^SOLEUR_JUMP_REHEARSAL .* stage=' "$OUT" | sed -n '1,3p' | paste -sd'|' -)" = \
+  "$RP stage=via-entry hostkey=ok|$RP stage=via-web-2 hostkey=ok|$RP stage=jump hostkey=ok"
+check "RH1 a target line carries its banner" has "$RP stage=web-1 banner=ok hostkey=ok"
+check "RH1 no SOLEUR_JUMP_DIAL line is printed by the rehearsal (Ruling C)" test "$(grep -c '^SOLEUR_JUMP_DIAL ' "$OUT" || true)" = 0
+check "RH1 every dial reads the rehearsal config, never the bridge's" test "$(grep -vE '^-G ' "$LOG" | grep -cvF -- "-F $RBASE.rehearsal " || true)" = 0
+# shellcheck disable=SC2016  # the single-quoted body is expanded by the inner bash
+check "RH1 no dial offers an identity or overrides a pin on the command line" \
+  bash -c 'test -s "$1" && ! grep -qE -- "(^| )-i |IdentityFile|StrictHostKeyChecking|UserKnownHostsFile|HostKeyAlias|HostKeyAlgorithms|ProxyCommand|-J " < <(grep -vE "^-G " "$1")' _ "$LOG"
+check "RH1 the step summary carries the rehearsal lines" test \
+  "$(grep '^SOLEUR_JUMP_REHEARSAL ' "$SUM" | paste -sd'|' -)" = "$(grep '^SOLEUR_JUMP_REHEARSAL ' "$OUT" | paste -sd'|' -)"
+check "RH1 the dial log is the rehearsal file's own sibling (teardown.sh shreds it)" test -f "$RBASE.rehearsal.dial.log"
+
+run_rh rh2 "$SANDBOX/rh-bastion" "$RBASE"
+check "RH2 committed holder bastion: FAIL reason=holder_not_web_1 hops=0 targets=0 ok=0, exit 1" test "$RC:$(rlast)" = "1:$RP verdict=FAIL reason=holder_not_web_1 hops=0 targets=0 ok=0"
+check "RH2 holder bastion: nothing is dialled" test "$(ndials)" = 0
+run_rh rh2b "$SANDBOX/rh-none" "$RBASE"
+check "RH2b holder unreadable (no tunnel.tf): holder_not_web_1, nothing dialled" test "$RC:$(rlast):$(ndials)" = "1:$RP verdict=FAIL reason=holder_not_web_1 hops=0 targets=0 ok=0:0"
+
+# config_refused: no rehearsal file; the bridge's own (non-rehearsal) config; an extra hop; a missing target.
+NORH="$SANDBOX/cfg-norh/jump-ssh-config"; mkdir -p "${NORH%/*}"; gen_cfg web-1 "$NORH"
+run_rh rh3a "$W1T" "$NORH"
+check "RH3a no rehearsal file: FAIL reason=config_refused, nothing dialled" test "$RC:$(rlast):$(ndials)" = "1:$RP verdict=FAIL reason=config_refused hops=0 targets=0 ok=0:0"
+for v in plain extrahop notarget; do
+  cv="$SANDBOX/cfg-$v/jump-ssh-config"; mkdir -p "${cv%/*}"; cp "$RBASE" "$cv"
+  case "$v" in
+    plain) cp "$CFG_B" "$cv.rehearsal" ;;
+    extrahop) sed 's/^Host \*$/Host via-extra\n  HostName 10.0.1.99\n\nHost */' "$RBASE.rehearsal" > "$cv.rehearsal" ;;
+    notarget) sed '/^Host git-data /,/^$/d' "$RBASE.rehearsal" > "$cv.rehearsal" ;;
+  esac
+  run_rh "rh3-$v" "$W1T" "$cv"
+  check "RH3 ($v) a rehearsal file of the wrong shape: config_refused, nothing dialled" test "$RC:$(rlast):$(ndials)" = "1:$RP verdict=FAIL reason=config_refused hops=0 targets=0 ok=0:0"
+done
+
+run_rh rh4 "$W1T" "$RBASE" "hk via-entry otherkey"
+check "RH4 via-entry presents another key: reason=hop_hostkey_mismatch ok=0, exit 1" test "$RC:$(rlast)" = "1:$RP verdict=FAIL reason=hop_hostkey_mismatch hops=3 targets=3 ok=0"
+check "RH4 stops at the first failure: only via-entry was dialled" test "$(rstages):$(ndials)" = "via-entry:1"
+run_rh rh5 "$W1T" "$RBASE" "hk via-web-2 unreachable"
+check "RH5 via-web-2 unreachable: reason=hop_failed" test "$(rlast)" = "$RP verdict=FAIL reason=hop_failed hops=3 targets=3 ok=0"
+check "RH5 the via-web-2 line names a failure word, not ok" grep -qE "^$RP stage=via-web-2 hostkey=(refused|unreachable)\$" "$OUT"
+run_rh rh6 "$W1T" "$RBASE" "hk jump mismatch"
+check "RH6 the bastion's key differs from the pin: reason=bastion_hostkey_mismatch" test "$(rlast)" = "$RP verdict=FAIL reason=bastion_hostkey_mismatch hops=3 targets=3 ok=0"
+check "RH6 the earlier stages were re-checked once (via-entry and via-web-2 dialled twice)" test "$(dials_of via-entry)$(dials_of via-web-2)" = 22
+run_rh rh7 "$W1T" "$RBASE" "hk jump mismatch" "hkn via-web-2 2 mismatch"
+check "RH7 a hop that fails its re-check takes the reason: hop_hostkey_mismatch" test "$(rlast)" = "$RP verdict=FAIL reason=hop_hostkey_mismatch hops=3 targets=3 ok=0"
+run_rh rh8 "$W1T" "$RBASE" "hk jump unreachable"
+check "RH8 the bastion does not answer through web-2: reason=bastion_refused" test "$(rlast)" = "$RP verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=0"
+run_rh rh9 "$W1T" "$RBASE" "hk web-2 mismatch"
+check "RH9 a target's key differs: reason=target_hostkey_mismatch ok=1" test "$(rlast)" = "$RP verdict=FAIL reason=target_hostkey_mismatch hops=3 targets=3 ok=1"
+check "RH9 stops at the first failing target: git-data is never dialled" test "$(dials_of git-data)" = 0
+run_rh rh10 "$W1T" "$RBASE" "hk web-1 bastionrefused"
+check "RH10 the bastion refuses the CI key as soleur-jump: reason=bastion_refused ok=0" test "$(rlast)" = "$RP verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=0"
+run_rh rh11 "$W1T" "$RBASE" "hk git-data permitopen"
+check "RH11 the bastion's PermitOpen refuses a target: reason=bastion_refused ok=2" test "$(rlast)" = "$RP verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=2"
+run_rh rh12 "$W1T" "$RBASE" "hk git-data unreachable"
+check "RH12 a target that never answers: reason=target_unreachable ok=2" test "$(rlast)" = "$RP verdict=FAIL reason=target_unreachable hops=3 targets=3 ok=2"
+run_rh rh13 "$W1T" "$RBASE" "banner $W2_IP absent"
+check "RH13 a target with no SSH banner: reason=target_unreachable ok=1" test "$(rlast)" = "$RP verdict=FAIL reason=target_unreachable hops=3 targets=3 ok=1"
+run_rh rh13b "$W1T" "$RBASE" "banner $W2_IP ok255"
+check "RH13b a banner read before a hop closes (ssh 255 under pipefail) still counts: PASS ok=3" test "$(rlast)" = "$RP verdict=PASS reason=ok hops=3 targets=3 ok=3"
+# The holder arm is byte-unchanged: JUMP_PROBE_ARM=holder prints exactly what no arm prints.
+run_probe rh14a "$CFG_W1"; H_UNSET="$(cat "$OUT")"
+d="$SANDBOX/run-rh14b"; mkdir -p "$d"; : > "$d/scenario"
+env -i PATH="$BIN:/usr/bin:/bin" HOME="$d" TMPDIR="$d" REAL_SSH="$REAL_SSH" STUB_LOG="$d/argv" STUB_SCENARIO="$d/scenario" \
+  BRIDGE_SSH_CONFIG="$CFG_W1" JUMP_PROBE_ARM=holder bash --noprofile --norc "$PROBE" > "$d/out" 2>/dev/null || true
+check "RH14 JUMP_PROBE_ARM=holder prints byte-for-byte what an unset arm prints (SOLEUR_JUMP_DIAL unchanged)" test "$(cat "$d/out")" = "$H_UNSET"
+d="$SANDBOX/run-rh15"; mkdir -p "$d"; : > "$d/scenario"; rc=0
+env -i PATH="$BIN:/usr/bin:/bin" HOME="$d" TMPDIR="$d" REAL_SSH="$REAL_SSH" STUB_LOG="$d/argv" STUB_SCENARIO="$d/scenario" \
+  BRIDGE_SSH_CONFIG="$CFG_W1" JUMP_PROBE_ARM=sideways bash --noprofile --norc "$PROBE" > "$d/out" 2>/dev/null || rc=$?
+check "RH15 an unknown arm exits non-zero and prints no SOLEUR_ line" test "$rc:$(grep -c '^SOLEUR_' "$d/out" || true)" = "2:0"
+# The reason vocabulary is closed: the probe emits exactly the nine words of plan U2.
+rh_words="$(sed -nE 's/^RH_REASONS="([a-z_0-9 ]+)"$/\1/p' "$PROBE" | tr ' ' '\n' | sort | paste -sd' ' -)"
+check "RH16 the rehearsal's reason set (RH_REASONS, enforced by rh_finish) is exactly plan U2's nine words" test "$rh_words" = \
+  "bastion_hostkey_mismatch bastion_refused config_refused holder_not_web_1 hop_failed hop_hostkey_mismatch ok target_hostkey_mismatch target_unreachable"
+
 # ── C*: the stub's text is the text jump-dial.sh matches (its defining source) ────────────────────
 # shellcheck disable=SC2016  # the single-quoted text is the literal source line to find
 check "C1 jump-dial.sh anchors the matches line the stub prints" grep -qF 'grep -qxF "debug1: Host '"'"'$hka'"'"' is known and matches the $label host key."' "$DIAL_LIB"
@@ -348,7 +479,9 @@ d = yaml.safe_load(text)
 on = d.get(True, d.get("on"))
 def row(name, ok, why=""):
     print(("OK " if ok else "BAD ") + name + ("" if ok else " :: " + why))
-row("W1 on: workflow_dispatch only, with no inputs", isinstance(on, dict) and list(on) == ["workflow_dispatch"] and not (on.get("workflow_dispatch") or {}).get("inputs"), repr(on))
+inp = ((on or {}).get("workflow_dispatch") or {}).get("inputs") or {} if isinstance(on, dict) else {}
+arm = inp.get("arm") or {}
+row("W1 on: workflow_dispatch only, with one input `arm`: a choice of holder|via-web-2, default holder", isinstance(on, dict) and list(on) == ["workflow_dispatch"] and list(inp) == ["arm"] and arm.get("type") == "choice" and arm.get("options") == ["holder", "via-web-2"] and arm.get("default") == "holder", repr(on))
 row("W2 permissions: contents read, nothing else", d.get("permissions") == {"contents": "read"}, repr(d.get("permissions")))
 c = d.get("concurrency") or {}
 row("W3 concurrency group jump-dial-probe without cancel-in-progress", c.get("group") == "jump-dial-probe" and c.get("cancel-in-progress") is False, repr(c))
@@ -376,18 +509,25 @@ ti = [i for i, s in enumerate(steps) if "cf-tunnel-ssh-bridge/teardown.sh" in st
 row("W14 teardown.sh is the LAST step, if: always()", len(ti) == 1 and ti[0] == len(steps) - 1 and "always()" in str(steps[ti[0]].get("if", "")), repr(ti))
 row("W15 no write: no doppler secrets set, no gh issue/pr, no terraform", not re.search(r"doppler secrets set|gh (issue|pr|api)|terraform (apply|plan|import)", text), "")
 row("W16 the probe never fetches the git-data root key", "GIT_DATA_ROOT" not in text, "")
+ri = [i for i, s in enumerate(steps) if "--rehearsal-via" in str(s.get("run", ""))]
+r = steps[ri[0]] if len(ri) == 1 else {}
+rrun = str(r.get("run", ""))
+row("W17 one rehearsal-config step, after the bridge and before the probe, only when arm is via-web-2", len(ri) == 1 and bi and qi and bi[0] < ri[0] < qi[0] and str(r.get("if", "")).replace(" ", "") == "inputs.arm=='via-web-2'", repr(ri))
+row("W18 it writes <BRIDGE_SSH_CONFIG>.rehearsal with --holder bastion --rehearsal-via web-2, the bridge's CI key and the git-data pin, never a git-data key", all(x in rrun for x in ['--holder bastion', '--rehearsal-via web-2', '--ci-key "${CI_SSH_KEYFILE:?', '--out "${BRIDGE_SSH_CONFIG:?', '}.rehearsal"', '--git-data-pin']) and "--git-data-key" not in rrun, rrun)
+q = steps[qi[0]] if qi else {}
+row("W19 the probe step passes the arm as JUMP_PROBE_ARM from the input", str((q.get("env") or {}).get("JUMP_PROBE_ARM", "")).replace(" ", "") == "${{inputs.arm}}", repr(q.get("env")))
 PY
 )" || wf_out="BAD W0 the workflow did not parse"
   while IFS= read -r l; do
     case "$l" in OK\ *) _report "${l#OK }" ok ;; BAD\ *) _report "${l#BAD }" bad ;; esac
   done <<<"$wf_out"
-  check "W0 the workflow parser printed every row (16)" test "$(grep -cE '^(OK|BAD) W' <<<"$wf_out")" = 16
+  check "W0 the workflow parser printed every row (19)" test "$(grep -cE '^(OK|BAD) W' <<<"$wf_out")" = 19
 else
   _report "W0 .github/workflows/jump-dial-probe.yml exists" bad
 fi
 
 # ── Floor: an assertion block that stops running must not read green ──────────────────────────────
-FLOOR=70  # measured 2026-12-08: 61; #13771: M1 git-data skipped (+1), M7 (+2), M8 (+3), M9 (+2), C8 (+1) = 70
+FLOOR=107  # measured 2026-12-11: 61 J-a + 34 RH + 3 W (W17-W19, #12867) + 9 (#13771: M1+M7+M8+M9+C8) = 107
 total=$((pass + fail))
 if (( total < FLOOR )); then _report "floor: $total assertions ran, floor $FLOOR" bad; fi
 
