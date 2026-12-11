@@ -2633,7 +2633,7 @@ Sessions keep working on the web host's local copy; nothing is refused.
   clears one session later; the tester learns how to get the set-aside work back from the 3a message (R2), by asking
   Soleur in chat.
 - **Not covered.** Today, the KB browser, scheduled runs and the support chat show no card; data safety and the agent
-  notice still apply there (follow-up issue linked from #13891).
+  notice still apply there (#13993). Marker erasure covers only the host that runs it (#13992).
 
 ### Outage flow: page to tester message (#13891)
 

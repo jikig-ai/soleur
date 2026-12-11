@@ -54,4 +54,4 @@ pins the call sites and their order.
   markers are host-local: a session routed to another web host shows that host's state.
 - An old client during a rolling deploy drops the unknown frame at the zod boundary.
 - Surfaces without a chat socket (KB browser, scheduled runs, support chat) show no card; they still get the agent
-  directive and the pre-push check. Tracked as a follow-up issue from #13891.
+  directive and the pre-push check. Tracked in #13993; the multi-host marker erasure residual in #13992.
