@@ -915,6 +915,9 @@ def scan_api_tail(rest):
             violations.add("api-graphql-opaque")
             return
         for qv in query_vals:
+            # Redundant with the QUERY_STATIC provability check below (an @-file value
+            # never matches the static prefix) — kept as independent defense-in-depth so
+            # indirection fails closed even if the provability check is weakened.
             if qv.startswith("@") or qv == WILD or WILD in qv:
                 # @-/@file indirection: the document lives outside the scanned
                 # bytes (stdin or a file) — opaque.

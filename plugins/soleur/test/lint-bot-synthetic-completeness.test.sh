@@ -783,4 +783,39 @@ assert_eq "0" "$RC" "(zs19) endpoint mention inside curl data stays green"
 rm -rf "$WF"
 if grep -q "recursion-budget-exhausted" "$LINT_SCRIPT"; then PASS=$((PASS + 1)); echo "  PASS: (zs20) recursion-budget exhaustion fails closed loud"; else FAIL=$((FAIL + 1)); echo "  FAIL: (zs20) recursion-budget exhaustion path missing"; fi
 
-print_results 125
+# Tests (zt1)-(zt4): round-5 test-design-seat mutation survivors — each pins a
+# mutant that survived the suite green (curl --url collection, graphql
+# static-provability, behavioral depth exhaustion).
+echo "Test (zt): round-5 mutation-survivor pins"
+WF=$(setup_wf_dir "zt1")
+write_wf "$WF/t.yml" 'curl -d x --url https://api.github.com/repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zt1) curl --url space form fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zt2")
+write_wf "$WF/t.yml" 'curl -d x --url=https://api.github.com/repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zt2) curl --url= equals form fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zt3")
+write_wf "$WF/t.yml" 'gh api graphql -f query="$QUERY"'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zt3) non-static graphql query value fails opaque"
+assert_contains_sanitized "$OUT" "graphql" "(zt3) graphql diagnostic present"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zt4")
+write_wf "$WF/t.yml" 'eval eval eval eval eval '"'"'echo hello'"'"''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zt4) benign deep nesting fails closed on the recursion budget"
+assert_contains_sanitized "$OUT" "recursion budget" "(zt4) exhaustion diagnostic present"
+rm -rf "$WF"
+
+print_results 131
