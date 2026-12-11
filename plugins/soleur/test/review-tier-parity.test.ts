@@ -363,4 +363,42 @@ describe("CI-red reduced round parity (D5)", () => {
     expect(cap, "the fix-round sentence checks the cap before the CI-red check").toBeLessThan(ciRed);
     expect(sentence).toContain("fix-round-cap: capped");
   });
+
+  // Pin 7 (#13922 review): what the `capped` verdict makes the agent DO, pinned as a
+  // whole fragment, exactly once, at the start of its own clause (a negation or
+  // "informational only" rewrite of the arm reddens), at every routing site, plus the
+  // one-shot sites that pass the operator's cap and arm the default.
+  test("pin 7: the capped arm prescribes ONE seat and --mode capped at every routing site", () => {
+    const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
+    const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+
+    const item = item4(strip(REF));
+    const arm =
+      "\n   `fix-round-cap: capped …` with rc 0: the cap is reached, so the fix gets ONE verification seat " +
+      "over the fix diff instead of another class panel, attested with `emit-review-trailer.sh --fix-round " +
+      "--since <base> --mode capped --agents-ran 1 --agents-expected 1`";
+    expect(count(item, arm), "item 4 states the capped arm once, opening its paragraph").toBe(1);
+    const clause = item.slice(item.indexOf(arm), item.indexOf("`fix-round-cap: escalate …`"));
+    expect(clause.length, "the escalate arm follows the capped arm").toBeGreaterThan(arm.length);
+    expect(clause, "the capped arm never attests escalated").not.toContain("--mode escalated");
+
+    const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
+    const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
+    const diagArm = "first: `fix-round-cap: capped` with rc 0 runs one verification seat and attests `--mode capped`;";
+    expect(count(sentence, diagArm), "ci-run-diagnosis.md states the capped arm once").toBe(1);
+
+    const oneShot = strip(read("skills/one-shot/SKILL.md"));
+    expect(
+      count(oneShot, "After the verification pass, every further fix runs `fix-round-cap.sh` first"),
+      "one-shot Step 5 routes post-verification fixes through the cap",
+    ).toBe(1);
+    expect(
+      count(oneShot, "with `--cap N` when the operator typed `--max-escalations N`"),
+      "one-shot Step 5 passes the operator's lower cap",
+    ).toBe(1);
+    expect(
+      count(oneShot, "the `init` also passes `--max-escalations 2`"),
+      "one-shot Step 0d arms the default cap",
+    ).toBe(1);
+  });
 });

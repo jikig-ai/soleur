@@ -196,6 +196,7 @@ COVERAGE_KEY="Reviewed-Coverage"
 RISK_TIER_KEY="Reviewed-Risk-Tier"
 FIX_ROUND_KEY="Reviewed-Fix-Round"
 FIX_RANGE_KEY="Reviewed-Fix-Range"
+FIX_PANEL_KEY="Reviewed-Fix-Panel"
 FINDINGS=""
 SUMMARY=""
 AGENTS_RAN=""
@@ -292,9 +293,11 @@ fi
 # `inline-fallback`, so a short escalation never reads as one.
 #
 # `capped` (#13922) is exempt like `reduced` — `full 1/1` would read as coverage
-# to COVER_ROUND_RE — except that 0 seats is still `inline-fallback`.
+# to COVER_ROUND_RE — except that 0 seats is still `inline-fallback`. For both
+# `capped` and `escalated`, `--agents-ran 0` alone derives `inline-fallback`, so a
+# round where no seat ran never writes a value fix-round-cap.sh could count.
 MODE_REQ="$MODE"
-if [[ "$MODE" == "capped" && -n "$AGENTS_RAN" && "$AGENTS_RAN" -eq 0 ]]; then
+if [[ ( "$MODE" == "capped" || "$MODE" == "escalated" ) && -n "$AGENTS_RAN" && "$AGENTS_RAN" -eq 0 ]]; then
   MODE="inline-fallback"
 elif [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" && "$MODE" != "capped" ]]; then
   if [[ "$AGENTS_RAN" -eq 0 ]]; then
@@ -491,8 +494,9 @@ fi
 # REQUESTED mode whenever a seat ran, so a short escalation that derived to
 # `degraded` still counts; a round where no seat ran never does. Appended to the
 # same final trailer paragraph (no blank line, or git stops parsing the block).
+FIX_PANEL_LINE=""
 if [[ "$FIX_ROUND" -eq 1 && "$MODE_REQ" == "escalated" && -n "$AGENTS_RAN" && "$AGENTS_RAN" -ge 1 ]]; then
-  RISK_TIER_LINE="${RISK_TIER_LINE}Reviewed-Fix-Panel: escalated"$'\n'
+  FIX_PANEL_LINE="${FIX_PANEL_KEY}: escalated"$'\n'
 fi
 if [[ "$FIX_ROUND" -eq 1 ]]; then
   # Distinct keys, never Reviewed-Coverage — a targeted round covers only the
@@ -504,13 +508,13 @@ if [[ "$FIX_ROUND" -eq 1 ]]; then
   # evidence, and matching that leg would let a standalone round pass the
   # merge gate's "did review run" signal exactly like the coverage overclaim
   # the distinct trailer keys exist to prevent.
-  COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: %s\n%s: %s\n%s: %s..%s\n%s' \
+  COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: %s\n%s: %s\n%s: %s..%s\n%s%s' \
     "review-fix-round: ${SUMMARY}" \
     "Records that a targeted fix-commit review round ran on this branch (ADR-267). It re-reviews only the named fix range with seats mapped to the areas the fix touched; it carries no branch-level coverage claim — the main panel's Reviewed-Coverage remains the branch signal." \
     "$FIX_ROUND_KEY" "$COVERAGE_VALUE" \
     "Reviewed-Commit" "$REVIEWED_SHA" \
     "$FIX_RANGE_KEY" "$FIX_SINCE" "$EFFECTIVE_HEAD" \
-    "$RISK_TIER_LINE")
+    "$RISK_TIER_LINE" "$FIX_PANEL_LINE")
 else
   COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: soleur:review\n%s: %s\n%s%s: %s\n' \
     "review: ${SUMMARY}" \

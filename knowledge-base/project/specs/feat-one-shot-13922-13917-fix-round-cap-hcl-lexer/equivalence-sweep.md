@@ -246,3 +246,10 @@ The P3 as worded (after a line *ending* in `word.`) does not reproduce: P5r's sa
 HT-1 lexes `x = "${merge(` / `  a, # see the } note` / `  b)}"` / `y = "z"` with `hclLexText`: the comment is spaced out of the expression text, `b)` after it is still read as expression, and nothing is left open. Vacuity check (pristine copy): `hclLexText`'s call changed to `hclLine(l, st)` -> HT-1 RED, while P5q (the stripper's half, through `heredocAware`) stays green. That confirms HT-1 is the only row on `hclLexText`'s half of the flag.
 
 Suite 615 pass, 0 fail; `TEST_FLOOR` 567 -> 569 (+2).
+
+## Review fix round (2026-12-11)
+
+`stripYamlViaHclRules` now delegates to `stripHclComments` (same lambda, same `STRIP_COMMENTS` memo key), and
+`g2Code` is now an alias of `shellLogicalLines` instead of an arrow wrapper. Both are identity rewrites: the reader each
+caller receives computes the same function as before, so no input can change a result. The full parity suite re-ran
+green (615 pass, 0 fail) on the fix tree.

@@ -18,6 +18,10 @@
 #   9 read a ledger behind UNKNOWN    -> "tally UNKNOWN with persisted cap 5 -> default"
 #  10 count trailer lines             -> "one commit, two escalated trailers -> 1"
 #  11 match body text                 -> "body paragraph quoting the key counts 0"
+#  12 count a seatless escalation     -> "bare / 0-seat escalated value counts 0"
+#  13 count any commit's trailers     -> "non-attestation, lowercase key, file-changing -> 0"
+#  14 drop the post-cap count         -> "two capped rounds -> post_cap=2"
+#  15 emitter and counter disagree    -> "an emit-review-trailer.sh escalation counts"
 # Harness rows: H1 (applied by hand) — a builder that commits no trailers reddens every
 # capped row; H2 — must-pass inputs that are not the canonical; H3 — print_results ends
 # the suite with an exact floor, so a deleted row reds the run.
@@ -28,6 +32,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$(cd "${DIR}/../scripts" && pwd)/fix-round-cap.sh"
+EMIT="$(cd "${DIR}/../scripts" && pwd)/emit-review-trailer.sh"
 TALLY="$(cd "${DIR}/../../../scripts" && pwd)/pipeline-tally.sh"
 
 TMP="$(mktemp -d -t frcap.XXXXXXXX)" || { echo "mktemp failed" >&2; exit 2; }
@@ -108,7 +113,7 @@ echo "Row 1c: no escalation -> escalate escalations=0 with an empty shas="
 new_repo r1c
 run_cap
 assert_eq "1" "$RC" "0 escalations -> rc 1"
-assert_eq "fix-round-cap: escalate escalations=0 cap=2 source=default shas=" "$OUT" "0 escalations -> escalate, empty shas"
+assert_eq "fix-round-cap: escalate escalations=0 cap=2 source=default shas= post_cap=0" "$OUT" "0 escalations -> escalate, empty shas"
 
 echo "Row 1d: shas= names the escalated commits"
 new_repo r1d; esc 1; S1=$(gx rev-parse --short HEAD); esc 2; S2=$(gx rev-parse --short HEAD)
@@ -209,5 +214,41 @@ ecommit "review-fix-round: e2" "Reviewed-Fix-Round: escalated 10/10 agents (miss
 run_cap
 assert_contains "$OUT" "fix-round-cap: capped escalations=2" "escalated values carrying extra text still count"
 
+echo "Row 12: a seatless escalation value never counts (mutation 12)"
+new_repo r12
+ecommit "review-fix-round: bare" "Reviewed-Fix-Round: escalated"
+ecommit "review-fix-round: zero" "Reviewed-Fix-Round: escalated 0/9 agents"
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "bare / 0-seat escalated value counts 0"
+
+echo "Row 13: only attestation commits count (mutation 13)"
+new_repo r13
+gx commit -q --allow-empty -m "fix(review): count the panel key" -m "Body." -m "Reviewed-Fix-Panel: escalated rounds now counted
+Co-Authored-By: Fixture <f@example.invalid>"
+gx commit -q --allow-empty -m "docs: note" -m "Reviewed-Fix-Round: escalated 9/9 agents is the label the cap counts."
+ecommit "review-fix-round: lowercase" "reviewed-fix-panel: escalated"
+printf 'x\n' >"$R/changed.txt"; gx add changed.txt
+gx commit -q -m "review-fix-round: not empty" -m "Fixture body." -m "$ESC_PANEL"
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "non-attestation, lowercase key, file-changing -> 0"
+
+echo "Row 14: capped rounds are counted as post_cap (mutation 14)"
+new_repo r14; esc 1; esc 2
+ecommit "review-fix-round: capped 1" "Reviewed-Fix-Round: capped 1/1 agents"
+ecommit "review-fix-round: capped 2" "Reviewed-Fix-Round: capped 1/1 agents"
+ecommit "review-fix-round: capped 0" "Reviewed-Fix-Round: capped"
+run_cap
+assert_contains "$OUT" "fix-round-cap: capped escalations=2" "post-cap rounds do not count as escalations"
+assert_contains "$OUT" " post_cap=2" "two seated capped rounds -> post_cap=2"
+
+echo "Row 15: an escalation written by emit-review-trailer.sh counts (mutation 15)"
+new_repo r15
+B15="$(gx rev-parse HEAD)"
+ecommit "fix: a fix commit"
+(cd "$R" && bash "$EMIT" --fix-round --since "$B15" --mode escalated --agents-ran 8 --agents-expected 9 >/dev/null 2>&1)
+assert_eq "0" "$?" "the emitter wrote the escalation"
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: capped escalations=1" "an emit-review-trailer.sh escalation counts"
+
 # H3: an exact floor — a deleted row reds the run.
-print_results 42
+print_results 48

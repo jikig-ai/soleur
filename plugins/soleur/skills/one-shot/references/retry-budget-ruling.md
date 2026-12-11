@@ -27,7 +27,7 @@ On every verdict other than `goto`, `--phase` is empty or one of `plan`, `work`,
 
 Checks run in this order. An earlier check wins.
 
-**Escalation-cap halt (#13922).** A `budget-capped: escalations=<n>/<cap> post_cap_rounds=2` marker is a terminal halt, written by the review skill from `fix-round-cap.sh`'s verdict. Run none of the steps below for it: no ruling spawn, no script call. Its own `resume:` line names the recovery step.
+**Escalation-cap halt (#13922).** A `budget-capped: escalations=<n>/<cap> post_cap=<m>` marker is a terminal halt, written by the review skill from `fix-round-cap.sh`'s verdict. Run none of the steps below for it: no ruling spawn, no script call. Its own `resume:` line names the recovery step.
 
 ## Before any spawn
 

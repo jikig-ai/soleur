@@ -5157,7 +5157,7 @@ const G2_TOP = "<top-level>";
 
 /** Comment-stripped (whole-line), continuation-folded, LF-normalised code: shellLogicalLines, so a comment line inside a
  *  continuation ends the command as bash reads it (#13917 slice 4). */
-const g2Code = (text: string): string => shellLogicalLines(text);
+const g2Code = shellLogicalLines;
 
 /** job id -> block (via extractJobBlock); the text outside `jobs:` is keyed G2_TOP. Throws on a header it cannot parse. */
 function g2Jobs(text: string): Map<string, string> {

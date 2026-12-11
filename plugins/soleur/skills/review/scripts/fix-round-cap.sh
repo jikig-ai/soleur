@@ -5,9 +5,9 @@
 # display (ship's render, the discoverability probe).
 #
 # Prints exactly one line:
-#   fix-round-cap: capped escalations=<n> cap=<c> source=<argv|tally|default> shas=<short,...>   rc 0
-#   fix-round-cap: escalate escalations=<n> cap=<c> source=<...> shas=<short,...>                 rc 1
-#   fix-round-cap: unknown <reason>                                                               rc 2
+#   fix-round-cap: capped escalations=<n> cap=<c> source=<argv|tally|default> shas=<short,...> post_cap=<m>   rc 0
+#   fix-round-cap: escalate escalations=<n> cap=<c> source=<...> shas=<short,...> post_cap=<m>                 rc 1
+#   fix-round-cap: unknown <reason>                                                                            rc 2
 # Only `capped` with rc 0 allows the single seat; `unknown` routes to the full panel.
 #
 # THE CAP. Precedence: `--cap N` (operator argv) > `cap:escalations=N` from
@@ -18,17 +18,23 @@
 # This script NEVER reads decision-challenges.md, plans, or `Ruled by` lines: a domain
 # ruling cannot move the cap; only operator argv or the operator's tally init can.
 #
-# THE COUNT. Distinct first-parent commits in merge-base(refs/remotes/origin/main,
-# HEAD)..HEAD whose trailer block carries `Reviewed-Fix-Panel: escalated` or a
-# `Reviewed-Fix-Round:` value starting `escalated` — read through
-# %(trailers:key=...), one count per commit (never trailer lines, never body text).
-# `reduced` and `capped` rounds are not escalations.
+# THE COUNT. Only attestation commits count: first-parent commits in
+# merge-base(refs/remotes/origin/main, HEAD)..HEAD whose subject starts
+# `review-fix-round: ` and that change no file (emit-review-trailer.sh's shape), so
+# an ordinary commit describing these keys never counts. Of those, one count per
+# commit carrying `Reviewed-Fix-Panel: escalated` or a `Reviewed-Fix-Round:` value
+# `escalated <ran>/<expected> agents` with ran >= 1 — read through
+# %(trailers:key=...), exact key case (never body text). A bare `escalated` value is
+# what a round with unknown or zero seats writes, so it never counts. `reduced` and
+# `capped` rounds are not escalations; `post_cap=<m>` counts the `capped` rounds with
+# ran >= 1, the bound item 4's post-cap halt reads.
+# Residual: the range is based on origin/main, so a branch stacked on an unmerged
+# branch also counts the parent's escalations (ADR-267 addendum, residuals).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DEFAULT_CAP=2
 CAP_RE='^[1-9][0-9]{0,9}$'
-ESCALATED_RE='^escalated( |$)'
 REASONS='bad-flag not-a-repo no-origin-main no-merge-base git-error'
 
 unknown() {
@@ -47,7 +53,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && "$2" =~ $CAP_RE ]] || { echo "fix-round-cap: --cap needs a positive integer (^[1-9][0-9]{0,9}\$)" >&2; unknown bad-flag; }
       CAP="$((10#$2))"; SOURCE=argv; shift 2 ;;
     -h|--help)
-      sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "fix-round-cap: unknown argument '$1'" >&2; unknown bad-flag ;;
   esac
 done
@@ -67,19 +73,29 @@ if [[ -z "$CAP" ]]; then
   fi
 fi
 
-LOG="$(git log --first-parent --format='%x1e%h%n%(trailers:key=Reviewed-Fix-Panel,valueonly)%n%(trailers:key=Reviewed-Fix-Round,valueonly)' "${MB}..HEAD" 2>/dev/null)" \
+LOG="$(git log --first-parent --format='%x1e%h%x09%s%n%(trailers:key=Reviewed-Fix-Panel,key=Reviewed-Fix-Round,unfold)' "${MB}..HEAD" 2>/dev/null)" \
   || unknown git-error
-SCAN="$(printf '%s' "$LOG" | awk -v re="$ESCALATED_RE" 'BEGIN { RS = "\036"; n = 0; s = "" }
-  NF { k = split($0, l, "\n"); hit = 0
-       for (i = 2; i <= k; i++) if (l[i] ~ re) hit = 1
-       if (hit) { n++; s = (s == "" ? l[1] : s "," l[1]) } }
-  END { print n " " s }')" || unknown git-error
-read -r N SHAS <<<"$SCAN"
-[[ "${N:-x}" =~ ^[0-9]+$ ]] || unknown git-error
+# One "<class> <sha>" line per attestation-shaped commit: e = escalation, p = post-cap.
+CAND="$(printf '%s' "$LOG" | awk 'BEGIN { RS = "\036" }
+  NF { k = split($0, l, "\n"); split(l[1], h, "\t")
+       if (h[2] !~ /^review-fix-round: /) next
+       e = 0; p = 0
+       for (i = 2; i <= k; i++) {
+         if (l[i] ~ /^Reviewed-Fix-Panel: escalated$/) e = 1
+         if (l[i] ~ /^Reviewed-Fix-Round: escalated [1-9][0-9]*\/[0-9]+ agents/) e = 1
+         if (l[i] ~ /^Reviewed-Fix-Round: capped [1-9][0-9]*\/[0-9]+ agents/) p = 1 }
+       if (e) print "e " h[1]; else if (p) print "p " h[1] }')" || unknown git-error
+N=0 M=0 SHAS=""
+while read -r cls sha; do
+  [[ -n "${sha:-}" ]] || continue
+  # An attestation changes no file; a commit that does is not one, whatever it says.
+  git diff-tree --quiet -r "${sha}^1" "$sha" >/dev/null 2>&1 || continue
+  if [[ "$cls" == e ]]; then N=$((N + 1)); SHAS="${SHAS:+$SHAS,}$sha"; else M=$((M + 1)); fi
+done <<<"$CAND"
 
 if (( N >= CAP )); then
-  printf 'fix-round-cap: capped escalations=%s cap=%s source=%s shas=%s\n' "$N" "$CAP" "$SOURCE" "${SHAS:-}"
+  printf 'fix-round-cap: capped escalations=%s cap=%s source=%s shas=%s post_cap=%s\n' "$N" "$CAP" "$SOURCE" "$SHAS" "$M"
   exit 0
 fi
-printf 'fix-round-cap: escalate escalations=%s cap=%s source=%s shas=%s\n' "$N" "$CAP" "$SOURCE" "${SHAS:-}"
+printf 'fix-round-cap: escalate escalations=%s cap=%s source=%s shas=%s post_cap=%s\n' "$N" "$CAP" "$SOURCE" "$SHAS" "$M"
 exit 1

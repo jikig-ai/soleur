@@ -123,23 +123,32 @@ escalation is now capped.
   `cap_escalations` is persisted and ratcheted like a cap, but it is never counted, gated, latched as `capped=`,
   and `--max-escalations` never triggers `capped-reset`.
 - **The count** is read from commit trailers, not a counter (a counter stale-resets after 24h idle; ruling F2):
-  distinct first-parent commits since `merge-base(origin/main, HEAD)` carrying `Reviewed-Fix-Panel: escalated`
-  (written by `emit-review-trailer.sh --mode escalated` whenever a seat ran, so a short escalation that derives
-  `degraded` still counts) or a `Reviewed-Fix-Round: escalated…` value.
+  distinct first-parent attestation commits since `merge-base(origin/main, HEAD)` (subject `review-fix-round: `,
+  no file changed) carrying `Reviewed-Fix-Panel: escalated` (written by `emit-review-trailer.sh --mode escalated`
+  whenever a seat ran, so a short escalation that derives `degraded` still counts) or a seated
+  `Reviewed-Fix-Round: escalated <n>/<m> agents` value. A bare `escalated` value (no or zero seat counts) and an
+  ordinary commit whose message quotes the keys never count.
 - **The post-cap loop.** Each further fix gets one seat, attested `emit-review-trailer.sh --fix-round --mode
-  capped` (`Reviewed-Fix-Round: capped 1/1 agents`). `capped` is not branch coverage: ship's merge gate reads only
+  capped --agents-ran 1 --agents-expected 1` (`Reviewed-Fix-Round: capped 1/1 agents`). `capped` is not branch coverage: ship's merge gate reads only
   `Reviewed-Coverage`, and `ci-red-reduced-eligible.sh` reads a `capped` commit as uncovered (fail-closed). An
   honest-edit P1 still blocks; P2/P3 after the cap are filed, not fixed in this PR (a P2 graded data loss or
-  security exposure is a P1). After 2 post-cap rounds still finding a P1, the run halts with the PR draft and
-  `budget-capped: escalations=<n>/<cap> post_cap_rounds=2` plus a `resume:` line; the retry-budget ruling treats
-  that marker as a terminal halt with no ruling spawn.
-- **Who moves it.** Only operator argv: `--max-escalations N` raises or lowers it (one-shot passes it to
-  `fix-round-cap.sh --cap N`, and argv beats the tally). A domain ruling never changes the cap; the script never
+  security exposure is a P1). The script also prints `post_cap=<m>`, the seated `capped` rounds counted from the
+  same commits, so the bound survives a resumed session. When `post_cap` is 2 or more and a round still finds a P1,
+  the run halts with the PR draft and `budget-capped: escalations=<n>/<cap> post_cap=<m>` plus a `resume:` line;
+  the retry-budget ruling treats that marker as a terminal halt with no ruling spawn.
+- **Who moves it.** Only operator argv. `--max-escalations N` raises it for every reader (the tally ratchet keeps
+  the higher value); a lower value reaches only the calls that pass `fix-round-cap.sh --cap N`, which are
+  one-shot's own fix rounds (argv beats the tally). A domain ruling never changes the cap; the script never
   reads `decision-challenges.md`, plans or `Ruled by` lines.
 - **Residuals.** An unreadable or absent tally falls back to the built-in default 2 (`source=default`), even when
   the operator had raised the cap on the ledger (ruling F3). The same identity that runs review could run `init`
   itself or forge a `Reviewed-Fix-Panel:` trailer; that is inside this ADR's trusted single-operator model. A
-  squash or rebase that drops trailers lowers the count, which runs more panels (the safe direction).
+  squash or rebase that drops trailers lowers the count, which runs more panels (the safe direction). Unsafe
+  direction, accepted: a branch stacked on an unmerged branch also counts the parent's escalations (the range is
+  based on `origin/main`). Outside the cap's reach: a lowered `--cap` does not reach ship's CI-red check or the
+  PR-body render (they read the tally); a fix routed to a bare `soleur:review` (the arm-check refusal remedy, an
+  advisor or QA fix) gets a new class panel rather than the capped seat; merge and conflict-resolution commits
+  pass the arm check with no seat. Tracked in #13951.
 - **Alternatives rejected:** reusing `cap_fix_rounds` (F1); a tally counter for escalations (F2); reusing
   `--mode reduced` for the post-cap round (blurs the A4/A6 attestation; F4); lowering the cap through
   `init --reset` (zeroes the other budgets; F5); a mechanical plan-time detector for regex language checkers

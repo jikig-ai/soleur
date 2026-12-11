@@ -1,7 +1,7 @@
 // The HCL lexer core of terraform-target-parity.test.ts (#13917): one HCL line lexer, the text-level lexer that carries
-// its state across lines, the comment strippers built on it, and the per-text memo they share. Moved here unchanged
-// from the suite (slice 1: byte-identical modulo `export`, return types and these comments), so a fix to the lexer is
-// made in one place. The memo Maps stay private to this module.
+// its state across lines, the comment strippers built on it, and the per-text memo they share. Slice 1 moved them here
+// unchanged (modulo `export`, return types and comments), so a fix to the lexer is made in one place; later slices
+// renamed stripComments, added stripYamlViaHclRules and hclBlockEnd, and bounded memoText. The memo Maps stay private.
 
 /** One HCL line, lexed. `code` is the line up to its `#` or `//` comment; `blank` is the whole line with its comment and
  *  every quoted string's contents turned to spaces (same length as the line, quotes kept), for structure that string text must not feed (braces, keywords,
@@ -49,7 +49,8 @@ export function hclLine(line: string, st: ("s" | "t")[] = [], hclText = false): 
 }
 /** Key characters a memo cache may hold (#13917 Guard 6). Measured on a full parity-suite run: the largest per-cache peak
  *  under the old 400-entry cap was 11,795,040 key characters (STRIP_COMMENTS; HD_KEEP and HD_BLANK about 11.49M), and the
- *  budget is at least 1.25x that, so a normal run never clears for lack of room. See equivalence-sweep.md, slice 8. */
+ *  budget is at least 1.25x that. Four caches never clear in a run; STRIP_COMMENTS (every mutant text) clears about 3
+ *  times, which only re-runs `f`. See equivalence-sweep.md, slice 8. */
 const MEMO_BUDGET_CHARS = 15_000_000;
 /** Key characters each memo cache holds now, beside the cache (no wrapper type, so the Maps stay plain). */
 const MEMO_HELD = new WeakMap<Map<string, unknown>, number>();
@@ -72,11 +73,11 @@ export function memoText<T>(cache: Map<string, T>, text: string, f: (t: string) 
   }
   return r;
 }
+const HCL_LEX = new Map<string, { blank: string; expr: string; open: boolean }>();
 /** A comment-stripped HCL text lexed line by line with the state CARRIED across lines, so a quoted string whose `${…}`
  *  spans lines (`"v1-${sha256(jsonencode({` … `}))}"`) is still one string. The comment stripper (heredocAware) keeps the
  *  same state, so the two never disagree on a line's `#` or `//`. An unterminated string flips the quote phase until the
  *  next `"`; one still open at the end of the text is RED (hclUnreadable). */
-const HCL_LEX = new Map<string, { blank: string; expr: string; open: boolean }>();
 export function hclLexText(t: string): { blank: string; expr: string; open: boolean } {
   return memoText(HCL_LEX, t, (x) => {
     const st: ("s" | "t")[] = [];
@@ -115,13 +116,13 @@ export function stripHclComments(text: string): string {
  *  `${v//x/y}` outside a quoted string is cut as a comment, and YAML's own quoting is not read. A YAML-correct reader
  *  is #13940. Same body and memo as stripHclComments, so the two agree on every input. */
 export function stripYamlViaHclRules(text: string): string {
-  return memoText(STRIP_COMMENTS, text, (t) => t.split("\n").map(stripLineComment).join("\n"));
+  return stripHclComments(text);
 }
+const HD_KEEP = new Map<string, string>();
+const HD_BLANK = new Map<string, string>();
 /** stripHclComments, except that a heredoc body (`<<EOT` / `<<-EOT` to its terminator) is kept verbatim: Terraform
  *  interpolates `${…}` there, so a `#` or `//` inside it (a shell comment, a URL) is text, not an HCL comment. Line for
  *  line with stripHclComments, so a body located in one can be read from the other. */
-const HD_KEEP = new Map<string, string>();
-const HD_BLANK = new Map<string, string>();
 export function stripCommentsKeepHeredoc(text: string): string {
   return memoText(HD_KEEP, text, (t) => heredocAware(t, true));
 }
