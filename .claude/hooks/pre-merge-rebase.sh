@@ -31,6 +31,8 @@
 # the queue makes it current, a resync push restarts every required check for nothing): the verdict is
 # `sync-pr-behind.sh <N> --queue-wait`, the script's one copy of that predicate; an unreadable answer falls
 # through to the sync with a named note (cause=queue_wait_unreadable), never to a block.
+# It is also skipped in state L when origin no longer has the branch (#13974: `ls-remote` rc 2 after a
+# squash-merge deleted it), so the sync's push cannot recreate a deleted branch.
 # The sync itself is also conditional (#9401): when the incoming origin/main delta shares
 # NO file with the branch's diff it is skipped (`delta disjoint` in additionalContext) so a
 # green head SHA is not invalidated; a diff that cannot be computed falls through to the
@@ -1048,8 +1050,16 @@ if [[ -z "$REVIEW_TODOS" ]] && [[ -z "$REVIEW_COMMIT" ]] && [[ -z "$REVIEW_ISSUE
       _where=" Run the trailer script and the push from a checkout of PR #$PR_HEAD_NUMBER's branch ($PR_HEAD_REF); the gate reads the PR head as pushed."
     fi
   fi
-  _deny_json '"BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review."' \
-    --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where"
+  # A PR that is not OPEN (MERGED or CLOSED) has nothing left to merge: the review, trailer, push and
+  # re-issue advice would add commits to, or recreate, a finished branch, so it is replaced (#13974 review F5).
+  _tail=" Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained \`emit-review-trailer.sh && gh pr merge\` is denied because this hook evaluates the whole command before any of it runs."
+  _advice=" If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>."
+  if [[ -n "${_state:-}" && "$_state" != "-" && "$_state" != "OPEN" ]]; then
+    _where=""; _advice=""
+    _tail=" PR #$PR_HEAD_NUMBER is $_state, so there is nothing left to merge: do not push its branch (if origin deleted it, a push recreates it) and do not re-issue gh pr merge for it. Run post-merge steps, or the merge of another PR, from a fresh worktree on origin/main."
+  fi
+  _deny_json '"BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + $advice + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count." + $tail + " A code-review issue filed only to satisfy this gate is not review."' \
+    --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where" --arg tail "$_tail" --arg advice "$_advice"
   exit 0
 fi
 
@@ -1073,6 +1083,43 @@ fi
 if [[ "$CURRENT_BRANCH" == "HEAD" ]]; then
   headless_or_stderr warn "Detached HEAD state. Skipping auto-sync."
   exit 0
+fi
+
+# Deleted-remote-branch skip (#13974 review A2). After a squash-merge deletes
+# origin/<branch>, a target-less merge from the merged branch's checkout (state L)
+# still finds main past its merge-base, so the sync below would merge origin/main
+# and `git push origin HEAD`, recreating the deleted branch on origin. Ask origin
+# for the branch by its full refname (`refs/heads/` keeps it out of flag position):
+# rc 2 (no such ref) skips the sync and says why; any other answer (present, a
+# timeout, a read failure) keeps today's sync. Bounded at 20 s like the queue-wait
+# read below. State L only: an OPEN PR's own checkout (state O) proves its head
+# branch exists, so it is never asked. The branch counts as pushed when the stale
+# tracking ref refs/remotes/origin/<b> still exists OR the branch's configured
+# upstream is exactly that ref (branch.<b>.remote origin + branch.<b>.merge
+# refs/heads/<b>: `git push -u` writes them, and `git fetch --prune`, which
+# cleanup-merged runs, deletes the tracking ref but leaves the config; CTO ruling
+# F5). `for-each-ref %(upstream)` reads the config without needing the ref. Residual: a branch pushed without -u and then pruned looks never-pushed and
+# keeps today's sync. A never-pushed branch is not asked: it has no PR a target-less
+# merge can act on, and the existing rows pin its sync. Placed before the
+# uncommitted-changes check, so a gone branch is reported as gone, not as dirty.
+if [[ -z "$PR_HEAD_OID" ]] && {
+  git -C "$WORK_DIR" rev-parse --verify -q "refs/remotes/origin/$CURRENT_BRANCH" >/dev/null 2>&1 \
+    || [[ "$(git -C "$WORK_DIR" for-each-ref --format='%(upstream)' "refs/heads/$CURRENT_BRANCH" 2>/dev/null)" == "refs/remotes/origin/$CURRENT_BRANCH" ]]
+}; then
+  _gone_rc=0
+  _gone_to=()
+  if command -v timeout >/dev/null 2>&1; then _gone_to=(timeout -k 2 20)
+  elif command -v gtimeout >/dev/null 2>&1; then _gone_to=(gtimeout -k 2 20); fi
+  GIT_TERMINAL_PROMPT=0 ${_gone_to[@]+"${_gone_to[@]}"} git -C "$WORK_DIR" ls-remote --exit-code origin "refs/heads/$CURRENT_BRANCH" >/dev/null 2>&1 || _gone_rc=$?
+  if [[ "$_gone_rc" -eq 2 ]]; then
+    jq -n --arg branch "$CURRENT_BRANCH" '{
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: ("Pre-merge hook: origin/" + $branch + " no longer exists (the PR merged or its branch was deleted); skipped the origin/main sync so no push recreates it. Run post-merge steps from a fresh worktree on origin/main.")
+      }
+    }'
+    exit 0
+  fi
 fi
 
 # Check for uncommitted changes (tracked files only -- untracked files

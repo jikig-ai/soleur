@@ -181,6 +181,19 @@ assert_pass() {
   TOTAL=$((TOTAL + 1))
 }
 
+# _reason <stdout> — the deny reason, or empty.
+_reason() { jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$1" 2>/dev/null || true; }
+
+# _check <name> <ok:0|1> <detail> — one extra assertion row beside assert_pass/assert_deny.
+_check() {
+  if [[ "$2" == 1 ]]; then
+    echo "PASS: $1"; PASS=$((PASS + 1))
+  else
+    echo "FAIL: $1: $3"; FAIL=$((FAIL + 1))
+  fi
+  TOTAL=$((TOTAL + 1))
+}
+
 run_hook() {
   local incidents="$1" payload="$2"
   INCIDENTS_REPO_ROOT="$incidents" printf '%s' "$payload" | "$HOOK" 2>/dev/null
@@ -710,8 +723,8 @@ t17c_fetch_failed_disarm_hint() {
 # --- T17d: every deny in the hook is built by _deny_json, the one site that appends the hint (F4) ---------
 # On the comment-stripped hook source: exactly one `permissionDecisionReason` and one `permissionDecision:`
 # key, both inside the `_deny_json() {` body, which also calls merge_disarm_hint; every deny site is a
-# `_deny_json '…'` call (6 today: orchestrated state, fetch failed, missing metadata, binding, scope,
-# unpushed commits).
+# `_deny_json '…'` call (7 today: orchestrated state, fetch failed, remote branch gone, missing metadata,
+# binding, scope, unpushed commits).
 t17d_every_deny_uses_helper() {
   local src body_start body_end n_reason reason_ln n_dec dec_ln n_calls n_hint ok
   src=$(sed -E 's/^[[:space:]]*#.*$//' "$HOOK")
@@ -728,11 +741,11 @@ t17d_every_deny_uses_helper() {
   if [[ -n "$body_start" && -n "$body_end" \
         && "$n_reason" == 1 && "$reason_ln" -gt "$body_start" && "$reason_ln" -lt "$body_end" \
         && "$n_dec" == 1 && "$dec_ln" -gt "$body_start" && "$dec_ln" -lt "$body_end" \
-        && "$n_hint" == 1 && "$n_calls" == 6 ]]; then
+        && "$n_hint" == 1 && "$n_calls" == 7 ]]; then
     ok=1
   fi
   if [[ $ok == 1 ]]; then
-    echo "PASS: T17d every deny is a _deny_json call (6) and the helper alone emits the reason + hint"; PASS=$((PASS + 1))
+    echo "PASS: T17d every deny is a _deny_json call (7) and the helper alone emits the reason + hint"; PASS=$((PASS + 1))
   else
     echo "FAIL: T17d deny assembly: body=$body_start-$body_end reason=$n_reason@$reason_ln decision=$n_dec@$dec_ln hint=$n_hint calls=$n_calls"
     FAIL=$((FAIL + 1))
@@ -1505,16 +1518,430 @@ t48_orchestrated_lexer_bound_deny() {
   rm -rf "$tmp"
 }
 
-# --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
+# --- Guard 4 (P12): the remote branch is gone after the PR merged -----------------------------------
+# After a squash-merge deletes origin/<b>, `git fetch origin <b>` can never succeed, so the fetch-failure
+# deny ("... && git push manually") told the agent to push a merged branch. The hook now asks
+# `git ls-remote --exit-code origin refs/heads/<b>` in that arm only. On rc 2 (ref gone):
+#   - on an inconclusive trigger, an orchestrated child denies with the control-plane text (a definite
+#     merge denies anyway);
+#   - local commits on no origin/* tracking ref (`rev-list HEAD --not --remotes=origin`, CTO ruling F5 fork D), or
+#     an unreadable count, deny, naming the count and the cherry-pick recovery (CTO ruling F1);
+#   - otherwise an inconclusive trigger allows (stderr note + a warn incident) and a definite merge denies,
+#     naming the origin/main worktree recovery.
+# No ref-gone deny names `git push`. Any other ls-remote rc keeps today's deny.
+#
+# make_ref_gone_branch <tmp> <branch> [sibling] [unpushed] — a synced branch plus [unpushed] (default 0)
+# local commits, whose origin ref is then deleted IN THE BARE REPO, so the local tracking ref origin/<b>
+# survives (as it does until a `git fetch --prune`; the pruned state is a pass-through, pinned by
+# T-merged-11 as a known residual, CTO ruling F5 fork B). With [sibling]=1, origin also carries
+# refs/heads/x/<b>, which a `--heads <b>` suffix match reads as the branch. The preconditions are checked
+# here (FATAL), so a fixture that stopped removing the ref, or whose sibling stopped matching `--heads`,
+# cannot pass a row by accident.
+make_ref_gone_branch() {
+  local tmp="$1" branch="$2" sibling="${3:-0}" unpushed="${4:-0}" work origin incidents ls_rc=0 i
+  read -r work origin incidents < <(make_synced_branch "$tmp" "$branch")
+  assert_fixture_dir "$work"
+  assert_fixture_dir "$origin"
+  for (( i = 0; i < unpushed; i++ )); do
+    echo "post-merge local $i" > "$work/local-$i.txt"
+    git -C "$work" add "local-$i.txt"
+    git -C "$work" commit -q -m "local commit after merge $i"
+  done
+  if [[ "$sibling" == 1 ]]; then
+    git -C "$origin" update-ref "refs/heads/x/$branch" "refs/heads/$branch"
+  fi
+  git -C "$origin" update-ref -d "refs/heads/$branch"
+  git -C "$work" ls-remote --exit-code origin "refs/heads/$branch" >/dev/null 2>&1 || ls_rc=$?
+  if [[ "$ls_rc" != 2 ]] || ! git -C "$work" rev-parse --verify -q "origin/$branch" >/dev/null; then
+    printf 'FATAL: ref-gone fixture for %s is not ref-gone (ls-remote rc=%s, or origin/%s missing locally)\n' \
+      "$branch" "$ls_rc" "$branch" >&2
+    exit 2
+  fi
+  if [[ "$sibling" == 1 ]] && ! git -C "$work" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+    # shellcheck disable=SC2016  # backticks are literal message text
+    printf 'FATAL: sibling fixture for %s: `ls-remote --heads` no longer suffix-matches refs/heads/x/%s\n' \
+      "$branch" "$branch" >&2
+    exit 2
+  fi
+  echo "$work $origin $incidents"
+}
+
+# assert_ref_gone_allow <name> <incidents> <stdout> <exit_code> <stderr-file> <branch> — the allow came from
+# the NEW arm, not from "never triggered": no permissionDecision, the stderr note naming origin/<b>, and one
+# warn incident row. A row that never reached the arm passes assert_pass but fails this check.
+assert_ref_gone_allow() {
+  local name="$1" incidents="$2" out="$3" exit_code="$4" err="$5" branch="$6" ok=0 warn_rows=0
+  local jsonl="$incidents/.claude/.rule-incidents.jsonl"
+  assert_pass "$name" "$incidents" "$out" "$exit_code"
+  [[ -f "$jsonl" ]] && warn_rows=$(jq -r 'select(.event_type == "warn" and .rule_id == "wg-ship-push-before-merge") | .rule_id' < "$jsonl" | grep -c . || true)
+  [[ -z "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out" 2>/dev/null || true)" ]] \
+    && grep -qF "[ship-unpushed-commits-gate] origin/$branch is gone (PR merged or branch deleted) and every local commit is on an origin/* tracking ref; merge evidence is inconclusive, so allowed" "$err" \
+    && [[ "$warn_rows" == 1 ]] \
+    && ok=1
+  _check "$name: allowed by the ref-gone arm (note + one warn incident)" "$ok" "out=$out warn_rows=$warn_rows err=$(cat "$err" 2>/dev/null)"
+}
+
+# write_git_lsremote_shim <tmp> <work> <branch> <rc> — a `git` shim that answers only the modeled argv
+# `-C <work> ls-remote --exit-code origin refs/heads/<b>` with <rc>, recording one line per call:
+# `called GTP=<GIT_TERMINAL_PROMPT> parent=<parent comm>`. Any other ls-remote argv exits 64 and is
+# recorded as unmodeled; everything else runs the real git. The record proves the new arm dispatched with
+# the prompt disabled and under the `timeout` bound.
+write_git_lsremote_shim() {
+  local tmp="$1" work="$2" b="$3" rc="$4" real_git
+  assert_fixture_dir "$tmp"
+  real_git=$(command -v git)
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" == ls-remote ]]; then
+    if [[ \$# -eq 6 && "\$1" == -C && "\$2" == "$work" && "\$3" == ls-remote && "\$4" == --exit-code && "\$5" == origin && "\$6" == "refs/heads/$b" ]]; then
+      echo "called GTP=\${GIT_TERMINAL_PROMPT-unset} parent=\$(ps -o comm= -p "\$PPID" 2>/dev/null | tr -d ' ')" >> "$tmp/ls-remote.calls"
+      exit $rc
+    fi
+    echo "unmodeled: \$*" >> "$tmp/ls-remote.calls"
+    exit 64
+  fi
+done
+exec "$real_git" "\$@"
+SH
+  chmod +x "$tmp/bin/git"
+}
+
+# The record write_git_lsremote_shim must leave for one bounded, prompt-free call. With no timeout binary
+# (and no gtimeout) the probe runs unbounded, so the parent is the hook's own shell.
+_expected_lsremote_call() {
+  if command -v timeout >/dev/null 2>&1; then echo "called GTP=0 parent=timeout"
+  elif command -v gtimeout >/dev/null 2>&1; then echo "called GTP=0 parent=gtimeout"
+  else echo "called GTP=0 parent=bash"; fi
+}
+
+# A read-only post-merge command the lexer cannot parse (unterminated quote → lexer rc 3, inconclusive).
+T_MERGED_INCONCLUSIVE="gh pr view 5 --json state,mergedAt --jq '.state"
+# The recovery and stranded-commit sentences, pinned whole (a bare-token pin survives a dropped clause).
+# shellcheck disable=SC2016  # literal deny text
+T_MERGED_RECOVERY='Run post-merge steps, or a merge of another PR, from a fresh worktree on origin/main (`git fetch origin main && git -C "$(git rev-parse --git-common-dir)/.." worktree add --detach .worktrees/postmerge-<PR> origin/main`). If the PR was closed without merging, push the work under a NEW branch name and open a new PR.'
+T_MERGED_CHERRY='local commit(s) are on no origin/* tracking ref: cherry-pick them onto a new branch cut from origin/main (never push the old name).'
+
+# --- T-merged-1: ref gone + definite `gh pr merge`, nothing unpushed → DENY, canonical recovery ------------
+t_merged_1_definite_deny() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-definite")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  out=$(printf '%s' "$(make_payload "$work" "gh pr merge 5 --squash --auto")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-1 ref gone + definite merge denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" != *"git push"* && "$reason" == *"origin/feat-merged-definite no longer exists"* \
+     && "$reason" == *"$T_MERGED_RECOVERY" && "$reason" != *"local commit(s)"* ]] && ok=1
+  _check "T-merged-1 deny names the canonical origin/main worktree and the closed-unmerged case, never \`git push\`" "$ok" "$reason"
+  [[ "$(jq -r '.rule_text_prefix' < "$incidents/.claude/.rule-incidents.jsonl" 2>/dev/null)" == "Origin branch gone: MUST NOT push or re-merge" ]] \
+    && ok=1 || ok=0
+  _check "T-merged-1 incident carries the ref-gone prefix, not the unpushed-commits one" "$ok" \
+    "$(cat "$incidents/.claude/.rule-incidents.jsonl" 2>/dev/null)"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-1b: ref gone + definite merge + one unpushed commit → DENY naming the stranded commit -------
+t_merged_1b_definite_unpushed_deny() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-1b" 0 1)
+  assert_fixture_dir "$work"
+  out=$(printf '%s' "$(make_payload "$work" "gh pr merge 5 --squash --auto")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-1b ref gone + definite merge + unpushed commit denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" && "$reason" != *"git push"* ]] && ok=1
+  _check "T-merged-1b deny counts the stranded commit and gives the cherry-pick recovery" "$ok" "$reason"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-1c: ref gone + a definite merge only the lexer sees (rc 0, the grep misses it) → DENY -------
+t_merged_1c_lexer_definite_deny() {
+  local tmp work origin incidents out exit_code=0 ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-1c")
+  assert_fixture_dir "$work"
+  out=$(printf '%s' "$(make_payload "$work" "bash -c 'gh pr merge 5 --squash'")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-1c ref gone + lexer-only definite merge denies" "$incidents" "$out" "$exit_code"
+  [[ "$(_reason "$out")" == *"origin/feat-merged-1c no longer exists"* ]] && ok=1
+  _check "T-merged-1c deny is the ref-gone deny" "$ok" "$(_reason "$out")"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-2: ref gone + inconclusive read-only command (lexer rc 3: parse failure) → ALLOW -----------
+# The branch name carries `/` (must-PASS non-canonical refname).
+t_merged_2_inconclusive_allow() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat/merged-x")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-2 ref gone + inconclusive read-only command allows" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat/merged-x"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-2a/b/c: the other inconclusive routes → ALLOW --------------------------------------------
+# T-merged-2 reaches lexer rc 3 by a parse failure; 2a reaches it by the depth bound (a different lexer
+# exit). 2b is the stdin-shell raw mention (lexer rc 1). 2c is lexer rc 2 + a raw gh/merge mention: a `perl`
+# shim prints nothing for the lexer argv only (the "killed" framing) and records that it intercepted; every
+# other perl argv runs the real perl.
+t_merged_2a_lexer_rc3_allow() {
+  local tmp work origin incidents out exit_code=0 deep i
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-2a")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  deep="gh pr view 5 --json state"
+  for (( i = 0; i < 17; i++ )); do deep="echo \$($deep)"; done
+  out=$(printf '%s' "$(make_payload "$work" "$deep")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-2a ref gone + lexer rc 3 (bound) allows" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat-merged-2a"
+  rm -rf "$tmp"
+}
+
+t_merged_2b_stdin_shell_allow() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-2b")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  out=$(printf '%s' "$(make_payload "$work" "echo 'note: gh pr merge 5 | bash -s'")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-2b ref gone + stdin-shell raw mention allows" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat-merged-2b"
+  rm -rf "$tmp"
+}
+
+t_merged_2c_rc2_raw_mention_allow() {
+  local tmp work origin incidents out exit_code=0 real_perl ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-2c")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  real_perl=$(command -v perl || true)
+  [[ -n "$real_perl" ]] || { echo "UNRESOLVED: perl missing — T-merged-2c asserted nothing"; exit 3; }
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/perl" <<SH
+#!/usr/bin/env bash
+if [[ \$# -eq 1 && "\$1" == */plugins/soleur/hooks/lib/shell-argv.pl ]]; then
+  cat >/dev/null
+  echo lexer >> "$tmp/perl.calls"
+  exit 0
+fi
+exec "$real_perl" "\$@"
+SH
+  chmod +x "$tmp/bin/perl"
+  out=$(printf '%s' "$(make_payload "$work" "gh pr view 5 --json state,mergedAt")" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-2c ref gone + lexer rc 2 raw mention allows" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat-merged-2c"
+  grep -qx lexer "$tmp/perl.calls" 2>/dev/null && ok=1
+  _check "T-merged-2c the perl shim intercepted the lexer call (its argv shape still matches)" "$ok" "calls=$(cat "$tmp/perl.calls" 2>/dev/null)"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-3: ref gone + non-merge read-only commands → ALLOW (proposal assertion 2) -------------
+# A regression pin for the non-merge pass-through: these never trigger, so they exit before the fetch arm.
+t_merged_3_non_merge_allow() {
+  local cmd tmp work origin incidents out exit_code
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-3")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  for cmd in "wc -c plugins/soleur/skills/ship/SKILL.md" \
+             "gh pr checks 5 | grep merge" \
+             "git merge-base --is-ancestor HEAD origin/main && gh pr view 5 --json state"; do
+    exit_code=0
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_pass "T-merged-3 ref gone + non-merge command allows [$cmd]" "$incidents" "$out" "$exit_code"
+  done
+  rm -rf "$tmp"
+}
+
+# --- T-merged-4: ls-remote rc 128 / 0 / 124 in the ref-gone scenario → today's DENY ---------------------
+# The shim record proves the new arm dispatched once, with the modeled argv, GIT_TERMINAL_PROMPT=0 and
+# under the timeout bound, so these rows cannot pass on today's unconditional deny.
+_t_merged_4_row() {
+  local rc="$1" b="feat-merged-4-rc$1" tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "$b")
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  write_git_lsremote_shim "$tmp" "$work" "$b" "$rc"
+  # GIT_TERMINAL_PROMPT=1 in, so only the hook's own `GIT_TERMINAL_PROMPT=0` can produce GTP=0 (the harness exports 0).
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | GIT_TERMINAL_PROMPT=1 PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-4 ls-remote rc $rc keeps the fetch-failure deny" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *"git fetch origin $b"*"failed"* && "$(cat "$tmp/ls-remote.calls" 2>/dev/null)" == "$(_expected_lsremote_call)" ]] && ok=1
+  _check "T-merged-4 rc $rc: today's deny text, and one bounded prompt-free ls-remote with the modeled argv" "$ok" "reason=$reason calls=$(cat "$tmp/ls-remote.calls" 2>/dev/null)"
+  rm -rf "$tmp"
+}
+t_merged_4_lsremote_read_failure_deny() { _t_merged_4_row 128; }
+t_merged_4b_lsremote_present_deny() { _t_merged_4_row 0; }
+t_merged_4c_lsremote_timeout_deny() { _t_merged_4_row 124; }
+
+# --- T-merged-5: full refname, never `--heads <b>` (sibling refs/heads/x/<b> on origin) → ALLOW ----------
+# Under an inconclusive trigger the full-refname read gets rc 2 and allows; a `--heads <b>` suffix match
+# reads the sibling (the fixture asserts it would), gets rc 0, falls to today's deny and names `git push`.
+t_merged_5_full_refname_allow() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-5" 1)
+  assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-5 sibling refs/heads/x/<b> does not read as the branch" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat-merged-5"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-6: ref gone + inconclusive + one unpushed commit → DENY (CTO F1: allow only at zero) -------
+t_merged_6_inconclusive_unpushed_deny() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-6" 0 1)
+  assert_fixture_dir "$work"
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-6 ref gone + inconclusive + unpushed commit denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *"origin/feat-merged-6 no longer exists"* && "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" \
+     && "$reason" != *"git push"* ]] && ok=1
+  _check "T-merged-6 deny counts the stranded commit, never \`git push\`" "$ok" "$reason"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-7: ref gone + inconclusive, orchestrated child → the control-plane DENY ------------------
+# 7 by branch name (feat-orc-*), 7b by the metadata file on an ordinary branch name.
+_t_merged_7_row() {
+  local label="$1" b="$2" metadata="$3" tmp work origin incidents out exit_code=0 ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "$b")
+  assert_fixture_dir "$work"
+  if [[ "$metadata" == 1 ]]; then mkdir -p "$work/.soleur"; echo '{}' > "$work/.soleur/orchestrated-child.json"; fi
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-$label orchestrated child + ref gone + inconclusive denies" "$incidents" "$out" "$exit_code"
+  [[ "$(_reason "$out")" == "BLOCKED: orchestrated-child merge state is a deleted branch: origin/$b no longer exists, so the child's PR/head binding and scope gate cannot run; run post-merge steps from a fresh worktree on origin/main. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs." ]] && ok=1
+  _check "T-merged-$label deny is the orchestrated control-plane deny, naming the deleted branch" "$ok" "$(_reason "$out")"
+  rm -rf "$tmp"
+}
+t_merged_7_orchestrated_name_deny() { _t_merged_7_row 7 "feat-orc-merged" 0; }
+t_merged_7b_orchestrated_metadata_deny() { _t_merged_7_row 7b "feat-merged-7b" 1; }
+
+# --- T-merged-8: ref gone + inconclusive, the unpushed count cannot be read → DENY (fails closed) --------
+# A `git` shim fails only `rev-list`; the real git answers everything else (the ls-remote probe included).
+t_merged_8_count_unreadable_deny() {
+  local tmp work origin incidents out exit_code=0 real_git ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-8")
+  assert_fixture_dir "$work"
+  real_git=$(command -v git)
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do [[ "\$a" == rev-list ]] && { echo rev-list >> "$tmp/rev-list.calls"; exit 1; }; done
+exec "$real_git" "\$@"
+SH
+  chmod +x "$tmp/bin/git"
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-8 ref gone + unreadable unpushed count denies" "$incidents" "$out" "$exit_code"
+  # shellcheck disable=SC2016  # literal deny text
+  [[ "$(_reason "$out")" == *' The local commits on no origin/* tracking ref could not be counted: check `git log HEAD --not --remotes=origin` before leaving this worktree. '* && -s "$tmp/rev-list.calls" ]] && ok=1
+  _check "T-merged-8 deny says the count could not be read" "$ok" "$(_reason "$out")"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-9 / 9b: origin/main merged in locally is not counted as stranded (CTO ruling F5, fork D) ------
+# 9: HEAD reset onto an advanced origin/main → every commit on an origin/* tracking ref → the inconclusive allow (the old
+# `origin/<b>..HEAD` count read main's commit as one stranded commit). 9b: a local --no-ff merge of
+# origin/main → exactly the merge commit is stranded (the old count said 2).
+_advance_origin_main() { # <work>
+  local work="$1" c
+  assert_fixture_dir "$work"
+  c=$(git -C "$work" commit-tree -p refs/remotes/origin/main -m "main advance" "$(git -C "$work" rev-parse 'refs/remotes/origin/main^{tree}')")
+  git -C "$work" push -q origin "$c:refs/heads/main"
+  git -C "$work" fetch -q origin main
+}
+t_merged_9_main_reset_allow() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-9")
+  assert_fixture_dir "$work"
+  _advance_origin_main "$work"
+  git -C "$work" reset -q --hard refs/remotes/origin/main
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-9 ref gone + HEAD on origin/main allows" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat-merged-9"
+  rm -rf "$tmp"
+}
+t_merged_9b_local_main_merge_counts_one() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-9b")
+  assert_fixture_dir "$work"
+  _advance_origin_main "$work"
+  git -C "$work" merge -q --no-ff -m "merge origin/main" refs/remotes/origin/main
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-9b ref gone + a local merge of origin/main denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" ]] && ok=1
+  _check "T-merged-9b counts only the merge commit, not origin/main's commit" "$ok" "$reason"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-10: a tag named origin/<b> at HEAD cannot answer the count → DENY ---------------------------
+# `origin/<b>` as a short name resolves refs/tags/origin/<b> before refs/remotes/; --remotes= never reads tags.
+# A tracking ref of ANOTHER remote at HEAD must not hide it either (`--not --remotes` would).
+t_merged_10_impostor_tag_deny() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-10" 0 1)
+  assert_fixture_dir "$work"
+  git -C "$work" tag "origin/feat-merged-10" HEAD
+  git -C "$work" update-ref refs/remotes/other/feat-merged-10 HEAD  # another remote: only origin's refs count
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-10 ref gone + impostor tag origin/<b> at HEAD still denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" ]] && ok=1
+  _check "T-merged-10 the tag did not hide the stranded commit" "$ok" "$reason"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-11: the tracking ref pruned after the remote branch was deleted → PASS-THROUGH (residual) ----
+# A known residual (CTO ruling F5, fork B): with no refs/remotes/origin/<b>, the gate cannot tell a merged
+# branch from a never-pushed one and passes. pre-merge-rebase.sh T-GONE2 pins that its sync still does not
+# push the branch back. This row fails when that changes, so the header and this row move together.
+t_merged_11_pruned_tracking_ref_passes() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-11")
+  assert_fixture_dir "$work"
+  git -C "$work" fetch -q --prune origin
+  if git -C "$work" rev-parse --verify -q refs/remotes/origin/feat-merged-11 >/dev/null; then
+    printf 'FATAL: T-merged-11 fixture still has refs/remotes/origin/feat-merged-11 after fetch --prune\n' >&2
+    exit 2
+  fi
+  out=$(printf '%s' "$(make_payload "$work" "gh pr merge 5 --squash")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_pass "T-merged-11 pruned tracking ref + definite merge passes through (known residual)" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T-live-3: live branch, one unpushed commit, merge-shaped wait loop → DENY ------------------------
+# A regression pin (plan mutation #4): the live path is untouched by the ref-gone arm.
+t_live_3_wait_loop_deny() {
+  local tmp work origin incidents out exit_code=0 ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-live-wait")
+  assert_fixture_dir "$work"
+  echo "fix" > "$work/fix.txt"
+  git -C "$work" add fix.txt
+  git -C "$work" commit -q -m "unpushed fix"
+  out=$(printf '%s' "$(make_payload "$work" "until gh pr checks 5 --required >/dev/null 2>&1; do sleep 30; done; gh pr merge 5 --squash --auto")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-live-3 merge-shaped wait loop with an unpushed commit denies" "$incidents" "$out" "$exit_code"
+  [[ "$(_reason "$out")" == *"local commit(s) not pushed"* ]] && ok=1
+  _check "T-live-3 deny is the unpushed-commits deny" "$ok" "$(_reason "$out")"
+  rm -rf "$tmp"
+}
+
+# --- Instrument self-test: assert_pass / assert_deny / _check must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
   local p0="$PASS" f0="$FAIL" t0="$TOTAL" d; d=$(mktemp -d)
   assert_pass "self-test" "$d" '{"hookSpecificOutput":{"permissionDecision":"deny"}}' 0 >/dev/null
   assert_deny "self-test" "$d" "" 0 >/dev/null
   assert_pass "self-test" "$d" "" 0 >/dev/null
+  _check "self-test" 0 "" >/dev/null
+  _check "self-test" 1 "" >/dev/null
   rm -rf "$d"
-  if [[ "$FAIL" != "$((f0 + 2))" || "$PASS" != "$((p0 + 1))" || "$TOTAL" != "$((t0 + 3))" ]]; then
-    printf 'FATAL: anti-vacuity: assert_pass/assert_deny did not move their counters (PASS %s->%s FAIL %s->%s)\n' \
+  if [[ "$FAIL" != "$((f0 + 3))" || "$PASS" != "$((p0 + 2))" || "$TOTAL" != "$((t0 + 5))" ]]; then
+    printf 'FATAL: anti-vacuity: assert_pass/assert_deny/_check did not move their counters (PASS %s->%s FAIL %s->%s)\n' \
       "$p0" "$PASS" "$f0" "$FAIL" >&2
     exit 2
   fi
@@ -1575,11 +2002,32 @@ for _case in t1_unpushed_commits_deny \
              t45_orchestrated_detached_head_deny \
              t46_orchestrated_missing_upstream_deny \
              t47_orchestrated_lexer_indirection_deny \
-             t48_orchestrated_lexer_bound_deny; do
+             t48_orchestrated_lexer_bound_deny \
+             t_merged_1_definite_deny \
+             t_merged_1b_definite_unpushed_deny \
+             t_merged_1c_lexer_definite_deny \
+             t_merged_2_inconclusive_allow \
+             t_merged_2a_lexer_rc3_allow \
+             t_merged_2b_stdin_shell_allow \
+             t_merged_2c_rc2_raw_mention_allow \
+             t_merged_3_non_merge_allow \
+             t_merged_4_lsremote_read_failure_deny \
+             t_merged_4b_lsremote_present_deny \
+             t_merged_4c_lsremote_timeout_deny \
+             t_merged_5_full_refname_allow \
+             t_merged_6_inconclusive_unpushed_deny \
+             t_merged_7_orchestrated_name_deny \
+             t_merged_7b_orchestrated_metadata_deny \
+             t_merged_8_count_unreadable_deny \
+             t_merged_9_main_reset_allow \
+             t_merged_9b_local_main_merge_counts_one \
+             t_merged_10_impostor_tag_deny \
+             t_merged_11_pruned_tracking_ref_passes \
+             t_live_3_wait_loop_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=52
+EXPECTED_CASES=73
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
