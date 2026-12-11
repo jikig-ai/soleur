@@ -259,7 +259,7 @@ Every fork was ruled by the CTO agent on 2026-12-11; rows are persisted in
   (`SOLEUR_TEST_FORCE_ALL=1`, the lane's own probe), matches the fixed string
   `.github/workflows/<basename>`, adds the census registry rows, runs `scripts`-group selections
   only (others SKIP `needs-deps` / `rows-split`), caps at 12 with a printed `truncated` line,
-  excludes branch-touched suites (the branch tier owns them), fails closed (exit 2). Lane row
+  excludes branch-touched suites (the branch tier owns them), fails closed (exit 2). Lane row [Amended at review, F4'' (decision-challenges.md): the branch-tier skip was removed; a branch-touched consumer is selected and run, S18 pins it.]
   classified `probe:`. Trigger on the branch diff only. The ready bullet describes the member; it
   does not run the selector a second time. A comment on #13718 records that merge-pr/drain-prs do
   not get it yet.
@@ -433,7 +433,7 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
       command only, never exported to the `--run` suites. A candidate is selected when its suite file contains the fixed string
       `.github/workflows/<basename>` for a changed workflow (`grep -F`, reading a file, never
       `producer | grep -q`), or when it is a census row.
-   4. Exclude suites the branch diff touches (`reason=branch-tier`, read from the same changed list). Non-`scripts` groups print
+   4. Exclude suites the branch diff touches (`reason=branch-tier`, read from the same changed list). Non-`scripts` groups print [Amended at review, F4'' (decision-challenges.md): the branch-tier skip was removed; a branch-touched consumer is selected and run, S18 pins it.]
       `WORKFLOW_CONSUMERS suite=<p> verdict=SKIP reason=needs-deps`; `--rows`-split batteries
       `reason=rows-split`.
    5. Output, token-sweep shape: `WORKFLOW_CONSUMERS suite=<path> workflow=<basename>|census run=<argv>`
@@ -846,7 +846,7 @@ every suite `--enumerate-commands` reports in **any** group that matches the sel
 `--print-idiom` regex is a `census` or `exclude` row, else red `census-unclassified <suite>`
 (mutations: a fixture suite globbing the directory → red; delete one seeded row → red; an `exclude`
 row with an empty reason → red); S16 an enumerate stub exiting 127 → exit 2 with a named reason; S17 `--changed-from` unreadable →
-`changed-list-unreadable`, exit 2; S18 a suite the branch diff touches → `reason=branch-tier`, not
+`changed-list-unreadable`, exit 2; S18 a suite the branch diff touches → `reason=branch-tier`, not [Amended at review, F4'' (decision-challenges.md): the branch-tier skip was removed; a branch-touched consumer is selected and run, S18 pins it.]
 run; S19 a `--rows`-split candidate → `reason=rows-split`; S20 a registry with no header →
 `registry-missing`; S21 `__BRANCH_ALL__` expansion with a space in `TESTROOT` (proves the `printf %q`
 quoting, lane suite).

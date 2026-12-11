@@ -161,6 +161,10 @@ if want S10; then mk_repo s10; assert_fixture_dir "$R"; printf 'census\ttests/un
   echo x >> "$R/.github/workflows/ci.yml"; commit_all s10
   sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS suite=tests/untracked.test.sh status=missing' && ! grep -q 'selected=' <<<"$OUT"
   row "S10 a registry row naming an untracked path -> status=missing, exit 2" $?; fi
+if want S10d; then mk_repo s10d; assert_fixture_dir "$R"; printf 'census\ttests\tlive-tree: a directory, not a suite\n' >> "$R/scripts/workflow-consumer-census.tsv"
+  echo x >> "$R/.github/workflows/ci.yml"; commit_all s10d
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS suite=tests status=missing' && ! grep -q 'selected=' <<<"$OUT"
+  row "S10d a registry row naming a tracked directory (many paths, none the row) -> status=missing (TD-FR3)" $?; fi
 if want S10b; then mk_repo s10b; assert_fixture_dir "$R"; printf 'census\ttests/census.test.s?\tlive-tree: a glob, not a suite\n' >> "$R/scripts/workflow-consumer-census.tsv"
   echo x >> "$R/.github/workflows/ci.yml"; commit_all s10b
   sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS suite=tests/census.test.s? status=missing' && ! grep -q 'selected=' <<<"$OUT"
@@ -188,16 +192,16 @@ if want S14; then mk_repo s14; assert_fixture_dir "$R"; echo x >> "$R/.github/wo
   row "S14 --run with one red suite -> exit 1 naming it, the others still ran" $?; fi
 if want S15a; then mk_repo s15a; assert_fixture_dir "$R"; suite_stub "$R" tests/glob2.test.sh 'for f in .github/workflows/*.yml; do :; done'
   printf 'SUITE_COMMAND\ttests/glob2\tbash\ttests/glob2.test.sh\n' >> "$R/enum.scripts"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15a
-  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified tests/glob2.test.sh' && ! grep -q 'selected=' <<<"$OUT"
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified suite=tests/glob2.test.sh' && ! grep -q 'selected=' <<<"$OUT"
   row "S15a a registered suite globbing the directory in neither row kind -> census-unclassified, exit 2" $?; fi
 if want S15b; then mk_repo s15b; assert_fixture_dir "$R"; printf 'kind\tsuite\twhy\n' > "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15b
-  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified tests/census.test.sh'
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified suite=tests/census.test.sh'
   row "S15b the seeded census row deleted -> its suite is census-unclassified" $?; fi
 if want S15c; then mk_repo s15c; assert_fixture_dir "$R"; printf 'exclude\ttests/names-mhm.test.sh\t\n' >> "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15c
-  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason tests/names-mhm.test.sh'
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason suite=tests/names-mhm.test.sh'
   row "S15c an exclude row with an empty reason -> census-bad-reason, exit 2" $?; fi
 if want S15d; then mk_repo s15d; assert_fixture_dir "$R"; printf 'exclude\ttests/names-mhm.test.sh\tseems fine: it is ok\n' >> "$R/scripts/workflow-consumer-census.tsv"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s15d
-  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason tests/names-mhm.test.sh'
+  sel --base main; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason suite=tests/names-mhm.test.sh'
   row "S15d an exclude row whose category is outside the closed set -> census-bad-reason" $?; fi
 if want S15e; then mk_repo s15e; assert_fixture_dir "$R"; printf 'exclude\ttests/names-mhm.test.sh\tnamed-file: reads main-health-monitor.yml by name\n' >> "$R/scripts/workflow-consumer-census.tsv"
   suite_stub "$R" tests/glob2.test.sh '# for f in .github/workflows/*.yml (a comment, not a read)'
@@ -217,7 +221,7 @@ s15_spell() {  # <row-id> <repo> <the suite's one body line> <red|clean> <label>
   echo x >> "$R/.github/workflows/ci.yml"; commit_all "$2"
   sel --base main
   if [[ "$4" == red ]]; then
-    [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified tests/spell.test.sh' && ! grep -q 'selected=' <<<"$OUT"
+    [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-unclassified suite=tests/spell.test.sh' && ! grep -q 'selected=' <<<"$OUT"
   else
     [[ "$RC" == 0 ]] && ! grep -q 'census-unclassified' <<<"$OUT" \
       && has 'WORKFLOW_CONSUMERS suite=tests/spell.test.sh workflow=ci.yml run=bash tests/spell.test.sh'
@@ -443,11 +447,11 @@ PY
   smrow M12 S17 "read an unreadable --changed-from as an empty list" 'blocked changed-list-unreadable' ": $_GT \"\$CHANGED\""
   smrow M13 S12 "dispatch census rows after the name-matched suites" 'ORDERED=(${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"} ${NAMED_SEL[@]+"${NAMED_SEL[@]}"})' 'ORDERED=(${NAMED_SEL[@]+"${NAMED_SEL[@]}"} ${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"})'
   smrow M13b S12 "let the cap count census rows" '(( taken < cap )) || break 2' '(( taken < cap - ${#CENSUS_SEL[@]} )) || break 2'
-  smrow M14 S15a "drop the completeness check" 'say "census-unclassified $f"; unclassified=1' ':'
-  smrow M15 S15c "accept any exclude reason" 'say "census-bad-reason $p"; bad=1' ':'
+  smrow M14 S15a "drop the completeness check" 'say "census-unclassified suite=$f"; unclassified=1' ':'
+  smrow M15 S15c "accept any exclude reason" 'say "census-bad-reason suite=$p"; bad=1' ':'
   smrow M16 S7 "treat zero SUITE_COMMAND records as an empty group" 'blocked "enumerate-failed group=$grp records=0"' ':'
-  smrow M17 S13 "run non-scripts candidates" '[[ "${CAND_GROUP[$f]}" != scripts ]]' 'false'
-  smrow M18 S18 "restore the branch-tier SKIP of suites the branch touched" 'then echo unregistered' 'then echo unregistered; elif grep -qxF -- "$f" "$CHANGED"; then echo branch-tier'
+  smrow M17 S13 "run non-scripts candidates" '[[ "${CAND_GROUP[$f]:-}" != scripts ]]' 'false'
+  smrow M18 S18 "restore the branch-tier SKIP of suites the branch touched" '  if [[ "${CAND_GROUP[$f]:-}" != scripts ]]; then echo needs-deps' '  if grep -qxF -- "$f" "$CHANGED"; then echo branch-tier; elif [[ "${CAND_GROUP[$f]:-}" != scripts ]]; then echo needs-deps'
   smrow M19 S15f "drop the census budget check" '(( total > CENSUS_BUDGET_MS ))' 'false'
   smrow M20 S23 "fill the cap in enumerate order" 'taken=0   #' 'taken=0; for f in "${FILES[@]}"; do [[ -n "${FIRST_WF[$f]:-}" ]] && (( taken < cap )) && { TAKEN[$f]=1; WHY[$f]="${FIRST_WF[$f]}"; taken=$((taken + 1)); }; done   #'
   _OLD_IDIOM='WORKFLOWS_DIR|\.github/workflows/\*|\.github/workflows"'
@@ -459,7 +463,7 @@ PY
   if grep' ':
   if grep'
   smrow M25 S27 "pass an option-shaped --base to git diff" '[[ "$base" != -* ]] || blocked' 'true || blocked'
-  smrow M26 S10b "check registry rows with the old pathspec form" 'if [[ "$(git --literal-pathspecs ls-files --error-unmatch -- "$p" 2>/dev/null)" != "$p" ]]; then' 'if ! git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then'
+  smrow M26 S10b "check registry rows with the old pathspec form" 'if [[ "$(git --literal-pathspecs ls-files -- "$p" 2>/dev/null)" != "$p" ]]; then' 'if ! git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then'
   smrow M27 S10c "let an unregistered census row pass" 'say "census-unregistered suite=$p"; unregistered=1' ':'
   smrow M28 S9 "let the diff detect renames" 'diff -z --no-renames --ignore-submodules=none' 'diff -z -M --ignore-submodules=none'
   smrow M29 S11 "match the bare basename, not the .github/workflows/ path" 'grep -qE -- "\.github/workflows/${esc}(' 'grep -qE -- "${esc}('
@@ -471,7 +475,7 @@ PY
 fi
 
 TOTAL=$((PASSES + FAILS))
-FLOOR=84  # 54 rows (S1-S14, S10b-c, S15a-l, S16-S20, S22-S31 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 30 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
+FLOOR=85  # 55 rows (S1-S14, S10b-d, S15a-l, S16-S20, S22-S31 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 30 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
 if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
 fi
