@@ -10,19 +10,22 @@
 # SELECTION. For every changed path under .github/workflows/ (added, edited, deleted, renamed away):
 #   (a) every registered suite whose file names `.github/workflows/<basename>` (fixed string, path boundary after it);
 #   (b) every `census` row of scripts/workflow-consumer-census.tsv (suites that read the whole directory).
-# Census rows run FIRST and are never cut by --cap; --cap (default 12) bounds the name-matched suites only (F4e).
+# Census rows run FIRST and are never cut by --cap; --cap (default 12) bounds the name-matched suites only, filled
+# round-robin across the changed workflows, rarest-referenced first (F4e'): a suite counts toward every workflow it
+# names and is labelled with the one it was taken through; each suite the cap cuts prints a `dropped` line.
 # A selected suite is SKIPped (printed, not run) when it is registered outside the `scripts` group (needs-deps), when
 # its registration is a --rows split (rows-split), or when the branch diff itself touches it (branch-tier: the lane's
 # branch tier already runs it).
 #
-# COMPLETENESS (S15, F4f). Every registered argv file whose non-comment lines match the directory-read idiom
-# (--print-idiom) must be a `census` or `exclude` row, else `census-unclassified`. Reasons are `<category>: <evidence>`;
+# COMPLETENESS (S15, F4f'). Every registered argv file whose non-comment lines match the directory-read idiom
+# (--print-idiom: WORKFLOWS_DIR, or any `.github/workflows` reference not followed by a filename) must be a `census` or `exclude` row, else `census-unclassified`. Reasons are `<category>: <evidence>`;
 # census rows use `live-tree`, exclude rows one of lane-member | fixture-only | named-file | string-literal | cost.
 # --census-check also sums scripts/suite-durations*.tsv over the census rows (an unmeasured suite costs 60000 ms) and
 # fails above 450000 ms, half the lane's conditional bound.
 #
 # USAGE
 #   workflow-consumer-suites.sh --base <ref> [--run] [--cap N]          changed set = the <ref>...HEAD diff
+#                                                                       (standalone and test driver; the lane uses --changed-from (F4a'))
 #   workflow-consumer-suites.sh --changed-from <file> [--run] [--cap N] changed set = the file's lines (the lane)
 #   workflow-consumer-suites.sh --census-check                          registry + completeness + cost only
 #   workflow-consumer-suites.sh --print-idiom                           the directory-read idiom ERE
@@ -38,7 +41,7 @@ set -uo pipefail
 TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || { echo "WORKFLOW_CONSUMERS blocked reason=no-top"; exit 2; }
 cd "$TOP" || exit 2
 REGISTRY="scripts/workflow-consumer-census.tsv"
-IDIOM='WORKFLOWS_DIR|\.github/workflows/\*|\.github/workflows"'
+IDIOM='WORKFLOWS_DIR|\.github/workflows($|[^/A-Za-z0-9_.-]|/($|[^A-Za-z0-9_]))'
 PROBE_TIMEOUT="${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-90}"
 CENSUS_BUDGET_MS=450000
 UNMEASURED_MS=60000
@@ -207,35 +210,61 @@ skip_reason() {  # prints the SKIP reason of suite $1, nothing when it runs
   fi
 }
 for p in ${CENSUS[@]+"${CENSUS[@]}"}; do PICKED[$p]=1; WHY[$p]=census; done
-for wf in "${WORKFLOWS[@]}"; do
-  esc="$(printf '%s' "$wf" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"
-  NAMED=()
-  for f in "${FILES[@]}"; do
-    [[ -n "${PICKED[$f]:-}" ]] && continue
-    if grep -qE -- "\.github/workflows/${esc}([^A-Za-z0-9_.-]|\$)" "$f" 2>/dev/null; then
-      NAMED+=("$f")
-    fi
-  done
-  for f in ${NAMED[@]+"${NAMED[@]}"}; do PICKED[$f]=1; WHY[$f]="$wf"; done
-done
 SKIPPED=()
 for p in ${CENSUS[@]+"${CENSUS[@]}"}; do
   r="$(skip_reason "$p")"; if [[ -n "$r" ]]; then SKIPPED+=("$p:$r"); else CENSUS_SEL+=("$p"); fi
 done
-for f in "${FILES[@]}"; do
-  [[ -n "${PICKED[$f]:-}" && "${WHY[$f]}" != census ]] || continue
-  r="$(skip_reason "$f")"; if [[ -n "$r" ]]; then SKIPPED+=("$f:$r"); else NAMED_SEL+=("$f"); fi
+# One eligible list per changed workflow, in enumerate order, held as a contiguous run of ELIG_F starting at
+# START[wf] (WF_N[wf] long). A suite naming two changed workflows is on both lists; a SKIPped suite is on none.
+declare -A SKIP_OF=() START=() WF_N=() FIRST_WF=() TAKEN=() POS=()
+ELIG_F=()
+for wf in "${WORKFLOWS[@]}"; do
+  esc="$(printf '%s' "$wf" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"
+  START[$wf]=${#ELIG_F[@]}; n=0
+  for f in "${FILES[@]}"; do
+    [[ -n "${PICKED[$f]:-}" ]] && continue
+    grep -qE -- "\.github/workflows/${esc}([^A-Za-z0-9_.-]|\$)" "$f" 2>/dev/null || continue
+    [[ -n "${SKIP_OF[$f]+x}" ]] || SKIP_OF[$f]="$(skip_reason "$f")"
+    [[ -z "${SKIP_OF[$f]}" ]] || continue
+    ELIG_F+=("$f"); n=$((n + 1))
+  done
+  WF_N[$wf]=$n
 done
-name_cap=$cap
-remaining=0
-if (( ${#NAMED_SEL[@]} > name_cap )); then
-  remaining=$(( ${#NAMED_SEL[@]} - name_cap )); NAMED_SEL=("${NAMED_SEL[@]:0:name_cap}")
-fi
+for f in "${FILES[@]}"; do [[ -n "${SKIP_OF[$f]:-}" ]] && SKIPPED+=("$f:${SKIP_OF[$f]}"); done
+# Rarest-referenced workflow first (ties by name, C collation), then fill the cap round-robin: each pass takes the
+# next not-yet-taken suite from each list, so one widely-read workflow cannot crowd out the others (F4e').
+mapfile -t ORDER_WF < <(for wf in "${WORKFLOWS[@]}"; do printf '%s\t%s\n' "${WF_N[$wf]}" "$wf"; done \
+  | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 | cut -f2-)
+for wf in "${ORDER_WF[@]}"; do
+  POS[$wf]=${START[$wf]}
+  for (( i = ${START[$wf]}; i < ${START[$wf]} + ${WF_N[$wf]}; i++ )); do
+    [[ -n "${FIRST_WF[${ELIG_F[i]}]:-}" ]] || FIRST_WF[${ELIG_F[i]}]="$wf"
+  done
+done
+taken=0   # name-matched suites taken so far
+while :; do
+  progress=0
+  for wf in "${ORDER_WF[@]}"; do
+    k=${POS[$wf]} end=$(( ${START[$wf]} + ${WF_N[$wf]} ))
+    while (( k < end )) && [[ -n "${TAKEN[${ELIG_F[k]}]:-}" ]]; do k=$((k + 1)); done
+    POS[$wf]=$k
+    (( k < end )) || continue
+    (( taken < cap )) || break 2
+    TAKEN[${ELIG_F[k]}]=1; WHY[${ELIG_F[k]}]="$wf"; taken=$((taken + 1)); POS[$wf]=$((k + 1)); progress=1
+  done
+  (( progress )) || break
+done
+remaining=0 DROPPED=()
+for f in "${FILES[@]}"; do
+  [[ -n "${FIRST_WF[$f]:-}" ]] || continue
+  if [[ -n "${TAKEN[$f]:-}" ]]; then NAMED_SEL+=("$f"); else DROPPED+=("$f"); remaining=$((remaining + 1)); fi
+done
 ORDERED=(${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"} ${NAMED_SEL[@]+"${NAMED_SEL[@]}"})
 for s in ${SKIPPED[@]+"${SKIPPED[@]}"}; do say "suite=${s%:*} verdict=SKIP reason=${s##*:}"; done
 for f in ${ORDERED[@]+"${ORDERED[@]}"}; do
   argv="${RUN[$f]}"; say "suite=$f workflow=${WHY[$f]} run=${argv//$'\t'/ }"
 done
+for f in ${DROPPED[@]+"${DROPPED[@]}"}; do say "dropped suite=$f workflow=${FIRST_WF[$f]}"; done
 (( remaining == 0 )) || say "truncated cap=$cap remaining=$remaining"
 say "selected=${#ORDERED[@]}"
 (( run )) || exit 0
