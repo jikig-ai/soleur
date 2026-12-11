@@ -343,7 +343,7 @@ check "RH1 no SOLEUR_JUMP_DIAL line is printed by the rehearsal (Ruling C)" test
 check "RH1 every dial reads the rehearsal config, never the bridge's" test "$(grep -vE '^-G ' "$LOG" | grep -cvF -- "-F $RBASE.rehearsal " || true)" = 0
 # shellcheck disable=SC2016  # the single-quoted body is expanded by the inner bash
 check "RH1 no dial offers an identity or overrides a pin on the command line" \
-  bash -c '! grep -vE "^-G " "$1" | grep -qE -- "(^| )-i |IdentityFile|StrictHostKeyChecking|UserKnownHostsFile|HostKeyAlias|HostKeyAlgorithms|ProxyCommand|-J "' _ "$LOG"
+  bash -c 'test -s "$1" && ! grep -qE -- "(^| )-i |IdentityFile|StrictHostKeyChecking|UserKnownHostsFile|HostKeyAlias|HostKeyAlgorithms|ProxyCommand|-J " < <(grep -vE "^-G " "$1")' _ "$LOG"
 check "RH1 the step summary carries the rehearsal lines" test \
   "$(grep '^SOLEUR_JUMP_REHEARSAL ' "$SUM" | paste -sd'|' -)" = "$(grep '^SOLEUR_JUMP_REHEARSAL ' "$OUT" | paste -sd'|' -)"
 check "RH1 the dial log is the rehearsal file's own sibling (teardown.sh shreds it)" test -f "$RBASE.rehearsal.dial.log"
@@ -468,7 +468,7 @@ ri = [i for i, s in enumerate(steps) if "--rehearsal-via" in str(s.get("run", ""
 r = steps[ri[0]] if len(ri) == 1 else {}
 rrun = str(r.get("run", ""))
 row("W17 one rehearsal-config step, after the bridge and before the probe, only when arm is via-web-2", len(ri) == 1 and bi and qi and bi[0] < ri[0] < qi[0] and str(r.get("if", "")).replace(" ", "") == "inputs.arm=='via-web-2'", repr(ri))
-row("W18 it writes <BRIDGE_SSH_CONFIG>.rehearsal with --holder bastion --rehearsal-via web-2, the bridge's CI key and the git-data pin, never a git-data key", all(x in rrun for x in ['--holder bastion', '--rehearsal-via web-2', '--ci-key "$CI_SSH_KEYFILE"', '--out "$BRIDGE_SSH_CONFIG.rehearsal"', '--git-data-pin']) and "--git-data-key" not in rrun, rrun)
+row("W18 it writes <BRIDGE_SSH_CONFIG>.rehearsal with --holder bastion --rehearsal-via web-2, the bridge's CI key and the git-data pin, never a git-data key", all(x in rrun for x in ['--holder bastion', '--rehearsal-via web-2', '--ci-key "${CI_SSH_KEYFILE:?', '--out "${BRIDGE_SSH_CONFIG:?', '}.rehearsal"', '--git-data-pin']) and "--git-data-key" not in rrun, rrun)
 q = steps[qi[0]] if qi else {}
 row("W19 the probe step passes the arm as JUMP_PROBE_ARM from the input", str((q.get("env") or {}).get("JUMP_PROBE_ARM", "")).replace(" ", "") == "${{inputs.arm}}", repr(q.get("env")))
 PY

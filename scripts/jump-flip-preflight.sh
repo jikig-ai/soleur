@@ -942,6 +942,14 @@ it_uf_b() { # <phase>
   elif [[ "$nm" == 2 ]]; then ok "both hosts MARKERS_PRESENT since=$since (overall $v)"
   else unv "since=$since$hs: each host must read MARKERS_PRESENT (an N/A host needs its proving read printed)"; fi
 }
+# Keep only rows the web-platform app container wrote (journald-stamped CONTAINER_NAME and _SYSTEMD_UNIT, which a
+# `logger` sender or a foreign row quoting the phrase cannot set): every phrase below and agent_sessions_live= are
+# emitted by apps/web-platform/server. The canary container is kept so a hit during a deploy is never dropped.
+# SYSLOG_IDENTIFIER is docker's short container id here, so it cannot anchor the read. Non-zero when undecodable.
+_bs_web_rows() {
+  jq -c 'select(.raw != null) | (.raw | fromjson? // null) as $r | select(($r | type) == "object"
+    and ($r.CONTAINER_NAME | IN("soleur-web-platform", "soleur-web-platform-canary")) and $r._SYSTEMD_UNIT == "docker.service")' 2> /dev/null
+}
 UFC_PHRASES=('git-data replication push failed' 'git-data replication shed' 'git-data replication push pin fault' 'git-data replication refused' 'ensure-workspace-repo silent fallback')
 it_uf_c() { # <phase>
   [[ "$1" == after ]] && { _after_gate || return; }
@@ -950,6 +958,7 @@ it_uf_c() { # <phase>
   [[ -n "$since" ]] || { unv "no J-b2 merge time (--jb2-pr)"; return; }
   _bsq_env || { unv "$NO_BSQ"; return; }
   rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep 'agent_sessions_live=' --limit 400 2> /dev/null)" || { unv "the control read failed"; return; }
+  rows="$(_bs_web_rows <<< "$rows")" || { unv "the control read did not decode"; return; }
   ages="$(jq -rs --argjson now "$NOW" 'map({h: ((.raw | fromjson? | .host_name) // "" | if IN("soleur-web-platform", "soleur-inngest-prd") then "web-1"
         elif . == "soleur-web-2" then "web-2" else "" end), t: (.dt | sub("\\.[0-9]+$"; "") | strptime("%Y-%m-%d %H:%M:%S") | mktime)})
       | map(select(.h != "")) | group_by(.h) | map("\(.[0].h)=\($now - (map(.t) | max))") | join(" ")' <<< "$rows" 2> /dev/null)" || { unv "the control read did not decode"; return; }
@@ -959,6 +968,7 @@ it_uf_c() { # <phase>
     [[ "${p#*=}" -ge -60 ]] || { unv "a control row is $(( -${p#*=} )) s in the future: this clock is behind, so freshness is unproven (age_s $ages)"; return; }; done
   for p in "${UFC_PHRASES[@]}"; do
     rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep "$p" --limit 400 2> /dev/null)" || { unv "the read for '$p' failed"; return; }
+    rows="$(_bs_web_rows <<< "$rows")" || { unv "the read for '$p' did not decode"; return; }
     if [[ "$p" == 'ensure-workspace-repo silent fallback' ]]; then n="$(grep -c 'git-data-overlay' <<< "$rows")"; else n="$(grep -c . <<< "$rows")"; fi
     [[ "$n" == 0 ]] || hits+=" ${p// /_}=$n"
   done

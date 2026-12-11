@@ -116,7 +116,8 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh --holder bastion --rehearsal-via web-2 \
-            --ci-key "$CI_SSH_KEYFILE" --out "$BRIDGE_SSH_CONFIG.rehearsal" --git-data-pin "$RUNNER_TEMP/git-data.pin"
+            --ci-key "${CI_SSH_KEYFILE:?the bridge step exports CI_SSH_KEYFILE}" \
+            --out "${BRIDGE_SSH_CONFIG:?the bridge step exports BRIDGE_SSH_CONFIG}.rehearsal" --git-data-pin "$RUNNER_TEMP/git-data.pin"
 
       - name: Dial every hop through the generated config
         env:

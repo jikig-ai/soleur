@@ -169,7 +169,7 @@ S
 }
 
 # ── the rehearsal window (base check, weekdays, outage episode) ───────────────────────────────────────────────
-reh_reset() { rm -rf "$FX/reh"; mkdir -p "$FX/reh"; : > "$FX/reh/ids_iv"; : > "$FX/reh/ids_disp"; RID=1000; JID=50000; EXLIST=iv; EXEV=push; EXBR=main; }
+reh_reset() { assert_fixture_dir "$FX"; rm -rf "$FX/reh"; mkdir -p "$FX/reh"; : > "$FX/reh/ids_iv"; : > "$FX/reh/ids_disp"; RID=1000; JID=50000; EXLIST=iv; EXEV=push; EXBR=main; }
 ex() { # <start epoch> <G|S|F|A|N> [<run id>] [<job id>]: one bastion-boot-rehearsal execution, 600 s long
   local s="$1" k="$2" rid="${3:-}" jid="${4:-}" c=success line
   if [[ -z "$rid" ]]; then RID=$((RID + 1)); rid=$RID; fi
@@ -232,7 +232,7 @@ HB_UP() { printf 'name=%s id=101 paused=false status=up period=60 grace=480\n' "
 JC_PATCH='[{"filename":"apps/web-platform/infra/tunnel.tf","patch":"@@ -1,3 +1,3 @@\n locals {\n-  jump_holder            = \"bastion\"\n+  jump_holder            = \"web-1\"\n }"}]'
 bsq_rows_live() { # fresh reporter rows for two hosts
   local t; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
-  printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t"
+  printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t"
 }
 bsq_file() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9' '_'; }
 UFC_PHRASES=('git-data replication push failed' 'git-data replication shed' 'git-data replication push pin fault' 'git-data replication refused' 'ensure-workspace-repo silent fallback')
@@ -616,12 +616,16 @@ m_hb_gd_down() { printf 'name=soleur-git-data-prd id=102 paused=false status=dow
 m_ufb_zero() { printf 'host=web-1 host_verdict=ZERO_MARKERS_WITH_SESSIONS markers=0\nverdict=ZERO_MARKERS_WITH_SESSIONS exit=1 since=x\n' > "$FX/ufb"; echo 1 > "$FX/ufb.rc"; }
 m_ufb_nosess() { printf 'verdict=NO_SESSIONS exit=4 since=x\n' > "$FX/ufb"; echo 4 > "$FX/ufb.rc"; }
 m_ufb_unclean() { printf 'verdict=READ_UNCLEAN exit=2 since=x\n' > "$FX/ufb"; echo 2 > "$FX/ufb.rc"; }
-m_ufc_hit() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"message\\":\\"git-data replication shed\\"}"}\n' > "$FX/bsq_$(bsq_file 'git-data replication shed')"; }
-m_ufc_overlay_other() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"op\\":\\"clone\\",\\"message\\":\\"ensure-workspace-repo silent fallback\\"}"}\n' > "$FX/bsq_$(bsq_file 'ensure-workspace-repo silent fallback')"; }
-m_ufc_overlay_hit() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"op\\":\\"git-data-overlay\\",\\"message\\":\\"ensure-workspace-repo silent fallback\\"}"}\n' > "$FX/bsq_$(bsq_file 'ensure-workspace-repo silent fallback')"; }
-m_ufc_stale() { local t; t="$(date -u -d "@$((NOW - 600))" '+%Y-%m-%d %H:%M:%S').000000"; printf '{"dt":"%s","raw":"{\\"host_name\\":\\"web-1\\"}"}\n' "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; }
+m_ufc_hit() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"message\\":\\"git-data replication shed\\"}"}\n' > "$FX/bsq_$(bsq_file 'git-data replication shed')"; }
+m_ufc_overlay_other() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"op\\":\\"clone\\",\\"message\\":\\"ensure-workspace-repo silent fallback\\"}"}\n' > "$FX/bsq_$(bsq_file 'ensure-workspace-repo silent fallback')"; }
+m_ufc_overlay_hit() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"op\\":\\"git-data-overlay\\",\\"message\\":\\"ensure-workspace-repo silent fallback\\"}"}\n' > "$FX/bsq_$(bsq_file 'ensure-workspace-repo silent fallback')"; }
+m_ufc_stale() { local t; t="$(date -u -d "@$((NOW - 600))" '+%Y-%m-%d %H:%M:%S').000000"; printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"web-1\\"}"}\n' "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; }
 m_ufc_control_empty() { : > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; }
 m_ufc_err() { echo 1 > "$FX/bsq_$(bsq_file 'git-data replication refused').rc"; }
+# A row the web-platform container did not write (no journald container stamp): a `logger` sender quoting the phrase.
+m_ufc_hit_foreign() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"message\\":\\"git-data replication shed\\"}"}\n' > "$FX/bsq_$(bsq_file 'git-data replication shed')"; }
+m_ufc_hit_canary() { printf '{"dt":"2026-12-10 11:00:00.000000","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform-canary\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"message\\":\\"git-data replication shed\\"}"}\n' > "$FX/bsq_$(bsq_file 'git-data replication shed')"; }
+m_ufc_control_foreign() { local t; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"; printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; }
 m_no_bsq() { touch "$FX/no_bsq"; }
 m_ufb_err() { echo 64 > "$FX/ufb.rc"; : > "$FX/ufb"; }
 m_13116_merged() { fx graphql_13116 '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"CLOSED","closedByPullRequestsReferences":{"nodes":[{"number":13999,"merged":true}]}}}}}'; }
@@ -647,6 +651,7 @@ row jb2-merge f7_no_inflight bad "an F7 run is in progress" m_f7_busy
 row jb2-merge uf_a_before bad "a git-data monitor is down" m_hb_gd_down
 row jb2-merge uf_b_before bad "ZERO_MARKERS_WITH_SESSIONS" m_ufb_zero
 row jb2-merge uf_c_before bad "a replication-shed row" m_ufc_hit
+row jb2-merge uf_c_before bad "a replication-shed row from the canary container" m_ufc_hit_canary
 row jb2-merge uf_c_before bad "an overlay fallback row with op=git-data-overlay" m_ufc_overlay_hit
 row jb2-merge arm_pass bad "the newest rehearsal verdict is FAIL" m_arm_fail
 row jb2-merge guard2_green bad "J-b2 has a red check" m_jb2_red
@@ -656,6 +661,8 @@ row jb2-merge c2_refusal_cited bad "the gate is defined but the apply workflow d
 row jb2-merge r12_tunnel_write bad "the tunnel write failed" m_tunnel_red
 fresh jb2-merge; m_ufc_overlay_other; act_run jb2-merge
 eq "uf_c_before: an overlay fallback row of another op is not counted" "$(res uf_c_before)" "ok"
+fresh jb2-merge; m_ufc_hit_foreign; act_run jb2-merge
+eq "uf_c_before: a phrase row the web-platform container did not write is not counted" "$(res uf_c_before)" "ok"
 row jb2-merge base_check unverified "the runs list is unreadable" m_runs_err
 row jb2-merge b_pre_1 unverified "the push-apply list is unreadable" m_apply_err
 row jb2-merge b_pre_4c unverified "no Better Stack token" m_no_token
@@ -671,6 +678,7 @@ row jb2-merge uf_b_before unverified "no Better Stack query credentials" m_no_bs
 row jb2-merge uf_c_before unverified "no Better Stack query credentials" m_no_bsq
 row jb2-merge uf_c_before unverified "the control read is stale" m_ufc_stale
 row jb2-merge uf_c_before unverified "the control read is empty" m_ufc_control_empty
+row jb2-merge uf_c_before unverified "the control rows carry no web-platform container stamp" m_ufc_control_foreign
 row jb2-merge uf_c_before unverified "a phrase read fails" m_ufc_err
 row jb2-merge b_pre_4a unverified "a PR closing #13116 merged (its DR-1 call is cited by hand)" m_13116_merged
 row jb2-merge b_pre_4a unverified "the read fails" m_gql_err 13116
@@ -1088,7 +1096,7 @@ echo "=== review rows: timestamps and clock ==="
 fresh post-flip-after; fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9501 completed cancelled 5e2 2026-12-10T10:00:10Z 2026-12-10T10:01:00Z),$(run_obj 9502 completed success 5e3 2026-12-10T10:01:10Z 2026-12-10T16:30:00Z)]}"; act_run post-flip-after
 eq "N10 uf_a_after: a re-run that moves the during run's updated_at does not move the U5 window (the jump_up line's own time is read)" "$(res uf_a_after)" "ok"
 fresh post-flip; t="$(date -u -d "@$((NOW + 600))" '+%Y-%m-%d %H:%M:%S').000000"
-printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" >> "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run post-flip
+printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" >> "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run post-flip
 eq "N11 uf_c_during: a control row 10 minutes in the future (this clock behind) does not prove freshness" "$(res uf_c_during)" "unverified"
 
 
@@ -1115,10 +1123,10 @@ eq "D6 uf_b_before: a missing host line is unverified" "$(res uf_b_before)" "unv
 fresh jb2-merge; m_ufb_web2_zero; act_run jb2-merge
 eq "D6 uf_b_before: web-2 zero markers with sessions is bad even under an overall MARKERS_PRESENT" "$(res uf_b_before)" "bad"
 fresh jb2-merge; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
-printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-other\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
+printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-other\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
 eq "D9 uf_c_before: a control read with no web-2 row is unverified (an unknown host does not stand in)" "$(res uf_c_before)" "unverified"
 fresh jb2-merge; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
-printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-inngest-prd\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
+printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-inngest-prd\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
 eq "D9 uf_c_before: soleur-inngest-prd maps to web-1 (the signal script's mapping)" "$(res uf_c_before)" "ok"
 fresh jb1-merge; f1="$FX/api/$(key "$A/workflows/infra-validation.yml/runs?per_page=100")"; jq -c '.total_count = 1000' "$f1" > "$f1.n" && mv "$f1.n" "$f1"; act_run jb1-merge
 eq "D9 base_check: a day at the API's 1,000-result cap is unverified, not a truncated window" "$(res base_check)" "unverified"
