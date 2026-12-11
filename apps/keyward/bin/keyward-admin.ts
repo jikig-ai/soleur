@@ -117,8 +117,8 @@ export function assertKeywardHome(home: string, uid: number = myUid()): void {
 
 // Refuse a secret file that group or others can read, that another user owns, that is
 // a symlink, or that is not a regular file. One descriptor for the check and the read.
-// missingNext: the repair a missing file names (a key file's by default; null: none).
-export function readSecretFile(path: string, uid: number = myUid(), missingNext: string | null = "restore it from the password manager"): string {
+// missingNext: the repair a missing file names (null: none; only an admin key names one).
+export function readSecretFile(path: string, uid: number = myUid(), missingNext: string | null = null): string {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -141,11 +141,13 @@ export function readSecretFile(path: string, uid: number = myUid(), missingNext:
 
 // A home or file check failure is an AdminError; decoding and importing the text is
 // importPkcs8's job, so verifiesCommitted can tell "not a key" from "cannot read".
-const readKeyText = (path: string) => (assertKeywardHome(dirname(path)), readSecretFile(path));
+const readKeyText = (path: string, missingNext: string | null = null) => (assertKeywardHome(dirname(path)), readSecretFile(path, undefined, missingNext));
 const importPkcs8 = (text: string, extractable: boolean) => crypto.subtle.importKey("pkcs8", unb64(text), { name: "Ed25519" }, extractable, ["sign"]);
 
+// A missing key names the repair its home's rotation state calls for (missingKeyRepair);
+// the home is classified only when the key is not there.
 export async function loadPrivateKey(path: string, { extractable = false }: { extractable?: boolean } = {}): Promise<CryptoKey> {
-  return importPkcs8(readKeyText(path), extractable);
+  return importPkcs8(readKeyText(path, existsSync(path) ? null : await missingKeyRepair(dirname(path))), extractable);
 }
 
 // --- admin key files and their rotation states (B5, CTO F1, F3a) ------------------------
@@ -217,7 +219,8 @@ export async function classifyKey(home: string, role: Role): Promise<KeyClass> {
   const invalid = (reason: string): KeyClass => ({ ...base, reason });
   let state: KeyState;
   if (n) {
-    if (sameFile(c, n)) return invalid(`${cur} and ${neu} are the same file: restore ${neu} from the password-manager entry holding the key committed in config.js`);
+    if (sameFile(c, n))
+      return invalid(`${cur} and ${neu} are the same file: restore ${neu} from the password-manager entry the rotated key was stored under (keyward/${ADMIN_KEY_FILES[role]}.new; keyward/${ADMIN_KEY_FILES[role]} once a rotation's step 6 renamed it)`);
     if (!o) state = "pending";
     else if (sameFile(c, o)) state = "resume";
     else return invalid(c ? `${old} is not the previous ${cur} (an unrelated .old): move it into the password manager under its own entry, delete it, and re-run` : `${old} exists but ${cur} does not: restore ${cur} from the password manager`);
@@ -313,18 +316,22 @@ export function sanitizeRemote(text: unknown): string {
   return capCodePoints(String(text).replace(REMOTE_UNSAFE_RE, ""));
 }
 
-// A keyward success body printed as JSON (CTO RV5, RV13). Every UTF-16 unit of an unsafe
-// character is written as a \uXXXX escape (an astral tag becomes an escaped surrogate
-// pair), so the printed text is inert on a terminal and JSON.parse still gives the same
-// value. JSON.stringify already escapes C0 inside strings, so a raw newline is indent's
-// own layout and stays.
-export function remoteJson(v: unknown, indent?: number): string {
-  return String(JSON.stringify(v, null, indent)).replace(REMOTE_UNSAFE_RE, (m) => {
+// Every UTF-16 unit of an unsafe character in JSON text as a \uXXXX escape (an astral tag
+// becomes an escaped surrogate pair). JSON.stringify already escapes C0 inside strings, so
+// a raw newline is indent's own layout and stays.
+function escapeUnsafe(json: string): string {
+  return json.replace(REMOTE_UNSAFE_RE, (m) => {
     if (m === "\n") return m;
     let o = "";
     for (let i = 0; i < m.length; i++) o += `\\u${m.charCodeAt(i).toString(16).padStart(4, "0")}`;
     return o;
   });
+}
+
+// A keyward success body printed as JSON (CTO RV5, RV13): escapeUnsafe of its JSON text, so
+// the printed text is inert on a terminal and JSON.parse still gives the same value.
+export function remoteJson(v: unknown, indent?: number): string {
+  return escapeUnsafe(String(JSON.stringify(v, null, indent)));
 }
 
 // A keyward refusal ({"error":"refused"}) becomes AdminRefusal (exit 3);
@@ -412,7 +419,7 @@ function expectHex(v: unknown, flag: string, E: new (m: string) => AdminError = 
 // refused" runs. It never quotes a hash keyward supplied or one computed from keyward's
 // data: a refused value must not be pasteable back as an expected value (the laundering path).
 const ackRefusedNext = (label: string) =>
-  `Next, in this order: (1) re-check that the value came from the newest keyward_enroll line for ${label}: the stdout of the newest replace run for this label, never keyward_escrow, never by matching status and never an older line (a replayed older record would match an older line); if it did not, re-run ack-recovery with that line's values. (2) If it did, keyward's record may be substituted: run keyward-admin lock --lock-key, then keyward-admin status, and treat it as a security incident (README, ack-recovery refused). (3) Once the incident is understood (arm only when the cause is understood), re-enroll: keyward-admin arm first if keyward is locked (a global lock) or the label is locked, then keyward-admin window --label ${label} --expect-kek --discard-unacked-recovery (with --pin-ipv4), then a host replace`;
+  `Next, in this order: (1) re-check that the value came from the newest keyward_enroll line for ${label}: the stdout of the newest replace run for this label, never keyward_escrow, never by matching status and never an older line (a replayed older record would match an older line); if it did not, re-run ack-recovery with that line's values. (2) If it did, keyward's record may be substituted: run keyward-admin lock --lock-key, then keyward-admin status, and treat it as a security incident (README, ack-recovery refused). (3) Once the incident is understood (arm only when the cause is understood), re-enroll: keyward-admin arm first if keyward is locked (a global lock) or the label is locked, then keyward-admin window --label ${label} --expect-kek --discard-unacked-recovery (with --pin-ipv4), then a host replace, then ack-recovery with that run's keyward_enroll line`;
 
 const flagStr = (f: Record<string, string | true>, k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
 
@@ -550,8 +557,9 @@ export function sweepKeygenTemps(home: string, now: number = Date.now()): string
     if (!n.startsWith(".keygen-")) return false;
     try {
       return now - lstatSync(join(home, n)).mtimeMs >= KEYGEN_TEMP_MIN_AGE_MS;
-    } catch {
-      return false; // gone already
+    } catch (e: any) {
+      if (e?.code === "ENOENT") return false; // gone already
+      throw e;
     }
   });
   for (const n of stale) rmSync(join(home, n), { recursive: true, force: true });
@@ -624,6 +632,22 @@ const hasOld = (c: KeyClass) => c.state === "resume" || c.state === "done";
 const halfPromoted = (k: Record<Role, KeyClass>) => ROLES.some((r) => promoted(k[r]) && toPromote(k[partnerOf(r)]) && k[partnerOf(r)].verifies);
 // A promote started and not confirmed: only --promote finishes it (rotate and deploy refuse).
 const inFlight = (k: Record<Role, KeyClass>) => ROLES.some((r) => hasOld(k[r])) || halfPromoted(k);
+// Waiting for its promote (CTO RV11): both keys have a .new that matches the committed key,
+// or one key is already promoted and the other's .new matches the committed key. Unlike
+// inFlight it covers a rotation not deployed yet and ignores leftover .old files; an invalid
+// key never counts (toPromote and promoted exclude it by construction).
+const awaitingPromote = (k: Record<Role, KeyClass>) => ROLES.every((r) => toPromote(k[r]) && k[r].verifies) || halfPromoted(k);
+// The repair a missing admin key names (K5), from its home's classification, never from
+// which files exist: a rotation in flight names --promote; anything else, or a home
+// classifyKey cannot read (readKeyText then refuses that home itself), the lost-key repair.
+const LOST_KEY_REPAIR = "if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it";
+async function missingKeyRepair(home: string): Promise<string> {
+  try {
+    const k = { full: await classifyKey(home, "full"), lock: await classifyKey(home, "lock") };
+    if (inFlight(k) || awaitingPromote(k)) return `a rotation is in flight: run ${PROMOTE_CMD}`;
+  } catch {}
+  return LOST_KEY_REPAIR;
+}
 // A lone .new that is not half-promoted (CTO RV8): a matching one is half of a merged
 // rotation (its partner is in the password manager); any other may be stale or unused.
 const loneNewRepair = (k: Record<Role, KeyClass>, r: Role) => {
@@ -631,7 +655,7 @@ const loneNewRepair = (k: Record<Role, KeyClass>, r: Role) => {
   const partner = k[partnerOf(r)].neu;
   return c.verifies
     ? `half a key pair: ${c.neu} matches the committed key but ${partner} is missing: restore ${partner} from the password-manager entry holding the key committed in config.js and re-run`
-    : `half a key pair: ${c.neu} exists without ${partner} and does not match the committed key: if the rotation PR is merged, update this checkout to origin/main and re-run; otherwise delete ${c.neu} and re-run rotate-admin-keys`;
+    : `half a key pair: ${c.neu} exists without ${partner} and does not match the committed key: if the rotation PR is merged, update this checkout to origin/main and re-run; otherwise delete ${c.neu} and re-run rotate-admin-keys (rolling back? keep it and write ${partner} too: README, Rollback)`;
 };
 // A path for a shell line the operator copies: single-quoted, so nothing in it expands.
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -714,7 +738,8 @@ export async function rotateCore({ home, ask, out, err }: RotateDeps): Promise<{
 
 Then merge the PR and run deploy at once: it sees both .new keys match the committed keys,
 runs in rotation mode and promotes them right after the apply (README, Rotating the admin keys).
-If deploy says "applied, but ... run ${PROMOTE_CMD}", run exactly that, then smoke.`);
+If deploy says "applied, but ... run ${PROMOTE_CMD}", run exactly that, then smoke; do the same
+after a rotation deploy that was interrupted or whose output you did not see.`);
   return keys;
 }
 
@@ -734,7 +759,7 @@ const realPromoteFs: PromoteFs = { link: linkSync, rename: renameSync, fsyncDir 
 // apply: a 401 signature refusal is retried this many times, this far apart (CTO H2).
 export const PROMOTE_RETRIES = 6;
 export const PROMOTE_RETRY_MS = 10000;
-const isSig401 = (e: unknown): e is AdminRefusal => e instanceof AdminRefusal && e.status === 401 && e.reason === "signature";
+const isSig401 = (e: unknown): e is AdminRefusal & { status: 401; reason: "signature" } => e instanceof AdminRefusal && e.status === 401 && e.reason === "signature";
 
 /** Retry fn while keyward answers 401 signature (inside deploy only), PROMOTE_RETRIES times PROMOTE_RETRY_MS apart. */
 export async function retrySignature<T>(fn: () => Promise<T>, sleep: (ms: number) => Promise<unknown>, retry: boolean): Promise<T> {
@@ -761,7 +786,7 @@ export async function promoteCore(d: PromoteDeps, { retry = false }: { retry?: b
   const fs = d.fs ?? realPromoteFs;
   const k = { full: await classifyKey(d.home, "full"), lock: await classifyKey(d.home, "lock") };
   for (const r of ROLES) if (k[r].state === "invalid") throw new AdminError(`cannot promote: ${k[r].reason}`);
-  if (!ROLES.some((r) => toPromote(k[r]) || k[r].state === "done")) {
+  if (!ROLES.some((r) => toPromote(k[r]) || hasOld(k[r]))) {
     d.err("nothing to promote: no admin-*.key.new and no admin-*.key.old\n");
     return "idle";
   }
@@ -897,11 +922,11 @@ export async function windowCore({ body, attend, send, status, out, err }: Windo
 
 // A 401 signature while a rotation waits for its promote: the Worker most likely runs
 // the rotated keys already, and the current files are the old ones (CTO L2, RV11). The
-// home is read by classifyKey, as rotate, promote and deploy read it: the hint is added
-// only when no key is invalid and either both keys have a .new that matches the
-// committed key or a promote stopped half-way. It stays the same AdminRefusal (exit 3,
-// the same JSON line); formatFatal prints e.hint on the line after the JSON. Anything
-// thrown while classifying rethrows the original refusal unchanged.
+// home is read by classifyKey, as rotate, promote and deploy read it (both admin keys and
+// any .new, signed and verified locally): the hint is added only when awaitingPromote
+// holds. It stays the same AdminRefusal (exit 3, the same JSON line); formatFatal prints
+// e.hint on the line after the JSON. Anything thrown while classifying rethrows the
+// original refusal unchanged.
 export async function withRotationHint<T>(p: Promise<T>, home: string = keywardHome()): Promise<T> {
   try {
     return await p;
@@ -910,7 +935,7 @@ export async function withRotationHint<T>(p: Promise<T>, home: string = keywardH
     let pending = false;
     try {
       const k = { full: await classifyKey(home, "full"), lock: await classifyKey(home, "lock") };
-      pending = ROLES.every((r) => k[r].state !== "invalid") && (ROLES.every((r) => toPromote(k[r]) && k[r].verifies) || halfPromoted(k));
+      pending = awaitingPromote(k);
     } catch {
       throw e;
     }
@@ -1021,10 +1046,11 @@ async function ackRecovery(f: Record<string, string | true>, tty: TtyLine) {
   const identity = await new Response(Bun.stdin.stream()).text();
   const key = await loadPrivateKey(fullKeyPath());
   const status = await withRotationHint(send(await adminRequest("status", {}, key)));
-  // r.age is removed on every exit path, a Ctrl-C at the paste-back prompt included.
+  // r.age is removed on every exit path, a Ctrl-C at the paste-back prompt included. A
+  // signal during the ack POST is held until keyward answered: it may have recorded the ack.
   const dir = mkdtempSync(join(tmpdir(), "keyward-ack-"));
   chmodSync(dir, 0o700);
-  await withSignalCleanup(() => rmSync(dir, { recursive: true, force: true }), "nothing acknowledged; the temporary ciphertext was removed", async () => {
+  await withSignalCleanup(() => rmSync(dir, { recursive: true, force: true }), "nothing acknowledged; the temporary ciphertext was removed", async (defer) => {
     const res = await ackRecoveryCore({
       label,
       status,
@@ -1040,7 +1066,11 @@ async function ackRecovery(f: Record<string, string | true>, tty: TtyLine) {
       },
       prompt: (q) => tty(q),
       write: (s) => process.stderr.write(s),
-      post: (req) => withRotationHint(send(req)),
+      post: (req) =>
+        defer(
+          () => withRotationHint(send(req)),
+          `the ack for ${label} was sent and keyward may have recorded it: run keyward-admin status to see whether R for ${label} is acked; the temporary ciphertext was removed`,
+        ),
     });
     console.log(remoteJson(res));
   });
@@ -1297,7 +1327,7 @@ export function readPin(path: string): string | null {
     if (e?.code === "ENOENT") return null;
     throw new AdminError(`cannot stat ${path}: ${e?.message ?? e}`);
   }
-  return normEtag(readSecretFile(path, undefined, null));
+  return normEtag(readSecretFile(path));
 }
 
 // Written to a fresh, randomly named temp file (O_EXCL, so a stale or planted file
@@ -1717,7 +1747,7 @@ export async function rotationMode(home: string): Promise<KeyMode> {
       throw refuse(
         k.full.hasCur
           ? `${k.full.cur} does not match the committed ADMIN_KEYS.full (update this checkout to origin/main, or restore the key from the password manager)`
-          : `missing: ${k.full.cur} (if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it)`,
+          : `missing: ${k.full.cur} (${LOST_KEY_REPAIR})`,
       );
     if (k.lock.hasCur && !k.lock.verifies) throw refuse(`${k.lock.cur} does not match the committed ADMIN_KEYS.lock (restore it from the password manager)`);
     return "normal";
@@ -1785,7 +1815,7 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
   // Only a file that was read is removed.
   const read = new Set<string>();
   const readToken = (path: string) => {
-    const v = readSecretFile(path, undefined, null); // a token is minted, not kept in the password manager
+    const v = readSecretFile(path);
     read.add(path);
     assertTokenShape(v, path);
     return v;
@@ -1996,14 +2026,17 @@ export async function smokeCore(
   if (pq) await pqPreflight(d.fetch, d.run, d.env);
   console.error("== smoke: the unsigned status probe below is refused by design and emits ONE keyward refusal event (reason=signature), so ONE refusal page arrives. That page is this smoke test.");
   const healthText = await (await d.fetch(`${ORIGIN}/health`, { signal: AbortSignal.timeout(20000) })).text();
-  let h: any;
+  let h: unknown;
   try {
     h = JSON.parse(healthText);
   } catch {
     throw new AdminError(`/health returned non-JSON: ${sanitizeRemote(healthText)}`);
   }
-  // Capped: an AdminError message is quoted whole (appliedMessage), and keyward chose this body.
-  if (h?.status !== "ok") throw new AdminError(`/health: ${capCodePoints(remoteJson(h))}`);
+  const health = h !== null && typeof h === "object" ? (h as { status?: unknown }).status : undefined;
+  // Capped: an AdminError message is quoted whole (appliedMessage), and keyward chose this
+  // body. Capped before the escape too, so a huge body costs nothing; the text is the same
+  // as capping remoteJson(h), since the escape maps each code point on its own.
+  if (health !== "ok") throw new AdminError(`/health: ${capCodePoints(escapeUnsafe(capCodePoints(String(JSON.stringify(h)))))}`);
   const before = await statusJson();
   const c0 = before?.telemetry_failures?.count;
   if (!Number.isInteger(c0)) throw new AdminError("status has no telemetry_failures.count");
@@ -2014,7 +2047,7 @@ export async function smokeCore(
   const c1 = st?.telemetry_failures?.count;
   if (!Number.isInteger(c1)) throw new AdminError("status has no telemetry_failures.count");
   if (c1 > c0) throw new AdminError(`telemetry_failures.count rose ${c0} -> ${c1}: keyward could not deliver the refusal event to Sentry`);
-  console.log(JSON.stringify({ health: h.status, unsigned_status: unsigned.status, labels: (st.labels ?? []).length, locked: Boolean(st.global_lock) }));
+  console.log(JSON.stringify({ health, unsigned_status: unsigned.status, labels: (st.labels ?? []).length, locked: Boolean(st.global_lock) }));
   console.error(`== ok. Check the deploy watcher now instead of waiting for the hour: ${WATCH_TRIGGER}`);
 }
 
@@ -2064,10 +2097,11 @@ commands:
                                when both .new keys match the committed keys, deploy runs in
                                rotation mode and promotes them itself right after the apply.
                                --promote is the resume step after a deploy that printed
-                               "applied, but ... run ${PROMOTE_CMD}": it checks
-                               both .new keys against config.js and one status signed with
-                               admin-full.key.new, then moves each key to *.key.old and the
-                               .new key into its place
+                               "applied, but ... run ${PROMOTE_CMD}", or after a
+                               rotation deploy that was interrupted or whose output you
+                               did not see: it checks both .new keys against config.js
+                               and one status signed with admin-full.key.new, then moves
+                               each key to *.key.old and the .new key into its place
   window --label L [--minutes N] (--pin-ipv4 A | --no-pin) [--expect-kek] [--discard-unacked-recovery]
                                open an enrollment window (attended: type the label).
                                --no-pin only for the rehearsal label; --discard-unacked-recovery
@@ -2205,10 +2239,10 @@ export function exitCodeFor(e: unknown): number {
 
 // What the CLI prints on stderr for an error main threw: a refusal is its JSON line
 // (and withRotationHint's hint on the next line), a usage error adds HELP.
-export function formatFatal(e: any): string {
+export function formatFatal(e: unknown): string {
   if (e instanceof AdminRefusal) return e.hint ? `${e.json()}\nkeyward-admin: ${e.hint}` : e.json();
   if (e instanceof UsageError) return `keyward-admin: ${e.message}\n\n${HELP}`;
-  return `keyward-admin: ${e instanceof AdminError ? e.message : e?.stack ?? e}`;
+  return `keyward-admin: ${e instanceof AdminError ? e.message : e instanceof Error ? (e.stack ?? e.message) : String(e)}`;
 }
 
 if (import.meta.main) {

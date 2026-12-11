@@ -191,6 +191,40 @@ async function cliKeys() {
 
 const BASE = ORIGIN;
 const IP = "203.0.113.7";
+// A 401 signature refusal as the CLI prints it, and withRotationHint's hint (CTO RV11).
+const JSON401 = '{"error":"refused","status":401,"reason":"signature"}';
+const HINT = `a rotation is pending: run ${PROMOTE_CMD}`;
+
+// A real `bun keyward-admin` child process. The preload (test-only) gives the child this
+// test's ADMIN_KEYS (KW_TEST_ADMIN_KEYS) and sends its ORIGIN requests to a Bun.serve fake
+// Worker in this process (KW_TEST_WORKER); any other fetch throws. KW_TEST_SIGINT_AFTER=<path>:
+// once keyward has answered that path, the child sends itself a real SIGINT and holds the
+// answer back 300 ms, so the handler runs while the request is still in flight.
+const CLI = join(import.meta.dir, "../../bin/keyward-admin.ts");
+const PRELOAD_SRC = `import { ADMIN_KEYS, ORIGIN } from ${JSON.stringify(join(import.meta.dir, "../src/config.js"))};
+Object.assign(ADMIN_KEYS, JSON.parse(process.env.KW_TEST_ADMIN_KEYS));
+const real = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const u = typeof input === "string" ? input : input.url;
+  if (!u.startsWith(ORIGIN + "/")) throw new Error("unexpected fetch");
+  const path = u.slice(ORIGIN.length);
+  const res = await real(new Request(process.env.KW_TEST_WORKER + path, input), init);
+  if (process.env.KW_TEST_SIGINT_AFTER === path) {
+    process.kill(process.pid, "SIGINT");
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return res;
+};
+`;
+async function runChild(argv, env, { stdin = "ignore" } = {}) {
+  const preload = join(dir, "route-origin.js");
+  if (!existsSync(preload)) writeFileSync(preload, PRELOAD_SRC);
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, ...argv], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env });
+  const timer = setTimeout(() => child.kill(), 20000);
+  const [stdout, stderr, rc] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  clearTimeout(timer);
+  return { stdout, stderr, rc };
+}
 
 describe("keyward-admin envelopes", () => {
   test("window, lock, arm and status are accepted by the DO", async () => {
@@ -449,7 +483,6 @@ describe("keyward-admin ack-recovery", () => {
 
   // A subprocess with stdin closed, a hard timeout and KEYWARD_URL at a foreign origin:
   // exit 64 proves the flag check ran before stdin, any key or the network.
-  const CLI = join(import.meta.dir, "../../bin/keyward-admin.ts");
   const runCli = (args) =>
     spawnSync(process.execPath, ["--no-env-file", CLI, ...args], {
       cwd: dir,
@@ -479,8 +512,10 @@ describe("keyward-admin ack-recovery", () => {
   // ageOk: it prints R. paste: the answer to the paste-back prompt (main's tty seam).
   // rotated: the home also holds a .new pair that the child's ADMIN_KEYS commit; with
   // workerRotated the fake Worker runs that pair too. sigint: the child sends itself
-  // SIGINT at the paste-back prompt. The child prints errors with formatFatal, as the CLI does.
-  async function ackViaMain(recordedAgeR, { ageOk = false, paste = "", rotated = false, workerRotated = false, sigint = false, edit } = {}) {
+  // SIGINT at the paste-back prompt; sigintAfter: once keyward answered that path (runChild).
+  // acked: keyward's own record afterwards (null when the Worker runs the rotated pair).
+  // The child prints errors with formatFatal, as the CLI does.
+  async function ackViaMain(recordedAgeR, { ageOk = false, paste = "", rotated = false, workerRotated = false, sigint = false, sigintAfter, edit } = {}) {
     const env = makeEnv();
     const pair = { full: await newKeyPair(), lock: await newKeyPair() };
     const neu = { full: await newKeyPair(), lock: await newKeyPair() };
@@ -503,15 +538,6 @@ describe("keyward-admin ack-recovery", () => {
     // The host's keyward_enroll line: sha256(R) and sha256 of the age_r the host sent.
     const args = ["ack-recovery", "--label", "prd", "--expect-r-sha256", await sha256Hex(R), "--expect-age-r-sha256", await sha256Hex("AGE-CIPHERTEXT-OF-R")];
     const code = `import { main, exitCodeFor, formatFatal } from ${JSON.stringify(CLI)};
-import { ADMIN_KEYS, ORIGIN } from ${JSON.stringify(join(import.meta.dir, "../src/config.js"))};
-Object.assign(ADMIN_KEYS, JSON.parse(process.env.KW_TEST_ADMIN_KEYS));
-const to = process.env.KW_TEST_WORKER;
-const real = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const u = typeof input === "string" ? input : input.url;
-  if (!u.startsWith(ORIGIN + "/")) throw new Error("unexpected fetch");
-  return real(new Request(to + u.slice(ORIGIN.length), input), init);
-};
 const tty = async () => {
   if (process.env.KW_TEST_SIGINT) {
     process.kill(process.pid, "SIGINT");
@@ -522,32 +548,23 @@ const tty = async () => {
 try { process.exitCode = await main(${JSON.stringify(args)}, { tty }); } catch (e) { console.error(formatFatal(e)); process.exitCode = exitCodeFor(e); }`;
     const fw = fakeWorker(env, { edit });
     try {
-      const child = Bun.spawn([process.execPath, "--no-env-file", "-e", code], {
-        cwd: dir,
-        stdin: new Blob(["AGE-SECRET-KEY-SYNTHETIC\n"]),
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-          PATH: `${bin}:${process.env.PATH}`,
-          HOME: dir,
-          TMPDIR: tmp,
-          KEYWARD_HOME: home,
-          KW_TEST_WORKER: fw.url,
-          KW_TEST_ADMIN_KEYS: JSON.stringify(childKeys),
-          KW_TEST_PASTE: paste,
-          ...(sigint ? { KW_TEST_SIGINT: "1" } : {}),
-        },
-      });
-      const timer = setTimeout(() => child.kill(), 20000);
-      const [stdout, stderr, rc] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      clearTimeout(timer);
-      return { stdout, stderr, rc, seen: fw.seen, tmpLeft: readdirSync(tmp) };
+      const r = await runChild(["-e", code], {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: dir,
+        TMPDIR: tmp,
+        KEYWARD_HOME: home,
+        KW_TEST_WORKER: fw.url,
+        KW_TEST_ADMIN_KEYS: JSON.stringify(childKeys),
+        KW_TEST_PASTE: paste,
+        ...(sigint ? { KW_TEST_SIGINT: "1" } : {}),
+        ...(sigintAfter ? { KW_TEST_SIGINT_AFTER: sigintAfter } : {}),
+      }, { stdin: new Blob(["AGE-SECRET-KEY-SYNTHETIC\n"]) });
+      const acked = workerRotated ? null : (await call(env, await adminRequest("status", {}, k, { base: BASE }))).json.labels.find((l) => l.label === "prd").recovery.acked;
+      return { ...r, seen: fw.seen, tmpLeft: readdirSync(tmp), acked };
     } finally {
       fw.srv.stop(true);
     }
   }
-  const JSON401 = '{"error":"refused","status":401,"reason":"signature"}';
-  const HINT = `keyward-admin: a rotation is pending: run ${PROMOTE_CMD}`;
   const PASTE = b64(R);
 
   test("main wires --expect-* into the core: keyward's substituted age_r refuses before decrypt, nothing posted (subprocess, Bun.serve fake Worker)", async () => {
@@ -580,14 +597,14 @@ try { process.exitCode = await main(${JSON.stringify(args)}, { tty }); } catch (
 
   test("A2: the signed status refused 401 signature with a pending rotation: the hint follows the JSON line (exit 3); nothing decrypted or posted", async () => {
     const r = await ackViaMain("AGE-CIPHERTEXT-OF-R", { rotated: true, workerRotated: true });
-    expect([r.rc, r.stdout, r.stderr, r.seen]).toEqual([3, "", `${JSON401}\n${HINT}\n`, ["/v1/admin/status"]]);
+    expect([r.rc, r.stdout, r.stderr, r.seen]).toEqual([3, "", `${JSON401}\nkeyward-admin: ${HINT}\n`, ["/v1/admin/status"]]);
   }, 30000);
 
   test("A2: the ack POST refused 401 signature with a pending rotation: the hint follows the JSON line (exit 3); without the .new pair, no hint", async () => {
     const edit = (path) => (path === "/v1/admin/ack-recovery" ? Response.json({ error: "refused", reason: "signature" }, { status: 401 }) : null);
     const r = await ackViaMain("AGE-CIPHERTEXT-OF-R", { ageOk: true, paste: PASTE, rotated: true, edit });
     expect(r.rc).toBe(3);
-    expect(r.stderr.endsWith(`${JSON401}\n${HINT}\n`)).toBe(true);
+    expect(r.stderr.endsWith(`${JSON401}\nkeyward-admin: ${HINT}\n`)).toBe(true);
     expect(r.seen).toEqual(["/v1/admin/status", "/v1/admin/ack-recovery"]);
     const c = await ackViaMain("AGE-CIPHERTEXT-OF-R", { ageOk: true, paste: PASTE, edit });
     expect(c.rc).toBe(3);
@@ -601,6 +618,18 @@ try { process.exitCode = await main(${JSON.stringify(args)}, { tty }); } catch (
     expect(r.stderr).toContain("keyward-admin: SIGINT; nothing acknowledged");
     expect(r.tmpLeft).toEqual([]);
     expect(r.seen).toEqual(["/v1/admin/status"]);
+    expect(r.acked).toBe(false);
+  }, 30000);
+
+  test("K1: a real SIGINT while the ack POST is in flight is held until keyward answered; the message names status, never 'nothing acknowledged' (keyward did record the ack)", async () => {
+    const r = await ackViaMain("AGE-CIPHERTEXT-OF-R", { ageOk: true, paste: PASTE, sigintAfter: "/v1/admin/ack-recovery" });
+    expect(r.seen).toEqual(["/v1/admin/status", "/v1/admin/ack-recovery"]);
+    expect(r.acked).toBe(true);
+    expect(r.rc).toBe(130);
+    expect(r.stderr).toContain("keyward-admin: SIGINT; ");
+    expect(r.stderr).not.toContain("nothing acknowledged");
+    expect(r.stderr).toContain("run keyward-admin status to see whether R for prd is acked");
+    expect(r.tmpLeft).toEqual([]);
   }, 30000);
 });
 
@@ -792,13 +821,13 @@ describe("keyward-admin window read-back", () => {
     expect(r.asked).toEqual(['Type the label "prd" to open this window: ']);
   });
 
-  test("main window, control: an unedited status passes and stdout is the POST response, C1/DEL/U+2028 escaped (CTO RV5)", async () => {
-    const note = "a\u009bb\u007fc\u2028d";
+  test("main window, control: an unedited status passes and stdout is the POST response, C1/DEL/U+2028/U+061C escaped (CTO RV5, RV13)", async () => {
+    const note = "a\u009bb\u007fc\u2028d\u061ce";
     const r = await windowViaMain(null, (j) => ({ ...j, note }));
     expect(r.e).toBeUndefined();
     expect(r.stdout.length).toBe(1);
-    expect(r.stdout[0]).toContain("a" + "\\u009bb" + "\\u007fc" + "\\u2028d");
-    expect(/[\u007f-\u009f\u2028\u2029]/.test(r.stdout[0])).toBe(false);
+    expect(r.stdout[0]).toContain("a" + "\\u009bb" + "\\u007fc" + "\\u2028d" + "\\u061ce");
+    expect(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(r.stdout[0])).toBe(false);
     expect(JSON.parse(r.stdout[0]).note).toBe(note);
   });
 
@@ -1034,9 +1063,9 @@ describe("keyward-admin exit codes", () => {
 
   test("A3: formatFatal is what the CLI prints for a thrown error: a refusal's JSON line, with withRotationHint's hint on the next line only when set", () => {
     const r = new AdminRefusal(401, "signature");
-    expect(formatFatal(r)).toBe('{"error":"refused","status":401,"reason":"signature"}');
-    r.hint = `a rotation is pending: run ${PROMOTE_CMD}`;
-    expect(formatFatal(r)).toBe(`{"error":"refused","status":401,"reason":"signature"}\nkeyward-admin: a rotation is pending: run ${PROMOTE_CMD}`);
+    expect(formatFatal(r)).toBe(JSON401);
+    r.hint = HINT;
+    expect(formatFatal(r)).toBe(`${JSON401}\nkeyward-admin: ${HINT}`);
     expect(formatFatal(new UsageError("unknown command: x"))).toBe(`keyward-admin: unknown command: x\n\n${HELP}`);
     expect(formatFatal(new AdminError("missing: /k"))).toBe("keyward-admin: missing: /k");
     const t = new TypeError("boom");
@@ -1079,6 +1108,13 @@ describe("keyward-admin exit codes", () => {
       .replace(/(^|[^:])\/\/.*$/gm, "$1");
     expect(src.split(PROMOTE_CMD).length - 1).toBe(1);
     expect(src).toContain(`export const PROMOTE_CMD = "${PROMOTE_CMD}";`);
+    // K22: nor is the flag spelled out by hand ("re-run with --promote"): outside PROMOTE_CMD's
+    // definition and HELP's text, no "--promote" occurs in the code.
+    const h0 = src.indexOf("export const HELP = `");
+    const h1 = src.indexOf("`;", h0);
+    expect(h0).toBeGreaterThan(-1);
+    expect(src.slice(h0, h1)).toContain("--promote"); // HELP is what was cut out
+    expect((src.slice(0, h0) + src.slice(h1)).split("--promote").length - 1).toBe(1);
   });
 });
 
@@ -1186,6 +1222,19 @@ describe("keyward-admin deploy checks", () => {
     expect(sweepKeygenTemps(home, mtime + KEYGEN_TEMP_MIN_AGE_MS)).toEqual([".keygen-young1"]);
     expect(existsSync(young)).toBe(false);
     expect(KEYGEN_TEMP_MIN_AGE_MS).toBe(60000);
+  });
+
+  test("K9: only ENOENT (an entry gone already) is skipped; any other lstat error is rethrown, never read as 'not stale'", () => {
+    const home = join(dir, "home-k9");
+    mkdirSync(join(home, ".keygen-k9"), { recursive: true });
+    ageTemp(join(home, ".keygen-k9"));
+    chmodSync(home, 0o600); // readable, not searchable: readdir works, lstat of an entry is EACCES
+    try {
+      expect(() => sweepKeygenTemps(home)).toThrow(/EACCES/);
+    } finally {
+      chmodSync(home, 0o700);
+    }
+    expect(sweepKeygenTemps(home)).toEqual([".keygen-k9"]); // control: searchable again, it goes
   });
 
   test("the watcher trigger event is the one the cron function listens on and the README names", () => {
@@ -1358,9 +1407,10 @@ describe("keyward-admin key home and owner checks (CTO H9)", () => {
     expect(readFileSync(join(home, "k"), "utf8")).toBe("synthetic\n");
   });
 
-  test("F1: only ENOENT is 'missing' (with the password-manager repair); any other open error is 'cannot open <path> (<errno>)'", () => {
+  test("F1: only ENOENT is 'missing' (a repair only when the caller names one: K5); any other open error is 'cannot open <path> (<errno>)'", () => {
     const absent = join(dir, "absent.key");
-    expect(() => readSecretFile(absent)).toThrow(new RegExp(`^missing: ${absent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(restore it from the password manager\\)$`));
+    expect(() => readSecretFile(absent)).toThrow(new RegExp(`^missing: ${absent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+    expect(() => readSecretFile(absent, undefined, "synthetic repair")).toThrow(/^missing: \S+absent\.key \(synthetic repair\)$/);
     writeFileSync(join(dir, "a-file"), "");
     const under = join(dir, "a-file", "k"); // ENOTDIR: the file exists in no sense, yet it is not ENOENT
     let e;
@@ -1371,8 +1421,6 @@ describe("keyward-admin key home and owner checks (CTO H9)", () => {
     }
     expect(e).toBeInstanceOf(AdminError);
     expect(e.message).toBe(`cannot open ${under} (ENOTDIR)`);
-    // A deploy token or a pin is not kept in the password manager: no repair is named.
-    expect(() => readSecretFile(absent, undefined, null)).toThrow(new RegExp(`^missing: \\S+absent\\.key$`));
   });
 
   test("readSecretFile refuses a file another user owns (uid injected: a test cannot chown)", () => {
@@ -1504,7 +1552,7 @@ describe("keyward-admin rotate-admin-keys (B5, CTO F3b, G2)", () => {
     ["a stopped promote whose keys match nothing committed (resume)", { full: { cur: "O", old: "=cur", new: "N" }, lock: { cur: "O", new: "N" } }, "X", PROMOTE_RE],
     ["both .new files pending and matching the committed keys (PR merged, not yet deployed)", { full: { cur: "O", new: "N" }, lock: { cur: "O", new: "N" } }, "N", new RegExp(`match the committed ADMIN_KEYS \\(the rotation PR is merged\\): run deploy: it applies and promotes \\(a no-change re-run still promotes\\); never delete these files \\(if a rotation deploy already applied, ${PROMOTE_CMD} finishes it; it refuses \`not deployed yet\` otherwise\\)$`)],
     ["a lone .new that matches the committed key", { full: { cur: "O", new: "N" }, lock: { cur: "O" } }, "N", /^half a key pair: \S+admin-full\.key\.new matches the committed key but \S+admin-lock\.key\.new is missing: restore \S+admin-lock\.key\.new from the password-manager entry holding the key committed in config\.js and re-run$/],
-    ["a lone .new that matches nothing committed", { full: { cur: "O", new: "N" }, lock: { cur: "O" } }, "O", /^half a key pair: \S+admin-full\.key\.new exists without \S+admin-lock\.key\.new and does not match the committed key: if the rotation PR is merged, update this checkout to origin\/main and re-run; otherwise delete \S+admin-full\.key\.new and re-run rotate-admin-keys$/],
+    ["a lone .new that matches nothing committed", { full: { cur: "O", new: "N" }, lock: { cur: "O" } }, "O", /^half a key pair: \S+admin-full\.key\.new exists without \S+admin-lock\.key\.new and does not match the committed key: if the rotation PR is merged, update this checkout to origin\/main and re-run; otherwise delete \S+admin-full\.key\.new and re-run rotate-admin-keys \(rolling back\? keep it and write \S+admin-lock\.key\.new too: README, Rollback\)$/],
     ["a .new beside an unrelated .old (classifyKey's reason)", { full: { cur: "O", old: "X", new: "N" }, lock: { cur: "O", new: "N" } }, "N", /admin-full\.key\.old is not the previous \S+admin-full\.key \(an unrelated \.old\)/],
     ["a .new hard-linked to the current file (classifyKey's reason)", { full: { cur: "O", new: "=cur" }, lock: { cur: "O", new: "N" } }, "N", /admin-full\.key and \S+admin-full\.key\.new are the same file/],
     ["a lone .old without its current file (classifyKey's reason)", { lock: { old: "O" } }, "N", /admin-lock\.key\.old exists but neither \S+admin-lock\.key nor \S+admin-lock\.key\.new does: restore/],
@@ -3334,7 +3382,7 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
     const w = deployWorld({ rotation: true, smokeError: new AdminRefusal(401, "signature") });
     const { err } = await deployMsg(w);
     expect(w.events).toContain("promote:retry=true");
-    expect(err.message).toBe(`applied, promoted, but smoke failed (keyward refused {"error":"refused","status":401,"reason":"signature"}): the Worker is live and the new keys are in place; re-run keyward-admin smoke (not ${PROMOTE_CMD}, not deploy)`);
+    expect(err.message).toBe(`applied, promoted, but smoke failed (keyward refused ${JSON401}): the Worker is live and the new keys are in place; re-run keyward-admin smoke (not ${PROMOTE_CMD}, not deploy)`);
     expect(exitCodeFor(err)).toBe(1);
   });
 
@@ -3433,13 +3481,21 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
     expect(w.events).not.toContain("promote:retry=true");
   });
 
-  test("status and lock --lock-key never fall back to a .new key: with only .new files they fail 'missing:'", async () => {
+  // K5: the repair a missing admin key names comes from classifyKey's state, never from
+  // which files exist: a pair of .new files in both cases, matching the committed keys or not.
+  test.each([
+    ["matching the committed keys (a rotation in flight)", true, `a rotation is in flight: run ${PROMOTE_CMD}`],
+    ["matching nothing committed", false, "if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it"],
+  ])("status and lock --lock-key never fall back to a .new key: with only .new files %s they fail 'missing:' naming the matching repair", async (_, matching, repair) => {
     const home = keyHome();
-    putKey(join(home, "admin-full.key.new"), await newKeyPair());
-    putKey(join(home, "admin-lock.key.new"), await newKeyPair());
+    const neu = { full: await newKeyPair(), lock: await newKeyPair() };
+    putKey(join(home, "admin-full.key.new"), neu.full);
+    putKey(join(home, "admin-lock.key.new"), neu.lock);
+    if (matching) Object.assign(ADMIN_KEYS, { full: neu.full.pubB64, lock: neu.lock.pubB64 });
+    const esc = repair.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
       for (const argv of [["status"], ["lock", "--lock-key"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"]]) {
-        await expect(main(argv)).rejects.toThrow(/^missing: .*admin-(full|lock)\.key \(restore it from the password manager\)$/);
+        await expect(main(argv)).rejects.toThrow(new RegExp(`^missing: .*admin-(full|lock)\\.key \\(${esc}\\)$`));
       }
     });
   });
@@ -3509,19 +3565,16 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
     ADMIN_KEYS.lock = h.neu.lock.pubB64;
     const bin = argv[0] === "smoke" ? stubCurlBin() : undefined;
     const fw = fakeWorker(makeEnv(), { serve: SMOKE_SERVE });
-    const JSON401 = '{"error":"refused","status":401,"reason":"signature"}';
     try {
       const r = await viaMain(h.home, fw, argv, { tty: async () => answer, bin });
       expect(r.e).toBeInstanceOf(AdminRefusal);
       expect(exitCodeFor(r.e)).toBe(3);
-      expect(r.e.hint).toBe(`a rotation is pending: run ${PROMOTE_CMD}`);
       expect(r.e.message).toBe("refused 401 signature"); // the hint lives in e.hint only (A1)
-      expect(formatFatal(r.e)).toBe(`${JSON401}\nkeyward-admin: a rotation is pending: run ${PROMOTE_CMD}`);
+      expect(formatFatal(r.e)).toBe(`${JSON401}\nkeyward-admin: ${HINT}`);
       expect(r.stdout).toEqual([]);
       for (const n of ["full", "lock"]) rmSync(join(h.home, `${NAME[n]}.new`));
       const c = await viaMain(h.home, fw, argv, { tty: async () => answer, bin });
       expect(c.e).toBeInstanceOf(AdminRefusal);
-      expect(c.e.hint).toBeUndefined();
       expect(formatFatal(c.e)).toBe(JSON401);
     } finally {
       fw.srv.stop(true);
@@ -3530,9 +3583,8 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
 });
 
 describe("keyward-admin CLI entry point (import.meta.main, A3)", () => {
-  // The real `bun keyward-admin.ts status` in a subprocess: a --preload (test-only) sends
-  // its ORIGIN requests to a Bun.serve fake Worker in this process and gives the child
-  // this test's ADMIN_KEYS. What reaches stderr is the import.meta.main handler's output.
+  // The real `bun keyward-admin.ts status` in a subprocess (runChild's preload routes it to
+  // a Bun.serve fake Worker). What reaches stderr is the import.meta.main handler's output.
   test("a 401 signature with a pending rotation: stderr is the JSON line, then the hint; exit 3. Without the .new files: the JSON line only", async () => {
     const old = { full: await newKeyPair(), lock: await newKeyPair() };
     const neu = { full: await newKeyPair(), lock: await newKeyPair() };
@@ -3543,37 +3595,11 @@ describe("keyward-admin CLI entry point (import.meta.main, A3)", () => {
     }
     ADMIN_KEYS.full = neu.full.pubB64; // the Worker already runs the rotated keys
     ADMIN_KEYS.lock = neu.lock.pubB64;
-    const preload = join(dir, "route-origin.js");
-    writeFileSync(
-      preload,
-      `import { ADMIN_KEYS, ORIGIN } from ${JSON.stringify(join(import.meta.dir, "../src/config.js"))};
-Object.assign(ADMIN_KEYS, JSON.parse(process.env.KW_TEST_ADMIN_KEYS));
-const real = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const u = typeof input === "string" ? input : input.url;
-  if (!u.startsWith(ORIGIN + "/")) throw new Error("unexpected fetch");
-  return real(new Request(process.env.KW_TEST_WORKER + u.slice(ORIGIN.length), input), init);
-};
-`,
-    );
     const fw = fakeWorker(makeEnv());
-    const cli = async () => {
-      const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, join(import.meta.dir, "../../bin/keyward-admin.ts"), "status"], {
-        cwd: dir,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { PATH: process.env.PATH, HOME: dir, KEYWARD_HOME: home, KW_TEST_WORKER: fw.url, KW_TEST_ADMIN_KEYS: JSON.stringify({ full: ADMIN_KEYS.full, lock: ADMIN_KEYS.lock }) },
-      });
-      const timer = setTimeout(() => child.kill(), 20000);
-      const [stdout, stderr, rc] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      clearTimeout(timer);
-      return { stdout, stderr, rc };
-    };
-    const JSON401 = '{"error":"refused","status":401,"reason":"signature"}';
+    const cli = () => runChild([CLI, "status"], { PATH: process.env.PATH, HOME: dir, KEYWARD_HOME: home, KW_TEST_WORKER: fw.url, KW_TEST_ADMIN_KEYS: JSON.stringify({ full: ADMIN_KEYS.full, lock: ADMIN_KEYS.lock }) });
     try {
       const r = await cli();
-      expect([r.rc, r.stdout, r.stderr]).toEqual([3, "", `${JSON401}\nkeyward-admin: a rotation is pending: run ${PROMOTE_CMD}\n`]);
+      expect([r.rc, r.stdout, r.stderr]).toEqual([3, "", `${JSON401}\nkeyward-admin: ${HINT}\n`]);
       for (const n of ["full", "lock"]) rmSync(join(home, `${NAME[n]}.new`));
       const c = await cli();
       expect([c.rc, c.stdout, c.stderr]).toEqual([3, "", `${JSON401}\n`]);
@@ -3625,7 +3651,7 @@ describe("keyward-admin withRotationHint (CTO L2, RV11)", () => {
     const e = await thrown(err, home);
     expect(e).toBe(err); // the same refusal, never a new error
     expect(e.message).toBe("refused 401 signature");
-    expect(e.hint).toBe(hinted ? `a rotation is pending: run ${PROMOTE_CMD}` : undefined);
+    expect(e.hint).toBe(hinted ? HINT : undefined);
   });
 
   test("any other error passes through untouched, even beside a pending rotation", async () => {
@@ -3645,8 +3671,7 @@ describe("keyward-admin withRotationHint (CTO L2, RV11)", () => {
       const err = SIG();
       const e = await thrown(err, home);
       expect(e).toBe(err);
-      expect(e.hint).toBeUndefined();
-      expect(formatFatal(e)).toBe('{"error":"refused","status":401,"reason":"signature"}');
+      expect(formatFatal(e)).toBe(JSON401);
     }
   });
 });
@@ -3962,7 +3987,7 @@ describe("keyward-admin preflight (CTO D7)", () => {
 });
 
 describe("keyward-admin smokeCore", () => {
-  const smokeWorld = (env = {}) => {
+  const smokeWorld = (env = {}, health = { status: "ok" }) => {
     const events = [];
     const d = {
       env: { PATH: "/bin", ...env },
@@ -3972,7 +3997,7 @@ describe("keyward-admin smokeCore", () => {
         const u = String(url);
         events.push(`fetch:${new URL(u).pathname}`);
         if (u.endsWith("/cdn-cgi/trace")) return new Response(TRACE_OK);
-        if (u.endsWith("/health")) return Response.json({ status: "ok" });
+        if (u.endsWith("/health")) return Response.json(health);
         return new Response('{"error":"refused"}', { status: 401 });
       },
       sleep: async () => events.push("sleep"),
@@ -3985,6 +4010,30 @@ describe("keyward-admin smokeCore", () => {
     const w = smokeWorld();
     await smokeCore(w.d);
     expect(w.events).toEqual(["need:curl", "fetch:/cdn-cgi/trace", "run:curl", "fetch:/health", "status", "fetch:/v1/admin/status", "sleep", "status"]);
+  });
+
+  // K10: keyward chooses the /health body, so its length is unbounded. The escape runs on at
+  // most 200 code points (String.prototype.replace is watched for the unsafe-class regex),
+  // and the message is the same text as capping remoteJson's whole output.
+  test("K10: a huge non-ok /health body is capped before the escape and again after it; the message is unchanged", async () => {
+    const health = { status: "degraded", pad: "​\u009b".repeat(50000) };
+    const w = smokeWorld({}, health);
+    const replace = String.prototype.replace;
+    let longest = 0;
+    String.prototype.replace = function (pat, rep) {
+      if (pat instanceof RegExp && pat.source.includes("\\p{Cc}")) longest = Math.max(longest, this.length);
+      return replace.call(this, pat, rep);
+    };
+    let err;
+    try {
+      err = await smokeCore(w.d, { pq: false }).then(() => undefined, (e) => e);
+    } finally {
+      String.prototype.replace = replace;
+    }
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toBe(`/health: ${[...remoteJson(health)].slice(0, 200).join("")}`);
+    expect(longest).toBeGreaterThan(0);
+    expect(longest).toBeLessThanOrEqual(400); // 200 code points, at most 2 UTF-16 units each
   });
 
   test("after deploy's post-apply PQ check, smoke does not measure it again", async () => {
