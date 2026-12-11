@@ -47,6 +47,12 @@ vi.mock("child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("child_process")>()),
   execFileSync: (...args: unknown[]) => execFileSyncMock(...args),
 }));
+// The pre-push check's local listing (#13891 review D6) runs through the shared async runner: one local branch, so the
+// replication reaches its push.
+vi.mock("../server/workspace-local-git", () => ({
+  runWorkspaceLocalGit: async (args: string[]) =>
+    Buffer.from(args.includes("refs/heads") ? `${"a".repeat(40)}  refs/heads/main\n` : ""),
+}));
 
 const WS = "ws-uuid-123";
 const WT = "55555555-5555-5555-5555-555555555555";

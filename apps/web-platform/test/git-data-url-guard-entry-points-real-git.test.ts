@@ -174,13 +174,13 @@ describe("the fake transport's push argv (the F21 fix)", () => {
 describe("replicateToGitData — url/remote rewrite carriers, real git (A = own store, B = another tenant)", () => {
   const replicate = () =>
     replicateToGitData({ workspacePath: ws, workspaceId: WS, worktreeId: WT, leaseGeneration: 1, userId: USER });
-  // the production argv (git-data-replication.ts builds the same from the same exports)
   const pushOptions = ["--push-option=lease-gen=1", `--push-option=worktree-id=${WT}`];
+  // the CONTROL push below: every head and tag into the namespace, by the production namespace mapping (a carrier that
+  // moves this push to B is live; production itself pushes per-ref under leases, see UG-PUSH-0)
   const mainPushArgv = () => {
     const r = gitDataPushRefspecs(WT);
     return ["push", "--force", gitDataUrl(), r.heads, r.tags, ...pushOptions];
   };
-  const rescuePushArgv = () => ["push", "--force", "--atomic", gitDataUrl(), gitDataPushRefspecs(WT).rescue, ...pushOptions];
   // the pre-push store check's listing (#13891, CTO V2): on every call, after the guard, before any push
   const lsRemoteArgv = () => [
     "ls-remote",
@@ -196,15 +196,21 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
       git(ws, ["remote", "add", "origin", "https://example.invalid/o.git"]);
       git(ws, ["remote", "add", "upstream", "https://example.invalid/u.git"]);
       git(ws, ["config", "remote.pushDefault", "upstream"]);
-      if (withRescue) git(ws, ["branch", RESCUE]);
+      const main = git(ws, ["rev-parse", "main"]);
+      // (#13891 review D2) a rescue head is pushed only when its name records its tip
+      const rescue = `soleur-store-tip-${main.slice(0, 12)}`;
+      if (withRescue) git(ws, ["branch", rescue]);
       const b0 = state(storeB);
 
       await expect(replicate()).resolves.toEqual({ status: "replicated" });
-      expect(git(storeA, ["rev-parse", storeRef("main")])).toBe(git(ws, ["rev-parse", "main"]));
+      expect(git(storeA, ["rev-parse", storeRef("main")])).toBe(main);
+      // the production argv (review D2): rescue heads alone and non-force, then each head under its own lease
+      const leasedMainPush = ["push", `--force-with-lease=${storeRef("main")}:`, gitDataUrl(), `${main}:${storeRef("main")}`, ...pushOptions];
+      const rescueOnlyPush = ["push", "--atomic", gitDataUrl(), `${main}:${storeRef(rescue)}`, ...pushOptions];
       expect(transportArgvs()).toEqual(
-        withRescue ? [lsRemoteArgv(), rescuePushArgv(), mainPushArgv()] : [lsRemoteArgv(), mainPushArgv()],
+        withRescue ? [lsRemoteArgv(), rescueOnlyPush, leasedMainPush] : [lsRemoteArgv(), leasedMainPush],
       );
-      if (withRescue) expect(git(storeA, ["rev-parse", storeRef(RESCUE)])).toBe(git(ws, ["rev-parse", "main"]));
+      if (withRescue) expect(git(storeA, ["rev-parse", storeRef(rescue)])).toBe(main);
       expect(state(storeB)).toBe(b0);
       expect(reportedOps()).toEqual([]);
     });

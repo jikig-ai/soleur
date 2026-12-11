@@ -35,6 +35,13 @@ vi.mock("child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("child_process")>()),
   execFileSync: (...args: unknown[]) => execFileSyncMock(...args),
 }));
+// The pre-push check's local listing (#13891 review D6) runs through the shared async runner: one local branch, so the
+// replication reaches its push.
+const LOCAL_MAIN = "a".repeat(40);
+vi.mock("@/server/workspace-local-git", () => ({
+  runWorkspaceLocalGit: async (args: string[]) =>
+    Buffer.from(args.includes("refs/heads") ? `${"a".repeat(40)}  refs/heads/main\n` : ""),
+}));
 
 import {
   authorizeGitDataAccess,
@@ -216,7 +223,9 @@ describe("replicateToGitData — D2 write-boundary sentinel (TS-1)", () => {
     expect(gitTransport.mock.calls.map((c) => (c[0] as string[])[0])).toEqual(["ls-remote", "push"]);
     const argv = gitTransport.mock.calls[1][0] as string[];
     expect(argv).toContain("push");
-    expect(argv).toContain(`refs/heads/*:refs/soleur/worktrees/${WT}/heads/*`);
+    // (review D2) an explicit sha per ref under its own lease, into this user's namespace
+    expect(argv).toContain(`${LOCAL_MAIN}:refs/soleur/worktrees/${WT}/heads/main`);
+    expect(argv).toContain(`--force-with-lease=refs/soleur/worktrees/${WT}/heads/main:`);
   });
 
   it("DENIES (fail-closed) and does NOT push on an indeterminate RPC error", async () => {
