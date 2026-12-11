@@ -37,6 +37,17 @@ External benchmarks reviewed on 2026-12-11:
 
 ## Decision
 
+### 0. Factory Leadership Layer vs. Deterministic Control Plane (Separation of Concerns)
+
+The **Factory Leader (AI CTO)** and **`OrchestratorFactory`** are **explicitly separate architectural layers**, never collapsed into one component:
+
+| Layer | Nature | Responsibilities |
+|---|---|---|
+| **Factory Leader — AI CTO** *(Phase 2+: Department Leaders — CMO, CFO, CLO)* | **Non-deterministic, persistent, strategic** (owns **WHY** and **WHAT**) | Engineering strategy, prioritization, roadmap ownership, technical decisions & constraints, persistent founder/customer relationship (plain-English updates, framing approvals), and curating **canonical project knowledge & memory** (architecture, history, roadmap, constraints, operational knowledge via Soleur KB + `ADR-337`). |
+| **`OrchestratorFactory`** *(Inngest v4 \| CF Workflows \| Restate)* | **Deterministic, engine-swappable mechanical control plane** (owns **HOW**) | Reliable stage transitions, bounded backward loops, `waitForEvent` approval pauses, real-time spend-cap enforcement, `ci_gate` classification, and `Main Guard` Andon Cord. Holds **zero** LLM reasoning, **zero** customer relationship, and **zero** domain memory. |
+
+Keeping these layers separate guarantees the deterministic state machine never hallucinates or compacts away workflow state, the AI CTO never burns context polling CI or managing retry counters, and Phase 2+ CaaS can plug additional Department Leaders above the exact same `OrchestratorFactory` and internal Workflows.
+
 ### 1. Outer Loop State Machine & Internal Workflows Contract
 
 Extract deterministic workflow routing out of LLM prose into an outer **Loop Orchestrator** executing **internal-only** declarative **Workflows** (`plugins/soleur/workflows/*.yaml` referencing modular `stages/*.md` shared with CLI `SKILL.md` wrappers):
