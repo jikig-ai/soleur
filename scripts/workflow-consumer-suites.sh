@@ -22,7 +22,7 @@
 # fails above 450000 ms, half the lane's conditional bound.
 #
 # USAGE
-#   workflow-consumer-suites.sh --base <ref> [--run] [--cap N]          changed set = changed-paths.sh <ref>...HEAD
+#   workflow-consumer-suites.sh --base <ref> [--run] [--cap N]          changed set = the <ref>...HEAD diff
 #   workflow-consumer-suites.sh --changed-from <file> [--run] [--cap N] changed set = the file's lines (the lane)
 #   workflow-consumer-suites.sh --census-check                          registry + completeness + cost only
 #   workflow-consumer-suites.sh --print-idiom                           the directory-read idiom ERE
@@ -87,7 +87,12 @@ if [[ "$mode" == select ]]; then
   if [[ -n "$from" ]]; then
     if [[ -f "$from" && -r "$from" ]] && cp "$from" "$CHANGED"; then :; else blocked changed-list-unreadable; fi
   elif [[ -n "$base" ]]; then
-    bash plugins/soleur/scripts/changed-paths.sh "$base...HEAD" > "$CHANGED" 2>"$WORK/diff.err" || blocked diff-failed
+    # The INLINE reader (NUL-delimited, rename-free, submodule-honest, `git -C <top>`), the form the changed-path
+    # helper's own header prescribes for a script that must not depend on a plugin root: this script also runs in
+    # the lane's env -i scratch, where no plugin root is set. A git failure is diff-failed, never an empty list.
+    git -C "$TOP" diff -z --no-renames --ignore-submodules=none --name-only "$base...HEAD" > "$WORK/diff.nul" 2>"$WORK/diff.err" \
+      || blocked diff-failed
+    tr '\0' '\n' < "$WORK/diff.nul" > "$CHANGED" || blocked diff-failed
   else
     blocked "usage need --base or --changed-from"
   fi

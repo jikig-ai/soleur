@@ -6,8 +6,8 @@
 # names that workflow's `.github/workflows/<basename>` path plus every `census` row of scripts/workflow-consumer-census.tsv;
 # any failure to compute that set is exit 2 (124 when an enumerate probe timed out), never `selected=0`.
 #
-# HOW. Synthesized scratch repos only (cq-test-fixtures-synthesized-only): each holds a copy of the selector, of
-# plugins/soleur/scripts/changed-paths.sh, a stub scripts/test-all.sh that prints SUITE_COMMAND records from enum.<group>
+# HOW. Synthesized scratch repos only (cq-test-fixtures-synthesized-only): each holds a copy of the selector,
+# a stub scripts/test-all.sh that prints SUITE_COMMAND records from enum.<group>
 # files, a census registry and stub suites. The rows that read the LIVE repo (L1-L3) run the shipped selector against this
 # checkout's registry and runner. Mutation rows copy the selector, change one literal, and run ONE row on the copy.
 #
@@ -19,7 +19,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
 SUT="${WCS_SUT:-$REPO_ROOT/scripts/workflow-consumer-suites.sh}"
 ONLY="${WCS_ONLY:-}"
-CPATHS="$REPO_ROOT/plugins/soleur/scripts/changed-paths.sh"
 
 # BYTE-IDENTICAL to plugins/soleur/test/test-helpers.sh's assert_fixture_dir().
 assert_fixture_dir() {
@@ -73,11 +72,10 @@ EOS
 mk_repo() {
   R="$WORK/$1"
   assert_fixture_dir "$R"
-  mkdir -p "$R/scripts" "$R/plugins/soleur/scripts" "$R/.github/workflows" "$R/hooks" "$R/tests"
+  mkdir -p "$R/scripts" "$R/.github/workflows" "$R/hooks" "$R/tests"
   printf '#!/bin/sh\nexit 0\n' > "$R/hooks/pre-commit"; chmod +x "$R/hooks/pre-commit"
   git init -q -b main "$R" && g "$R" config core.hooksPath "$R/hooks"
   cp "$SUT" "$R/scripts/workflow-consumer-suites.sh"
-  cp "$CPATHS" "$R/plugins/soleur/scripts/changed-paths.sh"
   cat > "$R/scripts/test-all.sh" <<'RUNNER'
 #!/usr/bin/env bash
 # Stub runner: --enumerate-commands <group> prints enum.<group>; enum.rc forces an exit code; enum.hang sleeps.

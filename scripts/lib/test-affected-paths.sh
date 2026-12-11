@@ -1146,7 +1146,6 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/workflow-consumer-census.tsv"
   "scripts/suite-durations.tsv"
   "scripts/test-all.sh"
-  "plugins/soleur/scripts/changed-paths.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
@@ -1172,7 +1171,6 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/test-affected-kb-consumers.baseline.txt"
   "scripts/workflow-consumer-suites.sh"  # the workflow-consumers member (arm 28 runs it in the merged scratch)
   "scripts/workflow-consumer-census.tsv"
-  "plugins/soleur/scripts/changed-paths.sh"
   "scripts/test-all.sh"
   "scripts/hooks/pre-push"
   "lefthook.yml"

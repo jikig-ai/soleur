@@ -2732,7 +2732,7 @@ stub-pass|fast|bash $FD/pass.sh
 workflow-consumers|conditional|bash $FD/wc.sh
 EOF
 }
-# a28_infra <case> <a-kind> [mutant] — the shipped selector, changed-paths helper, a stub runner and two suites on
+# a28_infra <case> <a-kind> [mutant] — the shipped selector, a stub runner and two suites on
 # main (tests/a names A.yml, tests/b names B.yml and exits 1). <a-kind>: mark (a touches $FD/ran.a), hang (a
 # records itself and a tokened child, then waits), setsid (as hang, the child escapes the group via setsid).
 # [mutant]: the selector returns 0 one second before its run loop (a self-imposed budget).
@@ -2741,9 +2741,8 @@ a28_infra() {
   new_fixture "$n"
   assert_fixture_dir "$F"
   g "$F" checkout -q main
-  mkdir -p "$F/scripts" "$F/plugins/soleur/scripts" "$F/.github/workflows" "$F/tests"
+  mkdir -p "$F/scripts" "$F/.github/workflows" "$F/tests"
   cp "$REPO_ROOT/scripts/workflow-consumer-suites.sh" "$F/scripts/workflow-consumer-suites.sh"
-  cp "$REPO_ROOT/plugins/soleur/scripts/changed-paths.sh" "$F/plugins/soleur/scripts/changed-paths.sh"
   if [[ -n "$mut" ]]; then
     python3 -I - "$F/scripts/workflow-consumer-suites.sh" <<'PY' || fail "arm 28 mutant selector: the edit did not land"
 import sys
