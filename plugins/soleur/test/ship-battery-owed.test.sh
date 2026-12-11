@@ -1337,6 +1337,47 @@ O19L="$(run_gate_args_out "$W19a" "$H19a")"
 assert_has "$O19L" "required contexts present and green" "T19b-lane (control precondition) the bare no-token run printed the CI-evidence SKIPPABLE"
 assert_lacks "$O19L" "ratchet lane" "T19b-lane (control) the CI-evidence SKIPPABLE does not name the ratchet lane"
 
+# --- T19b-obligations: the token's SKIPPABLE names every pre-ready obligation it does not defer, each once ---
+# Both entry points (ship Phase 4's bare run and --token-only) reach the same message; each phrase is counted on the
+# SKIPPABLE line itself, so a dropped phrase reds as 0 and a duplicated one as 2. The fixed obligation text after the
+# operator's untrusted words is pinned byte-exact as the line's ENDING, once (FR1-F4): a negation scan cannot see a
+# capitalised "No", a reworded clause or an appended ", unless ...", and an exact ending sees all three.
+OBLIG19="The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
+# The whole fixed text after the operator's words, not only the obligations (V-7): a negating sentence inserted
+# between the words and the obligations must red too. The fixed prefix before the words is pinned once as well.
+TAIL19="): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. $OBLIG19"
+HEAD19="operator declared CI the gate (untrusted text from session-state.md: "
+t19o_ends() { # <line> -> "ends-once" when the line ends with TAIL19, holds OBLIG19 once and HEAD19 once
+  local n h; n="$(grep -oF -- "$OBLIG19" <<<"$1" | grep -c '' | tr -d ' ')"; h="$(grep -oF -- "$HEAD19" <<<"$1" | grep -c '' | tr -d ' ')"
+  if [[ "$1" == *"$TAIL19" && "$n" == 1 && "$h" == 1 ]]; then echo ends-once
+  else echo "ends=$([[ "$1" == *"$TAIL19" ]] && echo y || echo n) count=$n head=$h"; fi
+}
+for _mode in bare token-only; do
+  if [[ "$_mode" == bare ]]; then O19O="$(run_gate_args_out "$W19b2" "$S19b2")"; else O19O="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")"; fi
+  L19O="$(grep -F 'SKIPPABLE' <<<"$O19O" | grep -F 'operator declared CI the gate' || true)"
+  assert_eq "1" "$(printf '%s\n' "$L19O" | grep -c 'SKIPPABLE')" "T19b-obligations ($_mode) one token SKIPPABLE line printed"
+  for _ph in "repo-wide ratchet lane is still owed before ready" \
+    "every guard in ready-run-wait.md" \
+    "the closed-set token sweeps" \
+    "test-affected-kb-consumers when a suite file changed" \
+    "the lane above runs the selected workflow-consumer suites"; do
+    assert_eq "1" "$(grep -oF -- "$_ph" <<<"$L19O" | grep -c '' | tr -d ' ')" "T19b-obligations ($_mode) names '$_ph' exactly once"
+  done
+  assert_eq "ends-once" "$(t19o_ends "$L19O")" "T19b-obligations ($_mode) the line ends with the full obligation text, once"
+done
+# Mutant of a COPY: an appended qualifier ("..., unless the lane passed") keeps every phrase count at 1, so only the
+# exact-ending pin can see it; the row must go RED against it.
+M19O="$(mktemp -d)/battery-owed-mut.sh"; cp "$GATE" "$M19O"
+if python3 -I -c '
+import sys; p = sys.argv[1]; s = open(p).read(); o = "are owed to CI)\""
+if s.count(o) != 1: sys.exit(1)
+open(p, "w").write(s.replace(o, "are owed to CI), unless the lane passed\""))' "$M19O"; then
+  _saved="$GATE"; GATE="$M19O"; L19M="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG" | grep -F 'SKIPPABLE' | grep -F 'operator declared CI the gate' || true)"; GATE="$_saved"
+  assert_has "$L19M" "unless the lane passed" "T19b-obligations (mutant precondition) the mutant prints its appended qualifier"
+  if [[ "$(t19o_ends "$L19M")" != ends-once ]]; then assert_eq red red "T19b-obligations (mutant) an appended ', unless' clause goes RED"
+  else assert_eq red still-green "T19b-obligations (mutant) an appended ', unless' clause goes RED"; fi
+else assert_eq landed "mutation did not land" "T19b-obligations (mutant) mutation lands exactly once"; fi
+
 # --- T19c: the infra surface still wins --------------------------------------
 new_fixture_root R19c; W19c="$(build_fixture "$R19c")"; S19c="$R19c/stub"
 in_fixture "$W19c" bash -c 'mkdir -p apps/web-platform/infra && printf x > apps/web-platform/infra/deploy.sh && git add -A && git commit --quiet -m infra' || true
@@ -1871,4 +1912,4 @@ reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 480
+print_results 497

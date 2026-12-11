@@ -43,6 +43,16 @@
 #     trigger scope is settled by CTO ruling (#13916 plan, review-panel rows);
 #     CI selects the guard suite by its own edge selection (a tracked-code path
 #     moved), not by this trigger, so the lane is a subset of what CI can catch.
+#   workflow-consumers (#13762 retro, Guard 2) — fires `workflow-moved:<path>` when
+#     a branch-side path (added, edited, deleted, either side of a rename) is under
+#     .github/workflows/; no merge base SKIPs reason=no-merge-base. It runs
+#     scripts/workflow-consumer-suites.sh over the branch list: every census row of
+#     scripts/workflow-consumer-census.tsv first (never capped), then up to 12 suites
+#     naming a changed workflow. It has no budget of its own; COND_TIMEOUT kills it
+#     and F3 scores that kill. Blind spots: a workflow moved only on main; consumers
+#     outside the `scripts` group (needs-deps SKIP); a suite reading a workflow
+#     through a composed path (neither the name match nor the idiom sees it); census
+#     rows moved to `exclude` for cost (CI runs them).
 #   Any OTHER conditional name is not silently skipped: it fires with
 #   `trigger=unknown-member-trigger:<name>` (fail toward coverage).
 # KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
@@ -56,8 +66,19 @@
 #
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
-# `RATCHET_LANE verdict=PASS|RED|MERGE_CONFLICT|ABORT` line.
-# Exit: 0 pass · 1 member red · 2 infra abort / merge conflict.
+# `RATCHET_LANE verdict=PASS|RED|UNMEASURED|MERGE_CONFLICT|ABORT` line.
+# Exit: 0 pass · 1 member red · 2 infra abort / merge conflict · 3 unmeasured.
+# A member killed at its bound (rc 124/137) is `verdict=TIMEOUT` with
+# `load=<1m>/<cores> overloaded=yes|no` appended: overloaded means load1 strictly
+# above the core count, sampled when it was killed; an unreadable load or core
+# count reads `unknown` and is not overloaded. Its log is retained, never tailed
+# (a killed run's output is not a verdict). When every non-PASS member is an
+# overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
+# PASS): the host, not the branch, decided it; its hint names the one retry
+# with raised bounds. Any RED member, or a TIMEOUT at load <= cores, ends RED.
+# A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
+# `retry=load` (that retry and UNMEASURED's are the same single retry;
+# ready-run-wait.md owns the text).
 #
 # `--print-members` prints the member table and exits BEFORE any fetch, worktree
 # or suite runs — safe for preflight probes.
@@ -71,6 +92,10 @@
 #                                non-empty dir exercises the add-failure arm)
 #   PREPUSH_LANE_MEMBER_TIMEOUT / PREPUSH_LANE_FETCH_TIMEOUT /
 #   PREPUSH_LANE_CONDITIONAL_TIMEOUT / PREPUSH_LANE_BUDGET — bound overrides
+#   PREPUSH_LANE_LOADAVG_FILE  — the load source read at a TIMEOUT (default
+#                                /proc/loadavg; first field = load1)
+#   PREPUSH_LANE_CORES         — the core count compared against it (default
+#                                getconf _NPROCESSORS_ONLN, then nproc)
 #   SOLEUR_SCRATCH_ROOT — honoured by scripts/lib/scratch-root.sh
 #
 # PUSHED REFS. The hook's stdin ref list is deliberately not read: the lane
@@ -118,9 +143,18 @@ LANE_BUDGET="${PREPUSH_LANE_BUDGET:-1800}"
 
 # --- Member table ---------------------------------------------------------------
 # Rows: name|tier|argv. tier ∈ fast|conditional. __BASE__ expands to the
-# branch/origin-main merge base at dispatch. Parity with the registrations these
+# branch/origin-main merge base at dispatch. __BRANCH_ALL__ expands, in the same
+# step, to the `printf %q`-quoted path of $BRANCH_ALL: the branch's own change
+# list (newline-delimited, computed BEFORE the in-scratch merge), because members
+# run in the merged scratch, where a HEAD diff would also carry main's changes.
+# A member whose argv names either placeholder SKIPs reason=no-merge-base when
+# there is no merge base. Parity with the registrations these
 # members come from is asserted by the suite — a member row whose argv is not the
 # argv CI/test-all runs is drift, and drift is what this lane exists to catch.
+# One sanctioned exception: workflow-consumers is a lane-only argv (no CI or
+# test-all registration runs the selector with --run); the suite checks it
+# against a `probe:scripts/workflow-consumer-suites.sh` source instead, so its
+# drift is the probe's argv, not a CI registration's.
 # __LANE_MEMBERS_BEGIN__
 LANE_MEMBERS=(
   "lint-trap-tempfile-ownership|fast|python3 scripts/lint-trap-tempfile-ownership.py --check-highwater"
@@ -139,6 +173,7 @@ LANE_MEMBERS=(
   "context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh"
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
   "grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh"
+  "workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12"
 )
 # __LANE_MEMBERS_END__
 
@@ -398,11 +433,15 @@ mkdir -p "$LANE_TMP" || abort "skipped:lane-tmp-failed" "lane-tmp"
 # executions (TEST_GROUP env OVERRIDES the positional group arg in test-all.sh;
 # the --enumerate-commands probe explicitly sets SOLEUR_TEST_FORCE_ALL=1 inline
 # so --pr-gated registrations emit SUITE_COMMAND instead of DECLINED).
+# The workflow-consumers selector's per-probe bound is derived here, not forwarded (env -i would strip it): a tenth of
+# the conditional bound, so 90 s by default and 180 s on the ready block's one retry (FR1-F2).
+PROBE_TIMEOUT_S=90
+[[ "$COND_TIMEOUT" =~ ^[0-9]+$ ]] && (( COND_TIMEOUT / 10 > 0 )) && PROBE_TIMEOUT_S=$(( COND_TIMEOUT / 10 ))
 LANE_ENV=(env -i
   PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" HOME="${HOME:-/tmp}"
   TMPDIR="$LANE_TMP" LANG="${LANG:-C.UTF-8}" USER="${USER:-lane}"
   LOGNAME="${LOGNAME:-lane}" SHELL="${SHELL:-/bin/sh}" TERM="${TERM:-dumb}"
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null WORKFLOW_CONSUMERS_PROBE_TIMEOUT="$PROBE_TIMEOUT_S")
 
 # Diff manifests (computed BEFORE the in-scratch merge, so they describe the
 # branch as pushed — the merged scratch is only where members execute). Guard
@@ -589,6 +628,39 @@ pipe_guard_reason() {
   return 1
 }
 
+# --- Load at a TIMEOUT (Guard 3, #13762 retro) -------------------------------------
+# Read-only, the review-scan-gate `_read_load1` shape. Defined above the marked
+# blocks: the suite's reorder arm splices them, so everything they call precedes them.
+lane_load1() {
+  local v="" f="${PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}"
+  if [[ -f "$f" && -r "$f" ]]; then
+    { read -r -n 64 v _ <"$f"; } 2>/dev/null || true
+  fi
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then printf '%s' "$v"; else printf 'unknown'; fi
+}
+lane_cores() {
+  local n=""
+  if [[ -n "${PREPUSH_LANE_CORES+x}" ]]; then
+    n="$PREPUSH_LANE_CORES"
+  else
+    n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n="$(nproc 2>/dev/null || true)"
+  fi
+  if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then printf '%s' "$n"; else printf 'unknown'; fi
+}
+# timeout_load — sample once at a TIMEOUT: sets TL_FIELD (`load=<x>/<n>
+# overloaded=yes|no`) and TL_OVER (1 when load1 > cores as decimals, else 0).
+# Not a capture subshell: the caller reads both globals.
+TL_FIELD=""; TL_OVER=0
+timeout_load() {
+  local l c
+  l="$(lane_load1)"; c="$(lane_cores)"; TL_OVER=0
+  if [[ "$l" != unknown && "$c" != unknown ]] && awk -v l="$l" -v c="$c" 'BEGIN { exit !(l + 0 > c + 0) }'; then
+    TL_OVER=1
+  fi
+  TL_FIELD="load=$l/$c overloaded=$( (( TL_OVER == 1 )) && echo yes || echo no)"
+}
+
 # kb_trigger_member <name> — rc 0 when the name uses the kb-consumers trigger
 # (the member by its production name; the suite's seam rows use that same name);
 # the dispatch block also reads it to print the kb-trigger=degraded receipt only
@@ -598,6 +670,20 @@ kb_trigger_member() {
     test-affected-kb-consumers) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# workflow_reason — the workflow-consumers member's trigger (#13762 retro). rc 0
+# prints `workflow-moved:<first branch path under .github/workflows/>`; rc 1 = no
+# trigger (stdout `no-merge-base` when there is no base). An unreadable branch list
+# fires `workflow-list-error` (fail toward coverage).
+workflow_reason() {
+  if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
+  local p
+  [[ -f "$BRANCH_ALL" && -r "$BRANCH_ALL" ]] || { printf 'workflow-list-error'; return 0; }
+  while IFS= read -r p; do
+    if [[ "$p" == .github/workflows/?* ]]; then printf 'workflow-moved:%s' "$p"; return 0; fi
+  done < "$BRANCH_ALL"
+  return 1
 }
 
 # conditional_reason <member-name> — rc 0 prints WHY the conditional member fires;
@@ -612,6 +698,7 @@ kb_trigger_member() {
 conditional_reason() {
   case "${1:-}" in
     grep-q-pipe-guard) pipe_guard_reason; return $? ;;
+    workflow-consumers) workflow_reason; return $? ;;
     *)
       if ! kb_trigger_member "${1:-}"; then
         printf 'unknown-member-trigger:%s' "${1:-}"; return 0
@@ -705,7 +792,10 @@ say "merge=$MERGE_STATE base=${BASE:-none}"
 LOG_RETAIN=""
 retain_log() {
   if [[ -z "$LOG_RETAIN" ]]; then
-    LOG_RETAIN="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null)/ratchet-lane"
+    # --path-format=absolute: outside a linked worktree a bare --git-common-dir
+    # prints a relative `.git`, which the absolute-path check below refused, so
+    # a plain checkout retained nothing (found by arm 27 U1, #13762 retro).
+    LOG_RETAIN="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/ratchet-lane"
     if [[ -z "$LOG_RETAIN" || "$LOG_RETAIN" == "/ratchet-lane" || "$LOG_RETAIN" != /* ]]; then
       LOG_RETAIN=""; return 0
     fi
@@ -723,6 +813,28 @@ retain_log() {
 # conditional member that SKIPs does not hide its own suite file from the tier.
 declare -A DISPATCHED=()
 members_run=0; members_red=0; budget_stop=0
+# members_hard_red: RED members plus TIMEOUTs NOT sampled overloaded. members_timeout_over:
+# TIMEOUTs sampled at load1 > cores. UNMEASURED needs red>0 with hard_red==0.
+members_hard_red=0; members_timeout_over=0
+# tally_member <name> <log> <verdict> <timeout-s>: both dispatch loops count a
+# member here (retained log + tail for a non-PASS, then the red / hard-red /
+# overloaded-TIMEOUT tallies) so the two loops cannot drift. Reads TL_OVER.
+tally_member() {
+  local tn="$1" tlog="$2" tv="$3" tto="$4"
+  if [[ "$tv" != "PASS" ]]; then
+    retain_log "$tn" "$tlog"
+    local pb; pb="$(sed -n 's/^WORKFLOW_CONSUMERS blocked reason=probe-timeout .* bound=\([0-9]*\)s$/\1/p' "$tlog" 2>/dev/null | head -1)"
+    if [[ "$tv" == TIMEOUT && -n "$pb" ]]; then printf '    (stopped itself: its enumerate probe hit the %ss bound inside its %ss timeout; its output is not a verdict — log retained)\n' "$pb" "$tto"
+    elif [[ "$tv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$tto"
+    else tail -5 "$tlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
+  fi
+  members_run=$((members_run + 1))
+  if [[ "$tv" != "PASS" ]]; then
+    members_red=$((members_red + 1))
+    if [[ "$tv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
+    else members_hard_red=$((members_hard_red + 1)); fi
+  fi
+}
 [[ -n "$TO_BIN" ]] || say "bounds=unbounded reason=no-timeout-binary"
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   IFS='|' read -r name tier argv <<<"$row"
@@ -759,7 +871,12 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     member_line "$name" "$tier" SKIP 0 "reason=no-merge-base"
     continue
   fi
+  if [[ "$argv" == *__BRANCH_ALL__* && -z "$BASE" ]]; then
+    member_line "$name" "$tier" SKIP 0 "reason=no-merge-base"
+    continue
+  fi
   argv="${argv//__BASE__/$BASE}"
+  argv="${argv//__BRANCH_ALL__/$(printf %q "$BRANCH_ALL")}"
   if [[ "$argv" == python3\ * ]] && (( HAVE_PY3 == 0 )); then
     member_line "$name" "$tier" SKIP 0 "reason=no-python3"
     continue
@@ -777,13 +894,10 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     124|137) mv=TIMEOUT ;;
     *) mv=RED ;;
   esac
-  member_line "$name" "$tier" "$mv" "$((_e - _s))" "${_reason:+trigger=$_reason}"
-  if [[ "$mv" != "PASS" ]]; then
-    retain_log "$name" "$mlog"
-    tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'
-  fi
-  members_run=$((members_run + 1))
-  [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
+  _extra="${_reason:+trigger=$_reason}"
+  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="${_extra:+$_extra }$TL_FIELD"; fi
+  member_line "$name" "$tier" "$mv" "$((_e - _s))" "$_extra"
+  tally_member "$name" "$mlog" "$mv" "$timeout_n"
 done
 
 # --- Branch-touched suite tier ------------------------------------------------------
@@ -934,13 +1048,10 @@ while IFS= read -r bf; do
     124|137) mv=TIMEOUT ;;
     *) mv=RED ;;
   esac
-  member_line "$bname" "branch" "$mv" "$((_e - _s))"
-  if [[ "$mv" != "PASS" ]]; then
-    retain_log "$bname" "$mlog"
-    tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'
-  fi
-  members_run=$((members_run + 1))
-  [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
+  _extra=""
+  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="$TL_FIELD"; fi
+  member_line "$bname" "branch" "$mv" "$((_e - _s))" "$_extra"
+  tally_member "$bname" "$mlog" "$mv" "$MEMBER_TIMEOUT"
 done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
@@ -948,12 +1059,19 @@ done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv
 # and an all-SKIP table are the same non-coverage shape. A budget-stopped lane
 # likewise evaluated only a prefix — ABORT, not PASS on what ran.
 if (( budget_stop == 1 )); then
-  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded"
+  # retry=load: a member killed on an overloaded host spent the budget, and no
+  # member is hard-RED (a hard-RED member is a branch defect: fix it, no retry);
+  # the field sits ahead of any hint= (the ready block strips from ` hint=` on).
+  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( members_timeout_over > 0 && members_hard_red == 0 )) && echo ' retry=load')"
   exit 2
 fi
 if (( members_run == 0 )); then
   verdict_out "RED members=0 red=0 seconds=$(( $(date +%s) - T0 )) dispatch=nothing-ran merge=$MERGE_STATE"
   exit 1
+fi
+if (( members_red > 0 && members_hard_red == 0 )); then
+  verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
+  exit 3
 fi
 if (( members_red > 0 )); then
   verdict_out "RED members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='logs: retained under .git/ratchet-lane/ · members: bash scripts/pre-push-ratchet-lane.sh --print-members · bypass: git push --no-verify'"

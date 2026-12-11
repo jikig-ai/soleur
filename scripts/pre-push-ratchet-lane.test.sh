@@ -1253,7 +1253,11 @@ slow|fast|bash $FD/slow.sh
 EOF
 LANE_OUT="$TESTROOT/lane-out.$((SEQ))"; SEQ=$((SEQ + 1))
 LANE_RC=0
+# The load at the timeout is pinned low (PREPUSH_LANE_LOADAVG_FILE / PREPUSH_LANE_CORES): read live, a loaded host
+# would score this TIMEOUT as UNMEASURED (Guard 3, arm 27) and the row would flake.
+printf '1.00 1.00 1.00 1/1 1\n' > "$FD/loadavg-low"
 ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" \
+    PREPUSH_LANE_LOADAVG_FILE="$FD/loadavg-low" PREPUSH_LANE_CORES=16 \
     PREPUSH_LANE_MEMBER_TIMEOUT=2 bash "$SUT" ) >"$LANE_OUT" 2>&1 || LANE_RC=$?
 if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
   if [[ $LANE_RC -eq 1 ]] && has 'member=slow' && has 'verdict=RED'; then
@@ -1359,7 +1363,8 @@ g "$F" commit -qm branch-kill
 write_members "$FD/members.txt" <<EOF
 slow-kill|fast|bash $FD/slow-kill.sh
 EOF
-run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH"
+printf '1.00 1.00 1.00 1/1 1\n' > "$FD/loadavg-low"
+run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$FD/loadavg-low" PREPUSH_LANE_CORES=16
 if [[ $LANE_RC -eq 1 ]] && has 'member=slow-kill tier=fast verdict=TIMEOUT' && has 'verdict=RED'; then
   pass "SIGKILL escalation (rc=137) scores member verdict=TIMEOUT and terminal verdict=RED"
 else
@@ -1406,6 +1411,7 @@ test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.te
 context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh|glob:.claude/hooks/lib/
 test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh|suite:scripts/test-affected-kb-consumers
 grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh|glob:.claude/hooks/
+workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12|probe:scripts/workflow-consumer-suites.sh
 EOF
 
 # Every shipped row must match an expected row verbatim (name|tier|argv); every
@@ -2507,17 +2513,481 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 27: a TIMEOUT on an overloaded host is UNMEASURED, never branch-red (Guard 3, #13762 retro) ----------
+# Overloaded = load1 strictly greater than the core count, sampled when the member was killed. Every row pins BOTH
+# seams (PREPUSH_LANE_LOADAVG_FILE, PREPUSH_LANE_CORES) and asserts the load= value it pinned, so a row that read the
+# live host is visible. A timeout shim scores every argv naming a `*-to.sh` stub as rc 124 AFTER the stub ran, so a
+# killed member's own output exists (and must not be printed).
+printf '== arm 27: TIMEOUT under load -> UNMEASURED\n'
+a27_fixture() {  # <name> -> F, FD, a timeout shim in $FD/bin, and $FD/load (the pinned loadavg file)
+  new_fixture "$1"
+  assert_fixture_dir "$FD"
+  mkdir -p "$FD/bin"
+  cat > "$FD/bin/timeout" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-k" ]]; then shift 2; fi
+shift
+case " $* " in
+  *-to.sh*) "$@"; exit 124 ;;
+esac
+exec "$@"
+SHIM
+  chmod +x "$FD/bin/timeout"
+  LOADF="$FD/load"
+  assert_fixture_dir "$LOADF"
+}
+a27_run() {  # <load1> <cores> [ENV=val ...]
+  local l="$1" c="$2"; shift 2
+  assert_fixture_dir "$LOADF"
+  printf '%s 1.00 1.00 1/1 1\n' "$l" > "$LOADF"
+  run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$LOADF" PREPUSH_LANE_CORES="$c" "$@"
+}
+# U1: one fast member killed at load 32.00/16 -> UNMEASURED, exit 3, retry hint naming all three bounds.
+a27_fixture a27u1
+stub "$FD/hot-to.sh" 'echo SENTINEL-A27-U1' 'exit 0'
+write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 3 ]] && grep -qE '^RATCHET_LANE verdict=UNMEASURED members=1 timeout=1 seconds=[0-9]+ merge=ok hint=' "$LANE_OUT" \
+   && has 'PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'; then
+  pass "arm 27 U1: the only non-PASS member is an overloaded TIMEOUT -> verdict=UNMEASURED, exit 3, the retry names all three bounds"
+else
+  fail "arm 27 U1: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if grep -qE '^RATCHET_LANE member=hot tier=fast verdict=TIMEOUT seconds=[0-9]+ load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U1: the member line carries load=32.00/16 overloaded=yes"
+else
+  fail "arm 27 U1 member line: $(grep 'member=hot' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if ! has 'SENTINEL-A27-U1' && grep -qF '    (killed at its 300s timeout; its output is not a verdict — log retained)' "$LANE_OUT"; then
+  pass "arm 27 U1: a killed member's log tail is not printed; the line says it was killed and the log kept"
+else
+  fail "arm 27 U1 log tail: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+U1_LOG="$(sed -n 's/^RATCHET_LANE member=hot retained-log=//p' "$LANE_OUT" | head -n 1)"
+if [[ -n "$U1_LOG" && -f "$U1_LOG" ]] && grep -qF 'SENTINEL-A27-U1' "$U1_LOG"; then
+  pass "arm 27 U1: the killed member's output is in its retained log"
+else
+  fail "arm 27 U1 retained log: [$U1_LOG]"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U2-U4: at or below the core count (and 9.00 vs 16, where a string comparison says "greater") the TIMEOUT stays RED.
+for _l in 1.00 16.00 9.00; do
+  a27_fixture "a27low-${_l%%.*}"
+  stub "$FD/hot-to.sh" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+  a27_run "$_l" 16
+  if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' \
+     && grep -qE "^RATCHET_LANE member=hot tier=fast verdict=TIMEOUT seconds=[0-9]+ load=${_l//./\\.}/16 overloaded=no\$" "$LANE_OUT"; then
+    pass "arm 27: a TIMEOUT at load $_l/16 (not above the core count) stays RED"
+  else
+    fail "arm 27 load $_l/16: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+# U5: an unreadable core count, or an unreadable loadavg, is not "overloaded".
+a27_fixture a27u5
+stub "$FD/hot-to.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+a27_run 32.00 not-a-number
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && has 'load=32.00/unknown overloaded=no'; then
+  pass "arm 27 U5: an unreadable core count -> load=<x>/unknown, the TIMEOUT stays RED"
+else
+  fail "arm 27 U5 cores: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$FD/no-such-loadavg" PREPUSH_LANE_CORES=16
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && has 'load=unknown/16 overloaded=no'; then
+  pass "arm 27 U5: an unreadable loadavg -> load=unknown/<n>, the TIMEOUT stays RED"
+else
+  fail "arm 27 U5 loadavg: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U6: the branch tier follows the same rule (one PASS member, one overloaded branch-tier TIMEOUT).
+a27_fixture a27u6
+assert_fixture_dir "$F"
+mkdir -p "$F/scripts"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/scripts/test-branch-hot-to.sh"
+g "$F" add scripts/test-branch-hot-to.sh
+g "$F" commit -qm branch-hot
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+ok|fast|bash $FD/pass.sh
+EOF
+a27_run 40.00 16
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED members=2 timeout=1' \
+   && grep -qE '^RATCHET_LANE member=test-branch-hot-to tier=branch verdict=TIMEOUT seconds=[0-9]+ load=40\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U6: an overloaded branch-tier TIMEOUT -> UNMEASURED (one rule for every tier)"
+else
+  fail "arm 27 U6: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U7: an overloaded TIMEOUT beside a RED member is RED (the RED member is a branch defect).
+a27_fixture a27u7
+stub "$FD/hot-to.sh" 'exit 0'
+stub "$FD/red.sh" 'exit 1'
+write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+red|fast|bash $FD/red.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' && has 'load=32.00/16 overloaded=yes'; then
+  pass "arm 27 U7: an overloaded TIMEOUT plus a RED member -> RED"
+else
+  fail "arm 27 U7: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U8: two TIMEOUTs, one sampled high and one low (the second stub lowers the pinned load before it is killed) -> RED.
+a27_fixture a27u8
+stub "$FD/a-to.sh" 'exit 0'
+stub "$FD/b-to.sh" "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+a|fast|bash $FD/a-to.sh
+b|fast|bash $FD/b-to.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' \
+   && has 'member=a tier=fast verdict=TIMEOUT' && grep -qE 'member=a .* load=32\.00/16 overloaded=yes$' "$LANE_OUT" \
+   && grep -qE 'member=b .* load=2\.00/16 overloaded=no$' "$LANE_OUT"; then
+  pass "arm 27 U8: one TIMEOUT overloaded and one not -> RED (not 'any TIMEOUT overloaded')"
+else
+  fail "arm 27 U8: rc=$LANE_RC; out: $(tail -10 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U9/U10: a budget stop after an overloaded TIMEOUT carries retry=load; without one it carries no retry field.
+for _case in high low; do
+  a27_fixture "a27b-$_case"
+  stub "$FD/slow-to.sh" 'sleep 7' 'exit 0'
+  stub "$FD/pass.sh" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+slow|fast|bash $FD/slow-to.sh
+later|fast|bash $FD/pass.sh
+EOF
+  if [[ "$_case" == high ]]; then a27_run 32.00 16 PREPUSH_LANE_BUDGET=6; else a27_run 1.00 16 PREPUSH_LANE_BUDGET=6; fi
+  V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)"
+  if [[ "$_case" == high ]]; then
+    if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded retry=load( |$)' <<<"$V27" && [[ "${V27%% hint=*}" == *" retry=load"* ]]; then
+      pass "arm 27 U9: a budget ABORT after an overloaded TIMEOUT carries retry=load before any hint="
+    else
+      fail "arm 27 U9: rc=$LANE_RC; verdict: $V27"
+    fi
+  else
+    if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded' <<<"$V27" && [[ "$V27" != *retry=* ]]; then
+      pass "arm 27 U10: a budget ABORT with no overloaded TIMEOUT carries no retry field"
+    else
+      fail "arm 27 U10: rc=$LANE_RC; verdict: $V27"
+    fi
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+# U9b (AN-3): an overloaded TIMEOUT that spends the budget after a hard-RED member -> ABORT with no retry=load
+# (the RED member is a branch defect; a load retry would only re-run it red).
+a27_fixture a27b-hardred
+stub "$FD/red.sh" 'exit 1'
+stub "$FD/slow-to.sh" 'sleep 7' 'exit 0'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+red|fast|bash $FD/red.sh
+slow|fast|bash $FD/slow-to.sh
+later|fast|bash $FD/pass.sh
+EOF
+a27_run 32.00 16 PREPUSH_LANE_BUDGET=6
+V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)"
+if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded' <<<"$V27" && [[ "$V27" != *retry=* ]] \
+   && has 'member=red tier=fast verdict=RED' && grep -qE 'member=slow .* load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U9b: a budget ABORT after an overloaded TIMEOUT AND a hard-RED member carries no retry=load"
+else
+  fail "arm 27 U9b: rc=$LANE_RC; verdict: $V27; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U11: a conditional member follows the same rule, and keeps its trigger field.
+a27_fixture a27u11
+stub "$FD/zz-cond-to.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+zz-cond|conditional|bash $FD/zz-cond-to.sh
+EOF
+a27_run 32.00 16
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED' \
+   && grep -qE '^RATCHET_LANE member=zz-cond tier=conditional verdict=TIMEOUT seconds=[0-9]+ trigger=unknown-member-trigger:zz-cond load=32\.00/16 overloaded=yes$' "$LANE_OUT" \
+   && has '(killed at its 900s timeout;'; then
+  pass "arm 27 U11: an overloaded conditional TIMEOUT -> UNMEASURED, its trigger kept, killed at the conditional bound"
+else
+  fail "arm 27 U11: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# --- Arm 28: the workflow-consumers conditional member (Guard 2, #13762 retro) ----------------
+printf '== arm 28: workflow-consumers conditional member\n'
+# Trigger rows (W1-W4) go through the stub-member seam. W5 runs the SHIPPED selector inside the merged scratch
+# (the branch edits A.yml while main edits B.yml: only A's consumer may run). K rows bound the member at 5 s and
+# prove nothing it started outlives the lane's kill; S21 proves the __BRANCH_ALL__ path survives a space.
+A28_TOKEN="wcs-kill-${TESTROOT##*/}"
+a28_line() { grep -qE "member=workflow-consumers tier=conditional verdict=$1 seconds=[0-9]+ ?$2" "$LANE_OUT"; }
+# a28_publish <message> — commit everything on main and publish it to the fixture origin.
+a28_publish() {
+  g "$F" add -A && g "$F" commit -qm "$1" && g "$F" push -q origin main && g "$F" fetch -q origin
+}
+# a28_plain <case> — new_fixture plus a published main carrying .github/workflows/old.yml, feat-x rebased onto it.
+a28_plain() {
+  new_fixture "$1"
+  assert_fixture_dir "$F"
+  g "$F" checkout -q main
+  mkdir -p "$F/.github/workflows" "$F/scripts"
+  printf 'name: old\n' > "$F/.github/workflows/old.yml"
+  a28_publish "main: old.yml"
+  g "$F" checkout -q feat-x && g "$F" rebase -q main
+  stub "$FD/wc.sh" 'exit 0'
+  stub "$FD/pass.sh" 'exit 0'
+  # a passing fast member, so a SKIPped conditional row does not leave the lane dispatch=nothing-ran
+  write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+workflow-consumers|conditional|bash $FD/wc.sh
+EOF
+}
+# a28_infra <case> <a-kind> [mutant] — the shipped selector, a stub runner and two suites on
+# main (tests/a names A.yml, tests/b names B.yml and exits 1). <a-kind>: mark (a touches $FD/ran.a), hang (a
+# records itself and a tokened child, then waits), setsid (as hang, the child escapes the group via setsid).
+# [mutant]: the selector returns 0 one second before its run loop (a self-imposed budget).
+a28_infra() {
+  local n="$1" kind="$2" mut="${3:-}" pre=""
+  new_fixture "$n"
+  assert_fixture_dir "$F"
+  g "$F" checkout -q main
+  mkdir -p "$F/scripts" "$F/.github/workflows" "$F/tests"
+  cp "$REPO_ROOT/scripts/workflow-consumer-suites.sh" "$F/scripts/workflow-consumer-suites.sh"
+  if [[ -n "$mut" ]]; then
+    python3 -I - "$F/scripts/workflow-consumer-suites.sh" <<'PY' || fail "arm 28 mutant selector: the edit did not land"
+import sys
+p = sys.argv[1]; s = open(p).read(); old = '(( run )) || exit 0\n'
+if old not in s: sys.exit(7)
+open(p, 'w').write(s.replace(old, old + 'sleep 1; exit 0\n', 1))
+PY
+  fi
+  printf 'kind\tsuite\twhy\n' > "$F/scripts/workflow-consumer-census.tsv"
+  printf 'name: A\n' > "$F/.github/workflows/A.yml"
+  printf 'name: B\n' > "$F/.github/workflows/B.yml"
+  cat > "$F/scripts/test-all.sh" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = --enumerate-commands ] || exit 64
+if [ "\$2" = scripts ] && [ -f "$FD/enum.hang" ] && mkdir "$FD/enum.hung" 2>/dev/null; then
+  echo "\$\$ $A28_TOKEN" >> "$FD/started.b"; exec bash -c 'sleep 300; :' "$A28_TOKEN"
+fi
+case "\$2" in
+  scripts) printf 'SUITE_COMMAND\ttests/a\tbash\ttests/a.test.sh\nSUITE_COMMAND\ttests/b\tbash\ttests/b.test.sh\n' ;;
+  *) printf 'SUITE_COMMAND\tdummy-%s\ttrue\n' "\$2" ;;
+esac
+EOF
+  case "$kind" in
+    mark) printf '#!/usr/bin/env bash\n# reads .github/workflows/A.yml\ntouch "%s/ran.a"\nexit 0\n' "$FD" > "$F/tests/a.test.sh" ;;
+    hang|setsid)
+      [[ "$kind" == setsid ]] && pre="setsid "
+      printf '#!/usr/bin/env bash\n# reads .github/workflows/A.yml\necho "$$ tests/a.test.sh" >> "%s/started.a"\n%sbash -c '"'"'sleep 300; :'"'"' "%s" &\necho "$! %s" >> "%s/started.a"\nwait\n' \
+        "$FD" "$pre" "$A28_TOKEN" "$A28_TOKEN" "$FD" > "$F/tests/a.test.sh" ;;
+  esac
+  printf '#!/usr/bin/env bash\n# reads .github/workflows/B.yml\nexit 1\n' > "$F/tests/b.test.sh"
+  a28_publish "main: selector fixture"
+  g "$F" checkout -q feat-x && g "$F" rebase -q main
+  printf 'step: a\n' >> "$F/.github/workflows/A.yml"
+  g "$F" add -A && g "$F" commit -qm "branch: edit A.yml"
+  write_members "$FD/members.txt" <<'EOF'
+workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12
+EOF
+}
+# a28_survivors <started-file> — polls up to 5 s; prints how many recorded `pid token` pairs are still a live
+# process whose /proc cmdline carries the token (PID-reuse safe; never a command-line pattern search).
+a28_survivors() {
+  local f="$1" n pid tok
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    n=0
+    while read -r pid tok; do
+      [[ -r "/proc/$pid/cmdline" ]] && grep -qaF -- "$tok" "/proc/$pid/cmdline" && n=$((n + 1))
+    done < "$f"
+    (( n == 0 )) && break
+    sleep 0.5
+  done
+  printf '%s' "$n"
+}
+a28_reap() {
+  local pid tok
+  while read -r pid tok; do
+    [[ -r "/proc/$pid/cmdline" ]] && grep -qaF -- "$tok" "/proc/$pid/cmdline" && kill -9 "$pid" 2>/dev/null
+  done < "$1"
+  return 0
+}
+
+# W1 a branch-added workflow fires the member, naming the path
+a28_plain a28w1; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/x\.yml'; then
+  pass "arm 28 W1: a branch adding .github/workflows/x.yml fires workflow-consumers trigger=workflow-moved:<path>"
+else fail "arm 28 W1: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W2 a scripts-only diff SKIPs no-trigger
+a28_plain a28w2; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+printf 'echo x\n' > "$F/scripts/helper.sh"; g "$F" add -A && g "$F" commit -qm "branch: scripts only"
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger'; then
+  pass "arm 28 W2: a scripts/-only diff SKIPs workflow-consumers reason=no-trigger"
+else fail "arm 28 W2: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W3 a workflow deleted on the branch fires
+a28_plain a28w3; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+g "$F" rm -q .github/workflows/old.yml && g "$F" commit -qm "branch: delete old.yml"
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/old\.yml'; then
+  pass "arm 28 W3: a workflow deleted on the branch fires workflow-consumers"
+else fail "arm 28 W3: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W4 a workflow moved only on main does not fire (the documented blind spot: branch side only)
+a28_plain a28w4; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+g "$F" checkout -q main
+printf 'name: m\n' > "$F/.github/workflows/m.yml"; a28_publish "main: m.yml"
+g "$F" checkout -q feat-x
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=workflow-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger'; then
+  pass "arm 28 W4: a workflow moved only on main does not fire workflow-consumers (branch side only)"
+else fail "arm 28 W4: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W5 branch edits A.yml, main edits B.yml: in the merged scratch only A's consumer runs (b exits 1)
+a28_infra a28w5 mark; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+g "$F" checkout -q main
+printf 'step: b\n' >> "$F/.github/workflows/B.yml"; a28_publish "main: edit B.yml"
+g "$F" checkout -q feat-x
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 && -f "$FD/ran.a" ]] && a28_line PASS 'trigger=workflow-moved:\.github/workflows/A\.yml'; then
+  pass "arm 28 W5: branch edits A.yml, main edits B.yml -> only A's consumer runs in the merged scratch"
+else fail "arm 28 W5: rc=$LANE_RC ran.a=$([[ -f "$FD/ran.a" ]] && echo yes || echo no); out: $(tail -10 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# W5m mutation 9: the member diffs the merged scratch (--base __BASE__) instead of the branch list -> B's red
+# consumer is selected too, so the member must go RED (W5's expectation would fail on it)
+write_members "$FD/members.txt" <<'EOF'
+workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --base __BASE__ --run --cap 12
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && a28_line RED 'trigger=workflow-moved:'; then
+  pass "arm 28 W5m: fed the merged-HEAD diff, the member selects main's B consumer and goes RED (W5 is load-bearing)"
+else fail "arm 28 W5m: the merged-diff mutant did not go RED: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+# K rows: the member killed at a 5 s bound leaves no survivor, and its line reads TIMEOUT
+for _k in a b; do
+  if [[ "$_k" == a ]]; then a28_infra a28ka hang; else a28_infra a28kb mark; fi
+  assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+  [[ "$_k" == b ]] && : > "$FD/enum.hang"
+  : > "$FD/started.$_k"
+  run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
+  _ns="$(grep -c . "$FD/started.$_k")"; _sv="$(a28_survivors "$FD/started.$_k")"
+  if (( _ns >= 1 && _sv == 0 )) && a28_line TIMEOUT 'trigger=workflow-moved:\.github/workflows/A\.yml load=' \
+     && has '(killed at its 5s timeout'; then
+    pass "arm 28 K-$_k: the member killed at its 5 s bound scores TIMEOUT and leaves no survivor ($_ns recorded)"
+  else fail "arm 28 K-$_k: started=$_ns survivors=$_sv rc=$LANE_RC (started=0 is vacuous: the bound expired before dispatch); out: $(tail -8 "$LANE_OUT")"; fi
+  ASSERTED=$((ASSERTED + 1))
+  a28_reap "$FD/started.$_k"
+done
+# K-control: a child that escapes the group via setsid IS seen as a survivor (the check can fail)
+a28_infra a28kc setsid; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+: > "$FD/started.a"
+run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
+_sv="$(a28_survivors "$FD/started.a")"
+if (( _sv >= 1 )); then
+  pass "arm 28 K-control: a setsid escapee is reported as a survivor (the survivor check is not vacuous)"
+else fail "arm 28 K-control: no survivor seen for a setsid child: started=$(grep -c . "$FD/started.a"); out: $(tail -6 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+a28_reap "$FD/started.a"
+# K-mut mutation 10: a selector with a self-imposed budget returns 0 before running -> the member PASSes in about
+# a second, which K-a's TIMEOUT expectation rejects
+a28_infra a28km hang mutant; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+: > "$FD/started.a"
+run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
+if a28_line PASS 'trigger=workflow-moved:' && ! a28_line TIMEOUT ''; then
+  pass "arm 28 K-mut: a selector that stops early PASSes (K-a's TIMEOUT expectation is load-bearing)"
+else fail "arm 28 K-mut: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+a28_reap "$FD/started.a"
+# S21 __BRANCH_ALL__ reaches the member as ONE argument under a scratch root containing a space
+a28_plain a28s21; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
+printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
+stub "$FD/argcheck.sh" '[ "$#" = 2 ] && [ "$1" = --changed-from ] && [ -f "$2" ] && grep -qx ".github/workflows/x.yml" "$2"'
+write_members "$FD/members.txt" <<EOF
+workflow-consumers|conditional|bash $FD/argcheck.sh --changed-from __BRANCH_ALL__
+EOF
+mkdir -p "$TESTROOT/scratch base"
+a28_s21() {  # <lane-script> <out>
+  local rc=0
+  ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratch base" bash "$1" ) > "$2" 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+_r="$(a28_s21 "$SUT" "$TESTROOT/a28s21.out")"
+if [[ "$_r" == 0 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=PASS ' "$TESTROOT/a28s21.out"; then
+  pass "arm 28 S21: __BRANCH_ALL__ expands printf %q-quoted (one argument, readable) under a scratch root with a space"
+else fail "arm 28 S21: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21.out")"; fi
+ASSERTED=$((ASSERTED + 1))
+assert_fixture_dir "$FD"
+mkdir -p "$FD/s21mut/lib"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/s21mut/lib/"
+python3 -I - "$SUT" "$FD/s21mut/lane.sh" <<'PY' || fail "arm 28 S21m: the mutation did not land"
+import sys
+s = open(sys.argv[1]).read(); old = '$(printf %q "$BRANCH_ALL")'
+if old not in s: sys.exit(7)
+open(sys.argv[2], 'w').write(s.replace(old, '$BRANCH_ALL', 1))
+PY
+_r="$(a28_s21 "$FD/s21mut/lane.sh" "$TESTROOT/a28s21m.out")"
+if [[ "$_r" == 1 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=RED ' "$TESTROOT/a28s21m.out"; then
+  pass "arm 28 S21m: the unquoted expansion splits the path and the member goes RED (the %q quoting is load-bearing)"
+else fail "arm 28 S21m: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21m.out")"; fi
+ASSERTED=$((ASSERTED + 1))
+
+# --- Arm 29: the selector's probe bound is derived by the lane (FR1-F2) ---------------
+# env -i strips any caller value, so the lane sets WORKFLOW_CONSUMERS_PROBE_TIMEOUT to a tenth of the conditional bound:
+# 90 s by default, 180 s on the ready block's retry (PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800). P1 also sets the caller's
+# own value, which must NOT reach the member.
+printf '== arm 29: probe bound\n'
+for _pc in "default|90|" "retry|180|PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800"; do
+  IFS='|' read -r _pn _pw _pe <<<"$_pc"
+  new_fixture "a29$_pn"
+  stub "$FD/probe-env.sh" "[[ \"\${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-}\" == $_pw ]] || { echo \"probe=\${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-unset}\"; exit 1; }" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+probe-env|fast|bash $FD/probe-env.sh
+EOF
+  run_lane "$F" "$FD/members.txt" WORKFLOW_CONSUMERS_PROBE_TIMEOUT=7 $_pe
+  if [[ $LANE_RC -eq 0 ]] && has 'verdict=PASS'; then pass "arm 29 P1 ($_pn): members see WORKFLOW_CONSUMERS_PROBE_TIMEOUT=$_pw, not the caller's 7"
+  else fail "arm 29 P1 ($_pn): rc=$LANE_RC; out: $(tail -6 "$LANE_OUT")"; fi
+  ASSERTED=$((ASSERTED + 1))
+done
+# P2: a member that stopped itself at its probe bound is not described as killed at the lane's timeout.
+new_fixture a29t
+stub "$FD/probe-stop.sh" 'echo "WORKFLOW_CONSUMERS blocked reason=probe-timeout group=scripts bound=90s"' 'exit 124'
+write_members "$FD/members.txt" <<EOF
+probe-stop|fast|bash $FD/probe-stop.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if has 'member=probe-stop' && has '(stopped itself: its enumerate probe hit the 90s bound inside its 300s timeout' && ! has 'killed at its 300s timeout'; then
+  pass "arm 29 P2: a self-stopped probe is worded 'stopped itself', not 'killed at its timeout'"
+else fail "arm 29 P2: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 190 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
+# 221 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
-# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows). Recount when a row, loop or
-# the shipped member count changes.
-MIN_ASSERTED=190
+# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
+# + 16 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U9b, U11)
+# + 3 (the workflow-consumers member row, once per parity loop) + 12 (Arm 28, Guard 2: W1-W5, W5m, the 2-case K loop,
+# K-control, K-mut, S21, S21m) + 3 (Arm 29: the 2-case probe-bound loop, P2). Recount when a row, loop or the shipped
+# member count changes.
+MIN_ASSERTED=224
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

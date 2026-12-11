@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#13762 (2026-12-11) — the ratchet lane gains the `workflow-consumers` conditional member (selector, census registry, cap 12 over name-matched suites only, the branch-side change list) and the `UNMEASURED` verdict (exit 3: every non-PASS member a TIMEOUT sampled at load1 > cores; one retry with raised bounds); ready still requires PASS; the required `test` context stays the merge gate; see ## Amendment — 2026-12-11 (#13762)"
   - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
   - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
   - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
@@ -1186,3 +1187,42 @@ the default budget exceeds one Bash call, and two paths need two fixtures).
 ## Amendment — 2026-12-08 (#13707, the gate's one owner)
 
 The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.
+
+## Amendment — 2026-12-11 (#13762)
+
+The keyward slice-B PR (#13884) went red in CI on two shards after ready, on suites that read the workflows the PR
+edited. Neither suite file changed, so affected selection never picked them, and no lane member covered them. A
+lane member killed at its bound on a loaded host also read as branch-red, which the ready guard routes to a fix the
+branch does not owe. This amendment adds one member and one verdict, and changes no gate:
+
+- **The `workflow-consumers` conditional member.** It fires when a branch-side path (added, edited, deleted, either
+  side of a rename) is under `.github/workflows/`, and runs `scripts/workflow-consumer-suites.sh --changed-from
+  __BRANCH_ALL__ --run --cap 12`. The selector picks the registered `scripts`-group suites whose file names a
+  changed workflow's `.github/workflows/<name>` path, plus every `census` row of
+  `scripts/workflow-consumer-census.tsv` (suites that read the whole directory). Census rows run first and the cap
+  bounds only the name-matched suites, filled round-robin across the changed workflows, rarest-referenced first, so
+  one widely referenced workflow cannot crowd out another's suites (F4e'); each cut suite prints a `dropped` line
+  naming it for CI. The registry must classify every registered argv file whose non-comment
+  lines match the directory-read idiom (any `.github/workflows` reference not followed by a file name, F4f'), as `census` (`live-tree`) or `exclude` with a closed category
+  (`lane-member`, `fixture-only`, `named-file`, `string-literal`, `cost`). The census rows' summed
+  `suite-durations` must stay within half the conditional bound (450 s): over that, the heaviest move to `exclude`
+  with `cost` and CI runs them. Fail-closed: a selector that cannot compute its set exits 2 and never prints
+  `selected=0`; a timed-out enumerate probe exits 124 and scores TIMEOUT. The selector has no budget of its own,
+  because a selector that stopped early would PASS on a prefix.
+- **`__BRANCH_ALL__`, the branch's own change list.** Members run in the merged scratch, where a HEAD diff also
+  carries main's changes. The placeholder expands to the `printf %q`-quoted path of the list the lane computes
+  before the merge. With no merge base the member SKIPs `reason=no-merge-base`.
+- **`UNMEASURED`, exit 3.** A member killed at its bound carries `load=<1m>/<cores> overloaded=yes|no`, sampled once
+  at the kill. When every non-PASS member is a TIMEOUT sampled overloaded, the lane prints
+  `RATCHET_LANE verdict=UNMEASURED` and exits 3, not RED. A budget ABORT after such a TIMEOUT carries `retry=load`.
+  The ready guard re-launches once with `PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800
+  PREPUSH_LANE_BUDGET=3600`; a second UNMEASURED leaves the PR a draft. A RED run is never retried, even when one of
+  its members was an overloaded TIMEOUT: it cannot pass until the branch is fixed. lefthook and `scripts/hooks/pre-push` block
+  on exit 3 like any non-zero exit.
+- **Unchanged.** Ready still requires `RATCHET_LANE verdict=PASS`, and the required `test` context stays the only
+  merge gate. merge-pr's and drain-prs's ready sites still do not run the lane (#13718).
+
+Alternatives considered: the cap over census rows too (rejected, F4e: it drops exactly the whole-tree readers most
+likely to break, a false PASS under load); a time budget inside the selector (rejected, F4b'); a narrower idiom regex
+(rejected, F4f: a new tree-reader written in a new style would go unseen; the first regex was itself too narrow and
+missed four, F4f'); filling the cap in enumerate order (rejected, F4e': replaying #13884 cut one of its two red suites).

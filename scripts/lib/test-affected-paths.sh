@@ -1138,6 +1138,24 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_DERIVE_CACHE_PATHS=(
 # called from, the scratch-root lib the lane sources, and ci.yml — the parity
 # arm reads CI's run: lines as a registration source. Self-inclusion per the
 # file-header rule.
+# #13762 retro: the workflow-consumer selector battery. Its live rows (L1-L3) read the census registry,
+# the runner's enumeration and the changed-path helper, none reached by argv or name-stem derivation.
+AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
+  "scripts/workflow-consumer-suites.sh"
+  "scripts/workflow-consumer-suites.test.sh"
+  "scripts/workflow-consumer-census.tsv"
+  "glob:scripts/suite-durations*.tsv"
+  "scripts/test-all.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/test-relevance-paths.sh"
+  "scripts/lib/test-suite-lanes.sh"
+  "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-weight-drift.sh"
+  "scripts/lib/test-contention.sh"
+  "scripts/lib/affected-glob.sh"
+  "scripts/lib/test-affected-derive-cache.sh"
+)
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
@@ -1159,6 +1177,8 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/lint-rule-bodies.py"
   "scripts/test-affected-kb-consumers.test.sh"
   "scripts/test-affected-kb-consumers.baseline.txt"
+  "scripts/workflow-consumer-suites.sh"  # the workflow-consumers member (arm 28 runs it in the merged scratch)
+  "scripts/workflow-consumer-census.tsv"
   "scripts/test-all.sh"
   "scripts/hooks/pre-push"
   "lefthook.yml"
@@ -1514,6 +1534,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/references/ready-run-wait.md"
   "plugins/soleur/test/ready-ratchet-lane-fence.test.sh"
   "scripts/lib/test-affected-paths.sh"
+  # Guard 1 rows: the wrapper they copy (G-B*), and the two parity sources G-P1/G-P2 call.
+  "scripts/ready-repo-scanning-guards.sh"
+  "scripts/pre-push-ratchet-lane.sh"
+  "scripts/test-all.sh"
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PHASE_7_POLL_FIXTURES_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/SKILL.md"
