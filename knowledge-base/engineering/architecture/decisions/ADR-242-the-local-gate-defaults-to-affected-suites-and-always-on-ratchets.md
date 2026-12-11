@@ -1200,8 +1200,10 @@ branch does not owe. This amendment adds one member and one verdict, and changes
   __BRANCH_ALL__ --run --cap 12`. The selector picks the registered `scripts`-group suites whose file names a
   changed workflow's `.github/workflows/<name>` path, plus every `census` row of
   `scripts/workflow-consumer-census.tsv` (suites that read the whole directory). Census rows run first and the cap
-  bounds only the name-matched suites. The registry must classify every registered argv file whose non-comment
-  lines match the directory-read idiom, as `census` (`live-tree`) or `exclude` with a closed category
+  bounds only the name-matched suites, filled round-robin across the changed workflows, rarest-referenced first, so
+  one widely referenced workflow cannot crowd out another's suites (F4e'); each cut suite prints a `dropped` line
+  naming it for CI. The registry must classify every registered argv file whose non-comment
+  lines match the directory-read idiom (any `.github/workflows` reference not followed by a file name, F4f'), as `census` (`live-tree`) or `exclude` with a closed category
   (`lane-member`, `fixture-only`, `named-file`, `string-literal`, `cost`). The census rows' summed
   `suite-durations` must stay within half the conditional bound (450 s): over that, the heaviest move to `exclude`
   with `cost` and CI runs them. Fail-closed: a selector that cannot compute its set exits 2 and never prints
@@ -1214,11 +1216,13 @@ branch does not owe. This amendment adds one member and one verdict, and changes
   at the kill. When every non-PASS member is a TIMEOUT sampled overloaded, the lane prints
   `RATCHET_LANE verdict=UNMEASURED` and exits 3, not RED. A budget ABORT after such a TIMEOUT carries `retry=load`.
   The ready guard re-launches once with `PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800
-  PREPUSH_LANE_BUDGET=3600`; a second UNMEASURED leaves the PR a draft. lefthook and `scripts/hooks/pre-push` block
+  PREPUSH_LANE_BUDGET=3600`; a second UNMEASURED leaves the PR a draft. A RED run is never retried, even when one of
+  its members was an overloaded TIMEOUT: it cannot pass until the branch is fixed. lefthook and `scripts/hooks/pre-push` block
   on exit 3 like any non-zero exit.
 - **Unchanged.** Ready still requires `RATCHET_LANE verdict=PASS`, and the required `test` context stays the only
   merge gate. merge-pr's and drain-prs's ready sites still do not run the lane (#13718).
 
 Alternatives considered: the cap over census rows too (rejected, F4e: it drops exactly the whole-tree readers most
 likely to break, a false PASS under load); a time budget inside the selector (rejected, F4b'); a narrower idiom regex
-(rejected, F4f: a new tree-reader written in a new style would go unseen).
+(rejected, F4f: a new tree-reader written in a new style would go unseen; the first regex was itself too narrow and
+missed four, F4f'); filling the cap in enumerate order (rejected, F4e': replaying #13884 cut one of its two red suites).
