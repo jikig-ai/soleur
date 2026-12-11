@@ -379,20 +379,46 @@ if [ -d "$e2e_dir" ] && [ -f "$pw_cfg" ] && [ "$(find "$e2e_dir" -maxdepth 2 -na
 else
   FAIL=$((FAIL + 1)); echo "FAIL e2e static disjointness target missing or empty"
 fi
-fs_check_out="$(python3 - "$e2e_dir" "$pw_cfg" <<'PY'
-import os, re, sys
-e2e_dir, pw_cfg = sys.argv[1], sys.argv[2]
-# Matches non-comment references to repo-root KB traversal/joins or root markdown files, or fs/exec calls naming them.
+fs_check_out="$(python3 - "$e2e_dir" "$pw_cfg" "$REPO_ROOT" <<'PY'
+import glob, os, re, sys
+e2e_dir, pw_cfg, repo_root = sys.argv[1], sys.argv[2], sys.argv[3]
+root_mds = sorted(os.path.basename(p) for p in glob.glob(os.path.join(repo_root, "*.md")))
+if not root_mds:
+    print("NO_ROOT_MDS")
+    sys.exit(2)
+root_md_alt = "|".join(re.escape(m) for m in root_mds)
+# Matches non-comment fs read primitives, repo-root KB traversal/joins (incl. multi-line), or any live repo-root *.md.
 PAT = re.compile(
-    r'(\.\./\.\./knowledge-base'
+    r'(\b(?:readFile|readFileSync|readdir|readdirSync|createReadStream|statSync|existsSync|openSync)\b'
+    r'|\.\./\.\./knowledge-base'
     r'|path\.(?:join|resolve)\([^)]*knowledge-base'
-    r'|\b(?:README|AGENTS|CLAUDE|CHANGELOG|CONTRIBUTING|SECURITY)\.md\b)'
+    r'|\b(?:' + root_md_alt + r')\b)',
+    re.S,
 )
-# Positive controls: scanner MUST catch both repo-KB read and shell root-md read
-for sample in ("fs.readFileSync('../../knowledge-base/a.md')", "execSync('cat ../../CHANGELOG.md')"):
-    if not PAT.search(sample):
+def strip_comments(text, is_sh):
+    out = []
+    for raw in text.splitlines():
+        # Strip // line comments without truncating URL schemes (file://, https://)
+        s = re.sub(r'(^|[^:])//.*$', r'\1', raw)
+        if is_sh and s.lstrip().startswith("#"):
+            s = ""
+        out.append(s)
+    return "\n".join(out)
+# Positive & negative controls routed through strip_comments (same path as scanned files)
+KB = "knowledge" + "-base"
+for sample in (
+    f"fs.readFileSync('../../{KB}/a.md')",
+    f"const p = path.join(\n  __dirname, '..', '..', '{KB}', 'a.md'\n);",
+    f"const u = 'file://../../{KB}/a.md';",
+    "execSync('cat ../../" + root_mds[0] + "')",
+    "const x = existsSync(target);",
+):
+    if not PAT.search(strip_comments(sample, False)):
         print(f"CONTROL_FAIL:{sample}")
         sys.exit(2)
+if PAT.search(strip_comments(f"// see ../../{KB}/wireframe.md\nconst ok = 1;\n", False)):
+    print("NEG_CONTROL_FAIL")
+    sys.exit(2)
 files = [pw_cfg]
 for root, _dirs, names in os.walk(e2e_dir):
     for n in sorted(names):
@@ -403,13 +429,12 @@ if len(files) < 2:
     sys.exit(2)
 hits = []
 for f in files:
-    for idx, raw in enumerate(open(f, encoding="utf-8", errors="replace"), 1):
-        # Strip single-line // comments and leading # shell comments (wireframe doc citations)
-        stripped = re.sub(r'//.*$', '', raw)
-        if f.endswith(".sh") and stripped.lstrip().startswith("#"):
-            continue
-        if PAT.search(stripped):
-            hits.append(f"{os.path.relpath(f, os.path.dirname(pw_cfg))}:{idx}")
+    raw_text = open(f, encoding="utf-8", errors="replace").read()
+    stripped_text = strip_comments(raw_text, f.endswith(".sh"))
+    m = PAT.search(stripped_text)
+    if m:
+        line_no = stripped_text[:m.start()].count("\n") + 1
+        hits.append(f"{os.path.relpath(f, os.path.dirname(pw_cfg))}:{line_no}")
 if hits:
     print("HITS:" + ",".join(hits))
     sys.exit(1)
@@ -422,10 +447,10 @@ if [ "$fs_check_rc" -eq 0 ] && [[ "$fs_check_out" == CLEAN:* ]]; then
 else
   FAIL=$((FAIL + 1)); echo "FAIL e2e static disjointness check (rc=$fs_check_rc out=$fs_check_out)"
 fi
-# Complement: a heavy step added WITHOUT an `if:` keeps gate_count at 4 while
-# running on every PR. Exactly one `run:` step may carry no `if:` at all — the
-# classify step itself. (The skip-verdict step's `if:` is on 'false'; deleting
-# it also reds here.)
+# Complement: a heavy step added WITHOUT an `if:` bypasses the parsed-YAML
+# step-gate check while running on every PR. Exactly one `run:` step may carry
+# no `if:` at all — the classify step itself. (The skip-verdict step's `if:` is
+# on 'false'; deleting it also reds here.)
 ungated_runs="$(printf '%s\n' "$e2e_section" | awk '
   /^      - / { if (seen && run && !gate) n++; seen=1; run=0; gate=0; next }
   seen && /^        run:/ { run=1 }

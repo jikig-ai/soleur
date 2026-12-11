@@ -38,6 +38,7 @@
 # exit into the leg verdict); row 4b → the leg's checkout declares fetch-depth 1, is gated on
 # oracle_only && docs_only != 'true', has no git fetch step, pins manifest env/if/coe and
 # oracle-selection outputs.docs_only (a static pin of ci.yml) plus a depth-1 build_sandbox guard;
+# row 5 → check_manifest reordered copy (a different member
 # order is a PASS). Legs rows → check_legs mutants (unassigned, stale row, out-of-matrix, vacant leg,
 # missing legs file, duplicate, malformed value, stray third field, repacked, reordered) and the
 # sandbox arms over the extracted step body: ORACLE_LEG unset/malformed sweep, foreign leg, k==n
@@ -461,6 +462,7 @@ cp -a "$FX_BASE" "$FX/unexec_doc" && printf 'exec\n' > "$FX/unexec_doc/knowledge
   && git -C "$FX/unexec_doc" update-index --chmod=-x knowledge-base/project/learnings/zzleak-preexec.md || { printf 'FAIL: fixture unexec_doc\n' >&2; exit 2; }
 fx_done unexec_doc
 cp -a "$FX_BASE" "$FX/mod_exec_doc" && printf 'exec\n' > "$FX/mod_exec_doc/knowledge-base/project/learnings/zzleak-preexec2.md" \
+  && chmod +x "$FX/mod_exec_doc/knowledge-base/project/learnings/zzleak-preexec2.md" \
   && git -C "$FX/mod_exec_doc" add -A && git -C "$FX/mod_exec_doc" update-index --chmod=+x knowledge-base/project/learnings/zzleak-preexec2.md \
   && git -C "$FX/mod_exec_doc" commit -q -m preexec && git -C "$FX/mod_exec_doc" checkout -q -b pr \
   && printf 'edit\n' >> "$FX/mod_exec_doc/knowledge-base/project/learnings/zzleak-preexec2.md" \
@@ -1124,6 +1126,9 @@ row_docs_only() {  # #13850: docs_only=true iff oracle_only=true and every chang
     check_eq "O-DOCS-ONLY MG non-plain-doc '$f': oracle_only" "$O_OO" "true"
     check_eq "O-DOCS-ONLY MG non-plain-doc '$f': docs_only" "$O_DO" "false"
   done
+  # Precondition: mod_exec_doc must actually emit :100755 100755 ... M (not silently revert to 100644 on git add)
+  check_true "O-DOCS-ONLY mod_exec_doc fixture raw diff is 100755->100755" \
+    "$(grep -q '^:100755 100755 ' <<< "$(git -C "$FX/mod_exec_doc" diff --raw HEAD^1..HEAD^2)"; echo $?)"
   # Simulated future oracle-data path: is_oracle_data_path match must keep docs_only=false
   local d_odata="$SANDBOX/drv.odata.sh"
   sed 's|    _never_a_member_) return 0 ;;|    scripts/foo.sh) return 0 ;;|' "$d" > "$d_odata"
@@ -1686,7 +1691,7 @@ msteps = [s for s in steps if isinstance(s, dict) and "ci-oracle-lane-suites" in
 osel = jobs.get("oracle-selection") or {}
 osel_do = str((osel.get("outputs") or {}).get("docs_only", "unset")).strip()
 osel_runs = "\n".join(str(s.get("run", "")) for s in (osel.get("steps") or []) if isinstance(s, dict))
-fb_do = "ok" if ("docs_only=false" in osel_runs) else "missing"
+fb_do = "ok" if any("docs_only=false" in ln and '>> "$GITHUB_OUTPUT"' in ln for ln in osel_runs.splitlines()) else "missing"
 job_coe = "none" if job.get("continue-on-error") in (None, False) else str(job.get("continue-on-error"))
 if len(co) == 1 and len(msteps) == 1:
     ms = msteps[0]
@@ -1856,6 +1861,7 @@ mutate "O-DOCS-ONLY docs_only fires unconditionally on oracle_only" "$PRISTINE" 
 mutate "O-DOCS-ODATA oracle-data plain_docs=0 is removed"       "$PRISTINE"  "$(kill_guard O-DOCS-ODATA)"    row_docs_only
 mutate "O-DOCS-MODE non-plain mode/status plain_docs=0 is removed" "$PRISTINE" 's|\*) plain_docs=0 ;;  # GUARD:O-DOCS-MODE|*) : ;; # MUTATED|' row_docs_only
 mutate "O-DOCS-MODE A:000000:100644 widened to A:*"             "$PRISTINE"  's|A:000000:100644|A:*|'          row_docs_only
+mutate "O-DOCS-MODE M:100644:100644 widened to allow M:100755:100755" "$PRISTINE" 's#M:100644:100644#M:100644:100644|M:100755:100755#' row_docs_only
 # dead block, not an orphan: `if ! true; then` + a comment swallowing the rest of the line leaves a well-formed
 # never-executing reset, so the emitted skip_legs survives to the final write (line-count and grammar rows both see it).
 _e1='s/^if \[ "$active" != true/if ! true; then : # MUTATED-IF /'
@@ -1875,13 +1881,13 @@ fi
 # ASSERTION FLOOR, reported with printf + exit rather than through the helpers it backstops
 # (ADR-193). DERIVED FROM A MEASURED GREEN RUN, not guessed: re-derive after adding a row —
 #   bash scripts/ci-oracle-lane.test.sh | tail -1
-MIN_ROWS=6796
+MIN_ROWS=6798
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'FAIL: assertion floor: %d rows executed, at least %d required. Rows were removed or a loop stopped early.\n' \
     "$TOTAL" "$MIN_ROWS" >&2
   exit 1
 fi
-MIN_MUTANTS=41
+MIN_MUTANTS=42
 if [ "$MUT_TOTAL" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: mutation floor: %d mutants executed, at least %d required.\n' "$MUT_TOTAL" "$MIN_MUTANTS" >&2
   exit 1

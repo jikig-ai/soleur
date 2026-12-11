@@ -497,10 +497,16 @@ if [ "\${1:-}" = "config" ] && [ "\${2:-}" = "--file" ]; then
   exec "\$REAL_GIT" "\$@"
 fi
 # Emulate Git 2.34.1 CVE-2022-24765 safe.directory check: ignore -c safe.directory, require exact physical
-# \$(pwd -P) entry inside a readable GIT_CONFIG_GLOBAL file.
+# \$(pwd -P) entry inside a readable GIT_CONFIG_GLOBAL file outside RUNNER_TEMP (live pre-trap check).
 phys="\$(pwd -P)"
 ok=0
 if [ -n "\${GIT_CONFIG_GLOBAL:-}" ] && [ -f "\$GIT_CONFIG_GLOBAL" ] && [ -r "\$GIT_CONFIG_GLOBAL" ]; then
+  case "\$GIT_CONFIG_GLOBAL" in
+    "\${RUNNER_TEMP:-/nonexistent}"/*)
+      printf 'fatal: GIT_CONFIG_GLOBAL must not reside under host-mounted RUNNER_TEMP\n' >&2
+      exit 127
+      ;;
+  esac
   while IFS= read -r entry; do
     if [ "\$entry" = "\$phys" ]; then ok=1; break; fi
   done < <("\$REAL_GIT" config --file "\$GIT_CONFIG_GLOBAL" --get-all safe.directory 2>/dev/null || true)
