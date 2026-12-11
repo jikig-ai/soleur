@@ -35,6 +35,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
+import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
 const H = vi.hoisted(() => ({
@@ -92,15 +93,9 @@ let origin = "";
 let store = "";
 let ws = "";
 
-const git = (cwd: string, args: string[]): string =>
-  execFileSync("git", args, { cwd, env: gitFixtureEnv(root), encoding: "utf8" }).trim();
-
-function commit(dir: string, file: string, body: string): string {
-  writeFileSync(join(dir, file), body);
-  git(dir, ["add", "--", file]);
-  git(dir, ["commit", "-q", "-m", `add ${file}`]);
-  return git(dir, ["rev-parse", "HEAD"]);
-}
+// The shared real-git fixture (test/helpers/git-data-real-git-fixture.ts), also used by the session-end pre-push suite.
+const fx = realGit({ exec: execFileSync, gitFixtureEnv, root: () => root });
+const { git, commit } = fx;
 
 // The production replication refspecs (git-data-replication.ts), not private copies.
 const PUSH = gitDataPushRefspecs(H.WT);
@@ -112,14 +107,8 @@ function buildBase(): string {
   origin = join(root, "origin");
   store = join(root, "store.git");
   ws = join(root, "workspaces", WS_ID);
-  mkdirSync(origin);
   mkdirSync(join(root, "workspaces"));
-  git(origin, ["init", "-q", "-b", "main"]);
-  commit(origin, "a.txt", "a0\n");
-  const c1 = commit(origin, "a.txt", "a1\n");
-  git(root, ["init", "-q", "--bare", store]);
-  git(store, ["config", "receive.shallowUpdate", "true"]);
-  return c1;
+  return buildOriginAndStore(fx, { root, origin, store });
 }
 
 /** A user clone (depth 1 at the origin tip) that replicates `main` into the store, like a session end. */
