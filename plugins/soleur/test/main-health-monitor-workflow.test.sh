@@ -240,10 +240,14 @@ else:
 # cancel skips every remaining step regardless of if: and the leg reports nothing -- the
 # sharded shape of defect A. Every declared step ceiling counts, before or after the suite
 # step: a setup step with its own ceiling (keyward-host's Setup Go, #13942 S1) spends job
-# budget the suite then cannot use. An untimed step counts 0. The one untimed step with a
-# real worst case is the apt step in test-webplat / test-webplat-mutations, bounded at
-# 690 s by apt-install-retry.sh (W5): this check guarantees 15 - 11.5 = 3.5 minutes after a
-# suite kill; the 8.5 left today comes from those two legs' 20-min slack (CTO RV1). The
+# budget the suite then cannot use. An untimed step counts 0, so MARGIN holds only against
+# the DECLARED ceilings. Every leg also runs untimed steps: checkout and the setup actions
+# (setup-node with `cache: npm` in the webplat and bun legs, setup-terraform), the `npm ci` /
+# `npm install -g` installs, the gitleaks curl, test-infra's `Install cloud-init` (bare
+# apt-get, no timeout), and the webplat legs' apt step (bounded at 690 s by
+# apt-install-retry.sh, W5). A stall in any of them spends the same job budget, so the
+# post-kill stage/upload time is not guaranteed against them. Ceilings for those steps are
+# out of scope for #13942 and deliberately not added here (CTO RV1). The
 # suite's own ceiling is the step with `id: suite`, never the first in the job, and keeps
 # the 10-minute leg floor. The run's envelope (what Sentry's
 # max_runtime/margin must cover) is the SLOWEST leg's job ceiling plus the report job's.
@@ -380,8 +384,27 @@ def _pristine_sum(job):
 _wp_apt = next((s.get("name") for s in _pristine_steps("test-webplat")
                 if "apt-install-retry.sh" in str(s.get("run", "")) and s.get("timeout-minutes") is None), None)
 
+def _c_first_last_step(first_min, last_min):
+    """Give the job's FIRST and LAST steps a step-level ceiling, whatever each step's first key
+    (test-bun's first step is `- uses: actions/checkout`, which _c_step_ceiling cannot name)."""
+    def f(b):
+        sm = re.search(r'^    steps:\s*\n', b, re.M)
+        heads = list(re.finditer(r'^      - .*\n', b[sm.end():], re.M)) if sm else []
+        if len(heads) < 2:
+            return b
+        o = sm.end()
+        b = b[:o + heads[-1].end()] + f"        timeout-minutes: {last_min}\n" + b[o + heads[-1].end():]
+        return b[:o + heads[0].end()] + f"        timeout-minutes: {first_min}\n" + b[o + heads[0].end():]
+    return f
+
+# C15's expected total: the pristine step sum with the first and last steps' ceilings replaced
+# by 3 and 4, so a checker that drops either end of the step list (vals[1:], vals[:-1]) misses it.
+_bun_steps = _pristine_steps("test-bun")
+_bun_ends_sum = (_pristine_sum("test-bun") + 3 + 4
+                 - sum(_minutes(s.get("timeout-minutes")) or 0 for s in (_bun_steps[:1] + _bun_steps[-1:])))
+
 _seen = {j: (jv, t) for j, jv, t in _ceil_seen}
-_bun_j, _bun_t = _seen.get("test-bun", (0, 0))
+_bun_t = _seen.get("test-bun", (0, 0))[1]
 _bun_go = _pristine_step("test-bun", "Setup Go (keyward-host)")
 def _sum_needle(job, total):
     return f"{job}: job {_seen.get(job, (0, 0))[0]} < sum of declared step ceilings {total} + {MARGIN} = {total + MARGIN}"
@@ -415,6 +438,10 @@ _C_ROWS = [
      _in_job("test-webplat", _c_step_ceiling(_wp_apt, 10)) if _wp_apt else (lambda t: t),
      (f"test-webplat: job {_job_ceiling(_stripped_doc, 'test-webplat')} < sum of declared step ceilings "
       f"{_pristine_sum('test-webplat') + 10} + {MARGIN} = {_pristine_sum('test-webplat') + 10 + MARGIN}",)),
+    ("C15", "test-bun's first and last steps gain 3- and 4-minute ceilings (needle from the pristine parse)",
+     _in_job("test-bun", _c_first_last_step(3, 4)),
+     (f"test-bun: job {_job_ceiling(_stripped_doc, 'test-bun')} < sum of declared step ceilings "
+      f"{_bun_ends_sum} + {MARGIN} = {_bun_ends_sum + MARGIN}",)),
 ] + [
     (f"C9-{_j}", f"{_j}'s job ceiling lowered to one under its step sum + {MARGIN}",
      _in_job(_j, (lambda n: lambda b: re.sub(r'^(    timeout-minutes:\s*)\d+', r'\g<1>' + str(n), b, count=1, flags=re.M))(_seen.get(_j, (0, 0))[1] + MARGIN - 1)),
@@ -2702,7 +2729,7 @@ fi
 # Raised to 224 in #13969's fix round 1 (G3a-G3c): 6-C10 (a non-whole step ceiling), 6-C11..C13 (report
 # ceiling missing, 7.5, -5) and 6-C14 (test-webplat's apt step, needle from the pristine parse); a dirty
 # pristine (6) still emits all 19 C rows as red.
-MIN_ASSERTIONS=224
+MIN_ASSERTIONS=225
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

@@ -463,6 +463,8 @@ jobs:
       # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2: on github.com, cache service
       # v2 downloads through the Azure SDK, whose per-segment timeout this sets; a stall
       # becomes a cache-miss warning. On v1/GHES only the 30 s socket timeout applies.
+      # Caveat (RV9): that the runner sets the v2 flag is unverified, inferred from v1's
+      # retirement; on the v1 path this line is inert and the 5-min ceiling bounds a stall.
       - name: Setup Go (keyward-host)
         timeout-minutes: 5
         env:
@@ -744,10 +746,17 @@ jobs:
   #   leg_job >= sum of the job's DECLARED step ceilings (setup, suite, and any
   #              timed step after it; an untimed step counts 0) + 15 (stage/
   #              upload/notice + cancel margin) — check (6) of the suite named
-  #              below. The untimed apt step in test-webplat/-mutations is
-  #              bounded at 690 s by apt-install-retry.sh (W5): check (6)
-  #              guarantees 15 - 11.5 = 3.5 min survive a suite kill; the 8.5
-  #              left today comes from those two legs' 20-min slack.
+  #              below. That margin holds only against DECLARED ceilings.
+  #              Every leg also runs untimed steps: checkout and the setup
+  #              actions (setup-node with `cache: npm` in the webplat and bun
+  #              legs, setup-terraform), the `npm ci` / `npm install -g`
+  #              installs, the gitleaks curl, test-infra's `Install
+  #              cloud-init` (bare apt-get, no timeout), and the webplat legs'
+  #              apt step (bounded at 690 s by apt-install-retry.sh, W5). A
+  #              stall in any of them spends the same job budget, so the
+  #              post-kill stage/upload time is not guaranteed against them.
+  #              Ceilings for those steps are out of scope for #13942 and are
+  #              deliberately not added here (CTO RV1).
   #   envelope = max(leg_job) + report(15); Sentry max_runtime = envelope,
   #              checkin_margin = envelope + 25 — both kept in lockstep by the
   #              static guard (G2) in
