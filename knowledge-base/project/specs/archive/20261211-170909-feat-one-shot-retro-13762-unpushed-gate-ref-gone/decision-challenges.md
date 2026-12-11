@@ -40,3 +40,12 @@ Raised by six of eight fix-round seats (security, architecture, git-history, pat
 - **Ruled by CTO agent, 2026-12-11 (fork B):** option b1. The unpushed gate keeps its pre-existing pass-through when the tracking ref is absent. After a squash merge no ref marks the branch's commits as delivered, so a post-prune count would call every merged commit stranded. Document the residual in the header and a fixture comment, and pin the pass-through with a row.
 - **Ruled by CTO agent, 2026-12-11 (fork C):** option c2. No shared helper in this PR. File one follow-up naming `.claude/hooks/lib/`, a `remote_branch_state -> gone|present|unknown` interface, the six bounded-timeout copies and the fork A condition.
 - **Ruled by CTO agent, 2026-12-11 (fork D):** option d2. Count `git rev-list --count HEAD --not --remotes=origin` inside the ref-gone arm, and make the "could not be counted" hint `git log HEAD --not --remotes=origin`. Ruling F1's fail-closed reading still applies.
+
+## F6 — the review-gate deny in state L still advises a push (ship advisor consult)
+
+Raised by the ship Phase 5.5 completeness advisor. In `pre-merge-rebase.sh`, `_state` is read only for a numbered `gh pr merge` (state O). A target-less merge from the checkout of a squash-merged branch with no review evidence therefore keeps the default advice (trailer, `git push`, re-issue), and the deleted-branch probe runs only after this deny.
+
+- **Class:** technical
+- **Ruled by CTO agent, 2026-12-11:** option (b), defer to #13995 and ship #13974 as is. The fix there: call `remote_branch_state` in state L before the review gate; on `gone`, blank `_where` and `_advice` and use the non-OPEN `_tail` wording; add a row for state L with the origin branch gone and no review evidence, asserting the deny names neither `git push` nor `re-issue gh pr merge`. Rationale: the gap is advice text whose worst outcome is a recoverable stray branch on origin (no user data, no production effect). It needs a merged branch with no review evidence, or only a code-review issue, which the open-only PR lookup cannot find. A fix after the verification pass costs a full escalated panel and moves a network read in front of the deny.
+- **Rejected:** (a) fix now, for the cost above. (c) reword the state-L deny only: it is still a hook-string edit that escalates the same way, and it warns without fixing anything.
+- **Dissent:** this leaves a hole in the PR's own promise not to push a merged branch. Flip to fixing now if a session shows a target-less merge hitting this deny on a merged branch.
