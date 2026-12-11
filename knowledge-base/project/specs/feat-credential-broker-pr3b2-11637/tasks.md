@@ -47,9 +47,9 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 2: Scoped mint and session scope
 
-- [ ] 2.1 Tests: `github-app-scoped-mint.test.ts`; `session-scope.test.ts` rows for `tokenRepositoryNames` and
+- [x] 2.1 Tests: `github-app-scoped-mint.test.ts`; `session-scope.test.ts` rows for `tokenRepositoryNames` and
   `BROKER_TOKEN_PERMISSIONS`; the manifest subset test.
-- [ ] 2.2 Code: `mintScopedInstallationToken`, `revokeInstallationToken`, the `session-scope.ts` extension.
+- [x] 2.2 Code: `mintScopedInstallationToken`, `revokeInstallationToken`, the `session-scope.ts` extension.
 
 ## Phase 3: Channel protocol, hook entry, build script, closure scan
 
