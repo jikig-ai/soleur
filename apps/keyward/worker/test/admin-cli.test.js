@@ -1731,10 +1731,15 @@ const DELETE_PLAN = {
   resource_changes: [{ address: "cloudflare_workers_script.keyward", type: "cloudflare_workers_script", change: { actions: ["delete"], before: { migrations: FIRST_MIGRATIONS }, after: null, after_unknown: {} } }],
 };
 
+// One real Ed25519 pair per role, generated when this file loads (never a literal):
+// deployWorld commits their public halves to ADMIN_KEYS and writes the private halves
+// 0600 into its home, as an operator's machine after keygen would hold them.
+const WORLD_KEYS = { full: await newKeyPair(), lock: await newKeyPair() };
+
 // One fake world: every dependency records an event; files live under the test's dir.
 function deployWorld(opts = {}) {
-  ADMIN_KEYS.full = "synthetic-full";
-  ADMIN_KEYS.lock = "synthetic-lock";
+  ADMIN_KEYS.full = WORLD_KEYS.full.pubB64;
+  ADMIN_KEYS.lock = WORLD_KEYS.lock.pubB64;
   const events = [];
   const base = mkdtempSync(join(dir, "world-"));
   const repo = join(base, "repo");
@@ -1742,6 +1747,10 @@ function deployWorld(opts = {}) {
   mkdirSync(join(infra, ".terraform"), { recursive: true });
   const home = join(base, "home");
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (opts.keys !== false) {
+    writeFileSync(join(home, "admin-full.key"), `${WORLD_KEYS.full.privB64}\n`, { mode: 0o600 });
+    writeFileSync(join(home, "admin-lock.key"), `${WORLD_KEYS.lock.privB64}\n`, { mode: 0o600 });
+  }
   // $XDG_RUNTIME_DIR/keyward/{deploy,minter}-token: the only token paths deploy accepts.
   const xdg = join(base, "xdg");
   const rt = join(xdg, "keyward");
@@ -2127,7 +2136,7 @@ describe("keyward-admin deploy tokens (CTO D6)", () => {
   });
 
   test("a token path other than $XDG_RUNTIME_DIR/keyward/deploy-token (an admin-full.key-like file) is refused before any read", async () => {
-    const w = deployWorld();
+    const w = deployWorld({ keys: false });
     // Synthetic stand-in, mode 0644: a read would fail differently, so the message proves no read happened.
     const key = join(w.home, "admin-full.key");
     writeFileSync(key, "SYNTHETIC_NOT_A_REAL_KEY_".padEnd(48, "x"), { mode: 0o644 });
@@ -2138,7 +2147,7 @@ describe("keyward-admin deploy tokens (CTO D6)", () => {
   });
 
   test("--minter-token-file must be exactly $XDG_RUNTIME_DIR/keyward/minter-token; a symlink there to another file is refused too", async () => {
-    const w = deployWorld();
+    const w = deployWorld({ keys: false });
     const key = join(w.home, "admin-full.key");
     writeFileSync(key, "SYNTHETIC_NOT_A_REAL_KEY_".padEnd(48, "x"), { mode: 0o600 });
     await expect(deployCore({ "minter-token-file": key }, w.d)).rejects.toThrow(/the minter-token must be \$XDG_RUNTIME_DIR\/keyward\/minter-token/);
