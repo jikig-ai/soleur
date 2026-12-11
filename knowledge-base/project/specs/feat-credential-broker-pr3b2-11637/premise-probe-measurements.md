@@ -66,3 +66,69 @@ difference, so a changed binary or environment is seen before code relies on the
   GitHub does; noted in case an HTTP/1.1 upstream ever appears on the path.
 - The injector's `upstream_deny_cidrs` default includes loopback and applies to the dialled address (the upstream proxy);
   the probe renders a list without loopback, as the spike did.
+
+## 2026-12-11, CI run (Phase 10 session rows)
+
+Measured by the `session-rows` job of `egress-chain-measure.yml` on `ubuntu-24.04`. The harness
+(`apps/web-platform/test/infra/egress-chain/session-rows.ts`, run by `measure.test.sh --suite session`) calls
+`spawnEgressChain` directly, because the B-1 seam refuses every chain (R14). It drives the production hook bundle, the
+pinned injector at `/app/bin/egress-injector` and the chain-mode forwarder. Two kinds of rows:
+
+- **Stub rows:** the chain runs against a stub CONNECT gateway and a stub TLS upstream (`git http-backend` for `github.com`),
+  with a decoy token and a throwaway stub CA in the system trust store.
+- **P-c rows:** the gateway passes the real GitHub hosts. The chain carries the job's `github.token` (contents: read)
+  against `jikig-ai/soleur`. The token is masked first and passed through a 0600 file, never argv, and the output JSON is
+  scrubbed.
+
+Run: https://github.com/jikig-ai/soleur/actions/runs/48776155092 (head `ed7a1fd665`). All 21 rows pass.
+
+| Row | Covers | Observed (run 48776155092) | Result |
+|---|---|---|---|
+| `chain-live` | Spawn, argv, chain dir | Live in 195 ms. Hook argv `<node> --max-old-space-size=128 .../infra/egress-hook.mjs --chain-dir <dir>`. Injector `/app/bin/egress-injector -config <file>`, in the hook's process group. Chain dir mode 700, under `/dev/shm` | pass |
+| `process-env-argv` | AC-B3, B-3 | Hook and injector env keys: `PATH` only. The pepper and Supabase key markers were set in the parent but reached neither. No process holds a credential (the forwarder holds only its own session token) | pass |
+| `read-vends-c15` | C15, B-2 | Stand-in read: 200, one Authorization upstream, the decoy. An agent-supplied Authorization was replaced by exactly one decoy, and the agent's value did not arrive. `git ls-remote`: rc 0, both requests credentialed. No audit line (reads are not audited) | pass |
+| `f95-stand-in-position` | F95 | Stand-in in the query string and in the body: both 403 `invalid-action/placeholder-position`. 0 upstream requests; the decoy is never in a URL | pass |
+| `off-allowlist-refused` | AC-B11 | A repository outside the session allowlist: 403 `not-allowlisted/outside-allowlist`, 0 upstream requests | pass |
+| `g8-host-mismatch` | G8, AC-B23 (CTO Q5) | `Host: github.com` inside an `api.github.com` tunnel: the injector answers 400 on HTTP/1.1 and on HTTP/2. 0 upstream requests, 0 core decisions | pass |
+| `empty-header-map` | CTO Q2, `modified_request` echo | A request whose only header is stripped (`Idempotency-Key`): 403, 0 upstream requests. Control: 200, credentialed, `Idempotency-Key` stripped, the echo header kept | pass |
+| `type-file-reread` | G7 | After the token file is rewritten, the injector still carries the first value | pass |
+| `push-approval` | Write path, B-6 | First push: rc 1. The 4-byte `0000` probe was vended without an approval row. One `createVend`, refused `no-approval` with the approval-card text on stderr. After approval, the retry: rc 0; a 2,098,278-byte pack arrived credentialed; one consume; one `vended` audit line | pass |
+| `push-over-cap` | Body cap | Two pushes over 3 MiB: rc 1 both times, `body-too-large` (plus `invalid-action/receive-pack` on the continuation). 0 packs upstream, no create | pass |
+| `tunnel-listen-l20` | CLO L20 | 7 rejection cases, all 403, with 0 gateway connects during them: no credential, the session credential, the upstream credential, a wrong router credential, two router lines, a non-inject host, port 80. Positive control: 200 | pass |
+| `bwrap-chain-dir` | AC-L6, R9 | Inside bwrap, with the SDK's argument order: the chain root is absent; 0 glob and grep hits; the token, the CA key and `/proc/<hook>/environ` cannot be read. Outside (the control): all visible | pass |
+| `rss-budget` | R16 (N = 256 MiB) | Hook VmHWM 119,476 kB (VmRSS 98,356). Injector VmHWM 60,424 kB (VmRSS 51,428). **Sum of peaks 179,900 kB <= 262,144 kB.** Forwarder VmRSS 70,704 kB (outside the budget) | pass |
+| `revocation-flag-off` | Latch | 200 before. After the flag turns off: 403 `session-restart-required/flag-off` in 74 ms. Still 403 after the flag turns back on. 0 credentialed requests after the flip | pass |
+| `revocation-web-off` | Latch | The same with web access: 403 `session-restart-required/web-off` in 74 ms; still latched after web access is turned back on | pass |
+| `channel-timeout` | AC-B4 (CTO ruling B) | The dispatcher never answers the flag read. 403 `flag-off/read-failed` after 5,104 ms, 0 credentialed requests, the chain still live | pass |
+| `hook-killed-latch` | AC-L5b, dead-route latch | The hook is SIGKILLed: `chain-dead`/`hook-exit`, injector gone. The next inject CONNECT is 503 `text/plain` with the dead text, and so is a second inject host. Non-GitHub egress: 200. 0 credentialed requests, chain dir removed, no respawn, still ended 3 s later | pass |
+| `hook-hung-watchdog` | Watchdog | The hook is SIGSTOPped: `probe-timeout` at 20,015 ms (5 s x 3 misses plus the probe). The client gets no answer (curl status 0). 0 credentialed requests; hook and injector gone | pass |
+| `dispose-web-off` | Guard 7 | Disposed with cause web-off. Next inject CONNECT: 503. Hook and injector gone, chain dir removed, 0 credentialed requests | pass |
+| `pc-tarball-redirect` | CPO P-c | `gh api repos/jikig-ai/soleur/tarball/main` through the real chain: rc 0, 236,754,558 bytes, gzip magic. 2 hook decisions (the API request and the `codeload.github.com:443` hop, an inject host). No refusal | pass (the sentence stays) |
+| `pc-release-download` | CPO P-c | `gh release download v3.433.0` of a 7,227-byte asset: rc 0, size matches. The redirect hop went to `release-assets.githubusercontent.com:443` (not an inject host, so it goes direct). 3 hook decisions; gh's GraphQL call was refused `graphql-refused`, and the download still succeeded | pass (the sentence stays) |
+
+The same job also passed on run 48775273174 (head `f4d27eae8c`), except `hook-hung-watchdog`. That row read `/proc` in
+the same tick as the chain's SIGKILL, so the hook was not yet gone. Fixed in `ed7a1fd665`: the row now polls for up to
+3 s, and the assertion is unchanged. RSS on that run: 119,644 + 60,852 = 180,496 kB.
+
+On run 48773283507 (head `16b0e43d8f`), `pc-tarball-redirect` failed only because of its own pass condition. It expected a
+`vended` audit for codeload, but a read that injects is never audited. The route itself worked (rc 0, 236,752,794
+bytes). Fixed in `f4d27eae8c`: the row counts hook decisions instead.
+
+The runner-build job's F80 check also passes on these runs. The hook bundle boots in the runner image with no
+`node_modules` and waits for its handshake: `rc=124`, no output. The injector-key cache hits from the second run onward,
+so the Docker Hub pull and crane are skipped.
+
+### Local reference (Docker, `node:24-trixie-slim`, privileged)
+
+All 19 stub rows pass. The P-c rows are skipped with no token. RSS: hook VmHWM 112,016 kB plus injector 66,416 kB =
+178,432 kB. An earlier local run gave 126,508 + 67,392 = 193,900 kB. `channel-timeout`: 403 `flag-off/read-failed` in
+5,068 ms. Before CTO ruling B the same row measured 30,062 ms: the 30 s channel timeout was the only bound.
+
+### Harness notes
+
+- In the harness, git needs `GIT_HTTP_PROXY_AUTHMETHOD=basic` (`PROBE_PROXY_BASIC=1`). libcurl first sends the CONNECT
+  without credentials, and the forwarder closes the connection after its 407. In production, sandboxed git reaches the
+  forwarder through the SDK's sandbox proxy, so this is a harness artifact.
+- A read that injects writes no audit line; only vends and refusals are audited. The real-chain rows therefore count
+  hook decisions through the channel's flag reads (one per decided request).
+- `session-restart-required/flag-off` and `/web-off` latch for the session, so each revocation row runs on a fresh chain.

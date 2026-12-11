@@ -133,14 +133,18 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 10: CI measurement, end to end
 
-- [ ] 10.1 Full `egress-chain-measure.yml` rows (AC-B3, AC-L5b, AC-L6 from inside bwrap, AC-B11, C15, F95, latch,
+- [x] 10.1 Full `egress-chain-measure.yml` rows (AC-B3, AC-L5b, AC-L6 from inside bwrap, AC-B11, C15, F95, latch,
   RSS, P-c routes); the harness calls spawn directly; the cheap skip job; Phase 1.5 additions: the empty-header-map
   real-chain row (CTO Q2), the G8 row expecting the injector's 400 (CTO Q5, AC-B23), the CLO L20 `tunnel_listen`
   rejection rows and positive control.
-- [ ] 10.2 FR-S2 in a gated `pull_request` job, or move it to #13946.
-- [ ] 10.3 (merge-blocking, CPO 2026-12-11 Phase 9 ruling A) A P-c route row that fails (tarball via `gh api`, `gh release
+- [x] 10.2 FR-S2 in a gated `pull_request` job, or move it to #13946. Moved to #13946 (CTO 2026-12-11).
+- [x] 10.3 (merge-blocking, CPO 2026-12-11 Phase 9 ruling A) A P-c route row that fails (tarball via `gh api`, `gh release
   download`, each through its redirect hop) removes its sentence from the read `unclassified` text, the deck row and the
   anchor in `vend-agent-text.test.ts` before merge.
+
+  Done 2026-12-11: the 21 session rows pass in run https://github.com/jikig-ai/soleur/actions/runs/48776155092
+  (`premise-probe-measurements.md`, "CI run (Phase 10 session rows)"). Both P-c rows pass, so no sentence is removed.
+  AC-B4 got a 5 s core read deadline (CTO ruling B); R16 N = 256 MiB, with a CI peak of 179,900 kB.
 
 ## Phase 11: ADR, C4, memo, legal record, ready
 
