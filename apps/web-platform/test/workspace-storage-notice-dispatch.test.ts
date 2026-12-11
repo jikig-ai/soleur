@@ -149,6 +149,25 @@ describe("replicateWithWorkspaceStorageNotice — live session-end frame", () =>
     expect(r.sent).toEqual([]); // stale_workspace before and after: the card already says so
   });
 
+  it("a throwing send never replaces the save's result or its error", async () => {
+    const throwingSend = () => {
+      throw new Error("socket gone");
+    };
+    const out = await replicateWithWorkspaceStorageNotice(throwingSend, ids, async () => {
+      writeGitDataMarker("backup-pending", WS, USER);
+      return "saved-result";
+    });
+    expect(out).toBe("saved-result");
+    clearGitDataMarker("backup-pending", WS, USER);
+    const boom = new Error("replication failed");
+    await expect(
+      replicateWithWorkspaceStorageNotice(throwingSend, ids, async () => {
+        writeGitDataMarker("backup-pending", WS, USER);
+        throw boom;
+      }),
+    ).rejects.toBe(boom);
+  });
+
   it("flag off: runs the save and sends nothing", async () => {
     vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
     const r = recorder();

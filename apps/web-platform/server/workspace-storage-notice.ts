@@ -17,6 +17,7 @@
 import type { WSMessage, WorkspaceStorageNoticeVariant } from "@/lib/types";
 import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
 import { hasGitDataMarker } from "./git-data-markers";
+import { reportSilentFallback } from "./observability";
 import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { resolveWorktreeId } from "./worktree-write-lease";
@@ -93,8 +94,24 @@ function currentVariant(userId: string, workspaceId: string): WorkspaceStorageNo
   }
 }
 
-function frame(conversationId: string, variant: WorkspaceStorageNoticeVariant | null): WSMessage {
-  return { type: "workspace_storage_notice", variant, conversationId };
+/**
+ * Sends one state frame. Never throws: a throwing socket send is reported and dropped (the frame is live-only), so it
+ * can never replace a save's result or error in the `finally` below, nor fail an attach.
+ */
+function sendFrame(
+  send: WorkspaceStorageNoticeSend,
+  ids: WorkspaceStorageNoticeIds,
+  variant: WorkspaceStorageNoticeVariant | null,
+): void {
+  try {
+    send(ids.userId, { type: "workspace_storage_notice", variant, conversationId: ids.conversationId });
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "git-data-availability",
+      op: "storage-notice-send-failed",
+      extra: { conversationId: ids.conversationId },
+    });
+  }
 }
 
 /**
@@ -104,7 +121,7 @@ function frame(conversationId: string, variant: WorkspaceStorageNoticeVariant | 
 export function sendWorkspaceStorageNotice(send: WorkspaceStorageNoticeSend, ids: WorkspaceStorageNoticeIds): void {
   const variant = currentVariant(ids.userId, ids.workspaceId);
   if (variant === undefined) return;
-  send(ids.userId, frame(ids.conversationId, variant));
+  sendFrame(send, ids, variant);
 }
 
 /**
@@ -122,7 +139,7 @@ export async function replicateWithWorkspaceStorageNotice<T>(
     return await replicate();
   } finally {
     const after = currentVariant(ids.userId, ids.workspaceId);
-    if (after !== undefined && after !== before) send(ids.userId, frame(ids.conversationId, after));
+    if (after !== undefined && after !== before) sendFrame(send, ids, after);
   }
 }
 
