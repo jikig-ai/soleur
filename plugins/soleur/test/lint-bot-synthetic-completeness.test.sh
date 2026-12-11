@@ -1344,4 +1344,29 @@ assert_eq "0" "$rc" "(zv) quoted-pair coverage exits green"
 assert_contains_sanitized "$output" "ok: $WF/scheduled-quoted-pair.yml" "(zv) quoted-pair coverage is recognized through scrutiny"
 echo ""
 
-print_results 107
+# Test (zw): echoing the posting tokens is not posting — a segment merely
+# CONTAINING `gh api check-runs` as arguments to another command never
+# reaches gh, so neither detection nor evidence may anchor on token
+# presence alone. The correct outcome is the fail-closed no-posting red.
+echo "Test (zw): echo-forged posting tokens do not count as a posting"
+WF=$(setup_wf_dir "zw")
+CONF="$TMPDIR_BASE/zw/required-checks.txt"
+printf 'test\n' > "$CONF"
+cat > "$WF/scheduled-echo-forge.yml" << 'YAML'
+name: EchoForge
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and forge
+        run: |
+          gh pr create --title test
+          echo gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zw) echo-forged posting exits red, not green"
+assert_contains_sanitized "$output" "posts no synthetic check-runs inline" "(zw) echo-forged tokens are not a posting"
+echo ""
+
+print_results 109

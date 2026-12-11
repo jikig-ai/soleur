@@ -35,6 +35,17 @@ Adjacent lessons from the same rounds:
 - **Anti-vacuity floors must move in the same commit as the rows they protect**, and a floor derived from runtime enumeration (tracked-dir census) must be recomputed, not carried. Two independent reviewers counting 253 against a floor of 249 means the floor was four deleted-rows away from useless.
 - **`|| true` on a command whose exit status is part of the contract certifies partial output.** Capture `rc` explicitly (`out=$(cmd) || rc=$?`) and assert rc alongside output shape.
 
+Round-3 lessons (same review arc, one layer deeper):
+
+- **Text-level evidence is forgeable; only token-level evidence is honest.** A completeness check that greps raw shell text for `-f name=x` counts comments, heredoc bodies, echo string data, and dead code as coverage. Evidence must be reconstructed argv collected only from command segments that are themselves the posting invocation — and the comparison should be exact (base64-encoded equality), not regex-escaped grep, which both over-matches and under-matches (the quoted-pair form `-f "name=x"` is one argv word and genuine coverage).
+- **Redirections are lexical shell, not noise.** `gh 2>/dev/null pr create` really invokes `gh pr create` — redirection operators, fd digits, and target words never reach argv, so a tokenizer that leaves them in the stream false-skips. fd digits count only when glued and all-digit (`echo 2>x` redirects; `echo 2 >x` passes `2` as an argument — spacing is semantics).
+- **Continuation deletion is a tokenization concern, not a preprocessing concern.** Deleting `\\`-newline before lexing glues a trailing-backslash COMMENT into the next line — but bash ends comments at the physical newline, so the preprocessing manufactured false-skips out of thin air. Handle continuations in the lexer state machine where comment recognition naturally precedes them.
+- **YAML 1.1 vs 1.2 scalar typing is a parser differential with execution consequences.** `run: yes` is a bool to PyYAML (1.1) but a string — an executed step — to the runner's 1.2 core schema. Censuses must count keys, not types.
+- **Template evaluation is an execution boundary.** CI platforms evaluate `${{ }}` expressions in run blocks before invoking the shell, so byte-pinning the unevaluated scalar certifies text production never executes. Either forbid expressions in pinned blocks or stop claiming byte identity.
+- **Absence-inference exemptions are fail-open.** "No inline posting detected, therefore the composite must provide coverage" exempts everything, including nothing-at-all. Positive detection of the exemption basis (a `uses:` step) with exact-path matching, plus exact-basename documented exemptions for legitimate exceptions, is the smallest honest shape.
+- **`python3 -` puts the working directory on sys.path** — in CI that is the checkout root, so a committed `yaml.py` shadows PyYAML and controls the parse. Strip cwd entries before importing third-party modules in security-relevant scanners.
+- **Alias amplification is a parser-layer denial of service**: PyYAML resolves aliases by reference but downstream consumers pay per reference — 26KB physical became 10MB logical. Budget total extracted input, fail closed.
+
 ## Tags
 
 category: workflow-patterns

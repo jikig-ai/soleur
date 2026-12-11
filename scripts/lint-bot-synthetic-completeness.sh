@@ -44,6 +44,9 @@ set -euo pipefail
 #     forge coverage with visibly dead code; review remains the backstop
 #   - heredoc bodies are skipped as data; a posting ENTIRELY inside a heredoc
 #     piped to bash would evade detection — again visible in review
+#   - command wrappers other than assignment prefixes (`env`, `sudo`,
+#     `command`, `time`) hide command position: a posting through them fails
+#     closed red rather than counting — bizarre-shaped in review either way
 #
 # Refs: #826, #1468, #3543, #3548
 
@@ -526,28 +529,38 @@ def segments(tokens):
 
 def scan_run(text):
     """Returns (prcreate, checkruns, evidence_values). Detection is per
-    command segment: contiguous [gh, pr, create] after redirection stripping;
-    [gh, api] adjacent with a check-runs-bearing token in the same segment.
-    Evidence is collected only inside segments that are themselves check-runs
-    postings: `-f`/`--field`/`-F` followed by a `name=`/`context=` word, or
-    the glued `--field=name=`/`--field=context=` form. Comments, heredoc
-    bodies, echo-string data, and dead text outside a posting segment cannot
-    forge evidence because none of them reconstruct to posting-segment argv."""
+    command segment: contiguous [gh, pr, create] after redirection stripping
+    (over-detection here moves toward scrutiny, the safe direction). Posting
+    detection and evidence are stricter: the gh invocation must be in COMMAND
+    position — the first word after leading VAR=value assignments — because a
+    segment merely CONTAINING the tokens (`echo gh api check-runs -f name=x`)
+    is one simple command whose argv never reaches gh, and anchoring evidence
+    on token presence alone makes that echo a complete forgery. Evidence is
+    collected only inside posting segments: `-f`/`--field`/`-F` followed by a
+    `name=`/`context=` word, or the glued `--field=name=`/`--field=context=`
+    form. Comments, heredoc bodies, echo data, and non-posting segments cannot
+    forge evidence because none of them reconstruct to posting argv."""
     prcreate = 0
     checkruns = 0
     evidence = []
+    import re as _re
+    assign = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
     for words in segments(lex_tokens(text)):
         for k in range(len(words) - 2):
             if words[k] == "gh" and words[k + 1] == "pr" and words[k + 2] == "create":
                 prcreate = 1
                 break
-        is_post = False
-        for k in range(len(words) - 1):
-            if words[k] == "gh" and words[k + 1] == "api":
-                if any("check-runs" in w for w in words[k + 2:]):
-                    checkruns = 1
-                    is_post = True
-                break
+        argv = list(words)
+        while argv and assign.match(argv[0]):
+            argv.pop(0)
+        is_post = (
+            len(argv) > 1
+            and argv[0] == "gh"
+            and argv[1] == "api"
+            and any("check-runs" in w for w in argv[2:])
+        )
+        if is_post:
+            checkruns = 1
         if is_post:
             for k, w in enumerate(words):
                 if w in ("-f", "--field", "-F") and k + 1 < len(words):
