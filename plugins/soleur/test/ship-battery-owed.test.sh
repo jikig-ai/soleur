@@ -1348,7 +1348,7 @@ for _mode in bare token-only; do
     "the repo-wide guards of ready-run-wait.md" \
     "the closed-set token sweeps" \
     "test-affected-kb-consumers when a suite file changed" \
-    "the workflow-consumer suites when the diff touches .github/workflows/"; do
+    "the lane above already runs the workflow-consumer suites"; do
     assert_eq "1" "$(grep -oF -- "$_ph" <<<"$L19O" | grep -c '' | tr -d ' ')" "T19b-obligations ($_mode) names '$_ph' exactly once"
   done
 done
