@@ -112,6 +112,16 @@ describe("#5356 handleCcCloseQuery", () => {
     expect(gateIsLive("u-n", "conv-n")).toBe(false);
   });
 
+  it("#13891 D7: reason 'workspace-recloned' drains the bash gate but does NOT checkpoint", () => {
+    seedBashGate("u-r", "conv-r");
+
+    handleCcCloseQuery({ conversationId: "conv-r", userId: "u-r", reason: "workspace-recloned" });
+
+    // The warm Query is closed only so this same turn starts cold: no disconnect, nothing in flight to checkpoint.
+    expect(mockCheckpointForConversation).not.toHaveBeenCalled();
+    expect(gateIsLive("u-r", "conv-r")).toBe(false);
+  });
+
   it("T5(dispatcher): bash-gate drain does NOT depend on checkpoint completion", () => {
     // The user-facing drain runs synchronously BEFORE the fire-and-forget
     // checkpoint. A never-settling checkpoint must not leave the gate live.

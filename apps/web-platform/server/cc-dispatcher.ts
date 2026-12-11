@@ -84,7 +84,7 @@ import {
   WORKFLOW_END_USER_MESSAGES,
   resolveWorktreeEnterFailedMessage,
 } from "./cc-workflow-end-messages";
-import { reprovisionWorkspaceOnDispatch } from "./cc-reprovision";
+import { reprovisionWorkspaceOnDispatch, type ReprovisionObserver } from "./cc-reprovision";
 import type { ReprovisionOutcome } from "./ensure-workspace-repo";
 import { persistTurnCost } from "./cost-writer";
 import { PendingPromptRegistry } from "./pending-prompt-registry";
@@ -188,6 +188,7 @@ import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resol
 import { replicateToGitData } from "./git-data-replication";
 import {
   replicateWithWorkspaceStorageNotice,
+  resolveWorkspaceStorageNoticeVariant,
   sendWorkspaceStorageNotice,
   workspaceStoragePromptDirective,
 } from "./workspace-storage-notice";
@@ -2259,7 +2260,7 @@ export function handleCcCloseQuery({
   // released. The push-options ride the git-data push ONLY (never the in-sandbox
   // agent's GitHub origin push).
   void replicateAndReleaseCcWorktreeLease(userId, conversationId, {
-    skipRelease: reason === "stale-resume" || reason === "auth-failed",
+    skipRelease: reason === "stale-resume" || reason === "auth-failed" || reason === "workspace-recloned",
   });
   if (reason === "disconnected") {
     void checkpointInflightWorkForConversation(
@@ -4524,11 +4525,12 @@ registerLiveLoopProbe(hasActiveCcQuery);
  * the conversation has no live `activeQueries` entry (a legacy-path or already-
  * completed conversation — `closeConversation` itself no-ops on a missing
  * entry). `reason === "disconnected"` threads to the close hook and triggers
- * the in-flight checkpoint.
+ * the in-flight checkpoint; `"workspace-recloned"` (#13891, CTO D7) keeps the
+ * worktree lease held for the cold dispatch that follows in the same turn.
  */
 export function closeCcConversation(
   conversationId: string,
-  reason?: "disconnected",
+  reason?: "disconnected" | "workspace-recloned",
 ): void {
   if (!_runner) return;
   _runner.closeConversation(conversationId, reason);
@@ -5117,6 +5119,41 @@ export function reResolveWarmWebEgress(userId: string, conversationId: string): 
     });
 }
 
+/**
+ * #13891 (CTO D7) — a WARM turn whose workspace was just re-cloned. The re-clone may have grafted without the
+ * git-data store (the overlay marker), but the warm Query's system prompt was built before that, and only the cold
+ * factory sends the storage card and builds the directive. So when the re-clone ran AND a marker is present, close
+ * the warm Query (`"workspace-recloned"` keeps the worktree lease held, like `"stale-resume"`) so this turn's
+ * `runner.dispatch` starts cold: the factory then sends the notice once and appends the directive.
+ *
+ * During a quiet window a cold start would be a NEW session the window refuses (the gate at the top of
+ * `dispatchSoleurGoInner` skips warm turns), so the Query is kept warm and the card is sent directly instead: one
+ * notice either way. Inert when the store is disabled. Never throws: a failure keeps the Query warm.
+ */
+async function coldStartAfterWarmReclone(ctx: {
+  userId: string;
+  conversationId: string;
+  workspaceId: string;
+  sendToClient: (userId: string, message: WSMessage) => boolean;
+}): Promise<void> {
+  const { userId, conversationId, workspaceId } = ctx;
+  try {
+    if (!isGitDataStoreEnabled()) return;
+    if (resolveWorkspaceStorageNoticeVariant(workspaceId, resolveWorktreeId(userId)) === null) return;
+    if (await newAgentSessionsRefused({ userId })) {
+      sendWorkspaceStorageNotice(ctx.sendToClient, { userId, conversationId, workspaceId });
+      return;
+    }
+    closeCcConversation(conversationId, "workspace-recloned");
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "cc-dispatcher",
+      op: "warm-reclone-cold-start",
+      extra: { userId, conversationId, workspaceId },
+    });
+  }
+}
+
 async function dispatchSoleurGoInner(
   args: DispatchSoleurGoArgs,
 ): Promise<void> {
@@ -5464,8 +5501,9 @@ async function dispatchSoleurGoInner(
     // WARM: the factory did NOT run this turn — gate the agent start on the
     // awaited re-clone. The entire gate is self-contained (it sits BEFORE the
     // `runner.dispatch` try below) so it can NEVER reject out of dispatch.
+    const reprovisionObserved: ReprovisionObserver = {};
     try {
-      reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId);
+      reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved);
       if (reprovisionOutcome === "failed") {
         // Definitively unrecoverable: the recovery ran and lost. Surface the
         // honest reclaim copy and do NOT spawn the agent into a known-`.git`-less
@@ -5487,6 +5525,14 @@ async function dispatchSoleurGoInner(
         feature: "cc-dispatcher",
         op: "reprovision-on-dispatch-await",
         extra: { userId, conversationId },
+      });
+    }
+    if (reprovisionObserved.recloned) {
+      await coldStartAfterWarmReclone({
+        userId,
+        conversationId,
+        workspaceId: reprovisionObserved.recloned.workspaceId,
+        sendToClient,
       });
     }
   } else if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {

@@ -1304,10 +1304,11 @@ export interface QueryFactoryArgs {
 export type QueryFactory = (args: QueryFactoryArgs) => Promise<Query> | Query;
 
 /** Why a query closed — threaded to `deps.onCloseQuery` so the cc hook can
- *  distinguish a dead-resume recovery close and an auth-failure teardown (both keep the
- *  lease held; the cold re-dispatch that follows re-acquires it) from a disconnect
- *  grace-abort (checkpoint in-flight work). */
-export type CloseQueryReason = "disconnected" | "stale-resume" | "auth-failed";
+ *  distinguish a dead-resume recovery close, an auth-failure teardown and a warm query
+ *  closed because its workspace was just re-cloned (all three keep the lease held; the
+ *  cold dispatch that follows re-acquires it) from a disconnect grace-abort (checkpoint
+ *  in-flight work). */
+export type CloseQueryReason = "disconnected" | "stale-resume" | "auth-failed" | "workspace-recloned";
 
 export interface SoleurGoRunnerDeps {
   queryFactory: QueryFactory;
@@ -1356,6 +1357,8 @@ export interface SoleurGoRunnerDeps {
     // #9538 — "stale-resume" marks the dead-resume recovery close; the hook
     // replicates but keeps the lease HELD for the synchronous re-dispatch.
     // #11086 — "auth-failed" (the next dispatch after a terminal sign-in failure) does the same.
+    // #13891 (CTO D7) — "workspace-recloned" (a warm turn whose workspace was just re-cloned with a storage
+    // marker, closed so the turn starts cold with the notice and directive) does the same.
     reason?: CloseQueryReason;
   }) => void;
 }
