@@ -8,7 +8,7 @@
 
 - [x] **1.1** Update `scripts/test-all-affected.test.sh` (`build_sandbox`, `_diff_touches()` injection): default `_diff_detect_ok=1; _diff_head_ok=1` whenever `${SANDBOX_DIFF_NAMES+x}` is set, placed strictly before the `SANDBOX_DETECT_OK` and `SANDBOX_HEAD_OK` overrides so explicit `0` rows (`h`, `i`, `p3`, `sc7`) keep degrading to `undecidable-diff`.
 - [x] **1.2** Verify `scripts/test-all-affected.test.sh` rows `f`, `h`, `i`, `k`, `k2`, `k3`, `k3b`, `p3`, `sc4`, `sc7` locally.
-- [ ] **1.3** Empirically verify all 10 manifest rows of `scripts/ci-oracle-lane-suites.txt` execute green inside a temporary `git clone --depth 1` with `origin/main` absent (`git rev-parse --verify origin/main` failing).
+- [x] **1.3** Empirically verify all 10 manifest rows of `scripts/ci-oracle-lane-suites.txt` execute green inside a temporary `git clone --depth 1` with `origin/main` absent (`git rev-parse --verify origin/main` failing) — verified `shallow=true, origin/main=ABSENT`: `lint-orphan-test-suites` rc=0, `test-all-affected-{a,b,d}` rc=0, `test-all-affected-c` 52/53 + direct depth-1 `tg6` re-run rc=0 `MATCHES=9` (327s vs `timeout 300` under shared-host load ~28), `test-all-group-affected` rc=0, `test-affected-derive` rc=0, `test-affected-derive-cache` rc=0, `test-affected-kb-consumers` rc=0, `ci-oracle-review` rc=0.
 
 ## Phase 2: Scope `oracle-index-check` via Fail-Closed `docs_only` Output
 
@@ -58,7 +58,7 @@
 
 - [x] **4.1** Append dated `### Stage status` line and `## Amendment 2026-12-11` to `knowledge-base/engineering/architecture/decisions/ADR-276-demand-first-hosted-runner-budget-merge-group-is-the-full-battery-authority.md`.
 - [x] **4.2** Update `knowledge-base/engineering/operations/runbooks/ci-oracle-lane.md` for `docs_only` and depth-1 checkout contract.
-- [ ] **4.3** Run full verification battery:
+- [x] **4.3** Run full verification battery (all 20 suites/linters green, 10/10 depth-1 manifest rows verified, isolation clean, `git merge-tree` clean):
   - `python3 .github/scripts/check-workflow-duplicate-keys.py`
   - `python3 scripts/lint-workflow-step-env-refs.py .github/workflows/ci.yml`
   - `python3 scripts/lint-trap-tempfile-ownership.py`
