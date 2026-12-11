@@ -312,6 +312,25 @@ case "$ls_rc" in
     exit 1
     ;;
 esac
+# Containment of the base commits: GITHUB_REF pins the workflow ref, but the
+# checked-out HEAD is caller-mutable — a caller staying legitimately on
+# refs/heads/main can create local commits before invoking this composite, and
+# ALLOWED_PATHS bounds only what THIS step stages, never what already sits in
+# the history. Those commits would ride into the bot PR under the fabricated
+# required greens below (confused deputy, round-4 security review). Require
+# the starting HEAD to be contained in the live remote main line: compare
+# base=main head=HEAD and refuse unless ahead_by is exactly 0. The API shape
+# is exact for shallow checkouts where merge-base ancestry is not computable.
+HEAD_SHA_BEFORE="$(git rev-parse HEAD)"
+ahead_by=""
+if ! ahead_by="$(gh_app api "repos/${REPO}/compare/main...${HEAD_SHA_BEFORE}" --jq '.ahead_by' 2>/dev/null)"; then
+  echo "::error::could not verify HEAD containment in origin main (compare api failed); refusing to cut a bot branch from an unverified base."
+  exit 1
+fi
+if [[ "$ahead_by" != "0" ]]; then
+  echo "::error::HEAD ${HEAD_SHA_BEFORE} carries ${ahead_by} commit(s) not on origin main — the bot branch would ship them under fabricated required checks. The composite must start from a clean main-line checkout."
+  exit 1
+fi
 git checkout -b "$BRANCH"
 git commit -m "$COMMIT_MESSAGE"
 git_remote push -u origin "$BRANCH"

@@ -755,6 +755,31 @@ if set(env_map.keys()) != {
         file=sys.stderr,
     )
     sys.exit(1)
+# Key identity alone does not bind the key-to-input correspondence: swapping
+# the pass-through expressions (PR_TOKEN fed by gh-token and vice versa)
+# leaves the key set byte-identical while silently crossing the token lanes.
+# The expressions are static bytes in the YAML — pin them exactly.
+EXPECTED_ENV = {
+    "PR_TOKEN": "${{ inputs.pr-token }}",
+    "GATE_TOKEN": "${{ inputs.gh-token }}",
+    "ADD_PATHS": "${{ inputs.add-paths }}",
+    "BRANCH_PREFIX": "${{ inputs.branch-prefix }}",
+    "COMMIT_MESSAGE": "${{ inputs.commit-message }}",
+    "PR_TITLE_PREFIX": "${{ inputs.pr-title-prefix }}",
+    "PR_BODY": "${{ inputs.pr-body }}",
+    "CHANGE_SUMMARY": "${{ inputs.change-summary }}",
+    "DRAFT": "${{ inputs.draft }}",
+    "SKIP_AUTO_MERGE": "${{ inputs.skip-auto-merge }}",
+    "LABELS": "${{ inputs.labels }}",
+    "REPO": "${{ github.repository }}",
+}
+for _k, _v in EXPECTED_ENV.items():
+    if env_map.get(_k) != _v:
+        print(
+            "action env pass-through correspondence diverged for %s" % _k,
+            file=sys.stderr,
+        )
+        sys.exit(1)
 if not isinstance(the_step["run"], str):
     sys.exit(1)
 shell_text = run_steps[0]["run"]
@@ -855,8 +880,40 @@ if post_done is None:
 with open(post_out, "w", encoding="utf-8") as out:
     out.writelines(lines[indexes["post"]:post_done + 1])
 PYDERIVE
+# check_semantic_invariants FILE — the security-critical semantics of the
+# composite run block, pinned independently of the byte binding so a good-faith
+# golden regeneration cannot silently re-base them away. Prints the failing
+# invariant on stdout; returns 1 on any regression. Used by the (6s) pin and
+# the 6e25–6e27 regenerated-golden mutation pins.
+check_semantic_invariants() {
+  local f="$1" bad=0
+  grep -q -- '-f conclusion=success' "$f" || { echo "  semantic-pin: posting loop no longer posts conclusion=success"; bad=1; }
+  grep -q 'repos/${REPO}/check-runs' "$f" || { echo "  semantic-pin: posting endpoint drifted from repos/\${REPO}/check-runs"; bad=1; }
+  grep -q -- '-f head_sha="$COMMIT_SHA"' "$f" || { echo "  semantic-pin: check-run head_sha is no longer bound to COMMIT_SHA"; bad=1; }
+  grep -q 'gitleaks" git --pre-commit' "$f" || { echo "  semantic-pin: gitleaks pre-commit scan arm missing"; bad=1; }
+  grep -q 'lint-fixture-content.mjs' "$f" || { echo "  semantic-pin: lint-fixture-content scan arm missing"; bad=1; }
+  grep -q 'compare/main...' "$f" || { echo "  semantic-pin: HEAD containment check (compare base=main ahead_by) missing — confused-deputy base commits unbounded"; bad=1; }
+  grep -q 'ahead_by' "$f" || { echo "  semantic-pin: ahead_by verification missing"; bad=1; }
+  [[ "$bad" -eq 0 ]]
+}
+
 if python3 "$TMP/extract-action-run-block.py" "$ACTION_YML" "$ACTION_RUN_GOLDEN" "$TMP/action-run-verified.sh" \
   && python3 "$TMP/derive-action-spans.py" "$TMP/action-run-verified.sh" "$TMP/action-parser.sh" "$TMP/action-post-loop.sh"; then
+  # Semantic-invariant layer (round-4 security review): the byte pin certifies
+  # identical bytes, but a legitimate regeneration of the golden re-bases the
+  # pin onto whatever the bytes now say. These greps pin the security-critical
+  # SEMANTICS the containment claim relies on, so a semantic regression fails
+  # loudly even when the golden was regenerated in good faith. They are
+  # deliberately redundant with the byte pin in the steady state.
+  sem_fail=0
+  check_semantic_invariants "$TMP/action-run-verified.sh" || sem_fail=1
+  if [[ "$sem_fail" -eq 0 ]]; then
+    echo "  PASS: (6s) security-critical semantics pinned beyond the byte binding (conclusion=success, endpoint, head_sha binding, gitleaks/lint-fixture arms, HEAD containment)"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6s) semantic-invariant regression in the byte-verified run block"
+    FAIL=$((FAIL + 1))
+  fi
   action_parser_out=""
   if action_parser_out=$(LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-required.txt" bash "$TMP/action-parser.sh" 2>&1); then
     echo "  PASS: (6d) extracted action parser executes"
@@ -1226,6 +1283,74 @@ m = text.replace("      shell: bash\n", "      shell: sh\n      shell: bash\n", 
 assert m != text
 open(tmp + "/action-mut-dupkey.yml", "w").write(m)
 PY
+
+  # 6e25–6e27: semantic-layer mutation pins. These mutations REGENERATE the
+  # golden alongside the action — the byte pin passes by construction, so
+  # only the semantic-invariant layer (6s) or the env-correspondence pin can
+  # reject them. Each pin extracts the mutant run block with PyYAML (the
+  # regeneration path) and asserts the semantic layer fails on it.
+  python3 - "$ACTION_YML" "$TMP" <<'PY'
+import sys
+import yaml
+src, tmp = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+def extract_run(yaml_text):
+    doc = yaml.safe_load(yaml_text)
+    for step in doc["runs"]["steps"]:
+        if isinstance(step, dict) and isinstance(step.get("run"), str):
+            return step["run"]
+    raise SystemExit("no run step in mutant")
+def write_run(name, mutated_text):
+    run = extract_run(mutated_text)
+    open(tmp + "/" + name, "w").write(run)
+
+# 6e25: the posting loop greens inverted — conclusion=failure for every
+# synthetic. Byte pin neutralized by regeneration.
+m = text.replace("-f conclusion=success", "-f conclusion=failure", 1)
+assert m != text
+write_run("action-mut-concl.run", m)
+
+# 6e26: the gitleaks pre-commit scan arm deleted — the earned-green ceiling
+# gone. Byte pin neutralized by regeneration.
+lines = text.split("\n")
+gi = [i for i, l in enumerate(lines) if 'gitleaks" git --pre-commit' in l]
+assert len(gi) == 1
+end = gi[0]
+while 'exit 1' not in lines[end]:
+    end += 1
+end += 2  # past the closing fi of the error arm
+del lines[gi[0]:end]
+write_run("action-mut-nogitleaks.run", "\n".join(lines))
+
+# 6e27: token lanes crossed at the envelope — PR_TOKEN fed by gh-token and
+# vice versa. The run bytes are identical; only the env correspondence pin
+# catches it. Written as a full mutant action for the extractor.
+m = text.replace("        PR_TOKEN: ${{ inputs.pr-token }}\n        GATE_TOKEN: ${{ inputs.gh-token }}\n",
+                 "        PR_TOKEN: ${{ inputs.gh-token }}\n        GATE_TOKEN: ${{ inputs.pr-token }}\n", 1)
+assert m != text
+open(tmp + "/action-mut-tokenswap.yml", "w").write(m)
+PY
+
+  sem_pin() {
+    # $1 pin-id, $2 description, $3 mutant-run-file — semantic layer must fail
+    if check_semantic_invariants "$3" >/dev/null 2>&1; then
+      echo "  FAIL: ($1) semantic layer green on $2"
+      FAIL=$((FAIL + 1))
+    else
+      echo "  PASS: ($1) semantic layer rejects $2"
+      PASS=$((PASS + 1))
+    fi
+  }
+  sem_pin "6e25" "a posting loop with conclusion=failure (regenerated golden)" "$TMP/action-mut-concl.run"
+  sem_pin "6e26" "a run block with the gitleaks scan arm deleted (regenerated golden)" "$TMP/action-mut-nogitleaks.run"
+
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-mut-tokenswap.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-mut-tokenswap.sh" 2>/dev/null; then
+    echo "  FAIL: (6e27) extraction accepted crossed token lanes (PR_TOKEN/GATE_TOKEN input swap)"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e27) extraction rejects crossed token lanes (PR_TOKEN/GATE_TOKEN input swap)"
+    PASS=$((PASS + 1))
+  fi
 
   envelope_pin "6e19" "a step carrying an injected if:false conditional" "$TMP/action-mut-iffalse.yml"
   envelope_pin "6e20" "a step whose shell diverges from the pinned bash" "$TMP/action-mut-shellsh.yml"
@@ -1914,8 +2039,8 @@ T11_DIR="$TMP/t11"; T11_BIN="$T11_DIR/bin"; T11_LIB="$T11_DIR/lib"
 mkdir -p "$T11_BIN" "$T11_LIB" "$T11_DIR/runs"
 T11_BASH=$(type -P bash)
 {
-  printf 'T11_REAL_TR=%q\nT11_REAL_GREP=%q\nT11_REAL_MKTEMP=%q\nT11_REAL_CP=%q\nT11_LIB=%q\n' \
-    "$(type -P tr)" "$(type -P grep)" "$(type -P mktemp)" "$(type -P cp)" "$T11_LIB"
+  printf 'T11_REAL_TR=%q\nT11_REAL_GREP=%q\nT11_REAL_MKTEMP=%q\nT11_REAL_CP=%q\nT11_LIB=%q\nT11_DIR=%q\n' \
+    "$(type -P tr)" "$(type -P grep)" "$(type -P mktemp)" "$(type -P cp)" "$T11_LIB" "$T11_DIR"
   cat <<'T11COMMON'
 st="${T11_STATE:?}"
 t11_log() { printf '%s\0' "$NAME" "$@" >> "$st/calls"; printf '\036' >> "$st/calls"; }
@@ -1956,14 +2081,40 @@ case "${1-}" in
     [[ $# -eq 5 && "$2" == --exit-code && "$3" == --heads && "$4" == origin \
       && "$5" == "refs/heads/$(<"$st/branch")" ]] || t11_miss "$@"
     : > "$st/ls_remote"; exit 2 ;;
-  checkout)
+  rev-parse)
+    # HEAD resolution for the base-containment check: after the branch probe,
+    # before the branch cut — the check is meaningless if it runs after checkout.
     [[ -e "$st/ls_remote" && ! -e "$st/checked_out" ]] || t11_miss "$@"
+    [[ $# -eq 2 && "$2" == HEAD ]] || t11_miss "$@"
+    # Every case in this stub must exit explicitly: control that falls past
+    # esac lands in the bottom t11_miss fallthrough (the false-miss bug this
+    # comment exists to prevent).
+    : > "$st/rev_parsed"; printf 't11fixtureheadsha\n'; exit 0 ;;
+  checkout)
+    [[ -e "$st/ls_remote" && -e "$st/verified" && ! -e "$st/checked_out" ]] || t11_miss "$@"
     [[ $# -eq 3 && "$2" == -b && "$3" == "$(<"$st/branch")" ]] || t11_miss "$@"
     : > "$st/checked_out"; exit 0 ;;
   commit)
     [[ -e "$st/checked_out" && ! -e "$st/committed" ]] || t11_miss "$@"
     [[ $# -eq 3 && "$2" == -m && "$3" == "$(<"$st/commit_msg")" ]] || t11_miss "$@"
     : > "$st/committed"; exit 0 ;;
+esac
+t11_miss "$@"
+T11STUB
+t11_stub gh "$T11_BIN/gh" <<'T11STUB'
+# The only gh call inside the executed region is the base-containment compare:
+# gh_app api repos/<repo>/compare/main...<head-sha> --jq .ahead_by. Ordering:
+# after rev-parse, and its success is what the `verified` marker records — the
+# checkout stub refuses to run before it, pinning check-before-cut order.
+case "${1-}" in
+  api)
+    [[ -e "$st/rev_parsed" && ! -e "$st/checked_out" ]] || t11_miss "$@"
+    [[ $# -eq 4 && "$2" == "repos/t11-owner/t11-repo/compare/main...t11fixtureheadsha" \
+      && "$3" == --jq && "$4" == .ahead_by ]] || t11_miss "$@"
+    [[ -e "$T11_DIR/ahead_by_nonzero" ]] && { printf '1\n'; : > "$st/verified"; exit 0; }
+    printf '0\n'
+    # Same explicit-exit contract as the git stub: falling past esac is a miss.
+    : > "$st/verified"; exit 0 ;;
 esac
 t11_miss "$@"
 T11STUB
@@ -2147,6 +2298,22 @@ assert_eq "OK" "$(t11_text "$ACTION_YML")" "(11a) text diagnostics: a unique syn
 assert_eq "OK" "$(t11_exec 1 "$ACTION_YML")" "(11a) executed region: python3 -I ran the lint once over the staged PATHS, its exit 1 stopped the step (rc 1, sentinel unreached)"
 # (11c) positive control: with the lint stub passing, the same region runs to the sentinel.
 assert_eq "OK" "$(t11_exec 0 "$ACTION_YML")" "(11c) positive control: lint stub exits 0, the region reaches the sentinel with rc 0, the same lint argv and one commit"
+# (11e) base-poisoning refusal (round-4 security review, confused-deputy): with the
+# compare api reporting ahead_by=1 — commits in HEAD outside origin main — the step
+# must stop before the branch cut, the commit, and the push. The stub contract pins
+# the ordering both ways: checkout refuses unless the compare ran (verified marker),
+# so a region that DROPS the containment check Reds on ordering, and this row Reds
+# if a non-zero ahead_by ever fails to stop the step.
+: > "$T11_DIR/ahead_by_nonzero"
+t11_ahead_out="$(t11_exec 0 "$ACTION_YML")"
+rm -f "$T11_DIR/ahead_by_nonzero"
+# cve_rc=0 lets the region PAST the lint arm so the containment check is
+# actually reached — with cve_rc=1 the region stops at the arm and the probe
+# is vacuous. A working refusal exits the step with rc 1 before the sentinel,
+# which the positive-control-keyed verdict reports as exactly RED:rc:1. Any
+# outcome where the refusal does not fire lets the region run to the sentinel
+# and the verdict greens — so RED:rc:1 here is the pass, not a failure.
+assert_eq "RED:rc:1" "$t11_ahead_out" "(11e) base-poisoning refusal: non-zero ahead_by stops the step before branch cut, commit, or push"
 # (11b) the mutants, each on a temp copy; a mutant that fails to land (or is not valid YAML) is itself a failure.
 t11_mutate() {  # t11_mutate KIND... : writes $T11_DIR/KIND.yml for each KIND that lands, prints why for each that does not
   python3 - "$ACTION_YML" "$T11_DIR" "$@" <<'T11PY'
@@ -3204,4 +3371,4 @@ assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bea
 
 echo ""
 
-print_results 306
+print_results 311

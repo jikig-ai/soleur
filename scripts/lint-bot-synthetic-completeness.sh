@@ -46,26 +46,51 @@ set -euo pipefail
 # quote removal with concatenation, $'...' ANSI-C expansion, in-machine
 # continuations (comment-aware), redirection removal with fd digits and
 # target words, process substitution not mislexed as redirection, heredoc
-# body capture, and command segmentation. Detection anchors on command
-# position (after assignment and transparent-wrapper stripping), reconstructs
-# nested `bash -c`/`sh -c`/`eval` single-word payloads recursively, scans
-# heredoc bodies attached to bash/sh segments, basename-matches `/usr/bin/gh`
-# style invocations, and treats a standalone ${{ }} template expression word
-# as a wildcard that can fill any single chain position — over-detection is
-# always the safe direction under containment.
+# body capture, and command segmentation. Detection scans EVERY position in
+# each segment for the forbidden chains (round-5: command-position-only
+# anchoring was unsound — `if gh pr create ...; then`, function bodies,
+# backticks, and wrapper paths all execute away from the segment head).
+# The tradeoff is deliberate over-detection: echoing the literal chain
+# byte-for-byte fails closed even though echo never executes its arguments —
+# the alternative is the enumeration game the containment model exists to
+# avoid. Command substitution spans ($(...) and `...`) are scanned
+# recursively out of the command text — exactly the bytes the lexer proves
+# are NOT quoted-heredoc bodies, which are inert — and nested
+# `bash/sh` flag-cluster payloads (-c/-lc/-ec) plus single-word eval payloads
+# recurse depth-capped. gh's global flags are skipped before and between
+# subcommands (`gh --repo o/r pr create` parses). A standalone ${{ }}
+# template expression word is a wildcard that can fill any single chain
+# position — over-detection is always the safe direction under containment.
 #
-# Documented residuals (guardrail layer, not a security boundary — the same
-# PR can edit this lint, so CODEOWNERS review of .github/workflows/ is the
-# control for adversarial change; the lint's threat model is mistakes and
-# careless automation):
-#   - template expressions expanding to MULTIPLE shell words carry tokens
-#     invisibly (no expression evaluator exists in the scan)
+# THE CONTAINMENT BOUNDARY IS SHELL RUN-BLOCK TEXT ONLY (round-4 security
+# review, finding 2 — architectural, honest rather than fixed): this lint
+# cannot see capability exercised through
+#   - `uses:` actions — actions/github-script carries a pre-authenticated
+#     octokit client whose `with: script:` is JavaScript, and any pinned or
+#     LOCAL composite action (`.github/actions/**`) can contain the very run
+#     blocks this lint forbids in workflows — a PR can add caller and shadow
+#     action in one change
+#   - checked-in shell libraries and wrappers (scripts/lib/bearer-curl.sh is
+#     the canonical credentialed HTTP abstraction — bc_curl reaches the same
+#     API surface through a function name the scan does not know)
+#   - embedded-language payloads (python3 -c, node -e, perl -e)
+#   - curl --config FILE forms whose target URL lives in the file rather
+#     than argv or a scannable stdin heredoc
+# The control for those layers is NOT textual: it is CODEOWNERS review of
+# .github/workflows/ and .github/actions/, the pinned-actions hygiene lint,
+# and the ruleset/token architecture. Follow-up: #14018. The lint's threat
+# model is mistakes and careless
+# automation generating plausible shell shapes — it is a guardrail layer,
+# not a security boundary, and the same PR can edit this lint.
+#
+# Further documented residuals:
+#   - template expressions expanding to MULTIPLE shell words, or glued into
+#     a larger word (g${{...}}h), carry tokens invisibly — no expression
+#     evaluator exists in the scan
 #   - brace expansion (`gh pr {,create}`) and pathname expansion (`[g]h`)
 #     are not expanded — visible adversarial craft in review
 #   - runtime argv construction (xargs, `env -S`, shell aliases,
 #     printf-into-eval pipelines) is not modeled
-#   - embedded-language payloads (python3 -c, node -e, perl -e) are arbitrary
-#     computation no shell scan can model — visible adversarial craft in review
 #   - expansion indirection: tokens hidden behind $VAR or $(...) results
 #   - heredoc bodies are scanned only when the segment command resolves to
 #     bash/sh lexically; piped-to-shell and indirect feeds are not
@@ -188,7 +213,47 @@ if sum(len(r) for r in runs) > 2_000_000:
 # word inert for exact-token matching either way. Expressions expanding to
 # MULTIPLE words are the documented irreducible residual.
 WILD = "\x00"
-texts = [re.sub(r"\$\{\{.*?\}\}", WILD, r, flags=re.S) for r in runs]
+
+
+def strip_expressions(r):
+    """Replace each ${{ ... }} expression with the WILD sentinel in one linear
+    pass. The regex form is quadratic on repeated unclosed openings (CPython
+    rescans the tail from each opening — 40k openings of 120 KB input measured
+    >15 s, against up to 2 MB of accepted run text), and lazy text matching
+    does not know expression string literals: }} inside a quoted expression
+    string is not the closer. Unclosed input degrades to WILD-to-end-of-text,
+    the fail-closed direction."""
+    out = []
+    i = 0
+    n = len(r)
+    while i < n:
+        if r.startswith("${{", i):
+            j = i + 3
+            in_str = None
+            closed = False
+            while j < n:
+                ch = r[j]
+                if in_str is not None:
+                    if ch == in_str:
+                        in_str = None
+                elif ch in ("'", '"'):
+                    in_str = ch
+                elif r.startswith("}}", j):
+                    closed = True
+                    break
+                j += 1
+            out.append(WILD)
+            if closed:
+                i = j + 2
+            else:
+                break
+        else:
+            out.append(r[i])
+            i += 1
+    return "".join(out)
+
+
+texts = [strip_expressions(r) for r in runs]
 
 
 def lex_tokens(text):
@@ -203,6 +268,7 @@ def lex_tokens(text):
     capture as data tokens attributed to the preceding segment, and command
     boundary emission for segment analysis."""
     tokens = []
+    body_spans = []
     cur = []
     # `started` tracks whether a word was begun even when it reconstructs to
     # zero characters: bash treats a present-but-empty quoted word ('' / "")
@@ -259,6 +325,7 @@ def lex_tokens(text):
                 continue
             delim = h["delim"]
             body_lines = []
+            body_start = pos
             while pos < n:
                 nl = text.find("\n", pos)
                 if nl == -1:
@@ -272,6 +339,12 @@ def lex_tokens(text):
                 if check == delim:
                     break
                 body_lines.append(line)
+            # Record the exact byte span so the substitution scan can mask
+            # heredoc bodies out of the main text: a QUOTED body is inert data
+            # (no expansion whatsoever), and an unquoted body is scanned
+            # through its own per-body path — either way its bytes must not
+            # also be scanned as if they were command text.
+            body_spans.append((body_start, pos, h["quoted"]))
             tokens.append((("heredoc_body_q" if h["quoted"] else "heredoc_body_u"), "\n".join(body_lines)))
         heredocs[:] = []
         return pos
@@ -533,7 +606,7 @@ def lex_tokens(text):
         i += 1
 
     end_word()
-    return tokens
+    return tokens, body_spans
 
 
 def segments(tokens):
@@ -609,17 +682,30 @@ def method_and_fields(args):
     return explicit, field
 
 
-def extract_substitutions(body):
-    """Unquoted heredoc bodies are NOT inert data in bash: the shell performs
-    command substitution inside them, so $(...) and `...` spans really execute
-    even when the body feeds a pure-data command like cat. Quoting is not
-    special inside heredoc bodies, so extraction is a balanced-paren/backtick
-    scan — over-extraction is the safe direction under containment."""
+def extract_substitutions(body, quote_aware=False):
+    """Extract $(...) and `...` command-substitution spans. With quote_aware,
+    single-quoted regions are skipped (substitution never executes inside them)
+    and backslash escapes the next byte; double quotes do NOT block substitution.
+    Without it (heredoc bodies), quoting is not special in bash heredoc bodies,
+    so the scan is a plain balanced-paren/backtick scan — over-extraction is the
+    safe direction under containment."""
     spans = []
     i = 0
     n = len(body)
+    in_sq = False
     while i < n:
-        if body[i] == "$" and i + 1 < n and body[i + 1] == "(":
+        ch = body[i]
+        if quote_aware and ch == "\\":
+            i += 2
+            continue
+        if quote_aware and ch == "'":
+            in_sq = not in_sq
+            i += 1
+            continue
+        if in_sq:
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and body[i + 1] == "(":
             depth_p = 1
             j = i + 2
             while j < n and depth_p > 0:
@@ -630,7 +716,7 @@ def extract_substitutions(body):
                 j += 1
             spans.append(body[i + 2:j - 1] if depth_p == 0 else body[i + 2:])
             i = j
-        elif body[i] == "`":
+        elif ch == "`":
             j = body.find("`", i + 1)
             if j == -1:
                 spans.append(body[i + 1:])
@@ -642,106 +728,345 @@ def extract_substitutions(body):
     return spans
 
 
+GH_VALUE_FLAGS = {"--repo", "-R", "--hostname"}
+C_CLUSTER = re.compile(r"^-[a-zA-Z]*c$|^-[a-zA-Z]*c[a-zA-Z]*$")
+QUERY_STATIC = re.compile(r"^\s*(query\b|\{)")
+MUTATION_RE = re.compile(r"(^|[^A-Za-z_])mutation([^A-Za-z_]|$)")
+
+
+def shell_like(word):
+    return (word in ("bash", "sh") or word.endswith("/bash") or word.endswith("/sh"))
+
+
+def skip_gh_flags(words, i):
+    """gh accepts global flags before and between subcommands (gh --repo o/r
+    pr create, gh pr --repo o/r create). Value-taking global flags skip their
+    value; unknown flags skip one token. Over-skipping is the safe direction:
+    a missed chain would be a containment hole, an extra match only reds."""
+    while i < len(words):
+        w = words[i]
+        if w in GH_VALUE_FLAGS:
+            i += 2
+        elif w.startswith("--repo=") or w.startswith("--hostname="):
+            i += 1
+        elif w.startswith("-R") and len(w) > 2:
+            i += 1
+        elif w.startswith("-") and w != "-":
+            i += 1
+        else:
+            break
+    return i
+
+
+def scan_chain(words, bodies=()):
+    """Anywhere-in-segment forbidden-chain detection. Command-position-only
+    matching is unsound for containment: shell compound commands (if/while/
+    until/function bodies), backticks, and wrapper forms all place the
+    invocation away from the segment head while still executing it.
+    Over-detection is the fail-closed direction — echoing the literal chain
+    is rare and legitimately suspicious in this corpus."""
+    n = len(words)
+    for i in range(n):
+        w = words[i]
+
+        # --- Forbidden shape 1: bot-PR creation ---
+        if gh_like(w):
+            j = skip_gh_flags(words, i + 1)
+            if j < n and wm(words[j], "pr"):
+                k = skip_gh_flags(words, j + 1)
+                if k < n and wm(words[k], "create"):
+                    violations.add("pr-create")
+            if j < n and wm(words[j], "api"):
+                scan_api_tail(words[j + 1:])
+
+        # --- Forbidden shape 3: curl POST to the same API surface ---
+        if curl_like(w):
+            scan_curl_tail(words[i + 1:], bodies)
+
+
+GH_API_VALUE_LONG = {"--method", "--raw-field", "--field", "--input", "--header",
+                     "--jq", "--template", "--cache", "--hostname"}
+GH_API_BOOL_LONG = {"--include", "--paginate", "--slurp", "--verbose", "--silent"}
+# pflag shorthand arity: i/v boolean; X/f/F/H/q value-taking (the cluster
+# remainder or the next argument). Unknown shorthand chars are treated as
+# boolean — the wrong direction consumes a positional endpoint as a flag
+# value and misses detection, while treating them as boolean only risks a
+# false-red on the flag's value, which is the safe direction.
+GH_SHORT_BOOL = set("iv")
+GH_SHORT_VALUE = set("XfFHq")
+
+
+def parse_cli_args(args, long_value, long_bool, short_bool, short_value):
+    """Small pflag-style parser shared by the gh and curl tails. Returns
+    (positionals, pairs) where pairs is a list of (flag, value-or-None) in
+    occurrence order, long flags canonicalized with their dashes stripped."""
+    positionals = []
+    pairs = []
+    k = 0
+    n = len(args)
+    while k < n:
+        w = args[k]
+        if w == "--":
+            positionals.extend(args[k + 1:])
+            break
+        if w.startswith("--") and len(w) > 2:
+            if "=" in w:
+                name, val = w[2:].split("=", 1)
+                pairs.append(("--" + name, val))
+            elif w in long_value:
+                if k + 1 < n:
+                    pairs.append((w, args[k + 1]))
+                    k += 1
+                else:
+                    pairs.append((w, None))
+            elif w in long_bool:
+                pairs.append((w, None))
+            else:
+                pairs.append((w, None))
+            k += 1
+            continue
+        if w.startswith("-") and len(w) > 1 and w != "-":
+            cluster = w[1:]
+            ci = 0
+            while ci < len(cluster):
+                c = cluster[ci]
+                if c in short_bool:
+                    pairs.append(("-" + c, None))
+                    ci += 1
+                    continue
+                if c in short_value:
+                    rest_of = cluster[ci + 1:]
+                    if rest_of.startswith("="):
+                        rest_of = rest_of[1:]
+                    if rest_of:
+                        pairs.append(("-" + c, rest_of))
+                    elif k + 1 < n:
+                        pairs.append(("-" + c, args[k + 1]))
+                        k += 1
+                    else:
+                        pairs.append(("-" + c, None))
+                    ci = len(cluster)
+                    continue
+                # unknown shorthand: boolean assumption, safe direction
+                pairs.append(("-" + c, None))
+                ci += 1
+            k += 1
+            continue
+        positionals.append(w)
+        k += 1
+    return positionals, pairs
+
+
+def strip_query(word):
+    """Endpoint comparison is path semantics: the query string does not change
+    the route (probe-verified: /pulls?per_page=1 reaches the pulls route)."""
+    for sep in ("?", "#"):
+        cut = word.find(sep)
+        if cut != -1:
+            word = word[:cut]
+    return word
+
+
+def scan_api_tail(rest):
+    positionals, pairs = parse_cli_args(
+        rest, GH_API_VALUE_LONG, GH_API_BOOL_LONG, GH_SHORT_BOOL, GH_SHORT_VALUE)
+    explicit = None
+    field = False
+    input_body = False
+    for flag, val in pairs:
+        if flag in ("-X", "--method"):
+            if val:
+                explicit = val.upper()
+        elif flag in ("-f", "-F", "--raw-field", "--field"):
+            field = True
+        elif flag == "--input":
+            input_body = True
+    post = explicit == "POST" or (explicit is None and (field or input_body))
+    endpoint = strip_query(positionals[0]) if positionals else ""
+    if endpoint == WILD:
+        # The endpoint position is a template wildcard — the target is not
+        # statically knowable, so POST-shaped intent cannot be excluded.
+        violations.add("api-endpoint-opaque")
+    elif post:
+        el = endpoint.lower()
+        if "check-runs" in el:
+            violations.add("api-checkruns-post")
+        if "/statuses/" in el:
+            violations.add("api-statuses-post")
+        if el.endswith("/pulls") or el == "pulls":
+            violations.add("api-pulls-post")
+    # The graphql endpoint is POST-only and reaches the same object graph:
+    # mutation { createCheckRun / createPullRequest / ... }. A statically
+    # visible read-only query (inline -f query= value starting with the query
+    # keyword or a selection brace, free of the mutation keyword and template
+    # wildcards) stays green; EVERY other shape fails closed — --input files,
+    # @- stdin indirection, piped stdin, missing or non-static query text —
+    # because the operation document is then opaque to the scan.
+    if endpoint == "graphql" or any(w == "graphql" for w in positionals):
+        if input_body:
+            violations.add("api-graphql-opaque")
+            return
+        query_vals = []
+        for flag, val in pairs:
+            if flag in ("-f", "-F", "--raw-field", "--field") and val is not None:
+                if val.startswith("query="):
+                    query_vals.append(val[len("query="):])
+        if not query_vals:
+            violations.add("api-graphql-opaque")
+            return
+        for qv in query_vals:
+            if qv.startswith("@") or qv == WILD or WILD in qv:
+                # @-/@file indirection: the document lives outside the scanned
+                # bytes (stdin or a file) — opaque.
+                violations.add("api-graphql-opaque")
+                return
+            if MUTATION_RE.search(qv):
+                violations.add("api-graphql-mutation")
+                return
+        provable = any(QUERY_STATIC.match(qv) for qv in query_vals)
+        if not provable:
+            violations.add("api-graphql-opaque")
+
+
+CURL_VALUE_LONG = {"--request", "--data", "--data-raw", "--data-binary", "--data-ascii",
+                   "--data-urlencode", "--json", "--form", "--form-string", "--upload-file",
+                   "--header", "--output", "--user", "--user-agent", "--referer", "--cookie",
+                   "--connect-timeout", "--max-time", "--retry", "--retry-delay", "--url",
+                   "--config", "--cacert", "--capath", "--cert", "--key", "--resolve",
+                   "--proxy", "--proxy-user", "--write-out", "--expect100-timeout",
+                   "--speed-time", "--speed-limit", "--limit-rate", "--interface", "--proto"}
+CURL_BOOL_LONG = {"--silent", "--show-error", "--fail", "--insecure", "--location",
+                  "--verbose", "--include", "--head", "--no-progress-meter", "--compressed",
+                  "--disable", "--globoff", "--ipv4", "--ipv6", "--http1.1", "--http2"}
+CURL_SHORT_BOOL = set("sSfkLvhiINnOJGgq")
+CURL_SHORT_VALUE = set("XdFTHouAebmxKEw")
+
+
+def scan_curl_tail(rest, bodies=()):
+    positionals, pairs = parse_cli_args(
+        rest, CURL_VALUE_LONG, CURL_BOOL_LONG, CURL_SHORT_BOOL, CURL_SHORT_VALUE)
+    explicit = None
+    data = False
+    config = False
+    url_vals = []
+    for flag, val in pairs:
+        if flag in ("-X", "--request"):
+            if val:
+                explicit = val.upper()
+        elif flag in ("-d", "-F", "-T", "--data", "--data-raw", "--data-binary",
+                      "--data-ascii", "--data-urlencode", "--json", "--form",
+                      "--form-string", "--upload-file"):
+            data = True
+        elif flag in ("-K", "--config"):
+            config = True
+        elif flag == "--url" and val is not None:
+            url_vals.append(val)
+    post = explicit == "POST" or (explicit is None and data)
+    sensitive = ("check-runs", "/statuses/", "/pulls", "/graphql")
+    candidates = [strip_query(w) for w in positionals + url_vals]
+
+    def sensitive_hit(word):
+        wl = word.lower()
+        if "api.github.com" not in wl:
+            return None
+        for s in sensitive:
+            if s in wl:
+                return s
+        return None
+
+    if config:
+        # Config-driven curl carries method/data in the config rather than
+        # argv. The corpus's canonical credential-hygiene pattern (ADR-280)
+        # feeds that config on stdin — usually a heredoc the scan can read —
+        # while the URL stays on argv. Rule: red when a sensitive endpoint is
+        # visible in the arguments, or when the feeding heredoc body itself
+        # targets the sensitive surface. A config carried in a FILE (or a
+        # piped/composed stdin) with the URL inside it is invisible — the
+        # documented config-file residual alongside embedded-language payloads.
+        for w in candidates:
+            if sensitive_hit(w):
+                violations.add("curl-post")
+                return
+        for _kind, body in bodies:
+            bl = body.lower()
+            if "api.github.com" in bl and any(s in bl for s in sensitive):
+                violations.add("curl-post")
+                return
+        return
+    if not post:
+        return
+    for w in candidates:
+        hit = sensitive_hit(w)
+        if hit:
+            violations.add("curl-post")
+            return
+        if w == WILD or (w != WILD and WILD in w):
+            # The URL position is template-wildcarded — the target is not
+            # statically knowable, POST-shaped intent cannot be excluded.
+            violations.add("curl-endpoint-opaque")
+            return
+
+
 def scan_text(text, depth=0):
     if depth > 4:
+        # A finite recursion budget is reasonable, but exhausting it must fail
+        # closed: nesting deeper than the budget really executes, so silent
+        # return is a false-skip. Loud and distinct rather than a chain kind.
+        violations.add("recursion-budget-exhausted")
         return
-    for words, bodies in segments(lex_tokens(text)):
-        argv = list(words)
-        while argv and ASSIGN.match(argv[0]):
-            argv.pop(0)
-        # Transparent wrapper stripping: a wrapper in command position does
-        # not change what the inner command does. Only the plain forms are
-        # transparent — flag-carrying wrappers (`env -i`, `sudo -u`) are the
-        # documented runtime-argv residual.
-        while argv and argv[0] in TRANSPARENT_WRAPPERS:
-            argv.pop(0)
-            if argv and argv[0] in TRANSPARENT_WRAPPERS:
-                continue
-            while argv and ASSIGN.match(argv[0]):
-                argv.pop(0)
-            break
-        if not argv:
-            continue
-
-        a0 = argv[0]
-
-        # Nested-shell recursion: bash/sh carrying `-c <word>` and eval with
-        # a single payload word re-parse their payload as shell. Scanning it
-        # recursively closes the plausible nested shapes; deeper composition
-        # is the documented runtime-construction residual.
-        if a0 in ("bash", "sh") or a0.endswith("/bash") or a0.endswith("/sh"):
-            for k, w in enumerate(argv[1:], 1):
-                if w == "-c" and k + 1 < len(argv):
-                    scan_text(argv[k + 1], depth + 1)
-                    break
-            for _kind, body in bodies:
-                scan_text(body, depth + 1)
-            # A bare bash/sh segment is itself a shell consumer — its heredoc
-            # bodies were scanned above; nothing further matches below.
-        if a0 == "eval" and len(argv) > 1:
-            scan_text(" ".join(argv[1:]), depth + 1)
+    # Command substitution executes regardless of where it sits in the
+    # command text (arguments, assignments, inside double quotes), so scan
+    # substitution spans recursively before the segment analysis. The exact
+    # heredoc body spans are masked out first: a quoted-delimiter body is
+    # inert data (no expansion at all — scanning it would false-red the
+    # corpus's script-generating heredocs), and an unquoted body is scanned
+    # through its own per-body path below. Single-quoted regions are inert
+    # and skipped; over-extraction elsewhere is the safe direction.
+    toks, body_spans = lex_tokens(text)
+    if body_spans:
+        masked = list(text)
+        for span_start, span_end, _quoted in body_spans:
+            for ci in range(span_start, min(span_end, len(masked))):
+                if masked[ci] != "\n":
+                    masked[ci] = " "
+        masked = "".join(masked)
+    else:
+        masked = text
+    for span in extract_substitutions(masked, quote_aware=True):
+        scan_text(span, depth + 1)
+    for words, bodies in segments(toks):
+        # Nested-shell recursion: bash/sh carrying a -c-style flag cluster
+        # (-c, -lc, -ec, ...) re-parse the following word as shell, and eval
+        # joins its payload. Scanning recursively closes the plausible nested
+        # shapes; deeper composition is the documented runtime residual.
+        for i, w in enumerate(words):
+            if shell_like(w):
+                for k in range(i + 1, len(words)):
+                    if words[k] == "-c" or C_CLUSTER.match(words[k]):
+                        if k + 1 < len(words):
+                            scan_text(words[k + 1], depth + 1)
+                        break
+                    if not words[k].startswith("-"):
+                        break
+                for _kind, body in bodies:
+                    scan_text(body, depth + 1)
+                break
+        for i, w in enumerate(words):
+            if w == "eval" and i + 1 < len(words):
+                scan_text(" ".join(words[i + 1:]), depth + 1)
+                break
 
         # Unquoted heredoc bodies undergo command substitution regardless of
         # the command they feed — scan substitution spans recursively. The
-        # whole-body scan for bash/sh segments above already covers those.
-        if not (a0 in ("bash", "sh") or a0.endswith("/bash") or a0.endswith("/sh")):
+        # whole-body scan for shell consumers above already covers those.
+        if not any(shell_like(w) for w in words):
             for body_kind, body in bodies:
                 if body_kind == "heredoc_body_u":
                     for span in extract_substitutions(body):
                         scan_text(span, depth + 1)
 
-        # --- Forbidden shape 1: bot-PR creation ---
-        if (
-            len(argv) >= 3
-            and gh_like(argv[0])
-            and wm(argv[1], "pr")
-            and wm(argv[2], "create")
-        ):
-            violations.add("pr-create")
+        scan_chain(words, bodies)
 
-        # --- Forbidden shape 2: POST-shaped gh api to sensitive endpoints ---
-        if len(argv) >= 2 and gh_like(argv[0]) and wm(argv[1], "api"):
-            rest = argv[2:]
-            explicit, field = method_and_fields(rest)
-            post = explicit == "POST" or (explicit is None and field)
-            if post:
-                for w in rest:
-                    if "check-runs" in w:
-                        violations.add("api-checkruns-post")
-                    if "/statuses/" in w:
-                        violations.add("api-statuses-post")
-                    if w.endswith("/pulls") or w == "pulls":
-                        violations.add("api-pulls-post")
-            # The graphql endpoint is POST-only and reaches the same object
-            # graph: mutation { createCheckRun / createPullRequest / ... }.
-            # Operation documents are static in graphql — the mutation keyword
-            # cannot hide behind variables — so its presence in any argument
-            # word is an exact signal. Read-only queries stay green.
-            if any(w == "graphql" for w in rest):
-                for w in rest:
-                    if re.search(r"(^|[^A-Za-z_])mutation([^A-Za-z_]|$)", w):
-                        violations.add("api-graphql-mutation")
-                        break
-
-        # --- Forbidden shape 3: curl POST to the same API surface ---
-        if curl_like(argv[0]):
-            rest = argv[1:]
-            explicit = None
-            data = False
-            for k, w in enumerate(rest):
-                if w in ("-X", "--request") and k + 1 < len(rest):
-                    explicit = rest[k + 1].upper()
-                elif w.startswith("-X") and len(w) > 2:
-                    explicit = w[2:].upper()
-                elif w in CURL_DATA_FLAGS or w.startswith("--data"):
-                    data = True
-            post = explicit == "POST" or (explicit is None and data)
-            if post:
-                for w in rest:
-                    if "api.github.com" not in w:
-                        continue
-                    if "check-runs" in w or "/statuses/" in w or w.endswith("/pulls"):
-                        violations.add("curl-post")
 
 
 for text in texts:
@@ -759,6 +1084,7 @@ failures=0
 checked=0
 skipped=0
 
+shopt -s dotglob nullglob
 for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
   [[ -f "$file" ]] || continue
 
@@ -823,6 +1149,12 @@ for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
         printf 'FAIL: %s POSTs to the GitHub checks/pulls API via curl inline — fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
       api-graphql-mutation)
         printf 'FAIL: %s carries a graphql mutation inline — mutations reach createCheckRun/createPullRequest through the same object graph; fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
+      api-endpoint-opaque|curl-endpoint-opaque)
+        printf 'FAIL: %s POST-shaped API access with a template-wildcarded endpoint — the target is not statically knowable, fails closed\n' "$(sanitize_log "$file")" ;;
+      recursion-budget-exhausted)
+        printf 'FAIL: %s nests shell execution deeper than the scan recursion budget — fails closed rather than skipping classification\n' "$(sanitize_log "$file")" ;;
+      api-graphql-opaque)
+        printf 'FAIL: %s carries a graphql call whose operation document is not statically provable read-only (--input, piped stdin, missing or non-static query) — fails closed; fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
       *)
         printf 'FAIL: %s has unclassified inline capability (%s)\n' "$(sanitize_log "$file")" "$(sanitize_log "$kind")" ;;
     esac

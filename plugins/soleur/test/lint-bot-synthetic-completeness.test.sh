@@ -148,15 +148,26 @@ run_case "$WF"
 assert_eq "0" "$RC" "(i) comment posting exits green"
 echo ""
 
-# Test (j): echo data and comments mentioning the tokens are green
-echo "Test (j): echo data and comments are green"
+# Test (j): comments mentioning the tokens are green; echo of the literal
+# chain is RED BY DESIGN. Round-5 anywhere-in-segment detection trades this
+# false-red away deliberately: shell compound commands (if/while/function
+# bodies) place real invocations away from the segment head, and telling a
+# quoted echo argument from a live invocation IS the enumeration game the
+# containment model exists to avoid. Echoing the literal chain byte-for-byte
+# is rare and legitimately suspicious; the cost is documented in the header.
+echo "Test (j): comments are green, literal-chain echo reds by design"
 WF=$(setup_wf_dir "j")
-write_wf "$WF/docdata.yml" 'echo "gh pr create"
-echo gh api repos/x/check-runs -f name=test
-# gh pr create
-echo "run gh pr create after push"'
+write_wf "$WF/docdata.yml" '# gh pr create
+# gh api repos/x/check-runs -f name=test
+echo "creating PRs is contained, see the composite"'
 run_case "$WF"
-assert_eq "0" "$RC" "(j) non-command-position token data exits green"
+assert_eq "0" "$RC" "(j) comment-only token mentions exit green"
+WF2=$(setup_wf_dir "j2")
+write_wf "$WF2/echochain.yml" 'echo gh api repos/x/check-runs -f name=test'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF2" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(j2) literal-chain echo fails closed (deliberate over-detection)"
 echo ""
 
 # Test (k): prompt-block-only mention is green
@@ -510,4 +521,266 @@ assert_eq "1" "$RC" "(zq8) duplicate table entries exit 1"
 assert_contains_sanitized "$OUT" "duplicate basename" "(zq8) config-error diagnostic present"
 echo ""
 
-print_results 88
+# Tests (zr1)-(zr16): round-5 security-seat regression pins — compound commands,
+# substitution execution, flag placement, graphql closure, curl forms. Each pins
+# a shape the round-4 security review demonstrated scanning clean.
+echo "Test (zr): round-5 evasion-shape regression pins"
+WF=$(setup_wf_dir "zr1")
+write_wf "$WF/t.yml" 'if gh pr create --title x --body y; then echo created; fi'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr1) compound-if fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr2")
+write_wf "$WF/t.yml" 'f() { gh pr create --title x --body y; }
+f'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr2) function-body fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr3")
+write_wf "$WF/t.yml" 'bash -lc '\''gh pr create --title x --body y'\'''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr3) bash-flag-cluster fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr4")
+write_wf "$WF/t.yml" 'x=`gh pr create --title x --body y`
+echo done'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr4) backtick-substitution fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr5")
+write_wf "$WF/t.yml" 'x=$(gh pr create --title x --body y)
+echo done'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr5) dollar-paren-substitution fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr6")
+write_wf "$WF/t.yml" 'gh --repo o/r pr create --title x --body y'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr6) global-flag-before-subcommand fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr7")
+write_wf "$WF/t.yml" 'gh pr --repo o/r create --title x --body y'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr7) flag-between-subcommands fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr8")
+write_wf "$WF/t.yml" 'gh api graphql --input body.json'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr8) graphql-input-file fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr9")
+write_wf "$WF/t.yml" 'gh api graphql -f owner=x'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr9) graphql-missing-query fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr10")
+write_wf "$WF/t.yml" 'curl --json '\''{}'\'' https://api.github.com/repos/o/r/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr10) curl-json-flag fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr11")
+write_wf "$WF/t.yml" 'curl -d{} https://api.github.com/repos/o/r/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr11) curl-glued-data fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr12")
+write_wf "$WF/t.yml" 'curl -d x https://API.GITHUB.COM/repos/o/r/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr12) curl-case-insensitive-host fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr13")
+write_wf "$WF/t.yml" 'while gh pr create --title x --body y; do echo x; done'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr13) compound-while fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr14")
+write_wf "$WF/t.yml" '/usr/bin/env gh pr create --title x --body y'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zr14) env-path-wrapper fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr15")
+write_wf "$WF/t.yml" 'gh api graphql -f query='"'"'
+  query($owner:String!) {
+    repository(owner:$owner) { name }
+  }'"'"''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zr15) static read-only graphql query stays green"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zr16")
+write_wf "$WF/t.yml" 'gh api graphql -f query='"'"'{ viewer { login } }'"'"''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zr16) brace-prefixed read-only graphql query stays green"
+rm -rf "$WF"
+
+# Tests (zs1)-(zs20): round-5 correctness-seat regression pins — graphql closure,
+# control-flow command positions, curl/gh option-parser forms, dotfile discovery,
+# endpoint wildcards, depth-exhaustion, false-positive controls.
+echo "Test (zs): round-5 correctness-seat regression pins"
+WF=$(setup_wf_dir "zs1")
+write_wf "$WF/t.yml" 'curl -d '\''{"query":"mutation { x }"}'\'' https://api.github.com/graphql'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs1) curl-graphql-post"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs2")
+write_wf "$WF/t.yml" 'gh api graphql --input=body.json'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs2) graphql-input-eq-file"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs3")
+write_wf "$WF/t.yml" 'for x in 1; do gh pr create --title test; done'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs3) for-loop command position"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs4")
+write_wf "$WF/t.yml" 'until gh pr create --title test; do break; done'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs4) until-loop command position"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs5")
+write_wf "$WF/t.yml" '! gh pr create --title test'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs5) bang-prefixed command"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs6")
+write_wf "$WF/t.yml" 'coproc gh pr create --title test'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs6) coproc command position"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs7")
+write_wf "$WF/t.yml" '{ gh pr create --title test; }'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs7) brace-group command position"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs8")
+write_wf "$WF/t.yml" 'curl -d@body.json https://api.github.com/repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs8) curl glued data-at-file"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs9")
+write_wf "$WF/t.yml" 'curl -sd x https://api.github.com/repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs9) curl boolean-clustered data flag"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs10")
+write_wf "$WF/t.yml" 'curl --request=POST https://api.github.com/repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs10) curl --request=POST equals form"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs11")
+write_wf "$WF/t.yml" 'curl -d x HTTPS://API.GITHUB.COM/repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs11) curl uppercase host"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs12")
+write_wf "$WF/t.yml" 'curl -d x https://api.github.com/repos/x/y/pulls?per_page=1'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs12) curl query-string pulls endpoint"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs13")
+write_wf "$WF/t.yml" 'gh api repos/x/y/check-runs --input=/dev/null'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs13) gh --input= equals form"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs14")
+write_wf "$WF/t.yml" 'gh api -X=POST repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs14) gh -X=POST equals form"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs15")
+write_wf "$WF/t.yml" 'gh api -ifname=x repos/x/y/check-runs'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs15) gh boolean-clustered field flag"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs16")
+write_wf "$WF/t.yml" 'gh api repos/x/y/pulls?per_page=1 -F title=x'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs16) gh query-string pulls endpoint"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs17")
+write_wf "$WF/.hidden.yml" 'gh pr create --title test'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zs17) dotfile workflow scanned and fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs18")
+write_wf "$WF/t.yml" 'gh api repos/x/y/issues/5/comments -f body="see check-runs for details"'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zs18) endpoint mention inside a field value stays green"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zs19")
+write_wf "$WF/t.yml" 'curl -d "see https://api.github.com/repos/x/y/check-runs" https://api.github.com/repos/x/y/issues/5/comments'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zs19) endpoint mention inside curl data stays green"
+rm -rf "$WF"
+if grep -q "recursion-budget-exhausted" "$LINT_SCRIPT"; then PASS=$((PASS + 1)); echo "  PASS: (zs20) recursion-budget exhaustion fails closed loud"; else FAIL=$((FAIL + 1)); echo "  FAIL: (zs20) recursion-budget exhaustion path missing"; fi
+
+print_results 125
