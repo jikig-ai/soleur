@@ -1915,11 +1915,21 @@ jobs:
 
       # keyward-host (apps/keyward/host, #13762): the Go toolchain go.mod pins, for test.sh
       # and build.test.sh (both set GOTOOLCHAIN=local and fail closed under CI without go).
-      # The module cache is keyed on go.sum; test.sh's go mod verify re-hashes it against
-      # go.sum but never contacts sum.golang.org. The sum.golang.org check is
+      # The cache is keyed on go.sum. test.sh's go mod verify checks each cached module
+      # against its own .ziphash; the go command checks that .ziphash against go.sum when
+      # it loads the module. Neither contacts sum.golang.org: that check is
       # keyward-host.yml's repro job (go.sum re-derived on an empty module cache).
+      # GOCACHE (build outputs) is restored unverified. A cache saved by a PR run is scoped
+      # to that PR's ref, so only main-ref runs write the cache other refs restore.
+      # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2: on github.com, cache service
+      # v2 downloads through the Azure SDK, whose per-segment timeout this sets; a stall
+      # becomes a cache-miss warning. On v1/GHES only the 30 s socket timeout applies.
+      # Caveat (RV9): that the runner sets the v2 flag is unverified, inferred from v1's
+      # retirement; on the v1 path this line is inert and the 5-min ceiling bounds a stall.
       - name: Setup Go (keyward-host)
         timeout-minutes: 5
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: apps/keyward/host/go.mod
