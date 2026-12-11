@@ -58,6 +58,20 @@ describe("deriveApprovalCardState (wireframes 04, 05)", () => {
   });
 });
 
+// #11637 PR-3b2 AC-B16 (CTO R8): `broker_off` records nothing, so the card keeps the row's own state; the card hides
+// Approve itself. Like `stale`, it never reads as a decided or lost state.
+describe("broker_off keeps the row's state (AC-B16)", () => {
+  it("a pending row stays pending_owner and decidable (Deny is still offered)", () => {
+    expect(d({ decideOutcome: "broker_off" })).toBe("pending_owner");
+    expect(isDecidable(d({ decideOutcome: "broker_off" }), "owner")).toBe(true);
+    expect(d({ decideOutcome: "broker_off", viewerRole: "member" })).toBe("pending_member");
+  });
+
+  it("a deny that follows reads as denied from the row, not as the earlier refusal", () => {
+    expect(d({ status: "rejected", decideOutcome: "decided" })).toBe("denied");
+  });
+});
+
 describe("revoke and the loser states", () => {
   it("a revoked request is its own state, from the live outcome or from the row", () => {
     expect(d({ status: "rejected", decideOutcome: "revoked" })).toBe("revoked");

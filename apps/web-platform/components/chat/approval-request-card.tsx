@@ -16,8 +16,12 @@
 //   - Credential vend card (#11637 PR-3a, CTO F15): Approve echoes the `actionSha256` the server sent with THIS view,
 //     unchanged and never recomputed, so the database records an approval only for the action that was on screen (AP409
 //     otherwise, the "stale" outcome). A tool-call card never sends a hash.
+//   - Approving unavailable (#11637 PR-3b2, AC-B16, frames 03C-03E): while the credential broker is off for the workspace a
+//     vend approve is refused before it is recorded (`broker_off`): the card shows the alert with Deny only and moves focus
+//     to Deny. The landing page can also know it at render (`canApprove` false): no Approve, and an approved row says it
+//     can't be used right now. A tool-call card is never affected.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import {
@@ -28,6 +32,7 @@ import {
   REQUESTER_SELF,
   VEND_CARD_COPY,
   formatExpiry,
+  formatExpiryDateTimeTz,
 } from "@/lib/approval-copy";
 import {
   BLOCK_VISIBLE_LINES,
@@ -100,6 +105,12 @@ export interface ApprovalRequestCardProps {
    * Approve only, and only when the view is a vend view; the caller passes it for vend rows only.
    */
   actionSha256?: string;
+  /**
+   * #11637 PR-3b2 (AC-B16): false when the server component found the credential broker off (or unreadable) for this vend
+   * row's workspace at render. Then Approve is not drawn, a pending card shows the approving-unavailable note and an approved
+   * card says it can't be used right now. Ignored for a tool-call card. Defaults to true (the chat card never passes it).
+   */
+  canApprove?: boolean;
   layout?: "chat" | "landing";
   /** Test seam for the countdown. */
   now?: () => number;
@@ -446,6 +457,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     alreadyDecidedBy,
     onDecide,
     actionSha256,
+    canApprove = true,
     layout = "chat",
     now = Date.now,
   } = props;
@@ -467,6 +479,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const vend = view?.vend;
   // A vend approve the database refused because this card did not show the current request (AP409, "stale").
   const stale = vend !== undefined && decideOutcome === "stale" && state === "pending_owner";
+  // AC-B16: a vend approve refused because the credential broker is off (or its flag could not be read): Deny only.
+  const brokerOff = vend !== undefined && decideOutcome === "broker_off" && state === "pending_owner";
+  // AC-B16: the landing page knew at render that approving is unavailable (frames 03D, 03E).
+  const approveUnavailable = vend !== undefined && !canApprove;
+  const approveHidden = brokerOff || approveUnavailable;
   const decidable = isDecidable(state, viewerRole) && view !== null;
   const revocable = isRevocable(state, status, viewerRole) && view !== null;
   const pendingState = state === "pending_owner" || state === "pending_member";
@@ -511,6 +528,20 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     setSentAt({ status, decideOutcome });
   });
   const locked = pending || awaitingReply;
+
+  // AC-B16 (frame 03C): when the broker refusal lands, the Approve the Owner pressed is gone; focus moves to Deny once it is
+  // enabled again, so a keyboard or screen-reader user is not left on the page body. The role=alert node announces itself.
+  const denyRef = useRef<HTMLButtonElement>(null);
+  const brokerFocusDone = useRef(false);
+  useEffect(() => {
+    if (!brokerOff) {
+      brokerFocusDone.current = false;
+      return;
+    }
+    if (locked || brokerFocusDone.current) return;
+    brokerFocusDone.current = true;
+    denyRef.current?.focus();
+  }, [brokerOff, locked]);
   const decide = (decision: ApprovalDecisionWire) => {
     setChoice(decision);
     setTimedOut(false);
@@ -625,6 +656,12 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
           infoIcon = "check";
         }
         break;
+      case "pending_owner":
+        // AC-B16 (frame 03D): the approving-unavailable note replaces the info line; it is not an alert. With the broker
+        // alert showing (frames 03C, 03C-L) there is no info line at all (CPO 2026-12-11): it promises what Approve would do.
+        if (brokerOff) infoLine = null;
+        else if (approveUnavailable) infoLine = VEND_CARD_COPY.brokerOff.pendingNote(what);
+        break;
       case "denied":
         infoLine = VEND_CARD_COPY.deniedLine(what);
         break;
@@ -637,6 +674,13 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         break;
       default:
         break;
+    }
+    // AC-B16 (frame 03E): an approval that is recorded but can't be used right now. The line carries the expiry time, the
+    // badge and Revoke stay.
+    if (approveUnavailable && status === "approved" && (state === "released" || state === "approved_late")) {
+      title = VEND_CARD_COPY.brokerOff.approvedTitle(what);
+      infoLine = VEND_CARD_COPY.brokerOff.approvedLine(what, formatExpiryDateTimeTz(expiresAt));
+      infoIcon = "warn";
     }
   }
 
@@ -754,6 +798,14 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         </div>
       )}
 
+      {brokerOff && vend && (
+        // AC-B16 (frame 03C): the out-of-date alert's slot and amber tokens; title and body read together.
+        <div role="alert" data-testid="vend-broker-off" className="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2.5">
+          <p className="text-sm font-medium text-amber-300">{VEND_CARD_COPY.brokerOff.title}</p>
+          <p className="mt-1 text-sm text-soleur-text-primary">{VEND_CARD_COPY.brokerOff.body(vend.what)}</p>
+        </div>
+      )}
+
       {vend && state === "pending_owner" && <VendWarnings vend={vend} />}
 
       {view && (vend ? <VendBoundBlock vend={vend} /> : <BoundBlock view={view} />)}
@@ -786,6 +838,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
           <div className={`flex gap-3 ${landing ? "flex-col" : "flex-row"} ${landing ? "w-full" : ""}`}>
             {/* Landing stacks Approve above Deny at full width (wireframe 07b); the thread card puts Deny first (04A). */}
             <Button
+              ref={denyRef}
               variant="outlined"
               type="button"
               disabled={locked}
@@ -796,7 +849,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             >
               {view.denyLabel}
             </Button>
-            {stale ? (
+            {approveHidden ? null : stale ? (
               // Approve returns only after a reload shows the current request (copy deck, 409 row).
               <Button
                 variant="gold"
@@ -822,9 +875,12 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
               </Button>
             )}
           </div>
-          <p className={`text-xs text-soleur-text-muted ${landing ? "text-center" : "ml-auto"}`}>
-            {locked ? APPROVAL_STATE_COPY.recordingDecision : stale ? VEND_CARD_COPY.stale.footer : view.singleUse}
-          </p>
+          {/* AC-B16: no footer hint with Approve hidden (no "One-time ..." and never "Approve returns after a reload"). */}
+          {(locked || !approveHidden) && (
+            <p className={`text-xs text-soleur-text-muted ${landing ? "text-center" : "ml-auto"}`}>
+              {locked ? APPROVAL_STATE_COPY.recordingDecision : stale ? VEND_CARD_COPY.stale.footer : view.singleUse}
+            </p>
+          )}
         </div>
       )}
 

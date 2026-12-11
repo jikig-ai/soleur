@@ -172,7 +172,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   const BY_LABEL: ReadonlyArray<[string, keyof typeof EGRESS_CHAIN_NOTICES]> = [
     ["chain-dead (F1; copywriter sign-off owed, C4)", "chainDead"],
     ["token-expiry (F1, R2, CPO Q3; copywriter sign-off owed, C4)", "tokenExpiry"],
-    ["web-off, flag-off, warm-reresolve (F1; the `session-restart-required` text with the session sentence; copywriter sign-off owed, C4)", "sessionRestart"],
+    ["web-off, flag-off, warm-reresolve (F1; opens with the `session-restart-required` cause sentence, session block shared with token-expiry; CPO ruling and copywriter sign-off 2026-12-11, C4)", "sessionRestart"],
     ["refused, default (F1, F2; copywriter sign-off owed, C4)", "refused"],
     ["refused, no connected repository (F1, CPO Q5, P-h variant b; copywriter sign-off owed, C4)", "refusedNoRepository"],
   ];
@@ -187,12 +187,27 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     expect(Object.keys(EGRESS_CHAIN_NOTICES).sort()).toEqual(BY_LABEL.map(([, k]) => k).sort());
   });
 
-  it("the web-off / flag-off notice is the session-restart-required text with the session sentence (CPO P-d)", () => {
+  it("the web-off / flag-off notice opens with the session-restart-required cause sentence and shares token-expiry's session block (CPO P-d as amended 2026-12-11)", () => {
     const original = VEND_AGENT_TEXT["session-restart-required"]({ subreason: "flag-off" }, "request");
-    expect(original).toContain("The Owner's GitHub access was not used for this request.");
-    expect(EGRESS_CHAIN_NOTICES.sessionRestart).toBe(
-      original.replace("The Owner's GitHub access was not used for this request.", "From now on the Owner's GitHub access can't be used in this session."),
-    );
+    const cause = "GitHub access settings for this workspace changed during this conversation.";
+    expect(original.startsWith(cause)).toBe(true);
+    expect(EGRESS_CHAIN_NOTICES.sessionRestart.startsWith(`Soleur notice: ${cause} `)).toBe(true);
+    const block = (t: string) => {
+      const a = t.indexOf("If a recent `git` or `gh` command failed");
+      const end = "`github_read_ci_status` to read.";
+      const b = t.indexOf(end);
+      expect(a, t).toBeGreaterThan(0);
+      expect(b, t).toBeGreaterThan(a);
+      return t.slice(a, b + end.length);
+    };
+    expect(block(EGRESS_CHAIN_NOTICES.sessionRestart)).toBe(block(EGRESS_CHAIN_NOTICES.tokenExpiry));
+    // A notice is attached to no command: nothing to "retry there" (copywriter C4, CPO 2026-12-11).
+    expect(EGRESS_CHAIN_NOTICES.sessionRestart).not.toMatch(/retry there/);
+    expect(EGRESS_CHAIN_NOTICES.sessionRestart).toMatch(/suggest starting a new conversation, where the current settings apply\.$/);
+  });
+
+  it("every notice starts with the platform prefix", () => {
+    for (const t of Object.values(EGRESS_CHAIN_NOTICES)) expect(t.startsWith("Soleur notice: "), t).toBe(true);
   });
 
   it("no notice interpolates anything: printable ASCII, no placeholder, no B-1 condition or member named (CLO L8)", () => {

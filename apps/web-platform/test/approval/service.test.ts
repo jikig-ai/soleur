@@ -12,7 +12,7 @@ import {
   sweepApprovals,
   type ApprovalRpcClient,
 } from "@/server/approval/service";
-import { ApprovalVendUnshownError, decideApproval } from "@/server/approval/decide";
+import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval, type DecideGate } from "@/server/approval/decide";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { APPROVAL_ID, CONVERSATION_ID, OTHER_CONVERSATION_ID, USER_ID, WORKSPACE_ID } from "./fixtures";
 
@@ -48,6 +48,18 @@ function client(handler: (fn: string, args: Record<string, unknown>) => { data?:
     }),
   };
   return { c, calls };
+}
+
+/**
+ * The decide gate (#11637 PR-3b2, AC-B16): by default the pre-read finds a tool-call row and the broker is on, so the gate
+ * never refuses. Both seams are spies, so a test can assert they were (or were not) consulted.
+ */
+type Flag = Awaited<ReturnType<DecideGate["vendGate"]>>;
+function gate(over: { tool?: string; flag?: Flag; read?: DecideGate["readTarget"] } = {}) {
+  return {
+    readTarget: vi.fn<DecideGate["readTarget"]>(over.read ?? (async () => ({ toolName: over.tool ?? "mcp__soleur_platform__email_send", workspaceId: WORKSPACE_ID }))),
+    vendGate: vi.fn<DecideGate["vendGate"]>(async () => over.flag ?? { on: true }),
+  };
 }
 
 const CREATE_OK = { approval: row(), created: true, request_count: 1, notify: true, expires_at: row().expires_at };
@@ -300,7 +312,7 @@ describe("get / list / sweep", () => {
 describe("decideApproval (user-JWT client only; the actor is auth.uid() inside the rpc, never a parameter)", () => {
   it("sends only the id and the decision: no actor or user id can be supplied", async () => {
     const { c, calls } = client(() => ({ data: { outcome: "decided", approval: row({ status: "approved" }) } }));
-    const r = await decideApproval(c, { id: APPROVAL_ID, decision: "approve" });
+    const r = await decideApproval(c, { id: APPROVAL_ID, decision: "approve" }, gate());
     expect(calls[0]).toEqual({ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve" } });
     expect(r.outcome).toBe("decided");
   });
@@ -308,7 +320,7 @@ describe("decideApproval (user-JWT client only; the actor is auth.uid() inside t
   it("rejects an unknown decision before calling the database (no 'approve all', no free text)", async () => {
     const { c, calls } = client(() => ({ data: {} }));
     for (const decision of ["approve_all", "APPROVE", "yes", "", "Approve"]) {
-      await expect(decideApproval(c, { id: APPROVAL_ID, decision: decision as never })).rejects.toBeInstanceOf(ApprovalServiceError);
+      await expect(decideApproval(c, { id: APPROVAL_ID, decision: decision as never }, gate())).rejects.toBeInstanceOf(ApprovalServiceError);
     }
     expect(calls).toHaveLength(0);
   });
@@ -316,15 +328,15 @@ describe("decideApproval (user-JWT client only; the actor is auth.uid() inside t
   it("maps every outcome and keeps the not-authorised error distinct", async () => {
     for (const outcome of ["decided", "unchanged", "already_decided", "conflict", "revoked", "expired", "closed"]) {
       const { c } = client(() => ({ data: { outcome, approval: row() } }));
-      expect((await decideApproval(c, { id: APPROVAL_ID, decision: "deny" })).outcome).toBe(outcome);
+      expect((await decideApproval(c, { id: APPROVAL_ID, decision: "deny" }, gate())).outcome).toBe(outcome);
     }
     const { c } = client(() => ({ error: { message: "approval: not authorized", code: "42501" } }));
-    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "deny" })).rejects.toMatchObject({ code: "42501" });
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "deny" }, gate())).rejects.toMatchObject({ code: "42501" });
   });
 
   it("an unknown outcome string is an error, never a silent success", async () => {
     const { c } = client(() => ({ data: { outcome: "approved_for_all", approval: row() } }));
-    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" })).rejects.toBeInstanceOf(ApprovalServiceError);
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" }, gate())).rejects.toBeInstanceOf(ApprovalServiceError);
   });
 });
 
@@ -334,11 +346,11 @@ describe("decideApproval: the shown action hash (credential vend approve)", () =
 
   it("sends p_shown_action_sha256 only when a hash is given; otherwise the args are exactly id and decision", async () => {
     const withHash = client(() => ({ data: { outcome: "decided", approval: row({ status: "approved" }) } }));
-    await decideApproval(withHash.c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN });
+    await decideApproval(withHash.c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, gate());
     expect(withHash.calls[0]).toEqual({ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: SHOWN } });
     for (const shownActionSha256 of [undefined, null]) {
       const plain = client(() => ({ data: { outcome: "decided", approval: row({ status: "approved" }) } }));
-      await decideApproval(plain.c, { id: APPROVAL_ID, decision: "approve", shownActionSha256 });
+      await decideApproval(plain.c, { id: APPROVAL_ID, decision: "approve", shownActionSha256 }, gate());
       // An app rolled back ahead of a 198 down keeps calling the two-argument function.
       expect(plain.calls[0]).toEqual({ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve" } });
     }
@@ -347,14 +359,14 @@ describe("decideApproval: the shown action hash (credential vend approve)", () =
   it("refuses a malformed shown hash before calling the database", async () => {
     const { c, calls } = client(() => ({ data: {} }));
     for (const bad of ["B".repeat(64), "b".repeat(63), "b".repeat(65), "", "g".repeat(64)]) {
-      await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: bad })).rejects.toMatchObject({ code: "bad_shown_hash" });
+      await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: bad }, gate())).rejects.toMatchObject({ code: "bad_shown_hash" });
     }
     expect(calls).toHaveLength(0);
   });
 
   it("AP409 (a vend approve without the matching hash) is its own error class, still an ApprovalServiceError", async () => {
     const { c } = client(() => ({ error: { message: "approval: approve the request that was shown", code: "AP409" } }));
-    const err = await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }).catch((e: unknown) => e);
+    const err = await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, gate()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApprovalVendUnshownError);
     expect(err).toBeInstanceOf(ApprovalServiceError);
     expect(err).toMatchObject({ code: "AP409", fn: "decide_approval" });
@@ -362,6 +374,94 @@ describe("decideApproval: the shown action hash (credential vend approve)", () =
 
   it("'stale' is the server's answer to AP409, never an RPC outcome: a payload carrying it is bad_payload", async () => {
     const { c } = client(() => ({ data: { outcome: "stale", approval: row() } }));
-    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" })).rejects.toMatchObject({ code: "bad_payload" });
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" }, gate())).rejects.toMatchObject({ code: "bad_payload" });
+  });
+});
+
+// #11637 PR-3b2 AC-B16 (CTO G10, R8, Phase 8 fork B): a vend approve while the broker is off is refused before the RPC.
+describe("decideApproval: the broker gate on a credential vend approve (AC-B16)", () => {
+  const SHOWN = "b".repeat(64);
+  const ok = () => client(() => ({ data: { outcome: "decided", approval: row({ status: "approved", tool_name: CREDENTIAL_VEND_TOOL }) } }));
+
+  it.each([
+    [{ on: false, subreason: "off" }, false],
+    [{ on: false, subreason: "read-failed" }, true],
+    [{ on: false, subreason: "fell-back" }, true],
+  ] as const)("flag %j: ApprovalBrokerOffError before the RPC (readFailed %s)", async (flag, readFailed) => {
+    const { c, calls } = ok();
+    const g = gate({ tool: CREDENTIAL_VEND_TOOL, flag });
+    const err = await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, g).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApprovalBrokerOffError);
+    expect(err).toBeInstanceOf(ApprovalServiceError);
+    expect(err).toMatchObject({ code: "broker_off", fn: "decide_approval", readFailed });
+    expect(calls).toHaveLength(0);
+    expect(g.readTarget).toHaveBeenCalledWith(APPROVAL_ID);
+    expect(g.vendGate).toHaveBeenCalledWith(WORKSPACE_ID);
+  });
+
+  it("a gate that throws is a failed read: the same refusal, readFailed true", async () => {
+    const { c, calls } = ok();
+    const g = gate({ tool: CREDENTIAL_VEND_TOOL });
+    g.vendGate.mockRejectedValueOnce(new Error("flagsmith down"));
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, g)).rejects.toMatchObject({ code: "broker_off", readFailed: true });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("flag on: the vend approve reaches the RPC with the shown hash", async () => {
+    const { c, calls } = ok();
+    const r = await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, gate({ tool: CREDENTIAL_VEND_TOOL }));
+    expect(calls).toEqual([{ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: SHOWN } }]);
+    expect(r.outcome).toBe("decided");
+  });
+
+  it("a non-vend approve (no shown hash) is unaffected: no pre-read, no flag read, the same two-argument RPC", async () => {
+    const { c, calls } = ok();
+    const g = gate({ tool: CREDENTIAL_VEND_TOOL, flag: { on: false, subreason: "off" } });
+    await decideApproval(c, { id: APPROVAL_ID, decision: "approve" }, g);
+    expect(g.readTarget).not.toHaveBeenCalled();
+    expect(g.vendGate).not.toHaveBeenCalled();
+    expect(calls).toEqual([{ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve" } }]);
+  });
+
+  it("deny and revoke are never gated, even on a vend row with the flag off", async () => {
+    for (const shownActionSha256 of [undefined, SHOWN]) {
+      const { c, calls } = ok();
+      const g = gate({ tool: CREDENTIAL_VEND_TOOL, flag: { on: false, subreason: "off" } });
+      await decideApproval(c, { id: APPROVAL_ID, decision: "deny", shownActionSha256 }, g);
+      expect(g.readTarget).not.toHaveBeenCalled();
+      expect(g.vendGate).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("a hash-carrying approve on a tool-call row reads no flag and leaves the RPC to answer", async () => {
+    const { c, calls } = ok();
+    const g = gate();
+    await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, g);
+    expect(g.vendGate).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("not found keeps the RPC's own answer (42501 -> 404): a null pre-read gates nothing", async () => {
+    const { c, calls } = client(() => ({ error: { message: "approval: not authorized", code: "42501" } }));
+    const g = gate({ read: async () => null });
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, g)).rejects.toMatchObject({ code: "42501" });
+    expect(g.vendGate).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a failed pre-read fails closed with its own code and no RPC", async () => {
+    const { c, calls } = ok();
+    const g = gate({ read: async () => Promise.reject(new Error("boom")) });
+    const err = await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }, g).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApprovalServiceError);
+    expect(err).not.toBeInstanceOf(ApprovalBrokerOffError);
+    expect(err).toMatchObject({ code: "pre_read_failed" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("'broker_off' is never an RPC outcome: a payload carrying it is bad_payload (R8)", async () => {
+    const { c } = client(() => ({ data: { outcome: "broker_off", approval: row() } }));
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" }, gate())).rejects.toMatchObject({ code: "bad_payload" });
   });
 });

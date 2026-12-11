@@ -3,7 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import type { VerifiedUser } from "@/server/request-auth";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
-import { APPROVAL_DECISIONS, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
+import { APPROVAL_DECISIONS, ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
+import { readDecideTarget, resolveVendGate } from "@/server/approval/vend-gate";
 import { ApprovalServiceError } from "@/server/approval/service";
 import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import { isUuid } from "@/lib/is-uuid";
@@ -21,7 +22,9 @@ import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
  * Responses: 200 { outcome, approval } · 400 malformed id, decision or shown hash · 401 (wrapper) · 403 CSRF · 404 not
  * found OR not an Owner (the RPC raises one error for both, so the response is not an existence oracle) · 409
  * { outcome: "stale" } a credential vend approve without the hash of the current request (AP409, mig 198; nothing
- * recorded) · 429 (wrapper) · 500. The body's optional `shownActionSha256` is the vend row's `action_sha256` the page
+ * recorded) · 403 { outcome: "broker_off" } a credential vend approve while the credential broker is off (or its flag could
+ * not be read) for the row's workspace (#11637 PR-3b2, AC-B16; refused before the RPC, nothing recorded) · 429 (wrapper) ·
+ * 500. The body's optional `shownActionSha256` is the vend row's `action_sha256` the page
  * rendered (echoed, never recomputed); a tool-call decision sends none.
  * `approval` carries ids, status and timestamps only: never the action text.
  *
@@ -49,11 +52,16 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
 
   try {
     const supabase = await createClient();
-    const result = await decideApproval(toApprovalRpcClient(supabase), {
-      id,
-      decision: decision as ApprovalDecision,
-      shownActionSha256: shown,
-    });
+    const result = await decideApproval(
+      toApprovalRpcClient(supabase),
+      {
+        id,
+        decision: decision as ApprovalDecision,
+        shownActionSha256: shown,
+      },
+      // AC-B16: the pre-read runs on the RAW user-context client (RLS), never the narrowed RPC client or the service client.
+      { readTarget: (rowId) => readDecideTarget(supabase as unknown as Parameters<typeof readDecideTarget>[0], rowId), vendGate: resolveVendGate },
+    );
     const row = result.approval;
     logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
       approval_id: row.id,
@@ -76,6 +84,12 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
       },
     });
   } catch (err) {
+    // AC-B16: the credential broker is off for the row's workspace; refused before the RPC, nothing recorded, no marker.
+    // The page shows the broker alert and keeps Deny. A failed flag read is reported (ids only).
+    if (err instanceof ApprovalBrokerOffError) {
+      if (err.readFailed) reportApprovalOp("vendFlagReadFailed", null, { approvalId: id, userId: user.id });
+      return NextResponse.json({ outcome: "broker_off" }, { status: 403 });
+    }
     // AP409: the page did not show the current credential vend request; nothing was recorded. The page reloads.
     if (err instanceof ApprovalVendUnshownError) {
       reportApprovalOp("vendUnshown", err, { approvalId: id, userId: user.id });

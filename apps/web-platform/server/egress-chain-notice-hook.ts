@@ -14,7 +14,8 @@
  * forwarder's 503 body (the cause-neutral P-d text) stays the per-request signal; this notice carries the cause.
  *
  * The texts are literals here rather than an import of the broker's text module, so this file adds no edge across the dark
- * boundary; the test pins the session-restart notice equal to the `session-restart-required` text with the session sentence.
+ * boundary; the test pins the session-restart notice to open with the `session-restart-required` cause sentence and to share
+ * token-expiry's session block (CPO P-d as amended 2026-12-11, copywriter C4).
  */
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
 
@@ -27,7 +28,7 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
   tokenExpiry:
     "Soleur notice: this session has reached its limit of about 1 hour for using the Owner's GitHub access. If a recent `git` or `gh` command failed with a proxy error or HTTP 503, this is why. From now on the Owner's GitHub access can't be used in this session, and `git` and `gh` commands that reach GitHub will fail here, including reads such as `git fetch`. Do not retry them or try to work around the failure. Use the platform tools instead: `github_push_branch` for a push, `create_pull_request` to open a pull request, and `github_read_pr`, `github_read_issue`, `github_list_pull_requests` or `github_read_ci_status` to read. If the user needs `git` or `gh` with GitHub again, tell them about the 1-hour limit and suggest starting a new conversation, where any push needs a new approval.",
   sessionRestart:
-    "GitHub access settings for this workspace changed during this conversation. From now on the Owner's GitHub access can't be used in this session. Ask the user to start a new conversation, then retry there. For a push, use the `github_push_branch` platform tool.",
+    "Soleur notice: GitHub access settings for this workspace changed during this conversation. If a recent `git` or `gh` command failed with a proxy error or HTTP 503, this is why. From now on the Owner's GitHub access can't be used in this session, and `git` and `gh` commands that reach GitHub will fail here, including reads such as `git fetch`. Do not retry them or try to work around the failure. Use the platform tools instead: `github_push_branch` for a push, `create_pull_request` to open a pull request, and `github_read_pr`, `github_read_issue`, `github_list_pull_requests` or `github_read_ci_status` to read. If the user's request needs `git` or `gh` with GitHub, tell the user this workspace's GitHub access settings changed and suggest starting a new conversation, where the current settings apply.",
   refused:
     "Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The Owner's GitHub access can't be used from the command line in this session. Do not retry those commands or try to work around the failure. Use the platform tools instead: `github_push_branch` for a push, `create_pull_request` to open a pull request, and `github_read_pr`, `github_read_issue`, `github_list_pull_requests` or `github_read_ci_status` to read. If the user's request needs something these tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
   refusedNoRepository:

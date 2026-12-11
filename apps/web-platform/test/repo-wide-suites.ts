@@ -33,6 +33,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/agent-outer-wrap.test.ts",
   "test/agent-runner-system-prompt.test.ts",
   "test/approval/cc-allow-source-pin.test.ts",
+  "test/approval/copy-deck.test.ts",
   "test/approval/gate-deps.test.ts",
   "test/approval/workspace-head.test.ts",
   "test/build-allowed-tools-census.test.ts",

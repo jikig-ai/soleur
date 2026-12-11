@@ -67,6 +67,10 @@ const SANCTIONED: Record<string, string | readonly string[]> = {
   // PR-3b2 (#11637, CTO 2026-12-11 Phase 6 fork 1): the dispatcher reaches the broker through the B-1 seam alone (the posture,
   // the one gated chain spawn, the per-session NO_PROXY, the F5 re-read); the flag stays named only by flag.ts.
   "server/cc-dispatcher.ts": "./credential-broker/b1-seam",
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 8 fork A, AC-B16): the human decide surfaces (the decide route, the WebSocket decide
+  // and reattach, the landing page) read the broker flag through this one module, one import statement, no type re-export.
+  // Nothing in intercept.ts's closure imports it (transport-boundary scans 2 and 4).
+  "server/approval/vend-gate.ts": "@/server/credential-broker/flag",
 };
 
 const permitted = (k: string): readonly string[] => {
@@ -171,6 +175,8 @@ describe("dark boundary", () => {
       "lib/approval-wire.ts",
       "server/approval/canonical.ts",
       "server/approval/card-frame.ts",
+      // PR-3b2 (AC-B16): decide gates a vend approve on the broker flag before the RPC.
+      "server/approval/decide.ts",
       "server/approval/reattach.ts",
       "server/approval/render.ts",
       "server/approval/tools.ts",

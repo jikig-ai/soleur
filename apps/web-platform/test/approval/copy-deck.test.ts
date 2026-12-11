@@ -285,3 +285,51 @@ describe("credential vend card copy (VEND_CARD_COPY)", () => {
     }
   });
 });
+
+// #11637 PR-3b2 AC-B16 (CPO P-e, Q1; copywriter C4 2026-12-11): the approving-unavailable strings, pinned once, after the
+// copywriter pass, and held to the copy deck rows byte for byte (with `{push / request}` filled).
+describe("credential vend card copy: approving unavailable (broker_off, AC-B16)", () => {
+  const DECK = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
+  const deckRow = (label: string): string => {
+    const line = DECK.split("\n").find((l) => l.includes(`| ${label}`));
+    expect(line, label).toBeDefined();
+    const cells = line!.split(" | ");
+    return cells[cells.length - 1].replace(/ \|$/, "");
+  };
+  const fill = (t: string, what: string) => t.replaceAll("{push / request}", what);
+
+  it("the exact strings", () => {
+    expect(VEND_CARD_COPY.brokerOff.title).toBe("Your approval was not recorded");
+    expect(VEND_CARD_COPY.brokerOff.body("push")).toBe(
+      "Approving requests to use your GitHub access isn't available for this workspace right now. Your GitHub access was not used for this push. You can still deny it, or let it expire on its own.",
+    );
+    expect(VEND_CARD_COPY.brokerOff.pendingNote("request")).toBe(
+      "Approving isn't available for this workspace right now, so this page shows only Deny. Your GitHub access was not used for this request. If you do nothing, the request expires on its own.",
+    );
+    expect(VEND_CARD_COPY.brokerOff.approvedTitle("push")).toBe("Approved. This push can't use your GitHub access right now.");
+    expect(VEND_CARD_COPY.brokerOff.approvedLine("push", "Oct 28, 10:54 UTC")).toBe(
+      "Using your GitHub access isn't available for this workspace right now, so a retry by your agent would be refused. Your GitHub access has not been used for this push. If using it becomes available again before this approval expires at Oct 28, 10:54 UTC, your agent can still use your GitHub access once for this push. Revoke the approval to stop that.",
+    );
+  });
+
+  it("each string equals its copy deck row", () => {
+    for (const what of ["push", "request"] as const) {
+      expect(VEND_CARD_COPY.brokerOff.title).toBe(deckRow("Approving unavailable (`broker_off`, AC-B16"));
+      expect(VEND_CARD_COPY.brokerOff.body(what)).toBe(fill(deckRow("Approving unavailable (`broker_off`), alert body"), what));
+      expect(VEND_CARD_COPY.brokerOff.pendingNote(what)).toBe(fill(deckRow("Pending, approving unavailable"), what));
+      expect(VEND_CARD_COPY.brokerOff.approvedTitle(what)).toBe(fill(deckRow("Approved, approving unavailable, title"), what));
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "{time}")).toBe(fill(deckRow("Approved, approving unavailable, line"), what));
+    }
+  });
+
+  it("the alert shares the out-of-date alert's title (one slot, one title) and every string says the access state", () => {
+    expect(VEND_CARD_COPY.brokerOff.title).toBe(VEND_CARD_COPY.stale.title);
+    for (const what of ["push", "request"] as const) {
+      expect(VEND_CARD_COPY.brokerOff.body(what)).toContain(`Your GitHub access was not used for this ${what}.`);
+      expect(VEND_CARD_COPY.brokerOff.pendingNote(what)).toContain(`Your GitHub access was not used for this ${what}.`);
+      // The approval can still be used later, so the approved line never says "was not used" (final).
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toContain(`Your GitHub access has not been used for this ${what}.`);
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toMatch(/Revoke the approval to stop that\.$/);
+    }
+  });
+});

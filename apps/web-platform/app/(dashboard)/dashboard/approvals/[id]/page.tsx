@@ -9,6 +9,10 @@
 //   - The card text is rebuilt from the stored canonical action and re-hashed against the row's bound hash before it is
 //     shown; a row that does not verify renders no Approve/Deny (fail closed), a scrubbed row renders "Details removed".
 //   - The page shows the server-built view only, never agent-authored prose.
+//   - A verified credential vend row that is pending or approved reads the credential broker flag for its workspace
+//     (#11637 PR-3b2, AC-B16): off or unreadable, Approve is not drawn and an approved row says it can't be used right now.
+//     A tool-call row, and a decided, used, expired or unverifiable vend row, reads no flag. The decide gate stays the
+//     authority (a page drawn with Approve that is refused on click gets 403 `broker_off`).
 
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
@@ -17,6 +21,7 @@ import { isVerifiedRequester } from "@/server/approval/card-visibility";
 import { createRequesterLabeler } from "@/server/approval/requester-label";
 import { readStoredApproval, type StoredApprovalRowWithRequester } from "@/server/approval/view-model";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { isVendFlagReadFailure, resolveVendGate } from "@/server/approval/vend-gate";
 import { ApprovalLanding } from "@/components/approvals/approval-landing";
 import { APPROVAL_LANDING_COPY, REQUESTER_SELF } from "@/lib/approval-copy";
 import { isUuid } from "@/lib/is-uuid";
@@ -72,13 +77,23 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
   // One count for every row, vend included (CTO F59): the exact action (this conversation and action hash, every status), the
   // same number the create RPCs return as request_count, so the card and this page never disagree.
   const vend = read.kind === "ok" && row.tool_name === CREDENTIAL_VEND_TOOL ? read.view.vend : undefined;
-  const [counted, requester] = await Promise.all([
+  // AC-B16: whether this vend row may be approved right now. Read only where Approve or the approved state is drawn.
+  const canApproveRead = async (): Promise<boolean> => {
+    if (!vend || (row.status !== "pending" && row.status !== "approved")) return true;
+    const flag = await resolveVendGate(row.workspace_id);
+    if (isVendFlagReadFailure(flag)) {
+      reportApprovalOp("vendFlagReadFailed", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { stage: "landing" } });
+    }
+    return flag.on === true;
+  };
+  const [counted, requester, canApprove] = await Promise.all([
     supabase
       .from("approval_request")
       .select("id", { count: "exact", head: true })
       .eq("conversation_id", row.conversation_id)
       .eq("action_sha256", row.action_sha256),
     labelRequester(),
+    canApproveRead(),
   ]);
   let requestCount = 1;
   if (counted.error) {
@@ -103,6 +118,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
           approvalId={row.id}
           // The echo is for a vend row only, and only once its stored action verified against the bound hash.
           actionSha256={vend ? row.action_sha256 : undefined}
+          canApprove={canApprove}
           view={read.kind === "ok" ? read.view : null}
           requestCount={requestCount}
           requester={requester}

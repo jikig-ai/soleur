@@ -119,10 +119,10 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 8: AC-B16 (flag-off approve)
 
-- [ ] 8.1 Copywriter pass on the P-e human rows (with the Q1 sentence).
-- [ ] 8.2 Frames 03C, 03C-L, 03D, 03E (and the 03B annotation) by ux-design-lead, before any component edit.
-- [ ] 8.3 Tests: decide, route, WS, wire-parity, reattach, landing and card rows.
-- [ ] 8.4 Code: `ApprovalBrokerOffError`, `vendGate`, route, `ws-handler.ts`, `reattach.ts`, landing page, card,
+- [x] 8.1 Copywriter pass on the P-e human rows (with the Q1 sentence).
+- [x] 8.2 Frames 03C, 03C-L, 03D, 03E (and the 03B annotation) by ux-design-lead, before any component edit.
+- [x] 8.3 Tests: decide, route, WS, wire-parity, reattach, landing and card rows.
+- [x] 8.4 Code: `ApprovalBrokerOffError`, `vendGate`, route, `ws-handler.ts`, `reattach.ts`, landing page, card,
   `approval-wire.ts`, `approval-card-state.ts`, `APPROVAL_OPS.vendFlagReadFailed`, copy deck.
 
 ## Phase 9: #13871 text folds

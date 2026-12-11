@@ -104,6 +104,17 @@ export const APPROVAL_OPS = {
     level: "warn",
     fingerprintBy: "approvalId",
   },
+  /**
+   * #11637 PR-3b2 (AC-B16, CTO G10): the `credential-broker` flag could not be read definitively (Flagsmith failed, threw, or
+   * the env mirror answered) where a human surface had to decide whether a vend row may be approved: the decide route or the
+   * WebSocket decide (the approve was refused with `broker_off`), the landing page (Approve not drawn) or reattach (the vend
+   * card not re-sent). Fails closed every time; warn level, Sentry's default grouping, no alert of its own.
+   */
+  vendFlagReadFailed: {
+    op: "approval-vend-flag-read-failed",
+    message: "Approval gate: the credential broker flag could not be read, so a credential vend approval was not offered",
+    level: "warn",
+  },
   /** Re-sending live approval cards on session attach failed. */
   reattachFailed: {
     op: "approval-reattach-failed",
