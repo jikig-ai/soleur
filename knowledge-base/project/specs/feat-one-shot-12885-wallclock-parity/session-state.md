@@ -222,3 +222,16 @@ State:
 - CI invocation contract unchanged (bare invocation, no args) — ci.yml and grok-pre-push-gate compatible.
 
 Pending: full parity/watch suite verification, commit+push, round-4 review seats, then ship sequence. cla-check remains red on every branch commit — structural: author devin-ai-integration[bot] not in the CLA allowlist; operator decision required at ship time.
+
+## Round-5 state (2026-12-12, commit bc57a8b120)
+
+Round-5 implemented and pushed. All round-4 seat findings adjudicated:
+- Composite confused-deputy fixed: compare base=main ahead_by==0 before branch cut; Test-11 ordering + nonzero behavioral probe.
+- Scanner: anywhere-in-segment detection, substitution recursion with exact heredoc masking, pflag/curl option parsers with positional endpoints, graphql fail-closed, loud depth exhaustion, dotglob, linear template scanner (0.09s on 20k openings).
+- Semantic certification: 6s invariant greps, env correspondence pin, mutation pins 6e25-6e27.
+- Boundary honesty: uses:/embedded-language documented + follow-up #14018.
+- Suites green: lint 125/125, parity 311/311, watch 169/169, corpus green, shellcheck clean.
+
+Round-5 seats running: correctness e6005314, security 6dd60f54, test-design e739b1a3 — reviewing bc57a8b120.
+
+Remaining for ship: adjudicate round-5 seats, update PR body, cla-check operator question (bot author not in CLA allowlist — structural, every commit), mark ready, merge, archive, postmerge.
