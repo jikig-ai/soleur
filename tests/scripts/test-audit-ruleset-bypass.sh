@@ -910,11 +910,18 @@ _mq_guard2() {
   #  - max_entries_to_build in {1,2}: sanctions the current value AND the deferred #12269
   #    measured-experiment value so a value-only 1<->2 PR needs no guard edit; any other
   #    value (0, 3, ...) fails here even with parity.
+  #  - grouping_strategy == ALLGREEN: pinned by #13851 (CTO + CLO rulings, ADR-032 / ADR-270).
+  #    GitHub merge limits do not combine merge_group builds, so HEADGREEN is inert at
+  #    max_entries_to_build=1; and at max_entries_to_build >= 2 (which the {1,2} pin above
+  #    permits without a guard edit), HEADGREEN would let a deeper passing PR merge a shallower
+  #    PR that failed single-PR merge_group gates (scripts/ci-parked-hold.sh and
+  #    scripts/ci-kb-archive-gate.sh's kb-archive-exempt check). Removing this pin requires
+  #    member enumeration in both gates plus a fresh CTO/CLO review.
   #  - merge_method == SQUASH: matches `gh pr merge --squash` and the repo's linear-history contract.
   #  - check_response_timeout_minutes > the stall probe's threshold: else the probe cannot report before the queue
   #    ejects the entry silently.
-  local me mm to thr
-  me=$(_mq_val "$tf_p" max_entries_to_merge); mm=$(_mq_val "$tf_p" merge_method); to=$(_mq_val "$tf_p" check_response_timeout_minutes)
+  local me mm to thr gs
+  me=$(_mq_val "$tf_p" max_entries_to_merge); mm=$(_mq_val "$tf_p" merge_method); to=$(_mq_val "$tf_p" check_response_timeout_minutes); gs=$(_mq_val "$tf_p" grouping_strategy)
   if [[ "$me" != "1" && "$me" != "3" ]]; then
     MQ_REASON="max_entries_to_merge=$me, must be in {1,3} (sanctioned set; the CLA verify enumerates group members — an unsanctioned raise is a deliberate act needing this guard's own edit)"; return 1
   fi
@@ -922,6 +929,9 @@ _mq_guard2() {
   mb=$(_mq_val "$tf_p" max_entries_to_build)
   if [[ "$mb" != "1" && "$mb" != "2" ]]; then
     MQ_REASON="max_entries_to_build=$mb, must be in {1,2} (sanctioned set; current value 1 plus the #12269 revert target 2 — an unsanctioned raise/lower is a deliberate act needing this guard's own edit)"; return 1
+  fi
+  if [[ "$gs" != "ALLGREEN" ]]; then
+    MQ_REASON="grouping_strategy=$gs, must be ALLGREEN (#13851 CTO+CLO ruling: HEADGREEN does not combine merge_group builds and bypasses single-PR parked-hold/kb-archive gates at max_entries_to_build>=2 — enumerate members in scripts/ci-parked-hold.sh and scripts/ci-kb-archive-gate.sh before editing this guard)"; return 1
   fi
   if [[ "$mm" != "SQUASH" ]]; then MQ_REASON="merge_method=$mm, must be SQUASH"; return 1; fi
   thr=$(_mq_stall_threshold "$wf")
@@ -1090,6 +1100,10 @@ t_mq_mutations() {
   _mq_mutation "T-mq-1.m14b max_entries_to_build -> 3 in tf+DR+README (parity holds, adjacent unsanctioned) -> RED on the safety value" \
     'must be in \{1,2\}' tf,dr,readme \
     's/(max_entries_to_build[[:space:]]*=[[:space:]]*)[0-9]+/\13/; s/("max_entries_to_build":[[:space:]]*)[0-9]+/\13/; s/^(\|[[:space:]]*`max_entries_to_build`[[:space:]]*\|[[:space:]]*`?)[0-9]+/\13/'
+  # 16 — grouping_strategy ALLGREEN -> HEADGREEN in tf+DR+README (parity holds) -> RED on the safety value (#13851)
+  _mq_mutation "T-mq-1.m16 grouping_strategy ALLGREEN -> HEADGREEN in tf+DR+README (parity holds) -> RED on the safety value" \
+    'grouping_strategy=HEADGREEN, must be ALLGREEN' tf,dr,readme \
+    's/(grouping_strategy[[:space:]]*=[[:space:]]*")ALLGREEN/\1HEADGREEN/; s/("grouping_strategy":[[:space:]]*")ALLGREEN/\1HEADGREEN/; s/^(\|[[:space:]]*`grouping_strategy`[[:space:]]*\|[[:space:]]*`?)ALLGREEN/\1HEADGREEN/'
 
 }
 
@@ -1737,7 +1751,8 @@ echo "=== $pass passed, $fail failed ==="
 # constant. Update MQ_EXPECTED_OK deliberately when a Guard 2 row is added or removed.
 # 28 -> 31 on #12269: +m14 (unsanctioned 4 -> RED) +m15 x2 (sanctioned 1 and 2 -> GREEN).
 # 31 -> 36 on the #12269 fix round: +m14b (adjacent 3) +ctl8 (m15 falsifiability) +u1..u3 (surface uniqueness).
-MQ_EXPECTED_OK=36
+# 36 -> 37 on #13851: +m16 (grouping_strategy ALLGREEN -> HEADGREEN parity mutation -> RED).
+MQ_EXPECTED_OK=37
 if [[ "$MQ_OK" -ne "$MQ_EXPECTED_OK" ]]; then
   printf 'FAIL: Guard 2 reported %s ok T-mq rows, expected exactly %s (an invocation or row was deleted/added, or _report was neutered)\n' "$MQ_OK" "$MQ_EXPECTED_OK" >&2
   exit 1
