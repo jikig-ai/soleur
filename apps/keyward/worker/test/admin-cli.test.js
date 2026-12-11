@@ -3163,6 +3163,64 @@ describe("keyward-admin --help", () => {
   });
 });
 
+describe("keyward-admin B-1b docs (HELP and README anchors)", () => {
+  const README = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
+  const section = (heading) => {
+    const i = README.indexOf(heading);
+    if (i < 0) return "";
+    const rest = README.slice(i + heading.length);
+    const next = rest.search(/\n#{2,3} /);
+    return next < 0 ? rest : rest.slice(0, next);
+  };
+
+  test("HELP names rotate-admin-keys [--promote] as the resume step, deploy's rotation mode, the ack form and the window read-back", () => {
+    expect(HELP).toMatch(/^ {2}rotate-admin-keys \[--promote\]/m);
+    expect(HELP).toMatch(/--promote[^]{0,200}applied, but/);
+    expect(HELP).toMatch(/rotation mode/);
+    expect(HELP).toContain("ack-recovery --label L --expect-r-sha256 H --expect-age-r-sha256 A");
+    expect(HELP).toMatch(/keyward_enroll line[^]{0,80}never from\s+(keyward_escrow or )?status/);
+    expect(HELP).toMatch(/window[^]{0,600}reads the window back with status/);
+  });
+
+  test("HELP's agent-safe sentence does not name rotate-admin-keys; it is among the typed-answer commands", () => {
+    const safe = HELP.slice(HELP.indexOf("Agent-safe"));
+    expect(safe.split(".")[0]).not.toMatch(/rotate-admin-keys/);
+    expect(safe).toMatch(/rotate-admin-keys/); // named as operator-only further on
+  });
+
+  test("README: the commands row, the files table, the ack-recovery form and the rotation section", () => {
+    expect(README).toMatch(/^\| `bin\/keyward-admin\.ts` \| Operator CLI: [^\n]*`rotate-admin-keys`/m);
+    const table = section("## Files on the operator's machine").split("\n").filter((l) => l.startsWith("| `"));
+    for (const f of ["admin-full.key.new", "admin-lock.key.new", "admin-full.key.old", "admin-lock.key.old"]) expect(table.some((row) => row.split(" | ")[0].includes(`\`${f}\``))).toBe(true);
+    expect(section("## Operating")).toContain("bun $A ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>");
+    const rot = section("### Rotating the admin keys");
+    expect(rot).not.toBe("");
+    for (const s of ["bun $A rotate-admin-keys", "cmp -", "deploy_mismatch", "rotate-admin-keys --promote", "lock --lock-key", "admin-full.key.retired-", "suspected compromise"]) expect(rot).toContain(s);
+    expect(rot).toMatch(/mv "\$KEYWARD_HOME"\/admin-full\.key\.old "\$KEYWARD_HOME"\/admin-full\.key\.new/);
+    expect(rot).toMatch(/rm "\$KEYWARD_HOME"\/admin-full\.key\.new "\$KEYWARD_HOME"\/admin-lock\.key\.new/);
+  });
+
+  test("README: ack-recovery refused remedy and row 14 take the enroll line only from the newest replace run, never by matching status", () => {
+    const refused = section("### ack-recovery refused");
+    expect(refused).toMatch(/newest replace run/);
+    expect(refused).toMatch(/never by matching `status`/);
+    expect(refused).toMatch(/Never take an `--expect-\*` value from `status`/);
+    expect(refused).toMatch(/never hash `status`'s `age_r`/);
+    expect(refused).toMatch(/`arm`/);
+    expect(refused).toContain("--expect-kek --discard-unacked-recovery");
+    const row14 = README.split("\n").find((l) => l.startsWith("| 14 |"));
+    expect(row14).toMatch(/newest replace run/);
+    expect(row14).not.toMatch(/matches the label's/);
+  });
+
+  test("README: deploy_mismatch triage names the rotation case; the exit-code paragraph names --promote", () => {
+    const tri = README.split("\n").find((l) => l.startsWith("- **`deploy_mismatch`**"));
+    expect(tri).toMatch(/config\.js` rotation PR[^]*expected/);
+    expect(section("## Operating")).toMatch(/after a rotation deploy: `rotate-admin-keys --promote` first, then `smoke`/);
+    expect(section("## Operating")).toMatch(/operator-only, and so is `rotate-admin-keys`/);
+  });
+});
+
 describe("keyward-admin ADMIN_KEYS leak guard (runs last)", () => {
   test("every suite restored ADMIN_KEYS: they equal the copy taken at module load", () => {
     expect({ ...ADMIN_KEYS }).toEqual({ ...ADMIN_KEYS_AT_LOAD });

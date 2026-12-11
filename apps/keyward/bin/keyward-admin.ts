@@ -1901,18 +1901,36 @@ export const HELP = `usage: keyward-admin <command> [flags]
 
 commands:
   keygen                       full key, lock-only key and age identity into $KEYWARD_HOME
+  rotate-admin-keys [--promote]
+                               writes admin-full.key.new and admin-lock.key.new (never the
+                               age identity) and prints their public keys for a config.js PR
+                               once you type "stored" (attended). Merge the PR, then deploy:
+                               when both .new keys match the committed keys, deploy runs in
+                               rotation mode and promotes them itself right after the apply.
+                               --promote is the resume step after a deploy that printed
+                               "applied, but ... run rotate-admin-keys --promote": it checks
+                               both .new keys against config.js and one status signed with
+                               admin-full.key.new, then moves each key to *.key.old and the
+                               .new key into its place
   window --label L [--minutes N] (--pin-ipv4 A | --no-pin) [--expect-kek] [--discard-unacked-recovery]
                                open an enrollment window (attended: type the label).
                                --no-pin only for the rehearsal label; --discard-unacked-recovery
-                               lets the next enroll replace an R that was never acknowledged
+                               lets the next enroll replace an R that was never acknowledged.
+                               Then it reads the window back with status and exits 1 (stdout
+                               empty) unless keyward recorded exactly these settings
   lock [--lock-key] [--reason TEXT]
                                global lock (non-interactive); without --lock-key it
                                signs with admin-full.key
   arm                          lift the global lock (attended: type "arm")
   status                       signed status as JSON (non-interactive, operator-only:
                                it signs with admin-full.key)
-  ack-recovery --label L       age identity on stdin; shows R as base64 (${R_BYTES} raw bytes) once,
-                               then asks you to paste it back before acknowledging (attended)
+  ack-recovery --label L --expect-r-sha256 H --expect-age-r-sha256 A
+                               age identity on stdin. H and A come from the host's
+                               keyward_enroll line of the newest replace run, never from
+                               keyward_escrow or status. Refuses unless keyward's r_sha256,
+                               the sha256 of keyward's age_r and the decrypted R all match;
+                               then shows R as base64 (${R_BYTES} raw bytes) once and asks
+                               you to paste it back before acknowledging (attended)
   preflight                    deploy's own checks, with no terminal, deleting nothing,
                                and reading no keyward key or token file: the environment,
                                cwd and .env, tfvars, git (HEAD is origin/main, no changed
@@ -1930,7 +1948,8 @@ commands:
                                measured (a missing tool included), else 0
   deploy [--minter-token-file F] [--accept-state-etag E]
                                attended terraform apply of apps/keyward/infra on the
-                               dedicated Cloudflare account, then smoke. Run it from the
+                               dedicated Cloudflare account, then smoke (in rotation mode:
+                               promote, then smoke). Run it from the
                                repository root as
                                  KEYWARD_DEPLOY_TOKEN_FILE="$XDG_RUNTIME_DIR/keyward/deploy-token" \\
                                    bun --no-env-file apps/keyward/bin/keyward-admin.ts deploy
@@ -1958,14 +1977,16 @@ Agent-safe: lock --lock-key (it signs with admin-lock.key, which can do nothing 
 lock) and preflight (it reads no keyward key or token file; it does read the
 write-capable state-backend R2 keys from Doppler as the caller). Every other command uses
 admin-full.key, the deploy token or the age identity, so it is
-operator-only (ADR-341 D3): status too, though it is non-interactive. Every other
-command that changes state needs a typed answer on the terminal and fails closed
-without one.
+operator-only (ADR-341 D3): status too, though it is non-interactive, and
+rotate-admin-keys, which writes admin keys. Every other command that changes state
+(window, arm, ack-recovery, deploy, rotate-admin-keys) needs a typed answer on the
+terminal and fails closed without one.
 
 exit codes:
   0   done
   1   error (network, local check, or a non-refusal HTTP answer); after an apply
-      the message starts "applied, " (the Worker is live: re-run smoke, not deploy)
+      the message starts "applied, " (the Worker is live: re-run smoke, not deploy;
+      after a rotation deploy: rotate-admin-keys --promote first, then smoke)
   2   preflight only: could not measure
   3   keyward refused: stderr carries {"error":"refused","status":N,"reason":"..."}
   64  bad command line`;
