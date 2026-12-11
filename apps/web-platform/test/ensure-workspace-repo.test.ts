@@ -92,6 +92,11 @@ vi.mock("@/server/worktree-write-lease", () => ({
 // #4826 — the host-side worktree-config re-seed. Spied so the boot path's calls are
 // assertable without touching real git (the seeder's behavior is unit-tested in
 // worktree-config-seed.test.ts).
+// Host-only markers (#13891): real file I/O is covered by the real-git ancestry suite (node:fs is mocked here).
+vi.mock("@/server/git-data-markers", () => ({
+  writeGitDataMarker: vi.fn(() => true),
+  clearGitDataMarker: vi.fn(() => false),
+}));
 vi.mock("@/server/worktree-config-seed", () => ({
   seedWorktreeConfig: mockSeedWorktreeConfig,
 }));
@@ -100,8 +105,8 @@ import {
   ensureWorkspaceRepoCloned,
   __setGraftForTests,
   __setLocalGitForTests,
-  isFirstSessionStoreMiss,
 } from "@/server/ensure-workspace-repo";
+import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
 
 const REPO = "https://github.com/acme/widget";
 const WS = "/workspaces/ws-uuid";

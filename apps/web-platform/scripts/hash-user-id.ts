@@ -39,22 +39,46 @@
  * (e.g., adds a prefix, switches to base64), the guard fires here at the
  * operator boundary rather than misleading a support investigation.
  *
+ * `--sentry-tag <uuid>` (#13891, CTO V10) prints `hashUserIdForSentryTag(<uuid>)` instead: the 16-hex
+ * `user_id_hash` tag a git-data-unavailable page carries, under SENTRY_TAG_PEPPER. Match it against
+ * `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` to find which testers to message:
+ *
+ *   doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag <uuid>
+ *
  * Plan: knowledge-base/project/plans/2026-05-13-feat-ops-hash-user-id-cli-pa8-retention-pin-plan.md
  */
 
-import { hashUserId } from "../server/observability";
+import { hashUserId, hashUserIdForSentryTag } from "../server/observability";
 
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
   process.exit(1);
 }
 
-const userId = process.argv[2];
+const sentryTag = process.argv[2] === "--sentry-tag";
+const userId = sentryTag ? process.argv[3] : process.argv[2];
 if (!userId) {
   fail(
-    "usage: bun scripts/hash-user-id.ts <uuid>\n" +
+    "usage: bun scripts/hash-user-id.ts [--sentry-tag] <uuid>\n" +
       "       (typical invocation, from apps/web-platform/: doppler run -p soleur -c prd -- npm run --silent hash-user-id -- <uuid>)",
   );
+}
+
+if (sentryTag) {
+  if (!process.env.SENTRY_TAG_PEPPER) {
+    fail(
+      "pepper not set: SENTRY_TAG_PEPPER env var required for --sentry-tag.\n" +
+        "From apps/web-platform/, run `doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag <uuid>`.",
+    );
+  }
+  const tag = hashUserIdForSentryTag(userId);
+  if (!/^[0-9a-f]{16}$/.test(tag)) {
+    fail(
+      `hash-user-id: contract drift detected — hashUserIdForSentryTag returned non-16-hex output (got length ${tag.length}).`,
+    );
+  }
+  console.log(tag);
+  process.exit(0);
 }
 
 if (!process.env.SENTRY_USERID_PEPPER) {

@@ -39,6 +39,8 @@ const h = vi.hoisted(() => ({
   flagCalls: [] as Array<{ userId: string; workspaceId: string | null }>,
   /** When set, the attaching session's workspace resolution rejects with this error. */
   resolveWorkspaceError: { value: null as Error | null },
+  /** How many times the attaching session's workspace was resolved (#13891 B15: once per attach). */
+  resolveCalls: { value: 0 },
   report: vi.fn(),
   warn: vi.fn(),
   logWarn: vi.fn(),
@@ -103,6 +105,7 @@ vi.mock("@/server/workspace-resolver", async (importActual) => {
   return {
     ...actual,
     resolveCurrentWorkspaceId: (...a: Parameters<typeof actual.resolveCurrentWorkspaceId>) => {
+      h.resolveCalls.value += 1;
       if (h.resolveWorkspaceError.value) return Promise.reject(h.resolveWorkspaceError.value);
       return actual.resolveCurrentWorkspaceId(...a);
     },
@@ -190,6 +193,7 @@ beforeEach(() => {
   h.flagWorkspace.value = null;
   h.flagCalls.length = 0;
   h.resolveWorkspaceError.value = null;
+  h.resolveCalls.value = 0;
   h.tenantRpc.mockImplementation(async (fn: string) => {
     if (fn === "decide_approval") return { data: { outcome: "decided", approval: row() }, error: null };
     if (fn === "is_workspace_owner") return { data: true, error: null };
@@ -912,5 +916,86 @@ describe("reattach role read: a non-boolean is_workspace_owner answer is a faile
       expect(cards(s)[0].viewerRole).toBe(expected);
       expect(h.warn.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-viewer-role-failed")).toBe(false);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #13891 (keyward B-3) — the workspace storage card through the REAL handler, at the three attach sites: the frame is
+// actually DELIVERED (a source census cannot see a neutered helper), on resume_stream it goes out BEFORE the replay
+// outcome (so the reconnect strip never says "workspace restored" next to a stale card that lands later), and the
+// attaching session's workspace is resolved ONCE for both live-card re-sends. Real marker files in an mkdtemp root.
+// ---------------------------------------------------------------------------------------------------------------------
+describe("workspace storage card on attach (#13891)", () => {
+  let markerRoot = "";
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const notices = (s: ClientSession) => frames(s).filter((f) => f.type === "workspace_storage_notice");
+
+  beforeEach(async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    markerRoot = mkdtempSync(join(tmpdir(), "ws-handler-storage-"));
+    vi.stubEnv("WORKTREE_ROOT", markerRoot);
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");
+    const { writeGitDataMarker } = await import("@/server/git-data-markers");
+    expect(writeGitDataMarker("overlay-pending", WORKSPACE_ID, USER_ID)).toBe(true);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    const { rmSync } = await import("node:fs");
+    rmSync(markerRoot, { recursive: true, force: true });
+  });
+
+  const ATTACH: Array<[string, (s: ClientSession) => Promise<void>]> = [
+    ["resume_stream", (s) => (sessions.set(USER_ID, s), send(USER_ID, { type: "resume_stream", conversationId: CONVERSATION_ID, ackSeq: 0 }))],
+    ["resume_session", (s) => (sessions.set(USER_ID, s), send(USER_ID, { type: "resume_session", conversationId: CONVERSATION_ID }))],
+    [
+      "start_session with resumeByContextPath (context_path)",
+      (s) => (sessions.set(USER_ID, s), send(USER_ID, { type: "start_session", resumeByContextPath: "knowledge-base/overview/doc.md" })),
+    ],
+  ];
+
+  it.each(ATTACH)("%s: the attaching user's card is delivered for the attached conversation", async (_n, attach) => {
+    const s = makeSession(undefined);
+    await attach(s);
+    await settle();
+    expect(notices(s)).toEqual([{ type: "workspace_storage_notice", variant: "stale_workspace", conversationId: CONVERSATION_ID }]);
+  });
+
+  it.each(ATTACH.filter(([n]) => n !== "resume_session"))(
+    "%s: the attaching session's workspace is resolved once for both live-card re-sends",
+    async (_n, attach) => {
+      await attach(makeSession(undefined));
+      await settle();
+      expect(h.resolveCalls.value).toBe(1);
+    },
+  );
+
+  it("resume_stream: the card goes out before the replay outcome (never after a 'workspace restored' strip)", async () => {
+    const s = makeSession(CONVERSATION_ID);
+    await ATTACH[0][1](s);
+    await settle();
+    const types = frames(s).map((f) => f.type);
+    expect(types).toContain("stream_replay");
+    expect(types.indexOf("workspace_storage_notice")).toBeGreaterThan(-1);
+    expect(types.indexOf("workspace_storage_notice")).toBeLessThan(types.indexOf("stream_replay"));
+  });
+
+  it("a failed workspace resolution sends no card, is reported once for the card, and never breaks the attach", async () => {
+    h.resolveWorkspaceError.value = Object.assign(new Error("tenant client down"), { code: "PGRST000" });
+    const s = makeSession(CONVERSATION_ID);
+    await ATTACH[0][1](s);
+    await settle();
+    expect(notices(s)).toEqual([]);
+    expect(h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "storage-notice-reattach-failed")).toHaveLength(1);
+    expect(frames(s).some((f) => f.type === "error")).toBe(false);
+  });
+
+  it("store disabled: no card and no extra resolution", async () => {
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    const s = makeSession(undefined);
+    await ATTACH[0][1](s);
+    await settle();
+    expect(notices(s)).toEqual([]);
   });
 });

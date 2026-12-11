@@ -35,6 +35,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
+import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
 const H = vi.hoisted(() => ({
@@ -47,7 +48,10 @@ const H = vi.hoisted(() => ({
   reportSilentFallback: vi.fn(),
 }));
 
-vi.mock("@/server/observability", () => ({ reportSilentFallback: H.reportSilentFallback }));
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
+  reportSilentFallback: H.reportSilentFallback,
+}));
 vi.mock("@/server/repo-resolver-divergence", () => ({ reportRepoCloneFailed: vi.fn() }));
 vi.mock("@/server/logger", () => ({
   createChildLogger: () => ({
@@ -69,10 +73,13 @@ vi.mock("@/server/worktree-config-seed", () => ({ seedWorktreeConfig: vi.fn() })
 
 import {
   ensureWorkspaceRepoCloned,
-  isFirstSessionStoreMiss,
   __setGraftForTests,
 } from "@/server/ensure-workspace-repo";
+import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
+import { hasGitDataMarker } from "@/server/git-data-markers";
+import { GitDataAuthorizationError } from "@/server/git-data-client";
+import { GitDataHostKeyPinError } from "@/server/git-data-pin-fault";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
 import { gitDataPushRefspecs } from "@/server/git-data-replication";
 
@@ -86,19 +93,36 @@ let origin = "";
 let store = "";
 let ws = "";
 
-const git = (cwd: string, args: string[]): string =>
-  execFileSync("git", args, { cwd, env: gitFixtureEnv(root), encoding: "utf8" }).trim();
+// The shared real-git fixture (test/helpers/git-data-real-git-fixture.ts), also used by the session-end pre-push suite.
+const fx = realGit({ exec: execFileSync, gitFixtureEnv, root: () => root });
+const { git, commit } = fx;
 
-function commit(dir: string, file: string, body: string): string {
-  writeFileSync(join(dir, file), body);
-  git(dir, ["add", "--", file]);
-  git(dir, ["commit", "-q", "-m", `add ${file}`]);
-  return git(dir, ["rev-parse", "HEAD"]);
-}
-
-// The production replication refspecs (git-data-replication.ts), not private copies.
+// The production namespace mapping (git-data-replication.ts), not a private copy: a local head `b` lands on the store
+// ref the `heads` mapping's destination names.
 const PUSH = gitDataPushRefspecs(H.WT);
-const storeHead = (b: string) => `refs/soleur/worktrees/${H.WT}/heads/${b}`;
+const storeHead = (b: string) => PUSH.heads.slice(PUSH.heads.indexOf(":") + 1).replace("*", b);
+
+/**
+ * One store ref of a session-end push, as production's pre-push check plans it (git-data-replication.ts, review D2):
+ * the local sha, the store ref, and (step 2 only) the sha the check's listing saw ("" = the store had none).
+ */
+type PushRef = { sha: string; storeRef: string; expect?: string };
+/** Production's step 1: the new rescue heads alone, `--atomic`, NON-force, one explicit `<sha>:<store ref>` each. */
+const step1Argv = (target: string, refs: PushRef[]) => [
+  "push",
+  "-q",
+  "--atomic",
+  target,
+  ...refs.map((r) => `${r.sha}:${r.storeRef}`),
+];
+/** Production's step 2: per-ref `--force-with-lease=<store ref>:<listed sha>`, no `--force`, no `+`, no `--atomic`. */
+const step2Argv = (target: string, refs: PushRef[]) => [
+  "push",
+  "-q",
+  ...refs.map((r) => `--force-with-lease=${r.storeRef}:${r.expect ?? ""}`),
+  target,
+  ...refs.map((r) => `${r.sha}:${r.storeRef}`),
+];
 
 /** origin (main: C0 <- C1), an EMPTY shallow-accepting bare store. Returns C1. */
 function buildBase(): string {
@@ -106,22 +130,19 @@ function buildBase(): string {
   origin = join(root, "origin");
   store = join(root, "store.git");
   ws = join(root, "workspaces", WS_ID);
-  mkdirSync(origin);
   mkdirSync(join(root, "workspaces"));
-  git(origin, ["init", "-q", "-b", "main"]);
-  commit(origin, "a.txt", "a0\n");
-  const c1 = commit(origin, "a.txt", "a1\n");
-  git(root, ["init", "-q", "--bare", store]);
-  git(store, ["config", "receive.shallowUpdate", "true"]);
-  return c1;
+  return buildOriginAndStore(fx, { root, origin, store });
 }
 
-/** A user clone (depth 1 at the origin tip) that replicates `main` into the store, like a session end. */
+/**
+ * A user clone (depth 1 at the origin tip) that replicates `main` into the EMPTY store, like a first session end:
+ * production's step 2 with an absent-expected lease (`<store ref>:`), since the store had no such ref.
+ */
 function replicate(extraLocalCommit: boolean): string {
   const user = join(root, "user");
   git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, user]);
   const tip = extraLocalCommit ? commit(user, "b.txt", "user work\n") : git(user, ["rev-parse", "HEAD"]);
-  git(user, ["push", "-q", "--force", `file://${store}`, PUSH.heads]);
+  git(user, step2Argv(`file://${store}`, [{ sha: tip, storeRef: storeHead("main"), expect: "" }]));
   return tip;
 }
 
@@ -157,13 +178,19 @@ async function drive() {
   });
 }
 
+let markerRootDir = "";
 beforeEach(() => {
   vi.clearAllMocks();
   headAfterGraft = "";
+  // (#13891) the overlay writes a host-only marker: a writable marker root keeps marker I/O off the fallback stream
+  markerRootDir = mkdtempSync(join(tmpdir(), "ancestry-markers-"));
+  vi.stubEnv("WORKTREE_ROOT", markerRootDir);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (root) rmSync(root, { recursive: true, force: true });
   root = "";
+  rmSync(markerRootDir, { recursive: true, force: true });
 });
 
 describe("overlay ancestry gate on real shallow repositories", () => {
@@ -240,36 +267,141 @@ describe("overlay ancestry gate on real shallow repositories", () => {
     // before the push the store tip is held by exactly the user's main head
     expect(git(store, ["for-each-ref", "--contains", storeTip, "--format=%(refname)"])).toBe(storeHead("main"));
 
-    // The session-end replication, in production's two steps (git-data-replication.ts, F12/F19/F20):
-    // step 1 pushes the rescue refs alone (`--force --atomic`), step 2 pushes heads and tags per-ref
-    // (`--force`, no --atomic). A multi-ref first push from a shallow clone can hit git's
-    // `remote failure` / `failed to report status` (seen here against a file:// store, cause not
-    // established); production resends each step ONCE on that class and so does this row. The point
-    // of rescue-first is asserted below: once step 1 has landed, the old store tip is already held by
-    // a rescue head BEFORE step 2 forces `main`.
-    const pushStep = (extra: string[], specs: string[]) => {
-      const run = () => git(ws, ["push", "-q", "--force", ...extra, `file://${store}`, ...specs]);
+    // The session-end replication, in production's two steps (git-data-replication.ts, F12/F20, review D2),
+    // each ref an explicit `<sha>:<store ref>` from the pre-push check's listing: step 1 pushes the new
+    // rescue head alone (`--atomic`, non-force), step 2 pushes each differing head and tag per-ref under
+    // `--force-with-lease=<store ref>:<listed sha>` (no --force, no --atomic). A first push from a shallow
+    // clone can hit git's `remote failure` / `failed to report status` (seen here against a file:// store,
+    // cause not established); production lists the store again and resends ONCE only the refs not yet at
+    // their new sha, and so does this row. The point of rescue-first is asserted below: once step 1 has
+    // landed, the old store tip is already held by a rescue head BEFORE step 2 moves `main`.
+    const target = `file://${store}`;
+    const listed = (ref: string) => git(ws, ["ls-remote", target, ref]).split("\t")[0];
+    const pushStep = (refs: PushRef[], build: (t: string, refs: PushRef[]) => string[]) => {
       try {
-        run();
+        git(ws, build(target, refs));
+        return;
       } catch (err) {
         const text = String((err as { stderr?: unknown }).stderr ?? "") +
           String((err as { message?: unknown }).message ?? "");
         if (!/remote failure|failed to report status/.test(text)) throw err;
-        run();
       }
+      const remaining = refs.filter((r) => listed(r.storeRef) !== r.sha);
+      if (remaining.length > 0) git(ws, build(target, remaining));
     };
-    pushStep(["--atomic"], [PUSH.rescue]);
+    // the check's listing, taken before either step: what step 2's lease compares against
+    const listedMain = listed(storeHead("main"));
+    expect(listedMain).toBe(storeTip);
+    pushStep([{ sha: storeTip, storeRef: rescueHead }], step1Argv);
     // after step 1 alone: the old tip is held by main AND the rescue head
     expect(git(store, ["rev-parse", rescueHead])).toBe(storeTip);
     expect(git(store, ["rev-parse", storeHead("main")])).toBe(storeTip);
-    pushStep([], [PUSH.heads, PUSH.tags]);
+    const localMain = git(ws, ["rev-parse", "refs/heads/main"]);
+    pushStep([{ sha: localMain, storeRef: storeHead("main"), expect: listedMain }], step2Argv);
 
-    // main was force-overwritten with the clone line ...
+    // main was compare-and-swapped onto the clone line (the lease held: nothing moved it since the listing) ...
+    expect(git(store, ["rev-parse", storeHead("main")])).toBe(localMain);
     expect(git(store, ["rev-parse", storeHead("main")])).not.toBe(storeTip);
+    // ... the local rescue branch is kept after the push (review D3: the next session's agent still sees it) ...
+    expect(git(ws, ["rev-parse", `refs/heads/soleur-store-tip-${storeTip.slice(0, 12)}`])).toBe(storeTip);
     // ... and the old store tip is still reachable, as a head, so gc cannot reap it
     expect(git(store, ["rev-parse", rescueHead])).toBe(storeTip);
     expect(git(store, ["for-each-ref", "--contains", storeTip, "--format=%(refname)"])).toBe(rescueHead);
     expect(git(store, ["cat-file", "-t", storeTip])).toBe("commit");
+  });
+});
+
+describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kept only when the overlay failed", () => {
+  const overlayMarker = () => hasGitDataMarker("overlay-pending", WS_ID, H.WT);
+  let seenBeforeFetch: boolean | null = null;
+  /** (#13891, V4) The availability pages sent: [op, reason, phase]. */
+  const pages = () =>
+    H.reportSilentFallback.mock.calls
+      .map((c) => c[1] as { feature?: string; op?: string; tags?: Record<string, string> })
+      .filter((o) => o.feature === "git-data-availability")
+      .map((o) => [o.op, o.tags?.reason, o.tags?.phase]);
+  async function driveWith(
+    fetchBehaviour: "store" | "throw-offline" | "throw-first-miss" | "throw-authz" | "throw-pin-fault",
+  ) {
+    seenBeforeFetch = null;
+    __setGraftForTests(async (workspacePath) => {
+      git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, workspacePath]);
+    });
+    H.fetchImpl = async ({ workspacePath }) => {
+      seenBeforeFetch = overlayMarker();
+      if (fetchBehaviour === "throw-offline") {
+        throw Object.assign(new Error("Command failed: git fetch"), {
+          code: 128,
+          stderr:
+            "remote: git-data transport: git-data store is not mounted at /mnt/git-data — refusing transport on an " +
+            "unmounted store (fail-closed)\nfatal: Could not read from remote repository.\n",
+        });
+      }
+      if (fetchBehaviour === "throw-first-miss") {
+        throw Object.assign(new Error("Command failed: git fetch"), {
+          code: 128,
+          stderr: "remote: git-data transport: repo does not exist (provision it first): '/mnt/git-data/repositories/x.git'\n",
+        });
+      }
+      if (fetchBehaviour === "throw-authz") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      if (fetchBehaviour === "throw-pin-fault") throw new GitDataHostKeyPinError("pin_absent", { storeEnabled: true });
+      const fetch = gitDataFetchRefspecs(H.WT);
+      git(workspacePath, ["fetch", "-q", "--update-shallow", `file://${store}`, fetch.heads, fetch.negativeRescue, fetch.tags]);
+    };
+    return ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO });
+  }
+  it("M1 a clean overlay (store tip adopted) clears the marker it wrote before the fetch", async () => {
+    buildBase();
+    replicate(true);
+    await expect(driveWith("store")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(false);
+    expect(pages()).toEqual([]);
+  });
+
+  it("M2 a clean overlay that RESCUED a non-descendant store tip also clears it", async () => {
+    buildBase();
+    replicate(true);
+    advanceOrigin();
+    await expect(driveWith("store")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
+  });
+
+  it("M3 an empty store (ref absent) and the first-session miss clear it", async () => {
+    buildBase();
+    await expect(driveWith("store")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
+    rmSync(ws, { recursive: true, force: true });
+    await expect(driveWith("throw-first-miss")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
+    expect(pages()).toEqual([]);
+  });
+
+  it("M4 a store that cannot be reached KEEPS the marker; the GitHub clone still stands (fail-soft)", async () => {
+    buildBase();
+    await expect(driveWith("throw-offline")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(true);
+    expect(existsSync(join(ws, ".git"))).toBe(true);
+    // (V4) the retained marker paged once, reason from the wrapper's own refusal line
+    expect(pages()).toEqual([["git-data-unavailable", "store_offline", "session_start"]]);
+  });
+
+  it("M6 a pin fault KEEPS the marker but sends no availability page (git_data_host_key_pin_fault already pages)", async () => {
+    buildBase();
+    await expect(driveWith("throw-pin-fault")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([]);
+  });
+
+  // Review D4: authorizeGitDataAccess refuses on an INDETERMINATE membership check too, so a refusal cannot prove
+  // there is no saved history: the tree may be stale and the card must show. Not paged (git-data-authz reports it).
+  it("M5 an authorization refusal (incl. an indeterminate check) KEEPS the marker and sends no availability page", async () => {
+    buildBase();
+    await expect(driveWith("throw-authz")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(true);
+    expect(pages()).toEqual([]);
   });
 });
 

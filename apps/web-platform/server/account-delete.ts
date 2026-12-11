@@ -16,6 +16,7 @@ import {
 } from "@/server/workspace-reap-error";
 import { recordGitDataErasurePendingBestEffort } from "@/server/git-data-erasure-ledger";
 import { DSAR_ACCOUNT_DELETED_FAILURE_REASON } from "@/server/dsar-failure-reason";
+import { removeUserGitDataMarkers } from "@/server/git-data-markers";
 import {
   idHashPrefix,
   recordWorkspaceTreeErasureRequestWithRetry,
@@ -458,6 +459,13 @@ export async function deleteAccount(
       logRetained(userId, "pre-reap");
     }
   }
+
+  // 3.002 #13891 (CLO L1): the user's host-only git-data markers (`<WORKTREE_ROOT>/.soleur-markers/<ws>/<kind>-<hash>`)
+  //     carry a keyed hash of the user id, pseudonymous personal data. Removed in EVERY workspace on this host, the
+  //     retained (members remain) workspace included: the co-members keep their own markers, never this user's. A
+  //     failure never stops the erasure (the markers only drive an in-chat card; the pre-push check does not read
+  //     them): removeUserGitDataMarkers never throws and reports it with the 8-hex prefix only, never the path.
+  removeUserGitDataMarkers(userId);
 
   // Members remain -> the git-data store is the co-members' too: kept, so nothing is pending for this user.
   let gitDataErasurePending = false;

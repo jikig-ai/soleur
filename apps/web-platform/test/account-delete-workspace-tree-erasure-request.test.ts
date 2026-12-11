@@ -52,6 +52,11 @@ vi.mock("@/server/git-data-replication", () => ({
   removeGitDataRepo: (...a: unknown[]) => mockRemoveGit(...a),
 }));
 vi.mock("@/server/host-roster", () => ({ loadHostRoster: () => mockRoster() }));
+// (#13891, CLO L1) the user's host-only git-data markers, in every workspace on this host
+const mockRemoveMarkers = vi.fn((..._a: unknown[]) => ({ failed: 0 }));
+vi.mock("@/server/git-data-markers", () => ({
+  removeUserGitDataMarkers: (...a: unknown[]) => mockRemoveMarkers(...a),
+}));
 const mockReport = vi.fn();
 const mockWarn = vi.fn();
 vi.mock("@/server/observability", async (importOriginal) => ({
@@ -654,4 +659,43 @@ describe("erasure-path warn lines carry the 8-hex workspace hash prefix, never t
       expectPrefixOnly(mode === "error" ? /Failed to abort in-flight DSAR jobs/ : /abort-dsar-jobs threw/);
     });
   }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// #13891 (CLO L1): the per-user git-data marker file names are pseudonymous personal data. Erasure removes the
+// user's markers in EVERY workspace on this host, the retained (members remain) branch included; a failed removal
+// never stops the erasure (removeUserGitDataMarkers never throws and reports it itself, with the 8-hex prefix only).
+// ---------------------------------------------------------------------------------------------------
+describe("deleteAccount -> the user's git-data markers are erased (CLO L1)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockReport.mockReset();
+    mockReap.mockReset().mockResolvedValue(undefined);
+    mockRemoveGit.mockReset().mockResolvedValue({ status: "skipped" });
+    mockRemoveMarkers.mockReset().mockReturnValue({ failed: 0 });
+    setupAccountDeleteFakes({ mockFrom, mockRpc, mockAuth, mockStorageFrom });
+  });
+
+  test("solo: every workspace on this host (no workspace argument)", async () => {
+    const result = await deleteAccount(UID, "t@example.test");
+    expect(result.success).toBe(true);
+    expect(mockRemoveMarkers.mock.calls).toEqual([[UID]]);
+  });
+
+  test("members remain (RETAINED): the user's markers are still removed", async () => {
+    withMembers([{ user_id: UID }, { user_id: OTHER }]);
+    const result = await deleteAccount(UID, "t@example.test");
+    expect(result.success).toBe(true);
+    expect(mockReap).not.toHaveBeenCalled();
+    expect(mockRemoveMarkers.mock.calls).toEqual([[UID]]);
+  });
+
+  // The report itself (message path, 8-hex prefix, count, no id or path) is made ONCE inside removeUserGitDataMarkers
+  // for both erasure callers: test/git-data-markers.test.ts pins it. Here: a failed removal never stops the erasure.
+  test("a failed removal does not stop the erasure", async () => {
+    mockRemoveMarkers.mockReturnValue({ failed: 2 });
+    const result = await deleteAccount(UID, "t@example.test");
+    expect(result.success).toBe(true);
+    expect(mockAuth.admin.deleteUser).toHaveBeenCalled();
+  });
 });

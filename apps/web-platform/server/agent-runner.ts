@@ -88,6 +88,11 @@ import {
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
 import { replicateToGitData } from "./git-data-replication";
+import {
+  replicateWithWorkspaceStorageNotice,
+  sendWorkspaceStorageNotice,
+  workspaceStoragePromptDirective,
+} from "./workspace-storage-notice";
 import { resolveHostId } from "./host-identity";
 import {
   acquireAndHoldWorktreeLease,
@@ -1318,6 +1323,9 @@ async function startAgentSessionInner(
         repoUrl: reprovRepoUrl,
       });
     }
+    // #13891 (CTO V7) — the workspace storage state after the clone/overlay above (a fresh graft may have just written
+    // the overlay marker). A chat turn only dispatches after `session_started`, so the client keeps the frame.
+    sendWorkspaceStorageNotice(sendToClient, { userId, conversationId, workspaceId: activeWorkspaceId });
 
     // Migrate existing workspaces: remove pre-approved permissions that
     // bypass canUseTool (see #725). Safe to run on every session start —
@@ -1814,6 +1822,10 @@ are the requirements to implement.`;
           defaultBranch: knownDefaultBranch,
         });
     if (heldLine) systemPrompt += `\n\n${heldLine}`;
+    // #13891 (U4, V5) — while a git-data marker holds for this user's worktree, tell the agent not to claim the work
+    // is saved (and, for a stale workspace, not to recreate missing files). Fixed text, same as the cc runner.
+    const storageDirective = workspaceStoragePromptDirective(userId, activeWorkspaceId, workspacePath);
+    if (storageDirective) systemPrompt += `\n\n${storageDirective}`;
     const mergeBlockedLine = buildKbSyncMergeBlockedAgentLine(pull.pullReason, knownDefaultBranch);
     if (mergeBlockedLine) systemPrompt += `\n\n${mergeBlockedLine}`;
     if (heldLine || mergeBlockedLine) {
@@ -2616,13 +2628,21 @@ are the requirements to implement.`;
           // inside replicateToGitData and MUST NOT break the turn.
           if (isGitDataStoreEnabled() && worktreeLeaseHandle) {
             try {
-              const gitDataOutcome = await replicateToGitData({
-                workspacePath,
-                workspaceId: activeWorkspaceId,
-                worktreeId: resolveWorktreeId(userId),
-                leaseGeneration: worktreeLeaseHandle.leaseGeneration,
-                userId,
-              });
+              // #13891 (CTO V7) — a failed save sends `backup_failed` live; a save that cleared the last marker
+              // sends `null`. Unchanged state sends nothing.
+              const leaseGeneration = worktreeLeaseHandle.leaseGeneration;
+              const gitDataOutcome = await replicateWithWorkspaceStorageNotice(
+                sendToClient,
+                { userId, conversationId, workspaceId: activeWorkspaceId },
+                () =>
+                  replicateToGitData({
+                    workspacePath,
+                    workspaceId: activeWorkspaceId,
+                    worktreeId: resolveWorktreeId(userId),
+                    leaseGeneration,
+                    userId,
+                  }),
+              );
               // B13 (#6982 review): a SHED is not a completed push. Replication is
               // session-end-coupled, so a shed delta is never replicated later — "later"
               // does not exist on this path. `replicateToGitData` reports the shed itself;

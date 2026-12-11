@@ -73,6 +73,15 @@ export const CONTEXT_RESET_REASONS = ["prefill-guard", "tool_use_orphan"] as con
 export type ContextResetReason = typeof CONTEXT_RESET_REASONS[number];
 
 /**
+ * `workspace_storage_notice.variant` values (#13891, CTO V7/V8). The frame is a state snapshot of the user's
+ * host-only git-data markers: `stale_workspace` (the session opened without the latest saved project history),
+ * `backup_failed` (the last save to project history did not complete); `null` on the wire removes the card.
+ * Outside the ADR-025 lifecycle-notice family: never buffered, never resets a stream.
+ */
+export const WORKSPACE_STORAGE_NOTICE_VARIANTS = ["stale_workspace", "backup_failed"] as const;
+export type WorkspaceStorageNoticeVariant = (typeof WORKSPACE_STORAGE_NOTICE_VARIANTS)[number];
+
+/**
  * `interactive_prompt.kind` allowed values. Tuple is shared with
  * `server/pending-prompt-registry.ts:InteractivePromptKind` via a compile-
  * time `_AssertKindsMatch` check below.
@@ -595,6 +604,15 @@ export type WSMessage =
   | {
       type: "context_reset";
       reason: ContextResetReason;
+      conversationId: string;
+    }
+  // #13891 (keyward B-3, CTO V7) — workspace storage STATE frame. Sent only after `session_started`/`session_resumed`
+  // for that conversation has gone out, on every session start and reattach (`null` included), and at session end
+  // (`backup_failed` on a failed save, `null` when a marker cleared). Live-only: no `seq`, never buffered, never in the
+  // `stream_event` fall-through, never resets a stream. Outside the ADR-025 family (re-sent, persists, no `reason`).
+  | {
+      type: "workspace_storage_notice";
+      variant: WorkspaceStorageNoticeVariant | null;
       conversationId: string;
     }
   | {

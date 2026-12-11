@@ -25,7 +25,7 @@ Establish a `lifecycle-notice` WS event family with the following invariants:
 3. **Single-turn signal.** The client renders the notice inline in the active conversation thread; no notification persists into the next turn's UI state. Equivalent to a toast in temporal scope.
 4. **`reason` discriminator.** Every lifecycle-notice variant carries a `reason: <string-literal-union>` field that names the specific trigger. The variant `type:` names the **category of effect on the conversation** (e.g., `context_reset`); the `reason:` names the **specific cause** (e.g., `prefill-guard`, `tool_use_orphan`, future `idle_reaper`). Consumers switch on `type:` to decide rendering; switch on `reason:` only if differentiated copy is needed.
 5. **No paired client-state change required.** Unlike `session_resumed` (which re-hydrates UI state) or `usage_update` (which mutates a counter), a lifecycle-notice does not mutate persisted client state. It is informational only.
-6. **Zod-parsed and `_SchemaCovers`-proven.** Like every other `WSMessage` variant, lifecycle-notice variants must pass `apps/web-platform/lib/ws-zod-schemas.ts` and `apps/web-platform/test/ws-known-types-guard.test.ts`.
+6. **Zod-parsed and `_SchemaCovers`-proven.** Like every other `WSMessage` variant, lifecycle-notice variants must pass `apps/web-platform/lib/ws-zod-schemas.ts` (its `_SchemaCovers` assertion) and the coverage tests `apps/web-platform/test/ws-zod-schemas.test.ts` and `apps/web-platform/test/chat-message-exhaustiveness.test-d.ts`. (`test/ws-known-types-guard.test.ts`, named here originally, was deleted in `59f826c577`; corrected 2026-12-11.)
 
 The first variant in this family is `context_reset` (#3269), with `reason: "prefill-guard" | "tool_use_orphan"`.
 
@@ -43,3 +43,7 @@ The first variant in this family is `context_reset` (#3269), with `reason: "pref
 - Adds a fourth implicit category to `WSMessage` documentation. Future contributors must understand all four (stream, lifecycle-notice, state-mutation, error/interactive) before adding variants.
 - The `reason:` discriminator pattern is one more thing to remember; bare `type:`-only variants in other categories may feel inconsistent. We accept this — `reason:` is load-bearing only inside the lifecycle-notice family.
 - The "single-turn signal" invariant is enforced by convention, not by type-system. A lazy contributor could emit a lifecycle-notice and also mutate persisted state in the same handler. The `_SchemaCovers` gate cannot detect this; only code review and the family doc will. Acceptable risk given the small surface.
+
+## Related
+
+- ADR-344: `workspace_storage_notice` (#13891) is outside this family. It is a server-state frame re-sent on every session start and reattach, persists across turns and has no `reason`, so it breaks rules 2 to 4.

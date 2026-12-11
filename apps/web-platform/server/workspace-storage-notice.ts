@@ -1,0 +1,183 @@
+// #13891 (keyward B-3, CTO V7/V8/U4; ADR-344) — delivery of the in-chat workspace storage card and the agent directive.
+//
+// The `workspace_storage_notice` frame is a STATE SNAPSHOT of this user's host-only git-data markers
+// (server/git-data-markers.ts), resolved by `resolveWorkspaceStorageNoticeVariant` below: `stale_workspace` over
+// `backup_failed`, else `null`. It is sent:
+//   - on every session start and reattach (ws-handler.ts, right after `session_started` / `session_resumed` and on the
+//     `resume_stream` reattach), `null` included, so a stale card clears and a fresh tab learns the state;
+//   - by the two dispatch runners right after `ensureWorkspaceRepoCloned` (a fresh graft may have just written the
+//     overlay marker; `session_started` has necessarily gone out before a turn dispatches);
+//   - at session end, only when the save changed the state (`backup_failed` on a failed save, `null` when it cleared
+//     the last marker).
+// It is live-only: never buffered, no `seq`, no dedupe map (the client slot is idempotent). Nothing runs unless
+// `GIT_DATA_STORE_ENABLED=true` (no markers are written otherwise, and a leftover marker shows nothing).
+//
+// Data safety does NOT rest on any of this: the pre-push check inside `replicateToGitData` runs on every push (V2).
+
+import type { WSMessage, WorkspaceStorageNoticeVariant } from "@/lib/types";
+import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
+import { hasGitDataMarker } from "./git-data-markers";
+import { reportSilentFallback } from "./observability";
+import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
+import { hasLocalStoreTipBranch } from "./kb-sync-held";
+import { isGitDataStoreEnabled } from "./workspace-resolver";
+import { resolveWorktreeId } from "./worktree-write-lease";
+
+/** The card for this user's worktree: the strongest marker present (V7), else null. Never throws. */
+export function resolveWorkspaceStorageNoticeVariant(
+  workspaceId: string,
+  worktreeId: string,
+): WorkspaceStorageNoticeVariant | null {
+  try {
+    if (hasGitDataMarker("overlay-pending", workspaceId, worktreeId)) return "stale_workspace";
+    if (hasGitDataMarker("backup-pending", workspaceId, worktreeId)) return "backup_failed";
+    return null;
+  } catch {
+    // review: swallowed — an unreadable marker root shows no card; data safety rests on the pre-push check (V2).
+    return null;
+  }
+}
+
+const DIRECTIVE_HEADING = "## Project history notice\n";
+
+/** The card the user sees, quoted verbatim from chat-copy.ts, so the agent never contradicts it (B2). */
+function cardQuote(variant: WorkspaceStorageNoticeVariant): string {
+  const { title, body } = WORKSPACE_STORAGE_NOTICE_COPY[variant];
+  return `The user sees this notice in this chat: "${title}. ${body}" `;
+}
+
+// Never a reassurance about where the changes are or a promise of a retry (approved-copy note 3 and its never-say list):
+// the changes sit on one machine and can be discarded.
+const DIRECTIVE_COMMON =
+  "Do not tell the user that their work is saved or backed up, and do not say where their changes are kept. " +
+  "Do not speculate about the cause or suggest fixes.";
+
+/**
+ * Appended to the system prompt on every prompt built while the variant's marker holds, in both runners (U4, V5, V8).
+ * Fixed text, built once at module load: no reason code, id or dynamic value.
+ */
+export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStorageNoticeVariant, string>> = {
+  stale_workspace:
+    DIRECTIVE_HEADING +
+    "This session started without the user's latest saved project history. " +
+    cardQuote("stale_workspace") +
+    "If you mention it, say only what the notice says. Files the user saved recently may be missing from the " +
+    "workspace; do not recreate or restore them without asking the user first. " +
+    DIRECTIVE_COMMON,
+  backup_failed:
+    DIRECTIVE_HEADING +
+    "The last save of this workspace to the user's project history did not complete. " +
+    cardQuote("backup_failed") +
+    "If you mention it, describe the user's recent changes only as not saved on our side yet. " +
+    DIRECTIVE_COMMON,
+};
+
+/**
+ * (#13891 review, CTO D3) Appended while this workspace holds at least one local `soleur-store-tip-*` branch, with or
+ * without a marker: the overlay at a fresh clone and the pre-push check both keep newer store history there. Keyed on
+ * the branch, not the marker, so the agent can still point at it after the marker clears. Fixed text.
+ */
+export const WORKSPACE_RESCUE_BRANCH_DIRECTIVE =
+  `Branches named \`${RESCUE_BRANCH_PREFIX}*\` hold work saved earlier that is not on the current branch. If the user ` +
+  "asks about missing work, show the difference between that branch and the current one, merge only after the user " +
+  "agrees, and then delete that local branch.";
+
+/** True when the workspace has at least one local rescue branch. Spawns nothing; unreadable refs count as none. */
+function hasLocalRescueBranch(workspacePath: string): boolean {
+  try {
+    return hasLocalStoreTipBranch(workspacePath);
+  } catch {
+    // review: swallowed — the rescue sentence is guidance only; the branches stay in the workspace and the store.
+    return false;
+  }
+}
+
+/** The socket send the caller already uses (`sendToClient` from ws-handler.ts). Its boolean is ignored: live-only. */
+export type WorkspaceStorageNoticeSend = (userId: string, message: WSMessage) => boolean | void;
+
+export interface WorkspaceStorageNoticeIds {
+  userId: string;
+  conversationId: string;
+  /** The workspace whose markers apply: the one the session replicates (its active workspace). */
+  workspaceId: string;
+}
+
+/** `undefined` = the store is disabled (send nothing); otherwise the current state, `null` = no card. Never throws. */
+function currentVariant(userId: string, workspaceId: string): WorkspaceStorageNoticeVariant | null | undefined {
+  if (!isGitDataStoreEnabled()) return undefined;
+  try {
+    return resolveWorkspaceStorageNoticeVariant(workspaceId, resolveWorktreeId(userId));
+  } catch {
+    // review: swallowed — a non-UUID user id builds no marker path; the card is advisory, so show none.
+    return null;
+  }
+}
+
+/**
+ * Sends one state frame. Never throws: a throwing socket send is reported and dropped (the frame is live-only), so it
+ * can never replace a save's result or error in the `finally` below, nor fail an attach.
+ */
+function sendFrame(
+  send: WorkspaceStorageNoticeSend,
+  ids: WorkspaceStorageNoticeIds,
+  variant: WorkspaceStorageNoticeVariant | null,
+): void {
+  try {
+    send(ids.userId, { type: "workspace_storage_notice", variant, conversationId: ids.conversationId });
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "git-data-availability",
+      op: "storage-notice-send-failed",
+      extra: { conversationId: ids.conversationId },
+    });
+  }
+}
+
+/**
+ * Sends the current state for this user's worktree. Call only after `session_started` / `session_resumed` for
+ * `conversationId` has gone out on the socket (the client drops an earlier frame). No-op when the store is disabled.
+ */
+export function sendWorkspaceStorageNotice(send: WorkspaceStorageNoticeSend, ids: WorkspaceStorageNoticeIds): void {
+  const variant = currentVariant(ids.userId, ids.workspaceId);
+  if (variant === undefined) return;
+  sendFrame(send, ids, variant);
+}
+
+/**
+ * Runs a session-end save (`replicateToGitData`) and, when it changed the card's state, sends the new state live:
+ * `backup_failed` after a failed save wrote the backup-pending marker, `null` after a save cleared the last marker.
+ * An unchanged state sends nothing (the card already says it). Rethrows the save's error unchanged.
+ */
+export async function replicateWithWorkspaceStorageNotice<T>(
+  send: WorkspaceStorageNoticeSend,
+  ids: WorkspaceStorageNoticeIds,
+  replicate: () => Promise<T>,
+): Promise<T> {
+  const before = currentVariant(ids.userId, ids.workspaceId);
+  try {
+    return await replicate();
+  } finally {
+    const after = currentVariant(ids.userId, ids.workspaceId);
+    if (after !== undefined && after !== before) sendFrame(send, ids, after);
+  }
+}
+
+/**
+ * The fixed system-prompt section for the current state, or `null` (no marker and no local rescue branch, or the store
+ * disabled). Appended by both runners on every prompt they build, so the agent never says the work is saved while the
+ * card says otherwise. `workspacePath` enables the rescue-branch sentence (one bounded ref read, no spawn).
+ */
+export function workspaceStoragePromptDirective(
+  userId: string,
+  workspaceId: string,
+  workspacePath?: string,
+): string | null {
+  const variant = currentVariant(userId, workspaceId);
+  if (variant === undefined) return null;
+  const rescue = workspacePath !== undefined && hasLocalRescueBranch(workspacePath);
+  if (variant) {
+    const base = WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
+    return rescue ? `${base} ${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : base;
+  }
+  return rescue ? `${DIRECTIVE_HEADING}${WORKSPACE_RESCUE_BRANCH_DIRECTIVE}` : null;
+}

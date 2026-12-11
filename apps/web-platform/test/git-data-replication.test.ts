@@ -30,8 +30,13 @@ const execFileSyncMock = vi.fn((..._args: unknown[]) => Buffer.from("")); // loc
 // DENY path is covered in git-data-client.test.ts.
 const rpcMock = vi.fn(async () => ({ data: true, error: null }));
 
+// The pre-push store check (#13891, CTO V2) lists the store with `ls-remote` through the same
+// transport. Its own mock (an empty store by default) keeps `gitPush` counting pushes only; the check
+// itself is covered against real git in git-data-replication-prepush-check.test.ts.
+const lsRemote = vi.fn().mockResolvedValue(Buffer.from(""));
 vi.mock("../server/git-auth", () => ({
-  gitWithPrivateKeyAuth: (...args: unknown[]) => gitPush(...args),
+  gitWithPrivateKeyAuth: (...args: unknown[]) =>
+    ((args[0] as string[])[0] === "ls-remote" ? lsRemote(...args) : gitPush(...args)),
   sshWithPrivateKeyAuth: (...args: unknown[]) => sshProvision(...args),
 }));
 // Partial mock: keep warnSilentFallback + hashUserId REAL — git-data-replication
@@ -41,6 +46,24 @@ vi.mock("../server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server/observability")>()),
   reportSilentFallback: (...args: unknown[]) => reportSilentFallback(...args),
 }));
+// Host-only markers (#13891, CTO V1): their I/O is covered in git-data-markers.test.ts and the real-git
+// pre-push suite; here they are spies so `reportSilentFallback` keeps counting replication reports only.
+const markerWrite = vi.fn(() => true);
+const markerClear = vi.fn(() => false);
+vi.mock("../server/git-data-markers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-data-markers")>()),
+  writeGitDataMarker: (...a: unknown[]) => markerWrite(...(a as [])),
+  clearGitDataMarker: (...a: unknown[]) => markerClear(...(a as [])),
+}));
+// Availability pages (#13891, CTO V4/U6): the emit is covered in git-data-availability.test.ts and the
+// real-git pre-push suite; here they are spies, so `reportSilentFallback` keeps counting replication reports only.
+const pageUnavailable = vi.fn();
+const pageRescued = vi.fn();
+vi.mock("../server/git-data-availability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-data-availability")>()),
+  reportGitDataUnavailable: (...a: unknown[]) => pageUnavailable(...a),
+  reportGitDataStoreTipRescued: (...a: unknown[]) => pageRescued(...a),
+}));
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: vi.fn(async () => ({ rpc: rpcMock })),
   RuntimeAuthError: class RuntimeAuthError extends Error {},
@@ -49,6 +72,13 @@ vi.mock("child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("child_process")>()),
   execFileSync: (...args: unknown[]) => execFileSyncMock(...args),
 }));
+// The pre-push check's local git (review D6: async, one listing) runs through the shared token-free runner. Here it is
+// a fake (see fakeLocalRefs below); the real-git rows at the bottom route it to the production runner.
+type LocalGitOpts = { cwd: string; timeout: number };
+const localGit = vi.fn(async (_args: string[], _opts: LocalGitOpts): Promise<Buffer> => Buffer.from(""));
+vi.mock("../server/workspace-local-git", () => ({
+  runWorkspaceLocalGit: (args: string[], opts: LocalGitOpts) => localGit(args, opts),
+}));
 
 import {
   replicateToGitData,
@@ -56,6 +86,7 @@ import {
   assertSafeWorkspaceId,
   gitDataRemoteUrl,
   gitDataPushRefspecs,
+  GitDataPrePushCheckError,
 } from "../server/git-data-replication";
 
 const WS = "ws-uuid-123";
@@ -67,7 +98,14 @@ beforeEach(() => {
   gitPush.mockClear().mockResolvedValue(Buffer.from(""));
   sshProvision.mockClear().mockResolvedValue(Buffer.from(""));
   reportSilentFallback.mockClear();
+  pageUnavailable.mockClear();
+  pageRescued.mockClear();
   execFileSyncMock.mockClear().mockReturnValue(Buffer.from(""));
+  lsRemote.mockClear().mockResolvedValue(Buffer.from(""));
+  markerWrite.mockClear();
+  markerClear.mockClear();
+  localGit.mockClear();
+  fakeLocalRefs({ refs: [[SHA_B, "refs/heads/main"]] }); // one local branch, so a save has something to push
   rpcMock.mockClear().mockResolvedValue({ data: true, error: null });
   vi.stubEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY", "transport-key");
   vi.stubEnv("GIT_PROVISION_SSH_PRIVATE_KEY", "provision-key");
@@ -79,30 +117,26 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// A fake local git for the rescue listing / delete, backed by the execFileSync mock. It honours what a
-// real `git -C <cwd> for-each-ref <pattern>` would: a listing that does not carry `-C /tmp/ws` AND the
-// rescue pattern returns nothing, so dropping either from production makes the rows go red.
+// A fake local git for the pre-push check's ONE local listing (review D6), backed by the `localGit` mock. It honours
+// what a real `git -C <cwd> for-each-ref --format=<D6 format> refs/heads refs/tags` would: a listing that does not
+// carry `-C <its own cwd>`, the format, or both patterns returns nothing, so dropping any of them from production makes
+// the rows go red. The store is empty by default (`lsRemote`), so the check itself issues no other local git.
 const SHA_A = "0123456789abcdef0123456789abcdef01234567";
 const SHA_B = "fedcba9876543210fedcba9876543210fedcba98";
-const RESCUE_PATTERN = "refs/heads/soleur-store-tip-*";
-function fakeLocalGit(opts: {
-  refs?: Array<[sha: string, ref: string]>;
-  listingThrows?: Error;
-  failDelete?: boolean;
-}) {
-  execFileSyncMock.mockImplementation((...a: unknown[]) => {
-    const args = stripBlock(a[1] as string[]);
-    if (args[2] === "for-each-ref") {
+const LISTING_FORMAT = "--format=%(objectname) %(*objectname) %(refname)";
+function fakeLocalRefs(opts: { refs?: Array<[sha: string, ref: string]>; listingThrows?: Error }) {
+  localGit.mockImplementation(async (args: string[], o: LocalGitOpts) => {
+    if (args[2] === "for-each-ref" && args.includes("refs/heads") && args.includes("refs/tags")) {
       if (opts.listingThrows) throw opts.listingThrows;
-      const honoured = args[0] === "-C" && args[1] === "/tmp/ws" && args.includes(RESCUE_PATTERN);
-      return Buffer.from(honoured ? (opts.refs ?? []).map(([sha, ref]) => `${sha} ${ref}\n`).join("") : "");
+      const honoured = args[0] === "-C" && args[1] === o.cwd && args.includes(LISTING_FORMAT);
+      return Buffer.from(honoured ? (opts.refs ?? []).map(([sha, ref]) => `${sha}  ${ref}\n`).join("") : "");
     }
-    if (args[2] === "update-ref" && opts.failDelete) throw new Error("fatal: cannot lock ref");
     return Buffer.from("");
   });
 }
-const listingCalls = () => execFileSyncMock.mock.calls.filter((c) => stripBlock(c[1] as string[])[2] === "for-each-ref");
-const deleteCalls = () => execFileSyncMock.mock.calls.filter((c) => stripBlock(c[1] as string[])[2] === "update-ref");
+const listingCalls = () => localGit.mock.calls.filter((c) => c[0][2] === "for-each-ref");
+const deleteCalls = () => localGit.mock.calls.filter((c) => c[0][2] === "update-ref");
+const storeRefOf = (kind: "heads" | "tags", name: string) => `refs/soleur/worktrees/${WT}/${kind}/${name}`;
 
 describe("gitDataRemoteUrl / assertSafeWorkspaceId", () => {
   it("composes an absolute ssh:// URL under the git-data store bare-repo root", () => {
@@ -196,15 +230,19 @@ describe("replicateToGitData — gated on", () => {
     // every later push forever; rescue-first already protects the old tip, so atomicity here is
     // redundant. (--atomic lives on the rescue step only: see the two-step rows below.)
     expect(pushArgs).not.toContain("--atomic");
-    expect(pushArgs.indexOf("--force")).toBeLessThan(pushArgs.indexOf(gitDataRemoteUrl(WS)));
+    // (review D2) compare-and-swap per ref: an explicit `<sha>:<store ref>` under its own lease, the lease before the
+    // URL; never --force and never a '+' refspec (either would disable the lease).
+    expect(pushArgs).toEqual([
+      "push",
+      `--force-with-lease=${storeRefOf("heads", "main")}:`,
+      gitDataRemoteUrl(WS),
+      `${SHA_B}:${storeRefOf("heads", "main")}`,
+      "--push-option=lease-gen=7",
+      `--push-option=worktree-id=${WT}`,
+    ]);
+    expect(pushArgs).not.toContain("--force");
     // Fence push-options ride this push — worktree-id is now PER-USER, not "primary".
-    expect(pushArgs).toContain("--push-option=lease-gen=7");
-    expect(pushArgs).toContain(`--push-option=worktree-id=${WT}`);
     expect(pushArgs).not.toContain("--push-option=worktree-id=primary");
-    // Heads + tags land under refs/soleur/worktrees/<worktreeId>/ — this user is
-    // the SOLE writer of its namespace, so --force stays safe under a 2nd writer.
-    expect(pushArgs).toContain(`refs/heads/*:refs/soleur/worktrees/${WT}/heads/*`);
-    expect(pushArgs).toContain(`refs/tags/*:refs/soleur/worktrees/${WT}/tags/*`);
     // D0-ref NEGATIVE: the clobbering shared-ref refspec MUST be gone — under a
     // 2nd writer `refs/heads/*:refs/heads/*` --force silently overwrites a peer's
     // commits (the whole reason 3.B must land before the flag flip).
@@ -213,23 +251,27 @@ describe("replicateToGitData — gated on", () => {
     expect(gitPush.mock.calls[0][1]).toBe("transport-key");
   });
 
-  // CTO T1b (amends F12), F19, F20, F21: rescue-first two-step push. `--atomic` only protects a ref
+  // CTO T1b (amends F12), F19, F20; review D2/D3. Rescue-first two-step push. `--atomic` only protects a ref
   // REJECTED inside the ref transaction; in the shallow `remote failure` class (measured, file:// store)
-  // `main` was still forced with the rescue ref left out. Pushing the rescue ref ALONE first (atomic),
-  // and throwing if that fails before `main` is touched, is what keeps the old store tip referenced.
-  // The main push is per-ref (F20). After step 1 is confirmed the pushed local rescue branches are
-  // deleted best-effort (F21).
-  describe("rescue-first two-step push (T1b, F20, F21)", () => {
+  // `main` was still forced with the rescue ref left out. Pushing the rescue heads ALONE first (atomic, NON-force),
+  // and throwing if that fails before any head or tag moves, is what keeps the old store tip referenced.
+  // The main push is per-ref (F20) and compare-and-swap (D2). The local rescue branches are KEPT (D3).
+  describe("rescue-first two-step push (T1b, F20, D2, D3)", () => {
     const RESCUE_SPEC = `refs/heads/soleur-store-tip-*:refs/soleur/worktrees/${WT}/heads/soleur-store-tip-*`;
     const MAIN_SPEC = `refs/heads/*:refs/soleur/worktrees/${WT}/heads/*`;
-    const RESCUE_A = "refs/heads/soleur-store-tip-0123456789ab";
-    const RESCUE_B = "refs/heads/soleur-store-tip-fedcba987654";
-    const hasRescueBranch = () => fakeLocalGit({ refs: [[SHA_A, RESCUE_A]] });
+    const RESCUE_A = "soleur-store-tip-0123456789ab"; // its hex is a prefix of SHA_A: the name holds its tip
+    const hasRescueBranch = () =>
+      fakeLocalRefs({ refs: [[SHA_A, `refs/heads/${RESCUE_A}`], [SHA_B, "refs/heads/main"]] });
+    const rescuePushArgv = (lease = 7) => [
+      "push", "--atomic", gitDataRemoteUrl(WS), `${SHA_A}:${storeRefOf("heads", RESCUE_A)}`,
+      `--push-option=lease-gen=${lease}`, `--push-option=worktree-id=${WT}`,
+    ];
+    const isRescuePush = (a: string[]) => a.includes(`${SHA_A}:${storeRefOf("heads", RESCUE_A)}`);
     const argsOf = (i: number) => gitPush.mock.calls[i][0] as string[];
     const go = () =>
       replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 7, userId: USER });
 
-    it("the production refspec builder yields exactly the strings these rows pin (parity)", () => {
+    it("the production refspec builder yields exactly the strings the fixtures use (parity)", () => {
       expect(gitDataPushRefspecs(WT)).toEqual({
         heads: MAIN_SPEC,
         tags: `refs/tags/*:refs/soleur/worktrees/${WT}/tags/*`,
@@ -237,21 +279,19 @@ describe("replicateToGitData — gated on", () => {
       });
     });
 
-    it("with a local rescue branch: the rescue-only push comes FIRST, then the main push; same generation and options", async () => {
+    it("with a local rescue branch: the rescue-only push comes FIRST (atomic, non-force), then the leased main push", async () => {
       hasRescueBranch();
       await go();
 
       expect(gitPush).toHaveBeenCalledTimes(2);
-      // step 1 keeps --atomic (F12/F20)
-      expect(argsOf(0)).toEqual([
-        "push", "--force", "--atomic", gitDataRemoteUrl(WS), RESCUE_SPEC,
-        "--push-option=lease-gen=7", `--push-option=worktree-id=${WT}`,
-      ]);
-      // step 2 is per-ref: NO --atomic (F20)
+      // step 1 keeps --atomic (F12/F20) and carries NO force of any kind (D2)
+      expect(argsOf(0)).toEqual(rescuePushArgv());
+      // step 2 is per-ref: NO --atomic (F20), a lease per ref (D2), and never the rescue head
       expect(argsOf(1)).not.toContain("--atomic");
-      expect(argsOf(1)).toContain(MAIN_SPEC);
+      expect(argsOf(1)).toContain(`--force-with-lease=${storeRefOf("heads", "main")}:`);
+      expect(argsOf(1)).toContain(`${SHA_B}:${storeRefOf("heads", "main")}`);
       expect(argsOf(1)).toContain("--push-option=lease-gen=7");
-      expect(argsOf(1)).not.toContain(RESCUE_SPEC);
+      expect(isRescuePush(argsOf(1))).toBe(false);
       // both steps use the transport key in the workspace
       for (const c of gitPush.mock.calls) {
         expect(c[1]).toBe("transport-key");
@@ -259,40 +299,42 @@ describe("replicateToGitData — gated on", () => {
       }
     });
 
-    it("the rescue listing is `for-each-ref` over the rescue pattern in the workspace: -C <cwd>, full-sha format, no --count, 5 s timeout", async () => {
+    it("(D6) the local listing is ONE for-each-ref of refs/heads + refs/tags in the workspace: -C <cwd>, the D6 format, 15 s bound", async () => {
       hasRescueBranch();
       await go();
-      const [lookup] = listingCalls();
-      expect(stripBlock(lookup[1] as string[])).toEqual(["-C", "/tmp/ws", "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/soleur-store-tip-*"]);
-      expect(lookup[2]).toMatchObject({ cwd: "/tmp/ws", timeout: 5000 });
+      expect(listingCalls()).toHaveLength(1);
+      const [args, opts] = listingCalls()[0];
+      expect(args).toEqual(["-C", "/tmp/ws", "for-each-ref", LISTING_FORMAT, "refs/heads", "refs/tags"]);
+      expect(opts).toMatchObject({ cwd: "/tmp/ws", timeout: 15_000 });
     });
 
     it("with NO local rescue branch: exactly one push (the main push), and the listing was issued before it", async () => {
       await go();
       expect(listingCalls()).toHaveLength(1);
       expect(gitPush).toHaveBeenCalledTimes(1);
-      expect(argsOf(0)).toContain(MAIN_SPEC);
-      expect(argsOf(0)).not.toContain(RESCUE_SPEC);
       expect(argsOf(0)).not.toContain("--atomic");
-      expect(deleteCalls()).toHaveLength(0);
-      expect(execFileSyncMock.mock.invocationCallOrder[execFileSyncMock.mock.calls.indexOf(listingCalls()[0])]).toBeLessThan(
+      expect(argsOf(0).some((a) => a.includes("soleur-store-tip-"))).toBe(false);
+      expect(localGit.mock.invocationCallOrder[localGit.mock.calls.indexOf(listingCalls()[0])]).toBeLessThan(
         gitPush.mock.invocationCallOrder[0],
       );
     });
 
-    it("ordering by invocation: listing, then the rescue push, then the local delete; the main push comes last", async () => {
+    it("a rescue head already equal in the store is not pushed again", async () => {
       hasRescueBranch();
+      lsRemote.mockResolvedValue(Buffer.from(`${SHA_A}\t${storeRefOf("heads", RESCUE_A)}\n`));
       await go();
-      const orderOf = (call: unknown[]) => execFileSyncMock.mock.invocationCallOrder[execFileSyncMock.mock.calls.indexOf(call)];
-      const listing = orderOf(listingCalls()[0]);
-      const del = orderOf(deleteCalls()[0]);
-      const [rescuePush, mainPush] = gitPush.mock.invocationCallOrder;
-      expect(listing).toBeLessThan(rescuePush);
-      expect(rescuePush).toBeLessThan(del); // never deleted before the push is confirmed
-      expect(del).toBeLessThan(mainPush);
+      expect(gitPush).toHaveBeenCalledTimes(1);
+      expect(isRescuePush(argsOf(0))).toBe(false);
     });
 
-    it("rescue push fails (non-transient): rejects, the main push is NEVER attempted, nothing is deleted, reported once", async () => {
+    it("a rescue branch whose name no longer matches its tip (moved) stays local: never pushed, a warn", async () => {
+      fakeLocalRefs({ refs: [[SHA_B, `refs/heads/${RESCUE_A}`], [SHA_B, "refs/heads/main"]] });
+      await go();
+      expect(gitPush).toHaveBeenCalledTimes(1);
+      expect(argsOf(0).some((a) => a.includes(RESCUE_A))).toBe(false);
+    });
+
+    it("rescue push fails (non-transient): rejects, the main push is NEVER attempted, reported once", async () => {
       hasRescueBranch();
       gitPush.mockRejectedValueOnce(
         Object.assign(new Error("Command failed: git push"), { stderr: "remote: git-data fence: stale lease generation 3 < stored max 5" }),
@@ -301,8 +343,7 @@ describe("replicateToGitData — gated on", () => {
         replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 3, userId: USER }),
       ).rejects.toThrow(/Command failed: git push/);
       expect(gitPush).toHaveBeenCalledTimes(1);
-      expect(argsOf(0)).toContain(RESCUE_SPEC);
-      expect(deleteCalls()).toHaveLength(0); // F21: a failed step 1 keeps the local branch
+      expect(argsOf(0)).toEqual(rescuePushArgv(3));
       expect(reportSilentFallback).toHaveBeenCalledTimes(1);
     });
 
@@ -316,75 +357,135 @@ describe("replicateToGitData — gated on", () => {
         .mockResolvedValueOnce(Buffer.from(""));
       await expect(go()).resolves.toEqual({ status: "replicated" });
       expect(gitPush).toHaveBeenCalledTimes(4);
-      expect([0, 1, 2, 3].map((i) => argsOf(i).includes(RESCUE_SPEC))).toEqual([true, true, false, false]);
+      expect([0, 1, 2, 3].map((i) => isRescuePush(argsOf(i)))).toEqual([true, true, false, false]);
       expect([0, 1, 2, 3].map((i) => argsOf(i).includes("--atomic"))).toEqual([true, true, false, false]);
-      expect(deleteCalls()).toHaveLength(1); // deleted once, after the confirmed (retried) step 1
       expect(reportSilentFallback).not.toHaveBeenCalled();
     });
 
-    it("the rescue step retries only ONCE: two transient failures there throw before main is touched, nothing deleted", async () => {
+    it("the rescue step retries only ONCE: two transient failures there throw before main is touched", async () => {
       hasRescueBranch();
       gitPush.mockRejectedValue(Object.assign(new Error("Command failed: git push"), { stderr: "failed to report status" }));
       await expect(go()).rejects.toThrow(/git push/);
       expect(gitPush).toHaveBeenCalledTimes(2);
       for (let i = 0; i < 2; i++) {
-        expect(argsOf(i)).toContain(RESCUE_SPEC);
+        expect(isRescuePush(argsOf(i))).toBe(true);
         expect(argsOf(i)).toContain("--atomic");
       }
-      expect(deleteCalls()).toHaveLength(0);
       expect(reportSilentFallback).toHaveBeenCalledTimes(1);
       gitPush.mockResolvedValue(Buffer.from(""));
     });
 
-    it("a listing that returns nothing printable (whitespace) is treated as no rescue branch", async () => {
-      execFileSyncMock.mockImplementation((...a: unknown[]) =>
-        (a[1] as string[]).includes("for-each-ref") ? Buffer.from("  \n") : Buffer.from(""),
+    it("a transient retry resends ONLY the refs the store does not hold yet (a landed ref would fail its own lease)", async () => {
+      fakeLocalRefs({ refs: [[SHA_B, "refs/heads/main"], [SHA_A, "refs/heads/fix"]] });
+      gitPush.mockRejectedValueOnce(Object.assign(new Error("Command failed: git push"), { stderr: "error: remote failure" }));
+      // the failed attempt did land main: the re-listing shows it at the new sha
+      lsRemote
+        .mockResolvedValueOnce(Buffer.from(""))
+        .mockResolvedValueOnce(Buffer.from(`${SHA_B}\t${storeRefOf("heads", "main")}\n`));
+      await expect(go()).resolves.toEqual({ status: "replicated" });
+      expect(gitPush).toHaveBeenCalledTimes(2);
+      expect(argsOf(0)).toContain(`${SHA_B}:${storeRefOf("heads", "main")}`);
+      expect(argsOf(1)).not.toContain(`${SHA_B}:${storeRefOf("heads", "main")}`);
+      expect(argsOf(1)).not.toContain(`--force-with-lease=${storeRefOf("heads", "main")}:`);
+      expect(argsOf(1)).toContain(`${SHA_A}:${storeRefOf("heads", "fix")}`);
+    });
+
+    it("(D2) a lease rejection ('stale info') is store_moved: not retried, the prepush op on the message path", async () => {
+      gitPush.mockRejectedValueOnce(
+        Object.assign(new Error("Command failed: git push"), {
+          status: 1,
+          stderr: ` ! [rejected]        ${SHA_B} -> ${storeRefOf("heads", "main")} (stale info)\nerror: failed to push some refs`,
+        }),
+      );
+      const err = await go().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+      expect((err as GitDataPrePushCheckError).reason).toBe("store_moved");
+      expect(gitPush).toHaveBeenCalledTimes(1);
+      expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+      const [errArg, opts] = reportSilentFallback.mock.calls[0] as [unknown, { op: string; extra: Record<string, unknown> }];
+      expect(errArg).toBeNull();
+      expect(opts.op).toBe("git_data_prepush_check_failed");
+      expect(opts.extra).toMatchObject({ reason: "store_moved", exitStatus: 1 });
+      expect(JSON.stringify(opts.extra)).not.toContain(WT);
+      expect(markerWrite).toHaveBeenCalledWith("backup-pending", WS, WT);
+    });
+
+    it("a listing with no refs pushes nothing and still replicates", async () => {
+      fakeLocalRefs({ refs: [] });
+      await expect(go()).resolves.toEqual({ status: "replicated" });
+      expect(gitPush).not.toHaveBeenCalled();
+    });
+
+    it("a listing failure is NOT swallowed: local_git_failed, no push is attempted, reported once on the prepush op", async () => {
+      fakeLocalRefs({ listingThrows: Object.assign(new Error("git for-each-ref timed out"), { code: null, signal: "SIGKILL" }) });
+      const err = await go().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+      expect((err as GitDataPrePushCheckError).reason).toBe("local_git_failed");
+      expect(gitPush).not.toHaveBeenCalled();
+      expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+      expect(reportSilentFallback.mock.calls[0][1]).toMatchObject({
+        op: "git_data_prepush_check_failed",
+        extra: { reason: "local_git_failed", signal: "SIGKILL" },
+      });
+    });
+
+    // D3 (replaces F21): the local rescue branch is never deleted after its push, so the next session's agent still
+    // sees it (`git branch --list 'soleur-store-tip-*'`); the store copy keeps it equal, so it is not pushed again.
+    it("(D3) after a confirmed step 1 no local branch is deleted", async () => {
+      hasRescueBranch();
+      await expect(go()).resolves.toEqual({ status: "replicated" });
+      expect(deleteCalls()).toHaveLength(0);
+    });
+
+    it("a listing line that is not `<full sha> [<peeled>] <ref>` is never pushed", async () => {
+      localGit.mockImplementation(async (args: string[]) =>
+        args[2] === "for-each-ref"
+          ? Buffer.from(`${SHA_B}  refs/heads/main\nzzzz  refs/heads/bad\n${SHA_A}  refs/remotes/x\n`)
+          : Buffer.from(""),
       );
       await go();
       expect(gitPush).toHaveBeenCalledTimes(1);
+      expect(argsOf(0).filter((a) => a.includes(":refs/soleur/"))).toEqual([`${SHA_B}:${storeRefOf("heads", "main")}`]);
     });
+  });
 
-    it("a listing failure is NOT swallowed: replicate rejects, no push is attempted, reported once", async () => {
-      fakeLocalGit({ listingThrows: new Error("git for-each-ref timed out") });
-      await expect(go()).rejects.toThrow(/for-each-ref timed out/);
-      expect(gitPush).not.toHaveBeenCalled();
-      expect(deleteCalls()).toHaveLength(0);
-      expect(reportSilentFallback).toHaveBeenCalledTimes(1);
-      expect(reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "git_data_replication_push" });
-    });
+  // (review A7) A transport error embeds its argv and stderr: the namespace (raw user id) and the repository (raw
+  // workspace id). The report carries neither; the thrown error is unchanged.
+  it("a generic push failure is reported WITHOUT the raw workspace / worktree / user ids", async () => {
+    const raw = `Command failed: git push ssh://git@10.0.1.20/mnt/git-data/repositories/${WS}.git refs/soleur/worktrees/${WT}/heads/main ${USER}`;
+    gitPush.mockRejectedValueOnce(Object.assign(new Error(raw), { stderr: `fatal: ${WT} ${WS}` }));
+    const err = await replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 1, userId: USER }).catch(
+      (e: unknown) => e,
+    );
+    expect((err as Error).message).toBe(raw);
+    const [reported, opts] = reportSilentFallback.mock.calls[0] as [Error & { stderr?: string }, { op: string }];
+    expect(opts.op).toBe("git_data_replication_push");
+    for (const id of [WS, WT, USER]) {
+      expect(reported.message).not.toContain(id);
+      expect(reported.stack ?? "").not.toContain(id);
+      expect(reported.stderr ?? "").not.toContain(id);
+    }
+    expect(reported.message).toContain("<redacted-id>");
+  });
 
-    // F21: after step 1 is confirmed, every pushed local rescue branch is deleted with a
-    // compare-and-delete (`update-ref -d <ref> <sha>`), so a branch that moved since the listing survives.
-    it("after a confirmed step 1 each listed rescue branch is deleted with update-ref -d <ref> <sha> (compare-and-delete)", async () => {
-      fakeLocalGit({ refs: [[SHA_A, RESCUE_A], [SHA_B, RESCUE_B]] });
-      await expect(go()).resolves.toEqual({ status: "replicated" });
-      const dels = deleteCalls();
-      expect(dels.map((c) => stripBlock(c[1] as string[]))).toEqual([
-        ["-C", "/tmp/ws", "update-ref", "-d", RESCUE_A, SHA_A],
-        ["-C", "/tmp/ws", "update-ref", "-d", RESCUE_B, SHA_B],
-      ]);
-      for (const c of dels) expect(c[2]).toMatchObject({ cwd: "/tmp/ws", timeout: 5000 });
-    });
+  // (review A8) A membership removal or account erasure that ran while this call was in flight removed the markers: a
+  // failure afterwards must not write one back.
+  it("a failure after the user LOST membership writes no backup-pending marker (marker resurrection)", async () => {
+    rpcMock.mockResolvedValueOnce({ data: true, error: null }).mockResolvedValueOnce({ data: false, error: null });
+    gitPush.mockRejectedValueOnce(new Error("remote: git-data fence: stale lease generation 3 < stored max 5"));
+    await expect(
+      replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 3, userId: USER }),
+    ).rejects.toThrow(/stale lease generation/);
+    expect(rpcMock).toHaveBeenCalledTimes(2);
+    expect(markerWrite).not.toHaveBeenCalled();
+  });
 
-    it("a listing line that is not `<full sha> <rescue ref>` is never passed to update-ref", async () => {
-      execFileSyncMock.mockImplementation((...a: unknown[]) => {
-        const args = stripBlock(a[1] as string[]);
-        if (args[2] === "for-each-ref") {
-          return Buffer.from(`${SHA_A} ${RESCUE_A}\nzzzz ${RESCUE_B}\n${SHA_B} refs/heads/main\n`);
-        }
-        return Buffer.from("");
-      });
-      await go();
-      expect(deleteCalls().map((c) => stripBlock(c[1] as string[])[4])).toEqual([RESCUE_A]);
-    });
-
-    it("a failing local delete is best-effort: both refs are still attempted, main is pushed, replication succeeds", async () => {
-      fakeLocalGit({ refs: [[SHA_A, RESCUE_A], [SHA_B, RESCUE_B]], failDelete: true });
-      await expect(go()).resolves.toEqual({ status: "replicated" });
-      expect(deleteCalls()).toHaveLength(2);
-      expect(gitPush).toHaveBeenCalledTimes(2);
-      expect(reportSilentFallback).not.toHaveBeenCalled();
-    });
+  it("a failure while the user is still a member writes backup-pending (control for the row above)", async () => {
+    gitPush.mockRejectedValueOnce(new Error("remote: git-data fence: stale lease generation 3 < stored max 5"));
+    await expect(
+      replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 3, userId: USER }),
+    ).rejects.toThrow(/stale lease generation/);
+    expect(markerWrite).toHaveBeenCalledWith("backup-pending", WS, WT);
   });
 
   it("rejects an unsafe worktree_id BEFORE any provision/push (CWE-22)", async () => {
@@ -408,6 +509,8 @@ describe("replicateToGitData — gated on", () => {
     const opts = reportSilentFallback.mock.calls[0][1] as { feature: string; op: string };
     expect(opts.feature).toBe("worktree_lease");
     expect(opts.op).toBe("git_data_replication_push");
+    // (#13891, CTO V4) the backup-pending write paged exactly once: not a store outage, so reason other
+    expect(pageUnavailable.mock.calls).toEqual([[{ reason: "other", phase: "session_end", userId: USER }]]);
   });
 
   // (#8211 fix-forward 2) ONE retry, on a POSITIVE-MATCH transient class only. The
@@ -748,6 +851,7 @@ describe("replicateToGitData — concurrency limiter (#6982 W6)", () => {
 
     const held = call(mod, "ws-held");
     await vi.waitFor(() => expect(mod.__gitDataInFlightForTest()).toBe(1));
+    markerWrite.mockClear();
 
     // The shed caller must RESOLVE (not hang, not throw): git-data is an overlay and
     // session end must never block on it. And it must SAY it shed — B13 (#6982 review):
@@ -759,6 +863,9 @@ describe("replicateToGitData — concurrency limiter (#6982 W6)", () => {
       queueTimeoutMs: expect.any(Number),
     });
 
+    // (#13891, CTO V1/V4) ...and the user's card must be able to say so: a shed writes backup-pending.
+    expect(markerWrite).toHaveBeenCalledWith("backup-pending", "ws-shed", "wt-1");
+    expect(pageUnavailable).toHaveBeenCalledWith(expect.objectContaining({ reason: "other", phase: "session_end" }));
     // ...and the shed must be OBSERVABLE. A silent shed is indistinguishable from a bug.
     expect(reportSilentFallback).toHaveBeenCalled();
     const opts = reportSilentFallback.mock.calls.at(-1)?.[1] as {
@@ -770,6 +877,31 @@ describe("replicateToGitData — concurrency limiter (#6982 W6)", () => {
 
     // The shed must NOT have consumed a slot.
     expect(mod.__gitDataInFlightForTest()).toBe(1);
+
+    releasePush();
+    await held;
+    gitPush.mockResolvedValue(Buffer.from(""));
+  });
+
+  // (review A5) The per-worktree chain is entered BEFORE the slot, so the slot's queue window alone no longer bounded
+  // the wait: K session ends of one user queued behind each other, each holding its lease. The chain wait is bounded too.
+  it("(A5) the wait behind an earlier call on the SAME worktree is bounded: past the window it sheds (backup-pending, queue=worktree)", async () => {
+    const mod = await loadWithLimits("2", "30");
+    let releasePush: () => void = () => {};
+    const pushGate = new Promise<Buffer>((res) => {
+      releasePush = () => res(Buffer.from(""));
+    });
+    gitPush.mockImplementation(() => pushGate);
+
+    const held = call(mod, "ws-same");
+    await vi.waitFor(() => expect(gitPush).toHaveBeenCalledTimes(1)); // the first call holds the worktree
+    markerWrite.mockClear();
+    reportSilentFallback.mockClear();
+
+    await expect(call(mod, "ws-same")).resolves.toEqual({ status: "shed", slotsBusy: 2, queueTimeoutMs: 30 });
+    expect(markerWrite).toHaveBeenCalledWith("backup-pending", "ws-same", "wt-1");
+    expect(reportSilentFallback.mock.calls.at(-1)?.[1]).toMatchObject({ op: "queue_shed", tags: { queue: "worktree" } });
+    expect(gitPush).toHaveBeenCalledTimes(1); // the shed call never reached a push
 
     releasePush();
     await held;
@@ -1045,7 +1177,8 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
   // T1b: with a local rescue branch the replication is two pushes; `transient_retried` is true if
   // EITHER step retried, and there is still exactly one marker for the whole replication.
   describe("with a local rescue branch (two-step push)", () => {
-    const withRescue = () => fakeLocalGit({ refs: [[SHA_A, "refs/heads/soleur-store-tip-0123456789ab"]] });
+    const withRescue = () =>
+      fakeLocalRefs({ refs: [[SHA_A, "refs/heads/soleur-store-tip-0123456789ab"], [SHA_B, "refs/heads/main"]] });
     const transientErr = () => Object.assign(new Error("Command failed: git push"), { stderr: "error: remote failure" });
 
     it("a retry on the RESCUE step only → one marker, transient_retried=1", async () => {
@@ -1079,14 +1212,16 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
       expect(markerCalls(logCalls).map((c) => c.args[1])).toEqual([`${MARKER_PREFIX}0`]);
     });
 
-    it("a failing local delete after step 1 logs a warn without identifiers and does not stop the marker", async () => {
+    it("a MOVED local rescue branch logs a warn without identifiers, is not pushed, and does not stop the marker", async () => {
       const { mod, logCalls } = await loadWithLogger();
-      fakeLocalGit({ refs: [[SHA_A, "refs/heads/soleur-store-tip-0123456789ab"]], failDelete: true });
+      fakeLocalRefs({ refs: [[SHA_B, "refs/heads/soleur-store-tip-0123456789ab"], [SHA_B, "refs/heads/main"]] });
       await expect(run(mod)).resolves.toEqual({ status: "replicated" });
-      const warns = logCalls.filter((c) => c.level === "warn" && String(c.args[1]).includes("could not delete a pushed local rescue branch"));
+      const warns = logCalls.filter((c) => c.level === "warn" && String(c.args[1]).includes("no longer holds the commit its name records"));
       expect(warns).toHaveLength(1);
+      expect(warns[0].args[0]).toMatchObject({ count: 1 });
       expect(JSON.stringify(warns)).not.toContain(REAL_WS);
       expect(JSON.stringify(warns)).not.toContain("soleur-store-tip-0123456789ab");
+      expect(gitPush).toHaveBeenCalledTimes(1);
       expect(markerCalls(logCalls)).toHaveLength(1);
     });
 
@@ -1153,7 +1288,10 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
     const held = run(mod);
     await vi.waitFor(() => expect(mod.__gitDataInFlightForTest()).toBe(1));
     const before = markerCalls(logCalls).length;
-    await expect(run(mod)).resolves.toMatchObject({ status: "shed" });
+    // A DIFFERENT worktree: calls on the same worktree are serialized (#13891, CTO V2 (6)) and never contend for a slot.
+    await expect(
+      mod.replicateToGitData({ workspacePath: "/tmp/ws-2", workspaceId: "ws-other", worktreeId: "wt-other", leaseGeneration: 1, userId: USER }),
+    ).resolves.toMatchObject({ status: "shed" });
     expect(markerCalls(logCalls)).toHaveLength(before); // the shed added none
 
     releasePush();
@@ -1181,12 +1319,12 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
   });
 });
 
-// Real git against a real bare store (F20, F21). The mocked rows above prove the argv; these prove what
+// Real git against a real bare store (F20, D2, D3). The mocked rows above prove the argv; these prove what
 // git DOES with it. Only the authenticated transport is replaced: `gitWithPrivateKeyAuth` runs the very
-// argv production built through real `git`, with the `git-data` ssh URL rewritten onto a local bare repo
-// (`url.<base>.insteadOf`). The rescue listing, the compare-and-delete and `ensureGitDataRemote` run
-// unmocked. The store accepts push options, as the git-data host does.
-describe("replicateToGitData — real git store (F20 per-ref main push, F21 rescue-branch delete)", () => {
+// argv production built (ls-remote, fetch, push) through real `git`, with the `git-data` ssh URL rewritten onto a
+// local bare repo (`url.<base>.insteadOf`). The check's local git (the production `runWorkspaceLocalGit`) and
+// `ensureGitDataRemote` run unmocked. The store accepts push options, as the git-data host does.
+describe("replicateToGitData — real git store (F20 per-ref push, D2 compare-and-swap, D3 rescue branch kept)", () => {
   let root = "";
   let ws = "";
   let store = "";
@@ -1203,6 +1341,9 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
 
   beforeEach(async () => {
     realExec = (await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFileSync;
+    const { runWorkspaceLocalGit } = await vi.importActual<typeof import("../server/workspace-local-git")>(
+      "../server/workspace-local-git",
+    );
     root = fs.mkdtempSync(path.join(os.tmpdir(), "replicate-real-git-"));
     fs.mkdirSync(path.join(root, "stores"));
     store = path.join(root, "stores", `${WS}.git`);
@@ -1212,17 +1353,19 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     git(store, ["config", "receive.advertisePushOptions", "true"]);
     git(ws, ["init", "-q", "-b", "main"]);
     commit("a.txt");
-    // the local git calls of production (remote config, rescue listing, delete) run for real
+    // the local git calls of production (remote config, the check's listing and verbs) run for real
     execFileSyncMock.mockImplementation((...a: unknown[]) =>
       realExec(a[0] as string, a[1] as string[], { ...(a[2] as object), env: gitFixtureEnv(root) }),
     );
-    // the authenticated transport: the production push argv, run by real git against the local store
+    localGit.mockImplementation((args: string[], opts: LocalGitOpts) => runWorkspaceLocalGit(args, opts));
+    // the authenticated transport: the production argv, run by real git against the local store
     // (the shared fake transport; it explains why pushes go through a draining receive-pack)
-    gitPush.mockImplementation(async (...a: unknown[]) => {
+    const real = async (...a: unknown[]) => {
       const [args, , , opts] = a as [string[], string, string, { cwd: string }];
-      runGitDataLocal(args, { exec: realExec, cwd: opts.cwd, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
-      return Buffer.from("");
-    });
+      return runGitDataLocal(args, { exec: realExec, cwd: opts.cwd, storesRoot: path.join(root, "stores"), fixtureRoot: root, gitFixtureEnv });
+    };
+    gitPush.mockImplementation(real);
+    lsRemote.mockImplementation(real);
   });
 
   afterEach(() => {
@@ -1266,13 +1409,13 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     expect(reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "git_data_replication_push" });
     expect(markerCalls(logCalls)).toHaveLength(0);
     // and it is the production main push that ran: no --atomic on it
-    expect(gitPush).toHaveBeenCalledTimes(1);
+    expect(gitPush.mock.calls.filter((c) => (c[0] as string[])[0] === "push")).toHaveLength(1);
     expect(gitPush.mock.calls[0][0] as string[]).not.toContain("--atomic");
   });
 
-  // F21: after step 1 is confirmed the pushed local rescue branch is gone, the store copy remains, and
-  // the next replication issues no rescue push.
-  it("F21: the local rescue branch is deleted after the confirmed push, the store ref remains, a second replicate pushes no rescue", async () => {
+  // D3 (replaces F21): after step 1 is confirmed the local rescue branch STAYS (the next session's agent must see
+  // it), the store copy remains, and the next replication pushes nothing for it (it is equal in the store).
+  it("D3: the local rescue branch is kept after the confirmed push, the store ref remains, a second replicate pushes no rescue", async () => {
     const old = git(ws, ["rev-parse", "HEAD"]);
     const rescue = `soleur-store-tip-${old.slice(0, 12)}`;
     git(ws, ["branch", rescue, old]);
@@ -1280,35 +1423,28 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
 
     const first = await replicate();
     await expect(first.out).resolves.toEqual({ status: "replicated" });
-    expect(gitPush).toHaveBeenCalledTimes(2); // rescue step, then main
-    expect(gitPush.mock.calls[0][0] as string[]).toContain(gitDataPushRefspecs(WT).rescue);
-    expect(git(ws, ["for-each-ref", "refs/heads/soleur-store-tip-*"])).toBe(""); // local branch gone
+    const pushes = () => gitPush.mock.calls.map((c) => c[0] as string[]).filter((a) => a[0] === "push");
+    expect(pushes()).toHaveLength(2); // rescue step, then main
+    expect(pushes()[0]).toContain(`${old}:${storeRef(rescue)}`);
+    expect(git(ws, ["branch", "--list", "soleur-store-tip-*", "--format=%(refname:short)"])).toBe(rescue); // kept
     expect(git(store, ["rev-parse", storeRef(rescue)])).toBe(old); // store copy remains
     expect(git(store, ["rev-parse", storeRef("main")])).toBe(git(ws, ["rev-parse", "main"]));
 
     gitPush.mockClear();
     const second = await replicate();
     await expect(second.out).resolves.toEqual({ status: "replicated" });
-    expect(gitPush).toHaveBeenCalledTimes(1); // no rescue push this time
-    expect(gitPush.mock.calls[0][0] as string[]).not.toContain(gitDataPushRefspecs(WT).rescue);
+    expect(pushes()).toHaveLength(0); // nothing differs: no push at all
     expect(git(store, ["rev-parse", storeRef(rescue)])).toBe(old);
   });
 
-  it("F21: a rescue branch that moved since the listing is NOT deleted (compare-and-delete)", async () => {
+  it("D2: a rescue branch moved to another commit is NOT pushed (non-force, name must match its tip)", async () => {
     const old = git(ws, ["rev-parse", "HEAD"]);
     const rescue = `soleur-store-tip-${old.slice(0, 12)}`;
-    git(ws, ["branch", rescue, old]);
     const moved = commit("b.txt");
-    // Move the rescue branch to a different commit the instant the (single) rescue push is confirmed.
-    const realPush = gitPush.getMockImplementation()!;
-    let calls = 0;
-    gitPush.mockImplementation(async (...a: unknown[]) => {
-      const r = await realPush(...a);
-      if (++calls === 1) git(ws, ["update-ref", `refs/heads/${rescue}`, moved]);
-      return r;
-    });
+    git(ws, ["branch", rescue, moved]);
     const { out } = await replicate();
     await expect(out).resolves.toEqual({ status: "replicated" });
-    expect(git(ws, ["rev-parse", `refs/heads/${rescue}`])).toBe(moved); // survived: sha no longer matched
+    expect(() => git(store, ["rev-parse", "--verify", "-q", storeRef(rescue)])).toThrow();
+    expect(git(ws, ["rev-parse", `refs/heads/${rescue}`])).toBe(moved); // left alone
   });
 });

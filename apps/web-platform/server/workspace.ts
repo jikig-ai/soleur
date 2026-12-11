@@ -44,6 +44,7 @@ import {
 import { claudeProjectSlug } from "./agent-outer-wrap";
 import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
 import { DSAR_EXPORT_TEMP_PREFIX } from "./dsar-workspace-source";
+import { removeWorkspaceGitDataMarkers } from "./git-data-markers";
 
 // Minimal structural type for the Storage remove path — avoids dragging the
 // full SupabaseClient generic into this FS/git-focused module.
@@ -580,6 +581,15 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
     } catch (err) {
       fail(t.label, err instanceof RemoveTimeoutError ? "timeout" : "error", err);
     }
+  }
+
+  // (#13891, CTO V1, CLO L1) The workspace's host-only git-data markers (`<raw WORKTREE_ROOT>/.soleur-markers/<id>`):
+  // per-user, pseudonymous file names, erased with the workspace. Not a reap unit (it is not a tree and has no
+  // move-aside); a failure is still recorded, path-free, under the worktree label.
+  try {
+    removeWorkspaceGitDataMarkers(id);
+  } catch (err) {
+    fail("worktree", "error", err, "worktree");
   }
 
   if (removed.length > 0) {

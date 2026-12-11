@@ -40,6 +40,7 @@ import { runIsolatedGitLocal } from "./git-isolated-local";
 import type { IsolatedPushDir } from "./git-hardened-env";
 import { KB_EXCLUDE_PATHSPEC } from "./kb-root";
 import { createChildLogger } from "./logger";
+import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 
 const log = createChildLogger("kb-sync-held");
 
@@ -57,16 +58,23 @@ export const HELD_COUNT_BUDGET_MS = 5_000;
 export const HELD_DIFF_CONCURRENCY = 4;
 /** The branch prefix the legacy self-heal set work aside on (`server/workspace-sync.ts`, the recovery-branch block). */
 export const RECOVERED_REF_PREFIX = "refs/heads/soleur/recovered-kb-sync-";
-/** The branch prefix the git-data overlay parks a rescued store tip on (`soleur-store-tip-<12 hex>`, ensure-workspace-repo). */
-export const STORE_TIP_REF_PREFIX = "refs/heads/soleur-store-tip-";
+/**
+ * The branch prefix a rescued store tip is parked on (`soleur-store-tip-<12 hex>`, by the session-start overlay and the
+ * session-end pre-push check). Derived from the writer's own constant so the two can never drift (#13891 B17).
+ */
+export const STORE_TIP_REF_PREFIX = `refs/heads/${RESCUE_BRANCH_PREFIX}`;
 
 /** Why a count is null (D39(b)): the closed `nullCause` of the `kb-sync.held-files` line. */
 export type HeldNullCause = "recovered_unreadable" | "no_merge_base" | "git_failed" | "invalid_rev" | "budget";
 
 const RECOVERED_LEAF = /^recovered-kb-sync-[0-9A-Za-z_-]{1,64}$/;
-const STORE_TIP_LEAF = /^soleur-store-tip-[0-9a-f]{12}$/;
+const STORE_TIP_PREFIX_RE = RESCUE_BRANCH_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A rescue-branch leaf as `rescueBranchName` writes it (exported for the parity test). */
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the input is a module constant, metachars escaped
+export const STORE_TIP_LEAF = new RegExp(`^${STORE_TIP_PREFIX_RE}[0-9a-f]{12}$`);
 const RECOVERED_REF = /^refs\/heads\/soleur\/recovered-kb-sync-[0-9A-Za-z_-]{1,64}$/;
-const STORE_TIP_REF = /^refs\/heads\/soleur-store-tip-[0-9a-f]{12}$/;
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the input is a module constant, metachars escaped
+export const STORE_TIP_REF = new RegExp(`^refs/heads/${STORE_TIP_PREFIX_RE}[0-9a-f]{12}$`);
 const LOOSE_REF_MAX_BYTES = 64;
 const PACKED_REFS_MAX_BYTES = 1024 * 1024;
 
@@ -230,6 +238,37 @@ function looseLeaves(dir: string, leaf: RegExp): string[] | null {
     return readdirSync(dir).filter((n) => leaf.test(n));
   } catch {
     return null;
+  }
+}
+
+/**
+ * (#13891 review, CTO D3) Whether the workspace holds at least one local `soleur-store-tip-<sha12>` branch, loose or
+ * packed. `false` when there is none or the refs cannot be read safely (same refusals as
+ * {@link readRecoveredKbSyncTips}). Spawns nothing; reads one directory listing and at most one bounded file.
+ */
+export function hasLocalStoreTipBranch(workspacePath: string): boolean {
+  let ws: string;
+  try {
+    ws = realpathSync(workspacePath);
+  } catch {
+    return false;
+  }
+  const gitDir = join(ws, ".git");
+  if (dirState(gitDir) !== "dir" || dirState(join(gitDir, "refs")) !== "dir") return false;
+  const leaves = looseLeaves(join(gitDir, "refs", "heads"), STORE_TIP_LEAF);
+  if (leaves === null) return false;
+  if (leaves.length > 0) return true;
+  const packedPath = join(gitDir, "packed-refs");
+  try {
+    if (lstatSync(packedPath).isSymbolicLink()) return false;
+    const body = readSmallRegularFile(packedPath, PACKED_REFS_MAX_BYTES);
+    return body.split("\n").some((line) => {
+      const sp = line.indexOf(" ");
+      return sp > 0 && !line.startsWith("#") && !line.startsWith("^") && STORE_TIP_REF.test(line.slice(sp + 1));
+    });
+  } catch {
+    // review: swallowed — absent or unreadable packed-refs: no packed rescue branch is known.
+    return false;
   }
 }
 

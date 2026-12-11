@@ -2778,6 +2778,57 @@ resource "sentry_alert" "git_data_host_key_pin_fault" {
   }
 }
 
+# ── git-data store unavailable, and store history rescued (#13891) ────────────────────────
+# Makes the in-chat card's "We've been alerted" true by construction. server/git-data-availability.ts
+# sends `op=git-data-unavailable` on EVERY host-only marker write (the session-start overlay
+# could not fetch the user's saved project history, or the session-end replication did not
+# complete) except a pin fault, which `git_data_host_key_pin_fault` above already pages; and
+# `op=git-data-store-tip-rescued` when the pre-push check kept newer store history on a
+# `soleur-store-tip-*` branch. Both are message-path events with tags {reason, phase,
+# user_id_hash} / {phase, user_id_hash}: no raw id, stderr or sha. `reason` (store_offline,
+# store_frozen, host_unreachable, other) is ADVISORY triage, read from line-anchored stderr.
+#
+# `event_frequency_count value = 0`: the first event pages at once. `frequency_minutes = 180`
+# re-pages a live issue at most every 3 h; unused elsewhere in the root (Sentry dedups
+# identical rules at POST). Op alone is the filter: both ops are this feature's own.
+#
+# On a page: message the affected testers with
+# knowledge-base/support/templates/git-data-unavailable-tester-message.md (find them with
+# `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
+# `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`), and HOLD REDEPLOYS:
+# `gh workflow disable web-platform-release.yml`, re-enabled after 15 minutes of healthy
+# storage plus one quiet session end (runbook git-data-luks-cutover-5274.md). No SSH.
+resource "sentry_alert" "git_data_unavailable" {
+  organization      = var.sentry_org
+  name              = "git-data-unavailable"
+  enabled           = true
+  frequency_minutes = 180
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "op", match = "in", value = "git-data-unavailable,git-data-store-tip-rescued" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # ── Pre-swap image freshness abort (#6428) ────────────────────────────────────
 # ci-deploy.sh's verify_image_freshness refuses a web deploy when the image about to run was not
 # BUILT as the requested version (the stale-but-signed image a zot can serve: its cosign signature
