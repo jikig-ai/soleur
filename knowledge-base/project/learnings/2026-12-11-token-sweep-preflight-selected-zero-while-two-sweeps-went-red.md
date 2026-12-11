@@ -96,6 +96,13 @@ has no red check to point at it.
     - Recovery: re-ran the command without it.
     - Prevention: the `hr-never-git-stash-in-worktrees` hook already enforces this. Inspect old code with `git show`.
 
+14. **Commit 7750a2c8e9 added two files naming the iron-proxy suite path, and Guard 3 (A-5 scope list) went red on them.** The registry row and its contract test name `iron-proxy-image-pin.test.ts` by path, which matches Guard 3's `iron[^a-z0-9]{0,3}proxy` grep. I ran the registry test and the sweep, but not the pin suite the new row selects.
+    - Recovery: added both paths to Guard 3's reviewed list with a reason line. The pin suite then passed 291/291.
+    - Prevention: after editing the token-sweep registry, run every suite the new row names (here the pin suite), not just the registry's own contract test.
+15. **Five technical rows in decision-challenges.md held measurements or plan fallbacks instead of rulings.** The ship technical-ruling gate failed them as bad-ruling-shape.
+    - Recovery: one batched CTO spawn ratified all five. One ruling (R9) was amended: an Agent SDK bump must re-run AC-L6, so `sandbox-canary-argv.json` joined the measure workflow's trigger paths, pinned by a test with a mutation control.
+    - Prevention: write a `technical` row's Ruling cell only as `Ruled by CTO agent, <date>: ...`. Record measurements in premise-probe-measurements.md and point to them.
+
 ## Tags
 
 category: test-failures

@@ -289,8 +289,9 @@ Ruled by CLO agent, 2026-12-05. This addendum fires on the merge of PR-3b2 of #1
 12. **Gate A-5, mirror limb** (added 2026-12-10). Met on the merge of PR #13857, the first PR that references the image in production configuration. The provenance file records signing mirror run 47706845678 and verify runs 47725888587 (started 3 h 01 min after the mirror's last job ended) and 47901194358. Each shows the index digest equal to the pin at GHCR and zot, both signatures verifying with the pinned identity, and GHCR private. No zot recut or replace ran after the mirror run. The release workflow verifies the signature and the binary's sha256 before the build, and the Dockerfile checks the sha256 again.
 
 13. **Gate B-3, owed before the B-2 measurement run** (added 2026-12-11). This PR does not meet gate B-3, and B-3 is not a merge condition. No production path spawns a hook or an injector until PR-3c supplies the channel-deps factory, and `b1Admit` refuses every workspace until then. Two B-3 items are owed before the B-2 measurement run (B-0), the first production flag-on of any kind. Both are tracked in #13946.
-   - (a) The test B-3 names. It feeds iron-proxy's real output, JSON and plain-text lines and an upstream error included, through the production log route (the hook's stdout and stderr, the line scrubber and the dispatcher's logger), and asserts that no inject-host path or query reaches a logged record. The CI session rows run the real binary but do not assert on that output, and the line-scrub tests use synthetic lines.
-   - (b) Core and heap dumps. The hook and the injector run with a core-file size limit of zero, shown by a test that reads `/proc/<pid>/limits` for both processes as spawned on the production path. Neither process is started with a heap-snapshot or diagnostic-report option. Until (b) is met, a crash of either process could write its memory, request plaintext included, to the host disk.
+
+    - (a) The test B-3 names. It feeds iron-proxy's real output, JSON and plain-text lines and an upstream error included, through the production log route (the hook's stdout and stderr, the line scrubber and the dispatcher's logger), and asserts that no inject-host path or query reaches a logged record. The CI session rows run the real binary but do not assert on that output, and the line-scrub tests use synthetic lines.
+    - (b) Core and heap dumps. The hook and the injector run with a core-file size limit of zero, shown by a test that reads `/proc/<pid>/limits` for both processes as spawned on the production path. Neither process is started with a heap-snapshot or diagnostic-report option. Until (b) is met, a crash of either process could write its memory, request plaintext included, to the host disk.
 
    If any production path spawns a hook or an injector before both items are met, this item becomes a merge condition of the PR that adds that path.
 
@@ -301,8 +302,9 @@ Ruled by CLO agent, 2026-12-05. This addendum fires on the merge of PR-3b2 of #1
    None of this contradicts a gate or an undertaking in this memo or in the counsel-review audits of #11637. Gates A-1 and A-2 make an unresolved flag mean no vend. Item 10 and AC-L15 bar an unscoped sandbox token only once the flag has read on. Nothing in states A or B promises approval for writes made outside the broker.
 
    It does bear on state C. Three texts are not to be used for a workspace whose Owner made gate C-3's act until each is re-derived against every GitHub write path open to that workspace's sessions, including the mirror-0 exception and any dispatcher-side write tool that needs no approval:
-   - section 12's draft limb (vi) ("Each write requires the Workspace Owner's approval of that exact request");
-   - its on-state toggle copy ("Every push or other write waits for an owner to approve that exact request");
-   - Q-1's sentence on owner approval of write requests.
+
+    - section 12's draft limb (vi) ("Each write requires the Workspace Owner's approval of that exact request");
+    - its on-state toggle copy ("Every push or other write waits for an owner to approve that exact request");
+    - Q-1's sentence on owner approval of write requests.
 
    This is a condition on gates C-3, C-4 and C-6, not on the merge or on state B.

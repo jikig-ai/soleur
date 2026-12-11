@@ -63,6 +63,8 @@ on:
       - "apps/web-platform/server/session-file-write.ts"
       - "apps/web-platform/server/git-auth.ts"
       - "plugins/soleur/test/lib/git-fixture-env.sh"
+      # CTO 2026-12-11 (R9 ruling): an Agent SDK bump re-captures this argv; re-run AC-L6 (/dev/shm hidden in the sandbox) on it.
+      - "apps/web-platform/infra/sandbox-canary-argv.json"
   workflow_dispatch: {}
 
 permissions:

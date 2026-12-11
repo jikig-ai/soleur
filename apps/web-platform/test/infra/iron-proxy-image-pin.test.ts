@@ -1966,6 +1966,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     // the PR fan-out ledger's row for the mirror workflow: CI configuration read only by CI
     // (cancel-superseded-pr-runs), not host config; DPIA section 14 item 3 names it
     "scripts/pr-fanout-ledger.txt",
+    // the token-sweep registry row (and its contract test's scope probes) that names THIS suite by path, so the
+    // ship preflight selects Guard 3 when a diff names the image: dev tooling read only by preflight and CI, no image ref
+    "scripts/token-sweep-registry.tsv",
+    "plugins/soleur/test/token-sweep-registry.test.sh",
     // PR-3b2 of #11637 (CTO R17, CLO L13; obligation 6, AC-L16): the first production reference, admitted by
     // exact path. Only the fetch script names the digest; only it and the Dockerfile name the binary sha256
     // (asserted below). The release workflow names the image only through the fetch script's file name and
@@ -2636,6 +2640,8 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     const paths = ((w.on.pull_request as { paths?: string[] } | null)?.paths ?? []);
     expect(paths).toContain("apps/web-platform/test/infra/egress-chain/**");
     expect(paths).toContain("plugins/soleur/test/lib/git-fixture-env.sh");
+    // CTO R9 ruling: an SDK bump rewrites the sandbox argv, and AC-L6 must re-run on it.
+    expect(paths).toContain("apps/web-platform/infra/sandbox-canary-argv.json");
   });
 
   it("names neither the digest nor the binary sha256: the measure workflow cannot drift from the fetch script's pins", () => {

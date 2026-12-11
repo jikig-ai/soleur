@@ -205,4 +205,3 @@ Takes effect on the merge of PR #13857 (PR-3b2 of #11637). Appended; the dated t
   - This is accepted. Scoping the keys to sandboxed tool children only would mean splitting the SDK's env, which this PR does not own.
   - Unmeasured: whether the shipped CLI runtime honours `SSL_CERT_FILE`, and whether it reads the bundle only at startup. #13946 (D-trust) holds the pre-flag-on rows for both. If a truncated bundle breaks the next model call, the keys move to the sandboxed Bash environment only.
 - **The hook runs under `prlimit --core=0`** (CTO R2), so its core-dump limit is 0. That protects against a core dump only while the host `core_pattern` is not a pipe; the piped case is tracked on #13946.
-
