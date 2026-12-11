@@ -153,9 +153,9 @@ type RunState = {
 | `(review, running)` | `DESIGN_FLAW` (`replanCount < 1`) | `(plan, running)` | Increment `replanCount`; route to Persistent AI CTO for plan revision |
 | `(compound, running)` | KB learnings committed; high-risk release | `(ship, waiting_approval)` | Pin `approvalId` to `headSha`; set `waitingFor(approval)` |
 | `(ship, waiting_approval)` | Approved for `headSha` | `(ship, running)` | Verify `approvedSha === headSha === reviewPassedSha` |
-| `(ship, running)` | `repoState.mainHealth === "red"` | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; suspend until `main.green` event |
-| `(ship, paused_andon)` | `main.green` event received | `(ship, running)` | Re-verify / rebase; if `headSha` changes, invalidate SHAs and re-enter `ci_gate` |
-| `(ship, running)` | Merged & Tenant GHA deploy green | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; notify AI CTO → Founder |
+| `(ship, running)` | Any of `repoHealth`, `deployHealth`, or `serviceHealth` unhealthy/stale for `mainSha` | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; suspend normal merges until fresh 3-signal green; route `serviceHealth` failures to incident workflow |
+| `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha` | `(ci_gate, waiting_ci)` or `(ship, running)` | Rebase/revalidate affected queued PR against new `mainSha`; if `headSha` changes, clear `reviewPassedSha`/`approvedSha` and re-enter `ci_gate` |
+| `(ship, running)` | Merged (with valid `fencingToken`), Tenant GHA deploy green & service health verified | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; notify AI CTO → Founder |
 | `(any, active)` | Retry cap, `spentCents >= maxCents`, or `now >= deadlineAtIso` | `(current, escalated)` | Commit Knowledge-only diff (`knowledgeDiffSha`), open `action-required`, notify AI CTO |
 | `(any, non-terminal)` | Founder / AI CTO cancel | `(current, cancelled)` | Abort active stage handle; set `terminalReason(user_cancelled)` |
 | `(any, non-terminal)` | Unrecoverable runtime/storage fault | `(current, failed)` | Emit Sentry + WORM audit event; set `terminalReason(infra_error)` |
@@ -168,7 +168,7 @@ type RunState = {
 4. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
 5. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL (`deadlineAtIso`) breaker transitions cleanly to `status: "escalated"`: opens `action-required`, notifies the Persistent AI CTO, and commits a **Knowledge-only diff** (`knowledgeDiffSha`, never broken code).
 6. **Strict SHA-pinning for `reviewPassedSha` and `approvedSha`:** Every `Review PASS` sets `reviewPassedSha = headSha` and every release approval card (`ADR-309`, authenticated web session only) sets `approvedSha = headSha`. **Any push or rebase that changes `headSha` MUST immediately clear both `reviewPassedSha` and `approvedSha` to `null`**, preventing stale approvals or reviews from ever merging unreviewed code.
-7. **Loop 5 — Automated `Main Guard` Andon Cord:** Serialize `ship:${repoId}` (`limit: 1` for Partners 1–5; Merge Queue `ALLGREEN` on multi-PR repos) behind `repoState.mainHealth === "green"`. On red `main`, queued `ship` runs transition to `status: "paused_andon"` (leaving non-ship `Plan/Implement/Review` runs active) while **1 priority `main_repair` run** reuses the exact same CI Classifier + Fixer Workflow (hotfix or auto-revert + `enqueue(jump: true)`, escalating `ci/main-broken` if still red after 1 attempt).
+7. **Loop 5 — Automated `Main Guard` Andon Cord (hardened per §1.6):** Serialize normal merges behind fresh SHA-bound 3-signal health (`repoHealth`, `deployHealth`, `serviceHealth`), enforce **monotonic fencing tokens** on the trusted merge path, authorize repair on a **separate `repair_lane`** that cannot deadlock behind the normal gate, require **rollback safety classification** before any revert (forbidding auto-revert on DB migrations or irreversible side effects), and **revalidate every queued PR** against the post-repair base before merging.
 8. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, `projectContextRef`, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
 
 ### 1.5 Idempotency, Crash-Recovery & Effectively-Once Side-Effect Guarantees
@@ -194,10 +194,57 @@ Durable orchestration provides **at-least-once** step execution, **not** exactly
 |---|---|---|---|
 | **Git push & Draft PR (`implement` / `compound`)** | `${tenantId}:${runId}:${stage}:${attempt}:git-push` (embedded as commit trailer `Soleur-Op-Key`) | Inspect remote task branch tip & PR commits for matching `Soleur-Op-Key`. If already pushed, adopt `headSha` and advance directly to `(ci_gate, waiting_ci)` without re-running agent | If crashed attempt left unfinalized/corrupt commits on disposable task branch, reset branch to recorded `baseSha` before retry; on breaker trip commit clean Knowledge-only diff |
 | **Credit / spend ledger (`credit_ledger`)** | `${tenantId}:${runId}:${stage}:${attempt}:credit-settle` (`UNIQUE (tenant_id, idempotency_key)`) | Check ledger for existing row; `INSERT ... ON CONFLICT DO NOTHING` returns existing settlement (zero double-deduction) | `reserve -> settle -> release` protocol: reserve `maxCents` pre-dispatch; settle actual `spentCents` & release delta on completion; release unused hold on crash/cancel |
-| **GitHub merge / queue (`ship`)** | `${tenantId}:${runId}:merge:${headSha}` + GraphQL `expectedHeadOid: headSha` | Query PR merge/queue state & `headSha`; if already merged/queued for `headSha`, advance without re-enqueueing | On post-merge red `main`, compensate via Loop 5 `Main Guard` (bounded hotfix or automated revert PR + `enqueue(jump: true)`) |
+| **GitHub merge / queue (`ship`)** | `${tenantId}:${runId}:merge:${headSha}` + `fencingToken` + GraphQL `expectedHeadOid: headSha` | Query PR merge/queue state & `headSha`; verify `fencingToken === currentFencingToken`; if already merged/queued for `headSha`, advance without re-enqueueing | On post-merge repo/deploy/service degradation, compensate via Loop 5 `Main Guard` (§1.6): rollback-safety-classified safe revert, feature-flag disable, or forward-fix + incident workflow |
 | **Tenant GHA deploy (`ADR-030` A)** | `${tenantId}:${runId}:deploy:${headSha}` (passed in `workflow_dispatch` inputs) | Query recent GHA runs on target workflow for matching `headSha` + `runId`; if running/succeeded, attach & await instead of re-dispatching | Feature flags + fix-forward (`ADR-030` A); never double-trigger non-idempotent migrations |
 | **Approval cards (`ADR-309`) & customer notifications** | `${tenantId}:${runId}:${stage}:notify:${headSha}` | Lookup existing active card/notification by `idempotencyKey`; reuse existing `approvalId` instead of creating duplicates | Supersede stale cards automatically when `headSha` changes (never leave orphaned approvable cards) |
 | **Sandbox compute lease (`RuntimeFactory`)** | `${tenantId}:${runId}:${stage}:${attempt}:lease` | Query active lease by `idempotencyKey` before provisioning new sandbox | Hard lease TTL + background reaper tied to `runId`/`attempt` prevents orphaned paid compute |
+
+### 1.6 Automated Main Guard, Three-Signal Health & Andon Cord
+
+Parallel agent execution makes repository coordination a first-class architectural concern even for a single-founder customer. A bare per-repository lock and a boolean `mainHealth` flag are insufficient; the Main Guard enforces **three independent health conditions** and **five distributed-coordination mitigations**:
+
+```ts
+type HealthVerdict = "healthy" | "degraded" | "unhealthy" | "unknown";
+
+type HealthSignal = {
+  verdict: HealthVerdict;
+  mainSha: string;                // exact main commit SHA this observation applies to
+  observedAtIso: string;          // timestamp of probe/webhook
+  ttlSeconds: number;             // stale once now > observedAtIso + ttlSeconds (fail closed)
+};
+
+type RollbackClass =
+  | "safe_auto_revert"            // pure stateless code/config change; verified safe to git revert
+  | "feature_flag_disable"        // guarded by runtime flag; mitigate immediately via flag flip
+  | "forward_fix_only";           // touches DB migrations, ledger/billing, auth, or irreversible side effects
+
+type RepoGuardState = {
+  repoId: string;
+  currentMainSha: string;
+  currentFencingToken: number;    // strictly monotonic; enforced by trusted merge path
+  normalMergesPaused: boolean;
+  activeRepairLease: { runId: string; fencingToken: number; expiresAtIso: string } | null;
+  repoHealth: HealthSignal;       // 1. Repository health (main CI build, lint, tests, branch invariants)
+  deployHealth: HealthSignal;     // 2. Deployment health (Tenant GHA deploy, migrations, canary probe)
+  serviceHealth: HealthSignal;    // 3. Customer-facing service health (uptime, Sentry/Better Stack SLOs)
+};
+```
+
+**Three independent health conditions (green CI ≠ healthy production):**
+
+1. **Repository health (`repoHealth`):** `main` branch CI build, lint, test suites, and repo invariants for `currentMainSha`.
+2. **Deployment health (`deployHealth`):** Tenant GitHub Actions deploy pipeline, migration step, and post-deploy health/canary checks for `currentMainSha`.
+3. **Customer-facing service health (`serviceHealth`):** Live production uptime, error-rate spikes, and SLO monitors (Better Stack / Sentry). **When a merged change passes `repoHealth` (CI green) and `deployHealth` yet degrades `serviceHealth`, Main Guard pulls the Andon Cord (`normalMergesPaused = true`) AND triggers the production incident workflow (`soleur:incident` classification/PIR, feature-flag kill or rollback-classified mitigation, business-hours human escalation, and Persistent AI CTO plain-English founder notice).**
+
+**Five mandatory Main Guard mitigations:**
+
+| Failure Mode | Mandatory Mitigation |
+|---|---|
+| **Stale green-main status** | Bind every `HealthSignal` to `{ mainSha, observedAtIso, ttlSeconds }`. Normal merge admission MUST verify `signal.mainSha === currentMainSha` AND `now <= observedAtIso + ttlSeconds` across all three signals — stale or mismatched observations fail closed. |
+| **Concurrent workers after lease expiry** | Issue a strictly monotonic **`fencingToken`** on every ship or repair lease. The **trusted merge path** (GitHub App merge/enqueue boundary) MUST reject any call whose `fencingToken < repoGuardState.currentFencingToken`, preventing zombie workers from merging after lease expiry. |
+| **Repair workflow blocked by its own guard (deadlock)** | Define a **separately authorized `repair_lane`** (`AuthorizationLane = "normal" | "repair"`). Normal merges block whenever `normalMergesPaused === true`, whereas the single active `main_repair` run holding `activeRepairLease.fencingToken` is exclusively authorized to submit hotfix/revert PRs (`enqueuePullRequest(jump: true)`) without deadlocking behind the normal gate. |
+| **Previously approved PR incompatible after repair** | After repair lands a new `currentMainSha`, every affected queued PR MUST be **rebased and revalidated against the new base**. Because rebasing changes `headSha`, Invariant 6 automatically clears `reviewPassedSha` and `approvedSha`, forcing fresh CI + RO Review (and fresh founder approval if high-risk) before merge. |
+| **Unsafe automatic revert** | Classify every candidate commit's `RollbackClass` before any automated mitigation. Any commit touching **database schema/data migrations, billing/ledger schemas, auth/session boundaries, or irreversible external side effects** MUST be classified `forward_fix_only` (or `feature_flag_disable` where flagged) — **automatic `git revert` is strictly forbidden** unless `rollbackClass === "safe_auto_revert"`. |
 
 ### 2. Swappable-Provider Factory Principle (`OrchestratorFactory`, `RuntimeFactory`, `AgentHarnessFactory`)
 
