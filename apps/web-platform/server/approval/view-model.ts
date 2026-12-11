@@ -9,7 +9,8 @@
  */
 
 import type { ApprovalWireStatus } from "@/lib/approval-wire";
-import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { renderApprovalView, type ApprovalView } from "./render";
 import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
 import { isObj } from "./is-obj";

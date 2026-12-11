@@ -41,6 +41,15 @@
 # `resource_deletes`. No `select(.type == "sentry_uptime_monitor")` clause
 # is needed (it would be dead code).
 #
+# `sentry_project` and `sentry_key` (#12867 C-a, #13894: the infra-only
+# `bastion-identity` project and its key, apps/web-platform/infra/sentry/connector-identity.tf)
+# ALSO expose ZERO array-of-blocks against the pinned provider 0.15.7 schema:
+# `block_types: []`; their nested attributes are single objects
+# (`client_security`, `filters`; `javascript_loader_script`). Removing either
+# is a resource-level delete caught by `resource_deletes`, and a forget by
+# `resource_forgets`; no clause is needed. Rows T24-T25 of
+# test-destroy-guard-counter-sentry.sh prove the delete trips the gate.
+#
 # EXTENDING THIS FILTER: when a future schema change introduces a new
 # nested-block-bearing sentry resource, add ONE path-specific clause per
 # resource type, mirroring the pattern in

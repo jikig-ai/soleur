@@ -1452,6 +1452,7 @@ rule. Operating detail (input, notice states, refusals, symptom map): runbook
   refused before any `$GITHUB_ENV` write; any other Tier-B key holding an R2 value is refused
   (`r2_account_tokens_aliased`); key names are compared upper-cased, so a lower-case R2 or App-runtime
   key never reaches the generic export.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **No revert after the cutover.** Once any object sits in a `*_soleur` bucket, a revert of this change
   puts `CF_API_TOKEN_R2_SOLEUR` back into every Tier-B job; fix forward.
 - **Provider-version note.** The stand-in's safety rests on two facts measured on cloudflare provider
@@ -1532,6 +1533,7 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   "Refusals, by verdict". Every line of every isolated value is masked before any other use. A broad copy whose
   value differs from the isolated one gives a warning, not a refusal. The generic export skips the two R2 names for
   good.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **The DOPPLER_TOKEN_TF withhold (#13626).** A new input, `doppler-token-tf` (default `false`), decides which jobs
   get the real token. 35 of the 48 broad-arm loader jobs opt in: 34 with `true`, plus
   `scheduled-terraform-drift.yml::drift-check` on its `apps/web-platform/infra` leg only. Every other loader job gets
@@ -1539,6 +1541,7 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   `TF_VAR_doppler_token_tf`. It is not empty, because the provider would read an empty token as unset. Its refusals are
   listed once, in the runbook's §DOPPLER_TOKEN_TF, "Refusals, by verdict". The Tier-B notice gains
   `r2_account_tokens=`, `r2_broad_copies=` and `doppler_token_tf=`; its `exported=` count drops by one.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **The needs criterion (CTO ruling D4).** A job needs the token if it runs a terraform plan, apply, destroy, import
   or refresh on any of the five roots with a `doppler` provider, whatever its `-target` list, or if a run step or a
   script it calls reads either name. `terraform output`, `state`, `init`, `validate` and `fmt` do not count. An
@@ -1579,11 +1582,13 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   the broad copies are gone, its alias check has nothing to compare against, so it cannot catch a broad key that
   holds an R2 token value. R2-O4's precondition is a one-off names-only sweep that no broad key other than the two R2
   names holds an R2 value. After it, this residual is accepted.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **Owner acts.** R2-O3 is done: on 2026-12-08, on the owner's typed go, both values were copied into
   `soleur-r2-account-tokens/prd`, their sha256 digests match the source, and nothing was deleted (#13623 comment
   7531854906). R2-O1+O2 (mint and store the read token) is a pre-merge step, because the merge's own push-apply is
   the first opted-in run. R2-O4 (delete the broad copies) follows in its own step; #13623 stays open until then.
   #13626 closes with this change; its residual is #13790.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 
 Ruled by the CTO agent, 2026-12-08; rulings in
 `knowledge-base/project/specs/archive/20261209-170032-feat-one-shot-13626-13623b-r2-token-read-path/decision-challenges.md`.
@@ -1617,3 +1622,47 @@ in-place `/rotate`" in `cloudflare-service-token-rotation.md`. From here:
 Running a rotation does not retire the four cf-access-deploy-token-mint tier-a census rows. They retire only when the
 script's literal readback shapes (and their test stub) leave the files, before the 2027-01-31 fuse the 2026-12-09
 entry set; tracked in #13805.
+
+### 2026-12-10 (#13623 R2-O4): the broad R2 copies are deleted; a re-added one draws a run warning
+
+No status change. Owner step R2-O4 ran on 2026-12-10, each step on the owner's typed go (#13623 comment
+7589411468): `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` are deleted from `soleur-infra-privileged/prd` and live
+only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (run 48568379728, job `apply`) printed
+`r2_account_tokens=delivered r2_broad_copies=absent`.
+
+- **Retired by #13909.** The Tier-B notice's `r2_broad_copies=` field and the `r2_broad_copy_differs` warning
+  (2026-12-08 entry) described the window before the delete; both are gone.
+- **What replaces them (CTO ruling; widened by ruling Q7 in #13909's review).** A Tier-B run whose broad payload
+  holds a non-empty value under any key whose upper-cased name contains `CF_API_TOKEN_R2` prints a names-only
+  `r2_broad_copy_present` warning, unless the run is refused earlier (alias, isolated-read refusals). It is not a
+  refusal: the generic export skips every such key and the alias refusal excludes them the same way, so the loader
+  never exports such a key, and it never stops a job by itself; a stem key (one whose upper-cased name contains
+  `CF_API_TOKEN_R2`) that is not an R2 token can cause an
+  aliased refusal of a legitimate key (rename it). The runbook's names-only sweep tags each copy `=equal:<NAME>` or
+  `=differs`.
+- **Residual now in force.** From #13909's merge, no Tier-B job is handed an R2 value from the broad
+  project under a key whose upper-cased name contains `CF_API_TOKEN_R2` (`TF_VAR_`, `_OLD` and `_NEW` spellings
+  included): the export skips it and `r2_broad_copy_present` names it. (Run 48568379728, on the previous loader,
+  showed the two exact names absent after R2-O4.) A copy under a name without that stem (say `CF_R2`) is still
+  exported to every job that does not opt in, which never reads the isolated value and so cannot compare, unless a
+  stem key with that value is in the payload. The detection bound in force: the twice-daily
+  `scheduled-terraform-drift.yml` web leg detects, by value, such a copy of a live isolated value; it does not end the
+  exposure, and routing its refusal to an issue is #13912 (mechanics: the runbook's `r2_account_tokens_aliased`
+  entry). A stemless key holding a value that merely contains a token
+  (the token with anything added: a prefix or suffix, a trailing CR or space, a leading newline, an embedded NUL byte; the checks strip trailing newlines only) matches no value check
+  either. An R2 S3 key pair derived from an account-wide R2 token matches no name and no value check, so the state
+  pair must be bucket-scoped. Re-spelled copies of `GITHUB_APP_RUNTIME_DOPPLER_TOKEN` and `DOPPLER_TOKEN_TF` are
+  #13921. While no copy is re-added, the remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still
+  delivered to 35 jobs, can read every project (#13790); a re-added copy is directly readable by every
+  `DOPPLER_TOKEN_INFRA_PRIVILEGED` holder.
+
+### 2026-12-11 (#13102, #9294): the argv-bearer tier-a residual re-dated to 2027-01-31
+
+No status change. The three `tier-a` rows on `tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh` (one per
+deploy-channel name) would expire on 2026-12-15. At that date the deploy Access secret is mid-rotation, and the webhook
+HMAC rotation (Phases A to C) and the closure entry it needs here are still ahead. The rows still resolve through the
+focused #13102 de-shape PR, which edits about 170 byte-critical fixture sites and cannot land safely before then. They
+move to 2027-01-31, the same fuse as the four `cf-access-deploy-token-mint` rows (#13805). This defers only the fuse; it
+retires no row, and #13102 stays open.
+
+Re-date: 2027-01-31 the three argv-bearer tier-a rows (tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh) defer to the focused #13102 de-shape PR; this defers the fuse only and retires no row. Ruled by CTO agent, 2026-12-11.

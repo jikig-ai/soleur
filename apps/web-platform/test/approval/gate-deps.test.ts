@@ -69,7 +69,8 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
 import { clearAllWaiters } from "@/server/approval/waiters";

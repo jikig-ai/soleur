@@ -131,6 +131,17 @@ BLOCK_C = BLOCK_B + r"""\s+exit\s+1\s*;\s*fi"""
 # The binding line (fix round 4): `ci_key_rotation_bound <plan> || exit 1`, exactly, as the code line directly before the
 # apply's logical line in the apply's own step.
 BOUND_EXACT = re.compile(r"""ci_key_rotation_bound\s+("[^"]*"|'[^']*'|[^\s;|&)"']+)\s*\|\|\s*exit\s+1""")
+# F8's plan guard (#12867 C-a, #13894 review ruling E), carried by this sweep because it owns the site set: the code line
+# directly before each site's bound is exactly
+#   bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan <the same plan> || exit 1
+# (the guard refuses deleting the host of the only live tunnel connector; tests/scripts/test-bastion-host-replace-gate.sh
+# owns its behaviour). Checked only where the bound is in place, so a missing bound reports once, as the bound.
+# subst() has already removed `${GITHUB_WORKSPACE}/`, so the pin reads the repo-relative path (a workflow spelling the path
+# relative would fail closed at run time: bash cannot open it from the root's working directory, and `|| exit 1` stops).
+# The sourced function form `bastion_connector_guard_plan <plan> || exit 1` (bastion-host-replace.yml, whose apply step
+# sources the library) is accepted as the sourced ci_key_rotation_bound is: whether its definition is reached is R1.
+PGUARD_EXACT = re.compile(r"""(?:bash\s+"tests/scripts/lib/bastion-host-replace-gate\.sh"\s+connector-guard-plan|bastion_connector_guard_plan)\s+("[^"]*"|'[^']*'|[^\s;|&)"']+)\s*\|\|\s*exit\s+1""")
+PGCALL = re.compile(r"""(?:\bconnector-guard-plan|\bbastion_connector_guard_plan)\s+("[^"]*"|'[^']*'|[^\s;|&)"']+)""")
 # The sweep's contract (fix round 2026-12-08, ruling the class of #16; C2 reshaped in fix round 4): every apply the shell
 # runs from a run: block is either read as a site by TF above or is a violation. An apply is a command word (terraform or
 # tofu at any path, or any shell variable: `$TF`, `"${TERRAFORM}"`), then only -options, then `apply`, which is terraform's
@@ -592,7 +603,8 @@ def events_of(run, wd, env, coe=False):
                     plan = None if ws is None else (positional(ws)[0] if positional(ws) else None)
                     plan = norm(plan, eff) if plan else None
                     ev.append({"k": "apply", "wd": eff, "plan": plan, "parsed": ws is not None, "uncertain": unc or cunc,
-                               "bound": bound_before(lines, k, line_wd, plan), "line": k})
+                               "bound": bound_before(lines, k, line_wd, plan),
+                               "pguard": pguard_before(lines, k, line_wd, plan) if plan else "missing", "line": k})
                 elif ws:
                     o = None
                     for j, w in enumerate(ws):
@@ -627,6 +639,18 @@ def bound_before(lines, k, line_wd, plan):
     if norm(unq(calls[0].group(3)), line_wd[k - 1]) != plan: return "otherplan"
     if not BOUND_EXACT.fullmatch(t): return "unblocking"
     if k >= 2 and re.search(r"(&&|\|)\s*$", lines[k - 2]): return "chained"
+    return "ok"
+
+def pguard_before(lines, k, line_wd, plan):
+    """F8's plan guard: the code line directly before the bound (lines[k - 1]), in the apply's step."""
+    if k < 2: return "missing"
+    t = lines[k - 2].strip()
+    code, _ = scan(lines[k - 2])
+    calls = [m for m in PGCALL.finditer(lines[k - 2]) if code[m.start()]]
+    if not calls: return "missing"
+    if norm(unq(calls[0].group(1)), line_wd[k - 2]) != plan: return "otherplan"
+    if not PGUARD_EXACT.fullmatch(t): return "unblocking"
+    if k >= 3 and re.search(r"(&&|\|)\s*$", lines[k - 3]): return "chained"
     return "ok"
 
 # Status functions match case-insensitively (fix round 5, security P3): the runner looks them up OrdinalIgnoreCase.
@@ -795,6 +819,12 @@ for path in files:
                        "unblocking": "the ci_key_rotation_bound directly before it is not exactly `ci_key_rotation_bound <plan> || exit 1`",
                        "chained": "the ci_key_rotation_bound directly before it continues a list from the line above (&&, || or |), so it may not run"}[bound]
                 viol.append("C2 %s: applies %s: %s%s" % (where, e["plan"], why, tag))
+            elif e["pguard"] != "ok":
+                why = {"missing": "no F8 plan guard: the code line before its ci_key_rotation_bound must be `bash \"${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh\" connector-guard-plan <plan> || exit 1`",
+                       "otherplan": "the F8 plan guard before its bound names another plan",
+                       "unblocking": "the F8 plan guard before its bound is not exactly `bash \"${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh\" connector-guard-plan <plan> || exit 1`",
+                       "chained": "the F8 plan guard before its bound continues a list from the line above (&&, || or |), so it may not run"}[e["pguard"]]
+                viol.append("C2 %s: applies %s: %s (#13894 ruling E)%s" % (where, e["plan"], why, tag))
         # A gate given a .json is a violation wherever it sits (fix round 4: the gate grades only a saved plan).
         if mode == "c2":
             for x in ev:
@@ -854,6 +884,24 @@ SH
 export PATH="$WORK/bin:$PATH"
 export RUNNER_TEMP="$WORK/rt"; mkdir -p "$RUNNER_TEMP"
 export CF_API_TOKEN=SYNTH-ENV-TOKEN TUNNEL_ACCOUNT_ID=fedcba9876543210fedcba9876543210 TUNNEL_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+
+# H-resolve (ja-te-04 part A): every external client the gate can call resolves to its logging stub before the first
+# gate call. Compared with the literal $WORK/bin/<name> path, never `command -v` merely succeeding, so a host with no
+# real doppler cannot pass it vacuously; the message names the first client that does not resolve.
+cases=$((cases + 1))
+h_resolve_miss=""
+for t in curl doppler terraform; do
+  if [[ "$(command -v "$t" 2>/dev/null || true)" != "$WORK/bin/$t" ]]; then
+    h_resolve_miss="$t -> $(command -v "$t" 2>/dev/null || echo '<unresolved>')"
+    break
+  fi
+done
+if [[ -z "$h_resolve_miss" ]]; then
+  pass "H-resolve: curl, doppler and terraform resolve to the suite's logging stubs in \$WORK/bin"
+else
+  fail "H-resolve: an external client does not resolve to its stub (first: $h_resolve_miss)"
+fi
+unset h_resolve_miss
 
 # ── The libraries under test ─────────────────────────────────────────────────────────────────────────────────────
 LIB_PRESENT=0
@@ -1425,6 +1473,7 @@ jobs:
         run: |
           echo "::error::terraform apply (synthetic) is spelled in a message, not run"
           source "$GITHUB_WORKSPACE/tests/scripts/lib/jump-holder-gate.sh"
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan || exit 1
           ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
@@ -1521,6 +1570,17 @@ swrow "C2-boundstep: the bound in the gate's step, not the apply's" c2 "$(fxr "$
 swrow "C2-boundexit0 (fix round 5): ci_key_rotation_bound <plan> || exit 0 does not stop the apply" c2 "$(fxr "$BOUND_L" $'          ci_key_rotation_bound tfplan || exit 0\n')" 1 "is not exactly"
 swrow "C2-boundchain: a bound that continues a list from the line above (true ||) may not run" c2 "$(fxr "$BOUND_L" $'          true ||\n'"$BOUND_L")" 1 "continues a list"
 swrow "C2-boundcomment (must-PASS): a comment and a blank line between the bound and the apply are skipped" c2 "$(fxr "$BOUND_L" "${BOUND_L}"$'\n          # the apply\n')" 0 "SITES=1 " "VIOLATION "
+echo "Sweep (2) C2: F8's plan guard before the bound (#13894 ruling E)"
+PG_L=$'          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan || exit 1\n'
+swrow "C2-noguard: an apply whose bound has no F8 plan guard before it" c2 "$(fxr "$PG_L" "")" 1 "no F8 plan guard"
+swrow "C2-guardother: the plan guard names another plan" c2 "$(fxr "$PG_L" "${PG_L/tfplan ||/tfplan-other ||}")" 1 "F8 plan guard before its bound names another plan"
+swrow "C2-guardtrue: connector-guard-plan <plan> || true does not stop the apply" c2 "$(fxr "$PG_L" "${PG_L/exit 1/true}")" 1 "F8 plan guard before its bound is not exactly"
+swrow "C2-guardexit0: connector-guard-plan <plan> || exit 0 does not stop the apply" c2 "$(fxr "$PG_L" "${PG_L/exit 1/exit 0}")" 1 "F8 plan guard before its bound is not exactly"
+swrow "C2-guardsourced (must-PASS): the sourced function form bastion_connector_guard_plan <plan> || exit 1 is a guard" c2 "$(fxr "$PG_L" $'          bastion_connector_guard_plan tfplan || exit 1\n')" 0 "SITES=1 " "VIOLATION "
+swrow "C2-guardafter: the plan guard between the bound and the apply breaks the binding" c2 "$(fxr "$PG_L" "" "$BOUND_L" "${BOUND_L}${PG_L}")" 1 "is not the code line directly before the apply's logical line"
+swrow "C2-guardchain: a plan guard continuing a list from the line above (true ||) may not run" c2 "$(fxr "$PG_L" $'          true ||\n'"$PG_L")" 1 "F8 plan guard before its bound continues a list"
+swrow "C2-guardstep: the plan guard in the gate's step, not the apply's" c2 "$(fxr "$PG_L" "" "$GATE_L" "${GATE_L}${PG_L}")" 1 "no F8 plan guard"
+swrow "C2-guardcomment (must-PASS): a comment between the plan guard and the bound is skipped" c2 "$(fxr "$PG_L" "${PG_L}"$'          # C2 binds next\n')" 0 "SITES=1 " "VIOLATION "
 echo "Sweep rulings 1-5 (fix round 4; C2 and DR-1)"
 for c in "steps.gate.outcome == 'success' == false" "steps.gate.outcome == 'success' != true" "(steps.gate.outcome == 'success') == false" \
          "format('{0}', steps.gate.outcome == 'success') == 'false'" "steps.gate.outputs.ok == 'yes' == false"; do
@@ -1661,6 +1721,7 @@ swrow "DR-real-drop: bastion-host-replace.yml with every DR-1 call removed reds"
 swrow "DR-real-after: the DR-1 calls renamed so only a call AFTER the apply remains reds" dr1 "$(wfmut 'import re; s, n = re.subn(r"bastion_replace_jump_refusal ", "true ", s); s = s.replace("          echo \"replace applied.", "          bastion_replace_jump_refusal \"$EXPECTED_ID\" || exit 1\n          echo \"replace applied.", 1)')" 1 "bastion-host-replace.yml job=bastion_host_replace"
 swrow "C2-real-drop: bastion-host-replace.yml without its C2 call reds" c2 "$(wfmut 'import re; s, n = re.subn(r"ci_key_rotation_gate ", "true ", s)')" 1 "bastion-host-replace.yml job=bastion_host_replace"
 swrow "C2-real-nobound (fix round 4): bastion-host-replace.yml without its bound line reds" c2 "$(wfmut 'import re; s, n = re.subn(r"\n *ci_key_rotation_bound \"\$PLAN_DIR/tfplan\" \|\| exit 1", "", s)')" 1 "binds it"
+swrow "C2-real-noguard (#13894 ruling E): bastion-host-replace.yml without its F8 plan guard reds" c2 "$(wfmut 'import re; s, n = re.subn(r"\n *bastion_connector_guard_plan \"\$PLAN_DIR/tfplan\" \|\| exit 1", "", s)')" 1 "no F8 plan guard"
 
 echo "Sweeps over the repository's workflows"
 swrow "SW1 (DR-1): every workflow that replaces a bastion address calls bastion_replace_jump_refusal before its apply" dr1 "$WFDIR" 0 "MARKED bastion-host-replace.yml" "VIOLATION "
@@ -1729,7 +1790,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=279  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg)
+MIN_CASES=290  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

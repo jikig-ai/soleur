@@ -34,9 +34,13 @@
 # no page), never a connector verdict. Only a body we RECOGNISE as a well-formed census
 # declares a connector state.
 #
-# Verdicts:
-#   ok                  exactly 1 connector with live conns — the ADR-114 I1 invariant holds
-#   multi_connector     >1 — ingress is non-deterministic RIGHT NOW (the #6425 regression)
+# Verdicts (classify_connector_census <code> <body> [expected=1]; #12867 C-a, F7: expected is the committed
+# holders count, apps/web-platform/infra/tunnel-connector-holders.lock, read by connector_holders_expected):
+#   ok                  live == expected (expected 1: the ADR-114 I1 invariant holds)
+#   multi_connector     live > expected — a connector no committed holder accounts for (the #6425 regression)
+#   under_expected      0 < live < expected — a committed holder's connector is not live (PAGES). Expected only
+#                       between the merge that adds a holder and that holder's activation replace.
+#   expected_invalid    the expected argument is given but is not a positive integer — the guard refuses to read ok
 #   zero_connectors     a well-formed census reporting 0 — the tunnel serves nothing; every
 #                       tunnel-routed surface (deploy./ssh./registry.) is dark. Distinct from
 #                       census_unavailable: here Cloudflare answered and said "none".
@@ -51,7 +55,9 @@
 #                         (mirrors census_unavailable's posture)
 #   version_floor_invalid the floor constant itself does not parse — the detector refuses to
 #                         silently pass on a broken guard
-set -euo pipefail
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -euo pipefail
+fi
 
 # The Cloudflare account the `soleur-web-platform` tunnel lives on since ADR-329's tunnel phase ran
 # (#12937; the #12931 migration moved it, PR #12958): the zone-owning Soleur account. It is a literal and not
@@ -68,11 +74,19 @@ CF_TUNNEL_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
 # (version_floor_invalid), never read as a clean bill.
 CLOUDFLARED_VERSION_FLOOR="2026.10.2"
 
-# classify_connector_census <http_code> <body> -> echoes "<verdict> <count>"
+# classify_connector_census <http_code> <body> [expected] -> echoes "<verdict> <count>"
 # count is the connector count for well-formed censuses, or -1 when it is unknown (so a
-# consumer can never mistake "unknown" for a real zero).
+# consumer can never mistake "unknown" for a real zero). With no third argument expected is 1 and the
+# output is byte-identical to the two-argument classifier (verify-tunnel-ingress-origin.sh passes none).
 classify_connector_census() {
-  local code="$1" body="$2"
+  local code="$1" body="$2" expected=1
+  if (( $# >= 3 )); then
+    expected="$3"
+    if ! [[ "$expected" =~ ^[1-9][0-9]{0,3}$ ]]; then
+      echo "expected_invalid -1"
+      return 0
+    fi
+  fi
   # Any non-200 is unreadable by definition — do not attempt to parse an error envelope.
   if [[ "$code" != "200" ]]; then
     echo "census_unavailable -1"
@@ -100,13 +114,46 @@ classify_connector_census() {
     echo "census_unavailable -1"
     return 0
   fi
-  if (( n == 1 )); then
-    echo "ok $n"
-  elif (( n == 0 )); then
+  if (( n == 0 )); then
     echo "zero_connectors $n"
+  elif (( n == expected )); then
+    echo "ok $n"
+  elif (( n < expected )); then
+    echo "under_expected $n"
   else
     echo "multi_connector $n"
   fi
+}
+
+# census_live_client_ids <body> -> the unique conns[].client_id of every entry with >= 1 live conn, sorted
+# (LC_ALL=C), one per line (#12867 C-a, F8). client_id is the connector key the bastion's sent id
+# (Sentry stage tunnel_connector, connector_id=<id>) matches. An unreadable body (not success:true with a
+# .result array), or a live conn whose client_id is not a lowercase UUID, prints NOTHING and returns 1: an
+# identity the guard cannot read is never a partial list. An empty census prints nothing and returns 0.
+census_live_client_ids() {
+  local out
+  # -n + input: an EMPTY body is an error (No more inputs), never an empty census.
+  out=$(printf '%s' "$1" | jq -rn 'input |
+    if (.success != true) or ((.result | type) != "array") then error("not a census body") else
+      [ .result[] | select((.conns | length) > 0) | .conns[] | .client_id ]
+      | if all(.[]; type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))
+        then unique | .[] else error("client_id unreadable") end
+    end' 2>/dev/null) || return 1
+  [[ -z "$out" ]] || printf '%s\n' "$out" | LC_ALL=C sort -u
+}
+
+# connector_holders_expected <lock-file> -> n, from the lock's one data line `tunnel_connector_holders <n>`
+# (comments and blank lines aside, it is the ONLY line). Anything else prints a reason on stderr and returns 1:
+# the census step then pages expected_invalid rather than counting against a guess.
+connector_holders_expected() {
+  local f="${1:-}" data
+  if [[ -z "$f" || ! -r "$f" ]]; then echo "connector_holders_expected: lock '${f}' is absent or unreadable" >&2; return 1; fi
+  data=$(grep -vE '^[[:space:]]*(#|$)' "$f") || data=""
+  if ! [[ "$data" =~ ^tunnel_connector_holders\ ([1-9][0-9]{0,3})$ ]]; then
+    echo "connector_holders_expected: '${f}' holds no single 'tunnel_connector_holders <n>' line (n >= 1)" >&2
+    return 1
+  fi
+  echo "${BASH_REMATCH[1]}"
 }
 
 # classify_conn_versions <body> -> echoes "<verdict> <below_n> <unreadable_n>"
@@ -159,6 +206,59 @@ classify_conn_versions() {
   fi
 }
 
+# classify_conn_pqc <http_code> <body> -> echoes "<verdict> <pq_connectors> <non_pq_connectors> <unreadable_connectors>"
+# Non-paging classifier (#13770, ADR-343 Wave 1.3): inspects active connectors' `.features`
+# arrays for exact string `"postquantum"` (FeaturePostQuantum, cloudflared TUNNEL_POST_QUANTUM=true).
+# Anti-vacuity: 0 active connectors returns `pq_unreadable 0 0 0` (never `pq_strict`).
+# Precedence: non-200 / success!=true / malformed -> `pq_unreadable -1 -1 -1`;
+#             0 active connectors -> `pq_unreadable 0 0 0`;
+#             non_pq > 0 -> `pq_not_advertised`;
+#             else unread > 0 -> `pq_unreadable`;
+#             else (pq > 0) -> `pq_strict`.
+classify_conn_pqc() {
+  local code="$1" body="$2"
+  if [[ "$code" != "200" ]]; then
+    echo "pq_unreadable -1 -1 -1"
+    return 0
+  fi
+  local counts
+  counts=$(printf '%s' "$body" | jq -r '
+    if (.success // false) != true or (.result | type) != "array" then
+      error("not a valid census body")
+    else
+      [ .result[] | select((.conns | type) == "array" and (.conns | length) > 0) ] as $active
+      | if ($active | length) == 0 then
+          "0 0 0"
+        else
+          [ $active[]
+            | if (.features | type) == "array" then
+                if ([.features[] | select(type == "string" and . == "postquantum")] | length) > 0
+                then "pq"
+                else "miss"
+                end
+              else
+                "unread"
+              end
+          ]
+          | "\(([.[] | select(. == "pq")] | length)) \(([.[] | select(. == "miss")] | length)) \(([.[] | select(. == "unread")] | length))"
+        end
+    end
+  ' 2>/dev/null || echo "-1 -1 -1")
+  local pq miss unread
+  read -r pq miss unread <<<"$counts"
+  if [[ "$pq" == "-1" || ! "$pq" =~ ^[0-9]+$ || ! "$miss" =~ ^[0-9]+$ || ! "$unread" =~ ^[0-9]+$ ]]; then
+    echo "pq_unreadable -1 -1 -1"
+  elif (( pq + miss + unread == 0 )); then
+    echo "pq_unreadable 0 0 0"
+  elif (( miss > 0 )); then
+    echo "pq_not_advertised $pq $miss $unread"
+  elif (( unread > 0 )); then
+    echo "pq_unreadable $pq $miss $unread"
+  else
+    echo "pq_strict $pq 0 0"
+  fi
+}
+
 # describe_conn_versions <body> -> "conn=<8-char> colo=<c> client_version=<v>" per live conn,
 # for the below_floor alert body. Sanitised to the same [A-Za-z0-9._-] alphabet as
 # describe_connectors (it crosses the same GITHUB_OUTPUT heredoc + markdown boundaries).
@@ -171,7 +271,9 @@ describe_conn_versions() {
   ' 2>/dev/null || true
 }
 
-# describe_connectors <body> -> "id=<8-char> colos=a,b,c" per connector, for the alert body.
+# describe_connectors <body> -> "id=<8-char> conns=<n> colos=a,b,c client_id=<uuid>" per connector, for the alert
+# body. client_id is the full connector key (#12867 C-a): the reader compares it with the bastion's sent id
+# (Sentry stage tunnel_connector, detail connector_id=<id>); the connector that is not the bastion's is web-2's.
 # Colo geography is how a connector is attributed to a host: origin_ip is null on BOTH entries
 # (verified live), so identity is NOT assertable from this endpoint — and cannot be: web-1
 # AND web-2 both sit in hel1 today, so an `ams*`/`hel*` colo names the DC, not the host (the
@@ -192,6 +294,6 @@ describe_connectors() {
     def clean: tostring | gsub("[^A-Za-z0-9._-]"; "");
     (.result // [])[]
     | select((.conns | length) > 0)
-    | "id=\(.id[0:8] | clean) conns=\(.conns | length) colos=\([.conns[].colo_name | clean] | join(","))"
+    | "id=\(.id[0:8] | clean) conns=\(.conns | length) colos=\([.conns[].colo_name | clean] | join(",")) client_id=\([.conns[].client_id // "ABSENT" | clean] | unique | join(","))"
   ' 2>/dev/null || true
 }

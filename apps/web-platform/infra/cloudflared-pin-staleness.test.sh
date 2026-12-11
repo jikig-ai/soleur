@@ -44,6 +44,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$DIR/../../.." && pwd)"
 WF="$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml"
 PROV="$DIR/cloudflared.provenance.md"
+WEB_CI="$DIR/cloud-init.yml"
+BASTION_CI="$DIR/bastion-cloud-init.yml"
 
 # cloudflared ships ~monthly (2026.5.0 -> 2026.10.4 spanned ~5 months at ~6
 # releases) and the rule-audit.yml poll runs on the 1st and 15th, so 60 days is
@@ -277,6 +279,26 @@ else
   fi
 fi
 
+# --- 8. The .deb install pairs: web hosts and bastion (#12867 C-a, plan F4) --------------
+# Two cloud-init templates install the .deb outside .github/, so the census never
+# sees them: cloud-init.yml's CLOUDFLARED_VERSION/CLOUDFLARED_SHA256 pair and the
+# bastion template's `bastion-connector.sh install <ver> <sha>` line. Each must be
+# there exactly once and equal the pinned version and the sidecar's .deb row. A
+# bastion pair that drifts reaches the host only through a bastion replace (see
+# '## Bump procedure').
+web_pair="$(sed -nE 's/^[[:space:]]*CLOUDFLARED_VERSION="([0-9.]+)"$/\1/p' "$WEB_CI" 2>/dev/null | sort -u | paste -sd, - || true) $(sed -nE 's/^[[:space:]]*CLOUDFLARED_SHA256="([0-9a-f]{64})"$/\1/p' "$WEB_CI" 2>/dev/null | sort -u | paste -sd, - || true)"
+if [[ -n "$prov_sha_deb" && "$web_pair" == "$pin_ver $prov_sha_deb" ]]; then
+  pass "cloud-init.yml's .deb pair equals the pinned version and the sidecar .deb sha256"
+else
+  fail "cloud-init.yml's CLOUDFLARED_VERSION/CLOUDFLARED_SHA256 pair ('$web_pair') != pinned '$pin_ver $prov_sha_deb' (sidecar .deb row) -- see '## Bump procedure' in $PROV"
+fi
+bastion_pair="$(grep -E '^[[:space:]]*/usr/local/sbin/bastion-connector\.sh install ' "$BASTION_CI" 2>/dev/null | sed -nE 's#^[[:space:]]*/usr/local/sbin/bastion-connector\.sh install ([0-9.]+) ([0-9a-f]{64}) .*#\1 \2#p' | paste -sd, - || true)"
+if [[ -n "$prov_sha_deb" && "$bastion_pair" == "$pin_ver $prov_sha_deb" ]]; then
+  pass "bastion-cloud-init.yml's one connector install line equals the pinned version and the sidecar .deb sha256"
+else
+  fail "bastion-cloud-init.yml's 'bastion-connector.sh install <ver> <sha>' line(s) ('$bastion_pair') != pinned '$pin_ver $prov_sha_deb' (sidecar .deb row), or not exactly one -- see '## Bump procedure' in $PROV (a bastion that holds the connector takes the bump only through a replace)"
+fi
+
 echo "RESULT: $PASS passed, $FAIL failed"
 
 # Did the assertions actually RUN? A silent drop to zero checks is a DETECTOR
@@ -285,7 +307,7 @@ echo "RESULT: $PASS passed, $FAIL failed"
 # plus its contiguous assignment bindings into a mutant, so a threshold bound at
 # the top of the file leaves the mutant unbound and scores CONSTRUCTION instead
 # of FIRES.
-MIN_ASSERTIONS=17
+MIN_ASSERTIONS=19
 TOTAL=$((PASS + FAIL))
 if (( TOTAL < MIN_ASSERTIONS )); then
   echo "  DETECTOR-FAILURE: only $TOTAL assertion(s) ran, expected >= $MIN_ASSERTIONS -- checks were skipped or silently removed; this run proves nothing" >&2

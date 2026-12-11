@@ -196,3 +196,20 @@ item (a)) settles which waits are legitimate; used in one-shot, work, ship
 seat-wait closing form is in `plugins/soleur/skills/review/SKILL.md` (the report-only seat rule).
 _Avoid_: reading a wait on the session's own background agents or review seats as not a legitimate
 stop (#13391).
+
+**fix round**:
+One report-only seat spawn over the fix diff since the panel snapshot, after the full panel. Defined in
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` §Fix-commit targeted round,
+items 3-5 (a fix made after the verification pass is the next round, and the third escalates); counted
+by `plugins/soleur/scripts/pipeline-tally.sh` (`fix_rounds`).
+_Avoid_: counting the full panel or a verification pass as a fix round; quoting a `tally_show` sealed
+before later rounds ran (a later round now shows as a `resumes` entry in `run_health.json`).
+
+**run-time plan binding**:
+The gate grades the saved plan by running the real tool on it and records a digest; a bound step
+directly before the apply refuses unless the same file still has that digest. Defined in
+`tests/scripts/lib/jump-holder-gate.sh` (header, `ci_key_rotation_gate … run-time binding` and
+`ci_key_rotation_bound`); used as the default class fix for sibling shapes in
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` item 4 (the SIBLING bullet).
+_Avoid_: "bound" meaning a time limit in the same document; "binding" for a static check that only
+reads workflow text.

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
 import { connect, rolledBackRaw } from "./harness-fixture";
 import type { ApprovalRpcClient } from "@/server/approval/service";
+import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
 
 // Live-database cases for 198_approval_request_vend_surfaces (#11637 PR-3a; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
@@ -390,19 +391,21 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
   test("vend create contract: the wrapper's call creates the row decideVend looks up; a repeat answers the same row; a denied one is denied-recently", async () => {
     const pepper = process.env.SENTRY_USERID_PEPPER;
     process.env.SENTRY_USERID_PEPPER = "rls-fuzz-vend-contract-pepper";
+    // The create hashes under the key the dispatcher injects (review of #13848, CTO R4): the env-derived one here.
+    const key = () => deriveApprovalHashKey();
     try {
       await scenario(async (t, c) => {
         const b = { workspaceId: c.ws, conversationId: c.convs[0], requesterUserId: c.owner };
-        const first = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        const first = await createVendApprovalRequest(txClient(t), b, PUSH_REQ, key);
         expect(first).toMatchObject({ ok: true, created: true, requestCount: 1 });
         if (!first.ok) return;
         const r = await row(t, first.approvalId);
         expect([r.tool_name, r.status, r.workspace_id, r.conversation_id, r.requested_by_user_id]).toEqual([VEND, "pending", c.ws, c.convs[0], c.owner]);
         expect(r.canonical_action.tool).toBe(VEND);
-        const again = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        const again = await createVendApprovalRequest(txClient(t), b, PUSH_REQ, key);
         expect(again).toMatchObject({ ok: true, created: false, approvalId: first.approvalId });
         await decide(t, c.owner, first.approvalId, "deny");
-        const denied = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        const denied = await createVendApprovalRequest(txClient(t), b, PUSH_REQ, key);
         expect(denied).toMatchObject({ ok: false, reason: "denied-recently" });
         // The live HINT parses (CTO F57): a strict UTC instant became "HH:MM UTC".
         expect((denied as { liftsAt?: string }).liftsAt).toMatch(/^\d{2}:\d{2} UTC$/);
