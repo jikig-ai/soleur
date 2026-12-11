@@ -2688,6 +2688,26 @@ EOF
   fi
   ASSERTED=$((ASSERTED + 1))
 done
+# U9b (AN-3): an overloaded TIMEOUT that spends the budget after a hard-RED member -> ABORT with no retry=load
+# (the RED member is a branch defect; a load retry would only re-run it red).
+a27_fixture a27b-hardred
+stub "$FD/red.sh" 'exit 1'
+stub "$FD/slow-to.sh" 'sleep 7' 'exit 0'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+red|fast|bash $FD/red.sh
+slow|fast|bash $FD/slow-to.sh
+later|fast|bash $FD/pass.sh
+EOF
+a27_run 32.00 16 PREPUSH_LANE_BUDGET=6
+V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)"
+if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded' <<<"$V27" && [[ "$V27" != *retry=* ]] \
+   && has 'member=red tier=fast verdict=RED' && grep -qE 'member=slow .* load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U9b: a budget ABORT after an overloaded TIMEOUT AND a hard-RED member carries no retry=load"
+else
+  fail "arm 27 U9b: rc=$LANE_RC; verdict: $V27; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
 # U11: a conditional member follows the same rule, and keeps its trigger field.
 a27_fixture a27u11
 stub "$FD/zz-cond-to.sh" 'exit 0'
@@ -2784,8 +2804,8 @@ EOF
 # a28_survivors <started-file> — polls up to 5 s; prints how many recorded `pid token` pairs are still a live
 # process whose /proc cmdline carries the token (PID-reuse safe; never a command-line pattern search).
 a28_survivors() {
-  local f="$1" i n pid tok
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  local f="$1" n pid tok
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
     n=0
     while read -r pid tok; do
       [[ -r "/proc/$pid/cmdline" ]] && grep -qaF -- "$tok" "/proc/$pid/cmdline" && n=$((n + 1))
@@ -2930,14 +2950,14 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 190 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
+# 221 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
-# + 15 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U11)
+# + 16 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U9b, U11)
 # + 3 (the workflow-consumers member row, once per parity loop) + 12 (Arm 28, Guard 2: W1-W5, W5m, the 2-case K loop,
 # K-control, K-mut, S21, S21m). Recount when a row, loop or the shipped member count changes.
-MIN_ASSERTED=220
+MIN_ASSERTED=221
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

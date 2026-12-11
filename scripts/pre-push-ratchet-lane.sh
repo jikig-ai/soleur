@@ -76,8 +76,9 @@
 # overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
 # PASS): the host, not the branch, decided it; its hint names the one retry
 # with raised bounds. Any RED member, or a TIMEOUT at load <= cores, ends RED.
-# A budget ABORT after an overloaded TIMEOUT carries `retry=load` (that retry
-# and UNMEASURED's are the same single retry; ready-run-wait.md owns the text).
+# A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
+# `retry=load` (that retry and UNMEASURED's are the same single retry;
+# ready-run-wait.md owns the text).
 #
 # `--print-members` prints the member table and exits BEFORE any fetch, worktree
 # or suite runs — safe for preflight probes.
@@ -150,6 +151,10 @@ LANE_BUDGET="${PREPUSH_LANE_BUDGET:-1800}"
 # there is no merge base. Parity with the registrations these
 # members come from is asserted by the suite — a member row whose argv is not the
 # argv CI/test-all runs is drift, and drift is what this lane exists to catch.
+# One sanctioned exception: workflow-consumers is a lane-only argv (no CI or
+# test-all registration runs the selector with --run); the suite checks it
+# against a `probe:scripts/workflow-consumer-suites.sh` source instead, so its
+# drift is the probe's argv, not a CI registration's.
 # __LANE_MEMBERS_BEGIN__
 LANE_MEMBERS=(
   "lint-trap-tempfile-ownership|fast|python3 scripts/lint-trap-tempfile-ownership.py --check-highwater"
@@ -1048,9 +1053,10 @@ done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv
 # and an all-SKIP table are the same non-coverage shape. A budget-stopped lane
 # likewise evaluated only a prefix — ABORT, not PASS on what ran.
 if (( budget_stop == 1 )); then
-  # retry=load: a member killed on an overloaded host spent the budget; the
-  # field sits ahead of any hint= (the ready block strips from ` hint=` on).
-  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( members_timeout_over > 0 )) && echo ' retry=load')"
+  # retry=load: a member killed on an overloaded host spent the budget, and no
+  # member is hard-RED (a hard-RED member is a branch defect: fix it, no retry);
+  # the field sits ahead of any hint= (the ready block strips from ` hint=` on).
+  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( members_timeout_over > 0 && members_hard_red == 0 )) && echo ' retry=load')"
   exit 2
 fi
 if (( members_run == 0 )); then
