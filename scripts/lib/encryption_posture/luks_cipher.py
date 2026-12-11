@@ -76,6 +76,9 @@ _YAML_MAP_BLOCK_RE = re.compile(
 _YAML_MAP_KEY_RE = re.compile(
     r"^(?:-\s+)?(?:[A-Za-z0-9_.-]+|\"[^\"]+\"|'[^']+')\s*:(?:\s|$)"
 )
+_YAML_MAP_SCALAR_RE = re.compile(
+    r"^(?:-\s+)?(?:[A-Za-z0-9_.-]+|\"[^\"]+\"|'[^']+')\s*:\s+(.+)$"
+)
 _DEQUOTE_TRANS = str.maketrans("", "", "\\\"'")
 
 # Exhaustive cryptsetup 2.x short/long options taking a required value (from
@@ -450,14 +453,37 @@ def _has_unquoted_close_bracket(s_clean: str, end_idx: int) -> bool:
     return False
 
 
+def _is_valid_yaml_single_quoted(s: str) -> bool:
+    """Return True iff `s` is a single YAML single-quoted scalar (`'...'` where
+    every interior `'` is escaped as `''`). Rejects shell lines like
+    `'cryptsetup' luksFormat '/dev/sdb'` that merely start and end with `'`."""
+    if len(s) < 2 or s[0] != "'" or s[-1] != "'":
+        return False
+    inner = s[1:-1]
+    i, n = 0, len(inner)
+    while i < n:
+        if inner[i] == "'":
+            if i + 1 < n and inner[i + 1] == "'":
+                i += 2
+                continue
+            return False
+        i += 1
+    return True
+
+
 def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, str | None]:
     """For YAML files, unwrap `- "cmd..."`, `- 'cmd...'`, `- [cmd, arg, ...]`,
-    or unquoted `- cmd ...`. Returns (shell_line, execve_argv, error)."""
+    single-line mapping scalars (`content: "cmd..."`), or unquoted `- cmd ...`.
+    Returns (shell_line, execve_argv, error)."""
     s = line.strip()
-    stripped_dash = False
+    stripped_prefix = False
     if s.startswith("- ") or s.startswith("-\t"):
         s = s[1:].strip()
-        stripped_dash = True
+        stripped_prefix = True
+    m_scalar = _YAML_MAP_SCALAR_RE.match(s)
+    if m_scalar and _maybe_has_cryptsetup_luksformat(m_scalar.group(1)):
+        s = m_scalar.group(1).strip()
+        stripped_prefix = True
     s_clean = _strip_shell_comment_quote_aware(s).strip()
     if s.startswith("[") and s_clean.endswith("]"):
         # Distinguish YAML flow array `[a, b]` from shell `[ -b "$DEV" ] && ... && [ -e "$DEV" ]`
@@ -473,12 +499,12 @@ def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, 
         except ValueError:
             # Not a single JSON/YAML double-quoted scalar (e.g. shell `"a" && "b"`):
             # fall back to raw shell parsing.
-            return (s if stripped_dash else line), None, None
+            return (s if stripped_prefix else line), None, None
         if isinstance(unwrapped, str):
             return unwrapped, None, None
-    if len(s_clean) >= 2 and s_clean[0] == "'" and s_clean.endswith("'"):
+    if _is_valid_yaml_single_quoted(s_clean):
         return s_clean[1:-1].replace("''", "'"), None, None
-    return (s if stripped_dash else line), None, None
+    return (s if stripped_prefix else line), None, None
 
 
 _WRAPPER_ARG_OPTS = {
@@ -502,7 +528,7 @@ _WRAPPER_ARG_OPTS = {
     "chroot": frozenset({"--userspec", "--groups"}),
     "xargs": frozenset(
         {
-            "-a", "--arg-file", "-d", "--delimiter", "-E", "-e", "-I",
+            "-a", "--arg-file", "-d", "--delimiter", "-E", "-I",
             "-L", "--max-lines", "-n", "--max-args", "-P", "--max-procs",
             "-s", "--max-chars", "--process-slot-var",
         }
@@ -514,12 +540,19 @@ _WRAPPER_ARG_OPTS = {
             "-M", "--machine", "-H", "--host",
         }
     ),
+    "su": frozenset({"-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w", "--whitelist-environment"}),
+    "runuser": frozenset({"-s", "--shell", "-g", "--group", "-G", "--supp-group", "-u", "--user", "-w", "--whitelist-environment"}),
 }
+# Value-taking `doppler run` options (boolean/equals-only flags such as
+# `--silent` and `--preserve-env` are intentionally excluded).
 _DOPPLER_RUN_ARG_OPTS = frozenset(
     {
         "-p", "--project", "-c", "--config", "--token", "-f", "--fallback",
-        "--mount", "--mount-format", "--mount-max-reads", "--name-transformer",
-        "--preserve-env", "--silent",
+        "--format", "--mount", "--mount-format", "--mount-max-reads",
+        "--mount-template", "--name-transformer", "--only-secrets",
+        "--passphrase", "--dynamic-ttl", "--api-host", "--attempts",
+        "--config-dir", "--dashboard-host", "--dns-resolver-address",
+        "--dns-resolver-proto", "--dns-resolver-timeout", "--scope",
     }
 )
 
@@ -527,7 +560,7 @@ _DOPPLER_RUN_ARG_OPTS = frozenset(
 def _extract_herestring_payload(tokens: list[str]) -> str | None:
     """If `tokens` invokes `sh|bash|dash ... <<< <payload>`, return `<payload>`."""
     base_tok = None
-    for idx, t in enumerate(tokens):
+    for t in tokens:
         if t in _SHELL_LEAD_KEYWORDS or _ENV_ASSIGN_RE.match(t):
             continue
         base_tok = posixpath.basename(t)
@@ -542,15 +575,62 @@ def _extract_herestring_payload(tokens: list[str]) -> str | None:
     return None
 
 
-def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
-    """Strip redirections (including fd-prefixed `2>>"$LOG"` / `&>` / `<<<`),
-    leading POSIX shell control keywords (`if`, `!`, `{`, `then`, `do`, `time`),
-    `VAR=val` env assignments, `doppler run [--]`, and standard command wrappers
-    (`sudo`, `env`, `timeout`, `command`, `exec`, `nice`, `ionice`, `nohup`,
-    `setsid`, `stdbuf`, `flock`, `chroot`, `xargs`, `systemd-run`) from one
-    simple command. Stops before `env -S`/`--split-string`, `flock -c`,
-    `doppler run --command`, `su`/`runuser -c`, and `eval` so the caller can
-    extract and recurse into their string payloads."""
+def _scan_wrapper_options(
+    cmd: list[str],
+    start: int,
+    arg_opts: frozenset[str],
+    *,
+    allow_env_assign: bool = False,
+    payload_short: str | None = None,
+    payload_long: str | None = None,
+) -> tuple[int, str | None, bool]:
+    """Scan ONLY a wrapper's own options from `cmd[start:]` up to `--` or the
+    first positional operand. Returns `(next_index, payload_or_None, saw_dashdash)`.
+    Never scans past the wrapper's own options into the wrapped command's flags."""
+    j = start
+    n = len(cmd)
+    while j < n:
+        tok = cmd[j]
+        if tok == "--":
+            return j + 1, None, True
+        if payload_long is not None:
+            if tok == payload_long:
+                return j + 2, (cmd[j + 1] if j + 1 < n else None), False
+            if tok.startswith(payload_long + "="):
+                return j + 1, tok.split("=", 1)[1], False
+        if payload_short is not None and tok == f"-{payload_short}":
+            return j + 2, (cmd[j + 1] if j + 1 < n else None), False
+        if tok in arg_opts:
+            j += 2
+            continue
+        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
+            step = 1
+            for idx_c, ch in enumerate(tok[1:]):
+                if payload_short is not None and ch == payload_short:
+                    rest = tok[idx_c + 2 :]
+                    if rest:
+                        return j + 1, rest, False
+                    return j + 2, (cmd[j + 1] if j + 1 < n else None), False
+                if f"-{ch}" in arg_opts:
+                    if idx_c == len(tok) - 2:
+                        step = 2
+                    break
+            j += step
+            continue
+        if tok.startswith("-") or (allow_env_assign and _ENV_ASSIGN_RE.match(tok)):
+            j += 1
+            continue
+        break
+    return j, None, False
+
+
+def _strip_cmd_wrappers_and_payload(tokens: list[str]) -> tuple[list[str], str | None]:
+    """Strip redirections, leading POSIX shell keywords, `VAR=val` env
+    assignments, `doppler run [--]`, and standard command wrappers from one
+    simple command, stopping strictly at each wrapper's own option boundary.
+    Returns `(unwrapped_cmd, string_payload_or_None)` so payload wrappers
+    (`env -S`, `flock -c`, `su`/`runuser -c`, `doppler run --command`, `eval`,
+    `sh`/`bash -c`) never collide with the wrapped command's own flags."""
     cleaned: list[str] = []
     i, n = 0, len(tokens)
     while i < n:
@@ -572,68 +652,79 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
             cmd = cmd[1:]
             continue
         base = posixpath.basename(cmd[0])
+        if base == "eval" and len(cmd) >= 2:
+            return cmd, " ".join(cmd[1:])
         if base == "doppler" and len(cmd) >= 3 and cmd[1] == "run":
-            if any(
-                t == "--command" or t.startswith("--command=")
-                for t in cmd[2 : (cmd.index("--", 2) if "--" in cmd[2:] else len(cmd))]
-            ):
-                break
-            if "--" in cmd[2:]:
-                cmd = cmd[cmd.index("--", 2) + 1 :]
-                continue
-            j = 2
-            while j < len(cmd):
-                tok = cmd[j]
-                if tok in _DOPPLER_RUN_ARG_OPTS:
-                    j += 2
-                elif tok.startswith("-"):
-                    j += 1
-                else:
-                    break
+            j, payload, _ = _scan_wrapper_options(
+                cmd, 2, _DOPPLER_RUN_ARG_OPTS, payload_long="--command"
+            )
+            if payload is not None:
+                return cmd, payload
             if j < len(cmd):
                 cmd = cmd[j:]
                 continue
             break
         if base not in _WRAPPER_ARG_OPTS:
             break
-        if base == "env" and any(
-            t in ("-S", "--split-string") or t.startswith(("-S", "--split-string="))
-            for t in cmd[1:]
-        ):
-            break
-        if base == "flock" and any(
-            t in ("-c", "--command") or t.startswith("--command=")
-            for t in cmd[1:]
-        ):
-            break
         arg_opts = _WRAPPER_ARG_OPTS[base]
-        j = 1
-        while j < len(cmd):
-            tok = cmd[j]
-            if tok == "--":
-                j += 1
-                break
-            if tok in arg_opts:
-                j += 2
-            elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
-                # Scan short-option cluster left-to-right: if an earlier char
-                # takes an argument (`-uroot`), it consumes the rest of `tok`
-                # (`j += 1`); only consume the next token (`j += 2`) when the
-                # first arg-taking char sits at the very end (`-Eu root`).
-                step = 1
-                for idx_c, ch in enumerate(tok[1:]):
-                    if f"-{ch}" in arg_opts:
-                        if idx_c == len(tok) - 2:
-                            step = 2
-                        break
-                j += step
-            elif tok.startswith("-") or (base == "env" and _ENV_ASSIGN_RE.match(tok)):
-                j += 1
-            else:
-                break
-        if base in ("timeout", "flock", "chroot") and j < len(cmd):
-            j += 1  # skip duration / lockfile / NEWROOT positional arg
+        if base == "env":
+            j, payload, _ = _scan_wrapper_options(
+                cmd, 1, arg_opts, allow_env_assign=True,
+                payload_short="S", payload_long="--split-string",
+            )
+            if payload is not None:
+                return cmd, payload
+            cmd = cmd[j:]
+            continue
+        if base == "flock":
+            j, payload, saw_dd = _scan_wrapper_options(
+                cmd, 1, arg_opts, payload_short="c", payload_long="--command"
+            )
+            if payload is not None:
+                return cmd, payload
+            if j < len(cmd):
+                j += 1  # skip lockfile/fd positional arg
+            if not saw_dd and j < len(cmd):
+                # Also accept `flock <lockfile> -c <payload>` / `--command <payload>`
+                t = cmd[j]
+                if t in ("-c", "--command"):
+                    return cmd, (cmd[j + 1] if j + 1 < len(cmd) else None)
+                if t.startswith("--command="):
+                    return cmd, t.split("=", 1)[1]
+                if t.startswith("-c") and len(t) > 2:
+                    return cmd, t[2:]
+            cmd = cmd[j:]
+            continue
+        if base in ("su", "runuser"):
+            j, payload, saw_dd = _scan_wrapper_options(
+                cmd, 1, arg_opts, payload_short="c", payload_long="--command"
+            )
+            if payload is not None:
+                return cmd, payload
+            if saw_dd:
+                cmd = cmd[j:]
+                continue
+            # Handle `su <user> -c <payload>` (optional positional login name before -c)
+            if j + 1 < len(cmd):
+                _, payload2, saw_dd2 = _scan_wrapper_options(
+                    cmd, j + 1, arg_opts, payload_short="c", payload_long="--command"
+                )
+                if payload2 is not None:
+                    return cmd, payload2
+                if saw_dd2:
+                    j2, _, _ = _scan_wrapper_options(cmd, j + 1, arg_opts)
+                    cmd = cmd[j2:]
+                    continue
+            break
+        j, _, _ = _scan_wrapper_options(cmd, 1, arg_opts)
+        if base in ("timeout", "chroot") and j < len(cmd):
+            j += 1  # skip duration / NEWROOT positional arg
         cmd = cmd[j:]
+    return cmd, None
+
+
+def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
+    cmd, _ = _strip_cmd_wrappers_and_payload(tokens)
     return cmd
 
 
@@ -863,77 +954,10 @@ def _is_luksformat_argv(cmd: list[str]) -> bool:
 
 
 def _extract_shell_c_payload(cmd: list[str]) -> str | None:
-    """If `cmd` is `sh|bash|dash ... -c ... <payload>`, `env -S`/`--split-string`,
-    `su|runuser -c <payload>`, `flock -c <payload>`, `doppler run --command <payload>`,
-    or `eval <args...>`, return its inner shell command string."""
-    if not cmd:
-        return None
-    base = posixpath.basename(cmd[0])
-    if base == "eval" and len(cmd) >= 2:
-        return " ".join(cmd[1:])
-    if base == "env":
-        j = 1
-        while j < len(cmd):
-            t = cmd[j]
-            if t == "--":
-                break
-            if t in ("-S", "--split-string"):
-                return cmd[j + 1] if j + 1 < len(cmd) else None
-            if t.startswith("--split-string="):
-                return t.split("=", 1)[1]
-            if t.startswith("-S") and len(t) > 2:
-                return t[2:]
-            if t in _WRAPPER_ARG_OPTS["env"]:
-                j += 2
-                continue
-            j += 1
-        return None
-    if base == "doppler" and len(cmd) >= 3 and cmd[1] == "run":
-        j = 2
-        while j < len(cmd):
-            t = cmd[j]
-            if t == "--":
-                break
-            if t == "--command":
-                return cmd[j + 1] if j + 1 < len(cmd) else None
-            if t.startswith("--command="):
-                return t.split("=", 1)[1]
-            if t in _DOPPLER_RUN_ARG_OPTS:
-                j += 2
-                continue
-            j += 1
-        return None
-    if base == "flock":
-        j = 1
-        while j < len(cmd):
-            t = cmd[j]
-            if t == "--":
-                break
-            if t in ("-c", "--command"):
-                return cmd[j + 1] if j + 1 < len(cmd) else None
-            if t.startswith("--command="):
-                return t.split("=", 1)[1]
-            if t in _WRAPPER_ARG_OPTS["flock"]:
-                j += 2
-                continue
-            j += 1
-        return None
-    if base in {"su", "runuser"}:
-        j = 1
-        while j < len(cmd):
-            t = cmd[j]
-            if t == "--":
-                break
-            if t in ("-c", "--command"):
-                return cmd[j + 1] if j + 1 < len(cmd) else None
-            if t.startswith("--command="):
-                return t.split("=", 1)[1]
-            if t in ("-s", "--shell", "-g", "--group", "-G", "--supp-group", "-u", "--user", "-w", "--whitelist-environment"):
-                j += 2
-                continue
-            j += 1
-        return None
-    if base not in {"sh", "bash", "dash"}:
+    """If `cmd` is `sh|bash|dash ... -c ... <payload>`, return the first
+    non-option positional operand `<payload>` (matching POSIX sh/bash where `-c`
+    is a boolean flag that may appear before `-o`/`-O`/`--`/`-` options)."""
+    if not cmd or posixpath.basename(cmd[0]) not in {"sh", "bash", "dash"}:
         return None
     seen_c = False
     j = 1
@@ -993,7 +1017,10 @@ def _extract_luksformat_invocations(
         hs = _extract_herestring_payload(argv)
         if hs:
             _recurse_payload(hs)
-        cmd = _strip_cmd_wrappers(argv)
+        cmd, wrapper_payload = _strip_cmd_wrappers_and_payload(argv)
+        if wrapper_payload is not None:
+            _recurse_payload(wrapper_payload)
+            return
         if _is_luksformat_argv(cmd):
             invocations.append(cmd)
         elif _depth < 5:

@@ -368,6 +368,15 @@ if email:
     except Exception as exc:  # noqa: BLE001
         check("ops-email if: is evaluable", False, repr(exc))
 
+# --- (H2) #13772 Verify summary output wiring (steps.reassert.outputs.*, never steps.verify.outputs.*) ---
+summary_steps = by_name("verify summary")
+check("Verify summary step wires OUTCOME_CLASS and OUTCOME_REASON from steps.reassert.outputs.*",
+      len(summary_steps) == 1
+      and "steps.reassert.outputs.outcome_class" in str((summary_steps[0].get("env") or {}).get("OUTCOME_CLASS", ""))
+      and "steps.reassert.outputs.outcome_reason" in str((summary_steps[0].get("env") or {}).get("OUTCOME_REASON", ""))
+      and "steps.verify.outputs." not in str(summary_steps[0].get("env") or {}),
+      str(summary_steps[0].get("env") if summary_steps else "missing"))
+
 # --- (I) cron/monitor parity --------------------------------------------------------------------
 try:
     tf = open("apps/web-platform/infra/sentry/cron-monitors.tf").read()
@@ -1947,10 +1956,10 @@ EOS
   g3_sb_soak="$(g3_sandbox m8d)"
   if g3_sub "$g3_sb_soak/scripts/lib/web2-luks-rows.sh" $'  and cipher_ok;\n' $';\n'; then
     g3_soak_mut="$(bash -c 'source "$1"; w2l_soak_scan "$2" 259200' _ "$g3_sb_soak/scripts/lib/web2-luks-rows.sh" "$FX/p_cipher_weak" 2>/dev/null || true)"
-    if [[ "$g3_soak_mut" != "0 2" ]]; then
-      ok "G3 mutation 8d (row_green drops cipher_ok) -> w2l_soak_scan diverges ($g3_soak_mut)"
+    if [[ "$g3_soak_mut" == "1 0" ]]; then
+      ok "G3 mutation 8d (row_green drops cipher_ok) -> w2l_soak_scan flips to 1 0"
     else
-      no "G3 mutation 8d: dropping cipher_ok from row_green left w2l_soak_scan unchanged ($g3_soak_mut)"
+      no "G3 mutation 8d: dropping cipher_ok from row_green did not flip w2l_soak_scan to 1 0 ($g3_soak_mut)"
     fi
   else
     no "G3 mutation 8d: the edit did not land exactly once"
@@ -2467,8 +2476,8 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 # `doppler run ... --` pipeline (+ mutation rows: pipeline broken, separator dropped) 352 -> 354 (measured green).
 # #12934 R4: the inner env must unset BASH_ENV/ENV (+ mutation row: the -u flags dropped) 354 -> 355 (measured green).
 # #13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields 355 -> 356 (measured green).
-# #13772: active LUKS cipher/keysize posture class, positive-control OK grep (+ pre-#13772/weak negs), disjointness, alarm posture prose, G3 S63..S67 + mut 8c/8d + soak_scan 356 -> 375 (measured green).
-WF_MIN_ASSERTIONS=375
+# #13772: active LUKS cipher/keysize posture class, positive-control OK grep (+ pre-#13772/weak negs), disjointness, alarm posture prose, Verify summary wiring, G3 S63..S67 + mut 8c/8d + soak_scan 356 -> 376 (measured green).
+WF_MIN_ASSERTIONS=376
 if [[ "$pass" -lt "$WF_MIN_ASSERTIONS" ]]; then
   echo "FAIL - only $pass assertions ran (floor $WF_MIN_ASSERTIONS) — fewer verdicts than expected; a green run here would be vacuous"
   exit 1

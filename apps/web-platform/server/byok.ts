@@ -66,9 +66,7 @@ function isByokEnvelopeAlgorithmId(id: number): id is ByokEnvelopeAlgorithmId {
   return Object.hasOwn(BYOK_ENVELOPE_ALGORITHMS, id);
 }
 
-// SOLEUR-DEBT(#14019): Remove this expand-phase env gate and emit SBYK envelopes by
-// default once #13772 has soaked through one release cycle (verify-peer-deploy green
-// on both web-1 and web-2).
+// SOLEUR-DEBT: expand-phase BYOK_ENVELOPE_V1 env gate (#14019); remove and flip SBYK writer default-ON once verify-peer-deploy is green on web-1 and web-2 for one release cycle
 function isByokEnvelopeWriteEnabled(): boolean {
   return process.env.BYOK_ENVELOPE_V1 === "1";
 }

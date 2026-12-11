@@ -168,6 +168,7 @@ describe("BYOK versioned envelope (SBYK)", () => {
     expect(BYOK_ENVELOPE_HEADER_LENGTH).toBe(8);
     expect(BYOK_ENVELOPE_VERSION).toBe(1);
     expect(BYOK_ENVELOPE_ALGORITHMS[1]).toBe("aes-256-gcm-hkdf-sha256");
+    expect(Object.isFrozen(BYOK_ENVELOPE_ALGORITHMS)).toBe(true);
   });
 
   test("expand-phase default (BYOK_ENVELOPE_V1 unset, '0', or 'true') emits unprefixed ciphertext", () => {

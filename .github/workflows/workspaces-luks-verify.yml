@@ -972,8 +972,8 @@ jobs:
         env:
           ACTOR: ${{ github.actor }}
           JOB_STATUS: ${{ job.status }}
-          OUTCOME_CLASS: ${{ steps.verify.outputs.outcome_class }}
-          OUTCOME_REASON: ${{ steps.verify.outputs.outcome_reason }}
+          OUTCOME_CLASS: ${{ steps.reassert.outputs.outcome_class }}
+          OUTCOME_REASON: ${{ steps.reassert.outputs.outcome_reason }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
