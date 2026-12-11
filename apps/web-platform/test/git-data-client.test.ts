@@ -212,8 +212,9 @@ describe("replicateToGitData — D2 write-boundary sentinel (TS-1)", () => {
       leaseGeneration: 4,
       userId: USER_A,
     });
-    expect(gitTransport).toHaveBeenCalledTimes(1);
-    const argv = gitTransport.mock.calls[0][0] as string[];
+    // the pre-push store check's ls-remote (#13891, CTO V2), then exactly one push
+    expect(gitTransport.mock.calls.map((c) => (c[0] as string[])[0])).toEqual(["ls-remote", "push"]);
+    const argv = gitTransport.mock.calls[1][0] as string[];
     expect(argv).toContain("push");
     expect(argv).toContain(`refs/heads/*:refs/soleur/worktrees/${WT}/heads/*`);
   });

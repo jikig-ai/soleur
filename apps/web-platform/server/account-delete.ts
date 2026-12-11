@@ -16,6 +16,7 @@ import {
 } from "@/server/workspace-reap-error";
 import { recordGitDataErasurePendingBestEffort } from "@/server/git-data-erasure-ledger";
 import { DSAR_ACCOUNT_DELETED_FAILURE_REASON } from "@/server/dsar-failure-reason";
+import { removeUserGitDataMarkers } from "@/server/git-data-markers";
 import {
   idHashPrefix,
   recordWorkspaceTreeErasureRequestWithRetry,
@@ -306,6 +307,20 @@ function logRetained(userId: string, phase: "pre-delete" | "pre-reap"): void {
   }
 }
 
+/** #13891 (CLO L1): a marker removal failed during erasure. Message path; the 8-hex prefix and a count only. */
+function reportMarkerErasureIncomplete(workspaceIdHashPrefix: string, failed: number): void {
+  try {
+    reportSilentFallback(null, {
+      feature: ART17_ERASURE_FEATURE,
+      op: "git-data-marker-erasure-incomplete",
+      extra: { workspaceIdHashPrefix, failed },
+      message: "git-data marker erasure incomplete during Art. 17 deletion; the cascade continued",
+    });
+  } catch {
+    // review: swallowed — reporting must never stop the erasure cascade.
+  }
+}
+
 export async function deleteAccount(
   userId: string,
   confirmEmail: string,
@@ -457,6 +472,18 @@ export async function deleteAccount(
       membersRemain = true;
       logRetained(userId, "pre-reap");
     }
+  }
+
+  // 3.002 #13891 (CLO L1): the user's host-only git-data markers (`<WORKTREE_ROOT>/.soleur-markers/<ws>/<kind>-<hash>`)
+  //     carry a keyed hash of the user id, pseudonymous personal data. Removed in EVERY workspace on this host, the
+  //     retained (members remain) workspace included: the co-members keep their own markers, never this user's. A
+  //     failure never stops the erasure (the markers only drive an in-chat card; the pre-push check does not read
+  //     them) and is reported with the 8-hex prefix only, never the path.
+  try {
+    const { failed } = removeUserGitDataMarkers(userId);
+    if (failed > 0) reportMarkerErasureIncomplete(workspaceIdHashPrefix, failed);
+  } catch {
+    reportMarkerErasureIncomplete(workspaceIdHashPrefix, 1);
   }
 
   // Members remain -> the git-data store is the co-members' too: kept, so nothing is pending for this user.

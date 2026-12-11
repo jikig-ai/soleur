@@ -47,7 +47,10 @@ const H = vi.hoisted(() => ({
   reportSilentFallback: vi.fn(),
 }));
 
-vi.mock("@/server/observability", () => ({ reportSilentFallback: H.reportSilentFallback }));
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
+  reportSilentFallback: H.reportSilentFallback,
+}));
 vi.mock("@/server/repo-resolver-divergence", () => ({ reportRepoCloneFailed: vi.fn() }));
 vi.mock("@/server/logger", () => ({
   createChildLogger: () => ({
@@ -73,6 +76,8 @@ import {
   __setGraftForTests,
 } from "@/server/ensure-workspace-repo";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
+import { hasGitDataMarker } from "@/server/git-data-markers";
+import { GitDataAuthorizationError } from "@/server/git-data-client";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
 import { gitDataPushRefspecs } from "@/server/git-data-replication";
 
@@ -157,13 +162,19 @@ async function drive() {
   });
 }
 
+let markerRootDir = "";
 beforeEach(() => {
   vi.clearAllMocks();
   headAfterGraft = "";
+  // (#13891) the overlay writes a host-only marker: a writable marker root keeps marker I/O off the fallback stream
+  markerRootDir = mkdtempSync(join(tmpdir(), "ancestry-markers-"));
+  vi.stubEnv("WORKTREE_ROOT", markerRootDir);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (root) rmSync(root, { recursive: true, force: true });
   root = "";
+  rmSync(markerRootDir, { recursive: true, force: true });
 });
 
 describe("overlay ancestry gate on real shallow repositories", () => {
@@ -270,6 +281,74 @@ describe("overlay ancestry gate on real shallow repositories", () => {
     expect(git(store, ["rev-parse", rescueHead])).toBe(storeTip);
     expect(git(store, ["for-each-ref", "--contains", storeTip, "--format=%(refname)"])).toBe(rescueHead);
     expect(git(store, ["cat-file", "-t", storeTip])).toBe("commit");
+  });
+});
+
+describe("overlay-pending marker (#13891, CTO V1): written BEFORE the fetch, kept only when the overlay failed", () => {
+  const overlayMarker = () => hasGitDataMarker("overlay-pending", WS_ID, H.WT);
+  let seenBeforeFetch: boolean | null = null;
+  async function driveWith(fetchBehaviour: "store" | "throw-offline" | "throw-first-miss" | "throw-authz") {
+    seenBeforeFetch = null;
+    __setGraftForTests(async (workspacePath) => {
+      git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, workspacePath]);
+    });
+    H.fetchImpl = async ({ workspacePath }) => {
+      seenBeforeFetch = overlayMarker();
+      if (fetchBehaviour === "throw-offline") {
+        throw Object.assign(new Error("Command failed: git fetch"), {
+          code: 128,
+          stderr: "remote: git-data transport: git-data store is not mounted at /mnt/git-data\nfatal: Could not read from remote repository.\n",
+        });
+      }
+      if (fetchBehaviour === "throw-first-miss") {
+        throw Object.assign(new Error("Command failed: git fetch"), {
+          code: 128,
+          stderr: "remote: git-data transport: repo does not exist (provision it first): '/mnt/git-data/repositories/x.git'\n",
+        });
+      }
+      if (fetchBehaviour === "throw-authz") throw new GitDataAuthorizationError("fetch", "not-member", "denied");
+      const fetch = gitDataFetchRefspecs(H.WT);
+      git(workspacePath, ["fetch", "-q", "--update-shallow", `file://${store}`, fetch.heads, fetch.negativeRescue, fetch.tags]);
+    };
+    return ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO });
+  }
+  it("M1 a clean overlay (store tip adopted) clears the marker it wrote before the fetch", async () => {
+    buildBase();
+    replicate(true);
+    await expect(driveWith("store")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(false);
+  });
+
+  it("M2 a clean overlay that RESCUED a non-descendant store tip also clears it", async () => {
+    buildBase();
+    replicate(true);
+    advanceOrigin();
+    await expect(driveWith("store")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
+  });
+
+  it("M3 an empty store (ref absent) and the first-session miss clear it", async () => {
+    buildBase();
+    await expect(driveWith("store")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
+    rmSync(ws, { recursive: true, force: true });
+    await expect(driveWith("throw-first-miss")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
+  });
+
+  it("M4 a store that cannot be reached KEEPS the marker; the GitHub clone still stands (fail-soft)", async () => {
+    buildBase();
+    await expect(driveWith("throw-offline")).resolves.toBe("ok");
+    expect(seenBeforeFetch).toBe(true);
+    expect(overlayMarker()).toBe(true);
+    expect(existsSync(join(ws, ".git"))).toBe(true);
+  });
+
+  it("M5 an authorization refusal writes nothing (the marker written before the fetch is removed)", async () => {
+    buildBase();
+    await expect(driveWith("throw-authz")).resolves.toBe("ok");
+    expect(overlayMarker()).toBe(false);
   });
 });
 

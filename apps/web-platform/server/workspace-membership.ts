@@ -6,6 +6,8 @@ import { sessions } from "@/server/session-registry";
 import { closeWithPreamble } from "@/lib/ws-close-helper";
 import { WS_CLOSE_CODES } from "@/lib/types";
 import { reportSilentFallback } from "@/server/observability";
+import { removeUserGitDataMarkers } from "@/server/git-data-markers";
+import { idHashPrefix } from "@/server/workspace-tree-erasure-ledger";
 import { validateWorkspaceName } from "@/lib/workspace-name";
 
 // PERMANENT service-role surface (.service-role-allowlist line 133):
@@ -274,6 +276,19 @@ export async function updateWorkspaceMemberRole(
  * revocation on their next is_workspace_member check, which fires every
  * RLS-bound query).
  */
+function reportMarkerRemovalIncomplete(memberId: string, failed: number): void {
+  try {
+    reportSilentFallback(null, {
+      feature: "workspace-membership",
+      op: "git-data-marker-removal-incomplete",
+      extra: { memberIdHashPrefix: idHashPrefix(memberId), failed },
+      message: "git-data marker removal incomplete on member removal",
+    });
+  } catch {
+    // review: swallowed — reporting must never fail the member removal.
+  }
+}
+
 export async function removeWorkspaceMember(
   args: RemoveWorkspaceMemberArgs,
 ): Promise<RemoveResult> {
@@ -312,6 +327,17 @@ export async function removeWorkspaceMember(
       return { ok: false, reason: "not_a_member" };
     }
     return { ok: false, reason: "rpc_failed", detail: msg };
+  }
+
+  // #13891 (CLO L1, Art. 5(1)(e)): the removed member's host-only git-data markers in this workspace carry a keyed
+  // hash of their id; they go with the membership. Best-effort: a failure never fails the removal and is reported
+  // with the 8-hex prefix only (no id, no path). Markers on another web host are not reached here (they drive
+  // only an in-chat card; workspace reap and account erasure remove them on the host that runs those).
+  try {
+    const { failed } = removeUserGitDataMarkers(args.inviteeUserId, args.workspaceId);
+    if (failed > 0) reportMarkerRemovalIncomplete(args.inviteeUserId, failed);
+  } catch {
+    reportMarkerRemovalIncomplete(args.inviteeUserId, 1);
   }
 
   // SIGTERM in-flight sessions for the removed user IF their currently-bound

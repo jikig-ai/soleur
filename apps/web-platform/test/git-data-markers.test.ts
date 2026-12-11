@@ -1,0 +1,138 @@
+// Host-only, per-user git-data markers (#13891, CTO V1, CLO L1).
+//
+// The marker root sits under the raw WORKTREE_ROOT (a sandbox deny root, so no agent can write it), is
+// skipped by the orphan sweep, and is erased by the workspace reap. Real file I/O in a temp root.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  clearGitDataMarker,
+  gitDataMarkerPath,
+  gitDataMarkerRoot,
+  hasGitDataMarker,
+  removeUserGitDataMarkers,
+  writeGitDataMarker,
+} from "../server/git-data-markers";
+import { workspaceTenantDenyRoots } from "../server/workspace-resolver";
+import { runOrphanSweep, newSweepState, type SweepDeps } from "../server/workspace-tree-orphan-sweep";
+import { deleteWorkspace } from "../server/workspace";
+
+const WS = "11111111-1111-4111-8111-111111111111";
+const WS2 = "22222222-2222-4222-8222-222222222222";
+const ALICE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const BOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+let sandbox = "";
+beforeEach(() => {
+  sandbox = mkdtempSync(join(tmpdir(), "git-data-markers-"));
+  mkdirSync(join(sandbox, "ws"));
+  mkdirSync(join(sandbox, "wt"));
+  vi.stubEnv("WORKSPACES_ROOT", join(sandbox, "ws"));
+  vi.stubEnv("WORKTREE_ROOT", join(sandbox, "wt"));
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(sandbox, { recursive: true, force: true });
+});
+
+describe("gitDataMarkerPath", () => {
+  it("is <raw WORKTREE_ROOT>/.soleur-markers/<workspace id lowercased>/<kind>-<keyed hash>, never a raw user id", () => {
+    const p = gitDataMarkerPath("overlay-pending", WS.toUpperCase(), ALICE);
+    expect(p.startsWith(join(sandbox, "wt", ".soleur-markers", WS) + "/overlay-pending-")).toBe(true);
+    expect(p).not.toContain(ALICE);
+    expect(p).toMatch(/overlay-pending-[0-9a-f]{64}$/);
+  });
+
+  it("is per user: two members of one workspace get different markers", () => {
+    expect(gitDataMarkerPath("backup-pending", WS, ALICE)).not.toBe(gitDataMarkerPath("backup-pending", WS, BOB));
+  });
+
+  it("throws when the root is not absolute, and on an unsafe workspace id", () => {
+    vi.stubEnv("WORKTREE_ROOT", "relative/worktrees");
+    expect(() => gitDataMarkerPath("backup-pending", WS, ALICE)).toThrow(/absolute/);
+    vi.stubEnv("WORKTREE_ROOT", join(sandbox, "wt"));
+    for (const bad of ["..", "a/b", ""]) expect(() => gitDataMarkerPath("backup-pending", bad, ALICE)).toThrow();
+  });
+
+  it("the marker root sits under a workspaceTenantDenyRoots() entry (agents cannot reach it)", () => {
+    const root = gitDataMarkerRoot();
+    expect(workspaceTenantDenyRoots().some((d) => root.startsWith(`${d}/`))).toBe(true);
+  });
+});
+
+describe("write / clear / has", () => {
+  it("round-trips, and clear reports whether a marker was removed", () => {
+    expect(hasGitDataMarker("backup-pending", WS, ALICE)).toBe(false);
+    expect(writeGitDataMarker("backup-pending", WS, ALICE)).toBe(true);
+    expect(hasGitDataMarker("backup-pending", WS, ALICE)).toBe(true);
+    expect(hasGitDataMarker("backup-pending", WS, BOB)).toBe(false); // a teammate's card is not affected
+    expect(clearGitDataMarker("backup-pending", WS, ALICE)).toBe(true);
+    expect(clearGitDataMarker("backup-pending", WS, ALICE)).toBe(false);
+  });
+});
+
+describe("the orphan sweep skips the marker directory", () => {
+  it("a .soleur-markers dir (even one named like a workspace inside) is never scanned or asked about", async () => {
+    writeGitDataMarker("backup-pending", WS, ALICE);
+    const old = new Date(Date.now() - 24 * 3600_000);
+    utimesSync(join(sandbox, "wt", ".soleur-markers"), old, old);
+    const asked: unknown[] = [];
+    const deps: SweepDeps = {
+      service: () => ({ rpc: async (_n: string, a: unknown) => (asked.push(a), { data: true, error: null }) }) as never,
+      identity: () => ({ id: "web-2", source: "web-host-key" }),
+      roots: () => [{ label: "worktree", root: join(sandbox, "wt") }],
+      now: () => Date.now(),
+      emitLine: () => {},
+      breadcrumb: () => {},
+      build: "test",
+    };
+    const lines = await runOrphanSweep(deps, newSweepState());
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("scanned=0");
+    expect(asked).toEqual([]);
+  });
+});
+
+describe("erasure of the markers (CLO L1)", () => {
+  it("reapWorkspace (deleteWorkspace) removes .soleur-markers/<workspaceId> and leaves other workspaces' markers", async () => {
+    writeGitDataMarker("overlay-pending", WS, ALICE);
+    writeGitDataMarker("backup-pending", WS, BOB);
+    writeGitDataMarker("backup-pending", WS2, ALICE);
+    await deleteWorkspace(WS);
+    expect(existsSync(join(gitDataMarkerRoot(), WS))).toBe(false);
+    expect(hasGitDataMarker("backup-pending", WS2, ALICE)).toBe(true);
+  });
+
+  it("removeUserGitDataMarkers(user) removes that user's markers in EVERY workspace on this host, and only theirs", () => {
+    writeGitDataMarker("overlay-pending", WS, ALICE);
+    writeGitDataMarker("backup-pending", WS2, ALICE);
+    writeGitDataMarker("backup-pending", WS, BOB);
+    expect(removeUserGitDataMarkers(ALICE)).toEqual({ failed: 0 });
+    expect(hasGitDataMarker("overlay-pending", WS, ALICE)).toBe(false);
+    expect(hasGitDataMarker("backup-pending", WS2, ALICE)).toBe(false);
+    expect(hasGitDataMarker("backup-pending", WS, BOB)).toBe(true);
+  });
+
+  it("removeUserGitDataMarkers(user, workspace) removes them in that workspace only (member removal)", () => {
+    writeGitDataMarker("backup-pending", WS, ALICE);
+    writeGitDataMarker("backup-pending", WS2, ALICE);
+    expect(removeUserGitDataMarkers(ALICE, WS)).toEqual({ failed: 0 });
+    expect(hasGitDataMarker("backup-pending", WS, ALICE)).toBe(false);
+    expect(hasGitDataMarker("backup-pending", WS2, ALICE)).toBe(true);
+  });
+
+  it("no marker root at all is not a failure", () => {
+    expect(removeUserGitDataMarkers(ALICE)).toEqual({ failed: 0 });
+  });
+
+  it("a removal that fails is counted, never thrown", () => {
+    // a DIRECTORY where the marker file would be: unlink fails with EISDIR/EPERM, not ENOENT
+    const p = gitDataMarkerPath("backup-pending", WS, ALICE);
+    mkdirSync(p, { recursive: true });
+    writeFileSync(join(p, "x"), "");
+    expect(removeUserGitDataMarkers(ALICE).failed).toBe(1);
+    expect(readdirSync(join(gitDataMarkerRoot(), WS))).toHaveLength(1);
+  });
+});

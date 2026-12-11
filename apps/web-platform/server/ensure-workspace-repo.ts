@@ -20,6 +20,12 @@ import { fetchFromGitData } from "@/server/git-data-client";
 import { resolveWorktreeId } from "@/server/worktree-write-lease";
 import { seedWorktreeConfig } from "@/server/worktree-config-seed";
 import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
+import {
+  FULL_SHA_RE,
+  isFirstSessionStoreMiss,
+  preserveStoreTip as preserveStoreTipWith,
+} from "@/server/git-data-rescue";
+import { clearGitDataMarker, writeGitDataMarker } from "@/server/git-data-markers";
 
 const log = createChildLogger("ensure-workspace-repo");
 
@@ -51,71 +57,13 @@ export function __setLocalGitForTests(fn: LocalGitFn): void {
   localGitFn = fn;
 }
 
-// #11704 (CTO F5) — the EXPECTED first-session store miss. The bound transport wrapper
-// refuses a fetch of a never-provisioned store repository with
-// `reject "repo does not exist (provision it first): '<path>'"`, relayed through ssh as
-// `remote: git-data transport: ...`, after which git exits 128. The store repository is
-// created by the session-end provision that precedes the replication push, so this miss
-// self-heals at the first session end and is not a fault. Info ONLY when BOTH the numeric
-// exit code is 128 AND the phrase is on `err.stderr` (falling back to `err.message` only
-// when stderr is absent or empty); anything else stays a level-50 silent fallback.
-// The phrase is owned by git-data-transport-wrapper.sh; a test greps that source for it.
-// Only a string `err.stderr` is read. The phrase comes from the store fetch, not from the local
-// overlay verbs; those run through the shared runner, which reads git as a Buffer (#12600 D21),
-// and a Buffer stderr falls back to `err.message` (which embeds the same stderr text).
-const FIRST_SESSION_MISS_RE = /does not exist \(provision it first\)/;
+// #11704 / #13891 (CTO V2 (9)) — the rescue helpers and the first-session-miss classifier live in the
+// leaf module git-data-rescue.ts, shared with the session-end pre-push check. Re-exported here so the
+// existing importers keep their path.
+export { isFirstSessionStoreMiss };
 
-export function isFirstSessionStoreMiss(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { code?: unknown; stderr?: unknown; message?: unknown };
-  if (e.code !== 128) return false;
-  const stderr = typeof e.stderr === "string" ? e.stderr : "";
-  const text = stderr.length > 0 ? stderr : typeof e.message === "string" ? e.message : "";
-  return FIRST_SESSION_MISS_RE.test(text);
-}
-
-// #11704 (CTO F7/F11/F12) — `git branch` on a name that already exists exits 128. An existing
-// rescue branch at the SAME full sha is the idempotent retry of an earlier skip: success.
-// The branch is created FROM the full sha that names it (not from the ref name), so the name
-// and the commit cannot disagree if the remote-tracking ref moves in between.
-async function createRescueBranch(
-  workspacePath: string,
-  fullSha: string,
-  branch: string,
-): Promise<void> {
-  try {
-    await localGitFn(["branch", branch, fullSha], workspacePath);
-  } catch (err) {
-    let existing = "";
-    try {
-      const { stdout } = await localGitFn(
-        ["rev-parse", "--verify", `refs/heads/${branch}`],
-        workspacePath,
-      );
-      existing = stdout.trim();
-    } catch {
-      // not resolvable → the original failure stands
-    }
-    if (existing !== fullSha) throw err;
-  }
-}
-
-const FULL_SHA_RE = /^[0-9a-f]{40,64}$/;
-
-// #11704 (CTO F12/F14) — keep the store tip reachable from a LOCAL branch. The session-end push
-// force-overwrites the user's own store namespace from refs/heads/*, so a store tip that exists
-// only in the store would become unreferenced at the next push. The branch is FLAT
-// (`soleur-store-tip-<12 hex>`): a `soleur/` prefix would let a store head named `soleur` make
-// every later atomic push for that user fail on a refname conflict. Plain `git branch`, never -f.
-// Throws when the tip does not resolve to a full commit id or the branch cannot be created.
-async function preserveStoreTip(workspacePath: string, dataRef: string): Promise<void> {
-  const { stdout } = await localGitFn(["rev-parse", dataRef], workspacePath);
-  const fullSha = stdout.trim();
-  if (!FULL_SHA_RE.test(fullSha)) {
-    throw new Error("git-data overlay: store tip did not resolve to a commit id");
-  }
-  await createRescueBranch(workspacePath, fullSha, `soleur-store-tip-${fullSha.slice(0, 12)}`);
-}
+const preserveStoreTip = (workspacePath: string, dataRef: string): Promise<void> =>
+  preserveStoreTipWith(localGitFn, workspacePath, dataRef);
 
 // Strict github.com HTTPS allowlist. The clone arg is also `--`-guarded against
 // argv flag-smuggling; this format check is defense-in-depth so a malformed /
@@ -406,9 +354,15 @@ export async function ensureWorkspaceRepoCloned(
     // to Sentry (cq-silent-fallback-must-mirror-to-sentry) while we still
     // `return "ok"`.
     if (isGitDataStoreEnabled()) {
+      const workspaceId = basename(workspacePath);
+      // (#13891, CTO V1) The overlay-pending marker is written BEFORE the fetch, so a process killed
+      // mid-fetch still leaves it; it is cleared on every clean overlay outcome below. It drives only the
+      // user's `stale_workspace` card and the agent directive; data safety is the session-end pre-push
+      // check, which runs whether or not the marker exists.
+      let worktreeId: string | null = null;
       try {
-        const workspaceId = basename(workspacePath);
-        const worktreeId = resolveWorktreeId(userId); // validates + returns per-user id
+        worktreeId = resolveWorktreeId(userId); // validates + returns per-user id
+        writeGitDataMarker("overlay-pending", workspaceId, worktreeId);
         await fetchFromGitData({ userId, workspaceId, worktreeId, workspacePath });
 
         // Resolve the freshly-cloned primary branch (LOCAL, network-free).
@@ -499,7 +453,15 @@ export async function ensureWorkspaceRepoCloned(
             await localGitFn(["reset", "--hard", dataRef], workspacePath);
           });
         }
+        // Clean outcome (adopted, already at the tip, rescued, or no store ref): the latest saved work is here.
+        clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
       } catch (err) {
+        // A first-session miss is clean (nothing saved yet); an authorization refusal writes nothing (V4).
+        // By name, like classifyGitDataPinFault: a module loaded twice defeats `instanceof`.
+        const authzRefusal = (err as { name?: unknown } | null)?.name === "GitDataAuthorizationError";
+        if (worktreeId !== null && (isFirstSessionStoreMiss(err) || authzRefusal)) {
+          clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
+        }
         if (isFirstSessionStoreMiss(err)) {
           // Expected, self-healing (see isFirstSessionStoreMiss): info, no identifiers.
           log.info(

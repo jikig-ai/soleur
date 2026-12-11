@@ -30,8 +30,13 @@ const execFileSyncMock = vi.fn((..._args: unknown[]) => Buffer.from("")); // loc
 // DENY path is covered in git-data-client.test.ts.
 const rpcMock = vi.fn(async () => ({ data: true, error: null }));
 
+// The pre-push store check (#13891, CTO V2) lists the store with `ls-remote` through the same
+// transport. Its own mock (an empty store by default) keeps `gitPush` counting pushes only; the check
+// itself is covered against real git in git-data-replication-prepush-check.test.ts.
+const lsRemote = vi.fn().mockResolvedValue(Buffer.from(""));
 vi.mock("../server/git-auth", () => ({
-  gitWithPrivateKeyAuth: (...args: unknown[]) => gitPush(...args),
+  gitWithPrivateKeyAuth: (...args: unknown[]) =>
+    ((args[0] as string[])[0] === "ls-remote" ? lsRemote(...args) : gitPush(...args)),
   sshWithPrivateKeyAuth: (...args: unknown[]) => sshProvision(...args),
 }));
 // Partial mock: keep warnSilentFallback + hashUserId REAL — git-data-replication
@@ -40,6 +45,15 @@ vi.mock("../server/git-auth", () => ({
 vi.mock("../server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server/observability")>()),
   reportSilentFallback: (...args: unknown[]) => reportSilentFallback(...args),
+}));
+// Host-only markers (#13891, CTO V1): their I/O is covered in git-data-markers.test.ts and the real-git
+// pre-push suite; here they are spies so `reportSilentFallback` keeps counting replication reports only.
+const markerWrite = vi.fn(() => true);
+const markerClear = vi.fn(() => false);
+vi.mock("../server/git-data-markers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-data-markers")>()),
+  writeGitDataMarker: (...a: unknown[]) => markerWrite(...(a as [])),
+  clearGitDataMarker: (...a: unknown[]) => markerClear(...(a as [])),
 }));
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: vi.fn(async () => ({ rpc: rpcMock })),
@@ -748,6 +762,7 @@ describe("replicateToGitData — concurrency limiter (#6982 W6)", () => {
 
     const held = call(mod, "ws-held");
     await vi.waitFor(() => expect(mod.__gitDataInFlightForTest()).toBe(1));
+    markerWrite.mockClear();
 
     // The shed caller must RESOLVE (not hang, not throw): git-data is an overlay and
     // session end must never block on it. And it must SAY it shed — B13 (#6982 review):
@@ -759,6 +774,8 @@ describe("replicateToGitData — concurrency limiter (#6982 W6)", () => {
       queueTimeoutMs: expect.any(Number),
     });
 
+    // (#13891, CTO V1/V4) ...and the user's card must be able to say so: a shed writes backup-pending.
+    expect(markerWrite).toHaveBeenCalledWith("backup-pending", "ws-shed", "wt-1");
     // ...and the shed must be OBSERVABLE. A silent shed is indistinguishable from a bug.
     expect(reportSilentFallback).toHaveBeenCalled();
     const opts = reportSilentFallback.mock.calls.at(-1)?.[1] as {
@@ -1153,7 +1170,10 @@ describe("replicateToGitData — replication-success marker (#11704)", () => {
     const held = run(mod);
     await vi.waitFor(() => expect(mod.__gitDataInFlightForTest()).toBe(1));
     const before = markerCalls(logCalls).length;
-    await expect(run(mod)).resolves.toMatchObject({ status: "shed" });
+    // A DIFFERENT worktree: calls on the same worktree are serialized (#13891, CTO V2 (6)) and never contend for a slot.
+    await expect(
+      mod.replicateToGitData({ workspacePath: "/tmp/ws-2", workspaceId: "ws-other", worktreeId: "wt-other", leaseGeneration: 1, userId: USER }),
+    ).resolves.toMatchObject({ status: "shed" });
     expect(markerCalls(logCalls)).toHaveLength(before); // the shed added none
 
     releasePush();

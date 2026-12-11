@@ -273,8 +273,9 @@ describe("provisionGitDataRepo / replicateToGitData / fetchFromGitData — pin t
     const { replicateToGitData } = await load();
     await replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 2, userId: USER });
     expect(sshTransport.mock.calls[0][3]).toBe(PIN);
-    expect(gitTransport).toHaveBeenCalledTimes(1);
-    expect(gitTransport.mock.calls[0][2]).toBe(PIN);
+    // the pre-push store check's ls-remote (#13891, CTO V2) and the push: both pinned
+    expect(gitTransport.mock.calls.map((c) => (c[0] as string[])[0])).toEqual(["ls-remote", "push"]);
+    for (const c of gitTransport.mock.calls) expect(c[2]).toBe(PIN);
   });
 
   it("replicateToGitData resolves the pin ONCE and hands it to provision (no second env read)", async () => {
