@@ -333,6 +333,8 @@ function rawConnect(port: number, head: string): Promise<{ status: number; conte
 
 // ── a chain ─────────────────────────────────────────────────────────────────────────────────────────────────
 interface Store {
+  /** Channel flag reads: the gate reads the flag once per request the hook decides, so this counts hook decisions. */
+  flagReads: number;
   flagOn: boolean;
   webOn: boolean;
   hangFlag: boolean;
@@ -369,9 +371,10 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
   const subkey = randomBytes(32);
   const standIn = secret(`soleur-stand-in-${randomBytes(16).toString("hex")}`);
   const decoy = o.token ?? secret(`measuredecoy_${randomBytes(18).toString("hex")}`);
-  const store: Store = { flagOn: true, webOn: true, hangFlag: false, autoApprove: false, rows: new Map(), creates: [], consumed: [], vended: [], refused: [] };
+  const store: Store = { flagReads: 0, flagOn: true, webOn: true, hangFlag: false, autoApprove: false, rows: new Map(), creates: [], consumed: [], vended: [], refused: [] };
   const channel: EgressChainChannelDeps = {
     readFlag: async () => {
+      store.flagReads += 1;
       if (store.hangFlag) await new Promise(() => {});
       return store.flagOn ? { on: true } : { on: false, subreason: "off" };
     },
@@ -485,6 +488,7 @@ const audits = (c: Chain) => ({
   refused: c.store.refused.map((f) => `${f.method} ${f.host} ${f.reason}/${f.subreason ?? ""}`),
 });
 function resetStore(c: Chain): void {
+  c.store.flagReads = 0;
   c.store.vended = [];
   c.store.refused = [];
   c.store.creates = [];
@@ -897,9 +901,14 @@ ROWS["pc-tarball-redirect"] = async () => {
     const r = await clients(c, ["gh-api-out", `repos/${OWN_REPO}/tarball/main`, out], 600_000);
     const size = existsSync(out) ? statSync(out).size : 0;
     const magic = size >= 2 ? readFileSync(out).subarray(0, 2).toString("hex") : "";
-    const observed = { rc: r.rc, bytes: size, gzipMagic: magic === "1f8b", gatewayTargets: S.gw.map((g) => `${g.target} ${g.routed}`), audit: audits(c), stderr: short(r.stderr, 300) };
-    const ok = r.rc === 0 && size > 0 && magic === "1f8b" && c.store.vended.some((f) => f.host === "codeload.github.com");
-    return { verdict: verdict(ok), expected: { rc: 0, gzipMagic: true, redirectHopVended: "codeload.github.com" }, observed };
+    const observed = { rc: r.rc, bytes: size, gzipMagic: magic === "1f8b", hookDecisions: c.store.flagReads, gatewayTargets: S.gw.map((g) => `${g.target} ${g.routed}`), audit: audits(c), stderr: short(r.stderr, 300) };
+    // A read that injects is not audited (only vends and refusals are), so the evidence that both hops went through the hook
+    // is its decision count: the gate reads the flag once per request, and the API request plus the codeload hop are two.
+    // codeload.github.com is an inject host, so the forwarder can only reach it through the injector. No refusal: neither
+    // hop is `unclassified`, which is what the agent text's sentence promises.
+    const ok = r.rc === 0 && size > 0 && magic === "1f8b" && c.store.flagReads >= 2 && c.store.refused.length === 0 &&
+      S.gw.some((g) => g.target === "codeload.github.com:443" && g.routed === "real");
+    return { verdict: verdict(ok), expected: { rc: 0, gzipMagic: true, hookDecisions: ">= 2 (the API request and the codeload hop)", refused: 0, redirectHop: "codeload.github.com:443 through the injector" }, observed };
   } finally {
     S.gwMode = "stub";
     endChain(c);
@@ -924,7 +933,7 @@ ROWS["pc-release-download"] = async () => {
     const r = await clients(c, ["gh-release-download", pick.tag, OWN_REPO, pick.name, dest], 300_000);
     const file = join(dest, pick.name);
     const size = existsSync(file) ? statSync(file).size : 0;
-    const observed = { tag: pick.tag, asset: pick.name, assetSize: pick.size, rc: r.rc, bytes: size, gatewayTargets: S.gw.map((g) => `${g.target} ${g.routed}`), audit: audits(c), stderr: short(r.stderr, 300) };
+    const observed = { tag: pick.tag, asset: pick.name, assetSize: pick.size, rc: r.rc, bytes: size, hookDecisions: c.store.flagReads, gatewayTargets: S.gw.map((g) => `${g.target} ${g.routed}`), audit: audits(c), stderr: short(r.stderr, 300) };
     const ok = r.rc === 0 && size === pick.size && S.gw.some((g) => /githubusercontent\.com:443$/.test(g.target) && g.routed === "real");
     return { verdict: verdict(ok), expected: { rc: 0, bytes: "the asset size", redirectHop: "a githubusercontent.com CONNECT through the forwarder's gateway leg" }, observed };
   } finally {
