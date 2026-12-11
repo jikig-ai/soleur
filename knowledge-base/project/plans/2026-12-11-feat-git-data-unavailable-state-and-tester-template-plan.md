@@ -768,6 +768,11 @@ peppered HMAC already used for Sentry tags.
   `knowledge-base/project/specs/feat-one-shot-keyward-b3-git-data-unavailable-13891/approved-copy.md` and copied verbatim into
   `knowledge-base/support/templates/git-data-unavailable-tester-message.md` at work time. Its default `{{what_to_do}}`
   (W1) matches the `stale_workspace` card.
+- **Wireframe concerns (ux-design-lead):** the live reconnect "workspace restored" banner (green, top of chat) above
+  a `stale_workspace` card reads as a contradiction in words (decision X3: keep both for this PR, CPO to look at
+  review); the mid-stream arrival in frame 2 happens when another leader's session end or a reattach re-send lands
+  during a reply; the mobile `stale_workspace` body wraps to 6 lines at 375px, readable, grey body text at about 5.3:1
+  contrast (AA).
 - Open copy notes, accepted for alpha: "wait for us" has no in-app "done" signal (the Slack all-clear closes it); the
   `stale_workspace` card omits the weaker "changes made now may not be backed up" fact to stay within two sentences.
 
