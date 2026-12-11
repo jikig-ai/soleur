@@ -402,10 +402,10 @@ if (( EXTRACT_OK )); then
   if want R27; then mk_row r27
     lane_says $'RATCHET_LANE member=slow tier=fast verdict=TIMEOUT seconds=300 load=32.00/16 overloaded=yes\nRATCHET_LANE member=broken tier=fast verdict=RED seconds=2\nRATCHET_LANE verdict=RED members=2 red=2 seconds=302 merge=ok' 1
     echo '128 success' > "$R/gh/runlist"
-    full; ! ok_line && grep -qx 'READY_LANE unmeasured member=slow load=32.00/16: not measured; the retry line above applies' <<<"$VERDICT" \
+    full; ! ok_line && grep -qx 'READY_LANE unmeasured member=slow load=32.00/16: not measured; it runs again with the branch fix, no retry now' <<<"$VERDICT" \
       && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" && ! grep -q 'branch-red member=slow' <<<"$VERDICT" \
-      && [[ "$(grep -cxF "$RETRY_LINE" <<<"$VERDICT")" == 1 ]]
-    row "R27 RED with an overloaded TIMEOUT member and a RED member -> one unmeasured line, one branch-red line, one retry line" $?; fi
+      && ! grep -q 'READY_LANE retry' <<<"$VERDICT"
+    row "R27 RED with an overloaded TIMEOUT member and a RED member -> one unmeasured line, one branch-red line, no retry line (a RED run cannot pass on a retry)" $?; fi
   if want R28; then mk_row r28
     lane_says $'RATCHET_LANE member=slow tier=fast verdict=TIMEOUT seconds=300 load=16.00/16 overloaded=no\nRATCHET_LANE verdict=RED members=1 red=1 seconds=300 merge=ok' 1
     echo '129 success' > "$R/gh/runlist"
