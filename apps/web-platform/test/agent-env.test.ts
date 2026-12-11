@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { AGENT_ENV_ALLOWLIST, ALLOWED_SERVICE_ENV_VARS, AGENT_GIT_GLOBAL_CONFIG, buildAgentEnv } from "../server/agent-env";
+import { AGENT_ENV_ALLOWLIST, ALLOWED_SERVICE_ENV_VARS, AGENT_GIT_GLOBAL_CONFIG, BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "../server/agent-env";
 
 // Force the production branch of the plugin-path guard (mirrors the harness in
 // plugin-path.test.ts). The `buildAgentEnv` describe's afterEach calls
@@ -525,13 +525,17 @@ describe("buildAgentEnv brokerLive (the flag-on row)", () => {
   const ASKPASS = "/workspaces/w/.git/.soleur-askpass.sh";
   const PLACEHOLDER = `soleur-stand-in-${"ab".repeat(16)}`;
   const NOPROXY = "localhost,127.0.0.1,::1,api.anthropic.com";
-  const LIVE = { brokerPlaceholder: PLACEHOLDER, caCertPath: "/workspaces/w/.git/.soleur-session-ca.pem", noProxy: NOPROXY };
+  const LIVE = { brokerPlaceholder: PLACEHOLDER, caBundlePath: `/workspaces/w/.git/.soleur-session-ca-${"cd".repeat(16)}.pem`, noProxy: NOPROXY };
 
   test("the stand-in rides GH_TOKEN and the askpass set; the CA copy and the per-session NO_PROXY ride; the proxy is the forwarder", () => {
     const out = buildAgentEnv(CRED, undefined, { egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS, brokerLive: LIVE });
     expect(out.GH_TOKEN).toBe(PLACEHOLDER);
     expect([out.GIT_ASKPASS, out.GIT_USERNAME, out.GIT_INSTALLATION_TOKEN, out.GIT_TERMINAL_PROMPT]).toEqual([ASKPASS, "x-access-token", PLACEHOLDER, "0"]);
-    expect([out.NODE_EXTRA_CA_CERTS, out.GIT_SSL_CAINFO]).toEqual([LIVE.caCertPath, LIVE.caCertPath]);
+    // Review B1 (design-arch P2-1): gh (Go) reads only SSL_CERT_FILE, and GIT_SSL_CAINFO replaces libcurl's roots, so all
+    // three name the one bundle (system roots + session CA), and BROKER_LIVE_TRUST_ENV is exactly that key set.
+    expect(BROKER_LIVE_TRUST_ENV).toEqual(["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"]);
+    expect(BROKER_LIVE_TRUST_ENV.map((k) => out[k])).toEqual([LIVE.caBundlePath, LIVE.caBundlePath, LIVE.caBundlePath]);
+    expect(out.SSL_CERT_DIR).toBeUndefined();
     expect([out.NO_PROXY, out.no_proxy]).toEqual([NOPROXY, NOPROXY]);
     expect(out.HTTPS_PROXY).toBe("http://w:t@127.0.0.1:3128");
     expect(out.NODE_USE_ENV_PROXY).toBeUndefined();

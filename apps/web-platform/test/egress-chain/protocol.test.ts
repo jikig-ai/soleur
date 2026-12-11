@@ -2,15 +2,18 @@
 // typed message set. Every message validates; an unknown type, an extra field, a schema miss, a frame over the cap or a
 // non-JSON line is a ChannelProtocolError (the reader closes the channel and the chain ends). Synthesized values only.
 import { readFileSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import { APPROVAL_STATUSES } from "@/server/approval/service";
-import { VEND_AUDIT_KEYS, VEND_FLAG_SUBREASONS } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_AUDIT_KEYS, VEND_FLAG_SUBREASONS, VEND_SUBREASONS } from "@/server/credential-broker/vend-audit-keys";
 import {
   CHANNEL_APPROVAL_STATUSES,
   CHANNEL_AUDIT_KEYS,
+  CHANNEL_EXIT_SIGNALS,
+  CHANNEL_SUBREASONS,
   CHANNEL_FLAG_SUBREASONS,
   CHANNEL_PROTOCOL_VERSION,
   ChannelProtocolError,
@@ -50,6 +53,8 @@ const HOOK_VALID: unknown[] = [
   { v, type: "audit.vended", fields: { session: U(3), outcome: "vended", host: "api.github.com" } },
   { v, type: "audit.refused", fields: { session: U(3), outcome: "refused", reason: "no-approval" } },
   ...HOOK_FAULT_OPS.map((op) => ({ v, type: "fault", op })),
+  { v, type: "fault", op: "injector-exit", code: 2, signal: null },
+  { v, type: "fault", op: "injector-exit", code: null, signal: "SIGKILL" },
   { v, type: "probe.ok", id: 7 },
 ];
 
@@ -100,6 +105,11 @@ describe("a schema miss is refused", () => {
     ["audit.refused without a reason", { v, type: "audit.refused", fields: { session: U(3) } }, "hook"],
     ["a fault op outside the closed set", { v, type: "fault", op: "boom" }, "hook"],
     ["a fault carrying error text (R16)", { v, type: "fault", op: "uncaught", message: "TypeError: x is undefined" }, "hook"],
+    ["an injector exit code outside 0-255", { v, type: "fault", op: "injector-exit", code: 256, signal: null }, "hook"],
+    ["an injector exit signal outside the closed set", { v, type: "fault", op: "injector-exit", code: null, signal: "SIGNOPE" }, "hook"],
+    ["an exit signal spelled as free text", { v, type: "fault", op: "injector-exit", code: null, signal: "killed by OOM" }, "hook"],
+    ["an exit code on a fault that is not injector-exit", { v, type: "fault", op: "uncaught", code: 1, signal: null }, "hook"],
+    ["a create subreason outside the core's closed set", { v, type: "createVend.res", id: 5, outcome: { ok: false, reason: "approval-unavailable", subreason: "connection to 10.0.1.5 refused" } }, "dispatcher"],
     ["a negative id", { v, type: "readFlag", id: -1 }, "hook"],
     ["a fractional id", { v, type: "probe.ok", id: 1.5 }, "hook"],
     ["a handshake with a 31-byte subkey", { ...HANDSHAKE, subkey: Buffer.alloc(31).toString("base64") }, "dispatcher"],
@@ -148,6 +158,22 @@ describe("frames", () => {
     expect(() => d.push(encodeFrame({ v, type: "readFlag", id: 2 }))).toThrow(ChannelProtocolError);
   });
 
+  it("a frame split inside a multi-byte character decodes intact (bytes are split at the newline, then decoded)", () => {
+    const msg = { v, type: "createVend", id: 9, request: { kind: "rest", host: "api.github.com", fields: { title: "café ✓ 😀" }, bodyBytes: 12 } } as const;
+    const bytes = Buffer.from(encodeFrame(msg), "utf8");
+    // Every split point, including each byte inside the 2-, 3- and 4-byte sequences.
+    for (let at = 1; at < bytes.length; at++) {
+      const d = new FrameDecoder(HookMessageSchema);
+      expect(d.push(bytes.subarray(0, at)), `split at ${at}`).toEqual([]);
+      expect(d.push(bytes.subarray(at)), `split at ${at}`).toEqual([msg]);
+    }
+    // One byte at a time.
+    const d = new FrameDecoder(HookMessageSchema);
+    const out: unknown[] = [];
+    for (const b of bytes) out.push(...d.push(Buffer.from([b])));
+    expect(out).toEqual([msg]);
+  });
+
   it("a frame over MAX_FRAME_BYTES, complete or still open, is refused; a sender never encodes one", () => {
     const big = "x".repeat(MAX_FRAME_BYTES + 1);
     expect(() => new FrameDecoder(HookMessageSchema).push(`${big}\n`)).toThrow(/frame-too-large/);
@@ -167,6 +193,20 @@ describe("pins against the core's own lists", () => {
   it("CHANNEL_APPROVAL_STATUSES equals APPROVAL_STATUSES; CHANNEL_FLAG_SUBREASONS equals VEND_FLAG_SUBREASONS", () => {
     expect([...CHANNEL_APPROVAL_STATUSES].sort()).toEqual([...APPROVAL_STATUSES].sort());
     expect([...CHANNEL_FLAG_SUBREASONS]).toEqual([...VEND_FLAG_SUBREASONS]);
+  });
+  it("CHANNEL_SUBREASONS equals the core's full subreason set (a create outcome's subreason crosses only as a member)", () => {
+    expect([...CHANNEL_SUBREASONS].sort()).toEqual([...VEND_SUBREASONS].sort());
+  });
+  it("CHANNEL_EXIT_SIGNALS holds every signal name this platform can report (a hook never sends one the schema refuses)", () => {
+    for (const s of Object.keys(osConstants.signals)) expect(CHANNEL_EXIT_SIGNALS, s).toContain(s);
+  });
+  it("each direction's message type set is exactly the G13 set (a new request type is a reviewed edit here)", () => {
+    const types = (schema: typeof HookMessageSchema | typeof DispatcherMessageSchema) =>
+      schema.options.map((o) => (o.shape.type as unknown as { value: string }).value).sort();
+    expect(types(HookMessageSchema)).toEqual(["audit.refused", "audit.vended", "consume", "createVend", "fault", "listLive", "probe.ok", "readFlag", "readWebAccess"]);
+    expect(types(DispatcherMessageSchema)).toEqual(
+      ["consume.res", "createVend.res", "error.res", "handshake", "listLive.res", "probe", "readFlag.res", "readWebAccess.res"],
+    );
   });
   it("the fault op set is closed and includes uncaught (R16) and handler-catch (F103)", () => {
     expect(HOOK_FAULT_OPS).toContain("uncaught");

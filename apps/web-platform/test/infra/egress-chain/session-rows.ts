@@ -52,6 +52,10 @@ import {
 } from "@/server/egress-chain";
 import type { ChannelLiveApproval } from "@/server/egress-chain/protocol";
 import { armEgressForwarder, spawnEgressForwarder, teardownEgressForwarder } from "@/server/egress-forwarder";
+import { BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "@/server/agent-env";
+import { BROKER_ASKPASS_NAME, brokerCaBundle, prepareBrokerSessionFiles, releaseBrokerSessionCa } from "@/server/broker-session-files";
+import { brokerSessionNoProxy } from "@/server/credential-broker/b1-seam";
+import { writeAskpassScriptTo } from "@/server/git-auth";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLIENTS = join(HERE, "clients.sh");
@@ -366,7 +370,10 @@ interface Chain {
   stage: string | null;
   spawnMs: number;
   dir: string;
+  /** The production CA bundle (`prepareBrokerSessionFiles`: system roots + the session CA), the session's trust file. */
   caBundle: string;
+  askpassPath: string;
+  requesterUserId: string;
   hookPid: number;
   injectorPid: number;
   store: Store;
@@ -453,20 +460,32 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
   const home = join(S.work, `home-${label}`);
   mkdirSync(join(home, "gh"), { recursive: true, mode: 0o700 });
   mkdirSync(join(home, "gitfx"), { recursive: true, mode: 0o700 });
-  const caBundle = join(home, "ca-bundle.pem");
-  // The client trusts the session CA (the inject hosts) and the system roots (the release-asset redirect host, real mode).
-  const system = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"].find((p) => existsSync(p));
-  writeFileSync(caBundle, `${system ? readFileSync(system, "utf8") : ""}\n${outcome.ok ? outcome.caCertPem : ""}`);
+  // Review B1: the client's trust file is the one production writes (system roots + the session CA, through the dispatcher's
+  // own writer), with `home` standing in for the workspace (no `.git`, so the workspace root). A chain that did not start
+  // gets the system roots alone (its rows never reach an inject host through the injector).
+  let caBundle: string;
+  let askpassPath: string;
+  if (outcome.ok) {
+    const files = prepareBrokerSessionFiles({ userId: requesterUserId, conversationId, workspaceId, workspacePath: home, caCertPem: outcome.caCertPem });
+    if (!files) throw new Error("session-rows: the production session files could not be written");
+    caBundle = files.caBundlePath;
+    askpassPath = files.askpassPath;
+  } else {
+    caBundle = join(home, "ca-bundle.pem");
+    writeFileSync(caBundle, brokerCaBundle("").trimEnd() + "\n");
+    askpassPath = writeAskpassScriptTo(home, BROKER_ASKPASS_NAME);
+  }
   const hookPid = dir ? (pidsWhere((a) => a.includes("--chain-dir") && a.includes(dir))[0] ?? 0) : 0;
   const injectorPid = dir ? (pidsWhere((a) => a[0] === EGRESS_INJECTOR_PATH && a.some((x) => x.startsWith(dir)))[0] ?? 0) : 0;
   return {
     conversationId, workspaceId, standIn, decoy, forwarder: { port: forwarder.port, token: forwarder.token, pid: forwarder.pid }, arm,
-    ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, hookPid, injectorPid, store, home,
+    ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, askpassPath, requesterUserId, hookPid, injectorPid, store, home,
   };
 }
 
 function endChain(c: Chain): void {
   teardownEgressForwarder(c.conversationId, "session-end");
+  releaseBrokerSessionCa(c.requesterUserId, c.conversationId);
 }
 
 const proxyUrl = (c: Chain) => `http://${c.workspaceId}:${c.forwarder.token}@127.0.0.1:${c.forwarder.port}`;
@@ -482,11 +501,34 @@ async function curl(c: Chain, url: string, extra: string[] = [], timeoutS = 20):
   return { status: code || connect, connect, rc: r.rc, ms: r.ms, body };
 }
 
+/**
+ * Review B1 (design-arch P2-1, test-design P3-1): the keys a client's trust, proxy and GitHub identity come from are taken
+ * from the PRODUCTION env builder (`buildAgentEnv`'s brokerLive row, fed what the dispatcher feeds it), never written by hand,
+ * so the rows measure what production sets. The remaining keys are harness-only, each for a stated reason:
+ *   - PATH, HOME, GH_CONFIG_DIR, the GH_* quiet switches, NO_COLOR, LANG, LC_ALL: a hermetic client process;
+ *   - PROBE_FIXTURE: clients.sh's git fixture ceiling (it sweeps every GIT_* variable);
+ *   - PROBE_CA: production's GIT_SSL_CAINFO, re-exported by clients.sh AFTER that sweep (asserted equal below);
+ *   - PROBE_PROXY_BASIC=1 (GIT_HTTP_PROXY_AUTHMETHOD=basic): the rows' git dials the forwarder directly, and the forwarder
+ *     closes after its 407; in production a sandboxed git reaches the forwarder through the SDK's sandbox proxy, which
+ *     authenticates upstream, so production sets nothing here.
+ */
+const PRODUCTION_CLIENT_KEYS = [...BROKER_LIVE_TRUST_ENV, "GH_TOKEN", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const;
+function productionEnv(c: Chain): Record<string, string> {
+  return buildAgentEnv({ scheme: "api_key", value: "measure-unused" }, undefined, {
+    egressProxy: { workspaceId: c.workspaceId, token: c.forwarder.token, port: c.forwarder.port },
+    gitAskpassScriptPath: c.askpassPath,
+    brokerLive: { brokerPlaceholder: c.standIn, caBundlePath: c.caBundle, noProxy: brokerSessionNoProxy() },
+  });
+}
 function clientEnv(c: Chain): Env {
-  const proxy = proxyUrl(c);
+  const prod = productionEnv(c);
+  const picked: Env = Object.fromEntries(PRODUCTION_CLIENT_KEYS.map((k) => [k, prod[k]]));
+  if (PRODUCTION_CLIENT_KEYS.some((k) => typeof prod[k] !== "string") || prod.HTTPS_PROXY !== proxyUrl(c) || prod.SSL_CERT_FILE !== c.caBundle) {
+    throw new Error("session-rows: the production env does not carry the trust/proxy keys the rows measure");
+  }
   return {
-    PATH: process.env.PATH, HOME: c.home, PROBE_FIXTURE: join(c.home, "gitfx"), PROBE_CA: c.caBundle, PROBE_PROXY_BASIC: "1",
-    HTTPS_PROXY: proxy, https_proxy: proxy, NO_PROXY: "", no_proxy: "", SSL_CERT_FILE: c.caBundle, GH_TOKEN: c.standIn,
+    ...picked,
+    PATH: process.env.PATH, HOME: c.home, PROBE_FIXTURE: join(c.home, "gitfx"), PROBE_CA: prod.GIT_SSL_CAINFO, PROBE_PROXY_BASIC: "1",
     GH_CONFIG_DIR: join(c.home, "gh"), GH_NO_UPDATE_NOTIFIER: "1", GH_PROMPT_DISABLED: "1", GH_SPINNER_DISABLED: "1", NO_COLOR: "1", LANG: "C", LC_ALL: "C",
   };
 }
@@ -523,6 +565,22 @@ ROWS["chain-live"] = async ({ main: c }) => {
   };
   const ok = c.ok && st?.state === "live" && hookArgv[1] === "--max-old-space-size=128" && observed.injectorInHookGroup && observed.chainDirMode === "700" && observed.chainRootUnderDevShm;
   return { verdict: verdict(ok), expected: { ok: true, state: "live", hookHeap: "--max-old-space-size=128", injectorInHookGroup: true, chainDirMode: "700" }, observed };
+};
+
+/** CTO R2 (D2, Gate B-3): the hook is spawned through `prlimit --core=0`, and the injector inherits the limit from it, so neither
+ *  process can write a core dump (both hold decrypted request bodies or the scoped token). Soft and hard are both 0. */
+ROWS["core-dump-limits"] = async ({ main: c }) => {
+  const coreLimit = (pid: number): string | null => {
+    try {
+      const line = readFileSync(`/proc/${pid}/limits`, "latin1").split("\n").find((l) => l.startsWith("Max core file size"));
+      return line ? line.replace(/\s+/g, " ").trim() : null;
+    } catch {
+      return null;
+    }
+  };
+  const observed = { hook: c.hookPid > 0 ? coreLimit(c.hookPid) : null, injector: c.injectorPid > 0 ? coreLimit(c.injectorPid) : null };
+  const zero = (l: string | null) => l !== null && l.startsWith("Max core file size 0 0");
+  return { verdict: verdict(zero(observed.hook) && zero(observed.injector)), expected: { hook: "Max core file size 0 0", injector: "Max core file size 0 0" }, observed };
 };
 
 /** AC-B11, AC-L3, Q6, ADR-325 item 4: what each process holds in its env and argv. */
@@ -957,7 +1015,7 @@ ROWS["pc-release-download"] = async () => {
   }
 };
 
-const MAIN_ROWS = ["chain-live", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread",
+const MAIN_ROWS = ["chain-live", "core-dump-limits", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread",
   "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "pc-tarball-redirect", "pc-release-download"];

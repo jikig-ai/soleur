@@ -27,10 +27,9 @@
  *   reply (CTO T3), so a fault does not bring back R1's bare 403.
  */
 import { internalReply, normalizeHeaderName, type BrokerReply, type CarrierCapabilities, type Interceptor } from "@/server/credential-broker/intercept";
-
-import { fromTransformRequest } from "./translate";
 import type { HookFaultOp } from "@/server/egress-chain/protocol";
 
+import { fromTransformRequest } from "./translate";
 import { TransformAction, type HeaderValues, type HttpRequest, type TransformRequestRequest, type TransformRequestResponse } from "./types";
 
 /** What iron-proxy vouches for (F84): the CONNECT target, the terminated SNI, and every header value in order. */

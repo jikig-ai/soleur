@@ -240,8 +240,9 @@ export interface BuildAgentEnvOptions {
   /**
    * #11637 PR-3b2 Phase 6 (R6, F95, AC-B1): the flag-on row, present ONLY when the session's broker chain is live (armed and
    * acknowledged by the forwarder). The real scoped token is held by the injector alone; the session gets the per-session
-   * stand-in `brokerPlaceholder` as `GH_TOKEN` and through the fixed-body askpass as `GIT_INSTALLATION_TOKEN`, the session CA
-   * as `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` (a copy sandboxed git can read), and `noProxy` (the inject hosts removed;
+   * stand-in `brokerPlaceholder` as `GH_TOKEN` and through the fixed-body askpass as `GIT_INSTALLATION_TOKEN`, the CA bundle
+   * (system roots + the session CA, a copy sandboxed clients can read; server/broker-session-files.ts) as every key of
+   * `BROKER_LIVE_TRUST_ENV`, and `noProxy` (the inject hosts removed;
    * the same value the SandboxNetworkAccess arm reads) as `NO_PROXY`. `HTTP(S)_PROXY` stays the forwarder and
    * `NODE_USE_ENV_PROXY` is never set. Requires `egressProxy` and `gitAskpassScriptPath`; never with `ghToken` or
    * `gitInstallationToken` (a flag-on session never mints the unscoped token, F2, AC-L15).
@@ -252,9 +253,18 @@ export interface BuildAgentEnvOptions {
 /** The flag-on env row's inputs (see `BuildAgentEnvOptions.brokerLive`). */
 export interface BrokerLiveEnv {
   brokerPlaceholder: string;
-  caCertPath: string;
+  /** The session's CA bundle: the system roots followed by the session CA (`prepareBrokerSessionFiles`). */
+  caBundlePath: string;
   noProxy: string;
 }
+
+/**
+ * The trust keys of the brokerLive row, all set to the CA bundle (review B1, design-architecture P2-1): `SSL_CERT_FILE` for
+ * Go (`gh`) and OpenSSL clients, `GIT_SSL_CAINFO` for git (it REPLACES libcurl's roots, hence a bundle, not the CA alone), and
+ * `NODE_EXTRA_CA_CERTS` for Node. The CI session rows (test/infra/egress-chain/session-rows.ts) take these values from
+ * `buildAgentEnv`, so the measured trust is the production trust.
+ */
+export const BROKER_LIVE_TRUST_ENV = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"] as const;
 
 /** The stand-in's shape (CTO Phase 6 fork 8): printable, never a `gh*_` token prefix. */
 const BROKER_PLACEHOLDER_RE = /^soleur-stand-in-[0-9a-f]{32}$/;
@@ -264,7 +274,7 @@ function assertBrokerLive(opts: BuildAgentEnvOptions, b: BrokerLiveEnv): void {
   if (!opts.egressProxy) throw new Error("buildAgentEnv: brokerLive without the egress forwarder");
   if (!opts.gitAskpassScriptPath) throw new Error("buildAgentEnv: brokerLive without the askpass path");
   if (!BROKER_PLACEHOLDER_RE.test(b.brokerPlaceholder)) throw new Error("buildAgentEnv: brokerLive stand-in is malformed");
-  if (!b.caCertPath.startsWith("/") || b.noProxy.length === 0) throw new Error("buildAgentEnv: brokerLive CA path or NO_PROXY missing");
+  if (!b.caBundlePath.startsWith("/") || b.noProxy.length === 0) throw new Error("buildAgentEnv: brokerLive CA path or NO_PROXY missing");
 }
 
 /**
@@ -389,8 +399,7 @@ export function buildAgentEnv(
     env.no_proxy = noProxy;
   }
   if (brokerLive) {
-    env.NODE_EXTRA_CA_CERTS = brokerLive.caCertPath;
-    env.GIT_SSL_CAINFO = brokerLive.caCertPath;
+    for (const key of BROKER_LIVE_TRUST_ENV) env[key] = brokerLive.caBundlePath;
   }
 
   // Deployed plugin root for the agent's `bash` shell-outs (Slice B / #6223).

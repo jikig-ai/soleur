@@ -26,7 +26,7 @@ const DISPATCHER = "server/cc-dispatcher.ts";
 const CHAIN = "server/egress-chain.ts";
 
 /** The causes a teardown site may pass (`EgressTeardownCause`): the chain's own ends (chain-dead, token-expiry) are not teardowns. */
-const TEARDOWN_CAUSES = new Set(["web-off", "flag-off", "warm-reresolve", "session-end", "factory-throw", "reaper", "superseded"]);
+const TEARDOWN_CAUSES = new Set(["web-off", "flag-off", "session-end", "factory-throw", "superseded"]);
 
 const read = (rel: string) => readFileSync(join(APP, rel), "utf8");
 const parse = (rel: string, text: string) => ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, rel.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);

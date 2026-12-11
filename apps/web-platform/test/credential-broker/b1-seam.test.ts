@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   flag: { on: false } as { on: boolean; subreason?: string },
   flagReads: 0,
+  mirror: false,
   refusals: [] as Array<[string, string, unknown]>,
   spawns: 0,
   generation: 0,
@@ -22,6 +23,7 @@ vi.mock("@/server/credential-broker/flag", () => ({
     h.flagReads += 1;
     return h.flag;
   }),
+  credentialBrokerMirrorOn: () => h.mirror,
 }));
 vi.mock("@/server/egress-chain", () => ({
   refuseEgressChain: (c: string, stage: string, extra?: unknown) => {
@@ -38,6 +40,7 @@ vi.mock("@/server/egress-chain", () => ({
 import {
   B1_REFUSAL_CONDITIONS,
   b1Admit,
+  PRE_SPAWN_STEPS,
   brokerFlagReadsOff,
   brokerSessionNoProxy,
   resolveBrokerPosture,
@@ -63,6 +66,7 @@ const session = (over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   h.flag = { on: false, subreason: "off" };
   h.flagReads = 0;
+  h.mirror = false;
   h.refusals.length = 0;
   h.spawns = 0;
 });
@@ -88,31 +92,54 @@ describe("the production seam refuses every session (Guard 12 row 1)", () => {
   });
 });
 
+// CTO R1 (review D1): the dispatcher reads the flag once, in its cold-dispatch Promise.all, for every repo-lifecycle session; the
+// posture takes that read and the web-access grant and makes no read of its own.
 describe("the cold-dispatch posture", () => {
-  it("flag off: off, one flag read, nothing recorded", async () => {
-    await expect(resolveBrokerPosture(session())).resolves.toEqual({ kind: "off" });
-    expect(h.flagReads).toBe(1);
+  const ON = { on: true } as const;
+  const reads = (flag: { on: boolean; subreason?: string }, webEntitled = true) => ({ flag: flag as never, webEntitled });
+
+  it("flag off: off, no read of its own, nothing recorded", () => {
+    expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).toEqual({ kind: "off" });
+    expect(h.flagReads).toBe(0);
     expect(h.refusals).toEqual([]);
   });
 
-  it.each(["read-failed", "fell-back", "no-workspace"])("flag unresolvable (%s): off", async (subreason) => {
-    h.flag = { on: false, subreason };
-    await expect(resolveBrokerPosture(session())).resolves.toEqual({ kind: "off" });
+  it.each(["read-failed", "fell-back", "no-workspace"])("flag unresolvable (%s), mirror 0: off, as today", (subreason) => {
+    expect(resolveBrokerPosture(session(), reads({ on: false, subreason }))).toEqual({ kind: "off" });
     expect(h.refusals).toEqual([]);
   });
 
-  it("flag on: B-1 refused, mirrored with only the workspace id and the condition name, with the tombstone's generation", async () => {
-    h.flag = { on: true };
-    const p = await resolveBrokerPosture(session());
-    expect(p).toEqual({ kind: "refused", stage: "b1-refused", generation: h.generation });
-    expect(h.refusals).toEqual([[CONV, "b1-refused", { workspaceId: WS, condition: "store-absent" }]]);
-    expect(h.flagReads).toBe(1);
+  it.each(["read-failed", "fell-back"])("flag unreadable (%s), mirror 1: refused flag-unreadable, never off (no unscoped mint)", (subreason) => {
+    h.mirror = true;
+    const p = resolveBrokerPosture(session(), reads({ on: false, subreason }));
+    expect(p).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
+    expect(h.refusals).toEqual([[CONV, "flag-unreadable", undefined]]);
+    expect(h.flagReads).toBe(0);
+  });
+
+  it("flag off, mirror 1: off (the mirror alone never refuses a definite off, and never turns anything on)", () => {
+    h.mirror = true;
+    expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).toEqual({ kind: "off" });
+    expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "no-workspace" }))).toEqual({ kind: "off" });
+  });
+
+  it("flag on, web access off (or its read blipped false): refused web-off before the seam, no admission", () => {
+    const p = resolveBrokerPosture(session(), reads(ON, false));
+    expect(p).toEqual({ kind: "refused", stage: "web-off", generation: h.generation });
+    expect(h.refusals).toEqual([[CONV, "web-off", undefined]]);
     expect(h.spawns).toBe(0);
   });
 
-  it("flag on: the seam is consulted before the scope (no repository still reads b1-refused)", async () => {
-    h.flag = { on: true };
-    const p = await resolveBrokerPosture(session({ repoUrl: null, installationId: null }));
+  it("flag on: B-1 refused, mirrored with only the workspace id and the condition name, with the tombstone's generation", () => {
+    const p = resolveBrokerPosture(session(), reads(ON));
+    expect(p).toEqual({ kind: "refused", stage: "b1-refused", generation: h.generation });
+    expect(h.refusals).toEqual([[CONV, "b1-refused", { workspaceId: WS, condition: "store-absent" }]]);
+    expect(h.flagReads).toBe(0);
+    expect(h.spawns).toBe(0);
+  });
+
+  it("flag on: the seam is consulted before the scope (no repository still reads b1-refused)", () => {
+    const p = resolveBrokerPosture(session({ repoUrl: null, installationId: null }), reads(ON));
     expect(p).toMatchObject({ kind: "refused", stage: "b1-refused" });
   });
 });
@@ -123,9 +150,22 @@ describe("the gated spawn (Guard 12 row 2)", () => {
     const deps = { spawnForwarder: vi.fn(), armForwarder: vi.fn(), channelDepsFactory: vi.fn() };
     const out = await startBrokerChain(forged as never, deps as never);
     expect(out).toMatchObject({ kind: "refused", stage: "spawn-failed" });
+    // The pre-spawn refusal names its step (a closed-set token, never error text; observability P3-1, CLO L28c).
+    expect(h.refusals.at(-1)).toEqual([CONV, "spawn-failed", { step: "admission" }]);
     expect(h.spawns).toBe(0);
     expect(deps.spawnForwarder).not.toHaveBeenCalled();
     expect(deps.channelDepsFactory).not.toHaveBeenCalled();
+  });
+});
+
+describe("pre-spawn refusal steps (observability P3-1)", () => {
+  it("every pre-spawn spawn-failed refusal in the seam passes a step from the closed set", () => {
+    const src = readFileSync(join(APP, SEAM), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const calls = [...src.matchAll(/refused\(([^)]*?"spawn-failed"[^)]*)\)/g)].map((m) => m[1]);
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    for (const c of calls) expect(c, c).toMatch(/\{ step(: (step|"[a-z-]+"))? \}/);
+    const steps = [...src.matchAll(/(?:step = |step: )"([a-z-]+)"/g)].map((m) => m[1]);
+    for (const st of steps) expect(PRE_SPAWN_STEPS as readonly string[], st).toContain(st);
   });
 });
 

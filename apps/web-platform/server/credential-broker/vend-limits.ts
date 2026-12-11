@@ -32,3 +32,10 @@ export const VEND_FLAG_READ_DEADLINE_MS = 5_000;
 export const VEND_WEB_READ_DEADLINE_MS = 5_000;
 export const VEND_REVOCATION_BUDGET_MS = 4_500;
 export const VEND_CREATE_HOOK_DEADLINE_MS = VEND_CREATE_DEADLINE_MS + 2_000;
+/**
+ * The least of the revocation budget that must be left for `decideVend` to call consume (CTO R5, data-integrity P3-1): the
+ * dispatcher's `consume_approval` runs to completion once called, so a consume the budget cuts short still spends the
+ * approval. With less left, the decision refuses `approval-unavailable` / `consume-timeout` without calling it, and the row
+ * stays approved for the agent's retry. (A refusal more, none fewer; no inject moves later.)
+ */
+export const VEND_CONSUME_MIN_WINDOW_MS = 1_000;

@@ -306,9 +306,10 @@ describe("credential vend card copy: approving unavailable (broker_off, AC-B16)"
     expect(VEND_CARD_COPY.brokerOff.pendingNote("request")).toBe(
       "Approving isn't available for this workspace right now, so this page shows only Deny. Your GitHub access was not used for this request. If you do nothing, the request expires on its own.",
     );
-    expect(VEND_CARD_COPY.brokerOff.approvedTitle("push")).toBe("Approved. This push can't use your GitHub access right now.");
+    // CPO review P7 (2026-12-11, supersedes Q1): no "a retry by your agent would be refused", which is false with the flag off.
+    expect(VEND_CARD_COPY.brokerOff.approvedTitle("push")).toBe("Approved. This approval can't be used right now.");
     expect(VEND_CARD_COPY.brokerOff.approvedLine("push", "Oct 28, 10:54 UTC")).toBe(
-      "Using your GitHub access isn't available for this workspace right now, so a retry by your agent would be refused. Your GitHub access has not been used for this push. If using it becomes available again before this approval expires at Oct 28, 10:54 UTC, your agent can still use your GitHub access once for this push. Revoke the approval to stop that.",
+      "Approving requests to use your GitHub access isn't available for this workspace right now, so this approval can't be used yet and has not been used. If approving becomes available again before this approval expires at Oct 28, 10:54 UTC, your agent can use it once, for this exact push, but only in this same conversation. Revoke the approval to stop that.",
     );
   });
 
@@ -328,7 +329,9 @@ describe("credential vend card copy: approving unavailable (broker_off, AC-B16)"
       expect(VEND_CARD_COPY.brokerOff.body(what)).toContain(`Your GitHub access was not used for this ${what}.`);
       expect(VEND_CARD_COPY.brokerOff.pendingNote(what)).toContain(`Your GitHub access was not used for this ${what}.`);
       // The approval can still be used later, so the approved line never says "was not used" (final).
-      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toContain(`Your GitHub access has not been used for this ${what}.`);
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toContain("so this approval can't be used yet and has not been used.");
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toContain(`your agent can use it once, for this exact ${what}, but only in this same conversation.`);
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).not.toMatch(/was not used|would be refused/);
       expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toMatch(/Revoke the approval to stop that\.$/);
     }
   });

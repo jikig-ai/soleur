@@ -48,7 +48,6 @@ describe("which cause gets which notice (the end-cause table)", () => {
     ["token-expiry", null, "tokenExpiry"],
     ["web-off", null, "sessionRestart"],
     ["flag-off", null, "sessionRestart"],
-    ["warm-reresolve", null, "sessionRestart"],
     ["refused", "b1-refused", "refused"],
     ["refused", "mint-failed", "refused"],
     ["refused", "spawn-failed", "refused"],
@@ -57,7 +56,7 @@ describe("which cause gets which notice (the end-cause table)", () => {
     expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage } as never)).toBe(EGRESS_CHAIN_NOTICES[key]);
   });
 
-  it.each(["session-end", "factory-throw", "reaper", "superseded"])("%s -> no notice", (cause) => {
+  it.each(["session-end", "factory-throw", "superseded"])("%s -> no notice", (cause) => {
     expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage: null } as never)).toBeNull();
   });
 
@@ -140,7 +139,7 @@ describe("the hook (R11)", () => {
   });
 
   it("never sets updatedToolOutput, for any cause and either event (ADR-287 decision 7)", async () => {
-    const causes = ["chain-dead", "token-expiry", "web-off", "flag-off", "warm-reresolve", "refused", "session-end", "superseded"];
+    const causes = ["chain-dead", "token-expiry", "web-off", "flag-off", "refused", "session-end", "superseded"];
     let driven = 0;
     for (const [i, cause] of causes.entries()) {
       reg.chains.set(CONV, { generation: i, state: "ended", cause, stage: cause === "refused" ? "scope-empty" : null });
@@ -172,7 +171,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   const BY_LABEL: ReadonlyArray<[string, keyof typeof EGRESS_CHAIN_NOTICES]> = [
     ["chain-dead (F1; copywriter sign-off owed, C4)", "chainDead"],
     ["token-expiry (F1, R2, CPO Q3; copywriter sign-off owed, C4)", "tokenExpiry"],
-    ["web-off, flag-off, warm-reresolve (F1; opens with the `session-restart-required` cause sentence, session block shared with token-expiry; CPO ruling and copywriter sign-off 2026-12-11, C4)", "sessionRestart"],
+    ["web-off, flag-off (F1; opens with the `session-restart-required` cause sentence, session block shared with token-expiry; CPO ruling and copywriter sign-off 2026-12-11, C4)", "sessionRestart"],
     ["refused, default (F1, F2; copywriter sign-off owed, C4)", "refused"],
     ["refused, no connected repository (F1, CPO Q5, P-h variant b; copywriter sign-off owed, C4)", "refusedNoRepository"],
   ];
@@ -194,7 +193,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     expect(EGRESS_CHAIN_NOTICES.sessionRestart.startsWith(`Soleur notice: ${cause} `)).toBe(true);
     const block = (t: string) => {
       const a = t.indexOf("If a recent `git` or `gh` command failed");
-      const end = "`github_read_ci_status` to read.";
+      const end = "After a push, the user opens the pull request for that branch on GitHub.";
       const b = t.indexOf(end);
       expect(a, t).toBeGreaterThan(0);
       expect(b, t).toBeGreaterThan(a);
@@ -203,7 +202,41 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     expect(block(EGRESS_CHAIN_NOTICES.sessionRestart)).toBe(block(EGRESS_CHAIN_NOTICES.tokenExpiry));
     // A notice is attached to no command: nothing to "retry there" (copywriter C4, CPO 2026-12-11).
     expect(EGRESS_CHAIN_NOTICES.sessionRestart).not.toMatch(/retry there/);
-    expect(EGRESS_CHAIN_NOTICES.sessionRestart).toMatch(/suggest starting a new conversation, where the current settings apply\.$/);
+    // CPO review P10 (2026-12-11): a new conversation needs a new approval for any push.
+    expect(EGRESS_CHAIN_NOTICES.sessionRestart).toMatch(/suggest starting a new conversation, where the current settings apply and any push needs a new approval\.$/);
+  });
+
+  it("the platform-tool sentence names a tool only if it is in the tool list, and the user opens the pull request (CPO review P3)", () => {
+    const TOOLS =
+      "Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
+    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    expect(EGRESS_CHAIN_NOTICES.refusedNoRepository).not.toContain("github_push_branch");
+  });
+
+  it("chain-dead: an approval still covers a later retry only if it was not used yet (CPO review P8)", () => {
+    expect(EGRESS_CHAIN_NOTICES.chainDead).toContain(
+      "If the user asks again later, retry the same command unchanged once. An approval the Owner gave that was not used yet still covers it until 1 hour after it was requested; otherwise the Owner must approve again.",
+    );
+    expect(EGRESS_CHAIN_NOTICES.chainDead).not.toMatch(/already gave still covers/);
+  });
+
+  // CPO review P2 (2026-12-11): there is no `create_pull_request` tool to point the agent at, in any refusal text or notice.
+  it("no string in VEND_AGENT_TEXT or EGRESS_CHAIN_NOTICES contains `create_pull_request` (CPO review P2)", () => {
+    for (const [key, t] of Object.entries(EGRESS_CHAIN_NOTICES)) expect(t, key).not.toContain("create_pull_request");
+    const SUBREASONS = [undefined, "off", "no-workspace", "read-failed", "fell-back", "web-read-failed", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates", "push-option"];
+    const CONTEXTS = [{}, { read: true }, { read: false }, { webAccessSeenOn: false }, { webAccessSeenOn: true }, { afterUsedApproval: true }, { capScope: "conversation" as const }, { liftsAt: "10:42 UTC" }];
+    let checked = 0;
+    for (const [reason, text] of Object.entries(VEND_AGENT_TEXT)) {
+      for (const what of ["push", "request"] as const) {
+        for (const subreason of SUBREASONS) {
+          for (const ctx of CONTEXTS) {
+            expect(text({ ...ctx, subreason }, what), `${reason} ${what} ${subreason} ${JSON.stringify(ctx)}`).not.toContain("create_pull_request");
+            checked++;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 
   it("every notice starts with the platform prefix", () => {

@@ -1610,7 +1610,9 @@ export function applyStreamEvent(
         // A terminal status already folded in (rejected / expired / consumed) is never walked back by a stale re-send.
         const keepStatus = old.type === "approval_request" && old.status !== "pending" && old.status !== "approved";
         const updated = prev.slice();
-        const keepOutcome = old.type === "approval_request" ? old.decideOutcome : undefined;
+        // #11637 PR-3b2 review (nextjs P2-1): `broker_off` is never carried onto a re-send. Reattach re-sends a vend card only
+        // when the broker reads on again, so the stale refusal would leave the card Deny-only with no way out.
+        const keepOutcome = old.type === "approval_request" && old.decideOutcome !== "broker_off" ? old.decideOutcome : undefined;
         updated[existingIdx] =
           keepStatus && old.type === "approval_request"
             ? { ...card, status: old.status, decideOutcome: keepOutcome, agentWaiting: false }

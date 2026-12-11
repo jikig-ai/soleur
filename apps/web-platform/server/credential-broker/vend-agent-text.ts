@@ -20,7 +20,12 @@
  * CPO P-a, P-b, P-c (#11637 PR-3b2, #13871; 2026-12-10, revised 2026-12-11; CTO G1-G3): reads that work with the broker off
  * and are refused with it on get a text naming the cause. `invalid-action` / `method-override` and `unclassified` pick a read
  * or a write text by `read` (method exactly GET or HEAD); `not-allowlisted` / `no-repository` has one text. Text only: every
- * refusal stays as it was (CLO L1). The read `unclassified` text's two route sentences stay only if their Phase 10 CI rows pass.
+ * refusal stays as it was (CLO L1).
+ *
+ * CPO review P1, P2, P8, P9, P10 (#11637 PR-3b2, 2026-12-11): the read `unclassified` text drops the release-download route
+ * (the production sandbox denies the release-asset host); its tarball route rests on B1 (gh trusts the session CA). Every
+ * tool is named "if it is in your tool list" and no `create_pull_request` tool is named. An approval covers a retry only if
+ * it was not used yet, and never carries over to a new conversation. `host-spelling` names `codeload.github.com`.
  */
 import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
 
@@ -48,6 +53,13 @@ type Text = (c: VendAgentTextContext, what: "push" | "request") => string;
 
 const NOT_USED = (what: string) => `The Owner's GitHub access was not used for this ${what}.`;
 
+/**
+ * CPO review P2 (#11637 PR-3b2, 2026-12-11): the two fixed way-out sentences. A tool is named only "if it is in your tool
+ * list" (not every session registers it), and no text names a `create_pull_request` tool: the user opens the pull request.
+ */
+const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
+const OPEN_PR = "To open a pull request, tell the user to open it on GitHub for the pushed branch.";
+
 /** CPO P1: the three settings read failures (`flag-off/read-failed`, `flag-off/fell-back`, `approval-unavailable/web-read-failed`). */
 const SETTINGS_READ_FAILED = (what: string) =>
   `Soleur could not read this workspace's GitHub access settings just now. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`;
@@ -57,7 +69,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
   "flag-off": (c, what) =>
     isSettingsReadFailure(c)
       ? SETTINGS_READ_FAILED(what)
-      : `Using the Owner's GitHub access is not turned on for this workspace. Their GitHub access was not used for this ${what}. For a push, use the \`github_push_branch\` platform tool.`,
+      : `Using the Owner's GitHub access is not turned on for this workspace. Their GitHub access was not used for this ${what}. ${PUSH}`,
   "binding-invalid": (_c, what) =>
     `This conversation could not be matched to its workspace, so the Owner's GitHub access can't be used here. ${NOT_USED(what)} Tell the user and suggest starting a new conversation.`,
   "not-allowlisted": (c, what) => {
@@ -65,21 +77,21 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
       return `This conversation can use the Owner's GitHub access only for its own repositories, and this ${what} is not for one of them. This includes public repositories and GitHub dependencies such as \`npm install github:...\`. ${NOT_USED(what)} Do not retry it with another URL, tool or command for the same repository: each is refused the same way. Tell the user which repository you needed and that it can't be reached from this conversation.`;
     }
     if (c.subreason === "no-repository") {
-      return `This request does not name one of this conversation's repositories (for example a \`/search\`, \`/user\`, \`/rate_limit\` or \`/repositories/<id>\` address), and the Owner's GitHub access can be used only for those repositories. ${NOT_USED(what)} Do not retry it unchanged, and do not retry it as a search limited with \`repo:\`: that is refused the same way. If it is about one of this conversation's repositories, name the repository in the address instead, for example \`gh api repos/{owner}/{repo}/issues\`, search the checked-out repository with Grep or Read, or use a platform tool such as \`github_read_issue\` or \`github_list_pull_requests\`. If you need something outside this conversation's repositories, such as creating a repository or a gist, tell the user it can't be done from here.`;
+      return `This request does not name one of this conversation's repositories (for example a \`/search\`, \`/user\`, \`/rate_limit\` or \`/repositories/<id>\` address), and the Owner's GitHub access can be used only for those repositories. ${NOT_USED(what)} Do not retry it unchanged, and do not retry it as a search limited with \`repo:\`: that is refused the same way. If it is about one of this conversation's repositories, name the repository in the address instead, for example \`gh api repos/{owner}/{repo}/issues\`, search the checked-out repository with Grep or Read, or use the \`github_read_*\` and \`github_list_*\` tools if they are in your tool list. If you need something outside this conversation's repositories, such as creating a repository or a gist, tell the user it can't be done from here.`;
     }
     if (c.subreason === "host-spelling") {
-      return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as \`github.com\`, \`api.github.com\` or \`uploads.github.com\`, with nothing added, and retry once. If it is refused again, tell the user.`;
+      return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as \`github.com\`, \`api.github.com\`, \`codeload.github.com\` or \`uploads.github.com\`, with nothing added, and retry once. If it is refused again, tell the user.`;
     }
-    return `This kind of GitHub request can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change, or tell the user it can't be made from here.`;
+    return `This kind of GitHub request can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here.`;
   },
   "graphql-refused": (_c, what) =>
-    `GitHub's GraphQL API can't be used with the Owner's GitHub access in this conversation, for reads or for writes, so commands such as \`gh pr create\`, \`gh pr view\` and \`gh pr list\` are refused here. ${NOT_USED(what)} Do not retry through GraphQL. To read, use the REST API instead, for example \`gh api repos/{owner}/{repo}/pulls\`. To open a pull request, use the \`create_pull_request\` platform tool.`,
+    `GitHub's GraphQL API can't be used with the Owner's GitHub access in this conversation, for reads or for writes, so commands such as \`gh pr create\`, \`gh pr view\` and \`gh pr list\` are refused here. ${NOT_USED(what)} Do not retry through GraphQL. To read, use the REST API instead, for example \`gh api repos/{owner}/{repo}/pulls\`. ${OPEN_PR}`,
   "read-not-supported": (_c, what) =>
-    `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a platform tool to read from GitHub.`,
+    `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a \`github_read_*\` or \`github_list_*\` tool if one is in your tool list; otherwise tell the user.`,
   unclassified: (c, what) =>
     c.read === true
-      ? `Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. For a source archive, use \`gh api repos/{owner}/{repo}/tarball/<ref>\` instead of an \`/archive/\` URL. For a release file, use \`gh release download\` instead of a \`releases/download\` URL. Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need them. For anything else, read the checked-out repository with Grep or Read, or use a platform tool such as \`github_read_pr\`.`
-      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. Git LFS can't be used with the Owner's GitHub access yet, for downloads or uploads; if this was a Git LFS request, tell the user. For a push, use the \`github_push_branch\` platform tool; to open a pull request, use the \`create_pull_request\` platform tool. Otherwise tell the user this change can't be made from here.`,
+      ? `Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. For a source archive, use \`gh api repos/{owner}/{repo}/tarball/<ref>\` instead of an \`/archive/\` URL. Release files and Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need one. For anything else, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
+      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. Git LFS can't be used with the Owner's GitHub access yet, for downloads or uploads; if this was a Git LFS request, tell the user. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`,
   "invalid-action": (c, what) => {
     if (c.subreason === "too-many-updates") {
       return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin <branch>` or `git push origin <tag1> <tag2>`, and tell the user each push needs its own approval.";
@@ -87,14 +99,14 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     if (c.subreason === "method-override") {
       return c.read === true
         ? `This read has \`_method\` in its query, or a method-override header, and Soleur refuses both because they can turn a read into a write. \`_method\` counts anywhere in the query, including inside a value such as a search term, a branch name or a file path. ${NOT_USED(what)} Do not retry it unchanged: it is refused the same way. Rephrase the query so it does not contain \`_method\`, or read from the checked-out repository with Grep or Read instead, for example after \`git fetch\`.`
-        : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. To open a pull request, use the \`create_pull_request\` platform tool; for a push, use the \`github_push_branch\` platform tool. Otherwise tell the user this change can't be made from here.`;
+        : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`;
     }
     return `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`;
   },
   "approval-unavailable": (c, what) => {
     if (c.subreason === "web-read-failed") return SETTINGS_READ_FAILED(what);
     if (c.subreason === "hash-divergence") {
-      return `Soleur could not match this ${what} to the Owner's approval, so the approval was not used, even if the Owner's card shows it as approved. ${NOT_USED(what)} Do not retry it: each retry is refused the same way. Tell the user the approval could not be used and that this needs a fix on Soleur's side. For a push, use the \`github_push_branch\` platform tool.`;
+      return `Soleur could not match this ${what} to the Owner's approval, so the approval was not used, even if the Owner's card shows it as approved. ${NOT_USED(what)} Do not retry it: each retry is refused the same way. Tell the user the approval could not be used and that this needs a fix on Soleur's side. ${PUSH}`;
     }
     return `The approval check did not answer in time. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`;
   },
@@ -121,16 +133,16 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     } Ask the user what they want instead.`,
   "body-too-large": (_c, what) =>
     what === "push"
-      ? "This push sends more than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not amend, squash or rebase to make it smaller. Push fewer new commits at a time, for example an earlier commit first with `git push origin <commit>:refs/heads/<branch>`, and tell the user each push needs its own approval. Or use the `github_push_branch` platform tool. If one commit alone is over 3 MiB, tell the user it can't be pushed from here."
+      ? "This push sends more than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not amend, squash or rebase to make it smaller. Push fewer new commits at a time, for example an earlier commit first with `git push origin <commit>:refs/heads/<branch>`, and tell the user each push needs its own approval. Or use the `github_push_branch` platform tool if it is in your tool list. If one commit alone is over 3 MiB, tell the user it can't be pushed from here."
       : `This request's body is larger than 3 MiB, the most one approval can cover. ${NOT_USED(what)} Split the change into smaller requests.`,
   "session-restart-required": (c, what) =>
     c.subreason === "web-off" && c.webAccessSeenOn === false
-      ? `Agent web access is off for this workspace, so this conversation can't reach GitHub with the Owner's GitHub access. ${NOT_USED(what)} Do not retry in a loop. Tell the user that a workspace Owner can turn on Agent web access in the workspace settings, then start a new conversation and retry there. For a push, use the \`github_push_branch\` platform tool.`
-      : `GitHub access settings for this workspace changed during this conversation. ${NOT_USED(what)} Ask the user to start a new conversation, then retry there. For a push, use the \`github_push_branch\` platform tool.`,
+      ? `Agent web access is off for this workspace, so this conversation can't reach GitHub with the Owner's GitHub access. ${NOT_USED(what)} Do not retry in a loop. Tell the user that a workspace Owner can turn on Agent web access in the workspace settings, then start a new conversation and retry there. ${PUSH}`
+      : `GitHub access settings for this workspace changed during this conversation. ${NOT_USED(what)} Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over, so the Owner must approve again there. ${PUSH}`,
   // CPO P-d (#11637 PR-3b2, 2026-12-10): the dead chain's 503 body (the forwarder's latched route); the session-level notice
   // is a separate text (Phase 6). Cause-neutral (R22).
   "chain-dead": (_c, what) =>
-    `The connection this session uses to reach GitHub is down and does not come back in this session. ${NOT_USED(what)} Do not retry in a loop. Tell the user that GitHub can't be reached with the Owner's GitHub access from this conversation right now. For a push, use the \`github_push_branch\` platform tool; to open a pull request, use the \`create_pull_request\` platform tool. If the user asks again later, retry the same command unchanged once: an approval the Owner already gave still covers it until 1 hour after it was requested. If that retry is refused the same way, suggest starting a new conversation, where the Owner must approve again.`,
+    `The connection this session uses to reach GitHub is down and does not come back in this session. ${NOT_USED(what)} Do not retry in a loop. Tell the user that GitHub can't be reached with the Owner's GitHub access from this conversation right now. For a push, use the \`github_push_branch\` platform tool if it is in your tool list; after the push, the user opens the pull request for that branch on GitHub. If the user asks again later, retry the same command unchanged once. An approval the Owner gave that was not used yet still covers it until 1 hour after it was requested; otherwise the Owner must approve again. If that retry is refused the same way, suggest starting a new conversation, where the Owner must approve again.`,
 });
 
 /** The agent's text for a refusal. */

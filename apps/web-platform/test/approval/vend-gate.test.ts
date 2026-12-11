@@ -8,7 +8,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({ flag: vi.fn() }));
 vi.mock("@/server/credential-broker/flag", () => ({ resolveCredentialBrokerFlag: (...a: unknown[]) => h.flag(...a) }));
 
-import { isVendFlagReadFailure, readDecideTarget, resolveVendGate } from "@/server/approval/vend-gate";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { decideTargetReader, isVendFlagReadFailure, readDecideTarget, resolveVendGate } from "@/server/approval/vend-gate";
+import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { APPROVAL_ID, WORKSPACE_ID } from "./fixtures";
 
@@ -75,5 +77,21 @@ describe("readDecideTarget (the user-context RLS pre-read)", () => {
     await expect(readDecideTarget(client({ data: null, error: { message: "x" } }).c, APPROVAL_ID)).rejects.toThrow();
     await expect(readDecideTarget(client({ data: { tool_name: 1, workspace_id: WORKSPACE_ID }, error: null }).c, APPROVAL_ID)).rejects.toThrow();
     await expect(readDecideTarget(client({ data: { tool_name: CREDENTIAL_VEND_TOOL }, error: null }).c, APPROVAL_ID)).rejects.toThrow();
+  });
+});
+
+// #11637 PR-3b2 review (nextjs P3-1, typescript P3-7): the call sites pass a typed Supabase client to one adapter instead of
+// an `as unknown as` cast, so the narrowed approval RPC client (no `from`) no longer compiles there.
+describe("decideTargetReader (the typed adapter both decide surfaces use)", () => {
+  it("reads through the client it was given", async () => {
+    const answer = { data: { tool_name: CREDENTIAL_VEND_TOOL, workspace_id: WORKSPACE_ID }, error: null };
+    const c = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => answer }) }) }) } as unknown as SupabaseClient;
+    await expect(decideTargetReader(c)(APPROVAL_ID)).resolves.toEqual({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID });
+  });
+
+  it("refuses the narrowed approval RPC client at compile time", () => {
+    const rpcOnly = toApprovalRpcClient({ rpc: async () => ({ data: null, error: null }) } as never);
+    // @ts-expect-error the RPC client has no `from`: the pre-read must run on the raw user-context client.
+    expect(typeof decideTargetReader(rpcOnly)).toBe("function");
   });
 });

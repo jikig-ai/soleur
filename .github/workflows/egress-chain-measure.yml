@@ -57,6 +57,11 @@ on:
       - "apps/web-platform/server/egress-forwarder.ts"
       - "apps/web-platform/server/egress-adapters/iron-proxy/**"
       - "apps/web-platform/server/credential-broker/**"
+      # Review B1: the session rows take the client trust/proxy env from the production builder and its session-file writer.
+      - "apps/web-platform/server/agent-env.ts"
+      - "apps/web-platform/server/broker-session-files.ts"
+      - "apps/web-platform/server/session-file-write.ts"
+      - "apps/web-platform/server/git-auth.ts"
       - "plugins/soleur/test/lib/git-fixture-env.sh"
   workflow_dispatch: {}
 

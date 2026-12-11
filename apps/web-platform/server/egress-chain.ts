@@ -53,6 +53,7 @@ import { vendAgentText } from "./credential-broker/vend-agent-text";
 import { VEND_BODY_CAP_BYTES } from "./credential-broker/vend-limits";
 import {
   CHAIN_FILES,
+  CHANNEL_DEP_DEADLINE_MS,
   CHANNEL_PROTOCOL_VERSION,
   ChannelProtocolError,
   DispatcherMessageSchema,
@@ -72,7 +73,8 @@ import { pipeScrubbedLines } from "./egress-chain/line-scrub";
 import { mintLeaf, mintNameConstrainedCa, mintRoot } from "./egress-chain/x509";
 import { mintScopedInstallationToken, revokeInstallationToken, ScopedMintError } from "./github-app";
 import { createChildLogger } from "./logger";
-import { reportSilentFallback } from "./observability";
+import { MIRROR_DEBOUNCE_MS, mirrorWithDebounce, reportSilentFallback } from "./observability";
+import { PRLIMIT_BIN } from "./prlimit-bin";
 
 const log = createChildLogger("egress-chain");
 
@@ -80,26 +82,26 @@ const log = createChildLogger("egress-chain");
 // Closed sets and constants
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** Why a chain ended (F3, R2, R3, R22). `chain-dead` comes only from `markChainDead`; the rest are literal teardown causes. */
-export const CHAIN_END_CAUSES = Object.freeze([
-  "chain-dead",
-  "token-expiry",
-  "web-off",
-  "flag-off",
-  "warm-reresolve",
-  "session-end",
-  "factory-throw",
-  "reaper",
-  "superseded",
-] as const);
+/**
+ * Why a chain ended (F3, R2, R3, R22). `chain-dead` comes only from `markChainDead`; the rest are literal teardown causes.
+ * (No `warm-reresolve` or `reaper`: no site ends a chain for either; the reaper only kills what the registry does not hold.)
+ */
+export const CHAIN_END_CAUSES = Object.freeze(["chain-dead", "token-expiry", "web-off", "flag-off", "session-end", "factory-throw", "superseded"] as const);
 export type ChainEndCause = (typeof CHAIN_END_CAUSES)[number];
 
-/** `egress-chain-dead` stages (G6, R16): which process ended or stopped answering. */
-export const CHAIN_DEAD_STAGES = Object.freeze(["probe-timeout", "hook-exit", "injector-exit", "forwarder-exit"] as const);
+/**
+ * `egress-chain-dead` stages (G6, R16): which process ended or stopped answering. `route-latched` (CTO R4): the forwarder
+ * latched its inject route (a tunnel connect failed or timed out), so every later GitHub request gets the chain-dead 503.
+ */
+export const CHAIN_DEAD_STAGES = Object.freeze(["probe-timeout", "hook-exit", "injector-exit", "forwarder-exit", "route-latched"] as const);
 export type ChainDeadStage = (typeof CHAIN_DEAD_STAGES)[number];
 
-/** `chain-refused` stages (F2, R14): no chain for a session whose flag is on. `scope-empty` is a pino line only. */
-export const CHAIN_REFUSED_STAGES = Object.freeze(["b1-refused", "scope-empty", "mint-failed", "spawn-failed"] as const);
+/**
+ * `chain-refused` stages (F2, R14): no chain for a session whose flag is on. `scope-empty` is a pino line only, and so are
+ * `web-off` (flag on, the workspace's web access off or its read failed) and `flag-unreadable` (the flag read fell back or
+ * failed while the env mirror is 1; the Flagsmith reader already reports the failure, debounced) (CTO R1).
+ */
+export const CHAIN_REFUSED_STAGES = Object.freeze(["b1-refused", "scope-empty", "mint-failed", "spawn-failed", "web-off", "flag-unreadable"] as const);
 export type ChainRefusedStage = (typeof CHAIN_REFUSED_STAGES)[number];
 
 /** The spawn step a `spawn-failed` happened at: a closed set, logged (never in Sentry) for the Phase 10 rows. */
@@ -111,6 +113,8 @@ export const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
 export const TMPFS_MAGIC = 0x01021994;
 /** The injector's constant spawn path. The hook's entry point spawns exactly this (pinned equal by test). */
 export const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
+/** The hook bundle, relative to the app root (`HOOK_OUTFILE` in scripts/build-egress-bundles.mjs; pinned equal by test). */
+export const EGRESS_HOOK_BUNDLE = "infra/egress-hook.mjs";
 /** The hook's V8 heap ceiling (R16). */
 export const HOOK_MAX_OLD_SPACE_MB = 128;
 /** The hook's whole environment (CTO Q6): an allowlist, so no proxy variable in any case can reach the hook or the injector. */
@@ -162,6 +166,10 @@ type RefusedAuditFields = Extract<HookMessage, { type: "audit.refused" }>["field
  * The dispatcher-side answers to the hook's channel requests, bound by the caller to this session's binding (B-7). Each
  * returns exactly what crosses (protocol.ts); a throw is answered with `error.res` carrying the error's `code` when it is a
  * short token. The audit emitters must re-validate with `safeVendFields` (the hook is not trusted to have).
+ *
+ * Deadlines: each call should settle well inside `CHANNEL_DEP_DEADLINE_MS` (the core gives up after 3 to 5 s). The dispatcher
+ * stops waiting at that deadline and answers `error.res` (no code), so no reply reaches the hook after its own
+ * `CHANNEL_REQUEST_TIMEOUT_MS`; a call that settles later is ignored.
  */
 export interface EgressChainChannelDeps {
   readFlag(): Promise<Reply<"readFlag.res">["flag"]>;
@@ -223,7 +231,7 @@ export interface EgressChainIo {
 }
 
 function hookBundlePath(): string {
-  return join(/* turbopackIgnore: true */ process.cwd(), "infra", "egress-hook.mjs");
+  return join(/* turbopackIgnore: true */ process.cwd(), EGRESS_HOOK_BUNDLE);
 }
 
 const realProc: ProcFs = {
@@ -287,7 +295,6 @@ export type ChainState = "starting" | "live" | "disposing" | "ended";
 /** Everything that holds a secret or a process: dropped at dispose. */
 interface ChainRuntime {
   io: EgressChainIo;
-  chainId: string;
   dir: string;
   hookPath: string;
   proc: ChildProcess;
@@ -306,12 +313,16 @@ interface ChainRuntime {
   misses: number;
   watchdog: unknown;
   expiryTimer: unknown;
-  startedAt: number;
   liveAt: number;
   lastOkAt: number;
   rssKbLast: number | null;
   hookExit: { code: number | null; signal: NodeJS.Signals | null } | null;
   deps: EgressChainChannelDeps;
+  /** The forwarder latched its inject route while the chain was still starting (CTO R4): the start fails at `arm`. */
+  routeLatched: boolean;
+  /** Per fault op: when this chain last reported it to Sentry, and how many it suppressed since (CTO R6). */
+  hookFaultReportedAt: Map<HookFaultOp, number>;
+  hookFaultsSuppressed: Map<HookFaultOp, number>;
 }
 
 export interface ChainRecord {
@@ -390,16 +401,46 @@ function isChainArgv(argv: readonly string[], hookPath: string, dir: string): bo
   return spawnPath && argv.some((a) => a === dir || a.startsWith(`${dir}/`));
 }
 
+let childrenFallbackWarned = false;
+
+/**
+ * The hook's children, from `/proc/<pid>/task/<tid>/children` (CTO R7: no full `/proc` scan on the 50 ms readiness poll).
+ * Null when the children file cannot be read while the process exists (a kernel without CONFIG_PROC_CHILDREN): the caller
+ * then scans `/proc`. An empty file is the normal "not spawned yet" answer.
+ */
+function procChildren(fs: ProcFs, pid: number): number[] | null {
+  let tids: string[];
+  try {
+    tids = fs.readdir(`/proc/${pid}/task`);
+  } catch {
+    return []; // the process is gone: it has no children
+  }
+  const out: number[] = [];
+  for (const tid of tids) {
+    try {
+      for (const c of fs.readFile(`/proc/${pid}/task/${tid}/children`).split(/\s+/)) if (/^\d+$/.test(c)) out.push(Number(c));
+    } catch {
+      if (!childrenFallbackWarned) {
+        childrenFallbackWarned = true;
+        log.warn({ feature: "egress-chain", op: "proc-children-unavailable" }, "egress chain: /proc children file unreadable; scanning /proc");
+      }
+      return null;
+    }
+  }
+  return out;
+}
+
 /** The injector: in the hook's group, argv[0] the constant path, and this chain's config. */
 function findInjector(rt: ChainRuntime): number | null {
   const config = join(rt.dir, CHAIN_FILES.injectorConfig);
-  for (const pid of procPids(rt.io.proc)) {
+  const isInjector = (pid: number): boolean => {
     const st = procStat(rt.io.proc, pid);
-    if (!st || st.pgrp !== rt.pgid) continue;
+    if (!st || st.pgrp !== rt.pgid) return false;
     const argv = procArgv(rt.io.proc, pid);
-    if (argv[0] === EGRESS_INJECTOR_PATH && argv.includes(config)) return pid;
-  }
-  return null;
+    return argv[0] === EGRESS_INJECTOR_PATH && argv.includes(config);
+  };
+  const candidates = procChildren(rt.io.proc, rt.pgid) ?? procPids(rt.io.proc);
+  return candidates.find(isInjector) ?? null;
 }
 
 /** The inode of the socket LISTENing on 127.0.0.1:port (`/proc/net/tcp`), or null. */
@@ -539,13 +580,27 @@ export function renderInjectorConfig(o: InjectorConfigInput): string {
 // Emitters (memo item 4, CLO L6, L17: ids in extra only, closed-set tags, no error text)
 // ---------------------------------------------------------------------------------------------------------------------------
 
+/** The `chain-refused` stages that are a pino info line only, never Sentry (R14; CTO R1), with their log message. */
+const PINO_ONLY_REFUSAL = { "scope-empty": "empty scope", "web-off": "web access off", "flag-unreadable": "flag unreadable" } as const;
+
 /**
- * `chain-refused` (F2): Sentry for `b1-refused`, `mint-failed` and `spawn-failed`; `scope-empty` is a pino info line only (R14).
- * The Phase 6 seam calls this for `b1-refused` with the workspace id and the failed condition's name in `extra`.
+ * `chain-refused` (F2): Sentry for `b1-refused`, `mint-failed` and `spawn-failed`; `scope-empty`, `web-off` and
+ * `flag-unreadable` are a pino info line only (R14; CTO R1).
+ * The Phase 6 seam calls this for `b1-refused` with the workspace id and the failed condition's name in `extra`, and for its
+ * own pre-spawn `spawn-failed` with the `step`.
  */
-export function reportEgressChainRefused(conversationId: string, stage: ChainRefusedStage, extra: { workspaceId?: string; condition?: string } = {}): void {
-  if (stage === "scope-empty") {
-    log.info({ feature: "egress-chain", op: "chain-refused", session: conversationId, stage }, "egress chain refused: empty scope");
+/** `chain-refused`'s optional `extra` fields: ids and closed-set tokens only (memo item 4). */
+export interface ChainRefusedExtra {
+  workspaceId?: string;
+  /** The B-1 condition that refused (`B1_REFUSAL_CONDITIONS`). */
+  condition?: string;
+  /** The pre-spawn step a seam-side `spawn-failed` failed at (`PRE_SPAWN_STEPS` in b1-seam.ts). */
+  step?: string;
+}
+
+export function reportEgressChainRefused(conversationId: string, stage: ChainRefusedStage, extra: ChainRefusedExtra = {}): void {
+  if (stage === "scope-empty" || stage === "web-off" || stage === "flag-unreadable") {
+    log.info({ feature: "egress-chain", op: "chain-refused", session: conversationId, stage }, `egress chain refused: ${PINO_ONLY_REFUSAL[stage]}`);
     return;
   }
   reportSilentFallback(null, {
@@ -558,7 +613,7 @@ export function reportEgressChainRefused(conversationId: string, stage: ChainRef
 }
 
 /** Records a refusal for a conversation that got no chain (the tombstone the notice hook reads) and reports it. */
-export function refuseEgressChain(conversationId: string, stage: ChainRefusedStage, extra: { workspaceId?: string; condition?: string } = {}): void {
+export function refuseEgressChain(conversationId: string, stage: ChainRefusedStage, extra: ChainRefusedExtra = {}): void {
   const prior = registry.chains.get(conversationId);
   if (prior && (prior.state === "starting" || prior.state === "live")) disposeEgressChain(conversationId, "superseded");
   registry.generation += 1;
@@ -566,33 +621,62 @@ export function refuseEgressChain(conversationId: string, stage: ChainRefusedSta
   reportEgressChainRefused(conversationId, stage, extra);
 }
 
-/** Never throws: the hook's fault notices are a closed set (memo item 4), reported with the op as a tag and nothing else. */
-function reportHookFault(conversationId: string, op: HookFaultOp): void {
-  reportSilentFallback(null, {
-    feature: "egress-chain",
-    op: "hook-fault",
-    message: "egress chain hook fault",
-    tags: { fault_op: op },
-    extra: { conversationId },
-  });
+/**
+ * Never throws: the hook's fault notices are a closed set (memo item 4), reported with the op as a tag and nothing else. A
+ * fault can be agent-triggered once per connection (`connect-refused`), so each chain reports an op at most once per
+ * `MIRROR_DEBOUNCE_MS` (CTO R6) and counts the rest for its end line (`hook_faults_suppressed`).
+ */
+function reportHookFault(rec: ChainRecord, rt: ChainRuntime, op: HookFaultOp): void {
+  const now = Date.now();
+  const last = rt.hookFaultReportedAt.get(op);
+  if (last !== undefined && now - last < MIRROR_DEBOUNCE_MS) {
+    rt.hookFaultsSuppressed.set(op, (rt.hookFaultsSuppressed.get(op) ?? 0) + 1);
+    return;
+  }
+  rt.hookFaultReportedAt.set(op, now);
+  mirrorWithDebounce(
+    null,
+    {
+      feature: "egress-chain",
+      op: "hook-fault",
+      message: "egress chain hook fault",
+      tags: { fault_op: op },
+      fingerprint: ["egress-chain-hook-fault", op],
+      extra: { conversationId: rec.conversationId },
+    },
+    `${rec.conversationId}:${rec.generation}`,
+    `egress-chain-hook-fault:${op}`,
+  );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Dispose, death, expiry (F3, R2, R3, R21)
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** SIGKILL the chain's process group when any live process in it is one of this chain's (R21: also after the leader died). */
+/** An error's errno name, or null: the only part of a caught error any emitter here sends (CLO L6, L22). */
+function errnoCode(err: unknown): string | null {
+  const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : null;
+}
+
+/**
+ * SIGKILL the chain's process group when any live process in it is one of this chain's (R21: also after the leader died).
+ * The known members (the leader and the injector) are checked first; the full `/proc` scan runs only when neither qualifies
+ * (CTO R7), for a stray member left after both died.
+ */
 function killChainGroup(rt: ChainRuntime): void {
   if (rt.pgid > 0) {
-    const member = procPids(rt.io.proc).some((pid) => {
+    const isMember = (pid: number): boolean => {
       const st = procStat(rt.io.proc, pid);
       return st !== null && st.pgrp === rt.pgid && st.state !== "Z" && isChainArgv(procArgv(rt.io.proc, pid), rt.hookPath, rt.dir);
-    });
+    };
+    const known = [rt.pgid, rt.injectorPid].filter((p): p is number => p !== null);
+    const member = known.some(isMember) || procPids(rt.io.proc).some(isMember);
     if (member) {
       try {
         rt.io.kill(-rt.pgid, "SIGKILL");
       } catch (err) {
-        reportSilentFallback(err, { feature: "egress-chain", op: "group-kill", extra: { pgid: rt.pgid } });
+        reportSilentFallback(null, { feature: "egress-chain", op: "group-kill", message: "egress chain group kill failed", extra: { pgid: rt.pgid, code: errnoCode(err) } });
       }
     }
   }
@@ -606,19 +690,32 @@ function killChainGroup(rt: ChainRuntime): void {
   }
 }
 
+/**
+ * Starts a revoke now (before the directory goes) and never throws. `revokeInstallationToken` never rejects and reports its
+ * own failures (`feature: github-app`, `op: revoke-installation-token`); `failed` runs for an injected or future revoke that
+ * rejects or throws synchronously.
+ */
+function revokeBestEffort(io: EgressChainIo, token: string, failed: () => void = () => {}): void {
+  try {
+    void io.revoke(token).catch(failed);
+  } catch {
+    failed();
+  }
+}
+
 function revokeToken(rt: ChainRuntime, conversationId: string): void {
   const token = rt.token;
   rt.token = null;
   if (token === null) return;
-  // Started now (before the directory goes). revokeInstallationToken never rejects and reports its own failures; the catch
-  // is for an injected or future one that does, or throws synchronously.
-  const failed = () =>
-    reportSilentFallback(null, { feature: "egress-chain", op: "token-revoke-failed", message: "egress chain token revoke failed", extra: { conversationId } });
-  try {
-    void rt.io.revoke(token).catch(failed);
-  } catch {
-    failed();
-  }
+  revokeBestEffort(rt.io, token, () =>
+    reportSilentFallback(null, { feature: "egress-chain", op: "token-revoke-failed", message: "egress chain token revoke failed", extra: { conversationId } }),
+  );
+}
+
+/** The chain's suppressed hook-fault counts (CTO R6), for its end line; undefined when none was suppressed. */
+function suppressedFaults(rt: ChainRuntime | null): Partial<Record<HookFaultOp, number>> | undefined {
+  if (!rt || rt.hookFaultsSuppressed.size === 0) return undefined;
+  return Object.fromEntries(rt.hookFaultsSuppressed) as Partial<Record<HookFaultOp, number>>;
 }
 
 function releaseRuntime(rec: ChainRecord, rt: ChainRuntime): void {
@@ -641,7 +738,7 @@ function releaseRuntime(rec: ChainRecord, rt: ChainRuntime): void {
       feature: "egress-chain",
       op: "dir-cleanup",
       message: "egress chain directory cleanup failed",
-      extra: { conversationId: rec.conversationId, code: (err as NodeJS.ErrnoException).code ?? null },
+      extra: { conversationId: rec.conversationId, code: errnoCode(err) },
     });
   }
 }
@@ -661,21 +758,32 @@ export function disposeEgressChain(conversationId: string, cause: ChainEndCause,
       rec.cause = cause;
       const rt = rec.rt;
       rec.rt = null;
+      const suppressed = suppressedFaults(rt);
       if (rt) releaseRuntime(rec, rt);
       rec.state = "ended";
       if (cause === "token-expiry") {
-        log.info({ feature: "egress-chain", op: "token-expiry", session: conversationId, generation: rec.generation }, "egress chain ended at token expiry");
+        log.info(
+          { feature: "egress-chain", op: "token-expiry", session: conversationId, generation: rec.generation, ...(suppressed ? { hook_faults_suppressed: suppressed } : {}) },
+          "egress chain ended at token expiry",
+        );
         try {
           Sentry.addBreadcrumb?.({ category: "egress-chain", message: "token-expiry", level: "info" });
         } catch {
           // Breadcrumbs are best effort.
         }
+      } else if (suppressed && cause !== "chain-dead") {
+        // chain-dead's own SOLEUR_EGRESS_CHAIN_DEAD line carries the count; every other end has no line of its own.
+        log.warn(
+          { feature: "egress-chain", op: "chain-ended", session: conversationId, generation: rec.generation, cause, hook_faults_suppressed: suppressed },
+          "egress chain ended",
+        );
       }
     }
   } catch (err) {
-    reportSilentFallback(err, { feature: "egress-chain", op: "dispose", extra: { conversationId } });
+    reportSilentFallback(null, { feature: "egress-chain", op: "dispose", message: "egress chain dispose failed", extra: { conversationId, code: errnoCode(err) } });
   } finally {
-    if (cause === "session-end" && registry.chains.get(conversationId) === rec) registry.chains.delete(conversationId);
+    // session-end, and factory-throw (the Query never ran, so no notice hook reads the tombstone; CQ-8), drop the record.
+    if ((cause === "session-end" || cause === "factory-throw") && registry.chains.get(conversationId) === rec) registry.chains.delete(conversationId);
   }
 }
 
@@ -697,7 +805,11 @@ export function markChainDead(conversationId: string, stage: ChainDeadStage, dia
   const pidAlive = isAlive(rt.io.proc, rt.pgid) || (rt.injectorPid !== null && isAlive(rt.io.proc, rt.injectorPid));
   rec.stage = stage;
   try {
-    log.warn({ feature: "egress-chain", op: "egress-chain-dead", session: conversationId, stage }, `SOLEUR_EGRESS_CHAIN_DEAD session=${conversationId} reason=${stage}`);
+    const suppressed = suppressedFaults(rt);
+    log.warn(
+      { feature: "egress-chain", op: "egress-chain-dead", session: conversationId, stage, ...(suppressed ? { hook_faults_suppressed: suppressed } : {}) },
+      `SOLEUR_EGRESS_CHAIN_DEAD session=${conversationId} reason=${stage}`,
+    );
     reportSilentFallback(null, {
       feature: "egress-chain",
       op: "egress-chain-dead",
@@ -721,6 +833,21 @@ export function markChainDead(conversationId: string, stage: ChainDeadStage, dia
   return true;
 }
 
+/**
+ * The forwarder latched its inject route (CTO R4), for the chain `generation` that armed it. A live chain is marked dead
+ * (stage `route-latched`); a chain still starting fails its start at `arm` (spawn-failed), so a chain that can never serve
+ * is never live. Any other state, or another generation: nothing. Never throws.
+ */
+export function noteRouteLatched(conversationId: string, generation: number): void {
+  const rec = registry.chains.get(conversationId);
+  if (!rec || rec.generation !== generation) return;
+  if (rec.state === "starting") {
+    if (rec.rt) rec.rt.routeLatched = true;
+    return;
+  }
+  markChainDead(conversationId, "route-latched", {}, generation);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // The channel (dispatcher side)
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -738,28 +865,51 @@ function send(rt: ChainRuntime, msg: DispatcherMessage): boolean {
   }
 }
 
-async function answer(rec: ChainRecord, rt: ChainRuntime, m: Extract<HookMessage, { id: number }>): Promise<void> {
+/** The hook's requests: the messages that carry an id the reply echoes (`probe.ok` answers the dispatcher instead). */
+type HookRequest = Extract<HookMessage, { type: "readFlag" | "readWebAccess" | "listLive" | "consume" | "createVend" }>;
+
+/** A dep call bounded by `CHANNEL_DEP_DEADLINE_MS` (A4): past it the request is answered `error.res` with no code. */
+function withinDepDeadline<T>(rt: ChainRuntime, p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = rt.io.setTimeout(() => reject(new Error("egress chain dep deadline")), CHANNEL_DEP_DEADLINE_MS);
+    p.then(
+      (v) => {
+        rt.io.clearTimeout(timer);
+        resolve(v);
+      },
+      (e: unknown) => {
+        rt.io.clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promise<void> {
   const id = m.id;
   let reply: DispatcherMessage;
   try {
     switch (m.type) {
       case "readFlag":
-        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "readFlag.res", id, flag: await rt.deps.readFlag() };
+        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "readFlag.res", id, flag: await withinDepDeadline(rt, rt.deps.readFlag()) };
         break;
       case "readWebAccess":
-        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "readWebAccess.res", id, on: (await rt.deps.readWebAccess()) === true };
+        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "readWebAccess.res", id, on: (await withinDepDeadline(rt, rt.deps.readWebAccess())) === true };
         break;
       case "listLive":
-        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "listLive.res", id, rows: await rt.deps.listLive() };
+        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "listLive.res", id, rows: await withinDepDeadline(rt, rt.deps.listLive()) };
         break;
       case "consume":
-        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "consume.res", id, result: await rt.deps.consume(m.approvalId, m.hash) };
+        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "consume.res", id, result: await withinDepDeadline(rt, rt.deps.consume(m.approvalId, m.hash)) };
         break;
       case "createVend":
-        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "createVend.res", id, outcome: await rt.deps.createVend(m.request) };
+        reply = { v: CHANNEL_PROTOCOL_VERSION, type: "createVend.res", id, outcome: await withinDepDeadline(rt, rt.deps.createVend(m.request)) };
         break;
-      default:
+      default: {
+        const unhandled: never = m;
+        void unhandled;
         return;
+      }
     }
   } catch (err) {
     const code = (err as { code?: unknown } | null)?.code;
@@ -788,10 +938,11 @@ function onHookMessage(rec: ChainRecord, rt: ChainRuntime, m: HookMessage): void
     case "fault":
       if (m.op === "injector-exit" || m.op === "injector-spawn") {
         rt.injectorGone = true;
-        if (rec.state === "live") markChainDead(rec.conversationId, "injector-exit", {}, rec.generation);
+        // The injector's own exit (A3): closed-set values the hook relayed, so the event tells an OOM kill from a config error.
+        if (rec.state === "live") markChainDead(rec.conversationId, "injector-exit", { exit_code: m.code ?? null, signal: m.signal ?? null }, rec.generation);
         return;
       }
-      reportHookFault(rec.conversationId, m.op);
+      reportHookFault(rec, rt, m.op);
       return;
     case "audit.vended":
       try {
@@ -807,8 +958,17 @@ function onHookMessage(rec: ChainRecord, rt: ChainRuntime, m: HookMessage): void
         // An audit emitter never ends the chain.
       }
       return;
-    default:
+    case "readFlag":
+    case "readWebAccess":
+    case "listLive":
+    case "consume":
+    case "createVend":
       void answer(rec, rt, m);
+      return;
+    default: {
+      const unhandled: never = m;
+      void unhandled;
+    }
   }
 }
 
@@ -959,7 +1119,6 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
   const chainId = randomBytes(16).toString("hex");
   const rt: ChainRuntime = {
     io,
-    chainId,
     dir: join(io.root, chainId),
     hookPath: io.hookPath(),
     proc: NO_PROCESS,
@@ -975,12 +1134,14 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     misses: 0,
     watchdog: undefined,
     expiryTimer: undefined,
-    startedAt: io.now(),
     liveAt: 0,
     lastOkAt: 0,
     rssKbLast: null,
     hookExit: null,
     deps: input.channel,
+    routeLatched: false,
+    hookFaultReportedAt: new Map(),
+    hookFaultsSuppressed: new Map(),
   };
   /** Disposed (or superseded) while starting: the teardown already released whatever was registered. */
   const gone = () => registry.chains.get(conversationId) !== rec || rec.state !== "starting";
@@ -1015,11 +1176,9 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     }
     if (gone()) {
       // Minted after the teardown: revoke it now (the registered runtime held no token yet).
-      try {
-        void io.revoke(minted.token).catch(() => {});
-      } catch {
-        // revokeInstallationToken reports its own failures.
-      }
+      revokeBestEffort(io, minted.token, () =>
+        reportSilentFallback(null, { feature: "egress-chain", op: "token-revoke-failed", message: "egress chain token revoke failed", extra: { conversationId } }),
+      );
       return { ok: false, stage: "disposed" };
     }
     rt.token = minted.token;
@@ -1030,7 +1189,12 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     const routerCredential = credential();
     let upstreamCredential = credential();
     while (upstreamCredential === routerCredential) upstreamCredential = credential();
-    const [tunnelPort, httpPort, httpsPort, metricsPort] = [await io.freePort(), await io.freePort(), await io.freePort(), await io.freePort()];
+    // Each probe port is released before the next is drawn, so the kernel can hand one out twice (CQ-12): draw until four
+    // differ, a bounded number of times.
+    const drawn = new Set<number>();
+    for (let i = 0; drawn.size < 4 && i < 16; i++) drawn.add(await io.freePort());
+    if (drawn.size < 4) throw new SpawnFailure("spawn-failed", "render");
+    const [tunnelPort, httpPort, httpsPort, metricsPort] = [...drawn];
     if (gone()) return { ok: false, stage: "disposed" };
     writeSecret(rt.dir, INJECTOR_FILES.sessionCaCert, ca.certPem);
     writeSecret(rt.dir, INJECTOR_FILES.sessionCaKey, ca.keyPem);
@@ -1047,9 +1211,11 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       renderInjectorConfig({ dir: rt.dir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: input.forwarderPort, upstreamCredential }),
     );
 
-    // hook, as its own process-group leader (R10), with an allowlisted environment (Q6)
+    // hook, as its own process-group leader (R10), with an allowlisted environment (Q6), through prlimit so neither the hook
+    // (it holds decrypted request bodies) nor the injector it spawns can write a core dump (CTO R2: soft and hard 0, inherited,
+    // and not raisable; prlimit execs node, so the pid, the group and the argv the chain matches are unchanged).
     step = "hook";
-    const proc = io.spawn(io.nodePath(), [`--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
+    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
       detached: true,
       env: hookEnv(),
       stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -1062,7 +1228,9 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     // scrubber's closed field set (level, exact inject host or "other", status, method) is logged, never a raw line.
     for (const [stream, name] of [[proc.stdout, "stdout"], [proc.stderr, "stderr"]] as const) {
       pipeScrubbedLines(stream, GITHUB_INJECT_HOSTS, (line) => {
-        const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, ...line };
+        // `child_level`, never `level`: a second `level` key would shadow pino's numeric one, and the sink's warn filter reads
+        // the last duplicate (A1).
+        const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, child_level: line.level, host: line.host, status: line.status, method: line.method };
         if (line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
         else log.debug(fields, "egress chain child line");
       });
@@ -1132,7 +1300,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       throw new SpawnFailure("spawn-failed", "arm");
     }
     if (gone()) return { ok: false, stage: "disposed" };
-    if (hookGone() || rt.injectorGone) throw new SpawnFailure("spawn-failed", "arm");
+    if (hookGone() || rt.injectorGone || rt.routeLatched) throw new SpawnFailure("spawn-failed", "arm");
 
     rec.state = "live";
     rt.liveAt = io.now();
@@ -1187,6 +1355,8 @@ export function reapOrphanEgressChains(ioOverrides: Partial<EgressChainIo> = {})
       livePgids.add(rec.rt.pgid);
     }
   }
+  // No chain root: no chain ever started on this host since boot, so there is nothing to scan for (CTO R7).
+  if (!existsSync(io.root)) return;
   const hookPath = io.hookPath();
   const prefix = `${io.root}/`;
   try {
@@ -1203,17 +1373,31 @@ export function reapOrphanEgressChains(ioOverrides: Partial<EgressChainIo> = {})
         io.kill(pid, "SIGKILL");
         log.info({ feature: "egress-chain", op: "reap", pid }, "egress chain: reaped orphan process");
       } catch (err) {
-        reportSilentFallback(err, { feature: "egress-chain", op: "reap-kill", extra: { pid } });
+        reportSilentFallback(null, { feature: "egress-chain", op: "reap-kill", message: "egress chain reaper could not kill an orphan", extra: { pid, code: errnoCode(err) } });
       }
     }
   } catch (err) {
-    reportSilentFallback(err, { feature: "egress-chain", op: "reap-scan" });
+    reportSilentFallback(null, { feature: "egress-chain", op: "reap-scan", message: "egress chain reaper could not scan /proc", extra: { code: errnoCode(err) } });
   }
-  if (!existsSync(io.root)) return;
+  const reportDirs = (err: unknown) =>
+    reportSilentFallback(null, {
+      feature: "egress-chain",
+      op: "reap-dirs",
+      message: "egress chain reaper could not clean the chain root",
+      extra: { code: errnoCode(err) },
+    });
+  let names: string[];
   try {
-    for (const name of readdirSync(io.root)) {
-      const dir = join(io.root, name);
-      if (liveDirs.has(dir)) continue;
+    names = readdirSync(io.root);
+  } catch (err) {
+    reportDirs(err);
+    return;
+  }
+  // Each directory on its own (A9): one that cannot be removed does not leave the later ones, and their tokens, behind.
+  for (const name of names) {
+    const dir = join(io.root, name);
+    if (liveDirs.has(dir)) continue;
+    try {
       let token = "";
       try {
         token = readFileSync(join(dir, INJECTOR_FILES.token), "utf8").trim();
@@ -1221,23 +1405,12 @@ export function reapOrphanEgressChains(ioOverrides: Partial<EgressChainIo> = {})
         // No token file: nothing to revoke.
       }
       // Revoked first (the call starts before the directory goes); best effort, it reports its own failures.
-      if (token !== "") {
-        try {
-          void io.revoke(token).catch(() => {});
-        } catch {
-          // A synchronous throw from an injected revoke: the directory still goes.
-        }
-      }
+      if (token !== "") revokeBestEffort(io, token);
       rmSync(dir, { recursive: true, force: true });
       log.info({ feature: "egress-chain", op: "reap-dir" }, "egress chain: removed orphan chain directory");
+    } catch (err) {
+      reportDirs(err);
     }
-  } catch (err) {
-    reportSilentFallback(null, {
-      feature: "egress-chain",
-      op: "reap-dirs",
-      message: "egress chain reaper could not clean the chain root",
-      extra: { code: (err as NodeJS.ErrnoException).code ?? null },
-    });
   }
 }
 

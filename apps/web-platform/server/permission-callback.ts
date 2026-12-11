@@ -652,7 +652,8 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         egress = { live };
       }
       // #11637 PR-3b2: the one allow, after the four existing denies, exact inject host on a live chain only.
-      let broker: { live: boolean; injectHosts: readonly string[] } | undefined;
+      // The session's NO_PROXY rides with the broker handle it came from, so no non-null assertion is needed below.
+      let broker: { live: boolean; injectHosts: readonly string[]; noProxy: string } | undefined;
       if (ctx.sandboxNetworkBroker) {
         let brokerLive = false;
         try {
@@ -660,10 +661,10 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         } catch (err) {
           reportProbeError(err, "sandbox-network-broker-probe");
         }
-        broker = { live: brokerLive, injectHosts: ctx.sandboxNetworkBroker.injectHosts };
+        broker = { live: brokerLive, injectHosts: ctx.sandboxNetworkBroker.injectHosts, noProxy: ctx.sandboxNetworkBroker.noProxy };
       }
       const decision = broker
-        ? decideSandboxNetworkAccess(toolInput, egress, ctx.sandboxNetworkBroker!.noProxy, broker)
+        ? decideSandboxNetworkAccess(toolInput, egress, broker.noProxy, { live: broker.live, injectHosts: broker.injectHosts })
         : decideSandboxNetworkAccess(toolInput, egress);
       if (decision.behavior === "allow") {
         logPermissionDecision("canUseTool-sandbox-network", toolName, "allow", decision.reason);

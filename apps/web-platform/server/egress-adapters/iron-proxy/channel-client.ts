@@ -6,28 +6,44 @@
  *
  * Fail closed: any frame that fails `protocol.ts`'s schema, a second handshake, a reply to no pending request or of the wrong
  * type, or a closed channel makes the channel `failed`: every pending and later request rejects, and `onFailed` runs once (the
- * hook then refuses every request). A request with no reply within `CHANNEL_REQUEST_TIMEOUT_MS` rejects.
+ * hook then refuses every request). A request with no reply within `CHANNEL_REQUEST_TIMEOUT_MS` rejects; a late reply to it
+ * is dropped (the id is remembered, boundedly), never read as a break. A message the protocol schema refuses is never written:
+ * a request rejects, a notice is dropped.
  */
 import { randomUUID } from "node:crypto";
 
 import { ApprovalServiceError, type InterceptDeps } from "@/server/credential-broker/intercept";
 import {
   CHANNEL_AUDIT_KEYS,
+  CHANNEL_EXIT_SIGNALS,
   CHANNEL_PROTOCOL_VERSION,
+  CHANNEL_REQUEST_TIMEOUT_MS,
   DispatcherMessageSchema,
   encodeFrame,
   FrameDecoder,
+  HookMessageSchema,
+  type ChannelExitSignal,
   type ChannelHandshake,
   type DispatcherMessage,
   type HookFaultOp,
   type HookMessage,
 } from "@/server/egress-chain/protocol";
 
-/** A request the dispatcher has not answered in this long rejects: the outer backstop. The core's own deadlines are shorter for
- * every op (the flag and web-access re-reads 5 s, list, consume and create 3 s; vend-limits.ts, CTO 2026-12-11). */
-export const CHANNEL_REQUEST_TIMEOUT_MS = 30_000;
+/** The outer backstop (protocol.ts). The core's own deadlines are shorter for every op (the flag and web-access re-reads 5 s,
+ * list and consume 3 s, the hook-side create 5 s; vend-limits.ts, CTO 2026-12-11). */
+export { CHANNEL_REQUEST_TIMEOUT_MS };
+
+/** How many timed-out request ids are remembered so their late replies are dropped (oldest forgotten first). */
+const TIMED_OUT_MEMORY = 256;
 
 type Op = "readFlag" | "readWebAccess" | "listLive" | "consume" | "createVend";
+/** A request as built here: the message minus the version and the id the channel assigns. */
+type RequestBody<T extends Op> = Omit<Extract<HookMessage, { type: T }>, "v" | "id">;
+/** The injector's exit, as the `injector-exit` fault carries it. */
+export interface InjectorExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}
 type Reply = Exclude<DispatcherMessage, { type: "handshake" | "probe" }>;
 
 interface Pending {
@@ -46,8 +62,8 @@ export interface HookChannel {
   readonly handshake: Promise<ChannelHandshake>;
   /** The core's deps over the channel, bound to the handshake's subkey. */
   deps(handshake: ChannelHandshake): InterceptDeps;
-  /** A one-way fault notice (best effort). */
-  fault(op: HookFaultOp): void;
+  /** A one-way fault notice (best effort). `exit` is sent for `injector-exit` only, as closed-set values. */
+  fault(op: HookFaultOp, exit?: InjectorExit): void;
   readonly failed: boolean;
 }
 
@@ -72,6 +88,7 @@ function auditFields(fields: unknown): Record<string, string> {
 export function createHookChannel(io: HookChannelIo): HookChannel {
   const decoder = new FrameDecoder(DispatcherMessageSchema);
   const pending = new Map<number, Pending>();
+  const timedOut = new Set<number>();
   const setT = io.setTimeout ?? setTimeout;
   const clearT = io.clearTimeout ?? clearTimeout;
   let nextId = 1;
@@ -86,12 +103,17 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
   // A failed channel before the handshake must not surface as an unhandled rejection; callers still see it.
   handshake.catch(() => {});
 
-  const send = (msg: HookMessage): void => {
-    if (failed) return;
+  /** Writes a message the schema accepts; false (nothing written) for one it refuses or a failed channel. */
+  const send = (msg: HookMessage): boolean => {
+    if (failed) return false;
+    const parsed = HookMessageSchema.safeParse(msg);
+    if (!parsed.success) return false;
     try {
-      io.write(encodeFrame(msg));
+      io.write(encodeFrame(parsed.data));
+      return true;
     } catch {
       fail();
+      return false;
     }
   };
 
@@ -118,24 +140,35 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
       handshakeSeen = true;
       return resolveHandshake(m);
     }
-    if (m.type === "probe") return send({ v: CHANNEL_PROTOCOL_VERSION, type: "probe.ok", id: m.id });
+    if (m.type === "probe") {
+      send({ v: CHANNEL_PROTOCOL_VERSION, type: "probe.ok", id: m.id });
+      return;
+    }
     const p = pending.get(m.id);
+    if (!p && timedOut.delete(m.id)) return; // a late reply to a request that already rejected: dropped
     if (!p || (m.type !== "error.res" && m.type !== `${p.op}.res`)) return fail();
     pending.delete(m.id);
     clearT(p.timer);
     p.resolve(m);
   }
 
-  function request(op: Op, extra: Record<string, unknown> = {}): Promise<Reply> {
+  function request<T extends Op>(body: RequestBody<T> & { type: T }): Promise<Reply> {
     if (failed) return Promise.reject(new Error("egress chain channel failed"));
     const id = nextId++;
+    const msg = { ...body, v: CHANNEL_PROTOCOL_VERSION, id } as Extract<HookMessage, { type: T }>;
     return new Promise<Reply>((resolve, reject) => {
       const timer = setT(() => {
         pending.delete(id);
+        timedOut.add(id);
+        if (timedOut.size > TIMED_OUT_MEMORY) timedOut.delete(timedOut.values().next().value as number);
         reject(new Error("egress chain channel request timed out"));
       }, CHANNEL_REQUEST_TIMEOUT_MS);
-      pending.set(id, { op, resolve, reject, timer });
-      send({ v: CHANNEL_PROTOCOL_VERSION, type: op, id, ...extra } as HookMessage);
+      pending.set(id, { op: body.type, resolve, reject, timer });
+      if (!send(msg)) {
+        pending.delete(id);
+        clearT(timer);
+        reject(new Error(failed ? "egress chain channel failed" : "egress chain request refused by the channel schema"));
+      }
     });
   }
 
@@ -163,7 +196,13 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
     get failed() {
       return failed;
     },
-    fault(op) {
+    fault(op, exit) {
+      if (op === "injector-exit" && exit) {
+        const code = Number.isInteger(exit.code) && (exit.code as number) >= 0 && (exit.code as number) <= 255 ? exit.code : null;
+        const signal = exit.signal !== null && (CHANNEL_EXIT_SIGNALS as readonly string[]).includes(exit.signal) ? (exit.signal as ChannelExitSignal) : null;
+        send({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op, code, signal });
+        return;
+      }
       send({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op });
     },
     deps(h) {
@@ -171,15 +210,15 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
       return {
         // The dispatcher reads the flag for ITS binding's workspace (B-7): the argument is not sent.
         async readFlag() {
-          return expect(await request("readFlag"), "readFlag.res").flag;
+          return expect(await request({ type: "readFlag" }), "readFlag.res").flag;
         },
         async readWebAccess() {
-          return expect(await request("readWebAccess"), "readWebAccess.res").on;
+          return expect(await request({ type: "readWebAccess" }), "readWebAccess.res").on;
         },
         // The dispatcher lists for ITS binding's conversation (B-7). A dispatcher-side failure keeps its code (list-failed:<code>);
         // the `fn` label names the channel op, not the RPC: this process reads no approval table (it relays the dispatcher's rows).
         async listLive() {
-          const m = await request("listLive");
+          const m = await request({ type: "listLive" });
           if (m.type === "error.res") throw new ApprovalServiceError("hook-channel:listLive", m.code);
           return expect(m, "listLive.res").rows.map((r) => ({
             // Only the fields decideVend reads cross the channel; the rest of the row is absent by design (data minimization).
@@ -188,11 +227,11 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
           }));
         },
         async consume(p) {
-          return expect(await request("consume", { approvalId: p.id, hash: p.hash }), "consume.res").result;
+          return expect(await request({ type: "consume", approvalId: p.id, hash: p.hash }), "consume.res").result;
         },
         async createVend(p) {
           const request_ = { kind: p.kind, host: p.host, fields: p.fields, ...(p.bodyBytes === undefined ? {} : { bodyBytes: p.bodyBytes }) };
-          const outcome = expect(await request("createVend", { request: request_ }), "createVend.res").outcome;
+          const outcome = expect(await request({ type: "createVend", request: request_ }), "createVend.res").outcome;
           // The dispatcher is the side that filters subreasons (`vendSubreason`) before it answers.
           return outcome as Awaited<ReturnType<InterceptDeps["createVend"]>>;
         },

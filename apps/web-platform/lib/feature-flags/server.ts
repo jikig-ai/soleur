@@ -8,7 +8,11 @@ import { mirrorWarnWithDebounce } from "@/server/observability";
 import { LRUCache } from "./lru-cache";
 
 const DEFAULT_FLAGSMITH_API_URL = "https://edge.api.flagsmith.com/api/v1/";
-const REQUEST_TIMEOUT_SECONDS = 0.2; // 200ms ceiling — never block request path on Flagsmith.
+// 200 ms PER ATTEMPT, not a ceiling: the client passes no `retries`, so flagsmith-nodejs keeps its default of 3 retries
+// 1 s apart, and one uncached read can take about 3.8 s in the worst case (measured, review perf P2-1). Callers on a request
+// path overlap the read with their other work (CTO R3) rather than await it alone; the retries stay (a single 200 ms timeout
+// would otherwise pin every runtime flag of the segment to its env mirror for CACHE_TTL_MS).
+const REQUEST_TIMEOUT_SECONDS = 0.2;
 const CACHE_TTL_MS = 30_000;
 
 // INVARIANT (enforced by soleur:flag-set-role in PR #2): every FLAG_* env var

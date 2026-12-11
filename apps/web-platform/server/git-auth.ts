@@ -21,6 +21,7 @@
 
 import { accessSync, constants, unlinkSync, writeFileSync } from "fs";
 import { gitDataKeyFileContents } from "./git-data-key";
+import { writeSessionFileSafely } from "./session-file-write";
 import { randomUUID } from "crypto";
 import { join } from "path";
 import { execFile } from "child_process";
@@ -109,9 +110,9 @@ function getAskpassDir(): string {
  * single-sourced (drift-free).
  */
 export function writeAskpassScriptTo(dir: string, filename?: string): string {
-  const scriptPath = join(dir, filename ?? `.askpass-${randomUUID()}.sh`);
-  writeFileSync(scriptPath, ASKPASS_SCRIPT_BODY, { mode: 0o700 });
-  return scriptPath;
+  // #11637 PR-3b2 review B2 (security F-2): through the one safe writer, never a path-following `writeFileSync`. The cc
+  // directory is agent-writable, so a planted symlink at the fixed name is replaced, never written through.
+  return writeSessionFileSafely(dir, filename ?? `.askpass-${randomUUID()}.sh`, ASKPASS_SCRIPT_BODY, 0o700);
 }
 
 /**

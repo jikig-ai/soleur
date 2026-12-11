@@ -12,8 +12,9 @@ import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@
 import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { stripComments } from "../approval/source-scan";
 
-// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome.
-const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )\bpushed\b|\bran\b(?! nothing\b)/i;
+// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome; "the pushed
+// branch" (CPO review P2's open-a-pull-request sentence) names a branch the user already pushed, not this request's outcome.
+const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )(?<!the )\bpushed\b|\bran\b(?! nothing\b)/i;
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
@@ -83,8 +84,8 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
     expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/^The Owner's approval for this exact request was already used once\./);
     expect(vendAgentText("denied-recently", { kind: "git-push", liftsAt: "10:42 UTC" })).toContain("You can ask again after 10:42 UTC.");
     expect(vendAgentText("body-too-large", { kind: "rest" })).toContain("larger than 3 MiB");
-    expect(vendAgentText("graphql-refused", {})).toContain("`create_pull_request`");
-    expect(vendAgentText("flag-off", {})).toContain("`github_push_branch`");
+    expect(vendAgentText("graphql-refused", {})).toContain("To open a pull request, tell the user to open it on GitHub for the pushed branch.");
+    expect(vendAgentText("flag-off", {})).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list.");
   });
 
   it("session-restart-required equals the copy deck's Agent row exactly, for a push and a request (F79, CPO)", () => {
@@ -300,7 +301,9 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     const t = vendAgentText("graphql-refused", { kind: "rest" });
     expect(t).toContain("for reads or for writes");
     expect(t).toContain("`gh api repos/{owner}/{repo}/pulls`");
-    expect(t).toContain("`create_pull_request`");
+    // CPO review P2 (2026-12-11): no `create_pull_request` tool is named; the user opens the pull request on GitHub.
+    expect(t).toMatch(/To open a pull request, tell the user to open it on GitHub for the pushed branch\.$/);
+    expect(t).not.toContain("create_pull_request");
     expect(t).not.toContain("$");
   });
 
@@ -318,10 +321,9 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
 // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): the cause of a refused read is named. Text only: the
 // verdicts are frozen (conformance/verdict-freeze.test.ts). No text interpolates a request byte.
 describe("#13871 texts (CPO P-a, P-b, P-c)", () => {
-  const READ_ROUTES = [
-    "For a source archive, use `gh api repos/{owner}/{repo}/tarball/<ref>` instead of an `/archive/` URL.",
-    "For a release file, use `gh release download` instead of a `releases/download` URL.",
-  ];
+  // CPO review P1 (2026-12-11): the release-download route is gone (the production sandbox denies the release-asset host);
+  // the tarball route stays because B1 (gh trusts the session CA) lands in this PR.
+  const READ_ROUTES = ["For a source archive, use `gh api repos/{owner}/{repo}/tarball/<ref>` instead of an `/archive/` URL."];
 
   it("method-override: the read text names `_method` anywhere in the query; the write text names the override", () => {
     const read = vendAgentText("invalid-action", { kind: "rest", subreason: "method-override", read: true });
@@ -356,7 +358,9 @@ describe("#13871 texts (CPO P-a, P-b, P-c)", () => {
     const read = vendAgentText("unclassified", { kind: "rest", read: true });
     expect(read).toMatch(/^Soleur has no rule for this kind of GitHub read/);
     for (const s of READ_ROUTES) expect(read).toContain(s);
-    expect(read).toContain("Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need them.");
+    expect(read).toContain("Release files and Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need one.");
+    expect(read).not.toMatch(/gh release download|releases\/download/);
+    expect(read).toMatch(/use a GitHub read tool such as `github_read_pr` if it is in your tool list\.$/);
     const write = vendAgentText("unclassified", { kind: "rest", read: false });
     expect(write).toMatch(/^Soleur could not tell what this GitHub request would change/);
     for (const s of READ_ROUTES) expect(write).not.toContain(s);
@@ -378,6 +382,63 @@ describe("#13871 texts (CPO P-a, P-b, P-c)", () => {
       for (const kind of ["git-push", "rest"] as const) expect(vendAgentText(reason, { ...ctx, kind, ...NOISE })).toBe(vendAgentText(reason, { ...ctx, kind }));
     }
   });
+});
+
+// CPO review rulings P2, P8, P9, P10 (#11637 PR-3b2, 2026-12-11): a tool is named only "if it is in your tool list", no text
+// names `create_pull_request`, and an approval is said to carry over only when it was not used yet and in this conversation.
+describe("review rulings (CPO P2, P8, P9, P10)", () => {
+  const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
+  const OPEN_PR = "To open a pull request, tell the user to open it on GitHub for the pushed branch.";
+
+  it("P2: each push or pull-request way out is the fixed sentence", () => {
+    expect(vendAgentText("flag-off", { subreason: "off" })).toMatch(new RegExp(`${escape(PUSH)}$`));
+    expect(vendAgentText("not-allowlisted", {})).toMatch(/Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here\.$/);
+    expect(vendAgentText("not-allowlisted", { subreason: "no-repository" })).toContain("or use the `github_read_*` and `github_list_*` tools if they are in your tool list.");
+    expect(vendAgentText("read-not-supported", {})).toMatch(/Use a `github_read_\*` or `github_list_\*` tool if one is in your tool list; otherwise tell the user\.$/);
+    expect(vendAgentText("unclassified", { read: false })).toContain(`${PUSH} ${OPEN_PR}`);
+    expect(vendAgentText("invalid-action", { subreason: "method-override", read: false })).toContain(`${PUSH} ${OPEN_PR}`);
+    expect(vendAgentText("approval-unavailable", { subreason: "hash-divergence" })).toMatch(new RegExp(`${escape(PUSH)}$`));
+    for (const ctx of [{ subreason: "web-off", webAccessSeenOn: false }, { subreason: "flag-off" }]) {
+      expect(vendAgentText("session-restart-required", ctx)).toMatch(new RegExp(`${escape(PUSH)}$`));
+    }
+    expect(vendAgentText("body-too-large", { kind: "git-push" })).toContain("Or use the `github_push_branch` platform tool if it is in your tool list.");
+  });
+
+  it("P2: every text that names `github_push_branch` names it only if it is in the tool list", () => {
+    for (const reason of VEND_REASONS) {
+      for (const kind of ["git-push", "rest"] as const) {
+        for (const subreason of [undefined, "off", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates"]) {
+          for (const extra of [{}, { read: true }, { read: false }, { webAccessSeenOn: false }]) {
+            const t = vendAgentText(reason, { kind, subreason, ...extra });
+            if (t.includes("github_push_branch")) expect(t, `${reason} ${subreason}`).toMatch(/`github_push_branch` platform tool if it is in your tool list/);
+          }
+        }
+      }
+    }
+  });
+
+  it("P8: chain-dead says an approval still covers a retry only if it was not used yet", () => {
+    const t = vendAgentText("chain-dead", { kind: "git-push" });
+    expect(t).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list; after the push, the user opens the pull request for that branch on GitHub.");
+    expect(t).toContain("An approval the Owner gave that was not used yet still covers it until 1 hour after it was requested; otherwise the Owner must approve again.");
+    expect(t).not.toMatch(/already gave still covers/);
+  });
+
+  it("P9: host-spelling names codeload.github.com", () => {
+    expect(vendAgentText("not-allowlisted", { subreason: "host-spelling" })).toContain(
+      "Write the host exactly as `github.com`, `api.github.com`, `codeload.github.com` or `uploads.github.com`, with nothing added, and retry once.",
+    );
+  });
+
+  it("P10: settings changed says an approval does not carry over to the new conversation", () => {
+    expect(vendAgentText("session-restart-required", { kind: "git-push", subreason: "flag-off" })).toBe(
+      `GitHub access settings for this workspace changed during this conversation. The Owner's GitHub access was not used for this push. Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over, so the Owner must approve again there. ${PUSH}`,
+    );
+  });
+
+  function escape(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
 });
 
 describe("create refusal mapping (AC-A28)", () => {

@@ -19,6 +19,7 @@ vi.mock("../server/observability", () => ({
 
 import { createCanUseTool, type CanUseToolContext } from "../server/permission-callback";
 import { scrubSentryEvent } from "../server/sentry-scrub";
+import { sandboxNetworkDenyMessage } from "../server/sandbox-network-access";
 
 const TOOL = "SandboxNetworkAccess";
 const NOT_AVAILABLE = "Network access from sandboxed commands is not available in this session.";
@@ -304,6 +305,13 @@ describe("the broker inject-host allow through canUseTool", () => {
     const r = await ask(withBroker(() => true), { host: "api.github.com" });
     expect(r).toEqual({ behavior: "allow", updatedInput: { host: "api.github.com" } });
     expect((await ask(withBroker(() => true), { host: "example.com" })).behavior).toBe("deny");
+  });
+
+  // Guard 6 row 4 through canUseTool: the decision reads the broker's own NO_PROXY, not the default list (which names
+  // api.stripe.com, so the default would answer `no-proxy-match` and the host copy instead of `gateway-unverified`).
+  test("live chain: the decision reads the session's broker NO_PROXY, not the default list", async () => {
+    const r = await ask(withBroker(() => true), { host: "api.stripe.com" });
+    expect(r).toMatchObject({ behavior: "deny", message: sandboxNetworkDenyMessage("gateway-unverified", true) });
   });
 
   test("dead chain, or a throwing probe: denied", async () => {

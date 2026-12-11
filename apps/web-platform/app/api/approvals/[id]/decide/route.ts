@@ -4,7 +4,7 @@ import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import type { VerifiedUser } from "@/server/request-auth";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
 import { APPROVAL_DECISIONS, ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
-import { readDecideTarget, resolveVendGate } from "@/server/approval/vend-gate";
+import { decideTargetReader, resolveVendGate } from "@/server/approval/vend-gate";
 import { ApprovalServiceError } from "@/server/approval/service";
 import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import { isUuid } from "@/lib/is-uuid";
@@ -60,7 +60,7 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
         shownActionSha256: shown,
       },
       // AC-B16: the pre-read runs on the RAW user-context client (RLS), never the narrowed RPC client or the service client.
-      { readTarget: (rowId) => readDecideTarget(supabase as unknown as Parameters<typeof readDecideTarget>[0], rowId), vendGate: resolveVendGate },
+      { readTarget: decideTargetReader(supabase), vendGate: resolveVendGate },
     );
     const row = result.approval;
     logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {

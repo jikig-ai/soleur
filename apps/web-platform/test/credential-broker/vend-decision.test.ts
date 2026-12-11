@@ -18,6 +18,7 @@ import { type VendBinding, type VendDeps, type VendRequest, decideVend, isValidV
 import {
   VEND_BODY_CAP_BYTES,
   VEND_CONSUME_DEADLINE_MS,
+  VEND_CONSUME_MIN_WINDOW_MS,
   VEND_FLAG_READ_DEADLINE_MS,
   VEND_LIST_DEADLINE_MS,
   VEND_REVOCATION_BUDGET_MS,
@@ -562,6 +563,31 @@ describe("the revocation budget (Guard 7)", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
     expect(d.listLive).not.toHaveBeenCalled();
+  });
+
+  // CTO R5 (data-integrity P3-1): a consume the budget would cut short still spends the approval in the database, so with
+  // less than VEND_CONSUME_MIN_WINDOW_MS left the decision refuses without calling it; the row stays approved for the retry.
+  it.each([
+    [VEND_CONSUME_MIN_WINDOW_MS - 1, false],
+    [VEND_CONSUME_MIN_WINDOW_MS, true],
+  ])("with %i ms of the budget left at the consume step, consume is called: %s", async (left, called) => {
+    expect(VEND_CONSUME_MIN_WINDOW_MS).toBe(1_000);
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    // The flag read and the list (each inside its own deadline) use up all but `left` of the budget.
+    d.readFlag.mockImplementation(after(VEND_REVOCATION_BUDGET_MS - left - 2_000, { on: true as const }));
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), 2_000)));
+    d.consume.mockImplementation(async () => ({ consumed: true as const }));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_REVOCATION_BUDGET_MS);
+    if (called) {
+      await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
+      expect(d.consume).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "consume-timeout", approvalId: id(9) });
+      expect(d.consume).not.toHaveBeenCalled();
+    }
   });
 
   it("must-pass: a consume answering 1 ms before the budget runs out vends (list at 1500, consume 2999 later)", async () => {

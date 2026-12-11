@@ -25,6 +25,15 @@ vi.mock("@/server/logger", () => {
   return { default: child, createChildLogger: () => child };
 });
 
+// CTO R4: the latch event reaches the chain module with the generation the chain armed the forwarder under. The chain
+// registry is stubbed to report generation 7 at arm time; everything else in the module is real.
+const chainSpy = vi.hoisted(() => ({ noteRouteLatched: vi.fn(), status: vi.fn() }));
+vi.mock("@/server/egress-chain", async (orig) => ({
+  ...(await orig<typeof import("@/server/egress-chain")>()),
+  noteRouteLatched: chainSpy.noteRouteLatched,
+  egressChainStatus: chainSpy.status,
+}));
+
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { routerProxyAuthorizationValue } from "@/server/egress-chain/protocol";
 import { armEgressForwarder, spawnEgressForwarder, teardownEgressForwarder } from "@/server/egress-forwarder";
@@ -796,6 +805,8 @@ describe("server/egress-forwarder.ts: chain spawn and armEgressForwarder (R19)",
     vi.stubEnv("EGRESS_GW_HOST", "127.0.0.1");
     vi.stubEnv("EGRESS_GW_PORT", String(gw.port));
     logged.length = 0;
+    chainSpy.noteRouteLatched.mockClear();
+    chainSpy.status.mockReset().mockReturnValue({ generation: 7, state: "starting", cause: null, stage: null });
   });
   afterEach(() => {
     teardownEgressForwarder("conv-chain", "session-end");
@@ -870,7 +881,9 @@ describe("server/egress-forwarder.ts: chain spawn and armEgressForwarder (R19)",
     for (const secret of [a.routerCredential, a.upstreamCredential, routerProxyAuthorizationValue(a.routerCredential), b64(`upstream:${a.upstreamCredential}`)]) {
       for (const p of places) expect(p).not.toContain(secret);
     }
-    // The latch event reached the pino log with the session and a closed-set op only.
-    expect(logged).toContainEqual({ level: "info", obj: { feature: "egress-forwarder", op: "inject-route-latched", session: "conv-chain" }, msg: "egress-forwarder: chain route event" });
+    // The latch event reached the pino log at warn (so it ships; CTO R4) with the session and a closed-set op only, and the
+    // chain module was told, with the generation captured when that chain armed this forwarder.
+    expect(logged).toContainEqual({ level: "warn", obj: { feature: "egress-forwarder", op: "inject-route-latched", session: "conv-chain" }, msg: "egress-forwarder: chain route event" });
+    expect(chainSpy.noteRouteLatched.mock.calls).toEqual([["conv-chain", 7]]);
   }, 15000);
 });

@@ -45,7 +45,7 @@ describe("x509 minting", () => {
     expect(der.includes(Buffer.from("example.com"))).toBe(false);
   });
 
-  it("a leaf for an inject host is accepted through the session CA; a leaf for any other name is refused by the name constraint", async () => {
+  it("a leaf for an inject host is accepted through the session CA; a leaf for a name outside the constraint is refused by it", async () => {
     const ca = mintNameConstrainedCa("soleur egress chain", GITHUB_INJECT_HOSTS);
     expect(await handshake(ca.certPem, mintLeaf(ca, "api.github.com", ["api.github.com"], "serverAuth"), "api.github.com")).toBe("ok");
     expect(await handshake(ca.certPem, mintLeaf(ca, "github.com", ["github.com"], "serverAuth"), "github.com")).toBe("ok");
@@ -54,6 +54,19 @@ describe("x509 minting", () => {
     // Control: the same name through an unconstrained root is accepted, so the refusal above is the name constraint.
     const root = mintRoot("unconstrained");
     expect(await handshake(root.certPem, mintLeaf(root, "example.com", ["example.com"], "serverAuth"), "example.com")).toBe("ok");
+  });
+
+  // A dNSName constraint covers the name and every name under it (RFC 5280 4.2.1.10): the session CA can also sign for a
+  // subdomain of an inject host. That is why the CA key never leaves the injector, whose allowlist and secrets rules name the
+  // four hosts exactly; this row writes the accepted semantics down (test-design P3-5).
+  it("a subdomain of a constrained name (gist.github.com, evil.github.com) is accepted by the constraint; a look-alike suffix is not", async () => {
+    const ca = mintNameConstrainedCa("soleur egress chain", GITHUB_INJECT_HOSTS);
+    for (const name of ["gist.github.com", "evil.github.com"]) {
+      expect(await handshake(ca.certPem, mintLeaf(ca, name, [name], "serverAuth"), name), name).toBe("ok");
+    }
+    for (const name of ["evilgithub.com", "github.com.example.com"]) {
+      expect(await handshake(ca.certPem, mintLeaf(ca, name, [name], "serverAuth"), name), name).not.toBe("ok");
+    }
   });
 
   it("an unconstrained root and its leaf verify (the hook mTLS pair), and the leaf names its issuer", async () => {

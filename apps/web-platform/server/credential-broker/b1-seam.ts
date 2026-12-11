@@ -9,9 +9,11 @@
  *     literal, no override, no environment, no store (R14: there is no B-1 stub anywhere; the CI harness calls the spawn
  *     function directly from `test/**`). PR-3c replaces its body with the list reads, which still refuse when a list is absent
  *     or unreadable.
- *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6): the broker flag (read once, through
- *     `flag.ts`), then the seam, then the session's repository scope. A posture that is not `off` means the flag read on, so
- *     the dispatcher skips the unscoped session-env mint whatever follows (F2, AC-L15).
+ *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6): from the broker flag the dispatcher
+ *     read in its cold-dispatch `Promise.all` (CTO R1, R3: every repo-lifecycle session, through `flag.ts`) and the
+ *     web-access grant, then the seam, then the session's repository scope. A posture that is not `off` means the flag read
+ *     on, or was unreadable while the env mirror is 1, so the dispatcher skips the unscoped session-env mint whatever
+ *     follows (F2, AC-L15).
  *   - `startBrokerChain`, the ONE production call of `spawnEgressChain` (Guard 12), behind a single-use admission that only
  *     `resolveBrokerPosture` issues after the seam admitted. Without a channel-deps factory (production until PR-3c, CTO fork 2)
  *     it refuses `spawn-failed` before spawning anything.
@@ -19,8 +21,9 @@
  *     row 4, R6), and `brokerFlagReadsOff`, the F5 warm re-read.
  *
  * It neither logs nor reports: every refusal goes through `refuseEgressChain`, which records the tombstone the notice hook
- * reads and mirrors `chain-refused` (Sentry for b1-refused, mint-failed and spawn-failed with only the workspace id and the
- * condition name; a pino line for scope-empty).
+ * reads and mirrors `chain-refused` (Sentry for b1-refused, mint-failed and spawn-failed; a pino line for scope-empty). Each
+ * event carries the conversation id in `extra`; a B-1 refusal adds the workspace id and the condition name, and a
+ * `spawn-failed` raised here, before any spawn, adds the `step` it failed at (`PRE_SPAWN_STEPS`, never error text).
  */
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -35,7 +38,7 @@ import {
 } from "@/server/egress-chain";
 import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
 
-import { resolveCredentialBrokerFlag } from "./flag";
+import { credentialBrokerMirrorOn, resolveCredentialBrokerFlag, type BrokerFlag } from "./flag";
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
 import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, type SessionRepoScope } from "./session-scope";
 
@@ -86,27 +89,86 @@ export type BrokerPosture =
 
 const OFF: BrokerPosture = Object.freeze({ kind: "off" });
 
+/**
+ * Where a `spawn-failed` raised by this module (before `spawnEgressChain` ran) failed: a closed set, sent as `extra.step`
+ * (observability P3-1; the runbook's `spawn-step-failed` line exists only for a failure inside the spawn).
+ */
+export const PRE_SPAWN_STEPS = Object.freeze(["posture", "admission", "no-channel-deps", "channel-deps", "hash-key", "forwarder-spawn"] as const);
+export type PreSpawnStep = (typeof PRE_SPAWN_STEPS)[number];
+
 const admissions = new WeakSet<object>();
 
 /** Records the refusal (tombstone and mirror) and reads its generation back in the same synchronous turn (CTO fork 5). */
-function refused(conversationId: string, stage: ChainRefusedStage, extra?: { workspaceId: string; condition: B1RefusalCondition }) {
+function refused(conversationId: string, stage: ChainRefusedStage, extra?: { workspaceId: string; condition: B1RefusalCondition } | { step: PreSpawnStep }) {
   refuseEgressChain(conversationId, stage, extra);
   return { kind: "refused" as const, stage, generation: egressChainStatus(conversationId)?.generation ?? 0 };
 }
 
+// #11637 PR-3b2 review (CPO P6): the dispatcher appends this ONLY when the session's broker chain is live (`brokerLiveOptions`
+// set), as the last GitHub section, after the GitHub-read addendum. It lives here, not in cc-dispatcher.ts, because it names
+// the push tool and the approval runner census (test/approval/runner-census.test.ts) reads any quoted tool name in the
+// dispatcher as a registration. Every bullet is a pre-flag-on measurement item on #13946.
+export const BROKER_LIVE_PROMPT_ADDENDUM =
+  "## GitHub access in this session\n" +
+  "`gh` and git commands work in this session for this conversation's GitHub repositories. This replaces any earlier " +
+  "statement in this prompt that `gh` and git network commands do not work here, fail at AUTH or carry no GitHub " +
+  "credentials, or that GitHub reads are limited to public repositories.\n" +
+  "- Reads such as `git fetch`, `git clone` and `gh api repos/{owner}/{repo}/...` work without an approval.\n" +
+  "- Every push needs the workspace Owner's approval. To push, use the `github_push_branch` tool if it is in your tool " +
+  "list; otherwise use `git push origin <branch>`. Push to a feature branch only, and never force-push.\n" +
+  "- If a command is refused, follow the reason and next step in its output, if there is one. If it says an approval card " +
+  "is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n" +
+  "- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view` and `gh pr list`, are refused. " +
+  "Read with `gh api repos/{owner}/{repo}/...` instead. To open a pull request, tell the user to open it on GitHub for " +
+  "the pushed branch.\n" +
+  "- Other repositories, release files, Git LFS files and workflow logs can't be reached this way.\n" +
+  "- This access lasts about 1 hour per session. When it ends, a Soleur notice tells you.\n" +
+  "- If a command fails with a certificate error, do not turn off certificate checks or change certificate settings; " +
+  "tell the user.";
+
 /**
- * The broker posture of a cold dispatch (R6). The caller reads it only for an entitled, repo-lifecycle, writable session (CTO
- * fork 4); never throws. Once the flag reads on the answer is never `off`: an unexpected failure is a `spawn-failed` refusal.
+ * The cold dispatch's one broker flag read (CTO R1, R3): a leg of the dispatcher's cold-dispatch `Promise.all`, for every
+ * repo-lifecycle session, whatever the web-access grant says. Never throws: a throw is a failed read.
  */
-export async function resolveBrokerPosture(s: BrokerSessionInput): Promise<BrokerPosture> {
-  let on = false;
+export async function readBrokerFlagForDispatch(workspaceId: string): Promise<BrokerFlag> {
   try {
-    on = (await resolveCredentialBrokerFlag({ workspaceId: s.workspaceId })).on === true;
+    return await resolveCredentialBrokerFlag({ workspaceId });
   } catch {
-    on = false; // resolveCredentialBrokerFlag maps its own failures to off; a throw here is the same
+    return { on: false, subreason: "read-failed" };
   }
-  if (!on) return OFF;
+}
+
+/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3): the posture makes no read itself. */
+export interface BrokerPostureReads {
+  /** `resolveCredentialBrokerFlag` for the session's workspace, read once for every repo-lifecycle session. */
+  flag: BrokerFlag;
+  /** The workspace's web-access grant as the same dispatch read it (`resolveWebEgress`; false on a failed read). */
+  webEntitled: boolean;
+}
+
+/**
+ * The broker posture of a cold dispatch (R6; CTO R1 amending fork 4). The caller passes it the flag read and the web-access
+ * grant for every repo-lifecycle, writable session; it reads nothing itself and never throws. It is `off` only when the flag
+ * reads definitively off, or when an unreadable read meets the env mirror at 0 (today's posture). Otherwise no unscoped
+ * session-env token is minted (F2, AC-L15):
+ *   - flag on, web access off (or its read failed): `web-off`;
+ *   - a fell-back or failed read while the mirror `FLAG_CREDENTIAL_BROKER` is 1: `flag-unreadable`;
+ *   - flag on: the seam, then the scope. An unexpected failure is a `spawn-failed` refusal.
+ */
+export function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPostureReads): BrokerPosture {
+  const flag = reads.flag;
+  if (flag.on !== true) {
+    const unreadable = flag.subreason === "read-failed" || flag.subreason === "fell-back";
+    let mirror = false;
+    try {
+      mirror = unreadable && credentialBrokerMirrorOn();
+    } catch {
+      mirror = false;
+    }
+    return mirror ? refused(s.conversationId, "flag-unreadable") : OFF;
+  }
   try {
+    if (reads.webEntitled !== true) return refused(s.conversationId, "web-off");
     const decision = b1Admit({ workspaceId: s.workspaceId });
     if (!decision.admit) return refused(s.conversationId, "b1-refused", { workspaceId: s.workspaceId, condition: decision.condition });
     const scope = sessionRepoScope(s.repoUrl);
@@ -115,7 +177,7 @@ export async function resolveBrokerPosture(s: BrokerSessionInput): Promise<Broke
     admissions.add(admission);
     return { kind: "admitted", admission };
   } catch {
-    return refused(s.conversationId, "spawn-failed");
+    return refused(s.conversationId, "spawn-failed", { step: "posture" });
   }
 }
 
@@ -166,9 +228,10 @@ const standIn = (): string => `soleur-stand-in-${randomBytes(16).toString("hex")
  */
 export async function startBrokerChain(admission: BrokerAdmission, deps: BrokerChainStartDeps): Promise<BrokerChainOutcome> {
   const conversationId = typeof admission?.conversationId === "string" ? admission.conversationId : "";
-  if (!admissions.has(admission)) return refused(conversationId, "spawn-failed");
+  if (!admissions.has(admission)) return refused(conversationId, "spawn-failed", { step: "admission" });
   admissions.delete(admission);
-  if (!deps.channelDepsFactory) return refused(conversationId, "spawn-failed");
+  if (!deps.channelDepsFactory) return refused(conversationId, "spawn-failed", { step: "no-channel-deps" });
+  let step: PreSpawnStep = "channel-deps";
   try {
     const binding: BrokerChannelBinding = {
       sessionId: randomUUID(),
@@ -177,8 +240,10 @@ export async function startBrokerChain(admission: BrokerAdmission, deps: BrokerC
       requesterUserId: admission.requesterUserId,
     };
     const channel = deps.channelDepsFactory(binding);
+    step = "hash-key";
     const subkey = deriveApprovalHashKey();
     const brokerPlaceholder = standIn();
+    step = "forwarder-spawn";
     const forwarder = await deps.spawnForwarder();
     const outcome = await spawnEgressChain({
       conversationId,
@@ -195,8 +260,8 @@ export async function startBrokerChain(admission: BrokerAdmission, deps: BrokerC
     if (!outcome.ok) return { kind: "refused", stage: outcome.stage, generation: egressChainStatus(conversationId)?.generation ?? 0 };
     return { kind: "live", generation: outcome.generation, caCertPem: outcome.caCertPem, brokerPlaceholder, noProxy: brokerSessionNoProxy(), injectHosts: GITHUB_INJECT_HOSTS, forwarder };
   } catch {
-    // spawnEgressChain never throws, so a throw is before it: the factory, the key, or the forwarder spawn.
-    return refused(conversationId, "spawn-failed");
+    // spawnEgressChain never throws, so a throw is before it: the factory, the key, or the forwarder spawn (`step` says which).
+    return refused(conversationId, "spawn-failed", { step });
   }
 }
 

@@ -30,6 +30,14 @@ import type { InterceptDeps, InterceptSession } from "@/server/credential-broker
 
 export const CHANNEL_PROTOCOL_VERSION = 1 as const;
 
+/** A hook request the dispatcher has not answered in this long rejects on the hook side: the outer backstop. */
+export const CHANNEL_REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * The dispatcher bounds each channel dep call by this, and answers `error.res` when it passes, so a reply never arrives after
+ * the hook's `CHANNEL_REQUEST_TIMEOUT_MS` (the hook also drops a late reply to an id it timed out).
+ */
+export const CHANNEL_DEP_DEADLINE_MS = 25_000;
+
 /** One frame's cap, newline excluded. Over it the channel closes (a vend's `fields` and a live-row list are far smaller). */
 export const MAX_FRAME_BYTES = 256 * 1024;
 
@@ -38,7 +46,8 @@ export const MAX_FRAME_BYTES = 256 * 1024;
  * `uncaught`: an uncaught exception or rejection, sent best effort before exit (R16). `reply-guard`: `main.ts`'s serializer
  * guard replaced an action other than CONTINUE or REJECT (CTO Q1). `header-strip-empty`: a strip left no header value (CTO
  * Q2). `connect-refused`: the CONNECT gate refused a tunnel (CTO Q3). `injector-spawn` / `injector-exit`: the injector did
- * not start, or exited. `server-bind`: the gRPC server could not bind its socket. `channel`: a channel request failed on the hook side.
+ * not start, or exited (`injector-exit` alone may carry the exit's `code` and `signal`, closed sets). `server-bind`: the gRPC
+ * server could not bind its socket.
  */
 export const HOOK_FAULT_OPS = Object.freeze([
   "handler-catch",
@@ -49,7 +58,6 @@ export const HOOK_FAULT_OPS = Object.freeze([
   "injector-spawn",
   "injector-exit",
   "server-bind",
-  "channel",
 ] as const);
 export type HookFaultOp = (typeof HOOK_FAULT_OPS)[number];
 
@@ -85,6 +93,29 @@ export const CHANNEL_APPROVAL_STATUSES = Object.freeze(["pending", "approved", "
 export const CHANNEL_FLAG_SUBREASONS = Object.freeze(["off", "read-failed", "fell-back", "no-workspace"] as const);
 
 /**
+ * Every vend subreason (`VEND_SUBREASONS`, pinned equal by protocol.test.ts; spelled here from the same component lists so no
+ * core module joins either closure). A create outcome's `subreason` crosses only as a member: never free text.
+ */
+const RPC_CODES = ["57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03", "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload"];
+export const CHANNEL_SUBREASONS: readonly string[] = Object.freeze([
+  ...CHANNEL_FLAG_SUBREASONS,
+  ...["not_found", "hash_mismatch", "wrong_conversation", "expired", "decider_not_owner", "requester_not_member", "not_approved", "already_consumed", "rpc_error", "bad_request", "unknown"],
+  ...["key-unavailable", "method-mismatch", "list-failed", "list-timeout", "consume-timeout", "create-timeout", "requester-mismatch", "bad_payload", "create-mismatch"],
+  ...["22023", "42501", "P0001"].map((c) => `create-refused:${c}`),
+  ...["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"],
+  ...["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository"],
+  ...RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
+]);
+
+/** The signal names an injector exit may report (Linux `os.constants.signals`; pinned by protocol.test.ts). A closed set, never text. */
+export const CHANNEL_EXIT_SIGNALS = Object.freeze([
+  "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGIOT", "SIGBUS", "SIGFPE", "SIGKILL", "SIGUSR1", "SIGSEGV",
+  "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGCHLD", "SIGSTKFLT", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU",
+  "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPOLL", "SIGPWR", "SIGSYS",
+] as const);
+export type ChannelExitSignal = (typeof CHANNEL_EXIT_SIGNALS)[number];
+
+/**
  * A live approval as the hook needs it: exactly the row fields `decideVend` reads (data minimization: no canonical action,
  * no timestamps, no decider), plus the request count. The dispatcher projects with `projectLiveApproval`.
  */
@@ -109,6 +140,9 @@ const consumeResult = z.union([
   z.strictObject({ consumed: z.literal(false), reason: shortStr, code: shortStr.optional() }),
 ]);
 
+type CreateSubreason = NonNullable<Extract<DepResult<"createVend">, { subreason?: unknown }>["subreason"]>;
+const createSubreason = z.enum(CHANNEL_SUBREASONS as unknown as [CreateSubreason, ...CreateSubreason[]]);
+
 const createOutcome = z.union([
   z.strictObject({
     ok: z.literal(true),
@@ -123,7 +157,7 @@ const createOutcome = z.union([
   z.strictObject({
     ok: z.literal(false),
     reason: z.enum(["binding-invalid", "invalid-action", "body-too-large", "approval-unavailable"]),
-    subreason: shortStr.optional(),
+    subreason: createSubreason.optional(),
   }),
   z.strictObject({ ok: z.literal(false), reason: z.literal("denied-recently"), liftsAt: shortStr.optional() }),
   z.strictObject({ ok: z.literal(false), reason: z.literal("cap"), capScope: z.enum(["conversation", "workspace"]) }),
@@ -149,7 +183,17 @@ export const HookMessageSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ v, type: z.literal("audit.vended"), fields: auditFields }),
   z.strictObject({ v, type: z.literal("audit.refused"), fields: auditFields.extend({ reason: shortStr }) }),
-  z.strictObject({ v, type: z.literal("fault"), op: z.enum(HOOK_FAULT_OPS) }),
+  z
+    .strictObject({
+      v,
+      type: z.literal("fault"),
+      op: z.enum(HOOK_FAULT_OPS),
+      /** `injector-exit` only: the exit code (0-255) or null. */
+      code: z.number().int().min(0).max(255).nullable().optional(),
+      /** `injector-exit` only: the signal name from `CHANNEL_EXIT_SIGNALS`, or null. */
+      signal: z.enum(CHANNEL_EXIT_SIGNALS).nullable().optional(),
+    })
+    .refine((m) => m.op === "injector-exit" || (m.code === undefined && m.signal === undefined)),
   z.strictObject({ v, type: z.literal("probe.ok"), id: reqId }),
 ]);
 export type HookMessage = z.infer<typeof HookMessageSchema>;
@@ -183,9 +227,17 @@ type DepResult<K extends keyof InterceptDeps> = InterceptDeps[K] extends (...a: 
 const _flag: (x: z.infer<typeof brokerFlag>) => DepResult<"readFlag"> = (x) => x;
 const _consume: (x: z.infer<typeof consumeResult>) => DepResult<"consume"> = (x) => x;
 const _session: (x: ChannelSession) => InterceptSession = (x) => x;
+// Both directions for the create outcome: the dispatcher sends a dep value, and the hook hands the decoded one to the core.
+const _create: (x: DepResult<"createVend">) => z.infer<typeof createOutcome> = (x) => x;
+const _createBack: (x: z.infer<typeof createOutcome>) => DepResult<"createVend"> = (x) => x;
+// A live row's status as the core reads it (the hook relays the decoded row to `decideVend`).
+const _list: (x: ChannelLiveApproval["approval"]["status"]) => DepResult<"listLive">[number]["approval"]["status"] = (x) => x;
 void _flag;
 void _consume;
 void _session;
+void _create;
+void _createBack;
+void _list;
 
 /** The dispatcher's projection of a live approval onto what crosses (the fields `decideVend` reads). */
 export function projectLiveApproval(l: DepResult<"listLive">[number]): ChannelLiveApproval {
@@ -230,29 +282,31 @@ export function encodeFrame(msg: HookMessage | DispatcherMessage): string {
  * a newline cannot grow the buffer). After a throw the decoder stays failed: the reader closes the channel.
  */
 export class FrameDecoder<T> {
-  private buf = "";
+  /** Raw bytes, split at 0x0a before any decoding: a newline byte never occurs inside a UTF-8 multi-byte sequence, so a chunk
+   * boundary inside a character cannot corrupt it. */
+  private buf: Buffer = Buffer.alloc(0);
   private failed: ChannelProtocolError | null = null;
   constructor(private readonly schema: z.ZodType<T>) {}
 
   push(chunk: Buffer | string): T[] {
     if (this.failed) throw this.failed;
-    this.buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buf = Buffer.concat([this.buf, typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk]);
     const out: T[] = [];
     let nl: number;
-    while ((nl = this.buf.indexOf("\n")) !== -1) {
-      const line = this.buf.slice(0, nl);
-      this.buf = this.buf.slice(nl + 1);
+    while ((nl = this.buf.indexOf(0x0a)) !== -1) {
+      const line = this.buf.subarray(0, nl);
+      this.buf = this.buf.subarray(nl + 1);
       out.push(this.decodeLine(line));
     }
-    if (Buffer.byteLength(this.buf, "utf8") > MAX_FRAME_BYTES) this.fail("frame-too-large");
+    if (this.buf.length > MAX_FRAME_BYTES) this.fail("frame-too-large");
     return out;
   }
 
-  private decodeLine(line: string): T {
-    if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) this.fail("frame-too-large");
+  private decodeLine(line: Buffer): T {
+    if (line.length > MAX_FRAME_BYTES) this.fail("frame-too-large");
     let raw: unknown;
     try {
-      raw = JSON.parse(line);
+      raw = JSON.parse(line.toString("utf8"));
     } catch {
       return this.fail("not-json");
     }

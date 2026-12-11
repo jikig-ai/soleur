@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   brokerFlag: (async () => ({ value: false, fellBack: false })) as () => Promise<{ value: boolean; fellBack: boolean }>,
   brokerReads: 0,
   readsAtSpawn: -1,
+  readsAtWebLeg: -1,
   installationId: null as number | null,
   spawnForwarder: vi.fn(),
   processes: [] as string[],
@@ -145,7 +146,12 @@ vi.mock("@/server/resolve-bash-autonomous", () => ({
 }));
 
 vi.mock("@/server/resolve-web-egress", () => ({
-  resolveWebEgress: async () => h.entitled,
+  // CTO R3: one microtask in, every leg of the cold-dispatch Promise.all has been started; record whether the broker read was.
+  resolveWebEgress: async () => {
+    await Promise.resolve();
+    h.readsAtWebLeg = h.brokerReads;
+    return h.entitled;
+  },
   resolveWebEgressStrict: async () => h.entitled,
 }));
 vi.mock("@/server/egress-forwarder", () => ({
@@ -390,8 +396,14 @@ const FLAG = {
   "read throws": async () => {
     throw new Error("flag service down");
   },
+  "fell back, mirror 0": async () => ({ value: false, fellBack: true }),
   "fell back, mirror 1": async () => ({ value: true, fellBack: true }),
   on: async () => ({ value: true, fellBack: false }),
+};
+/** The env mirror the posture consults after an unreadable read (CTO R1); the "mirror 1" rows set it. */
+const setMirror = (on: boolean) => {
+  if (on) process.env.FLAG_CREDENTIAL_BROKER = "1";
+  else delete process.env.FLAG_CREDENTIAL_BROKER;
 };
 
 function queryOptions(): { hooks: Record<string, unknown> } {
@@ -411,6 +423,8 @@ beforeEach(() => {
   h.entitled = true;
   h.brokerReads = 0;
   h.readsAtSpawn = -1;
+  h.readsAtWebLeg = -1;
+  setMirror(false);
   h.installationId = null;
   h.processes.length = 0;
   h.writes.length = 0;
@@ -435,8 +449,10 @@ beforeEach(() => {
   mockApplyPrefillGuard.mockImplementation(async ({ resumeSessionId }) => ({ safeResumeSessionId: resumeSessionId }));
 });
 
+// A-1 restated (CTO R1): zero env difference at flag 0, not zero reads. Every repo-lifecycle session now reads the flag once,
+// in the cold-dispatch Promise.all; at flag 0 (and on an unreadable read with the mirror at 0) the env is byte-identical.
 describe("A-1: the SDK proxy variables with the broker code present", () => {
-  it.each(["off", "read throws", "fell back, mirror 1"] as const)("entitled, broker flag %s: the six equal the golden", async (path) => {
+  it.each(["off", "read throws", "fell back, mirror 0"] as const)("entitled, broker flag %s (mirror 0): zero env difference", async (path) => {
     h.brokerFlag = FLAG[path];
     const env = await sessionEnv();
     expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
@@ -447,6 +463,54 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(h.readsAtSpawn).toBe(1);
     // Flag off: no notice hook, so the hooks object carries no failure event (byte-identical options).
     expect(Object.hasOwn(queryOptions().hooks, "PostToolUseFailure")).toBe(false);
+  });
+
+  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint.
+  it.each(["fell back, mirror 1", "read throws"] as const)("entitled, broker flag %s with the mirror at 1: refused flag-unreadable, no mint, the notice hook rides", async (path) => {
+    h.brokerFlag = FLAG[path];
+    h.installationId = 4242;
+    setMirror(true);
+    const env = await sessionEnv();
+    expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
+    expect(vi.mocked(generateInstallationToken)).not.toHaveBeenCalled();
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(env.GIT_INSTALLATION_TOKEN).toBeUndefined();
+    expect(vi.mocked(writeAskpassScriptTo)).not.toHaveBeenCalled();
+    expect(h.brokerReads).toBe(1);
+    const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string }>>;
+    expect(hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
+  });
+
+  // AC-B1 rows (CTO R1): flag on and web access off, or its read blipped to false, mints nothing.
+  it.each(["web access off", "web read blipped false"] as const)("broker flag on, %s: no generateInstallationToken call, one read, no forwarder", async () => {
+    h.entitled = false;
+    h.brokerFlag = FLAG.on;
+    h.installationId = 4242;
+    const env = await sessionEnv();
+    expect(vi.mocked(generateInstallationToken)).not.toHaveBeenCalled();
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(h.spawnForwarder).not.toHaveBeenCalled();
+    expect(h.brokerReads).toBe(1);
+    for (const k of SIX) expect(Object.hasOwn(env, k)).toBe(false);
+  });
+
+  it("AC-B1: read-failed with the mirror at 0 mints as today", async () => {
+    h.brokerFlag = FLAG["read throws"];
+    h.installationId = 4242;
+    await sessionEnv();
+    expect(vi.mocked(generateInstallationToken)).toHaveBeenCalledTimes(1);
+  });
+
+  // CTO R3: the broker read is a leg of the cold-dispatch Promise.all, not a serial read after it. A deferred read that
+  // settles only after every other leg has: it had already started while those legs ran, and the dispatch still completes.
+  it("the broker read starts inside the Promise.all (a deferred read settling after the other legs)", async () => {
+    h.brokerFlag = () => new Promise((resolve) => setTimeout(() => resolve({ value: false, fellBack: false }), 30));
+    h.installationId = 4242;
+    const env = await sessionEnv();
+    expect(h.readsAtWebLeg).toBe(1);
+    expect(h.brokerReads).toBe(1);
+    expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
+    expect(vi.mocked(generateInstallationToken)).toHaveBeenCalledTimes(1);
   });
 
   it("entitled, broker flag on (F2; the seam refuses every session): the six equal the golden, no mint, one read, the notice hook rides", async () => {
@@ -480,14 +544,14 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).not.toHaveProperty("brokerChainRoot");
   });
 
-  it("unentitled, broker flag on: the six keys are absent, and nothing is forwarded", async () => {
+  it("unentitled, broker flag on: one read, the golden unentitled env (the six keys absent), nothing forwarded", async () => {
     h.entitled = false;
     h.brokerFlag = FLAG.on;
     const env = await sessionEnv();
     for (const k of SIX) expect(Object.hasOwn(env, k)).toBe(false);
     expectSessionKeys(env, false);
     expect(h.spawnForwarder).not.toHaveBeenCalled();
-    expect(h.brokerReads).toBe(0);
+    expect(h.brokerReads).toBe(1);
   });
 
   it("the literal ambient list is the production allowlist, and the key check is built from the literal, never the import", () => {
@@ -502,7 +566,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
   it.each([
     ["entitled, off", true, "off"],
     ["entitled, read throws", true, "read throws"],
-    ["entitled, fell back", true, "fell back, mirror 1"],
+    ["entitled, fell back", true, "fell back, mirror 0"],
     ["unentitled, on", false, "on"],
   ] as const)("%s: no process, no CA or certificate file", async (_n, entitled, path) => {
     h.entitled = entitled;

@@ -20,7 +20,7 @@
 #   gh-repo-view <owner/name>      `gh repo view` (GraphQL)
 #
 # Required environment: PROBE_FIXTURE (an absolute directory: the fixture ceiling's anchor). Optional: PROBE_CA (the
-# session CA certificate the clients trust; exported as GIT_SSL_CAINFO after the sweep, which would remove it) and
+# trust file the clients use: the session rows pass production's GIT_SSL_CAINFO, the CA bundle; exported as GIT_SSL_CAINFO after the sweep, which would remove it) and
 # PROBE_PROXY_BASIC=1 (git sends proxy Basic auth up front: GIT_HTTP_PROXY_AUTHMETHOD=basic, after the sweep).
 set -uo pipefail
 

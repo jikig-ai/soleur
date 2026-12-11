@@ -6,7 +6,7 @@ import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason, type VendSubreason } from "./vend-audit-keys";
 import { budgetNow, VendDeadlineError, withinBudget, withCode } from "./vend-rpc";
-import { VEND_CONSUME_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_REVOCATION_BUDGET_MS } from "./vend-limits";
+import { VEND_CONSUME_DEADLINE_MS, VEND_CONSUME_MIN_WINDOW_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_REVOCATION_BUDGET_MS } from "./vend-limits";
 
 /**
  * The vend decision (#11637, ADR-311 D4/D5): may the broker vend one GitHub credential for exactly this request? Pure apart
@@ -178,7 +178,9 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     const ids = { approvalId: row.id, hash };
     if (row.status === "pending") return refuse("pending", undefined, ids);
     if (row.status !== "approved") return refuse("no-approval");
-    // 7. Spend it, once. Only the database's own `consumed: true` is an allow.
+    // 7. Spend it, once. Only the database's own `consumed: true` is an allow. Not called with less than the minimum window
+    // left (CTO R5): a consume cut short by the budget would still spend the approval in the database.
+    if (budgetEnd - budgetNow() < VEND_CONSUME_MIN_WINDOW_MS) return refuse("approval-unavailable", "consume-timeout", ids);
     let c: ConsumeResult;
     try {
       c = await withinBudget(() => deps.consume({ id: row.id, hash, conversationId: b.conversationId }), VEND_CONSUME_DEADLINE_MS, budgetEnd);

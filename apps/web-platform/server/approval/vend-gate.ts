@@ -15,6 +15,7 @@
  * client (SSR or tenant), never the narrowed approval RPC client and never the service client.
  */
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { resolveCredentialBrokerFlag, type BrokerFlag } from "@/server/credential-broker/flag";
 
 /** The broker flag for a workspace, as the decide surfaces read it. */
@@ -60,4 +61,14 @@ export async function readDecideTarget(client: DecideTargetClient, id: string): 
   const d = data as { tool_name?: unknown; workspace_id?: unknown };
   if (typeof d.tool_name !== "string" || typeof d.workspace_id !== "string") throw new Error("approval decide pre-read: malformed row");
   return { toolName: d.tool_name, workspaceId: d.workspace_id };
+}
+
+/**
+ * The decide gate's `readTarget` for a caller's raw user-context client (the SSR client in the route, the socket user's tenant
+ * client in ws-handler). The one place the Supabase client is narrowed to `DecideTargetClient`, so neither call site carries a
+ * cast, and the narrowed approval RPC client (`toApprovalRpcClient`, which has no `from`) does not compile there.
+ */
+export function decideTargetReader(client: SupabaseClient): (id: string) => Promise<DecideTarget | null> {
+  const narrowed: DecideTargetClient = client as unknown as DecideTargetClient;
+  return (id) => readDecideTarget(narrowed, id);
 }

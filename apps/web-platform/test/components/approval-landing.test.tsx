@@ -259,6 +259,8 @@ describe("ApprovalLanding, credential vend row", () => {
     expect(state()).toBe("pending_owner");
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    // Frame 03C-L: focus lands on Deny once Approve is gone (nextjs P3-2; the chat card pins the same).
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
     expect(screen.queryByTestId("vend-reload")).toBeNull();
     expect(screen.queryByTestId("approval-decide-error")).toBeNull();
     expect(screen.queryByTestId("approval-info")).toBeNull();

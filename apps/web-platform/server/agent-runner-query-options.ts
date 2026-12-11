@@ -152,7 +152,7 @@ export interface AgentQueryOptionsArgs {
    * allows exactly `injectHosts` and lets the five stand-in names through. Never with `ghToken`; requires `webEgress` and
    * `gitAskpassScriptPath`. Absent (flag off, or no chain) the options are today's.
    */
-  brokerLive?: { brokerPlaceholder: string; caCertPath: string; noProxy: string; injectHosts: readonly string[] };
+  brokerLive?: { brokerPlaceholder: string; caBundlePath: string; noProxy: string; injectHosts: readonly string[] };
   /** #11637 PR-3b2 (CTO fork 9, AC-L6): the egress-chain root, denied to sandboxed reads whenever the flag read on. */
   brokerChainRoot?: string;
   /**
@@ -409,7 +409,7 @@ export function buildAgentQueryOptions(
     egressProxy: args.webEgress,
     // #11637 PR-3b2: the flag-on row (stand-in, CA copy, per-session NO_PROXY); undefined => today's env.
     ...(args.brokerLive
-      ? { brokerLive: { brokerPlaceholder: args.brokerLive.brokerPlaceholder, caCertPath: args.brokerLive.caCertPath, noProxy: args.brokerLive.noProxy } }
+      ? { brokerLive: { brokerPlaceholder: args.brokerLive.brokerPlaceholder, caBundlePath: args.brokerLive.caBundlePath, noProxy: args.brokerLive.noProxy } }
       : {}),
     // #10445: per-tenant CLI temp base; the sandbox config denies its shared root.
     claudeTmpDir: agentSessionTmpDir(args.workspaceId ?? path.basename(args.workspacePath)),

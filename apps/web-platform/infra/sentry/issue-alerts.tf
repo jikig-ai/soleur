@@ -3590,7 +3590,8 @@ resource "sentry_alert" "approval_vend_unshown" {
 
 # egress-chain-dead: `markChainDead` (server/egress-chain.ts), error level, sent when a LIVE credential chain stopped
 # (F3: never for a chain being disposed). Tag `stage` is which process ended or stopped answering (probe-timeout,
-# hook-exit, injector-exit, forwarder-exit); fingerprint ["egress-chain-dead", stage], one issue per stage. The filter
+# hook-exit, injector-exit, forwarder-exit, route-latched: the forwarder latched its inject route); fingerprint
+# ["egress-chain-dead", stage], one issue per stage. The filter
 # is feature + op, never stage, so a new stage cannot go dark. A token reaching its one-hour expiry is a normal end
 # (cause token-expiry), not this event. Contract: test/sentry-egress-chain-dead-alert-op-contract.test.ts.
 resource "sentry_alert" "egress_chain_dead" {

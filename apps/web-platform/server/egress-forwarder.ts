@@ -37,7 +37,7 @@ import { join } from "node:path";
 import { GITHUB_INJECT_HOSTS } from "./credential-broker/inject-hosts";
 // #11637 PR-3b2 (R5, Guard 11): the import runs one way, forwarder -> chain. egress-chain.ts never imports this module; it
 // gets armEgressForwarder injected by its caller.
-import { disposeEgressChain, markChainDead, reapOrphanEgressChains, type ChainEndCause } from "./egress-chain";
+import { disposeEgressChain, egressChainStatus, markChainDead, noteRouteLatched, reapOrphanEgressChains, type ChainEndCause } from "./egress-chain";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 
@@ -81,6 +81,8 @@ interface RegistryEntry extends EgressForwarderHandle {
   chain: boolean;
   /** One arm line per forwarder, ever (CLO L19): set before the write, never cleared. */
   armAttempted: boolean;
+  /** The chain generation that armed this forwarder (CTO R4): a latch event ends that chain only, never a successor. */
+  chainGeneration: number | null;
 }
 
 /** #11637 PR-3b2 (R19): `chain` spawns the forwarder in chain mode, for a session whose broker chain is attempted. */
@@ -405,6 +407,7 @@ async function spawnEgressForwarderUnscrubbed(
     workspaceId,
     chain,
     armAttempted: false,
+    chainGeneration: null,
   };
   // An arm write to a forwarder that already exited fails in the write callback (armEgressForwarder rejects); the stream's
   // own error event carries nothing more and must not crash the dispatcher.
@@ -492,10 +495,13 @@ async function spawnEgressForwarderUnscrubbed(
       );
       proc.stderr!.on("data", (d: Buffer) => {
         // #11637 PR-3b2 (CTO Q4): a chain-mode route event is one constant line with a closed-set op, logged with the
-        // session; never a host, an SNI or a credential (the forwarder writes none to stderr).
+        // session; never a host, an SNI or a credential (the forwarder writes none to stderr). Every one is an anomaly (a
+        // refused arm line, a latched route, an SNI probe), so it is logged at warn and ships (CTO R4). A latched route
+        // ends the chain that armed this forwarder (stage route-latched).
         for (const m of d.toString("utf8").matchAll(/^egress-forwarder-event ([a-z-]+)$/gm)) {
           if (!FORWARDER_EVENT_OPS.has(m[1])) continue;
-          log.info({ feature: "egress-forwarder", op: m[1], session: conversationId }, "egress-forwarder: chain route event");
+          log.warn({ feature: "egress-forwarder", op: m[1], session: conversationId }, "egress-forwarder: chain route event");
+          if (m[1] === "inject-route-latched" && entry.chainGeneration !== null) noteRouteLatched(conversationId, entry.chainGeneration);
         }
         // Forwarder stderr is operational chatter (never the token) — log it
         // so a bind failure is diagnosable, at debug volume.
@@ -551,6 +557,8 @@ export async function armEgressForwarder(conversationId: string, arm: EgressForw
   if (!entry || !entry.chain) throw new Error("egress forwarder: no chain-mode forwarder to arm");
   if (entry.armAttempted) throw new Error("egress forwarder: the arm line was already sent");
   entry.armAttempted = true;
+  // The arming chain is the conversation's registered one, still starting (armForwarder is its last spawn step).
+  entry.chainGeneration = egressChainStatus(conversationId)?.generation ?? null;
   const { proc } = entry;
   const { stdout, stdin } = proc;
   if (!stdout || !stdin || proc.exitCode !== null || proc.signalCode !== null) throw new Error("egress forwarder: exited before the arm line");

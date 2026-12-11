@@ -42,7 +42,11 @@ export function guardRequestReply(res: TransformRequestResponse | null | undefin
   return internalRejection(msg);
 }
 
-/** Q1 on the response leg: anything but CONTINUE or REJECT becomes a REJECT (iron-proxy answers the client 502, nothing is attached). */
+/**
+ * Q1 on the response leg: anything but CONTINUE or REJECT becomes a REJECT (iron-proxy answers the client 502, nothing is
+ * attached). Today its only input is the frozen `TRANSFORM_RESPONSE_CONTINUE`, so the guard cannot fire; it is kept on purpose
+ * as the Q1 belt for any future response-leg answer (design F-2).
+ */
 export function guardResponseReply(res: TransformResponseResponse | null | undefined, fault: HookFaultSink): TransformResponseResponse {
   if (res != null && isForwardingSafe(res.action)) return res;
   try {

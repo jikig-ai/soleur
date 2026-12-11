@@ -24,7 +24,7 @@ import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
 import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval } from "./approval/decide";
-import { readDecideTarget, resolveVendGate } from "./approval/vend-gate";
+import { decideTargetReader, resolveVendGate } from "./approval/vend-gate";
 import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
@@ -2963,7 +2963,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
       try {
         // AC-B16 (#11637 PR-3b2): the pre-read runs on the RAW tenant client (the socket user's RLS), never the narrowed one.
         const decideGate = {
-          readTarget: (rowId: string) => readDecideTarget(tenantDecide as unknown as Parameters<typeof readDecideTarget>[0], rowId),
+          readTarget: decideTargetReader(tenantDecide),
           vendGate: resolveVendGate,
         };
         const result = await decideApproval(toApprovalRpcClient(tenantDecide), {

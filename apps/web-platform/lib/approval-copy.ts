@@ -233,9 +233,11 @@ export const VEND_CARD_COPY = {
       `Approving requests to use your GitHub access isn't available for this workspace right now. Your GitHub access was not used for this ${what}. You can still deny it, or let it expire on its own.`,
     pendingNote: (what: VendWhat) =>
       `Approving isn't available for this workspace right now, so this page shows only Deny. Your GitHub access was not used for this ${what}. If you do nothing, the request expires on its own.`,
-    approvedTitle: (what: VendWhat) => `Approved. This ${what} can't use your GitHub access right now.`,
+    // CPO review P7 (2026-12-11, supersedes Q1): no retry claim (with the flag off a retry is not refused); the approval is
+    // usable once, for this exact push or request, only in this same conversation.
+    approvedTitle: (_what: VendWhat) => "Approved. This approval can't be used right now.",
     approvedLine: (what: VendWhat, time: string) =>
-      `Using your GitHub access isn't available for this workspace right now, so a retry by your agent would be refused. Your GitHub access has not been used for this ${what}. If using it becomes available again before this approval expires at ${time}, your agent can still use your GitHub access once for this ${what}. Revoke the approval to stop that.`,
+      `Approving requests to use your GitHub access isn't available for this workspace right now, so this approval can't be used yet and has not been used. If approving becomes available again before this approval expires at ${time}, your agent can use it once, for this exact ${what}, but only in this same conversation. Revoke the approval to stop that.`,
   },
   badge: { approved: "Approved · one use", used: "Used once" },
   approvedTitle: (what: VendWhat) => `Approved. This ${what} can use your GitHub access once.`,

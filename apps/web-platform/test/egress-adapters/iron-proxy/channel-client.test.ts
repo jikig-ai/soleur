@@ -164,6 +164,29 @@ describe("fail closed", () => {
     ch.fault("uncaught");
     expect(sent.length).toBe(n);
   });
+  it("a request the schema refuses is never written: it rejects, and the channel stays up", async () => {
+    // A raw writer that accepts anything, so only the channel's own validation can keep the frame off the wire.
+    const frames: string[] = [];
+    const ch = createHookChannel({ write: (f) => void frames.push(f), onFailed: () => {} });
+    await expect(ch.deps(HANDSHAKE).createVend({ kind: "rest", host: "a".repeat(300), fields: {}, bodyBytes: 1 })).rejects.toThrow();
+    expect(frames).toEqual([]);
+    expect(ch.failed).toBe(false);
+  });
+  it("the injector-exit fault carries the exit's code and signal; a signal outside the closed set crosses as null", () => {
+    const { ch, sent } = harness();
+    ch.fault("injector-exit", { code: 2, signal: null });
+    ch.fault("injector-exit", { code: null, signal: "SIGKILL" });
+    ch.fault("injector-exit", { code: null, signal: "SIGNOTREAL" as NodeJS.Signals });
+    ch.fault("injector-exit", { code: 300, signal: null });
+    ch.fault("connect-refused");
+    expect(sent).toEqual([
+      { v, type: "fault", op: "injector-exit", code: 2, signal: null },
+      { v, type: "fault", op: "injector-exit", code: null, signal: "SIGKILL" },
+      { v, type: "fault", op: "injector-exit", code: null, signal: null },
+      { v, type: "fault", op: "injector-exit", code: null, signal: null },
+      { v, type: "fault", op: "connect-refused" },
+    ]);
+  });
   it("error.res on a non-list request rejects that request only", async () => {
     const { ch, reply } = harness();
     const p = ch.deps(HANDSHAKE).consume({ id: U(5), hash: "e".repeat(64), conversationId: U(3) });
@@ -184,6 +207,24 @@ describe("fail closed", () => {
       );
       await vi.advanceTimersByTimeAsync(CHANNEL_REQUEST_TIMEOUT_MS + 1);
       expect(await settled).toBe("rejected");
+    });
+    it("a late reply to a timed-out request is dropped, not a protocol break (the dispatcher is the trusted side)", async () => {
+      const { ch, sent, reply, failedCalls } = harness();
+      const p = ch.deps(HANDSHAKE).readWebAccess();
+      p.catch(() => {});
+      const id = lastId(sent);
+      await vi.advanceTimersByTimeAsync(CHANNEL_REQUEST_TIMEOUT_MS + 1);
+      await expect(p).rejects.toThrow(/timed out/);
+      reply({ v, type: "readWebAccess.res", id, on: true });
+      expect(ch.failed).toBe(false);
+      expect(failedCalls()).toBe(0);
+      // A later request still works.
+      const q = ch.deps(HANDSHAKE).readWebAccess();
+      reply({ v, type: "readWebAccess.res", id: lastId(sent), on: false });
+      expect(await q).toBe(false);
+      // A reply to an id that was never issued is still a break.
+      reply({ v, type: "readWebAccess.res", id: 9_999, on: true });
+      expect(ch.failed).toBe(true);
     });
     // CTO 2026-12-11 (AC-B4): the channel timeout is only the backstop; every core deadline answers first.
     it("CHANNEL_REQUEST_TIMEOUT_MS is larger than every core vend deadline", () => {

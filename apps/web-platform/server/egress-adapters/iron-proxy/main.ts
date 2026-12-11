@@ -33,7 +33,7 @@ import * as grpc from "@grpc/grpc-js";
 import { createInterceptor } from "@/server/credential-broker/intercept";
 import { CHAIN_FILES, CHANNEL_PROTOCOL_VERSION, encodeFrame, HOOK_CHAIN_DIR_FLAG, type HookFaultOp } from "@/server/egress-chain/protocol";
 
-import { createHookChannel } from "./channel-client";
+import { createHookChannel, type InjectorExit } from "./channel-client";
 import { IRON_PROXY_CAPABILITIES } from "./handler";
 import { createHookService, type HookServiceState } from "./hook-service";
 import { HOOK_GRPC_MAX_RECEIVE_BYTES, loadTransformService } from "./proto";
@@ -94,10 +94,9 @@ function chainDirFromArgv(argv: readonly string[]): string {
 async function main(): Promise<void> {
   const dir = chainDirFromArgv(process.argv.slice(2));
 
-  const ppidWatch = setInterval(() => {
+  setInterval(() => {
     if (process.ppid !== startPpid) endGroup();
   }, PPID_WATCH_MS);
-  void ppidWatch;
 
   const state: HookServiceState = { interceptor: null, routerVerifier: null, dead: false };
   const socket = new net.Socket({ fd: CHANNEL_FD, readable: true, writable: true });
@@ -148,10 +147,10 @@ async function main(): Promise<void> {
     });
   });
 
-  const markInjectorGone = (op: HookFaultOp): void => {
+  const markInjectorGone = (op: HookFaultOp, exit?: InjectorExit): void => {
     if (state.dead) return;
     state.dead = true;
-    channel.fault(op);
+    channel.fault(op, exit);
   };
   let child: ChildProcess;
   try {
@@ -166,7 +165,8 @@ async function main(): Promise<void> {
   }
   injector = child;
   child.on("error", () => markInjectorGone("injector-spawn"));
-  child.on("exit", () => markInjectorGone("injector-exit"));
+  // The exit's code and signal cross as closed-set values (channel-client.ts filters them), never text.
+  child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => markInjectorGone("injector-exit", { code, signal }));
 }
 
 main().catch(() => {

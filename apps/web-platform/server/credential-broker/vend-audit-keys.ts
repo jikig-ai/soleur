@@ -168,14 +168,16 @@ export type VendSubreason =
   | `list-failed:${(typeof VEND_RPC_CODES)[number]}`
   | `rpc_error:${(typeof VEND_RPC_CODES)[number]}`;
 
-const SUBREASONS = new Set<string>([
+/** Every member of `VendSubreason`, listed (the egress chain protocol's `CHANNEL_SUBREASONS` is pinned equal to it). */
+export const VEND_SUBREASONS: readonly VendSubreason[] = Object.freeze([
   ...VEND_FLAG_SUBREASONS,
   ...VEND_CONSUME_SUBREASONS,
   ...VEND_OTHER_SUBREASONS,
-  ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}`),
+  ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}` as const),
   ...VEND_INTERCEPT_SUBREASONS,
-  ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
+  ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
 ]);
+const SUBREASONS = new Set<string>(VEND_SUBREASONS);
 // `push-discovery` (#11637 PR-3b1, AC-L7): the receive-pack ref advertisement and the `0000` flush, injected without an approval.
 const CLASSES = new Set(["git-push", "rest", "graphql", "read", "push-discovery", "unknown"]);
 /** Who wrote the line: the vend decision, or the interceptor's own refusals (PR-3b1, F92). */
