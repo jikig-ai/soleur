@@ -6,6 +6,9 @@
 // platform.infra.egressGw and publicInternet (#9534, ADR-278) exist in model.c4 but are
 // included in NO view, so the egress path does not render. Adding them changes the layout,
 // so it needs a regenerate-c4-model.sh run in the same change (c4-model-freshness gate).
+// The same holds for platform.webapp.egressInjector and platform.webapp.egressHook (#11637 PR-3b2, ADR-325
+// amendment 2026-12-11): no static view includes them. The flag-on request path renders only in the dynamic
+// view egressChainFlagOn below.
 // GAP (2026-10-18 audit, re-confirmed 2026-10-25, 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29 and 2026-12-06): when the `version` command component noted in model.c4 is added,
 // it also needs a `platform.plugin.version` include in the components view below.
 // GAP (2026-10-25 audit, re-confirmed 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29 and 2026-12-06): when the OpenCode harness element noted in model.c4 ("DRIFT (2026-10-25")
@@ -160,5 +163,25 @@ views {
       platform.webapp, doppler
 
     autoLayout LeftRight
+  }
+
+  // ---- Dynamic: the flag-on GitHub request path (#11637 PR-3b2, CTO R16) ----
+  // Dark at merge: FLAG_CREDENTIAL_BROKER is 0 and the B-1 seam refuses every chain until PR-3c.
+  dynamic view egressChainFlagOn {
+    title "Credential broker — flag-on GitHub request path (dynamic)"
+    description "One request from sandboxed git or gh to a GitHub inject host in a brokerLive session (ADR-325 amendment 2026-12-11, ADR-278 addendum 2026-12-11)."
+
+    platform.engine.claude -> platform.webapp.egressForwarder "CONNECT github.com:443 with the session credential"
+    platform.webapp.egressForwarder -> platform.webapp.egressInjector "Armed inject route: CONNECT to the tunnel listener with the router-only credential"
+    platform.webapp.egressInjector -> platform.webapp.egressHook "Synthetic CONNECT: the hook checks the router-credential verifier"
+    platform.webapp.egressInjector -> platform.webapp.egressHook "The decrypted request"
+    platform.webapp.egressHook -> platform.webapp.api "Flag and web-access re-reads; for a write, list-live and consume (or create-vend)"
+    platform.webapp.egressHook <- platform.webapp.api "Answers, inside one revocation budget"
+    platform.webapp.egressInjector <- platform.webapp.egressHook "Verdict: CONTINUE (inject) or REJECT (refusal text)"
+    platform.webapp.egressInjector -> platform.webapp.egressForwarder "Token attached by host and method; upstream CONNECT with the upstream-only credential"
+    platform.webapp.egressForwarder -> platform.infra.egressGw "CONNECT tunnel"
+    platform.infra.egressGw -> github "Re-encrypted request to the inject host"
+
+    autoLayout TopBottom
   }
 }
