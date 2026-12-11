@@ -12,6 +12,50 @@ brand_survival_threshold: none
 lane: cross-domain
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-11
+**Sections enhanced:** 9 (Technical Rulings, Phases 1, 3, 5, 8, Files to Edit, Guard Contract,
+Acceptance Criteria, Test Scenarios, Scope Check)
+**Agents used:** advisor consult (fable), soleur:engineering:cto (four follow-up rulings),
+soleur:engineering:review:architecture-strategist, soleur:engineering:review:code-simplicity-reviewer,
+soleur:engineering:review:test-design-reviewer, soleur:engineering:research:learnings-researcher, a
+plan-sharp-edges catalogue pass, and a verify-the-negative / post-edit self-audit pass. The fan-out was
+kept to these eight because the host is loaded (load 8-27 on 16 cores). No test suite was run.
+
+### Key Improvements
+
+1. **The selector reads the branch's own change list.** Lane members run in the scratch tree after the
+   lane merges `origin/main` into it, so the lane now passes the pre-merge `$BRANCH_ALL` list via
+   `--changed-from __BRANCH_ALL__`. The selector has no time budget of its own: the lane's
+   `COND_TIMEOUT` kill and F3 decide. An enumerate-probe timeout exits 124, so it scores as TIMEOUT,
+   not RED.
+2. **The census registry covers what the selector cannot match.** It has `census` and `exclude` rows,
+   six candidate suites (each confirmed at work time), and a completeness row (S15) using the
+   selector's own regex. Census rows run first and the cap never cuts them, since every `ci.yml` edit
+   hits the cap (43 suites name it).
+3. **The UNMEASURED rule is tightened.** The lane prints `overloaded=yes|no` and the ready doc matches
+   that token instead of recomputing load. A budget ABORT after an overloaded TIMEOUT carries
+   `retry=load` before ` hint=`, and it shares UNMEASURED's single retry.
+4. **The PR is split (CTO S1).** Phase 8 (the unpushed-gate hook) ships as its own PR. This PR,
+   #13966, carries proposals 1-11.
+5. **Test rows that could not fail were fixed.** Added the G-B5 decoy-cwd row; T-merged-5 now runs
+   under an inconclusive trigger; the kill row is rewritten with a vacuity check, a `/proc` cmdline
+   survivor check and a `setsid` control; added the `RLF_WRAPPER` seam and the 9.00/16 and
+   mixed-TIMEOUT rows.
+
+### New Considerations Discovered
+
+- GNU `timeout` puts itself in its own process group, so nested bounds can outlive the lane's kill.
+  The selector must use `timeout --foreground` or reap its children from a TERM trap. The kill row
+  settles which.
+- Existing fence mutation rows (`mrow 12/20/21`) replace exact strings in the verdict block. Edits
+  there must keep those strings or update the rows.
+- The PR #13884 commits cited (`c7ab39d9c4`, `cda15c0414`) are not reachable from main, which holds
+  the squash `cf166524f6`. Durable artifacts cite the PR and the squash alongside them.
+- The shared "Plugin root in this file" header appears in 39 files: 35 verbatim copies and 4
+  variants.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -174,7 +218,8 @@ source transcript, not asserted: one red lane cycle `seconds=455` (P1), two wast
 
 - `knowledge-base/project/learnings/best-practices/2026-07-08-plugin-root-migration-ac-grep-scope-and-anchor-preservation.md`
   — the `show-toplevel` fallback for a *plugin* script is the attack vector (ADR-179): the wrapper
-  must run only repository test suites, never a plugin script the loader should supply.
+  must never call a plugin script through `${CLAUDE_PLUGIN_ROOT}`-substitutes; it names only the
+  plugin-tree paths CI itself runs by relative argv.
 - `knowledge-base/project/learnings/2026-12-10-a-census-over-the-server-tree-stayed-red-through-every-review-round-because-no-local-gate-selected-it.md`
   — a path-selected gate covers suites near the change, not suites that read the changed tree
   (the P6/P7 class).
@@ -201,7 +246,8 @@ Every fork was ruled by the CTO agent on 2026-12-11; rows are persisted in
 
 - **F1** — wrapper `scripts/ready-repo-scanning-guards.sh`, called by its top-level path; the
   "plugin root governs plugin scripts, not repo suites" clause goes in the **guard bullet**, not the
-  shared header (37 verbatim copies would drift). This narrows proposal 1's header placement only.
+  shared header (35 verbatim copies plus 4 variants across 39 files —
+  `git grep -l '^\*\*Plugin root in this file:\*\*' -- plugins/soleur | wc -l` — would drift). This narrows proposal 1's header placement only.
 - **F2** — the parity/behaviour rows extend `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`
   (marker block `ready-repo-guards`); no new suite.
 - **F3** — terminal verdict `UNMEASURED`, **exit 3**; overloaded = load1 **>** cores at the timeout;
@@ -223,6 +269,9 @@ Every fork was ruled by the CTO agent on 2026-12-11; rows are persisted in
   via F3) and bounds each enumerate probe at 90 s; a budget ABORT preceded by an overloaded TIMEOUT
   carries `retry=load` before `hint=`, sharing UNMEASURED's single retry. These supersede F4's
   `--base __BASE__ ... --budget 840` row.
+- **F4b''/F4d/F4e/S1** (final batch) — enumerate-probe timeout exits 124, other probe failures exit 2;
+  census registry gains `exclude` rows and the six confirmed candidates with completeness row S15;
+  census rows run first and are never capped; Phase 8 splits into its own PR.
 - **F4b** — the selector's suite is `scripts/workflow-consumer-suites.test.sh`, registered by an
   explicit `run_suite` line + shard row + AFFECTED block.
 - **F5** — `GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --exit-code origin refs/heads/<branch>`
@@ -232,7 +281,8 @@ Every fork was ruled by the CTO agent on 2026-12-11; rows are persisted in
 - **F6** — numbered item 6 **Run discipline.** appended, pinned, `NUM_ITEMS=6`.
 - **F7** — admit "Plugin root"; cite `c7ab39d9c4` as the *corrective* commit and `cda15c0414` as the
   head the false PASS cleared (verified: PR #13884 `ready_for_review` at 23:23:59Z came after
-  `c7ab39d9c4` at 22:41:59Z, so the lane — not CI — caught it).
+  `c7ab39d9c4` at 22:41:59Z, so the lane — not CI — caught it). Both are PR #13884 branch commits, not reachable from
+  main (squash-merged as `cf166524f6`); durable artifacts cite the PR and the squash beside them.
 
 ## Implementation Phases
 
@@ -256,8 +306,10 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
    learning's "make the check print the tree it read"); exit 1 if any row is red; `ran=0` with a
    non-empty table is exit 2 (vacuity). When `plugins/soleur/test/` is absent it prints
    `READY_REPO_GUARDS verdict=SKIP reason=absent tree=<TOP>` and exits 0 — the only SKIP.
-   `--print-rows` prints the table and exits without running anything. It runs repository test
-   suites only, never a plugin script the loader should supply (ADR-179; learning
+   `--print-rows` prints the table and exits without running anything. It runs
+   `plugins/soleur/test/*.test.sh` and `plugins/soleur/scripts/lint-ratchet.py` from the checkout by
+   CI's own relative argv — the only plugin-tree paths it names, pinned by G-P1 — and never a script
+   the loader supplies through `${CLAUDE_PLUGIN_ROOT}` (ADR-179; learning
    `best-practices/2026-07-08-plugin-root-migration-ac-grep-scope-and-anchor-preservation.md`).
    No `producer | grep -q` (grep-q-pipe-guard sweeps every extension).
 2. **`ready-run-wait.md`, guard fence.** Replace the three `${CLAUDE_PLUGIN_ROOT}` lines with
@@ -270,18 +322,25 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
    T8) and append the skill-enforced rule (P2): "A suite or lint that derives its repository root
    from its own location verifies whichever tree it sits in, so the wrapper line runs it from the
    worktree being readied, by its path under `git rev-parse --show-toplevel`. That form tests the
-   checked-out code on purpose and is not a plugin root: never use it to reach a file under
-   `plugins/soleur/`, and never repoint `${CLAUDE_PLUGIN_ROOT}` at the worktree to run a repository
+   checked-out code on purpose and is not a plugin root: never use it to reach a script the
+   loader supplies (`${CLAUDE_PLUGIN_ROOT}/scripts/…`), and never repoint `${CLAUDE_PLUGIN_ROOT}` at the worktree to run a repository
    suite. A PASS from the plugin root's copy says nothing about the PR. In a repo without the
    wrapper, this guard does not apply." **Why:** PR #13884 — 63/63 PASS from the main checkout's
    copy, then the lane went RED (`seconds=455`) on the same head.
 4. **Header untouched** (F1b). The bullet sentence above carries the clarification.
 5. **`plugins/soleur/test/ready-ratchet-lane-fence.test.sh`** — new rows (Guard 1 matrix):
    - `G-E1` extraction: the `ready-repo-guards` block extracts non-empty (FAIL, never SKIP, when
-     missing).
-   - `G-A1` anchor: the block's only line that names `ready-repo-scanning-guards.sh` (content
-     anchor) is the top-level form; no block line names `${CLAUDE_PLUGIN_ROOT}/test/` or
+     missing). Must-PASS non-canonical row: a prefixed form (`READY_X=1 bash "$(git rev-parse
+     --show-toplevel)/scripts/ready-repo-scanning-guards.sh"`) is still extracted and anchored
+     (learning `2026-10-06-a-line-anchored-extractor-cannot-see-a-prefixed-assignment.md`).
+   - `G-A1` anchor: among the block's **non-comment** lines, the only one naming
+     `ready-repo-scanning-guards.sh` (content anchor) is the top-level form — a comment carrying the
+     canonical spelling must not satisfy it (learning
+     `test-failures/2026-09-19-every-guard-i-shipped-pinned-spelling-not-the-executed-program.md`;
+     behaviour stays with G-B1); no block line names `${CLAUDE_PLUGIN_ROOT}/test/` or
      `${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py`.
+   - `G-P1`/`G-P2` call the real `test-all.sh --enumerate-commands` and `--print-members` bounded
+     (`timeout 120`) under `env -u SCRIPTS_SHARD -u TEST_GROUP`; a timeout is FAIL, never SKIP.
    - `G-P1` CI parity: each wrapper row's argv (`--print-rows`) equals a `SUITE_COMMAND` record of
      `SOLEUR_TEST_FORCE_ALL=1 bash scripts/test-all.sh --enumerate-commands <group>` (with
      `SCRIPTS_SHARD` / `TEST_GROUP` unset — learning `2026-12-10-ratchet-lane-pr-gated-enumerate-and-sharded-live-parity.md`).
@@ -294,15 +353,25 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
      stubs print `SCANNED=DECOY`. Run the extracted wrapper line (only `PR_NUMBER`-style
      substitution, as the suite already does) from the scratch repo: three `SCANNED=<scratch>` lines,
      zero `DECOY`.
-   - `G-B2` absent tree → `verdict=SKIP reason=absent`, rc 0. `G-B3` one red stub among three → rc 1,
-     all three rows printed (second-member row). `G-B4` empty table → rc 2.
+   - `G-B2` absent tree → `verdict=SKIP reason=absent`, rc 0. `G-B3` the red stub in **position 1** →
+     rc 1, rows 2 and 3 still ran (second-member row). `G-B4` a non-empty table that parses to zero
+     rows → rc 2 (`ran=0`). `G-B5` run the scratch wrapper by absolute path with cwd set to a
+     separate decoy git repo → three `SCANNED=<scratch>` lines (the only row that reds a wrapper
+     deriving TOP from the caller's cwd).
    - `G-W1` R11/W16t non-interference: the marker block is indented, contains no
      `git diff --quiet origin/main...HEAD`, and its first body line is not `OUT=$(mktemp)`.
-   - Mutation rows on doc/wrapper copies (`RLF_DOC=<mutant>` as the suite already supports):
+   - New `RLF_WRAPPER` seam (default `scripts/ready-repo-scanning-guards.sh`) read by G-P1, G-P2 and
+     G-B*, so wrapper mutations (GM2, GM4, Guard 1 rows 3-6) run on a copy exactly as doc mutations
+     run on an `RLF_DOC` copy; `AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS`
+     also gains `scripts/pre-push-ratchet-lane.sh` (G-P2 reads `--print-members`).
+   - Mutation rows on doc/wrapper copies (`RLF_DOC=<mutant>` / `RLF_WRAPPER=<mutant>`):
      `GM1` restore `bash "${CLAUDE_PLUGIN_ROOT}/test/fixture-relative-assert.test.sh"` → `G-A1` and
      `G-B1` red; `GM2` change the wrapper's fixture-relative-assert argv → `G-P2` red; `GM3` delete the
      markers → `G-E1` red; `GM4` make the wrapper stop after the first row → `G-B3` red.
-   - Update the driver header's row counts; keep the accounting/anti-vacuity floor current.
+   - Accounting: add `guards:ready-repo-guards` to the `for bm in …` marker-extraction loop; GM3 is
+     its own `mrow` replacing `<!-- ready-repo-guards:` (the existing `mrow 6` strips only the
+     `ready-ratchet-lane-` prefix and cannot delete these markers); raise `FLOOR=106` by exactly the
+     number of rows added and update the driver header's row-count arithmetic comment.
    - Add `scripts/ready-repo-scanning-guards.sh` to
      `AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS` in
      `scripts/lib/test-affected-paths.sh`.
@@ -320,13 +389,21 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
    (`plugins/soleur/skills/ship/references/ready-run-wait.md` header "Plugin root in this file", and
    the repository-suite sentence of its "Run the heavy guards" bullet; ADR-179); in the Soleur repo it
    is the main checkout's `plugins/soleur`. `_Avoid_:` calling `<worktree>/plugins/soleur` the plugin
-   root, and repointing the root at it to run a repository suite (corrective commit `c7ab39d9c4`,
+   root, and repointing the root at it to run a repository suite (corrective branch commit `c7ab39d9c4` of PR #13884 — unreachable from main, which carries
+   the squash `cf166524f6`; cite both so the pointer survives branch GC,
    PR #13884). Insert near the other machinery entries; do not restate the definition.
 
 ### Phase 3 — Workflow-consumer selection (P6, P7)
 
-8. **Census registry `scripts/workflow-consumer-census.tsv`** (new): header `suite<TAB>why`; seed row
-   `plugins/soleur/test/pr-fanout-ledger.test.sh<TAB>glob-all census of .github/workflows (WF_DIR)`.
+8. **Census registry `scripts/workflow-consumer-census.tsv`** (new; CTO F4d): header
+   `kind<TAB>suite<TAB>why`; row kinds `census` (reads the whole `.github/workflows/` tree) and
+   `exclude` (matches the directory-read idiom but is not a consumer; empty reason = red). Seed
+   `census` rows, each only after a work-time read confirms it reads the directory (grep hits are
+   not proof): `plugins/soleur/test/pr-fanout-ledger.test.sh` (WF_DIR),
+   `merge-effect-class-parity.test.sh` (MEC_WORKFLOWS_DIR), `ci-path-gating.test.sh` (A5),
+   `required-checks-merge-group-coverage.test.sh` (MGC_WORKFLOWS_DIR),
+   `scripts/actions-event-policy.test.sh`, `lint-bot-synthetic-completeness.test.sh` (locate each with
+   `git ls-files '*<name>'`); a candidate the read disproves becomes an `exclude` row with its reason.
 9. **Selector `scripts/workflow-consumer-suites.sh`** (new):
    `workflow-consumer-suites.sh (--base <ref> | --changed-from <file>) [--run] [--cap N]`
    (F4a/F4b': the lane passes `--changed-from`, standalone use passes `--base`; there is no
@@ -346,16 +423,30 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
       `WORKFLOW_CONSUMERS selected=0`, exit 0. No new `--name-only`/`--name-status` site (that would
       enter the `cpr-name-only` census).
    3. Candidates: `SUITE_COMMAND` records of `SOLEUR_TEST_FORCE_ALL=1 bash scripts/test-all.sh --enumerate-commands <group>`
-      for each group, parsed without unquoted expansion; each probe bounded at 90 s (the lane's own
-      probe bound); a failed or timed-out enumerate → `blocked reason=enumerate-failed`, exit 2. A candidate is selected when its suite file contains the fixed string
+      for each group, parsed without unquoted expansion; each probe bounded at
+      `WORKFLOW_CONSUMERS_PROBE_TIMEOUT` (default 90 s, the lane's own probe bound; a pin row asserts
+      the default) and run with `timeout --foreground` so a lane kill reaches it. A probe ending rc
+      124/137 prints `WORKFLOW_CONSUMERS probe-timeout group=<g> bound=<n>s`, runs nothing (no partial
+      selection) and exits **124**, so the lane scores TIMEOUT and F3's load rule decides (CTO F4b'');
+      any other probe failure, or a probe printing no `SUITE_COMMAND` records →
+      `blocked reason=enumerate-failed`, exit 2. `SOLEUR_TEST_FORCE_ALL=1` is set inline on the probe
+      command only, never exported to the `--run` suites. A candidate is selected when its suite file contains the fixed string
       `.github/workflows/<basename>` for a changed workflow (`grep -F`, reading a file, never
       `producer | grep -q`), or when it is a census row.
    4. Exclude suites the branch diff touches (`reason=branch-tier`, read from the same changed list). Non-`scripts` groups print
       `WORKFLOW_CONSUMERS suite=<p> verdict=SKIP reason=needs-deps`; `--rows`-split batteries
       `reason=rows-split`.
    5. Output, token-sweep shape: `WORKFLOW_CONSUMERS suite=<path> workflow=<basename>|census run=<argv>`
-      then `WORKFLOW_CONSUMERS selected=<n>`; past `--cap` print
-      `WORKFLOW_CONSUMERS truncated cap=<N> remaining=<n>` (not red; visible).
+      then `WORKFLOW_CONSUMERS selected=<n>`. Ordering (CTO F4e): census rows first and never cut by
+      the cap; name-matched suites fill the remaining cap in enumerate order (if census rows alone
+      reach the cap, the cap applies only to name-matched suites); a suite that is both runs once, as
+      census. Past `--cap` print `WORKFLOW_CONSUMERS truncated cap=<N> remaining=<n>` (not red;
+      visible). 43 tracked suites name `.github/workflows/ci.yml`, so a `ci.yml` edit always truncates.
+      Census suites are uncapped and can still reach the lane's kill bound — that is a TIMEOUT for F3.
+   5b. The directory-read idiom regex (`WORKFLOWS_DIR`, `\.github/workflows/\*`, `\.github/workflows"`)
+      is defined once in the selector and exported via `--print-idiom` for S15; any probe exit other
+      than its documented codes (e.g. 127/128 from a missing binary) is exit 2 with a named reason,
+      never `selected=0` (learning `2026-07-30-every-green-signal-i-had-certified-a-gate-with-six-fail-open-paths.md`).
    6. `--run`: print `WORKFLOW_CONSUMERS running: <suite>` before each dispatch (a log cut by the
       lane's kill then names the suite in flight), run each `run=` from the repo top with
       `< /dev/null`, `WORKFLOW_CONSUMERS red: <run>` per failure; exit 0 all passed or nothing
@@ -384,17 +475,31 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
     workflow move does not fire; **the branch edits workflow A while main edits workflow B → only
     A's consumers are selected** (the merged-scratch row the synthesized selector rows cannot see),
     with a mutation that feeds the selector the merged-HEAD diff instead and must go red; and a
-    **kill row**: a selected stub suite that sleeps past a 2 s `PREPUSH_LANE_CONDITIONAL_TIMEOUT`
-    leaves no surviving suite or enumerate-probe process after the lane returns (a nested `timeout`
-    gets its own process group; the row settles whether the lane's group kill reaches it). If an
+    **kill row** (two variants: (a) a selected stub suite in flight, (b) a hanging enumerate-probe
+    stub with `WORKFLOW_CONSUMERS_PROBE_TIMEOUT=60`), `PREPUSH_LANE_CONDITIONAL_TIMEOUT=5`. Each stub
+    writes its own PID and its `sleep 300 &` child's PID to `$FD/started.<n>`, then `wait`s, with a
+    unique token (`$TESTROOT`) in argv. The row first asserts the started file exists (absent → FAIL
+    as vacuous: on a loaded host the bound can expire before dispatch), then polls up to 5 s until
+    no recorded PID is a survivor — a survivor is a PID whose `/proc/<pid>/cmdline` still exists AND
+    contains the token (PID-reuse safe; never a command-line pattern search, which self-matches the
+    invoking shell). It also asserts the member line reads `verdict=TIMEOUT` and the retained log
+    holds `WORKFLOW_CONSUMERS running: <stub>`. Expected outcome stated up front: GNU `timeout` puts
+    itself in its own process group, so the selector must run each suite and probe with
+    `timeout --foreground` (or reap its children from a TERM trap) — whichever the row proves.
+    Instrument control: a stub that `setsid`s its child must turn the row RED. The suite's EXIT trap
+    kills every recorded PID. The selector suite gets an honest `scripts/suite-durations.tsv` row under
+    `scripts/workflow-consumer-suites`. If an
     idle-host measurement shows twelve `scripts`-group selections do not fit in 900 s, lower the
     cap; never reintroduce a selector budget.
 11. **Selector suite `scripts/workflow-consumer-suites.test.sh`** (new) registered with
-    `run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh` in the
-    `want_scripts` block of `scripts/test-all.sh`, a `scripts/suite-shard-legs.tsv` row, and its
+    `run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh` **inside**
+    the `if want_scripts; then … fi` block, between two existing `run_suite` lines (the file's tail is
+    an epilogue where `run_suite` is dead code — learning `2026-11-09-testall-run-suite-registration-window.md`;
+    verify with `bash scripts/test-all.sh --enumerate-commands scripts` before regenerating the
+    shard manifest) — the `want_scripts` block of `scripts/test-all.sh`, a `scripts/suite-shard-legs.tsv` row, and its
     `AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS` block (registration-only runner diff, ADR-242
     decision 20). Synthesized scratch repos only; `test-all.sh --enumerate-commands` is stubbed by a
-    fixture runner printing `SUITE_COMMAND` records. Rows in Guard 2's matrix (S1-S12).
+    fixture runner printing `SUITE_COMMAND` records. Rows in Guard 2's matrix (S1-S21 and mutation rows 1-15).
 12. **`ready-run-wait.md` bullet** after the `test-affected-kb-consumers` bullet: "When the diff
     adds, deletes or edits a file under `.github/workflows/`, the suites that read those workflows
     run before ready: the lane's `workflow-consumers` member selects them (suites naming the changed
@@ -412,7 +517,7 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
     substrings T19b-lane pins verbatim (`repo-wide ratchet lane is still owed before ready`,
     `ready only on verdict=PASS`, `the one without member=`, `run bash scripts/pre-push-ratchet-lane.sh from the repo root`)
     and leave the CI-evidence SKIPPABLE (`all ... required contexts present and green`) unchanged —
-    T19a's control asserts it names no lane, and a fully green CI run owes nothing more. Append: "also
+    the T19b-lane control (on T19a's tree) asserts it names no lane, and a fully green CI run owes nothing more. Append: "also
     owed before ready, and not deferred by this token: the repo-wide guards of ready-run-wait.md (the
     repo-scanning guards wrapper, the vitest pair, the trio census, the skill-body budget), the
     closed-set token sweeps, test-affected-kb-consumers when a suite file changed, and the
@@ -427,8 +532,11 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
     - Seams documented under "TEST SEAMS.": `PREPUSH_LANE_LOADAVG_FILE` (default `/proc/loadavg`)
       and `PREPUSH_LANE_CORES` (default `getconf _NPROCESSORS_ONLN`, then `nproc`), read with the
       read-only `_read_load1` shape of `plugins/soleur/skills/review/scripts/review-scan-gate.sh`;
-      either unreadable → `load=unknown/<n>` (or `<x>/unknown`), counted as not overloaded.
-    - Both dispatch loops: on `124|137` append `load=<1m>/<cores>` to the member line; print
+      either unreadable → `load=unknown/<n>` (or `<x>/unknown`), counted as not overloaded. The new
+      load and core-count helpers are defined **above** `conditional_reason()` (the lane test's
+      reorder arm splices the marked blocks and requires every helper they call to precede them).
+    - Both dispatch loops: on `124|137` append `load=<1m>/<cores> overloaded=yes|no` to the member
+      line (the lane owns the threshold; the ready doc matches the token and never recomputes it); print
       `    (killed at its <n>s timeout; its output is not a verdict — log retained)` instead of the
       `tail -5`; still `retain_log`. Track `members_timeout_overloaded` (load1 > cores, compared as
       decimals, e.g. `awk`).
@@ -449,9 +557,13 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
 16. **`ready-run-wait.md` verdict block** (`<!-- ready-ratchet-lane-verdict:start -->`): new case
     `"RATCHET_LANE verdict=UNMEASURED"*)` → `READY_LANE refuse: <V>` plus
     `READY_LANE retry: re-run the launch block once with export PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600 in the same Bash call; a second UNMEASURED leaves the PR a draft: say so in chat and wait for load to fall`;
-    no verdict file. In the RED arm, the member loop reads each `verdict=TIMEOUT` line's `load=`
-    field: overloaded → `READY_LANE unmeasured member=<m> load=<x>/<n>: not measured; the retry line above applies`
-    (never branch-red); not overloaded or no `load=` field → today's branch-red / red-on-main lines.
+    no verdict file. In the RED arm, the member loop reads each `verdict=TIMEOUT` line's
+    `overloaded=` token: `overloaded=yes` → `READY_LANE unmeasured member=<m> load=<x>/<n>: not measured; the retry line above applies`
+    (never branch-red); `overloaded=no` or no token → today's branch-red / red-on-main lines (fence
+    row: `load=16.00/16 overloaded=no` → branch-red). Keep the exact strings existing fence mutation
+    rows replace — `mrow 12` (`"RATCHET_LANE verdict=ABORT"*) echo "READY_LANE refuse: lane ABORT`),
+    `mrow 20` (`grep -qwF -- "$M"`), `mrow 21` (`verdict=(RED|TIMEOUT)( .*)?$`) — or update those rows
+    in the same commit (else they FAIL "mutation did not land").
     The ABORT arm prints the same fixed retry line only for `reason=budget-exceeded` with
     `retry=load` — the command text is written in ready-run-wait.md, never echoed from lane output.
     One retry in total across `ABORT retry=load` and UNMEASURED; after it the PR stays a draft.
@@ -486,13 +598,22 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
     a throttle. Quoted operator text keeps the file's no-path/no-suite/no-millisecond rule. Extend
     **Why:** with PR #13884.
 
-### Phase 8 — Unpushed gate after merge (P12)
+### Phase 8 — Unpushed gate after merge (P12) — ships as its own PR (CTO S1)
+
+Phase 8 shares no file with Phases 1-7/9 and loosens a merge gate, so it ships in a **separate PR**
+from a branch cut from `origin/main` at work time (e.g. `feat-one-shot-retro-13762-unpushed-gate-ref-gone`,
+in its own worktree). Each PR body lists the approved proposals it carries (this PR: 1-11; the hook
+PR: 12); neither waits on the other. #13456 will later rewrite the same hook, so the small PR keeps
+the conflict surface small.
 
 19. **`.claude/hooks/ship-unpushed-commits-gate.sh`**: set `MERGE_TRIGGER_CLASS=inconclusive`
     beside `MERGE_TRIGGERED=1` at lexer rc 3, the stdin-shell arm and the rc-2 raw-mention arm only;
     unset means `definite` (the `GH_MERGE_SHAPE` grep and `command_merge_lexed` rc 0). In the fetch-failure
     arm only, run `GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$WORK_DIR" ls-remote --exit-code origin "refs/heads/$CURRENT_BRANCH"`
     (no `timeout` binary → run unbounded, as the fetch already is):
+    - Capture `LS_RC=$?` on the line right after `ls-remote` (learning
+      `2026-11-16-my-forget-pin-checked-labels-while-the-provider-deletes-by-email.md`); rc 2 is
+      "no matching ref", 124 / 128 are read failures and take today's deny.
     - rc 2 + `inconclusive` → exit 0 with a stderr note
       `[ship-unpushed-commits-gate] origin/<b> is gone (PR merged or branch deleted); not a merge — allowed`.
     - rc 2 + `definite` → `emit_incident` + deny: "BLOCKED: origin/<b> no longer exists (the PR merged
@@ -536,11 +657,16 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
 - `scripts/pre-push-ratchet-lane.test.sh`
 - `scripts/test-all.sh` (one `run_suite` line only)
 - `scripts/suite-shard-legs.tsv` (one row)
-- `scripts/lib/test-affected-paths.sh` (two declarations)
+- `scripts/suite-durations.tsv` (one honest weight row for `scripts/workflow-consumer-suites`)
+- `scripts/lib/test-affected-paths.sh` (three declarations: the fence block gains the wrapper;
+  `AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS` gains `scripts/workflow-consumer-suites.sh` and
+  `scripts/workflow-consumer-census.tsv` — its comment says it lists every member argv's file; the new
+  `AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS` lists the selector, the census, its own test,
+  `scripts/test-all.sh`, `scripts/lib/test-affected-paths.sh` and `plugins/soleur/scripts/changed-paths.sh`)
 - `lefthook.yml` (comment only)
 - `scripts/hooks/pre-push` (comment only)
-- `.claude/hooks/ship-unpushed-commits-gate.sh`
-- `.claude/hooks/ship-unpushed-commits-gate.test.sh`
+- `.claude/hooks/ship-unpushed-commits-gate.sh` (**PR B**, Phase 8)
+- `.claude/hooks/ship-unpushed-commits-gate.test.sh` (**PR B**, Phase 8)
 - `knowledge-base/project/glossary.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-242-the-local-gate-defaults-to-affected-suites-and-always-on-ratchets.md`
 
@@ -562,7 +688,7 @@ run in no gate) names `scripts/test-all.sh`.
 | P1 literal `$(git rev-parse --show-toplevel)/plugins/soleur/...` operands | Forbidden by `plugin-root-anchoring.test.ts` guard 2 (zero tolerance, ADR-179); CI red. |
 | Exempt test-suite paths in `plugin-root-anchoring.test.ts` | Weakens a zero-tolerance guard that protects the operator's credential surface, to save one wrapper file. |
 | Drop the three fence lines; make them lane members | Lane is ship-only (#13718); ruff inside the lane's `env -i` scratch is unverified; lengthens a lane that already times out under load. |
-| Header clause in "Plugin root in this file" | The header is copied into 37 files; one edited copy drifts (F1b). |
+| Header clause in "Plugin root in this file" | The header is copied into 39 files (35 verbatim); one edited copy drifts (F1b). |
 | A new suite for the anchor parity rows | Duplicates `ready-ratchet-lane-fence.test.sh`'s marker extraction; needs its own registration (F2). |
 | `git ls-files` enumeration in the selector | Gives paths without CI's argv; breaks the lane parity rule (F4). |
 | Bare-basename matching | `ci.yml` substrings (`myci.yml`) and prose mentions over-select; fixed `.github/workflows/<name>` string (F4). |
@@ -619,7 +745,7 @@ logs:
   retention: "until the next lane run overwrites ratchet-ready/out; retained logs until pruned"
 discoverability_test:
   command: bash scripts/workflow-consumer-suites.sh --base HEAD
-  expected_output: "WORKFLOW_CONSUMERS selected=0"
+  expected_output: "selected=0"
 ```
 
 ## Architecture Decision (ADR/C4)
@@ -667,7 +793,7 @@ whole block, not one line).
 | 2 | Delete the markers (the guard's own dispatch: extraction returns nothing) | RED (G-E1, never SKIP) |
 | 3 | Wrapper stops after a compliant first row (second member never runs) | RED (G-B3: three rows expected) |
 | 4 | Change the wrapper's fixture-relative-assert argv (`--quick` appended) | RED (G-P1, G-P2) |
-| 5 | Wrapper derives TOP from `git rev-parse` in the caller's cwd run from the decoy | RED (G-B1) |
+| 5 | Wrapper derives TOP from `git rev-parse` in the caller's cwd | RED (G-B5: cwd is a decoy repo) |
 | 6 | Empty the wrapper table | RED (G-B4 rc 2) |
 
 **Harness rows.** Suite edit: make the decoy stubs print the scratch path → G-B1 must RED (the
@@ -682,9 +808,11 @@ visible in review.
 
 **Property.** A diff that adds, deletes or edits a file under `.github/workflows/` selects every
 registered suite whose file names that workflow's `.github/workflows/<basename>` path plus every
-census row, and any failure to compute that set is exit 2, never `selected=0`.
+census row; any failure to compute that set is exit 2 (or 124 when the enumerate probe timed
+out, so the lane scores TIMEOUT), never `selected=0`.
 
-**Assembly.** Chokepoints: `changed-paths.sh --match` (the only diff read), the enumerate probe
+**Assembly.** Chokepoints: two changed-set readers — `--changed-from <file>` (the lane, the
+pre-merge `$BRANCH_ALL`) and `changed-paths.sh --match` (standalone `--base`) — the enumerate probe
 (the only candidate source), `workflow-consumer-census.tsv` (the only census source), and the lane's
 `conditional_reason` `workflow-consumers)` arm (the only trigger).
 
@@ -701,14 +829,27 @@ census row, and any failure to compute that set is exit 2, never `selected=0`.
 | 7 | Registry row naming an untracked file | RED (S10 `status=missing`) |
 | 8 | Lane arm removed (member falls to `unknown-member-trigger`) | RED (L14) |
 | 9 | Lane feeds the selector the merged-scratch HEAD diff (branch edits A, main edits B) | RED (lane arm: only A's consumers expected) |
-| 10 | Selector adds a self-imposed time budget and exits 0 on a prefix | RED (kill row: the member must score TIMEOUT, not PASS) |
-| 11 | Enumerate probe hangs | RED (exit 2 at 90 s, `enumerate-failed`) |
+| 10 | Selector exits 0 after 1 s with suites still selected (self-imposed budget) | RED (kill row: the member must score TIMEOUT, not PASS) |
+| 11 | Enumerate probe hangs past `WORKFLOW_CONSUMERS_PROBE_TIMEOUT=2` | exit 124 + `probe-timeout` line, nothing run; mutation mapping it to exit 2 → RED |
+| 12 | `--changed-from` file unreadable | RED (exit 2, `changed-list-unreadable`, never `selected=0`) |
+| 13 | Census rows sorted after name-matched suites under the cap | RED (S12: the census row must survive cap 1) |
+| 14 | A new suite globs `.github/workflows/` and is in neither row kind | RED (S15 `census-unclassified`) |
+| 15 | Delete one seeded census row / add an `exclude` row with an empty reason | RED (S15) |
 
 Other rows: S1 new `pull_request` workflow selects the census stub; S2 step added to
 `main-health-monitor.yml` selects the stub naming it; S3 no workflow change → `selected=0`, exit 0;
-S11 `myci.yml` / prose-only `ci.yml` mention not selected; S12 cap 1 with two selections prints
-`truncated cap=1 remaining=1` and exits 0 when the run passes; S13 a non-`scripts` candidate prints
-`reason=needs-deps`; S14 `--run` with one red stub exits 1 and names it.
+S11 `myci.yml` / prose-only `ci.yml` mention not selected; S12 one census row plus two name-matched
+suites at cap 1 → the census row and one name-matched suite run, `truncated cap=1 remaining=1`, exit 0
+when the run passes (mutation: sort census last → red); S13 a non-`scripts` candidate prints
+`reason=needs-deps`; S14 `--run` with one red stub exits 1 and names it; S15 census completeness —
+every suite `--enumerate-commands` reports in **any** group that matches the selector's own
+`--print-idiom` regex is a `census` or `exclude` row, else red `census-unclassified <suite>`
+(mutations: a fixture suite globbing the directory → red; delete one seeded row → red; an `exclude`
+row with an empty reason → red); S16 an enumerate stub exiting 127 → exit 2 with a named reason; S17 `--changed-from` unreadable →
+`changed-list-unreadable`, exit 2; S18 a suite the branch diff touches → `reason=branch-tier`, not
+run; S19 a `--rows`-split candidate → `reason=rows-split`; S20 a registry with no header →
+`registry-missing`; S21 `__BRANCH_ALL__` expansion with a space in `TESTROOT` (proves the `printf %q`
+quoting, lane suite).
 
 **Harness rows.** Suite edit: the fixture enumerate stub prints zero records → row 2 must still be
 RED (proves the suite would see a vacuous selector). Must-PASS non-canonical: a workflow named with
@@ -749,7 +890,12 @@ mixed RED + overloaded TIMEOUT → one branch-red and one unmeasured line.
 
 **Harness rows.** Suite edit: point the loadavg fixture at the live `/proc/loadavg` → the
 deterministic rows must be flagged (each row asserts the `load=` value it pinned). Must-PASS
-non-canonical: load `16.00/16` (equal, not greater) stays RED.
+non-canonical: load `16.00/16` (equal, not greater) stays RED; load `9.00/16` stays RED (a string
+comparison would call it overloaded); `PREPUSH_LANE_CORES` unreadable → `<x>/unknown` → RED. Every
+overloaded arm pins **both** `PREPUSH_LANE_LOADAVG_FILE` and `PREPUSH_LANE_CORES`. Mixed-TIMEOUT row:
+two TIMEOUT members, the first stub rewrites the loadavg fixture low before sleeping, so one samples
+high and one low → RED (kills the "UNMEASURED if any TIMEOUT was overloaded" mutant). Mutation 8's
+positive half: the sentinel IS present in the retained log.
 
 **Anchor.** Thresholds and seams live in the lane script and its test only; the ready doc reads the
 member line's `load=` field rather than recomputing.
@@ -770,11 +916,12 @@ class lands on the fail-closed side.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Ref-gone + definite `gh pr merge 5 --squash --auto` | DENY without `git push`, naming `origin/main` (T-merged-1) |
-| 2 | `ls-remote` shimmed to rc 128 in the ref-gone scenario (own dispatch of the new arm) | DENY, today's text (T-merged-4) |
+| 2 | `ls-remote` shimmed to rc 128 in the ref-gone scenario (own dispatch of the new arm); the shim accepts only `--exit-code origin refs/heads/<b>` and returns 64 for any other argv | DENY, today's text (T-merged-4) |
 | 3 | Ref-gone + inconclusive read-only command | ALLOW, no `permissionDecision` (T-merged-2) |
 | 4 | Live branch, one unpushed commit, merge-shaped wait loop | DENY `local commit(s) not pushed` (T-live-3) |
 | 5 | Unreachable URL (existing T9) | DENY citing `git fetch` |
-| 6 | `--heads <b>` instead of the full refname with a sibling `refs/heads/x/<b>` present | DENY expected; a suffix match would wrongly read the ref as present (T-merged-5) |
+| 6b | Ref-gone + each inconclusive arm separately (lexer rc 3, stdin-shell, rc-2 raw mention) | ALLOW, one row per arm (T-merged-2a/b/c) |
+| 6 | `--heads <b>` instead of the full refname with a sibling `refs/heads/x/<b>` present, under an **inconclusive** trigger | ALLOW expected (ref gone); the suffix-matching mutant reads the sibling, gets rc 0 and DENYs — and its output names `git push` (T-merged-5) |
 
 **Harness rows.** Suite edit: create the ref-gone fixture without deleting the remote branch → T-merged-2
 must fail (proves the fixture really removes the ref). Must-PASS non-canonical: a branch name with
@@ -867,9 +1014,10 @@ review brief, a hook, and their tests). No UI surface: no file matches the UI-su
 - Subsystems touched: 4 — `plugins/soleur/`, `scripts/`, `.claude/hooks/`, `knowledge-base/`
 - Planned files: 23 | Estimated changed lines: ~900
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: single PR — the operator scoped all twelve approved proposals into one run; they
-  share one defect class and one review surface. If review finds the PR too large, Phase 8 (hook)
-  is the clean split boundary.
+- Recommendation: split now (Ruled by CTO agent, 2026-12-11) — two PRs. PR A (this branch, #13966):
+  Phases 1-7 and 9, proposals 1-11. PR B (new branch from `origin/main`): Phase 8, proposal 12 —
+  it shares no file with PR A, loosens a merge gate (reviewed and reverted on its own) and overlaps
+  open #13456. Same run, same approved scope; no ordering dependency.
 
 ## Acceptance Criteria
 
@@ -879,11 +1027,12 @@ review brief, a hook, and their tests). No UI surface: no file matches the UI-su
       `${CLAUDE_PLUGIN_ROOT}` and invokes `scripts/ready-repo-scanning-guards.sh` by its top-level path;
       `ready-ratchet-lane-fence.test.sh` rows G-E1, G-A1, G-P1, G-P2, G-B1-B4, G-W1 and GM1-GM4 pass
       (mutations red).
-- [ ] The guard bullet carries the repo-scanning-suite rule sentence; `AGENTS.rules.md` and the
-      37-copy "Plugin root in this file" header are byte-unchanged
-      (`git diff origin/main -- AGENTS.rules.md` empty).
+- [ ] The guard bullet carries the repo-scanning-suite rule sentence; `AGENTS.rules.md` is
+      unchanged (`git diff --quiet origin/main...HEAD -- AGENTS.rules.md`) and the shared header line
+      is untouched (`git diff -U0 origin/main...HEAD -- plugins/soleur/skills/ship/references/ready-run-wait.md | grep -c '^[-+]\*\*Plugin root in this file'`
+      prints `0`).
 - [ ] `ci-head-verdict.test.sh` R11 and W16t still select their original fences (suite green).
-- [ ] `bunx vitest run test/plugin-root-anchoring.test.ts test/repo-wide-containment.test.ts` green
+- [ ] `(cd apps/web-platform && bunx vitest run test/plugin-root-anchoring.test.ts test/repo-wide-containment.test.ts)` green
       (the w4 token sweep selects the first).
 - [ ] Learning file exists with schema frontmatter; glossary has one `**Plugin root**:` entry in
       pointer format.
@@ -898,12 +1047,14 @@ review brief, a hook, and their tests). No UI surface: no file matches the UI-su
 - [ ] `seat-brief-base.md` item 6 present; `seat-brief-base.test.sh` green with `NUM_ITEMS=6`.
 - [ ] `rely-on-ci-reply.md` items 5-6 present; no suite name, path or millisecond figure in quoted
       operator text.
-- [ ] `ship-unpushed-commits-gate.test.sh` green including T9 and T-merged-1..5, T-live-3.
+- [ ] (PR B) `ship-unpushed-commits-gate.test.sh` green including T9 and T-merged-1..5, T-live-3; PR B's
+      diff touches only the two hook files (`git diff --name-only origin/main...HEAD`), and PR A's diff
+      touches neither.
 - [ ] ADR-242 amendment + `amended_by:` entry; `adr-frontmatter-ordinal-guard.test.ts` green.
 - [ ] Orphan-suite lint, shard-manifest drift, affected-derive census and corpus-weight budget green
       for the new registration (Test Scenarios §Consumer sweep).
 - [ ] Rejected proposals not implemented: no seat wave cap, no fix-round slim entry
-      (`git diff origin/main --stat` shows no `review/SKILL.md` or `risk-tier-and-fix-rounds.md` change).
+      (`git diff --quiet origin/main...HEAD -- plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md`).
 
 ## Test Scenarios
 
@@ -914,7 +1065,7 @@ whole battery during work.
 `scripts/workflow-consumer-suites.test.sh`, `scripts/pre-push-ratchet-lane.test.sh`,
 `plugins/soleur/test/ship-battery-owed.test.sh`,
 `plugins/soleur/skills/review/test/seat-brief-base.test.sh`,
-`.claude/hooks/ship-unpushed-commits-gate.test.sh`.
+`.claude/hooks/ship-unpushed-commits-gate.test.sh` (PR B, with `.claude/hooks/hook-input-contract.test.sh`).
 
 **Consumer sweep (registrations and docs this diff moves):**
 
@@ -940,7 +1091,12 @@ whole battery during work.
   drift check, `scripts/test-affected-kb-consumers.test.sh` (a suite file was added).
 - Lane parity: `bash scripts/pre-push-ratchet-lane.sh --print-members`; the full lane once on the
   final head (ship's ready path).
-- Hooks: `.claude/hooks/hook-input-contract.test.sh`.
+- Hooks: `.claude/hooks/hook-input-contract.test.sh`; (PR B) `plugins/soleur/test/ship-prepush-secret-scan.test.sh`
+  (greps `_deny_json '"BLOCKED: " + $n` — the new deny text must not collide with that shape),
+  `plugins/soleur/test/repo-hook-launchers.test.ts`, `.claude/hooks/ship-kb-archive-gate.test.sh` T40.
+- `lefthook.yml` / `scripts/hooks/pre-push` readers (comment edits): `git-env-list-parity.test.sh`,
+  `lefthook-bun-test-merge-skip.test.sh`, `lefthook-typecheck-heap.test.sh`,
+  `plugins/soleur/test/token-sweep-registry.test.sh` (locate each with `git ls-files '*<name>'`).
 - ADR: `plugins/soleur/test/adr-frontmatter-ordinal-guard.test.ts`; C4:
   `plugins/soleur/test/c4-count-parity.test.sh`.
 - Workflow consumers: none — this diff edits no `.github/workflows/` file.
