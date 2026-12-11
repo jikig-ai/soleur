@@ -268,7 +268,7 @@ export function reportSilentFallback(
   try {
     if (err instanceof Error) {
       if (typeof Sentry.captureException === "function") {
-        Sentry.captureException(err, { tags, extra: transformedExtra, user, ...(fingerprint ? { fingerprint } : {}) });
+        Sentry.captureException(err, { tags, extra: transformedExtra, ...(fingerprint ? { fingerprint } : {}), user });
       }
     } else if (typeof Sentry.captureMessage === "function") {
       Sentry.captureMessage(safeMessage, {
