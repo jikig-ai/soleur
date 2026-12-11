@@ -144,6 +144,14 @@ export async function adminRequest(
   return new Request(`${assertHttps(base)}${path}`, { method: "POST", headers: { "content-type": "application/json", sig }, body });
 }
 
+// Text a keyward response controls reaches the terminal only through this (CTO H8):
+// C0 controls, DEL, C1 controls, U+2028 and U+2029 are removed (no escape sequence,
+// OSC 52 clipboard write or line forgery), and the length is capped.
+const REMOTE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+export function sanitizeRemote(text: unknown): string {
+  return String(text).replace(REMOTE_CONTROL_RE, "").slice(0, 200);
+}
+
 // A keyward refusal ({"error":"refused"}) becomes AdminRefusal (exit 3);
 // any other non-2xx answer is an AdminError (exit 1).
 export async function readResponse(path: string, res: Response): Promise<any> {
@@ -153,8 +161,8 @@ export async function readResponse(path: string, res: Response): Promise<any> {
     j = JSON.parse(text);
   } catch {}
   if (res.ok) return j;
-  if (j?.error === "refused") throw new AdminRefusal(res.status, String(j.reason ?? "unknown"));
-  throw new AdminError(`${path} -> ${res.status} ${j?.error ?? text.slice(0, 200)}`);
+  if (j?.error === "refused") throw new AdminRefusal(res.status, sanitizeRemote(j.reason ?? "unknown"));
+  throw new AdminError(`${path} -> ${res.status} ${sanitizeRemote(j?.error ?? text)}`);
 }
 
 export async function send(req: Request, fetchFn: typeof fetch = fetch): Promise<any> {
@@ -429,15 +437,78 @@ export function windowBody(f: Record<string, string | true>, nowS = Math.floor(D
   };
 }
 
-async function windowCmd(f: Record<string, string | true>) {
-  const body = windowBody(f);
-  const key = await loadPrivateKey(fullKeyPath());
-  process.stderr.write(
+// A keyward value quoted in a message prints only if it passes its type check (CTO H8).
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const WINDOW_FIELD_OK: Record<string, (v: unknown) => boolean> = {
+  expect_kek: (v) => typeof v === "boolean",
+  pinned_ipv4: (v) => v === null || (typeof v === "string" && IPV4_RE.test(v)),
+  discard_unacked_recovery: (v) => typeof v === "boolean",
+  not_after: (v) => Number.isSafeInteger(v),
+};
+const shownValue = (field: string, v: unknown) => (WINDOW_FIELD_OK[field](v) ? JSON.stringify(v).replace(/^"(.*)"$/, "$1") : "<invalid>");
+
+export type WindowDeps = {
+  body: ReturnType<typeof windowBody>;
+  attend: (prompt: string, expected: string) => Promise<unknown>;
+  send: (body: ReturnType<typeof windowBody>) => Promise<any>;
+  status: () => Promise<any>;
+  out: (s: string) => void; // stdout: the POST response, only once the read-back matched
+  err: (s: string) => void;
+};
+
+/** Open a window, then read keyward's own record of it back (D1, CTO F6): success only when every setting matches. */
+export async function windowCore({ body, attend, send, status, out, err }: WindowDeps): Promise<any> {
+  err(
     `Opening an enrollment window: ${JSON.stringify(body)}\n` +
       (body.discard_unacked_recovery ? "WARNING: --discard-unacked-recovery lets the next enroll replace an R that was never acknowledged.\n" : ""),
   );
   await attend(`Type the label "${body.label}" to open this window: `, body.label);
-  console.log(JSON.stringify(await send(await adminRequest("window", body, key))));
+  const res = await send(body); // a refusal stays AdminRefusal (exit 3)
+  const unread = (why: string) =>
+    new AdminError(
+      `the window for ${body.label} opened but could not be read back (${why}): run status and compare expect_kek, pinned_ipv4, discard_unacked_recovery and not_after by eye, or re-run window; do not dispatch the replace until one of them matches`,
+    );
+  let st: any;
+  try {
+    st = await status();
+  } catch (e: any) {
+    throw unread(e instanceof AdminRefusal ? `status refused: ${e.json()}` : sanitizeRemote(e?.message ?? e));
+  }
+  const entry = Array.isArray(st?.labels) ? st.labels.find((l: any) => l?.label === body.label) : undefined;
+  if (!entry) throw unread(`status has no entry for ${body.label}`);
+  const win = entry.window;
+  if (win === null || typeof win !== "object" || win.open !== true)
+    throw new AdminError(
+      `the window for ${body.label} closed before it could be read back: a waiting host may have enrolled in it. Run status and check the label's enrollment before opening another window (README, Reboot or deadline during enrollment)`,
+    );
+  // The request names the expiry window_not_after; keyward's record names it not_after.
+  const want: [string, unknown][] = [
+    ["expect_kek", body.expect_kek],
+    ["pinned_ipv4", body.pinned_ipv4],
+    ["discard_unacked_recovery", body.discard_unacked_recovery],
+    ["not_after", body.window_not_after],
+  ];
+  for (const [field, requested] of want) {
+    if (win[field] !== requested)
+      throw new AdminError(
+        `the window for ${body.label} is open with ${field} = ${shownValue(field, win[field])}, not ${requested === null ? "null" : String(requested)}: do not dispatch the git-data replace. Re-run window with the intended flags (a new window replaces this one); if it differs again, run lock --lock-key and treat it like deploy_mismatch (README, Triage)`,
+      );
+  }
+  out(JSON.stringify(res));
+  return res;
+}
+
+async function windowCmd(f: Record<string, string | true>) {
+  const body = windowBody(f);
+  const key = await loadPrivateKey(fullKeyPath());
+  await windowCore({
+    body,
+    attend,
+    send: async (b) => send(await adminRequest("window", b, key)),
+    status: async () => send(await adminRequest("status", {}, key)),
+    out: (s) => console.log(s),
+    err: (s) => process.stderr.write(s),
+  });
 }
 
 async function lockCmd(f: Record<string, string | true>) {

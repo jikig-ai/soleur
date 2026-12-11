@@ -51,6 +51,7 @@ import {
   recoveryRToBase64,
   refuseInterceptionEnv,
   resolveDeployAccount,
+  sanitizeRemote,
   run as runCommand,
   smokeCore,
   stateGuard,
@@ -59,6 +60,7 @@ import {
   toolEnv,
   ttyLine,
   windowBody,
+  windowCore,
   withSignalCleanup,
   writePin,
 } from "../../bin/keyward-admin.ts";
@@ -377,6 +379,198 @@ function spawnResult(r) {
   if (r.error) throw r.error; // a timeout is a failure, never a pass
   return r;
 }
+
+// --- window read-back (D1, CTO F6) ------------------------------------------------------
+describe("keyward-admin window read-back", () => {
+  // The POST and status go through the in-memory Worker and readResponse, so a refusal is
+  // the real AdminRefusal (exit 3). tamper(st) edits the status answer the CLI reads back.
+  async function windowWorld({ tamper, statusError } = {}) {
+    const env = makeEnv();
+    const k = await cliKeys();
+    const viaWorker = async (req) => {
+      const r = await call(env, req);
+      return readResponse(new URL(req.url).pathname, new Response(JSON.stringify(r.json), { status: r.status }));
+    };
+    const real = async () => viaWorker(await adminRequest("status", {}, k.full, { base: BASE }));
+    const out = [];
+    const err = [];
+    const asked = [];
+    const deps = (body) => ({
+      body,
+      attend: async (q, want) => asked.push([q, want]),
+      send: async (b) => viaWorker(await adminRequest("window", b, k.full, { base: BASE })),
+      status: async () => {
+        if (statusError) throw statusError;
+        const st = await real();
+        return tamper ? tamper(structuredClone(st)) : st;
+      },
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+    });
+    return { env, k, deps, out, err, asked, real };
+  }
+  const run = async (w, body) => {
+    let e;
+    let res;
+    try {
+      res = await windowCore(w.deps(body));
+    } catch (x) {
+      e = x;
+    }
+    return { e, res };
+  };
+  const PRD = (extra = {}) => windowBody({ label: "prd", "pin-ipv4": IP, ...extra });
+  const entryOf = (st, label = "prd") => st.labels.find((l) => l.label === label);
+
+  test("a window keyward recorded as requested: stdout is the unchanged POST response", async () => {
+    const w = await windowWorld();
+    const body = PRD({ "expect-kek": true, "discard-unacked-recovery": true });
+    const { e, res } = await run(w, body);
+    expect(e).toBeUndefined();
+    expect(res).toEqual({ window: true, not_after: body.window_not_after });
+    expect(w.out).toEqual([JSON.stringify(res)]);
+    expect(w.asked).toEqual([['Type the label "prd" to open this window: ', "prd"]]);
+    expect(w.err.join("")).toContain("--discard-unacked-recovery lets the next enroll replace");
+  });
+
+  test("--no-pin on rehearsal: pinned_ipv4 null on both sides passes (must-pass)", async () => {
+    const w = await windowWorld();
+    const body = windowBody({ label: "rehearsal", "no-pin": true });
+    expect(body.pinned_ipv4).toBeNull();
+    const { e } = await run(w, body);
+    expect(e).toBeUndefined();
+    expect(w.out.length).toBe(1);
+  });
+
+  test.each([
+    ["expect_kek", (win) => (win.expect_kek = true), "false"],
+    ["pinned_ipv4", (win) => (win.pinned_ipv4 = "198.51.100.9"), IP],
+    ["pinned_ipv4", (win) => (win.pinned_ipv4 = null), IP],
+    ["discard_unacked_recovery", (win) => (win.discard_unacked_recovery = true), "false"],
+    ["not_after", (win) => (win.not_after += 60), null],
+  ])("keyward's window differs in %s: exit 1, empty stdout, re-run then lock", async (field, edit, requested) => {
+    let untampered;
+    const w = await windowWorld({
+      tamper: (st) => {
+        untampered = structuredClone(st);
+        edit(entryOf(st).window);
+        return st;
+      },
+    });
+    const body = PRD();
+    const { e } = await run(w, body);
+    // Harness: the tamper changed exactly the named field and nothing else.
+    const a = entryOf(untampered).window;
+    const b = entryOf(await w.real()).window;
+    expect(Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))).toEqual([]);
+    expect(e).toBeInstanceOf(AdminError);
+    expect(e).not.toBeInstanceOf(AdminRefusal);
+    expect(exitCodeFor(e)).toBe(1);
+    expect(e.message).toContain(`the window for prd is open with ${field} = `);
+    expect(e.message).toContain(`not ${requested ?? body.window_not_after}`);
+    expect(e.message).toMatch(/do not dispatch the git-data replace\. Re-run window with the intended flags .*lock --lock-key/);
+    expect(w.out).toEqual([]);
+  });
+
+  test("only discard_unacked_recovery differs: still refused (every field is compared)", async () => {
+    const w = await windowWorld({ tamper: (st) => ((entryOf(st).window.discard_unacked_recovery = true), st) });
+    const { e } = await run(w, PRD({ "expect-kek": true }));
+    expect(e?.message).toContain("discard_unacked_recovery = true");
+    expect(w.out).toEqual([]);
+  });
+
+  test("the expiry is compared across the renamed field: window_not_after (sent) vs not_after (status)", async () => {
+    const w = await windowWorld();
+    const body = PRD();
+    expect(body).toHaveProperty("window_not_after");
+    expect(body).not.toHaveProperty("not_after");
+    await run(w, body);
+    const win = entryOf(await w.real()).window;
+    expect(win).not.toHaveProperty("window_not_after");
+    expect(win.not_after).toBe(body.window_not_after);
+  });
+
+  test("a closed or null window after the 200: check the label's enrollment first", async () => {
+    for (const edit of [(e) => (e.window.open = false), (e) => (e.window = null)]) {
+      const w = await windowWorld({ tamper: (st) => (edit(entryOf(st)), st) });
+      const { e } = await run(w, PRD());
+      expect(e?.message).toMatch(/^the window for prd closed before it could be read back: a waiting host may have enrolled in it\. Run status and check the label's enrollment/);
+      expect(w.out).toEqual([]);
+    }
+  });
+
+  test("a missing label entry or a failed status read: compare by eye, do not dispatch", async () => {
+    const cases = [
+      { tamper: (st) => ((st.labels = st.labels.filter((l) => l.label !== "prd")), st) },
+      { statusError: new AdminError("https://keyward.invalid unreachable: synthetic") },
+      { statusError: new AdminRefusal(401, "signature") },
+      { tamper: () => null },
+    ];
+    for (const c of cases) {
+      const w = await windowWorld(c);
+      const { e } = await run(w, PRD());
+      expect(e).toBeInstanceOf(AdminError);
+      expect(e).not.toBeInstanceOf(AdminRefusal);
+      expect(e.message).toMatch(/^the window for prd opened but could not be read back \(.+\): run status and compare expect_kek, pinned_ipv4, discard_unacked_recovery and not_after by eye, or re-run window; do not dispatch the replace until one of them matches$/);
+      expect(w.out).toEqual([]);
+    }
+  });
+
+  test("a refused window POST is still exit 3 and reads nothing back", async () => {
+    const w = await windowWorld({ tamper: () => { throw new Error("status must not be read"); } });
+    await call(w.env, await adminRequest("lock", {}, w.k.lock, { base: BASE }));
+    const { e } = await run(w, PRD());
+    expect(e).toBeInstanceOf(AdminRefusal);
+    expect(exitCodeFor(e)).toBe(3);
+    expect(w.out).toEqual([]);
+  });
+
+  test("a keyward value that fails its type check prints as <invalid>, never raw (CTO H8)", async () => {
+    const evil = "\x1b]52;c;cGF5bG9hZA==\x07\x1b[2K203.0.113.7";
+    const w = await windowWorld({ tamper: (st) => ((entryOf(st).window.pinned_ipv4 = evil), st) });
+    const { e } = await run(w, PRD());
+    expect(e?.message).toContain("pinned_ipv4 = <invalid>");
+    expect(e.message).not.toContain("\x1b");
+    expect(e.message).not.toContain("\x07");
+    for (const [field, v] of [["expect_kek", "yes"], ["not_after", 1.5], ["discard_unacked_recovery", 0]]) {
+      const w2 = await windowWorld({ tamper: (st) => ((entryOf(st).window[field] = v), st) });
+      expect((await run(w2, PRD())).e?.message).toContain(`${field} = <invalid>`);
+    }
+  });
+});
+
+describe("keyward-admin sanitizeRemote (CTO H8)", () => {
+  test.each([
+    ["C0 and ESC", "a\x1b[2Kb\x00c\x07d\ne\rf\tg", "a[2Kbcdefg"],
+    ["DEL", "a\x7fb", "ab"],
+    ["C1 (CSI 0x9b, NEL 0x85)", "a\x9b31mb\x85c", "a31mbc"],
+    ["U+2028 and U+2029", "a\u2028b\u2029c", "abc"],
+    ["OSC 52 clipboard write", "\x1b]52;c;ZXZpbA==\x07ok", "]52;c;ZXZpbA==ok"],
+    ["plain text unchanged", "locked", "locked"],
+  ])("%s", (_, input, want) => {
+    expect(sanitizeRemote(input)).toBe(want);
+  });
+
+  test("the length is capped at 200 and a non-string is stringified", () => {
+    expect(sanitizeRemote("x".repeat(500)).length).toBe(200);
+    expect(sanitizeRemote({ a: 1 })).toBe("[object Object]");
+    expect(sanitizeRemote(undefined)).toBe("undefined");
+  });
+
+  test("readResponse passes a refusal reason and an error body through it", async () => {
+    let err;
+    await readResponse("/v1/admin/window", new Response(JSON.stringify({ error: "refused", reason: "locked\x1b]52;c;ZXZpbA==\x07\x1b[2K" }), { status: 423 })).catch((e) => (err = e));
+    expect(err).toBeInstanceOf(AdminRefusal);
+    expect(err.reason).toBe("locked]52;c;ZXZpbA==[2K");
+    expect(err.json()).not.toMatch(/\x1b|\x07/);
+    let other;
+    await readResponse("/x", new Response("bad\x1b[2K\u2028gateway", { status: 502 })).catch((e) => (other = e));
+    expect(other.message).toBe("/x -> 502 bad[2Kgateway");
+    let obj;
+    await readResponse("/x", new Response(JSON.stringify({ error: "\x9bboom" }), { status: 500 })).catch((e) => (obj = e));
+    expect(obj.message).toBe("/x -> 500 boom");
+  });
+});
 
 describe("keyward-admin safety", () => {
   test("refuses non-https URLs", () => {
