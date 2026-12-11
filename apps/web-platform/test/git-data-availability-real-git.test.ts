@@ -6,7 +6,9 @@
 //     its mount root pointed at a plain directory (not mounted) or at `/` (mounted, wrong device).
 //  2. The REAL provision script refusing the production `sshWithPrivateKeyAuth` dial, the same way.
 //  3. A REAL ssh connect failure: `/usr/bin/ssh` (and real git over it) to a 127.0.0.1 port that was bound then
-//     released, `-F /dev/null -o BatchMode=yes -o ConnectTimeout=2` (never a fixed port, never the user's config).
+//     released, `-F /dev/null -o BatchMode=yes -o ConnectTimeout=2` (never a fixed port, never the user's config). A
+//     fresh port is released right before EACH dial, and the dial is retried on a new port when another process took
+//     the released one in between (the bind/close/dial TOCTOU under a loaded host), never asserted on a lost race.
 //
 // Hermetic: git runs with GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 in an mkdtemp dir removed in afterAll.
 
@@ -110,40 +112,64 @@ describe("the real provision script's refusal, through the production ssh dial",
   });
 });
 
+/** A 127.0.0.1 port that was bound and released just now: nothing listens on it unless another process took it. */
+async function releasedPort(): Promise<number> {
+  const srv = createServer();
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const port = (srv.address() as { port: number }).port;
+  await new Promise<void>((r) => srv.close(() => r()));
+  return port;
+}
+
+type DialErr = { code?: unknown; stderr?: unknown };
+const REFUSED_RE = /^ssh: connect to host 127\.0\.0\.1 port \d+: Connection refused/m;
+
+/** Dial a freshly released port; on a lost race (the port got a listener first) retry on a new port, at most 5 times. */
+async function dialRefused(dial: (port: number) => Promise<DialErr>): Promise<DialErr> {
+  let last: DialErr = {};
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    last = await dial(await releasedPort());
+    if (REFUSED_RE.test(String(last.stderr))) return last;
+  }
+  return last;
+}
+
 describe("a real ssh connect failure (a released port)", () => {
-  let port = 0;
-  beforeAll(async () => {
+  beforeAll(() => {
     process.env.PATH = savedPath;
-    const srv = createServer();
-    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
-    port = (srv.address() as { port: number }).port;
-    await new Promise<void>((r) => srv.close(() => r()));
     vi.stubEnv("GIT_DATA_SSH_HOST", "127.0.0.1");
   });
   const SSH = ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2"];
 
   it("plain ssh: exit 255 → host_unreachable (via ssh)", async () => {
-    const err = await new Promise<{ code?: unknown; stderr?: unknown }>((res) => {
-      execFile("/usr/bin/ssh", [...SSH, "-p", String(port), "git@127.0.0.1", WS_ID], (e, _o, stderr) =>
-        res(Object.assign(e ?? {}, { stderr })),
-      );
-    });
+    const err = await dialRefused(
+      (port) =>
+        new Promise<DialErr>((res) => {
+          execFile("/usr/bin/ssh", [...SSH, "-p", String(port), "git@127.0.0.1", WS_ID], (e, _o, stderr) =>
+            res(Object.assign(e ?? {}, { stderr })),
+          );
+        }),
+    );
     expect(err.code).toBe(255);
-    expect(String(err.stderr)).toMatch(/^ssh: connect to host 127\.0\.0\.1 port \d+: Connection refused/m);
+    expect(String(err.stderr)).toMatch(REFUSED_RE);
     expect(classifyGitDataUnavailable(err, "ssh")).toBe("host_unreachable");
   });
 
   it("git over ssh: exit 128 → host_unreachable (via git)", async () => {
     const cwd = mkdtempSync(join(root, "unreach-"));
-    const err = await new Promise<{ code?: unknown; stderr?: unknown }>((res) => {
-      execFile(
-        "git",
-        ["-c", `core.sshCommand=/usr/bin/ssh ${SSH.join(" ")}`, "ls-remote", `ssh://git@127.0.0.1:${port}/x.git`],
-        { cwd, env: hermeticGitEnv() },
-        (e, _o, stderr) => res(Object.assign(e ?? {}, { stderr })),
-      );
-    });
+    const err = await dialRefused(
+      (port) =>
+        new Promise<DialErr>((res) => {
+          execFile(
+            "git",
+            ["-c", `core.sshCommand=/usr/bin/ssh ${SSH.join(" ")}`, "ls-remote", `ssh://git@127.0.0.1:${port}/x.git`],
+            { cwd, env: hermeticGitEnv() },
+            (e, _o, stderr) => res(Object.assign(e ?? {}, { stderr })),
+          );
+        }),
+    );
     expect(err.code).toBe(128);
+    expect(String(err.stderr)).toMatch(REFUSED_RE);
     expect(classifyGitDataUnavailable(err, "git")).toBe("host_unreachable");
     // the same line for ANOTHER configured git-data host is not this store's outage
     vi.stubEnv("GIT_DATA_SSH_HOST", "10.0.1.20");

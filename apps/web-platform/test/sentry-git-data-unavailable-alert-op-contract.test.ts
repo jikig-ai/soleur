@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { GIT_DATA_PAGING_OPS, GIT_DATA_UNAVAILABLE_FEATURE } from "@/server/git-data-availability";
 import { stripComments } from "./helpers/strip-comments";
+import { stripHclComments } from "./lib/terraform-hcl-blocks";
 
 // #13891 (CTO V4, Guard 2) — the one Sentry rule that makes the card's "We've been alerted" true matches exactly the
 // ops the emitter sends, on the message path, and emails a person. The ops are IMPORTED from the emitter, never
@@ -33,13 +34,6 @@ const reference = JSON.parse(readFileSync(join(sentryDir, "alert-reference.json"
     }>;
   }
 >;
-
-const stripHclComments = (s: string) =>
-  s
-    .replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ""))
-    .split("\n")
-    .filter((l) => !/^\s*(#|\/\/)/.test(l))
-    .join("\n");
 
 function attr(block: string, name: string): string {
   const all = [...block.matchAll(new RegExp(`^\\s*${name}\\s*=\\s*(\\S+)`, "gm"))].map((x) => x[1]);

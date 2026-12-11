@@ -12,6 +12,7 @@ import type { WSMessage } from "@/lib/types";
 import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
 import { RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
 import { writeGitDataMarker, clearGitDataMarker } from "@/server/git-data-markers";
+import { BUFFERED_FRAME_TYPES, isBufferedFrame } from "@/server/stream-replay-buffer";
 import {
   resolveWorkspaceStorageNoticeVariant,
   sendWorkspaceStorageNotice,
@@ -292,7 +293,7 @@ describe("census — delivery and directive call sites", () => {
 
   it("the helper is imported by exactly the two dispatch runners plus ws-handler (session start / reattach)", () => {
     const users = serverFiles().filter(
-      (f) => f !== "workspace-storage-notice.ts" && /from "\.\/workspace-storage-notice"|from "@\/server\/workspace-storage-notice"/.test(read(f)),
+      (f) => f !== "workspace-storage-notice.ts" && /from "\.\/workspace-storage-notice"|from "@\/server\/workspace-storage-notice"/.test(code(read(f))),
     );
     expect(users.sort()).toEqual([...DISPATCH_ALLOWLIST, "ws-handler.ts"].sort());
   });
@@ -334,7 +335,9 @@ describe("census — delivery and directive call sites", () => {
     expect(resume.indexOf("reattachWorkspaceStorageNotice(")).toBeLessThan(resume.indexOf("streamReplayBuffer.replayFrom"));
   });
 
-  it("the frame is never buffered for replay", () => {
-    expect(read("stream-replay-buffer.ts")).not.toContain("workspace_storage_notice");
+  it("the frame is never buffered for replay (the set the buffer actually uses at runtime)", () => {
+    expect(BUFFERED_FRAME_TYPES.size).toBeGreaterThan(0);
+    expect(BUFFERED_FRAME_TYPES.has("workspace_storage_notice")).toBe(false);
+    expect(isBufferedFrame({ type: "workspace_storage_notice", variant: "backup_failed", conversationId: CONV })).toBe(false);
   });
 });
