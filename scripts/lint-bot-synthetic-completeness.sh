@@ -156,6 +156,7 @@ scan_run_blocks() {
   local file="$1" predicate="$2"
   local in_run=false
   local run_indent=0
+  local run_joined=""
 
   while IFS= read -r wfline; do
     # Match `run:` followed by an optional YAML block-scalar style indicator
@@ -166,6 +167,7 @@ scan_run_blocks() {
     # negative on every `|-` / `|+` / `>` block.
     if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]*([\|\>][-+]?)?[[:space:]]*$ ]]; then
       in_run=true
+      run_joined=""
       local prefix="${BASH_REMATCH[1]}"
       run_indent=${#prefix}
       continue
@@ -177,6 +179,7 @@ scan_run_blocks() {
     # comment-only/App-token workflow and silently skips the completeness gate.
     if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]+[^\|\>[:space:]] ]]; then
       in_run=true
+      run_joined="$wfline"
       local prefix="${BASH_REMATCH[1]}"
       run_indent=${#prefix}
       if "$predicate" "$wfline"; then
@@ -190,11 +193,32 @@ scan_run_blocks() {
         local key_prefix="${BASH_REMATCH[1]}"
         if [[ ${#key_prefix} -le $run_indent ]]; then
           in_run=false
+          run_joined=""
           continue
         fi
       fi
 
-      if "$predicate" "$wfline"; then
+      # Folding reconstruction: physical lines alone are not the scalar the
+      # shell runner receives. A `>` block scalar folds newlines to spaces, a
+      # plain or quoted inline scalar continues onto more-indented lines, and
+      # a literal `|` block still joins lines at a trailing shell `\` —
+      # every one of those can split `gh pr` / `create` (or `gh api` /
+      # `check-runs`) across a line boundary the per-line predicates cannot
+      # see. The join accumulator is a deliberate OVER-approximation: it also
+      # joins across real newlines, so a line ending in `gh pr` adjacent to a
+      # line starting with `create` matches even in a literal block where the
+      # shell would treat them as separate commands. That direction is safe
+      # for this lint — over-classification as shell-created means MORE
+      # scrutiny (and a false positive still needs the inline-post predicate
+      # before any row can fail), while the un-joined direction was a proven
+      # false-skip.
+      # Strip one trailing backslash per line before joining: in shell a
+      # backslash immediately before the newline is a line continuation, so
+      # `gh pr \` + `create` IS the token sequence `gh pr create`. Leaving the
+      # backslash in the join would keep it interposed between the two words
+      # and preserve the exact evasion this accumulator exists to close.
+      run_joined="${run_joined} ${wfline%\\}"
+      if "$predicate" "$wfline" || "$predicate" "$run_joined"; then
         return 0
       fi
     fi
@@ -254,7 +278,18 @@ for file in "$WORKFLOW_DIR"/*.yml; do
 
   # Only check files that create PRs (anywhere in the file). Whitespace-
   # flexible so `gh  pr  create` (extra spaces or tabs) does not bypass.
-  grep -qE "gh[[:space:]]+pr[[:space:]]+create" "$file" || continue
+  # The pre-filter must be folding-aware like the scanner behind it: a YAML
+  # folded scalar or a shell line continuation can split the tokens across a
+  # physical line boundary, so the cheap gate folds newlines to spaces and
+  # drops backslashes before matching. Over-matching here is safe — this is
+  # only a pre-filter; scan_run_blocks below is the precise classifier.
+  # grep reads the folded stream through process substitution rather than as
+  # the last stage of a pipeline: with pipefail active, `grep -q` exiting on
+  # its first match can SIGPIPE the upstream `tr` into a nonzero pipeline
+  # status and silently skip a file the match should have kept (SC2337).
+  if ! grep -qE "gh[[:space:]]+pr[[:space:]]+create" < <(tr -d '\\' < "$file" | tr '\n' ' '); then
+    continue
+  fi
 
   # Check if gh pr create appears in a shell run: block
   if ! has_shell_pr_create "$file"; then

@@ -29,3 +29,23 @@ can modify workflow or script contents can already produce misleading output
 by other means. The patch removes injection through check-name data values at
 the watch's existing emit sites; it does not attempt to make all committer-controlled
 CI output trustworthy.
+
+## Escalated full-panel adjudications (2026-12-11, post-merge panel at 66cd16d049)
+
+The escalated seven-seat panel produced convergent blocking findings and
+several contested or divergent ones. The convergent blocking cluster —
+affected-suite floors not raised with the merge-resolved rows, selection rows
+discarding the real-runner exit status, the extraction seam and dead-deferred
+-region holes, the lint folded-scalar false-skip, and raw hostile bytes in
+test failure diagnostics — was fixed inline in the round-4 fix commit. The
+divergent or contested findings are adjudicated here:
+
+| finding | seats / severity | adjudication |
+|---|---|---|
+| Terminal control flow (`exit 0`) before the parser anchor defeats the extraction proof | test-design P1 | Accepted residual, not fixed as a blocking defect. An unconditional early exit means no synthetics post at all: bot PRs deadlock against their required checks, which is a fail-loud liveness break — the opposite of the silent fabrication the extraction machinery exists to prevent. Distinguishing a legitimate conditional `exit 0` (the no-changes exit the action already contains) from sabotage is not statically decidable, and the residual sits inside the accepted committer-trust boundary already recorded below. The fabrication-relevant holes the same panel found — the seam append and dead deferred regions — ARE closed in this round by the single-write invariant and the `bash -n` prefix oracle. |
+| Copy-pasted production required-checks parser/preflight machinery across action, lint, watch | simplicity P3, code-quality P2 | Deferred to a follow-up issue. The row-parser duplication predates this branch; centralizing it is a production refactor of the composite action's self-containment shape (new repo-local helper, new invocation contract) inside an already 4k-line hardening diff, which multiplies review surface rather than reducing risk. The behavioral census, exact extraction/execution, and per-copy mutation matrices now pin the copies against drift — the mitigation the seats themselves credited. The independent comparator oracle is untouched per the settled ruling. |
+| Stale bounds rows are pre-merge red but weekly warning-only | structural F2 | Documented design, unchanged — the plan explicitly requires pre-merge bidirectional parity precisely because the weekly watch warns rather than fails on stale rows; the weekly signal exists for bypass paths, not as a second gate. |
+| Empty bounds input classified differently by watch (unbound rows) and comparator (empty population) | structural F3 | Accepted cosmetic divergence — both paths are red; the diagnostic class differs but neither produces a verdict. |
+| Canonical ruleset JSON parsed line-wise after jq decoding; escaped control characters can multiply rows | structural F4 | Pre-existing adjacent-parser residual outside Test 13's committed-file property; recorded for follow-up rather than widened into this PR. |
+| Tracker-discovery jq projection inside process substitution is fail-open | pattern PAT-1 | Pre-existing in main, unchanged by this branch; follow-up issue material. |
+| Parallel synthetic populations (Inngest six-name subset, merge-queue CLA pair, dormant post-bot-statuses.sh) | structural F7 | Intentional subsets with documented reachability/earned-green reasoning; not owned by the required↔bounds parity property. |

@@ -515,6 +515,13 @@ fi
 # Execute the action YAML's exact parser block against the #6049 shape. The
 # extraction is anchored on the parser statements themselves; if the block is
 # renamed, moved, or deleted, extraction fails red instead of certifying prose.
+# Reachability is proven by bash's own parser: a genuinely top-level anchor has
+# a syntactically complete shell prefix, so any unclosed wrapper (dead function,
+# if false, brace group, subshell) fails `bash -n` on that prefix. A stripped
+# line writing CHECK_NAMES outside the certified parser span fails extraction
+# too — that closes the seam between the parser extraction boundary and the
+# posting loop, where an out-of-band append would otherwise live in neither
+# extracted region.
 python3 - "$TMP/action-parser-required.txt" <<'PY'
 import sys
 open(sys.argv[1], "w", encoding="utf-8").write(
@@ -530,17 +537,27 @@ open(sys.argv[1], "w", encoding="utf-8").write(
 PY
 cat > "$TMP/extract-action-parser.py" <<'PYEXTRACT'
 import re
+import os
+import subprocess
 import sys
+import tempfile
 
 src, dst = sys.argv[1:3]
 lines = open(src, encoding="utf-8").read().splitlines(True)
 
 # Anchor extraction alone proves that text exists, not that it is reachable in
-# the composite action's shell control flow. Reconstruct the one `run: |` shell
-# body and maintain a conservative control-construct stack while scanning it.
-# The parser anchors must be top-level; the two loop terminators are the only
-# anchors intentionally nested (while/for respectively). A dead `if false`
-# wrapper therefore fails extraction even though every textual anchor remains.
+# the composite action's shell control flow. The reachability oracle here is
+# bash's own parser instead of a hand-rolled control-flow model: at a genuinely
+# top-level statement boundary every preceding shell construct is CLOSED, so
+# the reconstructed prefix up to (but not including) a top-level anchor is
+# syntactically complete shell and `bash -n` accepts it. If the parser is
+# wrapped in a dead function, an `if false`, a brace group, a subshell, or any
+# other unclosed deferred region, the prefix is unbalanced and `bash -n`
+# rejects it — covering deferral shapes no hand-written keyword list can
+# enumerate. A terminal statement placed BEFORE the parser is not this
+# oracle's subject: it is a fail-loud liveness break (no synthetics post, bot
+# PRs deadlock), never a silent fabrication, and deliberate sabotage inside
+# the accepted committer-trust boundary (decision-challenges.md).
 run_starts = [i for i, line in enumerate(lines) if line.strip() == "run: |"]
 if len(run_starts) != 1:
     sys.exit(1)
@@ -554,93 +571,18 @@ for line in lines[run_starts[0] + 1:]:
         break
 
 
-def shell_words(line):
-    words = []
-    cur = ""
-    quote = None
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            i += 1
-            continue
-        if quote == '"':
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == '"':
-                quote = None
-            i += 1
-            continue
-        if ch == "\\":
-            i += 2
-            continue
-        if ch in "'\"":
-            quote = ch
-            i += 1
-            continue
-        if ch == "#" and not cur and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|"):
-            break
-        if ch.isspace():
-            if cur:
-                words.append(cur)
-                cur = ""
-            i += 1
-            continue
-        if ch in ";&|()":
-            if cur:
-                words.append(cur)
-                cur = ""
-            i += 1
-            continue
-        cur += ch
-        i += 1
-    if cur:
-        words.append(cur)
-    return words
+def prefix_is_complete_shell(upto):
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+        tf.writelines(shell_lines[:upto])
+        probe = tf.name
+    try:
+        return subprocess.run(
+            ["bash", "-n", probe], capture_output=True, check=False,
+        ).returncode == 0
+    finally:
+        os.unlink(probe)
 
 
-def pop_innermost(stack, kinds):
-    for kind in kinds:
-        if kind in stack:
-            del stack[len(stack) - 1 - stack[::-1].index(kind)]
-            return
-
-depths = {}
-stacks = {}
-stack = []
-heredoc = None
-for idx, line in enumerate(shell_lines):
-    if heredoc is not None:
-        if line.strip() == heredoc:
-            heredoc = None
-        continue
-    match = re.search(r"<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?", line)
-    depths[idx] = len(stack)
-    stacks[idx] = list(stack)
-    for word in shell_words(line):
-        if word == "if":
-            stack.append("if")
-        elif word in {"while", "until"}:
-            stack.append("while")
-        elif word == "for":
-            stack.append("for")
-        elif word == "case":
-            stack.append("case")
-        elif word == "fi":
-            pop_innermost(stack, ("if",))
-        elif word == "done":
-            pop_innermost(stack, ("for", "while"))
-        elif word == "esac":
-            pop_innermost(stack, ("case",))
-    if match and not match.group(0).startswith("<<<"):
-        heredoc = match.group(1)
-if stack or heredoc is not None:
-    sys.exit(1)
-
-shell_anchor_indexes = {}
 shell_anchors = {
     "start": 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then',
     "export": "export LC_ALL=C",
@@ -649,27 +591,56 @@ shell_anchors = {
     "post_comment": "# Post one check-run per name, exactly once. cla-check / cla-evidence",
     "post": 'for check in "${CHECK_NAMES[@]}"; do',
 }
+shell_anchor_indexes = {}
 for key, text in shell_anchors.items():
     found = [i for i, line in enumerate(shell_lines) if line.strip() == text]
     if len(found) != 1:
         sys.exit(1)
     shell_anchor_indexes[key] = found[0]
 if not (
-    depths[shell_anchor_indexes["start"]] == 0
-    and depths[shell_anchor_indexes["export"]] == 0
-    and depths[shell_anchor_indexes["init"]] == 0
-    and depths[shell_anchor_indexes["end"]] == 1
-    and stacks[shell_anchor_indexes["end"]][-1:] == ["while"]
-    and depths[shell_anchor_indexes["post_comment"]] == 0
-    and depths[shell_anchor_indexes["post"]] == 0
+    shell_anchor_indexes["start"]
+    < shell_anchor_indexes["export"]
+    < shell_anchor_indexes["init"]
+    < shell_anchor_indexes["end"]
+    < shell_anchor_indexes["post_comment"]
+    < shell_anchor_indexes["post"]
 ):
     sys.exit(1)
+
+# Top-level reachability: every anchor that must sit at shell top level has a
+# syntactically complete prefix. `end` is intentionally excluded — it lives
+# inside the while loop, so its prefix is legitimately unbalanced.
+for key in ("start", "export", "init", "post_comment", "post"):
+    if not prefix_is_complete_shell(shell_anchor_indexes[key]):
+        sys.exit(1)
+
+# Single-write invariant: outside the certified parser span no shell line may
+# WRITE CHECK_NAMES. Reads are always quoted expansions (`"${CHECK_NAMES[@]}"`,
+# `${#CHECK_NAMES[@]}`) that never begin a stripped line, so a stripped line
+# starting with the bare name is always a write (`CHECK_NAMES=(...)`,
+# `CHECK_NAMES+=(...)`, `CHECK_NAMES[i]=...`). An out-of-band append inserted
+# between the parser extraction boundary and the posting loop — the extraction
+# seam — is caught here even though it sits in neither extracted region.
+for idx, line in enumerate(shell_lines):
+    if shell_anchor_indexes["start"] <= idx < shell_anchor_indexes["post_comment"]:
+        continue
+    if re.match(r"\s*CHECK_NAMES(\+?=|\[)", line):
+        sys.exit(1)
+
+# The posting loop must still close inside the reconstructed shell: find its
+# `done` at the action's canonical 8-space YAML indent in the ORIGINAL text.
 post_done = None
 for idx in range(shell_anchor_indexes["post"] + 1, len(shell_lines)):
-    if shell_lines[idx].strip() == "done" and depths.get(idx) == 1 and stacks.get(idx, [])[-1:] == ["for"]:
+    if shell_lines[idx] == "done\n" or shell_lines[idx].strip() == "done":
         post_done = idx
         break
 if post_done is None:
+    sys.exit(1)
+# The line after the posting loop's `done` is again a top-level boundary, so
+# the prefix ending there must be complete shell — proving the loop itself is
+# closed before top-level flow continues rather than dangling inside an
+# unclosed deferred region.
+if not prefix_is_complete_shell(post_done + 1):
     sys.exit(1)
 
 starts = [i for i, line in enumerate(lines) if line.strip() == 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then']
@@ -845,6 +816,52 @@ PY
     FAIL=$((FAIL + 1))
   else
     echo "  PASS: (6e12) extraction rejects a parser wrapped in dead control flow"
+    PASS=$((PASS + 1))
+  fi
+
+  # 6e13: the dead-DEFERRED-region class beyond `if false` — an uncalled shell
+  # function wrapping the parser leaves every textual anchor in place while the
+  # production shell never executes it. The bash-prefix oracle rejects it
+  # because the anchor prefixes are unbalanced inside the open function body.
+  python3 - "$ACTION_YML" "$TMP/action-dead-function.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+assignment = '        REQUIRED_CHECKS_FILE="scripts/required-checks.txt"\n'
+post_comment = "        # Post one check-run per name, exactly once. cla-check / cla-evidence\n"
+if assignment not in text or post_comment not in text:
+    sys.exit(2)
+text = text.replace(assignment, "        dead_function() {\n" + assignment, 1)
+text = text.replace(post_comment, "        }\n" + post_comment, 1)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-parser.py" "$TMP/action-dead-function.yml" "$TMP/action-dead-function.sh" 2>/dev/null; then
+    echo "  FAIL: (6e13) extraction accepted a parser wrapped in an uncalled function"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e13) extraction rejects a parser wrapped in an uncalled function"
+    PASS=$((PASS + 1))
+  fi
+
+  # 6e14: the extraction seam — a CHECK_NAMES append inserted after the parser
+  # extraction boundary and before the posting loop lives in neither extracted
+  # region. The single-write invariant rejects it: no stripped shell line may
+  # write CHECK_NAMES outside the certified parser span.
+  python3 - "$ACTION_YML" "$TMP/action-seam-append.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+for_anchor = '        for check in "${CHECK_NAMES[@]}"; do\n'
+if for_anchor not in text:
+    sys.exit(2)
+text = text.replace(for_anchor, '        CHECK_NAMES+=("out-of-band-check")\n' + for_anchor, 1)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-parser.py" "$TMP/action-seam-append.yml" "$TMP/action-seam-append.sh" 2>/dev/null; then
+    echo "  FAIL: (6e14) extraction accepted an out-of-band CHECK_NAMES append in the extraction seam"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e14) extraction rejects an out-of-band CHECK_NAMES append in the extraction seam"
     PASS=$((PASS + 1))
   fi
 
@@ -2342,7 +2359,7 @@ assert_parity_red() {
   local msg="$1" req="$2" bnd="$3" out=""
   if out=$(wallclock_required_bounds_parity "$req" "$bnd" 2>&1); then
     echo "  FAIL: $msg — comparator unexpectedly exited green"
-    echo "    output: '$out'"
+    echo "    output: '$(sanitize_log_text "$out")'"
     FAIL=$((FAIL + 1))
     PARITY_OUT=""
   else
@@ -2359,7 +2376,7 @@ if real_parity_out=$(python3 "$PARITY_COMPARATOR" "$REAL_REQUIRED_NORMALIZED" "$
   echo "  PASS: (13b) committed required-checks and wallclock-bounds populations are at parity"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (13b) committed required-checks/wallclock-bounds parity failed: $real_parity_out"
+  echo "  FAIL: (13b) committed required-checks/wallclock-bounds parity failed: $(sanitize_log_text "$real_parity_out")"
   FAIL=$((FAIL + 1))
 fi
 if [[ "$real_parity_out" =~ ^PARITY_OK\ required=([0-9]+)\ bounds=([0-9]+)$ ]] \
@@ -2367,7 +2384,7 @@ if [[ "$real_parity_out" =~ ^PARITY_OK\ required=([0-9]+)\ bounds=([0-9]+)$ ]] \
   echo "  PASS: (13c) non-vacuous committed populations (${BASH_REMATCH[1]}/${BASH_REMATCH[2]} names)"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (13c) missing or suspiciously small parity populations: '$real_parity_out'"
+  echo "  FAIL: (13c) missing or suspiciously small parity populations: '$(sanitize_log_text "$real_parity_out")'"
   FAIL=$((FAIL + 1))
 fi
 
@@ -2422,17 +2439,17 @@ fi
 
 { cat "$TMP/wreq-base.txt"; printf 'z-unbound-required\n'; } > "$TMP/wreq-extra.txt"
 assert_parity_red "(13g) required-only offender exits red" "$TMP/wreq-extra.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "required-only: z-unbound-required" "(13h) required-only offender is named"
+assert_contains_sanitized "$PARITY_OUT" "required-only: z-unbound-required" "(13h) required-only offender is named"
 
 { cat "$TMP/wbnd-base.tsv"; printf 'z-stale-bound\t600\t600\t0.30\n'; } > "$TMP/wbnd-extra.tsv"
 assert_parity_red "(13i) bounds-only offender exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-extra.tsv"
-assert_contains "$PARITY_OUT" "bounds-only: z-stale-bound" "(13j) bounds-only offender is named"
+assert_contains_sanitized "$PARITY_OUT" "bounds-only: z-stale-bound" "(13j) bounds-only offender is named"
 
 { cat "$TMP/wreq-base.txt"; printf 'z-required-one\n'; } > "$TMP/wreq-two.txt"
 { cat "$TMP/wbnd-base.tsv"; printf 'z-bound-two\t600\t600\t0.30\n'; } > "$TMP/wbnd-two.tsv"
 assert_parity_red "(13k) two-direction drift exits red" "$TMP/wreq-two.txt" "$TMP/wbnd-two.tsv"
-assert_contains "$PARITY_OUT" "required-only: z-required-one" "(13l) first simultaneous offender is reported"
-assert_contains "$PARITY_OUT" "bounds-only: z-bound-two" "(13m) second simultaneous offender is reported"
+assert_contains_sanitized "$PARITY_OUT" "required-only: z-required-one" "(13l) first simultaneous offender is reported"
+assert_contains_sanitized "$PARITY_OUT" "bounds-only: z-bound-two" "(13m) second simultaneous offender is reported"
 
 # Quote syntax: the simple surrounding-quote form in required-checks.txt is an
 # operator spelling aid, not part of the logical check-run name. It must match
@@ -2455,45 +2472,45 @@ assert_parity_red "(13p) literal quoted bounds key exits red" "$TMP/wreq-unquote
 # Structural failures fail closed; none may be silently skipped as a matching row.
 printf 'alpha check\t600\t600\n' > "$TMP/wbnd-arity.tsv"
 assert_parity_red "(13q) malformed column count exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-arity.tsv"
-assert_contains "$PARITY_OUT" "exactly 4 columns" "(13r) malformed column count is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "exactly 4 columns" "(13r) malformed column count is diagnosed"
 
 printf 'alpha check\t600x\t600\t0.30\n' > "$TMP/wbnd-nonnumeric.tsv"
 assert_parity_red "(13s) nonnumeric bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-nonnumeric.tsv"
-assert_contains "$PARITY_OUT" "unparsable number" "(13t) nonnumeric bound is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "unparsable number" "(13t) nonnumeric bound is diagnosed"
 
 printf 'alpha check\t0\t600\t0.30\n' > "$TMP/wbnd-zero.tsv"
 assert_parity_red "(13u) nonpositive bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-zero.tsv"
-assert_contains "$PARITY_OUT" "bound must be > 0" "(13v) nonpositive bound is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "bound must be > 0" "(13v) nonpositive bound is diagnosed"
 
 printf 'alpha check\t600\t600\t2\n' > "$TMP/wbnd-margin.tsv"
 assert_parity_red "(13w) vacuous margin exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-margin.tsv"
-assert_contains "$PARITY_OUT" "margin >= 2" "(13x) vacuous margin is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "margin >= 2" "(13x) vacuous margin is diagnosed"
 
 printf 'alpha check\t600\t600\t0.30\nalpha check\t700\t700\t0.30\n' > "$TMP/wbnd-dupe.tsv"
 assert_parity_red "(13y) duplicate bounds key exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-dupe.tsv"
-assert_contains "$PARITY_OUT" "duplicate bounds check_name: alpha check" "(13z) duplicate bounds key is named"
+assert_contains_sanitized "$PARITY_OUT" "duplicate bounds check_name: alpha check" "(13z) duplicate bounds key is named"
 
 printf 'alpha check\nalpha check\n' > "$TMP/wreq-dupe.txt"
 assert_parity_red "(13aa) duplicate required row exits red" "$TMP/wreq-dupe.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "duplicate required-check row: alpha check" "(13ab) duplicate required row is named"
+assert_contains_sanitized "$PARITY_OUT" "duplicate required-check row: alpha check" "(13ab) duplicate required row is named"
 
 printf '# every row commented\n# alpha check\n' > "$TMP/wreq-empty.txt"
 assert_parity_red "(13ac) empty required population exits red" "$TMP/wreq-empty.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "empty required-check population" "(13ad) empty required population is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "empty required-check population" "(13ad) empty required population is diagnosed"
 
 printf '# every row commented\n# alpha check\t600\t600\t0.30\n' > "$TMP/wbnd-empty.tsv"
 assert_parity_red "(13ae) empty bounds population exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty.tsv"
-assert_contains "$PARITY_OUT" "empty bounds population" "(13af) empty bounds population is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "empty bounds population" "(13af) empty bounds population is diagnosed"
 
 printf '\t600\t600\t0.30\n' > "$TMP/wbnd-empty-key.tsv"
 assert_parity_red "(13ag) empty bounds key exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty-key.tsv"
-assert_contains "$PARITY_OUT" "empty check_name" "(13ah) empty bounds key is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "empty check_name" "(13ah) empty bounds key is diagnosed"
 
 # A leading empty first column is structural data, not a comment leader, even
 # when the second column starts with # after whole-line trimming.
 printf '\t#junk\t600\t0.30\n' > "$TMP/wbnd-empty-comment-key.tsv"
 assert_parity_red "(13aq) empty-key comment-shaped bounds row exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty-comment-key.tsv"
-assert_contains "$PARITY_OUT" "empty check_name" "(13ar) empty-key comment-shaped row is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "empty check_name" "(13ar) empty-key comment-shaped row is diagnosed"
 
 # Byte-constructed U+00A0 is not POSIX [[:space:]]. Wrapping on both sides is
 # exact data and passes; wrapping on only one side must remain a mismatch.
@@ -2515,14 +2532,14 @@ else
   FAIL=$((FAIL + 1))
 fi
 assert_parity_red "(13aj) U+00A0 wrapping on only one side exits red" "$TMP/wreq-nbsp-one.txt" "$TMP/wbnd-nbsp.tsv"
-assert_contains "$PARITY_OUT" "bounds-only: $nbsp_name" "(13ak) U+00A0-wrapped bounds offender is named exactly"
+assert_contains_sanitized "$PARITY_OUT" "bounds-only: $nbsp_name" "(13ak) U+00A0-wrapped bounds offender is named exactly"
 
 python3 - "$TMP/wreq-tabbed.txt" <<'PYFIX'
 import sys
 open(sys.argv[1], "w", encoding="utf-8").write("bad\t" + chr(0x2028) + "name\n")
 PYFIX
 assert_parity_red "(13al) tab-bearing required name exits red" "$TMP/wreq-tabbed.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "tab in check name" "(13am) tab-bearing required name is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "tab in check name" "(13am) tab-bearing required name is diagnosed"
 if [[ "$PARITY_OUT" == *$'\xe2\x80\xa8'* ]]; then
   echo "  FAIL: (13am2) raw U+2028 survived the tab-in-name diagnostic"
   FAIL=$((FAIL + 1))
@@ -2530,25 +2547,25 @@ else
   echo "  PASS: (13am2) raw U+2028 is absent from the tab-in-name diagnostic"
   PASS=$((PASS + 1))
 fi
-assert_contains "$PARITY_OUT" "bad  name" "(13am3) tab-bearing offender remains visibly sanitized"
+assert_contains_sanitized "$PARITY_OUT" "bad  name" "(13am3) tab-bearing offender remains visibly sanitized"
 
 python3 - "$TMP/wreq-nul.txt" <<'PYFIX'
 import sys
 open(sys.argv[1], "wb").write(b"ab\x00cd\n")
 PYFIX
 assert_parity_red "(13as) NUL-bearing required input exits red" "$TMP/wreq-nul.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "required-checks population contains a NUL byte" "(13at) NUL-bearing required input is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "required-checks population contains a NUL byte" "(13at) NUL-bearing required input is diagnosed"
 
 printf 'alpha check' > "$TMP/wreq-unterminated.txt"
 assert_parity_red "(13au) unterminated final required row exits red" "$TMP/wreq-unterminated.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "unterminated final line" "(13av) unterminated final row is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "unterminated final line" "(13av) unterminated final row is diagnosed"
 
 python3 - "$TMP/wreq-invalid-comment.txt" <<'PYFIX'
 import sys
 open(sys.argv[1], "wb").write(b"# invalid bytes in a comment still invalidate the input\xff\nalpha check\n")
 PYFIX
 assert_parity_red "(13au2) invalid UTF-8 confined to a comment row exits red" "$TMP/wreq-invalid-comment.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "not valid UTF-8" "(13au3) invalid UTF-8 in a comment row is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "not valid UTF-8" "(13au3) invalid UTF-8 in a comment row is diagnosed"
 
 # The bounds side is byte input too. Its validator must apply the same NUL,
 # UTF-8, and explicit-newline contract as the required population instead of
@@ -2558,11 +2575,11 @@ import sys
 open(sys.argv[1], "wb").write(b"# invalid bytes in a comment still invalidate the input\xff\nalpha check\t600\t600\t0.30\n")
 PYFIX
 assert_parity_red "(13ca) invalid UTF-8 in a bounds comment row exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-invalid-comment.tsv"
-assert_contains "$PARITY_OUT" "undecodable bounds TSV" "(13cb) invalid UTF-8 in a bounds comment row is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "undecodable bounds TSV" "(13cb) invalid UTF-8 in a bounds comment row is diagnosed"
 
 printf 'alpha check\t600\t600\t0.30' > "$TMP/wbnd-unterminated.tsv"
 assert_parity_red "(13cc) unterminated final bounds row exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-unterminated.tsv"
-assert_contains "$PARITY_OUT" "unterminated final line in bounds TSV" "(13cd) unterminated final bounds row is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "unterminated final line in bounds TSV" "(13cd) unterminated final bounds row is diagnosed"
 
 # Required-row normalization is byte-oriented but not whitespace-preserving at
 # ASCII edges: empty rows, whitespace-only rows, and ASCII edge padding are
@@ -2614,7 +2631,7 @@ else
   echo "  FAIL: (13ao) raw hostile bytes survived comparator output"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$PARITY_OUT" "required-only: z  unbound" "(13ap) sanitized hostile offender remains readable"
+assert_contains_sanitized "$PARITY_OUT" "required-only: z  unbound" "(13ap) sanitized hostile offender remains readable"
 
 # Embedded carriage returns are key data, not record separators. The positive
 # control proves an exact CR-bearing pair remains one row on each side; the
@@ -2639,19 +2656,19 @@ else
 fi
 assert_contains "$cr_exact_out" "PARITY_OK required=1 bounds=1" "(13ax) CR positive-control count is exact"
 assert_parity_red "(13ay) CR cannot forge separate rows exits red" "$TMP/wreq-cr.txt" "$TMP/wbnd-cr-split.tsv"
-assert_contains "$PARITY_OUT" "required-only: evil realcheck" "(13az) CR-bearing offender remains one sanitized logical key"
+assert_contains_sanitized "$PARITY_OUT" "required-only: evil realcheck" "(13az) CR-bearing offender remains one sanitized logical key"
 
 # Field-specific schema mutations: MQ and margin validation are independent
 # branches, not passengers on the PR-bound fixtures above.
 printf 'alpha check\t600\tnonsense\t0.30\n' > "$TMP/wbnd-mq-nonnumeric.tsv"
 assert_parity_red "(13ba) nonnumeric MQ bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-mq-nonnumeric.tsv"
-assert_contains "$PARITY_OUT" "unparsable number" "(13bb) nonnumeric MQ bound is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "unparsable number" "(13bb) nonnumeric MQ bound is diagnosed"
 printf 'alpha check\t600\t000\t0.30\n' > "$TMP/wbnd-mq-zero.tsv"
 assert_parity_red "(13bc) zero MQ bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-mq-zero.tsv"
-assert_contains "$PARITY_OUT" "bound must be > 0" "(13bd) zero MQ bound is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "bound must be > 0" "(13bd) zero MQ bound is diagnosed"
 printf 'alpha check\t600\t600\tnonsense\n' > "$TMP/wbnd-margin-nonnumeric.tsv"
 assert_parity_red "(13be) nonnumeric margin exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-margin-nonnumeric.tsv"
-assert_contains "$PARITY_OUT" "unparsable number" "(13bf) nonnumeric margin is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "unparsable number" "(13bf) nonnumeric margin is diagnosed"
 python3 - "$TMP" <<'PY'
 import sys
 root = sys.argv[1]
@@ -2737,8 +2754,8 @@ else
   echo "  FAIL: (13bn) workflow-command introducers survived comparator output"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$PARITY_OUT" "required-only: : :error: :forged" "(13bo) neutralized modern command text remains readable"
-assert_contains "$PARITY_OUT" "required-only: ordinary # #[error]forged suffix" "(13bp) neutralized legacy command text remains readable"
+assert_contains_sanitized "$PARITY_OUT" "required-only: : :error: :forged" "(13bo) neutralized modern command text remains readable"
+assert_contains_sanitized "$PARITY_OUT" "required-only: ordinary # #[error]forged suffix" "(13bp) neutralized legacy command text remains readable"
 
 # The bounds-only drift branch has its own attacker-interpolating emission
 # site. U+00A0 is not rewritten by display(), so this fixture uses U+2028:
@@ -2758,7 +2775,7 @@ else
   echo "  PASS: (13bp3) raw U+2028 is absent from the bounds-only diagnostic"
   PASS=$((PASS + 1))
 fi
-assert_contains "$PARITY_OUT" "bounds-only: z stale" "(13bp4) sanitized bounds-only offender remains readable"
+assert_contains_sanitized "$PARITY_OUT" "bounds-only: z stale" "(13bp4) sanitized bounds-only offender remains readable"
 
 # Hostile-key validation coverage: every attacker-interpolating schema branch
 # must sanitize at its own emission site, not merely inherit coverage from the
@@ -2803,8 +2820,8 @@ PY
     echo "  PASS: ($id-2) raw U+2028 is absent from the hostile $kind diagnostic"
     PASS=$((PASS + 1))
   fi
-  assert_contains "$PARITY_OUT" "$expected" "($id-3) hostile $kind diagnostic keeps its schema prefix"
-  assert_contains "$PARITY_OUT" "bad key" "($id-4) hostile $kind offender remains visibly sanitized"
+  assert_contains_sanitized "$PARITY_OUT" "$expected" "($id-3) hostile $kind diagnostic keeps its schema prefix"
+  assert_contains_sanitized "$PARITY_OUT" "bad key" "($id-4) hostile $kind offender remains visibly sanitized"
 }
 assert_parity_hostile 13bq required-duplicate "duplicate required-check row"
 assert_parity_hostile 13br bounds-duplicate "duplicate bounds check_name"
@@ -2820,20 +2837,20 @@ assert_parity_hostile 13bw unsupported-hash "cannot be represented in the bounds
 # they are split rather than allowed to mask one another in one fixture.
 printf '"#hash-leading"\n' > "$TMP/wreq-unsupported-hash.txt"
 assert_parity_red "(13bi) hash-leading logical name exits red" "$TMP/wreq-unsupported-hash.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj) hash-leading logical name is diagnosed"
-assert_contains "$PARITY_OUT" "#hash-leading" "(13bj2) hash-leading offender is named"
+assert_contains_sanitized "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj) hash-leading logical name is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "#hash-leading" "(13bj2) hash-leading offender is named"
 printf '" edge spaced "\n' > "$TMP/wreq-unsupported-edge.txt"
 assert_parity_red "(13bj3) edge-whitespace logical name exits red" "$TMP/wreq-unsupported-edge.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj4) edge-whitespace logical name is diagnosed"
-assert_contains "$PARITY_OUT" " edge spaced " "(13bj5) edge-whitespace offender is named"
+assert_contains_sanitized "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj4) edge-whitespace logical name is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" " edge spaced " "(13bj5) edge-whitespace offender is named"
 
 python3 - "$TMP/wbnd-nul.tsv" <<'PYFIX'
 import sys
 open(sys.argv[1], "wb").write(b"bad\x00key\t600\t600\t0.30\n")
 PYFIX
 assert_parity_red "(13bk) NUL-bearing bounds input exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-nul.tsv"
-assert_contains "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bearing bounds input is diagnosed"
+assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bearing bounds input is diagnosed"
 
 echo ""
 
-print_results 294
+print_results 296

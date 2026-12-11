@@ -100,7 +100,7 @@ YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
 assert_eq "0" "$rc" "(a) exits 0 for scheduled-* with full synthetics"
-assert_contains "$output" "ok:" "(a) reports passing file"
+assert_contains_sanitized "$output" "ok:" "(a) reports passing file"
 echo ""
 
 # Test (b): scheduled-*.yml missing a required check fails (regression).
@@ -123,8 +123,8 @@ YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
 assert_eq "1" "$rc" "(b) exits 1 when required check missing"
-assert_contains "$output" "FAIL:" "(b) reports the failing file"
-assert_contains "$output" "dependency-review" "(b) names a missing synthetic"
+assert_contains_sanitized "$output" "FAIL:" "(b) reports the failing file"
+assert_contains_sanitized "$output" "dependency-review" "(b) names a missing synthetic"
 echo ""
 
 # Test (c): non-scheduled-prefixed file with full synthetics passes (NEW).
@@ -146,8 +146,8 @@ YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
 assert_eq "0" "$rc" "(c) exits 0 for non-scheduled-prefixed file with full synthetics"
-assert_contains "$output" "monthly-foo.yml" "(c) lint sees the non-scheduled file"
-assert_contains "$output" "ok:" "(c) reports it as passing"
+assert_contains_sanitized "$output" "monthly-foo.yml" "(c) lint sees the non-scheduled file"
+assert_contains_sanitized "$output" "ok:" "(c) reports it as passing"
 echo ""
 
 # Test (d): non-scheduled-prefixed file missing a required check fails (NEW).
@@ -170,7 +170,7 @@ YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
 assert_eq "1" "$rc" "(d) exits 1 when widened scope catches a missing-check file"
-assert_contains "$output" "release-foo.yml" "(d) names the failing non-scheduled file"
+assert_contains_sanitized "$output" "release-foo.yml" "(d) names the failing non-scheduled file"
 echo ""
 
 # Test (e): pr-quality-guards.yml is excluded even with full pattern (NEW).
@@ -196,7 +196,7 @@ assert_eq "0" "$rc" "(e) exits 0 (trailer is excluded, not linted)"
 # Must NOT appear in output as either ok/FAIL/skip line.
 if [[ "$output" == *"pr-quality-guards.yml"* ]]; then
   echo "  FAIL: (e) pr-quality-guards.yml leaked into output"
-  echo "    output: $output"
+  echo "    output: $(_th_sanitize_diag "$output")"
   FAIL=$((FAIL + 1))
 else
   echo "  PASS: (e) trailer file is silently excluded"
@@ -261,7 +261,7 @@ YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
 assert_eq "0" "$rc" "(g) exits 0 for prompt:-only PR creator"
-assert_contains "$output" "skip:" "(g) reports the file as skipped"
+assert_contains_sanitized "$output" "skip:" "(g) reports the file as skipped"
 echo ""
 
 # Test (h): pr-auto-close-scanner.yml shape — gh pr create only in file-scope
@@ -324,7 +324,7 @@ YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
 rc=0; WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" >/dev/null 2>&1 || rc=$?
 assert_eq "1" "$rc" "(i) exits 1 — spoofed lookalike is linted and fails for missing synthetics"
-assert_contains "$output" "evil-pr-quality-guards.yml" "(i) lookalike named in output"
+assert_contains_sanitized "$output" "evil-pr-quality-guards.yml" "(i) lookalike named in output"
 echo ""
 
 # Test (j): whitespace-flexible `gh pr create` detection. A workflow that uses
@@ -370,8 +370,8 @@ jobs:
             Run gh pr create to file a PR.
 YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
-assert_contains "$output" "skip: " "(k) skip: prefix present"
-assert_contains "$output" "scheduled-prompt-named.yml" "(k) file name in skip line"
+assert_contains_sanitized "$output" "skip: " "(k) skip: prefix present"
+assert_contains_sanitized "$output" "scheduled-prompt-named.yml" "(k) file name in skip line"
 echo ""
 
 # Test (l): every YAML block-scalar style (|-, |+, >, >-, >+) is recognized as
@@ -398,7 +398,7 @@ YAML
     echo "  PASS: (l) variant '${variant}' enters run-block state"
     PASS=$((PASS + 1))
   else
-    echo "  FAIL: (l) variant '${variant}' missed — output: $output"
+    echo "  FAIL: (l) variant '${variant}' missed — output: $(_th_sanitize_diag "$output")"
     FAIL=$((FAIL + 1))
   fi
 done
@@ -436,7 +436,7 @@ jobs:
             -f head_sha="$SHA"
 YAML
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || true
-assert_contains "$output" "waiver discipline (issue:#NNN trailer)" "(m) '#'-bearing name round-trips intact (no truncation)"
+assert_contains_sanitized "$output" "waiver discipline (issue:#NNN trailer)" "(m) '#'-bearing name round-trips intact (no truncation)"
 # Negative guard: the truncated fragment must NOT appear as a standalone parsed
 # check (it only appears here as a substring of the full name, which is fine).
 if [[ "$output" == *"missing synthetic check-runs for: waiver discipline (issue:"* ]]; then
@@ -485,7 +485,7 @@ if [[ "$rc" -eq 0 ]]; then
   echo "  PASS: (n) Unicode-edge synthetic coverage is green under C.UTF-8"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (n) lint rc=$rc — output: $output"
+  echo "  FAIL: (n) lint rc=$rc — output: $(_th_sanitize_diag "$output")"
   FAIL=$((FAIL + 1))
 fi
 if python3 - "$TMPDIR_BASE/n/output" <<'PY'
@@ -498,7 +498,7 @@ then
   echo "  PASS: (n) U+2000 bytes survive the parser intact under C.UTF-8"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (n) U+2000 bytes were trimmed or replaced — output: $output"
+  echo "  FAIL: (n) U+2000 bytes were trimmed or replaced — output: $(_th_sanitize_diag "$output")"
   FAIL=$((FAIL + 1))
 fi
 echo ""
@@ -548,8 +548,8 @@ else
   echo "  FAIL: (o) raw workflow-command introducer survived lint output"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$output" ": :error: :forged" "(o) neutralized modern command text remains readable"
-assert_contains "$output" "ordinary # #[stop-commands]pause suffix" "(o) neutralized legacy command text remains readable"
+assert_contains_sanitized "$output" ": :error: :forged" "(o) neutralized modern command text remains readable"
+assert_contains_sanitized "$output" "ordinary # #[stop-commands]pause suffix" "(o) neutralized legacy command text remains readable"
 echo ""
 
 # Test (p): invalid UTF-8 anywhere in the byte input is rejected before the
@@ -564,7 +564,7 @@ PY
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(p) invalid UTF-8 exits 1"
-assert_contains "$output" "not valid UTF-8" "(p) invalid UTF-8 is diagnosed without echoing raw bytes"
+assert_contains_sanitized "$output" "not valid UTF-8" "(p) invalid UTF-8 is diagnosed without echoing raw bytes"
 echo ""
 
 # Test (q): duplicate logical names are one schema violation even when the
@@ -576,7 +576,7 @@ printf 'foo\n"foo"\n' > "$CONF"
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(q) duplicate logical names exit 1"
-assert_contains "$output" "duplicate required check name" "(q) duplicate logical names are diagnosed"
+assert_contains_sanitized "$output" "duplicate required check name" "(q) duplicate logical names are diagnosed"
 echo ""
 
 # Test (r): an unterminated final row is rejected explicitly rather than being
@@ -588,7 +588,7 @@ printf 'foo' > "$CONF"
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(r) unterminated final row exits 1"
-assert_contains "$output" "unterminated final line" "(r) unterminated final row is diagnosed"
+assert_contains_sanitized "$output" "unterminated final line" "(r) unterminated final row is diagnosed"
 echo ""
 
 # Test (s): quote-as-syntax in required-checks.txt matches the workflow's
@@ -613,7 +613,7 @@ YAML
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "0" "$rc" "(s) quote-as-syntax synthetic coverage is green"
-assert_contains "$output" "quoted multi word" "(s) logical unquoted name remains visible"
+assert_contains_sanitized "$output" "quoted multi word" "(s) logical unquoted name remains visible"
 echo ""
 
 # Test (t): NUL bytes cannot be normalized away by bash `read` into a second
@@ -628,7 +628,7 @@ PY
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(t) NUL-bearing input exits 1"
-assert_contains "$output" "NUL byte" "(t) NUL rejection is diagnosed without echoing raw bytes"
+assert_contains_sanitized "$output" "NUL byte" "(t) NUL rejection is diagnosed without echoing raw bytes"
 echo ""
 
 # Test (u): ASCII padding and blank rows are syntax, not measurement-key data.
@@ -654,7 +654,7 @@ YAML
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "0" "$rc" "(u) padded/blank normalization coverage is green"
-assert_contains "$output" "Required synthetic checks: padded multi word" "(u) padding is stripped exactly once"
+assert_contains_sanitized "$output" "Required synthetic checks: padded multi word" "(u) padding is stripped exactly once"
 echo ""
 
 # Test (v): an inline YAML run scalar is executable shell on the same line. The
@@ -676,7 +676,7 @@ YAML
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "1" "$rc" "(v) inline scalar with incomplete posts exits 1"
-assert_contains "$output" "FAIL:" "(v) inline scalar is not misclassified as a skip"
+assert_contains_sanitized "$output" "FAIL:" "(v) inline scalar is not misclassified as a skip"
 echo ""
 
 # Test (w): the failure arm is itself a hostile-output boundary. A deadlock
@@ -718,7 +718,7 @@ else
   echo "  FAIL: (w) raw workflow-command introducer survived the FAIL arm"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$output" ": :error: :injected" "(w) neutralized missing-check text remains readable"
+assert_contains_sanitized "$output" ": :error: :injected" "(w) neutralized missing-check text remains readable"
 echo ""
 
 # Test (x): duplicate diagnostics are a hostile-output boundary too. Quote-as-
@@ -743,7 +743,7 @@ else
   echo "  FAIL: (x) raw workflow-command introducer survived duplicate diagnostics"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$output" ": :error: :duplicate" "(x) neutralized duplicate text remains readable"
+assert_contains_sanitized "$output" ": :error: :duplicate" "(x) neutralized duplicate text remains readable"
 echo ""
 
 # Test (y): an unmatched leading quote is measurement-key data, not syntax.
@@ -763,7 +763,7 @@ then
   echo "  PASS: (y) unmatched leading quote is preserved exactly"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (y) unmatched quote handling drifted — output: $output"
+  echo "  FAIL: (y) unmatched quote handling drifted — output: $(_th_sanitize_diag "$output")"
   FAIL=$((FAIL + 1))
 fi
 assert_eq "0" "$rc" "(y) unmatched-quote-only input is still a valid population"
@@ -798,7 +798,126 @@ PY
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
 assert_eq "0" "$rc" "(z) embedded-CR exact-key synthetic coverage is green"
-assert_contains "$output" "evil realcheck" "(z) embedded-CR key remains visible once sanitization flattens CR for output"
+assert_contains_sanitized "$output" "evil realcheck" "(z) embedded-CR key remains visible once sanitization flattens CR for output"
 echo ""
 
-print_results 61
+# Test (za): a multiline PLAIN scalar folds its continuation lines into the
+# same shell command. Splitting `gh pr` / `create` across the boundary must not
+# reclassify the workflow as comment/App-only — the YAML runner hands the shell
+# one folded scalar.
+echo "Test (za): multiline plain scalar splitting gh pr / create is still shell PR creation"
+WF=$(setup_wf_dir "za")
+CONF="$TMPDIR_BASE/za/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-folded-plain.yml" << 'YAML'
+name: FoldedPlain
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: gh pr
+          create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(za) folded plain scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "FAIL:" "(za) folded plain scalar is not misclassified as a skip"
+echo ""
+
+# Test (zb): a `>` FOLDED BLOCK scalar joins physical lines with spaces, so the
+# same split inside a block header style is one shell command too.
+echo "Test (zb): folded > block scalar splitting gh pr / create is still shell PR creation"
+WF=$(setup_wf_dir "zb")
+CONF="$TMPDIR_BASE/zb/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-folded-block.yml" << 'YAML'
+name: FoldedBlock
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: >
+          gh pr
+          create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zb) folded block scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "FAIL:" "(zb) folded block scalar is not misclassified as a skip"
+echo ""
+
+# Test (zc): a double-quoted scalar may continue onto more-indented lines; the
+# runner strips the quotes and hands the shell the joined text.
+echo "Test (zc): multiline double-quoted scalar splitting gh pr / create is still shell PR creation"
+WF=$(setup_wf_dir "zc")
+CONF="$TMPDIR_BASE/zc/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-folded-quoted.yml" << 'YAML'
+name: FoldedQuoted
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: "gh pr
+          create --title test && gh api repos/foo/check-runs -f name=test"
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zc) folded quoted scalar with incomplete posts exits 1"
+assert_contains_sanitized "$output" "FAIL:" "(zc) folded quoted scalar is not misclassified as a skip"
+echo ""
+
+# Test (zd): even inside a LITERAL block the shell itself joins a trailing-
+# backslash continuation, so `gh pr \` + `create` is one invocation.
+echo "Test (zd): shell line-continuation splitting gh pr / create is still shell PR creation"
+WF=$(setup_wf_dir "zd")
+CONF="$TMPDIR_BASE/zd/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-line-cont.yml" << 'YAML'
+name: LineContinuation
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: |
+          gh pr           create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(zd) backslash-continuation split with incomplete posts exits 1"
+assert_contains_sanitized "$output" "FAIL:" "(zd) backslash-continuation split is not misclassified as a skip"
+echo ""
+
+# Test (ze): negative control — the join accumulator is an over-approximation,
+# but non-adjacent tokens must not false-positive. `gh pr` inside one quoted
+# string and an unrelated `create-x` function name never form the invocation,
+# so the file stays a skip.
+echo "Test (ze): non-adjacent gh pr / create tokens do not false-positive the join"
+WF=$(setup_wf_dir "ze")
+CONF="$TMPDIR_BASE/ze/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-nonadjacent.yml" << 'YAML'
+name: NonAdjacent
+on: schedule
+# gh pr create in this YAML comment is what carries the file past the
+# folding-aware pre-filter so the skip classification itself is exercised.
+jobs:
+  audit:
+    steps:
+      - name: Inspect only
+        run: |
+          echo "gh pr"
+          echo done
+          create-x() { :; }
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(ze) non-adjacent token file exits 0"
+assert_contains_sanitized "$output" "skip:" "(ze) non-adjacent tokens are still classified as a skip"
+echo ""
+
+print_results 71
