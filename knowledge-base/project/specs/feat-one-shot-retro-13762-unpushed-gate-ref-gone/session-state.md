@@ -1,5 +1,5 @@
 ---
-status: review-fixed
+status: review-complete
 pr: 13974
 panel_sha: 8b20738e858fa1743b0965cca47adcb74b6312f4
 risk_tier: none
@@ -68,6 +68,10 @@ Each row: canonical key, the seats that raised it, then the planned fix.
 - V5 (dissent, taken): a PR that is not OPEN no longer gets the review or trailer advice.
 - Ratchet lane (RED at b386f609db): `fixture-dir-operand-assert` and `fixture-relative-assert` flagged the new test helpers, which lacked `assert_fixture_dir`. Both helpers now assert it. The scanner counts `git config --get` as a write, so the upstream read is now `for-each-ref --format=%(upstream)`. That form was verified to survive `fetch --prune` and to empty on `--unset-upstream`. Both scanners are back at baseline (3151 and 11).
 
+## Verification pass (one seat on b386f609db..12d4039b80)
+
+No P1 or P2 findings. V1-V5 are closed, and the `%(upstream)` swap keeps fork A (it is narrower only when origin's refspec does not map the branch). It left two comment-only P3s. Fixing them after the verification pass would force an escalated panel, so they are deferred to #13995 (issuecomment-7625529773), the helper that owns this condition. The fix-round attestation is 72848dedae (`Reviewed-Fix-Round: full 10/10 agents`, range 8b20738e85..12d4039b80).
+
 ## Resume
 
-Rulings: decision-challenges.md (F1-F5). Next: implement the fixes, run the suites and mutations, commit `review: ...`, then the fix-round from the panel sha.
+Rulings: decision-challenges.md (F1-F5). Next: qa, compound, ship.
