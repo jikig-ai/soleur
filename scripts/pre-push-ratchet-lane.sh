@@ -433,11 +433,15 @@ mkdir -p "$LANE_TMP" || abort "skipped:lane-tmp-failed" "lane-tmp"
 # executions (TEST_GROUP env OVERRIDES the positional group arg in test-all.sh;
 # the --enumerate-commands probe explicitly sets SOLEUR_TEST_FORCE_ALL=1 inline
 # so --pr-gated registrations emit SUITE_COMMAND instead of DECLINED).
+# The workflow-consumers selector's per-probe bound is derived here, not forwarded (env -i would strip it): a tenth of
+# the conditional bound, so 90 s by default and 180 s on the ready block's one retry (FR1-F2).
+PROBE_TIMEOUT_S=90
+[[ "$COND_TIMEOUT" =~ ^[0-9]+$ ]] && (( COND_TIMEOUT / 10 > 0 )) && PROBE_TIMEOUT_S=$(( COND_TIMEOUT / 10 ))
 LANE_ENV=(env -i
   PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" HOME="${HOME:-/tmp}"
   TMPDIR="$LANE_TMP" LANG="${LANG:-C.UTF-8}" USER="${USER:-lane}"
   LOGNAME="${LOGNAME:-lane}" SHELL="${SHELL:-/bin/sh}" TERM="${TERM:-dumb}"
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null WORKFLOW_CONSUMERS_PROBE_TIMEOUT="$PROBE_TIMEOUT_S")
 
 # Diff manifests (computed BEFORE the in-scratch merge, so they describe the
 # branch as pushed — the merged scratch is only where members execute). Guard
@@ -819,7 +823,9 @@ tally_member() {
   local tn="$1" tlog="$2" tv="$3" tto="$4"
   if [[ "$tv" != "PASS" ]]; then
     retain_log "$tn" "$tlog"
-    if [[ "$tv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$tto"
+    local pb; pb="$(sed -n 's/^WORKFLOW_CONSUMERS blocked reason=probe-timeout .* bound=\([0-9]*\)s$/\1/p' "$tlog" 2>/dev/null | head -1)"
+    if [[ "$tv" == TIMEOUT && -n "$pb" ]]; then printf '    (stopped itself: its enumerate probe hit the %ss bound inside its %ss timeout; its output is not a verdict — log retained)\n' "$pb" "$tto"
+    elif [[ "$tv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$tto"
     else tail -5 "$tlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
   fi
   members_run=$((members_run + 1))

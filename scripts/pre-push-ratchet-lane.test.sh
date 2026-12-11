@@ -2945,6 +2945,35 @@ if [[ "$_r" == 1 ]] && grep -qE 'member=workflow-consumers tier=conditional verd
 else fail "arm 28 S21m: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21m.out")"; fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 29: the selector's probe bound is derived by the lane (FR1-F2) ---------------
+# env -i strips any caller value, so the lane sets WORKFLOW_CONSUMERS_PROBE_TIMEOUT to a tenth of the conditional bound:
+# 90 s by default, 180 s on the ready block's retry (PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800). P1 also sets the caller's
+# own value, which must NOT reach the member.
+printf '== arm 29: probe bound\n'
+for _pc in "default|90|" "retry|180|PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800"; do
+  IFS='|' read -r _pn _pw _pe <<<"$_pc"
+  new_fixture "a29$_pn"
+  stub "$FD/probe-env.sh" "[[ \"\${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-}\" == $_pw ]] || { echo \"probe=\${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-unset}\"; exit 1; }" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+probe-env|fast|bash $FD/probe-env.sh
+EOF
+  run_lane "$F" "$FD/members.txt" WORKFLOW_CONSUMERS_PROBE_TIMEOUT=7 $_pe
+  if [[ $LANE_RC -eq 0 ]] && has 'verdict=PASS'; then pass "arm 29 P1 ($_pn): members see WORKFLOW_CONSUMERS_PROBE_TIMEOUT=$_pw, not the caller's 7"
+  else fail "arm 29 P1 ($_pn): rc=$LANE_RC; out: $(tail -6 "$LANE_OUT")"; fi
+  ASSERTED=$((ASSERTED + 1))
+done
+# P2: a member that stopped itself at its probe bound is not described as killed at the lane's timeout.
+new_fixture a29t
+stub "$FD/probe-stop.sh" 'echo "WORKFLOW_CONSUMERS blocked reason=probe-timeout group=scripts bound=90s"' 'exit 124'
+write_members "$FD/members.txt" <<EOF
+probe-stop|fast|bash $FD/probe-stop.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if has 'member=probe-stop' && has '(stopped itself: its enumerate probe hit the 90s bound inside its 300s timeout' && ! has 'killed at its 300s timeout'; then
+  pass "arm 29 P2: a self-stopped probe is worded 'stopped itself', not 'killed at its timeout'"
+else fail "arm 29 P2: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
@@ -2956,8 +2985,9 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
 # + 16 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U9b, U11)
 # + 3 (the workflow-consumers member row, once per parity loop) + 12 (Arm 28, Guard 2: W1-W5, W5m, the 2-case K loop,
-# K-control, K-mut, S21, S21m). Recount when a row, loop or the shipped member count changes.
-MIN_ASSERTED=221
+# K-control, K-mut, S21, S21m) + 3 (Arm 29: the 2-case probe-bound loop, P2). Recount when a row, loop or the shipped
+# member count changes.
+MIN_ASSERTED=224
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

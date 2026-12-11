@@ -141,8 +141,31 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done < <(tail -n +2 "$REGISTRY")
 
 # --- the registered suites ------------------------------------------------------------------------------------------
-declare -A CAND_GROUP=() RUN=() ROWSPLIT=() LABELS=()
-FILES=()
+declare -A CAND_GROUP=() RUN=() ROWSPLIT=() LABELS=() TRACKED=()
+FILES=() TRACKED_LIST=() DIR_CANDS=()
+# A record resolves only to a TRACKED regular file (FR1-F1 / SEC-3): an absolute path, a `..` path, a symlink or an
+# untracked file never resolves. NUL-delimited, so no path is split; a failed listing fails closed.
+assert_fixture_dir "$WORK/tracked"
+git ls-files -z > "$WORK/tracked" || blocked "ls-files-failed"
+while IFS= read -r -d '' t; do TRACKED[$t]=1; TRACKED_LIST+=("$t"); done < "$WORK/tracked"
+is_file() { [[ -n "${TRACKED[$1]:-}" && -f "$1" && ! -L "$1" ]]; }
+# resolve_module <token>: a `-m unittest|pytest` module name -> the longest dotted prefix that is a tracked .py file
+# (a.b.C.test_x -> a/b.py), cut at `::`. Empty, leading-dot, `/`-bearing or empty-part names never resolve.
+resolve_module() {
+  local t="${1%%::*}" k cand parts=()
+  [[ -n "$t" && "$t" != .* && "$t" != */* && "$t" != *..* && "$t" != *. ]] || return 1
+  IFS=. read -r -a parts <<<"$t"
+  for (( k = ${#parts[@]}; k > 0; k-- )); do
+    cand="$(IFS=/; printf '%s' "${parts[*]:0:k}").py"
+    is_file "$cand" && { printf '%s' "$cand"; return 0; }
+  done
+  return 1
+}
+# Test files a directory registration runs (bun/vitest-style JS/TS and pytest-style Python names).
+DIR_TEST_RE='(\.(test|spec)|_(test|spec))\.(ts|tsx|js|jsx|mjs|cjs)$|(^|/)test_[^/]*\.py$|_test\.py$'
+add_cand() {  # <file> <group> <run-argv>
+  if [[ -z "${CAND_GROUP[$1]:-}" ]]; then CAND_GROUP[$1]="$2"; FILES+=("$1"); RUN[$1]="$3"; fi
+}
 for grp in "${GROUPS_ALL[@]}"; do
   out="$WORK/enum.$grp"
   assert_fixture_dir "$out"
@@ -157,26 +180,45 @@ for grp in "${GROUPS_ALL[@]}"; do
   while IFS=$'\t' read -r -a rec; do
     [[ "${rec[0]-}" == SUITE_COMMAND ]] || continue   # a blank line is rec=(): no unbound-variable abort
     n=$((n + 1))
-    f=""
-    for tok in "${rec[@]:2}"; do [[ "$tok" != -* && -f "$tok" ]] && { f="$tok"; break; }; done
-    # `python3 -m unittest a.b.c` names a module, not a file: resolve it to a/b/c.py so the
-    # suite is seen by name matching and by the completeness check (review CQ-5).
+    f="" dir="" modrun=0 prev=""
+    for tok in "${rec[@]:2}"; do
+      [[ "$tok" == -* ]] && continue
+      t="${tok#./}"; t="${t%%::*}"
+      is_file "$t" && { f="$t"; break; }
+      [[ "$t" != /* && "$t" != *..* && -d "$t" && ! -L "${t%/}" ]] && dir="$tok"   # the last directory operand
+    done
+    # `python3 -m unittest|pytest <module>` names a module, not a file (review CQ-5, FR1-F1): flags are skipped,
+    # and the first module token that resolves wins.
     if [[ -z "$f" ]]; then
-      prev=""
       for tok in "${rec[@]:2}"; do
-        [[ "$prev" == unittest && "$tok" != -* && -f "${tok//.//}.py" ]] && { f="${tok//.//}.py"; break; }
+        if [[ "$prev" == -m && ( "$tok" == unittest || "$tok" == pytest ) ]]; then modrun=1
+        elif (( modrun )) && [[ "$tok" != -* ]] && f="$(resolve_module "$tok")"; then break; fi
         prev="$tok"
       done
     fi
-    [[ -n "$f" ]] || continue
-    LABELS[$f]+="${rec[1]} "
-    if [[ -z "${CAND_GROUP[$f]:-}" ]]; then
-      CAND_GROUP[$f]="$grp"; FILES+=("$f")
-      RUN[$f]="$(IFS=$'\t'; printf '%s' "${rec[*]:2}")"
+    if [[ -z "$f" && -n "$dir" ]]; then
+      # a directory registration (`bun test plugins/soleur/`) stands for each tracked test file under it; each is a
+      # candidate of its own, run with the directory replaced by that file. Added after every group's records, so an
+      # explicit registration of the same file wins, and no label is charged (census-cost would bill the whole tree).
+      d="${dir#./}"; d="${d%/}/"; hits=0
+      for t in "${TRACKED_LIST[@]}"; do
+        [[ "$t" == "$d"* && "$t" =~ $DIR_TEST_RE ]] || continue
+        dargv=(); for tok in "${rec[@]:2}"; do if [[ "$tok" == "$dir" ]]; then dargv+=("$t"); else dargv+=("$tok"); fi; done
+        DIR_CANDS+=("$t"$'\x1f'"$grp"$'\x1f'"$(IFS=$'\t'; printf '%s' "${dargv[*]}")"); hits=$((hits + 1))
+      done
+      (( hits > 0 )) && continue
     fi
+    # anything still unresolved fails closed: a dropped record would hide its suite from the census and from name
+    # matching with exit 0
+    [[ -n "$f" ]] || blocked "unresolved suite=${rec[1]-} argv=$(printf '%q ' "${rec[@]:2}")"
+    LABELS[$f]+="${rec[1]} "
+    add_cand "$f" "$grp" "$(IFS=$'\t'; printf '%s' "${rec[*]:2}")"
     for tok in "${rec[@]:2}"; do [[ "$tok" == --rows ]] && ROWSPLIT[$f]=1; done
   done < "$out"
   (( n > 0 )) || blocked "enumerate-failed group=$grp records=0"
+done
+for c in ${DIR_CANDS[@]+"${DIR_CANDS[@]}"}; do
+  IFS=$'\x1f' read -r cf cg cr <<<"$c"; add_cand "$cf" "$cg" "$cr"
 done
 
 # --- completeness (S15) ---------------------------------------------------------------------------------------------
