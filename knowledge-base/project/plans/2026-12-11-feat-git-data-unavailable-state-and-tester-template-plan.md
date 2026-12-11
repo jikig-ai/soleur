@@ -336,7 +336,7 @@ they conflict.
   rule's op list; frequency 180, `value = 0`, route, `alert-reference.json` entry.
 - `apps/web-platform/test/hash-user-id-sentry-tag.test.ts` and a `scripts/sentry-issue.sh --tag-values` test.
 - `knowledge-base/support/templates/git-data-unavailable-tester-message.md` — the tester Slack template.
-- `knowledge-base/engineering/architecture/decisions/ADR-344-ws-workspace-state-notice.md` (provisional ordinal from
+- `knowledge-base/engineering/architecture/decisions/ADR-344-ws-workspace-state-notice-server-state-frame-re-sent-on-session-start.md` (ordinal re-derived from
   `origin/main` on 2026-12-11, highest ADR-343; `soleur:ship` re-verifies) — via `soleur:architecture create`.
 - `knowledge-base/product/design/chat/git-data-unavailable-notice.pen` and
   `knowledge-base/product/design/chat/screenshots/git-data-unavailable-notice-*.png` — committed in plan Phase 2.5.

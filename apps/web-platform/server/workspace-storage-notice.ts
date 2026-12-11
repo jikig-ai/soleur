@@ -1,4 +1,4 @@
-// #13891 (keyward B-3, CTO V7/V8/U4) — delivery of the in-chat workspace storage card and the agent directive.
+// #13891 (keyward B-3, CTO V7/V8/U4; ADR-344) — delivery of the in-chat workspace storage card and the agent directive.
 //
 // The `workspace_storage_notice` frame is a STATE SNAPSHOT of this user's host-only git-data markers
 // (server/git-data-markers.ts), resolved by `resolveWorkspaceStorageNoticeVariant`: `stale_workspace` over
