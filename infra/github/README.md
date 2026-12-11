@@ -106,7 +106,7 @@ ADR-032 2026-07-01 and 2026-09-14 rulings.
 | Param | Value | Note |
 | --- | --- | --- |
 | `merge_method` | `SQUASH` | Matches `gh pr merge --squash`. |
-| `grouping_strategy` | `ALLGREEN` | Safety-pinned to `ALLGREEN` by Guard 2 (`#13851` CTO + CLO rulings, ADR-270 / ADR-032): GitHub merge limits do not combine `merge_group` builds, so `HEADGREEN` is inert at `max_entries_to_build = 1` and at `>= 2` would let a deeper passing PR merge a shallower PR that failed single-PR `parked-hold` (`scripts/ci-parked-hold.sh`) or `kb-archive` (`scripts/ci-kb-archive-gate.sh`) checks (CLA via `merge-queue-cla-verify.sh` and `ci-oracle-review.sh` already enumerate members). |
+| `grouping_strategy` | `ALLGREEN` | Safety-pinned to `ALLGREEN` by Guard 2 (`#13851` CTO + CLO rulings, ADR-270 / ADR-032): GitHub merge limits do not combine `merge_group` builds, so `HEADGREEN` is inert at `max_entries_to_build = 1` and at `>= 2` would let a deeper passing PR merge a shallower PR that failed single-PR `parked-hold` (`scripts/ci-parked-hold.sh`) or bypassed `kb-archive`'s exempt-label check (`scripts/ci-kb-archive-gate.sh`); CLA (`scripts/merge-queue-cla-verify.sh`) and `scripts/ci-oracle-review.sh` already enumerate members. |
 | `max_entries_to_merge` | `3` | Raised 1→3 on #11678 under the ADR-270 raise checklist: batches merge LANDINGS, not `merge_group` builds. `merge-queue-cla-verify.sh` enumerates every member (head_ref names only the deepest). Sanctioned values per Guard 2: {1,3}. |
 | `min_entries_to_merge` | `1` | Merge as soon as a candidate is green. |
 | `min_entries_to_merge_wait_minutes` | `0` | The provider default (5) would add five minutes to every merge. |
