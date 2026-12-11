@@ -710,6 +710,8 @@ jobs:
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          # F8 (#12867 C-a, #13894 review ruling E): refuses deleting the host of the only live tunnel connector; reads nothing unless the plan deletes a bastion or web server.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan || exit 1
           ci_key_rotation_bound tfplan || exit 1
           bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
@@ -1097,6 +1099,8 @@ jobs:
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           # C2: refuses unless tfplan-repush is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          # F8 (#12867 C-a, #13894 review ruling E): refuses deleting the host of the only live tunnel connector; reads nothing unless the plan deletes a bastion or web server.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan-repush || exit 1
           ci_key_rotation_bound tfplan-repush || exit 1
           terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?
           rm -f tfplan-repush

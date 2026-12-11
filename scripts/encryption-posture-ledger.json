@@ -76,6 +76,8 @@
   "sentry_alert",
   "sentry_cron_monitor",
   "sentry_issue_alert",
+  "sentry_key",
+  "sentry_project",
   "sentry_uptime_monitor",
   "supabase_project",
   "terraform_data",
