@@ -64,6 +64,8 @@ set -euo pipefail
 #     are not expanded — visible adversarial craft in review
 #   - runtime argv construction (xargs, `env -S`, shell aliases,
 #     printf-into-eval pipelines) is not modeled
+#   - embedded-language payloads (python3 -c, node -e, perl -e) are arbitrary
+#     computation no shell scan can model — visible adversarial craft in review
 #   - expansion indirection: tokens hidden behind $VAR or $(...) results
 #   - heredoc bodies are scanned only when the segment command resolves to
 #     bash/sh lexically; piped-to-shell and indirect feeds are not
@@ -687,6 +689,16 @@ def scan_text(text, depth=0):
                         violations.add("api-statuses-post")
                     if w.endswith("/pulls") or w == "pulls":
                         violations.add("api-pulls-post")
+            # The graphql endpoint is POST-only and reaches the same object
+            # graph: mutation { createCheckRun / createPullRequest / ... }.
+            # Operation documents are static in graphql — the mutation keyword
+            # cannot hide behind variables — so its presence in any argument
+            # word is an exact signal. Read-only queries stay green.
+            if any(w == "graphql" for w in rest):
+                for w in rest:
+                    if re.search(r"(^|[^A-Za-z_])mutation([^A-Za-z_]|$)", w):
+                        violations.add("api-graphql-mutation")
+                        break
 
         # --- Forbidden shape 3: curl POST to the same API surface ---
         if curl_like(argv[0]):
@@ -786,6 +798,8 @@ for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
         printf 'FAIL: %s POSTs commit statuses inline — synthetic status fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
       curl-post)
         printf 'FAIL: %s POSTs to the GitHub checks/pulls API via curl inline — fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
+      api-graphql-mutation)
+        printf 'FAIL: %s carries a graphql mutation inline — mutations reach createCheckRun/createPullRequest through the same object graph; fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
       *)
         printf 'FAIL: %s has unclassified inline capability (%s)\n' "$(sanitize_log "$file")" "$(sanitize_log "$kind")" ;;
     esac

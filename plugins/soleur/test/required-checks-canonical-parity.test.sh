@@ -1168,6 +1168,67 @@ PY
     PASS=$((PASS + 1))
   fi
 
+  # 6e19–6e24: execution-envelope mutation pins. The byte binding covers the
+  # run scalar, but the runner executes that scalar inside an envelope —
+  # each mutation below leaves the run bytes IDENTICAL while changing what
+  # production does, so only the structural envelope validation can reject
+  # them. Every pin would green against a validation-free extractor.
+  envelope_pin() {
+    # $1 pin-id, $2 description, $3 mutated-action-path — extraction must fail
+    if python3 "$TMP/extract-action-run-block.py" "$3" "$ACTION_RUN_GOLDEN" "$TMP/action-env-$1.sh" 2>/dev/null; then
+      echo "  FAIL: ($1) extraction accepted $2"
+      FAIL=$((FAIL + 1))
+    else
+      echo "  PASS: ($1) extraction rejects $2"
+      PASS=$((PASS + 1))
+    fi
+  }
+
+  python3 - "$ACTION_YML" "$TMP" <<'PY'
+import sys
+src, tmp = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+
+# 6e19: if: false injected — the step never runs while the byte pin greens
+m = text.replace("      shell: bash\n", "      if: false\n      shell: bash\n", 1)
+assert m != text
+open(tmp + "/action-mut-iffalse.yml", "w").write(m)
+
+# 6e20: shell swapped — the behavioral fixtures execute bash regardless
+m = text.replace("      shell: bash\n", "      shell: sh\n", 1)
+assert m != text
+open(tmp + "/action-mut-shellsh.yml", "w").write(m)
+
+# 6e21: runtime swapped
+m = text.replace("  using: composite\n", "  using: node20\n", 1)
+assert m != text
+open(tmp + "/action-mut-using.yml", "w").write(m)
+
+# 6e22: env key dropped — the run scalar depends on the pass-through
+m = text.replace("        REPO: ${{ github.repository }}\n", "", 1)
+assert m != text
+open(tmp + "/action-mut-env.yml", "w").write(m)
+
+# 6e23: bare anchor on the run scalar — runner-rejected syntax invisible
+# in the compose graph unless aliased, caught on the parse event stream
+m = text.replace("      run: |\n", "      run: &rs |\n", 1)
+assert m != text
+open(tmp + "/action-mut-anchor.yml", "w").write(m)
+
+# 6e24: duplicate mapping key — PyYAML keeps the last silently, the runner
+# template evaluator errors
+m = text.replace("      shell: bash\n", "      shell: sh\n      shell: bash\n", 1)
+assert m != text
+open(tmp + "/action-mut-dupkey.yml", "w").write(m)
+PY
+
+  envelope_pin "6e19" "a step carrying an injected if:false conditional" "$TMP/action-mut-iffalse.yml"
+  envelope_pin "6e20" "a step whose shell diverges from the pinned bash" "$TMP/action-mut-shellsh.yml"
+  envelope_pin "6e21" "a runtime diverging from composite" "$TMP/action-mut-using.yml"
+  envelope_pin "6e22" "an env mapping missing a pinned pass-through key" "$TMP/action-mut-env.yml"
+  envelope_pin "6e23" "a bare YAML anchor on the run scalar" "$TMP/action-mut-anchor.yml"
+  envelope_pin "6e24" "a duplicate mapping key in the step" "$TMP/action-mut-dupkey.yml"
+
   # Execute the exact posting loop with a fake gh_gate. The success arm proves
   # the response body is suppressed even when gh prints a check-name echo; the
   # failure arm proves error details cannot reintroduce attacker-controlled
@@ -3138,4 +3199,4 @@ assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bea
 
 echo ""
 
-print_results 302
+print_results 308

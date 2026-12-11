@@ -394,4 +394,17 @@ assert_eq "1" "$RC" "(zo) aliased violation exits red"
 assert_contains_sanitized "$OUT" "creates PRs inline" "(zo) violation classified through the alias"
 echo ""
 
-print_results 69
+# Test (zp): graphql mutations are fabrication capability; read-only queries are green
+echo "Test (zp): graphql mutation detection"
+WF=$(setup_wf_dir "zp")
+write_wf "$WF/gqlmut.yml" "gh api graphql -f query='mutation { createCheckRun(input:{}) { clientMutationId } }'"
+run_case "$WF"
+assert_eq "1" "$RC" "(zp) graphql mutation exits red"
+assert_contains_sanitized "$OUT" "graphql mutation" "(zp) violation classified"
+WF2=$(setup_wf_dir "zp2")
+write_wf "$WF2/gqlread.yml" 'gh api graphql -f query='"'"'{repository(owner:"x"){mergeQueue{entries}}}'"'"
+run_case "$WF2"
+assert_eq "0" "$RC" "(zp) read-only graphql query exits green"
+echo ""
+
+print_results 72
