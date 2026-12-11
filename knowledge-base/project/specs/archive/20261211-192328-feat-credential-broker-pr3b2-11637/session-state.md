@@ -32,3 +32,4 @@ run_health_dir: .soleur/runs/feat-credential-broker-pr3b2-11637-20261210T213321Z
 - constraint: The host is often contended, prefer CI over local full batteries, and never npm ci under load.
 - ci-is-the-gate: The host is often contended, prefer CI over local full batteries, and never npm ci under load.
 cto_spawns=2
+cto_spawns=3 (2026-12-11 ship Phase 5.5: one batched spawn ratified five bad-ruling-shape rows. It exceeded the two-spawn cap of technical-ruling-delegation; recorded, not hidden.)

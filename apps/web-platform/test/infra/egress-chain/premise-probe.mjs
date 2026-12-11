@@ -21,7 +21,7 @@
 // Usage: premise-probe.mjs --binary <path> --work <empty dir> [--rows a,b,...] [--out <results.json>]
 // Every row prints one line `PREMISE_PROBE row=<id> verdict=<pass|fail|recorded> ...` and the JSON results carry the
 // observations. Exit 0 when every selected row matches its expectation (the behaviour measured and ruled on
-// 2026-12-11, recorded in knowledge-base/project/specs/feat-credential-broker-pr3b2-11637/premise-probe-measurements.md),
+// 2026-12-11, recorded in knowledge-base/project/specs/archive/20261211-192328-feat-credential-broker-pr3b2-11637/premise-probe-measurements.md),
 // 1 when any row differs (the pinned binary or the environment drifted: re-measure before building on it), 2 on a
 // harness error, 64 on usage.
 //

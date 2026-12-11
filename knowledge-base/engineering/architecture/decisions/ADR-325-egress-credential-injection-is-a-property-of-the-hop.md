@@ -153,7 +153,7 @@ Ruled on the fix-round review of PR #13848: CTO agent rulings T1–T4, 2026-12-1
 
 ## Amendment — 2026-12-11 (#11637, PR-3b2): the production carrier
 
-Takes effect on the merge of PR #13857 (PR-3b2 of #11637). Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/feat-credential-broker-pr3b2-11637/decision-challenges.md` (CTO G1-G16, R1-R22, the Phase 1.5 rulings Q1-Q7 and the Phase 6 and Phase 10 forks; CLO L1-L20); measurements: `premise-probe-measurements.md` beside it. It describes production only from the first flag-on. At merge the topology is dark: `FLAG_CREDENTIAL_BROKER` is 0 in dev and prd, and the B-1 seam refuses every chain until PR-3c. Status stays `adopting`.
+Takes effect on the merge of PR #13857 (PR-3b2 of #11637). Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/archive/20261211-192328-feat-credential-broker-pr3b2-11637/decision-challenges.md` (CTO G1-G16, R1-R22, the Phase 1.5 rulings Q1-Q7 and the Phase 6 and Phase 10 forks; CLO L1-L20); measurements: `premise-probe-measurements.md` beside it. It describes production only from the first flag-on. At merge the topology is dark: `FLAG_CREDENTIAL_BROKER` is 0 in dev and prd, and the B-1 seam refuses every chain until PR-3c. Status stays `adopting`.
 
 **Decision 1 gains the carrier shape.**
 

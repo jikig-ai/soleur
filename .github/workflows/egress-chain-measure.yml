@@ -1,5 +1,5 @@
 # Egress chain measurement (PR-3b2 of #11637; CTO G11, R15, R17; plan
-# knowledge-base/project/plans/2026-12-10-feat-credential-broker-pr3b2-iron-proxy-carrier-plan.md, Phases 1, 1.5, 10).
+# knowledge-base/project/plans/archive/20261211-192328-2026-12-10-feat-credential-broker-pr3b2-iron-proxy-carrier-plan.md, Phases 1, 1.5, 10).
 #
 # An on-demand recorded measurement, never a required lane (CTO G11): the green run on the reviewed head is cited in
 # the PR body. Phases 1 and 1.5 and the Phase 10 session rows are here.
@@ -24,7 +24,7 @@
 #                            test-mode fetch; measure.test.sh checks its sha256 equals the committed constant, so these
 #                            are the bytes runner-build bakes) against a stub transform hook, stub forwarder and stub
 #                            upstream, and fails when any row differs from the behaviour recorded in
-#                            knowledge-base/project/specs/feat-credential-broker-pr3b2-11637/premise-probe-measurements.md.
+#                            knowledge-base/project/specs/archive/20261211-192328-feat-credential-broker-pr3b2-11637/premise-probe-measurements.md.
 #                            No credential: contents: read, no login; the probe's "credential" is a random decoy.
 #   session-rows             plan Phase 10 (AC-B3, AC-B4, AC-B10b, AC-B11, AC-B23, AC-L5b, AC-L6, C15, F95, CLO L20, CTO Q2,
 #                            R16, CPO P-c): measure.test.sh --suite session drives the PRODUCTION chain (the chain-mode
