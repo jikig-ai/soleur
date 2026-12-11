@@ -68,6 +68,7 @@ import {
   type HookFaultOp,
   type HookMessage,
 } from "./egress-chain/protocol";
+import { pipeScrubbedLines } from "./egress-chain/line-scrub";
 import { mintLeaf, mintNameConstrainedCa, mintRoot } from "./egress-chain/x509";
 import { mintScopedInstallationToken, revokeInstallationToken, ScopedMintError } from "./github-app";
 import { createChildLogger } from "./logger";
@@ -1056,11 +1057,16 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     rt.proc = proc;
     rt.pgid = proc.pid ?? 0;
     proc.on("error", () => {});
-    // The injector's output passes through the hook's stdout and stderr. It carries request paths (B-3): never logged raw
-    // here; the Phase 6 line scrubber reads it.
-    proc.stdout?.resume();
-    proc.stderr?.resume();
     const generation = rec.generation;
+    // The injector's output passes through the hook's stdout and stderr. It carries request paths (B-3): only the line
+    // scrubber's closed field set (level, exact inject host or "other", status, method) is logged, never a raw line.
+    for (const [stream, name] of [[proc.stdout, "stdout"], [proc.stderr, "stderr"]] as const) {
+      pipeScrubbedLines(stream, GITHUB_INJECT_HOSTS, (line) => {
+        const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, ...line };
+        if (line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
+        else log.debug(fields, "egress chain child line");
+      });
+    }
     proc.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
       rt.hookExit = { code, signal };
       // Identity: only this generation's live chain (dispose racing exit, a superseded chain: nothing; F3).

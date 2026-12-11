@@ -325,6 +325,14 @@ const WEB_EGRESS_ENV_DENY_CENSUS = Object.freeze(
   ),
 );
 
+/**
+ * #11637 PR-3b2 Phase 6 (CTO and CLO fork 10, AC-B1): the names a brokerLive session's sandboxed commands receive although the
+ * web-egress census denies them otherwise. Their values are the per-session stand-in (`GH_TOKEN`, `GIT_INSTALLATION_TOKEN`),
+ * the fixed askpass path, `x-access-token` and `0`; the real scoped token is held by the injector alone. `GH_ENTERPRISE_TOKEN`
+ * and every other census name stay denied. Any of these values becoming secret or token-derived reopens CLO 8.1.
+ */
+export const BROKER_PLACEHOLDER_ENV_NAMES = Object.freeze(["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GIT_USERNAME", "GIT_TERMINAL_PROMPT"] as const);
+
 /** Absolute paths denied to the entitled session's sandboxed commands:
  *  the conventional credential file locations
  *  (`GOOGLE_APPLICATION_CREDENTIALS` holds a PATH, so its target is a file
@@ -465,8 +473,26 @@ export function buildAgentSandboxConfig(
     /** #10455 (a) — the resolved runtime flag `agent-sandbox-unix-deny` (default OFF). Recorded with the
      *  session's egress so `checkSeccompAgreement` can check it against `buildAgentEnv`'s selector. */
     sandboxUnixDeny?: boolean;
+    /** #11637 PR-3b2 Phase 6 (CTO fork 9, AC-L6): the egress-chain root, passed whenever the broker flag read on for the
+     *  session (a chain was attempted), so its sandboxed commands can never read a chain directory (CA key, hook roots,
+     *  the token file). Absent (flag off) the config is byte-identical. */
+    brokerChainRoot?: string;
+    /** #11637 PR-3b2 Phase 6 (CTO fork 3 and 10, AC-B1, AC-B2): the inject hosts (`GITHUB_INJECT_HOSTS`, carried from
+     *  the B-1 seam's live outcome), passed ONLY when the session's chain is live. `allowedDomains` gains exactly these
+     *  hosts (not `ENTITLED_EGRESS_DOMAINS`), and the five placeholder names leave the web-egress deny census (their
+     *  values are the non-secret stand-in and the fixed askpass path; CLO fork 10 conditions). Never with
+     *  `allowGithubEgress` (a flag-on session never holds the unscoped token). */
+    brokerLiveHosts?: readonly string[];
   },
 ): AgentSandboxConfig {
+  const brokerLiveHosts = opts?.brokerLiveHosts;
+  if (brokerLiveHosts !== undefined) {
+    if (opts?.allowGithubEgress) throw new Error("buildAgentSandboxConfig: brokerLive with the unscoped GitHub egress");
+    if (!opts?.allowWebEgress) throw new Error("buildAgentSandboxConfig: brokerLive without the egress forwarder");
+    if (brokerLiveHosts.length === 0 || brokerLiveHosts.some((h) => !/^[a-z0-9.-]+$/.test(h))) {
+      throw new Error("buildAgentSandboxConfig: brokerLive hosts are malformed");
+    }
+  }
   // ADR-113 — support-persona containment: additional absolute paths to obscure
   // (`--tmpfs`) from the read-only support session. The support agent runs under
   // `--ro-bind / /` (whole FS readable) with Bash retained as the
@@ -627,6 +653,7 @@ export function buildAgentSandboxConfig(
       // `<root>/<id>/claude-<uid>` is re-bound writable by the builder (the CLI's own allowWrite), nothing else is.
       AGENT_SESSION_TMP_ROOT,
       ...(opts?.allowWebEgress ? webEgressDenyReadPaths() : []),
+      ...(opts?.brokerChainRoot ? [opts.brokerChainRoot] : []),
     ]),
   );
   // Structured, no-SSH observability of the isolation decision per dispatch
@@ -700,7 +727,7 @@ export function buildAgentSandboxConfig(
     // and pinned by sandbox-credential-deny-runtime.test.ts, the mechanism is not.
     enableWeakerNestedSandbox: true,
     network: {
-      allowedDomains: opts?.allowGithubEgress ? [...ENTITLED_EGRESS_DOMAINS] : [],
+      allowedDomains: opts?.allowGithubEgress ? [...ENTITLED_EGRESS_DOMAINS] : brokerLiveHosts !== undefined ? [...brokerLiveHosts] : [],
       allowManagedDomainsOnly: true,
       // #10445: with this off, the vendored builder wraps EVERY Bash command in
       // its embedded `apply-seccomp` helper to block AF_UNIX sockets, and the
@@ -766,6 +793,8 @@ export function buildAgentSandboxConfig(
         // second deny row for it would break the dedup invariant the tests pin.
         (opts?.allowWebEgress ? WEB_EGRESS_ENV_DENY_CENSUS : [])
           .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n))
+          // #11637 PR-3b2 (CTO and CLO Phase 6 fork 10): a live chain's stand-in set reaches sandboxed git and gh.
+          .filter((n) => brokerLiveHosts === undefined || !(BROKER_PLACEHOLDER_ENV_NAMES as readonly string[]).includes(n))
           .map((name) => ({
             name,
             mode: "deny" as const,

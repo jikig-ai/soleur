@@ -949,6 +949,45 @@ describe("reapOrphanEgressChains (startup reaper)", () => {
   });
 });
 
+describe("the real scoped token never reaches the dispatcher (CLO Phase 6 fork 10, condition 3)", () => {
+  it("the live outcome, the only object the B-1 seam hands on to the session env, carries no token value", async () => {
+    const { out } = await live();
+    expect(Object.keys(out).sort()).toEqual(["caCertPath", "caCertPem", "generation", "ok"]);
+    expect(JSON.stringify(out)).not.toContain(TOKEN);
+  });
+  it("the seam's live branch builds its outcome from named fields only (no spread of the chain outcome)", () => {
+    const seam = readFileSync(join(__dirname, "..", "server", "credential-broker", "b1-seam.ts"), "utf8");
+    expect(seam).toMatch(/return \{ kind: "live", generation: outcome\.generation, caCertPem: outcome\.caCertPem, brokerPlaceholder, noProxy: brokerSessionNoProxy\(\), injectHosts: GITHUB_INJECT_HOSTS, forwarder \};/);
+    expect(seam).not.toMatch(/\.\.\.outcome/);
+  });
+});
+
+describe("B-3: the hook's stdout and stderr reach the logger only through the line scrubber (AC-B6)", () => {
+  it("a synthesized marker in the path, query and body never reaches any log level; the closed field set does", async () => {
+    await live();
+    logged.length = 0;
+    const MARK = "B3CHAINMARK";
+    const line = JSON.stringify({ level: "warn", host: "api.github.com", path: `/repos/acme/${MARK}`, query: `q=${MARK}`, body: MARK, status: 502, method: "POST" });
+    world.hook.stdout.write(`${line}\nplain ${MARK} text\n`);
+    world.hook.stderr.write(`${JSON.stringify({ level: "info", host: `${MARK}.example.test`, url: `https://x/${MARK}` })}\n`);
+    // The fake clock owns setImmediate; stream data flows on process.nextTick.
+    for (let i = 0; i < 5; i++) await new Promise((r) => process.nextTick(r));
+    expect(JSON.stringify(logged)).not.toContain(MARK);
+    const lines = logged.filter((l) => l.obj.op === "child-line");
+    expect(lines.map((l) => [l.level, l.obj.stream, l.obj.host, l.obj.status, l.obj.method])).toEqual([
+      ["warn", "stdout", "api.github.com", 502, "POST"],
+      ["debug", "stderr", "other", undefined, undefined],
+    ]);
+    for (const l of lines) expect(Object.keys(l.obj).sort()).toEqual(expect.arrayContaining(["feature", "generation", "op", "session", "stream"]));
+  });
+
+  it("the chain module reads no child output raw (no resume-and-forget, no data handler of its own)", () => {
+    const src = readFileSync(join(__dirname, "..", "server", "egress-chain.ts"), "utf8");
+    expect(src).not.toMatch(/\.stdout\?*\.(on|resume|pipe)\(|\.stderr\?*\.(on|resume|pipe)\(/);
+    expect(src.match(/pipeScrubbedLines\(/g)).toHaveLength(1);
+  });
+});
+
 describe("constants", () => {
   // The injector path's parity with the hook's own spawn constant is pinned beside the adapter's tests
   // (test/egress-adapters/<adapter>/spawn-constants.test.ts).

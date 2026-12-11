@@ -60,6 +60,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/destroy-ask-hook-parity.test.ts",
   "test/dsar-workspace-source.test.ts",
   "test/dsar-worm-guc-sites.test.ts",
+  "test/egress-chain-notice-hook.test.ts",
   "test/ensure-workspace-repo-ancestry-real-git.test.ts",
   "test/eslint-config.test.ts",
   "test/eslint-test-dirs-ratchet.test.ts",

@@ -292,3 +292,27 @@ describe("AC12: the requested host reaches no sink (CLO ruling 3)", () => {
     expect(sinks).not.toContain("user-1");
   });
 });
+
+// #11637 PR-3b2 Phase 6 (AC-B2; CTO fork 3): the inject-host allow reaches the SDK only on the session's own live chain.
+describe("the broker inject-host allow through canUseTool", () => {
+  const HOSTS = ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"];
+  const NOPROXY = "localhost,127.0.0.1,::1,api.anthropic.com";
+  const withBroker = (live: () => boolean) =>
+    buildContext({ sandboxNetworkEgress: { isLive: () => true }, webEgressGranted: true, sandboxNetworkBroker: { isLive: live, injectHosts: HOSTS, noProxy: NOPROXY } });
+
+  test("live chain: an inject host is allowed, input unchanged; another host is denied as today", async () => {
+    const r = await ask(withBroker(() => true), { host: "api.github.com" });
+    expect(r).toEqual({ behavior: "allow", updatedInput: { host: "api.github.com" } });
+    expect((await ask(withBroker(() => true), { host: "example.com" })).behavior).toBe("deny");
+  });
+
+  test("dead chain, or a throwing probe: denied", async () => {
+    expect((await ask(withBroker(() => false), { host: "api.github.com" })).behavior).toBe("deny");
+    expect((await ask(withBroker(() => { throw new Error("probe"); }), { host: "api.github.com" })).behavior).toBe("deny");
+  });
+
+  test("no broker input (flag off): an inject host is denied exactly as today", async () => {
+    expect(await ask(entitled(), { host: "api.github.com" })).toEqual(await ask(entitled(), { host: "api.github.com" }));
+    expect((await ask(entitled(), { host: "api.github.com" })).behavior).toBe("deny");
+  });
+});

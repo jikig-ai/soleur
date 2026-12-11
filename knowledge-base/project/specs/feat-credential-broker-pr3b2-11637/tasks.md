@@ -105,10 +105,10 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 6: Env, flag, arm, brokerLive, B-1 seam, B-3 scrub, notice hook
 
-- [ ] 6.1 Tests: `a1-env-parity.test.ts` flag-on and F2 rows; the shared `NO_PROXY` row; notice hook rows
+- [x] 6.1 Tests: `a1-env-parity.test.ts` flag-on and F2 rows; the shared `NO_PROXY` row; notice hook rows
   (PostToolUse and PostToolUseFailure, per generation and agent); ADR-287 hook enumeration; F5 rows; sandbox census;
   B-1 seam and Guard 12 caller scan; B-3 scrub.
-- [ ] 6.2 Code: `cc-dispatcher.ts` (posture before the mint block), `agent-env.ts` (`brokerPlaceholder`),
+- [x] 6.2 Code: `cc-dispatcher.ts` (posture before the mint block), `agent-env.ts` (`brokerPlaceholder`),
   `agent-runner-query-options.ts`, `server/egress-chain-notice-hook.ts`, `server/credential-broker/b1-seam.ts`, the scrubber.
 
 ## Phase 7: Sentry rules and runbook

@@ -2,15 +2,18 @@
 // #11637, CLO A-1 and Q12: with the credential broker code present, the SDK session's proxy variables are what they were
 // before it, on the four paths of the broker flag, and no process, CA or certificate is created.
 //
-// Honest scope: in PR-1 nothing in the cc factory reads the broker flag, so the off / throws / fell-back rows drive the same
-// code. What keeps them byte-equal until PR-3 wires a caller is the assertion that the flag is read ZERO times while the SDK
-// options are built; a PR-3 read makes that row red and forces the comparison to be re-measured per path.
+// PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4) wired the one caller: an entitled, repo-lifecycle session reads the flag exactly
+// ONCE, before the session-env mint, through the B-1 seam's posture, and ZERO times while the SDK options are built (the count
+// at the forwarder spawn equals the count at the query). The off / throws / fell-back rows are then byte-equal to the golden,
+// and a flag-on session (B-1 refuses every session until PR-3c) mints nothing and keeps today's no-token env.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   entitled: true,
   brokerFlag: (async () => ({ value: false, fellBack: false })) as () => Promise<{ value: boolean; fellBack: boolean }>,
   brokerReads: 0,
+  readsAtSpawn: -1,
+  installationId: null as number | null,
   spawnForwarder: vi.fn(),
   processes: [] as string[],
   writes: [] as string[],
@@ -128,7 +131,7 @@ vi.mock("@/server/sandbox-hook", () => ({
 }));
 
 vi.mock("@/server/resolve-installation-id", () => ({
-  resolveInstallationId: vi.fn(async () => null),
+  resolveInstallationId: vi.fn(async () => h.installationId),
 }));
 vi.mock("@/server/github-app", () => ({
   generateInstallationToken: vi.fn(async () => "ghs_test"),
@@ -151,6 +154,7 @@ vi.mock("@/server/egress-forwarder", () => ({
   egressRevocationEpoch: () => 0,
   isEgressRevoked: () => false,
   spawnEgressForwarder: h.spawnForwarder,
+  armEgressForwarder: vi.fn(),
   teardownEgressForwarder: vi.fn(),
   reapOrphanEgressForwarders: vi.fn(),
   hasEgressForwarder: vi.fn(() => false),
@@ -276,6 +280,8 @@ import { readFileSync } from "node:fs";
 import { realSdkQueryFactory } from "@/server/cc-dispatcher";
 import { AGENT_ENV_ALLOWLIST } from "@/server/agent-env";
 import { WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
+import { generateInstallationToken } from "@/server/github-app";
+import { writeAskpassScriptTo } from "@/server/git-auth";
 
 function makeFakeQuery() {
   return {
@@ -388,6 +394,10 @@ const FLAG = {
   on: async () => ({ value: true, fellBack: false }),
 };
 
+function queryOptions(): { hooks: Record<string, unknown> } {
+  return mockQuery.mock.calls[0]?.[0].options as { hooks: Record<string, unknown> };
+}
+
 async function sessionEnv(): Promise<Record<string, string>> {
   await realSdkQueryFactory(makeArgs());
   expect(mockQuery).toHaveBeenCalledTimes(1);
@@ -400,9 +410,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.entitled = true;
   h.brokerReads = 0;
+  h.readsAtSpawn = -1;
+  h.installationId = null;
   h.processes.length = 0;
   h.writes.length = 0;
-  h.spawnForwarder.mockResolvedValue({ token: TOKEN, port: PORT, pid: 1 });
+  h.spawnForwarder.mockImplementation(async () => {
+    h.readsAtSpawn = h.brokerReads;
+    return { token: TOKEN, port: PORT, pid: 1 };
+  });
   for (const k of SIX) delete process.env[k];
   mockGetUserApiKey.mockResolvedValue("sk-test");
   mockGetUserServiceTokens.mockResolvedValue({});
@@ -427,7 +442,42 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
     expectSessionKeys(env, true);
     expect(h.spawnForwarder).toHaveBeenCalledTimes(1);
-    expect(h.brokerReads).toBe(0);
+    // One read, before the mint and the forwarder; none while the options are built.
+    expect(h.brokerReads).toBe(1);
+    expect(h.readsAtSpawn).toBe(1);
+    // Flag off: no notice hook, so the hooks object carries no failure event (byte-identical options).
+    expect(Object.hasOwn(queryOptions().hooks, "PostToolUseFailure")).toBe(false);
+  });
+
+  it("entitled, broker flag on (F2; the seam refuses every session): the six equal the golden, no mint, one read, the notice hook rides", async () => {
+    h.brokerFlag = FLAG.on;
+    h.installationId = 4242;
+    const env = await sessionEnv();
+    expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
+    expectSessionKeys(env, true);
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(env.GIT_INSTALLATION_TOKEN).toBeUndefined();
+    expect(vi.mocked(generateInstallationToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(writeAskpassScriptTo)).not.toHaveBeenCalled();
+    expect(h.brokerReads).toBe(1);
+    expect(h.readsAtSpawn).toBe(1);
+    expect(h.processes).toEqual([]);
+    expect(h.writes.filter((w) => CERT.test(w))).toEqual([]);
+    const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string }>>;
+    expect(hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
+    // The chain root is denied to the session's sandboxed reads whenever the flag read on (CTO fork 9).
+    expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).toMatchObject({ brokerChainRoot: "/dev/shm/soleur-egress-chain" });
+    expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).not.toHaveProperty("brokerLiveHosts");
+  });
+
+  it("control: entitled, broker flag off, with an installation: today's mint runs (so the row above proves the skip)", async () => {
+    h.brokerFlag = FLAG.off;
+    h.installationId = 4242;
+    const env = await sessionEnv();
+    expect(vi.mocked(generateInstallationToken)).toHaveBeenCalledTimes(1);
+    expect(env.GH_TOKEN).toBe("ghs_test");
+    expect(h.brokerReads).toBe(1);
+    expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).not.toHaveProperty("brokerChainRoot");
   });
 
   it("unentitled, broker flag on: the six keys are absent, and nothing is forwarded", async () => {

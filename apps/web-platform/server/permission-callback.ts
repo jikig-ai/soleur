@@ -361,6 +361,12 @@ export interface CanUseToolContext {
    * `SandboxNetworkAccess` request is denied `not-entitled`. The legacy runner and the support persona never pass it.
    */
   sandboxNetworkEgress?: { isLive: () => boolean };
+  /**
+   * #11637 PR-3b2 Phase 6 (AC-B2, AC-L4; CTO fork 3): present ONLY when the session's broker chain went live. `isLive`
+   * probes the chain per request (`isEgressChainLive`), `injectHosts` is the seam's exact allow set and `noProxy` the
+   * session's one per-session value (Guard 6 row 4). Absent (flag off, or no chain) the decision is today's deny-only one.
+   */
+  sandboxNetworkBroker?: { isLive: () => boolean; injectHosts: readonly string[]; noProxy: string };
   /** #12585 — the web-egress GRANT, for the Sentry `granted` tag and the deny copy only; never a decision input (CTO T13). */
   webEgressGranted?: boolean;
   /** #12585 (CTO R1) — live probe: did a toggle-off revoke this session's grant? Revoked reports granted=false (copy and
@@ -645,7 +651,24 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         }
         egress = { live };
       }
-      const decision = decideSandboxNetworkAccess(toolInput, egress);
+      // #11637 PR-3b2: the one allow, after the four existing denies, exact inject host on a live chain only.
+      let broker: { live: boolean; injectHosts: readonly string[] } | undefined;
+      if (ctx.sandboxNetworkBroker) {
+        let brokerLive = false;
+        try {
+          brokerLive = ctx.sandboxNetworkBroker.isLive() === true;
+        } catch (err) {
+          reportProbeError(err, "sandbox-network-broker-probe");
+        }
+        broker = { live: brokerLive, injectHosts: ctx.sandboxNetworkBroker.injectHosts };
+      }
+      const decision = broker
+        ? decideSandboxNetworkAccess(toolInput, egress, ctx.sandboxNetworkBroker!.noProxy, broker)
+        : decideSandboxNetworkAccess(toolInput, egress);
+      if (decision.behavior === "allow") {
+        logPermissionDecision("canUseTool-sandbox-network", toolName, "allow", decision.reason);
+        return { behavior: "allow" as const, updatedInput: toolInput };
+      }
       let revoked = false;
       try {
         revoked = ctx.webEgressRevoked?.() === true;

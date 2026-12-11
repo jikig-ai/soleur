@@ -14,7 +14,7 @@
 // MCP servers for cc-soleur-go path — referenced in factory body).
 
 import { randomUUID } from "crypto";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "path";
 
@@ -221,9 +221,19 @@ import {
   isEgressForwarderLive,
   isEgressRevoked,
   markEgressRevoked,
+  armEgressForwarder,
   spawnEgressForwarder,
   teardownEgressForwarder,
 } from "./egress-forwarder";
+import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive } from "./egress-chain";
+import { createEgressChainNoticeHook } from "./egress-chain-notice-hook";
+import {
+  brokerFlagReadsOff,
+  resolveBrokerPosture,
+  startBrokerChain,
+  type BrokerChainOutcome,
+  type BrokerPosture,
+} from "./credential-broker/b1-seam";
 import {
   resolveC4Eligible,
   resolveC4FlagEnabled,
@@ -3146,8 +3156,23 @@ export const realSdkQueryFactory: QueryFactory = async (
     // repo-credential surface for support, and sandboxWrite!=="none" is the
     // issue's literal invariant — a read-only dispatch must never mint a
     // write-capable credential even if a future caller reaches here with one.
+    // #11637 PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4): the broker posture, resolved BEFORE the mint. The flag is read
+    // once, and only for an entitled, repo-lifecycle, writable session; any other session keeps today's zero reads. A posture
+    // other than `off` means the flag read on, so the unscoped session-env token is never minted (whether or not a chain
+    // starts: a no-chain session is today's mint-failed posture). Flag off: byte-identical to today.
+    const brokerPosture: BrokerPosture =
+      // (`runRepoLifecycle` already implies a writable sandbox: the mode type has no read-only repo-lifecycle arm.)
+      webEgressEntitled === true && mode.runRepoLifecycle
+        ? await resolveBrokerPosture({
+            conversationId: args.conversationId,
+            workspaceId: activeWorkspaceId,
+            requesterUserId: args.userId,
+            repoUrl,
+            installationId: effectiveInstallationId,
+          })
+        : { kind: "off" };
     let ghToken: string | undefined;
-    if (effectiveInstallationId !== null && mode.sandboxWrite !== "none") {
+    if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
       try {
         ghToken = await generateInstallationToken(effectiveInstallationId, {
           minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
@@ -3720,7 +3745,8 @@ export const realSdkQueryFactory: QueryFactory = async (
   // No entitled token → sandbox egress closed → gh/git network-dead at the
   // proxy. Override the directive's "platform will retry automatically"
   // promise, which only holds when a token (and thus egress) exists.
-  if (!ghToken) {
+  // #11637 PR-3b2: an admitted session's chain starts below; whether it went live decides the addendum there.
+  if (!ghToken && brokerPosture.kind !== "admitted") {
     effectiveSystemPrompt += `\n\n${GH_NO_NETWORK_PROMPT_ADDENDUM}`;
   }
   // feat-one-shot-concierge-workspace-repo-context — name the server-resolved
@@ -4086,13 +4112,33 @@ export const realSdkQueryFactory: QueryFactory = async (
     let webEgress:
       | { workspaceId: string; token: string; port: number }
       | undefined;
+    // #11637 PR-3b2 Phase 6 (R6, R19, F1, F2): an admitted session starts its chain here, through the seam's one gated
+    // spawn; the chain-mode forwarder it armed IS this session's forwarder. Any other outcome falls through to today's
+    // forwarder spawn (whose pre-clean supersedes a chain-mode forwarder left by a refused start). `brokerNoticeGeneration`
+    // is the generation the notice hook keys on: the live chain's, or the refusal tombstone's.
+    let brokerChain: Extract<BrokerChainOutcome, { kind: "live" }> | undefined;
+    let brokerNoticeGeneration: number | undefined = brokerPosture.kind === "refused" ? brokerPosture.generation : undefined;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
-        const fwd = await spawnEgressForwarder(
-          args.conversationId,
-          activeWorkspaceId,
-          egressEpochAtGrant,
-        );
+        let chainForwarder: { token: string; port: number; pid?: number } | undefined;
+        if (brokerPosture.kind === "admitted") {
+          const started = await startBrokerChain(brokerPosture.admission, {
+            spawnForwarder: () => spawnEgressForwarder(args.conversationId, activeWorkspaceId, egressEpochAtGrant, { chain: true }),
+            armForwarder: armEgressForwarder,
+          });
+          brokerNoticeGeneration = started.generation;
+          if (started.kind === "live") {
+            brokerChain = started;
+            chainForwarder = started.forwarder;
+          }
+        }
+        const fwd =
+          chainForwarder ??
+          (await spawnEgressForwarder(
+            args.conversationId,
+            activeWorkspaceId,
+            egressEpochAtGrant,
+          ));
         webEgress = {
           workspaceId: activeWorkspaceId,
           token: fwd.token,
@@ -4129,6 +4175,47 @@ export const realSdkQueryFactory: QueryFactory = async (
     // it can never coexist with the "Web access enabled" addendum, which gates on the same handle.
     const webEgressStartFailed =
       webEgressEntitled && mode.runRepoLifecycle && webEgress === undefined;
+
+    // #11637 PR-3b2 (F95; CTO fork 9): a live chain's session gets the fixed-body askpass and a readable copy of the session
+    // CA (the chain root is out of the sandbox's sight), beside it: `.git` when present, else the workspace root. Both carry
+    // no secret: the askpass prints GIT_INSTALLATION_TOKEN, which is the stand-in.
+    let brokerCaCertPath: string | undefined;
+    if (brokerChain && webEgress && mode.sandboxWrite !== "none") {
+      try {
+        // nosemgrep: path-join-resolve-traversal -- workspacePath is server-resolved (fetchUserWorkspacePath, ADR-044), never user-tainted input.
+        const gitDir = path.join(workspacePath, ".git");
+        const brokerDir = existsSync(gitDir) ? gitDir : workspacePath;
+        gitAskpassScriptPath = writeAskpassScriptTo(brokerDir, ".soleur-askpass.sh");
+        const caPath = path.join(brokerDir, ".soleur-session-ca.pem");
+        const caTmp = `${caPath}.${process.pid}.tmp`;
+        writeFileSync(caTmp, brokerChain.caCertPem, { mode: 0o644 });
+        renameSync(caTmp, caPath);
+        brokerCaCertPath = caPath;
+      } catch (err) {
+        // No askpass or CA copy: the chain stays up but the session cannot use it; dispose it as a factory failure would.
+        reportSilentFallback(err, {
+          feature: "cc-dispatcher",
+          op: "broker-session-files",
+          extra: { workspaceId: activeWorkspaceId },
+          message: "credential-broker: session askpass or CA copy could not be written; the chain is disposed",
+        });
+        disposeEgressChain(args.conversationId, "factory-throw", brokerChain.generation);
+        brokerChain = undefined;
+        gitAskpassScriptPath = undefined;
+      }
+    }
+    // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum.
+    const brokerNoNetworkSuffix =
+      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaCertPath) ? `\n\n${GH_NO_NETWORK_PROMPT_ADDENDUM}` : "";
+    const brokerLiveOptions =
+      brokerChain && brokerCaCertPath && webEgress
+        ? { brokerPlaceholder: brokerChain.brokerPlaceholder, caCertPath: brokerCaCertPath, noProxy: brokerChain.noProxy, injectHosts: brokerChain.injectHosts }
+        : undefined;
+    // F1, R11 (CTO fork 5): the notice hook rides every session whose flag read on; flag off: no hook, no entry.
+    const egressChainNoticeHook =
+      brokerPosture.kind !== "off" && brokerNoticeGeneration !== undefined
+        ? createEgressChainNoticeHook({ conversationId: args.conversationId, generation: brokerNoticeGeneration })
+        : undefined;
 
     // #12585 — the handle the SandboxNetworkAccess liveness probe closes over (a const: no later reassignment leaks in).
     const liveEgress = webEgress;
@@ -4227,6 +4314,7 @@ export const realSdkQueryFactory: QueryFactory = async (
         // a separate term only to keep the #12469 adjacency pin green.
         systemPrompt:
           effectiveSystemPrompt +
+          brokerNoNetworkSuffix +
           (webEgress ? `\n\n${WEB_EGRESS_PROMPT_ADDENDUM}` : "") +
           githubReadPromptSuffix +
           startFailedSuffix,
@@ -4235,6 +4323,10 @@ export const realSdkQueryFactory: QueryFactory = async (
         // the entitlement+spawn-verified condition (fail-closed: undefined
         // when the grant is off or the spawn degraded).
         webEgress,
+        // #11637 PR-3b2 Phase 6: each key present only when the flag read on (chain root, notice) or the chain is live.
+        ...(brokerLiveOptions ? { brokerLive: brokerLiveOptions } : {}),
+        ...(brokerPosture.kind !== "off" ? { brokerChainRoot: EGRESS_CHAIN_ROOT } : {}),
+        ...(egressChainNoticeHook ? { egressChainNoticeHook } : {}),
         // #4671 / ADR-287 — heuristic injection scan of WebFetch results; only
         // meaningful (and only installed) when `webEgress` is present. Resolved with
         // the session's real identity above; fail-open to OFF.
@@ -4340,6 +4432,17 @@ export const realSdkQueryFactory: QueryFactory = async (
           sandboxNetworkEgress: liveEgress
             ? { isLive: () => isEgressForwarderLive(args.conversationId, liveEgress.token) }
             : undefined,
+          // #11637 PR-3b2 (AC-B2; CTO fork 3): the inject-host allow, only on this Query's own live chain generation.
+          ...(brokerLiveOptions && brokerChain
+            ? {
+                sandboxNetworkBroker: {
+                  isLive: ((generation: number) => () =>
+                    isEgressChainLive(args.conversationId) && egressChainStatus(args.conversationId)?.generation === generation)(brokerChain.generation),
+                  injectHosts: brokerLiveOptions.injectHosts,
+                  noProxy: brokerLiveOptions.noProxy,
+                },
+              }
+            : {}),
           // Observability only (Sentry `granted` tag, deny copy), never a decision input (CTO T13).
           // Only a persona that spawns a forwarder (runRepoLifecycle) can be granted; support never is (fix round).
           webEgressGranted: webEgressEntitled && mode.runRepoLifecycle,
@@ -5078,9 +5181,19 @@ export function reResolveWarmWebEgress(userId: string, conversationId: string): 
         // The grant was withdrawn (possibly on the other web host): mark it revoked so this host's denies read
         // granted=false with the turned-off copy instead of paging as degraded (fix round, R1).
         markEgressRevoked(conversationId);
-        // #11637 PR-3b2 (F5, R22): web access read off. The broker-flag re-read (cause flag-off) joins in Phase 6.
+        // #11637 PR-3b2 (F5, R22): web access read off.
         teardownEgressForwarder(conversationId, "web-off");
+        return;
       }
+      // #11637 PR-3b2 (F5; CTO Phase 6 fork 6): web still on and a chain live: re-read the broker flag (through the seam).
+      // Definitively off disposes the chain alone (cause flag-off), keyed to the generation read here so a newer chain is
+      // never ended; the forwarder and web access stay. An unresolvable read never disposes.
+      const chain = egressChainStatus(conversationId);
+      if (chain?.state !== "live") return;
+      const generation = chain.generation;
+      return brokerFlagReadsOff(fwdWorkspaceId).then((off) => {
+        if (off) disposeEgressChain(conversationId, "flag-off", generation);
+      });
     })
     .catch((err) => {
       reportSilentFallback(err, {

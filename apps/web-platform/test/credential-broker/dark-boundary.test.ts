@@ -64,6 +64,9 @@ const SANCTIONED: Record<string, string | readonly string[]> = {
   // constraints, Guard 6; the body cap plus one, F71) and arms the forwarder with the P-d text. Three pinned leaves, no core
   // module (the leaves test below pins each one's imports).
   "server/egress-chain.ts": ["./credential-broker/inject-hosts", "./credential-broker/vend-agent-text", "./credential-broker/vend-limits"],
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 6 fork 1): the dispatcher reaches the broker through the B-1 seam alone (the posture,
+  // the one gated chain spawn, the per-session NO_PROXY, the F5 re-read); the flag stays named only by flag.ts.
+  "server/cc-dispatcher.ts": "./credential-broker/b1-seam",
 };
 
 const permitted = (k: string): readonly string[] => {

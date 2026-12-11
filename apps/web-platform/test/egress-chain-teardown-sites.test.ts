@@ -197,6 +197,27 @@ function importDirectionViolations(sources: ReadonlyArray<{ file: string; text: 
 const chainSources = () =>
   [CHAIN, ...readdirSync(join(APP, "server/egress-chain")).filter((f) => f.endsWith(".ts")).map((f) => `server/egress-chain/${f}`), FORWARDER].map((file) => ({ file, text: read(file) }));
 
+/**
+ * F5 (CTO Phase 6 fork 6): the warm re-resolve's broker-flag branch disposes the chain alone, keyed to the generation it read:
+ * exactly one `disposeEgressChain(conversationId, "flag-off", <generation>)` and no forwarder teardown with `flag-off`.
+ */
+function warmFlagOffViolations(dispatcherText: string): string[] {
+  const fn = findFunction(parse(DISPATCHER, dispatcherText), "reResolveWarmWebEgress");
+  if (!fn) return ["reResolveWarmWebEgress not found"];
+  const out: string[] = [];
+  const disposes: ts.CallExpression[] = [];
+  walk(fn, (n) => {
+    if (isCallTo(n, "disposeEgressChain")) disposes.push(n);
+    if (isCallTo(n, "teardownEgressForwarder") && n.arguments[1]?.getText() === '"flag-off"') out.push("the forwarder is torn down with flag-off");
+  });
+  const flagOff = disposes.filter((c) => c.arguments[1]?.getText() === '"flag-off"');
+  if (flagOff.length !== 1) out.push(`${flagOff.length} flag-off disposals`);
+  for (const c of flagOff) {
+    if (c.arguments.length !== 3 || !ts.isIdentifier(c.arguments[2])) out.push("the flag-off disposal is not keyed to a generation");
+  }
+  return out;
+}
+
 /** Replace exactly one occurrence (a mutation that matches nothing would be a vacuous row). */
 function mutate(text: string, from: string | RegExp, to: string): string {
   const count = typeof from === "string" ? text.split(from).length - 1 : (text.match(new RegExp(from.source, `${from.flags.replace("g", "")}g`)) ?? []).length;
@@ -222,7 +243,7 @@ describe("Guard 11 on the real sources", () => {
     expect(causesIn(FORWARDER)).toEqual(["superseded", "web-off", "web-off"]);
     expect(causesIn(DISPATCHER)).toEqual(["factory-throw", "session-end", "web-off"]);
     expect(sites.filter((s) => s.cause === "superseded").map((s) => s.file)).toEqual([FORWARDER]);
-    // The warm re-resolve's web-access-off branch (flag-off joins with the broker-flag re-read in Phase 6).
+    // The warm re-resolve's web-access-off branch. Its broker-flag branch disposes the chain alone (F5, row below).
     const fn = findFunction(parse(DISPATCHER, read(DISPATCHER)), "reResolveWarmWebEgress");
     const inWarm: string[] = [];
     if (fn) walk(fn, (n) => void (isCallTo(n, "teardownEgressForwarder") && inWarm.push(n.arguments[1]?.getText() ?? "")));
@@ -240,6 +261,10 @@ describe("Guard 11 on the real sources", () => {
     expect(reaperViolations(fwd)).toEqual([]);
   });
 
+  it("F5: the warm re-resolve disposes the chain alone on flag-off, keyed to the generation it read (CTO Phase 6 fork 6)", () => {
+    expect(warmFlagOffViolations(read(DISPATCHER))).toEqual([]);
+  });
+
   it("the import runs one way: forwarder -> chain", () => {
     expect(importDirectionViolations(chainSources())).toEqual([]);
   });
@@ -247,6 +272,16 @@ describe("Guard 11 on the real sources", () => {
 
 describe("Guard 11 mutation matrix (each RED)", () => {
   const fwd = read(FORWARDER);
+
+  it("F5: the flag-off disposal swapped for a forwarder teardown", () => {
+    const m = mutate(read(DISPATCHER), 'disposeEgressChain(conversationId, "flag-off", generation)', 'teardownEgressForwarder(conversationId, "flag-off")');
+    expect(warmFlagOffViolations(m)).not.toEqual([]);
+  });
+
+  it("F5: the flag-off disposal without its generation", () => {
+    const m = mutate(read(DISPATCHER), 'disposeEgressChain(conversationId, "flag-off", generation)', 'disposeEgressChain(conversationId, "flag-off")');
+    expect(warmFlagOffViolations(m)).not.toEqual([]);
+  });
   const all = productionFiles().map((file) => ({ file, text: read(file) }));
 
   it("1: an egressForwarders.delete outside the chokepoint without the identity guard", () => {

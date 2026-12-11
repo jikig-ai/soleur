@@ -264,6 +264,8 @@ describe("one emitter", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
     // PR-3b1 (#11637) adds the interceptor and its pure leaves; none of them logs or captures (the second assertion).
     expect(files.sort()).toEqual([
+      // PR-3b2 Phase 6 (#11637): the B-1 seam and the posture; its refusals report through egress-chain.ts.
+      "b1-seam.ts",
       "classify.ts",
       "egress-policy.ts",
       "fast-forward.ts",

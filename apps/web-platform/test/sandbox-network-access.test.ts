@@ -269,3 +269,43 @@ describe("sandboxNetworkDenyMessage (CPO ruling, keyed on reason and granted)", 
     expect(sandboxNetworkDenyMessage("gateway-unverified", true, true)).toBe(revoked);
   });
 });
+
+// #11637 PR-3b2 Phase 6 (AC-B2, AC-L4; CTO fork 3, G15): the one allow arm, after the four denies, exact inject host only.
+describe("decideSandboxNetworkAccess: the broker inject-host allow", () => {
+  const HOSTS = ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"];
+  // The per-session value (b1-seam's brokerSessionNoProxy): the two GitHub entries dropped, order kept.
+  const SESSION_NO_PROXY = NO_PROXY_LITERAL.replace(",github.com,*.github.com", "");
+  const broker = (live = true) => ({ live, injectHosts: HOSTS });
+  const d = (host: unknown, b = broker(), egress: { live: boolean } | undefined = LIVE) =>
+    decideSandboxNetworkAccess({ host }, egress, SESSION_NO_PROXY, b);
+
+  it.each(HOSTS)("%s on a live chain: allowed", (host) => {
+    expect(d(host)).toEqual({ behavior: "allow", reason: "broker-inject-host" });
+  });
+
+  it.each([["API.GitHub.com."], ["api.github.com"]])("the normalized name matches (%s)", (host) => {
+    expect(d(host).behavior).toBe("allow");
+  });
+
+  it.each([
+    ["a non-inject GitHub host", "gist.github.com", "gateway-unverified"],
+    ["a lookalike", "api.github.com.evil.test", "gateway-unverified"],
+    ["a suffix trick", "evilgithub.com", "gateway-unverified"],
+    ["a NO_PROXY host", "api.anthropic.com", "no-proxy-match"],
+    ["loopback", "127.0.0.1", "loopback-literal"],
+    ["malformed", "api.github.com/x", "malformed-host"],
+  ])("%s stays denied (%s)", (_n, host, reason) => {
+    expect(d(host)).toMatchObject({ behavior: "deny", reason });
+  });
+
+  it("a dead chain, a dead forwarder or no forwarder: the four denies first, no allow", () => {
+    expect(d("api.github.com", broker(false))).toMatchObject({ behavior: "deny", reason: "gateway-unverified" });
+    expect(d("api.github.com", broker(), { live: false })).toMatchObject({ behavior: "deny", reason: "egress-not-running" });
+    expect(decideSandboxNetworkAccess({ host: "api.github.com" }, undefined, SESSION_NO_PROXY, broker())).toMatchObject({ behavior: "deny", reason: "not-entitled" });
+  });
+
+  it("flag off (no broker input): today's decision for every inject host, against today's NO_PROXY", () => {
+    for (const host of HOSTS) expect(decide(host)).toEqual(decideSandboxNetworkAccess({ host }, LIVE, WEB_EGRESS_NO_PROXY, undefined));
+    for (const host of HOSTS) expect(decide(host).behavior).toBe("deny");
+  });
+});
