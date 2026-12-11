@@ -14,7 +14,10 @@
 #   READY_REPO_GUARD name=<n> verdict=PASS|RED rc=<rc>
 # then the terminal line, which names the tree it scanned:
 #   READY_REPO_GUARDS verdict=PASS|RED ran=<k> tree=<top>
-# Exit: 0 all passed · 1 a guard red · 2 vacuous (the table parsed to zero rows).
+# Exit: 0 all passed · 1 a guard red · 2 not measured, with a `reason=` on the terminal line: no-top (the top could
+# not be resolved), cd-failed, argv-unsafe row=<name> (a row argv carrying ' " $ * ? or a backslash, which this
+# file's plain word split, the lane's `bash -c` and test-all would read differently; refused before any row runs)
+# or no-rows (vacuous: the table parsed to zero rows).
 # The one SKIP: no plugins/soleur/test/ under the top (a repo without these suites) prints
 #   READY_REPO_GUARDS verdict=SKIP reason=absent tree=<top>   and exits 0.
 # `--print-rows` prints the table (name|argv) and runs nothing.
@@ -24,7 +27,7 @@
 # (G-P2); its G-B rows run a copy in a scratch repo under a decoy plugin root.
 set -uo pipefail
 
-TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || { echo "READY_REPO_GUARDS verdict=RED ran=0 tree=unresolved"; exit 2; }
+TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || { echo "READY_REPO_GUARDS verdict=RED ran=0 tree=unresolved reason=no-top"; exit 2; }
 
 # Rows: name|argv. argv is CI's registration, byte for byte, split on spaces (no quoting inside).
 # __READY_GUARDS_BEGIN__
@@ -40,11 +43,19 @@ if [[ "${1:-}" == "--print-rows" ]]; then
   exit 0
 fi
 
-cd "$TOP" || { echo "READY_REPO_GUARDS verdict=RED ran=0 tree=$TOP"; exit 2; }
+cd "$TOP" || { echo "READY_REPO_GUARDS verdict=RED ran=0 tree=$TOP reason=cd-failed"; exit 2; }
 if [[ ! -d plugins/soleur/test ]]; then
   echo "READY_REPO_GUARDS verdict=SKIP reason=absent tree=$TOP"
   exit 0
 fi
+
+# Every row's argv must mean the same under a plain word split, `bash -c` and test-all: no quoting, expansion,
+# glob or escape characters. Checked for all rows before any runs.
+for row in ${READY_GUARDS[@]+"${READY_GUARDS[@]}"}; do
+  case "${row#*|}" in
+    *[\'\"\$\*\?\\]*) echo "READY_REPO_GUARDS verdict=RED ran=0 tree=$TOP reason=argv-unsafe row=${row%%|*}"; exit 2 ;;
+  esac
+done
 
 ran=0; red=0
 for row in ${READY_GUARDS[@]+"${READY_GUARDS[@]}"}; do
