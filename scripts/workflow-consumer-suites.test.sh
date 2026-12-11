@@ -250,6 +250,13 @@ PYSTUB
     && has 'WORKFLOW_CONSUMERS suite=tests/lint_ci.py workflow=ci.yml run=python3 tests/lint_ci.py' \
     && grep -qx 'names-ci-a.test.sh' "$R/ran.log" && grep -qx 'lint_ci.py' "$R/ran.log"
   row "S18 consumers the branch diff touches (a .test.sh and a .py lint) are selected and run, never SKIPped" $?; fi
+if want S28; then mk_repo s28; assert_fixture_dir "$R"; mkdir -p "$R/tests/scripts"
+  printf 'F = ".github/workflows/ci.yml"\n' > "$R/tests/scripts/test_lint_ci.py"
+  printf 'SUITE_COMMAND\ttests/ut-lint-ci\tpython3\t-m\tunittest\ttests.scripts.test_lint_ci\n' >> "$R/enum.scripts"; commit_on_main s28
+  echo x >> "$R/.github/workflows/ci.yml"; commit_all s28b
+  sel --base main; [[ "$RC" == 0 ]] \
+    && grep -q '^WORKFLOW_CONSUMERS suite=tests/scripts/test_lint_ci.py workflow=ci.yml run=python3 -m unittest tests.scripts.test_lint_ci$' <<<"$OUT"
+  row "S28 a python3 -m unittest <module> suite resolves to its .py file and is selected by name (CQ-5)" $?; fi
 if want S19; then mk_repo s19; assert_fixture_dir "$R"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s19
   sel --base main; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/rows.test.sh verdict=SKIP reason=rows-split'
   row "S19 a --rows-split candidate -> SKIP rows-split" $?; fi
@@ -426,7 +433,7 @@ PY
 fi
 
 TOTAL=$((PASSES + FAILS))
-FLOOR=78  # 50 rows (S1-S14, S10b-c, S15a-l, S16-S20, S22-S27 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 28 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
+FLOOR=79  # 51 rows (S1-S14, S10b-c, S15a-l, S16-S20, S22-S28 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 28 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
 if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
 fi

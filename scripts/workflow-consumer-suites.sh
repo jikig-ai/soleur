@@ -159,6 +159,15 @@ for grp in "${GROUPS_ALL[@]}"; do
     n=$((n + 1))
     f=""
     for tok in "${rec[@]:2}"; do [[ "$tok" != -* && -f "$tok" ]] && { f="$tok"; break; }; done
+    # `python3 -m unittest a.b.c` names a module, not a file: resolve it to a/b/c.py so the
+    # suite is seen by name matching and by the completeness check (review CQ-5).
+    if [[ -z "$f" ]]; then
+      prev=""
+      for tok in "${rec[@]:2}"; do
+        [[ "$prev" == unittest && "$tok" != -* && -f "${tok//.//}.py" ]] && { f="${tok//.//}.py"; break; }
+        prev="$tok"
+      done
+    fi
     [[ -n "$f" ]] || continue
     LABELS[$f]+="${rec[1]} "
     if [[ -z "${CAND_GROUP[$f]:-}" ]]; then
