@@ -46,6 +46,19 @@ Each row: canonical key, the seats that raised it, then the planned fix.
 2. "ls-remote may name the wrong ref when the upstream name differs": DROPPED per CTO F1 (rejected (c)). A differing upstream name exits at the no-upstream pass-through before this arm.
 3. "The definite deny text is false for an explicit other-PR target": VERIFIED (text only). The deny now says "post-merge steps, or a merge of another PR, from a fresh worktree on origin/main".
 
+## Fix round 1 (8 report-only seats on 8b20738e85..91600233e4)
+
+- R1, P2, raised by six seats: a pruned tracking ref (`git fetch --prune`, which cleanup-merged runs) skipped every guard. pre-merge-rebase.sh now also probes when `branch.<b>.merge` is `refs/heads/<b>`. T-GONE2 was red first. The probe is state-L only, and it runs before the dirty-tree deny. The unpushed gate keeps its pass-through, a documented residual pinned by T-merged-11. CTO F5, forks A and B.
+- R2, P3: the stranded count is now `rev-list HEAD --not --remotes=origin`, and the hint is `git log HEAD --not --remotes=origin`. A `case` replaces the regex line and the if/else. Pinned by T-merged-9, 9b and 10. CTO F5, fork D.
+- R3, P3: the ref-gone orchestrated deny now names the deleted branch, and the header says that deny applies to inconclusive triggers only. T-merged-7 and 7b pin the whole text.
+- R4, P3: the recovery, closed-unmerged and cherry-pick sentences are now pinned whole. The fetch runs with `GIT_TERMINAL_PROMPT=0`, and the budget comment gives the 54 s worst case against the 60 s default.
+- R5, P3: in pre-merge-rebase.sh the skip message drops `$_Q_NOTE` and the header names the skip. The comment no longer says "Bounded like the PR lookup above". The rc, prompt and bound contract is pinned by T-GONE3 and 3b, and T-PR5 proves state O is never probed.
+- R6, P3: the kb-archive deny no longer overclaims, and it adds the closed-unmerged clause. T18b pins the whole sentence.
+- R7, pre-existing (arch F5): the review-gate deny for a non-OPEN PR advised `git push` and a re-issue. It now says not to push and to work from origin/main. T-PR19 pins it.
+- R8, advisory (arch F6): the shared helper is deferred to #13995. CTO F5, fork C.
+- Declined: a TOTAL floor (per-row `_check` and the CASES floor already cover vacuity); a T-merged-1c lexer record (1c pins the ref-gone deny text, which no other arm emits); the `heads/<b>` abbreviation (fails safe, as rc 0 denies).
+- Git-history P2 ("Reviewed-Coverage: full predates the fixes"): this is the designed flow. The fix-round trailer attests the fix range.
+
 ## Resume
 
-Rulings: decision-challenges.md (F1-F4). Next: implement the fixes, run the suites and mutations, commit `review: ...`, then the fix-round from the panel sha.
+Rulings: decision-challenges.md (F1-F5). Next: implement the fixes, run the suites and mutations, commit `review: ...`, then the fix-round from the panel sha.

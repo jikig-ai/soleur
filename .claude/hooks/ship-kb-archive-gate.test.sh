@@ -499,7 +499,7 @@ t18_fetchfail_deny() {
   reason=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')
   # The deleted-branch sentence (#13974 review A3): once origin/<b> is gone the fetch can never succeed,
   # so the reason must not leave "retry the fetch" as the only advice.
-  if [[ "$reason" == *"git fetch"* && "$reason" == *"origin/feat-nonet was deleted"*"fresh worktree on origin/main"* ]]; then
+  if [[ "$reason" == *"git fetch"* && "$reason" == *" If origin/feat-nonet was deleted (the PR merged or its branch was removed), no fetch will succeed and there is no PR head left to merge from this branch: run post-merge steps from a fresh worktree on origin/main instead, and do not push this branch (a push recreates it). If the PR was closed without merging, push the work under a NEW branch name and open a new PR. Hatch: "* ]]; then
     pass "T18b deny reason cites fetch failure and the deleted-branch recovery"
   else
     fail "T18b deny reason does not cite fetch and the deleted-branch recovery: '$reason'"

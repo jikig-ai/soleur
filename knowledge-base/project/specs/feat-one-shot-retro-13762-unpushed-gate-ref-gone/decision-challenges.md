@@ -30,3 +30,13 @@ Raised by code-quality CQA-4 and architecture-strategist A7.
 
 - **Class:** taste
 - **Ruled by CTO agent, 2026-12-11:** use the canonical form from ship/SKILL.md (After merge, step 2): `git fetch origin main && git -C "$(git rev-parse --git-common-dir)/.." worktree add --detach .worktrees/postmerge-<PR> origin/main`. Add one clause for a PR closed without merging: push the work under a NEW branch name and open a new PR. Add no GitHub API call to the hook to tell the cases apart.
+
+## F5 — the pruned tracking ref (fix round 1)
+
+Raised by six of eight fix-round seats (security, architecture, git-history, pattern, test-design, structural enumeration; simplicity as a lead). `cleanup-merged` runs `git fetch --prune`, which deletes the stale `refs/remotes/origin/<b>` for every worktree.
+
+- **Class:** technical
+- **Ruled by CTO agent, 2026-12-11 (fork A):** option a1. pre-merge-rebase.sh also probes when `git config --get branch.<b>.merge` is exactly `refs/heads/<b>` (only `git push -u` writes it; prune leaves it). Write a failing T-GONE2 row first (push -u, delete the remote branch, fetch --prune, assert origin/<b> is not recreated). Residual: a branch pushed without `-u` and then pruned.
+- **Ruled by CTO agent, 2026-12-11 (fork B):** option b1. The unpushed gate keeps its pre-existing pass-through when the tracking ref is absent. After a squash merge no ref marks the branch's commits as delivered, so a post-prune count would call every merged commit stranded. Document the residual in the header and a fixture comment, and pin the pass-through with a row.
+- **Ruled by CTO agent, 2026-12-11 (fork C):** option c2. No shared helper in this PR. File one follow-up naming `.claude/hooks/lib/`, a `remote_branch_state -> gone|present|unknown` interface, the six bounded-timeout copies and the fork A condition.
+- **Ruled by CTO agent, 2026-12-11 (fork D):** option d2. Count `git rev-list --count HEAD --not --remotes=origin` inside the ref-gone arm, and make the "could not be counted" hint `git log HEAD --not --remotes=origin`. Ruling F1's fail-closed reading still applies.

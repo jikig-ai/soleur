@@ -1522,16 +1522,18 @@ t48_orchestrated_lexer_bound_deny() {
 # After a squash-merge deletes origin/<b>, `git fetch origin <b>` can never succeed, so the fetch-failure
 # deny ("... && git push manually") told the agent to push a merged branch. The hook now asks
 # `git ls-remote --exit-code origin refs/heads/<b>` in that arm only. On rc 2 (ref gone):
-#   - an orchestrated child denies with the control-plane text;
-#   - local commits ahead of the stale origin/<b> (or an unreadable count) deny, naming the count and the
-#     cherry-pick recovery (CTO ruling F1, decision-challenges.md);
+#   - on an inconclusive trigger, an orchestrated child denies with the control-plane text (a definite
+#     merge denies anyway);
+#   - local commits on no origin branch (`rev-list HEAD --not --remotes=origin`, CTO ruling F5 fork D), or
+#     an unreadable count, deny, naming the count and the cherry-pick recovery (CTO ruling F1);
 #   - otherwise an inconclusive trigger allows (stderr note + a warn incident) and a definite merge denies,
 #     naming the origin/main worktree recovery.
 # No ref-gone deny names `git push`. Any other ls-remote rc keeps today's deny.
 #
 # make_ref_gone_branch <tmp> <branch> [sibling] [unpushed] — a synced branch plus [unpushed] (default 0)
 # local commits, whose origin ref is then deleted IN THE BARE REPO, so the local tracking ref origin/<b>
-# survives (as it does after a merge without --prune). With [sibling]=1, origin also carries
+# survives (as it does until a `git fetch --prune`; the pruned state is a pass-through, pinned by
+# T-merged-11 as a known residual, CTO ruling F5 fork B). With [sibling]=1, origin also carries
 # refs/heads/x/<b>, which a `--heads <b>` suffix match reads as the branch. The preconditions are checked
 # here (FATAL), so a fixture that stopped removing the ref, or whose sibling stopped matching `--heads`,
 # cannot pass a row by accident.
@@ -1615,6 +1617,10 @@ _expected_lsremote_call() {
 
 # A read-only post-merge command the lexer cannot parse (unterminated quote → lexer rc 3, inconclusive).
 T_MERGED_INCONCLUSIVE="gh pr view 5 --json state,mergedAt --jq '.state"
+# The recovery and stranded-commit sentences, pinned whole (a bare-token pin survives a dropped clause).
+# shellcheck disable=SC2016  # literal deny text
+T_MERGED_RECOVERY='Run post-merge steps, or a merge of another PR, from a fresh worktree on origin/main (`git fetch origin main && git -C "$(git rev-parse --git-common-dir)/.." worktree add --detach .worktrees/postmerge-<PR> origin/main`). If the PR was closed without merging, push the work under a NEW branch name and open a new PR.'
+T_MERGED_CHERRY='local commit(s) are on no origin branch: cherry-pick them onto a new branch cut from origin/main (never push the old name).'
 
 # --- T-merged-1: ref gone + definite `gh pr merge`, nothing unpushed → DENY, canonical recovery ------------
 t_merged_1_definite_deny() {
@@ -1626,8 +1632,7 @@ t_merged_1_definite_deny() {
   assert_deny "T-merged-1 ref gone + definite merge denies" "$incidents" "$out" "$exit_code"
   reason=$(_reason "$out")
   [[ "$reason" != *"git push"* && "$reason" == *"origin/feat-merged-definite no longer exists"* \
-     && "$reason" == *'worktree add --detach .worktrees/postmerge-<PR> origin/main'* \
-     && "$reason" == *"closed without merging"* && "$reason" != *"local commit(s)"* ]] && ok=1
+     && "$reason" == *"$T_MERGED_RECOVERY" && "$reason" != *"local commit(s)"* ]] && ok=1
   _check "T-merged-1 deny names the canonical origin/main worktree and the closed-unmerged case, never \`git push\`" "$ok" "$reason"
   [[ "$(jq -r '.rule_text_prefix' < "$incidents/.claude/.rule-incidents.jsonl" 2>/dev/null)" == "Origin branch gone: MUST NOT push or re-merge" ]] \
     && ok=1 || ok=0
@@ -1645,7 +1650,7 @@ t_merged_1b_definite_unpushed_deny() {
   out=$(printf '%s' "$(make_payload "$work" "gh pr merge 5 --squash --auto")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-1b ref gone + definite merge + unpushed commit denies" "$incidents" "$out" "$exit_code"
   reason=$(_reason "$out")
-  [[ "$reason" == *"1 local commit(s)"* && "$reason" == *"cherry-pick"* && "$reason" != *"git push"* ]] && ok=1
+  [[ "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" && "$reason" != *"git push"* ]] && ok=1
   _check "T-merged-1b deny counts the stranded commit and gives the cherry-pick recovery" "$ok" "$reason"
   rm -rf "$tmp"
 }
@@ -1787,8 +1792,8 @@ t_merged_6_inconclusive_unpushed_deny() {
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-6 ref gone + inconclusive + unpushed commit denies" "$incidents" "$out" "$exit_code"
   reason=$(_reason "$out")
-  [[ "$reason" == *"origin/feat-merged-6 no longer exists"* && "$reason" == *"1 local commit(s)"* \
-     && "$reason" == *"cherry-pick"* && "$reason" != *"git push"* ]] && ok=1
+  [[ "$reason" == *"origin/feat-merged-6 no longer exists"* && "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" \
+     && "$reason" != *"git push"* ]] && ok=1
   _check "T-merged-6 deny counts the stranded commit, never \`git push\`" "$ok" "$reason"
   rm -rf "$tmp"
 }
@@ -1803,8 +1808,8 @@ _t_merged_7_row() {
   if [[ "$metadata" == 1 ]]; then mkdir -p "$work/.soleur"; echo '{}' > "$work/.soleur/orchestrated-child.json"; fi
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-$label orchestrated child + ref gone + inconclusive denies" "$incidents" "$out" "$exit_code"
-  [[ "$(_reason "$out")" == *"orchestrated-child merge state"* ]] && ok=1
-  _check "T-merged-$label deny is the orchestrated control-plane deny" "$ok" "$(_reason "$out")"
+  [[ "$(_reason "$out")" == "BLOCKED: orchestrated-child merge state is a deleted branch: origin/$b no longer exists, so the child's PR/head binding and scope gate cannot run; run post-merge steps from a fresh worktree on origin/main. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs." ]] && ok=1
+  _check "T-merged-$label deny is the orchestrated control-plane deny, naming the deleted branch" "$ok" "$(_reason "$out")"
   rm -rf "$tmp"
 }
 t_merged_7_orchestrated_name_deny() { _t_merged_7_row 7 "feat-orc-merged" 0; }
@@ -1827,8 +1832,80 @@ SH
   chmod +x "$tmp/bin/git"
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-8 ref gone + unreadable unpushed count denies" "$incidents" "$out" "$exit_code"
-  [[ "$(_reason "$out")" == *"could not be counted"* && -s "$tmp/rev-list.calls" ]] && ok=1
+  # shellcheck disable=SC2016  # literal deny text
+  [[ "$(_reason "$out")" == *' The local commits on no origin branch could not be counted: check `git log HEAD --not --remotes=origin` before leaving this worktree. '* && -s "$tmp/rev-list.calls" ]] && ok=1
   _check "T-merged-8 deny says the count could not be read" "$ok" "$(_reason "$out")"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-9 / 9b: origin/main merged in locally is not counted as stranded (CTO ruling F5, fork D) ------
+# 9: HEAD reset onto an advanced origin/main → nothing on no origin branch → the inconclusive allow (the old
+# `origin/<b>..HEAD` count read main's commit as one stranded commit). 9b: a local --no-ff merge of
+# origin/main → exactly the merge commit is stranded (the old count said 2).
+_advance_origin_main() { # <work>
+  local work="$1" c
+  c=$(git -C "$work" commit-tree -p refs/remotes/origin/main -m "main advance" "$(git -C "$work" rev-parse 'refs/remotes/origin/main^{tree}')")
+  git -C "$work" push -q origin "$c:refs/heads/main"
+  git -C "$work" fetch -q origin main
+}
+t_merged_9_main_reset_allow() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-9")
+  assert_fixture_dir "$work"
+  _advance_origin_main "$work"
+  git -C "$work" reset -q --hard refs/remotes/origin/main
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>"$tmp/stderr") || exit_code=$?
+  assert_ref_gone_allow "T-merged-9 ref gone + HEAD on origin/main allows" "$incidents" "$out" "$exit_code" "$tmp/stderr" "feat-merged-9"
+  rm -rf "$tmp"
+}
+t_merged_9b_local_main_merge_counts_one() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-9b")
+  assert_fixture_dir "$work"
+  _advance_origin_main "$work"
+  git -C "$work" merge -q --no-ff -m "merge origin/main" refs/remotes/origin/main
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-9b ref gone + a local merge of origin/main denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" ]] && ok=1
+  _check "T-merged-9b counts only the merge commit, not origin/main's commit" "$ok" "$reason"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-10: a tag named origin/<b> at HEAD cannot answer the count → DENY ---------------------------
+# `origin/<b>` as a short name resolves refs/tags/origin/<b> before refs/remotes/; --remotes= never reads tags.
+t_merged_10_impostor_tag_deny() {
+  local tmp work origin incidents out exit_code=0 reason ok=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-10" 0 1)
+  assert_fixture_dir "$work"
+  git -C "$work" tag "origin/feat-merged-10" HEAD
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_deny "T-merged-10 ref gone + impostor tag origin/<b> at HEAD still denies" "$incidents" "$out" "$exit_code"
+  reason=$(_reason "$out")
+  [[ "$reason" == *" 1 $T_MERGED_CHERRY $T_MERGED_RECOVERY" ]] && ok=1
+  _check "T-merged-10 the tag did not hide the stranded commit" "$ok" "$reason"
+  rm -rf "$tmp"
+}
+
+# --- T-merged-11: the tracking ref pruned after the remote branch was deleted → PASS-THROUGH (residual) ----
+# A known residual (CTO ruling F5, fork B): with no refs/remotes/origin/<b>, the gate cannot tell a merged
+# branch from a never-pushed one and passes. pre-merge-rebase.sh T-GONE2 pins that its sync still does not
+# push the branch back. This row fails when that changes, so the header and this row move together.
+t_merged_11_pruned_tracking_ref_passes() {
+  local tmp work origin incidents out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-11")
+  assert_fixture_dir "$work"
+  git -C "$work" fetch -q --prune origin
+  if git -C "$work" rev-parse --verify -q refs/remotes/origin/feat-merged-11 >/dev/null; then
+    printf 'FATAL: T-merged-11 fixture still has refs/remotes/origin/feat-merged-11 after fetch --prune\n' >&2
+    exit 2
+  fi
+  out=$(printf '%s' "$(make_payload "$work" "gh pr merge 5 --squash")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  assert_pass "T-merged-11 pruned tracking ref + definite merge passes through (known residual)" "$incidents" "$out" "$exit_code"
   rm -rf "$tmp"
 }
 
@@ -1938,11 +2015,15 @@ for _case in t1_unpushed_commits_deny \
              t_merged_7_orchestrated_name_deny \
              t_merged_7b_orchestrated_metadata_deny \
              t_merged_8_count_unreadable_deny \
+             t_merged_9_main_reset_allow \
+             t_merged_9b_local_main_merge_counts_one \
+             t_merged_10_impostor_tag_deny \
+             t_merged_11_pruned_tracking_ref_passes \
              t_live_3_wait_loop_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=69
+EXPECTED_CASES=73
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1

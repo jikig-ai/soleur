@@ -20,7 +20,13 @@
 #   - not in a git work-tree (bare repo context)
 #   - branch is main / master / detached HEAD
 #   - branch name fails refname validation (defense against argument injection)
-#   - no upstream tracking ref (origin/<branch> does not exist; branch never pushed)
+#   - no upstream tracking ref (origin/<branch> does not exist): the branch was
+#     never pushed, OR its remote branch was deleted and `git fetch --prune`
+#     (which cleanup-merged runs) removed the tracking ref. The second is a known
+#     residual (CTO ruling F5, fork B): after a squash merge no ref marks the
+#     branch's commits as delivered, so a count would call every merged commit
+#     stranded. pre-merge-rebase.sh still stops its sync from pushing the
+#     deleted branch back (it reads branch.<branch>.merge).
 #   - git fetch origin <branch> fails AND `git ls-remote --exit-code origin
 #     refs/heads/<branch>` exits 2 (the remote branch is gone: PR merged or
 #     branch deleted) AND the merge trigger is inconclusive (lexer rc 3, the
@@ -30,9 +36,11 @@
 #
 # Fail-closed conditions (deny + emit_incident):
 #   - git fetch origin <branch> fails and the remote branch is gone (ls-remote
-#     rc 2): an orchestrated child gets the control-plane deny; otherwise any
-#     local commit ahead of the stale origin/<branch>, or a count that cannot be
-#     read, denies naming the stranded commits; otherwise a definite merge denies.
+#     rc 2): on an inconclusive trigger an orchestrated child gets the
+#     control-plane deny (a definite merge denies below anyway); otherwise any
+#     local commit on no origin branch (`rev-list HEAD --not --remotes=origin`),
+#     or a count that cannot be read, denies naming the stranded commits;
+#     otherwise a definite merge denies.
 #     Nothing is left to merge and a push would recreate the branch, so these
 #     denies name the origin/main worktree recovery, never `git push`.
 #   - git fetch origin <branch> fails and ls-remote exits anything but 2 (rc 0,
@@ -695,9 +703,12 @@ fi
 CURRENT_BRANCH=$(git -C "$WORK_DIR" symbolic-ref --short -q HEAD 2>/dev/null || echo "")
 REPO_ROOT=$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null || echo "")
 ORCHESTRATED_METADATA="$REPO_ROOT/.soleur/orchestrated-child.json"
+# deny_orchestrated_state [state] — [state] replaces the default description of what is wrong.
 deny_orchestrated_state() {
+  local state="${1:-is detached, on a protected branch, or missing its upstream tracking ref}"
   emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child merge state MUST be" "$CMD"
-  _deny_json '"BLOCKED: orchestrated-child merge state is detached, on a protected branch, or missing its upstream tracking ref. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs."' ''
+  _deny_json '"BLOCKED: orchestrated-child merge state " + $state + ". Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs."' '' \
+    --arg state "$state"
   exit 0
 }
 if [[ -f "$ORCHESTRATED_METADATA" ]]   && { [[ -z "$CURRENT_BRANCH" ]] || [[ "$CURRENT_BRANCH" == "main" ]] || [[ "$CURRENT_BRANCH" == "master" ]]; }; then
@@ -717,6 +728,8 @@ fi
 # No upstream tracking ref is an ordinary pass-through for an uncontrolled
 # branch, but never for an orchestrated child: its merge target and scope are
 # control-plane invariants even when the child branch itself was never pushed.
+# This also passes a merged branch whose tracking ref `git fetch --prune`
+# removed: a known residual (CTO ruling F5, fork B; see the header).
 if ! git -C "$WORK_DIR" rev-parse --verify "origin/$CURRENT_BRANCH" >/dev/null 2>&1; then
   if [[ -f "$ORCHESTRATED_METADATA" ]] || [[ "$CURRENT_BRANCH" == feat-orc-* ]]; then
     deny_orchestrated_state
@@ -744,12 +757,14 @@ fi
 # for another reason); 124 / 128 / anything else = could not read origin. Only
 # rc 2 changes the outcome; every other rc keeps the deny below unchanged.
 # Both network calls are bounded (timeout -> gtimeout -> unbounded, the
-# pre-merge-rebase.sh precedent) so the hook finishes inside the harness's
-# hook timeout; a timeout reads as a failure, which denies.
+# pre-merge-rebase.sh precedent) and prompt-free: at most 30 + 20 s plus the
+# 2 s kill grace each, under the 60 s default command-hook timeout (no timeout
+# is set for this hook in .claude/settings.json). Without timeout or gtimeout
+# they are unbounded. A timeout reads as a failure, which denies.
 _net_bound=()
 if command -v timeout >/dev/null 2>&1; then _net_bound=(timeout -k 2)
 elif command -v gtimeout >/dev/null 2>&1; then _net_bound=(gtimeout -k 2); fi
-if ! ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_DIR" fetch --no-tags origin "$CURRENT_BRANCH" >/dev/null 2>&1; then
+if ! GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_DIR" fetch --no-tags origin "$CURRENT_BRANCH" >/dev/null 2>&1; then
   LS_RC=0
   GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 20} git -C "$WORK_DIR" ls-remote --exit-code origin "refs/heads/$CURRENT_BRANCH" >/dev/null 2>&1 || LS_RC=$?
   if [[ "$LS_RC" -eq 2 ]]; then
@@ -757,26 +772,25 @@ if ! ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_DIR" fetch --no-tags o
     # gate below cannot run once the branch is gone.
     if [[ "$MERGE_TRIGGER_CLASS" == inconclusive ]] \
       && { [[ -f "$ORCHESTRATED_METADATA" ]] || [[ "$CURRENT_BRANCH" == feat-orc-* ]]; }; then
-      deny_orchestrated_state
+      deny_orchestrated_state "is a deleted branch: origin/$CURRENT_BRANCH no longer exists, so the child's PR/head binding and scope gate cannot run; run post-merge steps from a fresh worktree on origin/main"
     fi
-    # Commits ahead of the stale tracking ref would be stranded. The count fails
-    # closed (CTO ruling F1): an error or a non-number is never read as 0. The
-    # full refs/remotes/ name, so a local branch or tag named origin/<b> cannot answer.
-    GONE_AHEAD=$(git -C "$WORK_DIR" rev-list --count "refs/remotes/origin/${CURRENT_BRANCH}..HEAD" 2>/dev/null) || GONE_AHEAD=""
-    [[ "$GONE_AHEAD" =~ ^[0-9]+$ ]] || GONE_AHEAD=""
+    # Local commits on no origin branch would be stranded. Counted against every
+    # remote-tracking ref of origin (CTO ruling F5, fork D), so origin/main merged
+    # in locally is not counted; --remotes= reads refs/remotes/ only, so a tag or
+    # local branch named origin/<b> cannot answer. The count fails closed (CTO
+    # ruling F1): an error or a non-number is never read as 0.
+    GONE_AHEAD=$(git -C "$WORK_DIR" rev-list --count HEAD --not --remotes=origin 2>/dev/null) || GONE_AHEAD=""
     if [[ "$MERGE_TRIGGER_CLASS" == inconclusive && "$GONE_AHEAD" == 0 ]]; then
       emit_incident "wg-ship-push-before-merge" warn \
         "Origin branch gone: inconclusive merge allowed" "$CMD"
       echo "[ship-unpushed-commits-gate] origin/$CURRENT_BRANCH is gone (PR merged or branch deleted) and no local commit is ahead of it; merge evidence is inconclusive, so allowed" >&2
       exit 0
     fi
-    if [[ -z "$GONE_AHEAD" ]]; then
-      GONE_STRANDED=" The local commits ahead of the stale origin/$CURRENT_BRANCH could not be counted: check \`git log origin/$CURRENT_BRANCH..HEAD\` before leaving this worktree."
-    elif [[ "$GONE_AHEAD" -gt 0 ]]; then
-      GONE_STRANDED=" $GONE_AHEAD local commit(s) are not on origin: cherry-pick them onto a new branch cut from origin/main (never push the old name)."
-    else
-      GONE_STRANDED=""
-    fi
+    case "$GONE_AHEAD" in
+      0) GONE_STRANDED="" ;;
+      '' | *[!0-9]*) GONE_STRANDED=" The local commits on no origin branch could not be counted: check \`git log HEAD --not --remotes=origin\` before leaving this worktree." ;;
+      *) GONE_STRANDED=" $GONE_AHEAD local commit(s) are on no origin branch: cherry-pick them onto a new branch cut from origin/main (never push the old name)." ;;
+    esac
     emit_incident "wg-ship-push-before-merge" deny \
       "Origin branch gone: MUST NOT push or re-merge" "$CMD"
     # shellcheck disable=SC2016  # the recovery command is literal jq text, never expanded here
