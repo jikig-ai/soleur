@@ -382,11 +382,12 @@ workflow or Terraform changes here. The query, the per-red table and the method 
     bastion replace and a replace of the other connector's holder start only when that read shows both connectors
     active. A bastion recovery is exempt.
   - **CI dial change.** A change to what CI dials takes the jump PR's conditions. In place of the jump drain, its own
-    revert PR is open with green checks, and that revert's apply does not need the path it reverts. The CI SSH key
-    target moves with `local.jump_holder` (J-b2); no separate CI-key PR exists (ruled by CTO agent, 2026-12-10), so
-    this condition binds J-b2 and any later PR that changes what CI dials. web-1's remaining CI destinations (the
-    workflow `WEB_HOST_PRIVATE_IP`/`CUTOVER_HOSTS` literals, its SSH provisioners,
-    `terraform_data.root_authorized_keys`) leave in step 7 (#12871).
+    revert PR is open with green checks, and that revert's apply does not need the path it reverts. Amended 2026-12-10
+    (#12867, ruled by CTO agent): CI's first SSH hop is `Host jump`, which follows `local.jump_holder`, so J-b's flip
+    of the holder to the bastion (J-b2 in the J-b plan; see "The split") is itself a CI dial change, and no separate
+    CI-key PR exists. J-b2 carries this condition in addition to the jump PR's own: its revert PR is its jump drain
+    PR, which keeps every drain requirement in "Jump PR" above. web-1's remaining direct CI SSH destinations (listed
+    on #12871) leave in step 7, beside the two moves the "Step 7" rule names, under "Sole path".
   - **Sole path.** 14 days and 50 executions stay for any merge or dispatch after which a caller has no path but the
     bastion and no one-merge fallback: `tunnel_connector_holders` is the bastion alone; the jump drain target is removed,
     retired or re-targeted (web-1, its jump config or its CI key removed; step 7, #12871, included, beside criterion 4);

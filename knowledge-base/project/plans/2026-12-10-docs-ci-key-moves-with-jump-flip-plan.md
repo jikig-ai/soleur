@@ -5,6 +5,8 @@ slug: docs-ci-key-moves-with-jump-flip
 branch: feat-12867-ci-key-target
 issue: 12867
 type: docs
+closes: none
+refs: [12867, 9421, 12008, 13489, 13504]
 lane: single-domain
 brand_survival_threshold: none
 ---
@@ -17,9 +19,10 @@ Epic #12867 was read as four dialer PRs, the fourth being a "CI key target" PR u
 "CI dial change" condition. Research showed that PR has no change to make, and the CTO ruled it
 does not exist. This branch instead lands a docs-only correction so no later session plans it:
 
-1. One sentence in ADR-327, after the "CI dial change" bullet, saying the CI SSH key target moves
-   with `local.jump_holder` (the J-b2 flip), that no separate CI-key PR exists, and that web-1's
-   remaining CI destinations leave in step 7 (#12871).
+1. A dated amendment appended inside ADR-327's "CI dial change" bullet, saying CI's first SSH hop
+   follows `local.jump_holder` (so the J-b2 flip is the CI dial change), that no separate CI-key PR
+   exists, that J-b2's revert PR is its jump drain PR with every drain requirement, and that web-1's
+   remaining direct CI SSH destinations leave in step 7 (#12871).
 2. The stale provisioner count on the `github -> tunnel` edge in `model.c4` (28 -> 29), which the
    2026-12-06 DRIFT note above it already flags.
 
@@ -34,16 +37,19 @@ No Terraform, workflow, script or host change. Ref #12867 #9421 #12008 #13489 #1
   `.github/actions/cf-tunnel-ssh-bridge`. Callers: `apply-web-platform-infra.yml` (apply job,
   `vector_redeliver`), `apply-deploy-pipeline-fix.yml`, `git-data-cutover.yml`,
   `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`, `jump-dial-probe.yml`.
-- J-b2 (one line, `jump_holder = "bastion"`, per the J-b plan on `origin/feat-12867-jump-b-flip`)
-  moves every CI first hop at once.
+- J-b2 (`jump_holder = "bastion"`, per the J-b plan on `origin/feat-12867-jump-b-flip`) moves every
+  CI first hop at once. It is not a one-line flip: `web-hosts-generic.test.sh` pins the three
+  singular `WEB_HOST_PRIVATE_IP` literals to the jump address ("the bastion PR must split the
+  roles"), so J-b2 must re-pin that check to web-1's address or the flip reds it (review, 2026-12-11).
 - The bastion already accepts the CI key on main: `bastion.tf` `jump_authorized_key =
   local.ci_ssh_pubkey`; `bastion-cloud-init.yml` authorized_keys line for `soleur-jump`.
 - What still names web-1 after J-b2 is web-1's own configuration: its SSH provisioners
   (`server.tf`, `workspaces-luks.tf`), the workflow literals `WEB_HOST_PRIVATE_IP: "10.0.1.10"`
   (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) and
-  `CUTOVER_HOSTS` (`cutover-inngest.yml`), and `terraform_data.root_authorized_keys`
-  (`ci-ssh-key.tf`). ADR-327's "Sole path" bullet already assigns web-1's CI key removal to
-  step 7.
+  `CUTOVER_HOSTS` (`cutover-inngest.yml`; a deploy-webhook list, not an SSH destination), and
+  `terraform_data.root_authorized_keys` (`ci-ssh-key.tf`). The bridge also binds bash mode to
+  web-1: `write-ssh-config.sh`'s web-1 target row and `action.yml`'s `server_ip_refused` check.
+  ADR-327's "Sole path" bullet already assigns web-1's CI key removal to step 7.
 - Count: `server.tf` holds 29 `terraform_data` resources with an SSH `connection` block (measured
   with a Python block split on `resource "terraform_data"`), matching
   `web-host-provisioner-parity.test.sh` `FLOOR_RESOURCES = 29`.
@@ -72,12 +78,13 @@ No Terraform, workflow, script or host change. Ref #12867 #9421 #12008 #13489 #1
 - D. Ruled by CTO agent, 2026-12-10: delete the skeleton plan and keep this branch as a docs-only
   correction PR (ADR-327 sentence plus the `model.c4` count fix), which makes no production change
   and so needs no re-read under ADR-327's "No re-read" clause.
+- Letters follow the CTO agent's reply; this plan records only the rulings it applies.
 - Owner choice, 2026-12-10: "Drop it, docs PR" (session question on the USER-CHALLENGE).
 
 ## Files to Edit
 
 - `knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md`
-  — one sentence after the "CI dial change" bullet.
+  — a dated amendment inside the "CI dial change" bullet.
 - `knowledge-base/engineering/architecture/diagrams/model.c4` — `github -> tunnel` edge count 28 -> 29
   (28 plus the probe), naming `disk_monitor_install_web2`; append a resolution line to the
   2026-12-06 DRIFT note (append-only, the note itself stays).
@@ -87,6 +94,10 @@ No Terraform, workflow, script or host change. Ref #12867 #9421 #12008 #13489 #1
 - Comment on #12867 recording ruling A and the PR list (J-a, J-b1, J-b2, J-c, C-a, C-b).
 - Comment on #12871 naming the four web-1 literals and the parity-check extension
   (`web-hosts-generic.test.sh` covers only the plural `WEB_HOST_PRIVATE_IPS`).
+  - Correction 2026-12-11 (review): that comment's "covers only the plural" is false; the suite also
+    pins the singular `WEB_HOST_PRIVATE_IP` copies to the jump address, and `CUTOVER_HOSTS` is not an
+    SSH destination. The correction (#12871 issuecomment-7629183986) lists the direct CI SSH
+    destinations; #12867 issuecomment-7629185505 tells J-b2 to re-pin the singular-literal check.
 - C-a plan row "CI key target" on branch `feat-12867-connector-registry-pr`: status "discharged by
   J-b2 (Ruled by CTO agent, 2026-12-10); no fourth dialer PR".
 
@@ -100,6 +111,7 @@ None. Open `code-review` issues (limit 200) were searched for both file paths on
 **If this leaks, the user's data / workflow / money is exposed via:** nothing; no credential, host
 or route changes.
 **Brand-survival threshold:** none
+
 - threshold: none, reason: docs-only edits to an ADR and a C4 description string; no code, infra or
   data path changes.
 
@@ -107,19 +119,18 @@ or route changes.
 
 ### ADR
 
-Amend ADR-327 (append one sentence under the dated condition list); no new ADR.
+Amend ADR-327 (a dated amendment inside the "CI dial change" bullet); no new ADR.
 
 ### C4 views
 
 `model.c4` `github -> tunnel` description only: count corrected to the parity-test figure. No
 element, actor or relationship is added or removed: the CI runner (`github`), the tunnel, the
-bastion and web-1 are already modeled, and the `github -> bastion` edge already exists. Run
-`apps/web-platform/test/c4-code-syntax.test.ts`, `c4-render.test.ts` and
-`plugins/soleur/test/c4-count-parity.test.sh` after the edit.
+bastion and web-1 are already modeled, and the `github -> bastion` edge already exists.
 
 ### Sequencing
 
-Lands before J-b2; J-b2 stays a one-line flip.
+Lands before J-b2. J-b2 is the flip plus the `web-hosts-generic.test.sh` singular-literal re-pin
+(see Premise Validation).
 
 ## Domain Review
 
@@ -153,20 +164,21 @@ No cross-domain implications detected — documentation correction.
 
 ## Acceptance Criteria
 
-- [x] ADR-327 carries one sentence, after the "CI dial change" bullet, stating the CI SSH key
-      target moves with `local.jump_holder` (J-b2), no separate CI-key PR exists, and web-1's
-      remaining CI destinations leave in step 7 (#12871).
+- [x] ADR-327's "CI dial change" bullet carries a dated amendment stating CI's first SSH hop
+      follows `local.jump_holder` (J-b2), no separate CI-key PR exists, J-b2's revert PR is its
+      jump drain PR, and web-1's remaining direct CI SSH destinations leave in step 7 (#12871).
 - [x] `model.c4` `github -> tunnel` reads "29 server.tf terraform_data SSH provisioners (28 plus the
       read-only web_1_host_key_probe" and names `disk_monitor_install_web2`; the DRIFT note gains a
       dated resolution line and is otherwise unchanged.
-- [ ] C4 syntax, render and count-parity suites pass.
+- [x] C4 count-parity and model-freshness suites pass locally.
+- [ ] C4 syntax and render (vitest) suites pass in CI.
 - [x] `git diff --name-only origin/main...HEAD` lists only the two files above, the regenerated
       `model.likec4.json` (the c4-model-freshness gate requires it), this plan and its tasks file.
 - [x] Comments posted on #12867 and #12871; the C-a plan row updated on its own branch.
 
 ## Test Scenarios
 
-- `bun test apps/web-platform/test/c4-code-syntax.test.ts apps/web-platform/test/c4-render.test.ts`
+- `cd apps/web-platform && npx vitest run test/c4-code-syntax.test.ts test/c4-render.test.ts`
   passes.
 - `bash plugins/soleur/test/c4-count-parity.test.sh` passes.
 - `bash plugins/soleur/test/c4-model-freshness.test.sh` passes (`model.likec4.json` regenerated with
