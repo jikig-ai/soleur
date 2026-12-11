@@ -1943,6 +1943,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/egress-injector-policy.test.ts",
     "apps/web-platform/test/egress-injector-router.test.ts",
     "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    // PR-3b2 of #11637 (plan Phase 1.5, CTO F6/R4/G11): the premise probe runs the pinned injector binary against stubs and
+    // names it only through the fetch script's file name and the probe's prose; a test directory, not shipped to any host
+    "apps/web-platform/test/infra/egress-chain/measure.test.sh",
+    "apps/web-platform/test/infra/egress-chain/premise-probe.mjs",
     "apps/web-platform/test/repo-wide-suites.ts",
     "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
     "scripts/iron-proxy-image-mirror.sh",
@@ -2605,6 +2609,22 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(runs.length).toBe(1);
     expect(runs[0].run).toMatch(/fetch-iron-proxy-binary\.sh --mode release --out "\$RUNNER_TEMP\/egress-injector"/);
     expect(job.steps.filter((s) => (s.uses ?? "").startsWith("sigstore/cosign-installer@")).map((s) => [s.uses, s.with?.["cosign-release"]])).toEqual([[COSIGN_INSTALLER, COSIGN_RELEASE]]);
+  });
+
+  it("runs the Phase 1.5 premise probe on the test-mode fetch, read-only, on every push that touches the probe (CTO F6, R4)", () => {
+    const w = wf();
+    const job = w.jobs["premise-probe"];
+    expect(job, "premise-probe job").toBeDefined();
+    expect(job.permissions ?? w.permissions).toEqual({ contents: "read" });
+    const fetch = job.steps.filter((s) => /fetch-iron-proxy-binary\.sh/.test(s.run ?? ""));
+    expect(fetch.length).toBe(1);
+    expect(fetch[0].run).toMatch(/fetch-iron-proxy-binary\.sh --mode test --out "\$RUNNER_TEMP\/egress-injector"/);
+    const probe = job.steps.filter((s) => /apps\/web-platform\/test\/infra\/egress-chain\/measure\.test\.sh/.test(s.run ?? ""));
+    expect(probe.length).toBe(1);
+    expect(probe[0].run).toMatch(/measure\.test\.sh --binary "\$RUNNER_TEMP\/egress-injector\/iron-proxy"/);
+    const paths = ((w.on.pull_request as { paths?: string[] } | null)?.paths ?? []);
+    expect(paths).toContain("apps/web-platform/test/infra/egress-chain/**");
+    expect(paths).toContain("plugins/soleur/test/lib/git-fixture-env.sh");
   });
 
   it("names neither the digest nor the binary sha256: the measure workflow cannot drift from the fetch script's pins", () => {

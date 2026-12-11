@@ -30,8 +30,8 @@ than a full agent fan-out.
 2. The spawn order is linear. The forwarder starts as today and is armed by one stdin line once the chain is up. The
    credentials never enter argv or env. The pre-clean cannot dispose a chain that was just spawned (R19, CLO L19).
 3. The chain registry is a `globalThis` symbol, so web-off from the separate Next route bundle disposes the chain (R20).
-4. Dispose kills the injector even after the hook (the group leader) died. The latch fires on any connect error to a
-   unix-socket `tunnel_listen` (R21).
+4. Dispose kills the injector even after the hook (the group leader) died. The latch fires on any connect error to
+   `tunnel_listen` (R21; a TCP loopback listener, since v0.56.0 refuses a unix socket: Phase 1.5, 2026-12-11).
 5. Guard 11 now matches the existing code's identity-guarded deletes. The release fetch step is observable through
    `SOLEUR_IRON_PROXY_FETCH_FAILED` (R22).
 6. The Scope Check was rewritten into the gate schema (verbatim asks, provenance, split assessment).
@@ -41,8 +41,9 @@ than a full agent fan-out.
 - `ci.yml`'s draft-light gate (`CI_DRAFT_LIGHT=on`) skips the heavy suites only on a draft `pull_request` run. A
   `workflow_dispatch` run gets the full battery, which supports R15.
 - The GHCR package `jikig-ai/iron-proxy` is private and linked to `jikig-ai/soleur` (visibility check only). Token readability is proven by verify run 47901194358 (main, 2026-12-07, `packages: read`, `github.token`): its log shows `IRON_PROXY_VISIBILITY ... visibility=private` and `IRON_PROXY_MIRROR_SIGNED target=ghcr.io/jikig-ai/iron-proxy@sha256:727da0cc...` (CTO, 2026-12-10). The release-mode path still runs once pre-merge (AC-R17-preflight).
-- Still to be measured in Phase 1.5: whether iron-proxy v0.56.0 accepts a unix-socket `tunnel_listen` (fallback: TCP
-  loopback), and whether bwrap sees `/dev/shm` (AC-L6).
+- Measured in Phase 1.5 (2026-12-11, `premise-probe-measurements.md`): iron-proxy v0.56.0 refuses a unix-socket
+  `tunnel_listen`, so R21's fallback applies (TCP loopback); a bwrap sandbox built in the SDK's argument order does not see
+  the host `/dev/shm` (R9's dedicated tmpfs is not needed; AC-L6 still probes it in Phase 10).
 
 ## Overview
 
@@ -275,8 +276,9 @@ revised the topology; see `decision-challenges.md`):
 sandboxed git/gh
   -> SDK Sandbox Runtime in-netns proxy
   -> per-session egress forwarder (HTTP(S)_PROXY, unchanged ADR-278 process; one stdin arm line adds one route, R1, R19)
-       inject host :443 -> iron-proxy injector (tunnel_listen, a unix socket in the chain dir; router-only credential
-                           held by the forwarder after arming; R21)
+       inject host :443 -> iron-proxy injector (tunnel_listen on TCP loopback, since v0.56.0 refuses a unix socket
+                           (Phase 1.5); router-only credential held by the forwarder after arming, checked by the hook
+                           on the synthetic CONNECT; R21, CTO 2026-12-11 Q3)
                               transforms: grpc hook -> allowlist -> secrets (host + method, Authorization replaced; R13)
                               hook: mTLS over a per-session unix socket -> core (intercept.ts) -> fd-3 channel -> dispatcher
                               upstream_proxy -> forwarder (upstream-only credential, always to the gateway, R18)
@@ -294,7 +296,8 @@ sandboxed git/gh
 - **Forwarder** (`infra/egress-forwarder.mjs`, ADR-278): spawned exactly as today, with stdin `ignore` when no broker chain
   is attempted (byte-identical behaviour and env, A-1, P3). When a chain is attempted, stdin is `pipe`; until armed, the
   inject hosts get 403 and never the gateway. After the chain is up the dispatcher writes one JSON arm line
-  `{routerCredential, upstreamCredential, tunnelPath, injectHosts, deadText}` (`injectHosts` from `inject-hosts.ts`); the
+  `{routerCredential, upstreamCredential, tunnelPath, injectHosts, deadText}` (`tunnelPath` is the loopback `host:port` of
+  `tunnel_listen`, Phase 1.5) (`injectHosts` from `inject-hosts.ts`); the
   forwarder accepts it once, refuses a second, and prints `egress-forwarder-armed`; the chain is live only after that
   acknowledgement, and the SDK query starts after it (R19). The credentials travel only on stdin, never in argv or env
   (`/proc/<pid>/environ`). Once armed: the target is lowercased and one trailing dot stripped; an unparseable head gets
@@ -415,6 +418,44 @@ constant (besides B-1) and B-9 reopens as an ADR-325 item (F6; per-session marke
 in the header map -> G8's synthesis never fires, no change; `type: file` not re-read -> no change (G7 never refreshes).
 Phases 3-5 start only after this probe is green or its fallback is applied.
 
+**Phase 1.5 result (2026-12-11; rows and evidence in `knowledge-base/project/specs/feat-credential-broker-pr3b2-11637/premise-probe-measurements.md`;
+rulings in `decision-challenges.md`).** The probe is `apps/web-platform/test/infra/egress-chain/measure.test.sh` (the
+`premise-probe` job of `egress-chain-measure.yml`), 25 rows against the pinned binary, all matching their recorded
+expectation. B-9 holds: every hook transport failure (INTERNAL, UNAVAILABLE, DEADLINE_EXCEEDED, mid-call reset, mTLS on
+either side, oversize reply, a never-answering stream) reaches no upstream, so F6's fallback does not fire. Consequences
+for later phases:
+- UNSPECIFIED with an empty reply forwards with the credential (`grpc.go` reads any non-REJECT as CONTINUE). CTO Q1: a
+  hook decision, not a failure; Phase 3 adds a serialization guard in `main.ts` (only CONTINUE or REJECT is written, else
+  REJECT with `internalReply` and a fault notice) on top of R4's unit row.
+- An EMPTY `modified_request` header map keeps the ORIGINAL headers, so a request whose only header is a stripped one
+  would forward it with the credential. CTO Q2: Phase 3 `withoutHeaders` refuses (REJECT `internalReply`) when a strip
+  leaves zero header values; the iron-proxy harness models the keep-original behaviour; a Phase 10 real-chain row.
+- The synthetic CONNECT reaches the hook (`host` `h:443`, `url` `//h:443`, `sni` `h`, no tunnel, the client's
+  `Proxy-Authorization` verbatim) and the core has no CONNECT row. With `tunnel_listen` on TCP loopback (R21 fallback,
+  applied) the hook's CONNECT check is the only gate on the listener. CTO Q3: Phase 3 `egress-adapters/iron-proxy/connect.ts`
+  CONTINUEs only on one `Proxy-Authorization` whose sha256 equals a router-credential verifier delivered in the
+  handshake (Phase 3 schema, Phase 5 dispatcher, Phase 4 forwarder sends exactly that value), an inject host on :443, `url`
+  `//<host>`, `sni` the host, no tunnel, no body; else REJECT `internalReply`. CLO ruling on memo items 2/3, 8, 11:
+  `decision-challenges.md`.
+- The SNI is readable in plaintext from the client's first tunnel bytes, so R3 flips (CTO Q4): Phase 4's armed forwarder
+  holds client-to-gateway bytes on a non-inject CONNECT until the first record and closes both sides when the ClientHello
+  SNI normalizes to an inject host (or is malformed or incomplete within 16 KiB / 5 s); non-TLS first bytes pass; stdin
+  `ignore` stays byte-identical.
+- `Host` is never in the header map (HTTP/1.1 and HTTP/2): G8's synthesis fires on every request. `Host: github.com` inside
+  an api.github.com tunnel is refused by the injector with 400 before the hook (CTO Q5; AC-B23's CI row amended).
+- The injector exits 0 on a fatal start error, and `HTTPS_PROXY` in its environment overrides `upstream_proxy`. CTO Q6:
+  Phase 5 decides spawn-failed by readiness (alive, `tunnel_listen` accepts, the listening socket's inode belongs to the
+  injector pid), never by exit code; the hook and injector get an allowlisted environment with no proxy variable.
+- The hook must answer `TransformResponse` (called after every forwarded request; an error gives 502). CTO Q7: `main.ts`
+  answers a constant CONTINUE locally; a clone over 16 MiB succeeds through the chain (row `large-response`).
+- `type: file` with no `ttl` is read once per process: G7's fallback applies (no change). The body is cut at cap + 1 and the
+  cut copy is what a CONTINUE forwards (F71 holds). REJECT with status 0 or no response gives 403; a transform error gives
+  502 on a request and 403 on the CONNECT. R18's upstream-only credential arrives as one `Proxy-Authorization: Basic`;
+  the forwarder leg sees only a CONNECT head and TLS bytes. Injector RSS: about 25 MiB idle, under 70 MiB peak at the
+  probe's load (R16 input). The injector writes one INFO audit line per request with host and path (B-3 scrubber needed).
+- R12 (recorded for the copy deck): while a hook hangs, `git` prints nothing and waits with no timeout of its own; the
+  chain watchdog's probe timeout is the only detector.
+
 **Phase 2 - Scoped mint and session scope.**
 - Tests first: `test/github-app-scoped-mint.test.ts` (fails closed on `repository_selection !== "selected"`, on any repo
   outside the allowlist, on any permission above `BROKER_TOKEN_PERMISSIONS`, on an empty allowlist; never reads or writes
@@ -462,7 +503,7 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
   the 407 check, F105; target lowercased and one trailing dot stripped; inject host :443 with the router-only credential
   to `tunnel_listen`, on another port 403; an inject-host CONNECT with the upstream-only credential reaches the gateway
   stub, never `tunnel_listen` (R18); every other host exactly as today; no fallback route for an inject host; any connect
-  error to `tunnel_listen` (refused, ENOENT after dispose, timeout) latches the route dead and every later
+  error to `tunnel_listen` (refused, including after dispose, or timeout; a TCP loopback listener, Phase 1.5) latches the route dead and every later
   inject-host CONNECT gets 503 with the arm line's chain-dead text as `text/plain`; non-inject hosts keep working after
   the latch; the router-only credential never appears in a reply or a log line); a test pins the forwarder's inject-host
   list to `inject-hosts.ts` (Guard 6).
@@ -792,7 +833,7 @@ tasks:
 
 ```yaml
 at_rest:
-  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config, which holds the router-only and upstream-only credentials (R22; both also live in the forwarder's memory after arming)); root /dev/shm/soleur-egress-chain/<chainId> on Docker's default /dev/shm tmpfs (R9), in sandbox denyRead; the registry tombstone left after dispose holds no secret (CTO F3)
+  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config, which holds the upstream-only credential (R22; the router-only credential is in no file: it is in the forwarder's memory after arming, and the hook holds only its verifier, CLO L20)); root /dev/shm/soleur-egress-chain/<chainId> on Docker's default /dev/shm tmpfs (R9), in sandbox denyRead; the registry tombstone left after dispose holds no secret (CTO F3)
     mechanism: plaintext-exception
     evidence: the chain module's directory creation (mode 0700 dir, 0600 files, owner the app user) and dispose(); the B-10 destruction test (AC-B5) and the AC-L6 probe that the same-uid Read/Grep/Glob/LS tools cannot reach the path
     defends_against: persistence past the session (tmpfs, removed on every teardown site and by the reaper); reads from inside the bwrap sandbox (path not mounted and masked for the file tools)
@@ -812,6 +853,12 @@ in_transit:
     cert_verification: on
     does_not_defend: the injector reading plaintext, which is the design (memo R1, R5)
     disclosed_as: not-publicly-claimed (C-4/C-6 wording waits for flag-on)
+  - connection: egress forwarder -> injector `tunnel_listen` (TCP on 127.0.0.1; v0.56.0 refuses a unix socket, Phase 1.5)
+    enforced_at: the hook's CONNECT check (`egress-adapters/iron-proxy/connect.ts`, CTO Q3): exactly one `Proxy-Authorization` whose sha256 equals the router-credential verifier from the handshake, constant-time; every other CONNECT refused before any upstream connection (CLO L20)
+    tls: none on the CONNECT head (loopback); the tunnelled bytes are the client's TLS
+    cert_verification: on
+    does_not_defend: an app-user process that reads the forwarder's memory
+    disclosed_as: not-publicly-claimed
   - connection: injector -> hook (gRPC over the per-session unix socket)
     enforced_at: the hook server (mTLS; separate per-session hook server and client roots, not session-CA leaves; pinned client certificate fingerprint; CN bound to the session)
     tls: mTLS
@@ -908,7 +955,7 @@ Open `code-review` issues naming files this plan edits (query run 2026-12-10 ove
 - Not owed: a signing mirror dispatch (the signed pair 47706845678 / 47725888587 already ran; Research Insights).
 - Carried, not this PR's: `Operator-authorizes: merging PR-3c` (new personal-data stores reach prd), the Flagsmith flag flip, and Gate C-5.
 
-Gate (CLO, L-i; scope extended by CLO L10): the PR-3b2 diff re-screen, written to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`, runs on the reviewed head before the merge block is shown. Scope: A-6; A-5 against runs 47706845678, 47725888587 and 47901194358, plus obligations 2, 6 and 7 and AC-L8; custody (memo items 2, 11); memo section 15 items 1-12 (items 1, 4, 10 and 11 as amended by CLO L14, L15, L17) and its section 7 Superseded markers; R1 (the forwarder's inject route, router-only credential via environment never argv, dead-route latch); R2 and R3 (disposal on token expiry and on chain death, against B-10); R9 (the `/dev/shm` root and the AC-L6 probe from inside bwrap); R10 (the process group and the 60-minute residual); R14 (no production bypass of the B-1 seam); R16's field sets against amended item 4; R17 and the L13 conditions; R18 and R19 with the CLO L19 conditions (no echo of a bad arm line, the line never logged, an arm line refused outside chain mode, no acknowledgement means no `brokerLive`); G7's readback, no-cache and revoke; F2 (zero `generateInstallationToken` calls with no chain); F4's exact permission pin; the G9, G13 and F2 field sets against amended item 4; G8 and G1-G3 leaving the conformance verdict columns unchanged; L8's constant-text condition; AC-B16; AC-L3; AC-L6; AC-L9; AC-L13b; AC-L14b; AC-L15; AC-B6; AC-L7's session-token clause; the obligation 9 and 11 addenda and the follow-up issue; the L9 conditions. A change after it that refuses less or injects more re-opens it (CLO C2).
+Gate (CLO, L-i; scope extended by CLO L10 and L20): the PR-3b2 diff re-screen, written to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`, runs on the reviewed head before the merge block is shown. Scope: A-6; A-5 against runs 47706845678, 47725888587 and 47901194358, plus obligations 2, 6 and 7 and AC-L8; custody (memo items 2, 11); memo section 15 items 1-12 (items 1, 4, 10 and 11 as amended by CLO L14, L15, L17) and its section 7 Superseded markers; R1 (the forwarder's inject route, router-only credential via environment never argv, dead-route latch); R2 and R3 (disposal on token expiry and on chain death, against B-10); R9 (the `/dev/shm` root and the AC-L6 probe from inside bwrap); R10 (the process group and the 60-minute residual); R14 (no production bypass of the B-1 seam); R16's field sets against amended item 4; R17 and the L13 conditions; R18 and R19 with the CLO L19 conditions (no echo of a bad arm line, the line never logged, an arm line refused outside chain mode, no acknowledgement means no `brokerLive`); G7's readback, no-cache and revoke; F2 (zero `generateInstallationToken` calls with no chain); F4's exact permission pin; the G9, G13 and F2 field sets against amended item 4; G8 and G1-G3 leaving the conformance verdict columns unchanged; L8's constant-text condition; AC-B16; AC-L3; AC-L6; AC-L9; AC-L13b; AC-L14b; AC-L15; AC-B6; AC-L7's session-token clause; the obligation 9 and 11 addenda and the follow-up issue; the L9 conditions; CLO L20 (2026-12-11): a CONNECT to `tunnel_listen` refused with 403, zero upstream requests and no token attached when it carries no `Proxy-Authorization`, a wrong value, two headers, another chain's router credential or the upstream-only credential, and the correct credential admitted (positive control); the hook's comparison constant-time and every refusal an explicit REJECT; the handshake schema matching amended item 8; the rendered config binding `tunnel_listen` to 127.0.0.1 and holding no router-only credential; no chain-directory file holding it; no log or Sentry field carrying it or the verifier; CTO Q4's forwarder SNI check (L10 scope). A change after it that refuses less or injects more re-opens it (CLO C2).
 
 ## GDPR Gate (plan Phase 2.7, advisory)
 
@@ -1295,7 +1342,8 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
   fails the release with no fallback; a test shows the release workflow cannot select the test mode.
 - [ ] AC-B23 Translate synthesizes `Host` only when the header map has no `host` key and `request.host` is non-empty (G8);
   sub-rows (synthesized, present-unchanged, empty host -> `host-mismatch`) pass through both harnesses; CI row: `Host:
-  github.com` inside an api.github.com tunnel gives `host-mismatch`.
+  github.com` inside an api.github.com tunnel gives 400 from the injector (SNI and Host mismatch) with one hook call (the
+  synthetic CONNECT), zero for the inner request and nothing upstream (Phase 1.5 measurement; CTO Q5, 2026-12-11).
 - [ ] AC-B24 Warm re-resolve: off to on never spawns and leaves the env identical; on to off disposes with cause `flag-off`,
   one notice, zero chain-dead (F5). Web-off disposes with cause `web-off`, one notice, zero chain-dead (F3).
 - [ ] AC-B25 The F1 notice hook is registered on PostToolUse(Bash) and PostToolUseFailure(Bash) only when a chain was
@@ -1501,21 +1549,24 @@ forwarder inject route, R1), L15 (item 10 rewritten for host-only secrets rules,
 fields) and L13 (item 12's last sentence, R17). Section 14 item 3 gains "**Met on the merge of PR #13857; see section 15 item 12.**" The
 frontmatter value is (AC-L12):
 
-`addendum_2026_12_05: "Hook placement and key custody (r9), conditioned on the merge of PR-3b2 of #11637 (PR #13857), which carries it, and describing production only from the first flag-on: one hook per session, holding only the derived action-hash subkey and its per-session mTLS server key; r9 does not fire; r3 re-screened, outcome unchanged; gate A-5's mirror limb met. Conclusion unchanged. See section 15. Items 8-10 added 2026-12-09; items 11-12 and the amendments to items 1, 4, 8 and 10 added 2026-12-10."`
+`addendum_2026_12_05: "Hook placement and key custody (r9), conditioned on the merge of PR-3b2 of #11637 (PR #13857), which carries it, and describing production only from the first flag-on: one hook per session, holding only the derived action-hash subkey, its per-session mTLS server key and a verifier of the router-only credential, which is not a key; r9 does not fire; r3 re-screened, outcome unchanged; gate A-5's mirror limb met. Conclusion unchanged. See section 15. Items 8-10 added 2026-12-09; items 11-12 and the amendments to items 1, 4, 8 and 10 added 2026-12-10; items 2, 3, 8 and 11 amended 2026-12-11."`
 
-Items 1 and 11 are checked against `egress-chain.ts` and `infra/egress-forwarder.mjs` at the re-screen. Item 11 is the CLO
-L19 text (R18 upstream-only credential, R19 one-time stdin arm line). The injector config also carries what the injector
-needs to verify the router-only credential on `tunnel_listen`; the re-screen confirms item 11's custody list against the
-rendered config (CTO R22 vii lists both credentials in the chain-dir store; CLO L19 places the router-only credential in
-the forwarder's memory).
+Items 1 and 11 are checked against `egress-chain.ts`, `infra/egress-forwarder.mjs` and the hook's CONNECT check at the
+re-screen. Item 11 is the CLO L19 text (R18 upstream-only credential, R19 one-time stdin arm line) as amended by CLO L20 on
+2026-12-11 (tunnel listener on TCP loopback under R21's fallback; the hook's verifier check under CTO Q3). The injector
+config carries no router-only credential and nothing that verifies it: the pinned injector's `tunnel_listen` has no
+authentication (premise-probe-measurements, 2026-12-11). The hook verifies the router-only credential on each synthetic
+CONNECT against the verifier from its handshake. The re-screen confirms item 11's custody list against the rendered config
+(upstream-only credential only), the handshake schema and the arm line. This supersedes the router-only half of CTO R22
+vii.
 
 > ## 15. Addendum, 2026-12-05: hook placement and key custody (r9)
 >
 > Ruled by CLO agent, 2026-12-05. This addendum fires on the merge of PR-3b2 of #11637, the PR that carries it. It describes production only from the first flag-on.
 >
 > 1. **Placement** (amended 2026-12-10). There is one hook per session. The dispatcher spawns it in the app container on the session's host, beside that session's egress forwarder. The hook leads its own process group and spawns that session's injector into it. No hook, injector or forwarder is shared between sessions. The injector reaches the hook only by mTLS over that session's unix socket. The hook server and client roots are minted per session, separate from the session CA, and destroyed with it (B-10).
-> 2. **Custody.** The hook holds no service-role key, no `SENTRY_USERID_PEPPER`, no Flagsmith key, no Sentry DSN and no installation token. It holds only (a) the action-hash subkey that the dispatcher derives with `deriveApprovalHashKey` and passes over the socketpair, and (b) its per-session mTLS server key. It reaches the approval store only through create-vend, list-live and consume requests to the dispatcher. The dispatcher fills workspace, conversation and requester (B-7). Create-vend carries only the class, the host, the per-class B-5 fields and the body length in bytes. The dispatcher computes the action hash itself, and no hash or body crosses from the hook.
-> 3. **r9 does not fire.** It fires if the hook gains any key beyond (a) and (b), serves more than one session, or the dispatcher accepts a request outside that closed set. R1 narrows: a compromised hook exposes one session's plaintext, not the service-role key, the pepper or other sessions.
+> 2. **Custody.** The hook holds no service-role key, no `SENTRY_USERID_PEPPER`, no Flagsmith key, no Sentry DSN and no installation token. It holds only (a) the action-hash subkey that the dispatcher derives with `deriveApprovalHashKey` and passes over the socketpair, and (b) its per-session mTLS server key. Beside (a) and (b) it holds the router-credential verifier of item 11: the SHA-256 of the exact `Proxy-Authorization` value the forwarder sends. The verifier is not a key. No component accepts it as a credential, and the credential it commits to is random and minted for one chain, so it cannot be recovered from the verifier. On each CONNECT through the tunnel listener the hook receives the router-only credential itself, compares its hash, and keeps neither that value nor any other `Proxy-Authorization` value after the comparison. It reaches the approval store only through create-vend, list-live and consume requests to the dispatcher. The dispatcher fills workspace, conversation and requester (B-7). Create-vend carries only the class, the host, the per-class B-5 fields and the body length in bytes. The dispatcher computes the action hash itself, and no hash or body crosses from the hook.
+> 3. **r9 does not fire.** It fires if the hook gains any key beyond (a) and (b) (item 2's verifier is not one), serves more than one session, admits a tunnel without item 11's verifier check, or the dispatcher accepts a request outside that closed set. R1 narrows: a compromised hook exposes one session's plaintext, not the service-role key, the pepper or other sessions.
 > 4. **r3, re-screened** (amended 2026-12-10). The B-4 list gains:
 >    - `SOLEUR_EGRESS_CHAIN_DEAD` (`session`, `reason`);
 >    - the Sentry event `egress-chain-dead` (`session`, `stage`, `last_ok_ms`, `pid_alive`, `exit_code`, `signal`, `uptime_ms`, `rss_kb_last`);
@@ -1529,13 +1580,13 @@ the forwarder's memory).
 > 6. **B-8 timing.** The store activity of AC-L10 is written in PR-3c. The rest of B-8 stays after B-2.
 > 7. Section 5, section 6 and the triggers stand. A Superseded marker naming this section goes under each of: the section 2 hook row, R1, section 6 ground 1's "one process shared by the host's sessions", and Q-1's placement parenthesis. Q-1 is re-derived from section 2 and this section before it is referred.
 >
-> 8. **Closed set** (added 2026-12-09; amended 2026-12-10). The hook's socketpair requests are create-vend, list-live, consume, and the flag and web-access re-reads. Its one-way notices are the vend audit, the refusal audit, and a fault notice naming an operation from a closed set with no error text. The dispatcher sends the hook only the binding-and-subkey handshake and the watchdog probe. Both audits carry only B-4 fields, re-checked by the dispatcher before it emits. Any other message, or one failing its schema, closes the channel and ends the chain. "That closed set" in item 3 means these.
+> 8. **Closed set** (added 2026-12-09; amended 2026-12-10 and 2026-12-11). The hook's socketpair requests are create-vend, list-live, consume, and the flag and web-access re-reads. Its one-way notices are the vend audit, the refusal audit, and a fault notice naming an operation from a closed set with no error text. The dispatcher sends the hook only the binding-and-subkey handshake, whose only fields beyond the binding are the action-hash subkey and the router-credential verifier (items 2 and 11), and the watchdog probe. Both audits carry only B-4 fields, re-checked by the dispatcher before it emits. Any other message, or one failing its schema, closes the channel and ends the chain. "That closed set" in item 3 means these.
 >
 > 9. **One core, one interception point.** PR-3b1 of #11637, which merges before PR-3b2, splits the vend decision into a core with no transport types and an iron-proxy adapter, checked against a shared conformance table. PR-3b2 runs that core in the per-session hook. This addendum covers only that adapter on the session's host. Running the core behind any other interception point fires r9 and needs a new re-screen. Passing the conformance table is evidence for no gate in this memo.
 >
 > 10. **Token scope (B-6)** (added 2026-12-09; amended 2026-12-10). The injector's installation token is minted once per chain, uncached, with `repositories` set to the session allowlist and `permissions` set to contents, pull requests and issues write, and metadata, actions and checks read. It has no admin, secrets or actions-write grant. The mint response is read back. The chain does not spawn unless the selection is `selected`, every repository is on the allowlist and no permission exceeds that set. The hook's repository check reads that allowlist from the same source. The injector attaches the token to a request to one of the four inject hosts only when the hook's verdict for that request is `inject` (B-9). Its secrets rules match host and method, not path, so the repository bound is the hook's check and the token's own scope. The token is revoked when the chain is disposed, dies or is reaped, and a failed revoke is mirrored to Sentry. A token that escapes revocation lapses at GitHub's expiry, at most 60 minutes after mint. An empty or unresolved allowlist, or a failed mint, mints no broker token. The session then gets no GitHub token in its sandbox: no unscoped mint and no cached token. With the flag off or unresolved, or the session unentitled, the installation token the session receives today is unchanged (A-1).
 >
-> 11. **Custody of the other chain processes** (added 2026-12-10). There is no separate router. In a session with a live chain, the session's egress forwarder sends CONNECTs for the four inject hosts on port 443 to the injector's tunnel listener, using a per-chain router-only credential. A CONNECT carrying the chain's second, upstream-only credential always goes to the egress gateway, never to the injector. The injector alone uses that credential, for its own upstream connections. After the chain is up, the forwarder receives both credentials, the inject host set and the fixed dead-chain text in one line on its standard input. It accepts that line once, refuses any further line, and receives no other message. Neither credential is in its env or argv. It holds no installation token, no session CA key and no hook key, and it does not terminate TLS. Once a connection to the injector is refused, it answers the inject hosts with the fixed text, and its other egress is unchanged. For r9 and B-10, "router" means this route. The token and the upstream-only credential reach the injector only through mode-0600 files in the chain directory, on tmpfs, outside every sandbox mount and denied to the file tools. The token never passes through the env or argv of the hook or the injector, and the hook never reads it. The injector holds the session CA key, the token, the upstream-only credential and the hook client key. None of these is in the sandbox's env or argv. At dispose and at chain death, the hook and injector are killed, the token is revoked and the directory is removed (B-10). The forwarder outlives a dead chain.
+> 11. **Custody of the other chain processes** (added 2026-12-10; amended 2026-12-11). There is no separate router. In a session with a live chain, the session's egress forwarder sends CONNECTs for the four inject hosts on port 443 to the injector's tunnel listener, using a per-chain router-only credential. The tunnel listener is a TCP port bound only to the app container's loopback address, because the pinned injector refuses a unix socket there. It has no authentication of its own. The injector passes every CONNECT it receives to the hook with the client's `Proxy-Authorization` unchanged. The hook admits a tunnel only when the CONNECT carries exactly one `Proxy-Authorization` whose SHA-256 equals the chain's router-credential verifier in a constant-time comparison. It refuses every other CONNECT with an explicit refusal before any upstream connection, so no token is attached. The router-only credential is random, at least 128 bits, and minted for one chain. The dispatcher puts the credential only in the arm line and its verifier only in the hook's handshake, and writes neither to any file. A CONNECT carrying the chain's second, upstream-only credential always goes to the egress gateway, never to the injector. The injector alone uses that credential, for its own upstream connections. After the chain is up, the forwarder receives both credentials, the inject host set and the fixed dead-chain text in one line on its standard input. It accepts that line once, refuses any further line, and receives no other message. Neither credential is in its env or argv. It holds no installation token, no session CA key and no hook key, and it does not terminate TLS. Once a connection to the injector is refused, it answers the inject hosts with the fixed text, and its other egress is unchanged. For r9 and B-10, "router" means this route. The token and the upstream-only credential reach the injector only through mode-0600 files in the chain directory, on tmpfs, outside every sandbox mount and denied to the file tools. The token never passes through the env or argv of the hook or the injector, and the hook never reads it. The injector holds the session CA key, the token, the upstream-only credential and the hook client key; it holds neither the router-only credential nor its verifier. None of these is in the sandbox's env or argv. At dispose and at chain death, the hook and injector are killed, the token is revoked and the directory is removed (B-10). The forwarder outlives a dead chain.
 >
 > 12. **Gate A-5, mirror limb** (added 2026-12-10). Met on the merge of PR #13857, the first PR that references the image in production configuration. The provenance file records signing mirror run 47706845678 and verify runs 47725888587 (started 3 h 01 min after the mirror's last job ended) and 47901194358. Each shows the index digest equal to the pin at GHCR and zot, both signatures verifying with the pinned identity, and GHCR private. No zot recut or replace ran after the mirror run. The release workflow verifies the signature and the binary's sha256 before the build, and the Dockerfile checks the sha256 again.
 
@@ -1575,11 +1626,12 @@ the "One-time ..." footer hint and keeps the countdown chip; the approved badge 
 hint and button. The stale footer "Approve returns after a reload" never renders with `broker_off`. Older client bundles
 get the existing `decideFailed` text (as frame 03B).
 
-## Appendix: PR body "Does not carry to Cloudflare" list (CLO L5, replaced by CLO L16; AC-L14b)
+## Appendix: PR body "Does not carry to Cloudflare" list (CLO L5, replaced by CLO L16, one item added by CLO L20; AC-L14b)
 
 > **Does not carry to Cloudflare**
 > - The per-session chain: session CA, iron-proxy injector and transform-hook process. The hook leads a process group and spawns the injector into it.
 > - The egress forwarder's inject-host route, dead-chain latch and 503 reply; the per-chain router-only and upstream-only credentials; and the one-time arm line that delivers them on standard input.
+> - The injector's loopback tunnel listener and the hook's check of the router-only credential on each CONNECT.
 > - mTLS between injector and hook over the per-session unix socket, with per-session hook server and client roots.
 > - The socketpair between hook and dispatcher and its closed message set.
 > - The rendered iron-proxy configuration: host-and-method secrets rules and `max_request_body_bytes`.

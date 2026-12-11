@@ -34,12 +34,15 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 1.5: Premise probe (F6, R4)
 
-- [ ] 1.5.1 Stub-hook rows: UNSPECIFIED/empty, INTERNAL, UNAVAILABLE, DEADLINE_EXCEEDED, mid-call reset, mTLS failure,
+- [x] 1.5.1 Stub-hook rows: UNSPECIFIED/empty, INTERNAL, UNAVAILABLE, DEADLINE_EXCEEDED, mid-call reset, mTLS failure,
   oversize reply, never-answering stub, transform-error status, REJECT 0 -> 403, `modified_request` header drop, cap + 1,
   Host vs req.Host, measured URIs, `type: file` re-read, no forwarder secrets stage, `upstream_proxy` upstream-only
   credential (R18), unix-socket `tunnel_listen` (R21), SNI,
-  RSS, hung-hook git output (R12).
-- [ ] 1.5.2 Apply a decided fallback if any row fails; Phases 3-5 wait for green.
+  RSS, hung-hook git output (R12). Done 2026-12-11: `test/infra/egress-chain/measure.test.sh` (25 rows, green against
+  the pinned binary; the `premise-probe` job of `egress-chain-measure.yml`); results in `premise-probe-measurements.md`.
+- [x] 1.5.2 Apply a decided fallback if any row fails; Phases 3-5 wait for green. Done 2026-12-11: R21 fallback (TCP
+  loopback `tunnel_listen`), G7 fallback (no refresh); F6 fallback not fired (CTO Q1); the new obligations below come
+  from CTO Q1-Q7 and CLO L20 (`decision-challenges.md`).
 
 ## Phase 2: Scoped mint and session scope
 
@@ -50,7 +53,13 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 ## Phase 3: Channel protocol, hook entry, build script, closure scan
 
 - [ ] 3.1 Tests: `test/egress-chain/protocol.test.ts`, `hook-closure.test.ts` (path-keyed allowlist, Guard 10),
-  `handler.test.ts` F103 and no-UNSPECIFIED rows, `transport-boundary.test.ts` Guard 8 amendment, a hook bundle boot test.
+  `handler.test.ts` F103 and no-UNSPECIFIED rows, `transport-boundary.test.ts` Guard 8 amendment, a hook bundle boot test;
+  Phase 1.5 additions: the `main.ts` reply-serialization guard (only CONTINUE or REJECT, else REJECT `internalReply`;
+  encoder rows forcing 0, 7, absent; CTO Q1); `withoutHeaders` REJECT when a strip leaves zero header values, and
+  `harness-iron-proxy.ts` modelling iron-proxy's keep-original-on-empty-map (CTO Q2); `connect.ts` CONNECT gate rows
+  (router-credential verifier in the handshake schema, constant-time, exactly one header, inject host :443, `url`, `sni`,
+  no tunnel, no body, refuse-all before the verifier arrives; CTO Q3, CLO L20); TransformResponse answered CONTINUE
+  locally (CTO Q7).
 - [ ] 3.2 Code: `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/main.ts` (process-group leader,
   ppid watchdog, `fault{op:"uncaught"}`), `scripts/build-egress-bundles.mjs`, the Dockerfile builder call.
 
@@ -59,7 +68,10 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 - [ ] 4.1 Tests: `egress-forwarder-inject-route.test.ts` (stdin-`ignore` golden; unarmed 403; arm line once, second
   refused, acknowledgement; 400/405, 407; host normalisation; non-443 inject port 403; router-only credential to
   `tunnel_listen`; upstream-only credential always to the gateway; latch on any connect error; 503 text; non-GitHub after
-  the latch; no credential in argv, env, a reply or a log).
+  the latch; no credential in argv, env, a reply or a log); Phase 1.5 additions: `tunnel_listen` is a loopback
+  `host:port`; the forwarder sends exactly the `Proxy-Authorization` value whose sha256 is the handshake verifier (a
+  cross-phase contract test); R3 flip SNI check on armed non-inject CONNECTs (CTO Q4 rows: case, trailing dot, fullwidth,
+  IP literal with SNI api.github.com, example.com with SNI github.com, server-first protocol, split ClientHello).
 - [ ] 4.2 Code: `infra/egress-forwarder.mjs` (arm line, route), `server/egress-forwarder.ts` (stdin `pipe` when a chain is
   attempted, `armEgressForwarder`).
 
@@ -71,7 +83,10 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
   watchdog, token-expiry, markChainDead disposes, end-cause table rows, `chain-refused` rows, RSS budget);
   `egress-chain-teardown-sites.test.ts` (Guard 11: identity-guarded deletes, literal causes including
   `reResolveWarmWebEgress` -> web-off/flag-off and the revoked-path defence -> web-off, forwarder-exit inside the identity
-  guard, pre-bind exit = spawn-failed, import direction); reaper rows.
+  guard, pre-bind exit = spawn-failed, import direction); reaper rows; Phase 1.5 additions (CTO Q6): readiness = alive,
+  `tunnel_listen` accepts, listening inode owned by the injector pid; exit code never decides (0 on a fatal start);
+  allowlisted spawn env with no proxy variable; rows: env keys within the allowlist, parent `HTTPS_PROXY` to a closed port
+  still works, a squatter on the port gives `spawn-failed`; the dispatcher sends the verifier in the handshake.
 - [ ] 5.2 Code: `server/egress-chain.ts`; `teardownEgressForwarder(conversationId, cause)` and every call site;
   `chain-dead` in `VEND_REASONS`; `markChainDead`; `SilentFallbackOptions.fingerprint?`; the
   `SOLEUR_EGRESS_CHAIN_DEAD` log line.
@@ -108,14 +123,16 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 ## Phase 10: CI measurement, end to end
 
 - [ ] 10.1 Full `egress-chain-measure.yml` rows (AC-B3, AC-L5b, AC-L6 from inside bwrap, AC-B11, C15, F95, latch,
-  RSS, P-c routes); the harness calls spawn directly; the cheap skip job.
+  RSS, P-c routes); the harness calls spawn directly; the cheap skip job; Phase 1.5 additions: the empty-header-map
+  real-chain row (CTO Q2), the G8 row expecting the injector's 400 (CTO Q5, AC-B23), the CLO L20 `tunnel_listen`
+  rejection rows and positive control.
 - [ ] 10.2 FR-S2 in a gated `pull_request` job, or move it to #13946.
 
 ## Phase 11: ADR, C4, memo, legal record, ready
 
 - [ ] 11.1 ADR-325 amendment (single-hook Consequence superseded), ADR-278 addendum, C4 components and the dynamic view.
-- [ ] 11.2 Memo section 15 (items 1-12 as amended by CLO L3, L14, L15, L17, L13), section 14 item 3 note, frontmatter.
-- [ ] 11.3 PR body: the four effects of landing on the first line, the CLO L16 Cloudflare list, the measure run, the RSS
+- [ ] 11.2 Memo section 15 (items 1-12 as amended by CLO L3, L14, L15, L17, L13, L20), section 14 item 3 note, frontmatter.
+- [ ] 11.3 PR body: the four effects of landing on the first line, the CLO L16 Cloudflare list (plus the L20 item), the measure run, the RSS
   budget arithmetic.
 - [ ] 11.4 Mark ready (no auto-merge), read `gh pr checks` at the reviewed head.
 - [ ] 11.5 CLO L-i diff re-screen to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`.
