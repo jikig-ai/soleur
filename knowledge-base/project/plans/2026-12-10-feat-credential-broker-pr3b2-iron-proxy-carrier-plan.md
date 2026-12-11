@@ -762,9 +762,12 @@ decided before the flag can go on (#13871 stays open as a flag-on condition).
 
 **Review outcomes (2026-12-11, PR #13857 review):**
 - Closed vector (CTO R1, D1): with the flag on, a repository-lifecycle session whose Owner turned web access off, whose
-  web-access read blipped, or whose flag read fell back (or failed while the env mirror reads 1) is refused (`web-off`,
-  `flag-unreadable`) and never gets today's unscoped token. The one remaining exception (a failed read while the mirror
-  reads 0) is memo section 15 item 14 and a #13946 check.
+  web-access read blipped, or whose flag read failed or fell back while the env mirror `FLAG_CREDENTIAL_BROKER` reads 1
+  is refused (`web-off`, `flag-unreadable`) and never gets today's unscoped token. While the mirror reads 0, a read that
+  fails or falls back resolves off and the session gets today's token, so the flag-0 env stays byte-identical (CTO
+  fix-round R1). A fallen-back read is the usual result of a Flagsmith outage, so this exception is memo section 15
+  item 14 (CLO L29), and #13946 D1(i) is a hard flag-on gate: no prd workspace is flipped on while the mirror reads 0.
+  An unreadable flag is reported to Sentry once per process per subreason (`op:flag-unreadable`, CTO fix-round R2).
 - Live at merge (flag 0): the system prompt of every Command Center session with no GitHub token changes. A session with no
   connected repository is told that the workspace owner selects Set Up Project in the Project section of Workspace settings
   and then the user starts a new conversation (was: Workspace settings → Connect repository). A session whose repository is
@@ -772,11 +775,14 @@ decided before the flag can go on (#13871 stays open as a flag-on condition).
   no repository is connected; it is told GitHub access is unavailable in this session. No other flag-0 prompt text changes.
   (CPO P5)
 - Live at merge (flag 0): one extra Flagsmith read per repository-lifecycle cold dispatch, run in parallel with the existing
-  reads (CTO R3); the session env is byte-identical.
+  reads (CTO R3); the session env is unchanged. When Flagsmith is slow the read is hidden only up to the slowest other
+  read: about 1.1 s more per timed-out attempt, up to about 3.7 s (measured in the fix-round performance review).
+- Live at merge (flag 0): the askpass helper is written with a no-follow, create-exclusive write and a rename (review B2).
+  A `.git` that is a symlink or a file now gets no askpass and a Sentry `askpass-write` event.
 - A broker chain's GitHub access ends at token expiry (about 1 hour per session); the agent is told by a notice, and the
   live-session prompt says so (CPO P6).
 - Releases depend on the GHCR iron-proxy mirror: if it breaks, the release fetch fails closed and no image ships
-  (design-architecture P3; runbook credential-broker-alerts.md).
+  (design-architecture P3; runbook credential-broker-alerts.md, "Release: the injector binary fetch failed").
 
 requires_cpo_signoff: true
 
@@ -793,7 +799,8 @@ error_reporting:
   fail_loud: true
 failure_modes:
   - mode: hook, injector or forwarder process exits or stops answering
-    detection: in-surface watchdog probe and exit handlers; event fields session(conversationId in extra), last_ok_ms, pid_alive, exit_code, signal, uptime_ms, rss_kb_last, stage (probe-timeout | hook-exit | injector-exit | forwarder-exit) discriminate which process and why in one event (R16); markChainDead then disposes (R3); scrubbed injector lines carry {conversationId, generation, proc} for the Better Stack follow-up
+    layer: Sentry (egress-chain-dead) and Better Stack (SOLEUR_EGRESS_CHAIN_DEAD warn line)
+    detection: in-surface watchdog probe and exit handlers; event fields session(conversationId in extra), last_ok_ms, pid_alive, exit_code, signal, uptime_ms, rss_kb_last, stage (probe-timeout | hook-exit | injector-exit | forwarder-exit | route-latched) discriminate which process and why in one event (R16); markChainDead then disposes (R3); scrubbed injector lines carry {conversationId, generation, proc} for the Better Stack follow-up
     alert_route: egress-chain-dead issue alert, fingerprint [egress-chain-dead, stage]
   - mode: flag on but no chain (B-1 refused, empty scope, scoped mint fails closed, spawn fails)
     detection: reportSilentFallback feature egress-chain op chain-refused, tag stage (b1-refused | mint-failed | spawn-failed), ids in extra; scope-empty is a pino info line only (R14); the session takes the mint-failed posture (F2)
@@ -808,7 +815,8 @@ failure_modes:
     detection: fault{op: handler-catch | uncaught} notice (no message, no stack) -> reportSilentFallback dispatcher-side
     alert_route: Sentry issue under feature egress-chain
   - mode: token revoke fails at dispose or reap
-    detection: reportSilentFallback op token-revoke-failed
+    layer: Sentry
+    detection: revokeInstallationToken's own report, feature github-app op revoke-installation-token (token-revoke-failed only for a revoke that throws)
     alert_route: Sentry issue (the token still expires within 60 min)
   - mode: flag read fails at approve (AC-B16)
     detection: APPROVAL_OPS.vendFlagReadFailed

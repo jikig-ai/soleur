@@ -17,18 +17,44 @@ const h = vi.hoisted(() => ({
   refusals: [] as Array<[string, string, unknown]>,
   spawns: 0,
   generation: 0,
+  flagThrows: false,
+  configured: false,
+  notices: [] as Array<[string, string, unknown]>,
+  errorReports: [] as unknown[][],
+  warnReports: [] as unknown[][],
 }));
 vi.mock("@/server/credential-broker/flag", () => ({
   resolveCredentialBrokerFlag: vi.fn(async () => {
     h.flagReads += 1;
+    if (h.flagThrows) throw new Error("synthetic flag reader fault");
     return h.flag;
   }),
   credentialBrokerMirrorOn: () => h.mirror,
 }));
+vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
+  flagsmithClientConfigured: () => h.configured,
+}));
+// CTO R2: the unreadable-flag report, debounced as the real mirrors are (one claim per key and class).
+vi.mock("@/server/observability", async (importOriginal) => {
+  const claimed = new Set<string>();
+  const claim = (k: string, c: string) => (claimed.has(`${k}:${c}`) ? false : (claimed.add(`${k}:${c}`), true));
+  return {
+    ...(await importOriginal<typeof import("@/server/observability")>()),
+    mirrorWithDebounce: (...a: unknown[]) => {
+      if (claim(a[2] as string, a[3] as string)) h.errorReports.push(a);
+    },
+    mirrorWarnWithDebounce: (...a: unknown[]) => {
+      if (claim(a[2] as string, a[3] as string)) h.warnReports.push(a);
+    },
+    __resetMirrorDebounceForTests: () => claimed.clear(),
+  };
+});
 vi.mock("@/server/egress-chain", () => ({
-  refuseEgressChain: (c: string, stage: string, extra?: unknown) => {
+  refuseEgressChain: (c: string, stage: string, extra?: unknown, notice?: unknown) => {
     h.generation += 1;
     h.refusals.push([c, stage, extra]);
+    h.notices.push([c, stage, notice]);
   },
   egressChainStatus: () => ({ generation: h.generation, state: "ended", cause: "refused", stage: null }),
   spawnEgressChain: vi.fn(async () => {
@@ -40,13 +66,20 @@ vi.mock("@/server/egress-chain", () => ({
 import {
   B1_REFUSAL_CONDITIONS,
   b1Admit,
+  BROKER_LIVE_PROMPT_ADDENDUM as SEAM_ADDENDUM,
   PRE_SPAWN_STEPS,
   brokerFlagReadsOff,
   brokerSessionNoProxy,
+  brokerSpawnInput,
+  readBrokerFlagForDispatch,
   resolveBrokerPosture,
+  sessionScopeOrRefuse,
   startBrokerChain,
 } from "@/server/credential-broker/b1-seam";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
+import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
+import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
+import { __resetMirrorDebounceForTests } from "@/server/observability";
 import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
 
 const APP = join(__dirname, "..", "..");
@@ -60,6 +93,7 @@ const session = (over: Record<string, unknown> = {}) => ({
   requesterUserId: USER,
   repoUrl: "https://github.com/acme/widgets",
   installationId: 4242,
+  repoNotConnected: false,
   ...over,
 });
 
@@ -67,8 +101,14 @@ beforeEach(() => {
   h.flag = { on: false, subreason: "off" };
   h.flagReads = 0;
   h.mirror = false;
+  h.flagThrows = false;
+  h.configured = false;
   h.refusals.length = 0;
+  h.notices.length = 0;
+  h.errorReports.length = 0;
+  h.warnReports.length = 0;
   h.spawns = 0;
+  __resetMirrorDebounceForTests();
 });
 
 describe("the production seam refuses every session (Guard 12 row 1)", () => {
@@ -155,6 +195,203 @@ describe("the gated spawn (Guard 12 row 2)", () => {
     expect(h.spawns).toBe(0);
     expect(deps.spawnForwarder).not.toHaveBeenCalled();
     expect(deps.channelDepsFactory).not.toHaveBeenCalled();
+  });
+});
+
+// Review TD P2-2: the scoped mint's arguments. `startBrokerChain` passes the builder's result, unchanged, as the one argument of
+// the one spawn call; the builder takes the permissions by identity and the token repository names, never the full names.
+describe("the chain's spawn input (TD P2-2)", () => {
+  const admission = Object.freeze({
+    ...session(),
+    scope: Object.freeze({ repositories: Object.freeze(["acme/widgets", "acme/gadgets"]), tokenRepositoryNames: Object.freeze(["widgets", "gadgets"]) }),
+  });
+  const parts = () => ({
+    binding: { sessionId: "s-1", workspaceId: WS, conversationId: CONV, requesterUserId: USER },
+    subkey: Buffer.alloc(32, 7),
+    brokerPlaceholder: `soleur-stand-in-${"cd".repeat(16)}`,
+    forwarderPort: 41000,
+    armForwarder: vi.fn(),
+    channel: {} as never,
+  });
+
+  it("permissions are BROKER_TOKEN_PERMISSIONS by identity (a widened copy is red)", () => {
+    expect(brokerSpawnInput(admission as never, parts()).permissions).toBe(BROKER_TOKEN_PERMISSIONS);
+  });
+
+  it("the mint posts the token repository names; the full names are only the readback allowlist and the session's", () => {
+    const p = parts();
+    const input = brokerSpawnInput(admission as never, p);
+    expect(input.tokenRepositoryNames).toBe(admission.scope.tokenRepositoryNames);
+    expect(input.tokenRepositoryNames).toEqual(["widgets", "gadgets"]);
+    expect(input.repositories).toBe(admission.scope.repositories);
+    expect(input).toEqual({
+      conversationId: CONV,
+      installationId: 4242,
+      repositories: ["acme/widgets", "acme/gadgets"],
+      tokenRepositoryNames: ["widgets", "gadgets"],
+      permissions: BROKER_TOKEN_PERMISSIONS,
+      session: { binding: p.binding, repositories: ["acme/widgets", "acme/gadgets"], credentialStandIn: p.brokerPlaceholder },
+      subkey: p.subkey,
+      forwarderPort: 41000,
+      armForwarder: p.armForwarder,
+      channel: p.channel,
+    });
+  });
+
+  it("startBrokerChain's one spawn call passes the builder's result as its only argument", () => {
+    const src = readFileSync(join(APP, SEAM), "utf8");
+    const sf = ts.createSourceFile(SEAM, src, ts.ScriptTarget.Latest, true);
+    const calls: ts.CallExpression[] = [];
+    const visit = (n: ts.Node) => {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "spawnEgressChain") calls.push(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    expect(calls).toHaveLength(1);
+    const args = calls[0]!.arguments;
+    expect(args).toHaveLength(1);
+    const arg = args[0]!;
+    expect(ts.isCallExpression(arg) && ts.isIdentifier(arg.expression) && arg.expression.text === "brokerSpawnInput").toBe(true);
+    expect((arg as ts.CallExpression).arguments[0]!.getText(sf)).toBe("admission");
+  });
+});
+
+// CTO R8: the scope-empty tombstone carries the "repository not connected" marker only when the dispatcher read the repository as
+// not connected on a clean read, so the notice and the prompt's GH_NO_NETWORK section cannot disagree. The marker rides the
+// refusal's fourth argument (the notice), never the reported extra.
+describe("the scope check after the seam (CTO R8)", () => {
+  it("a connected repository with no installation: scope-empty, no marker", () => {
+    expect(sessionScopeOrRefuse(session({ installationId: null }))).toMatchObject({ kind: "refused", stage: "scope-empty" });
+    expect(h.refusals).toEqual([[CONV, "scope-empty", undefined]]);
+    expect(h.notices).toEqual([[CONV, "scope-empty", { repoNotConnected: false }]]);
+  });
+
+  it("a URL that is not GitHub (repoNotConnected false): scope-empty, no marker", () => {
+    expect(sessionScopeOrRefuse(session({ repoUrl: "https://gitlab.com/acme/widgets" }))).toMatchObject({ kind: "refused", stage: "scope-empty" });
+    expect(h.notices).toEqual([[CONV, "scope-empty", { repoNotConnected: false }]]);
+  });
+
+  it("no repository on a clean read (repoNotConnected true): scope-empty with the marker", () => {
+    expect(sessionScopeOrRefuse(session({ repoUrl: null, installationId: null, repoNotConnected: true }))).toMatchObject({ kind: "refused", stage: "scope-empty" });
+    expect(h.refusals).toEqual([[CONV, "scope-empty", undefined]]);
+    expect(h.notices).toEqual([[CONV, "scope-empty", { repoNotConnected: true }]]);
+  });
+
+  it("a scope: returned as is, nothing recorded, and no admission (it is a plain scope, not a spawnable admission)", async () => {
+    const scope = sessionScopeOrRefuse(session());
+    expect(scope).toEqual({ repositories: ["acme/widgets"], tokenRepositoryNames: ["widgets"], permissions: BROKER_TOKEN_PERMISSIONS });
+    expect(h.refusals).toEqual([]);
+    const out = await startBrokerChain({ ...session(), scope } as never, { spawnForwarder: vi.fn(), armForwarder: vi.fn(), channelDepsFactory: vi.fn() } as never);
+    expect(out).toMatchObject({ kind: "refused", stage: "spawn-failed" });
+    expect(h.spawns).toBe(0);
+  });
+
+  it("no other stage passes the marker", () => {
+    h.mirror = true;
+    resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: false, subreason: "fell-back" } as never, webEntitled: true });
+    resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: false });
+    resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: true });
+    expect(h.notices.map(([, st, n]) => [st, n])).toEqual([
+      ["flag-unreadable", undefined],
+      ["web-off", undefined],
+      ["b1-refused", undefined],
+    ]);
+  });
+});
+
+// Review TD-N2: the dispatcher's flag leg maps a throw to read-failed, so with the mirror at 1 a throwing reader still refuses.
+describe("the cold-dispatch flag read (TD-N2)", () => {
+  it("a throw from the flag reader is read-failed, never off", async () => {
+    h.flagThrows = true;
+    await expect(readBrokerFlagForDispatch(WS)).resolves.toEqual({ on: false, subreason: "read-failed" });
+  });
+
+  it("a throw with the mirror at 1: the posture is flag-unreadable, never off (no unscoped mint)", async () => {
+    h.flagThrows = true;
+    h.mirror = true;
+    const flag = await readBrokerFlagForDispatch(WS);
+    expect(resolveBrokerPosture(session(), { flag, webEntitled: true })).toMatchObject({ kind: "refused", stage: "flag-unreadable" });
+  });
+});
+
+// CTO R2: an unreadable flag read reports once per subreason per process per debounce window, with no workspace or conversation
+// id: error level while the mirror is 1 (every repo session loses GitHub), a warn for a failed read at mirror 0 (a swallowed
+// exception), nothing for a fell-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured).
+describe("the unreadable-flag report (CTO R2)", () => {
+  const unreadable = (subreason: string) => resolveBrokerPosture(session(), { flag: { on: false, subreason } as never, webEntitled: true });
+
+  it("mirror 1 with no Flagsmith client: one error-level report naming the subreason and flagsmith_configured false, no id", () => {
+    h.mirror = true;
+    unreadable("fell-back");
+    expect(h.warnReports).toEqual([]);
+    expect(h.errorReports).toHaveLength(1);
+    const [err, ctx, key, cls] = h.errorReports[0]!;
+    expect(err).toBeNull();
+    expect(ctx).toMatchObject({
+      feature: "egress-chain",
+      op: "flag-unreadable",
+      extra: { subreason: "fell-back", flagsmith_configured: false },
+      fingerprint: ["egress-chain-flag-unreadable", "fell-back"],
+    });
+    expect(Object.keys((ctx as { extra: object }).extra).sort()).toEqual(["flagsmith_configured", "subreason"]);
+    expect(cls).toBe("egress-chain-flag-unreadable:fell-back");
+    expect(typeof key).toBe("string");
+    for (const id of [CONV, WS, USER]) expect(JSON.stringify(h.errorReports[0])).not.toContain(id);
+  });
+
+  it("mirror 1 with a Flagsmith client configured: flagsmith_configured true", () => {
+    h.mirror = true;
+    h.configured = true;
+    unreadable("read-failed");
+    expect(h.errorReports[0]![1]).toMatchObject({ extra: { subreason: "read-failed", flagsmith_configured: true } });
+  });
+
+  it("100 unreadable dispatches: one report", () => {
+    h.mirror = true;
+    for (let i = 0; i < 100; i += 1) unreadable("fell-back");
+    expect(h.errorReports).toHaveLength(1);
+    expect(h.refusals).toHaveLength(100);
+  });
+
+  it("read-failed and fell-back report separately", () => {
+    h.mirror = true;
+    unreadable("read-failed");
+    unreadable("fell-back");
+    unreadable("read-failed");
+    expect(h.errorReports.map((r) => (r[1] as { extra: { subreason: string } }).extra.subreason)).toEqual(["read-failed", "fell-back"]);
+  });
+
+  it("mirror 0, read-failed: one warn report and the posture stays off", () => {
+    expect(unreadable("read-failed")).toEqual({ kind: "off" });
+    expect(h.errorReports).toEqual([]);
+    expect(h.warnReports).toHaveLength(1);
+    expect(h.warnReports[0]![1]).toMatchObject({ feature: "egress-chain", op: "flag-unreadable", extra: { subreason: "read-failed", flagsmith_configured: false } });
+  });
+
+  it("mirror 0, fell-back: no report", () => {
+    expect(unreadable("fell-back")).toEqual({ kind: "off" });
+    expect(h.errorReports).toEqual([]);
+    expect(h.warnReports).toEqual([]);
+  });
+
+  it("a definite off or a missing workspace reports nothing", () => {
+    h.mirror = true;
+    unreadable("off");
+    unreadable("no-workspace");
+    expect(h.errorReports).toEqual([]);
+    expect(h.warnReports).toEqual([]);
+  });
+});
+
+// Review R-B: the live chain's prompt section lives with the other agent-facing broker copy; the seam re-exports it for the
+// dispatcher (whose one broker specifier is the seam).
+describe("BROKER_LIVE_PROMPT_ADDENDUM", () => {
+  it("the seam re-exports the vend-agent-text constant itself", () => {
+    expect(typeof BROKER_LIVE_PROMPT_ADDENDUM).toBe("string");
+    expect(BROKER_LIVE_PROMPT_ADDENDUM).toMatch(/^## GitHub access in this session\n/);
+    expect(SEAM_ADDENDUM).toBe(BROKER_LIVE_PROMPT_ADDENDUM);
+    const src = readFileSync(join(APP, SEAM), "utf8");
+    expect(src).not.toMatch(/BROKER_LIVE_PROMPT_ADDENDUM\s*=/);
   });
 });
 

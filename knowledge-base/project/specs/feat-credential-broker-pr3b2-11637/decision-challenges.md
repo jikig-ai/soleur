@@ -350,3 +350,216 @@ Both bear on the state-C wording. Replace the L26 item 14 with:
 > Items 8-10 added 2026-12-09; items 11-12 and the amendments to items 1, 4, 8 and 10 added 2026-12-10; items 2, 3, 4, 8, 10 and 11 amended and items 13-14 added 2026-12-11.
 
 4. The wider Flagsmith reach needs no memo text and no register edit. Flagsmith gets no new data category, recipient or purpose: only more lookups of the same transient identity, with no person id. That is the workspace id as an `orgId` trait for a runtime flag lookup, which the register's Bullet Train Ltd (Flagsmith) row already covers. Gate A-4 bars register edits about the broker before B-8 in any case. At L-i I will check, at the head that merges, that R1's new `Promise.all` read still goes through `resolveCredentialBrokerFlag` with the identity above and no other trait. Any other identifier or trait re-opens this ruling.
+
+### Fix round 1 (2026-12-11)
+
+Ruled by CLO (fix-round L29, 2026-12-11): Upheld. Items 10 and 14 are too narrow as written and must be fixed before L-i. I checked this at c4ff6dbbb9. `resolveBrokerPosture` refuses at `flag-unreadable` only when the subreason is `read-failed` or `fell-back` and `credentialBrokerMirrorOn()` is true. Every other answer that is not on resolves `off`. The code also shows that `fell-back` covers more than a Flagsmith timeout: `readCredentialBrokerFlagDetailed` reports `fellBack: true` whenever `client()` is null, which means no Flagsmith client is configured. So with the mirror at 0, every session cold-dispatched during any Flagsmith outage gets today's token, even in a workspace with the flag on. That still contradicts no A-1 or A-2 undertaking, because an unresolved flag means today's path. It is the reason the state-C condition in item 14 exists, and the condition stands as written. Section 15 is not on main, so edit in place with no Superseded marker. Item 10's tag and the L27 frontmatter tail do not change. In item 10, replace the two sentences "If the flag reads off, or the read fails while the `FLAG_CREDENTIAL_BROKER` environment mirror reads 0, the session receives today's installation token unchanged (A-1)." and "If the read falls back, or fails while the mirror reads 1, it is refused at stage `flag-unreadable`." with these, keeping the `web-off` sentence between them:
+> If the flag reads off, or the read does not answer on while the `FLAG_CREDENTIAL_BROKER` environment mirror reads 0, the session receives today's installation token unchanged (A-1). A read that does not answer on includes one that fails and one that falls back, meaning Flagsmith did not answer or no Flagsmith client is configured.
+> If the read fails or falls back while the mirror reads 1, the session is refused at stage `flag-unreadable`.
+
+Replace the first paragraph of item 14 (from "With the flag on, a session that runs the repository lifecycle…" to "…#13946 tracks the check that the per-workspace flip sets the mirror.") with:
+> With the flag on, a session that runs the repository lifecycle gets no unscoped installation token in its sandbox (item 10), with one exception. While the `FLAG_CREDENTIAL_BROKER` environment mirror reads 0, a read that does not answer on resolves off, and the session gets today's token. That includes a read that fails and a read that falls back, meaning Flagsmith did not answer or no Flagsmith client is configured. A fallen-back read is the usual result of a Flagsmith outage. So while the mirror reads 0, every such session cold-dispatched during an outage gets today's token, even in a workspace whose flag is on. The exception is closed only while the mirror reads 1 whenever any production workspace has the flag on, because a failed or fallen-back read then refuses at stage `flag-unreadable`. A read made with no workspace id resolves off at either mirror value, but the dispatcher passes the session's workspace id at every cold dispatch. #13946 tracks the check that the per-workspace flip sets the mirror.
+
+At L-i I will check two things at the head that merges. First, that the dispatcher's `readBrokerFlagForDispatch(activeWorkspaceId)` call cannot receive an empty workspace id. If it can, the last-but-one sentence must say so. Second, that the CTO's parallel confirmation did not change the rule. Any change to the refusal condition in `resolveBrokerPosture` re-opens this ruling.
+
+Ruled by CLO (fix-round L30, 2026-12-11): Yes, under L22, with three binding conditions. The value is not error text. A label drawn from a set fixed in code carries no personal data and no request content, so gate B-3 and the "no error text" header still hold.
+- (i) The emitted value is always a string literal from the code's set. The code tests the thrown value against that set by constructor identity or exact name match and emits the matched literal. Anything else, including a non-object throw, is `other`. `err.name`, `err.message` or `constructor.name` is never passed through.
+- (ii) The set is the code's own. Use the members the CTO picks, but only names of built-in classes, never a project class whose name could describe a request. Node reports most fs errors with the constructor `Error`, so `SystemError` may never match. Including it is harmless.
+- (iii) Item 4 names every event that carries the field, as the code has it.
+
+Edit item 4 in place. Replace the cleanup bullet with the text below, and drop `error_class` from any event the fix does not add it to:
+> - the cleanup events: `token-revoke-failed` (`conversationId`), `dir-cleanup` and `dispose` (`conversationId`, `code`, `error_class`), `group-kill` (`pgid`, `code`, `error_class`), `reap` (`pid`), `reap-kill` (`pid`, `code`, `error_class`), `reap-scan` and `reap-dirs` (`code`, `error_class`), and `reap-dir`, which has no field; and the dispatcher's `broker-session-files` and `askpass-write` events (`workspaceId`, `code`, `error_class`).
+
+In the next paragraph, add `error_class` to the closed-set list, so that it reads "`stage`, `fault_op`, `op`, `step`, `condition`, `cause`, `stream`, `child_level`, `method`, `signal`, `code` and `error_class` take values only from closed sets fixed in code." After "and `code` is an errno name or null." insert:
+> `error_class` is the class of the thrown value, as one of `Error`, `TypeError`, `RangeError`, `SystemError` or `other`. It is never the error's name or message.
+
+Replace that member list with the code's exact set if it differs. At L-i, an `error_class` value outside the listed set, or the field on an event the list does not name, fires r3 and blocks the merge.
+
+Ruled by CLO (fix-round L31, 2026-12-11): (a) is a legal obligation for PR-3c. (b) and (c) are technical only.
+
+(a): The hook's `audit.vended` and `audit.refused` frames carry `session` straight from the hook. `safeVendFields` checks only that the value is UUID-shaped (`RULE.session = id`), so a compromised hook can name another conversation. The vend audit is the accountability record for each credential use (Art. 5(1)(d) and 5(2); memo item 8, B-4). A record that blames another user's conversation is inaccurate in the way that matters for a breach or access request. B-7's principle, that the dispatcher and not the hook fills identity fields, applies to the audit as it does to store requests. Record this checklist line on #13948, beside the L28(b) line:
+> - [ ] The production `channelDepsFactory`'s `audit.vended` and `audit.refused` set `session` from `binding.conversationId`, overwriting any value the hook sent, before `safeVendFields` runs (accuracy of the accountability record: memo section 15 items 8 and 2, B-7). A test pins that a hook-sent foreign conversation id is never emitted.
+
+(b): The legal parts of create-vend are already covered. Item 8 closes the channel on any frame that fails its schema. Item 2 limits create-vend to the class, the host, the per-class B-5 fields and the body length. Item 2 also has the dispatcher compute the action hash itself. Whether the dispatcher re-canonicalises the fields is an integrity choice for the CTO and security. The one legal condition belongs to state C, not PR-3c: the Owner's approval card must be rendered from the same fields object the dispatcher hashes. If PR-3c renders it from anything else, this ruling re-opens.
+
+(c): A cap on requests in flight is an availability and abuse control. It adds no personal-data category, recipient or purpose, and it changes no undertaking. It stays a technical item for PR-3c with no #13948 legal line.
+
+Ruled by CPO (fix-round P1, 2026-12-11): A-N1. Use a posture parameter. Rewording cannot fix this. Turning Agent web access off brings `gh` back at flag 0 but gives the `web-off` refusal at flag 1, so no single wording is true in both. Deleting the sentence everywhere would remove a remedy that works for today's flag-0 users and would break the P5 declaration "No other flag-0 prompt text changes". File `apps/web-platform/server/cc-github-read.ts`. `ccGithubReadPromptAddendum` and `ccGithubReadUnavailableLine` each take the dispatcher's broker posture kind. When it is `"off"`, both return today's text byte for byte. When it is anything else (`refused`, `admitted`, live), drop the sentence and add nothing in its place. In `ccGithubReadPromptAddendum` the removed substring is "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh` and removes web browsing; it takes effect in a new conversation.\n". In the shared `base` of `ccGithubReadUnavailableLine` it is " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh`; it takes effect in a new conversation." (with its leading space, so `base` ends at "Never ask the user for a token."). In these postures, `GH_UNAVAILABLE_PROMPT_ADDENDUM` or `BROKER_LIVE_PROMPT_ADDENDUM` already gives the remedy. Every flag-0 session has posture `off`, so the flag-0 prompt does not change. A posture of `off` while the workspace flag is actually on (a failed read with mirror 0) is the case CTO R1 item (i) on #13946 already closes: the mirror must be 1 whenever any prd workspace is on. Tests in `test/cc-dispatcher-real-factory.test.ts`, same commit: a flag-1 refused row (web on, private repo) asserts `not.toContain("restores \`gh\`")`; a live row asserts the same; a flag-0 row asserts the sentence is still there byte for byte. Lands in this PR.
+
+Ruled by CPO (fix-round P2, 2026-12-11): A-N2. No change to `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` (`server/soleur-go-runner.ts`) or to any route of `server/kb-sync-held-agent-line.ts`. Both are flag-0 text, and their "never run `git push`" is the right rule wherever no broker chain is live. Fix it in the live-only section. `BROKER_LIVE_PROMPT_ADDENDUM` is appended after the baseline (`args.systemPrompt`) and after the held line (`effectiveSystemPrompt`), so "replaces any earlier statement" covers both. File `apps/web-platform/server/credential-broker/b1-seam.ts`, or wherever R-B moves it, `BROKER_LIVE_PROMPT_ADDENDUM`. Replace its first paragraph with exactly: "`gh` and git commands work in this session for this conversation's GitHub repositories. This replaces any earlier statement in this prompt that `gh` and git network commands do not work here, fail at AUTH or carry no GitHub credentials, that GitHub reads are limited to public repositories, that you must not run `git push` or that pushing or publishing code changes is not available, or that the platform retries a refused `gh` command automatically.\n". The bullets do not change, and the push bullet still sends the agent to `github_push_branch` first when it is listed. This text also serves fix-round P3. Tests, same commit: update the factory pin for the new text, and add one live row with a renderable kb-sync held count on the `not-registered` route that asserts `indexOf(BROKER_LIVE) > indexOf(heldLine)`. Update the deck row, if it exists, byte for byte. Add to #13946 flag-on: the in-sandbox `git push` row (CPO P6) also runs in a session without `github_push_branch` and with a held line. Lands in this PR.
+
+Ruled by CPO (fix-round P3, 2026-12-11): A-N3. No change to `GH_403_PROMPT_DIRECTIVE` (`server/cc-dispatcher.ts`). It is flag-0 text, and its verbatim-report and no-speculation rules stay correct in a live session. Only its retry promise is false there. The live override is the final clause of the fix-round P2 sentence: "or that the platform retries a refused `gh` command automatically". Refused and admitted-but-not-live sessions are already covered by `GH_UNAVAILABLE_PROMPT_ADDENDUM` ("the platform will not retry them"). Pin: the live factory row asserts that BROKER_LIVE contains "retries a refused `gh` command automatically" and comes after `GH_403_PROMPT_DIRECTIVE`. Lands in this PR together with P2.
+
+Ruled by CPO (fix-round P4, 2026-12-11): U-N4 / A-N4. No text change. Change the selector in `apps/web-platform/server/egress-chain-notice-hook.ts` `egressChainNoticeFor`. `EGRESS_CHAIN_NOTICES.refusedNoRepository` is selected only when the dispatch read the repository as not connected and the read was not degraded (`repoUrl === null && !repoUrlResult.degraded`). That is the same test that chooses `GH_NO_NETWORK_PROMPT_ADDENDUM` over `GH_UNAVAILABLE_PROMPT_ADDENDUM` (CPO P4), so a session's notice and its prompt always agree. Every other `scope-empty` session gets `EGRESS_CHAIN_NOTICES.refused`: a connected repository with a null installation id, a URL that is not GitHub, or a degraded read. The CTO picks the mechanism: a split stage, or a flag recorded on the tombstone. `refused` is true for these sessions at flag 0 and flag 1, and it names no cause and no remedy, so it never sends an Owner to Set Up Project when that button does not render. Tests, same commit: rows in `egress-chain-notice-hook.test.ts`, plus factory rows pinning the notice next to the existing prompt rows: connected repository with no installation gets `refused`; degraded read gets `refused`; `repoUrl` null and not degraded gets `refusedNoRepository`. This also answers CTO R1 item (ii) for #13946: the generic `refused` notice is correct for the `web-off` and `flag-unreadable` stages, so no variant is needed. A "turn Agent web access on" remedy may be added only after b1 admits (PR-3c) and an in-sandbox row proves it. Lands in this PR.
+
+Ruled by CPO (fix-round P5, 2026-12-11): U-N2. I amend my P10 and accept the dissent. After a `flag-off` end, the new conversation has posture `off`, and its session holds the unscoped token. No Owner approval gates a raw `git push` there; only the prompt forbids it. So "any push needs a new approval" promises a gate that does not exist. That is the UI-3 false-reassurance class. The P10 goal was that an approval does not carry over, matching the 03E card's "only in this same conversation". That goal is kept with a sentence that is true at both flag values. Sweep the same clause from every text that sends the agent to a new conversation. All in one commit:
+
+- `EGRESS_CHAIN_NOTICES.sessionRestart`: replace "suggest starting a new conversation, where the current settings apply and any push needs a new approval." with "suggest starting a new conversation, where the current settings apply. An approval the Owner gave in this conversation does not carry over to it."
+- `EGRESS_CHAIN_NOTICES.tokenExpiry`: replace "suggest starting a new conversation, where any push needs a new approval." with "suggest starting a new conversation. An approval the Owner gave in this conversation does not carry over to it."
+- `EGRESS_CHAIN_NOTICES.chainDead`: replace "If that retry fails the same way, suggest starting a new conversation, where the Owner must approve again." with "If that retry fails the same way, suggest starting a new conversation; an approval the Owner gave in this conversation does not carry over to it."
+- `apps/web-platform/server/credential-broker/vend-agent-text.ts`, `VEND_AGENT_TEXT["chain-dead"]`: replace "If that retry is refused the same way, suggest starting a new conversation, where the Owner must approve again." with "If that retry is refused the same way, suggest starting a new conversation; an approval the Owner gave in this conversation does not carry over to it."
+- `VEND_AGENT_TEXT["session-restart-required"]`, second branch: replace "An approval the Owner gave in this conversation does not carry over, so the Owner must approve again there." with "An approval the Owner gave in this conversation does not carry over to the new conversation."
+- No other sentence changes. That includes P8's same-conversation "otherwise the Owner must approve again".
+- Update the deck rows and the pins in `egress-chain-notice-hook.test.ts`, `vend-agent-text.test.ts` and `copy-deck.test.ts` byte for byte.
+- Add one test: no string in `EGRESS_CHAIN_NOTICES` or `VEND_AGENT_TEXT` contains "needs a new approval", "where the Owner must approve again" or "must approve again there".
+
+Lands in this PR.
+
+Ruled by CTO (fix-round R1, 2026-12-11): The code's reading is correct and binding. R1 item (3) is restated: an unreadable read (`fell-back` or `read-failed`) refuses with `flag-unreadable` only while the mirror `FLAG_CREDENTIAL_BROKER` reads 1. At mirror 0 both resolve `off`, so the flag-0 environment stays byte-identical. Code: `server/credential-broker/b1-seam.ts` `resolveBrokerPosture` (`mirror = unreadable && credentialBrokerMirrorOn()`). Tests: `test/credential-broker/b1-seam.test.ts:107/112` and the `a1-env-parity.test.ts` rows "fell back, mirror 0" and "fell back, mirror 1". Sentence the CLO can quote: "When the broker flag cannot be read (Flagsmith fell back or the read failed), the session is refused its GitHub credential only while the environment mirror FLAG_CREDENTIAL_BROKER is 1; with the mirror at 0 the session gets today's credential, unchanged." In-PR work: reword memo items 10/14 (CLO), the plan's Review-outcomes line, the runbook and the `b1-seam.ts` header refusal list (add `web-off` and `flag-unreadable` to the pino-only list) to this reading. No code change. This reading only holds if the mirror is 1 whenever any prd workspace has the flag on. #13946 item D1(i) is therefore upgraded from "verify" to a hard flag-on gate: "no prd workspace is flipped on while the Doppler prd `FLAG_CREDENTIAL_BROKER` reads 0; read the value back after every flip."
+
+Ruled by CTO (fix-round R2, 2026-12-11): DISSENT upheld; R1(3) "pino info only" is amended. I checked the premise and it is false in both cases named. First, `lib/feature-flags/server.ts` `readCredentialBrokerFlagDetailed` returns `fellBack: true` when `client() === null` and reports nothing. Second, the `catch` blocks in `flag.ts` `resolveCredentialBrokerFlag` and `b1-seam.ts` `readBrokerFlagForDispatch` both throw away the error, unreported. Only the Flagsmith-fetch failure is reported (`fetchRuntimeFlagsFromFlagsmith`, `mirrorWarnWithDebounce`). In-PR work:
+(1) Add `export function flagsmithClientConfigured(): boolean { return client() !== null; }` to `lib/feature-flags/server.ts`.
+(2) In `b1-seam.ts`, add `reportBrokerFlagUnreadable(subreason, mirror)` and call it from the unreadable branch of `resolveBrokerPosture` before it returns. Update the header: the module now reports this one family.
+  - Mirror 1 (either subreason): `mirrorWithDebounce(null, { feature: "egress-chain", op: "flag-unreadable", extra: { subreason, flagsmith_configured }, fingerprint: ["egress-chain-flag-unreadable", subreason] }, "credential-broker", "egress-chain-flag-unreadable:" + subreason)`. This is error level, once per subreason per process per `MIRROR_DEBOUNCE_MS`, with no workspace or conversation id in the event.
+  - Mirror 0 and `read-failed`: the same call through `mirrorWarnWithDebounce`. This is a swallowed exception (cq-silent-fallback-must-mirror-to-sentry).
+  - Mirror 0 and `fell-back`: no report. With a Flagsmith client the reader already warns; with no client it is the normal deploy without Flagsmith.
+(3) The per-session `chain-refused` pino info line stays as it is.
+(4) Tests in `b1-seam.test.ts`:
+  - mirror 1 with no client: one error report with `flagsmith_configured: false`;
+  - 100 unreadable dispatches: 1 report;
+  - `read-failed` and `fell-back`: separate reports;
+  - mirror 0 `read-failed`: one warn report;
+  - mirror 0 `fell-back`: none.
+
+  Add a mutation row that drops the call.
+Rejected: keeping info only (an outage across all repo sessions would leave no signal), and an undebounced Sentry event per session (it would flood).
+#13946 line: "D1 flag-unreadable: before the prd mirror is set to 1, confirm a Sentry issue alert matches `feature:egress-chain op:flag-unreadable` (add one in `infra/sentry/issue-alerts.tf` if none does)."
+
+Ruled by CTO (fix-round R3, 2026-12-11): DISSENT on the facts accepted; the decision stands and the rationale is restated. R3 had said the retry tail "overlaps the other reads instead of adding to them". Corrected statement: the broker read runs in parallel with the other cold-dispatch reads, but only the slowest other leg hides it. While Flagsmith is degraded, a cold dispatch whose `role:orgId` snapshot misses the cache (at most once per workspace per 30 s per process) takes about 1.1 s longer for one timed-out attempt and about 3.7 s longer for a full miss (performance seat, measured). Since R1 this applies to every repo-lifecycle session. This is an accepted residual delay, chosen over refusing GitHub on a 200 ms blip. In-PR work:
+- Replace the leg comment in `cc-dispatcher.ts` (the `readBrokerFlagForDispatch` leg) with: "overlaps the other reads; a retry beyond the slowest leg still adds about 1.1 s per timed-out attempt, up to about 3.7 s (accepted residual, CTO R3)".
+- Make the same correction to the `lib/feature-flags/server.ts` comment at `REQUEST_TIMEOUT_SECONDS` ("overlap the read with their other work").
+- The plan line for the extra read (U-N6) states the about 3.7 s worst case.
+- No test change.
+
+Rejected: lowering `requestRetryDelayMilliseconds` on the shared client. That changes every runtime flag's behaviour outside this PR, for the same reason `retries: 0` was rejected. No #13946 line.
+
+Ruled by CTO (fix-round R4, 2026-12-11): Debounce approved. The forwarder disarm is REJECTED in favour of a dispatcher-side stale-latch check. Facts I checked:
+- `inject-route-latched` fires at most once per forwarder process. `infra/egress-forwarder.mjs` `toInjector` sets `if (!chain.latched) { chain.latched = true; event(...) }`, and `latched` never resets. So the stale latch costs one line per forwarder, not one per connection.
+- The `sni-*` events fire per connection and the agent can trigger them (`inspectFirstFlight` `finish(op)`).
+- `arm-refused` fires per extra stdin line. Only the dispatcher writes stdin, so the agent cannot trigger it.
+- After a chain ends, the 503 dead reply on the inject route is the correct fail-closed behaviour.
+
+In-PR work in `server/egress-forwarder.ts`:
+(1) Add `routeEventsSuppressed: Map<op, number>` to the forwarder registry entry. In the stderr handler, log the FIRST event of each op per forwarder entry at warn, as now, and count every later one into the map.
+(2) In `teardownEgressForwarder`, after the entry is removed, emit one warn line `{ feature: "egress-forwarder", op: "route-events-suppressed", session, route_events_suppressed: {op: n} }` only if the map is non-empty.
+(3) For `inject-route-latched`, read `egressChainStatus(conversationId)`. If no record exists with `generation === entry.chainGeneration` and state `starting` or `live`, log at info with `chain: "ended"` (expected after token-expiry, flag-off or supersede) and do not call `noteRouteLatched`. Otherwise keep the warn and `noteRouteLatched` as now.
+(4) Tests:
+  - 1,000 `sni-inject-host` lines on one forwarder: 1 warn, then teardown with a count of 999;
+  - two different ops: two warns;
+  - a second forwarder (another session): its own first warn;
+  - latch after the arming chain ended: info, `noteRouteLatched` not called, no chain-dead;
+  - latch while live: warn plus `route-latched` chain-dead (the existing row stays).
+
+  Add a mutation row that removes the debounce.
+(5) Runbook: name `route-events-suppressed` and the info stale-latch line.
+Rejected: a forwarder disarm or unarm verb. The stdin protocol is deliberately one arm line, with every later line refused (CTO fork D: no unlatch, no re-arm). Widening it adds an agent-adjacent control surface to fix one log line per forwarder. No #13946 line.
+
+Ruled by CTO (fix-round R5, 2026-12-11): Approved. In `server/egress-chain.ts` `disposeEgressChain`, the `token-expiry` line is logged at warn when `hook_faults_suppressed` (or the R6 `dep_timeouts` below) is non-empty, and stays info otherwise. The Sentry breadcrumb is unchanged. Do not log it at warn every time: a clean expiry is the normal end of every live chain and would spend the Better Stack quota for nothing. Tests: token-expiry with suppressed faults gives a warn line carrying the counts; a clean token-expiry gives an info line. Runbook: "a flood is visible on the warn `token-expiry`, `chain-ended` or `egress-chain-dead` line". No #13946 line.
+
+Ruled by CTO (fix-round R6, 2026-12-11): Approved, with a per-chain debounce, because the agent can trigger the dep requests on every git or gh connection. In-PR work in `server/egress-chain.ts`:
+(1) `withinDepDeadline` rejects with a tagged error (e.g. a module-private `DepDeadlineError` class), so `answer()` can tell a timeout apart from a dep rejection. The reply is unchanged: `error.res` with no code.
+(2) In `answer()`'s catch, on a `DepDeadlineError`, log the FIRST timeout of each request type per chain at warn: `{ feature: "egress-chain", op: "channel-dep-timeout", session, generation, request: m.type, deadline_ms: CHANNEL_DEP_DEADLINE_MS }`. Count every later one in a new `rt.depTimeouts: Map<HookRequest["type"], number>`.
+(3) Carry the counts as `dep_timeouts` on the three end lines (`token-expiry`, `chain-ended`, `egress-chain-dead`). Widen the `chain-ended` condition so the line is emitted when either map is non-empty, and apply the R5 warn rule to both maps.
+(4) Dep rejections that are not timeouts are not logged here; the PR-3c deps report their own (state this in the `EgressChainChannelDeps` header).
+(5) Tests with fake timers:
+  - a `listLive` past the deadline: one warn, and the reply is `error.res` with no code;
+  - 50 timeouts of one type: 1 warn and `dep_timeouts` 49 on the end line;
+  - a different type: its own warn;
+  - a dep rejection: no `channel-dep-timeout` line.
+(6) Runbook group (c) cites `channel-dep-timeout` in place of "read chain lines for channel stall".
+
+No Sentry event (the hook's fault path already reports channel failure). No #13946 line.
+
+Ruled by CTO (fix-round R7, 2026-12-11): Accept, with an ADR note and a pre-flag-on measurement; no code change. Facts:
+- The trust keys are the brokerLive row of `buildAgentEnv` (`server/agent-env.ts` `BROKER_LIVE_TRUST_ENV`), so the CLI process inherits them along with its tool children.
+- The bundle is the system roots plus the session CA (`server/broker-session-files.ts` `brokerCaBundle`). As long as the file is intact, the CLI's trust in its model endpoint is unchanged.
+- If the agent tampers with the file, the only outcome is its own session failing its model or git calls.
+- There is no credential or confidentiality path. The model API key stays in the CLI process, and the agent holds no network position on the CLI's API route: non-inject hosts go through the forwarder to the gateway untouched.
+- Unverified: whether the shipped CLI runtime honours `SSL_CERT_FILE` (Node does only with `--use-openssl-ca`; `NODE_EXTRA_CA_CERTS` adds to the roots, it does not replace them) and whether it reads either file only at startup.
+
+In-PR work: add an ADR-325 amendment paragraph, "Trust keys reach the CLI process", covering:
+- the inheritance;
+- the bundle-equals-system-roots invariant;
+- the worst case: the agent can only break its own session's model calls;
+- why that is accepted (no leak path; scoping the keys to sandboxed tool children only would mean splitting the SDK's env, which this PR does not own);
+- the measurement below.
+
+Fix the `broker-session-files.ts` header to say the same path also reaches the CLI. #13946 line: "D-trust: before flag-on, a CI session row runs one model call under the brokerLive env and passes. A second row truncates the bundle mid-session and records whether the CLI's next model call fails (startup-only read or live re-read). If it fails, move the trust keys into the sandboxed Bash environment only."
+
+Ruled by CTO (fix-round R8, 2026-12-11): Option (b): a fail-safe marker on the tombstone. The closed stage set stays as it is, and the marker goes neither to Sentry nor into memo item 4.
+
+**Why (b).** Option (a) would widen `CHAIN_REFUSED_STAGES` (`server/egress-chain.ts:104`), the stage fingerprints, `PINO_ONLY_REFUSAL` and memo item 4, which forces a CLO re-screen, only to choose between two copy texts. Under (b), a missing marker gives the generic `refused` notice, which the CPO ruled true in every case. Any path that forgets to set the marker therefore fails safe.
+
+**In-PR work:**
+
+1. **`server/cc-dispatcher.ts`.** Compute the predicate once, as `const repoNotConnected = repoUrl === null && !repoUrlResult.degraded`, near `const repoUrl = repoUrlResult.url`.
+   - The addendum selection at `:3776` (`GH_NO_NETWORK_PROMPT_ADDENDUM` vs `GH_UNAVAILABLE_PROMPT_ADDENDUM`) reads this const.
+   - The `resolveBrokerPosture(` call at `:3188` passes it, so the prompt and the notice cannot drift apart.
+
+2. **`server/credential-broker/b1-seam.ts`.**
+   - Add `repoNotConnected: boolean` to `BrokerSessionInput`.
+   - At the `scope-empty` return, call `refused(s.conversationId, "scope-empty", undefined, { repoNotConnected: s.repoNotConnected })`.
+   - No other stage passes the marker.
+
+3. **`server/egress-chain.ts`.**
+   - Give `refuseEgressChain` a fourth parameter, `notice?: { repoNotConnected?: boolean }`. It is kept apart from `ChainRefusedExtra`, so it never reaches `reportEgressChainRefused`, Sentry or pino.
+   - Add `repoNotConnected?: true` to `ChainRecord`. Set it only when the stage is `scope-empty` and the value is `true`.
+   - `egressChainStatus` returns the field.
+   - The `spawnEgressChain` `scope-empty` site (`:1112`) passes nothing, so it gets the generic `refused` notice.
+
+4. **`server/egress-chain-notice-hook.ts` `egressChainNoticeFor`.** Change the selection to `s.stage === "scope-empty" && s.repoNotConnected === true ? refusedNoRepository : refused`, and update the CPO Q5 comment to cite CPO P4 and this ruling.
+
+5. **Tests.**
+   - `test/egress-chain-notice-hook.test.ts`:
+     - `scope-empty` with the marker gives `refusedNoRepository`.
+     - `scope-empty` without the marker gives `refused`.
+     - `web-off`, `flag-unreadable` and `b1-refused` with a forced marker still give `refused`.
+   - `test/credential-broker/b1-seam.test.ts`:
+     - A connected repository with a null `installationId` records no marker.
+     - A non-GitHub URL with `repoNotConnected: false` records no marker.
+     - A null `repoUrl` with `repoNotConnected: true` records the marker.
+   - The dispatcher factory rows next to the existing prompt rows (CPO P4) pin the notice:
+     - A connected repository with no installation gives `refused`.
+     - A degraded read gives `refused`.
+     - A null repository URL with a clean read gives `refusedNoRepository`.
+     - Each row also asserts the prompt addendum that goes with it (`GH_UNAVAILABLE` or `GH_NO_NETWORK`).
+   - A mutation row that drops `&& s.repoNotConnected === true` must turn red.
+
+No #13946 line.
+
+Ruled by CTO (fix-round R9, 2026-12-11): **(b), the closed enum plus a reviewed census row.**
+
+**Why (b):**
+- **The census is built to take such rows.** Its header (lines 26-27) says a new human-text row "is reviewed like any other, it is not proof of a new git push". It already records the same kind of literal, a refusal subreason label in a list:
+  - `PUSH_TOKEN_SITES` has `server/credential-broker/vend-audit-keys.ts receive-pack argv@var:VEND_INTERCEPT_SUBREASONS` (line 196).
+  - `ARGV_ALLOWED` has its reason, "a closed list of vend refusal subreason labels ..., never a git invocation" (line 173).
+- **(a) is weaker.** It swaps a closed-set check at the wire for a bounded token. A frame with an unknown subreason is now accepted instead of closing the channel. It drops the `_createBack` type check. The guarantee then rests on two core re-filters, and one of them (the dispatcher's `vendSubreason`, PR-3c) is not in this PR.
+- **When evidence is thin, the stricter option wins.**
+
+**In-PR work:**
+1. In `apps/web-platform/server/egress-chain/protocol.ts`, put back exactly what c4ff6dbbb9 had:
+   - the `RPC_CODES` and `CHANNEL_SUBREASONS` literal list
+   - `createSubreason = z.enum(CHANNEL_SUBREASONS ...)` with its `CreateSubreason` type
+   - the `_createBack` assignability check and its `void`
+   - the doc comment that says the subreason "crosses only as a member: never free text"
+
+   Then delete `CHANNEL_SUBREASON_TOKEN`. Keep the unrelated `HOOK_REQUEST_TYPES` addition.
+2. In `apps/web-platform/test/census-git-push-sites.test.ts`, add two entries:
+   - one `PUSH_TOKEN_SITES` row for `server/egress-chain/protocol.ts receive-pack <context>`. Copy the context string exactly as the red census prints it. It should be `argv@call:freeze`, because the literal sits in a spread array inside `Object.freeze([...])` (`contextOf`, lines 256-261), but I have not confirmed that by running the census.
+   - an `ARGV_ALLOWED` entry for `server/egress-chain/protocol.ts`: "the channel's closed create-outcome subreason enum, a mirror of `VEND_SUBREASONS` pinned equal by protocol.test.ts (`receive-pack` names a body defect), never a git invocation". This entry is required, because the test at lines 589-590 fails any `argv@` token from a file not in `ARGV_ALLOWED`.
+3. In `apps/web-platform/test/egress-chain/protocol.test.ts`, swap the `CHANNEL_SUBREASON_TOKEN` test back for the c4ff6dbbb9 pin:
+   ```ts
+   expect([...CHANNEL_SUBREASONS].sort()).toEqual([...VEND_SUBREASONS].sort())
+   ```
+   Add one negative case: a `createVend.res` frame whose subreason is not in the set fails `DispatcherMessageSchema`, which is what closes the channel.
+4. Leave the `vendSubreason` re-filter in `intercept.ts` `refuse()` (around line 352). It is a second check and costs nothing.
+5. Re-run four tests: the census, protocol, dark-boundary and transport-boundary. The boundaries are not at risk, because the literal list imports no core module.
+
+**CLO:** no CLO record changes and the CLO need not be consulted. (b) puts back the exact state that memo section 15 item 8 ("closes the channel on any frame that fails its schema") and the "never free text" claim were written against. (a) would have loosened the schema item 8 relies on, and would have needed a CLO amendment.
+
+**Rejected:**
+- (a) the bounded token: reasons above.
+- Writing the literal so the census cannot see it, for example `"receive" + "-pack"`: that slips past a gate on purpose, and the census header (line 31) lists computed names as a known blind spot.
+- Moving the list into a new shared leaf module: more change, and the census row would just move to that file.
+
+**Dissent:** none. One small cost: the subreason list is written out twice, but the protocol.test.ts pin keeps the two copies equal.

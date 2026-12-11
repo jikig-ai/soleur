@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Status = { generation: number; state: string; cause: string | null; stage: string | null };
+type Status = { generation: number; state: string; cause: string | null; stage: string | null; repoNotConnected?: true };
 const reg = vi.hoisted(() => ({ chains: new Map<string, Status>(), throwOnRead: false }));
 vi.mock("@/server/egress-chain", () => ({
   egressChainStatus: (c: string) => {
@@ -51,9 +51,20 @@ describe("which cause gets which notice (the end-cause table)", () => {
     ["refused", "b1-refused", "refused"],
     ["refused", "mint-failed", "refused"],
     ["refused", "spawn-failed", "refused"],
-    ["refused", "scope-empty", "refusedNoRepository"],
+    // CPO P4, CTO R8: an empty scope is not "no repository connected" unless the tombstone carries the marker (fail-safe).
+    ["refused", "scope-empty", "refused"],
   ] as const)("%s (stage %s) -> %s", (cause, stage, key) => {
     expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage } as never)).toBe(EGRESS_CHAIN_NOTICES[key]);
+  });
+
+  it("scope-empty with the repoNotConnected marker -> refusedNoRepository (CPO P4, CTO R8)", () => {
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true })).toBe(
+      EGRESS_CHAIN_NOTICES.refusedNoRepository,
+    );
+  });
+
+  it.each(["web-off", "flag-unreadable", "b1-refused"] as const)("%s with a forced marker still -> refused (only scope-empty reads it)", (stage) => {
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage, repoNotConnected: true })).toBe(EGRESS_CHAIN_NOTICES.refused);
   });
 
   it.each(["session-end", "factory-throw", "superseded"])("%s -> no notice", (cause) => {
@@ -110,12 +121,12 @@ describe("the hook (R11)", () => {
     expect(await hook(bash("PostToolUse"), "t1", sig())).toEqual({});
   });
 
-  it("a refused session gets the refused notice once; scope-empty gets the no-connected-repository variant (AC-B27)", async () => {
+  it("a refused session gets the refused notice once; scope-empty with no repository connected gets the no-connected-repository variant (AC-B27, CTO R8)", async () => {
     reg.chains.set(CONV, { generation: 7, state: "ended", cause: "refused", stage: "b1-refused" });
     const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 7 });
     expect(ctx(await hook(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refused);
     expect(await hook(bash("PostToolUse"), "t2", sig())).toEqual({});
-    reg.chains.set(CONV, { generation: 8, state: "ended", cause: "refused", stage: "scope-empty" });
+    reg.chains.set(CONV, { generation: 8, state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true });
     const hook2 = createEgressChainNoticeHook({ conversationId: CONV, generation: 8 });
     expect(ctx(await hook2(bash("PostToolUse"), "t3", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedNoRepository);
   });
@@ -202,8 +213,11 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     expect(block(EGRESS_CHAIN_NOTICES.sessionRestart)).toBe(block(EGRESS_CHAIN_NOTICES.tokenExpiry));
     // A notice is attached to no command: nothing to "retry there" (copywriter C4, CPO 2026-12-11).
     expect(EGRESS_CHAIN_NOTICES.sessionRestart).not.toMatch(/retry there/);
-    // CPO review P10 (2026-12-11): a new conversation needs a new approval for any push.
-    expect(EGRESS_CHAIN_NOTICES.sessionRestart).toMatch(/suggest starting a new conversation, where the current settings apply and any push needs a new approval\.$/);
+    // CPO review P10 as amended by fix-round P5 (2026-12-11): an approval does not carry over; no gate is promised that a
+    // flag-off new conversation would not have.
+    expect(EGRESS_CHAIN_NOTICES.sessionRestart).toMatch(
+      /suggest starting a new conversation, where the current settings apply\. An approval the Owner gave in this conversation does not carry over to it\.$/,
+    );
   });
 
   it("the platform-tool sentence names a tool only if it is in the tool list, and the user opens the pull request (CPO review P3)", () => {
@@ -231,6 +245,33 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
         for (const subreason of SUBREASONS) {
           for (const ctx of CONTEXTS) {
             expect(text({ ...ctx, subreason }, what), `${reason} ${what} ${subreason} ${JSON.stringify(ctx)}`).not.toContain("create_pull_request");
+            checked++;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  // CPO fix-round P5 (2026-12-11): a new conversation is promised no approval gate it may not have (UI-3). The `pending` row's
+  // "a new commit changes the request and needs a new approval" is a same-conversation sentence the ruling keeps unchanged
+  // ("No other sentence changes"), so it is the one allowed occurrence of "needs a new approval".
+  it("no string in EGRESS_CHAIN_NOTICES or VEND_AGENT_TEXT promises a new approval in a new conversation (CPO fix-round P5)", () => {
+    const BANNED = ["needs a new approval", "where the Owner must approve again", "must approve again there"];
+    const KEPT = "a new commit changes the request and needs a new approval";
+    const check = (t: string, label: string) => {
+      const scrubbed = t.split(KEPT).join("");
+      for (const b of BANNED) expect(scrubbed, `${label}: ${b}`).not.toContain(b);
+    };
+    for (const [key, t] of Object.entries(EGRESS_CHAIN_NOTICES)) check(t, key);
+    const SUBREASONS = [undefined, "off", "no-workspace", "read-failed", "fell-back", "web-read-failed", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates", "push-option"];
+    const CONTEXTS = [{}, { read: true }, { read: false }, { webAccessSeenOn: false }, { webAccessSeenOn: true }, { afterUsedApproval: true }, { capScope: "conversation" as const }, { liftsAt: "10:42 UTC" }];
+    let checked = 0;
+    for (const [reason, text] of Object.entries(VEND_AGENT_TEXT)) {
+      for (const what of ["push", "request"] as const) {
+        for (const subreason of SUBREASONS) {
+          for (const ctx of CONTEXTS) {
+            check(text({ ...ctx, subreason }, what), `${reason} ${what} ${subreason} ${JSON.stringify(ctx)}`);
             checked++;
           }
         }

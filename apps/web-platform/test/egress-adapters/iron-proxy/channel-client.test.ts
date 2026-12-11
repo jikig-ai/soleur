@@ -226,6 +226,23 @@ describe("fail closed", () => {
       reply({ v, type: "readWebAccess.res", id: 9_999, on: true });
       expect(ch.failed).toBe(true);
     });
+    it("timed-out ids are remembered boundedly: past 256 the oldest is forgotten, so its late reply is a break", async () => {
+      const { ch, sent, reply, failedCalls } = harness();
+      const deps = ch.deps(HANDSHAKE);
+      const ids: number[] = [];
+      for (let i = 0; i < 257; i++) {
+        deps.readWebAccess().catch(() => {});
+        ids.push(lastId(sent));
+      }
+      await vi.advanceTimersByTimeAsync(CHANNEL_REQUEST_TIMEOUT_MS + 1);
+      // The second-oldest is still remembered: dropped.
+      reply({ v, type: "readWebAccess.res", id: ids[1], on: true });
+      expect(ch.failed).toBe(false);
+      // The oldest fell out of the 256-entry memory: a reply to no pending or remembered request.
+      reply({ v, type: "readWebAccess.res", id: ids[0], on: true });
+      expect(ch.failed).toBe(true);
+      expect(failedCalls()).toBe(1);
+    });
     // CTO 2026-12-11 (AC-B4): the channel timeout is only the backstop; every core deadline answers first.
     it("CHANNEL_REQUEST_TIMEOUT_MS is larger than every core vend deadline", () => {
       for (const ms of [VEND_FLAG_READ_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_CONSUME_DEADLINE_MS, VEND_CREATE_DEADLINE_MS]) {
@@ -258,5 +275,49 @@ describe("the real core over the channel (AC-L13b: every core dependency is a ch
     const out = await verdict;
     expect(out.outcome).toBe("deny");
     expect(sent.some((m) => m.type === "audit.refused")).toBe(true);
+  });
+  // CTO fix-round R9: the create outcome's subreason crosses only as a member of the closed enum. A reply carrying any other
+  // label is a protocol break: the channel closes, and the core refuses this request with no create outcome to read.
+  it("a createVend reply whose subreason is not a member breaks the channel; the request is refused without it", async () => {
+    const { ch, sent, reply, failedCalls } = harness();
+    reply(HANDSHAKE);
+    const interceptor = createInterceptor(ch.deps(await ch.handshake), HANDSHAKE.session, IRON_PROXY_CAPABILITIES);
+    const verdict = interceptor.decide({
+      method: "POST",
+      host: "api.github.com",
+      connectTarget: "api.github.com:443",
+      sni: "api.github.com",
+      requestTarget: "/repos/acme/widgets/pulls",
+      headers: [
+        ["Host", "api.github.com"],
+        ["User-Agent", "gh"],
+        ["Content-Type", "application/json"],
+      ],
+      body: async () => ({ bytes: new TextEncoder().encode('{"title":"t","head":"feature","base":"main"}'), complete: true }),
+    });
+    const answered = new Set<number>();
+    let settled = false;
+    void verdict.finally(() => (settled = true));
+    await vi.waitFor(
+      () => {
+        for (const m of sent) {
+          if (!("id" in m) || m.type === "probe.ok" || answered.has(m.id)) continue;
+          answered.add(m.id);
+          if (m.type === "readFlag") reply({ v, type: "readFlag.res", id: m.id, flag: { on: true } });
+          else if (m.type === "readWebAccess") reply({ v, type: "readWebAccess.res", id: m.id, on: true });
+          else if (m.type === "listLive") reply({ v, type: "listLive.res", id: m.id, rows: [] });
+          else if (m.type === "createVend")
+            reply({ v, type: "createVend.res", id: m.id, outcome: { ok: false, reason: "approval-unavailable", subreason: "not-a-subreason" } as never });
+        }
+        expect(settled).toBe(true);
+      },
+      { timeout: 3000 },
+    );
+    expect(sent.some((m) => m.type === "createVend")).toBe(true);
+    expect(ch.failed).toBe(true);
+    expect(failedCalls()).toBe(1);
+    const out = await verdict;
+    expect(out).toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "rpc_error" });
+    expect(JSON.stringify(sent)).not.toContain("not-a-subreason");
   });
 });

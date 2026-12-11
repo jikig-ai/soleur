@@ -171,6 +171,9 @@ const ARGV_ALLOWED: Record<string, string> = {
   "server/destroy-ask-classifier.ts": "a classifier reading the agent's argv (word lists), never a git invocation",
   "server/permission-callback-bash-batch.ts": "a deny-list of git verbs for the Bash batch gate, never a git invocation",
   "server/credential-broker/vend-audit-keys.ts": "a closed list of vend refusal subreason labels (`receive-pack` names a body defect), never a git invocation",
+  // #11637 PR-3b2 (CTO fix-round R9).
+  "server/egress-chain/protocol.ts":
+    "the channel's closed create-outcome subreason enum, a mirror of `VEND_SUBREASONS` pinned equal by protocol.test.ts (`receive-pack` names a body defect), never a git invocation",
 };
 
 /** (file verb context) for every push-verb token. */
@@ -198,6 +201,8 @@ const PUSH_TOKEN_SITES = [
   "server/destroy-ask-classifier.ts push arg:indexOf",
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_LONG",
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_VALUE_LONG",
+  // #11637 PR-3b2 (CTO fix-round R9): the channel's create-outcome subreason enum (ARGV_ALLOWED); `satisfies` holds the list.
+  "server/egress-chain/protocol.ts receive-pack argv@SatisfiesExpression",
   "server/git-data-replication.ts push argv@var:pushArgs",
   "server/git-data-replication.ts push argv@var:rescuePushArgs",
   "server/inngest/cron-bash-allowlist-hook.mjs push cmp", // a Bash allowlist hook comparing the agent's git subcommand

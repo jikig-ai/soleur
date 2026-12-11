@@ -300,7 +300,14 @@ describe("one emitter", () => {
       "vend-limits.ts",
       "vend-rpc.ts",
     ]);
-    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["vend-audit.ts"]);
+    // CTO fix-round R2 (2026-12-11): the B-1 seam reports exactly one family, an unreadable broker flag read, through the two
+    // debounced observability mirrors, with no vend field and no id (pinned in b1-seam.test.ts). Nothing else in it emits.
+    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["b1-seam.ts", "vend-audit.ts"]);
+    const seam = stripComments(readFileSync(join(DIR, "b1-seam.ts"), "utf8"));
+    expect(seam).not.toMatch(/\blogger\b|\bSentry\b|@sentry\/|console\./);
+    expect([...seam.matchAll(/\b(\w+)\(null, ctx,/g)].map((m) => m[1]).sort()).toEqual(["mirrorWarnWithDebounce", "mirrorWithDebounce"]);
+    expect(seam.match(/\bop: "[a-z-]+"/g)).toEqual(['op: "flag-unreadable"']);
+    expect(seam.match(/^import \{[^}]*\} from "@\/server\/observability";$/gm)).toEqual(['import { mirrorWarnWithDebounce, mirrorWithDebounce } from "@/server/observability";']);
     expect(emits('import logger from "@/server/logger";')).toBe(true);
     expect(emits("// logger is not used here")).toBe(false);
   });

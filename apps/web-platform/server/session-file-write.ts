@@ -4,14 +4,17 @@
  * workspace root, is writable by the agent's sandbox, so a prompt-injected agent can plant a symlink at any name it can guess.
  * A plain `writeFileSync` follows it and truncates the link's target, outside the sandbox.
  *
- * So the writer never opens a name an agent could have planted:
+ * So the writer never writes through an existing file, and never opens a name an agent could have planted:
  *   - the bytes go to a fresh tmp name with 128 random bits, opened `O_CREAT | O_EXCL | O_NOFOLLOW` (an existing name of any
  *     kind, a dangling symlink included, fails instead of being followed);
- *   - `rename(2)` then publishes it. A rename replaces a symlink at the final name; it never follows one;
+ *   - `rename(2)` then publishes it. A rename replaces whatever is at the final name (a symlink is replaced, never followed);
  *   - the directory is chosen with `lstat`: `.git` must be a real directory, not a link or a file (`sessionFileDir`).
- * Residual: an agent that swaps `.git` for a symlink between the `lstat` and the `open` makes the dispatcher create one new
- * file of a fixed body under one of these names in a directory of its choosing. It can never truncate or rewrite an existing
- * file. Node has no `openat`, so the window is not closed further.
+ * Residual (security S-N1): `.git` is checked once, and every later path still goes through it. An agent that swaps `.git` for
+ * a symlink after the `lstat` makes the open, the rename, the old-bundle sweep and a later teardown unlink follow it as a
+ * directory, into any directory the dispatcher's uid can write. There the dispatcher can create the tmp file and its final
+ * file; the rename can replace an existing `.soleur-askpass.sh` (with the same bytes and mode: the only file of that name is
+ * another workspace's askpass); the sweep and the unlink can remove a CA bundle (a random name only the dispatcher creates).
+ * No existing file is ever opened, truncated or written through. Node has no `openat`, so the window is not closed further.
  */
 import { closeSync, constants, fchmodSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";

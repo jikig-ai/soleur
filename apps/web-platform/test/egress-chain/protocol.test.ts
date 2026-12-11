@@ -21,6 +21,7 @@ import {
   encodeFrame,
   FrameDecoder,
   HOOK_FAULT_OPS,
+  HOOK_REQUEST_TYPES,
   HookMessageSchema,
   MAX_FRAME_BYTES,
   projectLiveApproval,
@@ -110,6 +111,8 @@ describe("a schema miss is refused", () => {
     ["an exit signal spelled as free text", { v, type: "fault", op: "injector-exit", code: null, signal: "killed by OOM" }, "hook"],
     ["an exit code on a fault that is not injector-exit", { v, type: "fault", op: "uncaught", code: 1, signal: null }, "hook"],
     ["a create subreason outside the core's closed set", { v, type: "createVend.res", id: 5, outcome: { ok: false, reason: "approval-unavailable", subreason: "connection to 10.0.1.5 refused" } }, "dispatcher"],
+    // CTO fix-round R9: a well-formed label that is not a member is refused too (the enum, not a charset, is the check).
+    ["a well-formed create subreason that is not a member", { v, type: "createVend.res", id: 5, outcome: { ok: false, reason: "approval-unavailable", subreason: "not-a-subreason" } }, "dispatcher"],
     ["a negative id", { v, type: "readFlag", id: -1 }, "hook"],
     ["a fractional id", { v, type: "probe.ok", id: 1.5 }, "hook"],
     ["a handshake with a 31-byte subkey", { ...HANDSHAKE, subkey: Buffer.alloc(31).toString("base64") }, "dispatcher"],
@@ -207,6 +210,11 @@ describe("pins against the core's own lists", () => {
     expect(types(DispatcherMessageSchema)).toEqual(
       ["consume.res", "createVend.res", "error.res", "handshake", "listLive.res", "probe", "readFlag.res", "readWebAccess.res"],
     );
+  });
+  it("HOOK_REQUEST_TYPES is exactly the hook messages a `<type>.res` answers (one list for answer() and the channel client)", () => {
+    const res = DispatcherMessageSchema.options.map((o) => (o.shape.type as unknown as { value: string }).value).filter((t) => t.endsWith(".res") && t !== "error.res");
+    expect([...HOOK_REQUEST_TYPES].sort()).toEqual(res.map((t) => t.slice(0, -".res".length)).sort());
+    expect(Object.isFrozen(HOOK_REQUEST_TYPES)).toBe(true);
   });
   it("the fault op set is closed and includes uncaught (R16) and handler-catch (F103)", () => {
     expect(HOOK_FAULT_OPS).toContain("uncaught");

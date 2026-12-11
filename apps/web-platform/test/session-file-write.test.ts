@@ -5,7 +5,7 @@
  * truncate any file it can write. These rows reproduce that attack against the real filesystem (synthesized tmp dirs only).
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, lutimesSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 import { writeAskpassScriptTo } from "@/server/git-auth";
 import { removeSessionFile, SessionFileDirError, sessionFileDir, writeSessionFileSafely } from "@/server/session-file-write";
 import {
+  BROKER_CA_ORPHAN_AGE_MS,
   brokerCaBundle,
   prepareBrokerSessionFiles,
   releaseBrokerSessionCa,
@@ -201,13 +202,99 @@ describe("the broker session files (CQ-1, data-integrity P2-1, CLO L28(a), desig
     const [err, opts] = h.report.mock.calls[0] as [unknown, { feature: string; op: string; extra: Record<string, unknown>; message: string }];
     expect(err).toBeNull();
     expect(opts).toMatchObject({ feature: "cc-dispatcher", op: "broker-session-files" });
-    expect(opts.extra).toEqual({ workspaceId: WORKSPACE_ID, code: "ELOOP" });
+    expect(opts.extra).toEqual({ workspaceId: WORKSPACE_ID, code: "ELOOP", error_class: "Error" });
     expect(JSON.stringify(opts)).not.toContain(root);
   });
 
   test("no readable system bundle reports the errno name ENOENT", () => {
     const r = prepareBrokerSessionFiles({ userId: USER, conversationId: CONV_A, workspaceId: WORKSPACE_ID, workspacePath: ws, caCertPem: CA_A, systemCaPaths: [] });
     expect(r).toBeNull();
-    expect((h.report.mock.calls[0]?.[1] as { extra: unknown }).extra).toEqual({ workspaceId: WORKSPACE_ID, code: "ENOENT" });
+    expect((h.report.mock.calls[0]?.[1] as { extra: unknown }).extra).toEqual({ workspaceId: WORKSPACE_ID, code: "ENOENT", error_class: "Error" });
+  });
+});
+
+// Review D-N1 / S-N3 / Q-N4: the tracking record is in memory, so a crash or restart leaves the live sessions' bundles behind.
+// The workspace's next prepare sweeps every `.soleur-session-ca-<32 hex>.pem` in the directory that no live session of this
+// process holds and that is older than a chain can live (another host's live session in a shared workspace keeps its own),
+// through lstat: a regular file only, never a link (unlink removes a link itself; a link or a directory is left alone).
+describe("the crash-leftover CA bundle sweep (review D-N1)", () => {
+  const OLD = (Date.now() - BROKER_CA_ORPHAN_AGE_MS - 60_000) / 1000;
+  const caName = (c: string) => `.soleur-session-ca-${c.repeat(32)}.pem`;
+  const plant = (dir: string, name: string, age: "old" | "new" = "old") => {
+    const p = join(dir, name);
+    writeFileSync(p, ROOTS);
+    if (age === "old") utimesSync(p, OLD, OLD);
+    return p;
+  };
+  const prepare = (conversationId = CONV_A) =>
+    prepareBrokerSessionFiles({ userId: USER, conversationId, workspaceId: WORKSPACE_ID, workspacePath: ws, caCertPem: CA_A, systemCaPaths: [roots] });
+
+  test("an old untracked bundle (left by a crash) is removed; the new session's own bundle stays", () => {
+    const orphan = plant(join(ws, ".git"), caName("a"));
+    const f = prepare();
+    if (!f) throw new Error("setup");
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(f.caBundlePath)).toBe(true);
+  });
+
+  test("the workspace root is swept when there is no .git", () => {
+    rmSync(join(ws, ".git"), { recursive: true });
+    const orphan = plant(ws, caName("b"));
+    const f = prepare();
+    expect(f?.caBundlePath.startsWith(`${ws}/`)).toBe(true);
+    expect(existsSync(orphan)).toBe(false);
+  });
+
+  test("a bundle a live session of this process holds is never swept, however old", () => {
+    const a = prepare(CONV_A);
+    if (!a) throw new Error("setup");
+    utimesSync(a.caBundlePath, OLD, OLD);
+    const b = prepare(CONV_B);
+    expect(b).not.toBeNull();
+    expect(existsSync(a.caBundlePath)).toBe(true);
+  });
+
+  test("an untracked bundle younger than a chain's lifetime stays (another host's live session in a shared workspace)", () => {
+    const young = plant(join(ws, ".git"), caName("c"), "new");
+    prepare();
+    expect(existsSync(young)).toBe(true);
+  });
+
+  test("never follows a link: a planted (old) link at a bundle name is left, and its target untouched", () => {
+    const link = join(ws, ".git", caName("d"));
+    symlinkSync(victim, link);
+    lutimesSync(link, OLD, OLD);
+    utimesSync(victim, OLD, OLD);
+    prepare();
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(victim, "utf8")).toBe(VICTIM_BODY);
+  });
+
+  test("only the exact bundle name shape is touched: a directory, a tmp file and other names stay", () => {
+    const git = join(ws, ".git");
+    mkdirSync(join(git, caName("e")));
+    utimesSync(join(git, caName("e")), OLD, OLD);
+    const others = [
+      plant(git, `${caName("f")}.${"ab".repeat(16)}.tmp`),
+      plant(git, ".soleur-session-ca-short.pem"),
+      plant(git, `.soleur-session-ca-${"A".repeat(32)}.pem`),
+      plant(git, "config"),
+      plant(git, ".soleur-askpass.sh.bak"),
+    ];
+    prepare();
+    expect(statSync(join(git, caName("e"))).isDirectory()).toBe(true);
+    for (const o of others) expect(existsSync(o), o).toBe(true);
+  });
+
+});
+
+// Review Q-N12: the record is on globalThis (the custom-server bundle and a Next route bundle are two module instances, #12585).
+describe("the CA-copy record is process-wide (review Q-N12)", () => {
+  test("held under Symbol.for, so a second module instance sees the same record", () => {
+    const f = prepareBrokerSessionFiles({ userId: USER, conversationId: CONV_A, workspaceId: WORKSPACE_ID, workspacePath: ws, caCertPem: CA_A, systemCaPaths: [roots] });
+    if (!f) throw new Error("setup");
+    const record = (globalThis as unknown as Record<symbol, Map<string, string> | undefined>)[Symbol.for("soleur.brokerSessionCaCopies")];
+    expect(record).toBeInstanceOf(Map);
+    expect([...record!.values()]).toEqual([f.caBundlePath]);
   });
 });

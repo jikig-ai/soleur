@@ -83,6 +83,13 @@ interface RegistryEntry extends EgressForwarderHandle {
   armAttempted: boolean;
   /** The chain generation that armed this forwarder (CTO R4): a latch event ends that chain only, never a successor. */
   chainGeneration: number | null;
+  /**
+   * Route events after the first of each op on this forwarder (CTO fix-round R4): `sni-*` fire per connection and the agent
+   * can trigger them, so only the first is a warn line; the rest are counted onto one teardown line.
+   */
+  routeEventsSuppressed: Map<string, number>;
+  /** The ops already logged at warn on this forwarder. */
+  routeEventsLogged: Set<string>;
 }
 
 /** #11637 PR-3b2 (R19): `chain` spawns the forwarder in chain mode, for a session whose broker chain is attempted. */
@@ -113,6 +120,13 @@ const FORWARDER_EVENT_OPS: ReadonlySet<string> = new Set([
   "sni-malformed",
   "sni-incomplete",
 ]);
+
+/** The chain that armed a forwarder is still the registered one and is starting or live (CTO fix-round R4). */
+function armingChainActive(conversationId: string, generation: number | null): boolean {
+  if (generation === null) return false;
+  const s = egressChainStatus(conversationId);
+  return s !== undefined && s.generation === generation && (s.state === "starting" || s.state === "live");
+}
 
 /** conversationId → live forwarder. One forwarder per conversation (a Query
  *  spans many turns; the entitlement is per-session, not per-dispatch).
@@ -408,6 +422,8 @@ async function spawnEgressForwarderUnscrubbed(
     chain,
     armAttempted: false,
     chainGeneration: null,
+    routeEventsSuppressed: new Map(),
+    routeEventsLogged: new Set(),
   };
   // An arm write to a forwarder that already exited fails in the write callback (armEgressForwarder rejects); the stream's
   // own error event carries nothing more and must not crash the dispatcher.
@@ -496,12 +512,24 @@ async function spawnEgressForwarderUnscrubbed(
       proc.stderr!.on("data", (d: Buffer) => {
         // #11637 PR-3b2 (CTO Q4): a chain-mode route event is one constant line with a closed-set op, logged with the
         // session; never a host, an SNI or a credential (the forwarder writes none to stderr). Every one is an anomaly (a
-        // refused arm line, a latched route, an SNI probe), so it is logged at warn and ships (CTO R4). A latched route
-        // ends the chain that armed this forwarder (stage route-latched).
+        // refused arm line, a latched route, an SNI probe), so it is logged at warn and ships (CTO R4): the first of each op
+        // per forwarder, the rest counted for the teardown line (CTO fix-round R4). A latched route ends the chain that
+        // armed this forwarder (stage route-latched) while that chain is starting or live; after it ended, the 503 is the
+        // correct fail-closed answer and the latch is an info line (`chain: "ended"`).
         for (const m of d.toString("utf8").matchAll(/^egress-forwarder-event ([a-z-]+)$/gm)) {
-          if (!FORWARDER_EVENT_OPS.has(m[1])) continue;
-          log.warn({ feature: "egress-forwarder", op: m[1], session: conversationId }, "egress-forwarder: chain route event");
-          if (m[1] === "inject-route-latched" && entry.chainGeneration !== null) noteRouteLatched(conversationId, entry.chainGeneration);
+          const op = m[1];
+          if (!FORWARDER_EVENT_OPS.has(op)) continue;
+          if (op === "inject-route-latched" && !armingChainActive(conversationId, entry.chainGeneration)) {
+            log.info({ feature: "egress-forwarder", op, session: conversationId, chain: "ended" }, "egress-forwarder: chain route event");
+            continue;
+          }
+          if (entry.routeEventsLogged.has(op)) {
+            entry.routeEventsSuppressed.set(op, (entry.routeEventsSuppressed.get(op) ?? 0) + 1);
+          } else {
+            entry.routeEventsLogged.add(op);
+            log.warn({ feature: "egress-forwarder", op, session: conversationId }, "egress-forwarder: chain route event");
+          }
+          if (op === "inject-route-latched" && entry.chainGeneration !== null) noteRouteLatched(conversationId, entry.chainGeneration);
         }
         // Forwarder stderr is operational chatter (never the token) — log it
         // so a bind failure is diagnosable, at debug volume.
@@ -614,6 +642,12 @@ export function teardownEgressForwarder(conversationId: string, cause: EgressTea
   const entry = egressForwarders.get(conversationId);
   if (!entry) return;
   egressForwarders.delete(conversationId);
+  if (entry.routeEventsSuppressed.size > 0) {
+    log.warn(
+      { feature: "egress-forwarder", op: "route-events-suppressed", session: conversationId, route_events_suppressed: Object.fromEntries(entry.routeEventsSuppressed) },
+      "egress-forwarder: chain route events suppressed",
+    );
+  }
   try {
     entry.proc.kill("SIGTERM");
   } catch (err) {

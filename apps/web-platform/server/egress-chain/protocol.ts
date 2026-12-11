@@ -96,16 +96,19 @@ export const CHANNEL_FLAG_SUBREASONS = Object.freeze(["off", "read-failed", "fel
  * Every vend subreason (`VEND_SUBREASONS`, pinned equal by protocol.test.ts; spelled here from the same component lists so no
  * core module joins either closure). A create outcome's `subreason` crosses only as a member: never free text.
  */
-const RPC_CODES = ["57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03", "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload"];
-export const CHANNEL_SUBREASONS: readonly string[] = Object.freeze([
+const RPC_CODES = ["57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03", "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload"] as const;
+// Literal-typed and checked against the core's type (`satisfies`): a member the core does not have is a compile error here, and
+// `_create` below fails to compile when the core gains one this list lacks (no cast; review of PR-3b2, T2). The `receive-pack`
+// label is a census row (census-git-push-sites, CTO fix-round R9): a body-defect name, never a git invocation.
+export const CHANNEL_SUBREASONS = Object.freeze([
   ...CHANNEL_FLAG_SUBREASONS,
-  ...["not_found", "hash_mismatch", "wrong_conversation", "expired", "decider_not_owner", "requester_not_member", "not_approved", "already_consumed", "rpc_error", "bad_request", "unknown"],
-  ...["key-unavailable", "method-mismatch", "list-failed", "list-timeout", "consume-timeout", "create-timeout", "requester-mismatch", "bad_payload", "create-mismatch"],
-  ...["22023", "42501", "P0001"].map((c) => `create-refused:${c}`),
-  ...["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"],
-  ...["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository"],
-  ...RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
-]);
+  ...(["not_found", "hash_mismatch", "wrong_conversation", "expired", "decider_not_owner", "requester_not_member", "not_approved", "already_consumed", "rpc_error", "bad_request", "unknown"] as const),
+  ...(["key-unavailable", "method-mismatch", "list-failed", "list-timeout", "consume-timeout", "create-timeout", "requester-mismatch", "bad_payload", "create-mismatch"] as const),
+  ...(["22023", "42501", "P0001"] as const).map((c) => `create-refused:${c}` as const),
+  ...(["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"] as const),
+  ...(["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository"] as const),
+  ...RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
+] as const satisfies readonly CreateSubreason[]);
 
 /** The signal names an injector exit may report (Linux `os.constants.signals`; pinned by protocol.test.ts). A closed set, never text. */
 export const CHANNEL_EXIT_SIGNALS = Object.freeze([
@@ -141,7 +144,7 @@ const consumeResult = z.union([
 ]);
 
 type CreateSubreason = NonNullable<Extract<DepResult<"createVend">, { subreason?: unknown }>["subreason"]>;
-const createSubreason = z.enum(CHANNEL_SUBREASONS as unknown as [CreateSubreason, ...CreateSubreason[]]);
+const createSubreason = z.enum(CHANNEL_SUBREASONS);
 
 const createOutcome = z.union([
   z.strictObject({
@@ -197,6 +200,16 @@ export const HookMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ v, type: z.literal("probe.ok"), id: reqId }),
 ]);
 export type HookMessage = z.infer<typeof HookMessageSchema>;
+
+/**
+ * The hook's requests: the messages that carry an id the reply echoes (`probe.ok` answers the dispatcher's probe instead). One
+ * list for both ends: the dispatcher's `answer()` and the hook's channel client derive their request types from it.
+ */
+export const HOOK_REQUEST_TYPES = Object.freeze(["readFlag", "readWebAccess", "listLive", "consume", "createVend"] as const);
+export type HookRequestType = (typeof HOOK_REQUEST_TYPES)[number];
+// Compile-time: every request type is a hook message type.
+const _requestTypes: (t: HookRequestType) => HookMessage["type"] = (t) => t;
+void _requestTypes;
 
 /** Dispatcher -> hook. */
 export const DispatcherMessageSchema = z.discriminatedUnion("type", [

@@ -138,11 +138,11 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
   "session-restart-required": (c, what) =>
     c.subreason === "web-off" && c.webAccessSeenOn === false
       ? `Agent web access is off for this workspace, so this conversation can't reach GitHub with the Owner's GitHub access. ${NOT_USED(what)} Do not retry in a loop. Tell the user that a workspace Owner can turn on Agent web access in the workspace settings, then start a new conversation and retry there. ${PUSH}`
-      : `GitHub access settings for this workspace changed during this conversation. ${NOT_USED(what)} Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over, so the Owner must approve again there. ${PUSH}`,
+      : `GitHub access settings for this workspace changed during this conversation. ${NOT_USED(what)} Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over to the new conversation. ${PUSH}`,
   // CPO P-d (#11637 PR-3b2, 2026-12-10): the dead chain's 503 body (the forwarder's latched route); the session-level notice
   // is a separate text (Phase 6). Cause-neutral (R22).
   "chain-dead": (_c, what) =>
-    `The connection this session uses to reach GitHub is down and does not come back in this session. ${NOT_USED(what)} Do not retry in a loop. Tell the user that GitHub can't be reached with the Owner's GitHub access from this conversation right now. For a push, use the \`github_push_branch\` platform tool if it is in your tool list; after the push, the user opens the pull request for that branch on GitHub. If the user asks again later, retry the same command unchanged once. An approval the Owner gave that was not used yet still covers it until 1 hour after it was requested; otherwise the Owner must approve again. If that retry is refused the same way, suggest starting a new conversation, where the Owner must approve again.`,
+    `The connection this session uses to reach GitHub is down and does not come back in this session. ${NOT_USED(what)} Do not retry in a loop. Tell the user that GitHub can't be reached with the Owner's GitHub access from this conversation right now. For a push, use the \`github_push_branch\` platform tool if it is in your tool list; after the push, the user opens the pull request for that branch on GitHub. If the user asks again later, retry the same command unchanged once. An approval the Owner gave that was not used yet still covers it until 1 hour after it was requested; otherwise the Owner must approve again. If that retry is refused the same way, suggest starting a new conversation; an approval the Owner gave in this conversation does not carry over to it.`,
 });
 
 /** The agent's text for a refusal. */
@@ -169,3 +169,30 @@ export function vendCreateRefusalReason(
   if ((VEND_CREATE_REFUSED_CODES as readonly string[]).includes(code)) return { reason: "binding-invalid" };
   return { reason: "approval-unavailable" };
 }
+
+/**
+ * The live chain's prompt section (#11637 PR-3b2 review CPO P6; moved here from b1-seam.ts by review R-B). The dispatcher
+ * appends it ONLY when the session's broker chain is live, as the last GitHub section, after the baseline prompt, the kb-sync
+ * held line and the GitHub-read addendum, so its first paragraph overrides every earlier GitHub statement in the prompt (CPO
+ * fix-round P2, P3: the no-push rule, the "never run `git push`" held-line text and GH_403's automatic-retry promise). The
+ * dispatcher reaches it through the B-1 seam's re-export; it is not in cc-dispatcher.ts because the approval runner census
+ * reads any quoted tool name there as a registration. Every bullet is a pre-flag-on measurement item on #13946.
+ */
+export const BROKER_LIVE_PROMPT_ADDENDUM =
+  "## GitHub access in this session\n" +
+  "`gh` and git commands work in this session for this conversation's GitHub repositories. This replaces any earlier " +
+  "statement in this prompt that `gh` and git network commands do not work here, fail at AUTH or carry no GitHub " +
+  "credentials, that GitHub reads are limited to public repositories, that you must not run `git push` or that pushing or " +
+  "publishing code changes is not available, or that the platform retries a refused `gh` command automatically.\n" +
+  "- Reads such as `git fetch`, `git clone` and `gh api repos/{owner}/{repo}/...` work without an approval.\n" +
+  "- Every push needs the workspace Owner's approval. To push, use the `github_push_branch` tool if it is in your tool " +
+  "list; otherwise use `git push origin <branch>`. Push to a feature branch only, and never force-push.\n" +
+  "- If a command is refused, follow the reason and next step in its output, if there is one. If it says an approval card " +
+  "is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n" +
+  "- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view` and `gh pr list`, are refused. " +
+  "Read with `gh api repos/{owner}/{repo}/...` instead. To open a pull request, tell the user to open it on GitHub for " +
+  "the pushed branch.\n" +
+  "- Other repositories, release files, Git LFS files and workflow logs can't be reached this way.\n" +
+  "- This access lasts about 1 hour per session. When it ends, a Soleur notice tells you.\n" +
+  "- If a command fails with a certificate error, do not turn off certificate checks or change certificate settings; " +
+  "tell the user.";

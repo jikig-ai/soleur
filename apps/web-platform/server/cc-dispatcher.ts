@@ -226,6 +226,7 @@ import {
   teardownEgressForwarder,
 } from "./egress-forwarder";
 import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive } from "./egress-chain";
+import { errnoCode, errorClass } from "./errno-code";
 import { createEgressChainNoticeHook } from "./egress-chain-notice-hook";
 import {
   BROKER_LIVE_PROMPT_ADDENDUM,
@@ -2644,8 +2645,9 @@ export const realSdkQueryFactory: QueryFactory = async (
             })
           : Promise.resolve(null),
         // #11637 PR-3b2 (CTO R1, R3; review D1, B3): the credential-broker flag, read once for EVERY repo-lifecycle session,
-        // whatever the web-access grant says, as a leg of this Promise.all (its SDK retry tail overlaps the other reads
-        // instead of adding to them). Never throws (a throw is a failed read). Support never resolves a repository credential.
+        // whatever the web-access grant says, as a leg of this Promise.all: it overlaps the other reads; a retry beyond the
+        // slowest leg still adds about 1.1 s per timed-out attempt, up to about 3.7 s (accepted residual, CTO R3). Never
+        // throws (a throw is a failed read). Support never resolves a repository credential.
         mode.runRepoLifecycle ? readBrokerFlagForDispatch(activeWorkspaceId) : Promise.resolve(null),
       ]);
 
@@ -2662,6 +2664,9 @@ export const realSdkQueryFactory: QueryFactory = async (
     // transient resolve failure emits `undefined` (legacy caveat arm) rather
     // than a false "not connected" verdict.
     const repoUrl = repoUrlResult.url;
+    // CTO R8 (CPO P4): "no repository connected" on a read that was not degraded, computed once. It picks the prompt's
+    // GH_NO_NETWORK section below and rides the broker posture's scope-empty tombstone, so the notice and the prompt agree.
+    const repoNotConnected = repoUrl === null && !repoUrlResult.degraded;
 
     // #5394 Layer A — the single Concierge dispatch readiness gate. Runs AFTER
     // repoUrl/repo_status resolve and BEFORE ensureWorkspaceDirExists /
@@ -3192,6 +3197,7 @@ export const realSdkQueryFactory: QueryFactory = async (
               requesterUserId: args.userId,
               repoUrl,
               installationId: effectiveInstallationId,
+              repoNotConnected,
             },
             { flag: brokerFlagRead, webEntitled: webEgressEntitled === true },
           )
@@ -3772,8 +3778,7 @@ export const realSdkQueryFactory: QueryFactory = async (
   // promise, which only holds when a token (and thus egress) exists.
   // #11637 PR-3b2: an admitted session's chain starts below; whether it went live decides the addendum there.
   // CPO P4: the Set Up Project text only when the repository read says "not connected" and was not degraded.
-  const noTokenGithubAddendum =
-    repoUrl === null && !repoUrlResult.degraded ? GH_NO_NETWORK_PROMPT_ADDENDUM : GH_UNAVAILABLE_PROMPT_ADDENDUM;
+  const noTokenGithubAddendum = repoNotConnected ? GH_NO_NETWORK_PROMPT_ADDENDUM : GH_UNAVAILABLE_PROMPT_ADDENDUM;
   if (!ghToken && brokerPosture.kind !== "admitted") {
     effectiveSystemPrompt += `\n\n${noTokenGithubAddendum}`;
   }
@@ -3871,11 +3876,10 @@ export const realSdkQueryFactory: QueryFactory = async (
     try {
       gitAskpassScriptPath = writeAskpassScriptTo(sessionFileDir(workspacePath), BROKER_ASKPASS_NAME);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
       reportSilentFallback(null, {
         feature: "cc-dispatcher",
         op: "askpass-write",
-        extra: { workspaceId: activeWorkspaceId, code: typeof code === "string" ? code : null },
+        extra: { workspaceId: activeWorkspaceId, code: errnoCode(err), error_class: errorClass(err) },
         message: "cc-dispatcher: the git askpass could not be written; the session has no in-sandbox git credential",
       });
     }
@@ -4216,8 +4220,9 @@ export const realSdkQueryFactory: QueryFactory = async (
 
     // #11637 PR-3b2 (F95; CTO fork 9; review B1, B2): a live chain's session gets the fixed-body askpass and its own CA bundle
     // (system roots + the session CA; the chain root is out of the sandbox's sight) beside it: `.git` when it is a real
-    // directory, else the workspace root. The bundle has a random name, is kept per session, and is removed at teardown
-    // (`releaseBrokerSessionCa`). Both carry no secret: the askpass prints GIT_INSTALLATION_TOKEN, which is the stand-in.
+    // directory, else the workspace root. The bundle has a random name, is kept per session, and is removed at an orderly
+    // teardown (`releaseBrokerSessionCa`); a bundle a crash or restart left behind is swept by the workspace's next
+    // `prepareBrokerSessionFiles` (review D-N1). Both carry no secret: the askpass prints GIT_INSTALLATION_TOKEN, the stand-in.
     // `prepareBrokerSessionFiles` writes through the no-follow writer and reports a failure itself (op `broker-session-files`).
     let brokerCaBundlePath: string | undefined;
     if (brokerChain && webEgress && mode.sandboxWrite !== "none") {
@@ -4291,10 +4296,11 @@ export const realSdkQueryFactory: QueryFactory = async (
         // review: swallowed. Telemetry must never break a dispatch, and reporting a fault OF the reporter through the same
         // sink would recurse; the registrar's own error ops are the signal for real failures.
       }
+      // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0).
       if (webEgress !== undefined && webEgressEntitled) {
         const text = readRegistration.registered
-          ? ccGithubReadPromptAddendum()
-          : ccGithubReadUnavailableLine(readRegistration.reason);
+          ? ccGithubReadPromptAddendum(brokerPosture.kind)
+          : ccGithubReadUnavailableLine(readRegistration.reason, brokerPosture.kind);
         if (text) githubReadPromptSuffix = `\n\n${text}`;
       }
     }

@@ -502,15 +502,22 @@ async function curl(c: Chain, url: string, extra: string[] = [], timeoutS = 20):
 }
 
 /**
- * Review B1 (design-arch P2-1, test-design P3-1): the keys a client's trust, proxy and GitHub identity come from are taken
- * from the PRODUCTION env builder (`buildAgentEnv`'s brokerLive row, fed what the dispatcher feeds it), never written by hand,
- * so the rows measure what production sets. The remaining keys are harness-only, each for a stated reason:
+ * Review B1 (design-arch P2-1, test-design P3-1; reworded by review R-A, Q-N10): the gh and git rows take the trust keys
+ * (`BROKER_LIVE_TRUST_ENV`) and `GH_TOKEN` from the PRODUCTION env builder (`buildAgentEnv`'s brokerLive row, fed what the
+ * dispatcher feeds it), never written by hand, so those keys are what the CLI process receives in production. What the rows
+ * do NOT measure:
+ *   - the rows run outside the SDK sandbox. The proxy and NO_PROXY values taken here are the CLI process's; a sandboxed
+ *     command gets the SDK sandbox's own proxy values (ADR-278). In-sandbox delivery is the CPO P6 / #13946 measurement item;
+ *   - git's identity keys come from clients.sh's fixture (it sweeps every GIT_* variable), not from production;
+ *   - the curl rows take none of these keys.
+ * The remaining keys are harness-only, each for a stated reason:
  *   - PATH, HOME, GH_CONFIG_DIR, the GH_* quiet switches, NO_COLOR, LANG, LC_ALL: a hermetic client process;
  *   - PROBE_FIXTURE: clients.sh's git fixture ceiling (it sweeps every GIT_* variable);
  *   - PROBE_CA: production's GIT_SSL_CAINFO, re-exported by clients.sh AFTER that sweep (asserted equal below);
  *   - PROBE_PROXY_BASIC=1 (GIT_HTTP_PROXY_AUTHMETHOD=basic): the rows' git dials the forwarder directly, and the forwarder
- *     closes after its 407; in production a sandboxed git reaches the forwarder through the SDK's sandbox proxy, which
- *     authenticates upstream, so production sets nothing here.
+ *     closes after its 407. Whether a sandboxed git in production needs a proxy-auth method (it reaches the forwarder through
+ *     the SDK's sandbox proxy) is UNMEASURED; production sets nothing here today, and the #13946 in-sandbox row decides it
+ *     (review B1: set `GIT_HTTP_PROXY_AUTHMETHOD` if production needs it).
  */
 const PRODUCTION_CLIENT_KEYS = [...BROKER_LIVE_TRUST_ENV, "GH_TOKEN", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const;
 function productionEnv(c: Chain): Record<string, string> {
@@ -567,8 +574,10 @@ ROWS["chain-live"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { ok: true, state: "live", hookHeap: "--max-old-space-size=128", injectorInHookGroup: true, chainDirMode: "700" }, observed };
 };
 
-/** CTO R2 (D2, Gate B-3): the hook is spawned through `prlimit --core=0`, and the injector inherits the limit from it, so neither
- *  process can write a core dump (both hold decrypted request bodies or the scoped token). Soft and hard are both 0. */
+/** CTO R2 (D2, Gate B-3): the hook is spawned through `prlimit --core=0`, and the injector inherits the limit from it, so
+ *  RLIMIT_CORE is 0 for both (they hold decrypted request bodies or the scoped token). Soft and hard are both 0. That stops a
+ *  core file only when the host `core_pattern` is not a pipe; a piped handler gets the image regardless and must honour the
+ *  limit itself (host `core_pattern` read-back, #13946). This row measures the limit, not the host's handler. */
 ROWS["core-dump-limits"] = async ({ main: c }) => {
   const coreLimit = (pid: number): string | null => {
     try {

@@ -10,7 +10,7 @@
 //     gate is forwarder-connect-contract.test.ts in the adapter's test directory (Guard 8 admits adapter imports there).
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +56,22 @@ const GW_INJECTED = `Proxy-Authorization: Basic ${b64(`${WS}:${TOKEN}`)}\r\n`;
 const DEAD = "The GitHub access for this session ended. Start a new session to use it again — ✓";
 const cred = () => randomBytes(32).toString("base64url");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Polls `cond` every 10 ms until it holds; throws naming `what` past `timeoutMs` (no fixed wait before an assertion). */
+async function until(cond: () => boolean, what: string, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(10);
+  }
+}
+const reaped = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+};
 
 const R407 = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=soleur\r\nContent-Length: 0\r\n\r\n";
 const R403 = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -731,7 +747,7 @@ describe("chain mode, armed: the SNI check on non-inject CONNECTs (CTO Q4)", () 
     expect(d.closed).toBe(true);
     expect(gw.conns).toHaveLength(1);
     expect(gw.conns[0].tunnel.length).toBe(0);
-    await sleep(50);
+    await until(() => gw.conns[0].closed, "the gateway side to close");
     expect(gw.conns[0].closed).toBe(true);
     expect(tunnel.conns).toHaveLength(0);
     expect(f.stderr()).toMatch(new RegExp(`^egress-forwarder-event ${op}$`, "m"));
@@ -783,7 +799,7 @@ describe("chain mode, armed: the SNI check on non-inject CONNECTs (CTO Q4)", () 
       while (!got.includes("220 synthesized") && Date.now() < deadline) await sleep(20);
       expect(got).toBe(`${ESTABLISHED}220 synthesized ESMTP\r\n`);
       sock.write("EHLO client.example\r\n");
-      await sleep(200);
+      await until(() => (smtp.conns[0]?.tunnel.length ?? 0) >= "EHLO client.example\r\n".length, "the client's bytes to reach the tunnel");
       expect(smtp.conns[0].tunnel.toString("latin1")).toBe("EHLO client.example\r\n");
       sock.destroy();
     } finally {
@@ -856,7 +872,8 @@ describe("server/egress-forwarder.ts: chain spawn and armEgressForwarder (R19)",
     await expect(armEgressForwarder("conv-none", arm())).rejects.toThrow(/no chain-mode forwarder/);
     const h = await spawnEgressForwarder("conv-chain", WS, undefined, { chain: true });
     process.kill(h.pid, "SIGKILL");
-    await sleep(200);
+    // Reaped means the parent saw the exit (its exit handler has run).
+    await until(() => reaped(h.pid), "the forwarder to be reaped");
     await expect(armEgressForwarder("conv-chain", arm())).rejects.toThrow(/egress forwarder/);
   }, 15000);
 
@@ -871,7 +888,8 @@ describe("server/egress-forwarder.ts: chain spawn and armEgressForwarder (R19)",
       (await dial(h.port, [`CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic ${b64(`router:${a.routerCredential}`)}\r\n\r\n`])).reply, // 407
       (await dial(h.port, ["BAD\r\n\r\n"])).reply, // 400
     ];
-    await sleep(100);
+    // The latch event reaches the parent through the child's stderr: wait for it instead of a fixed sleep (TD P3-4).
+    await until(() => chainSpy.noteRouteLatched.mock.calls.length > 0, "the route-latched event");
     const places = [
       readFileSync(`/proc/${h.pid}/cmdline`, "latin1"),
       readFileSync(`/proc/${h.pid}/environ`, "latin1"),
@@ -885,5 +903,94 @@ describe("server/egress-forwarder.ts: chain spawn and armEgressForwarder (R19)",
     // chain module was told, with the generation captured when that chain armed this forwarder.
     expect(logged).toContainEqual({ level: "warn", obj: { feature: "egress-forwarder", op: "inject-route-latched", session: "conv-chain" }, msg: "egress-forwarder: chain route event" });
     expect(chainSpy.noteRouteLatched.mock.calls).toEqual([["conv-chain", 7]]);
+  }, 15000);
+
+  // CTO fix-round R4 (3): a latch is chain-dead only for the chain that armed this forwarder while it is starting or live. After
+  // that chain ended (token-expiry, flag-off, supersede) the 503 is the correct fail-closed answer: an info line, no chain-dead.
+  it.each([
+    ["live, the arming generation", { generation: 7, state: "live" }, "warn", true],
+    ["ended", { generation: 7, state: "ended" }, "info", false],
+    ["a later generation", { generation: 8, state: "live" }, "info", false],
+    ["no record", undefined, "info", false],
+  ] as const)("a latch when the chain is %s", async (_what, status, level, noted) => {
+    const h = await spawnEgressForwarder("conv-chain", WS, undefined, { chain: true });
+    await armEgressForwarder("conv-chain", arm({ tunnelPath: `127.0.0.1:${await closedPort()}` }));
+    chainSpy.status.mockReturnValue(status === undefined ? undefined : { ...status, cause: null, stage: null });
+    await dial(h.port, [`CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic ${b64(`${WS}:${h.token}`)}\r\n\r\n`]);
+    await until(() => logged.some((l) => l.obj.op === "inject-route-latched"), "the route-latched event");
+    const lines = logged.filter((l) => l.obj.op === "inject-route-latched");
+    expect(lines).toEqual([
+      level === "warn"
+        ? { level: "warn", obj: { feature: "egress-forwarder", op: "inject-route-latched", session: "conv-chain" }, msg: "egress-forwarder: chain route event" }
+        : { level: "info", obj: { feature: "egress-forwarder", op: "inject-route-latched", session: "conv-chain", chain: "ended" }, msg: "egress-forwarder: chain route event" },
+    ]);
+    expect(chainSpy.noteRouteLatched.mock.calls).toEqual(noted ? [["conv-chain", 7]] : []);
+  }, 15000);
+});
+
+// CTO fix-round R4 (1, 2, 4): the forwarder's route events are debounced per forwarder entry, per op. A stand-in forwarder (it
+// binds, then writes the scripted event lines to stderr) drives the parent's stderr handler with 1,000 lines without 1,000
+// connections; the real forwarder's lines are the same constant `egress-forwarder-event <op>` (pinned above).
+describe("server/egress-forwarder.ts: route events are debounced per forwarder, per op (CTO fix-round R4)", () => {
+  const FAKE = join(COPY_DIR, "fake-forwarder.mjs");
+  const EVENTS = join(COPY_DIR, "fake-events.txt");
+  writeFileSync(
+    FAKE,
+    [
+      'import { readFileSync, writeSync } from "node:fs";',
+      `const events = readFileSync(${JSON.stringify(EVENTS)}, "utf8").split("\\n").filter(Boolean);`,
+      'process.stdout.write("egress-forwarder-listening 1\\n");',
+      'for (const op of events) writeSync(2, `egress-forwarder-event ${op}\\n`);',
+      "setInterval(() => {}, 1 << 30);",
+      "",
+    ].join("\n"),
+  );
+  let tokenDir: string;
+  beforeEach(() => {
+    tokenDir = mkdtempSync(join(tmpdir(), "egress-tokens-"));
+    vi.stubEnv("EGRESS_TOKEN_DIR", tokenDir);
+    vi.stubEnv("EGRESS_FORWARDER_PATH", FAKE);
+    vi.stubEnv("EGRESS_GW_HOST", "127.0.0.1");
+    vi.stubEnv("EGRESS_GW_PORT", String(gw.port));
+    logged.length = 0;
+    chainSpy.status.mockReset().mockReturnValue(undefined);
+  });
+  afterEach(() => {
+    teardownEgressForwarder("conv-a", "session-end");
+    teardownEgressForwarder("conv-b", "session-end");
+    vi.unstubAllEnvs();
+    rmSync(tokenDir, { recursive: true, force: true });
+  });
+  const routeWarns = (session: string) => logged.filter((l) => l.level === "warn" && l.obj.session === session && l.msg === "egress-forwarder: chain route event");
+  const spawnWith = async (session: string, events: string[]) => {
+    writeFileSync(EVENTS, `${events.join("\n")}\n`);
+    await spawnEgressForwarder(session, WS, undefined, { chain: true });
+    // `arm-refused` is written last: once its first warn is logged, every earlier line was handled.
+    await until(() => routeWarns(session).some((l) => l.obj.op === "arm-refused"), `${session}'s events`);
+  };
+  const suppressedLine = (session: string) => logged.filter((l) => l.obj.op === "route-events-suppressed" && l.obj.session === session);
+
+  it("1,000 sni-inject-host lines on one forwarder: one warn, and teardown logs a count of 999", async () => {
+    await spawnWith("conv-a", [...Array.from({ length: 1000 }, () => "sni-inject-host"), "arm-refused"]);
+    expect(routeWarns("conv-a").map((l) => l.obj.op)).toEqual(["sni-inject-host", "arm-refused"]);
+    expect(suppressedLine("conv-a")).toEqual([]);
+    teardownEgressForwarder("conv-a", "session-end");
+    expect(suppressedLine("conv-a")).toEqual([
+      {
+        level: "warn",
+        obj: { feature: "egress-forwarder", op: "route-events-suppressed", session: "conv-a", route_events_suppressed: { "sni-inject-host": 999 } },
+        msg: "egress-forwarder: chain route events suppressed",
+      },
+    ]);
+  }, 15000);
+
+  it("two different ops: two warns; a second forwarder (another session) gets its own first warn; no count, no line", async () => {
+    await spawnWith("conv-a", ["sni-inject-host", "sni-malformed", "arm-refused"]);
+    await spawnWith("conv-b", ["sni-inject-host", "arm-refused"]);
+    expect(routeWarns("conv-a").map((l) => l.obj.op)).toEqual(["sni-inject-host", "sni-malformed", "arm-refused"]);
+    expect(routeWarns("conv-b").map((l) => l.obj.op)).toEqual(["sni-inject-host", "arm-refused"]);
+    teardownEgressForwarder("conv-a", "session-end");
+    teardownEgressForwarder("conv-b", "session-end");
+    expect(logged.filter((l) => l.obj.op === "route-events-suppressed")).toEqual([]);
   }, 15000);
 });

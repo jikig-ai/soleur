@@ -189,6 +189,8 @@ class World {
   procScans = 0;
   /** A kernel without CONFIG_PROC_CHILDREN: the children file cannot be read. */
   childrenUnsupported = false;
+  /** A second thread of each process that `task/` lists but that exits before its children file is read (P-N1). */
+  vanishingThread = false;
   /** The ports freePort hands out, in order (a test can make it repeat one). */
   portQueue: number[] = [];
   readonly root = mkdtempSync(join(ROOTS, "root-"));
@@ -252,6 +254,12 @@ class World {
           "\n"
         );
       }
+      const ts = /^\/proc\/(\d+)\/task\/(\d+)\/stat$/.exec(p);
+      if (ts) {
+        // Only the main thread exists (a vanishing thread has exited by the time anything reads it).
+        if (!this.procs.has(Number(ts[1])) || ts[1] !== ts[2]) throw Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
+        return `${ts[2]} (x) S 1 ${this.procs.get(Number(ts[1]))!.pgrp} 0 0 -1`;
+      }
       const c = /^\/proc\/(\d+)\/task\/(\d+)\/children$/.exec(p);
       if (c) {
         if (this.childrenUnsupported || !this.procs.has(Number(c[1])) || c[1] !== c[2]) throw Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
@@ -272,7 +280,7 @@ class World {
       const t = /^\/proc\/(\d+)\/task$/.exec(p);
       if (t) {
         if (!this.procs.has(Number(t[1]))) throw Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
-        return [t[1]];
+        return this.vanishingThread ? [String(Number(t[1]) + 100_000), t[1]] : [t[1]];
       }
       const m = /^\/proc\/(\d+)\/fd$/.exec(p);
       const proc = m ? this.procs.get(Number(m[1])) : undefined;
@@ -471,7 +479,7 @@ describe("spawn order and outcome (R19)", () => {
     expect(refusedEvents()).toEqual([expect.objectContaining({ tags: { stage: "spawn-failed" } })]);
   });
 
-  it("the hook: through prlimit with no core dumps (CTO R2), node with a 128 MiB heap, the constant bundle path and --chain-dir only, detached (group leader), fd 3 piped (R10, R16)", async () => {
+  it("the hook: through prlimit with RLIMIT_CORE 0 (CTO R2), node with a 128 MiB heap, the constant bundle path and --chain-dir only, detached (group leader), fd 3 piped (R10, R16)", async () => {
     const { dir } = await live();
     const s = world.spawns[0];
     expect(s.command).toBe(PRLIMIT_BIN);
@@ -608,6 +616,21 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(new Set(ports).size).toBe(4);
     expect(cfg.tls).toMatchObject({ mode: "mitm", ca_cert: join(dir, INJECTOR_FILES.sessionCaCert), ca_key: join(dir, INJECTOR_FILES.sessionCaKey) });
     expect((cfg.proxy.upstream_deny_cidrs as string[]).some((c) => c.startsWith("127."))).toBe(false);
+  });
+
+  // Review S-F5: http_listen, https_listen and the metrics listener cannot be switched off. They are safe on loopback only
+  // because (1) each binds 127.0.0.1 here, not the injector's every-interface default, and (2) the carrier declares `connect`,
+  // so the core requires the CONNECT tunnel target on every request (classify.ts bindHost): a request naming an inject host that
+  // reaches the injector other than through the gated tunnel_listen CONNECT carries none and is refused host-mismatch. This
+  // row pins (1); (2) is pinned in the adapter's own test (test/egress-adapters/iron-proxy/handler.test.ts
+  // "IRON_PROXY_CAPABILITIES"), since only the admitted adapter tests may import the adapter (transport-boundary scan 3).
+  it("the always-on listeners bind 127.0.0.1 (S-F5)", async () => {
+    const cfg = load((await live()).dir);
+    expect({ http: cfg.proxy.http_listen, https: cfg.proxy.https_listen, metrics: cfg.metrics.listen }).toEqual({
+      http: expect.stringMatching(/^127\.0\.0\.1:\d+$/),
+      https: expect.stringMatching(/^127\.0\.0\.1:\d+$/),
+      metrics: expect.stringMatching(/^127\.0\.0\.1:\d+$/),
+    });
   });
 });
 
@@ -982,6 +1005,22 @@ describe("chain-refused (F2, R14; memo item 4)", () => {
     expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage: "b1-refused" });
     expect(world.revoke).toHaveBeenCalledWith(TOKEN);
   });
+
+  // CPO P4, CTO R8: the notice-only marker. Recorded on a scope-empty tombstone only, and never reported.
+  it("refuseEgressChain records repoNotConnected only on a scope-empty refusal that passes true, and never reports it", () => {
+    refuseEgressChain(CID, "scope-empty", {}, { repoNotConnected: true });
+    expect(egressChainStatus(CID)).toEqual({ generation: expect.any(Number), state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true });
+    refuseEgressChain(CID, "scope-empty", {}, { repoNotConnected: false });
+    expect(egressChainStatus(CID)).not.toHaveProperty("repoNotConnected");
+    refuseEgressChain(CID, "scope-empty");
+    expect(egressChainStatus(CID)).not.toHaveProperty("repoNotConnected");
+    for (const stage of ["web-off", "flag-unreadable", "b1-refused"] as const) {
+      refuseEgressChain(CID, stage, {}, { repoNotConnected: true });
+      expect(egressChainStatus(CID)).not.toHaveProperty("repoNotConnected");
+    }
+    expect(JSON.stringify(logged)).not.toContain("repoNotConnected");
+    expect(JSON.stringify(vi.mocked(reportSilentFallback).mock.calls)).not.toContain("repoNotConnected");
+  });
 });
 
 describe("reapOrphanEgressChains (startup reaper)", () => {
@@ -1104,8 +1143,94 @@ describe("the dispatcher bounds each channel dep call (A4)", () => {
   });
 });
 
+// CTO fix-round R6: a dep timeout is logged once per request type per chain at warn, the rest counted onto the end line.
+describe("channel dep timeouts are logged once per request type per chain (CTO fix-round R6)", () => {
+  const hang = () => vi.fn(() => new Promise<never>(() => {}));
+  const timeouts = () => logged.filter((l) => l.obj.op === "channel-dep-timeout");
+  const ask = (type: "listLive" | "readFlag", id: number) => world.hook.channel.emitFromHook({ v: 1, type, id });
+
+  it("a listLive past the deadline: one warn line with the request type and deadline, and the reply is error.res with no code", async () => {
+    await live(world, { channel: channelDeps({ listLive: hang() }) });
+    const gen = egressChainStatus(CID)!.generation;
+    ask("listLive", 11);
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    expect(timeouts()).toEqual([
+      {
+        level: "warn",
+        obj: { feature: "egress-chain", op: "channel-dep-timeout", session: CID, generation: gen, request: "listLive", deadline_ms: CHANNEL_DEP_DEADLINE_MS },
+        msg: "egress chain channel dep timed out",
+      },
+    ]);
+    expect(world.hook.channel.fromDispatcher.filter((m) => m.type !== "probe" && "id" in m && m.id === 11)).toEqual([{ v: 1, type: "error.res", id: 11 }]);
+  });
+
+  it("50 timeouts of one type: 1 warn, and dep_timeouts 49 on the end line; another type gets its own warn", async () => {
+    await live(world, { channel: channelDeps({ listLive: hang(), readFlag: hang() }) });
+    const gen = egressChainStatus(CID)!.generation;
+    for (let i = 0; i < 50; i++) ask("listLive", 100 + i);
+    ask("readFlag", 200);
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    expect(timeouts().map((l) => l.obj.request)).toEqual(["listLive", "readFlag"]);
+    disposeEgressChain(CID, "web-off");
+    expect(logged.filter((l) => l.obj.op === "chain-ended")).toEqual([
+      { level: "warn", obj: { feature: "egress-chain", op: "chain-ended", session: CID, generation: gen, cause: "web-off", dep_timeouts: { listLive: 49 } }, msg: "egress chain ended" },
+    ]);
+  });
+
+  it("a dep rejection is not a timeout: no channel-dep-timeout line", async () => {
+    await live(world, { channel: channelDeps({ listLive: vi.fn(async () => Promise.reject(Object.assign(new Error("boom"), { code: "57014" }))) }) });
+    ask("listLive", 12);
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    expect(timeouts()).toEqual([]);
+    disposeEgressChain(CID, "web-off");
+    expect(logged.filter((l) => l.obj.op === "chain-ended")).toEqual([]);
+  });
+
+  it("the counts ride on SOLEUR_EGRESS_CHAIN_DEAD", async () => {
+    await live(world, { channel: channelDeps({ listLive: hang() }) });
+    for (let i = 0; i < 3; i++) ask("listLive", 300 + i);
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    world.hook.die(1, null);
+    expect(logged.find((l) => l.msg.startsWith("SOLEUR_EGRESS_CHAIN_DEAD"))?.obj).toMatchObject({ dep_timeouts: { listLive: 2 } });
+  });
+});
+
+// CTO fix-round R5: the token-expiry line is warn only when it carries a count (a clean expiry is every live chain's normal end).
+describe("the token-expiry line's level (CTO fix-round R5)", () => {
+  const expire = async () => {
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000 - TOKEN_EXPIRY_MARGIN_MS + 10_000);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "token-expiry" });
+    return logged.filter((l) => l.obj.op === "token-expiry");
+  };
+
+  it("a clean token expiry: one info line with no counts", async () => {
+    await live();
+    const gen = egressChainStatus(CID)!.generation;
+    expect(await expire()).toEqual([{ level: "info", obj: { feature: "egress-chain", op: "token-expiry", session: CID, generation: gen }, msg: "egress chain ended at token expiry" }]);
+  });
+
+  it("token expiry with suppressed hook faults: one warn line carrying the count", async () => {
+    await live();
+    for (let i = 0; i < 4; i++) world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "connect-refused" });
+    const lines = await expire();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ level: "warn", obj: { hook_faults_suppressed: { "connect-refused": 3 } } });
+    expect(lines[0].obj).not.toHaveProperty("dep_timeouts");
+  });
+
+  it("token expiry with counted dep timeouts: one warn line carrying dep_timeouts", async () => {
+    await live(world, { channel: channelDeps({ readWebAccess: vi.fn(() => new Promise<never>(() => {})) }) });
+    world.hook.channel.emitFromHook({ v: 1, type: "readWebAccess", id: 1 });
+    world.hook.channel.emitFromHook({ v: 1, type: "readWebAccess", id: 2 });
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    const lines = await expire();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ level: "warn", obj: { dep_timeouts: { readWebAccess: 1 } } });
+  });
+});
+
 describe("dead code and tombstones (A10, A14)", () => {
-  it("factory-throw drops the record, as session-end does (the Query never ran, so no notice can read it)", async () => {
+  it("factory-throw drops the record, as session-end does (the Query never ran, or its chain never went live: no notice either way)", async () => {
     await live();
     disposeEgressChain(CID, "factory-throw");
     expect(egressChainStatus(CID)).toBeUndefined();
@@ -1176,7 +1301,7 @@ describe("the reaper (A9, CTO R7)", () => {
         expect(world.revoke.mock.calls.map(([t]) => t).sort()).toEqual(["ghs_orphanBadSynthesized000000000000", "ghs_orphanGoodSynthesized00000000000"]);
         expect(existsSync(good)).toBe(false);
         const ev = sentryCalls().filter((o) => o.op === "reap-dirs");
-        expect(ev).toEqual([{ feature: "egress-chain", op: "reap-dirs", message: "egress chain reaper could not clean the chain root", extra: { code: "EACCES" } }]);
+        expect(ev).toEqual([{ feature: "egress-chain", op: "reap-dirs", message: "egress chain reaper could not clean the chain root", extra: { code: "EACCES", error_class: "Error" } }]);
         expect(vi.mocked(reportSilentFallback).mock.calls.filter(([, o]) => o.op === "reap-dirs").map(([e]) => e)).toEqual([null]);
       } finally {
         chmodSync(join(bad, "locked"), 0o700);
@@ -1197,12 +1322,23 @@ describe("/proc reads without a full scan (CTO R7)", () => {
     expect(world.procScans).toBe(0);
   });
 
-  it("a kernel without the children file falls back to the full scan, and warns once per process", async () => {
+  it("a kernel without the children file falls back to the full scan, and warns exactly once per process (two chains)", async () => {
     world.childrenUnsupported = true;
     await live();
     expect(world.procScans).toBeGreaterThan(0);
-    const warns = logged.filter((l) => l.obj.op === "proc-children-unavailable");
-    expect(warns.length).toBeLessThanOrEqual(1);
+    disposeEgressChain(CID, "session-end");
+    await live();
+    // The latch is reset between tests by __resetEgressChainsForTests (beforeEach), so this count is this test's own.
+    expect(logged.filter((l) => l.obj.op === "proc-children-unavailable")).toHaveLength(1);
+  });
+
+  // Review fix round 1 (perf P-N1): a hook thread that exits between the task listing and its children read is skipped. It is
+  // not a kernel without the children file: no full scan and no warn.
+  it("a thread that exits mid-read is skipped: no full scan, no warn", async () => {
+    world.vanishingThread = true;
+    await live();
+    expect(world.procScans).toBe(0);
+    expect(logged.filter((l) => l.obj.op === "proc-children-unavailable")).toHaveLength(0);
   });
 
   it("the group kill uses the known members first: leader alive -> no scan; leader dead, injector alive -> killed with no scan", async () => {
@@ -1329,7 +1465,7 @@ describe("cleanup emitters send an errno code, never the error (CLO L22)", () =>
     };
     disposeEgressChain(CID, "web-off");
     expect(sentryCalls().filter((o) => o.op === "group-kill")).toEqual([
-      { feature: "egress-chain", op: "group-kill", message: "egress chain group kill failed", extra: { pgid, code: "EPERM" } },
+      { feature: "egress-chain", op: "group-kill", message: "egress chain group kill failed", extra: { pgid, code: "EPERM", error_class: "Error" } },
     ]);
     noText();
   });
@@ -1343,7 +1479,7 @@ describe("cleanup emitters send an errno code, never the error (CLO L22)", () =>
     };
     reapOrphanEgressChains(world.io());
     expect(sentryCalls().filter((o) => o.op === "reap-kill")).toEqual([
-      { feature: "egress-chain", op: "reap-kill", message: "egress chain reaper could not kill an orphan", extra: { pid, code: "ESRCH" } },
+      { feature: "egress-chain", op: "reap-kill", message: "egress chain reaper could not kill an orphan", extra: { pid, code: "ESRCH", error_class: "Error" } },
     ]);
     noText();
   });
@@ -1353,7 +1489,42 @@ describe("cleanup emitters send an errno code, never the error (CLO L22)", () =>
     await settle(spawnEgressChain(input(world), { ...io, clearInterval: () => { throw errno("EINVAL"); } }));
     disposeEgressChain(CID, "web-off");
     expect(sentryCalls().filter((o) => o.op === "dispose")).toEqual([
-      { feature: "egress-chain", op: "dispose", message: "egress chain dispose failed", extra: { conversationId: CID, code: "EINVAL" } },
+      { feature: "egress-chain", op: "dispose", message: "egress chain dispose failed", extra: { conversationId: CID, code: "EINVAL", error_class: "Error" } },
+    ]);
+    noText();
+  });
+
+  // Review fix round 1 (TD P3-N5, L22b): a `code` that is not an errno name (here a path) crosses as null.
+  it("a code that is not an errno name crosses as null, never as text", async () => {
+    await live();
+    const pgid = world.hook.pid;
+    const realKill = world.kill.bind(world);
+    world.kill = (pid: number, signal: string) => {
+      if (pid < 0) throw Object.assign(new TypeError("kill failed"), { code: "/srv/workspaces/acme/secret-path" });
+      realKill(pid, signal);
+    };
+    disposeEgressChain(CID, "web-off");
+    expect(sentryCalls().filter((o) => o.op === "group-kill")).toEqual([
+      { feature: "egress-chain", op: "group-kill", message: "egress chain group kill failed", extra: { pgid, code: null, error_class: "TypeError" } },
+    ]);
+    noText();
+  });
+
+  // Review fix round 1 (TD P3-N5, L22c): a throw out of the per-process loop (here the reap-kill report itself) reaches the
+  // reap-scan report, which sends the errno code and class only, with a null error.
+  it("reap-scan: null error, extra { code, error_class }", () => {
+    const orphan = join(world.chainRoot, "d".repeat(32));
+    world.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", join(orphan, CHAIN_FILES.injectorConfig)] });
+    mkdirSync(world.chainRoot, { recursive: true });
+    world.kill = () => {
+      throw errno("ESRCH");
+    };
+    vi.mocked(reportSilentFallback).mockImplementationOnce(() => {
+      throw errno("EIO");
+    });
+    reapOrphanEgressChains(world.io());
+    expect(sentryCalls().filter((o) => o.op === "reap-scan")).toEqual([
+      { feature: "egress-chain", op: "reap-scan", message: "egress chain reaper could not scan /proc", extra: { code: "EIO", error_class: "Error" } },
     ]);
     noText();
   });

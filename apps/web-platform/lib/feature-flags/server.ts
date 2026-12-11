@@ -10,8 +10,10 @@ import { LRUCache } from "./lru-cache";
 const DEFAULT_FLAGSMITH_API_URL = "https://edge.api.flagsmith.com/api/v1/";
 // 200 ms PER ATTEMPT, not a ceiling: the client passes no `retries`, so flagsmith-nodejs keeps its default of 3 retries
 // 1 s apart, and one uncached read can take about 3.8 s in the worst case (measured, review perf P2-1). Callers on a request
-// path overlap the read with their other work (CTO R3) rather than await it alone; the retries stay (a single 200 ms timeout
-// would otherwise pin every runtime flag of the segment to its env mirror for CACHE_TTL_MS).
+// path overlap the read with their other work (CTO R3) rather than await it alone, but only the slowest other leg hides it: a
+// retry beyond that leg still adds about 1.1 s per timed-out attempt, up to about 3.7 s (accepted residual, CTO R3). The
+// retries stay (a single 200 ms timeout would otherwise pin every runtime flag of the segment to its env mirror for
+// CACHE_TTL_MS).
 const REQUEST_TIMEOUT_SECONDS = 0.2;
 const CACHE_TTL_MS = 30_000;
 
@@ -142,8 +144,10 @@ const RUNTIME_FLAGS = {
   // in PR-1 calls the vend. Read to authorize a vend ONLY through server/credential-broker/flag.ts
   // (`resolveCredentialBrokerFlag`, over `readCredentialBrokerFlagDetailed`), with a per-workspace identity; the bulk
   // snapshot of `getFeatureFlags` also carries its value. Fail-closed: only a Flagsmith `true` (read or cached within
-  // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so the
-  // broker ignores FLAG_CREDENTIAL_BROKER whatever it holds. Creating the Flagsmith feature is an operator action.
+  // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so
+  // FLAG_CREDENTIAL_BROKER can never turn the broker on. It can only refuse: at cold dispatch, a read that fell back or
+  // failed while the mirror reads 1 (`credentialBrokerEnvMirrorOn`) refuses the session's GitHub credential (CTO R1).
+  // Creating the Flagsmith feature is an operator action.
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
   // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
   // (node:sqlite FTS5 + quantized Xenova/all-MiniLM-L6-v2 ONNX RRF) for /api/kb/search and
@@ -191,7 +195,22 @@ export function getFlag(name: EnvFlagName): boolean {
   return envIsOn(ENV_FLAGS[name]);
 }
 
+/**
+ * #11637 (review R-C, CTO R1): the credential-broker flag's env mirror reads on, by this module's own name mapping and parse.
+ * Never an authority to turn the broker on (`readCredentialBrokerFlagDetailed`); server/credential-broker/flag.ts consults it
+ * only after an unreadable read, and only to refuse.
+ */
+export function credentialBrokerEnvMirrorOn(): boolean {
+  return envIsOn(RUNTIME_FLAGS["credential-broker"]);
+}
+
 let _client: Flagsmith | null = null;
+
+/** #11637 CTO R2: whether a Flagsmith client is configured (`FLAGSMITH_ENVIRONMENT_KEY` set). Reports nothing. */
+export function flagsmithClientConfigured(): boolean {
+  return client() !== null;
+}
+
 function client(): Flagsmith | null {
   if (_client) return _client;
   const key = process.env.FLAGSMITH_ENVIRONMENT_KEY;

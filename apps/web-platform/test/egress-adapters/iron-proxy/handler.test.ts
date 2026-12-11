@@ -56,6 +56,8 @@ function rejectOf(reply: BrokerReply) {
 }
 
 describe("IRON_PROXY_CAPABILITIES", () => {
+  // `connect: true` is also what keeps the injector's always-on http/https/metrics listeners safe on loopback (review S-F5;
+  // egress-chain.test.ts pins that they bind 127.0.0.1): the core then requires the CONNECT target on every request.
   it("declares CONNECT, SNI and duplicate headers, frozen (F84)", () => {
     expect(IRON_PROXY_CAPABILITIES).toEqual({ connect: true, sni: true, duplicateHeaders: true });
     expect(Object.isFrozen(IRON_PROXY_CAPABILITIES)).toBe(true);

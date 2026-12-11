@@ -10,6 +10,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   entitled: true,
+  /** Review R-G: the web-access read fails (an RPC error), so the real fail-closed reader resolves false. */
+  webBlip: false,
   brokerFlag: (async () => ({ value: false, fellBack: false })) as () => Promise<{ value: boolean; fellBack: boolean }>,
   brokerReads: 0,
   readsAtSpawn: -1,
@@ -145,15 +147,19 @@ vi.mock("@/server/resolve-bash-autonomous", () => ({
   resolveBashAutonomous: vi.fn(async () => false),
 }));
 
-vi.mock("@/server/resolve-web-egress", () => ({
-  // CTO R3: one microtask in, every leg of the cold-dispatch Promise.all has been started; record whether the broker read was.
-  resolveWebEgress: async () => {
-    await Promise.resolve();
-    h.readsAtWebLeg = h.brokerReads;
-    return h.entitled;
-  },
-  resolveWebEgressStrict: async () => h.entitled,
-}));
+vi.mock("@/server/resolve-web-egress", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/resolve-web-egress")>();
+  return {
+    // CTO R3: one microtask in, every leg of the cold-dispatch Promise.all has been started; record whether the broker read was.
+    // Review R-G: a blip row runs the REAL fail-closed reader over a tenant whose RPC answers an error.
+    resolveWebEgress: async (...a: Parameters<typeof actual.resolveWebEgress>) => {
+      await Promise.resolve();
+      h.readsAtWebLeg = h.brokerReads;
+      return h.webBlip ? actual.resolveWebEgress(...a) : h.entitled;
+    },
+    resolveWebEgressStrict: async () => h.entitled,
+  };
+});
 vi.mock("@/server/egress-forwarder", () => ({
   markEgressRevoked: vi.fn(),
   EgressRevokedError: class extends Error {},
@@ -218,7 +224,9 @@ vi.mock("@supabase/supabase-js", () => ({
 }));
 
 vi.mock("@/lib/supabase/tenant", () => ({
-  getFreshTenantClient: vi.fn(async () => ({ from: mockSupabaseFrom })),
+  getFreshTenantClient: vi.fn(async () =>
+    h.webBlip ? { from: mockSupabaseFrom, rpc: async () => ({ data: null, error: { message: "synthetic rpc blip" } }) } : { from: mockSupabaseFrom },
+  ),
   mintFounderJwt: vi.fn(),
   RuntimeAuthError: class RuntimeAuthError extends Error {},
 }));
@@ -287,6 +295,7 @@ import { realSdkQueryFactory } from "@/server/cc-dispatcher";
 import { AGENT_ENV_ALLOWLIST } from "@/server/agent-env";
 import { WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
 import { generateInstallationToken } from "@/server/github-app";
+import { egressChainStatus } from "@/server/egress-chain";
 import { writeAskpassScriptTo } from "@/server/git-auth";
 
 function makeFakeQuery() {
@@ -421,6 +430,7 @@ async function sessionEnv(): Promise<Record<string, string>> {
 beforeEach(() => {
   vi.clearAllMocks();
   h.entitled = true;
+  h.webBlip = false;
   h.brokerReads = 0;
   h.readsAtSpawn = -1;
   h.readsAtWebLeg = -1;
@@ -481,9 +491,13 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
   });
 
-  // AC-B1 rows (CTO R1): flag on and web access off, or its read blipped to false, mints nothing.
-  it.each(["web access off", "web read blipped false"] as const)("broker flag on, %s: no generateInstallationToken call, one read, no forwarder", async () => {
-    h.entitled = false;
+  // AC-B1 rows (CTO R1): flag on and web access off, or its read blipped to false, mints nothing. Review TD-N1: each row also
+  // pins the refusal STAGE on the tombstone, so the rows go red when the dispatcher passes the posture a wrong web-access value
+  // (B-1 refuses every session today, so "no mint" alone would still hold through `b1-refused`). Review R-G: the blip row
+  // reaches false through the real fail-closed reader on a failed RPC, a different input path from a definitive off.
+  const webRow = { "web access off": () => void (h.entitled = false), "web read blipped false": () => void (h.webBlip = true) };
+  it.each(["web access off", "web read blipped false"] as const)("broker flag on, %s: no generateInstallationToken call, one read, no forwarder, refused web-off", async (path) => {
+    webRow[path]();
     h.brokerFlag = FLAG.on;
     h.installationId = 4242;
     const env = await sessionEnv();
@@ -492,6 +506,9 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(h.spawnForwarder).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(1);
     for (const k of SIX) expect(Object.hasOwn(env, k)).toBe(false);
+    expect(egressChainStatus("conv-1")).toMatchObject({ cause: "refused", stage: "web-off" });
+    const webReadReports = mockReportSilentFallback.mock.calls.filter(([, o]) => o?.feature === "resolve-web-egress" && o?.op === "rpc-read");
+    expect(webReadReports).toHaveLength(path === "web read blipped false" ? 1 : 0);
   });
 
   it("AC-B1: read-failed with the mirror at 0 mints as today", async () => {
@@ -529,6 +546,8 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(h.writes.filter((w) => CERT.test(w))).toEqual([]);
     const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string }>>;
     expect(hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
+    // Review TD-N1: an entitled session passes the posture web access ON, so it reaches the seam (b1-refused), never web-off.
+    expect(egressChainStatus("conv-1")).toMatchObject({ cause: "refused", stage: "b1-refused" });
     // The chain root is denied to the session's sandboxed reads whenever the flag read on (CTO fork 9).
     expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).toMatchObject({ brokerChainRoot: "/dev/shm/soleur-egress-chain" });
     expect(mockBuildAgentSandboxConfig.mock.calls[0]?.[1]).not.toHaveProperty("brokerLiveHosts");
@@ -552,6 +571,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expectSessionKeys(env, false);
     expect(h.spawnForwarder).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(1);
+    expect(egressChainStatus("conv-1")).toMatchObject({ cause: "refused", stage: "web-off" });
   });
 
   it("the literal ambient list is the production allowlist, and the key check is built from the literal, never the import", () => {

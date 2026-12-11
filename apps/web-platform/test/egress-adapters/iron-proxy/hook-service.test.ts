@@ -197,6 +197,12 @@ describe("main.ts source guarantees (R10, R20, Q6, Guard 5 row 4b)", () => {
     expect(code).toMatch(/TransformResponse:[\s\S]*?service\.transformResponse\(\)/);
     expect(code).toMatch(/TransformRequest:[\s\S]*?service\.transformRequest\(call\.request\)/);
   });
+  // A3 / review O-N4: the injector's exit code and signal reach the fault frame. The constant injector path cannot be pointed
+  // at a test binary, so the relay is pinned in source; channel-client.test pins the closed-set filter `fault()` applies.
+  it("relays the injector's exit code and signal into the injector-exit fault (A3)", () => {
+    expect(code).toMatch(/child\.on\(\s*"exit",\s*\(\s*code\b[^,)]*,\s*signal\b[^)]*\)\s*=>\s*markInjectorGone\(\s*"injector-exit",\s*\{\s*code,\s*signal\s*\}\s*\)\s*\)/);
+    expect(code).toMatch(/const markInjectorGone = \(op: HookFaultOp, exit\?: InjectorExit\)[\s\S]*?channel\.fault\(op, exit\);/);
+  });
   it("the injector is spawned only after the handshake and the server bind (refuse-all before the verifier)", () => {
     const iHandshake = code.indexOf("await channel.handshake");
     const iBind = code.indexOf("server.bindAsync(");

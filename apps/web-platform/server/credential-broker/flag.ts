@@ -1,4 +1,4 @@
-import { readCredentialBrokerFlagDetailed } from "@/lib/feature-flags/server";
+import { credentialBrokerEnvMirrorOn, readCredentialBrokerFlagDetailed } from "@/lib/feature-flags/server";
 import type { VEND_FLAG_SUBREASONS } from "./vend-audit-keys";
 
 /**
@@ -18,9 +18,12 @@ import type { VEND_FLAG_SUBREASONS } from "./vend-audit-keys";
 
 export type BrokerFlag = { readonly on: true } | { readonly on: false; readonly subreason: (typeof VEND_FLAG_SUBREASONS)[number] };
 
-/** The env mirror `FLAG_CREDENTIAL_BROKER` reads 1. Consulted only after an unreadable read, and only to refuse (header). */
+/**
+ * The env mirror `FLAG_CREDENTIAL_BROKER` reads on. Consulted only after an unreadable read, and only to refuse (header). The
+ * flag library owns the env name and its parse (review R-C), so the two cannot drift.
+ */
 export function credentialBrokerMirrorOn(): boolean {
-  return process.env.FLAG_CREDENTIAL_BROKER === "1";
+  return credentialBrokerEnvMirrorOn();
 }
 
 export async function resolveCredentialBrokerFlag({ workspaceId }: { workspaceId: string | null }): Promise<BrokerFlag> {

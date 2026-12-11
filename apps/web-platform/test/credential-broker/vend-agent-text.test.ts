@@ -430,9 +430,15 @@ describe("review rulings (CPO P2, P8, P9, P10)", () => {
     );
   });
 
-  it("P10: settings changed says an approval does not carry over to the new conversation", () => {
+  it("P10 (as amended by fix-round P5): settings changed says an approval does not carry over to the new conversation", () => {
     expect(vendAgentText("session-restart-required", { kind: "git-push", subreason: "flag-off" })).toBe(
-      `GitHub access settings for this workspace changed during this conversation. The Owner's GitHub access was not used for this push. Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over, so the Owner must approve again there. ${PUSH}`,
+      `GitHub access settings for this workspace changed during this conversation. The Owner's GitHub access was not used for this push. Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over to the new conversation. ${PUSH}`,
+    );
+  });
+
+  it("fix-round P5: chain-dead's last resort promises no approval gate in the new conversation", () => {
+    expect(vendAgentText("chain-dead", { kind: "git-push" })).toMatch(
+      /If that retry is refused the same way, suggest starting a new conversation; an approval the Owner gave in this conversation does not carry over to it\.$/,
     );
   });
 

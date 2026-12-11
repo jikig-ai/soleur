@@ -23,9 +23,10 @@ Sentry issue (49, 50 and 51). Every emitter sets a fingerprint, so each discrimi
 archived issue stops paging.
 
 The broker ships dark: `FLAG_CREDENTIAL_BROKER` is off in dev and prd, so none of these alerts can fire until the flag is
-turned on for a workspace. A flag flip takes effect at each conversation's NEXT session. A running session keeps the
-environment it started with. One exception: a warm re-resolve that reads the flag as off disposes a live chain (cause
-`flag-off`). That disposal sends one notice to the agent and no `egress-chain-dead`.
+turned on for a workspace. A session's environment and chain are fixed when the session starts, so a flip to on
+takes effect at each conversation's NEXT session. A flip to off also reaches a running session in two ways: the hook
+re-reads the flag on every credentialed request and refuses it (`flag-off`), and a warm re-resolve that reads the flag
+as off disposes the live chain (cause `flag-off`), which sends one notice to the agent and no `egress-chain-dead`.
 
 Every step below reads data. None needs a host shell.
 
@@ -78,7 +79,7 @@ That covers no-approval, pending, cap, denied-recently, a consume rejection such
 | (a) | `internal` / `body-shape`, `pending-no-id`, `create-outcome`, `exception`, `stand-in`, `none`, `unknown` | A defect in the broker core or the carrier: a body in the wrong shape, a pending row with no id, a create outcome no create produces, an exception inside the core, or a credential stand-in the byte scan cannot vouch for. | Not an operator fault. Open an issue with the subreason, `request_id`, `source` and `class`. Many events from one release mean a regression: turn the flag off for the affected workspaces with `soleur:flag-set-role`. |
 | (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
 | (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
-| (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, read the session's chain lines in Better Stack for a channel stall. `fell-back` (answered from the env mirror) is not paged. |
+| (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, search Better Stack for `op:channel-dep-timeout` for the session: it names the request type that missed its deadline (the first per type per chain; later ones are counted in `dep_timeouts` on the chain's end line). `fell-back` (answered from the env mirror) is not paged. |
 
 RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
 
@@ -143,7 +144,7 @@ conversation gets a new chain.
 | `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory) |
 | `injector-exit` | The injector (the iron-proxy binary in the image) exited or failed to spawn, exit code 0 included | `exit_code`, `signal` (relayed by the hook; both null for a spawn failure), then the session's child lines just before the event |
 | `forwarder-exit` | The session's egress forwarder exited | `exit_code`, `signal` |
-| `route-latched` | The forwarder could not connect to the injector's tunnel listener and latched the inject route dead, though the injector may still be running | the forwarder's `inject-route-latched` warn line for the session in Better Stack; `pid_alive` |
+| `route-latched` | The forwarder could not connect to the injector's tunnel listener and latched the inject route dead, though the injector may still be running | the forwarder's `inject-route-latched` warn line for the session in Better Stack; `pid_alive`. A latch after the arming chain already ended is logged at info with `chain: "ended"` and is not a chain death (expected after token expiry, flag-off or a superseded chain). |
 
 **Action.** One event is one session. Nothing needs a restart, because the next session spawns a new chain. The same
 stage across several conversations after a release is a regression in the image: compare the first event's time with
@@ -159,21 +160,48 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   GitHub egress, platform tools unaffected). `b1-refused`: expected while the B-1 seam refuses every chain, which it
   does until PR-3c. `mint-failed`: the scoped installation token could not be minted (GitHub App). `spawn-failed`: the
   chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line (warn level, so it reaches Better
-  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set); a `spawn-failed` refusal raised before any spawn carries the pre-spawn step in `extra.step` instead. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its read failed) and `flag-unreadable` (the flag read fell back, or failed while the `FLAG_CREDENTIAL_BROKER` mirror reads 1) are info lines only and do not reach Sentry or Better Stack: the session took the no-token posture by design (CTO review R1). The rule for
+  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set); a `spawn-failed` refusal raised before any spawn carries the pre-spawn step in `extra.step` instead. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its read failed) and `flag-unreadable` (the flag read failed or fell back while the `FLAG_CREDENTIAL_BROKER` mirror reads 1) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also reported once per process per subreason per debounce window, with no workspace or conversation id: `feature:egress-chain op:flag-unreadable` (tag `subreason`, `extra.flagsmith_configured`) at error level while the mirror reads 1, and at warning level for a failed read while the mirror reads 0 (CTO fix-round R2). `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back. The rule for
   `mint-failed` and `spawn-failed` lands with PR-3c (#13946).
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
   `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
   It carries no message and no stack by design. Each chain reports a fault op at most once per 5 minutes; the rest are
   counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
-  `chain-ended`). Read the session's child lines in Better Stack around the event. The hook's `injector-spawn` and
+  `chain-ended`). Those end lines are warn level, so they reach Better Stack, whenever `hook_faults_suppressed` or
+  `dep_timeouts` is non-empty; a flood is visible there. Read the session's child lines in Better Stack around the event. The hook's `injector-spawn` and
   `injector-exit` faults are not `hook-fault` events: they end the chain as the `injector-exit` stage above.
 - **`revoke-installation-token`** (`feature:github-app`). The token could not be revoked at dispose or reap. It expires
   within one hour. (`token-revoke-failed` under `feature:egress-chain` fires only for a revoke that throws, which the
   production revoke never does.)
 - **`group-kill`, `dispose`, `dir-cleanup`, `reap-kill`, `reap-scan`, `reap-dirs`.** Cleanup steps that failed (`extra.code`
-  is the errno name). Each is best effort. The reaper runs once at process start, so an orphan it misses waits for the
+  is the errno name or null; `extra.error_class` is the thrown value's class from a closed set: `Error`, `TypeError`,
+  `RangeError`, `SystemError` or `other`). Each is best effort. The reaper runs once at process start, so an orphan it misses waits for the
   next deploy or restart; its token still expires within one hour.
 
 **Token expiry is not a fault.** A chain's installation token lasts one hour. The chain is disposed quietly 60 s before
 expiry (cause `token-expiry`), and that sends the agent its own notice, with no Sentry event and no alert. The line
-recording it is info level and does not reach Better Stack.
+recording it is info level and does not reach Better Stack, unless it carries suppressed fault or dep-timeout counts.
+
+**Forwarder route events.** The forwarder's `sni-*` and `arm-refused` lines are logged at warn once per op per
+forwarder; later ones are counted, and teardown writes one warn `route-events-suppressed` line with the counts
+(`route_events_suppressed`).
+
+## Release: the injector binary fetch failed
+
+**Layer:** the release workflow's log line `::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=<stage> mode=release <detail>`, and the
+`fetch_failed_stage` output that the release failure email and Slack message carry
+(`apps/web-platform/infra/fetch-iron-proxy-binary.sh`). The release stops before the image build, so the running release
+is unchanged and no session is affected. There is no fallback, and none may be added: a release that cannot verify the
+binary must not ship it.
+
+```bash
+gh run list --workflow web-platform-release.yml -L 5
+gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
+```
+
+| Stage | Meaning | Action |
+|---|---|---|
+| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner | Re-run the job. If it repeats, the runner image changed: read the setup step's log. |
+| `login` | GHCR refused the workflow token | Check that the release job still has its `packages` permission and that the `jikig-ai/iron-proxy` package still grants this repository read access. |
+| `pull` | The pinned digest is not at the GHCR mirror | Run `iron-proxy-image-mirror.yml` (its `verify` mode first) and compare its digest with the pin in `apps/web-platform/infra/iron-proxy-image.provenance.md`. |
+| `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Open a security issue with the run link. |
+| `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Treat it as a supply-chain event: open a security issue with the run link. |

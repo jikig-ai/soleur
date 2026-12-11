@@ -27,6 +27,7 @@ import {
   type DispatcherMessage,
   type HookFaultOp,
   type HookMessage,
+  type HookRequestType,
 } from "@/server/egress-chain/protocol";
 
 /** The outer backstop (protocol.ts). The core's own deadlines are shorter for every op (the flag and web-access re-reads 5 s,
@@ -36,7 +37,7 @@ export { CHANNEL_REQUEST_TIMEOUT_MS };
 /** How many timed-out request ids are remembered so their late replies are dropped (oldest forgotten first). */
 const TIMED_OUT_MEMORY = 256;
 
-type Op = "readFlag" | "readWebAccess" | "listLive" | "consume" | "createVend";
+type Op = HookRequestType;
 /** A request as built here: the message minus the version and the id the channel assigns. */
 type RequestBody<T extends Op> = Omit<Extract<HookMessage, { type: T }>, "v" | "id">;
 /** The injector's exit, as the `injector-exit` fault carries it. */
@@ -45,6 +46,10 @@ export interface InjectorExit {
   signal: NodeJS.Signals | null;
 }
 type Reply = Exclude<DispatcherMessage, { type: "handshake" | "probe" }>;
+
+const EXIT_SIGNALS = new Set<string>(CHANNEL_EXIT_SIGNALS);
+/** A signal name from the closed `CHANNEL_EXIT_SIGNALS` set (anything else crosses as null). */
+const isExitSignal = (s: string | null): s is ChannelExitSignal => s !== null && EXIT_SIGNALS.has(s);
 
 interface Pending {
   op: Op;
@@ -198,8 +203,8 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
     },
     fault(op, exit) {
       if (op === "injector-exit" && exit) {
-        const code = Number.isInteger(exit.code) && (exit.code as number) >= 0 && (exit.code as number) <= 255 ? exit.code : null;
-        const signal = exit.signal !== null && (CHANNEL_EXIT_SIGNALS as readonly string[]).includes(exit.signal) ? (exit.signal as ChannelExitSignal) : null;
+        const code = typeof exit.code === "number" && Number.isInteger(exit.code) && exit.code >= 0 && exit.code <= 255 ? exit.code : null;
+        const signal = isExitSignal(exit.signal) ? exit.signal : null;
         send({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op, code, signal });
         return;
       }

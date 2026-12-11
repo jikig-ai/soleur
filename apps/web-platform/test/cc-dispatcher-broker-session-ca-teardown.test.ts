@@ -1,6 +1,8 @@
 /**
  * #11637 PR-3b2 review B2 (CLO L28(a), data-integrity P2-1): a live broker session's random-named CA bundle is removed when
- * the session closes, by the close hook every close path runs (`handleCcCloseQuery`), keyed on the session's own ids.
+ * the session closes, by the close hook every orderly close path runs (`handleCcCloseQuery`), keyed on the session's own ids.
+ * A crash or restart skips this hook; the bundle it leaves is swept by the workspace's next `prepareBrokerSessionFiles`
+ * (review D-N1, pinned in session-file-write.test.ts).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 

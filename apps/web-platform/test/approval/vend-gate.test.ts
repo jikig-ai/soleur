@@ -3,6 +3,8 @@
  * broker flag for a workspace (a throw is a failed read); `readDecideTarget` is the user-context RLS pre-read of the two
  * scalar columns the gate needs, never the action text. Synthesized ids only.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ flag: vi.fn() }));
@@ -93,5 +95,41 @@ describe("decideTargetReader (the typed adapter both decide surfaces use)", () =
     const rpcOnly = toApprovalRpcClient({ rpc: async () => ({ data: null, error: null }) } as never);
     // @ts-expect-error the RPC client has no `from`: the pre-read must run on the raw user-context client.
     expect(typeof decideTargetReader(rpcOnly)).toBe("function");
+  });
+});
+
+// Review nextjs N-1: a service-role client has the same TS type as the tenant client in ws-handler.ts, so the compiler cannot
+// refuse `decideTargetReader(createServiceClient())`. The two call sites are pinned by their text instead (comments stripped,
+// anchored on the call form): the WebSocket decide passes the tenant client it got from `tenantFor` (the user's fresh tenant
+// JWT), and the route passes the cookie-session client from `@/lib/supabase/server`'s `createClient`.
+describe("decideTargetReader call sites (review nextjs N-1)", () => {
+  const APP = join(__dirname, "..", "..");
+  const code = (file: string) =>
+    readFileSync(join(APP, file), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+  const calls = (src: string) => [...src.matchAll(/\bdecideTargetReader\(([^()]*)\)/g)].map((m) => m[1]!.trim());
+
+  it("ws-handler.ts: one call, on the tenant client tenantFor returned", () => {
+    const src = code("server/ws-handler.ts");
+    expect(calls(src)).toEqual(["tenantDecide"]);
+    expect(src.match(/\bconst tenantDecide = await tenantFor\(userId, "approval-decide"\);/g)).toHaveLength(1);
+    expect(src.match(/\btenantDecide\s*=/g)).toHaveLength(1);
+    expect(src).toMatch(/async function tenantFor\([^)]*\)[^{]*\{\s*try \{\s*return await getFreshTenantClient\(userId\);/);
+  });
+
+  it("the decide route: one call, on the cookie-session client from @/lib/supabase/server", () => {
+    const src = code("app/api/approvals/[id]/decide/route.ts");
+    expect(calls(src)).toEqual(["supabase"]);
+    expect(src.match(/\bconst supabase = await createClient\(\);/g)).toHaveLength(1);
+    expect(src.match(/\bsupabase\s*=/g)).toHaveLength(1);
+    expect(src).toMatch(/^import \{ createClient \} from "@\/lib\/supabase\/server";$/m);
+    expect(src).not.toMatch(/createServiceClient|service-role|SERVICE_ROLE/);
+  });
+
+  it("instrument control: a service-role client at either call site is red", () => {
+    expect(calls("x(decideTargetReader(createServiceClient()))")).not.toEqual(["tenantDecide"]);
+    expect(calls("decideTargetReader(supabase)")).not.toEqual(["tenantDecide"]);
+    expect(calls("decideTargetReader(serviceClient)")).not.toEqual(["supabase"]);
   });
 });
