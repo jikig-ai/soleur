@@ -21,8 +21,9 @@
 # COMPLETENESS (S15, F4f'). Every registered argv file whose non-comment lines match the directory-read idiom
 # (--print-idiom: WORKFLOWS_DIR, or any `.github/workflows` reference not followed by a filename) must be a `census` or `exclude` row, else `census-unclassified`. Reasons are `<category>: <evidence>`;
 # census rows use `live-tree`, exclude rows one of lane-member | fixture-only | named-file | string-literal | cost.
-# --census-check also sums scripts/suite-durations*.tsv over the census rows (an unmeasured suite costs 60000 ms) and
-# fails above 450000 ms, half the lane's conditional bound.
+# --census-check also sums scripts/suite-durations*.tsv over the census rows the lane runs (an unmeasured suite costs
+# 60000 ms; a row it SKIPs as needs-deps or rows-split costs 0) and fails above 450000 ms, half the lane's conditional
+# bound.
 #
 # USAGE
 #   workflow-consumer-suites.sh --base <ref> [--run] [--cap N]          changed set = the <ref>...HEAD diff
@@ -164,8 +165,10 @@ resolve_module() {
   done
   return 1
 }
-# Test files a directory registration runs (bun/vitest-style JS/TS and pytest-style Python names).
-DIR_TEST_RE='(\.(test|spec)|_(test|spec))\.(ts|tsx|js|jsx|mjs|cjs)$|(^|/)test_[^/]*\.py$|_test\.py$'
+# Test files a directory registration runs, by its runner: pytest-style names for a python/pytest registration,
+# bun/vitest-style JS/TS names for any other (V-2: a bun directory never claims a test_*.py).
+DIR_JS_RE='(\.(test|spec)|_(test|spec))\.(ts|tsx|js|jsx|mjs|cjs)$'
+DIR_PY_RE='(^|/)test_[^/]*\.py$|_test\.py$'
 add_cand() {  # <file> <group> <run-argv>
   if [[ -z "${CAND_GROUP[$1]:-}" ]]; then CAND_GROUP[$1]="$2"; FILES+=("$1"); RUN[$1]="$3"; fi
 }
@@ -188,7 +191,8 @@ for grp in "${GROUPS_ALL[@]}"; do
       [[ "$tok" == -* ]] && continue
       t="${tok#./}"; t="${t%%::*}"
       is_file "$t" && { f="$t"; break; }
-      [[ "$t" != /* && "$t" != *..* && -d "$t" && ! -L "${t%/}" ]] && dir="$tok"   # the last directory operand
+      # the last directory operand, spelled with a trailing `/` (so `bun test`'s own `test` word never counts)
+      [[ "$t" == */ && "$t" != /* && "$t" != *..* && -d "$t" && ! -L "${t%/}" ]] && dir="$tok"
     done
     # `python3 -m unittest|pytest <module>` names a module, not a file (review CQ-5, FR1-F1): flags are skipped,
     # and the first module token that resolves wins.
@@ -204,8 +208,9 @@ for grp in "${GROUPS_ALL[@]}"; do
       # candidate of its own, run with the directory replaced by that file. Added after every group's records, so an
       # explicit registration of the same file wins, and no label is charged (census-cost would bill the whole tree).
       d="${dir#./}"; d="${d%/}/"; hits=0
+      case "${rec[2]-}" in python*|pytest) dre="$DIR_PY_RE" ;; *) dre="$DIR_JS_RE" ;; esac
       for t in "${TRACKED_LIST[@]}"; do
-        [[ "$t" == "$d"* && "$t" =~ $DIR_TEST_RE ]] || continue
+        [[ "$t" == "$d"* && "$t" =~ $dre ]] || continue
         dargv=(); for tok in "${rec[@]:2}"; do if [[ "$tok" == "$dir" ]]; then dargv+=("$t"); else dargv+=("$tok"); fi; done
         DIR_CANDS+=("$t"$'\x1f'"$grp"$'\x1f'"$(IFS=$'\t'; printf '%s' "${dargv[*]}")"); hits=$((hits + 1))
       done
@@ -247,6 +252,10 @@ if [[ "$mode" == census ]]; then
   # cost of the census rows: a file-keyed row wins, else the sum of its registration labels' rows
   total=0 unmeasured=0
   for p in ${CENSUS[@]+"${CENSUS[@]}"}; do
+    # a row the lane SKIPs (registered outside `scripts`, or a --rows split) never runs here, so it costs nothing;
+    # it still prints its SKIP line on every workflow change, which puts it in the Test plan's owed-to-CI list (V-1)
+    if [[ "${CAND_GROUP[$p]:-}" != scripts ]]; then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi
+    if [[ -n "${ROWSPLIT[$p]:-}" ]]; then say "census-cost suite=$p ms=0 skip=rows-split"; continue; fi
     ms="$(awk -F'\t' -v k="$p" '$1==k && $2 ~ /^[0-9]+$/ {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
     if [[ -z "$ms" ]]; then
       ms=0 hit=0

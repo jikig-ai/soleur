@@ -21,3 +21,4 @@
 ## Operator Constraints
 
 - constraint: never read admin-full.key, admin-lock.key or age-identity.txt, no secrets via bang or chat, deploy window arm ack-recovery are operator-typed only, no test reads KEYWARD_HOME or the keyward config dir, keys generated per run in a tmp dir, run guards with CLAUDE_PLUGIN_ROOT set to the worktree plugin dir, if the host is under heavy load, rely on CI for the full battery but still run the ratchet lane.
+- ci-is-the-gate: if the host is under heavy load, rely on CI for the full battery but still run the ratchet lane

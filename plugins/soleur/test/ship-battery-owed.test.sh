@@ -1343,9 +1343,14 @@ assert_lacks "$O19L" "ratchet lane" "T19b-lane (control) the CI-evidence SKIPPAB
 # operator's untrusted words is pinned byte-exact as the line's ENDING, once (FR1-F4): a negation scan cannot see a
 # capitalised "No", a reworded clause or an appended ", unless ...", and an exact ending sees all three.
 OBLIG19="The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
-t19o_ends() { # <line> -> "ends-once" when the line ends with OBLIG19 and holds it exactly once
-  local n; n="$(grep -oF -- "$OBLIG19" <<<"$1" | grep -c '' | tr -d ' ')"
-  if [[ "$1" == *"$OBLIG19" && "$n" == 1 ]]; then echo ends-once; else echo "ends=$([[ "$1" == *"$OBLIG19" ]] && echo y || echo n) count=$n"; fi
+# The whole fixed text after the operator's words, not only the obligations (V-7): a negating sentence inserted
+# between the words and the obligations must red too. The fixed prefix before the words is pinned once as well.
+TAIL19="): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. $OBLIG19"
+HEAD19="operator declared CI the gate (untrusted text from session-state.md: "
+t19o_ends() { # <line> -> "ends-once" when the line ends with TAIL19, holds OBLIG19 once and HEAD19 once
+  local n h; n="$(grep -oF -- "$OBLIG19" <<<"$1" | grep -c '' | tr -d ' ')"; h="$(grep -oF -- "$HEAD19" <<<"$1" | grep -c '' | tr -d ' ')"
+  if [[ "$1" == *"$TAIL19" && "$n" == 1 && "$h" == 1 ]]; then echo ends-once
+  else echo "ends=$([[ "$1" == *"$TAIL19" ]] && echo y || echo n) count=$n head=$h"; fi
 }
 for _mode in bare token-only; do
   if [[ "$_mode" == bare ]]; then O19O="$(run_gate_args_out "$W19b2" "$S19b2")"; else O19O="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")"; fi

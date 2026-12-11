@@ -16,7 +16,7 @@
 #   READY_REPO_GUARDS verdict=PASS|RED ran=<k> tree=<top>
 # Exit: 0 all passed · 1 a guard red · 2 not measured, with a `reason=` on the terminal line: no-top (the top could
 # not be resolved), cd-failed, argv-unsafe row=<name> (a row argv outside the allowlist below: words of
-# [A-Za-z0-9_./:=+,@%-] joined by single spaces; anything else (quotes, $, globs, ; | & < > ( ) ` [ { ~ #, tabs,
+# [A-Za-z0-9_./:=+,@%-] joined by single spaces, the first without `=`; anything else (quotes, $, globs, ; | & < > ( ) ` [ { ~ #, tabs,
 # newlines) this file's plain word split, the lane's `bash -c` and test-all could read differently; refused before
 # any row runs; remedy: rewrite the row to CI's registration in that form) or no-rows (vacuous: the table parsed to
 # zero rows).
@@ -52,9 +52,10 @@ if [[ ! -d plugins/soleur/test ]]; then
 fi
 
 # Every row's argv must mean the same under a plain word split, `bash -c` and test-all, so it is an ALLOWLIST:
-# words of [A-Za-z0-9_./:=+,@%-] joined by single spaces. A denylist of shell metacharacters left `;`, `|`, `&&`,
+# words of [A-Za-z0-9_./:=+,@%-] joined by single spaces, the first word without `=` (a leading NAME=value is an
+# assignment to `bash -c` but a command name here, V-6). A denylist of shell metacharacters left `;`, `|`, `&&`,
 # backticks and redirections through (review fix round 1). Checked for all rows before any runs.
-ARGV_SAFE_RE='^[A-Za-z0-9_./:=+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*$'
+ARGV_SAFE_RE='^[A-Za-z0-9_./:+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*$'
 for row in ${READY_GUARDS[@]+"${READY_GUARDS[@]}"}; do
   [[ "$row" == *"|"* ]] || continue
   [[ "${row#*|}" =~ $ARGV_SAFE_RE ]] || { echo "READY_REPO_GUARDS verdict=RED ran=0 tree=$TOP reason=argv-unsafe row=${row%%|*}"; exit 2; }

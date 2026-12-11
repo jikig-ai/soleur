@@ -597,7 +597,8 @@ PY
   # first), in two spellings a metacharacter denylist let through (`;` and `||`), so a check that only reads the
   # first row, or the old ' " $ * ? \ denylist, stays green on neither.
   if want G-B6; then R="$WORK/row-gb6"; ok=1; k6=0
-    for form in 'bash plugins/soleur/test/fixture-env-adoption.test.sh; true' 'bash plugins/soleur/test/fixture-env-adoption.test.sh || true'; do
+    for form in 'bash plugins/soleur/test/fixture-env-adoption.test.sh; true' 'bash plugins/soleur/test/fixture-env-adoption.test.sh || true' \
+                'READY_X=1 bash plugins/soleur/test/fixture-env-adoption.test.sh'; do
       G="$R/scratch-$((++k6))"; mkdir -p "$R"; mk_guard_repo "$G" || { fail "G-B6 fixture build"; ok=0; break; }; GP="$(cd -P "$G" && pwd -P)"
       python3 -I - "$G/scripts/ready-repo-scanning-guards.sh" "$form" <<'PY'
 import re, sys
@@ -610,7 +611,7 @@ PY
       [[ "$mrc" == 0 && "$RC" == 2 ]] && grep -qx "READY_REPO_GUARDS verdict=RED ran=0 tree=$GP reason=argv-unsafe row=unsafe" <<<"$OUT" \
         && ! grep -q -e '^READY_REPO_GUARD ' -e 'SCANNED=' <<<"$OUT" || { ok=0; break; }
     done
-    (( ok == 1 )); row "G-B6 a second row whose argv carries ; or || -> rc 2, reason=argv-unsafe row=unsafe, ran=0, nothing ran" $?; fi
+    (( ok == 1 )); row "G-B6 a second row whose argv carries ; or || or a leading NAME=value -> rc 2, reason=argv-unsafe row=unsafe, ran=0, nothing ran" $?; fi
 fi
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -739,7 +740,7 @@ PY
     'TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"' 'TOP="$(git rev-parse --show-toplevel)"'
   gmrow GM6 wrapper G-B1 red "empty the wrapper table" 'READY_GUARDS=(' 'READY_GUARDS=(); _UNUSED=('
   gmrow GM7 wrapper G-B4 red "drop the ran=0 vacuity exit" 'if (( ran == 0 )); then' 'if false; then'
-  ARE="ARGV_SAFE_RE='^[A-Za-z0-9_./:=+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*\$'"
+  ARE="ARGV_SAFE_RE='^[A-Za-z0-9_./:+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*\$'"
   gmrow GM8 wrapper G-B6 red "the argv allowlist accepts anything" "$ARE" "ARGV_SAFE_RE='.*'"
   gmrow GM9 wrapper G-B6 red "the argv check reverts to the quote/expansion denylist" "$ARE" 'ARGV_SAFE_RE='"'"'^[^"$*?\\]*$'"'"
   gmrow GP1 doc G-A1 pass "a prefixed assignment before the wrapper line" "$WL" "  READY_X=1 bash \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\""
