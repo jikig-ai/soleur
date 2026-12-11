@@ -5318,16 +5318,6 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "apps/web-platform/infra/variables.tf"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
-AFFECTED_SCRIPTS_FOLLOWTHROUGHS_CLOUDFLARED_PQ_TUNNEL_13770_PATHS=(
-  "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh"
-  "scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh"
-  "scripts/tunnel-connector-census.sh"
-  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
-  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
-  ".github/workflows/scheduled-inngest-health.yml"
-  ".github/workflows/apply-web-platform-infra.yml"
-  "scripts/lib/test-affected-paths.sh"               # THIS FILE
-)
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
   "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
   "apps/web-platform/infra/cloudflare-settings.tf"

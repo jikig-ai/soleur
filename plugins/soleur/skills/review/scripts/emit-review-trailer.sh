@@ -229,8 +229,14 @@ done
 # the VERIFY block at the bottom exists to prevent — just on a different field.
 for _pair in "AGENTS_RAN:$AGENTS_RAN" "AGENTS_EXPECTED:$AGENTS_EXPECTED"; do
   _name="${_pair%%:*}"; _val="${_pair#*:}"
-  if [[ -n "$_val" && ! "$_val" =~ ^[0-9]+$ ]]; then
-    echo "emit-review-trailer: --${_name,,} must be a non-negative integer (got '${_val}')" >&2
+  # `0` or 1-6 digits with no leading zero, the same predicate as review-seats-token.sh's
+  # is_count: `[[ 08 -gt 5 ]]` reads octal (false, with a diagnostic) and a 20-digit value wraps
+  # at 2^64, so either would skip the ran>expected refusal below and derive `full`.
+  # (bash-3.2-safe: no `${var,,}`; the raw value is sanitized before it is echoed.)
+  if [[ -n "$_val" && ! "$_val" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+    _lname=$(printf '%s' "$_name" | tr '[:upper:]' '[:lower:]')
+    _san=$(printf '%s' "$_val" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 40)
+    echo "emit-review-trailer: --${_lname} must be 0 or 1 to 6 digits with no leading zero (got '${_san:-?}')" >&2
     exit 2
   fi
 done
