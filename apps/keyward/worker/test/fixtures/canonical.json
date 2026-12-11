@@ -1,5 +1,5 @@
 {
-  "_comment": "Cross-language fixture for keyward canonical bytes and passphrase derivation. Expected values were computed with sha256sum and openssl dgst -mac HMAC, not with crypto.js. Canonical v2 (2026-12-09, #13799) binds the fixed signing suite and the committed ORIGIN: keyward/v2, ORIGIN, ed25519, then the request fields. The slice B shell client must reproduce every case.",
+  "_comment": "Cross-language fixture for keyward canonical bytes and passphrase derivation. Expected values were computed with sha256sum and openssl dgst -mac HMAC, not with crypto.js. Canonical v2 (2026-12-09, #13799) binds the fixed signing suite and the committed ORIGIN: keyward/v2, ORIGIN, ed25519, then the request fields. The slice B host client (apps/keyward/host, Go) must reproduce every case; the enroll case (counter 0, added 2026-12-10 for #13762) also pins the enroll body bytes its builder emits.",
   "canonical": [
     {
       "method": "POST",
@@ -18,6 +18,15 @@
       "body": "",
       "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/admin/lock\n\nnonce-abcdef0123456789\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/enroll",
+      "label": "prd",
+      "counter_or_nonce": "0",
+      "body": "{\"label\":\"prd\",\"host_pub\":\"MCowBQYDK2VwAyEAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"counter\":0,\"age_r\":\"-----BEGIN AGE ENCRYPTED FILE-----\\nZml4dHVyZQ==\\n-----END AGE ENCRYPTED FILE-----\\n\",\"r_sha256\":\"66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925\",\"boot_id\":\"0f0e0d0c-0b0a-4908-8706-050403020100\"}",
+      "body_sha256": "dd4297d05f4404a9c8276a6b24119d48dc3f93b9633993c84e705833e7e3f3e7",
+      "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/enroll\nprd\n0\ndd4297d05f4404a9c8276a6b24119d48dc3f93b9633993c84e705833e7e3f3e7"
     }
   ],
   "passphrase": [
