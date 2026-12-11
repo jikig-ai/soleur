@@ -32,6 +32,7 @@ import {
   assertOriginPinned,
   baseUrl,
   deployCore,
+  derivePublicKey,
   exitCodeFor,
   gitEnv,
   loadPrivateKey,
@@ -53,6 +54,7 @@ import {
   recoveryRToBase64,
   refuseInterceptionEnv,
   resolveDeployAccount,
+  rotateCore,
   sanitizeRemote,
   run as runCommand,
   smokeCore,
@@ -67,7 +69,7 @@ import {
   writePin,
 } from "../../bin/keyward-admin.ts";
 import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../src/config.js";
-import { b64, sha256Hex } from "../src/crypto.js";
+import { b64, sha256Hex, verifySignature } from "../src/crypto.js";
 import { call, captureFetch, enroll, genKey, makeEnv } from "./helpers.js";
 
 let dir;
@@ -929,6 +931,156 @@ describe("keyward-admin key home and owner checks (CTO H9)", () => {
     writeFileSync(p, "synthetic", { mode: 0o600 });
     expect(readSecretFile(p)).toBe("synthetic");
     expect(() => readSecretFile(p, me + 1)).toThrow(/is owned by uid/);
+  });
+});
+
+describe("keyward-admin rotate-admin-keys (B5, CTO F3b, G2)", () => {
+  // ask answers the typed prompt; out is stdout (the config.js lines), err stderr.
+  async function rotate(home, answer = "stored") {
+    const out = [];
+    const err = [];
+    const asked = [];
+    let e;
+    let res;
+    try {
+      res = await rotateCore({ home, ask: async (q) => (asked.push(q), answer), out: (x) => out.push(x), err: (x) => err.push(x) });
+    } catch (x) {
+      e = x;
+    }
+    return { e, res, out: out.join("\n"), err: err.join(""), asked };
+  }
+  const printed = (out) => ({ full: out.match(/^ {2}full: "([^"]+)",$/m)?.[1], lock: out.match(/^ {2}lock: "([^"]+)",$/m)?.[1] });
+  const signs = async (privPath, pubB64) => {
+    const k = await loadPrivateKey(privPath);
+    const sig = b64(new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, k, new TextEncoder().encode("rotation-test"))));
+    return verifySignature(pubB64, sig, "rotation-test");
+  };
+  const withUmask = async (m, fn) => {
+    const prev = process.umask(m);
+    try {
+      return await fn();
+    } finally {
+      process.umask(prev);
+    }
+  };
+
+  test("writes the .new pair 0600 into a 0700 home, then prints keys that verify the .new signatures (umask 022)", async () => {
+    const home = join(dir, "fresh-home"); // not yet created
+    const r = await withUmask(0o022, () => rotate(home));
+    expect(r.e).toBeUndefined();
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+    for (const n of ["admin-full.key.new", "admin-lock.key.new"]) expect(statSync(join(home, n)).mode & 0o777).toBe(0o600);
+    expect(readdirSync(home).sort()).toEqual(["admin-full.key.new", "admin-lock.key.new"]); // no current, no temp dir
+    expect(r.asked).toEqual(['Type "stored" once both .new files are in the password manager: ']);
+    const keys = printed(r.out);
+    expect(keys).toEqual(r.res);
+    expect(await signs(join(home, "admin-full.key.new"), keys.full)).toBe(true);
+    expect(await signs(join(home, "admin-lock.key.new"), keys.lock)).toBe(true);
+    expect(await signs(join(home, "admin-full.key.new"), keys.lock)).toBe(false);
+    expect(r.err).toMatch(/password manager/);
+    expect(r.err).toMatch(/cmp - "\$KEYWARD_HOME"\/admin-full\.key\.new/);
+    expect(r.out).toMatch(/rotate-admin-keys --promote|deploy/);
+  });
+
+  test("derivePublicKey (JWK re-import, exportKey spki) equals the generated SPKI", async () => {
+    const pair = await newKeyPair();
+    const home = keyHome();
+    putKey(join(home, "k"), pair);
+    expect(await derivePublicKey(join(home, "k"))).toBe(pair.pubB64);
+  });
+
+  test("no 'stored' answer: exit 1, no public key printed, the .new files stay", async () => {
+    const home = keyHome();
+    const r = await rotate(home, "yes");
+    expect(r.e).toBeInstanceOf(AdminError);
+    expect(exitCodeFor(r.e)).toBe(1);
+    expect(r.e.message).toMatch(/no public key printed/);
+    expect(r.out).toBe("");
+    expect(existsSync(join(home, "admin-full.key.new"))).toBe(true);
+    expect(existsSync(join(home, "admin-lock.key.new"))).toBe(true);
+  });
+
+  test("a re-run with both .new files regenerates nothing and prints the same keys", async () => {
+    const home = keyHome();
+    const first = await rotate(home, "no");
+    const before = ["admin-full.key.new", "admin-lock.key.new"].map((n) => readFileSync(join(home, n), "utf8"));
+    const again = await rotate(home);
+    expect(again.e).toBeUndefined();
+    expect(["admin-full.key.new", "admin-lock.key.new"].map((n) => readFileSync(join(home, n), "utf8"))).toEqual(before);
+    const third = await rotate(home);
+    expect(printed(third.out)).toEqual(printed(again.out));
+    expect(first.out).toBe("");
+  });
+
+  test("the current keys are neither needed nor touched", async () => {
+    const home = keyHome();
+    const cur = await newKeyPair();
+    putKey(join(home, "admin-full.key"), cur);
+    const before = readFileSync(join(home, "admin-full.key"), "utf8");
+    expect((await rotate(home)).e).toBeUndefined();
+    expect(readFileSync(join(home, "admin-full.key"), "utf8")).toBe(before);
+  });
+
+  test("a lone .old from a previous rotation refuses: back it up, delete it, re-run", async () => {
+    const home = keyHome();
+    putKey(join(home, "admin-lock.key.old"), await newKeyPair());
+    const r = await rotate(home);
+    expect(r.e?.message).toMatch(/a previous rotation's .*admin-lock\.key\.old is still here: confirm the password manager holds that old key under its own entry, delete the \.old file, and re-run/);
+    expect(readdirSync(home)).toEqual(["admin-lock.key.old"]);
+  });
+
+  test("half a key pair refuses, naming the file", async () => {
+    const home = keyHome();
+    putKey(join(home, "admin-full.key.new"), await newKeyPair());
+    const r = await rotate(home);
+    expect(r.e?.message).toBe(`half a key pair: delete ${join(home, "admin-full.key.new")} and re-run`);
+    expect(r.out).toBe("");
+  });
+
+  test("a rotation in flight refuses with 'run --promote' before the .old and half-pair refusals", async () => {
+    // (a) a .new that matches the committed keys: its PR is merged.
+    const a = keyHome();
+    const nf = await newKeyPair();
+    putKey(join(a, "admin-full.key.new"), nf);
+    ADMIN_KEYS.full = nf.pubB64; // half a pair too: the in-flight refusal must win
+    const ra = await rotate(a);
+    expect(ra.e?.message).toMatch(/a rotation is in progress.*run rotate-admin-keys --promote.*never delete these files/);
+    // (b) a .new/.old mix that matches nothing committed (a promote stopped half-way).
+    const b = keyHome();
+    putKey(join(b, "admin-full.key"), await newKeyPair());
+    linkSync(join(b, "admin-full.key"), join(b, "admin-full.key.old"));
+    putKey(join(b, "admin-full.key.new"), await newKeyPair());
+    putKey(join(b, "admin-lock.key.new"), await newKeyPair());
+    const rb = await rotate(b);
+    expect(rb.e?.message).toMatch(/a rotation is in progress/);
+    expect(rb.e.message).not.toMatch(/delete the \.old/);
+    expect(readdirSync(b).sort()).toEqual(["admin-full.key", "admin-full.key.new", "admin-full.key.old", "admin-lock.key.new"]);
+  });
+
+  test("a 0755 home refuses before anything is written", async () => {
+    const home = keyHome();
+    chmodSync(home, 0o755);
+    expect((await rotate(home)).e?.message).toMatch(/chmod 700/);
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  test("age-identity.txt is never opened: a FIFO there does not block the rotation (subprocess, hard timeout)", () => {
+    const home = keyHome();
+    const fifo = join(home, "age-identity.txt");
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    const cli = join(import.meta.dir, "../../bin/keyward-admin.ts");
+    const code = `import { rotateCore } from ${JSON.stringify(cli)}; const r = await rotateCore({ home: ${JSON.stringify(home)}, ask: async () => "stored", out: () => {}, err: () => {} }); console.log(r.full ? "rotated" : "no");`;
+    const r = spawnResult(spawnSync(process.execPath, ["-e", code], { cwd: dir, timeout: 20000, encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir } }));
+    expect(r.stdout.trim()).toBe("rotated");
+    expect(r.status).toBe(0);
+    expect(statSync(fifo).isFIFO()).toBe(true);
+    expect(readdirSync(home).sort()).toEqual(["admin-full.key.new", "admin-lock.key.new", "age-identity.txt"]);
+  });
+
+  test("parseArgs: rotate-admin-keys takes only --promote", () => {
+    expect(parseArgs(["rotate-admin-keys"])).toEqual({ cmd: "rotate-admin-keys", flags: {} });
+    expect(parseArgs(["rotate-admin-keys", "--promote"]).flags).toEqual({ promote: true });
+    expect(() => parseArgs(["rotate-admin-keys", "--key-type", "ed25519"])).toThrow(UsageError);
   });
 });
 

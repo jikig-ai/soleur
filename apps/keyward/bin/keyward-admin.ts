@@ -287,6 +287,7 @@ export async function send(req: Request, fetchFn: typeof fetch = fetch): Promise
 const COMMAND_FLAGS: Record<string, Record<string, "value" | "bool">> = {
   help: {},
   keygen: {},
+  "rotate-admin-keys": { promote: "bool" },
   window: { label: "value", minutes: "value", "expect-kek": "bool", "pin-ipv4": "value", "no-pin": "bool", "discard-unacked-recovery": "bool" },
   lock: { "lock-key": "bool", reason: "value" },
   arm: {},
@@ -526,6 +527,92 @@ age recipient for the host's recovery R (slice B): ${recipient}
 Now: copy all three files to the password manager, move age-identity.txt OFFLINE
 (kept apart from the admin keys), then delete the local age-identity.txt.`);
   });
+}
+
+// --- rotate-admin-keys (B5, CTO F3b, G2) -------------------------------------------------
+// The two Ed25519 admin keys only: this code never names, stats or opens age-identity.txt.
+const ROLES: Role[] = ["full", "lock"];
+
+/** The SPKI (base64) of the private key at path: extractable pkcs8 import, JWK `x`, re-imported as a public key. */
+export async function derivePublicKey(path: string): Promise<string> {
+  assertKeywardHome(dirname(path));
+  const der = unb64(readSecretFile(path));
+  const priv = await crypto.subtle.importKey("pkcs8", der, { name: "Ed25519" }, true, ["sign"]);
+  const { x } = (await crypto.subtle.exportKey("jwk", priv)) as JsonWebKey;
+  const pub = await crypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x }, { name: "Ed25519" }, true, ["verify"]);
+  return b64(new Uint8Array(await crypto.subtle.exportKey("spki", pub)));
+}
+
+export type RotateDeps = {
+  home: string;
+  ask: (prompt: string) => Promise<string>; // one typed line (production: ttyLine)
+  out: (s: string) => void; // stdout: the config.js lines
+  err: (s: string) => void;
+};
+
+/** Write admin-full.key.new and admin-lock.key.new; print their public keys only after the operator types "stored" (CTO G2). */
+export async function rotateCore({ home, ask, out, err }: RotateDeps): Promise<{ full: string; lock: string }> {
+  if (!existsSync(home)) {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    chmodSync(home, 0o700);
+  }
+  assertKeywardHome(home);
+  const path = (r: Role, sfx: string) => join(home, `${ADMIN_KEY_FILES[r]}${sfx}`);
+  const present = (r: Role, sfx: string) => keyStat(path(r, sfx)) !== null;
+  const news = ROLES.filter((r) => present(r, ".new"));
+  const olds = ROLES.filter((r) => present(r, ".old"));
+  // In flight first: the .old and half-pair refusals below would otherwise walk the
+  // operator into deleting a deployed key.
+  const committedNew: Role[] = [];
+  for (const r of news) if (await verifiesCommitted(path(r, ".new"), r)) committedNew.push(r);
+  if (committedNew.length || (news.length && olds.length)) {
+    const files = [...news.map((r) => path(r, ".new")), ...olds.map((r) => path(r, ".old"))].join(", ");
+    throw new AdminError(`a rotation is in progress (${files}): its config.js PR is merged or a promote stopped half-way; run rotate-admin-keys --promote (deploy runs it itself), and never delete these files`);
+  }
+  if (olds.length)
+    throw new AdminError(`a previous rotation's ${path(olds[0], ".old")} is still here: confirm the password manager holds that old key under its own entry, delete the .old file, and re-run`);
+  if (news.length === 1) throw new AdminError(`half a key pair: delete ${path(news[0], ".new")} and re-run`);
+  if (news.length === 0) {
+    for (const n of sweepKeygenTemps(home)) err(`keyward-admin: removed ${join(home, n)} left by an interrupted keygen\n`);
+    // Generated in a private temp dir in the home and linked in only once both exist;
+    // link() refuses an existing target, so a concurrent run cannot be overwritten.
+    const tmp = mkdtempSync(join(home, ".keygen-"));
+    chmodSync(tmp, 0o700);
+    await withSignalCleanup(() => rmSync(tmp, { recursive: true, force: true }), "temporary keys removed, nothing written", async () => {
+      for (const r of ROLES) writeFileSync(join(tmp, ADMIN_KEY_FILES[r]), `${(await newKeyPair()).privB64}\n`, { mode: 0o600, flag: "wx" });
+      const linked: Role[] = [];
+      try {
+        for (const r of ROLES) {
+          linkSync(join(tmp, ADMIN_KEY_FILES[r]), path(r, ".new"));
+          linked.push(r);
+        }
+      } catch (e: any) {
+        for (const r of linked) rmSync(path(r, ".new"), { force: true });
+        throw new AdminError(`could not move the new keys into ${home}: ${e?.message ?? e}`);
+      }
+      fsyncDir(home);
+    });
+    err(`Wrote ${path("full", ".new")} and ${path("lock", ".new")} (mode 0600).\n`);
+  } else {
+    err(`${path("full", ".new")} and ${path("lock", ".new")} already exist: nothing generated.\n`);
+  }
+  err(
+    `Store each .new file in the password manager under a NEW entry (keyward/admin-full.key.new, keyward/admin-lock.key.new); keep the entries of the current keys until promote and smoke are green. Check both back byte for byte first:
+  pass show keyward/admin-full.key.new | cmp - "$KEYWARD_HOME"/admin-full.key.new
+  pass show keyward/admin-lock.key.new | cmp - "$KEYWARD_HOME"/admin-lock.key.new
+`,
+  );
+  if ((await ask('Type "stored" once both .new files are in the password manager: ')) !== "stored")
+    throw new AdminError("not confirmed: no public key printed; the .new files stay. Store both in the password manager, then re-run rotate-admin-keys");
+  const keys = { full: await derivePublicKey(path("full", ".new")), lock: await derivePublicKey(path("lock", ".new")) };
+  out(`Commit these PUBLIC keys to apps/keyward/worker/src/config.js ADMIN_KEYS (a PR):
+  full: "${keys.full}",
+  lock: "${keys.lock}",
+
+Then merge the PR and run deploy at once: it sees both .new keys match the committed keys,
+runs in rotation mode and promotes them right after the apply (README, Rotating the admin keys).
+If deploy says "applied, but ... run rotate-admin-keys --promote", run exactly that, then smoke.`);
+  return keys;
 }
 
 export function windowBody(f: Record<string, string | true>, nowS = Math.floor(Date.now() / 1000)) {
