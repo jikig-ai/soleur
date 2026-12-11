@@ -2,7 +2,7 @@
 
 Tracks NFRs across the Soleur platform with per-container and per-link applicability. Each NFR maps to specific C4 containers and relationships, with evidence of enforcement at each point.
 
-**Last updated:** 2026-11-13
+**Last updated:** 2026-12-02
 
 ## Status Legend
 
@@ -358,13 +358,14 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-034: Stable Dependency Versioning
 
-**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Implemented
+**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Partial
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Dashboard | Implemented | package-lock.json | Lockfile committed; pinned dependency versions (ADR-191) |
 | API Routes | Implemented | package-lock.json | Shared lockfile with Dashboard |
 | Agent Runtime | Implemented | package-lock.json | Plugin lockfile committed |
+| Egress Injector (iron-proxy image) | Partial | `iron-proxy-image-pin.test.ts`, `iron-proxy-image-mirror.yml` | Image index pinned by digest in `apps/web-platform/infra/iron-proxy-image.provenance.md`; mirror into GHCR and zot owed by an operator-approved run; bus factor 1 accepted for dark adoption only (`knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`, #11637) |
 
 ### NFR-035: Semantic Versioning
 
@@ -494,6 +495,10 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 **Category:** Security | **Scope:** Link | **System-Level Status:** Partially Implemented (the Web Host -> Owner Host row is Adopting; the Cloudflare edge to web-host origin link for `app.soleur.ai` is Implemented since 2026-11-07, #10479; the private-network Inngest `sdk_url` poll between the web hosts and the job scheduler is plain HTTP and has no row here, #10538)
 
+> **Amended 2026-12-03 (#12742, PR #13479):** the `sdk_url` poll is no longer private-network plain HTTP. Since the 2026-12-02 `inngest-host-replace` and the 2026-12-03T14:03Z archive of the stale private app rows, the dedicated host polls `https://app.soleur.ai/api/inngest`: public-CA TLS to the Cloudflare edge, then `strict` to the origin (the Cloudflare edge to web-host origin link above). Hop 1 is measured for Inngest v1.45.1 linux amd64 only. The authoritative row is `scripts/encryption-posture-ledger.json`, 'dedicated inngest host -> web-platform app sdk_url poll'.
+>
+> **Amended 2026-12-04 (#12742, PR #13544):** Inngest v1.53.0 linux amd64 has run on the dedicated host since the 2026-12-04T04:31Z `inngest-host-replace` and has served the leg since the 08:09:31Z `op=resume`; hop 1 was measured for it for the first time at 08:26:35Z to 08:29:57Z (#12742 comments 7406037537 and 7406150498, CLO ruling 7408001826). The measurement came after the replace, not before it, and the ledger row records that ordering. Hop 1 is now measured for v1.45.1 and v1.53.0, both linux amd64.
+
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Founder -> Dashboard | Implemented | Cloudflare | TLS terminated at Cloudflare edge |
@@ -622,6 +627,16 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 | Knowledge Base | Implemented | Markdown | AGENTS.md, constitution.md loaded every session |
 | Dashboard | Partial | — | No llms.txt or structured API documentation for LLM consumption |
 
+### NFR-048: Local Semantic Retrieval & Index Integrity
+
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Implemented
+
+| Container/Link | Status | Enforced By | Evidence |
+|----------------|--------|-------------|----------|
+| Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore` verified, `PRAGMA secure_delete = ON`, SHA256 incremental refresh with `meta.write_gen` cache coherency, ADR-174 + `INDEX.md` parity, ADR-337) |
+| Agent Runtime | Implemented | `embedder.mjs` + `search.mjs` + `kb-semantic-cli.mjs` + `kb-semantic-recall.sh` + `hydrate-kb-semantic-deps.sh` + `kb-semantic.test.ts` + `kb-semantic-stage2.test.sh` | Stage 1 offline engine + bench gate proven (zero runtime egress, SHA256-pinned `Xenova/all-MiniLM-L6-v2`, `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `learning-retrieval-metrics-2026-12-01.json`); Stage 2 (`#13310`, PR `#13344`) wired `kb-search --semantic`, `--deps-dir` standalone hydration, and passive phase-boundary recall hooks (`--no-embed-sync`, hosted `ENOENT` silence, fail-loud integrity) |
+| API Routes | Implemented (Dark-Launched behind kb-semantic-search) | `apps/web-platform/server/kb-semantic-service.ts` + `lib/kb-semantic/{paths,store,embedder,search}.mjs` + `lib/feature-flags/server.ts` + `Dockerfile` + `kb-semantic-mirror.test.ts` + `kb-semantic-service.test.ts` + `kb-semantic-oom-soak-13311.sh` | Stage 3 (`#13311`, PR `#13450`) dark-launched behind Flagsmith `"kb-semantic-search"` (default OFF): byte-identical 4-file mirror, build-time SHA256-verified weights under `/usr/local/share/soleur/models/`, non-blocking canary probe, `/api/kb/search` hybrid routing + `command_center`-only Concierge `kb_semantic_search`, unconditional Art. 17 prune + reap abort + SIGTERM dispose, debounced Sentry static-code warnings, multi-mount `disk-monitor.sh` + `web-2` twin, and 72h OOM soak follow-through |
+
 ---
 
 ## Summary
@@ -633,8 +648,8 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Observability | 0 | 1 | 8 | 0 | 9 |
 | Resilience | 0 | 2 | 1 | 2 | 5 |
 | Testing | 1 | 0 | 3 | 1 | 5 |
-| Configuration & Delivery | 6 | 1 | 3 | 0 | 10 |
+| Configuration & Delivery | 5 | 2 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 3 | 0 | 0 | 3 |
-| **Total** | **11** | **9** | **24** | **4** | **48** |
+| Data Quality | 1 | 3 | 0 | 0 | 4 |
+| **Total** | **11** | **10** | **24** | **4** | **49** |

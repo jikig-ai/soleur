@@ -466,7 +466,7 @@ runcmd:
     rm /tmp/doppler.tar.gz
   # Create dedicated env file for webhook systemd service (chmod 600, deploy:deploy).
   # Token is NOT written to /etc/environment (world-readable) -- only this restricted file.
-  - printf 'DOPPLER_TOKEN=%s\nDOPPLER_CONFIG_DIR=/tmp/.doppler\nDOPPLER_ENABLE_VERSION_CHECK=false\n' '${doppler_token}' > /etc/default/webhook-deploy
+  - printf 'DOPPLER_TOKEN=%s\nDOPPLER_CONFIG_DIR=%s\nDOPPLER_ENABLE_VERSION_CHECK=false\n' '${doppler_token}' '/tmp/.doppler' > /etc/default/webhook-deploy
   - chmod 600 /etc/default/webhook-deploy
   - chown deploy:deploy /etc/default/webhook-deploy
   # (#7095) Fresh-host parity for the re-deliverable credential. Rationale: server.tf at
@@ -583,17 +583,11 @@ runcmd:
   - /usr/local/bin/workspaces-luks-provision.sh
   - mountpoint -q /mnt/data && [ "$(findmnt -no SOURCE /mnt/data)" = /dev/mapper/workspaces ] || { soleur-boot-emit workspaces_luks_not_mounted fatal; poweroff -f; }
 
-  # Create workspace and plugin directories
-  - mkdir -p /mnt/data/workspaces
-  - mkdir -p /mnt/data/plugins/soleur
-
-  # Grant deploy user ownership of /mnt/data
-  # (deploy user manages containers via webhook/ci-deploy.sh)
+  # /mnt/data dirs: deploy owns root, UID 1001 owns workspaces + first-boot worktrees/claude (#13365)
+  - mkdir -p /mnt/data/workspaces /mnt/data/plugins/soleur
   - chown -R deploy:deploy /mnt/data
-
-  # Workspace dir must be owned by soleur UID 1001 (must match apps/web-platform/Dockerfile)
-  # Set after recursive chown so it isn't overridden
   - chown 1001:1001 /mnt/data/workspaces
+  - sh -eu -c 'b=/mnt/data/worktrees/first-boot; for p in /mnt/data/worktrees "$b" "$b/worktrees" "$b/claude" "$b/claude/projects"; do [ ! -L "$p" ]; done; mkdir -p "$b/worktrees" "$b/claude/projects"; chown -R 1001:1001 "$b"; chmod 0700 "$b" "$b/worktrees" "$b/claude" "$b/claude/projects"' || exit 1
 
   # Install cloudflared as a pinned .deb + sha256 — NOT the rotating apt repo (eMudhra floor
   # 2026.10.2; unpinned apt can resurrect a below-floor binary). Ungated like webhook: only
@@ -744,11 +738,11 @@ runcmd:
   # fresh hosts.
   - |
     set -e
-    IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.73@sha256:f4cbe04ec0b26677275a840820507d3db0f795f54b209c498d73c02cbd5a28dc
+    IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.76@sha256:eaf04fc1b91b9e7c63b3fec445580a5b1c43e2a036659d6e3755e032ca5ceaf0
     # #8036 1d: IREF above is the pin carrier (bump bot + AC6), never pulled. zot is the only
     # source (the seed item's zot login is reused); a miss is fatal, no second registry.
     ZURL='${registry_endpoint}'  # baked (#8651/#6985)
-    ZIREF="$ZURL/jikig-ai/soleur-inngest-bootstrap:v1.1.73@sha256:f4cbe04ec0b26677275a840820507d3db0f795f54b209c498d73c02cbd5a28dc"
+    ZIREF="$ZURL/jikig-ai/soleur-inngest-bootstrap:v1.1.76@sha256:eaf04fc1b91b9e7c63b3fec445580a5b1c43e2a036659d6e3755e032ca5ceaf0"
     if timeout 180 docker pull "$ZIREF"; then IREF="$ZIREF"; soleur-boot-emit inngest_zot info; else soleur-boot-emit inngest_pull_fatal fatal; exit 1; fi
     EXTRACT_DIR=$(mktemp -d)
     cleanup() { docker rm -f soleur-inngest-bootstrap-extract >/dev/null 2>&1 || true; rm -rf "$EXTRACT_DIR"; }
@@ -835,6 +829,8 @@ runcmd:
       -e SOLEUR_HOST_PRIVATE_IP=${private_ip} \
       -e SOLEUR_HOST_KEY= \
       -v /mnt/data/workspaces:/workspaces \
+      -v /mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees \
+      -v /mnt/data/worktrees/first-boot/claude:/home/soleur/.claude \
       -v /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro \
       -v /mnt/data/inngest-link/inngest-ca.pem:/etc/soleur/inngest-ca.pem:ro \
       -e SOLEUR_EGRESS_REAPER=1 \

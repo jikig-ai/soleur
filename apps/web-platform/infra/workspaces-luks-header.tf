@@ -35,8 +35,10 @@ locals {
 # The default cf_api_token is scoped "Tunnel, Access, DNS, Notifications" and lacks Workers
 # R2 Storage:Edit (verified 2026-07-18 by a live 403 on GET /accounts/<id>/r2/buckets — not
 # asserted from the var description). So the bucket is created via the dedicated cloudflare.r2
-# provider alias (main.tf), whose token var.cf_api_token_r2 must be provisioned into
-# prd_terraform BEFORE merge (ADR-065: an unprovisioned no-default var fails the whole apply).
+# provider alias (main.tf), whose token var.cf_api_token_r2 the infra-credentials loader reads
+# from Doppler soleur-infra-privileged/prd. Only jobs that set `r2-account-tokens: true` receive
+# the real value; every other loader job gets an inert stand-in (#13199 P3). The var has no
+# default, so a plan with neither fails the whole apply (ADR-065).
 resource "cloudflare_r2_bucket" "workspaces_luks_header" {
   provider   = cloudflare.r2
   account_id = var.cf_r2_account_id

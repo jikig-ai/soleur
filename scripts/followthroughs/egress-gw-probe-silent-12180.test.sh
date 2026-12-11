@@ -917,7 +917,8 @@ done
 # DERIVED, not a literal list: every tracked file that names the canary (outside the plan/spec history and this probe) must
 # be named in the RETIREMENT header, so a suite added later that hardcodes the canary cannot be missed by the deletion PR.
 # The pattern names THIS canary (egress_gw_probe_silent_canary / soleur-egress-gw-probe-silent-canary-prd): #12726 added a
-# second, unrelated canary (inngest_cutover_flip_silent_canary) whose referrers a bare `silent_canary` would also match.
+# second, unrelated canary (inngest_cutover_flip_silent_canary, retired under #12878) whose remaining referrers a bare
+# `silent_canary` would still match.
 ref_n=0
 refs_seen=()
 in_git=0; git -C "$HERE" rev-parse --is-inside-work-tree >/dev/null 2>&1 && in_git=1

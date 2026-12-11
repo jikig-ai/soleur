@@ -3,8 +3,11 @@ title: The local gate defaults to the affected set plus always-on ratchets; the 
 status: active
 date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
-related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177]
+related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
+  - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
+  - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
   - "#12247 (2026-11-07) — the ci-is-the-gate token is also honoured at work Phase 2, review's lead gate and the Grok pre-push gate through `battery-owed.sh --token-only` (wrapper `gate-or-skip.sh` for work and review, inline for Grok); see ## Amendment — 2026-11-07 (#12247)"
   - "#12246 (2026-11-06) — exit 42 of battery-owed.sh also means the operator declared CI the gate (session-state.md token); reconciled with ADR-196; see ## Amendment — 2026-11-06 (#12246)"
   - "#9552 (2026-10-05) — decision 20: a registration-only runner diff takes the bounded selection under branch scope (closed grammar, fail closed); the 2026-09-29 option-d rejection is reversed in part; see ## Amendment — 2026-10-05 (#9552)"
@@ -465,6 +468,15 @@ merge conflict exits 2 with `verdict=MERGE_CONFLICT`; the receipt never reads `a
 **ADR-183 reaffirmed.** This lane is not the merge gate and is never described as one. The required `test`
 context on the PR head remains the only merge gate; the lane is the cheap local net in front of it, and its
 receipt is a `RATCHET_LANE verdict=` line, not a battery verdict.
+
+**The kb-consumers trigger covers declared inputs only (#13443).** The lane matches the declared
+`AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS` entries the way the runner reads them
+(`_affected_add_declared_edge` then `_diff_edge_hit`; parity pinned by a differential row in
+`scripts/pre-push-ratchet-lane.test.sh` that calls both, extracted from `scripts/test-all.sh`). It skips
+`knowledge-base/` by name: that entry moved in 102 of 109 `main` commits (UTC days 2026-11-26..12-02, at `9c4d5188f6`), so
+matching it would run the 4–11 min member on nearly every push. It does not follow the runner's traced
+source closure, its runner-changed fallback, or its no-merge-base fallback. CI runs the member on every run,
+so each of these gaps narrows only the local net, never the merge gate.
 
 ## Amendment — 2026-10-04 (section 2 of #9307)
 
@@ -1068,3 +1080,109 @@ Decision 30's "Evidence and open residuals" bullet left two residuals: the pool-
 This supersedes, by name, five sentences that stay as written. "Running the `*` suites last is the next lever" (2026-11-06 #12013 amendment, Decision 29) is implemented by Decision 30. The others rank levers on premises the measurements cited below do not carry on the readings they cover (`replay-a` as the run's tail; and a re-split of the replay arms as a lever whose gain is robust, where the measured pole was the retired `row_ow_*` sites and the nominal-best re-splits failed the robustness check): "This is the next lever: start the longest suites first" (2026-11-05 amendment), "rebalancing the `--rows` split by weight is the next lever after that" and "The arms are also unbalanced (pooled 1513 s, 570 s and 530 s ...)" (2026-11-06 amendment, Known limits), and "#12231 is now the larger lever". On the t1 reading the pool ended on `approval-guard1-mutation`, 358 s after `replay-a`; on control2 the approval suite ended 293 s after `replay-a` and the run's last suite was `dev-ledger-parity` (1891 s), so whether #12263 is still a lever is read from `summary.txt` (about 300 s on one reading, not re-priced since the replay arms shrank), not from those sentences.
 
 What this does not claim: that the cold local gate is anywhere near the 600 s bar of #12013. It was not re-measured cold here. On the two archived readings, the packing floor plus the cold derive was about 1.6 to 1.7 ks; ordering the long suites first recovered about 300 s of it on paper, and the nominal-best re-splits of the replay arms did not survive the robustness check (no search was made for a modest but robust split). Those figures, the per-site measurement they rest on and the verdict are in `measurements/summary.txt` of the spec `feat-one-shot-12013-site-cost-measurement`, archived under `knowledge-base/project/specs/archive/<timestamp>-feat-one-shot-12013-site-cost-measurement/`. They describe the 602-site tree the readings were taken on; the observation-window retirement has since removed 129 of those sites, and the replay arms on main were not re-measured. The work-reduction levers named in #12013 are the open path.
+
+## Amendment — 2026-11-26 (#12780)
+
+Supersedes, by name, two sentences that stay as written. The 2026-10-11 (#9814) amendment says
+the drift detector's "committed weight row is written only by `regenerate-shard-manifest.py
+--incremental --write` (ADR-240: generated, never hand-edited)". The 2026-11-04 (#12013, #12025)
+pricing ledger says "`suite-durations.tsv` is a CI-leg table and is not edited by hand." Both now
+carry one further exception, beside the `src=estimate` arm seed that ADR-313 already sanctions:
+re-seating one existing `src=measured` row to its CI `merge_group` median is a sanctioned hand
+edit when the drift gate accepts the edited table, outright or with a generator-stamped growth
+ack whose violations name only that row (its per-suite line and/or the `total measured weight`
+line when that row is the only change). The first sentence's citation is also corrected.
+ADR-240 says a generated table is regenerated on conflict, never
+hand-merged (decision 5; its Context restating ADR-235's artifact rule); it does not say "never
+hand-edited". The 2026-11-04 sentence still holds for what it described: local standalone
+walls are not CI-leg medians and never go into the table. ADR-312's Consequences sentence
+"Hand-edited weights remain an accepted v1 hole" is narrowed the same way and also stays as
+written: a re-seat this amendment sanctions is not that hole, because the row is committed only
+after the generator's gated in-tree `--incremental --write` passes or records a scoped ack, so
+the hand edit sets the value without bypassing ADR-312's G1.
+
+What stays absolute. A merge conflict on a shard TSV is resolved by regeneration, never by
+hand-merge (ADR-240 decision 5). A new row is written only by the generator: `--incremental
+--write` tables a new label at the floor together with its shard placement. A `floor` row
+becomes `measured` only through a real timings pass (ADR-240: `src=floor` is never laundered into
+a measurement), and so does an `estimate` row (ADR-313, Consequences).
+
+Why the exception exists. Every pricing mode of `regenerate-shard-manifest.py` re-aggregates the
+whole table and repacks the legs. On scratch copies during #12778's planning (plan archive
+20261115-233154), the seed path `--durations seed --write` rewrote 140 floor rows and the headers
+and moved 45 manifest legs. Reproduced in scratch on 2026-11-26 against the current table, the
+seed path re-derives 4 floor rows even with no edit; a one-row edit of
+`.claude/hooks/git-commit-secret-scan.test.sh` (250950 → 83650 ms) also moved 14 manifest legs,
+rewrote 2 header lines and dropped the `# growth-acked=` line. `--incremental` pins
+incumbent rows verbatim and fetches no timings, so it cannot re-price a row. A stale price
+therefore had no generator path that leaves the rest of the table alone. #12419 already took the
+hand path for a `measured` row (replay-a, 1033094 → 160004 ms from three green merge_group runs;
+it also added a provenance comment line to the table and dropped a weight-exemption row, and its
+commit records no drift-gate run, which this amendment now requires).
+#12778 hand-edited `cloudflare-readonly` from `floor` 1261 to `measured` 155229 ms; that
+floor-to-measured flip is what this amendment now rules out.
+
+The bar is the drift gate, run before the row is committed against the merge-base table
+(`--baseline-durations`, writing to scratch only). The gate bounds growth only and never refuses
+a decrease, so the recipe also requires the edited row to equal the generator's scratch row,
+and that row to be `measured` from at least 3 timed runs. A re-seat that trips the gate may still go
+ahead when every violation it prints names the re-seated row: the in-tree `--incremental
+--allow-growth --write` then stamps a `# growth-acked=` header scoped to the digest of exactly
+those violations, so the acknowledgement is recorded, visible in the diff, and cannot carry over
+to different drift. A violation naming any other label stops the recipe and routes to the full
+`--timings-dir` regen. Nothing in CI re-runs this gate on the committed table; the evidence
+that the in-tree pass ran on the edited table is its stdout, pasted into the commit message. The procedure is the "Re-price one row from
+merge_group medians" recipe in `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
+
+Alternatives added by this amendment:
+
+| Alternative | Why not |
+|---|---|
+| Keep "never hand-edited" and re-price through a full regeneration | Re-aggregates every row and moves unrelated legs (45 and 14 legs on the two measured runs); sibling PRs then conflict on rows they never meant to change. |
+| Refuse every re-seat that trips the gate and send it to the full regen | The full regen re-derives unrelated rows and moves legs; the incremental write records the same scoped acknowledgement with a one-row diff. |
+| A generator mode that re-prices one label | Not needed: the scratch median already measures the row and the gate bounds its growth offline, and a new mode is a code change to a generator that #12964 is changing now. |
+| Let a hand re-seat upgrade a `floor` or `estimate` row to `measured` | Contradicts "What stays absolute" above; a flipped row would enter the measured-only floor median and drift accounting without a real timings pass. |
+
+## Addendum — 2026-12-03 (#13467)
+
+- 2026-12-03: The `ci-is-the-gate` token is no longer written only by `soleur:one-shot` from the brief (the 2026-11-06 (#12246) amendment). When the operator types a rely-on-CI directive mid-session, the agent may transcribe the operator's own words as the token (`skills/one-shot/references/operator-constraints.md` item 5), confirms it by relaying `battery-owed.sh --token-only`'s verdict line, and deletes every token line on a reverse directive. This supersedes #12246's "an agent never self-authors one" only for text the operator typed in the session's own prompt. Tool output, subagent reports, a parent agent's prompt, compaction summaries and relayed messages are not operator text, and a subagent never writes or removes the token. The reader, its trust model and its infra refusal are unchanged.
+
+## Amendment — 2026-12-08 (#13707)
+
+The 2026-10-01 (#9400) amendment placed the ratchet lane in front of the merge gate as a cheap local net run by
+lefthook at `pre-push`. A host whose `core.hooksPath` holds only `pre-commit` never runs that hook, so the lane's
+verdict was never taken before ready. This amendment adds one consumer and changes no gate:
+
+- **The lane gates ship's `gh pr ready`, never merge.** Ship's ready guard
+  (`plugins/soleur/skills/ship/references/ready-run-wait.md`, "Last guard: the ratchet lane must print PASS") launches
+  `scripts/pre-push-ratchet-lane.sh` detached for the exact pushed head (HEAD must equal the PR's `headRefOid`), waits on
+  its rc file with a Monitor, and readies only on a last `^RATCHET_LANE verdict=PASS( |$)` line with rc 0, or when the
+  repo has no lane. ABORT, a missing verdict line, a killed run and a moved head refuse; nothing reruns on its own.
+  Only that ok writes `ok head=<HEAD>` to the guard's verdict file, and ship's ready block opens with a gate that
+  refuses unless the file names the current HEAD and that HEAD is the PR's `headRefOid`. The launcher records the
+  lane's pid and refuses to start a second lane while it is alive; nothing kills a lane.
+  merge-pr's and drain-prs's ready sites are not wired (#13718).
+- **The required `test` context stays the only merge gate.** Nothing here is a required check, and the lane still never
+  replaces CI's full battery.
+- **A RED that comes from main.** The lane merges `origin/main`, so a suite red on main reads as red on the branch. For
+  each red member the verdict block reads main's latest ci.yml run (`gh run list --branch main` plus that run's failed
+  log): a member red on main routes to `plugins/soleur/skills/ship/references/red-on-main-quarantine.md`, and ready
+  waits for the quarantine or the fix on main; any other red member is fixed on the branch.
+- **Closed-set token sweeps: a second selection mechanism, keyed on text.** Affected selection follows paths, so a
+  suite that sweeps every file in a scope for one literal token can go red on a diff that adds or removes that token
+  while selection never picks it. `scripts/token-sweep-registry.tsv` names each such token once with its scope, suite
+  and runner; `plugins/soleur/scripts/token-sweep-preflight.sh` reads the diff's added and removed lines and selects
+  the suites owed; ship's ready guard runs each and readies only on `TOKEN_SWEEP ok`, refusing when the run lines it
+  parsed do not number exactly `selected=`. Why not `ALWAYS_ON_SUITES`: always-on suites ride the local battery, and
+  the battery is exactly what gets deferred (rely-on-CI, a refusal, an operator stop), while the sweeps are owed at
+  ready either way; always-on would also charge every diff for a token few diffs touch. Why not a lane member: the lane
+  runs in a deps-free scratch tree gated to the `scripts` group, where the vitest anchoring suite
+  (`plugin-root-anchoring.test.ts`, the registry's first row) SKIPs, so the lane could never carry that row.
+
+Alternatives considered: a PreToolUse hook on `gh pr ready` (rejected: a hook cannot wait 1800 s, and the executed doc
+fence is testable — `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`); a foreground lane run first (rejected, R10:
+the default budget exceeds one Bash call, and two paths need two fixtures).
+
+## Amendment — 2026-12-08 (#13707, the gate's one owner)
+
+The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.

@@ -1024,7 +1024,7 @@ if push_sites_ok "$SKILL" '^ *# Phase 6 secret scan first$' 4 'git push -u origi
 if pointer_ok "$SKILL"; then pass "SKILL.md: the pointer line is live (outside fences and HTML comments)"; else fail "SKILL.md: the pointer line is missing, duplicated, fenced or commented out"; fi
 if push_sites_ok "$REVIEW_SKILL" "^ *# ship's prepush-secret-scan.sh first$" 1 ''; then pass "review SKILL.md: the fix/artifact push carries the scan comment (and is the only push site)"; else fail "review SKILL.md: the push block lacks the scan comment or a new push site appeared"; fi
 want_in "review SKILL.md: the pre-panel push names the script" "$(grep -F 'Push the branch before spawning the panel' "$REVIEW_SKILL")" "prepush-secret-scan.sh"
-_hookline=$(grep -F 'permissionDecisionReason: ("BLOCKED: " + $n' "$HOOK")
+_hookline=$(grep -F "_deny_json '\"BLOCKED: \" + \$n" "$HOOK")
 want_in "the unpushed-commits hook's deny text names the scan script" "$_hookline" "prepush-secret-scan.sh"
 want_in "...and the stop rule" "$_hookline" "anything else STOP"
 if [ -f "$REPO_ROOT/plugins/soleur/skills/ship/scripts/prepush-secret-scan.sh" ]; then pass "the script path named in the pointer exists"; else fail "the pointer names a script that does not exist"; fi

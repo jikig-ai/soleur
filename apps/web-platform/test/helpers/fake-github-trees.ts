@@ -19,6 +19,7 @@
 // `git/blobs` serves by sha only, so a path/sha mix-up in the SUT shows.
 // Synthesized fixtures only (cq-test-fixtures-synthesized-only).
 import { createHash } from "node:crypto";
+import { gitBlobSha } from "./git-blob-id";
 
 export class FakeGitHubApiError extends Error {
   constructor(
@@ -37,12 +38,6 @@ export type FakeEntry =
 
 /** Repo-relative path → entry. Directories are implied by the paths. */
 export type FakeTree = Record<string, FakeEntry>;
-
-export function gitBlobSha(bytes: Buffer): string {
-  return createHash("sha1")
-    .update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes]))
-    .digest("hex");
-}
 
 function bytesOf(e: FakeEntry): Buffer {
   if (e.mode === "120000") return Buffer.from(e.target);

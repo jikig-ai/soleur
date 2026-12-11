@@ -17,10 +17,30 @@ resource "cloudflare_zero_trust_tunnel_cloudflared" "web" {
   # secret: original b64 value is irrecoverable.
   # config_src: forces replacement on import; the live tunnel already
   #   uses remote config, so ignoring is safe (#967).
-  # TODO: remove ignore_changes after clean reprovisioning (import artifact)
+  # The #12931 tunnel phase recreated this tunnel on the Soleur account (PR #12958); its
+  # re-dispatches ran -replace=random_id.tunnel_secret, which this ignore made safe. That
+  # -replace was deleted with the migrate job in the Phase 5 cleanup (PR #13300). The ignore
+  # STAYS: removing it needs its own reviewed PR whose plan read shows no tunnel replace,
+  # because a secret that differs from random_id.tunnel_secret would force-replace the live
+  # tunnel (deploy, ssh and registry go down).
   lifecycle {
     ignore_changes = [secret, config_src]
   }
+}
+
+# (#12867 J-a, F1) The jump role map: every web host's private address plus the bastion's, beside its only Terraform
+# reader (the ssh. ingress below). local.bastion_private_ip stays a literal in bastion.tf, so reading it here adds no
+# bastion resource to the per-merge -target set (ADR-327 "Roles"); web-hosts-generic.test.sh pins the literal.
+#
+# local.jump_holder is the ONE value that names the host CI's ssh. ingress lands on: a var.web_hosts key or "bastion".
+# A local, not a variable, so a committed edit of this line is the only way to move it: a local has no TF_VAR_ channel
+# (Ruled by CTO agent, 2026-12-08, D2). An unknown name fails the plan at the map index below. J-b's flip is a one-line
+# edit of it. scripts/lib/jump-holder.sh reads the same line for the bridge, DR-1 and C2: keep exactly one top-level
+# `  jump_holder = "<bastion|web-N>"` line in a locals block of this file (the `terraform fmt` shape).
+locals {
+  jump_holder            = "web-1"
+  jump_role_private_ips  = merge({ for k, h in var.web_hosts : k => h.private_ip }, { bastion = local.bastion_private_ip })
+  jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
 }
 
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
@@ -68,8 +88,9 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # public SERVER_IP).
     ingress_rule {
       hostname = "ssh.${var.app_domain_base}"
-      # The jump host is the keyed `jump` field (exactly one, variables.tf; web-1 today).
-      service = "ssh://${one([for h in values(var.web_hosts) : h.private_ip if h.jump])}:22"
+      # The jump holder's address (#12867 J-a): local.jump_holder through local.jump_role_private_ips, so a web host key
+      # or the bastion. web-1 today, which renders the same ssh://<web-1 private ip>:22 as before J-a.
+      service = "ssh://${local.jump_holder_private_ip}:22"
     }
     # #6122 (ADR-096) — registry PUSH ingress. A web-host cloudflared connector proxies to
     # the private-net zot host, so the registry host needs NO cloudflared of its own. CI runs
@@ -148,7 +169,8 @@ resource "cloudflare_zero_trust_access_application" "deploy" {
 # The deploy Access service token is no longer a Terraform resource (#9294 G1, ADR-241 D10).
 # Its client_id/client_secret were sensitive attributes of this resource, so they sat in the
 # Tier-A-readable state. They now live only in Doppler (Tier B, soleur-infra-privileged/prd); the
-# token itself is minted outside Terraform and rotated by the owner-named sequence in the plan.
+# token itself is minted outside Terraform and rotated in place by scripts/cf-access-deploy-token-mint.sh
+# --rotate-secret (runbook cloudflare-service-token-rotation.md).
 #
 # `removed { destroy = false }` FORGETS the resource: the token in Cloudflare is untouched and keeps
 # working, only the state entry (and the secret in it) goes. NEVER `-replace` or `destroy` it, and
@@ -171,19 +193,18 @@ removed {
 # amending 2026-10-15 Fork 2 on the mechanism only): a root variable can be overridden from the
 # environment, and the web-platform plan runs under `doppler run --name-transformer tf-var` against
 # prd_terraform, so a planted DEPLOY_SERVICE_TOKEN_IDS key would silently replace a committed default.
-# A local cannot be set from outside the repository. Rotation stays two PRs: add the new id (both tokens
-# admitted), then remove the old one; each carries `[ack-deploy-policy]` because the policy changes in place.
+# A local cannot be set from outside the repository. Routine rotation is Cloudflare's in-place /rotate,
+# which keeps the token id, so this list and the policy do not change. Only a NEW token id takes two PRs:
+# add the new id (both tokens admitted), then remove the old one; each carries `[ack-deploy-policy]`
+# because the policy changes in place, and the second updates DEPLOY_TOKEN_UUID in the mint script.
 #
-# OWNER: replace the empty list with the live token id (read-only: terraform state show on the deploy
-# token, id line only) BEFORE this change merges. The policy's precondition refuses an empty or malformed
-# list, so a plan of this root fails loudly until then rather than locking the deploy webhook out.
+# The policy's precondition refuses an empty or malformed list, so a plan of this root fails loudly
+# rather than locking the deploy webhook out.
 locals {
-  # Rotation PR-B: Tier-B copies + the redeploy canary proved the new pair, so the
-  # old id (baa7825d-…) is dropped; the old token is revoked at the provider after
-  # this applies. NOTE for the next rotation: deploy_policy_gate wants the
-  # [ack-deploy-policy] token alone on its own line in a push commit message —
-  # inline in the squash title does not satisfy it.
-  deploy_service_token_ids = ["d9204def-4154-4fea-b9ee-d419d8d665f7"]
+  # The live deploy token on the Soleur account (#12931 tunnel phase, ADR-329); /rotate leaves it
+  # unchanged. NOTE for a new-id swap: deploy_policy_gate wants the [ack-deploy-policy] token alone
+  # on its own line in a push commit message; inline in the squash title does not satisfy it.
+  deploy_service_token_ids = ["1755f023-7f9b-456b-90ca-97ce27d3420e"]
 }
 
 resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
@@ -199,8 +220,8 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
 
   lifecycle {
     precondition {
-      condition     = length(local.deploy_service_token_ids) > 0 && alltrue([for id in local.deploy_service_token_ids : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", id))])
-      error_message = "local.deploy_service_token_ids must be a non-empty list of Cloudflare service-token ids (UUIDs). An empty include would lock the deploy webhook out."
+      condition     = length(local.deploy_service_token_ids) > 0 && alltrue([for id in local.deploy_service_token_ids : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", id)) && id != "00000000-0000-0000-0000-000000000000"])
+      error_message = "local.deploy_service_token_ids must be a non-empty list of Cloudflare service-token ids (UUIDs), not the nil placeholder (FILL-AT-PHASE-3.1). An empty include would lock the deploy webhook out."
     }
   }
 }
@@ -209,8 +230,8 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
 # GitHub Actions runs `cloudflared access tcp --hostname ssh.${app_domain_base}`
 # carrying TUNNEL_SERVICE_TOKEN_ID + TUNNEL_SERVICE_TOKEN_SECRET. CF Access
 # validates the headers and bridges the raw TCP forward into the tunnel,
-# where the answering cloudflared connector delivers to the jump host's sshd (the
-# var.web_hosts key with `jump = true`, web-1 today) — origin-relative since #6594, so the
+# where the answering cloudflared connector delivers to the jump holder's sshd
+# (local.jump_holder, web-1 today) — origin-relative since #6594, so the
 # bridge lands on the jump host no matter which connector replica CF selects.
 
 resource "cloudflare_zero_trust_access_application" "ssh" {
@@ -311,22 +332,33 @@ resource "cloudflare_zero_trust_access_policy" "registry_push_service_token" {
 # The earlier `like CI_SSH_ACCESS_TOKEN` analogy was the trap — CI_SSH runs under a
 # prd_terraform-capable workflow token; the release workflow does not.
 #
-# WRITE-ONCE (ignore_changes=[value]): cloudflare_zero_trust_access_service_token.client_secret
-# is populated ONLY at create and reads EMPTY on subsequent `terraform refresh` (#4492→#4494
-# learning). Because this stack is OPERATOR-applied (no CI post-apply output-sync step like
-# ci_ssh has), TF writes Doppler directly on the operator's full apply; ignore_changes prevents
-# a later refresh from clobbering the live Doppler value with the empty state read. client_id is
-# stable, but ignore_changes on both keeps the write-once semantics symmetric. Rotate via
-# `terraform apply -replace=cloudflare_zero_trust_access_service_token.registry_push` (which
-# re-creates the token → new client_secret → this re-writes Doppler on that apply).
+# FOLLOWS ITS SOURCE (#12937; Ruled by CTO agent, 2026-11-19). These two secrets used to carry
+# `ignore_changes = [value]` on the claim that client_secret "reads EMPTY on refresh" (#4492). That
+# is true ONLY for an IMPORTED token: provider 4.52.7's Read never touches client_secret, so a
+# Terraform-CREATED token keeps its secret in state across every refresh. The write-once lifecycle
+# would have broken the account move: the tunnel phase (ADR-329) recreates `.registry_push` on the
+# Soleur account, and the old lifecycle would have planned nothing for `value`, leaving the dead
+# old-account pair in Doppler `prd` with `verdict=stale` the only clue. So the lifecycle is gone:
+# the tunnel-phase apply updates both secrets IN PLACE (no destroy, no `-replace`).
+#   - NEVER adopt this token with `import {}`: an imported token's client_secret IS empty in state,
+#     and this secret would then write "" over the live Doppler value.
+#   - `replace_triggered_by` is not used: it fires on update/replace of the referenced resource,
+#     never on its create, so it could not have carried the first value either.
+#   - Rotate by bumping `client_secret_version` on `.registry_push` (an in-place update that returns
+#     a new client_secret); this secret follows on the same apply.
 resource "doppler_secret" "registry_push_access_token_id" {
   project    = "soleur"
   config     = "prd"
   name       = "REGISTRY_PUSH_ACCESS_TOKEN_ID"
   value      = cloudflare_zero_trust_access_service_token.registry_push.client_id
   visibility = "masked"
+
+  # A state value that reads empty must not overwrite prd.
   lifecycle {
-    ignore_changes = [value]
+    precondition {
+      condition     = cloudflare_zero_trust_access_service_token.registry_push.client_id != ""
+      error_message = "registry_push.client_id is empty in state; refusing to blank Doppler prd."
+    }
   }
 }
 
@@ -336,8 +368,13 @@ resource "doppler_secret" "registry_push_access_token_secret" {
   name       = "REGISTRY_PUSH_ACCESS_TOKEN_SECRET"
   value      = cloudflare_zero_trust_access_service_token.registry_push.client_secret
   visibility = "masked"
+
+  # A state value that reads empty must not overwrite prd.
   lifecycle {
-    ignore_changes = [value]
+    precondition {
+      condition     = nonsensitive(cloudflare_zero_trust_access_service_token.registry_push.client_secret != "")
+      error_message = "registry_push.client_secret is empty in state; refusing to blank Doppler prd."
+    }
   }
 }
 
@@ -373,4 +410,21 @@ output "ci_ssh_access_service_token_client_id" {
 output "ci_ssh_access_service_token_client_secret" {
   value     = cloudflare_zero_trust_access_service_token.ci_ssh.client_secret
   sensitive = true
+}
+
+# Read by apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh (Guard 3): the tunnel the
+# CNAMEs point at, and its account. The account output reads the RESOURCE attribute, not the bare
+# variable: a constant-valued output depends on no targeted resource, so a `-target` apply may never
+# write it to state.
+output "cf_tunnel_id" {
+  value = cloudflare_zero_trust_tunnel_cloudflared.web.id
+}
+
+output "cf_tunnel_account_id" {
+  value = cloudflare_zero_trust_tunnel_cloudflared.web.account_id
+}
+
+# The zone the tunnel CNAMEs live in (read by the tunnel-zone authority drift step).
+output "cf_tunnel_zone_id" {
+  value = cloudflare_record.deploy.zone_id
 }

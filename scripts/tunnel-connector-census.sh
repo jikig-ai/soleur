@@ -51,7 +51,18 @@
 #                         (mirrors census_unavailable's posture)
 #   version_floor_invalid the floor constant itself does not parse — the detector refuses to
 #                         silently pass on a broken guard
-set -euo pipefail
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -euo pipefail
+fi
+
+# The Cloudflare account the `soleur-web-platform` tunnel lives on since ADR-329's tunnel phase ran
+# (#12937; the #12931 migration moved it, PR #12958): the zone-owning Soleur account. It is a literal and not
+# Doppler's CF_ACCOUNT_ID because that value was set on its own schedule during the migration (#12931). The
+# scheduled census step reads it after sourcing this file, and
+# apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh (AC5) asserts it equals the Soleur account
+# literal `readonly CF_VERIFY_ACCOUNT=` in scripts/check-cloudflare-token-drift.sh. Not a secret.
+# shellcheck disable=SC2034  # read by the sourcing workflow step, not here
+CF_TUNNEL_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
 
 # Advisory floor: cloudflared < 2026.10.2 trusts the compromised eMudhra (emSign)
 # intermediates. Comparisons MUST be field-wise numeric — lexical order lies
@@ -147,6 +158,59 @@ classify_conn_versions() {
     echo "version_unreadable 0 $unread"
   else
     echo "versions_ok 0 0"
+  fi
+}
+
+# classify_conn_pqc <http_code> <body> -> echoes "<verdict> <pq_connectors> <non_pq_connectors> <unreadable_connectors>"
+# Non-paging classifier (#13770, ADR-343 Wave 1.3): inspects active connectors' `.features`
+# arrays for exact string `"postquantum"` (FeaturePostQuantum, cloudflared TUNNEL_POST_QUANTUM=true).
+# Anti-vacuity: 0 active connectors returns `pq_unreadable 0 0 0` (never `pq_strict`).
+# Precedence: non-200 / success!=true / malformed -> `pq_unreadable -1 -1 -1`;
+#             0 active connectors -> `pq_unreadable 0 0 0`;
+#             non_pq > 0 -> `pq_not_advertised`;
+#             else unread > 0 -> `pq_unreadable`;
+#             else (pq > 0) -> `pq_strict`.
+classify_conn_pqc() {
+  local code="$1" body="$2"
+  if [[ "$code" != "200" ]]; then
+    echo "pq_unreadable -1 -1 -1"
+    return 0
+  fi
+  local counts
+  counts=$(printf '%s' "$body" | jq -r '
+    if (.success // false) != true or (.result | type) != "array" then
+      error("not a valid census body")
+    else
+      [ .result[] | select((.conns | type) == "array" and (.conns | length) > 0) ] as $active
+      | if ($active | length) == 0 then
+          "0 0 0"
+        else
+          [ $active[]
+            | if (.features | type) == "array" then
+                if ([.features[] | select(type == "string" and . == "postquantum")] | length) > 0
+                then "pq"
+                else "miss"
+                end
+              else
+                "unread"
+              end
+          ]
+          | "\(([.[] | select(. == "pq")] | length)) \(([.[] | select(. == "miss")] | length)) \(([.[] | select(. == "unread")] | length))"
+        end
+    end
+  ' 2>/dev/null || echo "-1 -1 -1")
+  local pq miss unread
+  read -r pq miss unread <<<"$counts"
+  if [[ "$pq" == "-1" || ! "$pq" =~ ^[0-9]+$ || ! "$miss" =~ ^[0-9]+$ || ! "$unread" =~ ^[0-9]+$ ]]; then
+    echo "pq_unreadable -1 -1 -1"
+  elif (( pq + miss + unread == 0 )); then
+    echo "pq_unreadable 0 0 0"
+  elif (( miss > 0 )); then
+    echo "pq_not_advertised $pq $miss $unread"
+  elif (( unread > 0 )); then
+    echo "pq_unreadable $pq $miss $unread"
+  else
+    echo "pq_strict $pq 0 0"
   fi
 }
 

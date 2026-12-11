@@ -1,9 +1,9 @@
 # suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 # n=4
-# generated-from-run=durations:suite-durations.tsv
-# generated-from-runs=durations:suite-durations.tsv
+# generated-from-run=incremental
+# generated-from-runs=incremental
 # default-weight-ms=4000
-# generated-at=2026-11-25T22:05:51Z
+# generated-at=2026-12-05T20:08:01Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # suite added/removed; --group infra --runs 5 --write rebalances
 # runner: apps/web-platform/infra/run-registered-suites.sh manifest/hashing assignment (untabled labels hash-fallback)
@@ -12,6 +12,11 @@ apps/web-platform/infra/apex-single-node-replace.test.sh	2
 apps/web-platform/infra/apt-bounded.test.sh	1
 apps/web-platform/infra/arm-heartbeats.test.sh	3
 apps/web-platform/infra/audit-bwrap-uid.test.sh	3
+apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	1
+apps/web-platform/infra/bastion-hostkey-proof.test.sh	1
+apps/web-platform/infra/bastion-jump-log.test.sh	1
+apps/web-platform/infra/bastion-kernel-marker.test.sh	1
+apps/web-platform/infra/bastion-ssh-host-key.test.sh	1
 apps/web-platform/infra/bastion.test.sh	1
 apps/web-platform/infra/betterstack-alert-structure.test.sh	2
 apps/web-platform/infra/bwrap-userns-sysctl.test.sh	3
@@ -19,9 +24,9 @@ apps/web-platform/infra/canary-bundle-claim-check.test.sh	4
 apps/web-platform/infra/cat-deploy-state.test.sh	1
 apps/web-platform/infra/cat-infra-config-state.test.sh	3
 apps/web-platform/infra/cat-inngest-verify-state.test.sh	3
-apps/web-platform/infra/cf-account-migrate-job.test.sh	1
-apps/web-platform/infra/cf-account-migration-complete.test.sh	2
-apps/web-platform/infra/cf-account-state-migrate.test.sh	1
+apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	2
+apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	1
+apps/web-platform/infra/ci-deploy-pqc-probes.test.sh	1
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	4
 apps/web-platform/infra/ci-deploy.test.sh	2
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	3
@@ -87,6 +92,7 @@ apps/web-platform/infra/infra-config-handler-bootstrap.test.sh	1
 apps/web-platform/infra/infra-config-install.test.sh	2
 apps/web-platform/infra/infra-config-repush-mutation.test.sh	4
 apps/web-platform/infra/infra-config-verify.test.sh	4
+apps/web-platform/infra/inngest-archive-stale-apps.test.sh	2
 apps/web-platform/infra/inngest-boot-emitter.test.sh	1
 apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh	3
 apps/web-platform/infra/inngest-carrier-vocabulary.test.sh	4
@@ -119,6 +125,7 @@ apps/web-platform/infra/inngest-rearm-reminders.test.sh	4
 apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh	1
 apps/web-platform/infra/inngest-redis-luks.test.sh	2
 apps/web-platform/infra/inngest-registry-probe.test.sh	1
+apps/web-platform/infra/inngest-replace-preflight.test.sh	1
 apps/web-platform/infra/inngest-rls/apply-inngest-rls-workflow.test.sh	3
 apps/web-platform/infra/inngest-rls/inngest-rls.test.sh	4
 apps/web-platform/infra/inngest-server-flip-guard.test.sh	1
@@ -144,8 +151,10 @@ apps/web-platform/infra/nonlocal-bind-sysctl.test.sh	1
 apps/web-platform/infra/origin-tls-probe.test.sh	1
 apps/web-platform/infra/orphan-reaper.test.sh	2
 apps/web-platform/infra/pages-build-identity-probe.test.sh	3
+apps/web-platform/infra/pr-plan-inert-tfvars.test.sh	1
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	3
 apps/web-platform/infra/private-nic-guard.test.sh	3
+apps/web-platform/infra/r2-soleur-account.test.sh	1
 apps/web-platform/infra/registry-boot-guard.test.sh	4
 apps/web-platform/infra/registry-insecure-config.test.sh	1
 apps/web-platform/infra/registry-luks-escrow.test.sh	2
@@ -162,7 +171,9 @@ apps/web-platform/infra/rule-audit-inngest-pin-workflow-guard.test.sh	2
 apps/web-platform/infra/run-registered-suites.test.sh	4
 apps/web-platform/infra/sandbox-canary-soak.test.sh	3
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	3
+apps/web-platform/infra/scripts/jump-dial-probe.test.sh	1
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	1
+apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	1
 apps/web-platform/infra/seo-redirect-monitors.test.sh	3
 apps/web-platform/infra/server-tf-set-e.test.sh	3
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	3
@@ -190,6 +201,7 @@ apps/web-platform/infra/web-private-nic-guard.test.sh	3
 apps/web-platform/infra/web-probes-token-rotation.test.sh	1
 apps/web-platform/infra/web-zot-consumer-probe.test.sh	4
 apps/web-platform/infra/webhook-doppler-token-reread.test.sh	4
+apps/web-platform/infra/webhook-dual-secret-render.test.sh	2
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	4
 apps/web-platform/infra/workspaces-luks-cutover-workflow.test.sh	1
 apps/web-platform/infra/workspaces-luks-freeze.test.sh	4
@@ -206,6 +218,7 @@ apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh	3
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh	1
 apps/web-platform/infra/workspaces-luks-verify.test.sh	4
 apps/web-platform/infra/workspaces-luks.test.sh	1
+apps/web-platform/infra/worktrees-luks-deploy.test.sh	1
 apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh	4
 apps/web-platform/infra/www-apex-canonicalizer.test.sh	3
 apps/web-platform/infra/zot-config-deadlines.test.sh	1

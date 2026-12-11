@@ -57,7 +57,8 @@ import {
   type ConversationRouting,
   type WorkflowName,
 } from "./conversation-routing";
-import { wrapUserInput } from "./prompt-injection-wrap";
+import { wrapUserInput, sanitizePromptIdentifier } from "./prompt-injection-wrap";
+export { sanitizePromptIdentifier } from "./prompt-injection-wrap";
 import {
   reportSilentFallback,
   warnSilentFallback,
@@ -553,15 +554,8 @@ export function isPdfSoftFailure(
   return PDF_SOFT_FAILURE_CLASSES.has(errorClass as PdfExtractErrorClass);
 }
 
-// Sanitizer shared with `buildSoleurGoSystemPrompt`. Strips control chars +
-// U+2028/U+2029 (separator-based prompt injection) and 256-caps short
-// identifiers (paths). See learning 2026-04-17-log-injection-unicode-line-separators.md.
-export function sanitizePromptIdentifier(v: unknown): string {
-  return String(v ?? "")
-    // eslint-disable-next-line no-control-regex -- intentional: strip control chars + U+2028/U+2029
-    .replace(/[\x00-\x1f\x7f\u2028\u2029]/g, "")
-    .slice(0, 256);
-}
+// `sanitizePromptIdentifier` lives in `prompt-injection-wrap.ts` (re-exported
+// above so existing imports stay intact and `server/messages/` stays cycle-free).
 
 // feat-cc-cap-raise-resume (#9565) — resumable per-conversation cost cap.
 // A cap prompt parks the conversation (`awaitingUser` skips reapIdle);
@@ -1167,6 +1161,18 @@ export interface DispatchArgs {
    * `conversations.cc_cost_cap_usd` and refreshes its session cache.
    */
   persistCostCapOverride?: (usd: number) => Promise<void>;
+  /**
+   * #13389 / #9544 — UUID of the live user message already persisted to
+   * `public.messages` for this turn. Forwarded to `QueryFactoryArgs` so DB
+   * history rebuild excludes the current turn (no duplicate prompt).
+   */
+  currentMessageId?: string;
+  /**
+   * #13389 / #9544 — pre-formatted `<prior-conversation>` block supplied by
+   * `onStaleResume` recovery. Delivered once on the first `SDKUserMessage`
+   * pushed into `inputQueue` (post-`wrapUserInput` / leading text block).
+   */
+  replayContext?: string;
 }
 
 export interface DispatchResult {
@@ -1270,6 +1276,29 @@ export interface QueryFactoryArgs {
    * Factories that do not handle it may ignore the field.
    */
   contextResetNotice?: string;
+  /**
+   * #13389 / #9544 — UUID of the current live user message persisted before
+   * dispatch, used to exclude the live turn from DB history rebuilds.
+   */
+  currentMessageId?: string;
+  /**
+   * #13389 / #9544 — closure-capture sink wired ONLY when `DispatchArgs.replayContext`
+   * is absent. `realSdkQueryFactory` publishes rebuilt `<prior-conversation>`
+   * context here so the runner injects it once on the first `SDKUserMessage`.
+   */
+  setReplayContext?: (prefix: string | null) => void;
+  /**
+   * #13389 / CTO T7 — runner-internal factory bridge invoked whenever
+   * `realSdkQueryFactory` drops a truthy `resumeSessionId` (prefill guard or
+   * empty-history rebuild), so the runner seeds `ActiveQuery.sessionId = null`.
+   */
+  onResumeDropped?: () => void;
+  /**
+   * #13389 — true when the caller pre-supplied `DispatchArgs.replayContext`
+   * (e.g. `onStaleResume` Branch B retry), so `realSdkQueryFactory` can attach
+   * the same system-tier `<prior-conversation>` data-framing reinforcement.
+   */
+  hasReplayContext?: boolean;
 }
 
 export type QueryFactory = (args: QueryFactoryArgs) => Promise<Query> | Query;
@@ -1334,6 +1363,12 @@ export interface SoleurGoRunnerDeps {
 export interface SoleurGoRunner {
   dispatch(args: DispatchArgs): Promise<DispatchResult>;
   hasActiveQuery(conversationId: string): boolean;
+  /**
+   * Warm-only query check (`activeQueries.has(id)` only — excludes in-flight
+   * `startingQueries` cold starts). Optional so existing test stubs that only
+   * mock `hasActiveQuery` stay compatible.
+   */
+  hasWarmQuery?(conversationId: string): boolean;
   activeQueriesSize(): number;
   reapIdle(): number;
   closeConversation(conversationId: string, reason?: CloseQueryReason): void;
@@ -1869,6 +1904,13 @@ interface ActiveQuery {
   /** User message held while the cap prompt is pending (dispatch-gate or
    *  chapter-routed cap hit). `chapterRouted` selects the release path. */
   parkedUserMessage: { text: string; chapterRouted: boolean } | null;
+  /**
+   * #13389 / #9544 — one-shot `<prior-conversation>` prefix delivered on the
+   * first real `SDKUserMessage` pushed into `inputQueue`, then atomically
+   * cleared to `null` (survives parked cost-cap holds and synthetic chapter
+   * router turns; cleared in `closeQuery`).
+   */
+  pendingReplayContext: string | null;
   /** From the most recent DispatchArgs — the ws-handler's persisted
    *  override writer. Refreshed every dispatch like `state.events`. */
   persistCostCapOverride: ((usd: number) => Promise<void>) | null;
@@ -2017,6 +2059,14 @@ function deriveDocumentTitle(artifactPath: string): string {
 
 export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   const activeQueries = new Map<string, ActiveQuery>();
+  // #13389 / CTO T7 — single-flight cold-start barrier held across async
+  // `queryFactory` construction AND the cold turn's initial push/park so
+  // concurrent sends on the same conversation serialize cleanly and cannot
+  // spawn dual SDK subprocesses or steal `pendingReplayContext`.
+  const startingQueries = new Map<
+    string,
+    { promise: Promise<void>; cancelled: boolean; cancelReason?: CloseQueryReason }
+  >();
   const now = deps.now ?? (() => Date.now());
   const idleReapMs = deps.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
   const wallClockTriggerMs = deps.wallClockTriggerMs ?? DEFAULT_WALL_CLOCK_TRIGGER_MS;
@@ -2484,6 +2534,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // conversation cannot leak the timer or a held user message.
     clearCapPromptParkTimer(state);
     state.parkedUserMessage = null;
+    state.pendingReplayContext = null;
     state.capPromptId = null;
     // #3040 Finding 4 — defense-in-depth: reset paused fields so a stale
     // closure (e.g., a pending setTimeout callback that fires after the
@@ -3177,22 +3228,20 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     state: ActiveQuery,
     userMessage: string,
   ): void {
-    const wrapped = wrapUserInput(userMessage, state.persona, state.crmLead);
-    const sdkUserMessage: SDKUserMessage = {
-      type: "user",
-      message: {
-        role: "user",
-        content: wrapped,
-        // biome-ignore lint/suspicious/noExplicitAny: SDK MessageParam accepts string|array
-      } as any,
-      parent_tool_use_id: null,
-      session_id: state.sessionId ?? "",
-    };
-    state.inputQueue.push(sdkUserMessage);
+    pushStructuredUserMessage(
+      state,
+      wrapUserInput(userMessage, state.persona, state.crmLead),
+    );
   }
 
   async function dispatch(args: DispatchArgs): Promise<DispatchResult> {
     const { conversationId, userId, userMessage, events, persistActiveWorkflow } = args;
+
+    // #13389 / CTO T7 — serialize behind any in-flight cold start for this
+    // conversation before inspecting `activeQueries`.
+    while (startingQueries.has(conversationId)) {
+      await startingQueries.get(conversationId)?.promise.catch(() => {});
+    }
 
     let state = activeQueries.get(conversationId);
     // #11086 — a terminal auth failure ended the previous turn on this Query. It keeps the credential it was built with, so
@@ -3206,9 +3255,29 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       state = undefined;
     }
     let queryReused = true;
+    let releaseStartBarrier: (() => void) | null = null;
 
+    try {
     if (!state) {
       queryReused = false;
+      let resolveBarrier!: () => void;
+      const barrierPromise = new Promise<void>((res) => {
+        resolveBarrier = res;
+      });
+      const startEntry: {
+        promise: Promise<void>;
+        cancelled: boolean;
+        cancelReason?: CloseQueryReason;
+      } = { promise: barrierPromise, cancelled: false };
+      startingQueries.set(conversationId, startEntry);
+      releaseStartBarrier = () => {
+        if (startingQueries.get(conversationId) === startEntry) {
+          startingQueries.delete(conversationId);
+        }
+        resolveBarrier();
+        releaseStartBarrier = null;
+      };
+
       const inputQueue = createPushQueue<SDKUserMessage>();
       const initialWorkflow =
         args.currentRouting.kind === "soleur_go_active"
@@ -3222,6 +3291,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       // read is impossible). Same capture protocol as the dispatcher's
       // `setDelegationContext` leaseDelegationCtx bridge.
       let capturedAuthScheme: AgentAuthScheme | null = null;
+      let capturedReplayContext: string | null = null;
+      let resumeDropped = false;
       try {
         // Factory may be sync OR async (real-SDK factory does async
         // BYOK/workspace fetches). Await uniformly so KeyInvalidError +
@@ -3279,6 +3350,19 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           // #9538 — stale-resume re-dispatch carries a reset notice for
           // the factory's system-prompt append site.
           contextResetNotice: args.contextResetNotice,
+          // #13389 / #9544 — current turn message id + replay capture + resume-drop hook.
+          currentMessageId: args.currentMessageId,
+          hasReplayContext: Boolean(args.replayContext),
+          ...(args.replayContext
+            ? {}
+            : {
+                setReplayContext: (prefix: string | null) => {
+                  capturedReplayContext = prefix;
+                },
+              }),
+          onResumeDropped: () => {
+            resumeDropped = true;
+          },
           // feat-cc-cap-raise-resume: the runner itself captures the
           // scheme — no dispatcher round-trip needed.
           setAuthScheme: (scheme) => {
@@ -3310,6 +3394,47 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           });
         }
         throw err;
+      }
+
+      // If Stop / WS disconnect / SIGTERM cancelled this conversation while
+      // `queryFactory` was awaiting DB/workspace startup, tear down the newly
+      // constructed SDK query AND fire `deps.onCloseQuery` so worktree
+      // write-leases, egress forwarders, and per-conversation registries
+      // registered inside `queryFactory` are cleaned up without leaking.
+      if (startEntry.cancelled) {
+        try {
+          query.close();
+        } catch (err) {
+          reportSilentFallback(err, {
+            feature: "soleur-go-runner",
+            op: "close",
+            extra: { conversationId },
+          });
+        }
+        try {
+          inputQueue.close();
+        } catch {
+          // Best-effort close on cancelled cold start
+        }
+        if (deps.onCloseQuery) {
+          try {
+            deps.onCloseQuery({
+              conversationId,
+              userId,
+              reason: startEntry.cancelReason,
+            });
+          } catch (err) {
+            reportSilentFallback(err, {
+              feature: "soleur-go-runner",
+              op: "onCloseQuery",
+              extra: { conversationId },
+            });
+          }
+        }
+        return {
+          queryReused: false,
+          resumeSessionId: undefined,
+        };
       }
 
       // #3436 Phase 3.B — chapter-chunked PDF context. Captured at
@@ -3368,7 +3493,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         inputQueue,
         lastActivityAt: now(),
         totalCostUsd: 0,
-        sessionId: args.sessionId ?? null,
+        sessionId: resumeDropped ? null : (args.sessionId ?? null),
         currentWorkflow: initialWorkflow,
         firstToolUseAt: null,
         runaway: null,
@@ -3386,6 +3511,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         capPromptId: null,
         capPromptParkTimer: null,
         parkedUserMessage: null,
+        pendingReplayContext: capturedReplayContext ?? args.replayContext ?? null,
         persistCostCapOverride: args.persistCostCapOverride ?? null,
         awaitingUser: false,
         // #3040 Finding 4 — paused-interval accumulators for cumulative
@@ -3403,10 +3529,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         cwdVerifyLoop: null,
       };
       activeQueries.set(conversationId, state);
-
-      // Background consumer. `void` so dispatch() doesn't block on it;
-      // the promise is awaited implicitly on reap/close.
-      void consumeStream(state, persistActiveWorkflow);
     } else {
       // Re-arm events for the new dispatch so the caller's listeners
       // target the current user's WS session. Reset per-turn diagnostic
@@ -3528,6 +3650,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         chapterRouted: state.chapterChunkedContext !== null,
       };
       emitCostCapPrompt(state);
+      // Release barrier BEFORE starting `consumeStream` so a fast stale-resume
+      // error never observes this dispatch's own `startingQueries` entry.
+      releaseStartBarrier?.();
+      if (!queryReused && !state.closed) {
+        void consumeStream(state, persistActiveWorkflow);
+      }
       return {
         queryReused,
         resumeSessionId: state.sessionId ?? undefined,
@@ -3551,10 +3679,21 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       pushUserMessage(state, userMessage);
     }
 
+    // Release barrier BEFORE starting `consumeStream` so a fast stale-resume
+    // error (e.g. right after `dispatchChapterRouted`) never self-supersedes
+    // via `hasActiveQuery(conversationId)`.
+    releaseStartBarrier?.();
+    if (!queryReused && !state.closed) {
+      void consumeStream(state, persistActiveWorkflow);
+    }
+
     return {
       queryReused,
       resumeSessionId: state.sessionId ?? undefined,
     };
+    } finally {
+      releaseStartBarrier?.();
+    }
   }
 
   /**
@@ -3605,6 +3744,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       },
       candidateDocumentTitles,
     });
+    if (state.closed) return;
 
     // Synthetic-text branches (ambiguous, deletion copy, slice
     // failure) prepend the rotation notice directly. The "selected"
@@ -3832,6 +3972,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           .filter((s) => s.length > 0)
           .join("\n");
 
+        if (state.closed) return;
         pushStructuredUserMessage(state, [
           {
             type: "text",
@@ -3922,11 +4063,18 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     state: ActiveQuery,
     content: MessageParam["content"],
   ): void {
+    const replayPrefix = state.pendingReplayContext;
+    state.pendingReplayContext = null;
+    const effectiveContent: MessageParam["content"] = replayPrefix
+      ? Array.isArray(content)
+        ? [{ type: "text", text: replayPrefix }, ...content]
+        : `${replayPrefix}\n\n${content}`
+      : content;
     const sdkUserMessage: SDKUserMessage = {
       type: "user",
       message: {
         role: "user",
-        content,
+        content: effectiveContent,
         // biome-ignore lint/suspicious/noExplicitAny: SDK MessageParam accepts string|array
       } as any,
       parent_tool_use_id: null,
@@ -3936,6 +4084,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   }
 
   function hasActiveQuery(conversationId: string): boolean {
+    return activeQueries.has(conversationId) || startingQueries.has(conversationId);
+  }
+
+  function hasWarmQuery(conversationId: string): boolean {
     return activeQueries.has(conversationId);
   }
 
@@ -3976,6 +4128,11 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     conversationId: string,
     reason?: CloseQueryReason,
   ): void {
+    const pendingStart = startingQueries.get(conversationId);
+    if (pendingStart) {
+      pendingStart.cancelled = true;
+      pendingStart.cancelReason = reason;
+    }
     const state = activeQueries.get(conversationId);
     if (!state) return;
     state.closed = true;
@@ -3984,6 +4141,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
   function closeAllForShutdown(): number {
     let closed = 0;
+    for (const pendingStart of startingQueries.values()) {
+      pendingStart.cancelled = true;
+    }
     for (const state of Array.from(activeQueries.values())) {
       // #5371 — `closeQuery` has no body-level `state.closed` guard (the
       // three other callers set it before calling). Skip entries already
@@ -4210,6 +4370,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   return {
     dispatch,
     hasActiveQuery,
+    hasWarmQuery,
     activeQueriesSize,
     reapIdle,
     closeConversation,

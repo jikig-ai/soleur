@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-09-20
+last_reviewed: 2026-12-10
 review_cadence: biannual
 ---
 
@@ -67,10 +67,19 @@ formal noun is needed. Both banned synonyms collapse back into the compliance se
 shortened form of either is exactly the word this entry exists to protect.
 
 **Lane**:
-A pre-declared route through a fan-out, chosen from the request rather than negotiated: the domain
-rows and their matching signals in
-`plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
-Inference picks the lane; it does not invent one.
+Two senses; say which one.
+
+- _Domain lane_ — a pre-declared route through a fan-out, chosen from the request rather than
+  negotiated: the domain rows and their matching signals in
+  `plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
+  Inference picks the lane; it does not invent one.
+- _Ratchet lane_ — the fast pre-ready net of cheap repo-global ratchets: the header of
+  `scripts/pre-push-ratchet-lane.sh`, consumed before `gh pr ready` in
+  `plugins/soleur/skills/ship/references/ready-run-wait.md`. Not the merge gate (ADR-183).
+
+_Avoid_: calling the ratchet lane "the battery". The battery is a `scripts/test-all.sh` run —
+affected by default, full on a runner-changed degrade or `--full` (the runner's `--help`, Modes);
+the lane is a different, much smaller thing.
 
 **Shard**:
 A registered slice of the test corpus that the runner can execute on its own — a `TEST_GROUP` whose
@@ -88,6 +97,23 @@ A pinned number that may only move in the direction that reduces it, read from t
 diff cannot raise its own limit. `scripts/lint-skill-body-budget.py` carries the canonical statement
 in its module docstring — the ceiling rows, why the base and not the working tree, and _one-sided by
 design_. A guard that reds when a count falls is not a ratchet; it is a pin.
+
+**Seat**:
+One reviewer's slot in a review panel or fix round. A seat's registry leaf name and its spawnable
+agent id are not interchangeable, and some seats have no agent id at all;
+`plugins/soleur/skills/review/scripts/fix-round-seats.sh` (header, "LEAF→SPAWNABLE-ID MAPPING IS NOT
+UNIFORM") settles which is which; the Review-Evidence `seats=` field is specified in
+`plugins/soleur/skills/review/references/review-evidence-comment.md`.
+_Avoid_: writing a seat list from the planned roster or from memory; derive it from the seats that
+returned output.
+
+**runner-changed (degrade)**:
+The affected-tests fallback that turns a selected run of `scripts/test-all.sh --affected` into a full
+run because the diff edits the runner or the edge index. Defined in `scripts/lib/test-affected-paths.sh`
+(header, SELF-INCLUSION, with the registration-only exception, ADR-242 decision 20); the expected
+duration is stated in the degrade banner (`scripts/test-all.sh --help`, RUNNER EDITS).
+_Avoid_: "the battery failed" for a run killed after a full degrade; say the full gate did not finish
+and name the suites that never started.
 
 **WORM**:
 Write-once-read-many, in two distinct local shapes:
@@ -154,3 +180,36 @@ task-design questions at design time (factory-map §The six task-design question
 
 _Avoid_: "cron job" — name the substrate; the two creation paths carry different secret
 access.
+
+**ci-is-the-gate token**:
+The one machine-read operator constraint that stands down the local test battery. Defined in
+`plugins/soleur/skills/one-shot/references/operator-constraints.md` item 3 (writers: items 1 and 5);
+read by `plugins/soleur/skills/ship/scripts/battery-owed.sh` (OPERATOR INTENT header).
+_Avoid_: treating a typed "rely on CI" sentence as in force before `battery-owed.sh --token-only`
+reads the written line (SKIPPABLE, or OWED naming `operator ci-is-the-gate set` on an infra diff).
+
+**Paused: / Blocked: label**:
+The closing sentence that marks a legitimate stop. Defined in
+`plugins/soleur/hooks/unkept-promise-hook.sh` (header, VOCABULARY), whose block reason (`REASON=`,
+item (a)) settles which waits are legitimate; used in one-shot, work, ship
+(`plugins/soleur/skills/ship/references/operator-holds.md`) and brainstorm-techniques. The
+seat-wait closing form is in `plugins/soleur/skills/review/SKILL.md` (the report-only seat rule).
+_Avoid_: reading a wait on the session's own background agents or review seats as not a legitimate
+stop (#13391).
+
+**fix round**:
+One report-only seat spawn over the fix diff since the panel snapshot, after the full panel. Defined in
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` §Fix-commit targeted round,
+items 3-5 (a fix made after the verification pass is the next round, and the third escalates); counted
+by `plugins/soleur/scripts/pipeline-tally.sh` (`fix_rounds`).
+_Avoid_: counting the full panel or a verification pass as a fix round; quoting a `tally_show` sealed
+before later rounds ran (a later round now shows as a `resumes` entry in `run_health.json`).
+
+**run-time plan binding**:
+The gate grades the saved plan by running the real tool on it and records a digest; a bound step
+directly before the apply refuses unless the same file still has that digest. Defined in
+`tests/scripts/lib/jump-holder-gate.sh` (header, `ci_key_rotation_gate … run-time binding` and
+`ci_key_rotation_bound`); used as the default class fix for sibling shapes in
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` item 4 (the SIBLING bullet).
+_Avoid_: "bound" meaning a time limit in the same document; "binding" for a static check that only
+reads workflow text.

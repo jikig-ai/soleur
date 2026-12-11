@@ -121,8 +121,8 @@ const {
   // installation-id the clone receives is inspectable — the load-bearing
   // assertion for the clone-consumes-self-healed-install fix.
   mockEnsureWorkspaceRepoCloned: vi.fn(async () => undefined),
-  // #9538 — named so a test can override the default `[]`: since the cc
-  // caller now passes `dropResumeOnEmptyHistory: true`, `[]` drops the
+  // #9538 / #13389 — named so a test can override the default `[]`: since the cc
+  // caller passes `emptyHistoryMode: "caller-rebuild"`, `[]` drops the
   // resume id, so a test that wants resume to survive supplies a live
   // user-terminated history instead.
   mockGetSessionMessages: vi.fn().mockResolvedValue([]),
@@ -132,8 +132,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: mockQuery,
   // Drift-guard for #3250: `realSdkQueryFactory` calls `getSessionMessages`
   // when `args.resumeSessionId` is set. `[]` exercises the guard's
-  // empty-history branch — which, since #9538 added the cc caller's
-  // `dropResumeOnEmptyHistory: true`, now DROPS the resume id; tests that
+  // empty-history branch — which, since #9538 / #13389 set the cc caller's
+  // `emptyHistoryMode: "caller-rebuild"`, now DROPS the resume id; tests that
   // need resume to survive override with a user-terminated history.
   getSessionMessages: mockGetSessionMessages,
   // Return inspectable shapes so the soleur_platform always-build assertion
@@ -1242,9 +1242,9 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(toolNames().map((n) => `mcp__soleur_platform__${n}`)).toEqual([...CC_REGISTERED_PLATFORM_TOOL_NAMES, C4_FQN, PUSH_FQN, ...crm]);
       expect(ccCtx().platformToolNames).toEqual([C4_FQN, PUSH_FQN, ...crm]);
       expect(Object.keys(mockQuery.mock.calls.at(-1)![0].options.mcpServers)).toEqual(["soleur_platform"]);
-      // ADR-305: not one of the 8 approval-required tools (the push tool included) is pre-allowed.
+      // ADR-305: not one of the 9 approval-required names (the push tool and the credential vend name included) is pre-allowed.
       const allowed = mockQuery.mock.calls.at(-1)![0].options.allowedTools as string[];
-      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(8);
+      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(9);
       for (const tool of APPROVAL_REQUIRED_TOOLS) expect(allowed, tool).not.toContain(tool);
       expect(prompt()).toContain(ADDENDUM);
     });
@@ -2788,7 +2788,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
   // Resume key: when resumeSessionId provided, options.resume is set.
   // -------------------------------------------------------------------------
   it("threads resumeSessionId into options.resume when present", async () => {
-    // #9538 — the cc call site now passes `dropResumeOnEmptyHistory: true`,
+    // #9538 / #13389 — the cc call site passes `emptyHistoryMode: "caller-rebuild"`,
     // so the default `[]` probe would drop the resume id. Give the guard a
     // live user-terminated session so `resume:` survives.
     mockGetSessionMessages.mockResolvedValueOnce([

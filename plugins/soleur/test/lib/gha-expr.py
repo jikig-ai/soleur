@@ -2,7 +2,9 @@
 """GitHub Actions expression interpreter (a subset) for workflow-step tests.
 
 Subset: literals, dotted context refs, ==, !=, !, &&, ||, (), always()/success()/failure()/cancelled().
-Semantics per the Actions docs. Only sole-copy-drift-check.test.sh imports this module.
+Semantics per the Actions docs. Importers: sole-copy-drift-check.test.sh, and (#13534, #13660)
+apps/web-platform/infra/inngest-dedicated-host-classify.test.sh and inngest-gate-witness-classify.test.sh,
+which evaluate scheduled-inngest-health.yml's step `if:`s in `if` mode.
 heartbeat-reconcile-issue-step.test.sh still carries its own inline interpreter, semantically identical for
 `if` mode; the two differ only in `value` mode, where this module renders a null as the empty string (what
 string interpolation does) and the inline copy prints it as `false`. Do not assume a change here reaches the

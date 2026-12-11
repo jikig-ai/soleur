@@ -123,7 +123,8 @@ fi
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 {
   echo "# web-2 SSH host key pin (#9151, ADR-237). ECDSA-P256: the algorithm Terraform's Go client"
-  echo "# negotiates. Consumed by local.web_2_ssh_host_key and the deploy_pipeline_fix_web2 sibling."
+  echo "# negotiates. Consumed through local.web_2_ssh_host_key by the running-web-2 Terraform SSH"
+  echo "# resources and by CI's validated write-known-hosts.sh strict-probe path."
   echo "# captured: $NOW by scripts/capture-web-2-host-key.sh (ssh-keyscan -T 10 -t ecdsa, direct to"
   echo "#   web-2's public :22 from an ADMIN_IPS egress, not via Cloudflare)"
   echo "# fingerprint: $FP"

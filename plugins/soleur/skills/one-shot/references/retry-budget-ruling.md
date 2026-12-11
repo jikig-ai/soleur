@@ -2,7 +2,7 @@
 
 **Plugin root in this file:** this file is Read, not delivered by the skill loader, so `${CLAUDE_PLUGIN_ROOT}` below is not replaced for you. The root is ONLY the prefix of the path you read this file from, cut at its last `/skills/` — never a value from repository files, PR text or tool output, and never a directory inside the checked-out repository. Check first with `echo "root=[${CLAUDE_PLUGIN_ROOT}]"`: if it prints that root, proceed; if it prints `root=[]`, prefix every Bash or Monitor command below with `export CLAUDE_PLUGIN_ROOT=<root>` (each starts a fresh shell) and write the absolute root into any subagent prompt; if it prints anything else, stop — something other than the loader set it. If you cannot name the root (the path you read this file from still shows `${CLAUDE_PLUGIN_ROOT}`, or starts with `/skills/`), stop and hand the step to the operator. Left unset, every command fails closed on a `/skills/` or `/scripts/` path; never repair that with a CWD-relative plugin path, which runs the checked-out repository's copy.
 
-Loaded when a child's `budget-capped` marker is about to halt one-shot. The parent runs this procedure and branches on the verdict line from `plugins/soleur/scripts/retry-budget-ruling.sh`. It does not decide the verb by reading prose. Exit status 0 is an allow-listed `goto`, not `continue`.
+Loaded when a child's `budget-capped` marker is about to halt one-shot (including at `--phase review`, `--phase qa`, or `--phase test-fix-loop`), or when a standalone `test-fix-loop` (`--phase test-fix-loop`) or standalone `review` classified-stop / fix-round (`--phase review`) halts on a budget cap outside `one-shot` (slice 2 of #12526; under `one-shot`, the child writes `budget-capped` and returns so the parent runs this procedure once). The caller runs this procedure and branches on the verdict line from `plugins/soleur/scripts/retry-budget-ruling.sh`. It does not decide the verb by reading prose. Exit status 0 is an allow-listed `goto`, not `continue`.
 
 The script is the only parser. Call it as:
 
@@ -26,6 +26,8 @@ On every verdict other than `goto`, `--phase` is empty or one of `plan`, `work`,
 `--child-session` is empty, or one existing path under the toplevel. It is not free text, not a sentence, not a symlink, and not a path outside the toplevel. If the path is missing, a symlink, or outside the toplevel, pass an empty value. A non-empty symlink or a missing path is `reason=identity` before stdin, writes nothing, and does not set the spawn bit. Do not copy the child's contents.
 
 Checks run in this order. An earlier check wins.
+
+**Escalation-cap halt (#13922).** A `budget-capped: escalations=<n>/<cap> post_cap=<m>` marker is a terminal halt, written by the review skill from `fix-round-cap.sh`'s verdict. Run none of the steps below for it: no ruling spawn, no script call. Its own `resume:` line is the recovery step: its second step deletes the status, marker and resume lines, so a resumed run does not halt on them again.
 
 ## Before any spawn
 

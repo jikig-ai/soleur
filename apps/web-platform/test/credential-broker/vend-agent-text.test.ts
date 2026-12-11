@@ -1,0 +1,294 @@
+/**
+ * #11637 PR-3a task 4.4 (AC-A6, AC-A20, AC-A26, AC-A28): one reason -> agent-text map for every `VEND_REASONS` value, the
+ * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired; PR-3b1 F79 adds session-restart-required: 17),
+ * and the create-refusal mapping that keeps a cap or a deny block off the paging reasons.
+ * Copy source: knowledge-base/product/design/approvals/credential-vend-copy-deck.md (Agent rows).
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { stripComments } from "../approval/source-scan";
+
+// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome.
+const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )\bpushed\b|\bran\b(?! nothing\b)/i;
+const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
+
+describe("VEND_REASONS widening (AC-A20)", () => {
+  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required", () => {
+    for (const r of ["cap", "denied-recently", "body-too-large", "session-restart-required"]) expect(VEND_REASONS).toContain(r);
+    // chain-dead waits for its emitter in PR-3b2 (F34); push-not-vended is no reason (F79).
+    for (const r of ["denied", "expired", "chain-dead", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
+    expect(VEND_REASONS).toHaveLength(17);
+    expect(new Set(VEND_REASONS).size).toBe(VEND_REASONS.length);
+  });
+
+  it("the audit validator keeps every reason, and an unknown one still falls back to internal", () => {
+    for (const r of VEND_REASONS) expect(safeVendFields({ reason: r })).toEqual({ reason: r });
+    expect(safeVendFields({ reason: "chain-dead" })).toEqual({ reason: "internal" });
+  });
+
+  it("AP431 is not a fault code (CTO F57: it is denied-recently); the closed RPC code set stays 18", () => {
+    expect(VEND_RPC_CODES).not.toContain("AP431");
+    expect(VEND_RPC_CODES).toHaveLength(18);
+    expect(safeVendFields({ subreason: "rpc_error:AP431" })).toEqual({ subreason: "unknown" });
+  });
+
+  it("the create's own subreasons pass the audit validator (CTO F54, F58, F60)", () => {
+    for (const v of ["create-timeout", "requester-mismatch", "create-refused:22023", "create-refused:42501", "create-refused:P0001"]) {
+      expect(safeVendFields({ subreason: v })).toEqual({ subreason: v });
+    }
+    expect(safeVendFields({ subreason: "create-refused:XX000" })).toEqual({ subreason: "unknown" });
+  });
+});
+
+describe("agent text map (AC-A6 exhaustiveness)", () => {
+  it("has exactly one entry per reason", () => {
+    expect(Object.keys(VEND_AGENT_TEXT).sort()).toEqual([...VEND_REASONS].sort());
+  });
+
+  it.each([...VEND_REASONS])("%s: non-empty, names no outcome, and scopes 'not used' to this push or request", (reason) => {
+    for (const kind of ["git-push", "rest", undefined] as const) {
+      const t = vendAgentText(reason, { kind, liftsAt: "10:42 UTC" });
+      expect(t.length).toBeGreaterThan(20);
+      expect(t, t).not.toMatch(OUTCOME_WORDS);
+      expect(t).not.toMatch(/never receives your token/i);
+      // No unfilled placeholder. A literal in backticks may hold braces: `gh api repos/{owner}/{repo}/pulls` (CPO P5).
+      expect(t.replace(/`[^`]*`/g, "")).not.toMatch(/\{|\}/);
+      if (/was not used/.test(t)) expect(t).toMatch(/was not used for this (push|request)\b/);
+    }
+  });
+
+  it("the kind decides push versus request", () => {
+    expect(vendAgentText("consume-failed", { kind: "git-push" })).toContain("was not used for this push");
+    expect(vendAgentText("consume-failed", { kind: "rest" })).toContain("was not used for this request");
+    expect(vendAgentText("consume-failed", {})).toContain("was not used for this request");
+  });
+
+  it("every wait or repeat reason ends the loop (CTO F58)", () => {
+    expect(vendAgentText("pending", {})).toMatch(/Tell the user and stop; do not retry in a loop\./);
+    expect(vendAgentText("no-approval", {})).toMatch(/stop; do not retry in a loop\./);
+    expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt, do not retry it/);
+    expect(vendAgentText("consume-failed", {})).toMatch(/If it fails again for the same command, stop and tell the user\.$/);
+  });
+
+  it("copy deck rows, verbatim", () => {
+    expect(vendAgentText("pending", {})).toBe(
+      "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
+    );
+    expect(vendAgentText("no-approval", {})).toMatch(/^This needs the workspace Owner's approval to use their GitHub access\./);
+    expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/^The Owner's approval for this exact request was already used once\./);
+    expect(vendAgentText("denied-recently", { kind: "git-push", liftsAt: "10:42 UTC" })).toContain("You can ask again after 10:42 UTC.");
+    expect(vendAgentText("body-too-large", { kind: "rest" })).toContain("larger than 3 MiB");
+    expect(vendAgentText("graphql-refused", {})).toContain("`create_pull_request`");
+    expect(vendAgentText("flag-off", {})).toContain("`github_push_branch`");
+  });
+
+  it("session-restart-required equals the copy deck's Agent row exactly, for a push and a request (F79, CPO)", () => {
+    const deck = readFileSync(DECK_PATH, "utf8");
+    const rows = deck.split("\n").filter((l) => l.startsWith("| Agent | session-restart-required |"));
+    expect(rows).toHaveLength(1);
+    const cell = rows[0].replace(/^\| Agent \| session-restart-required \| /, "").replace(/ \|$/, "");
+    expect(cell).toContain("`github_push_branch`");
+    expect(vendAgentText("session-restart-required", { kind: "git-push" })).toBe(cell.replace("{push / request}", "push"));
+    expect(vendAgentText("session-restart-required", { kind: "rest" })).toBe(cell.replace("{push / request}", "request"));
+    expect(vendAgentText("session-restart-required", {})).toBe(cell.replace("{push / request}", "request"));
+  });
+
+  it("the cap text states the limit that was hit", () => {
+    expect(vendAgentText("cap", { capScope: "workspace" })).toMatch(/^This workspace already has 20 requests/);
+    expect(vendAgentText("cap", { capScope: "conversation" })).toMatch(/^This conversation already has 5 requests/);
+    expect(vendAgentText("cap", {})).toMatch(/^This workspace already has 20 requests/);
+  });
+
+  it("denied-recently without a time still reads as a sentence", () => {
+    expect(vendAgentText("denied-recently", {})).toContain("You can ask again in an hour at most.");
+  });
+});
+
+// CPO P1 (review of #13848, 2026-12-10): every Agent row of the copy deck that has a producer equals the code's text byte for
+// byte, for a push and a request; the rows with no producer are named. The text is chosen by reason, subreason and session
+// history; the reasons themselves are F85's.
+describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
+  const deck = readFileSync(DECK_PATH, "utf8");
+  const agentRows = new Map(
+    deck
+      .split("\n")
+      .filter((l) => l.startsWith("| Agent | "))
+      .map((l) => {
+        const m = /^\| Agent \| (.+?) \| (.+) \|$/.exec(l);
+        if (!m) throw new Error(`unparsed deck row: ${l}`);
+        return [m[1], m[2]] as const;
+      }),
+  );
+  /** [deck label, reason, context, which kinds the row covers]. */
+  const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
+    ["no-approval", "no-approval", {}, ["push", "request"]],
+    ["no-approval, after a used approval", "no-approval", { afterUsedApproval: true }, ["push", "request"]],
+    ["pending", "pending", {}, ["push", "request"]],
+    ["denied-recently", "denied-recently", { liftsAt: "{time}" }, ["push", "request"]],
+    ["cap", "cap", { capScope: "workspace" }, ["push", "request"]],
+    ["cap, conversation limit (AP429)", "cap", { capScope: "conversation" }, ["push", "request"]],
+    ["approval-unavailable", "approval-unavailable", {}, ["push", "request"]],
+    ["flag-off", "flag-off", { subreason: "off" }, ["push", "request"]],
+    ["flag-off", "flag-off", { subreason: "no-workspace" }, ["push", "request"]],
+    ["session-restart-required", "session-restart-required", { subreason: "flag-off" }, ["push", "request"]],
+    ["session-restart-required", "session-restart-required", { subreason: "web-off" }, ["push", "request"]],
+    ["session-restart-required", "session-restart-required", { subreason: "web-off", webAccessSeenOn: true }, ["push", "request"]],
+    // CPO P5: the reads-and-writes text; the deck keeps the old row marked superseded (listed below).
+    ["graphql-refused (CPO P5, 2026-12-10)", "graphql-refused", {}, ["push", "request"]],
+    ["body-too-large", "body-too-large", {}, ["request"]],
+    ["internal", "internal", {}, ["push", "request"]],
+    ["not-allowlisted, outside-allowlist", "not-allowlisted", { subreason: "outside-allowlist" }, ["push", "request"]],
+    ["not-allowlisted, host-spelling", "not-allowlisted", { subreason: "host-spelling" }, ["push", "request"]],
+    [
+      "session-restart-required, web-off, web access never seen on in this session",
+      "session-restart-required",
+      { subreason: "web-off", webAccessSeenOn: false },
+      ["push", "request"],
+    ],
+    ...(
+      [
+        ["flag-off", "read-failed"],
+        ["flag-off", "fell-back"],
+        ["approval-unavailable", "web-read-failed"],
+      ] as const
+    ).map(
+      ([reason, subreason]): [string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">] => [
+        "settings read failed (flag-off/read-failed, flag-off/fell-back, approval-unavailable/web-read-failed)",
+        reason,
+        { subreason },
+        ["push", "request"],
+      ],
+    ),
+    ["body-too-large, push", "body-too-large", {}, ["push"]],
+    ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
+    ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
+  ];
+  /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
+  const NOT_PRODUCED = [
+    "pending, requester is a member",
+    "denied",
+    "expired",
+    "cap, per-requester limit (AP432; deferred migration, PR-4 precondition)",
+    "chain-dead",
+    "graphql-refused",
+  ];
+
+  it.each(PRODUCED.flatMap(([label, reason, ctx, kinds]) => kinds.map((what) => [label, reason, ctx, what] as const)))(
+    "%s (%s, %j) for a %s",
+    (label, reason, ctx, what) => {
+      const cell = agentRows.get(label);
+      expect(cell, label).toBeDefined();
+      const want = (cell as string).replaceAll("{push / request}", what);
+      expect(vendAgentText(reason, { ...ctx, kind: what === "push" ? "git-push" : "rest" })).toBe(want);
+    },
+  );
+
+  it("every Agent row of the deck is produced or named as having no producer", () => {
+    expect([...agentRows.keys()].filter((l) => !NOT_PRODUCED.includes(l)).sort()).toEqual([...new Set(PRODUCED.map(([l]) => l))].sort());
+    for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
+  });
+
+  it("the pre-P5 graphql-refused row is marked superseded by the CPO P5 row", () => {
+    expect(agentRows.get("graphql-refused")).toMatch(/ Superseded by CPO P5 \(2026-12-10\): see the next row\.$/);
+  });
+
+  it("the member row is superseded in place, and the code has no requester-is-member branch or field", () => {
+    expect(agentRows.get("pending, requester is a member")).toMatch(/ Superseded \(CPO P1, 2026-12-10\): no producer; the pending row already names the Owner as the decider\.$/);
+    const file = resolve(__dirname, "../../server/credential-broker/vend-agent-text.ts");
+    expect(stripComments(readFileSync(file, "utf8"), file)).not.toMatch(/requesterIsMember/);
+  });
+});
+
+// CPO P7 (review of #13848 fix round 2): git's GET leg sends no charset, so a non-ASCII agent text shows as mojibake. Every
+// entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
+// legal texts render as UTF-8 and are out of scope.
+describe("every agent text is printable ASCII (CPO P7)", () => {
+  const SUBREASONS = [
+    undefined,
+    "outside-allowlist",
+    "host-spelling",
+    "read-failed",
+    "fell-back",
+    "off",
+    "no-workspace",
+    "web-read-failed",
+    "web-off",
+    "flag-off",
+    "hash-divergence",
+    "too-many-updates",
+    "push-option",
+    "receive-pack",
+  ];
+  const CONTEXTS: VendAgentTextContext[] = [
+    {},
+    { webAccessSeenOn: false },
+    { webAccessSeenOn: true },
+    { afterUsedApproval: true },
+    { capScope: "conversation" },
+    { capScope: "workspace" },
+    { liftsAt: "10:42 UTC" },
+  ];
+  it.each([...VEND_REASONS])("%s", (reason) => {
+    for (const kind of ["git-push", "rest"] as const) {
+      for (const subreason of SUBREASONS) {
+        for (const ctx of CONTEXTS) {
+          const t = vendAgentText(reason, { ...ctx, kind, ...(subreason ? { subreason } : {}) });
+          expect(t, JSON.stringify({ reason, kind, subreason, ctx })).toMatch(/^[\x20-\x7e]+$/);
+        }
+      }
+    }
+  });
+
+  it("the source holds no non-ASCII escape or character in a text (the P7 ellipsis is three dots)", () => {
+    const file = resolve(__dirname, "../../server/credential-broker/vend-agent-text.ts");
+    const code = stripComments(readFileSync(file, "utf8"), file);
+    // eslint-disable-next-line no-control-regex -- intentional: the class flags any character above 0x7e (DEL and non-ASCII)
+    expect(code.match(/\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}|\\x[89a-fA-F][0-9a-fA-F]|[^\x00-\x7e]/g) ?? []).toEqual([]);
+  });
+});
+
+// CPO P4, P5, P6: the texts each subreason picks, and the reads-and-writes GraphQL text.
+describe("fix round 2 texts (CPO P4, P5, P6)", () => {
+  it("approval-unavailable / hash-divergence: no retry, never the timeout text", () => {
+    const t = vendAgentText("approval-unavailable", { kind: "git-push", subreason: "hash-divergence" });
+    expect(t).toMatch(/^Soleur could not match this push to the Owner's approval/);
+    expect(t).toContain("Do not retry it: each retry is refused the same way.");
+    expect(t).not.toMatch(/did not answer in time/);
+    expect(vendAgentText("approval-unavailable", { kind: "git-push" })).toMatch(/did not answer in time/);
+  });
+
+  it("graphql-refused names a read way out and a write way out, with `{owner}/{repo}` literal", () => {
+    const t = vendAgentText("graphql-refused", { kind: "rest" });
+    expect(t).toContain("for reads or for writes");
+    expect(t).toContain("`gh api repos/{owner}/{repo}/pulls`");
+    expect(t).toContain("`create_pull_request`");
+    expect(t).not.toContain("$");
+  });
+
+  it("invalid-action / too-many-updates has its own text; every other invalid-action keeps the generic one", () => {
+    const over = vendAgentText("invalid-action", { kind: "git-push", subreason: "too-many-updates" });
+    expect(over).toMatch(/^This push updates more than 100 refs at once/);
+    expect(over).toContain("at most 100 refs per push");
+    const generic = vendAgentText("invalid-action", { kind: "git-push" });
+    for (const subreason of ["push-option", "receive-pack", "encoding", "framing"]) {
+      expect(vendAgentText("invalid-action", { kind: "git-push", subreason })).toBe(generic);
+    }
+  });
+});
+
+describe("create refusal mapping (AC-A28)", () => {
+  const PAGING: VendReason[] = ["internal", "approval-unavailable", "consume-failed"];
+  it("AP429 and AP430 are cap, AP431 is denied-recently, never a paging reason", () => {
+    expect(vendCreateRefusalReason("AP429")).toEqual({ reason: "cap", capScope: "conversation" });
+    expect(vendCreateRefusalReason("AP430")).toEqual({ reason: "cap", capScope: "workspace" });
+    expect(vendCreateRefusalReason("AP431")).toEqual({ reason: "denied-recently" });
+    for (const c of ["AP429", "AP430", "AP431"]) expect(PAGING).not.toContain(vendCreateRefusalReason(c).reason);
+  });
+  it("a refusal of the call itself is binding-invalid (CTO F58); any other code is approval-unavailable", () => {
+    for (const c of ["22023", "42501", "P0001"]) expect(vendCreateRefusalReason(c)).toEqual({ reason: "binding-invalid" });
+    for (const c of ["57014", "40001", "", "AP432", "XX"]) expect(vendCreateRefusalReason(c)).toEqual({ reason: "approval-unavailable" });
+  });
+});

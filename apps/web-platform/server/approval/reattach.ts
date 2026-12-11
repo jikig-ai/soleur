@@ -21,14 +21,17 @@
 
 import { REQUESTER_SELF } from "@/lib/approval-copy";
 import type { WSMessage } from "@/lib/types";
-import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type CanonicalAction } from "./canonical";
+import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { isApprovalQueueEnabled } from "./flag";
 import { reportApprovalOp } from "./ops";
 import { renderApprovalView } from "./render";
+import { approvalRequestFrame } from "./card-frame";
 import { canSeeAction, isVerifiedRequester, type RequesterLabelFn } from "./card-visibility";
 import { hasWaiter } from "./waiters";
 import { listLiveApprovals, type ApprovalRpcClient } from "./service";
-import { isApprovalRequiredTool } from "./tools";
+import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
+import { isObj } from "./is-obj";
 
 export interface ReemitArgs {
   userId: string;
@@ -53,11 +56,11 @@ export interface ReemitArgs {
   isEnabled?: (workspaceId: string) => Promise<boolean>;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
-function asCanonical(v: unknown): CanonicalAction | null {
-  if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isApprovalRequiredTool(v.tool) || !isObj(v.fields)) return null;
-  return v as unknown as CanonicalAction;
+/** The stored action when it names a tool with a card (the eight tool-call names, or the credential vend since PR-3a). */
+function asCanonical(v: unknown): CanonicalAction | VendCanonicalAction | null {
+  if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isObj(v.fields)) return null;
+  if (!isToolCallApprovalTool(v.tool) && v.tool !== CREDENTIAL_VEND_TOOL) return null;
+  return v as unknown as CanonicalAction | VendCanonicalAction;
 }
 
 /** Returns the number of cards re-sent. Never throws: a failure is one op and the inbox row remains the fallback. */
@@ -107,6 +110,8 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
     const live = await listLiveApprovals(a.client(), a.conversationId);
     for (const { approval, requestCount } of live) {
       if (approval.status !== "pending" && approval.status !== "approved") continue;
+      // #11637 PR-3a: a credential-vend row is re-sent like a tool-call row (its card echoes `action_sha256` on approve). A
+      // vend action that is not builder-shaped fails `computeActionHash` below and is a `reattachFailed`, never a card.
       // The row's own workspace decides whether the flow is on for it (a conversation's rows can sit in another workspace
       // than the one the attaching session is bound to).
       if (!(await enabledFor(approval.workspace_id))) continue;
@@ -164,20 +169,23 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
       } catch {
         requester = undefined; // a lookup never costs the card
       }
-      a.send(a.userId, {
-        type: "approval_request",
-        approvalId: approval.id,
-        conversationId: approval.conversation_id,
-        toolName: mayView ? approval.tool_name : "redacted",
-        view: mayView ? renderApprovalView(action) : null,
-        status: approval.status,
-        expiresAt: approval.expires_at,
-        requestCount,
-        viewerRole,
-        // True only when this process still holds the agent's live wait for the request (the session is on this host).
-        agentWaiting: hasWaiter(approval.id),
-        ...(requester !== undefined ? { requester } : {}),
-      });
+      a.send(
+        a.userId,
+        approvalRequestFrame({
+          approvalId: approval.id,
+          conversationId: approval.conversation_id,
+          toolName: mayView ? approval.tool_name : "redacted",
+          actionSha256: approval.action_sha256,
+          view: mayView ? renderApprovalView(action) : null,
+          status: approval.status,
+          expiresAt: approval.expires_at,
+          requestCount,
+          viewerRole,
+          // True only when this process still holds the agent's live wait for the request (the session is on this host).
+          agentWaiting: hasWaiter(approval.id),
+          ...(requester !== undefined ? { requester } : {}),
+        }),
+      );
       sent += 1;
     }
   } catch (err) {

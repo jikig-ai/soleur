@@ -130,8 +130,17 @@ done < <(discover_artifacts "$SLUG")
 # the slug and untracked results — the three axes (name match, commit
 # provenance, worktree state) cover what any one alone misses.
 discover_branch_diff() {
-  local base st f sub
-  base=$(git merge-base HEAD origin/main 2>/dev/null | head -1) || return 0
+  local base st f sub ref=origin/main nr
+  # Zero git remotes (ship/references/no-remote-local-merge.md): there is no origin/main, so the
+  # branch's commits are found against the local default branch that ship's `detect` resolves.
+  if ! git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    nr=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/../../ship/scripts/local-merge-no-remote.sh" detect 2>/dev/null) || nr=""
+    case "$nr" in
+      "SHIP_REMOTE=none base=unresolved") ;;
+      "SHIP_REMOTE=none base="?*) ref="refs/heads/${nr#SHIP_REMOTE=none base=}" ;;
+    esac
+  fi
+  base=$(git merge-base HEAD "$ref" 2>/dev/null | head -1) || return 0
   [[ -z "$base" ]] && return 0
   while IFS=$'\t' read -r st f; do
     case "$f" in
@@ -290,7 +299,32 @@ archive_artifact() {
   # git add handles both untracked files and already-tracked files (no-op)
   git add "$artifact"
   git mv "$artifact" "${archive_dir}/${ts}-${name}"
+  rewrite_relative_links "${archive_dir}/${ts}-${name}"
   echo "  ${archive_dir}/${ts}-${name}"
+}
+
+# The move puts the artifact one directory deeper, so every relative markdown
+# link that leaves the artifact must gain one `../` or it resolves one level
+# too shallow. A lone file (depth 0) rewrites all relative links; inside a
+# moved spec dir only links that climb out of the dir change (a file at depth d
+# escapes with more than d leading `../`). Absolute, `#anchor`, and scheme links
+# (https:, mailto:) are left alone.
+rewrite_relative_links() {
+  local moved="$1" f depth rel
+  command -v perl >/dev/null 2>&1 || {
+    echo "WARNING: perl not found; relative links in ${moved} were not rewritten" >&2
+    return 0
+  }
+  if [[ -d "$moved" ]]; then
+    while IFS= read -r -d '' f; do
+      rel=${f#"$moved"/}
+      depth=$(awk -F/ '{print NF-1}' <<<"$rel")
+      perl -pi -e 'BEGIN{$d=shift} s{(\]\()((?:\.\./)+)}{(length($2)/3 > $d) ? "$1../$2" : "$1$2"}ge' "$depth" "$f"
+    done < <(find "$moved" -type f -name '*.md' -print0)
+  elif [[ "$moved" == *.md ]]; then
+    perl -pi -e 's{(\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/|<|\)|\s)(?:\./)?}{$1../}g' "$moved"
+  fi
+  git add -- "$moved"
 }
 
 echo "Archived ${#ARTIFACTS[@]} artifact(s) for slug \"${SLUG}\":"

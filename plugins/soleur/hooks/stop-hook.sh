@@ -11,6 +11,7 @@ set -euo pipefail
 
 # Source shared helper for repo root resolution
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../scripts/resolve-git-root.sh disable=SC1091
 source "$SCRIPT_DIR/../scripts/resolve-git-root.sh" || {
   # Not in a git repo -- allow exit
   exit 0
@@ -66,13 +67,67 @@ for state_file in "${PROJECT_ROOT}/.claude"/ralph-loop.*.local.md; do
 done
 
 # Check if ralph-loop is active for THIS session
+HOOK_INPUT=""
+HOOK_INPUT_READ=0
+read_hook_input_once() {
+  if [[ "$HOOK_INPUT_READ" -eq 0 ]]; then
+    if [[ ! -t 0 ]]; then
+      HOOK_INPUT=$(cat)
+    fi
+    HOOK_INPUT_READ=1
+  fi
+}
+
+maybe_trigger_retrospective() {
+  [[ "${SOLEUR_DISABLE_RETROSPECTIVE_STOP_HOOK:-0}" == "1" ]] && return 0
+  local triage_script="$SCRIPT_DIR/../skills/session-retrospective-compound/scripts/triage-session.sh"
+  [[ -f "$triage_script" ]] || return 0
+  read_hook_input_once
+  [[ -z "$HOOK_INPUT" ]] && return 0
+  local stop_active transcript_path run_dir triage_out signals
+  IFS=$'\t' read -r stop_active transcript_path < <(
+    printf '%s' "$HOOK_INPUT" | jq -r '[(.stop_hook_active // false | tostring), (.transcript_path // "")] | @tsv' 2>/dev/null || printf 'false\t\n'
+  )
+  [[ "$stop_active" == "true" ]] && return 0
+  run_dir="${SOLEUR_RETROSPECTIVE_RUN_DIR:-}"
+  if [[ -z "$run_dir" && "${SOLEUR_RETROSPECTIVE_ON_STOP:-0}" == "1" && -d "$PROJECT_ROOT/.soleur/runs" && ! -L "$PROJECT_ROOT/.soleur/runs" ]]; then
+    local cand
+    for cand in "$PROJECT_ROOT/.soleur/runs"/*; do
+      [[ -d "$cand" && ! -L "$cand" && -f "$cand/run_health.json" && ! -L "$cand/run_health.json" ]] && run_dir="$cand"
+    done
+  fi
+  if [[ -z "$transcript_path" || ! -f "$transcript_path" || -L "$transcript_path" ]] && [[ -z "$run_dir" || ! -d "$run_dir" || -L "$run_dir" ]]; then
+    return 0
+  fi
+  # Runs on every turn end and cannot tell an in-flight ledger from an abandoned one.
+  local -a triage_args=(--live-run)
+  [[ -n "$transcript_path" && -f "$transcript_path" && ! -L "$transcript_path" ]] && triage_args+=(--transcript "$transcript_path")
+  [[ -n "$run_dir" && -d "$run_dir" && ! -L "$run_dir" ]] && triage_args+=(--run-dir "$run_dir")
+  triage_out=$(bash "$triage_script" "${triage_args[@]}" 2>/dev/null || true)
+  if grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$triage_out"; then
+    signals=$(printf '%s\n' "$triage_out" | awk -F': ' '/^SIGNALS_MATCHED:/ {print $2; exit}')
+    printf 'session-retrospective: WARRANTS_DEEP_ANALYSIS=true (%s)\n' "${signals:-matched}" >&2
+    if [[ "${SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP:-0}" == "1" ]]; then
+      jq -n \
+        --arg sig "${signals:-matched}" \
+        '{
+          "decision": "block",
+          "reason": ("Session-end retrospective triage flagged deep analysis warranted (" + $sig + "). Invoke soleur:session-retrospective-compound before ending the session."),
+          "systemMessage": "session-retrospective-compound: deep analysis warranted"
+        }'
+    fi
+  fi
+  return 0
+}
+
 if [[ ! -f "$RALPH_STATE_FILE" ]]; then
-  # No active loop for this session - allow exit
+  # No active loop for this session - run session-end retrospective triage if applicable and allow exit
+  maybe_trigger_retrospective
   exit 0
 fi
 
 # Read hook input from stdin (advanced stop hook API)
-HOOK_INPUT=$(cat)
+read_hook_input_once
 
 # Re-check after potential race -- file may have been removed between
 # the existence check above and here (stdin read is blocking)
@@ -133,6 +188,7 @@ fi
 if [[ $MAX_ITERATIONS -gt 0 ]] && [[ $ITERATION -ge $MAX_ITERATIONS ]]; then
   echo "Ralph loop: Max iterations ($MAX_ITERATIONS) reached." >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -143,6 +199,7 @@ HARD_CAP=50
 if [[ $ITERATION -ge $HARD_CAP ]]; then
   echo "Ralph loop: Hard safety cap ($HARD_CAP iterations) reached. Auto-removing." >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -161,6 +218,7 @@ if [[ "$COMPLETION_PROMISE" != "null" ]] && [[ -n "$COMPLETION_PROMISE" ]]; then
   if [[ -n "$PROMISE_TEXT" ]] && [[ "$PROMISE_TEXT" = "$COMPLETION_PROMISE" ]]; then
     echo "Ralph loop: Detected <promise>$COMPLETION_PROMISE</promise>" >&2
     rm -f "$RALPH_STATE_FILE"
+    maybe_trigger_retrospective
     exit 0
   fi
 fi
@@ -214,6 +272,7 @@ fi
 if [[ $STUCK_THRESHOLD -gt 0 ]] && [[ $STUCK_COUNT -ge $STUCK_THRESHOLD ]]; then
   echo "Ralph loop: terminated after $STUCK_COUNT consecutive empty/idle responses (stuck detection)" >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -222,6 +281,7 @@ REPEAT_THRESHOLD=3
 if [[ $REPEAT_COUNT -ge $REPEAT_THRESHOLD ]]; then
   echo "Ralph loop: terminated after $((REPEAT_COUNT + 1)) consecutive identical responses (repetition detection)" >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -260,6 +320,7 @@ SIMILARITY_THRESHOLD=3
 if [[ $SIMILARITY_COUNT -ge $SIMILARITY_THRESHOLD ]]; then
   echo "Ralph loop: terminated after $((SIMILARITY_COUNT + 1)) consecutive similar responses (similarity detection)" >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -302,6 +363,8 @@ if [[ -f "$TALLY_SCRIPT" ]]; then
       # would exit the hook mid-loop — the opposite of this block's fail-open
       # contract.
       _TC=$(printf '%s' "$TALLY_OUT" | grep -o "cap:${_TD}=[0-9]*" | cut -d= -f2 || true)
+      # A cap-only key (cap:escalations, #13922) has no count on the tally:
+      # line, so _TN is empty and it is skipped here — never add it there.
       _TN=$(printf '%s' "$TALLY_OUT" | grep -o "^tally:.*" | grep -o "${_TD}=[0-9]*" | cut -d= -f2 || true)
       if [[ "$_TC" =~ ^[0-9]+$ ]] && [[ "$_TN" =~ ^[0-9]+$ ]] && (( 10#$_TC > 0 )) && (( 10#$_TN >= 10#$_TC )); then
         TALLY_CAPPED="$_TD"; TALLY_CAP="$_TC"; break
