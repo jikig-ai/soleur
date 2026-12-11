@@ -1144,10 +1144,15 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/workflow-consumer-suites.sh"
   "scripts/workflow-consumer-suites.test.sh"
   "scripts/workflow-consumer-census.tsv"
-  "scripts/suite-durations.tsv"
-  "scripts/suite-durations-heavy.tsv"
+  "glob:scripts/suite-durations*.tsv"
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/test-relevance-paths.sh"
+  "scripts/lib/test-suite-lanes.sh"
+  "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-weight-drift.sh"
+  "scripts/lib/test-contention.sh"
 )
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"

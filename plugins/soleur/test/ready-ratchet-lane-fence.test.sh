@@ -463,9 +463,12 @@ if (( EXTRACT_OK )); then
   # PAT-7: the retry line's three bounds are the ones the lane's UNMEASURED hint names (two copies, one value set).
   if want R35; then
     bset() { grep -oE 'PREPUSH_LANE_[A-Z_]+=[0-9]+' | sort | tr '\n' ' '; }
-    LB="$(grep -F 'host overloaded at the timeout' "$REPO_ROOT/scripts/pre-push-ratchet-lane.sh" | bset)"
-    DB="$(grep -F 'RETRY="READY_LANE retry:' "$BLK/verdict.sh" | bset)"
-    OUT="lane: $LB / doc: $DB"; [[ -n "$LB" && "$LB" == "$DB" && "$(wc -w <<<"$DB")" == 3 ]]
+    # Both sides anchored to the one code line that carries them (PAT7-FR2): a comment or prose copy never answers.
+    LL="$(grep -E '^[[:space:]]*verdict_out "UNMEASURED .*host overloaded at the timeout' "$REPO_ROOT/scripts/pre-push-ratchet-lane.sh")"
+    DL="$(grep -E '^[[:space:]]*RETRY="READY_LANE retry:' "$BLK/verdict.sh")"
+    LB="$(bset <<<"$LL")"; DB="$(bset <<<"$DL")"
+    OUT="lane: $LB / doc: $DB"; [[ "$(grep -c . <<<"$LL")" == 1 && "$(grep -c . <<<"$DL")" == 1 && -n "$LB" && "$LB" == "$DB" ]] \
+      && (( $(wc -w <<<"$DB") == 3 )) && ! grep -qF 'PREPUSH_LANE_BUDGET=3600` at its top' "$DOC"
     row "R35 the retry line's three bounds equal the bounds the lane's UNMEASURED hint names" $?; fi
   # ---- Guard 1 (plan 2026-12-11 keyward slice-B retro): the repo-scanning ready guards read the checkout being readied.
   # The `ready-repo-guards` block must invoke scripts/ready-repo-scanning-guards.sh by its top-level path, never a suite
