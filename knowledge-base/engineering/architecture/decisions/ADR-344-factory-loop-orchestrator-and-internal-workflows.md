@@ -117,15 +117,15 @@ type WorkflowStageSpec = {
 type RunState = {
   runId: string;
   tenantId: string;
+  projectId: string;
   repoId: string;
   stateVersion: number;           // monotonic optimistic-concurrency guard against stale replays
   idempotencyKey: string;         // canonical logical key: `${tenantId}:${runId}:${stage}:${attempt}:${operationId}`
   stage: Stage;                   // WHAT the workflow is doing (or where it paused/terminated)
   status: RunStatus;              // EXECUTION STATUS of the durable run
   headSha: string | null;         // current PR branch head SHA (null prior to first push)
-  reviewPassedSha: string | null; // must equal headSha before compound/ship; cleared on new push
-  approvedSha: string | null;     // must equal headSha for SHA-pinned release approval; cleared on new push
-  approvalId: string | null;      // active or last ADR-309 approval card correlation ID
+  reviewPassedSha: string | null; // must equal headSha before compound/ship; cleared on any new push
+  approvals: Partial<Record<ApprovalType, ApprovalRecord>>; // typed approvals enforced by trusted layer (§1.7)
   projectContextRef: ProjectContextRef; // REQUIRED: versioned engineering context preserved across resets
   waitingFor: WaitState | null;   // non-null iff status in waiting_approval | waiting_ci | paused_andon
   terminalReason: TerminalReason | null; // non-null iff status in completed | escalated | cancelled | failed
@@ -141,20 +141,20 @@ type RunState = {
 | Current `(stage, status)` | Event / Condition | Next `(stage, status)` | Required Invariant / Side Effect |
 |---|---|---|---|
 | `(brainstorm, queued)` | Spend cap ok & dispatched | `(brainstorm, running)` | Increment `stateVersion`; inject `projectContextRef` |
-| `(plan, running)` | Plan artifact ready; scope approval required | `(plan, waiting_approval)` | Set `approvalId` + `waitingFor(approval)`; suspend via `waitForEvent` |
-| `(plan, waiting_approval)` | Approved in auth web session | `(implement, running)` | Clear `waitingFor`; record decision; reset execution context |
-| `(plan, waiting_approval)` | Rejected or wait timeout expired | `(plan, escalated)` or `(plan, cancelled)` | Set `terminalReason(approval_rejected \| ttl_exceeded)`; notify AI CTO |
-| `(implement, running)` | Branch pushed (`newHeadSha`) | `(ci_gate, waiting_ci)` | Update `headSha = newHeadSha`; **invalidate `reviewPassedSha = null` and `approvedSha = null`**; set `waitingFor(ci)` |
+| `(plan, running)` | Plan artifact ready; spec approval required | `(plan, waiting_approval)` | Open typed `spec` approval card (`artifactDigest = planDigest`); set `waitingFor(approval)` |
+| `(plan, waiting_approval)` | `spec` approved in auth web session | `(implement, running)` | Store `approvals.spec`; clear `waitingFor`; reset execution context |
+| `(plan, waiting_approval)` | Rejected, revoked, or wait timeout expired | `(plan, escalated)` or `(plan, cancelled)` | Set `terminalReason(approval_rejected \| ttl_exceeded)`; notify AI CTO |
+| `(implement, running)` | Branch pushed (`newHeadSha`) | `(ci_gate, waiting_ci)` | Update `headSha = newHeadSha`; **clear `reviewPassedSha` and SHA-bound `implementation`/`deployment` approvals only (`spec` & `spend_cap` survive — §1.7)**; set `waitingFor(ci)` |
 | `(ci_gate, waiting_ci)` | `INFRA_FAIL` (flake / rate limit) | `(ci_gate, waiting_ci)` or `(ci_gate, escalated)` | `$0` LLM deterministic backoff; escalate on `expiresAtIso` timeout |
 | `(ci_gate, waiting_ci)` | `CODE_FAIL` (`ciRetries < 2`) | `(implement, running)` | Increment `ciRetries`; attach `failureClass` to `artifactManifest` |
 | `(ci_gate, waiting_ci)` | `GREEN` for `headSha` | `(review, running)` | Clear `waitingFor`; dispatch RO Review with `projectContextRef` + `headSha` |
 | `(review, running)` | `PASS(headSha)` | `(compound, running)` | Pin `reviewPassedSha = headSha` |
 | `(review, running)` | `CODE_FIX` (`implRetries < 2`) | `(implement, running)` | Increment `implRetries`; attach `findingsPath` |
 | `(review, running)` | `DESIGN_FLAW` (`replanCount < 1`) | `(plan, running)` | Increment `replanCount`; route to Persistent AI CTO for plan revision |
-| `(compound, running)` | KB learnings committed; high-risk release | `(ship, waiting_approval)` | Pin `approvalId` to `headSha`; set `waitingFor(approval)` |
-| `(ship, waiting_approval)` | Approved for `headSha` | `(ship, running)` | Verify `approvedSha === headSha === reviewPassedSha` |
+| `(compound, running)` | KB learnings committed; high-risk release | `(ship, waiting_approval)` | Open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval)` |
+| `(ship, waiting_approval)` | `deployment` approved for `headSha` | `(ship, running)` | Trusted layer verifies valid, unexpired, unrevoked `approvals.deployment` matching `(tenantId, projectId, runId, headSha, artifactDigest, policyVersion)` and `reviewPassedSha === headSha` |
 | `(ship, running)` | Any of `repoHealth`, `deployHealth`, or `serviceHealth` unhealthy/stale for `mainSha` | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; suspend normal merges until fresh 3-signal green; route `serviceHealth` failures to incident workflow |
-| `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha` | `(ci_gate, waiting_ci)` or `(ship, running)` | Rebase/revalidate affected queued PR against new `mainSha`; if `headSha` changes, clear `reviewPassedSha`/`approvedSha` and re-enter `ci_gate` |
+| `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha` | `(ci_gate, waiting_ci)` or `(ship, running)` | Rebase/revalidate affected queued PR against new `mainSha`; if `headSha` changes, clear `reviewPassedSha` + SHA-bound `implementation`/`deployment` approvals (`spec`/`spend_cap` survive) and re-enter `ci_gate` |
 | `(ship, running)` | Merged (with valid `fencingToken`), Tenant GHA deploy green & service health verified | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; notify AI CTO → Founder |
 | `(any, active)` | Retry cap, `spentCents >= maxCents`, or `now >= deadlineAtIso` | `(current, escalated)` | Commit Knowledge-only diff (`knowledgeDiffSha`), open `action-required`, notify AI CTO |
 | `(any, non-terminal)` | Founder / AI CTO cancel | `(current, cancelled)` | Abort active stage handle; set `terminalReason(user_cancelled)` |
@@ -167,7 +167,7 @@ type RunState = {
 3. **One unified RW runner + one stripped-down RO Review harness:** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, no shell/writes, fixed budget, changed-lines severity verdict — aligned with `ADR-339`).
 4. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
 5. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL (`deadlineAtIso`) breaker transitions cleanly to `status: "escalated"`: opens `action-required`, notifies the Persistent AI CTO, and commits a **Knowledge-only diff** (`knowledgeDiffSha`, never broken code).
-6. **Strict SHA-pinning for `reviewPassedSha` and `approvedSha`:** Every `Review PASS` sets `reviewPassedSha = headSha` and every release approval card (`ADR-309`, authenticated web session only) sets `approvedSha = headSha`. **Any push or rebase that changes `headSha` MUST immediately clear both `reviewPassedSha` and `approvedSha` to `null`**, preventing stale approvals or reviews from ever merging unreviewed code.
+6. **Typed approval & selective invalidation enforced by the trusted execution layer (§1.7):** Every `Review PASS` pins `reviewPassedSha = headSha` (cleared on any push/rebase). Founder approvals (`ADR-309`, authenticated web session only) are **typed** (`spec`, `implementation`, `deployment`, `spend_cap`) and bound to `(tenantId, projectId, runId, artifactDigest, headSha?, policyVersion, approvedBy, expiresAt, revokedAt)`. The **trusted execution layer** enforces them programmatically — never an agent. Code pushes invalidate SHA-bound `implementation`/`deployment` approvals, **not** unchanged `spec` or `spend_cap` approvals, avoiding approval fatigue for non-technical founders.
 7. **Loop 5 — Automated `Main Guard` Andon Cord (hardened per §1.6):** Serialize normal merges behind fresh SHA-bound 3-signal health (`repoHealth`, `deployHealth`, `serviceHealth`), enforce **monotonic fencing tokens** on the trusted merge path, authorize repair on a **separate `repair_lane`** that cannot deadlock behind the normal gate, require **rollback safety classification** before any revert (forbidding auto-revert on DB migrations or irreversible side effects), and **revalidate every queued PR** against the post-repair base before merging.
 8. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, `projectContextRef`, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
 
@@ -243,8 +243,48 @@ type RepoGuardState = {
 | **Stale green-main status** | Bind every `HealthSignal` to `{ mainSha, observedAtIso, ttlSeconds }`. Normal merge admission MUST verify `signal.mainSha === currentMainSha` AND `now <= observedAtIso + ttlSeconds` across all three signals — stale or mismatched observations fail closed. |
 | **Concurrent workers after lease expiry** | Issue a strictly monotonic **`fencingToken`** on every ship or repair lease. The **trusted merge path** (GitHub App merge/enqueue boundary) MUST reject any call whose `fencingToken < repoGuardState.currentFencingToken`, preventing zombie workers from merging after lease expiry. |
 | **Repair workflow blocked by its own guard (deadlock)** | Define a **separately authorized `repair_lane`** (`AuthorizationLane = "normal" \| "repair"`). Normal merges block whenever `normalMergesPaused === true`, whereas the single active `main_repair` run holding `activeRepairLease.fencingToken` is exclusively authorized to submit hotfix/revert PRs (`enqueuePullRequest(jump: true)`) without deadlocking behind the normal gate. |
-| **Previously approved PR incompatible after repair** | After repair lands a new `currentMainSha`, every affected queued PR MUST be **rebased and revalidated against the new base**. Because rebasing changes `headSha`, Invariant 6 automatically clears `reviewPassedSha` and `approvedSha`, forcing fresh CI + RO Review (and fresh founder approval if high-risk) before merge. |
+| **Previously approved PR incompatible after repair** | After repair lands a new `currentMainSha`, every affected queued PR MUST be **rebased and revalidated against the new base**. Because rebasing changes `headSha`, Invariant 6 automatically clears `reviewPassedSha` and SHA-bound `implementation`/`deployment` approvals (while preserving unchanged `spec`/`spend_cap` approvals per §1.7), forcing fresh CI + RO Review (and fresh `deployment` approval only if required by `policyVersion`). |
 | **Unsafe automatic revert** | Classify every candidate commit's `RollbackClass` before any automated mitigation. Any commit touching **database schema/data migrations, billing/ledger schemas, auth/session boundaries, or irreversible external side effects** MUST be classified `forward_fix_only` (or `feature_flag_disable` where flagged) — **automatic `git revert` is strictly forbidden** unless `rollbackClass === "safe_auto_revert"`. |
+
+### 1.7 Typed Approval & Deployment Authorization Contract
+
+SHA-pinning alone is necessary but insufficient: approving a feature specification is not equivalent to approving its code diff, production deployment, or a spend-cap increase — and invalidating *every* prior approval on a minor code fix creates approval fatigue that undermines Soleur's value proposition as an autonomous engineering department.
+
+```ts
+type ApprovalType = "spec" | "implementation" | "deployment" | "spend_cap";
+
+type ApprovalRecord = {
+  approvalId: string;
+  tenantId: string;               // prevents cross-tenant authorization replay
+  projectId: string;              // scopes authorization to one customer product/repo
+  runId: string;                  // associates approval with a specific workflow run
+  approvalType: ApprovalType;     // maps 1:1 to the 4 founder approval semantics
+  artifactDigest: string;         // SHA-256 digest of exact spec, diff summary, release manifest, or cap delta
+  headSha: string | null;         // required for code-bound approvals (implementation, deployment); null for spec/spend_cap
+  policyVersion: string;          // version of risk/authorization policy active at decision time
+  approvedBy: string;             // authenticated founder user ID (AAL2/MFA web session per ADR-309)
+  approvedAtIso: string;
+  expiresAtIso: string;           // prevents stale authorization
+  revokedAtIso: string | null;    // supports explicit withdrawal before execution
+};
+```
+
+**Trusted-layer enforcement invariant:** Agents NEVER interpret whether an approval satisfies a gate. Before executing any privileged action (dispatching `implement` on a gated spec, raising a tenant spend cap, merging a protected PR, or dispatching a high-risk Tenant GHA deployment), the **trusted execution layer** (`OrchestratorFactory` gate, GitHub App merge/deploy boundary, and `credit_ledger` service) MUST programmatically verify all of:
+
+1. `record.tenantId === ctx.tenantId && record.projectId === ctx.projectId && record.runId === ctx.runId`
+2. `record.approvalType === requiredType`
+3. `record.artifactDigest === currentArtifactDigest` (and `record.headSha === currentHeadSha` for code-bound types)
+4. `record.policyVersion === activePolicyVersion` (policy tightening fails closed)
+5. `record.revokedAtIso === null && now <= record.expiresAtIso`
+
+**Selective invalidation rules (preventing unnecessary founder interruptions):**
+
+| `approvalType` | Bound To | Survives Minor Code Fix / Lint / Rebase? | Invalidated When |
+|---|---|---|---|
+| **`spec`** | `artifactDigest` (spec/plan hash); `headSha: null` | **Yes** — minor implementation fixes, CI retries, and conflict-free rebases do **not** force re-approving the feature spec | `DESIGN_FLAW` replan changes `planDigest`, scope expands, `policyVersion` tightens, expired, or revoked |
+| **`spend_cap`** | `artifactDigest` (cap-delta payload); `headSha: null` | **Yes** — survives all code iterations within the approved budget ceiling | Additional budget increase requested beyond approved cap, expired, or revoked |
+| **`implementation`** | `headSha` + `artifactDigest` (PR diff/risk digest) | **No** (unless `policyVersion` explicitly allows non-functional lint/format delta with clean RO Review) | Any substantive push or rebase changing `headSha`, expired, or revoked |
+| **`deployment`** | `headSha` + `artifactDigest` (release manifest + migration plan) + `reviewPassedSha === headSha` | **No** — strictly revision-pinned for high-risk releases (low-risk changes auto-ship behind feature flags without prompting) | Any push or post-repair rebase changing `headSha` or release manifest, `policyVersion` change, expired, or revoked |
 
 ### 2. Swappable-Provider Factory Principle (`OrchestratorFactory`, `RuntimeFactory`, `AgentHarnessFactory`)
 
