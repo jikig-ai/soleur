@@ -7,5 +7,5 @@
 - [x] Phase 2 (GREEN): Add `grouping_strategy == "ALLGREEN"` safety pin to `_mq_guard2` in `tests/scripts/test-audit-ruleset-bypass.sh` and confirm GREEN
 - [x] Phase 3: Update `infra/github/ruleset-ci-required.tf` (comment only), `infra/github/README.md`, `ADR-270`, and `ADR-032`; verify `mq-lever-e-verdict-12269.sh` pickaxe invariance
 - [x] Run targeted affected suites + markdownlint + `technical-ruling-gate.sh --branch`
-- [ ] Run multi-agent code review (`soleur:review`), resolve all findings, run fix-round if needed
-- [ ] Run QA verification (`soleur:qa`), capture learnings (`soleur:compound`), archive KB artifacts, and ship (`soleur:ship` + `soleur:postmerge`)
+- [x] Run multi-agent code review (`soleur:review`), resolve all findings, run fix-round if needed
+- [x] Run QA verification (`soleur:qa`), capture learnings (`soleur:compound`), archive KB artifacts, and ship (`soleur:ship` + `soleur:postmerge`)
