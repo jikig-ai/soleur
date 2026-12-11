@@ -301,7 +301,7 @@ they conflict.
   generation (`infra/ci-deploy.sh`, under `WORKTREE_HOST_ROOT=/mnt/data/worktrees`) and reaps the old one, so a
   redeploy discards unmarked trees and every `overlay-pending` card. A generation holding any `backup-pending` marker
   is retained on disk, unreachable by the app, and paged as `generation_retained_backup_pending`. Deleting a retained
-  generation destroys the only copy and is `Operator-reserved:`. A follow-up (#TBD-D1-FOLLOWUP) adds a merge-pipeline
+  generation destroys the only copy and is `Operator-reserved:`. A follow-up (#13997) adds a merge-pipeline
   workflow that backs up the marked trees of a retained generation.
 - **Progress contract** (`soleur:ai-elements`). The card never clears or hides the working indicator (mid-stream test).
 - **Rolling deploy.** An old client drops the unknown frame at the zod boundary.

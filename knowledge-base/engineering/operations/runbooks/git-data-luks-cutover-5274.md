@@ -2698,7 +2698,7 @@ markers live inside the generation (`<WORKTREE_ROOT>/.soleur-markers/`). So a re
   generation, so the user sees no card and the agent gets no notice for them.
 
 - `Operator-reserved:` deleting a retained generation. It destroys the only copy of the unsaved changes in it. A
-  follow-up (#TBD-D1-FOLLOWUP) adds a merge-pipeline workflow that backs up the marked trees of a retained generation;
+  follow-up (#13997) adds a merge-pipeline workflow that backs up the marked trees of a retained generation;
   until it lands, leave retained generations in place.
 
 The hold keeps the changes reachable by the app until storage is back and they have been saved:

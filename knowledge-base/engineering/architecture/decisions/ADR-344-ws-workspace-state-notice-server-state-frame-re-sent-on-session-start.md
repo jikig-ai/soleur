@@ -63,5 +63,5 @@ pins the call sites and their order.
   unmarked trees and every `overlay-pending` card. A generation holding any `backup-pending` marker is retained on
   disk, unreachable by the app (no card, no directive), and paged as `generation_retained_backup_pending`. Deleting a
   retained generation destroys the only copy of those changes and is `Operator-reserved:`. A follow-up
-  (#TBD-D1-FOLLOWUP) adds a merge-pipeline workflow that backs up the marked trees of a retained generation (CTO
+  (#13997) adds a merge-pipeline workflow that backs up the marked trees of a retained generation (CTO
   ruling D1, amending V5).
