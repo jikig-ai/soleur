@@ -61,6 +61,9 @@
 # Usage (under doppler so the token is injected from soleur/prd):
 #   doppler run -p soleur -c prd -- scripts/sentry-issue.sh <issue-id>
 #   doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+#   doppler run -p soleur -c prd -- scripts/sentry-issue.sh --tag-values <issue-id> <tag-key>
+#     (#13891) the issue's values for one tag, e.g. `user_id_hash` on a git-data-unavailable
+#     page, to match against `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`.
 #   ... append --redact to mask obvious email/bearer values for shared contexts.
 #
 # Output: JSON on stdout. Read the real error at exception.values[].value (message)
@@ -102,6 +105,7 @@ PINNED_HOST='jikigai-eu.sentry.io'
 REDACT=0
 MODE="issue"
 ISSUE_ID=""
+TAG_KEY=""
 EVENT_HOST=""
 STAGE_FILTER=""
 WIN_START=""
@@ -110,6 +114,8 @@ STATS_PERIOD=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --latest-event) MODE="latest-event"; shift ;;
+    # (#13891) Two operands. `shift 3 || shift $#` for the same no-hang reason as `shift 2 || shift`.
+    --tag-values) MODE="tag-values"; ISSUE_ID="${2:-}"; TAG_KEY="${3:-}"; shift 3 || shift $# ;;
     # `shift 2 || shift` IS LOAD-BEARING, not defensive noise. A bare `shift 2` with only
     # the flag left FAILS and leaves $# unchanged, so the while loop never terminates —
     # measured: `--host-events` with no value hung until the caller's timeout killed it,
@@ -192,7 +198,16 @@ if [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then
     fi
   fi
 elif [[ -z "$ISSUE_ID" ]]; then
-  echo "usage: sentry-issue.sh [--latest-event] [--redact] <issue-id>" >&2
+  echo "usage: sentry-issue.sh [--latest-event] [--redact] <issue-id> | --tag-values <issue-id> <tag-key>" >&2
+  exit 64
+fi
+# (#13891) The tag key is interpolated into the URL path: a `/`, `?` or `..` would rewrite the endpoint.
+if [[ "$MODE" == "tag-values" && ! "$TAG_KEY" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+  echo "invalid tag key '$TAG_KEY' (allowed: [A-Za-z0-9_.-]); refusing to build a URL" >&2
+  exit 64
+fi
+if [[ "$MODE" == "tag-values" && "$TAG_KEY" == *..* ]]; then
+  echo "invalid tag key '$TAG_KEY' (dot-dot); refusing to build a URL" >&2
   exit 64
 fi
 
@@ -230,7 +245,7 @@ fi
 # literal and refuse anything else BEFORE any curl runs: a redirected HOST sends the credential to
 # an attacker-chosen origin. The discover modes use PINNED_* and ignore HOST/ORG, so an env
 # override there stays harmless and is NOT refused (scripts/sentry-issue-discover.test.sh pins that).
-if [[ "$MODE" == "issue" || "$MODE" == "latest-event" ]]; then
+if [[ "$MODE" == "issue" || "$MODE" == "latest-event" || "$MODE" == "tag-values" ]]; then
   case "$HOST" in
     jikigai-eu.sentry.io) : ;;
     *) echo "refusing SENTRY_API_HOST: not the pinned Sentry host (jikigai-eu.sentry.io)" >&2; exit 64 ;;
@@ -243,6 +258,7 @@ fi
 case "$MODE" in
   issue)              PATH_PART="/api/0/organizations/${ORG}/issues/${ISSUE_ID}/" ;;
   latest-event)       PATH_PART="/api/0/organizations/${ORG}/issues/${ISSUE_ID}/events/latest/" ;;
+  tag-values)         PATH_PART="/api/0/organizations/${ORG}/issues/${ISSUE_ID}/tags/${TAG_KEY}/values/" ;;
   host-events|liveness) PATH_PART="/api/0/organizations/${PINNED_ORG}/events/" ;;
 esac
 if [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then
