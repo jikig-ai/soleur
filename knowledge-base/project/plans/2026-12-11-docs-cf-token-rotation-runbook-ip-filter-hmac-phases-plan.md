@@ -17,7 +17,7 @@ Spec lacks a `lane:` (no brainstorm or spec ran on the one-shot path): defaulted
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-11. **Halt gates:** 4.6 User-Brand Impact present (`aggregate pattern`); 4.7, 4.9, 4.10, 4.11, 4.13 skipped (pure docs, no UI, no store, no guard, no task); 4.8 PAT sweep no hits; 4.12 Scope Check present once unfenced. Cited rule id `hr-menu-option-ack-not-prod-write-auth` exists; PR #13382 (merged, gapless deploy credential rotation) confirmed via `gh pr view` and `git log` on `server.tf`.
-**Review passes (sonnet):** security-sentinel (9 findings), spec-flow-analyzer (10 gaps). Applied: dangling-symlink and foreign-directory refusal, exclusive create, read-back before fingerprint, fail-closed git check, Phase 0 refuses when `_NEXT` exists or primaries differ, Phase 0 labeled `Operator-authorizes:`, probe loads `bearer-curl.sh` from `origin/main`, probe stderr kept, W=2 precondition and W=3 equal-primaries check, W authorization must quote `W=<n>`, delivery check as a union across runs with skipped/queued/no-run distinguished, complete freeze text, resume-by-observed-state table, corrected hand-rollback, probe outcome table, `--expires-at` read path for steps 6 and 7. Declined: keeping the fingerprint local only (the CTO ruling requires the sha256 on the epic).
+**Review passes (sonnet):** security-sentinel (9 findings), spec-flow-analyzer (10 gaps). Applied: dangling-symlink and foreign-directory refusal, exclusive create, read-back before fingerprint, fail-closed git check, Phase 0 refuses when `_NEXT` exists or primaries differ, Phase 0 labeled `Operator-authorizes:`, probe loads `bearer-curl.sh` from `origin/main`, probe stderr kept, W=2 precondition and W=3 equal-primaries check, W authorization must quote `W=<n>`, delivery check as a union across runs with skipped/queued/no-run distinguished, complete freeze text, resume-by-observed-state table, corrected hand-rollback, probe outcome table, `--expires-at` read path for steps 6 and 7. Fingerprint: per the CTO fingerprint ruling in decision-challenges.md (keep it local when the old primary's entropy is unknown, which it is), the sha256 stays in `webhook-old.sha256` and is not posted on the epic.
 All recipes re-run against stub `doppler`/`curl` after the changes: guards behave as listed in Test Scenarios, no value on recorded argv, `bash -n` clean on all fenced blocks.
 
 ## Overview
@@ -58,6 +58,8 @@ Nothing else moves. No code, Terraform, workflow, census or ADR-241 edit. `webho
 
 - **If this lands broken, the user experiences:** a rotation run from a wrong runbook leaves the deploy channel returning 403 to every release and canary until repaired (deploys stall; no data is lost).
 - **If this leaks, the user's workflow is exposed via:** a runbook that tells an operator or agent to print or pass a webhook secret on argv would expose the key that can replace `ci-deploy.sh` on web-1; every block here keeps values in variables and pipes only.
+- **At rest:** from Phase 0 to Phase C the old primary sits in plaintext in `~/.local/state/soleur-rotation-9294/webhook-old` (0700 directory, 0600 file, outside every worktree; the runbook says to exclude it from backups and that `shred` is best effort on copy-on-write filesystems and SSDs).
+- **Stalled Phase C:** while the probe prints old 200 the old key stays accepted and the freeze stays on; the runbook requires the state and a new deadline on #9294 if it does not clear within one working day.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** the doc cannot itself touch production and every production act stays owner-authorized per command; a wrong step fails closed (shape gate, dual-arm render, positive control) rather than exposing one user. Not `single-user incident`, so no CPO sign-off frontmatter.
 
@@ -429,7 +431,7 @@ None. This is documentation; no operator act is required for or implied by the m
 ## Sharp Edges
 
 - A `## User-Brand Impact` section that is empty or placeholder fails deepen-plan Phase 4.6: it is filled above (`aggregate pattern`).
-- The pinned test extracts `## Rotation Procedures` by heading and numbered-list shape: do not add a `## ` heading inside it, do not start a continuation line with `<digit>. ` inside step 3, and cite no new `reason=`/`cause=`/`verdict=`/`hazard=`/`warn=`/`note=`/`occurred=` slug the script does not emit.
+- The pinned test extracts `## Rotation Procedures` by heading and numbered-list shape: do not add a level-2 heading inside it, do not start a continuation line with a digit followed by a dot and a space inside step 3, and cite no new `reason=`/`cause=`/`verdict=`/`hazard=`/`warn=`/`note=`/`occurred=` slug the script does not emit.
 - Keep the heading text of the webhook section unchanged; the leak-response text refers to it by name.
 - The retained file is the only copy of the old value after Phase C starts. Its deletion is gated on the probe printing `as expected`.
 - `doppler secrets set` with the value on stdin: whether Doppler strips a trailing newline is unverified; the recipes sidestep it with `printf '%s'`.
