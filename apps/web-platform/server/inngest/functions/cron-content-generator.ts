@@ -213,10 +213,20 @@ function buildSpawnEnv(installationToken: string): NodeJS.ProcessEnv {
 // Single-in-flight open-PR dedup helper (#13981)
 // =============================================================================
 
+/**
+ * Discriminated union returned by `findOpenContentGeneratorPrs`.
+ *
+ * Narrow on `result.oldestPr !== null` (rather than `result.count > 0`) so
+ * TypeScript refines `oldestPr` to `number` with zero type assertions.
+ */
 export type OpenContentPrCheckResult =
   | { readonly count: 0; readonly oldestPr: null }
   | { readonly count: number; readonly oldestPr: number };
 
+/**
+ * Minimal Octokit surface required by `findOpenContentGeneratorPrs` to list
+ * open pull requests targeting `main`.
+ */
 export interface OpenPrListOctokit {
   request(
     route: "GET /repos/{owner}/{repo}/pulls",
@@ -236,83 +246,143 @@ export interface OpenPrListOctokit {
 }
 
 const OPEN_PR_CHECK_TIMEOUT_MS = 30_000;
+const MAX_STEP_ERROR_MSG_CHARS = 512;
+const MAX_STEP_ERROR_NAME_CHARS = 128;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function sanitizeStepErrorText(raw: string, maxLen: number): string {
+  return redactGithubSourcedText(raw)
+    .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new Error("open-pr dedup check timed out");
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("open-pr dedup check timed out"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 /**
  * Enumerate trusted open `ci/content-generator-*` PRs targeting `main`.
  *
  * Fail-closed: any probe-octokit error, HTTP failure, timeout, non-array 200
- * payload (including iterable HTML strings), malformed PR element, or 20-page
- * cap exhaustion throws a fresh, redacted Error with HTTP status folded into
+ * payload (including iterable HTML/empty strings), malformed PR element
+ * (including missing/malformed non-null `head.repo`), or 20-page cap exhaustion
+ * throws a fresh, redacted, length-capped Error with HTTP status folded into
  * the message (Inngest `StepError` drops `.status` across the step boundary).
+ *
+ * @param octokit Optional pre-built Octokit instance for unit tests; defaults to
+ *   a fresh `createProbeOctokit({ signal })` bounded by the shared 30s timeout.
  */
 export async function findOpenContentGeneratorPrs(
   octokit?: OpenPrListOctokit,
 ): Promise<OpenContentPrCheckResult> {
   try {
-    const client: OpenPrListOctokit = octokit ?? (await createProbeOctokit());
     const signal = AbortSignal.timeout(OPEN_PR_CHECK_TIMEOUT_MS);
+    const client: OpenPrListOctokit =
+      octokit ?? (await raceWithAbort(createProbeOctokit({ signal }), signal));
     const branchPrefix = deriveBranchPrefix("cron-content-generator");
     const expectedRepoFullName = `${REPO_OWNER}/${REPO_NAME}`.toLowerCase();
 
-    const rawPrs = await fetchAllPages<unknown>(
-      async (page) => {
-        const res = await client.request("GET /repos/{owner}/{repo}/pulls", {
-          owner: REPO_OWNER,
-          repo: REPO_NAME,
-          state: "open",
-          base: "main",
-          sort: "created",
-          direction: "asc",
-          per_page: 100,
-          page,
-          headers: { "X-GitHub-Api-Version": "2022-11-28" },
-          request: { signal },
-        });
-        const raw: unknown = res?.data;
-        if (!Array.isArray(raw)) {
-          throw new Error("open-pr dedup: pulls payload was not an array");
-        }
-        const items: unknown[] = raw;
-        return { data: items };
-      },
-      { perPage: 100 },
+    // Validate and project each page to `number | null` inside fetchPage so
+    // peak heap stays bounded across up to 20 pages while preserving exact
+    // `data.length === perPage` pagination stop and cap detection.
+    const projected = await raceWithAbort(
+      fetchAllPages<number | null>(
+        async (page) => {
+          const res = await client.request("GET /repos/{owner}/{repo}/pulls", {
+            owner: REPO_OWNER,
+            repo: REPO_NAME,
+            state: "open",
+            base: "main",
+            sort: "created",
+            direction: "asc",
+            per_page: 100,
+            page,
+            headers: { "X-GitHub-Api-Version": "2022-11-28" },
+            request: { signal },
+          });
+          const raw: unknown = res?.data;
+          if (!Array.isArray(raw)) {
+            throw new Error("open-pr dedup: pulls payload was not an array");
+          }
+          const pageMatches: (number | null)[] = raw.map((pr: unknown) => {
+            if (!isRecord(pr) || !isRecord(pr.head) || !isRecord(pr.base)) {
+              throw new Error("open-pr dedup: malformed PR object in pulls response");
+            }
+            if (
+              typeof pr.head.ref !== "string" ||
+              typeof pr.base.ref !== "string" ||
+              typeof pr.number !== "number" ||
+              !Number.isInteger(pr.number) ||
+              pr.number <= 0
+            ) {
+              throw new Error(
+                "open-pr dedup: PR missing required ref or positive integer number",
+              );
+            }
+            if (typeof pr.state === "string" && pr.state !== "open") {
+              return null;
+            }
+            // Deleted-fork PRs legitimately carry `head.repo === null`; ignore cleanly.
+            // Any other non-record / missing `head.repo` (including `undefined` or `{}`)
+            // is a degraded payload and must fail closed.
+            if (pr.head.repo === null) {
+              return null;
+            }
+            if (
+              !isRecord(pr.head.repo) ||
+              typeof pr.head.repo.full_name !== "string"
+            ) {
+              throw new Error("open-pr dedup: PR missing valid head.repo.full_name");
+            }
+            if (pr.head.repo.full_name.toLowerCase() !== expectedRepoFullName) {
+              return null;
+            }
+            if (pr.base.ref !== "main") {
+              return null;
+            }
+            if (!pr.head.ref.startsWith(branchPrefix)) {
+              return null;
+            }
+            return pr.number;
+          });
+          return { data: pageMatches };
+        },
+        { perPage: 100 },
+      ),
+      signal,
     );
 
     const matched = new Set<number>();
-    for (const pr of rawPrs) {
-      if (!isRecord(pr) || !isRecord(pr.head) || !isRecord(pr.base)) {
-        throw new Error("open-pr dedup: malformed PR object in pulls response");
+    for (const prNumber of projected) {
+      if (prNumber !== null) {
+        matched.add(prNumber);
       }
-      if (
-        typeof pr.head.ref !== "string" ||
-        typeof pr.base.ref !== "string" ||
-        typeof pr.number !== "number" ||
-        !Number.isInteger(pr.number) ||
-        pr.number <= 0
-      ) {
-        throw new Error("open-pr dedup: PR missing required ref or positive integer number");
-      }
-      if (typeof pr.state === "string" && pr.state !== "open") {
-        continue;
-      }
-      // Deleted-fork PRs have `head.repo === null`; ignore cleanly without throwing.
-      if (!isRecord(pr.head.repo) || typeof pr.head.repo.full_name !== "string") {
-        continue;
-      }
-      if (pr.head.repo.full_name.toLowerCase() !== expectedRepoFullName) {
-        continue;
-      }
-      if (pr.base.ref !== "main") {
-        continue;
-      }
-      if (!pr.head.ref.startsWith(branchPrefix)) {
-        continue;
-      }
-      matched.add(pr.number);
     }
 
     if (matched.size === 0) {
@@ -325,12 +395,11 @@ export async function findOpenContentGeneratorPrs(
       isRecord(err) && typeof err.status === "number" && Number.isFinite(err.status)
         ? err.status
         : undefined;
-    const scrubbed = redactGithubSourcedText(rawMsg)
-      .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
-      .trim();
+    const scrubbed = sanitizeStepErrorText(rawMsg, MAX_STEP_ERROR_MSG_CHARS);
     const suffix = status !== undefined ? ` (status ${status})` : "";
     const clean = new Error(`${scrubbed || "open-pr dedup check failed"}${suffix}`);
-    clean.name = err instanceof Error ? err.name : "Error";
+    const rawName = err instanceof Error ? err.name : "Error";
+    clean.name = sanitizeStepErrorText(rawName, MAX_STEP_ERROR_NAME_CHARS) || "Error";
     throw clean;
   }
 }
@@ -345,7 +414,7 @@ export async function cronContentGeneratorHandler({
   attempt,
   maxAttempts,
   runId,
-}: HandlerArgs): Promise<{ ok: boolean }> {
+}: HandlerArgs): Promise<{ ok: boolean; errorSummary?: string }> {
   // D6 (#5018) / #5046 PR-2: still Tier-2-deferred — the firewall landed but
   // this cron needs per-construct Bash-allowlist refinement or non-GitHub
   // egress coverage before restore (see TIER2_DEFERRED_CRONS). Posts an
@@ -437,7 +506,8 @@ export async function cronContentGeneratorHandler({
   // #13981 — single-in-flight-PR gate (CTO T1-T4). Runs AFTER dedup-digest-check
   // (preserving cron-cohort-dedup AC2 ordering) and BEFORE mint-installation-token.
   // Skips emit SOLEUR_CRON_OPEN_PR_SKIP (ADR-126 enumerable GREEN); stuck PRs are
-  // escalated independently by cron-bot-pr-reaper (2h/6h/24h), stale_bot_pr (48h),
+  // escalated independently by cron-bot-pr-reaper (armed PRs, 2h/6h/24h),
+  // stale_bot_pr (all open bot PRs incl. disarmed/draft, 48h),
   // cron-cloud-task-heartbeat (9d issue silence), and scripts/cron-artifact-age.sh (13d).
   let openPrs: OpenContentPrCheckResult;
   try {
@@ -445,8 +515,13 @@ export async function cronContentGeneratorHandler({
       findOpenContentGeneratorPrs(),
     );
   } catch (err) {
-    const errorName = err instanceof Error ? err.name : "Error";
-    const errorMessage = err instanceof Error ? err.message : String(err);
+    const rawName = err instanceof Error ? err.name : "Error";
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const errorName =
+      sanitizeStepErrorText(rawName, MAX_STEP_ERROR_NAME_CHARS) || "Error";
+    const errorMessage =
+      sanitizeStepErrorText(rawMsg, MAX_STEP_ERROR_MSG_CHARS + 32) ||
+      "open-pr dedup check failed";
     await step.run("sentry-heartbeat", async () => {
       // #8629: pass null so pino-mirror does not capture first and strip feature/op tags.
       reportSilentFallback(null, {
@@ -462,7 +537,10 @@ export async function cronContentGeneratorHandler({
         logger,
       });
     });
-    return { ok: false };
+    return {
+      ok: false,
+      errorSummary: `open-pr-dedup-read-failed: ${errorMessage}`,
+    };
   }
   const { count: openPrCount, oldestPr } = openPrs;
   if (oldestPr !== null) {

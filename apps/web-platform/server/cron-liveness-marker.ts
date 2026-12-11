@@ -207,8 +207,10 @@ export interface CronDedupSkipMarker {
   // as "none matched". `date` + the cron name already locate the issue by search.
   /**
    * 1 when the dated digest is committed on the default branch. This is ALSO
-   * the dedup decision: 1 => the run short-circuited, 0 => it fell through to
-   * spawn (the recovery path).
+   * the same-day dedup decision: 1 => the run short-circuited, 0 => it fell
+   * through to downstream gates / spawn (the recovery path; for
+   * `cron-content-generator`, an open `ci/content-generator-*` PR still pauses
+   * spawn via `SOLEUR_CRON_OPEN_PR_SKIP`).
    */
   digest_committed: 0 | 1;
 }

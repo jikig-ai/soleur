@@ -130,7 +130,11 @@ import {
   findOpenContentGeneratorPrs,
   type OpenPrListOctokit,
 } from "@/server/inngest/functions/cron-content-generator";
-import { REPO_NAME, REPO_OWNER } from "@/server/inngest/functions/_cron-shared";
+import {
+  fetchAllPages,
+  REPO_NAME,
+  REPO_OWNER,
+} from "@/server/inngest/functions/_cron-shared";
 import { runLikeInngest } from "../../helpers/inngest-step-harness";
 
 const FROZEN = new Date("2026-12-11T10:00:00.000Z");
@@ -433,18 +437,39 @@ describe("findOpenContentGeneratorPrs — unit tests (#13981)", () => {
 
   describe("Scenario 7: degraded payload & malformed PR fail-closed validation", () => {
     it.each([
+      ["empty string (0-char iterable)", ""],
       ["iterable HTML string", "<html>502 Bad Gateway</html>"],
       ["null payload", null],
       ["plain object payload", { message: "unexpected" }],
+    ])("throws array-validation error on %s inside fetchPage (kills Guard Contract Row 4)", async (_label, payload) => {
+      const octokit = makeOctokit(async () => ({ data: payload }));
+      await expect(findOpenContentGeneratorPrs(octokit)).rejects.toThrow(
+        /pulls payload was not an array/,
+      );
+    });
+
+    it.each([
       ["array with null element", [null]],
       ["PR with number 0", [makePr({ number: 0 })]],
       ["PR with NaN number", [makePr({ number: Number.NaN })]],
       ["PR with string number", [makePr({ number: "13725" })]],
       ["PR missing head.ref", [{ number: 13725, head: {}, base: { ref: "main" } }]],
       ["PR missing base.ref", [{ number: 13725, head: { ref: "ci/content-generator-1", repo: null }, base: {} }]],
-    ])("throws on %s (never fails open)", async (_label, payload) => {
+      ["PR missing head.repo (undefined)", [{ number: 13725, head: { ref: "ci/content-generator-1" }, base: { ref: "main" } }]],
+      ["PR with malformed non-null head.repo ({})", [{ number: 13725, head: { ref: "ci/content-generator-1", repo: {} }, base: { ref: "main" } }]],
+      ["PR with non-string head.repo.full_name", [{ number: 13725, head: { ref: "ci/content-generator-1", repo: { full_name: 123 } }, base: { ref: "main" } }]],
+    ])("throws on malformed PR shape: %s (never fails open)", async (_label, payload) => {
       const octokit = makeOctokit(async () => ({ data: payload }));
       await expect(findOpenContentGeneratorPrs(octokit)).rejects.toThrow();
+    });
+
+    it.each([
+      ["empty string", ""],
+      ["HTML error string", "<html>502</html>"],
+    ])("fetchAllPages itself rejects non-array %s for all callers (PAT-1)", async (_label, payload) => {
+      await expect(
+        fetchAllPages(async () => ({ data: payload as unknown as unknown[] })),
+      ).rejects.toThrow(/page payload was not an array/);
     });
   });
 
@@ -498,12 +523,16 @@ describe("findOpenContentGeneratorPrs — unit tests (#13981)", () => {
       expect("response" in clean).toBe(false);
     });
 
-    it("also scrubs errors thrown by createProbeOctokit()", async () => {
+    it("also scrubs errors thrown by createProbeOctokit() and passes AbortSignal", async () => {
       const syntheticToken = ["ghs", "9876543210jihgfedcba"].join("_");
       createProbeOctokitSpy.mockRejectedValueOnce(
         Object.assign(
           new Error(`probe mint failed ${syntheticToken}\r\nnext`),
-          { status: 500, request: { headers: { authorization: "Bearer secret" } } },
+          {
+            name: `Bad\nName ${syntheticToken}`,
+            status: 500,
+            request: { headers: { authorization: "Bearer secret" } },
+          },
         ),
       );
 
@@ -514,13 +543,37 @@ describe("findOpenContentGeneratorPrs — unit tests (#13981)", () => {
         caught = err;
       }
 
+      expect(createProbeOctokitSpy).toHaveBeenCalledWith({
+        signal: expect.any(AbortSignal),
+      });
       expect(caught).toBeInstanceOf(Error);
       const clean = caught as Error & Record<string, unknown>;
       expect(clean.message).toContain("(status 500)");
       expect(clean.message).not.toContain(syntheticToken);
       expect(clean.message).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
+      expect(clean.name).not.toContain(syntheticToken);
+      expect(clean.name).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
       expect(clean.cause).toBeUndefined();
       expect("request" in clean).toBe(false);
+    });
+
+    it("caps overlong error messages before appending (status N) so status is never truncated", async () => {
+      const huge = "x".repeat(5000);
+      const octokit = makeOctokit(async () => {
+        throw Object.assign(new Error(huge), { status: 503 });
+      });
+
+      let caught: unknown;
+      try {
+        await findOpenContentGeneratorPrs(octokit);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      const clean = caught as Error;
+      expect(clean.message.length).toBeLessThanOrEqual(540);
+      expect(clean.message.endsWith("(status 503)")).toBe(true);
     });
   });
 });
@@ -668,7 +721,10 @@ describe("cronContentGeneratorHandler — Inngest async-replay integration (#139
     );
 
     expect(res.outcome).toBe("returned");
-    expect(res.value).toEqual({ ok: false });
+    expect(res.value).toEqual({
+      ok: false,
+      errorSummary: expect.stringContaining("(status 503)"),
+    });
     expect(pullsCalls).toBe(2);
     expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
