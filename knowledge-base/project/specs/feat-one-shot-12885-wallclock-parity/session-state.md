@@ -140,3 +140,41 @@ Open non-blocking note: architecture-strategist asked for stronger format/retire
 - `shellcheck --severity=error` over the five edited shell files: clean.
 - `bash -n` green on every edited shell file; `git diff --check` green.
 - `scripts/test-all-affected.test.sh --rows 34-34` partial local run on the contended host: f2w PASS, f2x PASS (both with the new rc assertions); f2y/f2z are the identical shape and were still executing when the run was stopped. The pre-existing q4/f2 rows in the same block red-flagged with `/var/tmp/test-all-affected.*/failures.log: No such file or directory` — the harness's own temp root was deleted mid-run by host-level interference on the contended machine (the rows are untouched by this diff and green on main); CI is the authoritative gate per the operator constraint. The full watch battery is likewise deferred to CI.
+
+## Review dedup ledger — targeted three-seat round on the round-4 fix diff (fix round 5)
+
+Subagent infrastructure note: the `subagent_explore` profile's server-side router was
+unavailable host-wide ("no API providers are available") for ~2h; the operator chose
+to wait rather than ship on self-verification. Diagnosis: `subagent_general` inherits
+the parent model and routed around the outage; the three seats ran on that profile.
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| `bash -n` exits 0 with only a stderr warning on unterminated heredocs — a heredoc cemetery around the parser passed the round-1 oracle | extraction-heredoc-cemetery | correctness P1, test-design P1 | fixed — textual reachability inference abandoned; PyYAML extraction + whole-block byte-binding to a checked-in golden; mutation pin 6e15 |
+| Continuation glue (`true \` before an anchor line) hides the anchor as arguments in production; valid shell, no syntax oracle can see it | extraction-continuation-glue | correctness P1 | fixed — byte-binding is content-agnostic and covers the class; mutation pin 6e16 |
+| Seam-write invariant line-shaped: same-line writes (`true; CHECK_NAMES+=(...)`), continuation-split writes, eval/declare/printf -v channels invisible | seam-write-line-shaped | correctness P1, test-design P2 | fixed — invariant deleted with the oracle; the seam class is closed by byte identity, not enumeration |
+| Round-1 extractor dropped the depth-1 nesting probes without replacement | extraction-shape-coverage-reduction | test-design P2 | adjudicated — superseded by byte-binding: the wrapper shapes those probes pinned are now byte-mismatches; environment-divergence residual unchanged (decision-challenges.md) |
+| Zero-width token joins (`crea\`+`te` in literal blocks, YAML double-quoted continuations) evade scanner and prefilter | lint-zero-width-join | security P1 | fixed — continuation normalization (delete `\`-newline with no whitespace) before tokenization; probe-verified detection |
+| Valid non-adversarial `run:` spellings missed: `run: >2`, `run :`, `"run":`, compact `- run:` | lint-yaml-spelling-blindness | security P1 | fixed — PyYAML extraction; probe-verified detection of every spelling |
+| YAML aliases resolve to shell text the scanner never sees (`run: *alias`) | lint-yaml-alias-opacity | security P1 | fixed — PyYAML resolves aliases at load; probe-verified |
+| `gh  api` whitespace-sensitive exact-substring predicate | lint-gh-api-whitespace | security P1 | fixed — token-sequence matching is whitespace-free by construction |
+| CRLF transport breaks continuation detection; NEL unrecognized | lint-crlf-linebreaks | security P1 | fixed — YAML line-break normalization in the parser layer; CRLF probe-verified |
+| Round-1 accumulator quadratic: 1MB line 24-40s, 4k lines 14s+ — CI denial of service | lint-accumulator-quadratic | security P2 | fixed — shlex measured quadratic too (59s/MB) and replaced by a linear single-pass tokenizer; adversarial 1MB corpus now ~4s end-to-end |
+| `(zd)` continuation fixture physically one line — vacuous | lint-zd-vacuous | security P2, test-design P1 | fixed — real trailing-backslash fixture; verified discriminating (mutant without normalization exits 0, correct rc=1) |
+| `(z)` literal-CR fixture is impossible input — CR is a YAML line break, never scalar content | lint-z-impossible-input | (discovered inline during rewrite) | fixed — `(z)` inverted to pin fail-closed red; new `(z2)` positive control carries the CR byte through the YAML `\r` escape — green |
+| Hostile-output sweep incomplete: probe echoes and fake-gh output cats re-emit raw bytes on failure | hostile-sweep-incomplete | security P2 | fixed — 1d/1e probe echoes and 6g/6i cats sanitize defensively; remaining bare assert_contains swept uniformly (16 sites) |
+| Sanitizer failure path never executes in a green suite — untested | sanitizer-untested | test-design P2 | fixed — direct subprocess pins 1f (sanitized rendering, no raw bytes) and 1g (byte-exact comparison, no sanitized-vs-sanitized weakening) |
+| MIN_CASES floor 249 vs counted 253 (verified inputs: 21 census roots, 86 loop iterations, 176 increment sites) | affected-floor-miscount | correctness P2, test-design P2 | fixed — MIN_CASES=253 |
+| U+034F/variation selectors (Mn), private-use (Co), unassigned (Cn) survive the diagnostic sanitizer | sanitizer-invisible-classes | security P3 | adjudicated residual — not terminal-control or workflow-command primitives; documented |
+| Round-1 backslash stripping not scalar-type-aware (folded `>` blocks) could manufacture false positives | lint-backslash-scalar-type | security P3 | moot — the accumulator design was replaced entirely; tokenization is scalar-correct because PyYAML hands over exactly what shell receives |
+| grep patterns in f2w/f2y/f2z rows unanchored, fifth edge payload unexamined | selection-row-grep-precision | correctness P3 | adjudicated residual — q1 pins the why-column shape; row count + rc are the load-bearing assertions |
+
+## Targeted verification — fix round 5 pre-commit
+
+- `bash plugins/soleur/test/required-checks-canonical-parity.test.sh`: PASS 300, FAIL 0, rc=0 (298 + 2 sanitizer pins; floor moved 298→300).
+- `bash plugins/soleur/test/lint-bot-synthetic-completeness.test.sh`: PASS 73, FAIL 0, rc=0 (71 + z-arm + z2; floor moved 71→73).
+- Real lint invocation over the live workflow corpus: rc=0, classification convergent with the pre-rewrite lint (one new honest skip line for an `echo` string literal the old regex misread as an invocation).
+- Scanner probes: zero-width join (literal + double-quoted), `>2` indentation indicator, `run :` spacing, quoted key, alias, `gh  api` double-space, CRLF, quote concatenation all detected; negative/comment controls clean.
+- Tokenizer differential vs shlex over 1296 corpus run blocks: all detection-relevant tokens identical; residual diffs are backslash-backtick/mid-word-`#` shapes where the hand-rolled tokenizer matches real shell and shlex deviates.
+- Extraction byte-binding pins 6e12-6e16 green; real action.yml extraction passes; golden regeneration idempotent.
+- Performance: adversarial 1MB-line corpus ~4s (was 40s+ in round 1); real corpus ~21s (YAML parse dominates).

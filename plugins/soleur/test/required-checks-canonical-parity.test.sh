@@ -64,6 +64,7 @@ REPO_ROOT="$SCRIPT_DIR/../../.."
 CONFIG_FILE="$REPO_ROOT/scripts/required-checks.txt"
 CANONICAL="$REPO_ROOT/scripts/ci-required-ruleset-canonical-required-status-checks.json"
 ACTION_YML="$REPO_ROOT/.github/actions/bot-pr-with-synthetic-checks/action.yml"
+ACTION_RUN_GOLDEN="$SCRIPT_DIR/fixtures/bot-pr-with-synthetic-checks-run-block.golden.sh"
 SECRET_SCAN_YML="$REPO_ROOT/.github/workflows/secret-scan.yml"
 CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
 # 4th gitleaks install site (#7307). main-health-monitor.yml runs TEST_GROUP=all,
@@ -260,14 +261,45 @@ if [[ "$sanitized_mismatch_probe" != *"##["* && "$sanitized_mismatch_probe" != *
   echo "  PASS: (1d) canonical mismatch diagnostics do not emit workflow-command introducers"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (1d) canonical mismatch diagnostic emitted raw introducers: $sanitized_mismatch_probe"
+  echo "  FAIL: (1d) canonical mismatch diagnostic emitted raw introducers: $(_th_sanitize_diag "$sanitized_mismatch_probe")"
   FAIL=$((FAIL + 1))
 fi
 if [[ "$sanitized_mismatch_probe" == *"evil# #[error]probe : :error: :forged"* ]]; then
   echo "  PASS: (1e) sanitized canonical mismatch offender remains readable"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: (1e) sanitized canonical mismatch offender unreadable: $sanitized_mismatch_probe"
+  echo "  FAIL: (1e) sanitized canonical mismatch offender unreadable: $(_th_sanitize_diag "$sanitized_mismatch_probe")"
+  FAIL=$((FAIL + 1))
+fi
+
+# (1f) The sanitizer runs ONLY on the failure path, so a fully green suite
+# never exercises it — probe it directly: a deliberately failing
+# assert_contains_sanitized in a subprocess must emit the sanitized rendering
+# of the hostile haystack and none of its raw bytes. The haystack carries a
+# line separator, ESC, and both workflow-command introducer shapes.
+hostile_haystack=$(python3 -c 'import sys; sys.stdout.write("pre" + chr(0x2028) + chr(0x1B) + "x##[error]y::error::z")')
+sanitize_fail_out=$(assert_contains_sanitized "$hostile_haystack" "never-present-needle" "(probe)" 2>&1)
+sanitize_probe_ok=1
+[[ "$sanitize_fail_out" == *$'\xe2\x80\xa8'* ]] && sanitize_probe_ok=0
+[[ "$sanitize_fail_out" == *$'\x1b'* ]] && sanitize_probe_ok=0
+[[ "$sanitize_fail_out" == *"##["* ]] && sanitize_probe_ok=0
+[[ "$sanitize_fail_out" == *"::"* ]] && sanitize_probe_ok=0
+if [[ "$sanitize_probe_ok" -eq 1 && "$sanitize_fail_out" == *"# #["* && "$sanitize_fail_out" == *": :error"* ]]; then
+  echo "  PASS: (1f) failing assert_contains_sanitized emits the sanitized rendering and no raw hostile bytes"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (1f) failing assert_contains_sanitized leaked raw bytes or lost readability: $(_th_sanitize_diag "$sanitize_fail_out")"
+  FAIL=$((FAIL + 1))
+fi
+# (1g) The comparison itself stays byte-exact: a haystack differing from the
+# needle ONLY by hostile bytes must NOT match even though both render alike
+# after sanitization.
+byte_exact_probe=$(assert_contains_sanitized "$(python3 -c 'import sys; sys.stdout.write("pre" + chr(0x2028) + "xpost")')" "pre xpost" "(probe)" 2>&1)
+if [[ "$byte_exact_probe" == *"FAIL:"* ]]; then
+  echo "  PASS: (1g) assert_contains_sanitized comparison remains byte-exact (no sanitized-vs-sanitized weakening)"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (1g) assert_contains_sanitized matched a byte-distinct needle"
   FAIL=$((FAIL + 1))
 fi
 echo ""
@@ -279,7 +311,7 @@ TMP=$(mktemp -d)
 jq '. + [{"context": "z-fake-context", "integration_id": 15368}]' "$CANONICAL" > "$TMP/canon-extra.json"
 mut_diff=$(diff_sets "$CONFIG_FILE" "$TMP/canon-extra.json")
 mut_missing=$(only_in_canon "$mut_diff" | sed '/^$/d')
-assert_contains "$mut_missing" "z-fake-context" "(2) fake canonical context surfaces as a ⊇ violation"
+assert_contains_sanitized "$mut_missing" "z-fake-context" "(2) fake canonical context surfaces as a ⊇ violation"
 echo ""
 
 # --- Test 3: mutation — a dropped required-checks name is caught (⊇) --------
@@ -291,7 +323,7 @@ echo "Test 3: removing a name from required-checks.txt FAILS (⊇)"
 grep -v '^guards-ruleset$' "$CONFIG_FILE" > "$TMP/cfg-drop.txt"
 drop_diff=$(diff_sets "$TMP/cfg-drop.txt" "$CANONICAL")
 drop_missing=$(only_in_canon "$drop_diff" | sed '/^$/d')
-assert_contains "$drop_missing" "guards-ruleset" "(3) dropped name surfaces as a ⊇ violation (canonical has it, config doesn't)"
+assert_contains_sanitized "$drop_missing" "guards-ruleset" "(3) dropped name surfaces as a ⊇ violation (canonical has it, config doesn't)"
 echo ""
 
 # --- Test 3b: mutation — an EXTRA required-checks name is caught (⊆) --------
@@ -303,7 +335,7 @@ echo "Test 3b: adding a name to required-checks.txt not in canonical FAILS (⊆)
 { cat "$CONFIG_FILE"; printf '\nz-config-only-fake\n'; } > "$TMP/cfg-extra.txt"
 extra_diff=$(diff_sets "$TMP/cfg-extra.txt" "$CANONICAL")
 extra_present=$(only_in_config "$extra_diff" | sed '/^$/d')
-assert_contains "$extra_present" "z-config-only-fake" "(3b) config-only name surfaces as a ⊆ violation (config has it, canonical doesn't)"
+assert_contains_sanitized "$extra_present" "z-config-only-fake" "(3b) config-only name surfaces as a ⊆ violation (config has it, canonical doesn't)"
 echo ""
 
 # --- Test 4: composite→SSOT guard (future re-hardcode caught) ---------------
@@ -513,15 +545,16 @@ else
 fi
 
 # Execute the action YAML's exact parser block against the #6049 shape. The
-# extraction is anchored on the parser statements themselves; if the block is
-# renamed, moved, or deleted, extraction fails red instead of certifying prose.
-# Reachability is proven by bash's own parser: a genuinely top-level anchor has
-# a syntactically complete shell prefix, so any unclosed wrapper (dead function,
-# if false, brace group, subshell) fails `bash -n` on that prefix. A stripped
-# line writing CHECK_NAMES outside the certified parser span fails extraction
-# too — that closes the seam between the parser extraction boundary and the
-# posting loop, where an out-of-band append would otherwise live in neither
-# extracted region.
+# production shell text is bound byte-for-byte to a golden fixture rather than
+# certified by textual reachability inference: the round-2 review proved no
+# static prefix oracle can be sound (unterminated-heredoc cemeteries exit-0
+# under `bash -n`; a trailing continuation can glue an anchor into the previous
+# command's arguments), so ANY deviation from the golden bytes — wrapper, seam
+# write, glue, or a shape not yet invented — fails the binding instead. The
+# parser/posting spans executed below are derived from the byte-verified text,
+# so the behavioral fixtures certify production bytes exactly. The golden is
+# regenerated mechanically after legitimate run-block edits (see
+# plugins/soleur/test/fixtures/regen-bot-action-golden.py).
 python3 - "$TMP/action-parser-required.txt" <<'PY'
 import sys
 open(sys.argv[1], "w", encoding="utf-8").write(
@@ -535,55 +568,93 @@ open(sys.argv[1], "w", encoding="utf-8").write(
     + chr(0x2000) + "edge" + chr(0x2000) + "\n"
 )
 PY
-cat > "$TMP/extract-action-parser.py" <<'PYEXTRACT'
-import re
-import os
-import subprocess
+cat > "$TMP/extract-action-run-block.py" <<'PYEXTRACT'
 import sys
-import tempfile
 
-src, dst = sys.argv[1:3]
-lines = open(src, encoding="utf-8").read().splitlines(True)
+try:
+    import yaml
+except ImportError:
+    print("PyYAML is required for action run-block extraction", file=sys.stderr)
+    sys.exit(2)
 
-# Anchor extraction alone proves that text exists, not that it is reachable in
-# the composite action's shell control flow. The reachability oracle here is
-# bash's own parser instead of a hand-rolled control-flow model: at a genuinely
-# top-level statement boundary every preceding shell construct is CLOSED, so
-# the reconstructed prefix up to (but not including) a top-level anchor is
-# syntactically complete shell and `bash -n` accepts it. If the parser is
-# wrapped in a dead function, an `if false`, a brace group, a subshell, or any
-# other unclosed deferred region, the prefix is unbalanced and `bash -n`
-# rejects it — covering deferral shapes no hand-written keyword list can
-# enumerate. A terminal statement placed BEFORE the parser is not this
-# oracle's subject: it is a fail-loud liveness break (no synthetics post, bot
-# PRs deadlock), never a silent fabrication, and deliberate sabotage inside
-# the accepted committer-trust boundary (decision-challenges.md).
-run_starts = [i for i, line in enumerate(lines) if line.strip() == "run: |"]
-if len(run_starts) != 1:
+src, golden_path, dst = sys.argv[1:4]
+
+# Binding proof, not reachability inference: the production shell text of the
+# composite action's run block is byte-compared against a golden fixture
+# (plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden.sh).
+# The behavioral fixtures below execute spans derived from the verified text, so
+# the tested parser/posting semantics ARE the production bytes — no textual
+# reachability oracle is needed or sufficient. The round-2 review proved no
+# static shell prefix check can be sound: `bash -n` exits 0 with only a stderr
+# warning on an unterminated heredoc (a heredoc cemetery around the parser
+# passes), and a trailing line continuation can glue an anchor line into the
+# preceding command's arguments in production while the extracted copy executes
+# it as a statement — the converse implication (complete prefix => top-level
+# boundary) simply does not hold. Byte identity is content-agnostic and covers
+# every wrapper/glue/seam shape at once, including ones not yet invented.
+#
+# YAML extraction uses PyYAML rather than fixed-indent line stripping so the
+# extracted scalar is what a YAML parser actually produces (block-scalar
+# indentation auto-detection, chomping, folded forms) — the fixed-8-space
+# stripper was only correct while the first content line happened to sit at the
+# canonical indent. PyYAML is a YAML-1.1 parser and GitHub's runner is not, but
+# literal block-scalar content semantics are stable across the dialects; the
+# residual differential is documented in decision-challenges.md.
+#
+# The golden file is regenerated mechanically after any legitimate action.yml
+# run-block edit (see the failure output below). A PR that weakens the parser
+# AND regenerates the golden is caught by the behavioral fixtures (6d/6e/6e2+),
+# which pin parser semantics independently of the byte binding.
+try:
+    doc = yaml.safe_load(open(src, encoding="utf-8"))
+except yaml.YAMLError:
     sys.exit(1)
-shell_lines = []
-for line in lines[run_starts[0] + 1:]:
-    if line.startswith("        "):
-        shell_lines.append(line[8:])
-    elif not line.strip():
-        shell_lines.append("\n")
-    else:
-        break
+if not isinstance(doc, dict):
+    sys.exit(1)
+steps = doc.get("runs", {}).get("steps", [])
+if not isinstance(steps, list):
+    sys.exit(1)
+runs = [s["run"] for s in steps if isinstance(s, dict) and isinstance(s.get("run"), str)]
+if len(runs) != 1:
+    sys.exit(1)
+shell_text = runs[0]
 
+golden = open(golden_path, encoding="utf-8").read()
+if shell_text != golden:
+    # Report the first divergence for developer ergonomics; never more than a
+    # few lines, and the bytes are committer-controlled rather than hostile in
+    # this diagnostic context.
+    import difflib
+    diff = list(difflib.unified_diff(
+        golden.splitlines(), shell_text.splitlines(),
+        fromfile="golden", tofile="action.yml-run-block", lineterm="",
+    ))
+    print("action run block diverges from the golden fixture:", file=sys.stderr)
+    for line in diff[:24]:
+        print(line, file=sys.stderr)
+    print(
+        "If this run-block edit is legitimate, regenerate the golden with: "
+        "python3 plugins/soleur/test/fixtures/regen-bot-action-golden.py — and review "
+        "the semantic diff of the run block itself, which the byte pin exists to surface.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
-def prefix_is_complete_shell(upto):
-    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
-        tf.writelines(shell_lines[:upto])
-        probe = tf.name
-    try:
-        return subprocess.run(
-            ["bash", "-n", probe], capture_output=True, check=False,
-        ).returncode == 0
-    finally:
-        os.unlink(probe)
+with open(dst, "w", encoding="utf-8") as out:
+    out.write(shell_text)
+PYEXTRACT
+cat > "$TMP/derive-action-spans.py" <<'PYDERIVE'
+import sys
 
+# Derive the parser fixture and the posting-loop fixture from the byte-verified
+# run-block text. Anchors must each appear exactly once and in canonical order;
+# because the text is byte-pinned this is nominally guaranteed, but the checks
+# stay so a golden regeneration that drops an anchor fails here loudly rather
+# than silently certifying a truncated span.
+verified_path, parser_out, post_out = sys.argv[1:4]
+lines = open(verified_path, encoding="utf-8").read().splitlines(True)
 
-shell_anchors = {
+anchors = {
     "start": 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then',
     "export": "export LC_ALL=C",
     "init": "CHECK_NAMES=()",
@@ -591,77 +662,38 @@ shell_anchors = {
     "post_comment": "# Post one check-run per name, exactly once. cla-check / cla-evidence",
     "post": 'for check in "${CHECK_NAMES[@]}"; do',
 }
-shell_anchor_indexes = {}
-for key, text in shell_anchors.items():
-    found = [i for i, line in enumerate(shell_lines) if line.strip() == text]
+indexes = {}
+for key, text in anchors.items():
+    found = [i for i, line in enumerate(lines) if line.strip() == text]
     if len(found) != 1:
         sys.exit(1)
-    shell_anchor_indexes[key] = found[0]
+    indexes[key] = found[0]
 if not (
-    shell_anchor_indexes["start"]
-    < shell_anchor_indexes["export"]
-    < shell_anchor_indexes["init"]
-    < shell_anchor_indexes["end"]
-    < shell_anchor_indexes["post_comment"]
-    < shell_anchor_indexes["post"]
+    indexes["start"]
+    < indexes["export"]
+    < indexes["init"]
+    < indexes["end"]
+    < indexes["post_comment"]
+    < indexes["post"]
 ):
     sys.exit(1)
 
-# Top-level reachability: every anchor that must sit at shell top level has a
-# syntactically complete prefix. `end` is intentionally excluded — it lives
-# inside the while loop, so its prefix is legitimately unbalanced.
-for key in ("start", "export", "init", "post_comment", "post"):
-    if not prefix_is_complete_shell(shell_anchor_indexes[key]):
-        sys.exit(1)
+with open(parser_out, "w", encoding="utf-8") as out:
+    out.writelines(lines[indexes["start"]:indexes["post_comment"]])
+    out.write('printf "%s\n" "${CHECK_NAMES[@]}"\n')
 
-# Single-write invariant: outside the certified parser span no shell line may
-# WRITE CHECK_NAMES. Reads are always quoted expansions (`"${CHECK_NAMES[@]}"`,
-# `${#CHECK_NAMES[@]}`) that never begin a stripped line, so a stripped line
-# starting with the bare name is always a write (`CHECK_NAMES=(...)`,
-# `CHECK_NAMES+=(...)`, `CHECK_NAMES[i]=...`). An out-of-band append inserted
-# between the parser extraction boundary and the posting loop — the extraction
-# seam — is caught here even though it sits in neither extracted region.
-for idx, line in enumerate(shell_lines):
-    if shell_anchor_indexes["start"] <= idx < shell_anchor_indexes["post_comment"]:
-        continue
-    if re.match(r"\s*CHECK_NAMES(\+?=|\[)", line):
-        sys.exit(1)
-
-# The posting loop must still close inside the reconstructed shell: find its
-# `done` at the action's canonical 8-space YAML indent in the ORIGINAL text.
 post_done = None
-for idx in range(shell_anchor_indexes["post"] + 1, len(shell_lines)):
-    if shell_lines[idx] == "done\n" or shell_lines[idx].strip() == "done":
+for idx in range(indexes["post"] + 1, len(lines)):
+    if lines[idx].strip() == "done":
         post_done = idx
         break
 if post_done is None:
     sys.exit(1)
-# The line after the posting loop's `done` is again a top-level boundary, so
-# the prefix ending there must be complete shell — proving the loop itself is
-# closed before top-level flow continues rather than dangling inside an
-# unclosed deferred region.
-if not prefix_is_complete_shell(post_done + 1):
-    sys.exit(1)
-
-starts = [i for i, line in enumerate(lines) if line.strip() == 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then']
-exports = [i for i, line in enumerate(lines) if line.strip() == "export LC_ALL=C"]
-inits = [i for i, line in enumerate(lines) if line.strip() == "CHECK_NAMES=()"]
-ends = [i for i, line in enumerate(lines) if line.strip() == 'done < "$REQUIRED_CHECKS_FILE"']
-post_comments = [i for i, line in enumerate(lines) if line.strip() == "# Post one check-run per name, exactly once. cla-check / cla-evidence"]
-posts = [i for i, line in enumerate(lines) if line.strip() == 'for check in "${CHECK_NAMES[@]}"; do']
-if not (len(starts) == len(exports) == len(inits) == len(ends) == len(post_comments) == len(posts) == 1):
-    sys.exit(1)
-start, export, init, end, post_comment, post = starts[0], exports[0], inits[0], ends[0], post_comments[0], posts[0]
-if not (start < export < init < end < post_comment < post):
-    sys.exit(1)
-block = lines[start:post_comment]
-if not all(line.startswith("        ") for line in block):
-    sys.exit(1)
-with open(dst, "w", encoding="utf-8") as out:
-    out.writelines(line[8:] for line in block)
-    out.write('printf "%s\n" "${CHECK_NAMES[@]}"\n')
-PYEXTRACT
-if python3 "$TMP/extract-action-parser.py" "$ACTION_YML" "$TMP/action-parser.sh"; then
+with open(post_out, "w", encoding="utf-8") as out:
+    out.writelines(lines[indexes["post"]:post_done + 1])
+PYDERIVE
+if python3 "$TMP/extract-action-run-block.py" "$ACTION_YML" "$ACTION_RUN_GOLDEN" "$TMP/action-run-verified.sh" \
+  && python3 "$TMP/derive-action-spans.py" "$TMP/action-run-verified.sh" "$TMP/action-parser.sh" "$TMP/action-post-loop.sh"; then
   action_parser_out=""
   if action_parser_out=$(LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-required.txt" bash "$TMP/action-parser.sh" 2>&1); then
     echo "  PASS: (6d) extracted action parser executes"
@@ -811,18 +843,18 @@ text = text.replace(assignment, "        if false; then\n" + assignment, 1)
 text = text.replace(post_comment, "        fi\n" + post_comment, 1)
 open(dst, "w", encoding="utf-8").write(text)
 PY
-  if python3 "$TMP/extract-action-parser.py" "$TMP/action-dead-wrapper.yml" "$TMP/action-dead-wrapper.sh" 2>/dev/null; then
-    echo "  FAIL: (6e12) extraction accepted a parser wrapped in dead control flow"
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-dead-wrapper.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-dead-wrapper.sh" 2>/dev/null; then
+    echo "  FAIL: (6e12) byte binding accepted a parser wrapped in dead control flow"
     FAIL=$((FAIL + 1))
   else
-    echo "  PASS: (6e12) extraction rejects a parser wrapped in dead control flow"
+    echo "  PASS: (6e12) byte binding rejects a parser wrapped in dead control flow"
     PASS=$((PASS + 1))
   fi
 
   # 6e13: the dead-DEFERRED-region class beyond `if false` — an uncalled shell
   # function wrapping the parser leaves every textual anchor in place while the
-  # production shell never executes it. The bash-prefix oracle rejects it
-  # because the anchor prefixes are unbalanced inside the open function body.
+  # production shell never executes it. The byte binding is indifferent to the
+  # wrapper's shape: any deviation from the golden bytes fails the comparison.
   python3 - "$ACTION_YML" "$TMP/action-dead-function.yml" <<'PY'
 import sys
 src, dst = sys.argv[1:3]
@@ -835,18 +867,18 @@ text = text.replace(assignment, "        dead_function() {\n" + assignment, 1)
 text = text.replace(post_comment, "        }\n" + post_comment, 1)
 open(dst, "w", encoding="utf-8").write(text)
 PY
-  if python3 "$TMP/extract-action-parser.py" "$TMP/action-dead-function.yml" "$TMP/action-dead-function.sh" 2>/dev/null; then
-    echo "  FAIL: (6e13) extraction accepted a parser wrapped in an uncalled function"
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-dead-function.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-dead-function.sh" 2>/dev/null; then
+    echo "  FAIL: (6e13) byte binding accepted a parser wrapped in an uncalled function"
     FAIL=$((FAIL + 1))
   else
-    echo "  PASS: (6e13) extraction rejects a parser wrapped in an uncalled function"
+    echo "  PASS: (6e13) byte binding rejects a parser wrapped in an uncalled function"
     PASS=$((PASS + 1))
   fi
 
   # 6e14: the extraction seam — a CHECK_NAMES append inserted after the parser
-  # extraction boundary and before the posting loop lives in neither extracted
-  # region. The single-write invariant rejects it: no stripped shell line may
-  # write CHECK_NAMES outside the certified parser span.
+  # extraction boundary and before the posting loop. The byte binding closes the
+  # whole seam class (same-line writes, continuation-split writes, eval and
+  # indirection included) because the inserted bytes cannot match the golden.
   python3 - "$ACTION_YML" "$TMP/action-seam-append.yml" <<'PY'
 import sys
 src, dst = sys.argv[1:3]
@@ -857,11 +889,58 @@ if for_anchor not in text:
 text = text.replace(for_anchor, '        CHECK_NAMES+=("out-of-band-check")\n' + for_anchor, 1)
 open(dst, "w", encoding="utf-8").write(text)
 PY
-  if python3 "$TMP/extract-action-parser.py" "$TMP/action-seam-append.yml" "$TMP/action-seam-append.sh" 2>/dev/null; then
-    echo "  FAIL: (6e14) extraction accepted an out-of-band CHECK_NAMES append in the extraction seam"
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-seam-append.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-seam-append.sh" 2>/dev/null; then
+    echo "  FAIL: (6e14) byte binding accepted an out-of-band CHECK_NAMES append in the extraction seam"
     FAIL=$((FAIL + 1))
   else
-    echo "  PASS: (6e14) extraction rejects an out-of-band CHECK_NAMES append in the extraction seam"
+    echo "  PASS: (6e14) byte binding rejects an out-of-band CHECK_NAMES append in the extraction seam"
+    PASS=$((PASS + 1))
+  fi
+
+  # 6e15: the heredoc cemetery — the parser text demoted to here-document
+  # content is unreachable in production while every anchor remains textually
+  # present. This shape defeated the round-1 `bash -n` prefix oracle because
+  # bash exits 0 with only a stderr warning on an unterminated heredoc; the
+  # byte binding is indifferent to shell grammar and rejects it.
+  python3 - "$ACTION_YML" "$TMP/action-heredoc-cemetery.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+assignment = '        REQUIRED_CHECKS_FILE="scripts/required-checks.txt"\n'
+post_comment = "        # Post one check-run per name, exactly once. cla-check / cla-evidence\n"
+if assignment not in text or post_comment not in text:
+    sys.exit(2)
+text = text.replace(assignment, "        cat >/dev/null <<'PARSER_CEMETERY'\n" + assignment, 1)
+text = text.replace(post_comment, "        PARSER_CEMETERY\n" + post_comment, 1)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-heredoc-cemetery.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-heredoc-cemetery.sh" 2>/dev/null; then
+    echo "  FAIL: (6e15) byte binding accepted a parser demoted to heredoc content"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e15) byte binding rejects a parser demoted to heredoc content"
+    PASS=$((PASS + 1))
+  fi
+
+  # 6e16: continuation glue — a trailing backslash on the preceding line glues
+  # the anchor into the previous command's arguments in production, so the
+  # certified statement never executes as a statement. No static prefix check
+  # can see this (the glued text is still valid shell); the byte binding can.
+  python3 - "$ACTION_YML" "$TMP/action-continuation-glue.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+export_line = "        export LC_ALL=C\n"
+if export_line not in text:
+    sys.exit(2)
+text = text.replace(export_line, "        true \\\n" + export_line, 1)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-continuation-glue.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-continuation-glue.sh" 2>/dev/null; then
+    echo "  FAIL: (6e16) byte binding accepted continuation-glued anchor text"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e16) byte binding rejects continuation-glued anchor text"
     PASS=$((PASS + 1))
   fi
 
@@ -869,25 +948,7 @@ PY
   # the response body is suppressed even when gh prints a check-name echo; the
   # failure arm proves error details cannot reintroduce attacker-controlled
   # workflow-command bytes while the failure itself remains visible.
-  if python3 - "$ACTION_YML" "$TMP/action-post-loop.sh" <<'PY'
-import sys
-src, dst = sys.argv[1:3]
-lines = open(src, encoding="utf-8").read().splitlines(True)
-starts = [i for i, line in enumerate(lines) if line.strip() == 'for check in "${CHECK_NAMES[@]}"; do']
-if len(starts) != 1:
-    sys.exit(1)
-start = starts[0]
-try:
-    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "        done\n")
-except StopIteration:
-    sys.exit(1)
-block = lines[start:end + 1]
-if not all(line.startswith("        ") for line in block):
-    sys.exit(1)
-with open(dst, "w", encoding="utf-8") as out:
-    out.writelines(line[8:] for line in block)
-PY
-  then
+  if [[ -s "$TMP/action-post-loop.sh" ]]; then
     cat > "$TMP/action-post-success.sh" <<'EOF'
 CHECK_NAMES=("ordinary ##[stop-commands]pause suffix")
 REPO="owner/repo"
@@ -912,7 +973,7 @@ EOF
       echo "  PASS: (6g) successful gh response output never reaches workflow logs"
       PASS=$((PASS + 1))
     else
-      echo "  FAIL: (6g) gh response output reached stdout/stderr: $(cat "$TMP/action-post-out" "$TMP/action-post-err")"
+      echo "  FAIL: (6g) gh response output reached stdout/stderr: $(_th_sanitize_diag "$(cat "$TMP/action-post-out" "$TMP/action-post-err")")"
       FAIL=$((FAIL + 1))
     fi
 
@@ -945,7 +1006,7 @@ PY
       echo "  PASS: (6i) posting failure remains a visible workflow error"
       PASS=$((PASS + 1))
     else
-      echo "  FAIL: (6i) posting failure diagnostic missing: $(cat "$TMP/action-post-err")"
+      echo "  FAIL: (6i) posting failure diagnostic missing: $(_th_sanitize_diag "$(cat "$TMP/action-post-err")")"
       FAIL=$((FAIL + 1))
     fi
   else
@@ -1384,7 +1445,7 @@ cat > "$TMP/curl-pass.yml" <<'YML'
 YML
 p_rc=0; p_out=$(scan_curl_flags "$TMP/curl-pass.yml") || p_rc=$?
 assert_eq "0" "$p_rc" "(10g) flags in a different order still PASS"
-assert_contains "$p_out" "|gitleaks|OK" "(10g) the reordered command is counted as one gitleaks curl"
+assert_contains_sanitized "$p_out" "|gitleaks|OK" "(10g) the reordered command is counted as one gitleaks curl"
 
 # Must-FAIL fixtures, one defect each.
 neg_check() {  # neg_check NAME EXPECTED-MISSING-FLAG  (fixture body on stdin)
@@ -1462,13 +1523,13 @@ cat > "$TMP/curl-pass-query.yml" <<'YML'
 YML
 q_rc=0; q_out=$(scan_curl_flags "$TMP/curl-pass-query.yml") || q_rc=$?
 assert_eq "0" "$q_rc" "(10i) a quoted URL query containing ; and & is not split"
-assert_contains "$q_out" "|gitleaks|OK" "(10i) the quoted-query command is counted as one gitleaks curl"
+assert_contains_sanitized "$q_out" "|gitleaks|OK" "(10i) the quoted-query command is counted as one gitleaks curl"
 cat > "$TMP/curl-pass-redirect.yml" <<'YML'
         curl --fail --retry 5 --retry-all-errors -sSLo a.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" 2>&1 | cat
 YML
 r_rc=0; r_out=$(scan_curl_flags "$TMP/curl-pass-redirect.yml") || r_rc=$?
 assert_eq "0" "$r_rc" "(10i) a 2>&1 redirection is not a command boundary"
-assert_contains "$r_out" "|gitleaks|OK" "(10i) the redirected command is counted as one gitleaks curl"
+assert_contains_sanitized "$r_out" "|gitleaks|OK" "(10i) the redirected command is counted as one gitleaks curl"
 
 # (10j) the file collector covers .yml AND .yaml in both locations (a .yaml-only copy of the install would otherwise go unscanned).
 mkdir -p "$TMP/tree/.github/workflows" "$TMP/tree/.github/actions/x" "$TMP/tree/.github/actions/y"
@@ -1476,8 +1537,8 @@ mkdir -p "$TMP/tree/.github/workflows" "$TMP/tree/.github/actions/x" "$TMP/tree/
 : > "$TMP/tree/.github/actions/x/action.yml"; : > "$TMP/tree/.github/actions/y/action.yaml"
 tree_out=$(collect_curl_scan_files "$TMP/tree")
 assert_eq "4" "$(printf '%s\n' "$tree_out" | grep -c . || true)" "(10j) the collector finds .yml and .yaml workflows and composite actions"
-assert_contains "$tree_out" "workflows/b.yaml" "(10j) a .yaml workflow is collected"
-assert_contains "$tree_out" "actions/y/action.yaml" "(10j) a .yaml composite action is collected"
+assert_contains_sanitized "$tree_out" "workflows/b.yaml" "(10j) a .yaml workflow is collected"
+assert_contains_sanitized "$tree_out" "actions/y/action.yaml" "(10j) a .yaml composite action is collected"
 # Independent of the collector: the same set found with find must equal what the real scan covered.
 n_find=$({ find "$REPO_ROOT/.github/workflows" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \); find "$REPO_ROOT/.github/actions" -mindepth 2 -maxdepth 2 -type f \( -name action.yml -o -name action.yaml \); } | wc -l | tr -d ' ')
 assert_eq "$n_find" "${#CURL_SCAN_FILES[@]}" "(10j) the real scan covers every workflow and action file find sees"
@@ -2416,7 +2477,7 @@ else
   echo "  FAIL: (13d) parser control fixture should be green: $positive_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$positive_out" "PARITY_OK required=5 bounds=5" "(13e) positive-control count is exact, not vacuous"
+assert_contains_sanitized "$positive_out" "PARITY_OK required=5 bounds=5" "(13e) positive-control count is exact, not vacuous"
 
 # Reordering rows and adding blank/comment rows must not change set parity.
 {
@@ -2464,7 +2525,7 @@ else
   echo "  FAIL: (13n) quote-as-syntax pairing should be green: $quote_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$quote_out" "PARITY_OK required=1 bounds=1" "(13o) quote-as-syntax positive-control count is exact"
+assert_contains_sanitized "$quote_out" "PARITY_OK required=1 bounds=1" "(13o) quote-as-syntax positive-control count is exact"
 printf '"quoted name"\t600\t600\t0.30\n' > "$TMP/wbnd-quoted.tsv"
 printf 'quoted name\n' > "$TMP/wreq-unquoted.txt"
 assert_parity_red "(13p) literal quoted bounds key exits red" "$TMP/wreq-unquoted.txt" "$TMP/wbnd-quoted.tsv"
@@ -2595,7 +2656,7 @@ else
   echo "  FAIL: (13ce) padded logical row should be green: $padded_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$padded_out" "PARITY_OK required=1 bounds=1" "(13cf) padded normalization positive-control count is exact"
+assert_contains_sanitized "$padded_out" "PARITY_OK required=1 bounds=1" "(13cf) padded normalization positive-control count is exact"
 
 # Only paired surrounding quotes are syntax. An unmatched leading quote remains
 # measurement-key data on both sides and must not be silently stripped.
@@ -2609,7 +2670,7 @@ else
   echo "  FAIL: (13cg) unmatched-quote exact pair should be green: $unmatched_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$unmatched_out" "PARITY_OK required=1 bounds=1" "(13ch) unmatched-quote positive-control count is exact"
+assert_contains_sanitized "$unmatched_out" "PARITY_OK required=1 bounds=1" "(13ch) unmatched-quote positive-control count is exact"
 
 # Comparator diagnostics are CI-log output too: offender names must not carry
 # line-separator, bidi, or terminal-control bytes into that log merely because
@@ -2654,7 +2715,7 @@ else
   echo "  FAIL: (13aw) exact CR-bearing key pair should be green: $cr_exact_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$cr_exact_out" "PARITY_OK required=1 bounds=1" "(13ax) CR positive-control count is exact"
+assert_contains_sanitized "$cr_exact_out" "PARITY_OK required=1 bounds=1" "(13ax) CR positive-control count is exact"
 assert_parity_red "(13ay) CR cannot forge separate rows exits red" "$TMP/wreq-cr.txt" "$TMP/wbnd-cr-split.tsv"
 assert_contains_sanitized "$PARITY_OUT" "required-only: evil realcheck" "(13az) CR-bearing offender remains one sanitized logical key"
 
@@ -2685,7 +2746,7 @@ else
   echo "  FAIL: (13be2) high-precision margin just below 2 should be green: $high_precision_margin_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$high_precision_margin_out" "PARITY_OK required=5 bounds=5" "(13be3) high-precision margin positive-control count is exact"
+assert_contains_sanitized "$high_precision_margin_out" "PARITY_OK required=5 bounds=5" "(13be3) high-precision margin positive-control count is exact"
 
 # Oversized positive integers are lexical data. Python's integer-string digit
 # cap must not turn schema validation into a traceback, and zeroness is a
@@ -2710,7 +2771,7 @@ else
   echo "  FAIL: (13bg) oversized positive integer bound should be green: $oversized_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$oversized_out" "PARITY_OK required=5 bounds=5" "(13bh) oversized positive-control count is exact"
+assert_contains_sanitized "$oversized_out" "PARITY_OK required=5 bounds=5" "(13bh) oversized positive-control count is exact"
 
 python3 - "$TMP" <<'PY'
 import sys
@@ -2729,7 +2790,7 @@ else
   echo "  FAIL: (13bh2) oversized positive integer MQ bound should be green: $oversized_mq_out"
   FAIL=$((FAIL + 1))
 fi
-assert_contains "$oversized_mq_out" "PARITY_OK required=5 bounds=5" "(13bh3) oversized MQ positive-control count is exact"
+assert_contains_sanitized "$oversized_mq_out" "PARITY_OK required=5 bounds=5" "(13bh3) oversized MQ positive-control count is exact"
 
 # Comparator diagnostics are workflow-log output too. Modern and legacy runner
 # command introducers inside offender names must be broken at the output
@@ -2853,4 +2914,4 @@ assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bea
 
 echo ""
 
-print_results 296
+print_results 300

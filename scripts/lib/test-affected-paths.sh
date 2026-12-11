@@ -5004,7 +5004,9 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_CANONICAL_PARITY_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
   "scripts/lint-bot-synthetic-completeness.sh"
   "scripts/watch-wallclock-p90-11774.sh"  # Test 13 mirrors its bounds grammar; Test 6 extracts its parser copy
-  ".github/actions/bot-pr-with-synthetic-checks/action.yml"  # Test 6 extracts and executes its required-checks parser/posting copies
+  ".github/actions/bot-pr-with-synthetic-checks/action.yml"  # Test 6 byte-binds its run block and executes the derived parser/posting spans
+  "plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden.sh"  # Test 6 byte-pin golden
+  "plugins/soleur/test/fixtures/regen-bot-action-golden.py"  # Test 6 golden regeneration helper
   "scripts/required-checks.txt"  # plugins/soleur/test/required-checks-canonical-parity.test.sh:10
   "scripts/required-check-wallclock-bounds.tsv"  # plugins/soleur/test/required-checks-canonical-parity.test.sh Test 13
 )

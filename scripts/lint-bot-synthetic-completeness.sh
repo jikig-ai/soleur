@@ -13,8 +13,8 @@ set -euo pipefail
 # not a bot workflow), and applies a two-part predicate:
 #
 #   (1) `gh pr create` appears inside a shell `run:` block (not a prompt:
-#       block, not a YAML-level comment). The existing has_shell_pr_create
-#       helper handles this.
+#       block, not a YAML-level comment). The YAML-aware scan_workflow_yaml
+#       classifier handles this.
 #   (2) `gh api .../check-runs` appears inside a shell `run:` block — i.e.,
 #       the workflow posts synthetic check-runs inline rather than via the
 #       shared bot-pr-with-synthetic-checks composite action. Composite-
@@ -134,125 +134,173 @@ done
 printf '\n'
 echo "---"
 
-# --- Helper: check if file has gh pr create in a shell run: block ---
-# Returns 0 (true) if gh pr create appears in a YAML run: block,
-# returns 1 (false) if it only appears in prompt: blocks or similar.
-
-# scan_run_blocks walks the file once, calling a predicate function per
-# line that lives inside a shell `run:` block. Returns 0 iff the predicate
-# returns 0 for any in-run line; returns 1 otherwise. Used as the
-# load-bearing distinguisher between header-comment mentions
-# (e.g., "synthetic check-runs satisfy") and real inline calls
-# (`gh api .../check-runs`). YAML-level `#` comments and `prompt:` blocks
-# are excluded by construction.
+# scan_workflow_yaml extracts every step-level `run` scalar with a real YAML
+# parser and scans the shell text the runner actually receives. This replaced
+# the line-oriented scanner: a regex over physical lines cannot reconstruct
+# YAML's scalar layer (folded/plain/quoted multiline forms, chomping and
+# indentation indicators, anchors/aliases, CRLF/NEL normalization — the
+# round-2 review demonstrated false-skips through every one of them, plus
+# valid non-adversarial spellings like `run: >2` or `run :`) and its string
+# accumulator was quadratic on long inputs. Shell-layer token reconstruction
+# uses a single-pass linear tokenizer (shlex posix was measured quadratic on
+# long inputs — 59s for a 1MB line, a CI denial-of-service surface — and
+# mishandles continuation deletion), so line continuations and quote
+# concatenation (`gh pr cr'rea'te`) reconstruct to the tokens the shell really
+# executes. Expansion-based indirection (hiding tokens inside
+# variables or command substitution) remains a documented residual — the lint
+# is a guardrail layer, not a proof, and such a workflow is bizarre-shaped in
+# review.
 #
-# Known limitation: the `run:` regex also matches YAML keys named `run:`
-# at the JOB level (`jobs:\n  run:\n    steps:...`). In practice this is
-# benign — the inner step-level `run:` resets run_indent to a deeper level
-# and the load-bearing predicates (`gh pr create`, `gh api ... check-runs`)
-# are themselves uncommon outside shell contexts. Tracked in the follow-up
-# scope-out issue for a future YAML-aware rewrite.
-scan_run_blocks() {
-  local file="$1" predicate="$2"
-  local in_run=false
-  local run_indent=0
-  local run_joined=""
+# Output contract: prints exactly `prcreate=<0|1> checkruns=<0|1>` on stdout.
+# Exit 2 means PyYAML is missing; exit 3 means the workflow could not be
+# parsed/classified — both must fail loud rather than silently skip a file.
+scan_workflow_yaml() {
+  python3 - "$1" "$2" <<'PYSCAN'
+import shlex
+import sys
 
-  while IFS= read -r wfline; do
-    # Match `run:` followed by an optional YAML block-scalar style indicator
-    # (`|`, `|-`, `|+`, `>`, `>-`, `>+`) and end-of-line — OR `run:` followed
-    # by an inline scalar (not starting with a block-scalar indicator).
-    # `run: |-` is the canonical idiom in many GitHub Actions style guides;
-    # a regex that matches only `|` and bare scalars produces a silent false-
-    # negative on every `|-` / `|+` / `>` block.
-    if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]*([\|\>][-+]?)?[[:space:]]*$ ]]; then
-      in_run=true
-      run_joined=""
-      local prefix="${BASH_REMATCH[1]}"
-      run_indent=${#prefix}
-      continue
-    fi
+try:
+    import yaml
+except ImportError:
+    sys.exit(2)
 
-    # An inline scalar (`run: gh pr create ...`) is shell content on the same
-    # line, not merely a block header. Evaluate it before entering the block
-    # scan state; otherwise the common one-line spelling is misclassified as a
-    # comment-only/App-token workflow and silently skips the completeness gate.
-    if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]+[^\|\>[:space:]] ]]; then
-      in_run=true
-      run_joined="$wfline"
-      local prefix="${BASH_REMATCH[1]}"
-      run_indent=${#prefix}
-      if "$predicate" "$wfline"; then
-        return 0
-      fi
-      continue
-    fi
+path, text_out = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+except (yaml.YAMLError, UnicodeDecodeError, OSError):
+    sys.exit(3)
 
-    if $in_run; then
-      if [[ "$wfline" =~ ^([[:space:]]*)[a-zA-Z_-]+: ]]; then
-        local key_prefix="${BASH_REMATCH[1]}"
-        if [[ ${#key_prefix} -le $run_indent ]]; then
-          in_run=false
-          run_joined=""
-          continue
-        fi
-      fi
+runs = []
+if isinstance(doc, dict):
+    jobs = doc.get("jobs")
+    if isinstance(jobs, dict):
+        for job in jobs.values():
+            if not isinstance(job, dict):
+                continue
+            steps = job.get("steps")
+            if isinstance(steps, list):
+                for step in steps:
+                    if isinstance(step, dict) and isinstance(step.get("run"), str):
+                        runs.append(step["run"])
 
-      # Folding reconstruction: physical lines alone are not the scalar the
-      # shell runner receives. A `>` block scalar folds newlines to spaces, a
-      # plain or quoted inline scalar continues onto more-indented lines, and
-      # a literal `|` block still joins lines at a trailing shell `\` —
-      # every one of those can split `gh pr` / `create` (or `gh api` /
-      # `check-runs`) across a line boundary the per-line predicates cannot
-      # see. The join accumulator is a deliberate OVER-approximation: it also
-      # joins across real newlines, so a line ending in `gh pr` adjacent to a
-      # line starting with `create` matches even in a literal block where the
-      # shell would treat them as separate commands. That direction is safe
-      # for this lint — over-classification as shell-created means MORE
-      # scrutiny (and a false positive still needs the inline-post predicate
-      # before any row can fail), while the un-joined direction was a proven
-      # false-skip.
-      # Strip one trailing backslash per line before joining: in shell a
-      # backslash immediately before the newline is a line continuation, so
-      # `gh pr \` + `create` IS the token sequence `gh pr create`. Leaving the
-      # backslash in the join would keep it interposed between the two words
-      # and preserve the exact evasion this accumulator exists to close.
-      run_joined="${run_joined} ${wfline%\\}"
-      if "$predicate" "$wfline" || "$predicate" "$run_joined"; then
-        return 0
-      fi
-    fi
-  done < "$file"
+PUNCT = set(";&|<>()")
 
-  return 1
+
+def shell_words(text):
+    """Linear shell word tokenizer for detection scanning. shlex posix is
+    quadratic on long inputs (measured: 10KB in 15ms, 1MB in 59s) and a
+    hostile workflow is exactly where long inputs come from, so the scan uses
+    this single-pass state machine instead. It implements the subset of POSIX
+    tokenization that detection depends on: whitespace and operator word
+    breaks, single/double quote removal with concatenation, backslash escapes,
+    and `#` comments only at word start. Word content fidelity does not matter
+    beyond token identity — an approximation error here moves in the
+    over-detection (scrutiny) direction, never the silent-skip direction,
+    because reconstructed-extra tokens can only add matches."""
+    words = []
+    cur = []
+    state = 0  # 0 = normal, 1 = single-quote, 2 = double-quote
+    at_start = True
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if state == 1:
+            if ch == "'":
+                state = 0
+            else:
+                cur.append(ch)
+            i += 1
+            continue
+        if state == 2:
+            if ch == '"':
+                state = 0
+                i += 1
+            elif ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\':
+                cur.append(text[i + 1])
+                i += 2
+            else:
+                cur.append(ch)
+                i += 1
+            continue
+        if ch in " \t\n":
+            if cur:
+                words.append("".join(cur))
+                cur = []
+            at_start = True
+        elif ch in ";&|<>()":
+            if cur:
+                words.append("".join(cur))
+                cur = []
+            at_start = True
+        elif ch == "#" and at_start and not cur:
+            j = text.find("\n", i)
+            if j == -1:
+                break
+            i = j
+            continue
+        elif ch == "'":
+            state = 1
+            at_start = False
+        elif ch == '"':
+            state = 2
+            at_start = False
+        elif ch == "\\" and i + 1 < n:
+            cur.append(text[i + 1])
+            at_start = False
+            i += 2
+            continue
+        else:
+            cur.append(ch)
+            at_start = False
+        i += 1
+    if cur:
+        words.append("".join(cur))
+    return words
+
+
+def scan_tokens(text):
+    import re
+    # Continuations are normalized before tokenizing: `\\`-newline joins with
+    # NO replacement whitespace, exactly the shell rule. This also reaches
+    # inside quoted strings (where the backslash would be literal), an
+    # accepted over-approximation in the scrutiny direction — the inverse
+    # direction was the proven false-skip.
+    text = re.sub(r"\\\n", "", text)
+    words = shell_words(text)
+    prcreate = 0
+    checkruns = 0
+    for i in range(len(words) - 2):
+        if words[i] == "gh" and words[i + 1] == "pr" and words[i + 2] == "create":
+            prcreate = 1
+            break
+    for i, word in enumerate(words[:-1]):
+        if word == "gh" and words[i + 1] == "api":
+            if any("check-runs" in w for w in words[i + 2:]):
+                checkruns = 1
+            break
+    return (prcreate, checkruns)
+
+
+prcreate = 0
+checkruns = 0
+for text in runs:
+    result = scan_tokens(text)
+    prcreate |= result[0]
+    checkruns |= result[1]
+
+# Continuation-normalized concatenation of all run scalars, for the
+# completeness grep below: a token split by a shell continuation is rejoined,
+# so the per-name `-f name=...` patterns cannot be evaded across the join.
+import re as _re
+with open(text_out, "w", encoding="utf-8") as tf:
+    tf.write(_re.sub(r"\\\n", "", "\n".join(runs)))
+
+sys.stdout.write("prcreate=%d checkruns=%d\n" % (prcreate, checkruns))
+PYSCAN
 }
 
-# Line-level predicate: `gh pr create` invocation. Whitespace-flexible so
-# `gh  pr  create` (multiple spaces, tabs) does not silently escape.
-_is_gh_pr_create_line() {
-  [[ "$1" =~ gh[[:space:]]+pr[[:space:]]+create ]]
-}
-
-# Line-level predicate: same-line `gh api` + `check-runs` (the canonical
-# inline synthetic-posting shape, e.g.,
-# `gh api "repos/.../check-runs" \`). Both tokens required on the same
-# line — a naive `check-runs` substring would false-positive on any header
-# comment that merely NAMES the mechanism (prose such as "synthetic check-runs
-# satisfy ..."), which is why both tokens are required together. The workflow
-# that motivated this (rule-metrics-aggregate.yml) was deleted by #8377 and no
-# current workflow carries such a comment, so the guard has no live example —
-# it is kept because the false-positive class returns with the next one.
-_is_inline_check_runs_post_line() {
-  [[ "$1" == *"gh api"* && "$1" == *"check-runs"* ]]
-}
-
-has_shell_pr_create() {
-  scan_run_blocks "$1" _is_gh_pr_create_line
-}
-
-has_inline_check_runs_post() {
-  scan_run_blocks "$1" _is_inline_check_runs_post_line
-}
 
 # Exact-basename match for the CI-not-bot exclusion. Substring matching
 # (`*pr-quality-guards*`) would silently exclude attacker- or
@@ -267,6 +315,8 @@ is_excluded_workflow() {
 failures=0
 checked=0
 skipped=0
+TMPDIR_SCAN=$(mktemp -d)
+trap 'rm -rf "$TMPDIR_SCAN"' EXIT
 
 for file in "$WORKFLOW_DIR"/*.yml; do
   [[ -f "$file" ]] || continue
@@ -276,27 +326,36 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   # scripts/audit-bot-codeql-coverage.sh.
   is_excluded_workflow "$file" && continue
 
-  # Only check files that create PRs (anywhere in the file). Whitespace-
-  # flexible so `gh  pr  create` (extra spaces or tabs) does not bypass.
-  # The pre-filter must be folding-aware like the scanner behind it: a YAML
-  # folded scalar or a shell line continuation can split the tokens across a
-  # physical line boundary, so the cheap gate folds newlines to spaces and
-  # drops backslashes before matching. Over-matching here is safe — this is
-  # only a pre-filter; scan_run_blocks below is the precise classifier.
-  # grep reads the folded stream through process substitution rather than as
-  # the last stage of a pipeline: with pipefail active, `grep -q` exiting on
-  # its first match can SIGPIPE the upstream `tr` into a nonzero pipeline
-  # status and silently skip a file the match should have kept (SC2337).
-  if ! grep -qE "gh[[:space:]]+pr[[:space:]]+create" < <(tr -d '\\' < "$file" | tr '\n' ' '); then
+  # One YAML-aware scan per file. There is no line-oriented pre-filter: the
+  # round-1 prefilter was itself a false-skip class, and the PyYAML/shlex
+  # classifier is fast enough over the whole corpus that the cheap gate only
+  # added a second divergent approximation of the same grammar.
+  scan_text="$TMPDIR_SCAN/$(basename "$file").shelltext"
+  scan_rc=0
+  scan_out=$(scan_workflow_yaml "$file" "$scan_text") || scan_rc=$?
+  if [[ "$scan_rc" -eq 2 ]]; then
+    echo "FAIL: PyYAML is required to parse workflow YAML (python3 -c 'import yaml' failed)" >&2
+    exit 1
+  fi
+  if [[ "$scan_rc" -ne 0 ]]; then
+    printf 'FAIL: %s could not be parsed as workflow YAML — cannot classify inline synthetic posting\n' "$(sanitize_log "$file")"
+    failures=$((failures + 1))
+    checked=$((checked + 1))
     continue
   fi
 
   # Check if gh pr create appears in a shell run: block
-  if ! has_shell_pr_create "$file"; then
+  if [[ "$scan_out" != *prcreate=1* ]]; then
     # gh pr create only in prompt: blocks (App token handles CI) or in
-    # YAML-level comments (e.g., pr-auto-close-scanner.yml).
-    skipped=$((skipped + 1))
-    printf 'skip: %s (no shell-level PR creation — App token or comment-only)\n' "$(sanitize_log "$file")"
+    # YAML-level comments (e.g., pr-auto-close-scanner.yml). The raw grep is
+    # noise classification ONLY — it decides whether the skip line prints, never
+    # whether the file is scrutinized: every file already went through the
+    # YAML-aware scan above, so a token hidden from the raw grep by YAML folding
+    # is still reconstructed and classified by the scanner.
+    if grep -qE "gh[[:space:]]+pr[[:space:]]+create" "$file"; then
+      skipped=$((skipped + 1))
+      printf 'skip: %s (no shell-level PR creation — App token or comment-only)\n' "$(sanitize_log "$file")"
+    fi
     continue
   fi
 
@@ -304,7 +363,7 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   # provided by .github/actions/bot-pr-with-synthetic-checks/action.yml. This
   # remains an absence-of-inline-posting inference because correct positive
   # classification requires the YAML/shell-aware walker tracked in #3595.
-  if ! has_inline_check_runs_post "$file"; then
+  if [[ "$scan_out" != *checkruns=1* ]]; then
     continue
   fi
 
@@ -318,10 +377,10 @@ for file in "$WORKFLOW_DIR"/*.yml; do
     # 2. Statuses API: -f context=<bareword> or -f context="<quoted>"
     # ERE-escape any regex meta in the check name (rare, but conservative).
     escaped=$(printf '%s' "$check_name" | sed 's/[][\.^$*+?(){}|/\\]/\\&/g')
-    if ! grep -qE "\-f name=${escaped}([[:space:]]|$)" "$file" && \
-       ! grep -qE "\-f name=\"${escaped}\"" "$file" && \
-       ! grep -qE "\-f context=${escaped}([[:space:]]|$)" "$file" && \
-       ! grep -qE "\-f context=\"${escaped}\"" "$file"; then
+    if ! grep -qE "\-f name=${escaped}([[:space:]]|$)" "$scan_text" && \
+       ! grep -qE "\-f name=\"${escaped}\"" "$scan_text" && \
+       ! grep -qE "\-f context=${escaped}([[:space:]]|$)" "$scan_text" && \
+       ! grep -qE "\-f context=\"${escaped}\"" "$scan_text"; then
       file_failures+=("$check_name")
     fi
   done

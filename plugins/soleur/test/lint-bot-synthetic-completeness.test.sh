@@ -769,10 +769,14 @@ fi
 assert_eq "0" "$rc" "(y) unmatched-quote-only input is still a valid population"
 echo ""
 
-# Test (z): an embedded carriage return is exact measurement-key data, not a
-# record separator. Coverage greens only if the lint preserves the same key
-# bytes in both the required population and the workflow posting evidence.
-echo "Test (z): embedded-CR check identity is exact across required config and workflow evidence"
+# Test (z): a literal CR byte inside a YAML literal block scalar is a line
+# break to every conforming YAML parser (PyYAML demonstrated ScannerError on
+# this shape; GitHub's parser shares the normalization), so the byte cannot
+# statically reach the shell text — inline coverage of a CR-bearing name via
+# literal content is impossible in principle and the lint must fail CLOSED red.
+# The positive control for CR-key exactness is (z2), which carries the byte
+# through the YAML double-quoted \\r escape.
+echo "Test (z): literal-CR block-scalar coverage evidence is impossible and fails closed"
 WF=$(setup_wf_dir "z")
 CONF="$TMPDIR_BASE/z/required-checks.txt"
 python3 - "$CONF" "$WF/scheduled-cr.yml" <<'PY'
@@ -797,7 +801,32 @@ open(wf, "wb").write(b"\n".join(lines) + b"\n")
 PY
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
-assert_eq "0" "$rc" "(z) embedded-CR exact-key synthetic coverage is green"
+assert_eq "1" "$rc" "(z) literal-CR coverage evidence exits red, not green"
+assert_contains_sanitized "$output" "FAIL" "(z) literal-CR impossibility is loud, not a silent skip"
+
+# Test (z2): the CR byte CAN reach shell text through the YAML double-quoted
+# \\r escape — the scalar then genuinely carries the byte, and exact-key
+# coverage is statically verifiable end to end.
+echo "Test (z2): YAML-escaped CR key identity is exact across required config and workflow evidence"
+WF=$(setup_wf_dir "z2")
+CONF="$TMPDIR_BASE/z2/required-checks.txt"
+python3 - "$CONF" "$WF/scheduled-cr-escape.yml" <<'PY'
+import sys
+conf, wf = sys.argv[1:3]
+bs = chr(92)
+name = b"evil\rrealcheck"
+open(conf, "wb").write(name + b"\n")
+wf_text = (
+    "name: EmbeddedCREscape\non: schedule\njobs:\n  audit:\n    steps:\n"
+    "      - name: Create PR\n"
+    "        run: \"gh pr create --title test && gh api repos/foo/check-runs -f name="
+    + bs + "\"evil" + bs + "rrealcheck" + bs + "\" -f head_sha=" + bs + "\"$SHA" + bs + "\"\"\n"
+)
+open(wf, "w", encoding="utf-8").write(wf_text)
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(z2) YAML-escaped embedded-CR exact-key synthetic coverage is green"
 assert_contains_sanitized "$output" "evil realcheck" "(z) embedded-CR key remains visible once sanitization flattens CR for output"
 echo ""
 
@@ -884,7 +913,8 @@ jobs:
     steps:
       - name: Create and partially post
         run: |
-          gh pr           create --title test && gh api repos/foo/check-runs -f name=test
+          gh pr \
+          create --title test && gh api repos/foo/check-runs -f name=test
 YAML
 rc=0
 output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
@@ -903,8 +933,8 @@ setup_config_file "$CONF"
 cat > "$WF/scheduled-nonadjacent.yml" << 'YAML'
 name: NonAdjacent
 on: schedule
-# gh pr create in this YAML comment is what carries the file past the
-# folding-aware pre-filter so the skip classification itself is exercised.
+# gh pr create in this YAML comment is what makes the noise-classification
+# grep print the skip line, so the skip classification itself is exercised.
 jobs:
   audit:
     steps:
@@ -920,4 +950,4 @@ assert_eq "0" "$rc" "(ze) non-adjacent token file exits 0"
 assert_contains_sanitized "$output" "skip:" "(ze) non-adjacent tokens are still classified as a skip"
 echo ""
 
-print_results 71
+print_results 73
