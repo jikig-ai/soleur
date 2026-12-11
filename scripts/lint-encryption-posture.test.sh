@@ -3721,8 +3721,13 @@ mk_luks_repo("g4-bypass-yaml-folded", "prov.sh",
          '    - luks2\n'
          '    - /dev/sdg\n'
          '---\n'
+         '%{ if enable_luks ~}\n'
          'runcmd:\n'
-         '  - [cryptsetup, luksFormat, --type, luks2, --cipher, aes-xts-plain64, --key-size, 256, /dev/sdh]\n'),
+         '  - [cryptsetup, luksFormat, --type, luks2, --cipher, aes-xts-plain64, --key-size, 256, /dev/sdh]\n'
+         '%{ else ~}\n'
+         'runcmd:\n'
+         '  - echo noop\n'
+         '%{ endif ~}\n'),
     ],
 )
 mk_luks_repo("g4-bypass-shell-subst", "prov.sh",

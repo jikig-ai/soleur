@@ -1102,51 +1102,52 @@ def _extract_luksformat_invocations(
             if payload:
                 _recurse_payload(payload)
 
-    # Real YAML 1.2 judge via PyYAML `BaseLoader` (keeps every unquoted scalar
-    # such as `256`/`512`/`0`/`30` as `str`, handles multi-doc `---`, and never
-    # constructs arbitrary tags). If standalone Terraform `%{ ... }` template
-    # directives cause a parse error, retry after blanking those directive lines;
-    # fall back to the line-based normalizer only for non-YAML / malformed input.
+    # Real YAML 1.2 judge via PyYAML `compose_all(..., Loader=BaseLoader)`:
+    # keeps every scalar as `str`, handles multi-doc `---`, never constructs
+    # arbitrary tags, AND preserves duplicate mapping keys (`MappingNode.value`
+    # pairs — critical for Terraform `%{ if }/%{ else }` branches repeating
+    # `runcmd:`/`content:` keys). Falls back to line-based normalizer on errors.
     if is_yaml and _yaml is not None and _depth == 0:
-        docs: list[object] | None = None
+        nodes: list[object] | None = None
         try:
-            docs = list(_yaml.load_all(raw_text, Loader=_yaml.BaseLoader))
+            nodes = list(_yaml.compose_all(raw_text, Loader=_yaml.BaseLoader))
         except Exception:  # noqa: BLE001
             if "%{" in raw_text:
                 try:
                     cleaned_tf = _TF_TEMPLATE_DIRECTIVE_RE.sub("", raw_text)
-                    docs = list(_yaml.load_all(cleaned_tf, Loader=_yaml.BaseLoader))
+                    nodes = list(_yaml.compose_all(cleaned_tf, Loader=_yaml.BaseLoader))
                 except Exception:  # noqa: BLE001
-                    docs = None
-        if docs is not None and any(d is not None for d in docs):
-            def _walk_yaml(node: object) -> None:
-                if isinstance(node, str):
+                    nodes = None
+        if nodes is not None and any(nd is not None for nd in nodes):
+            def _walk_node(nd: object) -> None:
+                if isinstance(nd, _yaml.ScalarNode):
                     sub_inv, sub_err = _extract_luksformat_invocations(
-                        node, is_yaml=False, _depth=_depth + 1
+                        nd.value, is_yaml=False, _depth=_depth + 1
                     )
                     invocations.extend(sub_inv)
                     parse_errors.extend(sub_err)
-                elif isinstance(node, dict):
-                    for v in node.values():
-                        _walk_yaml(v)
-                elif isinstance(node, list):
+                elif isinstance(nd, _yaml.MappingNode):
+                    for _k, v in nd.value:
+                        _walk_node(v)
+                elif isinstance(nd, _yaml.SequenceNode):
+                    items = nd.value
                     if (
-                        len(node) >= 2
-                        and all(isinstance(x, str) for x in node)
-                        and node[0]
-                        and not any(c in node[0] for c in " \t\n\r")
+                        len(items) >= 2
+                        and all(isinstance(c, _yaml.ScalarNode) for c in items)
+                        and items[0].value
+                        and not any(c in items[0].value for c in " \t\n\r")
                     ):
                         before_i = len(invocations)
                         before_e = len(parse_errors)
-                        _dispatch(node)
+                        _dispatch([c.value for c in items])
                         if len(invocations) > before_i or len(parse_errors) > before_e:
                             return
-                    for item in node:
-                        _walk_yaml(item)
+                    for child in items:
+                        _walk_node(child)
 
-            for d in docs:
-                if d is not None:
-                    _walk_yaml(d)
+            for nd in nodes:
+                if nd is not None:
+                    _walk_node(nd)
             return invocations, parse_errors
 
     lines = _join_shell_continuations(raw_text)
