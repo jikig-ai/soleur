@@ -454,11 +454,18 @@ jobs:
 
       # keyward-host (apps/keyward/host, #13762): the Go toolchain go.mod pins, for test.sh
       # and build.test.sh (both set GOTOOLCHAIN=local and fail closed under CI without go).
-      # The module cache is keyed on go.sum; test.sh's go mod verify re-hashes it against
-      # go.sum but never contacts sum.golang.org. The sum.golang.org check is
+      # The cache is keyed on go.sum. test.sh's go mod verify checks each cached module
+      # against its own .ziphash; the go command checks that .ziphash against go.sum when
+      # it loads the module. Neither contacts sum.golang.org: that check is
       # keyward-host.yml's repro job (go.sum re-derived on an empty module cache).
+      # GOCACHE (build outputs) is restored unverified. A cache saved by a PR run is scoped
+      # to that PR's ref, so only main-ref runs write the cache other refs restore.
+      # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2 so a stalled cache segment
+      # becomes a cache-miss warning inside this step's 5-min ceiling, not a step kill.
       - name: Setup Go (keyward-host)
         timeout-minutes: 5
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: apps/keyward/host/go.mod
@@ -733,7 +740,12 @@ jobs:
   # sequential. Per-leg ceilings follow the same rule:
   #   roundup5(x) = 5*ceil(x/5); minutes fractional to 2dp
   #   leg_step = max(10, roundup5(leg_max * 1.5))
-  #   leg_job  = leg_step + 10 (setup) + 10 (stage/upload/notice + cancel margin)
+  #   leg_job >= sum of the job's DECLARED step ceilings (setup, suite, and any
+  #              timed step after it; an untimed step counts 0) + 15 (stage/
+  #              upload/notice + cancel margin) — check (6) of the suite named
+  #              below. The untimed apt step in test-webplat/-mutations is
+  #              bounded at 690 s by apt-install-retry.sh (W5), so >= 8.5 of
+  #              the 15 min survive a suite kill.
   #   envelope = max(leg_job) + report(15); Sentry max_runtime = envelope,
   #              checkin_margin = envelope + 25 — both kept in lockstep by the
   #              static guard (G2) in

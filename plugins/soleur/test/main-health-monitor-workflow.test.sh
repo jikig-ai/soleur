@@ -227,99 +227,163 @@ else:
         repr(_lockstep) + " -- a partial reference set drops a leg's verdict")
 
 # ---- (6) ceiling arithmetic -------------------------------------------------
-# Each leg job's timeout-minutes must dominate the SUM of every step ceiling in
-# that job plus the margin the stage/upload/notice steps need to still run after
-# a step kill: a JOB cancel skips every remaining step regardless of if: and the
-# leg reports nothing -- the sharded shape of defect A. Every timed step counts,
-# not the first one: a setup step with its own ceiling (keyward-host's Setup Go,
-# #13942 S1) spends job budget the suite then cannot use. The suite's own ceiling
-# is the one adjacent to `id: suite`, never the first in the job, and keeps the
-# 10-minute leg floor. The run's envelope (what Sentry's max_runtime/margin must
-# cover) is the SLOWEST leg's job ceiling plus the report job's.
+# Each leg job's timeout-minutes must dominate the SUM of its DECLARED step ceilings plus
+# MARGIN, the time the stage/upload/notice steps need to still run after a step kill: a JOB
+# cancel skips every remaining step regardless of if: and the leg reports nothing -- the
+# sharded shape of defect A. Every declared step ceiling counts, before or after the suite
+# step: a setup step with its own ceiling (keyward-host's Setup Go, #13942 S1) spends job
+# budget the suite then cannot use. An untimed step counts 0. The one untimed step with a
+# real worst case is the apt step in test-webplat / test-webplat-mutations, bounded at
+# 690 s by apt-install-retry.sh (W5), which leaves >= 8.5 of the 15 minutes after a suite
+# kill (CTO RV1). The suite's own ceiling is the step with `id: suite`, never the first in
+# the job, and keeps the 10-minute leg floor. The run's envelope (what Sentry's
+# max_runtime/margin must cover) is the SLOWEST leg's job ceiling plus the report job's.
+# Read from parsed YAML, not an indent regex, so `- timeout-minutes: 5` as a step's first
+# key and a quoted value both count; a ceiling that is not a whole number is a problem.
+import yaml
+MARGIN = 15
+_JOB_BLOCK_RE = r'^  {job}:\s*\n(?P<b>(?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)'
+
 def _job_blocks(text):
-    out = {}
-    for _m in re.finditer(r'^  ([A-Za-z0-9_-]+):\s*\n((?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', text + "\n", re.M):
-        out[_m.group(1)] = _m.group(2)
-    return out
+    return {m.group(1): m.group("b") for m in
+            re.finditer(_JOB_BLOCK_RE.format(job=r'([A-Za-z0-9_-]+)'), text + "\n", re.M)}
 
-def _job_ceiling(block):
-    m = re.search(r'^    timeout-minutes:\s*(\d+)', block, re.M)
-    return int(m.group(1)) if m else None
+def _jobs(doc):
+    """A document that is not a mapping, or has no `jobs` mapping, is ZERO jobs (trips the
+    leg-set check through bad(), never a crash)."""
+    if not isinstance(doc, dict):
+        return {}
+    j = doc.get("jobs")
+    return j if isinstance(j, dict) else {}
 
-def _step_sum(block):
-    return sum(int(x) for x in re.findall(r'^        timeout-minutes:\s*(\d+)', block, re.M))
+def _steps(doc, job):
+    return _jobs(doc)[job]["steps"]
+
+def _minutes(v):
+    """A declared timeout-minutes as an int; None when absent, -1 when not a whole number."""
+    if v is None:
+        return None
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    return int(v) if isinstance(v, str) and re.fullmatch(r'\s*\d+\s*', v) else -1
+
+def _job_ceiling(text, job):
+    j = _jobs(yaml.safe_load(text)).get(job)
+    return _minutes(j.get("timeout-minutes")) if isinstance(j, dict) else None
 
 def ceiling_problems(text):
-    """Every check (6) problem in a comment-stripped workflow text; [] means clean."""
-    blocks = _job_blocks(text)
-    p = []
+    """Every check (6) problem in a workflow text, plus the (job, ceiling, step sum) rows the
+    checker actually visited; ([], rows) means clean."""
+    jobs = _jobs(yaml.safe_load(text))
+    p, seen = [], []
     for j in LEG_JOBS:
-        b = blocks.get(j, "")
-        jv = _job_ceiling(b)
-        sm = re.search(r'^        id: suite\s*\n        timeout-minutes:\s*(\d+)', b, re.M)
-        if jv is None:
-            p.append(f"{j}: no job-level timeout-minutes")
+        job = jobs.get(j)
+        job = job if isinstance(job, dict) else {}
+        jv = _minutes(job.get("timeout-minutes"))
+        if jv is None or jv < 0:
+            p.append(f"{j}: no job-level timeout-minutes" if jv is None else f"{j}: job timeout-minutes is not a whole number")
             continue
-        if not sm:
+        steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)]
+        suite = next((s for s in steps if s.get("id") == "suite"), None)
+        sv = _minutes(suite.get("timeout-minutes")) if suite else None
+        if sv is None:
             p.append(f"{j}: no id: suite step with a timeout")
             continue
-        sv = int(sm.group(1))
-        total = _step_sum(b)
-        if jv < total + 15:
-            p.append(f"{j}: job {jv} < sum of step ceilings {total} + 15 = {total + 15}")
+        vals = [(s.get("name") or s.get("uses") or s.get("id"), _minutes(s.get("timeout-minutes"))) for s in steps]
+        odd = [str(n) for n, v in vals if v is not None and v < 0]
+        if odd:
+            p.append(f"{j}: step timeout-minutes not a whole number: {', '.join(odd)}")
+            continue
+        total = sum(v for _n, v in vals if v)
+        seen.append((j, jv, total))
+        if jv < total + MARGIN:
+            p.append(f"{j}: job {jv} < sum of declared step ceilings {total} + {MARGIN} = {total + MARGIN}")
         if sv < 10:
             p.append(f"{j}: suite step {sv} < the 10-min leg floor")
-    if _job_ceiling(blocks.get("report", "")) is None:
+    rj = jobs.get("report")
+    if _minutes(rj.get("timeout-minutes") if isinstance(rj, dict) else None) in (None, -1):
         p.append("report: no job-level timeout-minutes")
-    return p
+    return p, seen
 
 _jobs_blocks = _job_blocks(stripped)
-_ceil_p = ceiling_problems(stripped)
-_report_job = _job_ceiling(_jobs_blocks.get("report", ""))
-_leg_job_max = max([_job_ceiling(_jobs_blocks.get(_j, "")) or 0 for _j in LEG_JOBS] or [0])
-_ceil_sums = ", ".join(
-    f"{_j} {_job_ceiling(_jobs_blocks.get(_j, ''))}>={_step_sum(_jobs_blocks.get(_j, ''))}+15"
-    for _j in LEG_JOBS)
+_ceil_p, _ceil_seen = ceiling_problems(stripped)
+_report_job = _job_ceiling(stripped, "report")
+_leg_job_max = max([_job_ceiling(stripped, _j) or 0 for _j in LEG_JOBS] or [0])
+_ROW6 = f"(6) each leg's job ceiling dominates the sum of its declared step ceilings + {MARGIN}, suite floor 10, report ceiling declared"
 if _ceil_p:
-    bad("(6) each leg's job ceiling dominates the sum of its step ceilings + 15, suite floor 10, report ceiling declared",
-        "; ".join(_ceil_p))
+    bad(_ROW6, "; ".join(_ceil_p))
 else:
-    ok(f"(6) leg job ceilings dominate the sum of their step ceilings +15 ({_ceil_sums}); report={_report_job}")
+    ok(f"(6) leg job ceilings dominate the sum of their declared step ceilings +{MARGIN}, untimed steps 0 ("
+       + ", ".join(f"{j} {jv}>={t}+{MARGIN}" for j, jv, t in _ceil_seen) + f"); report={_report_job}")
 
 # (6) mutations: ceiling_problems runs on text, so the M-table harness below (YAML documents
 # through parity/perm checks) never reaches it. Its own rows edit a copy of `stripped` inside
-# test-bun and must turn it red; each first asserts the edit changed the text.
+# one leg job and must turn it red with the NAMED problem; each first asserts the edit
+# changed the text. Every needle number is derived from the unmodified workflow.
 def _in_job(job, fn):
     def f(text):
-        m = re.search(r'^  ' + re.escape(job) + r':\s*\n(?P<b>(?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', text + "\n", re.M)
+        m = re.search(_JOB_BLOCK_RE.format(job=re.escape(job)), text + "\n", re.M)
         if not m:
             return text
         return (text + "\n")[:m.start("b")] + fn(m.group("b")) + (text + "\n")[m.end("b"):]
     return f
 
 def _c_step_ceiling(step_name, minutes):
-    """Set (or add) the step-level timeout-minutes of the named step."""
+    """Set (or add) the step-level timeout-minutes of the named step; `minutes` is the literal text."""
     def f(b):
         m = re.search(r'^      - name: ' + re.escape(step_name) + r'\s*\n(?P<s>(?:(?!      - |  \S).*\n)*)', b, re.M)
         if not m:
             return b
         st = m.group("s")
-        if re.search(r'^        timeout-minutes:\s*\d+', st, re.M):
-            st = re.sub(r'^        timeout-minutes:\s*\d+', f"        timeout-minutes: {minutes}", st, count=1, flags=re.M)
+        if re.search(r'^        timeout-minutes:\s*\S+', st, re.M):
+            st = re.sub(r'^        timeout-minutes:\s*\S+', f"        timeout-minutes: {minutes}", st, count=1, flags=re.M)
         else:
             st = f"        timeout-minutes: {minutes}\n" + st
         return b[:m.start("s")] + st + b[m.end("s"):]
     return f
 
+def _c_first_key_step(before_name, minutes):
+    """Insert a step spelled with timeout-minutes as its list item's FIRST key."""
+    def f(b):
+        return re.sub(r'^(      - name: ' + re.escape(before_name) + r'\s*\n)',
+                      f"      - timeout-minutes: {minutes}\n        name: Probe step\n        run: \"true\"\n" + r'\1',
+                      b, count=1, flags=re.M)
+    return f
+
+def _pristine_step(job, name):
+    for s in _jobs(yaml.safe_load(stripped)).get(job, {}).get("steps") or []:
+        if isinstance(s, dict) and s.get("name") == name:
+            return _minutes(s.get("timeout-minutes")) or 0
+    return 0
+
+_seen = {j: (jv, t) for j, jv, t in _ceil_seen}
+_bun_j, _bun_t = _seen.get("test-bun", (0, 0))
+_bun_go = _pristine_step("test-bun", "Setup Go (keyward-host)")
+def _sum_needle(job, total):
+    return f"{job}: job {_seen.get(job, (0, 0))[0]} < sum of declared step ceilings {total} + {MARGIN} = {total + MARGIN}"
+
 _C_ROWS = [
     ("C1", "test-bun's Setup Go ceiling raised to 10", _in_job("test-bun", _c_step_ceiling("Setup Go (keyward-host)", 10)),
-     ("test-bun: job 30 < sum of step ceilings 20 + 15 = 35",)),
+     (_sum_needle("test-bun", _bun_t - _bun_go + 10),)),
     ("C2", "test-bun's suite step loses `id: suite`", _in_job("test-bun", lambda b: re.sub(r'^        id: suite\s*\n', "", b, count=1, flags=re.M)),
      ("test-bun: no id: suite step with a timeout",)),
     ("C3", "a second test-bun setup step gains a 10-minute ceiling", _in_job("test-bun", _c_step_ceiling("Setup Node.js", 10)),
-     ("test-bun: job 30 < sum of step ceilings",)),
+     (_sum_needle("test-bun", _bun_t + 10),)),
     ("C4", "test-bun's suite ceiling lowered to 9", _in_job("test-bun", lambda b: re.sub(r'^(        id: suite\s*\n        timeout-minutes:\s*)\d+', r'\g<1>9', b, count=1, flags=re.M)),
      ("test-bun: suite step 9 < the 10-min leg floor",)),
+    ("C5", "a test-bun step AFTER the suite (Stage leg report) gains a 10-minute ceiling", _in_job("test-bun", _c_step_ceiling("Stage leg report", 10)),
+     (_sum_needle("test-bun", _bun_t + 10),)),
+    ("C6", "test-bun loses its job-level timeout-minutes", _in_job("test-bun", lambda b: re.sub(r'^    timeout-minutes:\s*\d+\s*\n', "", b, count=1, flags=re.M)),
+     ("test-bun: no job-level timeout-minutes",)),
+    ("C7", "a test-bun step spelled `- timeout-minutes: 10` (first key) is counted", _in_job("test-bun", _c_first_key_step("Setup Node.js", 10)),
+     (_sum_needle("test-bun", _bun_t + 10),)),
+    ("C8", "test-bun's Setup Go ceiling quoted as \"10\" is counted", _in_job("test-bun", _c_step_ceiling("Setup Go (keyward-host)", '"10"')),
+     (_sum_needle("test-bun", _bun_t - _bun_go + 10),)),
+] + [
+    (f"C9-{_j}", f"{_j}'s job ceiling lowered to one under its step sum + {MARGIN}",
+     _in_job(_j, (lambda n: lambda b: re.sub(r'^(    timeout-minutes:\s*)\d+', r'\g<1>' + str(n), b, count=1, flags=re.M))(_seen.get(_j, (0, 0))[1] + MARGIN - 1)),
+     (f"{_j}: job {_seen.get(_j, (0, 0))[1] + MARGIN - 1} < sum of declared step ceilings {_seen.get(_j, (0, 0))[1]} + {MARGIN}",))
+    for _j in LEG_JOBS
 ]
 for _id, _what, _fn, _needles in _C_ROWS:
     _row = f"(6-{_id}) {_what} -> red"
@@ -330,7 +394,7 @@ for _id, _what, _fn, _needles in _C_ROWS:
     if _mut.rstrip("\n") == stripped.rstrip("\n"):
         bad(_row, "the edit did not change the text")
         continue
-    _cp = ceiling_problems(_mut)
+    _cp = ceiling_problems(_mut)[0]
     if all(any(n in q for q in _cp) for n in _needles):
         ok(_row)
     else:
@@ -1162,14 +1226,7 @@ _FIX = (f"copy the ci.yml step into {_MON}'s same-named job verbatim (same worki
         "text), before its suite step; if the ci.yml step also runs the tests, first move its install "
         "into its own step in ci.yml")
 
-def _jobs(doc):
-    """A document that is not a mapping, or has no `jobs` mapping, is ZERO jobs (trips the
-    leg-set check through bad(), never a crash)."""
-    if not isinstance(doc, dict):
-        return {}
-    j = doc.get("jobs")
-    return j if isinstance(j, dict) else {}
-
+# _jobs / _steps are defined with check (6) above.
 _NPM_CI = re.compile(r'\bnpm\b[^\n]*?\s(ci|clean-install|ic|install-clean|isntall-clean|cit|install-ci-test)(?![\w-])')
 _NPM_INSTALL = re.compile(r'\bnpm\b[^\n]*?\s(install|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add|it|install-test)(?![\w-])')
 _NPM_GLOBAL = re.compile(r'(^|\s)(-g|--global|--location=global)(?![\w-])')
@@ -1227,6 +1284,10 @@ def _suite_idx(doc, job_name):
             return i
     return None
 
+def _is_setup(step, action):
+    """The one setup-step predicate: an actions/<action>@ step, selected by `uses`, never by position."""
+    return isinstance(step, dict) and str(step.get("uses", "")).startswith(f"actions/{action}@")
+
 def stale_paths(mon_doc, root):
     """Monitor install directories / lockfiles / setup-node and setup-go cache entries that do not exist."""
     out = []
@@ -1244,7 +1305,7 @@ def stale_paths(mon_doc, root):
             if not isinstance(step, dict):
                 continue
             w = step.get("with")
-            action = next((a for a in ("setup-node", "setup-go") if str(step.get("uses", "")).startswith(f"actions/{a}@")), None)
+            action = next((a for a in ("setup-node", "setup-go") if _is_setup(step, a)), None)
             if not (action and isinstance(w, dict)):
                 continue
             cdp = w.get("cache-dependency-path")
@@ -1359,9 +1420,6 @@ else:
 
 # Mutation rows: each edits DEEP COPIES, asserts the edit LANDED, then asserts the verdict
 # function reports its own kind. Clean rows assert a landed edit reports NOTHING.
-def _steps(doc, job):
-    return _jobs(doc)[job]["steps"]
-
 def _kb_idx(doc, job="test-bun"):
     for i, s in enumerate(_steps(doc, job)):
         if isinstance(s, dict) and posixpath.normpath(str(s.get("working-directory") or ".")) == KB_DIR:
@@ -1427,9 +1485,9 @@ def _m_kb_dir(path):
         _kb(mon)["working-directory"] = path; _kb(ci)["working-directory"] = path; return True
     return f
 def _setup_step(mon, action, job="test-bun"):
-    """The job's actions/<action>@ step, selected by `uses` (the stale_paths predicate), never by position."""
+    """The job's actions/<action>@ step, by the same _is_setup predicate stale_paths uses."""
     for s in _steps(mon, job):
-        if isinstance(s, dict) and str(s.get("uses", "")).startswith(f"actions/{action}@"):
+        if _is_setup(s, action):
             return s
     return None
 def _m_stale_cache(mon, ci):
@@ -2604,7 +2662,10 @@ fi
 # PERM-M1..M3), 9 clean rows (M8-job, M8-workflow, M8c, CTL, H2-H6), M6b = 45 (PAR) rows; a dirty pristine still emits 45.
 # Raised to 209 for #13942 S1 (CTO G4): check (6)'s own mutation rows 6-C1..C4 and PAR-M12b (the setup-go
 # cache path); (PAR) is now 46 rows, and a dirty pristine (6) still emits all four C rows as red.
-MIN_ASSERTIONS=209
+# Raised to 219 in #13969's review (F15-F17): 6-C5..C8 (a timed step after the suite, a missing job
+# ceiling, the first-key and quoted spellings) and one 6-C9 row per leg job; a dirty pristine (6) still
+# emits all 14 C rows as red.
+MIN_ASSERTIONS=219
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
