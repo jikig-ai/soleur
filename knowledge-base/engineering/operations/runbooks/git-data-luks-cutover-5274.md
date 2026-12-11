@@ -2170,6 +2170,12 @@ until this is resolved: the fstab line is `nofail`, so the host itself is up and
 `result=` / `rc=` / `code=` / `restarts=` read from the unit itself, and the script's stderr as
 `detail` (capped at 180 chars by the emitter, after its redaction passes).
 
+**Testers first (#13891).** While the store stays closed, users see an in-chat card and the app pages through
+`git-data-unavailable` too. Follow [Outage flow: page to tester message](#outage-flow-page-to-tester-message-13891)
+and send the tester message from
+[`knowledge-base/support/templates/git-data-unavailable-tester-message.md`](../../../support/templates/git-data-unavailable-tester-message.md)
+to the exposed testers; [hold web redeploys](#hold-web-redeploys-while-storage-is-down-13891) until storage is back.
+
 **Key on `action=` first.** The table below has one row per value the script and its reporter can
 emit. Every check is off-host — a Doppler CLI read, a Hetzner API read or a Sentry query — because
 this host ships no journal and has no SSH fallback.
@@ -2542,8 +2548,10 @@ forward reads it through `.github/actions/cf-tunnel-ssh-bridge/write-known-hosts
 
 ### During a replace
 
-- **Web requests: nothing.** With `GIT_DATA_STORE_ENABLED` off, provision, replicate and fetch return
-  before touching git-data (`apps/web-platform/server/git-data-replication.ts`).
+- **Web requests: nothing, only while `GIT_DATA_STORE_ENABLED` is off.** Then provision, replicate and fetch return
+  before touching git-data (`apps/web-platform/server/git-data-replication.ts`). The flag has been on in prd since
+  2026-11-05, so a replace of the live store is an outage for users: see
+  [While the store is unavailable](#while-the-store-is-unavailable-13891).
 - **Settings → Delete Account completes**, but each deletion during the window can wait up to the
   30 s `execFile` timeout in `removeGitDataRepo` and logs an Art. 17 erasure-failure Sentry event
   (`feature:account-delete`, `op:git-data-bare-repo-erasure`). No repository exists yet, so nothing is
@@ -2562,7 +2570,8 @@ fingerprint. So from the merge of #8189 until the fingerprint PR merges, **every
 birth refuses** with `reason=fingerprint_file_missing` or `reason=data_source_absent`. If the git-data
 host fails inside that window, it stays down until post-merge steps 1 and 2 are done.
 
-- Web requests still see nothing, for the reason above.
+- Web requests see nothing only while the flag is off; with it on, see
+  [While the store is unavailable](#while-the-store-is-unavailable-13891).
 - **Delete Account completes**, but each deletion waits up to the 30 s `execFile` timeout and logs an
   Art. 17 erasure-failure event (`op:git-data-bare-repo-erasure`). **Those events are expected in this
   window** while the host is down. No repository exists, so nothing is left behind.
@@ -2602,6 +2611,61 @@ the `git_data_root_key_arm` call in both gates (`git-data-host-replace-gate.sh` 
 merge creates the host without the root key: git transport works, and dry runs read
 `reason=auth_refused` until a PR restores the arm and the post-merge order runs. Do not bypass the gate
 any other way.
+
+### While the store is unavailable (#13891)
+
+This covers every case where the web app cannot reach the store with `GIT_DATA_STORE_ENABLED=true`: the volume did
+not reopen (`stage:luks_reopen` above), the host is down or partitioned, or the store is frozen for a cutover.
+Sessions keep working on the web host's local copy; nothing is refused.
+
+- **A stale project.** A conversation whose worktree is not on this web host opens from GitHub, which can be behind
+  the user's latest saved work. The app writes a host-only `overlay-pending` marker
+  (`<WORKTREE_ROOT>/.soleur-markers/<workspace>/`, per user) and the user sees the card **"Latest version not
+  loaded"** in the chat after the session starts.
+- **Changes not backed up.** A session end whose save fails writes a `backup-pending` marker; the user sees **"Not
+  backed up yet"** live, or at the next session start on the same web host.
+- **The agent is told.** While a marker holds, both runners append a fixed "Project history notice" to the system
+  prompt: never claim the work is saved; for a stale project, never recreate missing files without asking.
+- **No overwrite on recovery.** Every save first compares the store with the local tree. A newer or diverged store
+  tip is kept on a `soleur-store-tip-<sha12>` branch before the main push (op `git-data-store-tip-rescued`); a check
+  that cannot finish skips the push (op `git_data_prepush_check_failed`, under `feature:worktree_lease`).
+- **When it clears.** The card goes away at the first session start after a save succeeds. A card after a rescue
+  clears one session later; the tester learns how to get the set-aside work back from the 3a message (R2), by asking
+  Soleur in chat.
+- **Not covered.** Today, the KB browser, scheduled runs and the support chat show no card; data safety and the agent
+  notice still apply there (follow-up issue linked from #13891).
+
+### Outage flow: page to tester message (#13891)
+
+Each step reads one named signal; none relies on a signal a later step re-fires.
+
+1. **The page.** Sentry alert `git-data-unavailable` (rule `sentry_alert.git_data_unavailable`, ops
+   `git-data-unavailable` and `git-data-store-tip-rescued`, tags `reason`, `phase`, `user_id_hash`) emails the
+   operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`. If the host-side
+   `stage:luks_reopen` fatal also fired, work the table above in parallel.
+2. **Who is exposed.** List the hashed users on the issue, then hash each tester's user id and match:
+   `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --tag-values <issue-id> user_id_hash`, then, from
+   `apps/web-platform`, `doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag <tester-user-uuid>`.
+   No SSH and no database read of tester data.
+3. **Message them.** Variant 1 of the tester template within about 30 minutes, to the matched testers only. Variant 2
+   at each promised "Next update by".
+4. **Whose work was set aside.** Repeat step 2 on the `git-data-store-tip-rescued` issue, if one exists. Those testers
+   get pick-list R2 in variant 3a.
+5. **All-clear.** After storage has answered for about 15 minutes (the `soleur-git-data-host-prd` heartbeat is up and,
+   after a reboot, a `luks_reopen_ok` row exists) and at least one session has ended with no new event on the
+   `git-data-unavailable` issue (`scripts/sentry-issue.sh <issue-id>`, read `lastSeen`), send 3a (history checked) or
+   3b (not checked).
+
+### Hold web redeploys while storage is down (#13891)
+
+A web redeploy while the store is down risks the only copy of a session's unsaved changes. Worktrees and markers live
+on the persistent worktree mount (`infra/ci-deploy.sh` requires `WORKTREE_HOST_ROOT=/mnt/data/worktrees`), so they
+should survive, but that was not proven for every deploy path; the hold is the stricter choice.
+
+1. At the first page: `gh workflow disable web-platform-release.yml`.
+2. Re-enable only after 15 minutes of healthy storage plus one quiet session end (outage flow step 5):
+   `gh workflow enable web-platform-release.yml`.
+3. A redeploy that cannot wait (a security fix) is the operator's call; note it on the incident.
 
 ## Breach-triage trigger
 
