@@ -459,7 +459,7 @@ Never swap the primary in one step. Signers would move to the new value while th
 
 **Phase 0 (retain).** `Operator-authorizes:` (it copies the live primary to a local file; it is not a Doppler write, but it persists a production signing key, so an agent runs it only on the owner's go). Before the first Doppler write, keep the old primary: the Phase C probe needs it. The file `webhook-old` lives in a 0700 directory under `~/.local/state`, outside every worktree and surviving reboots (never `/tmp`), and its sha256 goes to a second 0600 file beside it, `webhook-old.sha256`. The recipe refuses a symlinked or foreign directory, a directory inside a git work tree (or one git cannot classify), an existing file (a second run after Phase B would replace the old value with the new one), a rotation already started (`_NEXT` present) and two primaries that differ, creates both files exclusively, and reads the key back before it writes the fingerprint. The directory `~/.local/state/soleur-rotation-9294` is spelled out in every block and in the delete command; to use another, change every occurrence in this section (there is no override variable).
 
-**The fingerprint stays local** (Ruled by CTO agent, 2026-12-11). The old primary's generation is not recorded anywhere, so its entropy is unknown and a public sha256 of it could be brute-forced offline. Post on #9294 only the sentence "old primary retained, fingerprint kept locally" and the deadline by which both files are deleted. Post a full sha256 on the epic only for a value known to be machine-generated random of at least 32 bytes (as Phase A's `openssl rand -hex 32` value is); otherwise keep it local. The key file is a live signing key in plaintext until it is deleted, and a backup or sync tool that copies `~/.local/state` copies it too: exclude the directory from backups for the duration. If the rotation is abandoned before Phase C, delete both files at once with `shred -u` and say so on #9294; `shred` is best effort on copy-on-write filesystems and SSDs, and the key stays live until a later rotation retires it.
+**The fingerprint stays local** (Ruled by CTO agent, 2026-12-11). The old primary's generation is not recorded anywhere, so its entropy is unknown and a public sha256 of it could be brute-forced offline. Post on #9294 only the sentence "old primary retained, fingerprint kept locally" and the deadline by which both files are deleted. Post a full sha256 on the epic only for a value known to be machine-generated random of at least 32 bytes (as Phase A's `openssl rand -hex 32` value is); otherwise keep it local. The key file is a live signing key in plaintext until it is deleted, and a backup or sync tool that copies `~/.local/state` copies it too: exclude the directory from backups for the duration. If the rotation is abandoned before Phase C, `Operator-authorizes:` delete both files with `shred -u` and say so on #9294, but only while the state block below prints `old` for both primaries: once W=1 has run, the retained file can be the only copy of the old value, so finish Phase B (or use the hand rollback) before deleting anything; `shred` is best effort on copy-on-write filesystems and SSDs, and the key stays live until a later rotation retires it.
 
 ```bash
 (
@@ -603,7 +603,7 @@ Never swap the primary in one step. Signers would move to the new value while th
 | deploy-channel primary new, infra-privileged primary old | W=1 done | Run W=2, then W=3 at once |
 | both primaries new and equal to `_NEXT` | W=2 done, W=3 not yet | Run W=3 now: until then `server.tf` rejects every plan and apply (and the scheduled drift run) |
 | `_NEXT` equals the retained old value, primaries new | Phase B writes done | Continue at Phase B step 3 |
-| `retained: absent` after W=2 | old value unrecoverable locally | Deleting `_NEXT` restores plans (hosts keep accepting both until the next render); whether Doppler's change history still holds the old value is unverified |
+| `retained: absent` after W=2 | old value unrecoverable locally | `Operator-authorizes:` deleting `_NEXT` restores plans (hosts keep accepting both until the next render); whether Doppler's change history still holds the old value is unverified |
 
 **Agent-runnable (read-only):** the state block. Each name prints `old` (equals the retained value), `dc` (equals the deploy-channel primary but not the old value), `other` or `none` (absent or unreadable).
 
@@ -626,11 +626,11 @@ Never swap the primary in one step. Signers would move to the new value while th
 )
 ```
 
-Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes above only move forward, so a bad Phase B is investigated, not undone with them. If signers must return to the old value by hand: read the new value from a primary first, write the old value to both primaries and the new value to `_NEXT` in `soleur-infra-privileged/prd` (so `_NEXT` differs from the primary), bump the generation to the next unused integer (never reuse one) and run the delivery check. The same hand rollback stays valid after Phase C as long as the retained file still exists (any probe row other than the pass row keeps it): the next unused generation is then `"4"`. Once the pass row has shredded the file, no copy of the old value is left: go forward, not back.
+Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes above only move forward, so a bad Phase B is investigated, not undone with them. If signers must return to the old value by hand (`Operator-authorizes:` every write and the bump merge; values through files or stdin as in the recipes above, never argv): read the new value from a primary first, write the old value to both primaries and the new value to `_NEXT` in `soleur-infra-privileged/prd` (so `_NEXT` differs from the primary), bump the generation to the next unused integer (never reuse one) and run the delivery check. The same hand rollback stays valid after Phase C as long as the retained file still exists (any probe row other than the pass row keeps it): the next unused generation is then `"4"`. Once the pass row has shredded the file, no copy of the old value is left: go forward, not back.
 
 **Phase C (retire).** Hosts accept only the new value.
 
-1. `Operator-authorizes:` delete `_NEXT`: `timeout 60 doppler secrets delete WEBHOOK_DEPLOY_SECRET_NEXT -p soleur-infra-privileged -c prd --yes >/dev/null 2>&1` (the bare command prints every remaining secret of the config).
+1. `Operator-authorizes:` delete `_NEXT`, only after the state block prints `_NEXT: old` and `dc` for both primaries (W=3 done) and the Phase B delivery check printed both hosts: `timeout 60 doppler secrets delete WEBHOOK_DEPLOY_SECRET_NEXT -p soleur-infra-privileged -c prd --yes >/dev/null 2>&1` (the bare command prints every remaining secret of the config).
 2. **Agent-runnable (read-only):** confirm it is gone from both projects; expect `absent` for both.
 
 ```bash
@@ -650,8 +650,9 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
 | Outcome | Meaning | Action |
 |---|---|---|
 | new 200, old 403 (`as expected`) | Pass, once the step-3 delivery check printed all three lines (web-2's only evidence) | `Operator-authorizes:` delete both retained files (local only, it destroys the only copy of the old value: `shred -u "$HOME/.local/state/soleur-rotation-9294/webhook-old" "$HOME/.local/state/soleur-rotation-9294/webhook-old.sha256"; rmdir "$HOME/.local/state/soleur-rotation-9294"`), lift the freeze, record the result on #9294 |
-| new 200, old 200 | Old key still accepted | Keep the files and the freeze. Re-run the delivery check, confirm `_NEXT` is absent, re-dispatch; never lift the freeze. If it does not clear within one working day, post the state and a new deadline on #9294 |
+| new 200, old 200 | Old key still accepted | Keep the files and the freeze. Re-run the delivery check, confirm `_NEXT` is absent, `Operator-authorizes:` re-dispatch; never lift the freeze. If it does not clear within one working day, post the state and a new deadline on #9294 |
 | new 403 (any old) | New key rejected | Treat as an outage: keep the files, check the Access pair first, then use the hand rollback above |
+| random key not 403, or the second new-key request not 200 | No verdict: the hook may not be enforcing the signature, or a request failed transiently | Keep the files and the freeze; re-run the probe; never proceed to W=1 or delete the files on it |
 | `unsigned` or `curl-failed` | No verdict | Read the marker the probe printed, fix, re-run |
 | new 200, old 500 or any other code | A render lost the `or` arm (limit 3 below) | Keep the files and the freeze; read the rendered hook before anything else |
 
@@ -682,14 +683,15 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
       -sS --max-time 20 -o /dev/null -w '%{http_code}' -X GET https://deploy.soleur.ai/hooks/deploy-status)" || CODE=curl-failed
     echo "$CODE"
   }
-  n="$(status NEW_KEY)"; o="$(status OLD_KEY)"
-  echo "probe: phase=$P new_key_http=$n old_key_http=$o"
+  RAND_KEY="$(openssl rand -hex 32)" || { echo "probe: openssl unavailable"; exit 1; }
+  n="$(status NEW_KEY)"; o="$(status OLD_KEY)"; n2="$(status NEW_KEY)"; r="$(status RAND_KEY)"
+  echo "probe: phase=$P new_key_http=$n old_key_http=$o new_key_again_http=$n2 random_key_http=$r"
   if [ "$P" = A ]; then want_old=200; else want_old=403; fi
-  if [ "$n" = 200 ] && [ "$o" = "$want_old" ]; then echo "probe: as expected"; else echo "probe: NOT as expected (unsigned or curl-failed is no verdict: read the marker above; a 403 on the new key means the Access pair or the new key is wrong, so an old-key 403 proves nothing)"; fi
+  if [ "$n" = 200 ] && [ "$n2" = 200 ] && [ "$r" = 403 ] && [ "$o" = "$want_old" ]; then echo "probe: as expected"; else echo "probe: NOT as expected (unsigned or curl-failed is no verdict: read the marker above; a 403 on the new key means the Access pair or the new key is wrong, so an old-key 403 proves nothing)"; fi
 )
 ```
 
-Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1's private address (`tunnel.tf`), so the probe proves web-1 only; web-2's acceptance of the new key is evidenced by the Phase B release's peer verify, and its rejection of the old key rests on its generation-3 `deploy_pipeline_fix_web2` delivery line alone, **not independently probed**. (2) Cloudflare Access also answers 403 for a bad Access pair, so an old-key 403 counts only when the new-key control printed 200 in the same run. (3) 403 for a bad signature holds because every hook keeps the HMAC arm inside an `or` with `trigger-signature-soft-failures` (the comment on `local.hooks_json` in `server.tf`): webhook v2.8.2 turns a top-level mismatch into a 500, so a 500 means a render left the `or`.
+Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1's private address (`tunnel.tf`), so the probe proves web-1 only; web-2's acceptance of the new key is evidenced by the Phase B release's peer verify, and its rejection of the old key rests on its generation-3 `deploy_pipeline_fix_web2` delivery line alone, **not independently probed**. (2) Cloudflare Access also answers 403 for a bad Access pair, so an old-key 403 counts only when the new-key control printed 200 both before and after it in the same run, and a random key's 403 shows the hook checks the signature at all. (3) 403 for a bad signature holds because every hook keeps the HMAC arm inside an `or` with `trigger-signature-soft-failures` (the comment on `local.hooks_json` in `server.tf`): webhook v2.8.2 turns a top-level mismatch into a 500, so a 500 means a render left the `or`.
 
 ## Related: CLA Evidence R2 token rotation
 
