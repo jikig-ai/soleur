@@ -1924,6 +1924,8 @@ jobs:
       # SEGMENT_DOWNLOAD_TIMEOUT_MINS (default 10) is cut to 2: on github.com, cache service
       # v2 downloads through the Azure SDK, whose per-segment timeout this sets; a stall
       # becomes a cache-miss warning. On v1/GHES only the 30 s socket timeout applies.
+      # Caveat (RV9): that the runner sets the v2 flag is unverified, inferred from v1's
+      # retirement; on the v1 path this line is inert and the 5-min ceiling bounds a stall.
       - name: Setup Go (keyward-host)
         timeout-minutes: 5
         env:
