@@ -1,0 +1,117 @@
+---
+title: Factory Loop Orchestrator, Internal Workflows, and Engine-Agnostic OrchestratorPort
+status: proposed
+date: 2026-12-11
+issue: 13980
+related: [13980, 11556, 11681, 8611, 5736]
+amends: []
+supersedes: none
+related_adrs: [ADR-030-inngest-as-durable-trigger-layer, ADR-075-agent-sandbox-tenant-read-isolation, ADR-100, ADR-309, ADR-325-egress-credential-injection-is-a-property-of-the-hop, ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account, ADR-337-adopt-local-hybrid-kb-semantic-retrieval, ADR-339-report-only-review-seats-run-under-a-required-credential-strip-prefix]
+brand_survival_threshold: single-user incident
+---
+
+# ADR-344: Factory Loop Orchestrator, Internal Workflows, and Engine-Agnostic `OrchestratorPort`
+
+Brainstorm: `knowledge-base/project/brainstorms/2026-12-11-factory-loop-orchestrator-and-workflows-brainstorm.md` (`Ref #13980`).
+Excalidraw Architecture & Sequence Diagrams:
+
+- Technical Architecture: <https://app.excalidraw.com/s/GsZKtODg2s/7wc0J72drpj>
+- Feature / Bug Fix Full Loop: <https://app.excalidraw.com/s/GsZKtODg2s/9d5K4eRgUbh>
+- Parallel Agents & Red-Main Andon Cord: <https://app.excalidraw.com/s/GsZKtODg2s/1qryOP1EPiJ>
+
+> **Status: `proposed` (ADR-seed).** Parked behind Epic `#13980`'s off-ICP soft freeze until Pilot #1–3 stage-spend telemetry triggers implementation or Partner #6+ / 24x7 SLA requires moving off Soleur's singleton Inngest host.
+
+## Context
+
+Soleur's current autonomous engineering lifecycle self-orchestrates multi-phase workflows (`go` -> `brainstorm` -> `plan` -> `work` -> `review` -> `compound` -> `ship`) inside long-lived LLM sessions governed by large prose skills (`commands/go.md` ~101 KB, `skills/brainstorm/SKILL.md` ~144 KB, `AGENTS.rules.md` ~42 KB) and **49 non-test hook scripts** in `.claude/hooks/`. This creates four structural limitations:
+
+1. **Context compaction amnesia & prose-policing overhead:** Long multi-phase sessions forget earlier workflow steps after compaction, forcing incremental hook additions to enforce phase ordering.
+2. **Token & retry cost drag:** Finance flagged Segment B active-month cost-to-serve at `44.9–46.4%` (above the `<40%` target) before retry waste (`51%` duplicate cron spend measured prior to `#8611`) or founder-escalation time.
+3. **Missing outer backward-loop & Andon-cord automation:** `DECLARED_TRANSITIONS` (`plugins/soleur/lib/workflow-fidelity.ts`) models forward handoffs but lacks deterministic `ci_gate -> Implement`, `Review -> Implement`, `Review -> Plan`, and automated `main`-broken pause/repair loops — even though parallel agent sessions on `jikig-ai/soleur` already trigger red-main collisions (`#5951`, `#12610`, `#12733`) and merge-queue stalls (`#14008`, `#13994`, `#13988`, `#13963`).
+4. **Orchestrator SPOF & SSPL 1.0 licensing risk:** Soleur's current self-hosted Inngest server (`apps/web-platform/infra/cloud-init-inngest.yml`) runs as a **singleton host** with host-local Redis AOF (`/mnt/data`) and uses the **SSPL 1.0**-licensed `inngest/inngest` binary — acceptable for internal crons and Partners 1–5 under a Mon–Fri CET business-hours SLA, but unsuitable as an unguarded single point of failure for 24/7 multi-tenant customer orchestration.
+
+External benchmarks reviewed on 2026-12-11:
+
+- **Warp Open Factory Spec (`v0.1`, MIT):** ~25–30% overlap (declarative authoring layer only); omits isolation, redaction, spend caps, WORM audit, and tenant deploys. Parked (Option A) and logged in `knowledge-base/product/competitive-intelligence/tier-3-warp-factories.md`.
+- **Uber PortCon Factory Deck (Nov 2026):** Validated *"Think in loops, not phases"*, single unified agent + skills (avoiding separate agent islands), warm inner loops for prompt-cache reuse (`-50%` session cost), deterministic CI failure classification before waking agents, dedicated read-only Review harness, SHA-pinned approvals, reusable main-repair loop, and *gate-first, then grade* benchmarks.
+
+## Decision
+
+### 1. Outer Loop State Machine & Internal Workflows Contract
+
+Extract deterministic workflow routing out of LLM prose into an outer **Loop Orchestrator** executing **internal-only** declarative **Workflows** (`plugins/soleur/workflows/*.yaml` referencing modular `stages/*.md` shared with CLI `SKILL.md` wrappers):
+
+```ts
+type Stage = "brainstorm" | "plan" | "implement" | "ci_gate" | "review" | "compound" | "ship";
+
+type WorkflowStageSpec = {
+  stage: Stage;
+  mode: "ro" | "rw";              // review = "ro" (no shell, no writes, fixed turn/time cap)
+  skills: string[];               // modular stages/*.md loaded into unified runner
+  modelTier: "fast" | "balanced" | "frontier";
+  maxTurns: number;
+  maxCents: number;
+};
+
+type RunState = {
+  runId: string;
+  tenantId: string;
+  repoId: string;
+  stage: Stage;
+  headSha: string;                // pins reviewPassedSha & approvedSha
+  reviewPassedSha: string | null;
+  counters: { implRetries: number; replanCount: number; ciRetries: number };
+  spentCents: number;             // synced to real-time credit/cap ledger
+  artifactManifest: { planPath?: string; findingsPath?: string; failureClass?: string };
+};
+```
+
+**Core invariants:**
+
+1. **Warm inner loops, fresh outer loop boundaries:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`) passing only a shared static prefix + compact `artifactManifest` (never raw prior transcripts).
+2. **One unified RW runner + one stripped-down RO Review harness:** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, no shell/writes, fixed budget, changed-lines severity verdict — aligned with `ADR-339`).
+3. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
+4. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL breaker exits cleanly to `ESCALATED`: opens `action-required` and commits a **Knowledge-only diff** (findings/learnings, never broken code).
+5. **SHA-pinned approvals & Risk-Gated Landing:** Every `Review PASS` and founder approval card (`ADR-309`, authenticated web session only) binds to `headSha`; any new push invalidates prior approval. Maps 1:1 to Amélie's **4 founder approval cards**; all loop mechanics stay invisible to non-technical founders.
+6. **Loop 5 — Automated `Main Guard` Andon Cord:** Serialize `ship:${repoId}` (`limit: 1` for Partners 1–5; Merge Queue `ALLGREEN` on multi-PR repos) behind `repoState.mainHealth === "green"`. On red `main`, automatically pause queued `ship` transitions (leaving non-ship `Plan/Implement/Review` runs active) and dispatch **1 priority `main_repair` run** reusing the exact same CI Classifier + Fixer Workflow (hotfix or auto-revert + `enqueue(jump: true)`, escalating `ci/main-broken` if still red after 1 attempt).
+7. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
+
+### 2. Engine-Agnostic `OrchestratorPort` Seam & Substrate Path
+
+All workflow definitions and stage transitions MUST talk only to a thin `OrchestratorPort` interface (`dispatchStage`, `waitForEvent`, `acquireRepoShipLock`, `setMainHealth`, `recordStageTelemetry`) so the durable execution backend can be swapped without rewriting Workflow logic:
+
+- **Partners 1–5 (current → Jan–Feb 2027 funding gate):** Keep existing self-hosted **Inngest v4** for current crons/triggers (zero `#13980` migration churn; business-hours Mon–Fri CET SLA). Require Wave 3's real-time credit/cap ledger to record `workflow_stage` and `retry_reason` per run.
+- **Post-Pilot #1–3 Substrate Selection Gate (required before Partner #6+ or 24/7 SLA):** Do **not** build multi-node HA on SSPL-1.0 self-hosted Inngest without first running a 1–2 day `OrchestratorPort` spike comparing:
+  1. **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`) — Primary Candidate:** Managed HA/failover (eliminates singleton VM + Redis SPOF), zero new sub-processor (`Cloudflare Inc` is already in `article-30-register.md` under DPF + SCCs + CBPR), zero SSPL copyleft risk, `$0` CPU while waiting on `waitForEvent`, and native single-threaded `MainGuardDO` per-repo ship locks + Andon Cord. Must verify mTLS/Cloudflare Tunnel (`ADR-331`) dispatch to Hetzner sandboxes, per-step limits, and Art. 30 activity registration + `soleur:gdpr-gate`.
+  2. **Restate (`restatedev/restate`, 3-node Hetzner EU Raft cluster) — Self-Hosted Fallback:** Built-in Raft HA in a single Rust binary (no Redis SPOF), Virtual Objects matching `MainGuard`, BSL 1.1 with explicit SaaS/DSL carve-out, zero US-importer transfer if kept strictly on Hetzner EU.
+
+### 3. Explicit Day-1 Non-Goals & Unlock Triggers
+
+- **Explicitly skipped:** Custom `uber/submitqueue`, peak traffic-shaping, Devpod fleets, Emulator Grids, Context Graphs, Mastra, Temporal (pre-Series A), and building an open-source Warp OFS runtime.
+- **Hard-parked to Phase 2+ (`Post-MVP / Later`):** Customizable per-department workflows and community workflow marketplace (unlocks only after `>=10` retained Segment B partners, `>60%` gross margin, and validated 2nd-department pull).
+- **Unlock triggers for implementing `(a)+(b-i)+(c)` post-Pilot #1–3:**
+  - *Orchestrator + Internal Workflows:* Active-month COGS `>=40%` after 30 pilot days, compaction/retry loops `>=15%` of run spend, or one stage driving `>=30%` of burn / founder rescues.
+  - *Stage Evals (SHA-pinned replay benchmarks + gate-first LLM judge scorers in `eval-harness/`):* Unattended engineering pass-rate `<80%` on repeated tasks or `>=2` silent workflow/hook regressions per partner-month.
+
+## Consequences
+
+### Positive
+
+- Eliminates ~60% of orchestration-policing hook/prose drag once implemented while keeping non-negotiable containment hooks (`git-commit-secret-scan.sh`, `guardrails.sh`, `bare-root-cwd-guard.sh`, `cla-signed-author-gate.sh`, `cron-bash-allowlist-hook.mjs`).
+- Avoids locking Soleur's core multi-tenant customer orchestrator into a singleton Redis SPOF or SSPL 1.0 server license.
+- Protects `#13980`'s soft freeze and Jan–Feb 2027 funding timeline by gating build effort on real Pilot #1–3 stage-spend telemetry.
+
+### Negative / Risks
+
+- Maintaining the `OrchestratorPort` abstraction adds a small upfront interface layer before implementation begins.
+- Moving to Cloudflare Workflows + Durable Objects introduces managed-platform vendor dependency (mitigated by `OrchestratorPort` + Restate self-hosted fallback) and requires updating `article-30-register.md` and running `soleur:gdpr-gate` prior to production cutover.
+
+## Alternatives Considered
+
+| Alternative | Why Rejected / Deferred |
+|---|---|
+| **Build OSS Warp OFS `v0.1` runtime** | Targets 10+ engineer platform teams (opposite ICP), violates `#13980` soft freeze, kingmakes a competitor's `v0.1` MIT spec (no patent grant), collides with BSL 1.1 / CLA boundaries. |
+| **Scale self-hosted OSS Inngest v4 to HA** | No native OSS cluster consensus (requires external HA Redis Sentinel/Cluster + HA Postgres + LB), zero self-hosted SLA, and **SSPL 1.0** license ambiguity for customer-facing workflow SaaS. |
+| **Adopt Mastra Workflows** | Not installed; duplicates durable orchestration; fast-churn framework lock-in. |
+| **Adopt Temporal (Self-Hosted or Cloud)** | Heavy multi-service self-hosted ops footprint for a 4-person team; strict replay-determinism + `Continue-As-New` boilerplate; Temporal Cloud adds a net-new US sub-processor and action-metered cost. |
+| **Adopt DBOS on primary Supabase Postgres** | Directly risks `Ref #5736` Postgres WAL saturation unless isolated onto a separate dedicated HA Postgres instance; weaker virtual-object lock ergonomics than Cloudflare DO / Restate. |
