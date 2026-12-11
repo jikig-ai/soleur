@@ -162,16 +162,16 @@ result = re.sub(r"#(?=#\[)", "# ", result)
 if mode == "wfc":
     result = result.replace("%", "%25")
 elif mode == "md-inline":
-    # Names are interpolated into inline-code spans and table cells. Escape the
-    # printable Markdown/HTML constructs that could break those containers or
-    # mention an operator; structural table pipes outside the name remain raw.
+    # Every Markdown use of this display copy is inside an inline-code span,
+    # including report-table cells. Inside that span links, mentions, HTML and
+    # emphasis are inert; the remaining structural bytes are the table pipe and
+    # the code-span backtick. GFM's table preprocessor honors `\|` even inside
+    # code spans. Input backslashes are doubled first so the inserted pipe
+    # escape always leaves an odd backslash run. A backtick cannot be escaped
+    # inside a code span, so render it as the visually distinct modifier grave.
     result = result.replace("\\", "\\\\")
-    result = result.replace("&", "&amp;")
-    result = result.replace("<", "&lt;").replace(">", "&gt;")
-    result = result.replace("@", "&#64;")
-    # Backslash escapes are literal inside inline-code spans, so a backtick
-    # cannot be escaped there; remove the raw delimiter byte instead.
-    result = result.replace("`", "&#96;").replace("|", "\\|")
+    result = result.replace("|", "\\|")
+    result = result.replace("`", "ˋ")
 sys.stdout.buffer.write(result.encode("utf-8"))
 PY
 
@@ -195,7 +195,7 @@ sanitize_file() {
 # Bounds and margins are decimal input data, not floating-point approximations.
 # `awk` binary arithmetic both misjudges exact boundaries (45 x 1.4) and rounds
 # high-precision margins to 1; compare the integer-scaled decimal exact form.
-exact_bound_exceeded() { # <p90-seconds> <integer-bound> <decimal-margin>
+exact_bound_exceeded() { # <p90-seconds> <integer-bound> <decimal-margin>; stdout 1=breach, 0=no breach
   python3 - "$1" "$2" "$3" <<'PY'
 import sys
 try:
@@ -207,9 +207,10 @@ try:
     scale = 10 ** len(frac)
     margin_units = int(whole or "0") * scale + (int(frac) if frac else 0)
     factor_units = scale + margin_units
+    exceeded = p90 * scale > bound * factor_units
 except Exception:
     sys.exit(2)
-sys.exit(0 if p90 * scale > bound * factor_units else 1)
+print("1" if exceeded else "0")
 PY
 }
 
@@ -315,6 +316,12 @@ if [[ "${#md_names[@]}" -ne "${#REQNAMES[@]}" ]]; then
 fi
 declare -A MDNAME=()
 for idx in "${!REQNAMES[@]}"; do MDNAME["${REQNAMES[$idx]}"]="${md_names[$idx]}"; done
+for n in "${REQNAMES[@]}"; do
+  if [[ -z "${MDNAME[$n]+x}" || -z "${MDNAME[$n]}" ]]; then
+    echo "::error::markdown display copy missing for a validated required-check name" >&2
+    exit 3
+  fi
+done
 echo "required-check population: ${#REQNAMES[@]} names (derived from $REQ_FILE)"
 
 # ---- (0b) bounds table -------------------------------------------------------
@@ -328,6 +335,8 @@ except OSError:
     sys.exit(5)
 if b"\0" in data:
     sys.exit(1)
+if data and not data.endswith(b"\n"):
+    sys.exit(2)
 try:
     data.decode("utf-8")
 except UnicodeDecodeError:
@@ -335,6 +344,9 @@ except UnicodeDecodeError:
 PY
 if [[ "$bounds_input_rc" -eq 1 ]]; then
   echo "::error::bounds TSV contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
+fi
+if [[ "$bounds_input_rc" -eq 2 ]]; then
+  echo "::error::bounds TSV has an unterminated final line — newline-terminate the row explicitly" >&2; exit 3
 fi
 if [[ "$bounds_input_rc" -eq 4 ]]; then
   echo "::error::bounds TSV is not valid UTF-8 — measurement keys must have one canonical byte form" >&2; exit 3
@@ -524,12 +536,12 @@ for n in "${REQNAMES[@]}"; do
     p90=""; IFS=$'\t' read -r _rc _p50 p90 _d90 <<<"$row"
     if [[ "$ev" == pull_request ]]; then b="${BPR[$n]}"; else b="${BMQ[$n]}"; fi
     exact_rc=0
-    exact_bound_exceeded "$p90" "$b" "${BM[$n]}" || exact_rc=$?
-    if [[ "$exact_rc" -gt 1 ]]; then
+    exact_verdict="$(exact_bound_exceeded "$p90" "$b" "${BM[$n]}")" || exact_rc=$?
+    if [[ "$exact_rc" -ne 0 || ( "$exact_verdict" != "0" && "$exact_verdict" != "1" ) ]]; then
       echo "::error::could not evaluate the exact decimal wallclock threshold" >&2
       exit 3
     fi
-    if [[ "$exact_rc" -eq 0 ]]; then
+    if [[ "$exact_verdict" == "1" ]]; then
       findings+=("breach	$n	$ev	p90=${p90}s bound=${b}s margin=${BM[$n]}")
       echo "::error::wallclock p90 breach: '$(sanitize_wfc "$n")' ($ev) p90=${p90}s > bound ${b}s x (1+${BM[$n]})" >&2
     fi
@@ -554,7 +566,7 @@ sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 
 fline() {
   local t n s mag; IFS=$'\t' read -r t n s mag <<<"$1"
-  local dn="${MDNAME[$n]:-}"
+  local dn="${MDNAME[$n]:-missing-check-name}"
   case "$t" in
     breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
     unbound)    printf -- "- unbound: \`%s\` — %s\n" "$dn" "$mag" ;;
@@ -593,12 +605,12 @@ fline() {
       row="${ROW[$n|$ev]:-}"
       if [[ "$ev" == pull_request ]]; then goal=$GOAL_PR_S; else goal=$GOAL_MQ_S; fi
       bound="—"; [[ -n "${BPR[$n]+x}" ]] && { [[ "$ev" == pull_request ]] && bound="${BPR[$n]}" || bound="${BMQ[$n]}"; }
-      dn="${MDNAME[$n]:-}"
+      dn="${MDNAME[$n]:-missing-check-name}"
       if [[ -n "$row" ]]; then
         IFS=$'\t' read -r rc rp50 rp90 rd90 <<<"$row"
-        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$dn" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
+        printf '| `%s` | %s | %s | %s | %s | %s | %s | %s |\n' "$dn" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
       else
-        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$dn" "$ev" "$bound" "$goal"
+        printf '| `%s` | %s | 0 | — | — | — | %s | %s |\n' "$dn" "$ev" "$bound" "$goal"
       fi
     done
   done

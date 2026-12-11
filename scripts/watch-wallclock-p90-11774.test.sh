@@ -217,7 +217,7 @@ seed_checks sham1 "[$(cr test '"success"' 9003 '"2026-11-02T09:01:00Z"' '"2026-1
 run
 body="$(cat "$MOCKD/created")"
 [[ "$RC" -eq 0 ]] || fail "G1-6 (rc=$RC, expected 0)"
-[[ "$body" == *"test | pull_request | 1"* ]] \
+[[ "$body" == *'`test` | pull_request | 1'* ]] \
   && pass "G1-6 null-timestamp check run excluded; n drops to 1" || fail "G1-6 body=$(grep -c 'pull_request | 1' <<<"$body")"
 
 # ---- G1-7: identical flagged set -> no repost, body still rewrites -----------
@@ -590,7 +590,7 @@ mkscene; seed_green_scene; : > "$MOCKD/fail_api"; run
   && pass "T8c check-runs API failure: exit 3" || fail "T8c (rc=$RC)"
 mkscene; seed_green_scene
 ( cd "$REPO_ROOT" && env -u PS4 "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
-    WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
+    WATCH_SAMPLE=secretish-value WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
 ERR="$(cat "$MOCKD/stderr")"
 if [[ "$(sed -n '1p' "$MOCKD/stderr")" == '+ set -uo pipefail' \
   && "$(sed -n '2p' "$MOCKD/stderr")" == '+ case "$-" in' ]]; then
@@ -599,6 +599,16 @@ else
   fail "T8d0 xtrace prologue order: $(sed -n '1,2p' "$MOCKD/stderr" | tr '\n' '|')"
 fi
 [[ "$RC" -eq 78 && "$ERR" == *"xtrace"* ]] && pass "T8d bash -x refused with exit 78" || fail "T8d (rc=$RC)"
+if [[ "$(sed -n '3p' "$MOCKD/stderr")" == '+ printf '\''[FATAL] refusing to run under xtrace: this script holds a live GitHub token and -x would print it (see #7797)\n'\''' \
+  && "$(sed -n '4p' "$MOCKD/stderr")" == '[FATAL] refusing to run under xtrace: this script holds a live GitHub token and -x would print it (see #7797)' \
+  && "$(sed -n '5p' "$MOCKD/stderr")" == '+ exit 78' \
+  && "$(wc -l < "$MOCKD/stderr")" -eq 5 ]]; then
+  pass "T8d1 xtrace refusal arm is the exact fixed no-expansion diagnostic before exit"
+else
+  fail "T8d1 xtrace refusal arm shape drifted: $(sed -n '1,7p' "$MOCKD/stderr" | tr '\n' '|')"
+fi
+[[ "$ERR" != *"secretish-value"* ]] \
+  && pass "T8d1b xtrace refusal does not expand environment-bearing diagnostics" || fail "T8d1b"
 if python3 - "$SUT" <<'PY'
 import sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
@@ -955,7 +965,7 @@ mkscene
 python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
 import json, sys
 mockd, req_path, bnd_path = sys.argv[1:4]
-name = "x | @soleur-ai | `tick`"
+name = "x | @soleur-ai #1 | `tick` [click](https://evil.example) <b>&\\back"
 open(req_path, "w", encoding="utf-8").write(name + "\n")
 open(bnd_path, "w", encoding="utf-8").write(name + "\t600\t600\t0.30\n")
 payload = {"check_runs": [{
@@ -968,10 +978,10 @@ seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
 run
 md_body="$(cat "$MOCKD/created" 2>/dev/null)"
 [[ "$RC" -eq 0 && -n "$md_body" ]] && pass "T17k Markdown-hostile tracker-body scene exits 0" || fail "T17k (rc=$RC)"
-[[ "$md_body" != *"x | @soleur-ai"* && "$md_body" != *"@soleur-ai"* ]] \
-  && pass "T17l raw table-splitting/mention-shaped bytes are absent from the tracker body" || fail "T17l"
-[[ "$md_body" == *'x \| &#64;soleur-ai \| &#96;tick&#96;'* ]] \
-  && pass "T17m Markdown-hostile name remains readable in escaped display form" || fail "T17m"
+[[ "$md_body" != *"x | @soleur-ai"* ]] \
+  && pass "T17l raw table-splitting pipe bytes are absent from the tracker body" || fail "T17l"
+[[ "$md_body" == *'| `x \| @soleur-ai #1 \| ˋtickˋ [click](https://evil.example) <b>&\\back` | pull_request |'* ]] \
+  && pass "T17m Markdown-hostile name is one code-span table cell with exact pipe/backslash escapes" || fail "T17m"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
@@ -1102,6 +1112,16 @@ run
   && pass "T20i NUL-bearing bounds input exits before the first gh API call" || fail "T20i (rc=$RC)"
 [[ "$ERR" == *"bounds TSV contains a NUL byte"* ]] \
   && pass "T20j bounds NUL rejection is diagnosed" || fail "T20j"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
+# ---- T20u: unterminated final bounds row fails closed -------------------------
+mkscene
+printf 'test\t600\t600\t0.30' > "$BND"
+run
+[[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
+  && pass "T20u unterminated final bounds row exits before the first gh API call" || fail "T20u (rc=$RC)"
+[[ "$ERR" == *"bounds TSV has an unterminated final line"* ]] \
+  && pass "T20v unterminated final bounds row is diagnosed" || fail "T20v"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
 # ---- T20k: logically accepted but TSV-unrepresentable names fail closed --------
@@ -1262,6 +1282,52 @@ fi
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
+# ---- T23c: ASCII padding and blank rows are parser syntax, not name data ------
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+name = "padded multi word"
+open(req_path, "w", encoding="utf-8").write("\n \t \n  " + name + "  \n")
+open(bnd_path, "w", encoding="utf-8").write("  " + name + "  \t600\t600\t0.30\n")
+payload = {"check_runs": [{
+    "name": name, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run --print-report
+[[ "$RC" -eq 0 ]] && pass "T23c padded/blank required population scene exits 0" || fail "T23c (rc=$RC)"
+[[ "$(grep -cFx 'padded multi word' <<<"$OUT")" -eq 1 ]] \
+  && pass "T23d ASCII padding is stripped and whitespace-only rows are skipped" || fail "T23d"
+[[ "$(count_lines_starting "$MOCKD/stdout" $'padded multi word\tpull_request')" -eq 1 ]] \
+  && pass "T23e padded logical name is matched to check-run samples" || fail "T23e"
+
+# ---- T23f: an unmatched leading quote is exact measurement-key data ------------
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+name = '"unmatched multi word'
+open(req_path, "w", encoding="utf-8").write(name + "\n")
+open(bnd_path, "w", encoding="utf-8").write(name + "\t600\t600\t0.30\n")
+payload = {"check_runs": [{
+    "name": name, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run --print-report
+[[ "$RC" -eq 0 ]] && pass "T23f unmatched-quote population scene exits 0" || fail "T23f (rc=$RC)"
+[[ "$(grep -cFx '"unmatched multi word' <<<"$OUT")" -eq 1 ]] \
+  && pass "T23g unmatched leading quote is preserved in the derived population" || fail "T23g"
+[[ "$(count_lines_starting "$MOCKD/stdout" $'"unmatched multi word\tpull_request')" -eq 1 ]] \
+  && pass "T23h unmatched-quote key is matched to check-run samples exactly" || fail "T23h"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
 # ---- T24: aggregation reads and writes UTF-8 explicitly under a C locale -----
 mkscene
 python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
@@ -1326,6 +1392,31 @@ run --dry-run
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
+# The exact-decimal helper's false verdict is stdout data, not exit 1. A python
+# failure that merely exits 1 must therefore be cannot-establish, never a
+# silent no-breach. The double passes every non-threshold python invocation
+# through unchanged.
+mkscene
+printf 'boundary\n' > "$REQ"
+printf 'boundary\t45\t45\t0.4\n' > "$BND"
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+seed_checks shap1 "[$(cr boundary '"success"' 9001 '"2026-11-02T08:00:01Z"' '"2026-11-02T08:01:03Z"')]"
+real_python3="$(command -v python3)"
+cat > "$MOCKD/python3" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-" && "\$#" -eq 4 ]]; then
+  exit 1
+fi
+exec "$real_python3" "\$@"
+EOF
+chmod +x "$MOCKD/python3"
+run --dry-run
+[[ "$RC" -eq 3 ]] && pass "T25g threshold-python exit 1 is cannot-establish, not a false verdict" || fail "T25g (rc=$RC)"
+[[ "$ERR" == *"could not evaluate the exact decimal wallclock threshold"* ]] \
+  && pass "T25h threshold evaluation failure is diagnosed" || fail "T25h"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
 # ---- T11: workflow contract ---------------------------------------------------
 [[ -s "$WF" ]] || fatal "workflow missing: $WF"
 wf="$(grep -vE '^[[:space:]]*#' "$WF")"
@@ -1366,7 +1457,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=157
+MIN_ASSERTIONS=169
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi

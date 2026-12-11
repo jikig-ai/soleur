@@ -524,13 +524,154 @@ open(sys.argv[1], "w", encoding="utf-8").write(
     "   padded required   \n"
     "\n"
     "\"quoted #hash\"\n"
+    "\"unmatched #quote\n"
     + chr(0x2000) + "edge" + chr(0x2000) + "\n"
 )
 PY
-if python3 - "$ACTION_YML" "$TMP/action-parser.sh" <<'PY'
+cat > "$TMP/extract-action-parser.py" <<'PYEXTRACT'
+import re
 import sys
+
 src, dst = sys.argv[1:3]
 lines = open(src, encoding="utf-8").read().splitlines(True)
+
+# Anchor extraction alone proves that text exists, not that it is reachable in
+# the composite action's shell control flow. Reconstruct the one `run: |` shell
+# body and maintain a conservative control-construct stack while scanning it.
+# The parser anchors must be top-level; the two loop terminators are the only
+# anchors intentionally nested (while/for respectively). A dead `if false`
+# wrapper therefore fails extraction even though every textual anchor remains.
+run_starts = [i for i, line in enumerate(lines) if line.strip() == "run: |"]
+if len(run_starts) != 1:
+    sys.exit(1)
+shell_lines = []
+for line in lines[run_starts[0] + 1:]:
+    if line.startswith("        "):
+        shell_lines.append(line[8:])
+    elif not line.strip():
+        shell_lines.append("\n")
+    else:
+        break
+
+
+def shell_words(line):
+    words = []
+    cur = ""
+    quote = None
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in "'\"":
+            quote = ch
+            i += 1
+            continue
+        if ch == "#" and not cur and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|"):
+            break
+        if ch.isspace():
+            if cur:
+                words.append(cur)
+                cur = ""
+            i += 1
+            continue
+        if ch in ";&|()":
+            if cur:
+                words.append(cur)
+                cur = ""
+            i += 1
+            continue
+        cur += ch
+        i += 1
+    if cur:
+        words.append(cur)
+    return words
+
+
+def pop_innermost(stack, kinds):
+    for kind in kinds:
+        if kind in stack:
+            del stack[len(stack) - 1 - stack[::-1].index(kind)]
+            return
+
+depths = {}
+stacks = {}
+stack = []
+heredoc = None
+for idx, line in enumerate(shell_lines):
+    if heredoc is not None:
+        if line.strip() == heredoc:
+            heredoc = None
+        continue
+    match = re.search(r"<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?", line)
+    depths[idx] = len(stack)
+    stacks[idx] = list(stack)
+    for word in shell_words(line):
+        if word == "if":
+            stack.append("if")
+        elif word in {"while", "until"}:
+            stack.append("while")
+        elif word == "for":
+            stack.append("for")
+        elif word == "case":
+            stack.append("case")
+        elif word == "fi":
+            pop_innermost(stack, ("if",))
+        elif word == "done":
+            pop_innermost(stack, ("for", "while"))
+        elif word == "esac":
+            pop_innermost(stack, ("case",))
+    if match and not match.group(0).startswith("<<<"):
+        heredoc = match.group(1)
+if stack or heredoc is not None:
+    sys.exit(1)
+
+shell_anchor_indexes = {}
+shell_anchors = {
+    "start": 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then',
+    "export": "export LC_ALL=C",
+    "init": "CHECK_NAMES=()",
+    "end": 'done < "$REQUIRED_CHECKS_FILE"',
+    "post_comment": "# Post one check-run per name, exactly once. cla-check / cla-evidence",
+    "post": 'for check in "${CHECK_NAMES[@]}"; do',
+}
+for key, text in shell_anchors.items():
+    found = [i for i, line in enumerate(shell_lines) if line.strip() == text]
+    if len(found) != 1:
+        sys.exit(1)
+    shell_anchor_indexes[key] = found[0]
+if not (
+    depths[shell_anchor_indexes["start"]] == 0
+    and depths[shell_anchor_indexes["export"]] == 0
+    and depths[shell_anchor_indexes["init"]] == 0
+    and depths[shell_anchor_indexes["end"]] == 1
+    and stacks[shell_anchor_indexes["end"]][-1:] == ["while"]
+    and depths[shell_anchor_indexes["post_comment"]] == 0
+    and depths[shell_anchor_indexes["post"]] == 0
+):
+    sys.exit(1)
+post_done = None
+for idx in range(shell_anchor_indexes["post"] + 1, len(shell_lines)):
+    if shell_lines[idx].strip() == "done" and depths.get(idx) == 1 and stacks.get(idx, [])[-1:] == ["for"]:
+        post_done = idx
+        break
+if post_done is None:
+    sys.exit(1)
+
 starts = [i for i, line in enumerate(lines) if line.strip() == 'if [[ ! -f "$REQUIRED_CHECKS_FILE" ]]; then']
 exports = [i for i, line in enumerate(lines) if line.strip() == "export LC_ALL=C"]
 inits = [i for i, line in enumerate(lines) if line.strip() == "CHECK_NAMES=()"]
@@ -548,8 +689,8 @@ if not all(line.startswith("        ") for line in block):
 with open(dst, "w", encoding="utf-8") as out:
     out.writelines(line[8:] for line in block)
     out.write('printf "%s\n" "${CHECK_NAMES[@]}"\n')
-PY
-then
+PYEXTRACT
+if python3 "$TMP/extract-action-parser.py" "$ACTION_YML" "$TMP/action-parser.sh"; then
   action_parser_out=""
   if action_parser_out=$(LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-required.txt" bash "$TMP/action-parser.sh" 2>&1); then
     echo "  PASS: (6d) extracted action parser executes"
@@ -562,9 +703,10 @@ then
   expected_action_parse=$'waiver discipline (issue:#NNN trailer)
 padded required
 quoted #hash
+"unmatched #quote
 \xe2\x80\x80edge\xe2\x80\x80'
   if [[ "$action_parser_out" == "$expected_action_parse" ]]; then
-    echo "  PASS: (6e) action parser preserves inline-#, quote syntax, ASCII trimming, blank-line skipping, and Unicode edge bytes exactly"
+    echo "  PASS: (6e) action parser preserves inline-#, paired/unmatched quotes, ASCII trimming, blank-line skipping, and Unicode edge bytes exactly"
     PASS=$((PASS + 1))
   else
     echo "  FAIL: (6e) action parser output drifted: '$action_parser_out'"
@@ -636,6 +778,74 @@ PY
   else
     echo "  FAIL: (6e7) unterminated-row rejection was silent: '$action_schema_err'"
     FAIL=$((FAIL + 1))
+  fi
+
+  python3 - "$TMP/action-parser-nul.txt" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"alpha\nextra\x00name\n")
+PY
+  action_schema_rc=0
+  action_schema_err=$(LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-nul.txt" \
+    bash "$TMP/action-parser.sh" 2>&1 >/dev/null) || action_schema_rc=$?
+  if [[ "$action_schema_rc" -ne 0 ]]; then
+    echo "  PASS: (6e8) action parser rejects NUL-bearing input"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e8) action parser accepted NUL-bearing input"
+    FAIL=$((FAIL + 1))
+  fi
+  if [[ "$action_schema_err" == *"NUL byte"* ]]; then
+    echo "  PASS: (6e9) NUL rejection is diagnosed"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e9) NUL rejection was silent: '$action_schema_err'"
+    FAIL=$((FAIL + 1))
+  fi
+
+  python3 - "$TMP/action-parser-cr.txt" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"evil\rrealcheck\n")
+PY
+  action_schema_rc=0
+  LC_ALL=C.UTF-8 REQUIRED_CHECKS_FILE="$TMP/action-parser-cr.txt" \
+    bash "$TMP/action-parser.sh" >"$TMP/action-parser-cr.out" 2>"$TMP/action-schema-err" || action_schema_rc=$?
+  if [[ "$action_schema_rc" -eq 0 ]]; then
+    echo "  PASS: (6e10) embedded-CR key remains valid parser input"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e10) embedded-CR key was rejected (rc=$action_schema_rc)"
+    FAIL=$((FAIL + 1))
+  fi
+  if python3 - "$TMP/action-parser-cr.out" <<'PY'
+import sys
+sys.exit(0 if open(sys.argv[1], "rb").read() == b"evil\rrealcheck\n" else 1)
+PY
+  then
+    echo "  PASS: (6e11) embedded CR survives as exact measurement-key bytes"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e11) embedded CR key bytes drifted"
+    FAIL=$((FAIL + 1))
+  fi
+
+  python3 - "$ACTION_YML" "$TMP/action-dead-wrapper.yml" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src, encoding="utf-8").read()
+assignment = '        REQUIRED_CHECKS_FILE="scripts/required-checks.txt"\n'
+post_comment = "        # Post one check-run per name, exactly once. cla-check / cla-evidence\n"
+if assignment not in text or post_comment not in text:
+    sys.exit(2)
+text = text.replace(assignment, "        if false; then\n" + assignment, 1)
+text = text.replace(post_comment, "        fi\n" + post_comment, 1)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+  if python3 "$TMP/extract-action-parser.py" "$TMP/action-dead-wrapper.yml" "$TMP/action-dead-wrapper.sh" 2>/dev/null; then
+    echo "  FAIL: (6e12) extraction accepted a parser wrapped in dead control flow"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: (6e12) extraction rejects a parser wrapped in dead control flow"
+    PASS=$((PASS + 1))
   fi
 
   # Execute the exact posting loop with a fake gh_gate. The success arm proves
@@ -2008,6 +2218,9 @@ def read_lines(path, label):
     if b"\0" in data:
         errors.append("NUL byte in %s — shell measurement keys cannot represent it" % label)
         return []
+    if data and not data.endswith(b"\n"):
+        errors.append("unterminated final line in %s" % label)
+        return []
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -2337,6 +2550,50 @@ PYFIX
 assert_parity_red "(13au2) invalid UTF-8 confined to a comment row exits red" "$TMP/wreq-invalid-comment.txt" "$TMP/wbnd-base.tsv"
 assert_contains "$PARITY_OUT" "not valid UTF-8" "(13au3) invalid UTF-8 in a comment row is diagnosed"
 
+# The bounds side is byte input too. Its validator must apply the same NUL,
+# UTF-8, and explicit-newline contract as the required population instead of
+# relying on most truncations accidentally becoming arity/schema errors.
+python3 - "$TMP/wbnd-invalid-comment.tsv" <<'PYFIX'
+import sys
+open(sys.argv[1], "wb").write(b"# invalid bytes in a comment still invalidate the input\xff\nalpha check\t600\t600\t0.30\n")
+PYFIX
+assert_parity_red "(13ca) invalid UTF-8 in a bounds comment row exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-invalid-comment.tsv"
+assert_contains "$PARITY_OUT" "undecodable bounds TSV" "(13cb) invalid UTF-8 in a bounds comment row is diagnosed"
+
+printf 'alpha check\t600\t600\t0.30' > "$TMP/wbnd-unterminated.tsv"
+assert_parity_red "(13cc) unterminated final bounds row exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-unterminated.tsv"
+assert_contains "$PARITY_OUT" "unterminated final line in bounds TSV" "(13cd) unterminated final bounds row is diagnosed"
+
+# Required-row normalization is byte-oriented but not whitespace-preserving at
+# ASCII edges: empty rows, whitespace-only rows, and ASCII edge padding are
+# syntax. Pin that positive path explicitly; the Unicode-edge fixtures above
+# prove the same trimming does not widen into Unicode whitespace.
+printf '\n \t \n  alpha check  \n' > "$TMP/wreq-padded.txt"
+printf 'alpha check\t600\t600\t0.30\n' > "$TMP/wbnd-one.tsv"
+padded_out=""
+if padded_out=$(wallclock_required_bounds_parity "$TMP/wreq-padded.txt" "$TMP/wbnd-one.tsv" 2>&1); then
+  echo "  PASS: (13ce) ASCII padding and blank rows normalize before parity"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13ce) padded logical row should be green: $padded_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$padded_out" "PARITY_OK required=1 bounds=1" "(13cf) padded normalization positive-control count is exact"
+
+# Only paired surrounding quotes are syntax. An unmatched leading quote remains
+# measurement-key data on both sides and must not be silently stripped.
+printf '"unmatched multi word\n' > "$TMP/wreq-unmatched-quote.txt"
+printf '"unmatched multi word\t600\t600\t0.30\n' > "$TMP/wbnd-unmatched-quote.tsv"
+unmatched_out=""
+if unmatched_out=$(wallclock_required_bounds_parity "$TMP/wreq-unmatched-quote.txt" "$TMP/wbnd-unmatched-quote.tsv" 2>&1); then
+  echo "  PASS: (13cg) unmatched leading quote remains exact key data"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13cg) unmatched-quote exact pair should be green: $unmatched_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$unmatched_out" "PARITY_OK required=1 bounds=1" "(13ch) unmatched-quote positive-control count is exact"
+
 # Comparator diagnostics are CI-log output too: offender names must not carry
 # line-separator, bidi, or terminal-control bytes into that log merely because
 # the parity guard is doing its job and failing red.
@@ -2579,4 +2836,4 @@ assert_contains "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bearing bound
 
 echo ""
 
-print_results 281
+print_results 294

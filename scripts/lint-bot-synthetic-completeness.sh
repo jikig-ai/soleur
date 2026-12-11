@@ -164,11 +164,24 @@ scan_run_blocks() {
     # `run: |-` is the canonical idiom in many GitHub Actions style guides;
     # a regex that matches only `|` and bare scalars produces a silent false-
     # negative on every `|-` / `|+` / `>` block.
-    if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]*([\|\>][-+]?)?[[:space:]]*$ ]] || \
-       [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]+[^\|\>[:space:]] ]]; then
+    if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]*([\|\>][-+]?)?[[:space:]]*$ ]]; then
       in_run=true
       local prefix="${BASH_REMATCH[1]}"
       run_indent=${#prefix}
+      continue
+    fi
+
+    # An inline scalar (`run: gh pr create ...`) is shell content on the same
+    # line, not merely a block header. Evaluate it before entering the block
+    # scan state; otherwise the common one-line spelling is misclassified as a
+    # comment-only/App-token workflow and silently skips the completeness gate.
+    if [[ "$wfline" =~ ^([[:space:]]*)run:[[:space:]]+[^\|\>[:space:]] ]]; then
+      in_run=true
+      local prefix="${BASH_REMATCH[1]}"
+      run_indent=${#prefix}
+      if "$predicate" "$wfline"; then
+        return 0
+      fi
       continue
     fi
 
@@ -253,8 +266,9 @@ for file in "$WORKFLOW_DIR"/*.yml; do
   fi
 
   # Composite-action consumers do not post synthetics inline — coverage is
-  # provided by .github/actions/bot-pr-with-synthetic-checks/action.yml.
-  # Skip silently; the action itself ensures correctness for these files.
+  # provided by .github/actions/bot-pr-with-synthetic-checks/action.yml. This
+  # remains an absence-of-inline-posting inference because correct positive
+  # classification requires the YAML/shell-aware walker tracked in #3595.
   if ! has_inline_check_runs_post "$file"; then
     continue
   fi

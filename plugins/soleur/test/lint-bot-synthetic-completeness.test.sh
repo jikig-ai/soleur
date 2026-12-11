@@ -616,4 +616,189 @@ assert_eq "0" "$rc" "(s) quote-as-syntax synthetic coverage is green"
 assert_contains "$output" "quoted multi word" "(s) logical unquoted name remains visible"
 echo ""
 
-print_results 45
+# Test (t): NUL bytes cannot be normalized away by bash `read` into a second
+# measurement-key spelling. Mirrors the watch population/bounds byte contract.
+echo "Test (t): NUL-bearing required-checks input fails closed"
+WF=$(setup_wf_dir "t")
+CONF="$TMPDIR_BASE/t/required-checks.txt"
+python3 - "$CONF" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"alpha\nextra\x00name\n")
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(t) NUL-bearing input exits 1"
+assert_contains "$output" "NUL byte" "(t) NUL rejection is diagnosed without echoing raw bytes"
+echo ""
+
+# Test (u): ASCII padding and blank rows are syntax, not measurement-key data.
+# This pins the shared normalization grammar in the lint copy: empty rows,
+# whitespace-only rows, and edge whitespace all collapse before matching.
+echo "Test (u): padded rows and whitespace-only blanks normalize to the logical name"
+WF=$(setup_wf_dir "u")
+CONF="$TMPDIR_BASE/u/required-checks.txt"
+printf '\n \t \n  padded multi word  \n' > "$CONF"
+cat > "$WF/scheduled-padded.yml" << 'YAML'
+name: Padded
+on: schedule
+jobs:
+  run:
+    steps:
+      - name: Create PR
+        run: |
+          gh pr create --title "test"
+          gh api "repos/${{ github.repository }}/check-runs" \
+            -f name="padded multi word" \
+            -f head_sha="$SHA"
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(u) padded/blank normalization coverage is green"
+assert_contains "$output" "Required synthetic checks: padded multi word" "(u) padding is stripped exactly once"
+echo ""
+
+# Test (v): an inline YAML run scalar is executable shell on the same line. The
+# scanner must evaluate it rather than treating `run:` as a bare block header
+# and skipping the file as comment/App-only.
+echo "Test (v): inline run scalar with incomplete synthetic posts fails"
+WF=$(setup_wf_dir "v")
+CONF="$TMPDIR_BASE/v/required-checks.txt"
+setup_config_file "$CONF"
+cat > "$WF/scheduled-inline-scalar.yml" << 'YAML'
+name: InlineScalar
+on: schedule
+jobs:
+  audit:
+    steps:
+      - name: Create and partially post
+        run: gh pr create --title test && gh api repos/foo/check-runs -f name=test
+YAML
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "1" "$rc" "(v) inline scalar with incomplete posts exits 1"
+assert_contains "$output" "FAIL:" "(v) inline scalar is not misclassified as a skip"
+echo ""
+
+# Test (w): the failure arm is itself a hostile-output boundary. A deadlock
+# shaped by missing coverage must not re-emit workflow-command introducers in
+# the FAIL line.
+echo "Test (w): hostile missing-check names are sanitized in the FAIL arm"
+WF=$(setup_wf_dir "w")
+CONF="$TMPDIR_BASE/w/required-checks.txt"
+python3 - "$CONF" "$WF/scheduled-hostile-missing.yml" <<'PY'
+import sys
+conf, wf = sys.argv[1:3]
+names = ["test", "::error::injected", "ordinary ##[stop-commands]pause suffix"]
+open(conf, "w", encoding="utf-8").write("".join(name + "\n" for name in names))
+open(wf, "w", encoding="utf-8").write("\n".join([
+    "name: HostileMissing",
+    "on: schedule",
+    "jobs:",
+    "  audit:",
+    "    steps:",
+    "      - name: Create PR",
+    "        run: |",
+    "          gh pr create --title test",
+    "          gh api repos/foo/check-runs -f name=test",
+]) + "\n")
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+printf '%s' "$output" > "$TMPDIR_BASE/w/output"
+assert_eq "1" "$rc" "(w) hostile missing coverage exits 1"
+if python3 - "$TMPDIR_BASE/w/output" <<'PY'
+import sys
+lines = [line for line in open(sys.argv[1], "rb").read().splitlines() if line.startswith(b"FAIL:")]
+sys.exit(0 if lines and all(b"::" not in line and b"##[" not in line for line in lines) else 1)
+PY
+then
+  echo "  PASS: (w) workflow-command introducers are absent from the FAIL arm"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (w) raw workflow-command introducer survived the FAIL arm"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$output" ": :error: :injected" "(w) neutralized missing-check text remains readable"
+echo ""
+
+# Test (x): duplicate diagnostics are a hostile-output boundary too. Quote-as-
+# syntax makes the duplicate deterministic while the name itself is hostile.
+echo "Test (x): hostile duplicate names are sanitized in duplicate diagnostics"
+WF=$(setup_wf_dir "x")
+CONF="$TMPDIR_BASE/x/required-checks.txt"
+printf '%s\n"%s"\n' '::error::duplicate' '::error::duplicate' > "$CONF"
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+printf '%s' "$output" > "$TMPDIR_BASE/x/output"
+assert_eq "1" "$rc" "(x) hostile duplicate logical names exit 1"
+if python3 - "$TMPDIR_BASE/x/output" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(1 if b"::" in data else 0)
+PY
+then
+  echo "  PASS: (x) duplicate diagnostic emits no raw command introducer"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (x) raw workflow-command introducer survived duplicate diagnostics"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$output" ": :error: :duplicate" "(x) neutralized duplicate text remains readable"
+echo ""
+
+# Test (y): an unmatched leading quote is measurement-key data, not syntax.
+# Only a paired leading/trailing quote is stripped. This pins the current
+# grammar explicitly so a future `strip one leading quote` mutation reds.
+echo "Test (y): unmatched leading quote remains part of the logical check name"
+WF=$(setup_wf_dir "y")
+CONF="$TMPDIR_BASE/y/required-checks.txt"
+printf '"unmatched multi word\n' > "$CONF"
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+if python3 - "$output" <<'PY'
+import sys
+sys.exit(0 if sys.argv[1].splitlines()[0] == 'Required synthetic checks: "unmatched multi word' else 1)
+PY
+then
+  echo "  PASS: (y) unmatched leading quote is preserved exactly"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (y) unmatched quote handling drifted — output: $output"
+  FAIL=$((FAIL + 1))
+fi
+assert_eq "0" "$rc" "(y) unmatched-quote-only input is still a valid population"
+echo ""
+
+# Test (z): an embedded carriage return is exact measurement-key data, not a
+# record separator. Coverage greens only if the lint preserves the same key
+# bytes in both the required population and the workflow posting evidence.
+echo "Test (z): embedded-CR check identity is exact across required config and workflow evidence"
+WF=$(setup_wf_dir "z")
+CONF="$TMPDIR_BASE/z/required-checks.txt"
+python3 - "$CONF" "$WF/scheduled-cr.yml" <<'PY'
+import sys
+conf, wf = sys.argv[1:3]
+name = b"evil\rrealcheck"
+open(conf, "wb").write(name + b"\n")
+lines = [
+    b"name: EmbeddedCR",
+    b"on: schedule",
+    b"jobs:",
+    b"  audit:",
+    b"    steps:",
+    b"      - name: Create PR",
+    b"        run: |",
+    b"          gh pr create --title test",
+    b"          gh api repos/foo/check-runs \\",
+    b"            -f name=\"" + name + b"\" \\",
+    b"            -f head_sha=\"$SHA\"",
+]
+open(wf, "wb").write(b"\n".join(lines) + b"\n")
+PY
+rc=0
+output=$(WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+assert_eq "0" "$rc" "(z) embedded-CR exact-key synthetic coverage is green"
+assert_contains "$output" "evil realcheck" "(z) embedded-CR key remains visible once sanitization flattens CR for output"
+echo ""
+
+print_results 61

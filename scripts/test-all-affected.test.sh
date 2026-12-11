@@ -3162,6 +3162,31 @@ else
   fail "f2d: rc=$ARM_RC rows=$_f2d_rows — declared TSV edge is not independently load-bearing"
 fi
 
+# f2e: Test 13 mirrors the wallclock watch's bounds grammar and Test 6 censuses
+#      its parser copy, so a watch-only diff must select the parity suite even
+#      though the watch path is not a visible operand of the test source.
+cases=$((cases + 1))
+_f2e=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=scripts/watch-wallclock-p90-11774.sh 2>/dev/null) || true
+_f2e_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2e" || true)
+if [[ "$_f2e_rows" == "1" ]]; then
+  pass "f2e: required-checks canonical parity selects on a wallclock-watch-only path"
+else
+  fail "f2e: expected canonical-parity selected=1 edge:declared on the watch script; got $_f2e_rows"
+fi
+
+# f2f: the composite action's parser/posting copies are extracted and executed
+#      by Test 6, so action-only edits must select the parity suite explicitly.
+cases=$((cases + 1))
+_f2f=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=.github/actions/bot-pr-with-synthetic-checks/action.yml 2>/dev/null) || true
+_f2f_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2f" || true)
+if [[ "$_f2f_rows" == "1" ]]; then
+  pass "f2f: required-checks canonical parity selects on a synthetic-action-only path"
+else
+  fail "f2f: expected canonical-parity selected=1 edge:declared on the action YAML; got $_f2f_rows"
+fi
+
 # m6: the paths override is dead — q2's selection must now be empty.
 cases=$((cases + 1))
 SANDBOX_MUT_OLD='  _diff_names="${_PRINT_PATHS//,/$'"'"'\n'"'"'}"' \
