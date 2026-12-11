@@ -33,7 +33,7 @@ import {
 } from "node:fs";
 import { constants as osConstants, homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { b64, canonical, sha256Hex, unb64 } from "../worker/src/crypto.js";
+import { b64, canonical, sha256Hex, unb64, verifySignature } from "../worker/src/crypto.js";
 import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../worker/src/config.js";
 import { LABEL_SCOPED_ADMIN_OPS } from "../worker/src/policy.js";
 
@@ -95,9 +95,27 @@ export function assertOriginPinned(env: Record<string, string | undefined> = pro
 
 export const baseUrl = (env: Record<string, string | undefined> = process.env) => (assertOriginPinned(env), ORIGIN);
 
-// Refuse a secret file that group or others can read, that is a symlink, or
-// that is not a regular file. One descriptor for the check and the read.
-export function readSecretFile(path: string): string {
+const myUid = () => (typeof process.getuid === "function" ? process.getuid() : -1);
+
+// $KEYWARD_HOME must be a real directory (not a symlink) that this user owns and that
+// no one else can enter (CTO H9): a key loaded from a home another user can write is
+// a key someone else may have chosen. Checked before every admin key load.
+export function assertKeywardHome(home: string, uid: number = myUid()): void {
+  let st;
+  try {
+    st = lstatSync(home);
+  } catch {
+    throw new AdminError(`missing: ${home}`);
+  }
+  if (st.isSymbolicLink()) throw new AdminError(`refusing ${home}: it is a symlink; KEYWARD_HOME must be a real directory`);
+  if (!st.isDirectory()) throw new AdminError(`refusing ${home}: not a directory`);
+  if (st.uid !== uid) throw new AdminError(`refusing ${home}: it is owned by uid ${st.uid}, not by you (uid ${uid})`);
+  if ((st.mode & 0o077) !== 0) throw new AdminError(`refusing ${home}: mode ${(st.mode & 0o777).toString(8)} is readable by group or others (chmod 700 ${home})`);
+}
+
+// Refuse a secret file that group or others can read, that another user owns, that is
+// a symlink, or that is not a regular file. One descriptor for the check and the read.
+export function readSecretFile(path: string, uid: number = myUid()): string {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -108,6 +126,7 @@ export function readSecretFile(path: string): string {
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new AdminError(`not a regular file: ${path}`);
+    if (st.uid !== uid) throw new AdminError(`refusing ${path}: it is owned by uid ${st.uid}, not by you (uid ${uid})`);
     if ((st.mode & 0o077) !== 0) throw new AdminError(`refusing ${path}: mode ${(st.mode & 0o777).toString(8)} is readable by group or others (chmod 600)`);
     return readFileSync(fd, "utf8").trim();
   } finally {
@@ -115,9 +134,97 @@ export function readSecretFile(path: string): string {
   }
 }
 
-export async function loadPrivateKey(path: string): Promise<CryptoKey> {
-  const der = unb64(readSecretFile(path));
+export async function loadPrivateKey(path: string, uid: number = myUid()): Promise<CryptoKey> {
+  assertKeywardHome(dirname(path), uid);
+  const der = unb64(readSecretFile(path, uid));
   return crypto.subtle.importKey("pkcs8", der, { name: "Ed25519" }, false, ["sign"]);
+}
+
+// --- admin key files and their rotation states (B5, CTO F1, F3a) ------------------------
+export type Role = "full" | "lock";
+export const ADMIN_KEY_FILES: Record<Role, string> = { full: "admin-full.key", lock: "admin-lock.key" };
+const KEYCHECK_MSG = "keyward-admin/v1 local key check";
+
+// Does the private key at path belong to the committed public key for role? Signs a fixed
+// local message and verifies it with the Worker's own verifySignature: nothing is sent
+// and nothing is printed. A file that is not a key at all is simply "no".
+export async function verifiesCommitted(path: string, role: Role, keys: { full: string | null; lock: string | null } = ADMIN_KEYS): Promise<boolean> {
+  let key: CryptoKey;
+  try {
+    key = await loadPrivateKey(path);
+  } catch (e) {
+    if (e instanceof AdminError) throw e; // mode, owner, symlink: refuse loudly
+    return false;
+  }
+  const sig = b64(new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, key, enc.encode(KEYCHECK_MSG))));
+  return typeof keys[role] === "string" && verifySignature(keys[role] as string, sig, KEYCHECK_MSG);
+}
+
+type Stat = { dev: bigint; ino: bigint } | null;
+// bigint so 64-bit inode numbers compare exactly. A symlink or a non-regular file is
+// never a key file: it throws, and the caller reports the state as invalid.
+function keyStat(p: string): Stat {
+  let st;
+  try {
+    st = lstatSync(p, { bigint: true });
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return null;
+    throw new AdminError(`cannot stat ${p}: ${e?.message ?? e}`);
+  }
+  if (!st.isFile()) throw new AdminError(`${p} is not a regular file (a symlink or a directory): remove it`);
+  return { dev: st.dev, ino: st.ino };
+}
+const sameFile = (a: Stat, b: Stat) => a !== null && b !== null && a.dev === b.dev && a.ino === b.ino;
+
+// pending: .new present, no .old, current absent or another file (promote's start).
+// resume:  .new present, .old the same file as current (a promote stopped after its link).
+// done:    no .new, .old present, current another file (promoted, .old kept).
+// idle:    current only.  absent: no file at all.  invalid: anything else.
+// verifies: the candidate key (.new when present, else current) matches ADMIN_KEYS[role].
+export type KeyState = "pending" | "resume" | "done" | "idle" | "absent" | "invalid";
+export type KeyClass = { role: Role; state: KeyState; verifies: boolean; reason?: string; cur: string; neu: string; old: string };
+
+/** Classify one admin key's files in home per the F3a state machine (CTO PR4: shared by rotate, promote and deploy). */
+export async function classifyKey(home: string, role: Role, { keys = ADMIN_KEYS }: { keys?: { full: string | null; lock: string | null } } = {}): Promise<KeyClass> {
+  assertKeywardHome(home);
+  const cur = join(home, ADMIN_KEY_FILES[role]);
+  const neu = `${cur}.new`;
+  const old = `${cur}.old`;
+  const base: KeyClass = { role, state: "invalid", verifies: false, cur, neu, old };
+  let c: Stat, n: Stat, o: Stat;
+  try {
+    c = keyStat(cur);
+    n = keyStat(neu);
+    o = keyStat(old);
+  } catch (e: any) {
+    return { ...base, reason: e.message };
+  }
+  const invalid = (reason: string): KeyClass => ({ ...base, reason });
+  let state: KeyState;
+  if (n) {
+    if (sameFile(c, n)) return invalid(`${cur} and ${neu} are the same file: restore ${neu} from the password manager's .new entry`);
+    if (!o) state = "pending";
+    else if (sameFile(c, o)) state = "resume";
+    else return invalid(c ? `${old} is not the previous ${cur} (an unrelated .old): move it into the password manager under its own entry, delete it, and re-run` : `${old} exists but ${cur} does not: restore ${cur} from the password manager`);
+  } else if (o) {
+    if (!c) return invalid(`${old} exists but neither ${cur} nor ${neu} does: restore ${cur} from the password manager`);
+    if (sameFile(c, o)) return invalid(`${cur} and ${old} are the same file but ${neu} is gone: restore ${neu} from the password manager's .new entry`);
+    state = "done";
+  } else state = c ? "idle" : "absent";
+  const candidate = n ? neu : c ? cur : null;
+  const verifies = candidate ? await verifiesCommitted(candidate, role, keys) : false;
+  return { ...base, state, verifies };
+}
+
+// fsync a directory so a link or rename in it survives a crash (shared by writePin,
+// rotate and promote).
+export function fsyncDir(path: string) {
+  const dfd = openSync(path, "r");
+  try {
+    fsyncSync(dfd);
+  } finally {
+    closeSync(dfd);
+  }
 }
 
 export async function newKeyPair(): Promise<{ privB64: string; pubB64: string }> {
@@ -880,12 +987,7 @@ export function writePin(path: string, etag: string) {
     fd = null;
     renameSync(tmp, path);
     created = false;
-    const dfd = openSync(dirname(path), "r");
-    try {
-      fsyncSync(dfd);
-    } finally {
-      closeSync(dfd);
-    }
+    fsyncDir(dirname(path));
   } catch (err: any) {
     if (fd !== null) closeSync(fd);
     if (created) rmSync(tmp, { force: true });

@@ -1,7 +1,7 @@
 // keyward-admin builds the exact envelopes the DO verifies: round-trip them
 // through the in-memory Worker rather than re-deriving the canonical bytes.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -27,6 +27,8 @@ import {
   adminRequest,
   applyWithRepin,
   assertHttps,
+  assertKeywardHome,
+  classifyKey,
   assertOriginPinned,
   baseUrl,
   deployCore,
@@ -815,6 +817,120 @@ describe("keyward-admin deploy checks", () => {
   });
 });
 
+
+// --- admin key rotation: shared helpers (B5, CTO F3a, H9) -----------------------------------
+// Every rotation test makes its own home under the test's mkdtemp dir and generates its
+// keys there; nothing here reads $KEYWARD_HOME or ~/.config/keyward.
+let homeSeq = 0;
+function keyHome() {
+  const h = join(dir, `home-${++homeSeq}`);
+  mkdirSync(h, { mode: 0o700 });
+  chmodSync(h, 0o700);
+  return h;
+}
+const putKey = (path, pair) => writeFileSync(path, `${pair.privB64}\n`, { mode: 0o600 });
+const NAME = { full: "admin-full.key", lock: "admin-lock.key" };
+
+describe("keyward-admin classifyKey (CTO F3a, PR4)", () => {
+  // committed: the pair ADMIN_KEYS.full holds; other: a pair it does not.
+  async function table() {
+    const committed = await newKeyPair();
+    const other = await newKeyPair();
+    const lock = await newKeyPair();
+    ADMIN_KEYS.full = committed.pubB64;
+    ADMIN_KEYS.lock = lock.pubB64;
+    return { committed, other };
+  }
+  // layout: cur/new/old each "C" (committed), "O" (other), "=cur" (a link to cur) or absent.
+  const lay = (home, k, l) => {
+    const p = (sfx) => join(home, `${NAME.full}${sfx}`);
+    if (l.cur) putKey(p(""), l.cur === "C" ? k.committed : k.other);
+    for (const [sfx, v] of [[".new", l.new], [".old", l.old]]) {
+      if (v === "=cur") linkSync(p(""), p(sfx));
+      else if (v) putKey(p(sfx), v === "C" ? k.committed : k.other);
+    }
+  };
+  test.each([
+    ["nothing", {}, "absent", false],
+    ["current, committed", { cur: "C" }, "idle", true],
+    ["current, not committed", { cur: "O" }, "idle", false],
+    ["current + .new (committed)", { cur: "O", new: "C" }, "pending", true],
+    ["current + .new (not committed)", { cur: "C", new: "O" }, "pending", false],
+    ["no current + .new (lost key)", { new: "C" }, "pending", true],
+    ["current = .old (same inode) + .new: resume", { cur: "O", old: "=cur", new: "C" }, "resume", true],
+    ["current + unrelated .old + .new", { cur: "O", old: "O", new: "C" }, "invalid", false],
+    ["current and .new the same inode", { cur: "C", new: "=cur" }, "invalid", false],
+    ["current (new content) + .old: done", { cur: "C", old: "O" }, "done", true],
+    ["current (not committed) + .old", { cur: "O", old: "O" }, "done", false],
+    ["current = .old, no .new", { cur: "C", old: "=cur" }, "invalid", false],
+    ["only .old", { old: "O" }, "invalid", false],
+    [".new + .old, no current", { new: "C", old: "O" }, "invalid", false],
+  ])("%s", async (_, l, state, verifies) => {
+    const k = await table();
+    const home = keyHome();
+    lay(home, k, l);
+    const c = await classifyKey(home, "full");
+    expect([c.state, c.verifies]).toEqual([state, verifies]);
+    if (state === "invalid") expect(c.reason).toMatch(/admin-full\.key/);
+  });
+
+  test("a symlink or a directory in place of a key file is invalid", async () => {
+    const k = await table();
+    const home = keyHome();
+    putKey(join(dir, "elsewhere.key"), k.committed);
+    symlinkSync(join(dir, "elsewhere.key"), join(home, NAME.full));
+    expect((await classifyKey(home, "full")).state).toBe("invalid");
+    const h2 = keyHome();
+    mkdirSync(join(h2, `${NAME.full}.new`));
+    expect((await classifyKey(h2, "full")).state).toBe("invalid");
+  });
+
+  test("the lock role reads admin-lock.key* and verifies against ADMIN_KEYS.lock", async () => {
+    const lock = await newKeyPair();
+    ADMIN_KEYS.lock = lock.pubB64;
+    const home = keyHome();
+    putKey(join(home, `${NAME.lock}.new`), lock);
+    expect(await classifyKey(home, "lock")).toMatchObject({ state: "pending", verifies: true });
+    expect((await classifyKey(home, "full")).state).toBe("absent");
+  });
+});
+
+describe("keyward-admin key home and owner checks (CTO H9)", () => {
+  const me = process.getuid();
+
+  test("a 0700 own home passes; 0755, a symlink, a file, a missing home and a foreign owner refuse with the repair", () => {
+    const home = keyHome();
+    expect(() => assertKeywardHome(home)).not.toThrow();
+    chmodSync(home, 0o755);
+    expect(() => assertKeywardHome(home)).toThrow(new RegExp(`chmod 700 ${home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    chmodSync(home, 0o700);
+    expect(() => assertKeywardHome(home, me + 1)).toThrow(/is owned by uid/);
+    const link = join(dir, "home-link");
+    symlinkSync(home, link);
+    expect(() => assertKeywardHome(link)).toThrow(/symlink/);
+    writeFileSync(join(dir, "home-file"), "");
+    expect(() => assertKeywardHome(join(dir, "home-file"))).toThrow(/not a directory/);
+    expect(() => assertKeywardHome(join(dir, "no-such-home"))).toThrow(/^missing: /);
+  });
+
+  test("loadPrivateKey and classifyKey refuse a key in a 0755 home before reading it", async () => {
+    const pair = await newKeyPair();
+    ADMIN_KEYS.full = pair.pubB64;
+    const home = keyHome();
+    putKey(join(home, NAME.full), pair);
+    expect(await loadPrivateKey(join(home, NAME.full))).toBeDefined();
+    chmodSync(home, 0o755);
+    await expect(loadPrivateKey(join(home, NAME.full))).rejects.toThrow(/readable by group or others .*chmod 700/);
+    await expect(classifyKey(home, "full")).rejects.toThrow(/chmod 700/);
+  });
+
+  test("readSecretFile refuses a file another user owns (uid injected: a test cannot chown)", () => {
+    const p = join(dir, "owned");
+    writeFileSync(p, "synthetic", { mode: 0o600 });
+    expect(readSecretFile(p)).toBe("synthetic");
+    expect(() => readSecretFile(p, me + 1)).toThrow(/is owned by uid/);
+  });
+});
 
 // --- dedicated account, PQ key exchange and state guards (#13799, #13809) ----------
 // Synthetic ids, ETags and tokens only (no real account, object or credential is named here).
