@@ -15,7 +15,9 @@
 // Data safety does NOT rest on any of this: the pre-push check inside `replicateToGitData` runs on every push (V2).
 
 import type { WSMessage, WorkspaceStorageNoticeVariant } from "@/lib/types";
+import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
 import { hasGitDataMarker } from "./git-data-markers";
+import { RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 import { isGitDataStoreEnabled } from "./workspace-resolver";
 import { resolveWorktreeId } from "./worktree-write-lease";
 
@@ -35,26 +37,38 @@ export function resolveWorkspaceStorageNoticeVariant(
 }
 
 const DIRECTIVE_HEADING = "## Project history notice\n";
+
+/** The card the user sees, quoted verbatim from chat-copy.ts, so the agent never contradicts it (B2). */
+function cardQuote(variant: WorkspaceStorageNoticeVariant): string {
+  const { title, body } = WORKSPACE_STORAGE_NOTICE_COPY[variant];
+  return `The user sees this notice in this chat: "${title}. ${body}" `;
+}
+
+// Never a reassurance about where the changes are or a promise of a retry (approved-copy note 3 and its never-say list):
+// the changes sit on one machine and can be discarded.
 const DIRECTIVE_COMMON =
-  "Do not tell the user that their work is saved or backed up. If you mention the cause, describe it only as " +
-  "project history storage being temporarily unavailable on our side; do not speculate about it or suggest fixes.";
+  "Do not tell the user that their work is saved or backed up, and do not say where their changes are kept. " +
+  "Do not speculate about the cause or suggest fixes.";
 
 /**
  * Appended to the system prompt on every prompt built while the variant's marker holds, in both runners (U4, V5, V8).
- * Fixed text: no reason code, id or dynamic value.
+ * Fixed text, built once at module load: no reason code, id or dynamic value.
  */
 export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStorageNoticeVariant, string>> = {
   stale_workspace:
     DIRECTIVE_HEADING +
-    "This session started without the user's latest saved project history. Files the user saved recently may be " +
-    "missing from the workspace; do not recreate or restore them without asking the user first. Branches named " +
-    "`soleur-store-tip-*` hold work saved earlier: if the user asks about missing work, show the difference between " +
-    "that branch and the current one, and merge only after the user agrees. " +
+    "This session started without the user's latest saved project history. " +
+    cardQuote("stale_workspace") +
+    "If you mention it, say only what the notice says. Files the user saved recently may be missing from the " +
+    "workspace; do not recreate or restore them without asking the user first. Branches named " +
+    `\`${RESCUE_BRANCH_PREFIX}*\` hold work saved earlier: if the user asks about missing work, show the difference ` +
+    "between that branch and the current one, and merge only after the user agrees. " +
     DIRECTIVE_COMMON,
   backup_failed:
     DIRECTIVE_HEADING +
-    "The last save of this workspace to the user's project history did not complete; the files on disk are intact " +
-    "and the save is retried when the session ends. " +
+    "The last save of this workspace to the user's project history did not complete. " +
+    cardQuote("backup_failed") +
+    "If you mention it, describe the user's recent changes only as not saved on our side yet. " +
     DIRECTIVE_COMMON,
 };
 

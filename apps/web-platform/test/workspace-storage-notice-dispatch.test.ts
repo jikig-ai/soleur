@@ -9,6 +9,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { WSMessage } from "@/lib/types";
+import { WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
+import { RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
 import { writeGitDataMarker, clearGitDataMarker } from "@/server/git-data-markers";
 import {
   resolveWorkspaceStorageNoticeVariant,
@@ -186,18 +188,36 @@ describe("workspaceStoragePromptDirective — the agent is told (U4, V5)", () =>
     expect(s).not.toBeNull();
     expect(s).toMatch(/may be missing/);
     expect(s).toMatch(/do not recreate or restore them without asking/i);
-    expect(s).toContain("soleur-store-tip-");
+    expect(s).toContain(`\`${RESCUE_BRANCH_PREFIX}*\``);
     expect(s).toMatch(/merge only after the user agrees/);
     expect(s).toMatch(/Do not tell the user that their work is saved or backed up/);
-    expect(s).toMatch(/temporarily unavailable on our side/);
   });
 
   it("backup_failed: forbids claiming the work is saved, without the rescue sentence", () => {
     writeGitDataMarker("backup-pending", WS, USER);
     const s = section(build());
     expect(s).toMatch(/Do not tell the user that their work is saved or backed up/);
-    expect(s).toMatch(/temporarily unavailable on our side/);
-    expect(s).not.toContain("soleur-store-tip-");
+    expect(s).not.toContain(RESCUE_BRANCH_PREFIX);
+  });
+
+  // B2: the agent is told what the card in the chat says, so it never contradicts it.
+  it.each(["stale_workspace", "backup_failed"] as const)("%s: states the card's own title and body verbatim", (variant) => {
+    const { title, body } = WORKSPACE_STORAGE_NOTICE_COPY[variant];
+    const d = WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
+    expect(d).toContain(title);
+    expect(d).toContain(body);
+  });
+
+  it("backup_failed: describes the changes only as not saved on our side yet", () => {
+    expect(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.backup_failed).toContain("not saved on our side yet");
+  });
+
+  // B1 (approved copy note 3, never-say list): the changes sit on one machine and can be discarded, so no directive
+  // reassures about where they are or promises a retry.
+  it.each(["stale_workspace", "backup_failed"] as const)("%s: never says the files are intact or will be retried, and forbids saying where they are", (variant) => {
+    const d = WORKSPACE_STORAGE_PROMPT_DIRECTIVES[variant];
+    for (const banned of [/intact/i, /retr(y|ied)/i, /on disk/i, /automatically/i]) expect(d).not.toMatch(banned);
+    expect(d).toMatch(/do not say where their changes are kept/);
   });
 
   it("returns exactly the fixed constant (no dynamic text)", () => {
