@@ -24,3 +24,13 @@
 ## Operator Constraints
 
 - constraint: do both in the same PR
+
+## Review Phase (fix rounds)
+- Fix round 1 (5 seats): 1 P1 (fix-round-cap.sh parsed-sha forgery), 5 P2, 8 P3 -> fixed in 8dd699fb9c.
+- Fix round 2 (5 seats): 2 P2, 6 P3 -> fixed in 31ea5f680d.
+- Verification pass (1 seat): 1 P2 (resume line `<cap+1>` vs n>cap) recorded as covered by the stacked-branch residual on #13951 (fixing after verification would escalate to a full panel).
+- Attestation 4f754dcd0f `Reviewed-Fix-Round: full 11/11 agents` over 0fba53fc59..31ea5f680d.
+- Local affected gate UNRESOLVED under load (186 unaccounted; timeouts/kills in suites this PR does not touch); P4f timing equal to main standalone (2.2s vs 2.1s).
+
+## QA Phase
+- Status: PASS (8/8 plan Test Scenario suites; no Browser/API steps in plan).

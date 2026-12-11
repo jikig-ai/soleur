@@ -33,5 +33,5 @@ Plan: `knowledge-base/project/plans/2026-12-10-feat-fix-round-cap-and-shared-hcl
 
 ## 4. Verification
 
-- [ ] 4.1 All Test Scenarios suites green; revert checks recorded; `c4-count-parity.test.sh` 13/0.
+- [x] 4.1 All Test Scenarios suites green; revert checks recorded; `c4-count-parity.test.sh` 13/0.
 - [ ] 4.2 AC1-AC13 checked.
