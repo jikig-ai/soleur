@@ -51,3 +51,37 @@ Round-3 lessons (same review arc, one layer deeper):
 category: workflow-patterns
 module: required-checks-canonical-parity
 symptoms: extraction-proof-gaps, scanner-evasion, floor-staleness
+
+## Round-4 addendum: validation is unsound; containment is enforceable
+
+The deepest lesson of the arc, generalized: when a static scan validates that
+dangerous capability is used CORRECTLY (posting the right check names, with
+the right cardinality, to the right endpoint), the validation inherits every
+layer of semantic undecidability — name resolution (shell functions, PATH,
+tool-specific alias config), runtime values (loop variables, env inheritance),
+and API semantics (cardinality, method determination, typed flags). Each layer
+is individually patchable and the composition never converges. Round 3 of the
+review loop produced twelve such findings in a single pass.
+
+Containment inverts the problem into the tractable direction: instead of
+proving capability is used correctly, prove capability does not EXIST outside
+pinned machinery. Detection-only scanning is sound where validation is not,
+because over-detection fails safe (a false red is noise resolved by exemption)
+while the validation direction's errors were all fail-open. The enabling
+corpus check before committing to containment: verify no legitimate user of
+the forbidden pattern exists (here: zero hand-rolled inline posters — the
+composite action is the sanctioned path by design), or the contraction costs
+legitimate use cases and is the wrong call.
+
+Two corollaries that paid off immediately:
+
+- **Exemptions must bind content, not names.** A basename exemption is a
+  bearer instrument: any content placed in the exempted filename inherits it.
+  sha256-pinning the exempted file bytes makes every edit force re-review —
+  the correct cadence for a policy exception.
+- **Capability analysis must include every door to the same object graph.**
+  `gh api graphql` mutations reach createCheckRun/createPullRequest through
+  a different endpoint than the REST paths the first containment draft
+  covered. Enumerating the API surface (REST creation endpoints, status/
+  check fabrication endpoints, graphql mutations, curl equivalents) is part
+  of the containment design, not an afterthought.
