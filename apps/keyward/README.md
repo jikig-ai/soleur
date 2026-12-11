@@ -28,7 +28,7 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 | File | Made by | Backup |
 |---|---|---|
 | `admin-full.key` | `keygen` | password manager |
-| `admin-lock.key` | `keygen` | password manager. It can only `lock`, so it can sit on a second device. |
+| `admin-lock.key` | `keygen` | password manager. It can only `lock`, so it can sit on a second device; replace it there after every rotation (step 7 of Rotating the admin keys). |
 | `admin-full.key.new`, `admin-lock.key.new` | `rotate-admin-keys` | password manager, each under a new entry, checked back with `cmp` **before** the `config.js` PR. Promote (inside the rotation deploy) moves them into place; never delete them while a rotation is in progress. |
 | `admin-full.key.old`, `admin-lock.key.old` | promote (the previous keys, kept) | already in the password manager under the old entries. Delete them once the password manager holds the new keys (step 6 below); `rotate-admin-keys` refuses while one exists. |
 | `age-identity.txt` | `keygen` (post-quantum ML-KEM-768 + X25519; needs age 1.3+) | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
@@ -104,9 +104,9 @@ bun $A rotate-admin-keys                        # new admin key pair; attended (
 
 `ack-recovery` takes both values from the host's `keyward_enroll` line of the newest replace run for that label, never from `keyward_escrow` and never from `status`. Where that line is read in production without SSH is B-2's channel (#13890); until then this command has no production use.
 
-Agent-safe: `lock --lock-key`, which runs without a terminal and needs only the lock-only key (it can do nothing but lock), and `preflight`, which reads no keyward key or token file (it does read the write-capable state-backend R2 keys from Doppler as the caller). `status` also runs without a terminal but signs with the full key (CTO D3), so it is operator-only, and so is `rotate-admin-keys`, which writes admin keys. `window`, `arm`, `ack-recovery`, `deploy` and `rotate-admin-keys` ask for typed input; that only guards against accidents, because the real custody controls are the `admin-full.key`, `deploy-token` and age-identity files, which must stay out of any agent's reach. Every command refuses a `KEYWARD_URL` other than the committed ORIGIN. Exit codes: 0 done, 1 error (after an apply the message starts `applied,`: the Worker is live, re-run `smoke`; after a rotation deploy: `rotate-admin-keys --promote` first, then `smoke`), 2 `preflight` could not measure, 3 keyward refused (one JSON line `{"error":"refused","status":N,"reason":"..."}` on stderr), 64 bad command line. Only the labels `prd` and `rehearsal` exist; every label but `rehearsal` needs `--pin-ipv4`.
+Agent-safe: `lock --lock-key`, which runs without a terminal and needs only the lock-only key (it can do nothing but lock), and `preflight`, which reads no keyward key or token file (it does read the write-capable state-backend R2 keys from Doppler as the caller). `status` also runs without a terminal but signs with the full key (CTO D3), so it is operator-only, and so is `rotate-admin-keys`, which writes admin keys. `window`, `arm`, `ack-recovery`, `deploy` and `rotate-admin-keys` without `--promote` ask for typed input (`--promote` never asks); that only guards against accidents, because the real custody controls are the `admin-full.key`, `deploy-token` and age-identity files, which must stay out of any agent's reach. Every network command refuses a `KEYWARD_URL` other than the committed ORIGIN. The JSON that `window`, `lock`, `arm`, `ack-recovery` and `status` print on success is the value keyward sent, with DEL, C1 controls and U+2028/U+2029 written as `\uXXXX` escapes; keyward text inside an error message passes the refusal sanitizer, which also strips bidi and zero-width controls. Exit codes: 0 done, 1 error (after an apply the message starts `applied,`: the Worker is live, re-run `smoke`; after a rotation deploy: `rotate-admin-keys --promote` first, then `smoke`), 2 `preflight` could not measure, 3 keyward refused (one JSON line `{"error":"refused","status":N,"reason":"..."}` on stderr), 64 bad command line. Only the labels `prd` and `rehearsal` exist; every label but `rehearsal` needs `--pin-ipv4`.
 
-- **Steady-state replace.** Open a `prd` window (`--expect-kek` when the label already has a KEK, which is the normal case after the first enrollment), then run the git-data replace. In slice B the replace job will refuse unless `/v1/window-open?label=prd` is `true`; in slice A nothing consumes that endpoint yet. The new host enrolls inside the window; enrolling consumes the window and pages. Then run `ack-recovery --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with both values from that replace run's `keyward_enroll` line: it refuses before decrypting unless keyward's `r_sha256` and the sha256 of keyward's exact `age_r` match them, decrypts the new R with the age identity, checks sha256(R) against the expected value, shows R once as one line of base64 (32 raw bytes, 44 characters), and acknowledges only after you paste it back and its hash matches. Save that base64 line in the password manager. If the label still holds an unacknowledged R, a new enrollment is refused (409 `recovery_unacked`) unless the window was opened with `--discard-unacked-recovery`; `/health` degrades when an R stays unacknowledged for 24 hours.
+- **Steady-state replace.** Open a `prd` window (`--expect-kek` when the label already has a KEK, which is the normal case after the first enrollment), then run the git-data replace. In slice B the replace job will refuse unless `/v1/window-open?label=prd` is `true`; in slice A nothing consumes that endpoint yet. The new host enrolls inside the window; enrolling consumes the window and pages. Then run `ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with both values from that replace run's `keyward_enroll` line: it refuses before decrypting unless keyward's `r_sha256` and the sha256 of keyward's exact `age_r` match them, decrypts the new R with the age identity, checks sha256(R) against the expected value, shows R once as one line of base64 (32 raw bytes, 44 characters), and acknowledges only after you paste it back and its hash matches. Save that base64 line in the password manager. If the label still holds an unacknowledged R, a new enrollment is refused (409 `recovery_unacked`) unless the window was opened with `--discard-unacked-recovery`; `/health` degrades when an R stays unacknowledged for 24 hours.
 - **Clone or refusal page.** `lock --lock-key` first, then investigate with `status`. `arm` only when the cause is understood.
 - **Break-glass (keyward or KEK lost).** Take R from the password manager (base64: decode it to the 32-byte key file), run a rung-2 replace with R in `user_data` tagged `break-glass`, then open an `expect_kek:false` window (after a fresh deploy if the Cloudflare account was lost) so the host binds new key material. Acknowledge the new R.
 
@@ -133,18 +133,18 @@ Agent-safe: `lock --lock-key`, which runs without a terminal and needs only the 
    pass show keyward/admin-lock.key.new | cmp - "$KEYWARD_HOME"/admin-lock.key.new
    ```
 
-   Keep the old entries (`keyward/admin-full.key`, `keyward/admin-lock.key`) until step 6. Without `stored` nothing is printed and the `.new` files stay; a re-run with both `.new` files generates nothing and prints the same keys.
-2. Open a PR that puts the two printed lines into `ADMIN_KEYS` in `worker/src/config.js`.
-3. Merge it, then deploy at once. Between merge and deploy the watcher pages `deploy_mismatch` naming only `config.js`: that page is expected. Locking is safe then (the old lock key still works) but not needed; if you lock, re-`arm` with the new full key after step 4.
-4. Deploy as usual (§Deploy). It prints `rotation mode: deploy will promote admin-full.key.new and admin-lock.key.new after the apply`, applies, runs the post-apply PQ check, promotes (one `status` signed with `admin-full.key.new`, then each current key is linked to `*.key.old` and the `.new` key renamed into place), then smokes. Up to six `refusal` (`signature`) pages from the promote's readiness retries in the first minute are expected: the old Worker version can still answer for a few seconds.
-5. If deploy says `applied, but … run rotate-admin-keys --promote`, run exactly that, then `smoke`, before anything else:
+   Keep the old entries (`keyward/admin-full.key`, `keyward/admin-lock.key`) until step 6. Without `stored` nothing is printed and the `.new` files stay; a re-run with both `.new` files generates nothing and prints the same keys. Once this checkout carries the merged `config.js` PR, a re-run refuses and tells you to run deploy instead (deploy promotes; a no-change deploy re-run still promotes); after a promote that stopped half-way it names `rotate-admin-keys --promote`. Never delete a `.new` file that matches the committed keys.
+2. Open a PR that puts the two printed lines into `ADMIN_KEYS` in `worker/src/config.js` (an agent can do this).
+3. Merge it (an agent can do this), then deploy at once. Between merge and deploy the watcher pages `deploy_mismatch` naming only `config.js`: that page is expected. Locking is safe then (the old lock key still works) but not needed; if you lock, re-`arm` with the new full key after step 4. After the deploy, the watcher's `keyward_watch_verdict` going from `verdict=drift` (that `deploy_mismatch`) to `verdict=green` confirms the rotated `config.js` reached the Worker (fire and read it as in §Deploy step 3).
+4. Deploy as usual (§Deploy). It prints `rotation mode: deploy will promote admin-full.key.new and admin-lock.key.new after the apply`, applies, runs the post-apply PQ check, promotes (one `status` signed with `admin-full.key.new`, then each current key is linked to `*.key.old` and the `.new` key renamed into place), then smokes. Up to seven `refusal` (`signature`) pages from the promote's readiness tries (7 tries, 10 s apart) in the first minute are expected: the old Worker version can still answer for a few seconds.
+5. If deploy says `applied, but … run rotate-admin-keys --promote`, or a Ctrl-C or closed terminal during the apply makes it say to run `rotate-admin-keys --promote` now, run exactly that, then `smoke`, before anything else:
 
    ```bash
    bun $A rotate-admin-keys --promote
    bun --no-env-file $A smoke
    ```
 
-   Between the apply and the promote both old keys are revoked, so `lock --lock-key` answers 401 until the promote succeeds. Promote needs no PQ check, so a PQ failure after the apply never blocks it; run it first, then investigate the PQ path.
+   Between the apply and the promote both old keys are revoked, so `lock --lock-key` answers 401 until the promote succeeds; while `.new` files exist, that 401 refusal (and the same one from `window`, `status` or `arm`) adds that a rotation is pending and names `rotate-admin-keys --promote`. Promote needs no PQ check, so a PQ failure after the apply never blocks it; run it first, then investigate the PQ path. `--promote` never asks for input, resumes a promote that was interrupted, and removes `.keygen-*` temp dirs an interrupted run left.
 6. Once smoke is green: rename the old password-manager entries to a dated retired name (`keyward/admin-full.key.retired-<date>`, `keyward/admin-lock.key.retired-<date>`), move the `.new` entries to the canonical names (`keyward/admin-full.key`, `keyward/admin-lock.key`), then delete the `.old` files:
 
    ```bash
@@ -152,10 +152,16 @@ Agent-safe: `lock --lock-key`, which runs without a terminal and needs only the 
    ```
 
    The retired entries are the rollback source from then on; delete them at the next rotation's step 6. No `.new` entry outlives its rotation.
+7. On every other device that holds the lock-only key (§Files), replace `admin-lock.key` now: since the apply in step 4, the old lock key there is refused. The new lock key is the one the password manager holds as `keyward/admin-lock.key` after step 6. Copy it in and check it back; there is no command that checks a lock key against the Worker without locking, so the `cmp` is the check:
+
+   ```bash
+   (umask 077; pass show keyward/admin-lock.key > "$KEYWARD_HOME"/admin-lock.key)
+   pass show keyward/admin-lock.key | cmp - "$KEYWARD_HOME"/admin-lock.key
+   ```
 
 **Rollback (a routine rotation only).** A rotation started for suspected compromise is never rolled back: start a new rotation instead.
 
-- No rotation-mode deploy has applied yet (deploy never printed `applied`, and a `status` signed with `admin-full.key.new` is refused): remove the new pair, close the `config.js` PR (or revert it if merged), and deploy:
+- No rotation-mode deploy has applied yet. To check, on an up-to-date checkout of `main` run `bun $A rotate-admin-keys --promote`. If it refuses with `not deployed yet` (or with `do not match ADMIN_KEYS` because the PR is not merged), no rotation deploy has applied; if a deploy ran in the last minute, wait a minute and run it once more. If it promotes instead, a rotation deploy did apply: use the next case. Otherwise close the `config.js` PR (or revert it if merged; an agent can do this), then remove the new pair and deploy:
 
   ```bash
   rm "$KEYWARD_HOME"/admin-full.key.new "$KEYWARD_HOME"/admin-lock.key.new
@@ -164,11 +170,13 @@ Agent-safe: `lock --lock-key`, which runs without a terminal and needs only the 
 - A rotation-mode deploy applied: run `rotate-admin-keys --promote` first if it has not finished, then roll back as a reverse rotation, leaving the current files in place:
 
   ```bash
-  mv "$KEYWARD_HOME"/admin-full.key.old "$KEYWARD_HOME"/admin-full.key.new
-  mv "$KEYWARD_HOME"/admin-lock.key.old "$KEYWARD_HOME"/admin-lock.key.new
+  mv -n "$KEYWARD_HOME"/admin-full.key.old "$KEYWARD_HOME"/admin-full.key.new
+  mv -n "$KEYWARD_HOME"/admin-lock.key.old "$KEYWARD_HOME"/admin-lock.key.new
   ```
 
-  Revert the `config.js` PR, merge, deploy. Deploy sees both `.new` files matching the reverted committed keys, runs in rotation mode and promotes seconds after the apply, so `lock --lock-key` is never dead for the life of the revert PR. Moving the current files aside instead would recreate the lost-key state and leave no `.old`.
+  `mv -n` never overwrites an existing `.new`; `deploy` refuses an `.old` left beside a `.new`, so a skipped move is caught. When a `.old` file does not exist, write that `.new` from the password-manager entry holding the old key instead, with the same `cmp` check as step 1: `keyward/admin-*.key` before step 6, `keyward/admin-*.key.retired-<date>` after it (step 6 deleted the `.old` files), for example `(umask 077; set -o noclobber; pass show keyward/admin-lock.key.retired-<date> > "$KEYWARD_HOME"/admin-lock.key.new)`. After a lost-key rotation, promote made no `.old` for the lost key: restore it from its old entry the same way, and if no copy of the old key exists anywhere there is nothing to roll back to, so keep the new keys.
+
+  Revert the `config.js` PR (an agent can do this), merge (an agent can do this), deploy. Deploy sees both `.new` files matching the reverted committed keys, runs in rotation mode and promotes right after the apply, so `lock --lock-key` is never dead for the life of the revert PR. Then copy the restored lock key to every other device that holds one, as in step 7, from the entry you restored it from. Moving the current files aside instead would recreate the lost-key state and leave no `.old`.
 
 `deploy` refuses before reading any token when the key files match neither mode: a half pair, an `.old` beside a `.new`, a promote that stopped half-way (it names `rotate-admin-keys --promote`), or keys that match nothing committed. Leftover `.old` files of a finished rotation do not block a normal deploy. `window`, `lock`, `arm`, `status`, `ack-recovery` and standalone `smoke` only ever read `admin-full.key` and `admin-lock.key`.
 
