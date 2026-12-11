@@ -1913,6 +1913,19 @@ jobs:
         with:
           bun-version-file: ".bun-version"
 
+      # keyward-host (apps/keyward/host, #13762): the Go toolchain go.mod pins, for test.sh
+      # and build.test.sh (both set GOTOOLCHAIN=local and fail closed under CI without go).
+      # The module cache is keyed on go.sum; test.sh's go mod verify re-hashes it against
+      # go.sum but never contacts sum.golang.org. The sum.golang.org check is
+      # keyward-host.yml's repro job (go.sum re-derived on an empty module cache).
+      - name: Setup Go (keyward-host)
+        timeout-minutes: 5
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/keyward/host/go.mod
+          cache: true
+          cache-dependency-path: apps/keyward/host/go.sum
+
       # setup-node is required for `npx --yes @11ty/eleventy` inside
       # scripts/validate-blog-links.sh (one of the bun-group suites).
       - name: Setup Node.js

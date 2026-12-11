@@ -27,6 +27,8 @@ On every verdict other than `goto`, `--phase` is empty or one of `plan`, `work`,
 
 Checks run in this order. An earlier check wins.
 
+**Escalation-cap halt (#13922).** A `budget-capped: escalations=<n>/<cap> post_cap=<m>` marker is a terminal halt, written by the review skill from `fix-round-cap.sh`'s verdict. Run none of the steps below for it: no ruling spawn, no script call. Its own `resume:` line is the recovery step: its second step deletes the status, marker and resume lines, so a resumed run does not halt on them again.
+
 ## Before any spawn
 
 1. Re-read the child's `budget-capped` lines and tally `show` from the checkout that owns the counter. The last line whose dimension `show` still reports capped selects the dimension. An earlier line that `show` does not cap does not select the dimension and does not force empty history.
