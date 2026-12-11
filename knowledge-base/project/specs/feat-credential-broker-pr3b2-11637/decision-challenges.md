@@ -320,6 +320,7 @@ L-i then runs on the final head with the scope recorded in L10, L20 and L21, plu
 
 Ruled by CLO (review L26a, 2026-12-11): This replaces the item 10 sentence and item 14 text I gave in L26; the rest of L26 stands. CTO R1 closes the two D1 vectors I had recorded as fallbacks: web access off or read false, and a fallen-back read. What I checked at 7c3a5392:
 - The broker read sends Flagsmith a fixed identifier `"credential-broker"`, with traits `role: "prd"` and `orgId: workspaceId`, as a transient identity (`getIdentityFlags(identifier, traits, true)`).
+  > **Corrected 2026-12-11 (CLO L-i, #13857):** the identifier sent is `org:<workspaceId>:prd` (`fetchRuntimeFlagsFromFlagsmith`), the identity every runtime flag read for that workspace already uses, not `"credential-broker"`; the Identity `userId` value `"credential-broker"` is never sent. Traits `role` and `orgId` only, transient, no person id: the substance of L26a item 4 stands. See knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md section 3.2.
 - The warm re-read (`brokerFlagReadsOff`) only disposes a live chain.
 - `github_push_branch` is built with `requireGrant: true`.
 
