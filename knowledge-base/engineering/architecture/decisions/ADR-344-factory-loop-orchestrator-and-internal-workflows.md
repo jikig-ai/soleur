@@ -1,5 +1,5 @@
 ---
-title: Factory Loop Orchestrator, Internal Workflows, and Engine-Agnostic OrchestratorPort
+title: Factory Loop Orchestrator, Internal Workflows, and Swappable Provider Factories (OrchestratorFactory & RuntimeFactory)
 status: proposed
 date: 2026-12-11
 issue: 13980
@@ -10,7 +10,7 @@ related_adrs: [ADR-030-inngest-as-durable-trigger-layer, ADR-075-agent-sandbox-t
 brand_survival_threshold: single-user incident
 ---
 
-# ADR-344: Factory Loop Orchestrator, Internal Workflows, and Engine-Agnostic `OrchestratorPort`
+# ADR-344: Factory Loop Orchestrator, Internal Workflows, and Swappable Provider Factories (`OrchestratorFactory` & `RuntimeFactory`)
 
 Brainstorm: `knowledge-base/project/brainstorms/2026-12-11-factory-loop-orchestrator-and-workflows-brainstorm.md` (`Ref #13980`).
 Excalidraw Architecture & Sequence Diagrams:
@@ -76,13 +76,21 @@ type RunState = {
 6. **Loop 5 — Automated `Main Guard` Andon Cord:** Serialize `ship:${repoId}` (`limit: 1` for Partners 1–5; Merge Queue `ALLGREEN` on multi-PR repos) behind `repoState.mainHealth === "green"`. On red `main`, automatically pause queued `ship` transitions (leaving non-ship `Plan/Implement/Review` runs active) and dispatch **1 priority `main_repair` run** reusing the exact same CI Classifier + Fixer Workflow (hotfix or auto-revert + `enqueue(jump: true)`, escalating `ci/main-broken` if still red after 1 attempt).
 7. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
 
-### 2. Engine-Agnostic `OrchestratorPort` Seam & Substrate Path
+### 2. Swappable-Provider Factory Principle (`OrchestratorFactory`, `RuntimeFactory`, `AgentHarnessFactory`)
 
-All workflow definitions and stage transitions MUST talk only to a thin `OrchestratorPort` interface (`dispatchStage`, `waitForEvent`, `acquireRepoShipLock`, `setMainHealth`, `recordStageTelemetry`) so the durable execution backend can be swapped without rewriting Workflow logic:
+Whenever Soleur depends on an infrastructure or execution concept with swappable providers, isolate it behind a typed Factory interface from Day 1 so swapping backends minimizes customer migration risk and prevents vendor lock-in:
 
-- **Partners 1–5 (current → Jan–Feb 2027 funding gate):** Keep existing self-hosted **Inngest v4** for current crons/triggers (zero `#13980` migration churn; business-hours Mon–Fri CET SLA). Require Wave 3's real-time credit/cap ledger to record `workflow_stage` and `retry_reason` per run.
-- **Post-Pilot #1–3 Substrate Selection Gate (required before Partner #6+ or 24/7 SLA):** Do **not** build multi-node HA on SSPL-1.0 self-hosted Inngest without first running a 1–2 day `OrchestratorPort` spike comparing:
-  1. **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`) — Primary Candidate:** Managed HA/failover (eliminates singleton VM + Redis SPOF), zero new sub-processor (`Cloudflare Inc` is already in `article-30-register.md` under DPF + SCCs + CBPR), zero SSPL copyleft risk, `$0` CPU while waiting on `waitForEvent`, and native single-threaded `MainGuardDO` per-repo ship locks + Andon Cord. Must verify mTLS/Cloudflare Tunnel (`ADR-331`) dispatch to Hetzner sandboxes, per-step limits, and Art. 30 activity registration + `soleur:gdpr-gate`.
+| Factory Interface | Responsibility | Current / Day-1 Backend | Planned / Candidate Backends |
+|---|---|---|---|
+| **`OrchestratorFactory`** | Outer loop durability, `dispatchStage`, `waitForEvent`, `acquireRepoShipLock`, `setMainHealth`, `recordStageTelemetry` | **Self-hosted Inngest v4** (build thin `OrchestratorFactory` adapter *now* even for Inngest so switching later is low-risk for customers) | **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** *(primary Post-Pilot candidate)*; **Restate** (3-node Hetzner EU Raft cluster — self-hosted fallback); Temporal |
+| **`RuntimeFactory`** | Isolated sandbox compute lifecycle, volume/workspace mount, egress proxy & pre-LLM redaction boundary | **Host `bwrap` / Task VM** (`ADR-075`, `ADR-325`) | **Cloudflare Sandbox**, **Kubernetes Agentic Cluster**, Daytona, E2B, Modal |
+| **`AgentHarnessFactory`** | Coding-agent runtime dispatch & streaming (`agent-engine-adapter-factory.ts` + `agent-engine-contract.ts`) | **Claude Code (`claude-code-v1`)** | Codex, Grok Build, Devin, OpenCode, Antigravity |
+
+**Substrate sequencing under `OrchestratorFactory`:**
+
+- **Partners 1–5 (current → Jan–Feb 2027 funding gate):** Introduce the thin **`OrchestratorFactory`** interface wrapping existing self-hosted **Inngest v4** (minimizing customer migration risk when switching backends later; Mon–Fri CET business-hours SLA). Keep Wave 3's real-time credit/cap ledger recording `workflow_stage` and `retry_reason` per run.
+- **Post-Pilot #1–3 Substrate Selection Gate (required before Partner #6+ or 24/7 SLA):** Do **not** build multi-node HA on SSPL-1.0 self-hosted Inngest without first running a 1–2 day `OrchestratorFactory` spike comparing:
+  1. **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`) — Primary Candidate:** Managed HA/failover (eliminates singleton VM + Redis SPOF), zero new sub-processor (`Cloudflare Inc` is already in `article-30-register.md` under DPF + SCCs + CBPR), zero SSPL copyleft risk, `$0` CPU while waiting on `waitForEvent`, and native single-threaded `MainGuardDO` per-repo ship locks + Andon Cord. Must verify mTLS/Cloudflare Tunnel (`ADR-331`) dispatch to sandbox runtimes, per-step limits, and Art. 30 activity registration + `soleur:gdpr-gate`.
   2. **Restate (`restatedev/restate`, 3-node Hetzner EU Raft cluster) — Self-Hosted Fallback:** Built-in Raft HA in a single Rust binary (no Redis SPOF), Virtual Objects matching `MainGuard`, BSL 1.1 with explicit SaaS/DSL carve-out, zero US-importer transfer if kept strictly on Hetzner EU.
 
 ### 3. Explicit Day-1 Non-Goals & Unlock Triggers
@@ -103,8 +111,8 @@ All workflow definitions and stage transitions MUST talk only to a thin `Orchest
 
 ### Negative / Risks
 
-- Maintaining the `OrchestratorPort` abstraction adds a small upfront interface layer before implementation begins.
-- Moving to Cloudflare Workflows + Durable Objects introduces managed-platform vendor dependency (mitigated by `OrchestratorPort` + Restate self-hosted fallback) and requires updating `article-30-register.md` and running `soleur:gdpr-gate` prior to production cutover.
+- Maintaining the `OrchestratorFactory` and `RuntimeFactory` abstractions adds a small upfront interface layer before implementation begins.
+- Moving to Cloudflare Workflows + Durable Objects introduces managed-platform vendor dependency (mitigated by `OrchestratorFactory` + Restate self-hosted fallback) and requires updating `article-30-register.md` and running `soleur:gdpr-gate` prior to production cutover.
 
 ## Alternatives Considered
 
