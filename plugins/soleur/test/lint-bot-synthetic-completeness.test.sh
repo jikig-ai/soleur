@@ -818,4 +818,79 @@ assert_eq "1" "$RC" "(zt4) benign deep nesting fails closed on the recursion bud
 assert_contains_sanitized "$OUT" "recursion budget" "(zt4) exhaustion diagnostic present"
 rm -rf "$WF"
 
-print_results 131
+# Tests (zu1)-(zu11): round-5 correctness-seat regression pins — gh/curl option
+# arity completeness, substitution extraction shell-correctness, trap scanning,
+# curl globbing fail-closed, wildcard consistency.
+echo "Test (zu): round-5 correctness-seat regression pins"
+WF=$(setup_wf_dir "zu1")
+write_wf "$WF/t.yml" 'gh api -p x repos/x/y/check-runs -f a=b'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu1) gh -p/--preview value no longer swallows the endpoint"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu2")
+write_wf "$WF/t.yml" 'gh api -t '\''{{.}}'\'' repos/x/y/check-runs -f a=b'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu2) gh -t/--template value no longer swallows the endpoint"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu3")
+write_wf "$WF/t.yml" 'gh api -p -f graphql -f query='\''mutation { createCheckRun(input:{}) { clientMutationId } }'\'''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu3) gh -p consuming an -f value cannot hide the graphql endpoint"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu4")
+write_wf "$WF/t.yml" 'x="lit'\'' $(gh pr create --title x) end"'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu4) apostrophe inside double quotes does not mask substitution scanning"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu5")
+write_wf "$WF/t.yml" 'x="$(echo '\'')'\'' ; gh pr create --title x)"'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu5) quoted close-paren does not truncate the substitution span"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu6")
+write_wf "$WF/t.yml" 'curl --cookie-jar -d https://api.github.com/repos/x/y/check-runs -d x'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu6) curl --cookie-jar arity cannot hide the positional endpoint"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu7")
+write_wf "$WF/t.yml" 'trap '\''gh pr create --title x'\'' EXIT'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu7) trap payload is scanned recursively"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu8")
+write_wf "$WF/t.yml" 'curl -d x https://api.github.com/repos/x/y/check-run[s-s]'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu8) curl URL globbing fails closed"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu9")
+write_wf "$WF/t.yml" 'curl -sg -d x https://api.github.com/repos/x/y/issues'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zu9) globoff + non-sensitive endpoint stays green"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zu10")
+write_wf "$WF/t.yml" 'curl -d x --user-agent -g https://api.github.com/repos/x/y/check-run[s-s]'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zu10) -g in a flag VALUE does not disarm globbing fail-closed"
+rm -rf "$WF"
+
+print_results 141

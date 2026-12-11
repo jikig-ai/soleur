@@ -86,7 +86,12 @@ set -euo pipefail
 # Further documented residuals:
 #   - template expressions expanding to MULTIPLE shell words, or glued into
 #     a larger word (g${{...}}h), carry tokens invisibly — no expression
-#     evaluator exists in the scan
+#     evaluator exists in the scan. A wildcard in COMMAND position (e.g.
+#     `${{ format('{0}rl','cu') }}` resolving to curl/bash) is the same
+#     layer: the scan cannot distinguish command-position from argument-
+#     position wildcards without separator-aware position tracking, and
+#     treating all wildcards as command tokens false-reds the corpus
+#     structurally (round-5 correctness P2, adjudicated as residual)
 #   - brace expansion (`gh pr {,create}`) and pathname expansion (`[g]h`)
 #     are not expanded — visible adversarial craft in review
 #   - runtime argv construction (xargs, `env -S`, shell aliases,
@@ -94,8 +99,22 @@ set -euo pipefail
 #   - expansion indirection: tokens hidden behind $VAR or $(...) results
 #   - heredoc bodies are scanned only when the segment command resolves to
 #     bash/sh lexically; piped-to-shell and indirect feeds are not
+#   - curl routing decoupling: --connect-to/--resolve plus Host-header or a
+#     direct-IP URL can route an innocuous-looking literal URL to the real
+#     api.github.com surface (round-5 correctness P2). Architectural —
+#     textual URL matching cannot model HTTP routing authority.
+#   - interactive-shell-only evaluated strings (PROMPT_COMMAND, shell rc
+#     files) require `bash -i`; noninteractive workflow shells do not source
+#     them. trap/eval/bash -c ARE scanned recursively.
+#   - the composite accepts any ancestor of live main as its base (behind is
+#     not a violation — the checkout/remote race would otherwise be
+#     intolerable); a STALE main-line checkout therefore passes containment.
+#     Accepted consciously: staleness bounds which scanner/composite vintage
+#     runs, but the bytes that run are still the caller's own workflow ref,
+#     and closing it requires pinning a freshness window the API cannot
+#     attest.
 #
-# Refs: #826, #1468, #3543, #3548, #12885 round-4
+# Refs: #826, #1468, #3543, #3548, #12885 round-4/round-5
 
 WORKFLOW_DIR="${WORKFLOW_DIR:-.github/workflows}"
 
@@ -659,6 +678,12 @@ def gh_like(word):
 
 
 def curl_like(word):
+    # WILD is deliberately NOT a curl token: template expressions are ubiquitous
+    # in workflow shell arguments, and anywhere-in-segment scanning cannot tell
+    # a command-position wildcard from an argument-position one — treating every
+    # wildcard as curl false-reds the corpus structurally. The command-position
+    # template wildcard is documented adversarial craft alongside multiword
+    # template expansion (round-5 correctness P2, adjudicated as residual).
     return word == "curl" or word.endswith("/curl")
 
 
@@ -685,21 +710,27 @@ def method_and_fields(args):
 def extract_substitutions(body, quote_aware=False):
     """Extract $(...) and `...` command-substitution spans. With quote_aware,
     single-quoted regions are skipped (substitution never executes inside them)
-    and backslash escapes the next byte; double quotes do NOT block substitution.
-    Without it (heredoc bodies), quoting is not special in bash heredoc bodies,
-    so the scan is a plain balanced-paren/backtick scan — over-extraction is the
-    safe direction under containment."""
+    and double-quote state is tracked — an apostrophe inside double quotes is
+    literal text, NOT a quote toggle, and vice versa (round-5 correctness P1).
+    The paren balancing inside a substitution is always shell-aware in both
+    modes: substitution content is parsed as shell wherever the substitution
+    executes, so a quoted ')' does not close the span."""
     spans = []
     i = 0
     n = len(body)
     in_sq = False
+    in_dq = False
     while i < n:
         ch = body[i]
         if quote_aware and ch == "\\":
             i += 2
             continue
-        if quote_aware and ch == "'":
+        if quote_aware and ch == "'" and not in_dq:
             in_sq = not in_sq
+            i += 1
+            continue
+        if quote_aware and ch == '"' and not in_sq:
+            in_dq = not in_dq
             i += 1
             continue
         if in_sq:
@@ -708,10 +739,27 @@ def extract_substitutions(body, quote_aware=False):
         if ch == "$" and i + 1 < n and body[i + 1] == "(":
             depth_p = 1
             j = i + 2
+            sq2 = False
+            dq2 = False
             while j < n and depth_p > 0:
-                if body[j] == "(":
+                cj = body[j]
+                if cj == "\\" and not sq2:
+                    j += 2
+                    continue
+                if cj == "'" and not dq2:
+                    sq2 = not sq2
+                    j += 1
+                    continue
+                if cj == '"' and not sq2:
+                    dq2 = not dq2
+                    j += 1
+                    continue
+                if sq2 or dq2:
+                    j += 1
+                    continue
+                if cj == "(":
                     depth_p += 1
-                elif body[j] == ")":
+                elif cj == ")":
                     depth_p -= 1
                 j += 1
             spans.append(body[i + 2:j - 1] if depth_p == 0 else body[i + 2:])
@@ -735,6 +783,7 @@ MUTATION_RE = re.compile(r"(^|[^A-Za-z_])mutation([^A-Za-z_]|$)")
 
 
 def shell_like(word):
+    # No WILD — same argument-position explosion as curl_like (see above).
     return (word in ("bash", "sh") or word.endswith("/bash") or word.endswith("/sh"))
 
 
@@ -785,15 +834,16 @@ def scan_chain(words, bodies=()):
 
 
 GH_API_VALUE_LONG = {"--method", "--raw-field", "--field", "--input", "--header",
-                     "--jq", "--template", "--cache", "--hostname"}
-GH_API_BOOL_LONG = {"--include", "--paginate", "--slurp", "--verbose", "--silent"}
+                     "--jq", "--template", "--cache", "--hostname", "--preview"}
+GH_API_BOOL_LONG = {"--include", "--paginate", "--slurp", "--verbose", "--silent",
+                    "--allow-escape-sequences"}
 # pflag shorthand arity: i/v boolean; X/f/F/H/q value-taking (the cluster
 # remainder or the next argument). Unknown shorthand chars are treated as
 # boolean — the wrong direction consumes a positional endpoint as a flag
 # value and misses detection, while treating them as boolean only risks a
 # false-red on the flag's value, which is the safe direction.
 GH_SHORT_BOOL = set("iv")
-GH_SHORT_VALUE = set("XfFHq")
+GH_SHORT_VALUE = set("XfFHqpt")
 
 
 def parse_cli_args(args, long_value, long_bool, short_bool, short_value):
@@ -931,18 +981,83 @@ def scan_api_tail(rest):
             violations.add("api-graphql-opaque")
 
 
-CURL_VALUE_LONG = {"--request", "--data", "--data-raw", "--data-binary", "--data-ascii",
-                   "--data-urlencode", "--json", "--form", "--form-string", "--upload-file",
-                   "--header", "--output", "--user", "--user-agent", "--referer", "--cookie",
-                   "--connect-timeout", "--max-time", "--retry", "--retry-delay", "--url",
-                   "--config", "--cacert", "--capath", "--cert", "--key", "--resolve",
-                   "--proxy", "--proxy-user", "--write-out", "--expect100-timeout",
-                   "--speed-time", "--speed-limit", "--limit-rate", "--interface", "--proto"}
-CURL_BOOL_LONG = {"--silent", "--show-error", "--fail", "--insecure", "--location",
-                  "--verbose", "--include", "--head", "--no-progress-meter", "--compressed",
-                  "--disable", "--globoff", "--ipv4", "--ipv6", "--http1.1", "--http2"}
-CURL_SHORT_BOOL = set("sSfkLvhiINnOJGgq")
-CURL_SHORT_VALUE = set("XdFTHouAebmxKEw")
+# Curl option arity scraped from `curl --help all` (round-5 correctness P1):
+# an incomplete table inverts the unknown-as-boolean safety assumption — a real
+# value-taking option treated as boolean leaves its value to be consumed as the
+# positional endpoint or swallows the endpoint as data. Keep this table complete
+# when curl versions bump; the unknown-as-boolean fallback is then truly safe.
+CURL_VALUE_LONG = {
+    "--abstract-unix-socket", "--alt-svc", "--aws-sigv4", "--cacert",
+    "--capath", "--cert", "--cert-type", "--ciphers",
+    "--config", "--connect-timeout", "--connect-to", "--continue-at",
+    "--cookie", "--cookie-jar", "--create-file-mode", "--crlfile",
+    "--curves", "--data", "--data-ascii", "--data-binary",
+    "--data-raw", "--data-urlencode", "--delegation", "--dns-interface",
+    "--dns-ipv4-addr", "--dns-ipv6-addr", "--dns-servers", "--doh-url",
+    "--dump-header", "--ech", "--egd-file", "--engine",
+    "--etag-compare", "--etag-save", "--expect100-timeout", "--form",
+    "--form-string", "--ftp-account", "--ftp-alternative-to-user", "--ftp-method",
+    "--ftp-port", "--ftp-ssl-ccc-mode", "--happy-eyeballs-timeout-ms", "--haproxy-clientip",
+    "--header", "--help", "--hostpubmd5", "--hostpubsha256",
+    "--hsts", "--interface", "--ip-tos", "--ipfs-gateway",
+    "--json", "--keepalive-cnt", "--keepalive-time", "--key",
+    "--key-type", "--knownhosts", "--krb", "--libcurl",
+    "--limit-rate", "--local-port", "--login-options", "--mail-auth",
+    "--mail-from", "--mail-rcpt", "--max-filesize", "--max-redirs",
+    "--max-time", "--netrc-file", "--noproxy", "--oauth2-bearer",
+    "--output", "--output-dir", "--parallel-max", "--parallel-max-host",
+    "--pass", "--pinnedpubkey", "--preproxy", "--proto",
+    "--proto-default", "--proto-redir", "--proxy", "--proxy-cacert",
+    "--proxy-capath", "--proxy-cert", "--proxy-cert-type", "--proxy-ciphers",
+    "--proxy-crlfile", "--proxy-header", "--proxy-key", "--proxy-key-type",
+    "--proxy-pass", "--proxy-pinnedpubkey", "--proxy-service-name", "--proxy-tls13-ciphers",
+    "--proxy-tlsauthtype", "--proxy-tlspassword", "--proxy-tlsuser", "--proxy-user",
+    "--pubkey", "--quote", "--random-file", "--range",
+    "--rate", "--referer", "--request", "--request-target",
+    "--resolve", "--retry", "--retry-delay", "--retry-max-time",
+    "--sasl-authzid", "--service-name", "--sigalgs", "--socks4",
+    "--socks4a", "--socks5", "--socks5-gssapi-service", "--socks5-hostname",
+    "--speed-limit", "--speed-time", "--ssl-sessions", "--stderr",
+    "--telnet-option", "--tftp-blksize", "--time-cond", "--tls-max",
+    "--tls13-ciphers", "--tlsauthtype", "--tlspassword", "--tlsuser",
+    "--trace", "--trace-ascii", "--trace-config", "--unix-socket",
+    "--upload-file", "--upload-flags", "--url", "--url-query",
+    "--user", "--user-agent", "--variable", "--vlan-priority",
+    "--write-out"
+}
+CURL_BOOL_LONG = {
+    "--anyauth", "--append", "--basic", "--ca-native",
+    "--cert-status", "--compressed", "--compressed-ssh", "--create-dirs",
+    "--crlf", "--digest", "--disable", "--disable-eprt",
+    "--disable-epsv", "--disallow-username-in-url", "--doh-cert-status", "--doh-insecure",
+    "--dump-ca-embed", "--fail", "--fail-early", "--fail-with-body",
+    "--false-start", "--follow", "--form-escape", "--ftp-create-dirs",
+    "--ftp-pasv", "--ftp-pret", "--ftp-skip-pasv-ip", "--ftp-ssl-ccc",
+    "--ftp-ssl-control", "--get", "--globoff", "--haproxy-protocol",
+    "--head", "--http2", "--http2-prior-knowledge", "--http3",
+    "--http3-only", "--ignore-content-length", "--insecure", "--junk-session-cookies",
+    "--list-only", "--location", "--location-trusted", "--mail-rcpt-allowfails",
+    "--manual", "--metalink", "--mptcp", "--negotiate",
+    "--netrc", "--netrc-optional", "--no-alpn", "--no-buffer",
+    "--no-clobber", "--no-keepalive", "--no-npn", "--no-progress-meter",
+    "--no-sessionid", "--ntlm", "--ntlm-wb", "--out-null",
+    "--parallel", "--parallel-immediate", "--path-as-is", "--post301",
+    "--post302", "--post303", "--proxy-anyauth", "--proxy-basic",
+    "--proxy-ca-native", "--proxy-digest", "--proxy-http2", "--proxy-http3",
+    "--proxy-insecure", "--proxy-negotiate", "--proxy-ntlm", "--proxy-ssl-allow-beast",
+    "--proxy-ssl-auto-client-cert", "--proxy-tlsv1", "--proxytunnel", "--raw",
+    "--remote-header-name", "--remote-name", "--remote-name-all", "--remote-time",
+    "--remove-on-error", "--retry-all-errors", "--retry-connrefused", "--sasl-ir",
+    "--show-error", "--show-headers", "--silent", "--skip-existing",
+    "--socks5-basic", "--socks5-gssapi", "--socks5-gssapi-nec", "--ssl",
+    "--ssl-allow-beast", "--ssl-auto-client-cert", "--ssl-no-revoke", "--ssl-reqd",
+    "--ssl-revoke-best-effort", "--styled-output", "--suppress-connect-headers", "--tcp-fastopen",
+    "--tcp-nodelay", "--tftp-no-options", "--tls-earlydata", "--tr-encoding",
+    "--trace-ids", "--trace-time", "--use-ascii", "--verbose",
+    "--version", "--xattr"
+}
+CURL_SHORT_BOOL = set("BGIJLMNORSVZafgijklnpqsv")
+CURL_SHORT_VALUE = set("ACDEFHKPQTUXYbcdehmortuwxyz")
 
 
 def scan_curl_tail(rest, bodies=()):
@@ -998,10 +1113,29 @@ def scan_curl_tail(rest, bodies=()):
         return
     if not post:
         return
+    # Shell parameter expansion (${VAR}) never reaches curl as a literal brace —
+    # strip it before the glob test or every templated URL false-reds (the corpus
+    # credential pattern interpolates host/project into URLs). A bare { or [ that
+    # ISN'T expansion output is curl globbing syntax.
+    def glob_bytes(word):
+        stripped = re.sub(r"\$\{[^}]*\}", "", word)
+        return "{" in stripped or "[" in stripped
+    globbed = any(glob_bytes(w) for w in candidates)
+    # Arity-correct: only a parsed -g/--globoff flag counts — a "-g" byte string
+    # sitting in some other flag's VALUE never reaches curl as a flag and must
+    # not disarm the fail-closed check.
+    globbing_off = any(f in ("-g", "--globoff") for f, _v in pairs)
     for w in candidates:
         hit = sensitive_hit(w)
         if hit:
             violations.add("curl-post")
+            return
+        if globbed and not globbing_off:
+            # curl URL globbing ([x-y] ranges, {a,b} alternation) rewrites the
+            # route bytes at runtime — the literal endpoint test above cannot
+            # see check-run[s-s] for what it is. A globbed POST URL is not
+            # statically attributable; fail closed (round-5 correctness P2).
+            violations.add("curl-globbed-url")
             return
         if w == WILD or (w != WILD and WILD in w):
             # The URL position is template-wildcarded — the target is not
@@ -1057,6 +1191,18 @@ def scan_text(text, depth=0):
         for i, w in enumerate(words):
             if w == "eval" and i + 1 < len(words):
                 scan_text(" ".join(words[i + 1:]), depth + 1)
+                break
+        # trap's first non-flag argument is shell source the shell evaluates when
+        # the signal fires — including EXIT in a noninteractive workflow shell —
+        # invisible to chain scanning (round-5 correctness review P1). Scan it
+        # recursively; over-scanning the args of `trap -p`/`trap -l` is the safe
+        # direction under containment.
+        for i, w in enumerate(words):
+            if w == "trap" and i + 1 < len(words):
+                for k in range(i + 1, len(words)):
+                    if not words[k].startswith("-"):
+                        scan_text(words[k], depth + 1)
+                        break
                 break
 
         # Unquoted heredoc bodies undergo command substitution regardless of
@@ -1152,6 +1298,8 @@ for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
         printf 'FAIL: %s POSTs to the GitHub checks/pulls API via curl inline — fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
       api-graphql-mutation)
         printf 'FAIL: %s carries a graphql mutation inline — mutations reach createCheckRun/createPullRequest through the same object graph; fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
+      curl-globbed-url)
+        printf 'FAIL: %s POSTs through a curl URL containing glob bytes ([x-y]/{a,b} expand at runtime unless --globoff) — the route is not statically attributable, fails closed\n' "$(sanitize_log "$file")" ;;
       api-endpoint-opaque|curl-endpoint-opaque)
         printf 'FAIL: %s POST-shaped API access with a template-wildcarded endpoint — the target is not statically knowable, fails closed\n' "$(sanitize_log "$file")" ;;
       recursion-budget-exhausted)

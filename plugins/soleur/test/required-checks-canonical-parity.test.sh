@@ -894,6 +894,8 @@ check_semantic_invariants() {
   grep -q 'lint-fixture-content.mjs' "$f" || { echo "  semantic-pin: lint-fixture-content scan arm missing"; bad=1; }
   grep -q 'compare/main...' "$f" || { echo "  semantic-pin: HEAD containment check (compare base=main ahead_by) missing — confused-deputy base commits unbounded"; bad=1; }
   grep -q 'ahead_by' "$f" || { echo "  semantic-pin: ahead_by verification missing"; bad=1; }
+  grep -q 'the git index is not empty before staging' "$f" || { echo "  semantic-pin: pre-staging index-empty containment check missing — pre-staged content rides the bot commit"; bad=1; }
+  grep -q 'git checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"' "$f" || { echo "  semantic-pin: branch no longer cut from the verified pinned SHA — HEAD-movement TOCTOU regressed"; bad=1; }
   [[ "$bad" -eq 0 ]]
 }
 
@@ -2069,10 +2071,17 @@ case "${1-}" in
     [[ $# -ge 3 && "$2" == "--" ]] || t11_miss "$@"
     : > "$st/added"; exit 0 ;;
   diff)
-    t11_added || t11_miss "$@"
     [[ -e "$st/ls_remote" ]] && t11_miss "$@"
     [[ "${2-}" == --cached ]] || t11_miss "$@"
-    [[ $# -eq 3 && "$3" == --quiet ]] && exit 1
+    if [[ $# -eq 3 && "$3" == --quiet ]]; then
+      # Two --quiet call sites, distinguished by ordering: the pre-staging
+      # containment check (index must be EMPTY — before `git add`, answer 0)
+      # and the nothing-to-commit check (after staging — answer 1, non-empty).
+      # A pre-staging call after `add` or a post-staging call before it is a
+      # production-ordering violation and misses.
+      if t11_added; then exit 1; else exit 0; fi
+    fi
+    t11_added || t11_miss "$@"
     [[ $# -ge 4 && "$3" == --unified=0 && "$4" == -- ]] || t11_miss "$@"
     exit 0 ;;
   # After the arm, in this order and once each: the branch probe, the branch cut, the commit.
@@ -2092,7 +2101,10 @@ case "${1-}" in
     : > "$st/rev_parsed"; printf 't11fixtureheadsha\n'; exit 0 ;;
   checkout)
     [[ -e "$st/ls_remote" && -e "$st/verified" && ! -e "$st/checked_out" ]] || t11_miss "$@"
-    [[ $# -eq 3 && "$2" == -b && "$3" == "$(<"$st/branch")" ]] || t11_miss "$@"
+    # Four arguments: the branch is cut from the verified pinned SHA, not the
+    # mutable HEAD ref — a three-argument checkout is the TOCTOU regression.
+    [[ $# -eq 4 && "$2" == -b && "$3" == "$(<"$st/branch")" \
+      && "$4" == t11fixtureheadsha ]] || t11_miss "$@"
     : > "$st/checked_out"; exit 0 ;;
   commit)
     [[ -e "$st/checked_out" && ! -e "$st/committed" ]] || t11_miss "$@"
