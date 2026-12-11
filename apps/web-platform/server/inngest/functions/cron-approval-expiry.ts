@@ -27,7 +27,8 @@ import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 import { notifyApprovalExpired } from "@/server/approval/notify";
-import { sweepApprovals, type ApprovalRpcClient, type SweepResult } from "@/server/approval/service";
+import { sweepApprovals, type SweepResult } from "@/server/approval/service";
+import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import { postSentryHeartbeat, type HandlerArgs } from "./_cron-shared";
 
 export const SENTRY_MONITOR_SLUG = "scheduled-approval-expiry";
@@ -49,7 +50,7 @@ export async function cronApprovalExpiryHandler({ step, logger }: HandlerArgs): 
   const swept = await step.run("approval-sweep", async (): Promise<{ ok: true; result: SweepResult } | { ok: false }> => {
     try {
       const { createServiceClient } = await import("@/lib/supabase/service");
-      const result = await sweepApprovals(createServiceClient() as unknown as ApprovalRpcClient);
+      const result = await sweepApprovals(toApprovalRpcClient(createServiceClient()));
       return { ok: true, result };
     } catch (err) {
       // `cron`, not `fn`: `fn` is the failing RPC name that the thrown error contributes, and must not be overwritten.

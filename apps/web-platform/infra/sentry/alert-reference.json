@@ -955,7 +955,10 @@
       "2321651",
       "2359391",
       "2396154",
-      "2409332"
+      "2409332",
+      "2557403",
+      "2586358",
+      "2607514"
     ],
     "enabled": true,
     "frequency": 1441,
@@ -1029,6 +1032,39 @@
       }
     ],
     "triggerLogicType": "any-short"
+  },
+  "dsar-workspace-source-unavailable": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "dsar-workspace-source-unavailable"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 48,
+    "name": "dsar-workspace-source-unavailable",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
   },
   "egress-audit-read-failure": {
     "actionFilters": [
@@ -1294,6 +1330,128 @@
       }
     ],
     "triggerLogicType": "single"
+  },
+  "git-data-erasure-redrive-escalation": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "escalation",
+              "match": "in",
+              "value": "20d,28d"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "cron-git-data-erasure-redrive"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 360,
+    "name": "git-data-erasure-redrive-escalation",
+    "triggerConditions": [
+      {
+        "comparison": true,
+        "type": "first_seen_event"
+      },
+      {
+        "comparison": true,
+        "type": "reappeared_event"
+      },
+      {
+        "comparison": true,
+        "type": "regression_event"
+      },
+      {
+        "comparison": {
+          "interval": "1h",
+          "value": 0
+        },
+        "type": "event_frequency_count"
+      }
+    ],
+    "triggerLogicType": "any-short"
+  },
+  "git-data-erasure-redrive-no-progress": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "cron-git-data-erasure-redrive"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "reason",
+              "match": "eq",
+              "value": "no_erasure_progress"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 720,
+    "name": "git-data-erasure-redrive-no-progress",
+    "triggerConditions": [
+      {
+        "comparison": true,
+        "type": "first_seen_event"
+      },
+      {
+        "comparison": true,
+        "type": "reappeared_event"
+      },
+      {
+        "comparison": true,
+        "type": "regression_event"
+      },
+      {
+        "comparison": {
+          "interval": "1h",
+          "value": 0
+        },
+        "type": "event_frequency_count"
+      }
+    ],
+    "triggerLogicType": "any-short"
   },
   "git-data-host-key-pin-fault": {
     "actionFilters": [
@@ -1839,6 +1997,198 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "keyward-refusal-or-watch": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "component",
+              "match": "eq",
+              "value": "keyward"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "event",
+              "match": "in",
+              "value": "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 7,
+    "name": "keyward-refusal-or-watch",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
+  "keyward-release": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "component",
+              "match": "eq",
+              "value": "keyward"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "event",
+              "match": "in",
+              "value": "release,enroll,admin"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 6,
+    "name": "keyward-release",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
+  "legal-acceptance-failure-burst": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "legal-acceptance"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "in",
+              "value": "decide_rejected,reauth_failed"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 45,
+    "name": "legal-acceptance-failure-burst",
+    "triggerConditions": [
+      {
+        "comparison": {
+          "interval": "1h",
+          "value": 3
+        },
+        "type": "event_frequency_count"
+      }
+    ],
+    "triggerLogicType": "single"
+  },
+  "legal-acceptance-row-without-event": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "legal-acceptance"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "row_without_event"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 46,
+    "name": "legal-acceptance-row-without-event",
+    "triggerConditions": [
+      {
+        "comparison": true,
+        "type": "first_seen_event"
+      },
+      {
+        "comparison": true,
+        "type": "reappeared_event"
+      },
+      {
+        "comparison": true,
+        "type": "regression_event"
+      },
+      {
+        "comparison": {
+          "interval": "1h",
+          "value": 0
+        },
+        "type": "event_frequency_count"
+      }
+    ],
+    "triggerLogicType": "any-short"
+  },
   "local-cache-reload-rate": {
     "actionFilters": [
       {
@@ -1967,6 +2317,59 @@
     "enabled": true,
     "frequency": 22,
     "name": "ops-email-delivery-failure",
+    "triggerConditions": [
+      {
+        "comparison": true,
+        "type": "first_seen_event"
+      },
+      {
+        "comparison": true,
+        "type": "reappeared_event"
+      },
+      {
+        "comparison": true,
+        "type": "regression_event"
+      },
+      {
+        "comparison": {
+          "interval": "1h",
+          "value": 0
+        },
+        "type": "event_frequency_count"
+      }
+    ],
+    "triggerLogicType": "any-short"
+  },
+  "origin-tls-event": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "origin_tls"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 47,
+    "name": "origin-tls-event",
     "triggerConditions": [
       {
         "comparison": true,
@@ -2343,7 +2746,7 @@
             "comparison": {
               "key": "stage",
               "match": "in",
-              "value": "workspaces_luks_provision_config,workspaces_luks_provision_device,workspaces_luks_provision_discriminate,workspaces_luks_provision_key,workspaces_luks_provision_format,workspaces_luks_provision_open,workspaces_luks_provision_wire,workspaces_luks_provision_mount,workspaces_luks_not_mounted,fresh_boot_not_ready_token,fresh_boot_not_ready_vector,fresh_boot_not_ready_volume,fresh_boot_not_ready_luks,workspaces_luks_provision_escrow"
+              "value": "workspaces_luks_provision_config,workspaces_luks_provision_device,workspaces_luks_provision_discriminate,workspaces_luks_provision_key,workspaces_luks_provision_format,workspaces_luks_provision_open,workspaces_luks_provision_wire,workspaces_luks_provision_mount,workspaces_luks_not_mounted,fresh_boot_not_ready_token,fresh_boot_not_ready_vector,fresh_boot_not_ready_volume,fresh_boot_not_ready_luks,fresh_boot_not_ready_kernel,workspaces_luks_provision_escrow"
             },
             "type": "tagged_event"
           }

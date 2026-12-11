@@ -5,7 +5,7 @@
 # startedAt}...]} on stdout, paginates on pageInfo.hasNextPage, and FAILS LOUD
 # (non-zero + stderr) on a non-array `.data.runs.edges` — never a false-clean
 # "no double-fire". `scheduled_tick` must appear nowhere (does not exist in
-# inngest v1.45.1).
+# inngest v1.53.0).
 #
 # Test seam: INNGEST_DOUBLEFIRE_RUNS_FIXTURE (a dir with page-N.json runs
 # responses) short-circuits the curl. No network, no inngest, no root.
@@ -23,7 +23,7 @@ assert_eq() {
   else echo "  FAIL: $desc"; echo "    expected: $expected"; echo "    actual:   $actual"; FAIL=$((FAIL + 1)); fi
 }
 
-# Build a v1.45.1-shaped runs page.
+# Build a v1.53.0-shaped runs page.
 # Args: <hasNextPage> <endCursor> <edges-json> [<totalCount>]
 #
 # totalCount is the SERVER's count of runs matching the filter across ALL pages — it is
@@ -145,7 +145,7 @@ test_query_shape() {
   if grep -q 'STARTED_AT' "$TARGET"; then echo "  PASS: timeField STARTED_AT present"; PASS=$((PASS + 1));
   else echo "  FAIL: STARTED_AT not referenced"; FAIL=$((FAIL + 1)); fi
   if grep -q 'scheduled_tick' "$TARGET"; then
-    echo "  FAIL: scheduled_tick must appear nowhere (does not exist in v1.45.1)"; FAIL=$((FAIL + 1));
+    echo "  FAIL: scheduled_tick must appear nowhere (does not exist in v1.53.0)"; FAIL=$((FAIL + 1));
   else echo "  PASS: no scheduled_tick reference"; PASS=$((PASS + 1)); fi
 }
 
@@ -258,8 +258,8 @@ test_df_connect_timeout_and_clamp() {
     echo "  PASS: per-page budget floored to PREFLIGHT_PAGE_MIN_S (anti-starvation)"; PASS=$((PASS+1));
   else echo "  FAIL: per-page budget NOT floored to PREFLIGHT_PAGE_MIN_S — late pages can starve"; FAIL=$((FAIL+1)); fi
   # SUM bound must remain airtight: DEADLINE default + PAGE_MIN default < the 120s outer curl.
-  local dl pmin; dl=$(grep -oP 'PREFLIGHT_DEADLINE_S:-\K[0-9]+' "$TARGET" | head -1)
-  pmin=$(grep -oP 'PREFLIGHT_PAGE_MIN_S:-\K[0-9]+' "$TARGET" | head -1)
+  local dl pmin; dl=$(grep -oP 'PREFLIGHT_DEADLINE_S:-\K[0-9]+' "$TARGET" | head -1) || true
+  pmin=$(grep -oP 'PREFLIGHT_PAGE_MIN_S:-\K[0-9]+' "$TARGET" | head -1) || true
   if [[ -n "$dl" && -n "$pmin" && $(( dl + pmin )) -lt 120 ]]; then
     echo "  PASS: SUM bound DEADLINE($dl)+PAGE_MIN($pmin) < 120 outer curl"; PASS=$((PASS+1));
   else echo "  FAIL: SUM bound violated: DEADLINE($dl)+PAGE_MIN($pmin) not < 120"; FAIL=$((FAIL+1)); fi
@@ -749,8 +749,8 @@ test_df_build_body_harness_is_live() {
   # ORDER: the fixture seam must sit BELOW body construction, else every
   # fixture-driven test bypasses the real path again (how #6617 shipped green).
   local build_ln seam_ln
-  build_ln=$(grep -n 'body=$(build_request_body' "$TARGET" | head -1 | cut -d: -f1)
-  seam_ln=$(grep -n 'if \[\[ -n "$FIXTURE_DIR" \]\]' "$TARGET" | head -1 | cut -d: -f1)
+  build_ln=$(grep -n 'body=$(build_request_body' "$TARGET" | head -1 | cut -d: -f1) || true
+  seam_ln=$(grep -n 'if \[\[ -n "$FIXTURE_DIR" \]\]' "$TARGET" | head -1 | cut -d: -f1) || true
   if [[ -z "$build_ln" || -z "$seam_ln" ]]; then
     echo "  FAIL: could not locate anchors (build=$build_ln seam=$seam_ln)"; FAIL=$((FAIL+1))
   elif [[ "$build_ln" -lt "$seam_ln" ]]; then

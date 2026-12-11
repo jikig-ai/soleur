@@ -5,8 +5,11 @@
 # Shared core behind `product-roadmap validate` (drift report) and `next`
 # (advisory next-action). Part of feat-roadmap-program-layer's report-only
 # design: this module NEVER writes to roadmap.md or any file. When drift is
-# found, remediation routes through the existing cron-roadmap-review.ts (the
-# sole writer, via reviewed fix PRs) — see ADR-033 / ADR-054.
+# found, remediation goes in a reviewed roadmap PR, never in a consumer's PR
+# (cron-roadmap-review.ts is one automated writer; cron-growth-audit.ts and
+# the product-roadmap workshop also write roadmap.md; none of them updates the
+# Current State count cells) — see ADR-054 and
+# ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn.
 #
 # Verdict vocabulary mirrors cron-roadmap-review.ts's prompt:
 #   STALE_STATUS    — roadmap count cell disagrees with the live milestone
@@ -58,7 +61,7 @@ extract_phase_counts() {
   | while IFS= read -r line; do
       grep -qE '[0-9]+ open, [0-9]+ closed' <<<"$line" || continue
       num="$(printf '%s\n' "$line" | sed -E 's/^\| Phase ([0-9]+).*/\1/')"
-      counts="$(printf '%s\n' "$line" | grep -oE '[0-9]+ open, [0-9]+ closed' | head -1)"
+      counts="$(printf '%s\n' "$line" | grep -oE '[0-9]+ open, [0-9]+ closed' | head -1)" || true
       open="$(printf '%s\n' "$counts" | sed -E 's/^([0-9]+) open.*/\1/')"
       closed="$(printf '%s\n' "$counts" | sed -E 's/^[0-9]+ open, ([0-9]+) closed/\1/')"
       printf '%s|%s|%s\n' "$num" "$open" "$closed"
@@ -77,10 +80,12 @@ reconcile_counts() {
   [[ -z "$rows" ]] && return 0
   while IFS='|' read -r num ropen rclosed; do
     [[ -z "${num:-}" ]] && continue
+    # A jq failure (missing binary, malformed milestone data) must not read as
+    # "no milestone": that would print MISSING_ISSUE for every phase.
     found="$(jq -r --arg n "$num" '
       [ .[] | select(.title | test("^Phase " + $n + "[:( ]")) ] | first
       | if . == null then empty else "\(.open_issues)|\(.closed_issues)" end' \
-      <<< "$ms_json")"
+      <<< "$ms_json" 2>/dev/null)" || return 2
     if [[ -z "$found" ]]; then
       printf 'MISSING_ISSUE|phase %s|roadmap=%so/%sc|milestone=none\n' "$num" "$ropen" "$rclosed"
       continue
@@ -175,7 +180,7 @@ filter_frontier() {
 
 # --- CLI entrypoint (only when executed directly, never when sourced) ---
 _milestones_json() {
-  gh api 'repos/{owner}/{repo}/milestones?state=all&per_page=100' \
+  gh api --paginate 'repos/{owner}/{repo}/milestones?state=all&per_page=100' \
     --jq '[ .[] | {title, state, open_issues, closed_issues} ]'
 }
 
@@ -200,11 +205,24 @@ main() {
         return 64
       fi
       local ms verdicts
+      # Fail closed before any comparison: an unreadable roadmap, or one with no
+      # countable Phase row, would otherwise report "clean".
+      if [[ ! -f "$ROADMAP_FILE" || ! -r "$ROADMAP_FILE" ]]; then
+        echo "roadmap-reconcile: ERROR — roadmap file not readable (run from the repository root)." >&2
+        return 2
+      fi
+      if [[ -z "$(extract_phase_counts < "$ROADMAP_FILE")" ]]; then
+        echo "roadmap-reconcile: ERROR — no Phase row with open/closed counts under ## Current State; nothing to compare." >&2
+        return 2
+      fi
       if ! ms="$(_milestones_json 2>/dev/null)"; then
         echo "roadmap-reconcile: ERROR — could not fetch GitHub milestones (gh auth?)." >&2
         return 2
       fi
-      verdicts="$(reconcile_counts "$ROADMAP_FILE" <(printf '%s' "$ms"))"
+      if ! verdicts="$(reconcile_counts "$ROADMAP_FILE" <(printf '%s' "$ms"))"; then
+        echo "roadmap-reconcile: ERROR — could not reconcile roadmap counts against milestones." >&2
+        return 2
+      fi
       if [[ -z "$verdicts" ]]; then
         echo "roadmap-validate: clean — Current State counts match GitHub milestones."
         return 0
@@ -212,8 +230,8 @@ main() {
       echo "roadmap-validate: drift detected (read-only — no file was modified)"
       echo "$verdicts"
       echo ""
-      echo "To fix: trigger the roadmap-review cron, which opens a reviewed PR:"
-      echo "  /soleur:trigger-cron cron/roadmap-review.manual-trigger"
+      echo "To fix: correct the Current State counts in a separate, human-reviewed roadmap PR"
+      echo "  (no automated job updates them)."
       return 1
       ;;
     next)

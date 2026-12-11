@@ -155,13 +155,37 @@ When evidence is being handed to outside counsel, bundle it with a fresh RFC 316
 
    ```bash
    cp records/*.json .
-   # Fetch the most-recent monthly TSR
+   # Fetch the most-recent monthly manifest+.tsr pair. Keys under the month
+   # prefix are per-run versioned (manifest-<run_id>-<run_attempt>.jsonl and
+   # manifest-<run_id>-<run_attempt>.tsr); the transition month and earlier
+   # months may also hold the legacy fixed pair manifest.jsonl and
+   # manifest.tsr — this recipe resolves both shapes. Take the newest
+   # manifest-*.jsonl by LastModified whose same-stem .tsr also exists: a
+   # .jsonl without its sibling marks an incomplete run — skip it and take
+   # the previous complete pair. A month prefix holds ~2 objects per run
+   # attempt, so a single unpaginated listing is sufficient.
+   PREFIX="timestamps/$(date -u +%Y-%m)/"
+   LIST=$(aws --endpoint-url "$R2_CLA_EVIDENCE_ENDPOINT" s3api list-objects-v2      --bucket "$R2_CLA_EVIDENCE_BUCKET" --prefix "$PREFIX" --output json)
+   [ -n "$LIST" ] || { echo "list-objects-v2 returned nothing for $PREFIX — transport/credential failure, not an empty month"; exit 1; }
+   JSONL_KEY=$(printf '%s' "$LIST" | jq -r '
+     [.Contents[]?.Key] as $all
+     | [.Contents[]? | select(.Key | test("/manifest(-[0-9]+-[0-9]+)?\\.jsonl$"))]
+     | sort_by(.LastModified) | reverse
+     | first(.[] | select(.Key | sub("\\.jsonl$"; ".tsr") as $t | $all | index($t) != null))
+     | .Key // empty')
+   [ -n "$JSONL_KEY" ] || { echo "no complete monthly pair under $PREFIX — nothing to bundle"; exit 1; }
+   TSR_KEY="${JSONL_KEY%.jsonl}.tsr"
    aws --endpoint-url "$R2_CLA_EVIDENCE_ENDPOINT" s3 cp \
-     "s3://${R2_CLA_EVIDENCE_BUCKET}/timestamps/$(date -u +%Y-%m)/manifest.tsr" \
-     monthly.tsr
+     "s3://${R2_CLA_EVIDENCE_BUCKET}/${JSONL_KEY}" monthly.jsonl
    aws --endpoint-url "$R2_CLA_EVIDENCE_ENDPOINT" s3 cp \
-     "s3://${R2_CLA_EVIDENCE_BUCKET}/timestamps/$(date -u +%Y-%m)/manifest.jsonl" \
-     monthly.jsonl
+     "s3://${R2_CLA_EVIDENCE_BUCKET}/${TSR_KEY}" monthly.tsr
+   # Trust-anchor cross-check: the canonical latest manifest also lives on
+   # the cla-signatures branch (the R2 token cannot write git). A sha256
+   # mismatch means a non-workflow writer touched timestamps/ or a run's
+   # git persist is still in flight — stop and flag; do NOT bundle.
+   sha256sum monthly.jsonl | awk '{print $1}'
+   git show "origin/cla-signatures:timestamps/$(date -u +%Y-%m)/manifest.jsonl" \
+     | sha256sum | awk '{print $1}'
    tar czf /tmp/cla-export.tar.gz records/*.json manifest.txt request.tsq response.tsr monthly.tsr monthly.jsonl
    sha256sum /tmp/cla-export.tar.gz | tee /tmp/cla-export.tar.gz.sha256
    ```
@@ -198,7 +222,9 @@ operator's local shell.
 
    ```bash
    export CF_ADMIN_TOKEN="<paste from dashboard>"
-   export CF_ACCOUNT_ID="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain)"
+   # CF_R2_ACCOUNT_ID, not CF_ACCOUNT_ID: R2 stays on the legacy account (ADR-329, #12931),
+   # while CF_ACCOUNT_ID names the Soleur account once the migration flips it.
+   export CF_ACCOUNT_ID="$(doppler secrets get CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --plain)"
    export R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence"
    export R2_CLA_EVIDENCE_ENDPOINT="https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
    export TARGET_KEY="signatures/<sha>.json"      # output of §7.2
@@ -356,11 +382,22 @@ Do NOT wait for the 1-hour TTL.
 
 ### 7.7 Confirm in the next monthly manifest
 
-After the next month's `cla-evidence-timestamp.yml` run, verify the tombstone is in the manifest:
+After the next month's `cla-evidence-timestamp.yml` run, verify the tombstone is in the manifest. The month's object keys are per-run versioned, so select the latest complete manifest as in §6 step 4 (newest `manifest-*.jsonl` by `LastModified` under `timestamps/<next-month>/` whose same-stem `.tsr` also exists — a `.jsonl` without its sibling `.tsr` marks an incomplete run; read the previous complete pair instead):
 
 ```bash
+PREFIX="timestamps/<next-month>/"
+LIST=$(aws --endpoint-url "$R2_CLA_EVIDENCE_ENDPOINT" s3api list-objects-v2 \
+  --bucket "$R2_CLA_EVIDENCE_BUCKET" --prefix "$PREFIX" --output json)
+[ -n "$LIST" ] || { echo "list-objects-v2 returned nothing for $PREFIX — transport/credential failure, not an empty month"; exit 1; }
+JSONL_KEY=$(printf '%s' "$LIST" | jq -r '
+  [.Contents[]?.Key] as $all
+  | [.Contents[]? | select(.Key | test("/manifest(-[0-9]+-[0-9]+)?\\.jsonl$"))]
+  | sort_by(.LastModified) | reverse
+  | first(.[] | select(.Key | sub("\\.jsonl$"; ".tsr") as $t | $all | index($t) != null))
+  | .Key // empty')
+[ -n "$JSONL_KEY" ] || { echo "no manifest pair under $PREFIX yet — the monthly run has not landed; re-check after it, do NOT file P1"; exit 1; }
 aws --endpoint-url "$R2_CLA_EVIDENCE_ENDPOINT" s3 cp \
-  "s3://${R2_CLA_EVIDENCE_BUCKET}/timestamps/<next-month>/manifest.jsonl" - \
+  "s3://${R2_CLA_EVIDENCE_BUCKET}/${JSONL_KEY}" - \
   | grep "tombstones/<sha>.deleted.json"
 ```
 
@@ -384,6 +421,8 @@ Every operation against the bucket (read, write, delete, governance bypass) is r
 
 ```bash
 # Replace the placeholders. The token must have "Account Audit Logs: Read".
+# R2 events are on the legacy account: CF_ACCOUNT_ID here is the CF_R2_ACCOUNT_ID value
+# exported in §7.1 (ADR-329, #12931), never the prd_terraform CF_ACCOUNT_ID key.
 curl -sS \
   -H "Authorization: Bearer $CF_API_TOKEN" \
   "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/audit_logs?since=2026-01-01T00:00:00Z&before=2026-01-31T23:59:59Z&action.type=write&per_page=1000" \

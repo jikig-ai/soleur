@@ -25,6 +25,7 @@ import {
   type ApprovalNotifyKind,
 } from "@/lib/approval-copy";
 import type { FailureReason } from "@/lib/failure-reason";
+import type { DsarExportFailureReason } from "@/server/dsar-failure-reason";
 import type { WSMessage } from "@/lib/types";
 import { isConversationViewed } from "./session-registry";
 
@@ -1268,8 +1269,9 @@ export async function notifyTaskCompleted(opts: {
 // ---------------------------------------------------------------------------
 
 // Internal code -> user-facing copy. Codes themselves never reach the
-// body (they would leak internal taxonomy and rot under refactor).
-const DSAR_FAILURE_COPY: Record<string, string> = {
+// body (they would leak internal taxonomy and rot under refactor). Keyed by
+// DsarExportFailureReason, so a new failure_reason fails the build until it has copy.
+const DSAR_FAILURE_COPY: Record<DsarExportFailureReason, string> = {
   job_timeout:
     "We weren't able to package your data within the time limit. Please request the export again — if it keeps failing, contact legal@jikigai.com.",
   // 'account_deleted_during_export' is referenced for completeness but
@@ -1283,11 +1285,15 @@ const DSAR_FAILURE_COPY: Record<string, string> = {
     "Your account contains more data than the self-serve export currently supports. Please email legal@jikigai.com and we will package your bundle manually within 7 business days.",
   archive_error:
     "We hit an unexpected error while packaging your data. Please request the export again.",
+  // #13366 (CPO C2): no archive was built, so an incomplete export never looks complete. No internal term.
+  workspace_source_unavailable:
+    "We could not include your workspace files in the export right now, so we stopped rather than send you an incomplete copy. Please request the export again later. If it keeps failing, contact legal@jikigai.com.",
 };
 
-function dsarFailureCopy(reason: string): string {
+/** Exported for the #13366 wording test; the email body uses it. */
+export function dsarFailureCopy(reason: string): string {
   return (
-    DSAR_FAILURE_COPY[reason] ??
+    (DSAR_FAILURE_COPY as Readonly<Record<string, string | undefined>>)[reason] ??
     "We weren't able to complete your data export. Please request it again or contact legal@jikigai.com."
   );
 }
@@ -1317,7 +1323,18 @@ export async function sendDsarExportReadyEmail(
   expiresAt: Date,
 ): Promise<boolean> {
   const email = await lookupUserEmail(userId);
-  if (!email) return false;
+  if (!email) {
+    // #13366 (cq-silent-fallback-must-mirror-to-sentry): mirror skipped ready-email
+    // dispatch to Sentry without any email address (userId is HMAC-pseudonymized
+    // at the observability.ts emit boundary).
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "dsar-export-ready-email-missing-address",
+      message: "DSAR ready email skipped: user email address missing",
+      extra: { userId, jobId },
+    });
+    return false;
+  }
 
   const downloadUrl = `${appUrl()}/api/account/export/${jobId}/download`;
   // Format expiry as a human-friendly UTC date — "the link expires in
@@ -1341,7 +1358,16 @@ export async function sendDsarExportReadyEmail(
   });
 
   if (error) {
-    log.error({ userId, jobId, err: error }, "Failed to send DSAR ready email");
+    // #13366 / #8629 (cq-silent-fallback-must-mirror-to-sentry): mirror Resend
+    // errors to Sentry without a preceding log.error (reportSilentFallback already
+    // logs at error level with pseudonymized userIdHash and scrubbed err) and
+    // without interpolating any email address.
+    reportSilentFallback(error, {
+      feature: "dsar-export",
+      op: "dsar-export-ready-email-send-error",
+      message: "Failed to send DSAR ready email",
+      extra: { userId, jobId },
+    });
     return false;
   }
   log.info({ userId, jobId }, "DSAR ready email sent");
@@ -1359,7 +1385,18 @@ export async function sendDsarExportFailedEmail(
   reason: string,
 ): Promise<boolean> {
   const email = await lookupUserEmail(userId);
-  if (!email) return false;
+  if (!email) {
+    // #13366 (CTO note, cq-silent-fallback-must-mirror-to-sentry): mirror failed
+    // dispatch to Sentry without any email address (userId is HMAC-pseudonymized
+    // at the observability.ts emit boundary).
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "dsar-export-failed-email-missing-address",
+      message: "Failed to send DSAR failed email: user email missing or lookup failed",
+      extra: { userId, jobId, reason },
+    });
+    return false;
+  }
 
   const settingsUrl = `${appUrl()}/dashboard/settings/privacy`;
   const userCopy = dsarFailureCopy(reason);
@@ -1380,7 +1417,17 @@ export async function sendDsarExportFailedEmail(
   });
 
   if (error) {
-    log.error({ userId, jobId, reason, err: error }, "Failed to send DSAR failed email");
+    // #13366 / #8629 (CTO note, cq-silent-fallback-must-mirror-to-sentry): mirror Resend
+    // errors to Sentry without a preceding log.error (reportSilentFallback already logs
+    // at error level with pseudonymized userIdHash and scrubbed err) and without
+    // interpolating any email address; redactErrorForEmit also scrubs any address
+    // echoed inside the Resend error object.
+    reportSilentFallback(error, {
+      feature: "dsar-export",
+      op: "dsar-export-failed-email-send-error",
+      message: "Failed to send DSAR failed email",
+      extra: { userId, jobId, reason },
+    });
     return false;
   }
   log.info({ userId, jobId, reason }, "DSAR failed email sent");

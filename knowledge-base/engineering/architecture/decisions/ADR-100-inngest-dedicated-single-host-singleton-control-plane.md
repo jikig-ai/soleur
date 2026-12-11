@@ -1,6 +1,6 @@
 ---
 title: Inngest as a dedicated single-host singleton control plane
-status: adopting
+status: accepted
 date: 2026-07-07
 amends: ADR-030
 supersedes: none
@@ -12,15 +12,15 @@ brand_survival_threshold: single-user incident
 
 # ADR-100: Inngest as a dedicated single-host singleton control plane
 
-> **Status `adopting`.** The Phase-4 soak (7 days, per-`(function_id, startedAt-bucket)`
-> exactly-once) is the condition for flipping `adopting → accepted` (plan Phase 4.3).
-> **It has not started.** The cutover did not hold: the dedicated host has served nothing since
-> 2026-07-30 and `INNGEST_CUTOVER_FLIP` rests at `rollback`. See the
-> [2026-08-12 addendum](#addendum--2026-08-12-7228--the-cutover-did-not-hold-and-the-soak-never-started)
-> before treating any statement below as describing a running system.
-> **Superseded 2026-09-15:** the cutover was re-run and completed — see the
-> [2026-09-15 addendum](#addendum--2026-09-15-6178-8191--the-cutover-completed). Amends **ADR-030** (Inngest
-> as durable trigger layer); does not supersede it.
+> **Status `accepted`** (flipped `adopting → accepted` 2026-11-07). The Phase-4 soak (7 days,
+> per-`(function_id, startedAt-bucket)` exactly-once) was the condition set for the flip (plan
+> Phase 4.3). The soak read clean on 2026-09-25 and 2026-09-26, qualified by unmeasured
+> new-registry functions; its horizon then passed (2026-10-06) before the flip verbs ran, so the
+> day-7 slice is no longer takeable. ~7.5 weeks of measured production on the dedicated host,
+> including a live sanctioned host replace, corroborates acceptance — with one disclosed residual:
+> the last takeable reading (2026-10-03) carried 2 unexplained multi-run groups whose attribution
+> lapsed undischarged. See the [2026-11-07 addendum](#addendum--2026-11-07-6178--flip-to-accepted).
+> Amends **ADR-030** (Inngest as durable trigger layer); does not supersede it.
 
 ## Context
 
@@ -109,6 +109,18 @@ the three load-bearing unknowns this ADR fixes:**
   ships enabled and stays enabled forever; the FSM flag is the sole gate; no step ever disables the
   timer (the terminal-state no-ops make the steady 30s poll safe).
 
+**`--sdk-url` transport alternatives (#10538, added 2026-11-13; CTO and CLO rulings 2026-11-13 — remedy (c) chosen):**
+
+- **A private VIP behind `--sdk-url`** (Decision 1's original N>1 plan). Superseded: it would keep the
+  poll on plain HTTP over the private network (the leg-2 accepted-risk row), add an LB the Cloudflare
+  LB already provides, and register a URL that differs from the `serveOrigin` the app reports.
+- **(a) A web-side TLS listener for the poll.** Rejected: it needs an IP SAN on a private certificate
+  and custom-CA trust in the pinned Inngest Go CLI, which is unverified (the v1.45.1 HTTP client
+  verifies against the system roots; read from the pinned source during planning, 2026-11-13).
+- **(b) Poll removal** (registration by the app's own `PUT` alone). Rejected: it drops
+  the server's cron self-heal after a standalone restart and breaks the #7228 verify window, which
+  relies on the periodic sync.
+
 ## Decision
 
 **Extract Inngest to one dedicated private-net Hetzner host (`hcloud_server.inngest`,
@@ -129,6 +141,28 @@ from web cloud-init.** The following sub-decisions are fixed by this ADR:
    plus `cloudflare_record.app`, and by the execution placement classes in the ADR-033
    amendment of 2026-09-28 (#7230). A VIP behind `--sdk-url` alone would not change where
    steps run; placement-aware execution is #9137.
+
+   **Amendment (2026-11-13, #10538 remedy (c); CTO and CLO rulings 2026-11-13):** the single stable
+   `--sdk-url` is the **public serve URL** `https://app.soleur.ai/api/inngest`, not a private address.
+   It supersedes the private VIP plan for N>1: the Cloudflare LB in front of both replicas is the
+   steering layer, and the poll URL equals the registered `serveOrigin` + `servePath`
+   (`app/api/inngest/route.ts`), so no second app identity is registered and the poll takes the same
+   path as the step calls (public-CA TLS to the edge, `strict` to the origin, ADR-321).
+   `--poll-interval` stays 60 s. The value is declared in `inngest-host.tf` (pinned by Guard 4 of
+   `exec-placement-forward.test.ts`); `hcloud_server.inngest` is not a push-apply target, so the live
+   host changes only at the owner's gated `inngest-host-replace`, which follows the measured #10479
+   cleanup apply (CLO condition). The `10.0.1.10` pin in `exec-placement.ts` now binds to the
+   ADR-119 workspaces-LUKS volume holder only. Detection of a serving host with an empty registry:
+   `logtail_exploration_alert.inngest_registry_empty` (ADR-218 amendment 2026-11-13). The rejected
+   alternatives are under "Considered Options" (#10538 alternatives).
+   **Residual (the N>1 state is already live).** web-2 serves at LB weight 1 (`variables.tf`
+   `web2_lb_weight` default 1, persisted 2026-11-08, #12414), so once the public URL is live each
+   60 s sync may land on either host. During a rolling deploy with mixed builds, consecutive syncs
+   can alternate between two function/cron sets; the window is bounded by the deploy and has the
+   same last-writer shape as the app's own boot `PUT`. Accepted; no mitigation in this change.
+   > **Amended 2026-11-29 (#12983):** the default is 0 and the A record serves until `ga-overlay` runs, so syncs land on web-1.
+   > After it they do while web-2 is drained, except on the paths Cloudflare does not document for a weight-0 origin (ADR-068
+   > addendum of this date). This residual returns in full with the serve.
 2. **Hooks stay web-host-resident.** The dedicated host has no app (`rearm` posts to the local
    app's `/api/internal/schedule-reminder`) and no public ingress (the GH runner reaches only
    `deploy.soleur.ai`). Capture/rearm/inventory hooks run on the web host and reach the inngest
@@ -1928,3 +1962,134 @@ Appended; nothing above is changed. The four terminal arms of `run_flip` (`done`
 Appended; nothing above is changed, and no dated record is edited. The 2026-07-24 amendment to Decision 4 records that `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` are one shared app-to-host channel credential whose values in `soleur/prd` and `soleur-inngest/prd` must be equal, and that its live fix was a copy "out-of-band" into `soleur/prd`, with a reconcile that used "the Doppler copy (or `terraform apply -replace=random_id.inngest_{event,signing}_key_dedicated` + copy)". That description is superseded for how the app copy is produced; the shared-channel contract and the G3.5 parity gate it states are unchanged and still hold.
 
 Since #10540 the `doppler_secret.inngest_{signing,event}_key_prd` values in `inngest.tf` derive from `random_id.inngest_{signing,event}_key_dedicated`, the same source the dedicated secrets use, so equality holds by construction and there is no separate copy step and no out-of-band write. `ignore_changes = [value]` stays on the app secrets, so a plain apply still moves nothing; a rotation is `-replace` of the dedicated `random_id`s and then of the app secrets, reached only through the dispatch-only `inngest-key-rotate.yml` route. The route, its two-phase order, the Hetzner soft reboot that restarts the dedicated scheduler (the earlier `restart-inngest-server.yml` lever terminates on web-1 and cannot reach `10.0.1.40`), the rollback confirm in the link flip, and the accepted residuals are decided in [ADR-307](ADR-307-inngest-key-rotation-route.md). Between the two phases the copies legitimately differ, and the G3.5 gate fails closed in that window. The orphaned `random_id.inngest_{signing,event}_key_prd` are state-only and their removal is tracked in #11293.
+
+## Addendum — 2026-11-07 (#6178) — flip to `accepted`
+
+Appended; nothing above is changed, and no dated record is edited. The status line above and the
+frontmatter `status:` now read `accepted`; everything below stays as written.
+
+- **Authority.** Ruled by CTO agent, 2026-11-07, on #6178 (epic #10390 residual, scope/close
+  call): the motivating scope — extraction off the web backends onto a dedicated host — is
+  delivered and has run production ~7.5 weeks. `hcloud_server.inngest`
+  (`apps/web-platform/infra/inngest-host.tf`), cutover completed 2026-09-15 (`op=execute`,
+  run 34947956908); `web_colocate_inngest=false` gates bootstrap on fresh web hosts
+  (`cloud-init.yml`); the dedicated host runs no cloudflared; `INNGEST_BASE_URL=http://10.0.1.40:8288`
+  ends the split-brain this decision was written to prevent.
+- **Acceptance evidence.** The 7-day per-`(function_id, startedAt-bucket)` exactly-once reading
+  was the planned acceptance test, and it substantially ran: the enrolled probe
+  (`scripts/followthroughs/inngest-soak-6178.sh`) reported `UNEXPLAINED=0` on 2026-09-25 (2404
+  measured runs, comment 5839440887) and again on 2026-09-26 (2631 runs, comment 5849570153),
+  each qualified by newly-registered functions whose trigger attribution was a precondition to
+  flipping (2, later 4). That attribution and the flip verbs never ran, and the probe reported
+  `horizon_passed` on 2026-10-06 — the heaviest slice outgrew the host's page budget and the
+  day-7 reading can no longer be taken. Measured production is the corroborating evidence:
+  ~7.5 weeks on the dedicated host including the live sanctioned host replace of 2026-10-26
+  (`SOLEUR_INFRA_PULL_APPLIED version=5` 2026-10-26T13:44:27Z, tracked on epic #10390) —
+  a stronger acceptance signal than the planned 7-day sample.
+- **Disclosed residual — the terminal reading was NOT clean.** The last takeable full reading
+  (2026-10-03, comment 5973167424: `SOAK NOT CLEAN`, qualified) carried `UNEXPLAINED=2` multi-run
+  groups — bucket 1492102 (function `26e6836b`, ×2 within 2026-09-27T15:20–15:40Z, ~25 min after
+  the #8754 firewall-replace host birth, sharing the function id and catch-up shape of two
+  groups the probe had already attributed to resume catch-up — a hypothesis, never recorded as
+  attribution) and bucket 1492317 (function `4b7b1e68`, ×2 within 2026-09-30T15:00–15:20Z) —
+  plus 4 unmeasured functions. The probe's own operator verb was to attribute each group
+  against `routine_runs` before any flip; that investigation lapsed undischarged when the
+  horizon passed, so the groups were never established benign or malignant. They are recorded
+  here rather than smoothed into "incident-free": the flip rests on the two clean readings plus
+  ~7.5 weeks of production, and the post-horizon window is unmeasured — the honest limit of
+  this record.
+- **Cutover sequence precision.** "Cutover completed 2026-09-15" above anchors on the
+  `op=execute` run 34947956908; the full sequence was `op=execute` (34947956908) → the FSM
+  `done` write under `op=arm` (34948112813) → `op=verify` (34974655656).
+- **Close-out state.** The four `inngest-cutover-pre-*` rollback snapshots were verified
+  released 2026-11-07 (all four ids answer 404 image-not-found on the Hetzner API). HA is
+  re-filed as #6185 (open); nothing rides the ~2026-11-23 window — a failover pair is
+  meaningless-or-harmful while queue/run state sits on the sole-copy LUKS volume. #6178 closes
+  once this flip merges.
+
+## Addendum — 2026-11-10 (#9421) — Decision 1's private VIP is scheduled
+
+[ADR-327](ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md) puts a private Hetzner load balancer in front
+of the web hosts for the Inngest SDK URL (PR 4 of the #9421 sequence), which is Decision 1's "private VIP when
+active-active-N". Until then the SDK URL is unchanged. The web private IP allowlist on this host is now derived from
+`var.web_hosts` and renders the same string.
+
+## Amendment (2026-11-30, Ref #12787) — CLI pin v1.45.1 to v1.53.0; findings changed, corrected or added
+
+Evidence and the full row list: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`. Every other Phase-0 finding in the 2026-09-29 amendment holds on v1.53.0.
+
+| Finding | Verdict on v1.53.0 |
+|---|---|
+| Poll semantics | Both versions write the `unreachable` placeholder at boot and re-ping only rows with a stored error; a healthy steady state sends no PUT. v1.53.0 adds a ping from an in-memory mark (2 PUTs at boot against 1) and keeps the columns of an active named row that the upsert hits. Supersedes "each 60 s sync" in Decision 1 and "periodic sync" and "the server's cron self-heal" in rejected alternative (b), except that the server's own cron health check re-syncs a lost schedule of a stored function |
+| Epoch `Time!` bound | The "rejected" finding in the v1.45.1 provenance sidecar did not reproduce: both versions accept an RFC3339 epoch and reject a numeric one |
+| Postgres migrations | None between the tags, so the pre-flip backup protects against operator error rather than a schema change |
+| Event batch with one invalid event | v1.53.0 accepts the valid rest; v1.45.1 stops at the first invalid event |
+| Throttle and retries | From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state |
+| Hard kill during a step | The executing step runs again after the boot, on every version pair including v1.45.1 to itself. `inngest-host-replace` destroys the host, so its window must be quiet |
+
+## Addendum — 2026-12-02 (#12742) — stale app rows are archived by a gated op, never by name
+
+Appended; nothing above is changed. App rows live in the dedicated Supabase Postgres, not Redis, so they survive every host
+replace. Under `inngest start` (Poll=false) both v1.45.1 and v1.53.0 ping every row whose `error` is non-empty on
+each 60 s tick (see the 2026-11-30 amendment above), so the two placeholder rows left from the private-URL era (`http://10.0.1.10:3000/api/inngest` and
+`http://localhost:3000/api/inngest`, both named `""`, owning no functions) keep a plaintext poll to web-1 alive after the
+public-sdk_url replace.
+
+- **Removal.** Only through `cutover-inngest.yml op=archive-stale-apps`: the web-host hook
+  `apps/web-platform/infra/inngest-archive-stale-apps.sh` calls `deleteApp(id)` (a soft delete: `archived_at` is set) on
+  exactly those two URLs, after one complete read and every precondition passing, and re-reads to verify. The op runs in the
+  `inngest-cutover` environment (reviewer-gated); `op=archive-stale-apps-dry-run` is the ungated read that precedes it.
+- **No restore op.** The op is forward-only (CTO ruling, 2026-12-02). The archived rows are inert: the predicates and the
+  re-read prove they owned no function and the public row did not move. Recovery is the dry-run, then apply; a lost public
+  row is fixed by the SDK re-sync (the next web deploy, or the runbook's `PUT` re-sync).
+- **Forbidden.** `deleteAppByName` deletes the first row whose name matches; every placeholder is named `""`, so it can hit the
+  wrong row. No code calls it.
+- **Known re-appearance path.** `inngest-bootstrap.sh` defaults `SDK_URL` to the loopback URL; a boot without the rendered
+  `sdk_url` would un-archive the localhost row (#13371).
+
+This records the shipped mechanism, not a run: the archive itself happens on the owner's go. The contract (preconditions,
+reasons, verification, recovery) is in the runbook's "Stale app rows: `op=archive-stale-apps` (#12742)" section of
+`knowledge-base/engineering/operations/runbooks/inngest-server.md`, and the rulings are in
+`knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md` ("Technical Rulings"). No new ADR: this
+extends Decision 1's control plane, it does not reverse it.
+
+## Addendum — 2026-12-08 (#10544, #13204, #13360, #13535, #13663) — pre-destroy interlocks, the rehearsal, and the birth liveness gate
+
+The replace path now refuses before any destroy when it cannot prove the boot is consistent with what is recorded;
+the birth path runs the ledger-scope check and the liveness gate (items 1 and 4 say which check runs where):
+
+1. **Interlocks (replace path).** One step, `tests/scripts/lib/inngest-replace-preflight.sh all`, runs after the
+   inherited-`done` preflight and before `terraform init`. It refuses when the CLI version or sha baked in the pinned
+   bootstrap image differs from `inngest_cli_version` / `inngest_cli_sha256` (`image`); when the pinned version or arch is
+   not the single build named by the encryption-posture ledger row `dedicated inngest host -> web-platform app sdk_url
+   poll` (`scope`, fail closed on an unreadable row); and when `soleur-inngest/prd` holds a secret NAME the boot
+   isolation check would reject, or fewer than six admitted names (`names`, which executes the `CHKEOF` body of
+   `cloud-init-inngest.yml` itself, so the admitted list has one source). The plan step then re-runs `scope` against the
+   plan's `after.server_type` and checks the id-pin.
+2. **Id-pin.** A replace requires `expected_inngest_server_id`, and it must equal both the plan's `before.id` of
+   `hcloud_server.inngest` and the single live `soleur-inngest` server (exact name and `app` label, never `?name=`
+   alone). There is no `none` pin: a lost host is reborn by `apply_target=inngest-host`, and this job's destroy-guard
+   refuses a bare create anyway. The apply step re-reads the live server and refuses if its id, name or label moved
+   since the plan. Modelled on `bastion_replace_identity`.
+3. **Rehearsal.** `plan_only=true` now applies to `inngest-host-replace`: it runs every preflight, carries interlock
+   refusals (never an instrument fault, which stops it) on to a report, and stops before any apply. The report's one
+   `::notice::[inngest-rehearsal]` log line gives the live id and the verdict counts; the exact real-dispatch command is
+   printed only when every interlock passed. That is how an inherited `done` flag and the id are learned before the
+   operator types the go.
+4. **Birth liveness.** The `inngest_host` birth job now ends in the same first-probe gate as the replace
+   (`tests/scripts/lib/inngest-first-probe-gate.sh`, reading a 90-minute window against the hourly probe timer), so a
+   birth that never emits is a red run; its timeout is 40 min. The birth runs `scope` before terraform and on the plan,
+   not `image` or `names`: it destroys nothing, and a foreign name or a stale image shows as a failed liveness gate.
+   `deploy-inngest-image.yml`, which deploys to the co-located web scheduler and not to this host (above), runs
+   `scope --image-tag` as a conservative check: the dispatched tag and `inngest.tf` on `main` must name the same
+   verified build, so a patch or a rollback lands on `main` first.
+
+**Deliberately absent: a zot-digest interlock.** Probing production zot from the privileged runner would add a
+CF-Access pull credential to a privileged destroy job, a new credential scope for that job; the boot unit's retry and
+the `mirror_only` backfill bound the outage. CTO ruling 2026-12-08, tracked by #13758.
+
+The interlocks prove a dispatch matches the record, not that the record is true: a pin bump that edits the ledger
+sentence without the hop-1 re-take still passes `scope`. A rollback to a build already measured (v1.45.1 linux amd64)
+rotates the sentence back in the revert commit (`inngest-cli.provenance.md`, Previous known-good pin). The
+owner-reserved local untargeted apply runs none of these checks. Refusal tags and remedies: the runbook section "Pre-destroy
+interlocks and the rehearsal" in `knowledge-base/engineering/operations/runbooks/inngest-server.md`.

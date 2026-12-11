@@ -23,11 +23,16 @@
 /apps/web-platform/scripts/allowlist-diff.sh            @deruelle
 /scripts/secret-scan-smoke-gate.test.sh                 @deruelle
 /scripts/ci-draft-light.test.sh                         @deruelle
-/scripts/ci-draft-push-census.sh                       @deruelle
-/scripts/ci-draft-push-census.test.sh                  @deruelle
 /scripts/ci-push-dedupe.test.sh                         @deruelle
-/scripts/followthroughs/ci-draft-light-soak-9728.sh      @deruelle
-/scripts/followthroughs/ci-draft-light-soak-9728.test.sh @deruelle
+/scripts/ci-oracle-lane.sh                              @deruelle
+/scripts/ci-oracle-lane.test.sh                         @deruelle
+/scripts/ci-oracle-lane-suites.txt                      @deruelle
+/scripts/ci-oracle-lane-legs.tsv                        @deruelle
+/scripts/ci-parked-hold.sh                              @deruelle
+/scripts/ci-parked-hold.test.sh                         @deruelle
+/scripts/ci-kb-archive-gate.sh                          @deruelle
+/scripts/ci-kb-archive-gate.test.sh                     @deruelle
+/scripts/lib/umbrella-member.sh                         @deruelle
 /scripts/followthroughs/ci-push-dedupe-soak-9512.sh     @deruelle
 /scripts/followthroughs/ci-push-dedupe-soak-9512.test.sh @deruelle
 /scripts/followthroughs/dispatch-recovery-sweeper-11211.sh      @deruelle
@@ -35,6 +40,27 @@
 /scripts/followthroughs/inngest-luks-keeper-dark-11265.sh      @deruelle
 /scripts/followthroughs/inngest-luks-keeper-dark-11265.test.sh @deruelle
 /apps/web-platform/test/__synthesized__/parse-gitleaks-allowlists.test.sh @deruelle
+
+# Sole-copy Inngest LUKS guard files outside /apps/web-platform/infra/ (#9927 item 10, ADR-282). ROUTING TEXT ONLY: `*` already names the same
+# owner and the CI ruleset has no require_code_owner_review, so these rows are not a second reviewer and not enforcement.
+/plugins/soleur/test/terraform-target-parity.test.ts    @deruelle
+/tests/scripts/test-infra-privileged-tier-census.sh     @deruelle
+/tests/scripts/lib/hcl-effective-text.sh                @deruelle
+/tests/scripts/lib/inngest-host-replace-gate.sh         @deruelle
+/tests/scripts/lib/inngest-public-sdk-url-preflight.sh  @deruelle
+/tests/scripts/test-inngest-host-replace-gate.sh        @deruelle
+/.github/scripts/tf-init-retry.sh                       @deruelle
+/.github/scripts/test/test-tf-init-retry.sh             @deruelle
+/.github/scripts/apt-install-retry.sh                   @deruelle
+/.github/scripts/test/test-apt-install-retry.sh         @deruelle
+/scripts/test-all.sh                                    @deruelle
+/scripts/lint-orphan-test-suites.sh                    @deruelle
+
+# Strict duplicate-key guard behind the `workflow-yaml-strict` member of `quality-guards` (#12283, ADR-032
+# addendum 2026-11-07), see the host-workflow row (`pr-quality-guards.yml`) near the top of this file. ROUTING TEXT ONLY, not enforcement: `*` already
+# names the same owner, the CI ruleset has no require_code_owner_review, and these rows add no second reviewer.
+/.github/scripts/check-workflow-duplicate-keys.py       @deruelle
+/.github/scripts/test/test-check-workflow-duplicate-keys.sh @deruelle
 
 # Trust-binding gate — protects last-verified from drive-by edits (issue #3535).
 # gdpr-gate-self-test.yml is the self-test that asserts the operator-attested-mode
@@ -103,6 +129,8 @@
 /scripts/lib/strip-log-injection.sh                     @deruelle
 /scripts/lib/bearer-curl.sh                             @deruelle
 /scripts/lib/bearer-curl.test.sh                        @deruelle
+/plugins/soleur/scripts/lib/bearer-fetch.sh             @deruelle
+/plugins/soleur/test/bearer-fetch.test.sh                @deruelle
 /scripts/audit-ruleset-bypass.sh                        @deruelle
 /scripts/update-ci-required-ruleset.sh                  @deruelle
 /scripts/create-ci-required-ruleset.sh                  @deruelle
@@ -125,6 +153,15 @@
 /scripts/verify-ruleset-required-checks.sh              @deruelle
 /scripts/ci-cla-required-ruleset-canonical-required-status-checks.json @deruelle
 /tests/scripts/test-apply-github-infra-mint-shape.sh    @deruelle
+# #13445 — the pull_request_target Actions event policies: the canonical, its apply/check script, the
+# required static guard that ties every pull_request_target workflow to the canonical, and that
+# guard's suite. Any policy lifts GitHub's default block REPO-WIDE, so the guard is the sole control,
+# and its only bypass is a same-diff edit to one of these files. ROUTING TEXT ONLY, not enforcement:
+# the CI ruleset has no require_code_owner_review (residual recorded in the ADR-032 addendum).
+/scripts/actions-event-policy-canonical.json            @deruelle
+/scripts/apply-actions-event-policy.sh                  @deruelle
+/scripts/lint-actions-event-policy.py                   @deruelle
+/scripts/actions-event-policy.test.sh                   @deruelle
 
 # Auto-apply for github branch-protection terraform (#3895/#3896 replacement).
 # The merge IS the human authorization, so CODEOWNERS is the load-bearing
@@ -200,6 +237,23 @@
 /.github/workflows/apply-sentry-infra.yml               @deruelle
 /.github/workflows/apply-web-platform-infra.yml         @deruelle
 
+# rundevoo.run zone root + its destroy-guard / set-equality set (#12971).
+# Same review scope as the sentry rows: the root's apply auto-fires on
+# push-to-main, so a mutating diff to the guards — or to the whole-list
+# set-equality probe that watches for out-of-band DNS records — silently
+# neutralises the [ack-destroy] gate or the drift channel.
+/infra/rundevoo-run/                                     @deruelle
+/.github/workflows/apply-rundevoo-infra.yml              @deruelle
+/scripts/rundevoo-destroy-counts.sh                      @deruelle
+/scripts/rundevoo-destroy-gate-verdict.sh                @deruelle
+/scripts/rundevoo-squash-ack-detect.sh                   @deruelle
+/scripts/rundevoo-dns-set-equality.sh                    @deruelle
+/tests/scripts/lib/destroy-guard-filter-rundevoo.jq       @deruelle
+/tests/scripts/test-destroy-guard-counter-rundevoo.sh     @deruelle
+/tests/scripts/test-rundevoo-destroy-gate-verdict.sh      @deruelle
+/tests/scripts/test-rundevoo-squash-ack-detect.sh         @deruelle
+/tests/scripts/test-rundevoo-dns-set-equality.sh          @deruelle
+
 # Inngest RLS-lockdown (ADR-030 I8). The SQL artifact REVOKEs anon/authenticated
 # on the production Inngest project and the workflow auto-applies it via the
 # Supabase Management API — a change here can re-expose prod data or break Inngest's
@@ -214,6 +268,16 @@
 # that consume it (the default `*` rule already covers it; this is the
 # explicit load-bearing-files-get-explicit-rows row).
 /.github/actions/cf-tunnel-ssh-bridge/                  @deruelle
+# The jump holder's reader, its DR-1/C2 gate, the jump dial and the bastion pin (#12867 J-a): an edit to any of them
+# can open CI's jump to a host other than the holder, so they carry the bridge's review scope.
+/scripts/lib/jump-holder.sh                             @deruelle
+/scripts/lib/jump-dial.sh                               @deruelle
+/tests/scripts/lib/jump-holder-gate.sh                  @deruelle
+/apps/web-platform/infra/bastion-ssh-host-key.pub       @deruelle
+
+# The refusals both web-platform apply steps source before any plan or apply (#13826): an edit to it can let an
+# injected Terraform config or an uncommitted .tf reach a production apply. (Advisory: no ruleset requires this review.)
+/tests/scripts/lib/apply-refusals.sh                    @deruelle
 
 # The knowledge-base index merge driver (#7935) and the root .gitattributes that
 # routed paths to it were RETIRED by #8377 / ADR-235: the index is an untracked
@@ -254,6 +318,8 @@
 /plugins/soleur/test/codeql-main-alert-gate-workflow-wiring.test.sh @deruelle
 /plugins/soleur/test/fixtures/codeql-main-alert-gate/   @deruelle
 /plugins/soleur/test/fixtures/codeql-main-alert-gate-workflow-wiring/ @deruelle
+/plugins/soleur/test/codeql-to-issues-sweep-wiring.test.sh @deruelle
+/plugins/soleur/test/fixtures/codeql-to-issues-sweep-wiring/ @deruelle
 /scripts/merge-queue-cla-verify.sh                      @deruelle
 /scripts/merge-queue-jump.sh                          @deruelle
 /scripts/probe-merge-group-coverage.sh                  @deruelle

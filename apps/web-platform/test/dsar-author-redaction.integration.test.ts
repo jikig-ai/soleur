@@ -364,7 +364,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
           jobId,
           alice.id,
           tables,
-          null,
+          { source: "none", roots: [], aliases: [] },
           salt,
           controller.signal,
         );
@@ -441,7 +441,7 @@ describe.skipIf(!INTEGRATION_ENABLED)(
             jobId,
             alice.id,
             tables,
-            null,
+            { source: "none", roots: [], aliases: [] },
             salt,
             controller.signal,
           );

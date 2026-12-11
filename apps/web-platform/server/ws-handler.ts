@@ -23,11 +23,13 @@ import { getCurrentRepoUrl } from "@/server/current-repo-url";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
-import { decideApproval } from "./approval/decide";
+import { ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
+import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
 import { logApprovalMarker, reportApprovalOp } from "./approval/ops";
 import { hasWaiter as hasApprovalWaiter, wakeWaiter as wakeApprovalWaiter } from "./approval/waiters";
-import type { ApprovalRpcClient } from "./approval/service";
+import { toApprovalRpcClient } from "./approval/rpc-client";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "./agent-engine-persistence";
 import { assertLegacyConversationEngineBinding, assertLegacyEngineBinding } from "./agent-engine-route-guard";
 
@@ -106,7 +108,7 @@ import {
   dispatchSoleurGo,
   getCcStartSessionRateLimiter,
   handleInteractivePromptResponseCase,
-  hasActiveCcQuery,
+  hasWarmCcQuery,
   resolveCcBashGate,
   drainAutonomousDisclosureGates,
   markConversationAcked,
@@ -135,12 +137,14 @@ const log = createChildLogger("ws");
 type ServiceClient = ReturnType<typeof createServiceClient>;
 let _supabase: ServiceClient | null = null;
 // PR-C §2.10 (#3244): the module-level `supabase` Proxy is RETAINED —
-// it's PERMANENT, used only for the `supabase.auth.getUser(token)` HTTP
-// Bearer validation at the WS handshake (around `:1812`, after Phase 2.10).
-// That call must run BEFORE userId exists (auth-domain bootstrap,
-// structurally pre-tenant-JWT). The 13 tenant data sites in this file
-// migrate to per-call `getFreshTenantClient(userId)` via the
-// `tenantFor(userId)` helper below.
+// it's PERMANENT. Its original reason is the `supabase.auth.getUser(token)`
+// HTTP Bearer validation at the WS handshake (around `:1812`, after Phase 2.10),
+// which must run BEFORE userId exists (auth-domain bootstrap, structurally
+// pre-tenant-JWT). It ALSO serves the service-role-only
+// `list_live_approvals` read on session attach and the requester labeler's
+// cross-tenant reads (workspace_members and auth.admin.getUserById, #9601).
+// The 13 tenant data sites in this file migrate to per-call
+// `getFreshTenantClient(userId)` via the `tenantFor(userId)` helper below.
 const supabase = new Proxy({} as ServiceClient, {
   get(_target, prop) {
     _supabase ??= createServiceClient();
@@ -1364,7 +1368,7 @@ export async function dispatchSoleurGoForConversation(
   let documentArgs: Awaited<
     ReturnType<typeof resolveConciergeDocumentContext>
   > = {};
-  const warmCcQuery = hasActiveCcQuery(conversationId);
+  const warmCcQuery = hasWarmCcQuery(conversationId);
   // crm-lead is a mode flag. A client path (or the stamped sentinel) is not
   // a KB document — do not resolve it.
   const crmLeadTurn = context?.type === "crm-lead" || isCrmLeadModePath(context?.path);
@@ -1817,13 +1821,19 @@ function reattachApprovals(
       // The flag is read per workspace. Each row is checked again against its own workspace inside.
       workspaceId,
       send: sendToClient,
-      client: () => supabase as unknown as ApprovalRpcClient,
+      client: () => toApprovalRpcClient(supabase),
+      // One labeler per attach: its memo is never shared across attaches. Reads through the lazy service proxy above.
+      requesterLabel: createRequesterLabeler(() => supabase as unknown as RequesterQueryClient),
       viewerRole: async (workspaceId) => {
         const tenant = await tenantFor(userId, "approval-reattach");
-        if (!tenant) return "member";
+        // A null tenant (a denied principal) is a failed role read: it throws into the existing viewer-role-failed report
+        // inside reattach, which stays fail-closed (a non-requester gets no frame, the requester a read-only full card).
+        if (!tenant) throw new Error("viewer role read failed");
         const { data, error } = await tenant.rpc("is_workspace_owner", { p_workspace_id: workspaceId, p_user_id: userId });
         if (error) throw new Error("viewer role read failed"); // reported by reattach; the card shows the read-only view
-        return data === true ? "owner" : "member";
+        // Only a boolean answer is a role: a null / undefined / garbage payload is a failed read, never a silent "member".
+        if (typeof data !== "boolean") throw new Error("viewer role read failed");
+        return data ? "owner" : "member";
       },
     });
   })().catch((err) => {
@@ -2948,9 +2958,10 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
       try {
-        const result = await decideApproval(tenantDecide as unknown as ApprovalRpcClient, {
+        const result = await decideApproval(toApprovalRpcClient(tenantDecide), {
           id: msg.approvalId,
           decision: msg.decision,
+          shownActionSha256: msg.shownActionSha256,
         });
         const row = result.approval;
         logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
@@ -2972,10 +2983,23 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         };
         sendToClient(userId, { ...statusFrame, outcome: result.outcome });
         // The requester (possibly a different user than the deciding Owner) sees the card settle too.
-        if (row.requested_by_user_id && row.requested_by_user_id !== userId) {
+        if (row.requested_by_user_id && !isVerifiedRequester(userId, row.requested_by_user_id)) {
           sendToClient(row.requested_by_user_id, statusFrame);
         }
       } catch (err) {
+        // AP409 (#11637, mig 198): the card did not show the current credential vend request. Nothing was recorded and
+        // the row is still pending: the card shows its out-of-date state ("stale") in place; no waiter is woken.
+        if (err instanceof ApprovalVendUnshownError) {
+          reportApprovalOp("vendUnshown", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "stale",
+          });
+          break;
+        }
         reportApprovalOp("decideFailed", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
         sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }

@@ -122,11 +122,31 @@ const RUNTIME_FLAGS = {
   // code ships dark. Fail-OPEN on a Flagsmith outage: FLAG_NEW_SESSIONS_PAUSED=0
   // mirror, so the live read-back line (new_sessions_paused=) is the proof.
   "new-sessions-paused": "FLAG_NEW_SESSIONS_PAUSED",
+  // #13364 (CTO B-7) — emergency stop for the per-host workspace-tree erasure reconciler
+  // (server/workspace-tree-erasure-reconciler.ts). Read every tick with the anonymous identity (fleet-wide,
+  // never per-org; 30 s cache). Default OFF = the reconciler runs (on at merge); absent means OFF. ON makes
+  // every tick reap, mark and finalize nothing and log paused=1, without a redeploy; the host heartbeat and the
+  // read-only age read still run, so a stuck pause is caught by the 20d escalation (R3-2). While ON the L1
+  // disclosure (DPD 10.3(k)) is untrue. FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED=0 mirror.
+  "workspace-tree-erasure-reconciler-paused": "FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED",
   // #4672 / ADR-309 — durable action-bound approval requests (gated platform tools held as rows a user decides).
   // Dark by default; read ONLY through server/approval/flag.ts (`isApprovalQueueEnabled`), evaluated once per gate
   // per workspace identity so a cohort can be targeted by a per-workspace segment override. Fail-closed:
   // FLAG_APPROVAL_QUEUE=0 mirror; absent means OFF. Creating and flipping it is an operator step (flag-create).
   "approval-queue": "FLAG_APPROVAL_QUEUE",
+  // #11637 / ADR-311 — credential broker (vend a scoped GitHub credential after a consumed approval). Dark: nothing
+  // in PR-1 calls the vend. Read to authorize a vend ONLY through server/credential-broker/flag.ts
+  // (`resolveCredentialBrokerFlag`, over `readCredentialBrokerFlagDetailed`), with a per-workspace identity; the bulk
+  // snapshot of `getFeatureFlags` also carries its value. Fail-closed: only a Flagsmith `true` (read or cached within
+  // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so the
+  // broker ignores FLAG_CREDENTIAL_BROKER whatever it holds. Creating the Flagsmith feature is an operator action.
+  "credential-broker": "FLAG_CREDENTIAL_BROKER",
+  // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
+  // (node:sqlite FTS5 + quantized Xenova/all-MiniLM-L6-v2 ONNX RRF) for /api/kb/search and
+  // hosted Command Center Concierge (kb_semantic_search MCP tool). Enabled by default for
+  // role-dev and role-prd since 2026-12-08 with FLAG_KB_SEMANTIC_SEARCH=1 fallback mirror;
+  // flag remains available as an operational kill switch. Evaluated with active-workspace organizationId.
+  "kb-semantic-search": "FLAG_KB_SEMANTIC_SEARCH",
 } as const;
 
 export type EnvFlagName = keyof typeof ENV_FLAGS;
@@ -330,7 +350,10 @@ export async function isDebugModeAvailable(identity: Identity): Promise<boolean>
   return getRuntimeFlag("debug-mode", identity);
 }
 
-/** #4671 / ADR-287 — classify + annotate WebFetch results. Resolve with the session's REAL identity. */
+/**
+ * #4671 / ADR-287 — classify + annotate WebFetch results. Resolve with the session's REAL identity. The same flag also
+ * gates the static `gh` Bash framing note (#11076, ADR-287 addendum 2026-11-08): turning the scorer off removes that note too.
+ */
 export async function isUntrustedContentClassifyEnabled(identity: Identity): Promise<boolean> {
   return getRuntimeFlag("untrusted-content-classify", identity);
 }
@@ -343,6 +366,11 @@ export async function isUntrustedContentWrapEnabled(identity: Identity): Promise
 /** #10455 (a) — AF_UNIX-deny seccomp artifact for no-egress sessions. Global flag: resolve with the anonymous identity. */
 export async function isAgentSandboxUnixDenyEnabled(identity: Identity = ANON_IDENTITY): Promise<boolean> {
   return getRuntimeFlag("agent-sandbox-unix-deny", identity);
+}
+
+/** #13311 / ADR-337 Stage 3 — hosted hybrid KB semantic search (/api/kb/search + Command Center Concierge). */
+export async function isKbSemanticSearchEnabled(identity: Identity): Promise<boolean> {
+  return getRuntimeFlag("kb-semantic-search", identity);
 }
 
 /**
@@ -377,6 +405,19 @@ export async function readAgentSandboxUnixDenyDetailed(
 }
 
 /**
+ * #11637 — the credential-broker flag read, plus whether Flagsmith ANSWERED. Same shape as
+ * `readAgentSandboxUnixDenyDetailed`: `fellBack` is also true when no Flagsmith client is configured, because the env
+ * mirror is never an authority for the broker. Called ONLY by server/credential-broker/flag.ts, which treats any
+ * `fellBack: true` answer as off.
+ */
+export async function readCredentialBrokerFlagDetailed(
+  identity: Identity,
+): Promise<{ value: boolean; fellBack: boolean }> {
+  const r = await readRuntimeFlagDetailed("credential-broker", identity);
+  return client() === null ? { value: r.value, fellBack: true } : r;
+}
+
+/**
  * #8211 T2 build 1 — the quiet-window kill-switch. Global by construction: the
  * anonymous identity means the same answer on every host and for every user, and
  * an absent feature reads `false` (the SDK reports an unknown feature disabled),
@@ -393,11 +434,15 @@ export async function isNewAgentSessionsPaused(): Promise<boolean> {
   }
   // Flagsmith did not answer (a 200 ms timeout is routine, not rare). The env-mirror snapshot is
   // cached for the full TTL, so trusting it would re-open the gate for 30 s on one slow response in
-  // the middle of the flip window. Hold the last value Flagsmith gave, for a bounded time, and let
-  // the mirror turn the gate ON (never off): the mirror is set to 1 by flip.sh when the owner flips on.
+  // the middle of the flip window. Hold the last value Flagsmith gave, for a bounded time: a fresh held value
+  // is authoritative in BOTH directions. The mirror is baked at deploy time and is 1 whenever the pause was ON at
+  // that deploy (flip.sh writes it), so OR-ing it into a held OFF would re-refuse real users' new sessions on every
+  // Flagsmith blip after the owner turned the pause off (#8211 follow-up, CTO ruling 2026-11-03). The mirror decides
+  // only on a cold start or once the held value is older than the bound. Residual: a re-pause during an outage is
+  // seen by this host only after the bound (the 30 s cache and the run sheet's two-row rule bound the window).
   const mirrorOn = snap["new-sessions-paused"];
   if (_pausedLastKnown && now - _pausedLastKnown.at <= PAUSED_STALE_MAX_MS) {
-    return _pausedLastKnown.value || mirrorOn;
+    return _pausedLastKnown.value;
   }
   return mirrorOn;
 }

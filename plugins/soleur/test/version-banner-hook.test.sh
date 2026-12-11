@@ -207,7 +207,7 @@ write_stub_curl() {
     cat <<'STUB'
 printf 'curl %s\n' "$*" >> "$CALLS"
 t="${SOLEUR_FETCH_TIMEOUT:-8}"
-pre="-q -fsS --proto =https --compressed -m $t -H Accept: application/vnd.github+json https://api.github.com/repos/jikig-ai/soleur/compare/"
+pre="-q -fsSL --proto =https --proto-redir =https --max-redirs 5 --compressed -m $t -H Accept: application/vnd.github+json https://api.github.com/repos/jikig-ai/soleur/compare/"
 if [[ "$*" == "$pre"????????????"...v9.9.9?per_page=1&page=2000" && "$*" =~ compare/[0-9a-f]{12}\.\.\.v9\.9\.9 ]]; then
   : > "$SENT"
   mode="$(cat "$MODEFILE" 2>/dev/null)"; mode="${mode:-ahead}"
@@ -255,7 +255,7 @@ git_ok_rc=0; # shellcheck disable=SC2086
 "$STUBBIN/git" $GIT_ARGV >/dev/null 2>&1 || git_ok_rc=$?
 assert "stub self-test: git accepts exactly the isolated argv and writes its sentinel" '(( git_ok_rc == 0 )) && [[ -e "$SENT_GIT" ]]' "rc=$git_ok_rc"
 curl_ok_rc=0
-"$STUBBIN/curl" -q -fsS --proto =https --compressed -m 8 -H 'Accept: application/vnd.github+json' \
+"$STUBBIN/curl" -q -fsSL --proto =https --proto-redir =https --max-redirs 5 --compressed -m 8 -H 'Accept: application/vnd.github+json' \
   'https://api.github.com/repos/jikig-ai/soleur/compare/abcdef012345...v9.9.9?per_page=1&page=2000' >/dev/null 2>&1 || curl_ok_rc=$?
 assert "stub self-test: curl accepts exactly the compare argv and writes its sentinel" '(( curl_ok_rc == 0 )) && [[ -e "$SENT_CURL" ]]' "rc=$curl_ok_rc"
 curl_old_rc=0

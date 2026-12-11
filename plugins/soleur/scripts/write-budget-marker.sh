@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # write-budget-marker.sh <dim> — write the classified `budget-capped` artifact
 # for a ship/merge-pr phase-7 poll gate STOP (#9403). Emits nothing; exits 0
-# always (fail-open like the tally itself). Extracted so the ship↔merge-pr
-# mirror carries one implementation, not a byte-copied block.
+# except for a cap-only dim (fail-open like the tally itself). Extracted so the
+# ship↔merge-pr mirror carries one implementation, not a byte-copied block.
 set -uo pipefail
 
 dim="${1:?usage: write-budget-marker.sh <dim>}"
+# Cap-only keys (pipeline-tally.sh _TALLY_CAP_ONLY) are never counted dims, and
+# the unanchored grep below would match inside `cap:escalations=N`. The review
+# skill writes an escalations marker from fix-round-cap.sh's own verdict values.
+case "$dim" in
+  escalations) echo "write-budget-marker: '$dim' is a cap-only key, not a budget dim" >&2; exit 2 ;;
+esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 show="$(bash "$ROOT/scripts/pipeline-tally.sh" show 2>/dev/null || true)"

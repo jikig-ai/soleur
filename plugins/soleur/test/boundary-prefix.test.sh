@@ -213,50 +213,56 @@ echo "-- consumption census (derived site set, not a member list) --"
 #     matches `rtk git …` / `rtk rm …` via the space.
 #   guardrails.sh:705 — [^A-Za-z0-9_-] word-boundary class, space before `gh`
 #     already satisfies it.
-#   lib/incidents.sh:305-321 (detect_bypass: --no-verify / -c core.hooksPath= /
+#   lib/incidents.sh:315-331 (detect_bypass: --no-verify / -c core.hooksPath= /
 #     -c commit.gpgsign=false / --no-gpg-sign) — same bare-[[:space:]] boundary
 #     class; `rtk git --no-verify` already matches via the space, pre-fragment.
-#   incidents.test.sh:228/234/240 — test-internal assertion literals inside
+#   incidents.test.sh:252/258/264 — test-internal assertion literals inside
 #     strip_command_bodies cases (fixture text, not a gate pattern).
 #   pre-closing-technical-fork-gate.test.sh:869 — a stderr-line regex
 #     `(^|: )line [0-9]+:`; `rm ` inside `arm ` trips candidacy — not a
 #     command boundary.
 #   resolve-regenerable-conflicts.test.sh:719 — `_PUSH_RE` `[^-[:alnum:]]`
 #     boundary: space before `git` already matches.
-#   delegation-verify.sh:244,245,250,251,254,404 (is_denied / ops-prose DENY lists) — these are
+#   delegation-verify.sh:249,250,255,256,259,415 (is_denied / ops-prose DENY lists) — these are
 #     refusal patterns over envelope TEXT, not gates on an executed command. Their boundary is the
 #     negative class `[^[:alnum:]_-]`, which a space satisfies, so `rtk git push`, `sudo rm -rf` and
 #     `X=1 gh secret` are already refused. Interpolating the wrapper-prefix atom would only NARROW
 #     what the deny list catches, so the exemption is the safe disposition.
-#   delegation-verify.sh:364 — `(^|[[:space:]])(-X|--method|-f|...)` anchors a FLAG on the gh api
+#   delegation-verify.sh:369 — `(^|[[:space:]])(-X|--method|-f|...)` anchors a FLAG on the gh api
 #     argument list, not a command boundary; the `gh api` literal is a case label.
-#   delegation-verify.test.sh:1248 — a deny_del fixture row (`--admin` pattern + the input text
+#   delegation-verify.test.sh:1321 — a deny_del fixture row (`--admin` pattern + the input text
 #     `gh pr merge 123 --squash --admin`), test data not a gate pattern.
-#   delegation-verify.test.sh:1298 — a mutation-kill row: the mutant replacement text for CMDPOS_RE
+#   delegation-verify.test.sh:1371 — a mutation-kill row: the mutant replacement text for CMDPOS_RE
 #     and the `gh workflow run` command it is run against, both test data not a gate pattern.
+#   ship-operator-step-gate.sh:470 — the parked-barrier PREFILTER (`(^|[^[:alnum:]_-])gh[[:space:]]`).
+#     It only decides whether the barrier runs, and it is deliberately WIDER than the wrapper atoms
+#     (any non-word character may precede `gh`: `(`, `$(`, a backtick, `/usr/bin/`); the barrier's
+#     own command-position matcher (PARKED_AWK) decides what counts as a merge. Interpolating the
+#     wrapper-prefix atom here would only NARROW it, so the exemption is the safe disposition.
 EXEMPTIONS=(
   ".claude/hooks/brand-hex-commit-gate.sh:131"
   ".claude/hooks/git-commit-secret-scan.sh:254"
   ".claude/hooks/guardrails.sh:231"
   ".claude/hooks/guardrails.sh:705"
-  ".claude/hooks/lib/incidents.sh:305"
-  ".claude/hooks/lib/incidents.sh:311"
-  ".claude/hooks/lib/incidents.sh:316"
+  ".claude/hooks/ship-operator-step-gate.sh:470"
+  ".claude/hooks/lib/incidents.sh:315"
   ".claude/hooks/lib/incidents.sh:321"
-  ".claude/hooks/incidents.test.sh:228"
+  ".claude/hooks/lib/incidents.sh:326"
+  ".claude/hooks/lib/incidents.sh:331"
+  ".claude/hooks/incidents.test.sh:252"
   ".claude/hooks/pre-closing-technical-fork-gate.test.sh:869"
-  ".claude/hooks/incidents.test.sh:234"
-  ".claude/hooks/incidents.test.sh:240"
+  ".claude/hooks/incidents.test.sh:258"
+  ".claude/hooks/incidents.test.sh:264"
   "plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh:719"
-  "plugins/soleur/scripts/delegation-verify.sh:244"
-  "plugins/soleur/scripts/delegation-verify.sh:245"
+  "plugins/soleur/scripts/delegation-verify.sh:249"
   "plugins/soleur/scripts/delegation-verify.sh:250"
-  "plugins/soleur/scripts/delegation-verify.sh:251"
-  "plugins/soleur/scripts/delegation-verify.sh:254"
-  "plugins/soleur/scripts/delegation-verify.sh:364"
-  "plugins/soleur/scripts/delegation-verify.sh:404"
-  "plugins/soleur/scripts/delegation-verify.test.sh:1248"
-  "plugins/soleur/scripts/delegation-verify.test.sh:1298"
+  "plugins/soleur/scripts/delegation-verify.sh:255"
+  "plugins/soleur/scripts/delegation-verify.sh:256"
+  "plugins/soleur/scripts/delegation-verify.sh:259"
+  "plugins/soleur/scripts/delegation-verify.sh:369"
+  "plugins/soleur/scripts/delegation-verify.sh:415"
+  "plugins/soleur/scripts/delegation-verify.test.sh:1321"
+  "plugins/soleur/scripts/delegation-verify.test.sh:1371"
 )
 
 is_exempt() {
@@ -290,8 +296,10 @@ CANDIDATES="$(
       { line = $0; sub(/[[:space:]]#.*$/, "", line) }
       line ~ /\(\^\|/ && line ~ /(gh|git|terraform|tofu|doppler|rm)[ \\(\[|]/ { printf "%s:%d:inline\n", file, NR; next }
       # Variable-COMPOSED boundary patterns (review panel P1/P2): a gate whose
-      # boundary alternation lives in a variable (ship-kb-archive-gate.sh
-      # _MERGE_BOUNDARY/_MERGE_PREFIX) produces no `(^|`-and-literal line at all.
+      # boundary alternation lives in a variable (_MERGE_BOUNDARY/_MERGE_PREFIX,
+      # defined once in .claude/hooks/lib/gh-merge-anchor.sh and composed by
+      # ship-kb-archive-gate.sh and pre-merge-auto-close-scan.sh) produces no
+      # `(^|`-and-literal line at all.
       # The usage line — a `${…BOUNDARY|PREFIX|PFX}` reference next to a gated
       # literal — is the candidate. `SOLEUR_` names are excluded: they are the
       # shared fragment itself, already judged by the inline arm above.

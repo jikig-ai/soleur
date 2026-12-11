@@ -1,9 +1,10 @@
 name: Merge queue CLA synthetics
 
 # Merge queue (#5780, re-adopted by #9454). `main` is gated by TWO rulesets: "CI Required"
-# (23 contexts, every one produced on merge_group by its own workflow; audited by
-# scripts/probe-merge-group-coverage.sh) AND "CLA Required" (`cla-check` + `cla-evidence`,
-# see scripts/required-checks.txt). The CLA producers, cla.yml and cla-evidence.yml, are
+# (10 contexts post-#12089, each produced on merge_group by its own workflow) AND
+# "CLA Required" (`cla-check` + `cla-evidence`, synthesized by THIS workflow — see
+# scripts/required-checks.txt) — 12 required contexts total, audited by
+# scripts/probe-merge-group-coverage.sh. The CLA producers, cla.yml and cla-evidence.yml, are
 # pull_request_target/issue_comment driven (contributor-assistant action + an R2 evidence
 # sidecar), so they cannot run on a `merge_group` event (there is no PR/comment object on the
 # temp ref). Without this workflow, `cla-check`/`cla-evidence` never report on the
@@ -20,7 +21,7 @@ name: Merge queue CLA synthetics
 # ANY failure (verify, checkout, the success step itself) runs the failure step, which posts BOTH
 # names on the candidate with conclusion=failure and a title naming the reason, then the job
 # stays failed. Without it the verify failure posts nothing, the required contexts stay pending
-# and the queue entry waits out check_response_timeout_minutes (75) instead of being dequeued at
+# and the queue entry waits out check_response_timeout_minutes (120) instead of being dequeued at
 # once. The reason is the verify script's fixed die() text (steps.verify.outputs.reason), never
 # PR or event content; when verify recorded none, steps.verify.outcome picks the wording (verify
 # passed and the success post failed / verify failed unrecorded / checkout failed before verify). The failure step is the only step with an `if:`, and it can only post

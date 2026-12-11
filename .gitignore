@@ -23,6 +23,10 @@ target
 .DS_Store
 *.log
 node_modules/
+# No trailing slash: a worktree can carry node_modules as a SYMLINK to a sibling
+# worktree, and `node_modules/` matches directories only, so the link showed as
+# `??` and cleanup-merged kept a merged worktree as "uncommitted" (2026-11-18).
+node_modules
 __pycache__/
 *.pyc
 .codex/*
@@ -179,3 +183,11 @@ packages/opencode-plugin/scripts/
 packages/opencode-plugin/lib/
 packages/opencode-plugin/opencode/
 packages/opencode-plugin/.claude-plugin/
+
+# cloudflare-readonly.test.sh scratch (in-worktree by design; removed by its trap, ignored if a kill leaves one)
+.cf-readonly-test.*
+
+# Local Doppler CLI files (any directory) — keep out of git.
+# Pinned by plugins/soleur/test/gitleaks-rules.test.sh T13.
+doppler.json
+doppler.env

@@ -115,9 +115,11 @@ usage: sync-pr-behind.sh <pr-number> [--max-attempts N]
   --fence           with --step only: the Phase 7 / merge-pr poll fences pass this;
                     nobody else. It skips the queue-armed refusal (and its extra gh reads)
                     because the fence has already made that decision, expiry included
-  --queue-state     print `<queued|not_queued|dequeued> <OPEN|CLOSED|MERGED> <armed|disarmed> removal=<reason|none>`
+  --queue-state     print `<queued|not_queued|dequeued> <OPEN|CLOSED|MERGED> <armed|disarmed> removal=<reason|none> pos=<N|->`
                     (the merge queue state; `dequeued` = out of the queue, OPEN, and seen queued or a current removal
-                    event; no push, no worktree needed) and exit 0, or `kind=gh` exit 4 after one retry. Writes
+                    event; no push, no worktree needed). armed is queue-gated (#11789): a queued verdict always
+                    reports armed (a queued PR's autoMergeRequest reads null — the queue owns the merge); disarmed
+                    only ever means not queued and autoMergeRequest null. Exit 0, or `kind=gh` exit 4 after one retry. Writes
                     nothing except to CONSUME the seen-queued marker when it prints `dequeued`: that verdict is
                     reported once, so a re-armed PR is not reported again (a current removal event needs no marker)
                     Env: PR_QUEUE_TIMEOUT (s, default 10), PR_QUEUE_ATTEMPTS (default 2 = one retry),
@@ -141,7 +143,9 @@ exit codes (each non-zero exit prints one tagged `kind=<k> rc=<n>` line on stdou
       the PR is in the merge queue — standalone only: skipped, nothing merged or pushed
       (kind=queued; --step exits 11 for it, see below), or BEHIND + armed on a merge-queue
       repo — standalone only: skipped, nothing fetched, merged or pushed (kind=queue_wait;
-      a flagless --step exits 14 for it, see below)
+      a flagless --step exits 14 for it, see below), or BEHIND + disarmed + every required
+      check green on a merge-queue base while a session-hold record holds the branch for the
+      owner's merge go — standalone only, kind=queue_wait, nothing fetched, merged or pushed
   2   usage error or unknown argument (kind=usage)
   3   not inside a work tree (kind=not_worktree)
   4   a gh call failed (kind=gh): gh pr view (standalone, flagless --step, --queue-wait), the merge-queue
@@ -221,6 +225,22 @@ qb_bounds() {
 }
 qb_clean() { LC_ALL=C tr -c '[:alnum:] ._:/=-' '?'; }
 qb_match() ( LC_ALL=C; [[ "$1" =~ $2 ]] )
+# gh_err_line <rc> <stderr-file> [no-rc] — THE ONE reader of a gh call's stderr file, for every stderr echo in this script. gh's stdout is the answer
+# and stderr only a diagnostic: gh 2.106 prints an 8-line `hint: … gh event listen …` block there on `gh pr view` of an open PR, rc 0. Prints the
+# first line that is non-empty and starts with neither `hint:` nor whitespace (the block's 7 continuation lines are indented), cut to 200
+# characters by substring expansion, never `| head -c` (a head that exits early SIGPIPEs the writer under pipefail: the sdisp comment in the
+# standalone loop); with no such line, or no readable file, `rc=<rc>` (nothing under `no-rc`, for callers that already print rc=). The output is RAW: every caller passes it through qb_clean. The Phase 7
+# fences carry their own copy of the same filter (fence-local `gh_err_line`), and pr-merge-poll.ts `parsePrPollRead` is its portable spec.
+gh_err_line() {
+  local e=""
+  if [[ -n "${2:-}" && -r "$2" ]]; then
+    while IFS= read -r e || [[ -n "$e" ]]; do
+      if [[ -n "$e" && "$e" != hint:* && "$e" != [[:space:]]* ]]; then break; fi
+      e=""
+    done < "$2"
+  fi
+  if [[ -n "$e" ]]; then printf '%s' "${e:0:200}"; elif [[ "${3:-}" != no-rc ]]; then printf 'rc=%s' "$1"; fi
+}
 # qw_base_path <base> — prints the rules-URL path segment for a PR's base branch, exit 1 for an empty or unsupported name. A branch name
 # is untrusted text (the PR author edits it) that reaches an API path and a model-visible line, so only plain components of
 # [A-Za-z0-9._-] joined by single `/` are accepted (no `%`, `?`, `#`, `//`, a leading `.` or `-`, `..`, `.lock`; at most 255 characters)
@@ -236,11 +256,16 @@ qw_base_path() (
 
 # queue_state_read — THE ONE copy of the merge-queue GraphQL read and its jq verdict program (the
 # pre-merge hook and monitor-pr-checks.sh reach it through --queue-state). Sets QS_OUT to
-# `<queued|not_queued> <state> <armed|disarmed> removal=<reason|none>` (`-` for a field the answer lacks;
+# `<queued|not_queued> <state> <armed|disarmed> removal=<reason|none> pos=<N|->` (`-` for a field the answer lacks;
 # removal = the newest RemovedFromMergeQueueEvent, only while it is CURRENT: newer than the auto-merge re-arm
-# and than the head commit, so a fixed-and-pushed or re-armed PR reads none) and returns 0, or
+# and than the head commit, so a fixed-and-pushed or re-armed PR reads none; pos = the queue entry's raw position, `-` when
+# not queued) and returns 0, or
 # sets QS_CAUSE (timeout | gh_error | unparseable) and QS_DETAIL and returns 1: a failed read is
-# NEVER a verdict. `{owner}` / `{repo}` are filled by gh from the cwd repository (PR_QUEUE_REPO=o/r
+# NEVER a verdict. The armed field is GATED ON THE QUEUE VERDICT (#11789): a queued PR's autoMergeRequest
+# reads null on both views — the queue owns the merge — so classifying armed off autoMergeRequest alone
+# false-reported "disarmed" on the one PR whose merge is most certainly armed. Queued (isInMergeQueue true,
+# or an entry read by mergeQueueEntry alone) is `armed`; disarmed only ever means "not queued AND
+# autoMergeRequest null". `{owner}` / `{repo}` are filled by gh from the cwd repository (PR_QUEUE_REPO=o/r
 # overrides). Both queue fields are read (an entry exists iff isInMergeQueue); the call runs under
 # `bash -c` so a gh that is a shell function (an exported test mock) is still reached, and under
 # timeout/gtimeout when present so a hung call cannot hang a poll tick or a hook.
@@ -256,7 +281,7 @@ queue_state_read() {
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      isInMergeQueue mergeQueueEntry { state } state autoMergeRequest { enabledAt }
+      isInMergeQueue mergeQueueEntry { state position } state autoMergeRequest { enabledAt }
       commits(last: 1) { nodes { commit { committedDate } } }
       timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason createdAt } } }
     }
@@ -269,7 +294,9 @@ query($owner: String!, $name: String!, $number: Int!) {
           elif .isInMergeQueue == false then "not_queued"
           else "unreadable" end)
          + " " + (.state // "-")
-         + " " + (if has("autoMergeRequest") then (if .autoMergeRequest == null then "disarmed" else "armed" end) else "-" end)
+         + " " + (if .isInMergeQueue == true or .mergeQueueEntry != null then "armed"
+                  elif has("autoMergeRequest") then (if .autoMergeRequest == null then "disarmed" else "armed" end)
+                  else "-" end)
          + " removal=" + (if has("timelineItems") then
              (.timelineItems.nodes // [])[0] as $r
              | (.autoMergeRequest.enabledAt // "") as $en
@@ -277,6 +304,7 @@ query($owner: String!, $name: String!, $number: Int!) {
              | if $r == null or ($r.createdAt // "") <= $en or ($r.createdAt // "") <= $hd then "none"
                else (($r.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_-]"; "_")) end
            else "-" end)
+         + " pos=" + (.mergeQueueEntry.position | if type == "number" then tostring else "-" end)
     end'
   errf="$(mktemp)" || { QS_CAUSE=gh_error; QS_DETAIL="mktemp failed"; return 1; }  # lint-trap-ownership: ok — removed by rm -f on every return path of queue_state_read; a kill leaves one tiny file
   while [[ "$n" -lt "$QB_ATTEMPTS" ]]; do
@@ -287,7 +315,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     if [[ "$rc" -ne 0 ]]; then
       case "$rc" in 124|137|143) QS_CAUSE=timeout ;; *) QS_CAUSE=gh_error ;; esac
       # gh's raw stderr reaches the `kind=gh rc=4` line a Monitor streams to the model: ESC, CR and a forged tag line must not.
-      QS_DETAIL="$(printf '%s' "rc=$rc $(head -c 200 "$errf")" | qb_clean)"
+      QS_DETAIL="$(printf '%s' "rc=$rc $(gh_err_line "$rc" "$errf" no-rc)" | qb_clean)"
     else
       out="${out%%$'\n'*}"
       case "${out%% *}" in
@@ -308,7 +336,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 # neither marker nor event keeps the old reading (not queued yet, or a push dequeued it and it re-enqueues itself).
 dq_candidate() {
   local v st am rm
-  read -r v st am rm <<<"$QS_OUT"
+  read -r v st am rm _ <<<"$QS_OUT"
   [[ "$v" == not_queued && "$st" == OPEN ]] || return 1
   [[ ( -n "$1" && -f "$1" ) || ( -n "$rm" && "$rm" != removal=none && "$rm" != removal=- ) ]]
 }
@@ -324,7 +352,7 @@ queue_read_settled() {
 }
 
 # queue_wait_eval — THE ONE copy of the armed-BEHIND predicate (2026-10-09, PR 9839; shared with --step and --queue-wait,
-# #9869). Between `gh pr merge --auto` and the enqueue a PR is OPEN, BEHIND, armed and NOT in the queue, so queue_gate (which
+# #9869). Between the auto-merge arm and the enqueue a PR is OPEN, BEHIND, armed and NOT in the queue, so queue_gate (which
 # only sees an entry) lets it through, and a sync there pushes a commit that restarts every required check for nothing: on a
 # merge-queue repo the queue makes the PR current itself. Fires when the PR is OPEN, GitHub says BEHIND or UNKNOWN (UNKNOWN is
 # recompute lag; DIRTY never: a conflicting or kb-index-class PR still resolves) AND auto-merge is armed AND the PR's own base
@@ -342,11 +370,23 @@ queue_read_settled() {
 # an authorization boundary: a PR author can retarget between the snapshot and the read.
 queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <base>
   qb_bounds
-  local am="$2" base="${3:-}" out="" rc=0 n=0 detail="" errf owner='{owner}' repo='{repo}' bp="" to=()
+  local am="$2" base="${3:-}"
   QW_VERDICT=proceed; QW_DETAIL=""; QW_BASE=""
   [[ "$1" == OPEN\ * ]] || return 0
   [[ ( "$1" == *BEHIND* || "$1" == *UNKNOWN* ) && "$1" != *DIRTY* ]] || return 0
   [[ "$am" == armed ]] || return 0
+  qw_rules_eval "$base"
+}
+
+# qw_rules_eval <base> — THE ONE rules read (base-path check, bounded retry, timeout, sanitised cause), shared by queue_wait_eval and the
+# standalone loop's held_green_gate (#13602 item 6), so the read and its failure grading exist once. Reads the QB_* bounds its caller set
+# (both call qb_bounds first). Sets QW_VERDICT (wait | proceed | foreign | badbase | unreadable), QW_DETAIL and QW_BASE exactly as
+# queue_wait_eval documents, plus QW_REQ: the base's required status-check contexts from the SAME response (one per line, unique; empty
+# when the base requires none or the read failed). held_green_gate reads QW_REQ only as a cheap "the base requires at least one check"
+# pre-check before the resolver call; whether those checks are green is the resolver's verdict, not this list. Always returns 0.
+qw_rules_eval() {  # <base>
+  local base="${1:-}" out="" rc=0 n=0 detail="" errf owner='{owner}' repo='{repo}' bp="" to=()
+  QW_VERDICT=proceed QW_DETAIL="" QW_BASE="" QW_REQ=""
   if ! bp="$(qw_base_path "$base")"; then
     QW_VERDICT=badbase; QW_DETAIL="base branch '$(printf '%s' "$base" | qb_clean | cut -c1-60)' is empty or not a supported branch name"
     return 0
@@ -355,15 +395,16 @@ queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <
   if [[ "${PR_QUEUE_REPO:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then owner="${PR_QUEUE_REPO%%/*}"; repo="${PR_QUEUE_REPO#*/}"; fi
   if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 "$QB_TIMEOUT")
   elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 "$QB_TIMEOUT"); fi
-  errf="$(mktemp)" || { QW_VERDICT=unreadable; QW_DETAIL="rule read not attempted (mktemp failed)"; return 0; }  # lint-trap-ownership: ok — removed by rm -f on every return path of queue_wait_eval; a kill leaves one tiny file
+  errf="$(mktemp)" || { QW_VERDICT=unreadable; QW_DETAIL="rule read not attempted (mktemp failed)"; return 0; }  # lint-trap-ownership: ok — removed by rm -f on every return path of qw_rules_eval; a kill leaves one tiny file
   while [[ "$n" -lt "$QB_ATTEMPTS" ]]; do
     n=$((n + 1)); rc=0
     # shellcheck disable=SC2016  # $1..$4 are bash -c's own positional parameters, not this shell's
     out="$(${to[@]+"${to[@]}"} bash -c 'gh api "repos/$1/$2/rules/branches/$4?per_page=100" --jq "$3"' \
-            _ "$owner" "$repo" '[.[] | select(.type == "merge_queue")] | length' "$bp" 2>"$errf")" || rc=$?
+            _ "$owner" "$repo" '([.[] | select(.type == "merge_queue")] | length), ([.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | .context | strings] | unique | .[])' "$bp" 2>"$errf")" || rc=$?
+    QW_REQ=""; [[ "$out" != *$'\n'* ]] || QW_REQ="${out#*$'\n'}"
     out="${out%%$'\n'*}"
     if [[ "$rc" -eq 0 && "$out" =~ ^[0-9]{1,6}$ ]]; then break; fi
-    detail="rc=$rc answered=${out:0:40} $(head -c 160 "$errf" | tr '\n' ' ')"
+    detail="rc=$rc answered=${out:0:40} $(gh_err_line "$rc" "$errf" no-rc)"
     if [[ "$n" -lt "$QB_ATTEMPTS" ]]; then sleep "$QB_NAP"; fi
   done
   rm -f "$errf"
@@ -372,6 +413,7 @@ queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <
     elif [[ "$QW_BASE" != main ]]; then QW_VERDICT=foreign; fi
     return 0
   fi
+  QW_REQ=""
   detail="$(printf '%s' "$detail" | qb_clean)"
   QW_VERDICT=unreadable; QW_DETAIL="rule read failed after $n attempt(s) ($detail)"
   return 0
@@ -380,13 +422,13 @@ queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <
 # The refusal text shared by every caller that refuses (the standalone loop, a flagless --step): what to do instead of a resync. The
 # advice differs by the validated base (QW_BASE, always set when a `wait` verdict exists): for `main` the Phase 7 poll's expiry fallback
 # is the sanctioned sync and a disarm / hand-sync / re-arm is safe; for any other base that sync merges origin/main, which is wrong for
-# the PR, so the text says to sync by hand against that base and never to disarm and re-arm. The `main` text is byte-identical to the
-# pre-#10832 text (pinned by a golden row in the suite). The echoed base is cut to 60 characters (it is validated, but may be 255 long).
+# the PR, so the text says to sync by hand against that base and never to disarm and re-arm. The `main` text is the pre-#10832 text with the
+# re-arm clause pointed at the arm check (#12656), pinned by a golden row in the suite. The echoed base is cut to 60 characters (it is validated, but may be 255 long).
 qw_refusal() {
   local b="${QW_BASE:0:60}" poll hand
   if [[ "$QW_BASE" == main ]]; then
     poll="; with no poll running, re-arm the Phase 7 poll with CLAUDE_PLUGIN_ROOT exported — its expiry fallback after 6 idle ticks is the sanctioned sync"
-    hand="Truly need a hand sync? Disarm first (gh pr merge $PR --disable-auto), sync, then re-arm."
+    hand="Truly need a hand sync? Disarm first (gh pr merge $PR --disable-auto), sync, then re-arm through plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check."
   else
     poll=""
     hand="Truly need a hand sync? This script and the Phase 7 poll's expiry fallback only merge origin/main, which is wrong for a PR based on '$b': sync by hand against that base (fetch origin <base>, merge origin/<base>, push) and do not disarm and re-arm."
@@ -412,7 +454,7 @@ qw_unreadable() {  # <detail>
 # <state_line> is GitHub's `<STATE> <MERGESTATE>` (the foreign verdict also fires for UNKNOWN, so the text echoes the real state).
 qw_foreign() {  # <state_line>
   local sl
-  sl="${1%%$'\n'*}"; sl="$(printf '%s' "${sl:0:60}" | qb_clean)"  # the loop passes gh's raw `2>&1` answer: first line only, cut and sanitised
+  sl="${1%%$'\n'*}"; sl="$(printf '%s' "${sl:0:60}" | qb_clean)"
   printf '%s' "NOT A TRANSIENT ERROR - PR #$PR is armed and ${sl#* } on base '${QW_BASE:0:60}', not main, and that base has no merge queue; this script only syncs from origin/main (merging main into that PR would be wrong), so it is not syncing and retrying will not help. Sync by hand against that base (fetch origin <base>, merge origin/<base>, then push)."
 }
 # ... and the unusable-base text (empty, or a name outside qw_base_path's set; QW_DETAIL names the sanitised base).
@@ -422,7 +464,11 @@ qw_unknown() { printf '%s' "NOT A TRANSIENT ERROR - unknown queue_wait verdict '
 
 # qw_snapshot — ONE bounded `gh pr view <PR> --json state,mergeStateStatus,autoMergeRequest,baseRefName` for the flagless --step and --queue-wait
 # (no GraphQL queue read: --queue-wait's caller already classified queued / not_queued, and a second read would race a
-# just-dequeued PR that still reads armed). Sets QW_STATE (`<STATE> <MERGESTATE>`), QW_ARMED (armed | disarmed) and QW_BASEREF (the PR's base branch, possibly empty: it is
+# just-dequeued PR that still reads armed). QW_ARMED is autoMergeRequest != null off THIS REST snapshot — which for a queued PR reads
+# null (#11789: the queue owns the merge), so REST alone cannot classify armed for it. That is safe by call order, not by
+# this read: both callers only reach the snapshot after a queue answer said NOT queued (the pre-merge hook gates on
+# `_q_state == not_queued`; step_guard runs only after queue_gate returned), so a `disarmed` here is genuine. Any other
+# caller must read --queue-state first — autoMergeRequest alone never classifies armed. Sets QW_STATE (`<STATE> <MERGESTATE>`), QW_ARMED (armed | disarmed) and QW_BASEREF (the PR's base branch, possibly empty: it is
 # validated only inside queue_wait_eval, after the armed check, so an odd base never fails a path that does not reach the rules read; the
 # answer is split with `read -r` only, never a suffix expansion, which would read a base named `disarmed` as the armed bit). It runs under
 # the same timeout wrapper and PR_QUEUE_REPO handling as the other reads, with gh's stderr kept OUT of the string the match
@@ -445,7 +491,7 @@ qw_snapshot() {
     QW_STATE="$st $ms"; QW_ARMED="$am"; QW_BASEREF="$base"
     return 0
   fi
-  pvd="$(printf '%s' "rc=$rc answered=${out:0:40} $(head -c 160 "$errf")" | qb_clean)"
+  pvd="$(printf '%s' "rc=$rc answered=${out:0:40} $(gh_err_line "$rc" "$errf" no-rc)" | qb_clean)"
   rm -f "$errf"
   tag gh 4 "pr view snapshot read failed ($pvd) — not syncing: whether this PR is armed and BEHIND decides if a resync is allowed, and an unknown answer is not a yes. Retry."
   exit 4
@@ -457,8 +503,10 @@ qw_snapshot() {
 qw_probe() { qw_snapshot; queue_wait_eval "$QW_STATE" "$QW_ARMED" "$QW_BASEREF"; }
 
 # --queue-wait: the read-only verdict for the pre-merge hook (#9869), handled beside --queue-state before the worktree check.
-# Armed means autoMergeRequest != null in THIS snapshot, so an armed PR that is already in the queue also reads queue_wait (the
-# stricter, safe direction for a caller that decides whether to push). Writes nothing — no marker. A foreign or unusable base answers
+# Armed means autoMergeRequest != null in THIS snapshot — but a queued PR reads null there (#11789: the queue owns the
+# merge), so this mode answers `proceed` for a queued armed PR. It is only valid after --queue-state said `not_queued`:
+# the pre-merge hook calls it only then, so a caller deciding whether to push sees the stricter answer for the queued
+# case through --queue-state, not here. Writes nothing — no marker. A foreign or unusable base answers
 # `queue_wait` too (not `kind=gh`: the hook treats any non-zero exit as "sync anyway", which would merge origin/main into that PR).
 if [[ "$MODE" == queue_wait ]]; then
   QW_STATE=""; QW_ARMED=""
@@ -540,7 +588,7 @@ queue_gate() {
     tag gh 4 "merge queue read failed (cause=$QS_CAUSE ${QS_DETAIL:0:200}) — not syncing; a push to a queued PR would dequeue it"
     exit 4
   fi
-  read -r verdict st am rm <<<"$QS_OUT"
+  read -r verdict st am rm _ <<<"$QS_OUT"
   case "$verdict" in
     not_queued)
       case "$st" in
@@ -553,7 +601,7 @@ queue_gate() {
         [[ -z "$marker" ]] || rm -f "$marker"
         reason="removal reason: ${rm#removal=}"
         [[ "$rm" != removal=none && "$rm" != removal=- ]] || reason="seen in the queue earlier, no removal event read"
-        tag dequeued 13 "PR #$PR was in the merge queue and is no longer (OPEN, $am, $reason): a failed merge_group run or a removal — NOT syncing. Recover (ONE re-enqueue, procedure: plugins/soleur/skills/ship/references/merge-queue-dequeue.md): (1) read why: gh run list --event merge_group --limit 100 --json databaseId,headBranch,conclusion,url --jq '.[] | select(.headBranch | startswith(\"gh-readonly-queue/main/pr-$PR-\"))' then gh run view <databaseId> --log-failed — under grouped merging (max_entries_to_merge=3) a member PR's group ref names the DEEPEST member, so if no run matches pr-$PR- list recent merge_group runs and correlate by headSha/createdAt; (2) fix on the branch, git merge origin/main, push; (3) re-arm once: gh pr merge $PR --squash --auto. A second dequeue: stop and report it."
+        tag dequeued 13 "PR #$PR was in the merge queue and is no longer (OPEN, $am, $reason): a failed merge_group run or a removal — NOT syncing. Recover (ONE re-enqueue, procedure: plugins/soleur/skills/ship/references/merge-queue-dequeue.md): (1) read why: gh run list --event merge_group --limit 100 --json databaseId,headBranch,headSha,conclusion,url --jq '.[] | select(.headBranch | startswith(\"gh-readonly-queue/main/pr-$PR-\"))' then gh run view <databaseId> --log-failed — under grouped merging (max_entries_to_merge=3) a member PR's group ref names the DEEPEST member, so if no run matches pr-$PR- list recent merge_group runs and correlate by headSha/createdAt; (2) fix on the branch, git merge origin/main, push (read --queue-state first, procedure step 2); (3) re-arm once, only when autoMergeRequest is null, through the arm check (plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check; procedure step 3); a pushed fix needs soleur:review first, and a refusal is reported, never armed around. A second dequeue: stop and report it."
         exit 13
       fi
       return 0 ;;
@@ -580,7 +628,7 @@ queue_gate() {
 # expiry of its own: re-arming the Phase 7 poll is the bound (its fallback sync).
 queue_wait_gate() {  # <state_line>
   local v st am rm
-  read -r v st am rm <<<"$QS_OUT"
+  read -r v st am rm _ <<<"$QS_OUT"
   queue_wait_eval "$1" "$am" "$LOOP_BASEREF"
   case "$QW_VERDICT" in
     wait) tag queue_wait 0 "$(qw_refusal)"; exit 0 ;;
@@ -590,6 +638,66 @@ queue_wait_gate() {  # <state_line>
     proceed) return 0 ;;
     *) tag gh 4 "$(qw_unknown)"; exit 4 ;;
   esac
+}
+
+# Go-held green gate for the standalone loop ONLY (#13602 item 6, CTO F1): the second arm, reached after queue_wait_gate returned
+# (so never for an armed PR, whose refusal text is unchanged). A PR that is OPEN and BEHIND (never DIRTY; UNKNOWN already left the loop as
+# not_behind), DISARMED, whose head branch carries a session-hold record (session-state.sh read_hold: the owner merges it only on a typed
+# go), not a draft, whose base has a merge_queue rule, and whose every required context is green on the head (ci-head-verdict.sh required
+# reads state=complete for this PR with required > 0) is not synced: `kind=queue_wait` rc=0, nothing fetched, merged or pushed. Its merge
+# is the owner's to type, a resync push restarts every required check, and the queue makes the PR current once the merge enqueues it. The
+# record is the only trigger (an unreadable record counts as one). With no record, or with the session-state library or the resolver
+# (ci-head-verdict.sh) missing or unreadable, a rules read that is not a merge-queue wait or has an empty required set, or a resolver
+# read that fails, times out or is anything but state=complete for this PR with required > 0, the loop proceeds to the sync as before. A draft is synced as before: it cannot merge, so nothing is waiting on a go. Not in queue_wait_eval:
+# --step, --step --fence and --queue-wait are unchanged.
+# KNOWN GAP (CTO ruling P5', recorded, not fixed): the resolver reads a PR that edits .github/workflows or .github/actions as
+# untrusted-ci, never state=complete, so a held, all-green PR touching a workflow file is synced and its required checks restart.
+# Accepting untrusted-ci as green here was ruled out.
+# HG_RESOLVER_TIMEOUT: the resolver's wall-clock bound in seconds. The standalone loop runs inside one Bash tool call (120 s default
+# timeout). The same tick's state read and the queue and rules reads can take about 44 s on a slow API (each up to 2x(10+2) s plus a
+# 2 s nap), so 50 s (+5 s kill grace) keeps the tick under 120 s. A test may SHORTEN it with SOLEUR_HG_RESOLVER_TIMEOUT_S (1..50);
+# any other value is ignored, so the knob can never lengthen the bound.
+HG_RESOLVER_TIMEOUT=50
+if [[ "${SOLEUR_HG_RESOLVER_TIMEOUT_S:-}" =~ ^[0-9]{1,2}$ ]] && (( 10#$SOLEUR_HG_RESOLVER_TIMEOUT_S >= 1 && 10#$SOLEUR_HG_RESOLVER_TIMEOUT_S <= 50 )); then
+  HG_RESOLVER_TIMEOUT=$((10#$SOLEUR_HG_RESOLVER_TIMEOUT_S))
+fi
+held_green_gate() {  # <state_line>
+  local am lib resolver out rc=0 last st pr_m sha n_req rec next to=()
+  read -r _ _ am _ <<<"$QS_OUT"
+  [[ "$1" == OPEN\ * && "$1" == *BEHIND* && "$1" != *DIRTY* && "$am" == disarmed ]] || return 0
+  # The loop's state read appends ` draft` for a draft PR (see the loop's state read).
+  [[ "$1" != *\ draft ]] || return 0
+  lib="$(dirname "${BASH_SOURCE[0]}")/lib/session-state.sh"
+  resolver="$(dirname "${BASH_SOURCE[0]}")/ci-head-verdict.sh"
+  [[ -r "$lib" && -r "$resolver" ]] || return 0
+  # rc 2 (a record exists but cannot be read) is a hold too: the pre-merge hook refuses on it, so syncing would be the odd one out.
+  local hrc=0; bash "$lib" read_hold "$BRANCH" >/dev/null 2>&1 || hrc=$?
+  [[ "$hrc" == 0 || "$hrc" == 2 ]] || return 0
+  qb_bounds
+  qw_rules_eval "$LOOP_BASEREF"
+  [[ "$QW_VERDICT" == wait && -n "$QW_REQ" ]] || return 0
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 "$HG_RESOLVER_TIMEOUT")
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 "$HG_RESOLVER_TIMEOUT"); fi
+  # "Every required check is green" is the resolver's verdict, not a second reading of the rollup (ci-head-verdict.test.sh L1: every
+  # reader of a PR's CI state reaches the resolver). `required` exits 0 for every decided state, so the MARKER is read, never the exit
+  # code: its last stdout line, cut at the first free-text field (absent=/pending=/failed= carry context names) and anchored at line
+  # start. Anything but state=complete for this PR with at least one required context syncs as before.
+  out="$(${to[@]+"${to[@]}"} bash "$resolver" required "$PR" 2>/dev/null)" || rc=$?
+  [[ "$rc" -eq 0 ]] || return 0
+  last="$(printf '%s\n' "$out" | tail -n 1)"
+  read -r st pr_m n_req sha <<<"$(printf '%s\n' "$last" | sed -n 's/^SOLEUR_CI_REQUIRED_SET state=\([a-z]*\) pr=\([0-9]*\) sha=\([^ ]*\) required=\([0-9]*\) reason=.*/\1 \2 \4 \3/p')"
+  [[ "$st" == complete && "$pr_m" == "$PR" && "$n_req" =~ ^[0-9]+$ && "$n_req" -gt 0 ]] || return 0
+  if [[ "$hrc" == 2 ]]; then
+    # An unreadable record: the pre-merge hook refuses every merge on it, so a go cannot help (CTO ruling W5).
+    rec="$(bash "$lib" hold_path "$BRANCH" 2>/dev/null | head -n 1)" || rec=""; rec="$(printf '%s' "$rec" | qb_clean)"
+    next="The hold record cannot be read, so a go cannot lift this; the owner repairs or removes ${rec:-the hold record} by hand."
+  else
+    # The sha is the resolver's own head (the marker's sha=); anything but hex prints a placeholder rather than a forged value.
+    [[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || sha="<head sha>"
+    next="The head to pin is $sha. Show the owner the whole arm block the skill runs (its arm check and the armed merge pinned with --match-head-commit $sha), fenced, and wait for their message that starts with \`go\` and holds nothing but that block. Never show or run the bare merge: the arm check is part of what the owner approves."
+  fi
+  tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. $next Red required check? Push the fix itself, not a resync."
+  exit 0
 }
 
 # One sync attempt. Returns the exit code documented in usage() and prints the tagged
@@ -675,16 +783,31 @@ if [[ "$MODE" == step ]]; then
   exit "$rc"
 fi
 
+# loop_read <gh pr view args…> — one `gh pr view "$PR"` read of the standalone loop (the head read and both state reads). stdout is the
+# answer (LR_OUT) and gh's stderr goes to a per-read file that only gh_err_line reads (LR_ERR, raw: the caller sanitises it), so the hint block
+# gh 2.106 prints on stderr for `gh pr view` of an open PR (rc 0) never reaches the string the loop matches. LR_RC is gh's exit status. qw_snapshot's
+# pattern: the file is removed on every path, and a failed mktemp is kind=gh exit 4 before any read (nothing merged or pushed).
+loop_read() {
+  local errf
+  LR_OUT=""; LR_ERR=""; LR_RC=0
+  errf="$(mktemp)" || { tag gh 4 "gh pr view not attempted (mktemp failed) — not syncing; retry"; exit 4; }  # lint-trap-ownership: ok — removed by rm -f on every path of loop_read; a kill leaves one tiny file
+  LR_OUT="$(gh pr view "$PR" "$@" 2>"$errf")" || LR_RC=$?
+  LR_ERR="$(gh_err_line "$LR_RC" "$errf")"
+  rm -f "$errf"
+}
+
 # Standalone: the PR number must name THIS branch, or the sync lands on the wrong PR.
 # The same read also carries the PR's base branch (baseRefName) for queue_wait_eval, so the loop adds no gh call. The base is resolved ONCE
 # per run: a mid-loop retarget is judged against the old base (bounded by --max-attempts: each further BEHIND iteration can merge again if main
 # moved, so the stale judgement can cost up to that many merges). Any answer
-# that is not exactly `<head> <base>` on one line (a single token, or a multi-line answer because stderr is merged by 2>&1) leaves head_ref
+# that is not exactly `<head> <base>` on one line (a single token, or a multi-line answer) leaves head_ref
 # as the whole answer, as before, and LOOP_BASEREF empty; an empty base is fatal only where queue_wait_eval reaches the rules read.
-rc=0; head_ref="$(gh pr view "$PR" --json headRefName,baseRefName --jq '"\(.headRefName) \(.baseRefName // "")"' 2>&1)" || rc=$?
-if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "gh pr view failed: $(printf '%s' "$head_ref" | head -c 200 | qb_clean)"; exit 4; fi
+loop_read --json headRefName,baseRefName --jq '"\(.headRefName) \(.baseRefName // "")"'
+rc="$LR_RC"; head_ref="$LR_OUT"; head_err="$LR_ERR"
+if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "gh pr view failed: $(printf '%s' "$head_err" | qb_clean)"; exit 4; fi
 if qb_match "$head_ref" '^[^[:space:]]+ [^[:space:]]*$'; then read -r head_ref LOOP_BASEREF <<<"$head_ref"; fi
 if [[ "$head_ref" != "$BRANCH" ]]; then
+  # `| head -c 200` is safe here and at the post-sync echo: stdout only (no hint), inside a tag ARGUMENT, so set -e never sees a SIGPIPE rc (sdisp's is an assignment).
   tag wrong_branch 12 "PR #$PR's head branch is '$(printf '%s' "$head_ref" | head -c 200 | qb_clean)' but this worktree is on '$BRANCH' — cd to that PR's worktree (or pass the right PR number); not syncing."
   exit 12
 fi
@@ -692,13 +815,14 @@ fi
 attempt=0
 while [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; do
   attempt=$((attempt + 1))
-  rc=0; state_line="$(gh pr view "$PR" --json state,mergeStateStatus \
-    --jq '"\(.state) \(.mergeStateStatus)"' 2>&1)" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "gh pr view failed: $(printf '%s' "$state_line" | head -c 200 | qb_clean)"; exit 4; fi
+  # isDraft rides on the same read: a draft appends a third token, ` draft`, which only held_green_gate reads.
+  loop_read --json state,mergeStateStatus,isDraft --jq '"\(.state) \(.mergeStateStatus)\(if .isDraft == true then " draft" else "" end)"'
+  rc="$LR_RC"; state_line="$LR_OUT"; state_err="$LR_ERR"
+  if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "gh pr view failed: $(printf '%s' "$state_err" | qb_clean)"; exit 4; fi
 
-  # gh's stderr is merged into the answer (2>&1), so even an rc-0 read can carry junk: every echo of it is sanitised (the tests below
-  # still look at the raw $state_line). The cut is a substring, not `| head -c 200`: this is an assignment under pipefail, and a head
-  # that exits early SIGPIPEs the printf on a long answer (rc 141, loop dead with no tag line).
+  # The answer is gh's stdout alone, but it is still untrusted text that reaches a model-visible line: every echo of it is sanitised (the
+  # tests below still look at the raw $state_line). The cut is a substring, not `| head -c 200`: this is an assignment under pipefail, and a
+  # head that exits early SIGPIPEs the printf on a long answer (rc 141, loop dead with no tag line).
   sdisp="$(printf '%s' "${state_line:0:200}" | qb_clean)"
   tag state 0 "PR #$PR state: $sdisp (branch: $BRANCH)"
 
@@ -716,6 +840,8 @@ while [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; do
   queue_gate
   # An armed BEHIND PR on a merge-queue repo is not synced either (queue_wait_gate exits kind=queue_wait, or 4).
   queue_wait_gate "$state_line"
+  # A disarmed, green PR held for the owner's merge go is not synced either (held_green_gate exits kind=queue_wait).
+  held_green_gate "$state_line"
 
   tag behind 0 "BEHIND detected — auto-sync attempt ${attempt}/${MAX_ATTEMPTS}"
 
@@ -754,9 +880,10 @@ while [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; do
 
   tag pushed 0 "auto-sync ${attempt} pushed — CI will re-run on new SHA"
 
-  rc=0; state_line="$(gh pr view "$PR" --json state,mergeStateStatus \
-    --jq '"\(.state) \(.mergeStateStatus)"' 2>&1)" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "post-push gh pr view failed: $(printf '%s' "$state_line" | head -c 200 | qb_clean)"; exit 4; fi
+  loop_read --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"'
+  rc="$LR_RC"; state_line="$LR_OUT"; state_err="$LR_ERR"
+  if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "post-push gh pr view failed: $(printf '%s' "$state_err" | qb_clean)"; exit 4; fi
+  # stdout only, a tag argument: `| head -c` is safe here (the wrong_branch comment).
   tag state 0 "post-sync state: $(printf '%s' "$state_line" | head -c 200 | qb_clean)"
 
   if [[ "$state_line" != *BEHIND* ]]; then

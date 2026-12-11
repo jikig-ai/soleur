@@ -26,7 +26,8 @@ vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecisi
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { canonicalizeAction, computeActionHash, handlerArgsKey } from "@/server/approval/canonical";
+import { canonicalizeAction, handlerArgsKey } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters, wakeWaiter, waiterCount } from "@/server/approval/waiters";
 import {
@@ -36,7 +37,7 @@ import {
   type ApprovalRpcClient,
   type RpcResult,
 } from "@/server/approval/service";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
   APPROVAL_ABORTED_SPENT_DENY,
@@ -175,7 +176,7 @@ class FakeDb {
 // ---------------------------------------------------------------------------
 
 const P = "mcp__soleur_platform__";
-const TOOL_NAMES: string[] = [...APPROVAL_REQUIRED_TOOLS];
+const TOOL_NAMES: string[] = [...APPROVAL_TOOL_CALL_TOOLS];
 
 type Frame = Record<string, unknown> & { type: string };
 
@@ -303,9 +304,14 @@ describe("dormant when the approval dependency is absent or the flag is off", ()
     };
   };
 
-  test.each(TOOL_NAMES)("%s: absent, disabled and a throwing flag read behave identically", async (tool) => {
+  // With no verdict, the legacy card of every approval-required tool needs the Owner (#12597): "off" and "throwing" (the
+  // harness's viewer is the Owner) show today's card and match each other, while "absent" (no role to read) is the
+  // unavailable deny. The member, failed-read and abort outcomes are pinned in legacy-push-owner-fallback.test.ts.
+  test.each(TOOL_NAMES)("%s: a disabled and a throwing flag read behave identically (an Owner gets today's card); absent is the unavailable deny", async (tool) => {
     const absent = makeHarness({ withApproval: false });
-    const base = await transcript(absent, tool);
+    const absentRes = await absent.call(tool, sampleInput(tool));
+    expect(absentRes).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    expect(absent.frames).toEqual([]);
     vi.clearAllMocks();
     const off = makeHarness({ enabled: false });
     const offT = await transcript(off, tool);
@@ -313,11 +319,13 @@ describe("dormant when the approval dependency is absent or the flag is off", ()
     const boom = makeHarness({ enabled: () => Promise.reject(new Error("flagsmith down")) });
     const boomT = await transcript(boom, tool);
 
-    // The review card is what a user sees today.
-    expect(base.frames).toEqual(["review_gate"]);
-    expect(base.gateCalls.length).toBe(1);
-    expect(offT).toEqual(base);
-    expect(boomT).toEqual(base);
+    // The review card is what a user sees today, on EACH harness (under a flow-on mutant both run the flow and their
+    // transcripts still match, so only these per-harness assertions see it).
+    expect(offT.frames).toEqual(["review_gate"]);
+    expect(offT.gateCalls.length).toBe(1);
+    expect(boomT.frames).toEqual(["review_gate"]);
+    expect(boomT.gateCalls.length).toBe(1);
+    expect(boomT).toEqual(offT);
     // Nothing of the approval path ran.
     for (const h of [off, boom]) {
       expect(h.approval.submit).not.toHaveBeenCalled();

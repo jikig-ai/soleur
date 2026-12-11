@@ -724,6 +724,11 @@ EOS
   c_pass=$(PRC=0 PLOG="$READYZ_OK" HEALTH=200 drive)
   expect_class "POSITIVE CONTROL: healthy scheduled run" "pass" "$c_pass"
 
+  # (#13702) Extended verdict line with 4 appended worktree/transcript LUKS fields still classifies pass
+  READYZ_OK_13702='[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true'
+  c_pass_13702=$(PRC=0 PLOG="$READYZ_OK_13702" HEALTH=200 drive)
+  expect_class "#13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields" "pass" "$c_pass_13702"
+
   # --- (#8706) the informational unit-state line: present, AFTER the probe, and verdict-neutral ---
   us_calls="$SCRATCH/calls.unitstate"
   c_us=$(CALLS="$us_calls" PRC=0 PLOG="$READYZ_OK" HEALTH=200 drive)
@@ -1919,7 +1924,7 @@ root = sys.argv[1]
 WRITER = ".github/workflows/workspaces-luks-verify.yml"
 READERS = {"scripts/lib/web2-luks-rows.sh", "apps/web-platform/infra/lb-weight-gate.sh", "apps/web-platform/infra/lb-weight-gate-with-marker.sh",
            ".github/workflows/infra-validation.yml", "scripts/followthroughs/web2-luks-live-6931.sh",
-           "scripts/lib/test-affected-paths.sh"}
+           "scripts/lib/test-affected-paths.sh", "scripts/lib/web2-relay-rows.sh"}
 KEY = re.compile(r"workspaces_luks_cutover[\"'_]*at\b|w2l_marker_name|web2-luks-rows", re.I)
 VERB = re.compile(r"doppler(?:_call)?\b[^\n]*\bsecrets\b[^\n]*\b(set|delete|upload)\b|resource\s+[\"']doppler_secret[\"']|api\.doppler\.com"
                   r"|/secrets?/(set|delete|upload)\b|/configs/config/secrets\b"
@@ -1963,11 +1968,16 @@ PY
     no "G3 census: $(printf '%s' "$g3_c" | tr '\n' ' ')"
   fi
 
-  # --- the token census: the secret that carries the marker's write authority is bound by exactly ONE workflow ----
-  # The key census above matches the marker KEY, not the secret that authorises writing it, so a second workflow could
+  # --- the token census: the secret that carries the marker's write authority is bound by an EXACT SET of two ----
+  # The key census above matches the marker KEY, not the secret that authorises writing it, so a third workflow could
   # bind DOPPLER_TOKEN_WORKSPACES_LUKS_MARKER (and write the key under any spelling the key census does not know) without
-  # tripping it. The single-use rebirth workflow, which used to be the one other holder, is retired (#9372); this row
-  # pins that the holder stays this job alone. Occurrence-based over every file under .github/workflows and .github/actions,
+  # tripping it. The single-use rebirth workflow, which used to be the one other holder, is retired (#9372). The
+  # JUSTIFIED second holder is cf-lb-overlay.yml (#11766): its serve-mode §(c) gate chain hands the token to
+  # lb-weight-gate-with-marker.sh as DOPPLER_TOKEN for marker-config READ reach ONLY — the wrapper consumes it for
+  # `secrets --only-names`/`secrets get` reads of prd_workspaces_luks_marker, never writes. No read-only token exists
+  # on that config today (lb-weight-gate-with-marker.sh:15); minting one is tracked at #9358. The census is an exact
+  # set: a THIRD holder refuses, and either member dropping out refuses. Occurrence-based over every file under
+  # .github/workflows and .github/actions,
   # whole-line comments dropped, the name matched in upper case anywhere and in any case through the `secrets` context (GitHub secret names are case-insensitive); the second value
   # is how many files were scanned, so an empty file list cannot read as clean. SCOPE: it pins the NAME of the secret in a
   # workflow or composite-action file. It does not model reachability without the name: `toJSON(secrets)`, `secrets: inherit`
@@ -1987,12 +1997,55 @@ PY
     printf '%s|%s' "${hits[*]:-}" "$n"
   }
   g3_th="$(g3_token_holders "$PWD")"
-  # the floor is a non-vacuity bound (the real tree carries ~100 files), not a count of them
-  if [[ "${g3_th%%|*}" == ".github/workflows/workspaces-luks-verify.yml" && "${g3_th##*|}" -ge 5 ]]; then
-    ok "G3 token census: DOPPLER_TOKEN_WORKSPACES_LUKS_MARKER is bound by exactly one workflow, the verify job (${g3_th##*|} files scanned)"
+  # the floor is a non-vacuity bound (the real tree carries ~100 files), not a count of them; the holder list is
+  # LC_ALL=C-sorted, so cf-lb-overlay.yml precedes workspaces-luks-verify.yml in the exact-set comparison
+  if [[ "${g3_th%%|*}" == ".github/workflows/cf-lb-overlay.yml,.github/workflows/workspaces-luks-verify.yml" && "${g3_th##*|}" -ge 5 ]]; then
+    ok "G3 token census: DOPPLER_TOKEN_WORKSPACES_LUKS_MARKER is bound by exactly the verify job + the cf-lb-overlay §(c) reader (${g3_th##*|} files scanned)"
   else
     no "G3 token census: holders|files scanned = ${g3_th}"
   fi
+
+  # --- the §(c) DOPPLER_BIN hand-off (#12167) -------------------------------------------------------------------
+  # lb-weight-gate-with-marker.sh pins its PATH, so the pinned Doppler CLI that infra-credentials installs into
+  # ${RUNNER_TEMP}/doppler-cli (GITHUB_PATH only) is invisible to it (names_rc_127, the gate never ran). The wrapper
+  # accepts DOPPLER_BIN only when it is EXACTLY that path. This row pins the SOURCE COMMAND FORM in cf-lb-overlay.yml:
+  # comment-stripped, backslash continuations joined, the inner `env` that hands the wrapper its token must carry
+  # the exact DOPPLER_BIN assignment, the wrapper must be invoked exactly once, and DOPPLER_BIN must appear on no
+  # other code line (a prd-planted or outer-env value cannot stand in for it: the inner env overrides).
+  # `-u BASH_ENV -u ENV` (#12934 R4): a prd secret named BASH_ENV must not run before the wrapper; part of the exact form.
+  g3_dbin_cmd='env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 DOPPLER_TOKEN="$DOPPLER_TOKEN_LUKS_MARKER" DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler" bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/lb-weight-gate-with-marker.sh"'
+  # the assignment sits INSIDE the `doppler run ... --` pipeline (the wrapper is the command doppler run executes, so the
+  # inner env's DOPPLER_BIN is what the wrapper sees), not in a statement beside it
+  g3_dbin_pipeline='doppler run --preserve-env -p soleur -c prd -- '"$g3_dbin_cmd"
+  g3_dbin_ok() { # <cf-lb-overlay.yml copy> -> 0 when the §(c) step hands the wrapper the exact DOPPLER_BIN
+    local code
+    # The serve arm (#12167) injects exactly two more gate inputs, plus SOLEUR_GATED_HOST (#9421), through the same inner env; strip those three
+    # exact assignments (and nothing else) so the pin below still sees the wrapper hand-off in its exact form.
+    code="$(grep -v '^[[:space:]]*#' "$1" | sed -e ':a' -e '/\\$/N; s/\\\n[[:space:]]*/ /; ta' | tr -s ' ' | sed -e 's/ SOLEUR_WEB2_SERVING_WEIGHT="[^"]*"//' -e 's/ SOLEUR_GATED_HOST="web-2"//' -e 's/ SOLEUR_SERVING_ROTATION="web-1,web-2"//')" || true  # an all-comment/empty file yields no code: the counts below then read 0 and the check returns non-zero
+    [[ "$(grep -cF -- "$g3_dbin_pipeline" <<<"$code")" -eq 1 ]] \
+      && [[ "$(grep -cF -- "$g3_dbin_cmd" <<<"$code")" -eq 1 ]] \
+      && [[ "$(grep -oF 'lb-weight-gate-with-marker.sh' <<<"$code" | wc -l)" -eq 1 ]] \
+      && [[ "$(grep -oF 'DOPPLER_BIN' <<<"$code" | wc -l)" -eq 1 ]]
+  }
+  if g3_dbin_ok .github/workflows/cf-lb-overlay.yml; then
+    ok "G3 cf-lb-overlay §(c): the inner env hands the wrapper DOPPLER_BIN=\"\${RUNNER_TEMP}/doppler-cli/doppler\" (exact command form, the wrapper invoked once, DOPPLER_BIN on no other code line)"
+  else
+    no "G3 cf-lb-overlay §(c): the wrapper invocation lost the exact DOPPLER_BIN hand-off (names_rc_127 returns on the runner)"
+  fi
+  g3_dbin_mut() { # <label> <old> <new> -> RED when the edit lands exactly once and the row turns false
+    local label="$1" f="$G3/st/cf-lb-overlay-mut.yml"
+    cp .github/workflows/cf-lb-overlay.yml "$f"
+    if ! g3_sub "$f" "$2" "$3"; then no "G3 mutation 23 ($label): the edit did not land exactly once in cf-lb-overlay.yml"; return; fi
+    if g3_dbin_ok "$f"; then no "G3 mutation 23 ($label) stayed GREEN: the DOPPLER_BIN hand-off row cannot see this defect"; else ok "G3 mutation 23 ($label) -> RED"; fi
+  }
+  g3_dbin_mut "the DOPPLER_BIN assignment is dropped" ' DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler" \' ' \'
+  g3_dbin_mut "DOPPLER_BIN points at a path other than RUNNER_TEMP/doppler-cli/doppler" 'DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler"' 'DOPPLER_BIN="${HOME}/doppler-cli/doppler"'
+  g3_dbin_mut "DOPPLER_BIN moves to the OUTER env (a prd-injected value would override it)" 'env DOPPLER_TOKEN="$DOPPLER_TOKEN_PRD" doppler run' 'env DOPPLER_TOKEN="$DOPPLER_TOKEN_PRD" DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler" doppler run'
+  g3_dbin_mut "DOPPLER_BIN survives only in a comment (prose is not the command)" 'env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 DOPPLER_TOKEN="$DOPPLER_TOKEN_LUKS_MARKER" DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler" \' $'env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 DOPPLER_TOKEN="$DOPPLER_TOKEN_LUKS_MARKER" \\\n            # DOPPLER_BIN="${RUNNER_TEMP}/doppler-cli/doppler" \\'
+  g3_dbin_mut "the inner env no longer unsets BASH_ENV/ENV (a prd secret named BASH_ENV runs before the wrapper, #12934 R4)" 'env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 DOPPLER_TOKEN="$DOPPLER_TOKEN_LUKS_MARKER"' 'env DOPPLER_TOKEN="$DOPPLER_TOKEN_LUKS_MARKER"'
+
+  g3_dbin_mut "the wrapper is no longer run by doppler run (the env assignment sits OUTSIDE the doppler run pipeline)" ' doppler run --preserve-env -p soleur -c prd -- \' ' true -- \'
+  g3_dbin_mut "the doppler run -- separator is dropped (the assignment is no longer the command's own env)" ' -p soleur -c prd -- \' ' -p soleur -c prd \'
 
   # =====================================================================================================
   # MUTATION ROWS — each against a fresh sandbox copy; the pristine files are never touched.
@@ -2333,7 +2386,12 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 # with row 22 re-pointed at the old reboot requirement, 325 -> 332 (measured green count).
 # Review round 1: S61/S62 (the NEWEST readiness row decides, both directions) + mutation row 22c, 332 -> 335.
 # #9372 retirement: the marker-token census (one real-tree row, three synthetic-root rows: control, second holder, comment-only; review round 1 added four direction rows: lower-case, composite action, .yaml, trailing comment) 335 -> 343 (measured green count).
-WF_MIN_ASSERTIONS=343
+# #12167: the cf-lb-overlay §(c) DOPPLER_BIN hand-off (one real-tree row + mutation 23 x4) -> 352 (measured green count; the floor had
+# drifted 4 below green since #11766, so this raise also re-pins it to EXACT). Review round: the assignment must sit inside the
+# `doppler run ... --` pipeline (+ mutation rows: pipeline broken, separator dropped) 352 -> 354 (measured green).
+# #12934 R4: the inner env must unset BASH_ENV/ENV (+ mutation row: the -u flags dropped) 354 -> 355 (measured green).
+# #13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields 355 -> 356 (measured green).
+WF_MIN_ASSERTIONS=356
 if [[ "$pass" -lt "$WF_MIN_ASSERTIONS" ]]; then
   echo "FAIL - only $pass assertions ran (floor $WF_MIN_ASSERTIONS) — fewer verdicts than expected; a green run here would be vacuous"
   exit 1

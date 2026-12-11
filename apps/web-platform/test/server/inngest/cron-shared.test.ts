@@ -86,6 +86,7 @@ import {
   TIER2_DEFERRED_CRONS,
   verifyScheduledIssueCreated,
 } from "@/server/inngest/functions/_cron-shared";
+import { EXPECTED_CRON_FUNCTIONS } from "@/server/inngest/cron-manifest";
 import type { Octokit } from "@octokit/core";
 import {
   ANTHROPIC_CREDIT_EXHAUSTED_FEATURE,
@@ -180,6 +181,22 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
   // EXPECTED_CRON_FUNCTIONS grows.
   it("approval-expiry (#4672, flag-independent sweep) is NOT in the deferred set", () => {
     expect(TIER2_DEFERRED_CRONS.has("cron-approval-expiry")).toBe(false);
+  });
+
+  // #8211 PR-B2: cron-git-data-erasure-redrive re-drives the durable pending-erasure ledger every 15 minutes (service-role
+  // RPCs plus the git-data host removal call, no git, no PR). Never Tier-2 deferred: a deferred tick is a missed Art. 17
+  // erasure retry. Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("git-data-erasure-redrive (#8211, ledger re-drive) is NOT in the deferred set", () => {
+    expect(TIER2_DEFERRED_CRONS.has("cron-git-data-erasure-redrive")).toBe(false);
+  });
+
+  // #13620 (ADR-341): cron-keyward-deploy-watch is the hourly drift watcher for the keyward Worker (read-only Cloudflare
+  // GETs, no git, no PR). Never Tier-2 deferred: a deferred tick is an unwatched hour on the service holding the KEKs.
+  // Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("keyward-deploy-watch (#13620, drift watcher) is NOT in the deferred set", () => {
+    // The membership check is what this row adds over the size-0 pin below: a renamed or misspelt id reds here.
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-keyward-deploy-watch");
+    expect(TIER2_DEFERRED_CRONS.has("cron-keyward-deploy-watch")).toBe(false);
   });
 
   // #6657: cron-gh-pages-cert-reissue is an event-triggered live-infra
@@ -304,6 +321,16 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
     // asserted here so the sibling-set sweep sees this dependent updated in
     // lockstep with the cron-manifest change.
     expect(TIER2_DEFERRED_CRONS.has("cron-sentry-alert-drift")).toBe(false);
+  });
+
+  // #8839: cron-agent-spawn-stale-settle is the stale-"Working" spawn backstop
+  // sweep — it settles action_sends rows whose current_turn_started_at exceeds
+  // finish-timeout + margin and reports stale_working to spawn-dead-letter.
+  // Never Tier-2 deferred: a deferred tick is a stale Working row left
+  // visible to the operator past its settle bound. Asserted here so the
+  // sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("agent-spawn-stale-settle (#8839, stale-Working sweep) is NOT in the deferred set", () => {
+    expect(TIER2_DEFERRED_CRONS.has("cron-agent-spawn-stale-settle")).toBe(false);
   });
 
   it("cron-action-required-sla is live — not Tier-2 deferred (#6836)", () => {
@@ -609,6 +636,19 @@ describe("#6143 — campaign-calendar comment-bump coupling invariant", () => {
 });
 
 describe("resolveOutputAwareOk", () => {
+  it("#12847 fix round: a mid-run plugin reseed is not-ok even with the issue present (no commit of a mixed tree)", async () => {
+    const octokit = octokitReturning([{ updated_at: "2026-05-31T09:30:00.000Z" }]);
+    const ok = await resolveOutputAwareOk({
+      spawnOk: false,
+      pluginReseeded: true,
+      label: "scheduled-growth-audit",
+      runStartedAt: RUN_START,
+      cronName: "cron-growth-audit",
+      octokit,
+    });
+    expect(ok).toBe(false);
+  });
+
   it("issue present + spawn ok → ok:true, no event", async () => {
     const octokit = octokitReturning([
       { updated_at: "2026-05-31T09:30:00.000Z" },

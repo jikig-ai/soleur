@@ -17,7 +17,7 @@ variable "hcloud_token" {
 }
 
 variable "doppler_token_tf" {
-  description = "Doppler personal/service token for the `doppler` provider, used to create the SCRATCH config, write the throwaway LUKS passphrase into it, and mint the read-only boot token."
+  description = "Doppler personal/service token for the `doppler` provider, used to create the SCRATCH config, write the throwaway LUKS passphrase into it, and mint the read-only boot token. The infra-credentials loader delivers the real value only to jobs that set `doppler-token-tf: true`; every other loader job gets an inert stand-in (#13626, ADR-241 amendment 2026-12-08)."
   type        = string
   sensitive   = true
 }

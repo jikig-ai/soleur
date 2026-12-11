@@ -132,9 +132,16 @@ describe("git-data ssh dial is bounded at every site (#8211)", () => {
       const code = stripComments(readFileSync(join(__dirname, "..", "server", f), "utf8"));
       for (const m of code.matchAll(/\bawait\s+(?:git|ssh)WithPrivateKeyAuth\s*\(/g)) {
         const args = balanced(code, m.index! + m[0].length - 1, "(", ")");
-        const t = args.match(/\btimeout:\s*([\d_]+)/);
+        // A literal, or a named constant declared in the same file as a literal (`EXPORT_FETCH_TIMEOUT_MS = 120_000`).
+        const t = args.match(/\btimeout:\s*([\d_]+|[A-Z][A-Z0-9_]*)\b/);
         expect(t, `${f}: a git-data ssh dial with no explicit timeout`).not.toBeNull();
-        timeouts.push(Number(t![1].replace(/_/g, "")));
+        let literal = t![1];
+        if (!/^[\d_]+$/.test(literal)) {
+          const decl = code.match(new RegExp(`\\bconst\\s+${literal}\\s*(?::\\s*number\\s*)?=\\s*([\\d_]+)\\s*;`));
+          expect(decl, `${f}: timeout constant ${literal} is not a numeric literal in the same file`).not.toBeNull();
+          literal = decl![1];
+        }
+        timeouts.push(Number(literal.replace(/_/g, "")));
       }
     }
     // Non-vacuity: provision + remove (30 s), the fetch and the push (60 s).
