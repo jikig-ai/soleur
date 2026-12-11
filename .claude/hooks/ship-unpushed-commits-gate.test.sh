@@ -1753,7 +1753,8 @@ _t_merged_4_row() {
   read -r work origin incidents < <(make_ref_gone_branch "$tmp" "$b")
   assert_fixture_dir "$work"  # a FATAL inside the fixture exits only its subshell; empty work must stop the suite
   write_git_lsremote_shim "$tmp" "$work" "$b" "$rc"
-  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  # GIT_TERMINAL_PROMPT=1 in, so only the hook's own `GIT_TERMINAL_PROMPT=0` can produce GTP=0 (the harness exports 0).
+  out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | GIT_TERMINAL_PROMPT=1 PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-4 ls-remote rc $rc keeps the fetch-failure deny" "$incidents" "$out" "$exit_code"
   reason=$(_reason "$out")
   [[ "$reason" == *"git fetch origin $b"*"failed"* && "$(cat "$tmp/ls-remote.calls" 2>/dev/null)" == "$(_expected_lsremote_call)" ]] && ok=1
