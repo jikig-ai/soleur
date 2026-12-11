@@ -28,12 +28,12 @@ Derived from the plan. Rulings are in `decision-challenges.md` (F1-F8, M1-M3, G1
 
 - [x] 3.0 `classifyKey(home, role)` with a table test over presence x inode sharing x verify; `deployWorld()` moves to real synthesized keys written 0600 into its `home` with `ADMIN_KEYS` set to them; existing suite green; commit alone.
 - [x] 3.1 RED: in-flight states (a `.new` matching committed keys, or a `.new`/`.old` mix) refuse with "run --promote" first; `.new` pair written 0600 in a 0700 home; refusal on a lone `.old`; refusal on a half pair; re-run regenerates nothing and prints the same keys; no `stored` → exit 1, no key printed; FIFO `age-identity.txt` never opened (subprocess with hard timeout); modes asserted under `process.umask(0o022)`; printed keys verify `.new` signatures.
-- [x] 3.2 GREEN: `rotateCore` (umask set in `main()`), `derivePublicKey` (JWK re-import, `exportKey("spki")`), `rotationState`; temp-dir-then-`linkSync` writes.
+- [x] 3.2 GREEN: `rotateCore` (umask set in `main()`), `derivePublicKey` (JWK re-import, `exportKey("spki")`), state read through `classifyKey` (no `rotationState(home)` was built); temp-dir-then-`linkSync` writes.
 
 ## Phase 4 - promote (F1, F3a)
 
 - [x] 4.1 RED: each F3a state (pending with and without current, resume after link-before-rename crash, done, idle exits 0, lost key as one rename, `k`==`.new` inode refuses); stale `ADMIN_KEYS` refuses with nothing sent; deployed 401 renames nothing; unrelated `.old` refuses; lock renamed only after the full key and its re-check; idempotent re-run.
-- [x] 4.1b RED: crashes injected through the fs seam (`{link, rename, unlink, fsyncDir}`) between steps, then a real re-run; deployed-key 401 via a `signedStatus` stub; retries asserted through `d.sleep` (1 + 6 attempts, six 10000 ms sleeps, no retry for other reasons or standalone); stale-checkout test asserts zero requests.
+- [x] 4.1b RED: crashes injected through the fs seam (`{link, rename, fsyncDir}`; promote never unlinks) between steps, then a real re-run; deployed-key 401 via a `signedStatus` stub; retries asserted through `d.sleep` (1 + 6 attempts, six 10000 ms sleeps, no retry for other reasons or standalone); stale-checkout test asserts zero requests.
 - [x] 4.2 GREEN: `promoteCore` with its own deps (bigint lstat state, one sign/verify against committed keys, status with the new full key, no `pqPreflight` per H1, H2 retry inside deploy only, refusal → exit 1, `linkSync`/`renameSync`/shared `fsyncDir`).
 
 ## Phase 5 - deploy rotation mode (F2, G1)
