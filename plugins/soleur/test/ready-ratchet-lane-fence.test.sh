@@ -474,7 +474,7 @@ if (( EXTRACT_OK )); then
   if want G-A1; then R="$WORK/row-ga1"; mkdir -p "$R"
     noncomment "$BLK/guards.sh" > "$R/nc"
     n="$(grep -c 'ready-repo-scanning-guards\.sh' "$R/nc")"
-    [[ "$n" == 1 ]] && grep -E 'ready-repo-scanning-guards\.sh' "$R/nc" | grep -qE "$WRAP_LINE_RE" \
+    [[ "$n" == 1 ]] && grep -qE "$WRAP_LINE_RE" < <(grep -E 'ready-repo-scanning-guards\.sh' "$R/nc") \
       && ! grep -qF -e '${CLAUDE_PLUGIN_ROOT}/test/' -e '${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py' "$BLK/guards.sh" \
       && ! grep -qF 'plugins/soleur/test/' "$R/nc"
     rc=$?; OUT="$(cat "$BLK/guards.sh")"; row "G-A1 the guards block runs the wrapper by its top-level path, once, on a non-comment line; no repo-scanning suite under the plugin root" $rc; fi
