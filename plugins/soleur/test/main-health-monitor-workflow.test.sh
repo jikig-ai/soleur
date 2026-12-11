@@ -2729,6 +2729,9 @@ fi
 # Raised to 224 in #13969's fix round 1 (G3a-G3c): 6-C10 (a non-whole step ceiling), 6-C11..C13 (report
 # ceiling missing, 7.5, -5) and 6-C14 (test-webplat's apt step, needle from the pristine parse); a dirty
 # pristine (6) still emits all 19 C rows as red.
+# Raised to 225 in #13969's review round 2: 6-C15 (test-bun's first and last steps gain 3- and
+# 4-minute ceilings, so a checker that drops either end of the step list fails); a dirty pristine (6)
+# still emits all 20 C rows as red.
 MIN_ASSERTIONS=225
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then

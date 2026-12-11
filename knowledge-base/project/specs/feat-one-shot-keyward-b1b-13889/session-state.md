@@ -24,6 +24,7 @@
 
 ## Operator Constraints
 - constraint: never read admin-full.key, admin-lock.key or age-identity.txt; no secrets via `!` or chat; deploy/window/arm/ack-recovery are operator-typed only (give the exact command, never run it); no test reads $KEYWARD_HOME or ~/.config/keyward (keys generated per run in a tmp dir); run guards with CLAUDE_PLUGIN_ROOT=<worktree>/plugins/soleur; local Go via /var/tmp/claude-go (PATH/GOPATH/GOCACHE, GOTOOLCHAIN=local, GOFLAGS=); under heavy host load rely on CI for the full battery but still run the ratchet lane (PREPUSH_LANE_CONDITIONAL_TIMEOUT=3000 PREPUSH_LANE_BUDGET=3500).
+- ci-is-the-gate: under heavy host load rely on CI for the full battery but still run the ratchet lane
 
 ## Review Phase (PR #13969)
 - Panel SHA dd4374407f (persisted at $(git rev-parse --git-dir)/soleur-review/panel-sha-13969); 14 report-only seats + coverage consult; tier single-user incident.
