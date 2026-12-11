@@ -5,8 +5,8 @@ import { isUuid } from "@/lib/is-uuid";
 import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason, type VendSubreason } from "./vend-audit-keys";
-import { VendDeadlineError, within, withCode } from "./vend-rpc";
-import { VEND_CONSUME_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "./vend-limits";
+import { budgetNow, VendDeadlineError, withinBudget, withCode } from "./vend-rpc";
+import { VEND_CONSUME_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_REVOCATION_BUDGET_MS } from "./vend-limits";
 
 /**
  * The vend decision (#11637, ADR-311 D4/D5): may the broker vend one GitHub credential for exactly this request? Pure apart
@@ -77,7 +77,15 @@ function methodBound(action: VendCanonicalAction, method: string): boolean {
   return method === (action.fields.kind === "rest" ? action.fields.method : "POST");
 }
 
-export async function decideVend(deps: VendDeps, binding: VendBinding, request: VendRequest): Promise<VendDecision> {
+/**
+ * `deadlineAt` (a `budgetNow()` value): the revocation budget's end, passed by the interceptor whose gate started it (Guard 7).
+ * With none, the budget starts at this decision's flag read, and that read keeps its own 5 s.
+ */
+export interface DecideVendOptions {
+  deadlineAt?: number;
+}
+
+export async function decideVend(deps: VendDeps, binding: VendBinding, request: VendRequest, opts?: DecideVendOptions): Promise<VendDecision> {
   let base: VendAuditFields = {};
   const refuse = (reason: DecidedVendReason, subreason?: VendSubreason, ids?: { approvalId: string; hash: string }): VendDecision => {
     try {
@@ -106,10 +114,14 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     const line = { session: b.sessionId, source: "decision", host, method, class: kind };
     base = safeVendFields(line);
     base = safeVendFields({ ...line, request_id: deps.randomId() });
+    // Guard 7: one revocation budget. A given deadline bounds every read and RPC below; with none, it starts at this flag read.
+    const given = opts?.deadlineAt;
+    const deadlineAt = typeof given === "number" && Number.isFinite(given) ? given : undefined;
+    const budgetEnd = deadlineAt ?? budgetNow() + VEND_REVOCATION_BUDGET_MS;
     // 0. The flag. Off means nothing below runs: no host check, no approval read.
     let flag: BrokerFlag;
     try {
-      flag = await within(deps.readFlag({ workspaceId: b.workspaceId }), VEND_FLAG_READ_DEADLINE_MS);
+      flag = await withinBudget(() => deps.readFlag({ workspaceId: b.workspaceId }), VEND_FLAG_READ_DEADLINE_MS, deadlineAt);
     } catch {
       return refuse("flag-off", "read-failed");
     }
@@ -146,7 +158,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     // 6. Exactly one live row bound to this action, workspace and requester.
     let rows: LiveApproval["approval"][];
     try {
-      rows = (await within(deps.listLive(b.conversationId), VEND_LIST_DEADLINE_MS))
+      rows = (await withinBudget(() => deps.listLive(b.conversationId), VEND_LIST_DEADLINE_MS, budgetEnd))
         .map((l) => l.approval)
         .filter(
           (r) =>
@@ -169,7 +181,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     // 7. Spend it, once. Only the database's own `consumed: true` is an allow.
     let c: ConsumeResult;
     try {
-      c = await within(deps.consume({ id: row.id, hash, conversationId: b.conversationId }), VEND_CONSUME_DEADLINE_MS);
+      c = await withinBudget(() => deps.consume({ id: row.id, hash, conversationId: b.conversationId }), VEND_CONSUME_DEADLINE_MS, budgetEnd);
     } catch (e) {
       if (e instanceof VendDeadlineError) return refuse("approval-unavailable", "consume-timeout", ids);
       return refuse("consume-failed", "rpc_error", ids);

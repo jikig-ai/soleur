@@ -79,8 +79,14 @@ import { vendAgentText, type VendAgentTextContext } from "./vend-agent-text";
 import { safeVendFields, VEND_FLAG_SUBREASONS, vendSubreason, type VendReason, type VendSubreason } from "./vend-audit-keys";
 import type { VendCreateOutcome, VendCreateRequest } from "./vend-create";
 import { decideVend, isValidVendBinding, type VendRequest } from "./vend-decision";
-import { VEND_BODY_CAP_BYTES, VEND_FLAG_READ_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS } from "./vend-limits";
-import { within } from "./vend-rpc";
+import {
+  VEND_BODY_CAP_BYTES,
+  VEND_CREATE_HOOK_DEADLINE_MS,
+  VEND_FLAG_READ_DEADLINE_MS,
+  VEND_REVOCATION_BUDGET_MS,
+  VEND_WEB_READ_DEADLINE_MS,
+} from "./vend-limits";
+import { budgetNow, VendDeadlineError, within, withinBudget } from "./vend-rpc";
 
 export type {
   BrokerDenyReason,
@@ -304,6 +310,8 @@ interface RequestState extends ReplyShape {
   pushRoute: boolean;
   /** The request's one `request_id`, drawn the first time an audit line needs it (review of #13848, obs P2-2). */
   requestId: () => string;
+  /** The revocation budget's end (`budgetNow()` units), set when the gate starts its flag read (Guard 7, CTO 2026-12-11). */
+  deadlineAt?: number;
 }
 
 export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, session: InterceptSession, carrier: CarrierCapabilities) => {
@@ -376,6 +384,9 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
   async function gate(st: RequestState): Promise<BrokerVerdict | null> {
     if (latch) return latched(st, latch);
     let flag: Awaited<ReturnType<InterceptDeps["readFlag"]>>;
+    // Guard 7: the budget starts as this read starts. This read keeps its own 5 s (a timeout here refuses, never injects); every
+    // later read and RPC before an inject gets min(its own deadline, the time left).
+    st.deadlineAt = budgetNow() + VEND_REVOCATION_BUDGET_MS;
     try {
       flag = await within(deps.readFlag({ workspaceId: session.binding.workspaceId }), VEND_FLAG_READ_DEADLINE_MS);
     } catch {
@@ -393,7 +404,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     flagSeenOn = true;
     let web: unknown;
     try {
-      web = await within(deps.readWebAccess(), VEND_WEB_READ_DEADLINE_MS);
+      web = await withinBudget(() => deps.readWebAccess(), VEND_WEB_READ_DEADLINE_MS, st.deadlineAt);
     } catch {
       web = undefined;
     }
@@ -444,7 +455,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     const request: VendRequest = { host, method: st.method, kind: c.class, fields };
     const create: VendCreateRequest = c.class === "rest" ? { kind: "rest", host, fields, bodyBytes: c.bodyBytes } : { kind: "git-push", host, fields };
     // No await since the gate's last latch check: decideVend starts on the gate's answer. Its lines carry this request's id.
-    const d = await decideVend({ ...deps, randomId: st.requestId }, session.binding, request);
+    const d = await decideVend({ ...deps, randomId: st.requestId }, session.binding, request, { deadlineAt: st.deadlineAt });
     if (!d.allow && d.reason === "flag-off" && d.subreason === "off") {
       // CTO R7: an observed off latches. The gate saw the flag on, so the session's settings changed: answered
       // session-restart-required like every other latched path, with no line of its own (decideVend audited flag-off / off).
@@ -460,10 +471,11 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     }
     if (d.reason !== "no-approval") return passOn(st, d.reason, d.subreason);
     let out: VendCreateOutcome;
+    // Outside the revocation budget (a create never injects), with its own bound: the hook's channel would otherwise wait 30 s.
     try {
-      out = await deps.createVend(create);
-    } catch {
-      return refuse(st, "approval-unavailable", "rpc_error");
+      out = await within(deps.createVend(create), VEND_CREATE_HOOK_DEADLINE_MS);
+    } catch (e) {
+      return refuse(st, "approval-unavailable", e instanceof VendDeadlineError ? "create-timeout" : "rpc_error");
     }
     if (latch) return latched(st, latch);
     if (out?.ok === true) {

@@ -21,7 +21,7 @@ import { gzipSync } from "node:zlib";
 import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/intercept";
 import { vendAgentText, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import type { VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import { VEND_CONSUME_DEADLINE_MS, VEND_CREATE_HOOK_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 
 import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT } from "../git-client-decode";
 import { buildPack, commit, DEFAULT_CAPS, FLUSH, pkt, receivePackBody } from "../git-pack-fixture";
@@ -673,6 +673,31 @@ const ROWS: ConformanceRow[] = [
     }),
     ROW_1,
   ]),
+  // [CTO 2026-12-11, Guard 7] The create never injects, so it is outside the revocation budget, but it has its own hook-side
+  // deadline: without it the hook's channel waited 30 s. Refused as the dispatcher's own create timeout is (F60).
+  row(
+    "29b",
+    "createVend never answers",
+    [],
+    {
+      world: { createVend: "hang", fakeTimers: true },
+      steps: [
+        { do: "start", id: "A", req: restWrite() },
+        { do: "await-hang", dep: "createVend" },
+        { do: "advance", ms: VEND_CREATE_HOOK_DEADLINE_MS - 1, unsettled: ["A"] },
+        { do: "advance", ms: 1, unsettled: [] },
+        { do: "finish", id: "A" },
+        { do: "send", req: apiRead() },
+      ],
+    },
+    [
+      deny("approval-unavailable", "create-timeout", {
+        rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+        audits: [auditOf("decision", "no-approval"), auditOf("intercept", "approval-unavailable", "create-timeout")],
+      }),
+      ROW_1,
+    ],
+  ),
   row("30", "actionHashKey throws", [], sends([restWrite(), apiRead()], { actionHashKey: "throw" }), [
     decisionDeny("approval-unavailable", "key-unavailable", { rpc: rpc({ flag: 2, web: 1 }) }),
     ROW_1,

@@ -13,6 +13,16 @@
  *   has none, so the core's own bound on each per-vend re-read is how long the agent's git can wait silently. Past it the read
  *   refuses as a failed read does (`flag-off` / `read-failed`, `approval-unavailable` / `web-read-failed`): only sooner. The
  *   hook's 30 s channel timeout stays the outer backstop.
+ * - The revocation budget (CTO 2026-12-11, Guard 7): one per request, started when the interceptor's gate starts its flag read
+ *   (or, for a `decideVend` called on its own, when its flag read starts). Every later read or RPC before an inject (the gate's
+ *   web-access read, `decideVend`'s flag read, list and consume) runs under min(its own deadline, the time left), and one with
+ *   no time left is not called and refuses with its own timeout reason. So no inject is decided more than 4.5 s after the flag
+ *   read that let it through began: 30 s flag cache + 0.2 s Flagsmith timeout + 4.5 s = 34.7 s after the flag source answers
+ *   off, inside Guard 7's 35 s. The gate's own flag read keeps its 5 s: when it times out the request is refused, never injected.
+ * - The create's hook-side deadline: the create never injects, so it is outside the budget, but without its own bound the hook
+ *   waited for the channel's 30 s. It is the dispatcher's create deadline plus 2 s, so the dispatcher's own timeout answers
+ *   first; past it the core refuses `approval-unavailable` / `create-timeout`, and a row the create may still write is the one
+ *   the agent's retry finds (as for F60).
  */
 export const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
 export const VEND_LIST_DEADLINE_MS = 3_000;
@@ -20,3 +30,5 @@ export const VEND_CONSUME_DEADLINE_MS = 3_000;
 export const VEND_CREATE_DEADLINE_MS = 3_000;
 export const VEND_FLAG_READ_DEADLINE_MS = 5_000;
 export const VEND_WEB_READ_DEADLINE_MS = 5_000;
+export const VEND_REVOCATION_BUDGET_MS = 4_500;
+export const VEND_CREATE_HOOK_DEADLINE_MS = VEND_CREATE_DEADLINE_MS + 2_000;

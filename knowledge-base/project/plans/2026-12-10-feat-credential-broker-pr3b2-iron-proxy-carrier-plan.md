@@ -1051,7 +1051,11 @@ secrets rules carry no `paths` (R13).
 
 ### Guard 7 — revocation bound
 
-**Property.** After flag-off or web-access-off no vend is decided later than 35 s; after chain loss none is.
+**Property.** After flag-off or web-access-off no vend is decided later than 35 s; after chain loss none is. The 35 s is
+measured from the flag source answering off: 30 s flag cache + 0.2 s Flagsmith timeout + the 4.5 s revocation budget
+(`VEND_REVOCATION_BUDGET_MS`, one per request, started when the gate's flag read starts) = 34.7 s. Web-off is bounded by
+`readWebAccess` staleness + 4.5 s; PR-3c's production `readWebAccess` must be at most 30 s stale (CTO 2026-12-11, "Guard 7
+revocation budget").
 
 **Assembly.** Every vend decision passes the hook's per-vend flag and web-access re-read (one chokepoint in the adapter),
 and every chain end goes through `disposeEgressChain` reached from the `globalThis` registry (R20, R22); the forwarder's
@@ -1068,8 +1072,14 @@ route table has no entry from an inject host to the gateway.
 | 3e | The chain registry is a module-level Map instead of the `globalThis` symbol | RED (web-off from the route bundle disposes nothing; R20) |
 | 3f | An unarmed forwarder with stdin piped sends an inject host to the gateway | RED (R19) |
 | 3c | Reorder: `disposeEgressChain` sets `state = "disposing"` after the kill instead of before | RED (a chain-dead event fires on an intentional teardown) |
+| 5 | The budget + 200 ms Flagsmith timeout + the flag cache TTL exceeds 35 000 ms (raise any of them) | RED (static sum row) |
+| 5a | Consume gets `VEND_CONSUME_DEADLINE_MS` instead of the time left | RED (budget row 1) |
+| 5b | The budget starts at `decideVend`'s flag read instead of the gate's | RED (budget row 1) |
+| 5c | The gate's web-access read ignores the budget | RED (budget row 3) |
+| 5d | `createVend` is not wrapped in its hook-side deadline | RED (budget row 6, conformance row 29b) |
 
-**Harness rows.** RED: the clock fake never advances. Must-PASS: a flag cache of exactly 30 s.
+**Harness rows.** RED: the clock fake never advances. Must-PASS: a flag cache of exactly 30 s; a consume answering 1 ms
+before the budget ends.
 
 ### Guard 10 — hook closure (AC-L13b)
 
@@ -1294,7 +1304,9 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 - [ ] AC-B4 B-9: with the hook down, refusing or timed out, no request leaves with a credential; the injector opens no
   connection except through the forwarder; the hook's 5 s per-read deadline (flag and web-access re-reads; list, consume and
   create 3 s) answers first; iron-proxy sets no deadline on the transform call (Phase 1.5), so the hook's deadline is the
-  only bound (CI row `channel-timeout`; CTO 2026-12-11, decision-challenges.md "AC-B4 hook deadline"). B-1 seam:
+  only bound (CI row `channel-timeout`; CTO 2026-12-11, decision-challenges.md "AC-B4 hook deadline"). Inject decisions
+  share one 4.5 s revocation budget started at the gate's flag read, and the create path is bounded at 5 s in the hook
+  (CTO 2026-12-11, "Guard 7 revocation budget"). B-1 seam:
   with no PR-3c store the chain does not spawn, `chain-refused` (`stage = b1-refused`) mirrors to Sentry with only
   `workspace_id` and the condition name, and the session takes the mint-failed posture (F2, P14).
 - [ ] AC-B5 B-10: Guard 6 and Guard 11 green; CA key, leaves, hook roots and the token file are absent after teardown on

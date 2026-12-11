@@ -15,7 +15,14 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { type VendBinding, type VendDeps, type VendRequest, decideVend, isValidVendBinding } from "@/server/credential-broker/vend-decision";
-import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import {
+  VEND_BODY_CAP_BYTES,
+  VEND_CONSUME_DEADLINE_MS,
+  VEND_FLAG_READ_DEADLINE_MS,
+  VEND_LIST_DEADLINE_MS,
+  VEND_REVOCATION_BUDGET_MS,
+  VEND_WEB_READ_DEADLINE_MS,
+} from "@/server/credential-broker/vend-limits";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -515,5 +522,56 @@ describe("RPC deadlines (AC-A9)", () => {
     }
     expect(VEND_BODY_CAP_BYTES).toBe(3 * 1024 * 1024);
     expect(vendAgentText("body-too-large", {})).toContain("3 MiB");
+  });
+});
+
+// Guard 7 (CTO 2026-12-11): the decision runs under one revocation budget. The interceptor passes the deadline its gate started;
+// a caller that passes none gets one started at this flag read, so any future caller is bounded too.
+describe("the revocation budget (Guard 7)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const after = <T,>(ms: number, v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), ms));
+
+  it("with no deadline given, the budget starts at the flag read: list and consume share what is left of it", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    d.readFlag.mockImplementation(after(2_000, { on: true as const }));
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), 1_000)));
+    d.consume.mockImplementation(after(1_600, { consumed: true as const }));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_REVOCATION_BUDGET_MS);
+    await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "consume-timeout", approvalId: id(9) });
+    expect(d.consume).toHaveBeenCalledTimes(1);
+    expect(d.audit.vended).not.toHaveBeenCalled();
+  });
+
+  it("a deadline already passed calls nothing and refuses flag-off/read-failed", async () => {
+    const d = harness([row()]);
+    await expect(decideVend(d, BINDING, REQUEST, { deadlineAt: performance.now() - 1 })).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.readFlag).not.toHaveBeenCalled();
+    expect(d.listLive).not.toHaveBeenCalled();
+  });
+
+  it("a given deadline bounds the flag read too (the time left, not its own 5 s)", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.readFlag.mockImplementation(() => new Promise(() => {}));
+    const p = decideVend(d, BINDING, REQUEST, { deadlineAt: performance.now() + 1_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.listLive).not.toHaveBeenCalled();
+  });
+
+  it("must-pass: a consume answering 1 ms before the budget runs out vends (list at 1500, consume 2999 later)", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), VEND_REVOCATION_BUDGET_MS - VEND_CONSUME_DEADLINE_MS)));
+    d.consume.mockImplementation(after(VEND_CONSUME_DEADLINE_MS - 1, { consumed: true as const }));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_REVOCATION_BUDGET_MS);
+    await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
   });
 });

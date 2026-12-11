@@ -29,6 +29,20 @@ export async function within<T>(p: Promise<T>, ms: number): Promise<T> {
   }
 }
 
+/** The revocation budget's clock (Guard 7): monotonic, so a wall-clock step never stretches a deadline. */
+export const budgetNow = (): number => performance.now();
+
+/**
+ * `op()` under min(`ms`, the time left before `deadlineAt`), or under `ms` alone with no deadline. With no time left `op` is
+ * never called and the call rejects with a VendDeadlineError, so the caller refuses with the same timeout reason as a late
+ * answer (Guard 7, CTO 2026-12-11).
+ */
+export async function withinBudget<T>(op: () => Promise<T>, ms: number, deadlineAt: number | undefined): Promise<T> {
+  const left = deadlineAt === undefined ? ms : Math.min(ms, deadlineAt - budgetNow());
+  if (!(left > 0)) throw new VendDeadlineError();
+  return within(op(), left);
+}
+
 const RPC_CODES = new Set<string>(VEND_RPC_CODES);
 const isRpcCode = (v: unknown): v is RpcCode => typeof v === "string" && RPC_CODES.has(v);
 /** `list-failed` / `rpc_error`, with the fault code when it is one of the closed set (never database text). Typed closed. */
