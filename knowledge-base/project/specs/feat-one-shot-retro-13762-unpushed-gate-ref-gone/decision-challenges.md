@@ -1,0 +1,32 @@
+# Decision challenges — PR #13974 (proposal 12, unpushed gate after the remote branch is gone)
+
+Forks raised by the review panel on 8b20738e85. Each was routed to the CTO agent; none was put to the operator.
+
+## F1 — may the inconclusive allow fire while local commits are unpushed?
+
+Raised by security-sentinel SS-2, git-history HIST-2 and test-design G3.
+
+- **Class:** technical
+- **Ruled by CTO agent, 2026-12-11:** option (a). Keep the allow, but only when `git rev-list origin/<b>..HEAD --count` returns exactly `0`. The count fails closed: an error or empty output denies; it is never read as `0`. When commits are unpushed, deny with the count, say the remote branch is gone, and give the recovery: cherry-pick onto a new branch cut from origin/main, and never push the old name.
+- **Rejected:** (b), moving the stdin-shell arm to the definite class. It departs from Guard 4 and buys nothing once the count gate exists. (c), checks on `branch.<b>.merge` and `pushurl`. The hook already assumes `origin/<branch>` everywhere, so adding them to one arm would be inconsistent and would close no real path.
+
+## F2 — pre-merge-rebase.sh can push a squash-merged branch back to origin
+
+Raised by architecture-strategist A2. Pre-existing and outside the diff.
+
+- **Class:** technical
+- **Ruled by CTO agent, 2026-12-11:** option (a), fix inline in this PR. It is the same harm one hook over, and the fix is two files and well under 100 lines, so the cost-of-filing gate applies. Ruling S1 split work across hooks for scope; it does not cover leaving this harm open. **Condition:** write the failing row in `.claude/hooks/pre-merge-rebase.test.sh` first. If that row cannot reach the push, record that the bug was not reproduced and drop the fix.
+
+## F3 — ship-kb-archive-gate.sh asks for a fetch that can never succeed
+
+Raised by architecture-strategist A3.
+
+- **Class:** technical
+- **Ruled by CTO agent, 2026-12-11:** option (a), a message-only fix inline. Name the deleted-branch case: there is nothing to merge, so run post-merge steps from origin/main. Keep the hatch text. No probe is needed.
+
+## F4 — the wording of the recovery command
+
+Raised by code-quality CQA-4 and architecture-strategist A7.
+
+- **Class:** taste
+- **Ruled by CTO agent, 2026-12-11:** use the canonical form from ship/SKILL.md (After merge, step 2): `git fetch origin main && git -C "$(git rev-parse --git-common-dir)/.." worktree add --detach .worktrees/postmerge-<PR> origin/main`. Add one clause for a PR closed without merging: push the work under a NEW branch name and open a new PR. Add no GitHub API call to the hook to tell the cases apart.
