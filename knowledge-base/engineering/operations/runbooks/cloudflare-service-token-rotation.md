@@ -605,7 +605,6 @@ Never swap the primary in one step. Signers would move to the new value while th
 | `_NEXT` equals the retained old value, primaries new | Phase B writes done | Continue at Phase B step 3 |
 | `retained: absent` after W=2 | old value unrecoverable locally | Deleting `_NEXT` restores plans (hosts keep accepting both until the next render); whether Doppler's change history still holds the old value is unverified |
 
-
 **Agent-runnable (read-only):** the state block. Each name prints `old` (equals the retained value), `dc` (equals the deploy-channel primary but not the old value), `other` or `none` (absent or unreadable).
 
 ```bash
