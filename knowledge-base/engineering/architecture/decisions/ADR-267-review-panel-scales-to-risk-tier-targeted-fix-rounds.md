@@ -161,4 +161,4 @@ escalation is now capped.
   `--mode reduced` for the post-cap round (blurs the A4/A6 attestation; F4); lowering the cap through
   `init --reset` (zeroes the other budgets; F5); a mechanical plan-time detector for regex language checkers
   (itself a fragile regex; F7). Rulings are recorded in
-  `knowledge-base/project/specs/feat-one-shot-13922-13917-fix-round-cap-hcl-lexer/decision-challenges.md`.
+  `knowledge-base/project/specs/archive/20261211-033544-feat-one-shot-13922-13917-fix-round-cap-hcl-lexer/decision-challenges.md`.

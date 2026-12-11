@@ -316,7 +316,7 @@ Marketing, Operations, Product, Legal, Sales, Finance, Support: not relevant —
 | 2 | Item 4 checks the CI-red script before the cap script (reordered) | RED (ordinal check of the two script links within item 4) |
 | 3 | `ci-run-diagnosis.md`'s fix-round sentence drops `fix-round-cap.sh` (the second site after a compliant first) | RED |
 | 4 | `ci-run-diagnosis.md` names the cap after `ci-red-reduced-eligible` (reordered) | RED |
-| 5 | Item 4 links the script by a `<plugin-root>` path instead of `](../scripts/fix-round-cap.sh)` | RED |
+| 5 | Item 4 links the script by a `<plugin-root>` path instead of `](../../scripts/fix-round-cap.sh)` | RED |
 
 **Harness rows.** H1: comment-stripped reads only (a commented-out token must not satisfy it). H2: the test asserts it read two non-empty sites, so a section-scoping regex that matches nothing reds it.
 
@@ -503,7 +503,7 @@ Each phase is one or more commits; every behaviour change lands RED row first (`
 - `review/SKILL.md` is 5 bytes under its `skill-body-budget.json` ceiling: do not edit it; the ceiling can only move in a separate PR.
 - `emit-review-trailer.sh` dedups on `Reviewed-Fix-Range` and exits 0 "already exists — skipping" when the same range was attested before. Each fix round attests a new fix range, so the cap count is unaffected; never re-attest one range under a second mode.
 - After a `capped` round, `ci-red-reduced-eligible.sh` reads the `capped` commit as uncovered (`COVER_ROUND_RE` is `^(full|escalated)( |$)`), so a later CI-red fix is `ineligible:uncovered-commit` and takes the cap/escalation path. That is fail-closed and intended; its test stays unchanged.
-- Item 4 of `risk-tier-and-fix-rounds.md` must link the script relatively (`](../scripts/fix-round-cap.sh)`) — `review-tier-parity.test.ts` pin 5 forbids `${CLAUDE_PLUGIN_ROOT}/` there — and must not write an `ineligible:` string for a cap verdict (pin 3 requires every `ineligible:<reason>` in item 4 to be one of the 16 REASONS).
+- Item 4 of `risk-tier-and-fix-rounds.md` must link the script relatively (`](../../scripts/fix-round-cap.sh)`) — `review-tier-parity.test.ts` pin 5 forbids `${CLAUDE_PLUGIN_ROOT}/` there — and must not write an `ineligible:` string for a cap verdict (pin 3 requires every `ineligible:<reason>` in item 4 to be one of the 16 REASONS).
 - `apps/web-platform/infra/**/*.tf` as a git pathspec drops the 68 top-level files; enumerate with `git ls-files apps/web-platform/infra/ | grep -E '\.tf$'`.
 - `write-budget-marker.sh <dim>` greps `${dim}=` unanchored; for `escalations` it would match inside `cap:escalations=N`, which is why it refuses that dim.
 - Moving code a literal-match pin greps breaks the pin (`2026-07-07-refactoring-a-shape-a-drift-guard-greps-breaks-the-guard.md`); grep the suite for each moved name before slice 1.
