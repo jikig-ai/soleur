@@ -367,8 +367,8 @@ describe("CI-red reduced round parity (D5)", () => {
   // Pin 7 (#13922 review): what the `capped` verdict makes the agent DO, pinned as WHOLE
   // sentences (comment-stripped), each exactly once and anchored on the text before it, at
   // every routing site plus the one-shot sites that pass the operator's cap and arm the
-  // default. An edit inside any pinned sentence, or a line inserted before the item-4 arm,
-  // reddens. Residual: a negation written as a SEPARATE sentence elsewhere in the same
+  // default. An edit inside any pinned sentence reddens, and the item-4 arm is anchored on
+  // the closing fence of the cap-check block, so a paragraph inserted before it reddens too. Residual: a negation written as a SEPARATE sentence elsewhere in the same
   // paragraph is not caught (a sentence pin cannot read meaning).
   test("pin 7: the capped arm prescribes ONE seat and --mode capped at every routing site", () => {
     const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
@@ -376,12 +376,19 @@ describe("CI-red reduced round parity (D5)", () => {
 
     const item = item4(strip(REF));
     const arm =
-      "\n\n   `fix-round-cap: capped …` with rc 0: the cap is reached, so the fix gets ONE verification seat " +
+      "   ```\n\n   `fix-round-cap: capped …` with rc 0: the cap is reached, so the fix gets ONE verification seat " +
       "over the fix diff instead of another class panel, attested with `emit-review-trailer.sh --fix-round " +
       "--since <base> --mode capped --agents-ran 1 --agents-expected 1` (`Reviewed-Fix-Round: capped 1/1 agents`, " +
       "never branch coverage). ";
-    expect(count(item, arm), "item 4 states the capped arm once, as the first sentence of its paragraph").toBe(1);
+    expect(count(item, arm), "item 4 states the capped arm once, right after the cap-check block").toBe(1);
     const armAt = item.indexOf(arm);
+    const resume =
+      "and one line `resume: (1) bash <plugin-root>/scripts/pipeline-tally.sh init --branch <branch> " +
+      "--max-escalations <cap+1> (2) delete from session-state.md the status line, the escalations marker line " +
+      "and this resume line (3) fix the P1, commit it, and run soleur:review <PR> --fix-round --since <PANEL_SHA>` " +
+      "with every value filled in, to session-state.md;";
+    expect(count(item, resume), "item 4 writes the three-step resume line once").toBe(1);
+    expect(resume, "the resume line never carries the token one-shot halts on").not.toContain("budget-capped");
     const escAt = item.indexOf("`fix-round-cap: escalate …`");
     expect(escAt, "the escalate arm follows the capped arm").toBeGreaterThan(armAt);
     expect(item.slice(armAt, escAt), "the capped arm never attests escalated").not.toContain("--mode escalated");
@@ -389,7 +396,7 @@ describe("CI-red reduced round parity (D5)", () => {
     const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
     const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
     const diagArm =
-      "run its escalation cap check `fix-round-cap.sh` first: `fix-round-cap: capped` with rc 0 runs one " +
+      "#fix-commit-targeted-round): run its escalation cap check `fix-round-cap.sh` first: `fix-round-cap: capped` with rc 0 runs one " +
       "verification seat and attests `--mode capped --agents-ran 1 --agents-expected 1`; otherwise ";
     expect(count(sentence, diagArm), "ci-run-diagnosis.md states the capped arm once").toBe(1);
 

@@ -137,8 +137,9 @@ escalation is now capped.
   same commits, so the bound survives a resumed session. The verdict is read before the round attests, so a
   `capped` line reading `post_cap=1` or more is the second post-cap round or later (ruling F6): when such a round
   still finds a P1, the run halts with the PR draft and `budget-capped: escalations=<n>/<cap> post_cap=<m+1>`
-  plus one literal `resume:` line (raise the cap with `init --max-escalations <cap+1>`, delete the marker,
-  re-run the `--fix-round` call);
+  plus one three-step `resume:` line (raise the cap with `init --branch <branch> --max-escalations <cap+1>`;
+  delete the status, marker and resume lines; fix the P1 and re-run the `--fix-round` call). `post_cap` survives
+  a raised cap, so after a resume the first post-cap round that still finds a P1 halts;
   the retry-budget ruling treats that marker as a terminal halt with no ruling spawn.
 - **Who moves it.** Only operator argv. `--max-escalations N` raises it for every reader (the tally ratchet keeps
   the higher value); a lower value reaches only the calls that pass `fix-round-cap.sh --cap N`, which are

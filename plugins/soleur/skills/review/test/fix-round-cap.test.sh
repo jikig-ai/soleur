@@ -25,6 +25,8 @@
 #  16 trust a parsed sha              -> "a forged record counts nothing", "creates no file"
 #  17 count a merge commit            -> "an -s ours merge carrying the Panel key -> 0"
 #  18 unbounded seated value          -> "ran > expected or trailing text -> counts 0"
+#  19 empty range read as unknown     -> "HEAD at the merge-base -> escalate, escalations=0"
+#  20 sha read as a path              -> "a same-named file in the cwd -> still counted"
 # Harness rows: H1 (applied by hand) — a builder that commits no trailers reddens every
 # capped row; H2 — must-pass inputs that are not the canonical; H3 — print_results ends
 # the suite with an exact floor, so a deleted row reds the run.
@@ -299,8 +301,22 @@ new_repo r18
 ecommit "review-fix-round: over" "Reviewed-Fix-Round: escalated 9/1 agents"
 ecommit "review-fix-round: tail" "Reviewed-Fix-Round: escalated 9/9 agents and more"
 ecommit "review-fix-round: capped over" "Reviewed-Fix-Round: capped 2/1 agents"
+ecommit "review-fix-round: forged" "Reviewed-Fix-Round: escalated 9/9 agents (forged)"
+ecommit "review-fix-round: missing tail" "Reviewed-Fix-Round: escalated 9/9 agents (missing: a) tail"
 run_cap --cap 1
 assert_eq "fix-round-cap: escalate escalations=0 cap=1 source=argv shas= post_cap=0" "$OUT" "ran > expected or trailing text -> counts 0"
 
+echo "Row 19: an empty range is a measured zero, not unknown (mutation 19)"
+new_repo r19
+gx update-ref refs/remotes/origin/main HEAD
+run_cap
+assert_eq "fix-round-cap: escalate escalations=0 cap=2 source=default shas= post_cap=0 rc=1" "$OUT rc=$RC" "HEAD at the merge-base -> escalate, escalations=0"
+
+echo "Row 20: a file named after an attestation's sha does not break the count (mutation 20)"
+new_repo r20; esc 1
+printf 'x\n' >"$R/$(gx rev-parse HEAD)"
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: capped escalations=1" "a same-named file in the cwd -> still counted"
+
 # H3: an exact floor — a deleted row reds the run.
-print_results 58
+print_results 60

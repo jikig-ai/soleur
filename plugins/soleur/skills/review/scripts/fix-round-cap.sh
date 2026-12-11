@@ -82,17 +82,18 @@ fi
 # record splitter cuts on (0x1E, tab), so a parsed "sha" is attacker-chosen (#13935
 # fix round 1, P1 — it forged counts and reached `git diff-tree` as an option).
 REVS="$(git rev-list --first-parent "${MB}..HEAD" 2>/dev/null)" || unknown git-error
-HEX40='^[0-9a-f]{40}$'
+HEX_ID='^([0-9a-f]{40}|[0-9a-f]{64})$'   # SHA-1 or SHA-256 object ids
 N=0 M=0 SHAS=""
 while read -r sha; do
-  [[ "$sha" =~ $HEX40 ]] || continue
+  [[ -n "$sha" ]] || continue   # an empty range lists nothing
+  [[ "$sha" =~ $HEX_ID ]] || unknown git-error
   # A merge is never an attestation (`merge -s ours` changes no file against ^1).
   git rev-parse --verify --quiet "${sha}^2" >/dev/null && continue
-  subj="$(git log -1 --format=%s "$sha" 2>/dev/null)" || unknown git-error
+  subj="$(git log -1 --format=%s "$sha" -- 2>/dev/null)" || unknown git-error
   [[ "$subj" == "review-fix-round: "* ]] || continue
   # An attestation changes no file; a commit that does is not one, whatever it says.
-  git diff-tree --quiet -r "${sha}^1" "$sha" >/dev/null 2>&1 || continue
-  tr="$(git log -1 --format='%(trailers:key=Reviewed-Fix-Panel,key=Reviewed-Fix-Round,unfold)' "$sha" 2>/dev/null)" \
+  git diff-tree --quiet -r "${sha}^1" "$sha" -- >/dev/null 2>&1 || continue
+  tr="$(git log -1 --format='%(trailers:key=Reviewed-Fix-Panel,key=Reviewed-Fix-Round,unfold)' "$sha" -- 2>/dev/null)" \
     || unknown git-error
   # e = escalation, p = post-cap. A seated value is `<ran>/<expected> agents`, ran >= 1
   # and ran <= expected, with only the emitter's `(missing: ...)` suffix after it.
@@ -103,7 +104,7 @@ while read -r sha; do
       if (c[1] + 0 <= c[2] + 0) { if ($2 == "escalated") e = 1; else p = 1 } }
     END { if (e) print "e"; else if (p) print "p" }')" || unknown git-error
   case "$cls" in
-    e) N=$((N + 1)); SHAS="${SHAS:+$SHAS,}$(git rev-parse --short "$sha")" ;;
+    e) N=$((N + 1)); SHAS="${SHAS:+$SHAS,}$(git rev-parse --short --verify --end-of-options "$sha")" ;;
     p) M=$((M + 1)) ;;
   esac
 done <<<"$REVS"
