@@ -130,6 +130,7 @@ res() { "$REAL_SSH" -G -F "$cfg" "$1" 2>/dev/null | awk -v k="$2" '$1 == k { pri
 label() { case "$(res "$1" hostkeyalgorithms | cut -d, -f1)" in ecdsa-sha2-nistp256) echo ECDSA ;; ssh-ed25519) echo ED25519 ;; *) echo UNKNOWN ;; esac; }
 jump_ok_lines() { # the healthy jump hop of a ProxyJump dial (debug and verbose lines naming 127.0.0.1)
   printf "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222.\n"
+  printf "debug1: kex: algorithm: %s\n" "${1:-curve25519-sha256}"
   printf "debug1: Host '%s' is known and matches the %s host key.\n" "$(res jump hostkeyalias)" "$(label jump)"
   printf 'Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".\n'
 }
@@ -142,9 +143,14 @@ m="$(mode_of hk "$alias")"
 pj="$(res "$alias" proxyjump)"
 hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$alias" hostname)"; lb="$(label "$alias")"
 {
-  [[ -n "$pj" && "$m" != jumprefused ]] && jump_ok_lines
+  [[ -n "$pj" && "$m" != jumprefused && "$m" != pqjump_fail ]] && jump_ok_lines
   case "$m" in
     ok)
+      if [[ -n "$pj" ]]; then
+        printf "debug1: kex: algorithm: sntrup761x25519-sha512@openssh.com\n"
+      else
+        printf "debug1: kex: algorithm: curve25519-sha256\n"
+      fi
       printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
       printf '%s@%s: Permission denied (publickey).\n' "$user" "$hn" ;;
     otherkey)
@@ -159,6 +165,15 @@ hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$ali
     jumprefused)
       printf '%s@127.0.0.1: Permission denied (publickey).\n' "$(res jump user)"
       printf 'Connection closed by UNKNOWN port 65535\n' ;;
+    pqjump_fail)
+      jump_ok_lines "sntrup761x25519-sha512@openssh.com"
+      printf 'ssh: connect to host %s port 22: Connection timed out\n' "$hn" ;;
+    bannerspoof)
+      printf "debug1: kex: algorithm: curve25519-sha256\n"
+      printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
+      printf "debug1: kex: algorithm: mlkem768x25519-sha256\n"
+      printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
+      printf '%s@%s: Permission denied (publickey).\n' "$user" "$hn" ;;
     unreachable)
       printf 'ssh: connect to host 127.0.0.1 port 2222: Connection refused\n' ;;
     kex)
@@ -200,10 +215,10 @@ W2_IP="$(ip_of "$CFG_W1" web-2)"; GD_IP="$(ip_of "$CFG_W1" git-data)"; W1_IP_B="
 # ── P1: holder web-1, every hop answers with its pin ──────────────────────────────────────────────
 run_probe p1 "$CFG_W1"
 check "P1 holder web-1: exit 0" test "$RC" = 0
-check "P1 holder web-1: the FIRST line is the jump with hostkey=ok" test "$(first)" = "$P holder=web-1 target=jump banner=n/a hostkey=ok"
-check "P1 holder web-1: web-2 then git-data, each banner=ok hostkey=ok" test \
+check "P1 holder web-1: the FIRST line is the jump with hostkey=ok and its own kex" test "$(first)" = "$P holder=web-1 target=jump banner=n/a hostkey=ok kex=curve25519-sha256"
+check "P1 holder web-1: web-2 then git-data, each banner=ok hostkey=ok with ProxyJump target kex" test \
   "$(grep '^SOLEUR_JUMP_DIAL ' "$OUT" | sed -n '2,3p' | paste -sd'|' -)" = \
-  "$P holder=web-1 target=web-2 banner=ok hostkey=ok|$P holder=web-1 target=git-data banner=ok hostkey=ok"
+  "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com|$P holder=web-1 target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com"
 check "P1 holder web-1: the LAST line is verdict=PASS targets=3 ok=3" test "$(last)" = "$P holder=web-1 verdict=PASS targets=3 ok=3"
 check "P1 holder web-1: exactly 4 result lines" test "$(lines)" = 4
 check "S1 the step summary carries the same four lines" test \
@@ -229,15 +244,16 @@ check "P2 holder bastion: web-1 is a target here (banner read at its address)" t
 
 # ── M1: the jump presents another host's key ──────────────────────────────────────────────────────
 run_probe m1 "$CFG_W1" "hk jump otherkey"
-check "M1 jump presents web-2's key: target=jump hostkey=mismatch" has "$P holder=web-1 target=jump banner=n/a hostkey=mismatch"
-check "M1 jump mismatch: no target is dialled (each skipped)" has "$P holder=web-1 target=web-2 banner=skipped hostkey=skipped"
+check "M1 jump presents web-2's key: target=jump hostkey=mismatch kex=unknown" has "$P holder=web-1 target=jump banner=n/a hostkey=mismatch kex=unknown"
+check "M1 jump mismatch: web-2 is skipped (banner=skipped hostkey=skipped kex=skipped)" has "$P holder=web-1 target=web-2 banner=skipped hostkey=skipped kex=skipped"
+check "M1 jump mismatch: git-data is skipped (banner=skipped hostkey=skipped kex=skipped)" has "$P holder=web-1 target=git-data banner=skipped hostkey=skipped kex=skipped"
 check "M1 jump mismatch: FAIL targets=3 ok=0, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=0"
 check "M1 jump mismatch: only the jump was dialled" test "$(grep -vcE '^-G ' "$LOG")" = 1
 
 # ── M2: first target ok, second target fails its pin (no stop at the first member) ───────────────
 run_probe m2 "$CFG_W1" "hk git-data mismatch"
-check "M2 web-2 still ok" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok"
-check "M2 git-data hostkey=mismatch" has "$P holder=web-1 target=git-data banner=ok hostkey=mismatch"
+check "M2 web-2 still ok with target kex" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com"
+check "M2 git-data hostkey=mismatch kex=unknown" has "$P holder=web-1 target=git-data banner=ok hostkey=mismatch kex=unknown"
 check "M2 FAIL targets=3 ok=2, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
 # ── M3: the dispatch -- the host list is empty ────────────────────────────────────────────────────
@@ -254,30 +270,41 @@ check "M3c a config whose first Host is not jump: targets=0 FAIL" test "$RC:$(la
 
 # ── M4: banner absent but host key ok ─────────────────────────────────────────────────────────────
 run_probe m4 "$CFG_W1" "banner $W2_IP absent"
-check "M4 web-2 banner=absent hostkey=ok" has "$P holder=web-1 target=web-2 banner=absent hostkey=ok"
+check "M4 web-2 banner=absent hostkey=ok with target kex" has "$P holder=web-1 target=web-2 banner=absent hostkey=ok kex=sntrup761x25519-sha512@openssh.com"
 check "M4 FAIL targets=3 ok=2, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
 # ── M5: the jump hop refuses (soleur-jump@127.0.0.1), the target never runs ───────────────────────
 run_probe m5 "$CFG_B" "hk web-2 jumprefused"
-check "M5 holder bastion, web-2: hostkey=jump_refused (the jump's line is not the target's)" has "$P holder=bastion target=web-2 banner=ok hostkey=jump_refused"
+check "M5 holder bastion, web-2: hostkey=jump_refused kex=unknown (the jump's line is not the target's)" has "$P holder=bastion target=web-2 banner=ok hostkey=jump_refused kex=unknown"
 check "M5 the bastion jump's login is soleur-jump (the refusal the stub prints is soleur-jump@127.0.0.1)" test "$("$REAL_SSH" -G -F "$CFG_B" jump | awk '$1 == "user" { print $2 }')" = soleur-jump
 check "M5 FAIL targets=4 ok=3, exit 1" test "$RC:$(last)" = "1:$P holder=bastion verdict=FAIL targets=4 ok=3"
 
 # ── M6: the target's Permission denied line, but `is known and matches` names another alias ───────
 run_probe m6 "$CFG_W1" "hk git-data wrongalias"
-check "M6 git-data hostkey=unreachable (a matches line for the wrong alias is not ok)" has "$P holder=web-1 target=git-data banner=ok hostkey=unreachable"
+check "M6 git-data hostkey=unreachable kex=unknown (a matches line for the wrong alias is not ok)" has "$P holder=web-1 target=git-data banner=ok hostkey=unreachable kex=unknown"
 check "M6 FAIL, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
+
+# ── M7: failed target after PQ jump reports kex=unknown (never leaks jump's PQ KEX) ──────────────
+run_probe m7 "$CFG_W1" "hk web-2 pqjump_fail"
+check "M7 failed ProxyJump target after PQ jump reports hostkey=unreachable kex=unknown" has "$P holder=web-1 target=web-2 banner=ok hostkey=unreachable kex=unknown"
+check "M7 FAIL targets=3 ok=2, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
+
+# ── M8: banner-replay spoof after real host-key match is ignored on both jump and target ─────────
+run_probe m8 "$CFG_W1" "hk jump bannerspoof" "hk web-2 bannerspoof"
+check "M8 jump banner-replay spoof reports true pre-anchor kex=curve25519-sha256" has "$P holder=web-1 target=jump banner=n/a hostkey=ok kex=curve25519-sha256"
+check "M8 target banner-replay spoof reports true pre-anchor kex=curve25519-sha256" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=curve25519-sha256"
+check "M8 PASS targets=3 ok=3, exit 0" test "$RC:$(last)" = "0:$P holder=web-1 verdict=PASS targets=3 ok=3"
 
 # ── E*: the jump's other failure words ────────────────────────────────────────────────────────────
 run_probe e1 "$CFG_W1" "hk jump unreachable"
-check "E1 jump unreachable: hostkey=unreachable, FAIL ok=0" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable|1"
+check "E1 jump unreachable: hostkey=unreachable kex=unknown, FAIL ok=0" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown|1"
 run_probe e2 "$CFG_W1" "hk jump kex"
-check "E2 jump closed before a host key: hostkey=kex_closed, FAIL" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=kex_closed|1"
+check "E2 jump closed before a host key: hostkey=kex_closed kex=unknown, FAIL" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=kex_closed kex=unknown|1"
 run_probe e3 "$CFG_W1" "hk jump mismatch"
-check "E3 jump Host key verification failed: hostkey=mismatch" test "$(first)" = "$P holder=web-1 target=jump banner=n/a hostkey=mismatch"
+check "E3 jump Host key verification failed: hostkey=mismatch kex=unknown" test "$(first)" = "$P holder=web-1 target=jump banner=n/a hostkey=mismatch kex=unknown"
 run_probe e4 "$CFG_W1" "hk web-2 unreachable"
 check "E4 a target that never answers: hostkey=unreachable, the next target still runs" test \
-  "$(grep -c 'target=git-data banner=ok hostkey=ok' "$OUT")|$(last)" = "1|$P holder=web-1 verdict=FAIL targets=3 ok=2"
+  "$(grep -c 'target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com' "$OUT")|$(last)" = "1|$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
 # ── C*: the stub's text is the text jump-dial.sh matches (its defining source) ────────────────────
 # shellcheck disable=SC2016  # the single-quoted text is the literal source line to find
@@ -288,7 +315,9 @@ check "C3 jump-dial.sh maps ecdsa-sha2-nistp256 to ECDSA and ssh-ed25519 to ED25
   bash -c 'grep -qF "ecdsa-sha2-nistp256) label=ECDSA ;;" "$1" && grep -qF "ssh-ed25519) label=ED25519 ;;" "$1"' _ "$DIAL_LIB"
 check "C4 jump-dial.sh counts Host key verification failed and REMOTE HOST IDENTIFICATION HAS CHANGED as a mismatch" \
   grep -qF "Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED" "$DIAL_LIB"
+# shellcheck disable=SC2016
 check "C5 the probe sources the shared jump-dial.sh (one check for the bridge and the probe)" grep -qE '^source "\$REPO_ROOT/scripts/lib/jump-dial\.sh"$' "$PROBE"
+# shellcheck disable=SC2016
 check "C6 the bridge up-check sources the same jump-dial.sh" grep -qF 'source "$GITHUB_WORKSPACE/scripts/lib/jump-dial.sh"' "$BRIDGE_DIR/action.yml"
 check "C7 the verdict prefix is the v=1 contract the runbook and the plan cite" grep -qxF 'PREFIX="SOLEUR_JUMP_DIAL v=1"' "$PROBE"
 
@@ -342,7 +371,7 @@ else
 fi
 
 # ── Floor: an assertion block that stops running must not read green ──────────────────────────────
-FLOOR=61  # measured 2026-12-08: every row above (61)
+FLOOR=67  # measured 2026-12-08: 61; #13771: M1 git-data skipped (+1), M7 (+2), M8 (+3) = 67
 total=$((pass + fail))
 if (( total < FLOOR )); then _report "floor: $total assertions ran, floor $FLOOR" bad; fi
 

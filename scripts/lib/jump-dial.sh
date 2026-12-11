@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034
 # scripts/lib/jump-dial.sh -- the ONE no-auth host-key check over the bridge's generated ssh_config
 # (J-a, #12867, ADR-327). Sourced by the cf-tunnel-ssh-bridge up-check (action.yml, step "Jump up-check
 # (bounded retry)") and by apps/web-platform/infra/scripts/jump-dial-probe.sh, so the bridge and the probe
@@ -13,8 +14,10 @@
 # "$BRIDGE_SSH_CONFIG.dial.log" (mode 0600, overwritten per call, never echoed; the bridge's teardown.sh
 # shreds it).
 #
-# Sets two globals and returns 0 only for ok:
+# Sets three globals and returns 0 only for ok:
 #   JUMP_DIAL_VERDICT  ok | hostkey_mismatch | kex_closed | unreachable | jump_refused
+#   JUMP_DIAL_KEX      negotiated KEX algorithm before the first anchored host-key match ([A-Za-z0-9@._-]{1,64}),
+#                      or `unknown` on failed/unverified dials (observational; never blocks a dial)
 #   JUMP_DIAL_STDERR   the last stderr line, reduced to [A-Za-z0-9 .:@'()=/_+-] (callers print it only
 #                      after a fixed prefix on the same line, so remote text -- a server version string,
 #                      a login banner -- can never start a `::` workflow command)
@@ -35,14 +38,19 @@
 #                     `Connection reset by` on a non-debug line.
 #   unreachable       anything else (refused, timed out, no listener, an unresolvable alias).
 
-# JUMP_DIAL_VERDICT / JUMP_DIAL_STDERR are this library's outputs, read by the sourcing script.
-# shellcheck disable=SC2034
+# JUMP_DIAL_VERDICT / JUMP_DIAL_KEX / JUMP_DIAL_STDERR are this library's outputs, read by the sourcing script.
 # _jump_dial_sanitize: stdin -> one line over the safe character set.
 _jump_dial_sanitize() { LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+-"; }
+# _jump_dial_valid_kex: validate KEX algorithm token under C locale (no subshell).
+_jump_dial_valid_kex() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9@._-]{1,64}$ ]]
+}
 
 jump_dial_check() {
-  local alias="${1:-}" cfg="${BRIDGE_SSH_CONFIG:-}" raw g user hostname hka alg label pj rc=0 nondebug
+  local alias="${1:-}" cfg="${BRIDGE_SSH_CONFIG:-}" raw g user hostname hka alg label pj rc=0 nondebug kex=""
   JUMP_DIAL_VERDICT=unreachable
+  JUMP_DIAL_KEX=unknown
   JUMP_DIAL_STDERR=""
   if ! [[ "$alias" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then JUMP_DIAL_STDERR="alias_invalid"; return 1; fi
   if ! [[ "$cfg" =~ ^/[A-Za-z0-9/_.-]+$ && -f "$cfg" ]]; then JUMP_DIAL_STDERR="config_absent"; return 1; fi
@@ -83,6 +91,40 @@ jump_dial_check() {
   if [[ "$rc" -eq 255 ]] \
      && grep -qxF "debug1: Host '$hka' is known and matches the $label host key." <<<"$text" \
      && awk -v p="$user@$hostname: Permission denied (" 'index($0, p) == 1 { f = 1 } END { exit !f }' <<<"$text"; then
+    # Extract target-hop KEX strictly before the FIRST exact host-key verification anchor (defeats
+    # SSH_MSG_USERAUTH_BANNER replay spoofing and ProxyJump jump-hop KEX leakage; #13771).
+    kex="$(LC_ALL=C awk -v hka="$hka" -v label="$label" -v pj="$pj" -v q="'" '
+      BEGIN {
+        anchor = "debug1: Host " q hka q " is known and matches the " label " host key."
+        host_prefix = "debug1: Host " q
+        kex = ""
+        found = 0
+      }
+      {
+        sub(/\r$/, "")
+        if ($0 == anchor) {
+          found = 1
+          exit
+        }
+        if (pj != "" && ((index($0, host_prefix) == 1 && $0 != anchor) || $0 ~ /^Authenticated to /)) {
+          kex = ""
+          next
+        }
+        if ($0 ~ /^debug1: kex: algorithm: [A-Za-z0-9@._-]+$/) {
+          tok = $0
+          sub(/^debug1: kex: algorithm: /, "", tok)
+          if (length(tok) >= 1 && length(tok) <= 64) {
+            kex = tok
+          }
+        }
+      }
+      END {
+        if (found == 1) print kex
+      }
+    ' <<<"$text")"
+    if [[ -n "$kex" ]] && _jump_dial_valid_kex "$kex"; then
+      JUMP_DIAL_KEX="$kex"
+    fi
     JUMP_DIAL_VERDICT=ok; return 0
   fi
   if [[ -n "$pj" ]]; then

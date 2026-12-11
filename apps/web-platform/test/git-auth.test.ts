@@ -41,12 +41,14 @@ type ExecFileMockArgs = {
 function mockExecFile(
   capturedCalls: ExecFileMockArgs[],
   behavior: "success" | ((args: ExecFileMockArgs) => void) = "success",
+  execFileSyncMock?: ReturnType<typeof vi.fn>,
 ) {
   vi.doMock("child_process", async () => {
     const actual =
       await vi.importActual<typeof import("child_process")>("child_process");
     return {
       ...actual,
+      ...(execFileSyncMock ? { execFileSync: execFileSyncMock } : {}),
       execFile: vi
         .fn()
         .mockImplementation(
@@ -94,6 +96,14 @@ function mockLogger() {
   return warnSpy;
 }
 
+function mockObservability() {
+  const reportSilentFallbackSpy = vi.fn();
+  vi.doMock("../server/observability", () => ({
+    reportSilentFallback: reportSilentFallbackSpy,
+  }));
+  return reportSilentFallbackSpy;
+}
+
 beforeEach(() => {
   vi.resetModules();
 });
@@ -103,6 +113,7 @@ afterEach(() => {
   vi.doUnmock("child_process");
   vi.doUnmock("../server/github-app");
   vi.doUnmock("../server/logger");
+  vi.doUnmock("../server/observability");
 });
 
 describe("writeAskpassScript", () => {
@@ -792,6 +803,7 @@ describe("git-data pinned argv — what ssh resolves (ssh -G)", () => {
     "GlobalKnownHostsFile",
     "HostKeyAlgorithms",
     "UpdateHostKeys",
+    "KexAlgorithms",
   ];
 
   let sshAvailable = false;
@@ -866,9 +878,243 @@ describe("git-data pinned argv — what ssh resolves (ssh -G)", () => {
         expect(get("globalknownhostsfile"), helper).toBe("/dev/null");
         expect(get("hostkeyalgorithms"), helper).toBe("ssh-ed25519");
         expect(get("updatehostkeys"), helper).toBe("false");
+        const kex = optionValues(opts, "KexAlgorithms")[0];
+        expect(get("kexalgorithms"), helper).toBe(kex);
+        expect(kex, helper).toMatch(
+          /^(mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh\.com)?),/,
+        );
+        expect(kex.split(","), helper).toContain("curve25519-sha256");
       }
     },
   );
+});
+
+describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", () => {
+  const KEY =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nc3ludGhldGljLWtleC10ZXN0\n-----END OPENSSH PRIVATE KEY-----";
+  const FALLBACK_KEX =
+    "sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org";
+  const OPENSSH_10_Q_KEX = [
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "mlkem768x25519-sha256",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+  ].join("\n");
+  const OPENSSH_9_6_Q_KEX = [
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+  ].join("\n");
+  const CLASSICAL_ONLY_Q_KEX = [
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+  ].join("\n");
+
+  function extractKexOption(which: "git" | "ssh", call: ExecFileMockArgs): string | undefined {
+    const tokens =
+      which === "git"
+        ? (call.opts?.env?.GIT_SSH_COMMAND ?? "").split(" ")
+        : call.args;
+    const match = tokens.find((t) => t.startsWith("KexAlgorithms="));
+    return match?.slice("KexAlgorithms=".length);
+  }
+
+  async function dialHelper(
+    which: "git" | "ssh",
+    mod: typeof import("../server/git-auth"),
+    pin: string,
+  ): Promise<void> {
+    if (which === "git") {
+      // Art. 20 DSAR export / replication transport path
+      await mod.gitWithPrivateKeyAuth(["fetch", "ssh://git@10.0.1.20/repositories/x.git"], KEY, pin);
+    } else {
+      // Art. 17 erasure / provisioning transport path
+      await mod.sshWithPrivateKeyAuth("10.0.1.20", "ws-uuid-123", KEY, pin);
+    }
+  }
+
+  test.each(["git", "ssh"] as const)(
+    "%s helper: OpenSSH 10.0p2 places mlkem768x25519-sha256 first without fallback alert",
+    async (which) => {
+      const capturedCalls: ExecFileMockArgs[] = [];
+      const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_10_Q_KEX}\n`);
+      const reportSpy = mockObservability();
+      mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+      const mod = await import("../server/git-auth");
+      await dialHelper(which, mod, makeEd25519Pin());
+
+      expect(execFileSyncMock).toHaveBeenCalledWith(
+        "ssh",
+        ["-Q", "kex"],
+        expect.objectContaining({
+          encoding: "utf8",
+          timeout: 5_000,
+          stdio: ["ignore", "pipe", "ignore"],
+        }),
+      );
+      expect(extractKexOption(which, capturedCalls[0])).toBe(
+        `mlkem768x25519-sha256,${FALLBACK_KEX}`,
+      );
+      expect(reportSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(["git", "ssh"] as const)(
+    "%s helper: OpenSSH 9.6p1 places sntrup761x25519-sha512 first and omits mlkem768x25519-sha256",
+    async (which) => {
+      const capturedCalls: ExecFileMockArgs[] = [];
+      const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_9_6_Q_KEX}\r\n`);
+      const reportSpy = mockObservability();
+      mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+      const mod = await import("../server/git-auth");
+      await dialHelper(which, mod, makeEd25519Pin());
+
+      const kex = extractKexOption(which, capturedCalls[0]);
+      expect(kex).toBe(FALLBACK_KEX);
+      expect(kex).not.toContain("mlkem768x25519-sha256");
+      expect(reportSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(["git", "ssh"] as const)(
+    "%s helper: execFileSync throwing falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports probe_threw",
+    async (which) => {
+      const capturedCalls: ExecFileMockArgs[] = [];
+      const probeErr = new Error("spawnSync ssh ENOENT");
+      const execFileSyncMock = vi.fn().mockImplementation(() => {
+        throw probeErr;
+      });
+      const reportSpy = mockObservability();
+      mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+      const mod = await import("../server/git-auth");
+      await dialHelper(which, mod, makeEd25519Pin());
+
+      expect(extractKexOption(which, capturedCalls[0])).toBe(FALLBACK_KEX);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalledWith(
+        probeErr,
+        expect.objectContaining({
+          feature: "git-auth",
+          op: "ssh_kex_capability_probe",
+          extra: expect.objectContaining({ reason: "probe_threw" }),
+        }),
+      );
+    },
+  );
+
+  test.each(["git", "ssh"] as const)(
+    "%s helper: classical-only ssh -Q kex falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports no_hybrid_pq",
+    async (which) => {
+      const capturedCalls: ExecFileMockArgs[] = [];
+      const execFileSyncMock = vi.fn().mockReturnValue(`${CLASSICAL_ONLY_Q_KEX}\n`);
+      const reportSpy = mockObservability();
+      mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+      const mod = await import("../server/git-auth");
+      await dialHelper(which, mod, makeEd25519Pin());
+
+      expect(extractKexOption(which, capturedCalls[0])).toBe(FALLBACK_KEX);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "git-auth",
+          op: "ssh_kex_capability_probe",
+          extra: expect.objectContaining({ reason: "no_hybrid_pq" }),
+        }),
+      );
+    },
+  );
+
+  test.each([
+    ["git", "empty string", ""],
+    ["ssh", "whitespace-only string", "  \r\n\t\n"],
+    ["git", "non-string stdout", Buffer.from("mlkem768x25519-sha256\n")],
+    ["ssh", "undefined stdout", undefined],
+  ] as const)(
+    "%s helper: %s from ssh -Q kex falls back and reports empty_output",
+    async (which, _label, rawOut) => {
+      const capturedCalls: ExecFileMockArgs[] = [];
+      const execFileSyncMock = vi.fn().mockReturnValue(rawOut);
+      const reportSpy = mockObservability();
+      mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+      const mod = await import("../server/git-auth");
+      await dialHelper(which, mod, makeEd25519Pin());
+
+      expect(extractKexOption(which, capturedCalls[0])).toBe(FALLBACK_KEX);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "git-auth",
+          op: "ssh_kex_capability_probe",
+          extra: expect.objectContaining({ reason: "empty_output" }),
+        }),
+      );
+    },
+  );
+
+  test("caches resolved KexAlgorithms across consecutive dials in one module instance", async () => {
+    const capturedCalls: ExecFileMockArgs[] = [];
+    const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_10_Q_KEX}\n`);
+    const reportSpy = mockObservability();
+    mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+    const mod = await import("../server/git-auth");
+    const pin = makeEd25519Pin();
+    await dialHelper("ssh", mod, pin);
+    await dialHelper("git", mod, pin);
+
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+    expect(extractKexOption("ssh", capturedCalls[0])).toBe(`mlkem768x25519-sha256,${FALLBACK_KEX}`);
+    expect(extractKexOption("git", capturedCalls[1])).toBe(`mlkem768x25519-sha256,${FALLBACK_KEX}`);
+    expect(reportSpy).not.toHaveBeenCalled();
+  });
+
+  test("caches fallback result across consecutive dials so probe errors do not storm Sentry", async () => {
+    const capturedCalls: ExecFileMockArgs[] = [];
+    const execFileSyncMock = vi.fn().mockImplementation(() => {
+      throw new Error("ssh probe timed out");
+    });
+    const reportSpy = mockObservability();
+    mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+    const mod = await import("../server/git-auth");
+    const pin = makeEd25519Pin();
+    await dialHelper("ssh", mod, pin);
+    await dialHelper("git", mod, pin);
+
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+    expect(reportSpy).toHaveBeenCalledTimes(1);
+    expect(extractKexOption("ssh", capturedCalls[0])).toBe(FALLBACK_KEX);
+    expect(extractKexOption("git", capturedCalls[1])).toBe(FALLBACK_KEX);
+  });
+
+  test("evaluates ssh -Q kex lazily AFTER pin validation (invalid pin never spawns ssh -Q kex)", async () => {
+    const capturedCalls: ExecFileMockArgs[] = [];
+    const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_10_Q_KEX}\n`);
+    mockObservability();
+    mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+    const mod = await import("../server/git-auth");
+    await expect(mod.sshWithPrivateKeyAuth("10.0.1.20", "ws", KEY, "bad-pin")).rejects.toThrow(
+      /refusing to dial without a valid host-key pin/,
+    );
+    await expect(mod.gitWithPrivateKeyAuth(["fetch", "x"], KEY, "bad-pin")).rejects.toThrow(
+      /refusing to dial without a valid host-key pin/,
+    );
+    expect(execFileSyncMock).not.toHaveBeenCalled();
+    expect(capturedCalls).toHaveLength(0);
+  });
 });
 
 // #8211 PR-G: the container receives the git-data keys in docker env-file form (one line,

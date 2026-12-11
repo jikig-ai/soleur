@@ -22,8 +22,8 @@
 #
 # OUTPUT (stdout and the step summary; nothing remote-controlled is ever printed -- a banner is reduced to
 # ok|absent, and the dial's stderr stays in the 0600 file teardown.sh shreds):
-#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=jump banner=n/a hostkey=<ok|mismatch|unreachable|kex_closed>
-#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=<t> banner=<ok|absent|skipped> hostkey=<ok|mismatch|jump_refused|unreachable|skipped>
+#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=jump banner=n/a hostkey=<ok|mismatch|unreachable|kex_closed> kex=<alg|unknown>
+#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=<t> banner=<ok|absent|skipped> hostkey=<ok|mismatch|jump_refused|unreachable|skipped> kex=<alg|unknown|skipped>
 #   SOLEUR_JUMP_DIAL v=1 holder=<h> verdict=<PASS|FAIL> targets=<n> ok=<n>
 # `targets` counts the jump plus every target; `ok` counts the hosts that passed. PASS needs the jump ok and
 # at least one target, every one with banner=ok and hostkey=ok. FAIL exits 1; targets=0 (no host list) is
@@ -86,14 +86,15 @@ if jump_dial_check jump; then jhk=ok; else
     *) jhk=unreachable ;;
   esac
 fi
-emit "${PREFIX} holder=${holder} target=jump banner=n/a hostkey=${jhk}"
+jkex="${JUMP_DIAL_KEX:-unknown}"
+emit "${PREFIX} holder=${holder} target=jump banner=n/a hostkey=${jhk} kex=${jkex}"
 [[ "$jhk" == ok ]] && ok=$((ok + 1))
 
 # Every target, never stopping at the first failure.
 for t in "${hosts[@]:1}"; do
   n=$((n + 1))
   if [[ "$jhk" != ok ]]; then
-    emit "${PREFIX} holder=${holder} target=${t} banner=skipped hostkey=skipped"
+    emit "${PREFIX} holder=${holder} target=${t} banner=skipped hostkey=skipped kex=skipped"
     continue
   fi
   ip="$(ssh -G -F "$CFG" "$t" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')" || ip=""
@@ -109,7 +110,8 @@ for t in "${hosts[@]:1}"; do
       *) thk=unreachable ;;
     esac
   fi
-  emit "${PREFIX} holder=${holder} target=${t} banner=${banner} hostkey=${thk}"
+  tkex="${JUMP_DIAL_KEX:-unknown}"
+  emit "${PREFIX} holder=${holder} target=${t} banner=${banner} hostkey=${thk} kex=${tkex}"
   [[ "$banner" == ok && "$thk" == ok ]] && ok=$((ok + 1))
 done
 

@@ -113,6 +113,7 @@ write_files:
       MaxSessions 4
       AuthorizedKeysFile .ssh/authorized_keys
       HostKey /etc/ssh/ssh_host_ed25519_key
+      KexAlgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -873,6 +874,7 @@ runcmd:
       _sshd_absent=""
       printf '%s\n' "$_sshd_T_dump" | grep -qx "passwordauthentication no" || _sshd_absent="passwordauthentication no; "
       printf '%s\n' "$_sshd_T_dump" | grep -qxE "permitrootlogin (prohibit-password|without-password)" || _sshd_absent="$${_sshd_absent}permitrootlogin prohibit-password; "
+      printf '%s\n' "$_sshd_T_dump" | grep -cE '^kexalgorithms (sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)(,|$)' >/dev/null || _sshd_absent="$${_sshd_absent}kexalgorithms hybrid-pq-first; "
       if [ -n "$_sshd_absent" ]; then
         _sshd_T_detail=/run/git-data-sshd-T.err
         ( umask 077; printf 'absent from sshd -T effective config: %s\n' "$_sshd_absent" > "$_sshd_T_detail" ) 2>/dev/null || true

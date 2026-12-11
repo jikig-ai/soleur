@@ -503,6 +503,7 @@ scripts/followthroughs/pr-battery-gate-saving-9323	6
 scripts/followthroughs/registry-clientip-alert-7530	3
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/soleur-repo-owner-13473	9
+scripts/followthroughs/ssh-pq-kex-13771	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
 scripts/followthroughs/web-platform-node24-pqc-13769	2

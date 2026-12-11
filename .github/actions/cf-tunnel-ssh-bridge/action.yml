@@ -22,7 +22,7 @@
 #     OUTPUT): the holder's to the jump listener, every other host's to its forward. connection blocks are
 #     unchanged (`host = <public ip>`, `host_key = local.web_N_ssh_host_key`).
 # Before anything dials, a bounded up-check (6 attempts, 10 s apart, each logged as
-# `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`) requires the jump
+# `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h> kex=<alg|unknown>`) requires the jump
 # to answer with the holder's PINNED key: scripts/lib/jump-dial.sh's jump_dial_check, the probe's function.
 #
 # ── THIS ACTION CAN FAIL ON A DEAD CREDENTIAL (#7095) ──────────────────────
@@ -401,7 +401,7 @@ runs:
         while (( n < max )); do
           n=$((n + 1))
           if jump_dial_check jump; then verdict=ok; else verdict="$JUMP_DIAL_VERDICT"; fi
-          echo "jump_up attempt=${n} reason=${verdict} holder=${HOLDER} jump_up_stderr=${JUMP_DIAL_STDERR}"
+          echo "jump_up attempt=${n} reason=${verdict} holder=${HOLDER} kex=${JUMP_DIAL_KEX:-unknown} jump_up_stderr=${JUMP_DIAL_STDERR}"
           if [[ "$verdict" == ok ]]; then break; fi
           if (( n < max )); then sleep 10; fi
         done

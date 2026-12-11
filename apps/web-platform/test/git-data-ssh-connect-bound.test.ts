@@ -213,7 +213,9 @@ function sshSites(raw: string): Site[] {
     return def ? expand(code, def) : null;
   };
   for (const m of code.matchAll(/\b\w*(?:execFile|spawn|exec|execa)\w*\s*\(\s*["'`]ssh["'`]\s*,\s*/g)) {
-    sites.push({ form: "spawn of ssh", set: resolve(m.index! + m[0].length) });
+    const set = resolve(m.index! + m[0].length);
+    if (set !== null && /^\[\s*(["'`])-Q\1\s*,\s*(["'`])kex\2\s*,?\s*\]$/.test(set)) continue;
+    sites.push({ form: "spawn of ssh", set });
   }
   for (const m of code.matchAll(/\bGIT_SSH_COMMAND\s*[:=]\s*/g)) {
     sites.push({ form: "GIT_SSH_COMMAND", set: resolve(m.index! + m[0].length) });
@@ -281,6 +283,9 @@ describe("every ssh option set under server/ carries the connect bound (#8211, c
     ["server/zz-extra.ts", 'const env = { GIT_SSH_COMMAND: "ssh -i k -o BatchMode=yes" };', "GIT_SSH_COMMAND"],
     ["server/zz-extra.ts", "const env = { GIT_SSH_COMMAND: cmdFromElsewhere };", "GIT_SSH_COMMAND"],
     ["server/zz-extra.ts", 'exec(`ssh -o BatchMode=yes -i ${k} ${host} true`);', "string-form ssh -o"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex", "host"]);', "spawn of ssh"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "cipher"]);', "spawn of ssh"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex", ...extra]);', "spawn of ssh"],
   ])("planted in %s: %s is RED (%s)", (file, line, form) => {
     const v = violations(file, line);
     expect(v.length).toBeGreaterThan(0);
@@ -292,6 +297,7 @@ describe("every ssh option set under server/ carries the connect bound (#8211, c
       'const B: readonly string[] = ["-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=6", "-o", "ServerAliveCountMax=2"]; ' +
       'const o = ["-o", "IdentitiesOnly=yes", ...B]; await execFileAsync("ssh", o);';
     expect(violations("server/zz-ok.ts", good)).toEqual([]);
+    expect(violations("server/zz-ok.ts", 'execFileSync("ssh", ["-Q", "kex"]);')).toEqual([]);
     expect(violations("server/zz-ok.ts", '// execFile("ssh", [...]) lives elsewhere\n/* GIT_SSH_COMMAND: x */')).toEqual([]);
   });
 });
