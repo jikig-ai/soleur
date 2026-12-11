@@ -1140,11 +1140,14 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_DERIVE_CACHE_PATHS=(
 # file-header rule.
 # #13762 retro: the workflow-consumer selector battery. Its live rows (L1-L3) read the census registry,
 # the runner's enumeration and the changed-path helper, none reached by argv or name-stem derivation.
+# The durations edge is `glob:scripts/*.tsv`, not `suite-durations*` (the selector reads
+# scripts/suite-durations*.tsv): the #9813 grammar requires a /-terminated literal head, so a
+# file-prefix glob is refused by lint-orphan-test-suites.sh; the manifest class is the honest widening.
 AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/workflow-consumer-suites.sh"
   "scripts/workflow-consumer-suites.test.sh"
   "scripts/workflow-consumer-census.tsv"
-  "glob:scripts/suite-durations*.tsv"
+  "glob:scripts/*.tsv"
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
