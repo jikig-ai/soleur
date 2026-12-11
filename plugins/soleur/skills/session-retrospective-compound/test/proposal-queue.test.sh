@@ -18,7 +18,8 @@ ANALYST_MD="$PLUGIN_DIR/agents/engineering/research/session-retrospective-analys
 SKILL_MD="$SKILL_DIR/SKILL.md"
 
 TMP="$(mktemp -d -t retroqueue.XXXXXXXX)" || { echo "mktemp failed" >&2; exit 2; }
-trap 'rm -rf "$TMP"' EXIT
+AP11_HOLDER=""
+trap '[[ -n "$AP11_HOLDER" ]] && kill "$AP11_HOLDER" 2>/dev/null; rm -rf "$TMP"' EXIT
 
 passes=0; fails=0
 pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
@@ -456,6 +457,307 @@ if grep -q '# guard2-redact-body' "$QUEUE_SUT"; then
   fi
 else
   fail "Guard 2 Mutation 3: # guard2-redact-body marker present in proposal-queue.sh"
+fi
+
+# ---------------------------------------------------------------------------
+# AP1-AP11: `apply` records a merged PR against an operator-approved proposal
+# (approved -> applied only; runs headless, unlike `decide approve`). Plan Phase 8, Guard 8.
+# Each row builds its own queue, so no row depends on another row's outcome.
+# ---------------------------------------------------------------------------
+# ap_queue <row> <id>=<state>... : sets AQ to a fresh queue dir holding each id in <state>
+# (pending|approved|rejected|applied). A failed setup step records a FAIL for <row> and returns 1.
+ap_queue() {
+  local row="$1" spec id state err; shift
+  AQ="$TMP/apq-$row"
+  err="$TMP/apq-$row.setup.err"
+  for spec in "$@"; do
+    id="${spec%%=*}"; state="${spec#*=}"
+    bash "$QUEUE_SUT" enqueue --queue-dir "$AQ" --id "$id" --category skill --title "Apply row $id" \
+      --target-file "plugins/soleur/skills/work/SKILL.md" --body-file "$BODY1" 2>"$err" \
+      || { fail "$row setup: enqueue $id" "$(cat "$err")"; return 1; }
+    case "$state" in
+      approved|applied)
+        HEADLESS_MODE=false bash "$QUEUE_SUT" decide --queue-dir "$AQ" --id "$id" --decision approve \
+          --rationale "Operator approved" 2>"$err" || { fail "$row setup: approve $id" "$(cat "$err")"; return 1; } ;;
+      rejected)
+        HEADLESS_MODE=false bash "$QUEUE_SUT" decide --queue-dir "$AQ" --id "$id" --decision reject \
+          --rationale "Not needed" 2>"$err" || { fail "$row setup: reject $id" "$(cat "$err")"; return 1; } ;;
+    esac
+    if [[ "$state" == "applied" ]]; then
+      bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id "$id" --pr 4242 --rationale "Shipped in PR 4242" >/dev/null 2>"$err" \
+        || { fail "$row setup: apply $id" "$(cat "$err")"; return 1; }
+    fi
+  done
+}
+# ap_audit <id> : prints `event from to pr rationale` for the id's applied audit records in $AQ, one per line.
+ap_audit() {
+  python3 -I -c '
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    r = json.loads(line)
+    if r.get("id") == sys.argv[2] and r.get("event") == "applied":
+        print(r.get("event"), r.get("from_status"), r.get("to_status"), r.get("pr"), r.get("rationale"))
+' "$AQ/audit.jsonl" "$1"
+}
+
+# AP1: approved -> applied, with an `applied` audit event carrying the PR and a scrubbed rationale.
+if ap_queue AP1 ap-ok=approved; then
+  HEADLESS_MODE=false bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-ok --pr 4242 \
+    --rationale "Shipped in PR 4242 (token $TOK_DOPPLER)" 2>"$TMP/ap1.err"; rc=$?
+  AP1_AUDIT="$(ap_audit ap-ok)"
+  if [[ "$rc" -eq 0 ]] && grep -q '^status: applied$' "$AQ/ap-ok.md" && grep -q '^applied_pr: 4242$' "$AQ/ap-ok.md" \
+    && [[ "$(wc -l <<<"$AP1_AUDIT")" -eq 1 && "$AP1_AUDIT" == "applied approved applied 4242 Shipped in PR 4242"* ]] \
+    && ! grep -qF "$TOK_DOPPLER" "$AQ/audit.jsonl"; then
+    pass "AP1 apply moves an approved proposal to applied with an applied audit event carrying the PR"
+  else
+    fail "AP1 apply moves an approved proposal to applied with an applied audit event carrying the PR" "rc=$rc audit=$AP1_AUDIT err=$(cat "$TMP/ap1.err")"
+  fi
+fi
+
+# AP1b: a successful apply prints exactly one result line on stdout (stdout captured apart from stderr).
+if ap_queue AP1b ap-ok=approved; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-ok --pr 4242 --rationale "Shipped in PR 4242" \
+    >"$TMP/ap1b.out" 2>"$TMP/ap1b.err"; rc=$?
+  if [[ "$rc" -eq 0 && "$(cat "$TMP/ap1b.out")" == "applied ap-ok pr=4242" && "$(wc -l <"$TMP/ap1b.out")" -eq 1 ]]; then
+    pass "AP1b apply prints 'applied <id> pr=<N>' on stdout"
+  else
+    fail "AP1b apply prints 'applied <id> pr=<N>' on stdout" "rc=$rc out=$(cat "$TMP/ap1b.out") err=$(cat "$TMP/ap1b.err")"
+  fi
+fi
+
+# AP2: apply refuses a pending-operator proposal and names its status.
+if ap_queue AP2 ap-pending=pending; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-pending --pr 4243 --rationale "Too early" 2>"$TMP/ap2.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'pending-operator'" "$TMP/ap2.err" \
+    && grep -q '^status: pending-operator$' "$AQ/ap-pending.md" && [[ -z "$(ap_audit ap-pending)" ]]; then
+    pass "AP2 apply refuses a pending-operator proposal"
+  else
+    fail "AP2 apply refuses a pending-operator proposal" "rc=$rc err=$(cat "$TMP/ap2.err")"
+  fi
+fi
+
+# AP3: apply refuses a rejected proposal.
+if ap_queue AP3 ap-rejected=rejected; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-rejected --pr 4244 --rationale "Rejected" 2>"$TMP/ap3.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'rejected'" "$TMP/ap3.err" \
+    && grep -q '^status: rejected$' "$AQ/ap-rejected.md" && [[ -z "$(ap_audit ap-rejected)" ]]; then
+    pass "AP3 apply refuses a rejected proposal"
+  else
+    fail "AP3 apply refuses a rejected proposal" "rc=$rc err=$(cat "$TMP/ap3.err")"
+  fi
+fi
+
+# AP4: apply refuses an already-applied proposal (no second audit event).
+if ap_queue AP4 ap-ok=applied; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-ok --pr 4245 --rationale "Again" 2>"$TMP/ap4.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'applied'" "$TMP/ap4.err" && grep -q '^applied_pr: 4242$' "$AQ/ap-ok.md" \
+    && [[ "$(ap_audit ap-ok | wc -l)" -eq 1 ]]; then
+    pass "AP4 apply refuses an already-applied proposal"
+  else
+    fail "AP4 apply refuses an already-applied proposal" "rc=$rc err=$(cat "$TMP/ap4.err")"
+  fi
+fi
+
+# AP5: apply needs --pr (a positive integer) and --rationale; a usage refusal leaves the proposal approved.
+if ap_queue AP5 ap-nopr=approved; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --rationale "No PR" 2>"$TMP/ap5a.err"; rc_nopr=$?
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --pr abc --rationale "Bad PR" 2>"$TMP/ap5b.err"; rc_badpr=$?
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --pr 4246 2>"$TMP/ap5c.err"; rc_norat=$?
+  if [[ "$rc_nopr" -eq 2 && "$rc_badpr" -eq 2 && "$rc_norat" -eq 2 ]] && grep -q -- '--pr' "$TMP/ap5a.err" \
+    && grep -q '^status: approved$' "$AQ/ap-nopr.md" && [[ -z "$(ap_audit ap-nopr)" ]]; then
+    pass "AP5 apply refuses a missing or non-numeric --pr and a missing --rationale"
+  else
+    fail "AP5 apply refuses a missing or non-numeric --pr and a missing --rationale" "rc_nopr=$rc_nopr rc_badpr=$rc_badpr rc_norat=$rc_norat"
+  fi
+fi
+
+# AP6: list --status applied lists exactly the applied proposal, among one proposal in every other status.
+if ap_queue AP6 ap-ok=applied ap-pending=pending ap-nopr=approved ap-rejected=rejected; then
+  AP6_OUT="$(bash "$QUEUE_SUT" list --queue-dir "$AQ" --status applied 2>"$TMP/ap6.err")"; rc=$?
+  if [[ "$rc" -eq 0 && "$(wc -l <<<"$AP6_OUT")" -eq 1 && "$AP6_OUT" == "ap-ok"$'\t'"applied"$'\t'* ]]; then
+    pass "AP6 list --status applied lists the applied proposal"
+  else
+    fail "AP6 list --status applied lists the applied proposal" "rc=$rc out=$AP6_OUT"
+  fi
+fi
+
+# AP7: apply runs headless on an approved proposal (it records an approval, it grants none).
+if ap_queue AP7 ap-nopr=approved; then
+  HEADLESS_MODE=true bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --pr 4247 --rationale "Merged" 2>"$TMP/ap7.err"; rc=$?
+  if [[ "$rc" -eq 0 ]] && grep -q '^status: applied$' "$AQ/ap-nopr.md" && [[ "$(ap_audit ap-nopr)" == "applied approved applied 4247 Merged" ]]; then
+    pass "AP7 HEADLESS_MODE=true apply on an approved proposal succeeds"
+  else
+    fail "AP7 HEADLESS_MODE=true apply on an approved proposal succeeds" "rc=$rc err=$(cat "$TMP/ap7.err")"
+  fi
+fi
+
+# AP8: headless apply on a pending-operator proposal is refused with the status reason, not the headless one.
+if ap_queue AP8 ap-pending=pending; then
+  HEADLESS_MODE=true bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-pending --pr 4248 --rationale "Headless" 2>"$TMP/ap8.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'pending-operator'" "$TMP/ap8.err" && ! grep -q 'headless' "$TMP/ap8.err" \
+    && grep -q '^status: pending-operator$' "$AQ/ap-pending.md"; then
+    pass "AP8 HEADLESS_MODE=true apply on a pending-operator proposal is refused with the status reason"
+  else
+    fail "AP8 HEADLESS_MODE=true apply on a pending-operator proposal is refused with the status reason" "rc=$rc err=$(cat "$TMP/ap8.err")"
+  fi
+fi
+
+# AP9: --help names the apply verb, and decide refuses an applied proposal without calling it terminal.
+if ap_queue AP9 ap-ok=applied; then
+  AP9_HELP="$(bash "$QUEUE_SUT" --help 2>&1)"
+  HEADLESS_MODE=false bash "$QUEUE_SUT" decide --queue-dir "$AQ" --id ap-ok --decision reject --rationale "Late" 2>"$TMP/ap9.err"; rc=$?
+  if [[ "$AP9_HELP" == *"apply --id <id> --pr <N> --rationale <text>"* && "$rc" -eq 1 ]] \
+    && grep -q "status 'applied'" "$TMP/ap9.err" && ! grep -q 'terminal' "$TMP/ap9.err"; then
+    pass "AP9 --help names apply, and decide refuses a decided proposal without calling it terminal"
+  else
+    fail "AP9 --help names apply, and decide refuses a decided proposal without calling it terminal" "rc=$rc help=$AP9_HELP err=$(cat "$TMP/ap9.err")"
+  fi
+fi
+
+# AP10: a value with a trailing newline is refused (Python `$` matches before a final newline; the script uses
+# fullmatch): apply --pr $'12\n' and enqueue --id $'ap-nl2\n' both exit 2 and write nothing.
+if ap_queue AP10 ap-nl=approved; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nl --pr $'12\n' --rationale "Newline PR" 2>"$TMP/ap10a.err"; rc_pr=$?
+  bash "$QUEUE_SUT" enqueue --queue-dir "$AQ" --id $'ap-nl2\n' --category skill --title "Newline id" \
+    --body-file "$BODY1" 2>"$TMP/ap10b.err"; rc_id=$?
+  if [[ "$rc_pr" -eq 2 && "$rc_id" -eq 2 ]] && grep -q '^status: approved$' "$AQ/ap-nl.md" \
+    && [[ -z "$(ap_audit ap-nl)" && ! -e "$AQ/ap-nl2"$'\n'".md" ]]; then
+    pass "AP10 apply --pr and enqueue --id with a trailing newline are refused"
+  else
+    fail "AP10 apply --pr and enqueue --id with a trailing newline are refused" "rc_pr=$rc_pr rc_id=$rc_id err=$(cat "$TMP/ap10a.err" "$TMP/ap10b.err")"
+  fi
+fi
+
+# AP11: apply reads and writes the proposal under the queue lock. (a) While another process holds .audit.lock,
+# apply blocks before touching the proposal: it times out and the file still reads approved. (b) Two concurrent
+# applies on one approved id: exactly one succeeds, the other is refused, one applied audit event.
+if ap_queue AP11 ap-race=approved; then
+  rm -f "$TMP/ap11.ready"
+  python3 -I -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(20)
+' "$AQ/.audit.lock" "$TMP/ap11.ready" &
+  holder=$!; AP11_HOLDER=$holder   # bounded (20 s) and reaped by the EXIT trap if the row dies early
+  for _ in $(seq 1 100); do [[ -e "$TMP/ap11.ready" ]] && break; sleep 0.1; done
+  timeout -k 2 5 bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4250 --rationale "Blocked" 2>"$TMP/ap11a.err"; rc_held=$?
+  held_status="$(grep '^status:' "$AQ/ap-race.md")"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; AP11_HOLDER=""
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4251 --rationale "Racer one" 2>"$TMP/ap11b.err" & r1=$!
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4252 --rationale "Racer two" 2>"$TMP/ap11c.err" & r2=$!
+  wait "$r1"; rc_r1=$?
+  wait "$r2"; rc_r2=$?
+  if [[ -e "$TMP/ap11.ready" && "$rc_held" -eq 124 && "$held_status" == "status: approved" ]] \
+    && [[ "$((rc_r1 + rc_r2))" -eq 1 && "$rc_r1" -le 1 && "$rc_r2" -le 1 ]] \
+    && grep -q "status 'applied'" "$TMP/ap11b.err" "$TMP/ap11c.err" \
+    && [[ "$(ap_audit ap-race | wc -l)" -eq 1 ]]; then
+    pass "AP11 apply holds the queue lock across its status check and write; a concurrent second apply is refused"
+  else
+    fail "AP11 apply holds the queue lock across its status check and write; a concurrent second apply is refused" \
+      "rc_held=$rc_held held_status=$held_status rc_r1=$rc_r1 rc_r2=$rc_r2 audit=$(ap_audit ap-race)"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# GQ1-GQ6: redaction-gate failure messages (Guard 3, plan decision D2). Only a child rc of 2 forwards stderr,
+# as its last non-empty line, control/C1/bidi characters replaced and cut to 300 characters; every other
+# outcome prints a fixed string. Exit 1 and no queue write in every case.
+# ---------------------------------------------------------------------------
+# gq_stub <name> <rc> : writes $TMP/<name>-redact.sh, a stand-in redaction gate that copies $TMP/<name>.payload
+# to stderr, writes no output file and exits <rc>. Reached through the SOLEUR_RETROSPECTIVE_REDACT_SH seam.
+gq_stub() {
+  [[ -e "$TMP/$1.payload" ]] || : > "$TMP/$1.payload"
+  printf 'cat %q >&2\nexit %s\n' "$TMP/$1.payload" "$2" > "$TMP/$1-redact.sh"
+}
+# gq_enqueue <name> : enqueue through the <name> stub into a fresh queue; sets GQ_RC, GQ_ERR (stderr file), GQ_Q.
+gq_enqueue() {
+  GQ_Q="$TMP/gq-$1"; GQ_ERR="$TMP/$1.err"
+  SOLEUR_RETROSPECTIVE_REDACT_SH="$TMP/$1-redact.sh" bash "$QUEUE_SUT" enqueue --queue-dir "$GQ_Q" --id "gq-$1" \
+    --category skill --title "Gate row $1" --body-file "$BODY1" >/dev/null 2>"$GQ_ERR"; GQ_RC=$?
+}
+
+# GQ1: apply with the redact engine missing names the cause (rc 2 forwarded) and leaves the proposal untouched.
+if ap_queue GQ1 gq-ok=approved; then
+  cp "$AQ/gq-ok.md" "$TMP/gq1-before.md"
+  SOLEUR_REDACT_ENGINE_PATH="$TMP/gq1-no-such-engine.py" bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id gq-ok \
+    --pr 4242 --rationale "Shipped in PR 4242" >"$TMP/gq1.out" 2>"$TMP/gq1.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF 'redaction gate refused (rc=2)' "$TMP/gq1.err" \
+    && grep -qF 'redact-engine.py' "$TMP/gq1.err" && grep -qF "$TMP/gq1-no-such-engine.py" "$TMP/gq1.err" \
+    && cmp -s "$TMP/gq1-before.md" "$AQ/gq-ok.md" && [[ -z "$(ap_audit gq-ok)" && ! -s "$TMP/gq1.out" ]]; then
+    pass "GQ1 apply with a missing redact engine names the engine path and writes nothing"
+  else
+    fail "GQ1 apply with a missing redact engine names the engine path and writes nothing" "rc=$rc err=$(cat "$TMP/gq1.err")"
+  fi
+fi
+
+# GQ2: a content rejection (rc 1) prints the fixed string and forwards none of the child's lines.
+GQ2_Q="$TMP/gq-gq2"
+bash "$QUEUE_SUT" enqueue --queue-dir "$GQ2_Q" --id "gq-b64" --category skill --title "Encoded" \
+  --body-file "$B64_BODY" >/dev/null 2>"$TMP/gq2.err"; rc=$?
+if [[ "$rc" -eq 1 && ! -e "$GQ2_Q/gq-b64.md" ]] && grep -qF 'rejected content (rc=1)' "$TMP/gq2.err" \
+  && ! grep -qF 'post-scrub verification failed' "$TMP/gq2.err"; then
+  pass "GQ2 a content rejection prints the fixed rc=1 string without the child's line"
+else
+  fail "GQ2 a content rejection prints the fixed rc=1 string without the child's line" "rc=$rc err=$(cat "$TMP/gq2.err")"
+fi
+
+# GQ3: any other non-zero rc (127 here) prints exactly the fixed string; the child's canary is not forwarded.
+printf 'GQ3-CANARY child stderr line\n' > "$TMP/gq3.payload"
+gq_stub gq3 127
+gq_enqueue gq3
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate unavailable (rc=127)" ]] \
+  && [[ ! -e "$GQ_Q/gq-gq3.md" ]]; then
+  pass "GQ3 a non-2 failure rc prints exactly the fixed unavailable string"
+else
+  fail "GQ3 a non-2 failure rc prints exactly the fixed unavailable string" "rc=$GQ_RC err=$(cat "$GQ_ERR")"
+fi
+
+# GQ4: rc 2 forwards only the LAST non-empty line, with ESC, C1 and bidi characters replaced and cut to 300.
+python3 -I -c '
+import sys
+line = "x" * 50 + "\x1b" + "y" * 50 + "\u009b" + "z" * 50 + "‮" + "w" * 247
+assert len(line) == 400
+with open(sys.argv[1], "wb") as fh:
+    fh.write(("GQ4-CANARY first line\n" + line + "\n\n").encode("utf-8"))
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    fh.write("x" * 50 + " " + "y" * 50 + " " + "z" * 50 + " " + "w" * 147)
+' "$TMP/gq4.payload" "$TMP/gq4.expected"
+gq_stub gq4 2
+gq_enqueue gq4
+GQ4_WANT="proposal-queue: redaction gate refused (rc=2): $(cat "$TMP/gq4.expected")"
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "$GQ4_WANT" && ! -e "$GQ_Q/gq-gq4.md" ]] \
+  && ! grep -qF 'GQ4-CANARY' "$GQ_ERR" \
+  && python3 -I -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(1 if any(b in data for b in (b"\x1b", "\u009b".encode(), "‮".encode())) else 0)
+' "$GQ_ERR"; then
+  pass "GQ4 rc 2 forwards the last non-empty line, sanitized and cut to 300 characters"
+else
+  fail "GQ4 rc 2 forwards the last non-empty line, sanitized and cut to 300 characters" "rc=$GQ_RC err=$(cat -v "$GQ_ERR")"
+fi
+
+# GQ5: rc 0 with no output file is a gate failure with its own fixed string, not a crash or a pass.
+gq_stub gq5 0
+gq_enqueue gq5
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate unavailable (rc=0): no output written" ]] \
+  && [[ ! -e "$GQ_Q/gq-gq5.md" ]]; then
+  pass "GQ5 rc 0 with no output file prints the fixed no-output string"
+else
+  fail "GQ5 rc 0 with no output file prints the fixed no-output string" "rc=$GQ_RC err=$(cat "$GQ_ERR")"
+fi
+
+# GQ6: rc 2 with non-UTF-8 stderr is decoded with replacement characters, never a Python traceback.
+printf 'bad \377\376 bytes\n' > "$TMP/gq6.payload"
+gq_stub gq6 2
+gq_enqueue gq6
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate refused (rc=2): bad "$'\xef\xbf\xbd\xef\xbf\xbd'" bytes" ]] \
+  && ! grep -qF 'Traceback' "$GQ_ERR" && [[ ! -e "$GQ_Q/gq-gq6.md" ]]; then
+  pass "GQ6 rc 2 with non-UTF-8 stderr forwards a replaced line without a traceback"
+else
+  fail "GQ6 rc 2 with non-UTF-8 stderr forwards a replaced line without a traceback" "rc=$GQ_RC err=$(cat -v "$GQ_ERR")"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1797,6 +2099,46 @@ tri "$TMP/r2a.jsonl" 3 RETROSPECTIVE_DURATION_THRESHOLD_SEC=0
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! grep -q 'duration threshold' "$TMP/r2a.jsonl.err"; }
 verdict "R7i a duration threshold of 0 is accepted" $?
 
+# RS1-RS3 (ja-wf-03, CTO ruling T3): work resumed after the seal. The ledger stores no
+# seal state; triage computes it. A sealed ledger whose last resume entry has no
+# resealed_at ends before the run did -> run_health_resumed_after_seal. A closed last
+# entry is a detail only. The ledgers come from the REAL writer.
+RS_RUN="$TMP/rs-run"
+for ph in 0d 1-2 3 8; do
+  bash "$RH_EMIT" --run-dir "$RS_RUN" --run-id fixture-rs --branch feat-fixture --harness fixture \
+    --phase "$ph" --status completed >/dev/null 2>"$TMP/rs-emit.err"
+done
+bash "$RH_EMIT" --run-dir "$RS_RUN" --status completed --seal >/dev/null 2>>"$TMP/rs-emit.err"
+bash "$RH_EMIT" --run-dir "$RS_RUN" --phase review --status started >/dev/null 2>>"$TMP/rs-emit.err"
+rs_shape=0
+python3 - "$RS_RUN/run_health.json" <<'PY' && rs_shape=1
+import json, sys
+d = json.load(open(sys.argv[1]))
+r = d.get("resumes") or []
+sys.exit(0 if d.get("sealed") is True and len(r) == 1 and "resealed_at" not in r[0] else 1)
+PY
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$RS_RUN" 2>"$TMP/rs1.err")"; TR_RC=$?
+if [[ "$rs_shape" -eq 1 && "$TR_RC" -eq 0 ]] && has_sig run_health_resumed_after_seal && warrants_true; then
+  pass "RS1 a sealed ledger with an open resume entry fires run_health_resumed_after_seal"
+else
+  fail "RS1 a sealed ledger with an open resume entry fires run_health_resumed_after_seal" "shape=$rs_shape rc=$TR_RC out=$TR_OUT"
+fi
+# RS3: mid-session (--live-run) an open resume is in flight, like an unsealed ledger.
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$RS_RUN" --live-run 2>"$TMP/rs3.err")"; TR_RC=$?
+if [[ "$rs_shape" -eq 1 && "$TR_RC" -eq 0 ]] && warrants_false && no_signals; then
+  pass "RS3 --live-run suppresses run_health_resumed_after_seal on an in-flight resume"
+else
+  fail "RS3 --live-run suppresses run_health_resumed_after_seal on an in-flight resume" "shape=$rs_shape rc=$TR_RC out=$TR_OUT"
+fi
+bash "$RH_EMIT" --run-dir "$RS_RUN" --status completed --seal >/dev/null 2>>"$TMP/rs-emit.err"
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$RS_RUN" 2>"$TMP/rs2.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && warrants_false && no_signals && rationale_has 'resealed=1'; then
+  pass "RS2 a resealed ledger fires no signal and names resealed=1"
+else
+  fail "RS2 a resealed ledger fires no signal and names resealed=1" "rc=$TR_RC out=$TR_OUT"
+fi
+
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 158 && "$fails" -eq 0 ]]
+# 179 = 176 + RS1-RS3 (resume after seal).
+[[ "$passes" -eq 179 && "$fails" -eq 0 ]]

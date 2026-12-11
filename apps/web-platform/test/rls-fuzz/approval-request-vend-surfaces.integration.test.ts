@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
 import { connect, rolledBackRaw } from "./harness-fixture";
 import type { ApprovalRpcClient } from "@/server/approval/service";
+import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
 
 // Live-database cases for 198_approval_request_vend_surfaces (#11637 PR-3a; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
@@ -390,19 +391,21 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
   test("vend create contract: the wrapper's call creates the row decideVend looks up; a repeat answers the same row; a denied one is denied-recently", async () => {
     const pepper = process.env.SENTRY_USERID_PEPPER;
     process.env.SENTRY_USERID_PEPPER = "rls-fuzz-vend-contract-pepper";
+    // The create hashes under the key the dispatcher injects (review of #13848, CTO R4): the env-derived one here.
+    const key = () => deriveApprovalHashKey();
     try {
       await scenario(async (t, c) => {
         const b = { workspaceId: c.ws, conversationId: c.convs[0], requesterUserId: c.owner };
-        const first = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        const first = await createVendApprovalRequest(txClient(t), b, PUSH_REQ, key);
         expect(first).toMatchObject({ ok: true, created: true, requestCount: 1 });
         if (!first.ok) return;
         const r = await row(t, first.approvalId);
         expect([r.tool_name, r.status, r.workspace_id, r.conversation_id, r.requested_by_user_id]).toEqual([VEND, "pending", c.ws, c.convs[0], c.owner]);
         expect(r.canonical_action.tool).toBe(VEND);
-        const again = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        const again = await createVendApprovalRequest(txClient(t), b, PUSH_REQ, key);
         expect(again).toMatchObject({ ok: true, created: false, approvalId: first.approvalId });
         await decide(t, c.owner, first.approvalId, "deny");
-        const denied = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        const denied = await createVendApprovalRequest(txClient(t), b, PUSH_REQ, key);
         expect(denied).toMatchObject({ ok: false, reason: "denied-recently" });
         // The live HINT parses (CTO F57): a strict UTC instant became "HH:MM UTC".
         expect((denied as { liftsAt?: string }).liftsAt).toMatch(/^\d{2}:\d{2} UTC$/);
@@ -589,6 +592,148 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       expect(r.canonical_action).toBeNull();
       expect(r.status).toBe("expired");
       expect(r.tool_name).toBe(VEND);
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Migration 199 (#11534): anonymise_approval_request returns the DISTINCT rows it anonymised or deleted, with its
+  // erasure effect unchanged (CPO H11.3); and the disclosed expiry behaviour of the inbox settle helper (CTO H10).
+  // The user under test is owner2: a plain member cannot decide, and owner2's personal workspace (id = owner2) can be
+  // made memberless by deleting its one membership row, as the deletion saga's step 5.7 does.
+  // ---------------------------------------------------------------------------------------------------------------
+
+  const anonymise = (t: Txn, user: string) =>
+    as(t, "service_role", null, async () => (await t`select public.anonymise_approval_request(${user}::uuid) as r`)[0].r as number);
+
+  /** A tool-call request by `user` in workspace `ws`, on a fresh conversation of that workspace. */
+  async function requestIn(t: Txn, ws: string, user: string, hash: string): Promise<{ id: string }> {
+    const conv = randomUUID();
+    await t`insert into conversations (id, user_id, workspace_id, status, visibility) values (${conv}, ${user}, ${ws}, 'active', 'workspace')`;
+    return as(t, "service_role", null, async () => {
+      const [r] = await t<{ r: any }[]>`select public.create_approval_request(${ws}::uuid, ${conv}::uuid, ${user}::uuid,
+        ${TOOL}::text, ${hash}::text, ${t.json(TOOL_CANON as never)}::jsonb, 86400) as r`;
+      return r.r.approval;
+    });
+  }
+
+  const inboxOf = async (t: Txn, ws: string, id: string) =>
+    (await t`select severity, acted_at from public.inbox_item where workspace_id = ${ws} and source = 'approval_required' and dedup_key = ${id}`)[0] as any;
+
+  /** Personal workspace of `user`: its id is the user's id, and the user is its one member at signup. */
+  async function personalWs(t: Txn, user: string): Promise<string> {
+    const [m] = await t`select count(*)::int as n from workspace_members where workspace_id = ${user} and user_id = ${user}`;
+    expect(m.n).toBe(1);
+    return user;
+  }
+
+  test("F1 (199): erasure parity on a memberless personal workspace plus three team rows; returns 4 distinct rows (180 returned 5)", async () => {
+    await scenario(async (t, c) => {
+      const pws = await personalWs(t, c.owner2);
+      const personal = await requestIn(t, pws, c.owner2, hashN(21));
+      const requestedDecided = await requestIn(t, c.ws, c.owner2, hashN(22));
+      await decide(t, c.owner, requestedDecided.id, "deny");
+      const decidedOnly = await requestIn(t, c.ws, c.owner, hashN(23));
+      await decide(t, c.owner2, decidedOnly.id, "approve");
+      const pending = await requestIn(t, c.ws, c.owner2, hashN(24));
+      expect(await inboxOf(t, pws, personal.id)).toBeDefined();
+      await t`delete from workspace_members where workspace_id = ${pws} and user_id = ${c.owner2}`;
+
+      expect(await anonymise(t, c.owner2)).toBe(4);
+
+      const [left] = await t`select count(*)::int as n from public.approval_request
+        where requested_by_user_id = ${c.owner2} or decided_by = ${c.owner2} or revoked_by = ${c.owner2}`;
+      expect(left.n).toBe(0);
+      for (const id of [requestedDecided.id, pending.id]) {
+        const r = await row(t, id);
+        expect(r.requested_by_user_id).toBeNull();
+        expect(r.canonical_action).toBeNull();
+      }
+      const d = await row(t, decidedOnly.id);
+      expect(d.requested_by_user_id).toBe(c.owner);
+      expect(d.canonical_action).not.toBeNull();
+      expect(d.decided_by).toBeNull();
+      expect(d.status).toBe("approved");
+      const p = await row(t, pending.id);
+      expect(p.status).toBe("expired");
+      expect(p.expired_at).not.toBeNull();
+      expect((await inboxOf(t, c.ws, pending.id)).severity).toBe("info");
+      expect(await row(t, personal.id)).toBeUndefined();
+      const [pin] = await t`select count(*)::int as n from public.inbox_item where workspace_id = ${pws} and source = 'approval_required'`;
+      expect(pin.n).toBe(0);
+    });
+  });
+
+  test("F2 (199): a personal workspace that still has a member keeps its row; returns 1 and deletes nothing", async () => {
+    await scenario(async (t, c) => {
+      const pws = await personalWs(t, c.owner2);
+      const personal = await requestIn(t, pws, c.owner2, hashN(31));
+      await t`insert into workspace_members (workspace_id, user_id, role) values (${pws}, ${c.member}, 'owner')`;
+      await t`delete from workspace_members where workspace_id = ${pws} and user_id = ${c.owner2}`;
+
+      expect(await anonymise(t, c.owner2)).toBe(1);
+
+      const r = await row(t, personal.id);
+      expect(r).toBeDefined();
+      expect(r.requested_by_user_id).toBeNull();
+      expect(r.status).toBe("expired");
+      expect(await inboxOf(t, pws, personal.id)).toBeDefined();
+    });
+  });
+
+  test("F3 (199): a second call for the same user returns 0 and raises nothing", async () => {
+    await scenario(async (t, c) => {
+      await requestIn(t, c.ws, c.owner2, hashN(41));
+      expect(await anonymise(t, c.owner2)).toBe(1);
+      expect(await anonymise(t, c.owner2)).toBe(0);
+    });
+  });
+
+  test("F5 (199): a deleted-but-not-scrubbed personal row counts once; returns 4 distinct rows (affected 3, overlap 2, deleted 3)", async () => {
+    await scenario(async (t, c) => {
+      const pws = await personalWs(t, c.owner2);
+      const own1 = await requestIn(t, pws, c.owner2, hashN(61));
+      const own2 = await requestIn(t, pws, c.owner2, hashN(62));
+      await t`insert into workspace_members (workspace_id, user_id, role) values (${pws}, ${c.member}, 'member')`;
+      const otherMember = await requestIn(t, pws, c.member, hashN(63));
+      const team = await requestIn(t, c.ws, c.owner2, hashN(64));
+      await t`delete from workspace_members where workspace_id = ${pws}`;
+
+      // Mutants: RETURN affected -> 3; RETURN deleted -> 3; affected + deleted (180) -> 6;
+      // affected + deleted - 1 -> 5; GREATEST(affected, deleted) -> 3. Only affected - v_overlap + deleted gives 4.
+      expect(await anonymise(t, c.owner2)).toBe(4);
+
+      for (const id of [own1.id, own2.id, otherMember.id]) {
+        expect(await row(t, id)).toBeUndefined();
+      }
+      const r = await row(t, team.id);
+      expect(r.requested_by_user_id).toBeNull();
+      expect(r.canonical_action).toBeNull();
+      expect(r.status).toBe("expired");
+      const [pin] = await t`select count(*)::int as n from public.inbox_item where workspace_id = ${pws} and source = 'approval_required'`;
+      expect(pin.n).toBe(0);
+    });
+  });
+
+  test("F4 (H10 pin): an expired approval's inbox item becomes info whether or not it was approved; acted_at is kept", async () => {
+    await scenario(async (t, c) => {
+      const approved = await requestIn(t, c.ws, c.owner, hashN(51));
+      await decide(t, c.owner2, approved.id, "approve");
+      expect((await inboxOf(t, c.ws, approved.id)).acted_at).not.toBeNull();
+      const pendingRow = await requestIn(t, c.ws, c.owner, hashN(52));
+      for (const id of [approved.id, pendingRow.id]) {
+        await forge(t, id, "created_at = now() - interval '2 hours', expires_at = now() - interval '1 second'");
+      }
+
+      await as(t, "service_role", null, async () => t`select public.sweep_approvals()`);
+
+      expect((await row(t, approved.id)).status).toBe("expired");
+      const a = await inboxOf(t, c.ws, approved.id);
+      expect(a.severity).toBe("info");
+      expect(a.acted_at).not.toBeNull();
+      expect((await row(t, pendingRow.id)).status).toBe("expired");
+      const p = await inboxOf(t, c.ws, pendingRow.id);
+      expect(p.severity).toBe("info");
+      expect(p.acted_at).toBeNull();
     });
   });
 });

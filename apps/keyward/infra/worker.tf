@@ -7,7 +7,7 @@ locals {
 }
 
 resource "cloudflare_workers_script" "keyward" {
-  account_id     = var.cf_account_id
+  account_id     = local.cf_account_id
   script_name    = "keyward"
   main_module    = "index.js"
   content_file   = "${local.worker_src}/index.js"
@@ -56,18 +56,13 @@ resource "cloudflare_workers_script" "keyward" {
   }
 }
 
-# workers.dev and preview URLs off: the custom domain is the only way in.
+# workers.dev is the only way in: ORIGIN in worker/src/config.js is this
+# script's workers.dev URL and keyward has no custom domain (re-adding one fails
+# Guard 3's closed set). Previews stay off, because a preview URL can run an
+# undeployed version that binds KeywardDO.
 resource "cloudflare_workers_script_subdomain" "keyward" {
-  account_id       = var.cf_account_id
+  account_id       = local.cf_account_id
   script_name      = cloudflare_workers_script.keyward.script_name
-  enabled          = false
-  previews_enabled = false
-}
-
-resource "cloudflare_workers_custom_domain" "keyward" {
-  account_id       = var.cf_account_id
-  zone_id          = var.cf_zone_id
-  hostname         = "keyward.soleur.ai"
-  service          = cloudflare_workers_script.keyward.script_name
+  enabled          = true
   previews_enabled = false
 }

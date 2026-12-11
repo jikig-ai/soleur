@@ -31,8 +31,10 @@
 #          No DIRECTORY exemption: tests/scripts/lib/*.sh is sourced by apply workflows.
 #      (c) the tracked *.tfvars* under the root are exactly the fixture.
 #      (d) every line naming an auto-loading name (terraform.tfvars, *.auto.tfvars, their .json forms) or a `*.tfvars` glob
-#          is in a test file, a .gitignore, the fixture, or the CLOSED list PINNED_AUTOLOAD (path + exact count). This is
-#          the read that names neither the fixture nor -var-file: `cat tests/*.tfvars > ci.auto.tfvars`.
+#          is in a test file, a .gitignore, the fixture, the CLOSED list PINNED_AUTOLOAD (path + exact count), or is a line of
+#          tests/scripts/lib/apply-refusals.sh whose trimmed text equals AUTOLOAD_REFUSAL exactly (the #13737 refusal loop,
+#          which both apply steps of apply-web-platform-infra.yml source: exactly 1 such line). This is the read that names
+#          neither the fixture nor -var-file: `cat tests/*.tfvars > ci.auto.tfvars`.
 #      A closed list reds on an unpinned file (`consumer`), a pinned file whose count moved (`count`), or one with no hit
 #      left (`stale`).
 #   7  every stem of the `@stems` record in tests/scripts/trio-baseline.tsv occurs 0 times in the workflow, comments
@@ -69,6 +71,7 @@
 #   M20 a VAR_ARGS element appended after the fixture form                         -> 5 (last)
 #   M21 seo-config-rules.test.ts stops naming the fixture (its exemption widened)  -> 6a (missing)
 #   M22 git_fixture_env refuses (a scratch-repository setup failure)               -> 1 (setup, never a pass)
+#   M23 a write appended to the AUTOLOAD_REFUSAL line in apply-refusals.sh          -> 6d (consumer, refusal count)
 # Harness: (a) an empty `@stems` record trips the 3-stem floor; (b) a different 64-character [A-Za-z0-9] placeholder webhook
 # value PASSES rows 2-4 (a non-canonical input the rows must accept).
 #
@@ -191,9 +194,11 @@ is_test_file() { # <path>
 
 # CLOSED named lists, "path<TAB>exact hit-line count", measured at HEAD 2cd373fac9 outside knowledge-base/ and outside
 # test files. A hit in any other file is a violation; a pinned file whose count moved (up or down to 0) is one too.
-# 6b, `-var-file`: two non-suffix test files that spell the flag as prose or as a scanner fixture.
+# 6b, `-var-file`: three non-suffix test files that spell the flag as prose or as a scanner fixture
+# (#12867 J-a: test-jump-holder-gate.sh's SW2 apply-site parser lists it among the value-taking options).
 PINNED_VARFILE=$'tests/scripts/argv-bearer-sweep/10-s8-s9.sh\t4
-tests/scripts/test-apply-github-infra-mint-shape.sh\t1'
+tests/scripts/test-apply-github-infra-mint-shape.sh\t1
+tests/scripts/test-jump-holder-gate.sh\t1'
 # 6d, an auto-loading tfvars name or a *.tfvars glob: ignore rules, docs and walkers that name the pattern to SKIP it.
 # Files named .gitignore are exempt by name (an ignore rule reads and writes nothing).
 PINNED_AUTOLOAD=$'.github/workflows/inngest-provision-rehearsal.yml\t1
@@ -201,6 +206,17 @@ plugins/soleur/agents/engineering/infra/terraform-architect.md\t1
 plugins/soleur/lib/heartbeat-live-reconcile.ts\t1
 plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh\t1
 scripts/lib/test-affected-paths.sh\t1'
+
+# 6d, the one exemption by exact TEXT: the auto-load REFUSAL loop in tests/scripts/lib/apply-refusals.sh, which the main
+# Terraform apply and its bridge recheck in apply-web-platform-infra.yml both source (#13737; one copy since #13826). It
+# names the globs to refuse them, never to read or write one; its recovery text is the script's `rec` (APPLY_RECOVER in
+# terraform-target-parity.test.ts), so a wording change there is not an edit here. Any other text on that line (an
+# appended `cat … > ci.auto.tfvars`) is no longer this line, so it reds as a consumer.
+APPLY_REFUSALS_REL='tests/scripts/lib/apply-refusals.sh'
+AUTOLOAD_REFUSAL="$(cat <<'EOF'
+for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do m="$(compgen -G "$g")" || continue; printf "::error::Terraform auto-loads %q here, refusing the apply (%s)\n" "$m" "$rec"; exit 1; done
+EOF
+)"
 
 closed_hits() { # <row> <pinned> <- "path:lineno" lines on stdin -> violations
   awk -v row="$1" -v pinned="$2" '
@@ -450,8 +466,15 @@ r6() { # <hits> <listing>
     esac
     if is_test_file "$f"; then continue; fi
     [[ "$text" =~ $AUTOLOAD_RE ]] || continue
+    if [[ "$f" == "$APPLY_REFUSALS_REL" && "${text#"${text%%[![:space:]]*}"}" == "$AUTOLOAD_REFUSAL" ]]; then continue; fi
     printf '%s:%s\n' "$f" "$ln"
   done < "$hits" | closed_hits 6d "$PINNED_AUTOLOAD"
+  n=0
+  while IFS= read -r p; do
+    f="${p%%:*}"; rest="${p#*:}"; text="${rest#*:}"
+    if [[ "$f" == "$APPLY_REFUSALS_REL" && "${text#"${text%%[![:space:]]*}"}" == "$AUTOLOAD_REFUSAL" ]]; then n=$((n + 1)); fi
+  done < "$hits"
+  if [[ "$n" -ne 1 ]]; then printf '6d refusal: %s exact auto-load refusal lines in %s (want 1: the loop both apply steps source)\n' "$n" "$APPLY_REFUSALS_REL"; fi
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -740,6 +763,21 @@ open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, old + '         
 PY
 landed "M20" "$WF_REL" "$W20"
 has "M20 RED on 5 (a VAR_ARGS element after the fixture form)" "$(r5 "$W20")" "5 last:"
+
+# M23: a write appended to the AUTOLOAD_REFUSAL line (the exemption is by exact text, so the line is a consumer again)
+O23="$M/o23"; mkdir -p "$O23/tests/scripts/lib"
+python3 - "$APPLY_REFUSALS_REL" "$O23/$APPLY_REFUSALS_REL" <<'PY'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+old = "refusing the apply (%s)\\n\" \"$m\" \"$rec\"; exit 1; done\n"
+assert src.count(old) == 1
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, old[:-1] + "; cat tests/*.tfvars > ci.auto.tfvars\n", 1))
+PY
+landed "M23" "$APPLY_REFUSALS_REL" "$O23/$APPLY_REFUSALS_REL"
+walk "$LISTING" "$O23" "$HITS" "$LISTING" > "$M/h23"
+OUT="$(r6 "$M/h23" "$LISTING")"
+has "M23 RED on 6d (a write appended to the exempt refusal line is a consumer)" "$OUT" "6d consumer: $APPLY_REFUSALS_REL:"
+has "M23 RED on 6d (the exact refusal count drops to 0)" "$OUT" "6d refusal: 0 exact auto-load refusal lines"
 
 echo "=== harness rows ==="
 # (a) an empty @stems record trips the floor of 3

@@ -27,10 +27,13 @@ export const VEND_REASONS = [
   "internal",
   // #11637 PR-3a (CTO F34, F57): the outcomes the vend create produces, each with agent text (vend-agent-text.ts). A cap or
   // a recent deny is never a paging reason (AC-A28). A denied or expired row is no producer's answer: the agent's retry
-  // reads no-approval, or denied-recently from the create. PR-3b adds chain-dead, session-restart-required and push-not-vended.
+  // reads no-approval, or denied-recently from the create. chain-dead joins with its emitter in PR-3b2 (F34).
   "cap",
   "denied-recently",
   "body-too-large",
+  // #11637 PR-3b1 (F79, F85): the interceptor's latch. Once a session observed the flag or web access off, every later
+  // request is refused with this reason (subreason `flag-off` or `web-off`) until the session ends.
+  "session-restart-required",
 ] as const;
 export type VendReason = (typeof VEND_REASONS)[number];
 
@@ -54,6 +57,45 @@ export const VEND_CONSUME_SUBREASONS = [
 export const VEND_RPC_CODES = [
   "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
   "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
+] as const;
+/**
+ * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
+ * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
+ * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; a web-access read
+ * that failed (`approval-unavailable` / `web-read-failed`: denied without latching, F85; conformance row 26); and the five
+ * `internal` sites told apart (review of #13848, obs P2-4): a body the carrier answered in the wrong shape, a pending row
+ * with no id, a create outcome no create produces, an exception inside the core, and a credential stand-in the scan cannot
+ * vouch for (`stand-in`).
+ */
+export const VEND_INTERCEPT_SUBREASONS = [
+  "host-mismatch",
+  "host-spelling",
+  "method-override",
+  "content-type",
+  "encoding",
+  "outside-allowlist",
+  "flag-off",
+  "web-off",
+  "placeholder-position",
+  "framing",
+  "request-target",
+  "web-read-failed",
+  "body-shape",
+  "pending-no-id",
+  "create-outcome",
+  "exception",
+  // Review of #13848 (CTO R4): after a `no-approval`, the create's conflict answered an APPROVED row, so the lookup's hash and
+  // the row's disagree (a hook key that differs from the dispatcher's). Refused, never pending, never consumed.
+  "hash-divergence",
+  // Review of #13848 (CTO R6, security FR-S3): the session's credential stand-in is not a printable-ASCII string, so the
+  // byte-level scan cannot vouch for it.
+  "stand-in",
+  // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart. More ref updates than
+  // one approval covers (its own agent text); an agent-supplied `fast_forward` push option (F100); a receive-pack body the
+  // parser refused, or one with no ref update.
+  "too-many-updates",
+  "push-option",
+  "receive-pack",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
@@ -79,9 +121,8 @@ export type VendAuditFields = Partial<Record<VendAuditKey, string>>;
 export const VEND_AUDIT_TAGS = Object.freeze(["reason", "subreason"] as const);
 
 const REASONS = new Set<string>(VEND_REASONS);
-const SUBREASONS = new Set<string>([
-  ...VEND_FLAG_SUBREASONS,
-  ...VEND_CONSUME_SUBREASONS,
+/** The decision's and the create's own subreasons (the flag, consume, interceptor and RPC-code ones are listed above). */
+const VEND_OTHER_SUBREASONS = [
   "key-unavailable",
   "method-mismatch",
   "list-failed",
@@ -91,10 +132,37 @@ const SUBREASONS = new Set<string>([
   // #11637 PR-3a (CTO F54, F58, F60): the vend create's own subreasons.
   "create-timeout",
   "requester-mismatch",
+  // A create payload that did not parse (review of #13848 obs P2-3).
+  "bad_payload",
+  // The create answered a row bound to another action, conversation or class (CTO F54), told apart from `bad_payload` (CTO R4).
+  "create-mismatch",
+] as const;
+
+/**
+ * Every subreason an audit line keeps, and `unknown` (what any other value becomes). Closed: a refusal's verdict and its audit
+ * line carry a value of this type, filtered once by `vendSubreason` (review of #13848, obs P2-3, pattern F-p2).
+ */
+export type VendSubreason =
+  | (typeof VEND_FLAG_SUBREASONS)[number]
+  | (typeof VEND_CONSUME_SUBREASONS)[number]
+  | (typeof VEND_OTHER_SUBREASONS)[number]
+  | (typeof VEND_INTERCEPT_SUBREASONS)[number]
+  | `create-refused:${(typeof VEND_CREATE_REFUSED_CODES)[number]}`
+  | `list-failed:${(typeof VEND_RPC_CODES)[number]}`
+  | `rpc_error:${(typeof VEND_RPC_CODES)[number]}`;
+
+const SUBREASONS = new Set<string>([
+  ...VEND_FLAG_SUBREASONS,
+  ...VEND_CONSUME_SUBREASONS,
+  ...VEND_OTHER_SUBREASONS,
   ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}`),
+  ...VEND_INTERCEPT_SUBREASONS,
   ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
 ]);
-const CLASSES = new Set(["git-push", "rest", "graphql", "read", "unknown"]);
+// `push-discovery` (#11637 PR-3b1, AC-L7): the receive-pack ref advertisement and the `0000` flush, injected without an approval.
+const CLASSES = new Set(["git-push", "rest", "graphql", "read", "push-discovery", "unknown"]);
+/** Who wrote the line: the vend decision, or the interceptor's own refusals (PR-3b1, F92). */
+const SOURCES = new Set(["decision", "intercept"]);
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "other"]);
 /** The full hash, or the 12-hex form an emitted line already carries. */
 const HASH = /^(?:[0-9a-f]{64}|[0-9a-f]{12})$/;
@@ -106,7 +174,7 @@ const RULE: Record<VendAuditKey, (v: string) => string | undefined> = {
   session: id,
   request_id: id,
   approval_id: id,
-  source: (v) => (v === "decision" ? v : undefined),
+  source: (v) => (SOURCES.has(v) ? v : undefined),
   host: (v) => (isGithubInjectHost(v) ? v : "other"),
   method: oneOf(METHODS, "other"),
   class: oneOf(CLASSES, "unknown"),
@@ -115,6 +183,11 @@ const RULE: Record<VendAuditKey, (v: string) => string | undefined> = {
   outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),
   action_sha256: (v) => (HASH.test(v) ? v.slice(0, 12) : undefined),
 };
+
+/** The audit's own subreason filter (the `subreason` rule of `safeVendFields`), for a caller that must show the same value. */
+export function vendSubreason(v: unknown): VendSubreason {
+  return RULE.subreason(typeof v === "string" ? v : "") as VendSubreason;
+}
 
 /** Rebuilds the fields through the allowlist: an unknown key is dropped, and so is every value outside its key's rule. */
 export function safeVendFields(fields: unknown): VendAuditFields {

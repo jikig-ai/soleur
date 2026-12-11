@@ -22,9 +22,18 @@
 #                                  root first, so the lever is spelled
 #                                  root-relative like the other modes.
 #   tfapply <terraform args...>      the canonical OPERATOR state-writing lever:
-#                                  exports the Tier-B AWS state pair, nests the
-#                                  infra-privileged loader outside prd_terraform,
-#                                  then runs terraform from the web-platform root.
+#                                  exports the Tier-B AWS state pair, then nests
+#                                  three loaders, outermost first: the isolated
+#                                  R2 project soleur-r2-account-tokens/prd (the
+#                                  authoritative CF_API_TOKEN_R2* copies,
+#                                  #13623-B), soleur-infra-privileged/prd, then
+#                                  soleur/prd_terraform; then runs terraform from
+#                                  the web-platform root. Refuses first (a names
+#                                  listing; no value is printed, stored or
+#                                  exported) unless the R2 project holds exactly
+#                                  CF_API_TOKEN_R2 and CF_API_TOKEN_R2_SOLEUR
+#                                  besides Doppler's DOPPLER_PROJECT, _CONFIG and
+#                                  _ENVIRONMENT metadata.
 #   bs   <command> [args...]         run <command> with BETTERSTACK_QUERY_{HOST,
 #                                  USERNAME,PASSWORD} injected from soleur/
 #                                  prd_terraform via targeted gets for the names
@@ -35,6 +44,9 @@
 #                                  run <command> with the full <project>/<config>
 #                                  secret set in env — the generic bulk-read
 #                                  form, for steps whose target needs prd env.
+#                                  Serves only the projects its callers use
+#                                  (soleur, soleur-deploy-channel); refuses
+#                                  every other project.
 set -u -o pipefail
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles live credentials and -x would print them (see #7797)\n' >&2; exit 78 ;;
@@ -106,19 +118,44 @@ case "$_mode" in
   tfapply)
     shift
     # Same cwd/domain pin as tf, then the two pieces the prose form repeatedly
-    # dropped: the bare AWS state backend pair and the outer infra-privileged
-    # loader. Targeted gets put the AWS values in the process environment only;
-    # neither value is ever an argv member.
+    # dropped: the bare AWS state backend pair and the outer loaders (the isolated
+    # R2 project, then infra-privileged). Targeted gets put the AWS values in the
+    # process environment only; neither value is ever an argv member.
     _libd="$(cd "$(dirname "$0")" && pwd)"
     cd "$_libd/../../apps/web-platform/infra" || {
       printf 'doppler-read.sh: web-platform infra root is missing\n' >&2; exit 1; }
     # tfapply is the canonical state-writing lever, not a generic Terraform shell: every
-    # input must come from the two loaders or from this wrapper's explicit pins. Drop
-    # inherited TF_VAR_* first; otherwise a stale operator value silently wins under both
-    # --preserve-env layers. The tf mode deliberately does not do this because key-rotate
+    # input must come from the three loaders or from this wrapper's explicit pins. Drop
+    # inherited TF_VAR_* first; otherwise a stale operator value silently wins under every
+    # --preserve-env layer. The tf mode deliberately does not do this because key-rotate
     # uses an exported TF_VAR_egress_audit_ingest_token_previous shadow as part of its
     # rotation contract.
     while IFS= read -r _tfv; do unset "$_tfv"; done < <(compgen -v TF_VAR_)
+    # The R2 layer's name set, before terraform runs. Under --preserve-env nesting a name
+    # ABSENT from soleur-r2-account-tokens/prd falls through to soleur-infra-privileged,
+    # where a re-added copy would win, and any EXTRA name there shadows the same name in the
+    # inner layers — both silently. The CI loader refuses both (r2_account_tokens_absent,
+    # r2_account_tokens_unexpected_keys); this operator lever mirrors it: the set, minus
+    # the metadata names a listing returns, must be exactly the two R2 tokens. Those are
+    # EXACT names, not a prefix: DOPPLER_PROJECT, DOPPLER_CONFIG and DOPPLER_ENVIRONMENT,
+    # the three of the loader's META_NAMES that Doppler generates in every config. Any other
+    # DOPPLER_* name is an extra and is refused like one: stored there, it would sit in the
+    # outermost layer and shadow the real value (the Terraform provider token held in
+    # soleur-infra-privileged) or reconfigure the inner doppler CLIs (DOPPLER_API_HOST and
+    # the other CLI settings). Names are sanitised like the loader's key list. The CLI may
+    # fetch values to build the listing, but no value is printed, stored or exported here.
+    command -v jq >/dev/null 2>&1 || {
+      printf 'doppler-read.sh: tfapply refused (r2_names_unreadable): jq is required for the soleur-r2-account-tokens/prd names check. Fix: install jq.\n' >&2; exit 1; }
+    _r2_json="$(doppler secrets --only-names --json -p soleur-r2-account-tokens -c prd 2>/dev/null)" || {
+      printf 'doppler-read.sh: tfapply refused (r2_names_unreadable): could not list the names in soleur-r2-account-tokens/prd. Run `doppler secrets --only-names -p soleur-r2-account-tokens -c prd` to see Doppler'"'"'s reason (not logged in, no access to the project, network).\n' >&2; exit 1; }
+    _r2_names="$(printf '%s' "$_r2_json" | jq -r 'if type == "object" then keys[] else error("shape") end' 2>/dev/null)" || {
+      printf 'doppler-read.sh: tfapply refused (r2_names_unreadable): soleur-r2-account-tokens/prd names list is not a JSON object. Run `doppler secrets --only-names -p soleur-r2-account-tokens -c prd` to see Doppler'"'"'s reason.\n' >&2; exit 1; }
+    _r2_names="$(printf '%s\n' "$_r2_names" | grep -v -x -e DOPPLER_PROJECT -e DOPPLER_CONFIG -e DOPPLER_ENVIRONMENT -e '' | tr -c 'A-Za-z0-9_\n' '?' | LC_ALL=C sort)"
+    if [ "$_r2_names" != "$(printf 'CF_API_TOKEN_R2\nCF_API_TOKEN_R2_SOLEUR')" ]; then
+      printf 'doppler-read.sh: tfapply refused (r2_names_mismatch): soleur-r2-account-tokens/prd must hold exactly CF_API_TOKEN_R2 and CF_API_TOKEN_R2_SOLEUR (plus the DOPPLER_PROJECT, DOPPLER_CONFIG and DOPPLER_ENVIRONMENT metadata); it holds: %s. A missing name would fall through to soleur-infra-privileged, where a re-added copy would win, and an extra one (any other DOPPLER_* name included) would shadow the inner layers. Fix: re-mint a missing token into that project (CF_API_TOKEN_R2: section "Rotation" row 2 of infra-credential-tiers-8209.md; CF_API_TOKEN_R2_SOLEUR: the RE-MINT block in scripts/followthroughs/r2-soleur-token-expiry-13505.sh) or delete the extra name(s). No value was printed, stored or exported, and terraform did not run.\n' \
+        "$(printf '%s' "$_r2_names" | paste -sd, - | sed 's/^$/<none>/')" >&2
+      exit 1
+    fi
     TF_VAR_app_domain_base="$(bash "$_libd/../derive-app-domain-base.sh")" || {
       printf 'doppler-read.sh: app-domain-base derivation failed\n' >&2; exit 1; }
     export TF_VAR_app_domain_base
@@ -128,9 +165,15 @@ case "$_mode" in
       printf 'doppler-read.sh: AWS state secret read failed\n' >&2; exit 1; }
     [ -n "$_aws_id" ] && [ -n "$_aws_secret" ] || {
       printf 'doppler-read.sh: AWS state pair read empty\n' >&2; exit 1; }
+    # Layer order is load-bearing: under --preserve-env the FIRST layer to set a name wins,
+    # so the isolated R2 project is outermost and its TF_VAR_cf_api_token_r2* beat any copy
+    # in soleur-infra-privileged/prd. R2-O4 (#13623) deleted the broad copies on 2026-12-10;
+    # the order still guards against a re-added one. scripts/lib/doppler-read.test.sh reads
+    # this order off the exec line.
     AWS_ACCESS_KEY_ID="$_aws_id" AWS_SECRET_ACCESS_KEY="$_aws_secret" \
-      exec doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
-        doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform "$@"
+      exec doppler run --preserve-env -p soleur-r2-account-tokens -c prd --name-transformer tf-var -- \
+        doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform "$@"
     ;;
   bs)
     shift
@@ -156,6 +199,18 @@ case "$_mode" in
   run)
     shift
     _p="$1"; _c="$2"; shift 2
+    # run carries no --preserve-env (so canonical prd values beat stale caller ones). An
+    # ALLOWLIST of the projects its callers use (`git grep -n 'doppler-read.sh run'`), exact
+    # strings, so a case variant or a trailing slash is refused too. A second guard only: the
+    # CI guard is census G8h, which keeps the broad Doppler token out of every non-loader step.
+    # It covers run alone; get and hash still accept the Tier-B projects because the runbook's
+    # R2 checks read them (infra-credential-tiers-8209.md).
+    case "$_p" in
+      soleur|soleur-deploy-channel) ;;
+      *)
+        printf 'doppler-read.sh: run refused (privileged_project): %s is not a project run serves (soleur, soleur-deploy-channel). run has no --preserve-env, so pointed at a Tier-B project it would replace the loader'"'"'s withheld Terraform provider token stand-in, or deliver the R2 account tokens, in a job that never opted in. Use the infra-credentials loader opt-in (doppler-token-tf / r2-account-tokens) or the tfapply mode instead.\n' "$_p" >&2
+        exit 2 ;;
+    esac
     exec doppler run -p "$_p" -c "$_c" -- "$@"
     ;;
 esac

@@ -26,7 +26,8 @@ vi.mock("@/server/approval/render", async (orig) => {
   };
 });
 
-import { canonicalizeAction, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
 import { reemitLiveApprovals } from "@/server/approval/reattach";
 import { renderApprovalView } from "@/server/approval/render";

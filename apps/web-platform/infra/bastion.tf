@@ -30,6 +30,13 @@ locals {
   bastion_private_ip = "10.0.1.70"
   bastion_host_name  = "soleur-bastion"
 
+  # (#12867 J-a, F5) The committed host-key pin's one key line, or "" (the precondition on hcloud_server.bastion then
+  # fails once the key is known). Exactly one non-comment, non-blank line, and it must be an ED25519 key line with no
+  # comment. The regex twins .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh's ssh-ed25519 arm
+  # (bastion-ssh-host-key.test.sh compares them). Not try(one(...), ""): one([]) is null, not an error, and null against
+  # an unknown key reds every tftest plan; "" against an unknown key defers.
+  bastion_pinned_host_key = length(regexall("(?m)^[ \\t]*[^# \\t\\r\\n]", file("${path.module}/${var.bastion_pin_path}"))) == 1 ? try(regexall("(?m)^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$", file("${path.module}/${var.bastion_pin_path}"))[0], "") : ""
+
   # (#13157) The bastion's OWN Better Stack Logs source (soleur-bastion-logs-prd, team 520508,
   # eu-central-1a, 90 d): the ingest URL copied from the POST /api/v2/sources create response, the
   # git-data.tf precedent (local.git_data_betterstack_ingest_url). Not Terraform-managed (ADR-198
@@ -75,6 +82,8 @@ locals {
     bastion_kernel_marker_sh        = file("${path.module}/bastion-kernel-marker.sh")
     bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
     bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
+    # (#12867 J-log) The jump login log emitter, raw; it reads the kernel marker's env file.
+    bastion_jump_log_sh = file("${path.module}/bastion-jump-log.sh")
     # (#12867 PR B) sshd behind the gate: the proof script raw (as the three scripts above), the jump
     # account's PermitOpen list and nft destination set, the one source address, and the CI public key the
     # jump account accepts (restrict,port-forwarding, from= that source).
@@ -113,6 +122,14 @@ resource "hcloud_server" "bastion" {
   user_data = local.bastion_user_data
 
   lifecycle {
+    # (#12867 J-a, F5, Guard 3) No plan of the bastion passes unless the committed pin equals the Terraform key. A plan
+    # whose key is unknown (a birth) defers this to the apply, after the key is created and before the server is. The
+    # message names the capture script and never a key. Before capture this is red on every plan that includes the
+    # bastion: that red is the T2 hold (R11).
+    precondition {
+      condition     = local.bastion_pinned_host_key == trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)
+      error_message = "bastion-ssh-host-key.pub does not equal the Terraform host key: run `bash scripts/capture-bastion-host-key.sh --expect-fingerprint <published fingerprint>` (T2 hold)"
+    }
     # Also the referencing edge that keeps data.hcloud_server_type.bastion alive under -target.
     precondition {
       condition     = data.hcloud_server_type.bastion.architecture == "x86"
@@ -161,9 +178,10 @@ resource "hcloud_server" "bastion" {
         "/usr/local/sbin/bastion-egress.sh"        = "bastion-egress.sh"
         "/usr/local/sbin/bastion-heartbeat.sh"     = "bastion-heartbeat.sh"
         "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
+        "/usr/local/sbin/bastion-jump-log.sh"      = "bastion-jump-log.sh"
         "/usr/local/sbin/bastion-hostkey-proof.sh" = "bastion-hostkey-proof.sh"
       } : try(one([for w in yamldecode(local.bastion_user_data_plain).write_files : toset(keys(w)) == toset(["path", "content", "owner", "permissions"]) && w.content == file("${path.module}/${f}") if w.path == p]) == true, false)]))
-      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh and bastion-hostkey-proof.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
+      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh, bastion-jump-log.sh and bastion-hostkey-proof.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
     }
     ignore_changes = [ssh_keys]
   }

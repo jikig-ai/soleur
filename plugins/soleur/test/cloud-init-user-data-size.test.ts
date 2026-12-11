@@ -322,8 +322,11 @@ const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // (#12867 PR B) The proof script (raw), the gate drop-in, 02-jump.conf, the jump key, pin and gate env files and the
 // ssh_hostkey/ssh_listen stages: bastion.test.sh's BUDGET line measured 25,648 B stored (terraform 1.17.2, fixture
 // inputs, 2026-12-05; 7,120 B under the cap), and this model reads 24,604 B. Re-based on the same rule: model +1.5 KB / -2 KB.
-const BASTION_GZIP_BUDGET = 26_100;
-const BASTION_GZIP_FLOOR = 22_600;
+// (#12867 J-log) The jump login log (bastion-jump-log.sh raw, its service and timer, the nft log row and the
+// jump_log_timer stage): bastion.test.sh's BUDGET line measured 31,528 B stored (terraform 1.17.2, fixture inputs,
+// 2026-12-07; 1,240 B under the cap), and this model reads 30,300 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+const BASTION_GZIP_BUDGET = 31_800;
+const BASTION_GZIP_FLOOR = 28_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /

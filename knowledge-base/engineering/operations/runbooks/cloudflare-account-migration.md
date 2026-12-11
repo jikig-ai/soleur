@@ -100,6 +100,8 @@ Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follo
 | Zone `soleur.ai` | `5af02a2f394e9ba6e0ea23c381a26b67` (not listed on the legacy account; the id answers `1001` there since 2026-11-30, cause and removal date unknown, never re-added; #12931 comments 7278934840, 7279031839) | `951ce525552201ec6c696b24251abed7` |
 | Account | `4d5ba6f096b2686fbdd404167dd4e125` (keeps R2 only) | `66d4f93f7397f196544e9fe84c3557c2` |
 
+A third account, "Soleur Keyward" (`ef4cdddb9aae42cb52055c99a4e8b912`, sole member the founder), holds only the keyward Worker (#13799, ADR-341 amendment 2026-12-09). It is outside this migration: nothing here moves to or from it.
+
 ### The dispatch
 
 Historical: `cf-account-migrate.yml` and the gate library were deleted in the Phase 5 cleanup PR; these commands fail
@@ -814,18 +816,27 @@ on their `_PREV` keys.
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace \
-     -f web_host_key=web-2 -f image_tag=v0.415.0 -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
+     -f web_host_key=web-2 -f image_tag=<vX.Y.Z> -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
    ```
 
-   `-f image_tag=v0.415.0` is mandatory for this first recovery replacement. The workflow must resolve it
-   exactly to `ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b`.
-   Immediately before dispatch, prove zot pullability from web-2's own private-network vantage (web-2 is the host
-   about to be destroyed, so the pull cannot harm a serving peer): SSH to it from an ADMIN_IPS egress using the
-   committed host-key pin, read `/etc/default/soleur-zot-read` without printing it, log in to `10.0.1.30:5000`
-   with `ZOT_PULL_USER`/`ZOT_PULL_TOKEN`, and `docker pull
-   10.0.1.30:5000/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b`.
+   `-f image_tag=<vX.Y.Z>` names a released version whose baked host-scripts match the commit being applied (the
+   coherence preflight refuses one whose do not); the job resolves it to a digest and runs that preflight before any
+   destroy. Take that digest from the rehearsal's `Resolve
+   known-good image digest off-host (freeze $PINNED)` step, which prints `resolved <repo>:<vX.Y.Z> -> <repo>@sha256:<hex>`; the real run must
+   print the same line, or be cancelled before its apply step (the environment is approved once at job start and
+   nothing pauses before the apply). Immediately before dispatch, prove zot pullability of that resolved digest from
+   web-2's own private-network vantage (web-2 is the host about to be destroyed, so the
+   pull cannot harm a serving peer): SSH to it from an ADMIN_IPS egress using the committed host-key pin, read
+   `/etc/default/soleur-zot-read` without printing it, log in to `10.0.1.30:5000` with
+   `ZOT_PULL_USER`/`ZOT_PULL_TOKEN`, and `docker pull 10.0.1.30:5000/jikig-ai/soleur-web-platform@<resolved digest>`.
    Record only the non-secret verdict and digest on #12931. Any manifest, auth, blob, or network failure means stop
    before the destructive replace; do not treat the GHCR coherence preflight as proof zot can serve the image.
+
+   History (2026-11-28): the first replacement (run 46198436203) ran on an incident-scoped recovery image that a
+   temporary exact-digest exception in `server.tf` admitted (PR #13132). The convergence replacement onto v0.415.1
+   (run 46203954064, step 5) retired it, and #13134 (PR #13708) removes the exception, so the preflight refuses that
+   image like any other stale one. This runbook authorizes no new exception: one needs its own reviewed PR and
+   operator decision.
 
    Expected: the replace gate sees exactly its four allow-listed addresses, web-2 boots, and
    `soleur-wait-ready service cloudflared` passes (a failure emits a fresh-boot Sentry event and a Better Stack boot
@@ -851,9 +862,11 @@ on their `_PREV` keys.
      `::add-mask::` lines from its output (#12931 comment 7319794597);
    - a CI SSH bridge round-trip and a `registry.` push canary succeed;
    - mirror a current release image into zot without resuming normal deploy fan-out (a supervised no-deploy
-     release/mirror path), and verify the exact current digest/index in zot;
+     release/mirror path), and verify the exact current digest/index in zot. Done: Web Platform Release run
+     46202756114 mirrored v0.415.1;
    - **replace web-2 a second time** with an explicit `-f image_tag=<that current release>` so it no longer runs
-     v0.415.0's birth-frozen deploy/LUKS scripts. This convergence replacement is mandatory before release fan-out;
+     the recovery image's birth-frozen deploy/LUKS scripts. Done 2026-11-28T23:56Z (run 46203954064,
+     `image_tag=v0.415.1`). This convergence replacement is mandatory before release fan-out;
      `apply-deploy-pipeline-fix` alone cannot deliver birth-frozen files such as `luks-monitor.sh` and
      `workspaces-luks-emit.sh`;
    - after the final replacement only, run `scripts/capture-web-2-host-key.sh` from an ADMIN_IPS egress, merge the

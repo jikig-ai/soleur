@@ -9,9 +9,11 @@
  */
 
 import type { ApprovalWireStatus } from "@/lib/approval-wire";
-import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { renderApprovalView, type ApprovalView } from "./render";
 import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
+import { isObj } from "./is-obj";
 
 export interface StoredApprovalRow {
   id: string;
@@ -51,8 +53,6 @@ export type ApprovalRead =
   | { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView }
   | { kind: "removed" }
   | { kind: "unverifiable"; cause: UnverifiableCause };
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A name with a card: the eight tool-call names and the credential vend. */
 const hasCard = (t: unknown): boolean => typeof t === "string" && (isToolCallApprovalTool(t) || t === CREDENTIAL_VEND_TOOL);

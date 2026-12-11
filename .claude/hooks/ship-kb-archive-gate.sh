@@ -364,6 +364,22 @@ if ! git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   exit 0
 fi
 
+# _sh_tok <mode> — pre-merge-rebase.sh's ONE gh-pr-merge/ready shell-word tokenizer
+# (lib/sh-tok.pl, Q1), which the copied `_repo_flag_operands` / `_strip_repo_flags`
+# call with perl present (modes `repos` / `strip`). `_sh_tok` and the `_SH_TOK_PL=` /
+# `_SH_PERL=` lines are pinned equal to the source by T43; only `_sh_tok_warn` is
+# unpinned (its label and sentence differ). Without perl the copies take their awk
+# reads; a non-zero exit WITH perl is reported, never silent, and the call sites
+# below record it in `_SH_TOK_FAILED`, which denies the merge.
+_SH_TOK_PL="$(cd "$(dirname "${BASH_SOURCE[0]}")/lib" 2>/dev/null && pwd -P)/sh-tok.pl" || _SH_TOK_PL=""
+_SH_PERL=0; command -v perl >/dev/null 2>&1 && _SH_PERL=1
+_sh_tok() {
+  perl "$_SH_TOK_PL" "$1" 2>/dev/null
+}
+_sh_tok_warn() {
+  headless_or_stderr warn "[ship-kb-archive-gate] the -R tokenizer failed (perl $_SH_TOK_PL $1 exited $2); the merge is refused."
+}
+
 # --- begin verbatim import -------------------------------------------------
 # The five helpers below are copied byte-for-byte from
 # .claude/hooks/pre-merge-rebase.sh (#8778/#9401 resolver) and are pinned
@@ -400,14 +416,18 @@ _repo_url_parts() {
 }
 
 # _repo_flag_operands — one "R<tab><operand>" line per -R/--repo sighting in a
-# `_merge_args` residue, "F" for a flag form that names no operand. Only the
-# token shapes the deny arm's regex recognises are emitted; anything else is
-# left for the bare-number arm below.
-# The -R/--repo token grammar is enumerated in THREE places that must drift
-# together: the sighting regex (the `_REPO_PTR` grep below), this extractor,
-# and _strip_repo_flags. Drift fails closed (an unproven form is denied), but
-# keep them aligned.
+# `_merge_args` residue, "F" for a flag form that names no operand. With perl it is
+# the shared tokenizer's `repos` view (`_sh_tok`, Q1): the same word split and flag
+# grammar as pre-merge-rebase.sh's session-hold gate and `_strip_repo_flags`, so they
+# agree with perl; without perl the pre-tokenizer awk read below applies. Other
+# copies of the -R grammar: the sighting regex (the `_REPO_PTR` grep below) and the
+# awk reads here; drift there fails closed (an unproven form is denied). A tokenizer
+# failure prints nothing, and the `$(…; :)` gathers that call this discard its status
+# (an env operand alone can still prove same-repo), so the refusal is the caller's:
+# its `_strip_repo_flags` call site (and any `repos` probe beside it) denies on it.
 _repo_flag_operands() {
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok repos || { rc=$?; _sh_tok_warn repos "$rc"; return "$rc"; }; return 0; fi
   awk '{
     for (i = 1; i <= NF; i++) {
       t = $i
@@ -487,10 +507,13 @@ _repo_pointers_same_repo() {
 
 # _strip_repo_flags — drop every -R/--repo token(+operand) from a `_merge_args`
 # residue. Runs ONLY after _repo_pointers_same_repo proved every operand
-# same-repo; a residue it cannot clean must never reach the checks below.
-# Shape table mirrors _repo_flag_operands and the sighting regex — see the
-# cross-reference comment there.
+# same-repo; a residue it cannot clean must never reach the checks below. The
+# shared tokenizer's `strip` view (`_sh_tok`, Q1) with perl, else the pre-tokenizer
+# awk read. On a tokenizer failure the refusal is the call site's: it must never
+# hand the uncleaned residue to the checks below.
 _strip_repo_flags() {
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok strip || { rc=$?; _sh_tok_warn strip "$rc"; return "$rc"; }; return 0; fi
   awk '{
     out = ""
     for (i = 1; i <= NF; i++) {
@@ -594,6 +617,8 @@ _inv_prefixes=$(grep -oE "${_MERGE_RE}" <<<"$SCAN_NOCOMMENT" \
 
 _REPO_PTR=0
 _REPO_SAME=0
+_SH_TOK_FAILED=""    # the tokenizer mode (repos | strip) that failed under perl; set in this shell only
+_SH_TOK_FAILED_RC=0
 # Sighting regex — third member of the -R grammar triple (see
 # _repo_flag_operands). SCAN-SIDE only: a `-R`/`GH_REPO=` inside quoted or
 # comment text is a mention, not a pointer (the proven-foreign arm's
@@ -611,10 +636,22 @@ if grep -qE '(^|[[:space:]])(--repo([[:space:]=]|$)|-[A-Za-z]*R)' <<<"$_ptr_args
   # pin; if the source helper ever gathers from a fifth ambient variable,
   # the parity pin re-copies the body and this rebind MUST be extended.
   ( CMD="$_inv_prefixes"; SCAN="$_inv_prefixes"; _scan_args="$_ptr_args"; _cmd_args=""; _repo_pointers_same_repo ) && _REPO_SAME=1
+  # The pinned gathers discard a `repos` failure (their `$(…; :)` swallows the
+  # status), so a GH_REPO/GH_HOST operand alone could prove same-repo — or prove
+  # the merge FOREIGN and take the exit-0 arm while the unread -R names this
+  # repository. Probe the same residue those gathers read, here in the parent.
+  if [[ "$_SH_PERL" == 1 ]]; then
+    _sh_tok repos <<<"$_ptr_args" >/dev/null || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="repos"; }
+  fi
 fi
+# A strip failure is recorded HERE, in the parent shell (a `$(…)` cannot set a
+# parent variable), and the MERGE_TARGET_WHY reset below turns `_SH_TOK_FAILED`
+# into a deny. The `-R` left in the residue guards nothing on its own: `_pos_scan`
+# skips `-` tokens, so the residue reads flag-only and would take the HEAD path
+# (exit 0 on main, detached or outside a work tree; the wrong head otherwise).
 if [[ "$_REPO_SAME" == "1" ]]; then
-  _scan_args=$(_strip_repo_flags <<<"$_scan_args")
-  _cmd_args=$(_strip_repo_flags <<<"$_cmd_args")
+  _scan_args=$(_strip_repo_flags <<<"$_scan_args") || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="strip"; _scan_args="-R"; }
+  _cmd_args=$(_strip_repo_flags <<<"$_cmd_args") || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="strip"; _cmd_args="-R"; }
 fi
 # Census chokepoint (#13373, Guard 1). Every positional census below — the
 # `_pos_scan` census and both --match-head-commit operand checks — reads
@@ -639,7 +676,9 @@ if [[ -n "${_incidents_heredoc_re:-}" ]]; then
   _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe \
     "${_incidents_heredoc_re}"' s/"(?:[^"\\]|\\.)*"/\x01/gs; s/'\''(?:[^'\''\\]|\\.)*'\''/\x01/gs;' 2>/dev/null) || _SCAN_Q=""
   _q_args=$(_merge_args "$_SCAN_Q")
-  [[ "$_REPO_SAME" == "1" ]] && _q_args=$(_strip_repo_flags <<<"$_q_args")
+  if [[ "$_REPO_SAME" == "1" ]]; then
+    _q_args=$(_strip_repo_flags <<<"$_q_args") || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="strip"; _q_args="-R"; }
+  fi
   if [[ -n "$_SCAN_Q" ]] \
      && [[ "$(tr '\001' ' ' <<<"$_q_args" | awk '{ $1 = $1 } 1')" == "$(awk '{ $1 = $1 } 1' <<<"$_scan_args")" ]]; then
     _census_args=$(_drop_flag_values <<<"$_q_args" | tr '\001' ' ' | awk '{ $1 = $1 } 1')
@@ -677,6 +716,12 @@ MERGE_TARGET_WHY=""
 TARGET_KIND=""       # sha | pr | head
 PR_HEAD_NUMBER=""
 HEAD_OID=""
+# A tokenizer failure (recorded at the `repos` probe and the strip call sites
+# above) is a deny: the -R/--repo operand was neither read nor removed, so no
+# census below can name the head gh merges.
+if [[ -n "$_SH_TOK_FAILED" ]]; then
+  MERGE_TARGET_WHY="the -R tokenizer failed (perl $_SH_TOK_PL $_SH_TOK_FAILED exited $_SH_TOK_FAILED_RC), so the hook cannot read or remove the -R/--repo operand; a -R naming this checkout's origin is redundant — drop it and re-issue 'gh pr merge <N>'. Diagnose with: perl -c .claude/hooks/lib/sh-tok.pl"
+fi
 
 # Cobra global flags between `gh` and `pr` (`gh -R o/r pr merge`, `gh
 # --hostname ghe pr merge`, `gh --verbose pr merge`) are valid syntax the

@@ -117,25 +117,77 @@
 #   hardened spawn site (server/git-auth.ts), the second spawn site, the hardened `rev-parse` commit check (server/push-branch.ts,
 #   test/push-branch-hardened.test.ts) and the gate's no-git HEAD reader (server/approval/workspace-head.ts).
 #
-# Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--only <ERE over mutant ids>] [--list] [--check-anchors]
+# Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--rows A-B | --only <ERE over mutant ids> | --list | --check-anchors]
 # Exit: 0 all verdicts as designed; 1 a finding; 2 setup failure; 3 inconclusive (a mutant could not be judged).
-# Time: one targeted vitest file per mutant (~3-12 s each, ~25 min for the full table); the budget below is a WARN, never a verdict.
+# Time: one targeted vitest file per mutant (~3-12 s each, ~21 min measured for the full table; rows arms are ~9-12 min in CI); the budget below is a WARN, never a verdict.
+#
+# --rows A-B is the authoritative CI arm contract (#13318): an inclusive ordinal range over the mutant table,
+# mutually exclusive with the debug modes because those modes never emit an authoritative full-coverage verdict.
+# Unflagged remains the full battery. The shared parser refuses malformed, repeated, unknown and out-of-bounds
+# rows usage with exit 2; in_range below is called once per table row in table order and rows_gate_floor reconciles
+# the declared space at EOF.
 set -uo pipefail
 
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
+DECLARED_TOTAL=432
+ROWS_UNIT=rows
+# shellcheck source=scripts/lib/rows-range.sh
+source "$REPO/scripts/lib/rows-range.sh"
+
+ROWS_ARGV=()
+DEBUG_ARGV=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rows)
+      if [ $# -ge 2 ]; then ROWS_ARGV+=(--rows "$2"); shift 2; else ROWS_ARGV+=(--rows); shift; fi
+      ;;
+    *) DEBUG_ARGV+=("$1"); shift ;;
+  esac
+done
+# Reseat argv twice at top level: first exactly the rows pair for the shared parser,
+# then the pre-scanned legacy debug argv. rows_parse_args sees no legacy arguments,
+# while the legacy parser sees no rows pair it would misread as unknown.
+set -- "${ROWS_ARGV[@]}"
+rows_parse_args "$@"
+if [ "$_seen_rows_flag" = 1 ]; then WALL_BUDGET_S=1100; fi
+set -- "${DEBUG_ARGV[@]}"
+
 ONLY=""
 LIST=0
 CHECK_ANCHORS=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --only) ONLY="${2:-}"; shift 2 ;;
+    --only)
+      if [ $# -lt 2 ]; then printf 'ERROR: --only requires an ERE value\n' >&2; exit 2; fi
+      ONLY="$2"; shift 2
+      ;;
     --list) LIST=1; shift ;;
     --check-anchors) CHECK_ANCHORS=1; shift ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+if [ "$_seen_rows_flag" = 1 ] && { [ -n "$ONLY" ] || [ "$LIST" = 1 ] || [ "$CHECK_ANCHORS" = 1 ]; }; then
+  printf 'ERROR: --rows is mutually exclusive with --only, --list and --check-anchors (a debug-filtered arm is not authoritative coverage)\n' >&2
+  exit 2
+fi
+ROWS_FLOOR_REACHED=0
+rows_floor_guard() {
+  if [ "$_seen_rows_flag" = 1 ] && [ "$ROWS_FLOOR_REACHED" != 1 ]; then
+    printf '[FATAL] authoritative rows arm exited before rows_gate_floor completed — the arm cannot prove its declared coverage\n' >&2
+    return 2
+  fi
+  return 0
+}
+rows_prefloor_exit_trap() {
+  rc=$?
+  rows_floor_guard || rc=2
+  exit "$rc"
+}
+if [ "$_seen_rows_flag" = 1 ]; then
+  trap rows_prefloor_exit_trap EXIT
+fi
 
 for t in python3 jq tar cmp diff timeout realpath; do
   command -v "$t" >/dev/null 2>&1 || { printf 'HALT: required tool missing: %s (a skipped mutation battery reads as a pass)\n' "$t"; exit 2; }
@@ -157,7 +209,13 @@ assert_fixture_dir() {
 }
 assert_fixture_dir "$SB"
 # shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
-cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
+cleanup() {
+  rc=$?
+  assert_fixture_dir "$SB"
+  rm -rf "$SB"
+  rows_floor_guard || rc=2
+  exit "$rc"
+}
 trap cleanup EXIT
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -182,6 +240,7 @@ def M(id, file, edits, test, kill=None, equivalent=None, residual=None, blast=No
 
 GF = "server/approval/gate-flow.ts"
 CANON = "server/approval/canonical.ts"
+HK = "server/approval/hash-key.ts"  # #11637 PR-3b1 (F81): the pepper read and the HKDF derivation moved out of canonical.ts
 SVC = "server/approval/service.ts"
 WAIT = "server/approval/waiters.ts"
 TOOLS = "server/approval/tools.ts"
@@ -214,6 +273,7 @@ VAK = "server/credential-broker/vend-audit-keys.ts"
 T_GF = "test/approval/gate-flow.test.ts"
 T_RES = "test/approval/gate-flow-resolver-snapshot.test.ts"
 T_CAN = "test/approval/canonical.test.ts"
+T_HK = "test/approval/hash-key.test.ts"
 T_WAIT = "test/approval/waiters.test.ts"
 T_SVC = "test/approval/service.test.ts"
 T_MIG = "test/approval/migration-180-approval-request.test.ts"
@@ -355,6 +415,28 @@ M("G198-G2-1-create-accepts-vend", M198, E("""  IF p_tool_name = 'mcp__soleur_pl
 M("G198-G2-2-vend-rpc-granted-to-authenticated", M198, E("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role;", "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role, authenticated;"), T_198, ["create_vend_approval_request: definer, search_path pinned to public, pg_temp, service_role only, no tool-name argument (CTO F56)"])
 # CTO F56: the vend RPC takes no tool name and writes the vend name itself; the mutant writes another class's name.
 M("G198-G2-3-vend-rpc-inserts-another-name", M198, E("(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__credential_vend', p_action_sha256, p_canonical_action,", "(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__send_email', p_action_sha256, p_canonical_action,"), T_198, [K198_VEND, "no tool-name argument (CTO F56)"])
+# #11534 (task 8.1 of #11637): migration 199 replaced anonymise_approval_request so it returns the DISTINCT rows it touched.
+# Each row mutates 199 and is killed by the 199 shape test, which holds 199's body equal to 180's plus the reviewed edits
+# (199-body-edits.ts). Anchored on the condition with the effect (learning 2026-12-07). The behaviour (return 4 / 1 / 0,
+# and the unchanged erasure) is proven live by rls-fuzz F1-F3 in approval-request-vend-surfaces.integration.test.ts,
+# which no battery can run.
+M199 = "supabase/migrations/199_approval_request_anonymise_count.sql"
+T_199 = "test/supabase-migrations/199-approval-request-anonymise-count.test.ts"
+K199_BODY = "applying the edit list to 180's body gives 199's body byte-for-byte"
+M("G199-1-count-adds-deleted-rows-twice", M199, E("    RETURN affected - v_overlap + deleted;\n", "    RETURN affected + deleted;\n"), T_199, [K199_BODY, "subtracted only inside the memberless branch"])
+M("G199-2-overlap-filter-dropped", M199, E("  SELECT count(*), count(*) FILTER (WHERE workspace_id = p_user_id)\n", "  SELECT count(*), count(*)\n"), T_199, [K199_BODY])
+M("G199-3-overlap-subtracted-outside-the-memberless-branch", M199, E("  END IF;\n\n  RETURN affected;\n", "  END IF;\n\n  RETURN affected - v_overlap;\n"), T_199, [K199_BODY])
+M("G199-4-scrub-update-matches-nothing", M199, E("     WHERE requested_by_user_id = p_user_id\n        OR decided_by = p_user_id\n        OR revoked_by = p_user_id\n    RETURNING workspace_id\n", "     WHERE false\n    RETURNING workspace_id\n"), T_199, [K199_BODY])
+M("G199-5-memberless-delete-removed", M199, E("    DELETE FROM public.approval_request WHERE workspace_id = p_user_id;\n", ""), T_199, [K199_BODY, "keeps the substrings verify/180 checks on every release"])
+# verify/199's ordered LIKE is the live-catalog pin of the fix; dropping it leaves only the NOT LIKE, which 180's body also
+# fails but a body with neither form (a zero return) passes. Killed by the 199 test's verify block, anchored on the pattern.
+V199 = "supabase/verify/199_approval_request_anonymise_count.sql"
+M("G199-6-verify-ordered-like-removed", V199, E("prosrc LIKE '%count(*) FILTER (WHERE workspace_id = p_user_id)%INTO affected, v_overlap%IF NOT EXISTS%RETURN affected - v_overlap + deleted;%END IF;%RETURN affected;%'\n                         AND prosrc NOT LIKE", "prosrc NOT LIKE"), T_199, ["two rows: presence through to_regprocedure, and the fix in the live prosrc"])
+# AC-A16 (#11534): the one approval RPC adapter. Both mutants keep the type and the call shape; the unit test sees them.
+RPCC = "server/approval/rpc-client.ts"
+T_RPCC = "test/approval/rpc-client.test.ts"
+M("G1-RPC1-adapter-detaches-rpc-from-its-client", RPCC, E("  return { rpc: (fn, args) => client.rpc(fn, args) };", "  const { rpc } = client;\n  return { rpc: (fn, args) => rpc(fn, args) };"), T_RPCC, ["calls rpc as a method of the client"])
+M("G1-RPC2-adapter-drops-the-arguments", RPCC, E("  return { rpc: (fn, args) => client.rpc(fn, args) };", "  return { rpc: (fn, _args) => client.rpc(fn) };"), T_RPCC, ["forwards the name and the arguments exactly"])
 # Pending caps (CTO ruling 4)
 M("G1-CAP1-sql-conversation-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()) >= 5 THEN
@@ -383,22 +465,28 @@ M("G1-C10-reply-recipient-unbound", CANON, E("server: z.object({ recipient: nonE
 M("G1-C11-pushed-commit-unbound", CANON, E("server: z.object({ repo: nonEmpty, headSha: sha }),", "server: z.object({ repo: nonEmpty }),"), T_CAN, ["github_push_branch is versioned and carries every input and server-derived field"])
 M("G1-C12-reply-to-field-stripped", CANON, E("      replyTo: z.string().optional(),\n", ""), T_CAN, ["email_send is versioned and carries every input and server-derived field"])
 M("G1-C13-hash-ignores-action-tool-mismatch", CANON, E("if (input.toolName !== input.action.tool || !isHashableAction(input.action)) {", "if (!isHashableAction(input.action)) {"), T_CAN, ["rejects a tool name that is not the action's tool"])
-# Keyed hash (CTO ruling 5): the fail-closed key dependency.
-M("G1-K1-unset-pepper-falls-back-to-unkeyed-hash", CANON, [
-    E('import { createHmac, hkdfSync } from "node:crypto";', 'import { createHash, createHmac, hkdfSync } from "node:crypto";'),
-    E('  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");',
-      '  if (!(pepper ?? process.env.SENTRY_USERID_PEPPER)) return createHash("sha256").update(text, "utf8").digest("hex");\n  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");')],
+# Keyed hash (CTO ruling 5): the fail-closed key dependency. #11637 PR-3b1 (F76, F81): the pepper read, the HKDF derivation and the
+# env-default hmacActionText live in hash-key.ts; canonical.ts keeps the HMAC construction (hmacActionTextWithKey) under an injected key.
+M("G1-K1-unset-pepper-falls-back-to-unkeyed-hash", HK, [
+    E('import { hkdfSync } from "node:crypto";', 'import { createHash, hkdfSync } from "node:crypto";'),
+    E('  return hmacActionTextWithKey(text, deriveApprovalHashKey(pepper));',
+      '  if (!(pepper ?? process.env.SENTRY_USERID_PEPPER)) return createHash("sha256").update(text, "utf8").digest("hex");\n  return hmacActionTextWithKey(text, deriveApprovalHashKey(pepper));')],
   T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
-M("G1-K2-key-unavailable-not-raised", CANON, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) pepper = "unset";'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
+M("G1-K2-key-unavailable-not-raised", HK, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) pepper = "unset";'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
 M("G1-K3-hash-is-the-unkeyed-sha256", CANON, [
-    E('import { createHmac, hkdfSync } from "node:crypto";', 'import { createHash, createHmac, hkdfSync } from "node:crypto";'),
-    E('  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");', '  void createHmac;\n  return createHash("sha256").update(text, "utf8").digest("hex");')],
+    E('import { createHmac } from "node:crypto";', 'import { createHash, createHmac } from "node:crypto";'),
+    E('  return createHmac("sha256", key).update(text, "utf8").digest("hex");', '  void createHmac;\n  return createHash("sha256").update(text, "utf8").digest("hex");')],
   T_CAN, ["hashes a real canonicalised action to the externally computed HMAC, and NOT to the unkeyed sha256"])
-M("G1-K4-key-domain-separation-changed", CANON, E('const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";', 'const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v2";'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
+M("G1-K4-key-domain-separation-changed", HK, E('const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";', 'const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v2";'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
 M("G1-K5-gate-key-failure-is-not-a-deny", GF, E('      a.logDecision(a.toolName, "deny", "approval bind failed");\n      return deny(APPROVAL_UNAVAILABLE_DENY);\n    }\n    if (aborted()) return denyAborted();', '      a.logDecision(a.toolName, "deny", "approval bind failed");\n      return a.allow(snapshot);\n    }\n    if (aborted()) return denyAborted();'), T_GF, KEYUNAV)
-M("G1-K6-hkdf-derivation-skipped-pepper-used-as-the-key", CANON, E('return Buffer.from(hkdfSync("sha256", Buffer.from(pepper, "utf8"), Buffer.alloc(0), HASH_KEY_INFO, 32));', 'void hkdfSync;\n  return Buffer.from(pepper, "utf8");'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
-M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", CANON, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) return Buffer.alloc(0);'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
+# PR-3b1: the pepper is tiled to 32 bytes, so the injected-key length check (G1-K9) does not fail every hash first; the KAT is the detector.
+M("G1-K6-hkdf-derivation-skipped-pepper-used-as-the-key", HK, E('return Buffer.from(hkdfSync("sha256", Buffer.from(pepper, "utf8"), Buffer.alloc(0), HASH_KEY_INFO, 32));', 'void hkdfSync;\n  return Buffer.alloc(32, Buffer.from(pepper, "utf8"));'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
+M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", HK, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) return Buffer.alloc(0);'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
 M("G1-K8-key-unavailable-reported-under-the-shared-gate-failure-op", GF, E('reportApprovalOp("keyUnavailable", null, { ...op, extra: { code } });', 'reportApprovalOp("gateFailed", null, { ...op, extra: { code } });'), T_GF, KEYUNAV)
+# #11637 PR-3b1 (F76): the injected key must be exactly 32 bytes; a short or long key is key_unavailable, never a hash.
+M("G1-K9-injected-key-length-unchecked", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["-byte non-zero key throws key_unavailable (length check)"])
+# Review of #13848 (CTO R4): an all-zero 32-byte key is no derived key; it is key_unavailable, never a hash.
+M("G1-K10-injected-all-zero-key-accepted", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["an all-zero 32-byte key throws key_unavailable; one non-zero byte hashes"])
 # #11637 PR-3a task 5.3 (plan item 9, AC-A13): the vend builder's refusals (canonical-vend.test.ts), the audit validator's
 # outcome rule and hash anchors (vend-audit.test.ts) and the closed RPC-code list (vend-decision.test.ts). Each refusal row in
 # those files sits beside a must-pass control. CTO F52 replaced the generic REST path and query validators with the
@@ -426,7 +514,7 @@ M("G1-CV14-rpc-code-swapped-same-length", VAK, E('"57014", "57P01", "57P03",', '
 # #11637 PR-3a review (CTO F54, F57, F60): the vend create's read-back, its REST body size and its deadline.
 VCR = "server/credential-broker/vend-create.ts"
 T_VCR = "test/credential-broker/vend-create.test.ts"
-K_VCR_BACK = "a returned row of another class is bad_payload; one filed for another requester is binding-invalid (CTO F54)"
+K_VCR_BACK = "a returned row of another conversation or class is create-mismatch (CTO R4); one filed for another requester is binding-invalid (CTO F54)"
 M("G1-VC1-create-readback-skips-class", VCR, E(" || out.approval.tool_name !== CREDENTIAL_VEND_TOOL) {", ") {"), T_VCR, [K_VCR_BACK])
 M("G1-VC2-create-readback-skips-requester", VCR, E("    if (out.approval.requested_by_user_id !== b.requesterUserId) {", "    if (false) {"), T_VCR, [K_VCR_BACK])
 M("G1-VC3-rest-body-size-optional", VCR, E('  if (r.kind === "rest" && r.bodyBytes === undefined) return { ok: false, reason: "invalid-action" };\n', ""), T_VCR, ["a REST request without its body size is invalid-action (CTO F57)"])
@@ -612,7 +700,7 @@ M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.servi
 M("G1-GD22-factory-head-read-in-the-process-cwd", WH, E("    const ws = realpathSync(workspacePath);", '    const ws = realpathSync(".");'), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD23-factory-head-body-not-newline-stripped", WH, E("    loose = stripOneNewline(readSmallRegularFile(refPath, REF_MAX_BYTES));", "    loose = readSmallRegularFile(refPath, REF_MAX_BYTES);"), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD25-factory-default-tenant-client-is-built-for-the-workspace", GD, E("getFreshTenantClient(args.userId)", "getFreshTenantClient(args.workspaceId)"), T_GD, ["the default tenant client is getFreshTenantClient(userId): the USER id, never the workspace id"])
-M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("createServiceClient() as unknown as ApprovalRpcClient", "({}) as unknown as ApprovalRpcClient"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
+M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("toApprovalRpcClient(createServiceClient())", "toApprovalRpcClient({ rpc: async () => ({ data: null, error: null }) })"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
 M("G1-GD27-factory-default-notifier-gets-the-user-not-the-workspace", GD, E("(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.workspaceId, expiresAt)", "(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.userId, expiresAt)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD28-factory-default-notifier-is-not-the-real-notify-path", GD, E("args.notifyRequested ?? notifyApprovalRequested", "args.notifyRequested ?? (async () => true)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD24-factory-head-shape-unchecked", GD, E('if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");', ""), T_GD, equivalent="`readWorkspaceHeadSha` returns a value only after `HEX40.test` passed on it (classifyBody, classifyHeadBody and packedRefSha each return the matched 40-hex string and throw for everything else, a 64-hex id included), and `COMMIT_SHA_RE` admits exactly that shape plus 64-hex, so the gate-side check can never reject what the reader returned; surveyed input shapes: a symbolic HEAD to a loose ref, a detached HEAD, a packed-only branch, a 64-hex body (the reader throws not_hex40 first), a garbage body (the reader throws first). No input reaches the shape check with a non-sha. Defence in depth for a future change of the reader.")
@@ -1136,12 +1224,42 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 422 rows today (the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
+# 432 rows today (review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=422
+MIN_MUTANTS=432
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
+if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
+if [ "$(jq -r '.[].id' "$MUTANTS" | sort | uniq -d | wc -l)" != 0 ]; then printf 'HALT: mutant table row ids are not unique — exact arm membership would be ambiguous\n' >&2; exit 2; fi
+
+# Explicit survivor-class census. The table rows carry the reasons; these ids are the census a range
+# intersects. A reclassified or newly surviving row without a deliberate edit here is a harness failure,
+# never a silent change in one arm's expected verdicts.
+EQUIVALENT_IDS=(
+  G1-R4-allow-on-unknown-outcome
+  G1-W6-abort-during-sleep-not-honoured
+  G1-GD24-factory-head-shape-unchecked
+  G1-ISO7b-hardened-child-cwd-before-the-option-spread
+)
+RESIDUAL_IDS=(
+  G1-F5-flag-truthy-is-on
+  G1-DB3-template-built-rpc-name-in-a-tool-builder
+)
+actual_eq_ids="$(jq -r '.[] | select(.equivalent != null) | .id' "$MUTANTS" | sort | tr '\n' ' ')"
+actual_resid_ids="$(jq -r '.[] | select(.residual != null) | .id' "$MUTANTS" | sort | tr '\n' ' ')"
+expected_eq_ids="$(printf '%s\n' "${EQUIVALENT_IDS[@]}" | sort | tr '\n' ' ')"
+expected_resid_ids="$(printf '%s\n' "${RESIDUAL_IDS[@]}" | sort | tr '\n' ' ')"
+if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expected_resid_ids" ]; then
+  printf 'HALT: survivor-class census drifted (equivalent table=[%s] census=[%s]; residual table=[%s] census=[%s])\n'     "$actual_eq_ids" "$expected_eq_ids" "$actual_resid_ids" "$expected_resid_ids" >&2
+  exit 2
+fi
+MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
+if [ "$MUST_KILL_ROWS" != 426 ]; then printf 'HALT: must-kill census is %s, expected 426\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
+for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
+for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
 
 # --- Harness row (a-anchor): a missing anchor must fail the apply step.
 BOGUS="$SB/bogus.json"
@@ -1157,9 +1275,10 @@ declare -A FLOOR=(
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
   ["test/approval/canonical.test.ts"]=81
+  ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: rows G1-K9 (the injected key's 32-byte check) and G1-K10 (the all-zero key)
   ["test/approval/waiters.test.ts"]=19
   ["test/approval/service.test.ts"]=26
-  ["test/approval/migration-180-approval-request.test.ts"]=91
+  ["test/approval/migration-180-approval-request.test.ts"]=92
   ["test/approval/tools-census.test.ts"]=37  # #11637: the nine-name set, the vend tier and the vend sweep self-test
   ["test/approval/cc-approval-fail-closed.test.ts"]=47  # #11637: the vend describe (2 arms x 2 runners x 2 queue states, a must-pass and the floor)
   ["test/approval/runner-census.test.ts"]=17
@@ -1189,6 +1308,8 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
+  ["test/approval/rpc-client.test.ts"]=5  # #11534: rows G1-RPC1..2 (AC-A16 adapter); +2 H13 fresh-object and prototype tests
+  ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=16  # #11534: rows G199-1..6 (16 shape tests: review dropped the tautological unlisted-change test, added the base-body premise and the rollback-doc pointer tests)
   ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
   ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
   ["test/credential-broker/vend-audit.test.ts"]=40  # #11637 PR-3a task 5.3: rows G1-CV11..CV13 (CTO F57: 2 fewer reasons, 2 fewer it.each cases; was 42)
@@ -1244,9 +1365,36 @@ else
 fi
 
 # --- Mutants.
+# Range expectations are ordinal intersections with the explicit survivor census above. They are exact,
+# not floors: a partial arm must reproduce precisely the must-kill/equivalent/residual membership of the
+# rows it dispatched. The unconditional assertion base is captured after every control so the post-loop
+# check is unconditional-base + one assertion per dispatched mutant + the two post-loop harness checks.
+RANGE_SELECTED_EXPECT=0 RANGE_EQUIV_EXPECT=0 RANGE_RESID_EXPECT=0
+RANGE_EQUIV_IDS_EXPECTED=()
+RANGE_RESID_IDS_EXPECTED=()
+while IFS=$'\t' read -r row_ord row_id; do
+  if [ "$ROWS_HI" = 0 ] || { [ "$row_ord" -ge "$ROWS_LO" ] && [ "$row_ord" -le "$ROWS_HI" ]; }; then
+    RANGE_SELECTED_EXPECT=$((RANGE_SELECTED_EXPECT + 1))
+    if [ "${IS_EQUIVALENT_ROW[$row_id]:-}" = 1 ]; then RANGE_EQUIV_EXPECT=$((RANGE_EQUIV_EXPECT + 1)); RANGE_EQUIV_IDS_EXPECTED+=("$row_id"); fi
+    if [ "${IS_RESIDUAL_ROW[$row_id]:-}" = 1 ]; then RANGE_RESID_EXPECT=$((RANGE_RESID_EXPECT + 1)); RANGE_RESID_IDS_EXPECTED+=("$row_id"); fi
+  fi
+done < <(jq -r 'to_entries[] | [.key + 1, .value.id] | @tsv' "$MUTANTS")
+RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RESID_EXPECT))
+if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
+if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
+CHECKS_BEFORE_MUTANTS=$CHECKED
+MIN_UNCONDITIONAL_CHECKS=425
+if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
+  printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
+  exit 1
+fi
+
 KILLED=0 SURVIVED_EQ=0 SURVIVED_RES=0 UNRESOLVED=0 SELECTED=0
+SURVIVED_EQ_IDS=()
+SURVIVED_RES_IDS=()
 for ((i = 0; i < TOTAL; i++)); do
   id="$(jq -r ".[$i].id" "$MUTANTS")"
+  in_range "$((i + 1))" || continue
   if [ -n "$ONLY" ] && ! [[ "$id" =~ $ONLY ]]; then continue; fi
   SELECTED=$((SELECTED + 1))
   file="$(jq -r ".[$i].file" "$MUTANTS")"
@@ -1278,12 +1426,12 @@ for ((i = 0; i < TOTAL; i++)); do
 
   CHECKED=$((CHECKED + 1))
   if [ -n "$equiv" ]; then
-    if [ "$verdict" = SURVIVED ]; then ok "$id: equivalent, survives as documented ($equiv)"; SURVIVED_EQ=$((SURVIVED_EQ + 1)); else bad "$id: listed equivalent but the verdict is $verdict ($detail)"; fi
+    if [ "$verdict" = SURVIVED ]; then ok "$id: equivalent, survives as documented ($equiv)"; SURVIVED_EQ=$((SURVIVED_EQ + 1)); SURVIVED_EQ_IDS+=("$id"); else bad "$id: listed equivalent but the verdict is $verdict ($detail)"; fi
     [ "$verdict" = UNRESOLVED ] && UNRESOLVED=$((UNRESOLVED + 1))
     continue
   fi
   if [ -n "$resid" ]; then
-    if [ "$verdict" = SURVIVED ]; then ok "$id: RESIDUAL GAP, survives and is reported ($resid)"; SURVIVED_RES=$((SURVIVED_RES + 1)); else bad "$id: listed as a residual gap but the verdict is $verdict ($detail): move the row to the must-kill table"; fi
+    if [ "$verdict" = SURVIVED ]; then ok "$id: RESIDUAL GAP, survives and is reported ($resid)"; SURVIVED_RES=$((SURVIVED_RES + 1)); SURVIVED_RES_IDS+=("$id"); else bad "$id: listed as a residual gap but the verdict is $verdict ($detail): move the row to the must-kill table"; fi
     [ "$verdict" = UNRESOLVED ] && UNRESOLVED=$((UNRESOLVED + 1))
     continue
   fi
@@ -1308,9 +1456,15 @@ check "the app tree's tracked-file status is unchanged by the battery (no mutate
 
 ELAPSED=$(( $(date +%s) - START ))
 [ "$ELAPSED" -le "$WALL_BUDGET_S" ] || printf '[WARN] wall time %ss exceeds the %ss budget (a slow runner is not a defect)\n' "$ELAPSED" "$WALL_BUDGET_S"
+rows_gate_floor
+ROWS_FLOOR_REACHED=1
+if [ "$ROWS_HI" = 0 ]; then RANGE_DESC="full 1-$DECLARED_TOTAL"; else RANGE_DESC="$ROWS_LO-$ROWS_HI"; fi
+printf 'rows range=%s expected-rows=%s expected-classes must-kill=%s equivalent=%s[%s] residual=%s[%s] expected-checks=%s unconditional-check-base=%s\n' \
+  "$RANGE_DESC" "$EXPECTED_ROWS" "$RANGE_MUST_KILL_EXPECT" "$RANGE_EQUIV_EXPECT" "$(printf '%s,' "${RANGE_EQUIV_IDS_EXPECTED[@]}")" \
+  "$RANGE_RESID_EXPECT" "$(printf '%s,' "${RANGE_RESID_IDS_EXPECTED[@]}")" "$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))" "$CHECKS_BEFORE_MUTANTS"
 printf '\nmutants selected=%s killed=%s equivalent-survivors=%s residual-gaps=%s unresolved=%s; checks=%s pass=%s fail=%s; %ss\n' "$SELECTED" "$KILLED" "$SURVIVED_EQ" "$SURVIVED_RES" "$UNRESOLVED" "$CHECKED" "$PASS" "$FAIL" "$ELAPSED"
 
-# A --only run is a partial battery: it has its own verdict and never reaches the full-run floor below.
+# A --only run is a partial battery: it has its own verdict and never reaches the authoritative floors below.
 if [ -n "$ONLY" ]; then
   if [ "$UNRESOLVED" -gt 0 ]; then exit 3; fi
   if [ "$FAIL" -gt 0 ]; then exit 1; fi
@@ -1319,26 +1473,51 @@ fi
 
 # Verdict classes of a full run: exactly the documented survivors (4 equivalent: G1-R4, G1-W6, G1-GD24, G1-ISO7b; 2 residual gaps:
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
-EXPECT_EQUIV=4
-EXPECT_RESID=2
-MIN_KILLED=416
-if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
-  printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
-  exit 1
+# A rows arm uses the exact ordinal intersection instead: the full-run literals stay authoritative only for the unflagged run.
+if [ "$_seen_rows_flag" = 1 ]; then
+  actual_eq_set="$(printf '%s\n' "${SURVIVED_EQ_IDS[@]}" | sort | tr '\n' ' ')"
+  expected_eq_set="$(printf '%s\n' "${RANGE_EQUIV_IDS_EXPECTED[@]}" | sort | tr '\n' ' ')"
+  actual_resid_set="$(printf '%s\n' "${SURVIVED_RES_IDS[@]}" | sort | tr '\n' ' ')"
+  expected_resid_set="$(printf '%s\n' "${RANGE_RESID_IDS_EXPECTED[@]}" | sort | tr '\n' ' ')"
+  if [ "$actual_eq_set" != "$expected_eq_set" ] || [ "$actual_resid_set" != "$expected_resid_set" ]; then
+    printf '[FATAL] range survivor membership: rows=%s equivalent actual=[%s] exact=[%s]; residual actual=[%s] exact=[%s]\n' \
+      "$RANGE_DESC" "$actual_eq_set" "$expected_eq_set" "$actual_resid_set" "$expected_resid_set" >&2
+    exit 1
+  fi
+  if [ "$SURVIVED_EQ" != "$RANGE_EQUIV_EXPECT" ] || [ "$SURVIVED_RES" != "$RANGE_RESID_EXPECT" ] || [ "$KILLED" != "$RANGE_MUST_KILL_EXPECT" ]; then
+    printf '[FATAL] range verdict classes: rows=%s killed=%s (exact %s) equivalent=%s (exact %s) residual=%s (exact %s)\n' \
+      "$RANGE_DESC" "$KILLED" "$RANGE_MUST_KILL_EXPECT" "$SURVIVED_EQ" "$RANGE_EQUIV_EXPECT" "$SURVIVED_RES" "$RANGE_RESID_EXPECT" >&2
+    exit 1
+  fi
+else
+  EXPECT_EQUIV=4
+  EXPECT_RESID=2
+  MIN_KILLED=426
+  if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
+    printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
+    exit 1
+  fi
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 794 = 421 checks before the mutant loop (19 harness, 36 controls, 365 rows with a named detector, harness row b = 421; the 6 equivalent / residual rows name none) + 371 mutants + 2 after the loop (tracked-status, harness row c). #12597 added 1 control (legacy-push-owner-fallback.test.ts), 15 named-detector checks and 15 mutants (was 763; review added 5 + 5).
-# #11637 added 3: 1 control (cc-approval-fail-closed.test.ts), 1 named-detector check and 1 mutant (G1-7g).
-# #11637 PR-3a added 47 (G198-*: 1 control, 23 named-detector checks, 23 mutants) and task 5.3 added 31 (G1-CV*: 3 controls,
-# 14 named-detector checks, 14 mutants), then G1-CV15 added 2 (1 named-detector check, 1 mutant). By the formula above the full
-# count is 881: G1-ISO78/ISO79's 4 were never added here. CTO F52 retired 6 rows and added 7 (+2: 1 named-detector check and
-# 1 mutant net), so 883 by the formula. The review's F54-F60 rows added 15 (1 control, 7 named-detector checks, 7 mutants),
-# so 898 by the formula; G1-VC5 and G1-CV23 added 4, so 902.
-MIN_CHECKS=898
-if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
-  exit 1
+# 925 = 491 checks before the mutant loop (19 harness + 45 control files + 426 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=491) + 432 mutants + 2 after the loop
+# (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
+# Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
+# that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
+if [ "$_seen_rows_flag" = 1 ]; then
+  EXPECTED_CHECKS=$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))
+  if [ "$CHECKED" != "$EXPECTED_CHECKS" ]; then
+    printf '[FATAL] range assertion accounting: rows=%s checks=%s exact %s (unconditional base %s + expected rows %s + post-loop 2): the battery is vacuous or overcounted\n' \
+      "$RANGE_DESC" "$CHECKED" "$EXPECTED_CHECKS" "$CHECKS_BEFORE_MUTANTS" "$EXPECTED_ROWS" >&2
+    exit 1
+  fi
+else
+  MIN_CHECKS=925
+  if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
+    printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
+    exit 1
+  fi
 fi
 if [ $((PASS + FAIL)) -lt "$CHECKED" ]; then printf 'HALT: pass+fail (%s) is below the checks counted (%s)\n' "$((PASS + FAIL))" "$CHECKED"; exit 1; fi
 if [ "$UNRESOLVED" -gt 0 ]; then exit 3; fi

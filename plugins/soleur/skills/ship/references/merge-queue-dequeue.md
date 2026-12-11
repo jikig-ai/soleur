@@ -51,6 +51,35 @@ The PR is still `queued`, but main has moved and its `merge_group` build will co
 3. `git merge origin/main`. For each conflicted shard table (`suite-shard-legs*.tsv` or `suite-durations*.tsv` in `scripts/` or `apps/web-platform/infra/`): `git checkout --theirs -- <path>` (main's copy), regenerate with the command in the paired `suite-shard-legs*.tsv`'s own `# regen:` header line (`--group heavy` for the `-heavy` pair, `--group infra` for `apps/web-platform/infra/`; its `--write` rewrites both tables), then `git add` both. Resolve other generated files per their generator's doc. Commit, push, run `soleur:review` on a hand-resolved merge, re-arm through the arm check in "Recover" step 3, and re-run the Phase 7 poll.
 4. This counts as the one allowed re-enqueue (step 4 of "Recover"): a second dequeue of the same PR is reported, not looped.
 
+## Queued but stuck: a `merge_group` startup failure or a long `AWAITING_CHECKS` (#13614)
+
+The queued-phase watch in [queue-mode.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md) ("Queued-phase watch") sends you here.
+It fires on MERGED and on a dequeue, and also on either of two stuck shapes:
+
+- (a) the probe, run with the required set the poll read, prints `state=hit`:
+
+  ```bash
+  bash "${CLAUDE_PLUGIN_ROOT}/scripts/required-absent-startup-failure.sh" --event merge_group <N> <required context>...
+  ```
+
+  In this mode the probe reads the queue entry's head, not the PR head, and counts only `merge_group` runs.
+  `state=none reason=not-queued` means the PR is not in the queue; `state=error` is unknown, never "not stuck".
+- (b) the entry has been in `AWAITING_CHECKS` for more than 20 minutes and no run is in progress.
+  Read the entry with `gh api graphql -f query='query{repository(owner:"<o>",name:"<r>"){pullRequest(number:<N>){mergeQueueEntry{state enqueuedAt}}}}'`.
+  A failed read counts as unknown, never as not stuck.
+
+Either shape routes ONLY to these steps, in order:
+
+1. The required-set read: step 1 ("The required set first.") of "Armed and green but never enqueued" below, run on the queue entry's head.
+   Read that head with `headCommit{oid}` in the same `mergeQueueEntry` query, in place of `headRefOid`.
+2. A rerun on the base branch: when the failing or missing run's cause is on `main`, rerun that run there (`gh run rerun <id>`).
+   A cause that needs a code change is reported, not pushed.
+3. Dequeue (step 2 of "Queued and projected to conflict with main" above) and re-arm once (step 3 of "Recover" above).
+
+This path never pushes.
+An expired watch re-arms with the same filter, never with the MERGED/dequeue-only one.
+Issue #13693 (a failed queue-rule read at poll start) is a different bug in the same poll area; this section does not fix it.
+
 ## Armed and green but never enqueued (`[ship.phase7.queue_wait_expired]`)
 
 A standalone `sync-pr-behind.sh <PR>` on an armed BEHIND PR answers `kind=queue_wait` (exit 0, nothing pushed) and points here. It has no expiry of its own, so for a caller with no poll running the bound is to **re-arm the Phase 7 poll** (with `CLAUDE_PLUGIN_ROOT` exported): its expiry fallback after 6 idle ticks is the sanctioned sync. A red required check is a different case: push the FIX itself (the PR is not queued, so a fix push is fine; only a bare resync is what the guard refuses). A red `test` alone may be the draft run's row: run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" verdict <PR>` (read-only) first and push a fix only on `full-decided` or `n/a`; for every other answer read [ready-run-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md). The diagnosis below is written from the poll's point of view; read it the same way when you got here from the script.

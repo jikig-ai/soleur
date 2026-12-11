@@ -185,12 +185,18 @@ _emit_drop_sentinel() {
 #
 # kind (slot 6) — additive-optional discriminator added 2026-05-15 for F2
 # prod-write-defer-gate.sh (would_defer, defer_requested, bypass,
-# hook_self_fault). Defaults to "rule_event" so existing 3-5-arg callers
+# hook_self_fault, and for a subagent caller deny_subagent with
+# event_type=deny / would_deny_subagent with event_type=applied — ja-wf-02).
+# Defaults to "rule_event" so existing 3-5-arg callers
 # stay shape-compatible. NOT a SCHEMA_VERSION bump — v1 readers ignore
 # unknown fields; aggregators using `(.kind // "rule_event")` see legacy
 # rows correctly. The Python sibling
 # (security_reminder_hook.py) emits no kind field; consumers must treat
 # null-kind as "rule_event".
+# agent_id / agent_type (slots 7-8) — additive-optional, sent only by the
+# deny_subagent row (AN-01) so the lead can tie a deny to a seat. The caller
+# charset-checks both. Empty slot 7 = no fields added: every other row is
+# byte-shaped as before.
 # event_type ∈ {deny, bypass, applied, warn}
 #   deny    — PreToolUse hook blocked an operation (prevents a violation).
 #   bypass  — user bypassed the rule with a known escape hatch (LEFTHOOK=0, etc.).
@@ -220,6 +226,7 @@ _emit_drop_sentinel() {
 #         AGENTS.md is ever rebased with new ids).
 emit_incident() {
   local rule_id="${1:-}" event="${2:-}" prefix="${3:-}" cmd="${4:-}" hook_event="${5:-PreToolUse}" kind="${6:-rule_event}"
+  local agent_id="${7:-}" agent_type="${8:-}"
   [[ -z "$rule_id" || -z "$event" ]] && return 0
 
   # Cap cmd length so a single JSONL line stays well under a 4KB kernel
@@ -256,8 +263,11 @@ emit_incident() {
     --arg p "$prefix" \
     --arg c "$cmd" \
     --arg k "$kind" \
+    --arg aid "$agent_id" \
+    --arg aty "$agent_type" \
     --argjson s "$SCHEMA_VERSION" \
-    '{schema:$s, timestamp:$ts, rule_id:$r, event_type:$e, rule_text_prefix:$p, command_snippet:$c, kind:$k}' \
+    '{schema:$s, timestamp:$ts, rule_id:$r, event_type:$e, rule_text_prefix:$p, command_snippet:$c, kind:$k}
+     + (if $aid == "" then {} else {agent_id:$aid, agent_type:$aty} end)' \
     2>/dev/null) || {
       _emit_drop_sentinel "$file" "$hook_event" "jq_fail"
       return 0
@@ -517,4 +527,22 @@ merge_disarm_only() {
         seen = 1; if (!chk(segs[j])) bad = 1
       } }
     END { exit (bad || !seen) }' <<<"$raw"
+}
+
+# --- merge_disarm_hint <raw-command> -----------------------------------------
+# The one copy of the sentence a merge gate appends when it REFUSES a command that
+# carries `--disable-auto` (merge_disarm_only returned 1): a piped, chained or
+# `$PR` disarm. Without it the deny reads "commit/push before merging" and an agent
+# commits and pushes with auto-merge still armed (r13707 P1). Prints the sentence
+# with a leading space, or nothing. The raw token, never a parsed PR number (the
+# literal `<N>`); a herestring `grep -qF`, never a pipe or a `*…*` glob (quadratic
+# here). Callers: the `_deny_json` helper of pre-merge-rebase.sh and of
+# ship-unpushed-commits-gate.sh, the one place each hook builds a deny, as
+# `--arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)"`, so a failure
+# here costs the hint, never the deny it decorates. Placed below merge_disarm_only so
+# nothing above detect_bypass moves (the boundary-prefix census counts lines).
+merge_disarm_hint() {
+  grep -qF -- '--disable-auto' <<<"${1-}" 2>/dev/null || return 0
+  # shellcheck disable=SC2016  # the backticks and `$` are literal text in the message
+  printf '%s' ' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` with a literal PR number (no `$`), optionally `-R owner/repo`, `>/dev/null`, `2>&1`. No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
 }

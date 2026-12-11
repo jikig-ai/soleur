@@ -63,7 +63,7 @@ remote (including one with no `origin`) keeps the existing path unchanged.
 - Remote-only steps print one `SKIPPED (no git remote): <label>` line; `worktree-manager.sh draft-pr`
   and `pr-overlap-preflight.sh` (`skipped=no-remote`) short-circuit before their first remote touch.
 - The completion floor (ADR-330) resolves its base from `detect` for the phases that diff against
-  one (plan, work, qa, ship; `base-unresolved` or `detect-failed` otherwise fails them closed), and its ship check
+  one (plan, work, review, qa, ship; `base-unresolved` or `detect-failed` otherwise fails them closed), and its ship check
   with zero remotes passes only when the branch is contained in the default branch, is not that
   branch, and has no uncommitted tracked changes. A floor record file was considered and cut: it only
   changed the verdict for a zero-commit branch, which has nothing left unshipped. A decline halts the

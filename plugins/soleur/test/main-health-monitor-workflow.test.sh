@@ -834,56 +834,75 @@ if _s3p:
 else:
     ok("(S3) one monitor-leg-* artifact per leg job and a patterned download")
 
-# EXPECTED_LEGS must equal the derived set: webplat x2 + mut x3 + bun +
-# scripts xN + heavy xM + infra (#12626). The mut-* leg ids are derived
-# from the job's own matrix.battery literals and its LEG_ID prefix, so a stem
-# dropped from the matrix OR a LEG_ID rename reds here. The scripts/heavy
-# counts come from the committed manifests' `# n=` lines — restating them as
-# literals here is exactly the drift this guard exists to catch (a K bump that
-# updates the matrix but not EXPECTED_LEGS must go RED, and a restated
-# literal would silently agree with the stale yml).
+# EXPECTED_LEGS must equal the derived set: webplat x2 + mut x5 + bun +
+# scripts xN + heavy xM + infra (#12626/#13318). The mut-* leg ids are derived
+# from the matrix include entries exactly as the Compute leg identity step
+# derives them — mut-<battery> plus -rows-<range> only for rows arms — so a
+# dropped arm or identity drift reds here. The scripts/heavy counts come from
+# the committed manifests' `# n=` lines — restating them as literals here is
+# exactly the drift this guard exists to catch.
 _light_n = _manifest_n(manifest_dir + "/suite-shard-legs.tsv") or 0
 _heavy_n = _manifest_n(manifest_dir + "/suite-shard-legs-heavy.tsv") or 0
 _mut_b = _jobs_blocks.get("test-webplat-mutations", "")
-_mut_list = re.search(r'^        battery:\s*\[(?P<l>[^\]]*)\]', _mut_b, re.M)
-_mut_bats = [x.strip().strip('"\'') for x in (_mut_list.group("l").split(",") if _mut_list else [])]
-_mut_pref = re.search(r'LEG_ID:\s*(?P<p>[A-Za-z0-9_-]+)\$\{\{\s*matrix\.battery\s*\}\}', _mut_b)
-_mut_pref = _mut_pref.group("p") if _mut_pref else ""
+_mut_entries = []
+for _em in re.finditer(r'^\s*- battery:\s*([^\n]+)\n(?:\s+rows:\s*"([^"]+)"\n)?', _mut_b, re.M):
+    _bat = _em.group(1).strip().strip('"\'')
+    _rows = _em.group(2)
+    _mut_entries.append((_bat, _rows))
+_mut_bats = [b for b, _ in _mut_entries]
+_mut_ids = ["mut-" + b + (("-rows-" + r) if r else "") for b, r in _mut_entries]
 _exp = re.search(r'^      EXPECTED_LEGS:\s*"([^"]+)"', stripped, re.M)
 _exp_legs = _exp.group(1).split() if _exp else []
 _derived = (["webplat-0", "webplat-1", "bun"] +
-            [f"{_mut_pref}{b}" for b in _mut_bats] +
+            _mut_ids +
             [f"scripts-{i}" for i in range(_light_n)] +
             [f"heavy-{i}" for i in range(_heavy_n)] +
             ["infra"])
-if sorted(_exp_legs) == sorted(_derived) and _mut_bats and _mut_pref:
+if sorted(_exp_legs) == sorted(_derived) and len(_mut_ids) == 5 and len(set(_mut_ids)) == 5:
     ok(f"(S4) EXPECTED_LEGS enumerates all {len(_derived)} legs")
 else:
     bad(f"(S4) EXPECTED_LEGS enumerates all {len(_derived)} legs",
         f"expected={_derived} got={_exp_legs} -- a leg outside the list is invisible "
         "to the report's missing-leg accounting")
+if len(_mut_ids) == 5 and len(set(_mut_ids)) == 5:
+    ok("(S4b) the five mutation matrix children derive unique leg identities")
+else:
+    bad("(S4b) the five mutation matrix children derive unique leg identities", repr(_mut_ids))
 
 # ---- (S7) the mutation legs carry the batteries the webplat leg declines (#12626) ----
 # The three web-platform mutation batteries are the coverage this job exists
-# for: scripts/test-all.sh skip_suite-declines their webplat registrations
-# under VITEST_SHARD, so a monitor that never runs them again is a silent
-# coverage hole no leg's verdict reports. Asserted here: a 3-stem
-# matrix.battery, a DIRECT battery invocation (never test-all.sh — its shard
-# gate would decline the registrations and a group run would re-run the whole
-# webplat suite set), and no VITEST_SHARD or TEST_GROUP env sneaking back in.
+# for; approval is split into three rows arms (#13318), making five matrix
+# children. Asserted here: exact battery/rows coupling, a DIRECT battery
+# invocation through the argv array (never test-all.sh — its shard gate would
+# decline the registrations), fail-closed shape validation, derived artifact
+# identity, and no VITEST_SHARD or TEST_GROUP env sneaking back in.
 _mut_p = []
-if _mut_bats != ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]:
-    _mut_p.append(f"matrix.battery={_mut_bats} != the three webplat battery stems")
-if "apps/web-platform/test/${{ matrix.battery }}.test.sh" not in _mut_b:
-    _mut_p.append("the leg does not invoke the battery script directly")
+if _mut_bats != ["approval-guard1-mutation", "approval-guard1-mutation", "approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]:
+    _mut_p.append(f"matrix.battery sequence={_mut_bats} != approval x3 + destroy + home-census")
+if [r for _, r in _mut_entries[:3]] != ["1-180", "181-285", "286-432"]:
+    _mut_p.append(f"approval rows arms={[r for _, r in _mut_entries[:3]]} != 1-180,181-285,286-432")
+if any(r for _, r in _mut_entries[3:]):
+    _mut_p.append("an unsplit mutation battery carries rows")
+if 'bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"' not in _mut_b:
+    _mut_p.append("the leg does not invoke the battery script directly through its argv array")
+for _tok in ("MATRIX_ROWS: ${{ matrix.rows }}", "MATRIX_BATTERY: ${{ matrix.battery }}", 'args+=(--rows "$MATRIX_ROWS")'):
+    if _tok not in _mut_b:
+        _mut_p.append(f"missing rows-array wiring token {_tok!r}")
+for _tok in ("approval-guard1-mutation matrix child carries no --rows arm", "carries rows=$MATRIX_ROWS; refusing partial coverage"):
+    if _tok not in _mut_b:
+        _mut_p.append(f"missing fail-closed rows-shape token {_tok!r}")
+if 'leg_id="mut-$MATRIX_BATTERY"' not in _mut_b or 'if [ -n "$MATRIX_ROWS" ]; then leg_id="$leg_id-rows-$MATRIX_ROWS"; fi' not in _mut_b:
+    _mut_p.append("Compute leg identity does not derive mut-<battery>[-rows-<range>] in shell")
+if 'LEG_ID: ${{ steps.leg.outputs.leg_id }}' not in _mut_b or 'name: monitor-leg-${{ steps.leg.outputs.leg_id }}' not in _mut_b:
+    _mut_p.append("LEG_ID/artifact do not consume the computed leg identity")
 if re.search(r'bash scripts/test-all\.sh', _mut_b):
     _mut_p.append("the leg invokes test-all.sh — its VITEST_SHARD gate declines every battery registration")
 if "VITEST_SHARD" in _mut_b or "TEST_GROUP" in _mut_b:
     _mut_p.append("VITEST_SHARD/TEST_GROUP set on the mutation leg — the batteries must run whole")
 if _mut_p:
-    bad("(S7) test-webplat-mutations carries the three battery stems via direct invocation", "; ".join(_mut_p))
+    bad("(S7) test-webplat-mutations carries rows-aware battery arms via direct invocation", "; ".join(_mut_p))
 else:
-    ok("(S7) test-webplat-mutations carries the three battery stems via direct invocation")
+    ok("(S7) test-webplat-mutations carries rows-aware battery arms via direct invocation")
 
 # ---- (S8) a completed-but-failing mut leg emits a `RED ` verdict (#12626 review) ----
 # The filer's cap_fail gate recognizes only the runner's own verdict tokens

@@ -167,7 +167,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -253,7 +253,7 @@ jobs:
           report="${RUNNER_TEMP}/approval-request-vend-surfaces-report.json"
           ./node_modules/.bin/vitest run test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts \
             --reporter=json --outputFile="$report"
-          jq -e '.numPassedTests >= 29 and .numPendingTests == 0 and .numFailedTests == 0' "$report" >/dev/null \
+          jq -e '.numPassedTests >= 38 and .numPendingTests == 0 and .numFailedTests == 0' "$report" >/dev/null \
             || { echo "::error::vend approval surface live-database cases did not all execute"; jq '{numPassedTests,numPendingTests,numFailedTests}' "$report"; exit 1; }
 
       # Prod-parity catalog diff — read-only introspection over the run-verify

@@ -1522,11 +1522,12 @@ async function runOuterSmoke(appRoot) {
       };
     } else if (res.status === 0) {
       verdict = { verdict: "smoke_ok", reason: "ok" };
-    } else if (/operation not permitted|no permissions to create new namespace/i.test(`${res.stderr ?? ""}`)) {
-      // In-image envs that forbid unprivileged userns land here (bwrap's
-      // denial text is "No permissions to create new namespace" — NOT the
-      // EPERM phrase; both shapes must classify) — infra, not a mount-table
-      // defect (the deploy replay is the EPERM signal).
+    } else if (/operation not permitted|no permissions to create (?:a )?new namespace/i.test(`${res.stderr ?? ""}`)) {
+      // In-image envs that forbid unprivileged userns land here (Debian 12 bwrap 0.8
+      // emits "No permissions to create new namespace", Debian 13 Trixie bwrap 0.12
+      // emits "No permissions to create a new namespace" — NOT the EPERM phrase; all
+      // shapes must classify) — infra, not a mount-table defect (the deploy replay is
+      // the EPERM signal).
       verdict = { verdict: "canary_infra_error", reason: "bwrap_operation_not_permitted" };
     } else {
       // The CLI started and failed INSIDE the wrap — the case this smoke

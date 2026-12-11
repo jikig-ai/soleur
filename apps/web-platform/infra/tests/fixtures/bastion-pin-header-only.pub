@@ -1,0 +1,3 @@
+# SYNTHESIZED test fixture (#12867 J-a, Guard 3): an ED25519 public key generated with ssh-keygen when
+# jump-holder-role.tftest.hcl was written. It belongs to no host; its private half was discarded.
+# (header only: no key line, the shape of the committed pin before capture)

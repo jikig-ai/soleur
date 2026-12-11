@@ -23,8 +23,37 @@
 # subsequent dispatch of `apply-deploy-pipeline-fix.yml` uses the new
 # `DEPLOY_SSH_PRIVATE_KEY` and authenticates successfully.
 #
-# Rotation: `terraform apply -replace=tls_private_key.ci_ssh` rolls the
-# keypair. `doppler_secret.deploy_ssh_private_key.value` rolls in the
+# Rotation gate (#12867 J-a, C2): every workflow apply of this root runs
+# ci_key_rotation_gate on the saved plan it applies (the gate runs terraform show
+# itself) and ci_key_rotation_bound on the line directly before the apply (the
+# sweep in tests/scripts/test-jump-holder-gate.sh states which applies; the
+# applies it does not cover are named in the header of
+# tests/scripts/lib/jump-holder-gate.sh, the single copy). The gate refuses any plan that changes
+# the key set (tls_private_key.ci_ssh, doppler_secret.deploy_ssh_private_key, terraform_data.root_authorized_keys)
+# unless the jump holder is clear (committed a web host, every live ssh. rule its address). The order is
+# drain (local.jump_holder off the bastion), rotate, bastion-host-replace,
+# flip back.
+#
+# Rotation (the ONE copy of the recipe; runbooks/bastion-host.md points here):
+# a SAVED plan, scoped by -target to the key and the two resources that roll
+# with it, gated, checked to touch nothing else, and applied as saved, through
+# scripts/lib/doppler-read.sh tfapply (the operator state-writing lever). The
+# bastion is NOT in the plan: its user_data bakes this key, so it rolls in the
+# next step, bastion-host-replace, with that workflow's preflight and TOCTOU.
+# The plan and its JSON hold root variables in clear, so they live in a
+# mktemp dir, never in the repo. From the repo root:
+#   d="$(mktemp -d)"; R=scripts/lib/doppler-read.sh
+#   bash "$R" tfapply plan -replace=tls_private_key.ci_ssh -target=tls_private_key.ci_ssh -target=doppler_secret.deploy_ssh_private_key -target=terraform_data.root_authorized_keys -out="$d/tfplan" && \
+#   bash "$R" tfapply show -json "$d/tfplan" > "$d/plan.json" && \
+#   jq -e '[.resource_changes[] | select(.change.actions != ["no-op"]) | .address] - ["tls_private_key.ci_ssh", "doppler_secret.deploy_ssh_private_key", "terraform_data.root_authorized_keys"] == []' "$d/plan.json" && \
+#   TUNNEL_ID="$(bash "$R" tfapply output -raw cf_tunnel_id)" TUNNEL_ACCOUNT_ID="$(bash "$R" tfapply output -raw cf_tunnel_account_id)" JUMP_GATE_CHDIR=apps/web-platform/infra bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1" && ci_key_rotation_bound "$1"' _ "$d/tfplan" && \
+#   bash "$R" tfapply apply "$d/tfplan"
+#   rm -rf "$d"
+# The five commands are one && chain, so a refusing scope check, gate or bound
+# stops it before the apply even when the block is pasted whole into a shell (a
+# non-zero exit there means the plan touches more than the key, the holder is
+# not clear, or the saved plan changed after the gate graded it).
+# This rolls the keypair. `doppler_secret.deploy_ssh_private_key.value` rolls in the
 # same apply (no `ignore_changes`). `terraform_data.root_authorized_keys`
 # re-fires because its `triggers_replace` hash changes; the new public
 # key is appended. The OLD public key remains in `authorized_keys` until

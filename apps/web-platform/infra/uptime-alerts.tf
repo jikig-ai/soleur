@@ -304,10 +304,11 @@ resource "betteruptime_monitor" "app_health" {
 # keyward answers {"status":"ok"} or {"status":"degraded"}: degraded when its control object is unreachable or a
 # Sentry send failed in the last hour, so this monitor is also the page for "keyward's own Sentry went quiet". It is
 # applied with the rest of this root on merge, before the attended act-1 deploy: until then it pages "down", which is
-# true. /health reveals one field and nothing else.
+# true. /health reveals one field and nothing else. keyward runs on its dedicated Cloudflare account (#13799) and is
+# reached only at its workers.dev ORIGIN; a parity test holds this URL to ORIGIN in apps/keyward/worker/src/config.js.
 resource "betteruptime_monitor" "keyward_health" {
   monitor_type       = "keyword"
-  url                = "https://keyward.soleur.ai/health"
+  url                = "https://keyward.soleur-keyward.workers.dev/health"
   pronounceable_name = "keyward key release health"
 
   # Compact JSON, exactly as apps/keyward/worker/src/index.js serializes it.

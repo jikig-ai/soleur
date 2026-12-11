@@ -82,7 +82,7 @@ const WEB_PLATFORM_WORKFLOW = resolve(
   ".github/workflows/apply-web-platform-infra.yml",
 );
 
-/** Strip `#` and `//` line comments, quote-aware (mirrors terraform-target-parity.test.ts). */
+/** Strip `#` and `//` line comments, quote-aware (a quote toggle; terraform-target-parity.test.ts now has its own, template-aware lexer). */
 function stripLineComment(line: string): string {
   let inStr = false;
   for (let i = 0; i < line.length; i++) {

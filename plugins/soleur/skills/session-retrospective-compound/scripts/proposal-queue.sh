@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
+# postmerge-safe
+# (The marker above lets postmerge Phase 5.85 run this script from a plan's agent-run steps: it writes only the local queue.)
 # Proposal queue manager for session-retrospective-compound (#12578).
 # Enforces retrospective-redact.sh scrubbing, heal-skill diff preview contract,
 # eval-harness gated-skills.json classifier gating, and append-only audit.jsonl trail.
 # Usage:
 #   proposal-queue.sh enqueue --id <id> --category <cat> --title <title> [--target-file <path>] [--run-id <id>] [--reviewed-coverage <full|sequential-fallback>] --body-file <path> [--queue-dir <dir>]
-#   proposal-queue.sh list [--status <pending-operator|approved|rejected|all>] [--queue-dir <dir>] [--json]
+#   proposal-queue.sh list [--status <pending-operator|approved|rejected|applied|all>] [--queue-dir <dir>] [--json]
 #   proposal-queue.sh show --id <id> [--queue-dir <dir>]
 #   proposal-queue.sh decide --id <id> --decision <approve|reject> --rationale <text> [--eval-verdict-file <path>] [--queue-dir <dir>]
+#   proposal-queue.sh apply --id <id> --pr <N> --rationale <text> [--queue-dir <dir>]
 #   proposal-queue.sh --discover
+# decide acts on pending-operator only and refuses approval headless. apply moves an approved proposal to applied
+# once its PR has merged (check `gh pr view <N> --json state` = MERGED first); it runs headless, because it records
+# an approval the operator already gave and grants none. On success apply prints `applied <id> pr=<N>` on stdout.
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -16,12 +22,24 @@ REDACT_SH="${SOLEUR_RETROSPECTIVE_REDACT_SH:-$SCRIPT_DIR/retrospective-redact.sh
 GATED_SKILLS_JSON="${SOLEUR_GATED_SKILLS_JSON:-$SCRIPT_DIR/../../eval-harness/gated-skills.json}"
 
 if [[ $# -eq 0 ]]; then
-  echo "proposal-queue: subcommand required (enqueue|list|show|decide|--discover)" >&2
+  echo "proposal-queue: subcommand required (enqueue|list|show|decide|apply|--discover)" >&2
   exit 2
 fi
 
+usage() {
+  cat <<'EOF'
+usage: proposal-queue.sh <enqueue|list|show|decide|apply|--discover> [options]
+  enqueue --id <id> --category <cat> --title <title> --body-file <path> [--target-file <path>] [--run-id <id>] [--reviewed-coverage <full|sequential-fallback>]
+  list [--status <pending-operator|approved|rejected|applied|all>] [--json]
+  show --id <id>
+  decide --id <id> --decision <approve|reject> --rationale <text> [--eval-verdict-file <path>]   (pending-operator only; approve refused headless)
+  apply --id <id> --pr <N> --rationale <text>   (approved -> applied after PR N merged; runs headless)
+  every verb takes [--queue-dir <dir>]
+EOF
+}
+
 if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-  echo "usage: proposal-queue.sh <enqueue|list|show|decide|--discover> [options]"
+  usage
   exit 0
 fi
 
@@ -66,6 +84,7 @@ JSON_OUT=0
 DECISION=""
 RATIONALE=""
 EVAL_VERDICT_FILE=""
+PR_NUMBER=""
 HEADLESS_FLAG=0
 
 while [[ $# -gt 0 ]]; do
@@ -108,10 +127,13 @@ while [[ $# -gt 0 ]]; do
     --eval-verdict-file)
       [[ $# -ge 2 ]] || { echo "proposal-queue: --eval-verdict-file requires a value" >&2; exit 2; }
       EVAL_VERDICT_FILE="$2"; shift 2 ;;
+    --pr)
+      [[ $# -ge 2 ]] || { echo "proposal-queue: --pr requires a value" >&2; exit 2; }
+      PR_NUMBER="$2"; shift 2 ;;
     --headless)
       HEADLESS_FLAG=1; shift ;;
     -h|--help)
-      echo "usage: proposal-queue.sh <enqueue|list|show|decide|--discover> [options]"
+      usage
       exit 0 ;;
     --auto-apply)
       echo "proposal-queue: --auto-apply refused — all proposals are pending-operator only" >&2
@@ -131,7 +153,7 @@ trap 'rm -rf "$SCRATCH_DIR"' EXIT
 
 python3 - "$SUBCMD" "$QUEUE_DIR" "$REDACT_SH" "$GATED_SKILLS_JSON" "$SCRATCH_DIR" \
   "$PROP_ID" "$CATEGORY" "$TITLE" "$TARGET_FILE" "$RUN_ID" "$REVIEWED_COVERAGE" \
-  "$BODY_FILE" "$STATUS_FILTER" "$JSON_OUT" "$DECISION" "$RATIONALE" "$EVAL_VERDICT_FILE" <<'PY'
+  "$BODY_FILE" "$STATUS_FILTER" "$JSON_OUT" "$DECISION" "$RATIONALE" "$EVAL_VERDICT_FILE" "$PR_NUMBER" <<'PY'
 import datetime
 import fcntl
 import glob
@@ -159,11 +181,16 @@ import sys
     decision,
     rationale,
     eval_verdict_file,
-) = sys.argv[1:18]
+    pr_number,
+) = sys.argv[1:19]
 
 json_out = (json_out_s == "1")
-ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# Use with fullmatch only: re.match with a `$` anchor accepts a trailing newline.
+ID_RE = re.compile(r"[A-Za-z0-9._-]+")
+PR_RE = re.compile(r"[1-9][0-9]{0,9}")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+# CTRL_RE widened to C1 controls and bidi embedding/override/isolate characters, for the one forwarded gate line.
+GATE_LINE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 VALID_CATEGORIES = {
     "workflow",
     "agent",
@@ -184,7 +211,7 @@ def utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def validate_id(pid: str):
-    if not pid or not ID_RE.match(pid) or ".." in pid or pid in (".", ".."):
+    if not pid or not ID_RE.fullmatch(pid) or ".." in pid or pid in (".", ".."):
         sys.stderr.write(f"proposal-queue: invalid --id '{pid}'\n")
         sys.exit(2)
 
@@ -228,10 +255,23 @@ def scrub_file(in_path: str, mode: str) -> str:
     proc = subprocess.run(
         ["bash", redact_sh, "--mode", mode, "--input", in_path, "--output", out_path],
         capture_output=True,
-        text=True,
     )
-    if proc.returncode != 0 or not os.path.isfile(out_path):
-        sys.stderr.write(f"proposal-queue: redaction gate rejected content (rc={proc.returncode})\n")
+    rc = proc.returncode
+    if rc != 0 or not os.path.isfile(out_path):
+        if rc == 1:
+            reason = "rejected content (rc=1)"
+        elif rc == 2:
+            # rc 2 is forwarded because this script builds the child's argv: its rc-2 lines name configuration,
+            # not content. Last non-empty line only, sanitized and cut to 300 characters.
+            err_text = proc.stderr.decode("utf-8", errors="replace")
+            lines = [GATE_LINE_CTRL_RE.sub(" ", ln).strip() for ln in err_text.split("\n")]
+            lines = [ln for ln in lines if ln]
+            reason = "refused (rc=2)" + (f": {lines[-1][:300]}" if lines else "")
+        elif rc == 0:
+            reason = "unavailable (rc=0): no output written"
+        else:
+            reason = f"unavailable (rc={rc})"
+        sys.stderr.write(f"proposal-queue: redaction gate {reason}\n")
         sys.exit(1)
     with open(out_path, "r", encoding="utf-8") as fh:
         return fh.read()
@@ -275,12 +315,15 @@ def check_gated_target(tfile: str):
         sys.exit(2)
     return False, "none"
 
-def append_audit(qdir: str, record: dict):
+_queue_lock_fd = None
+
+def hold_queue_lock(qdir: str):
+    # Takes the queue's .audit.lock and holds it until the process exits (idempotent). A status transition takes it
+    # before reading the proposal, so its status check, proposal write and audit append are one critical section.
+    global _queue_lock_fd
+    if _queue_lock_fd is not None:
+        return
     ensure_queue_dir(qdir)
-    audit_path = os.path.join(qdir, "audit.jsonl")
-    if os.path.islink(audit_path):
-        sys.stderr.write("proposal-queue: symlink audit.jsonl refused\n")
-        sys.exit(2)
     lock_path = os.path.join(qdir, ".audit.lock")
     if os.path.islink(lock_path):
         sys.stderr.write("proposal-queue: symlink .audit.lock refused\n")
@@ -289,17 +332,25 @@ def append_audit(qdir: str, record: dict):
     if hasattr(os, "O_NOFOLLOW"):
         lock_flags |= os.O_NOFOLLOW
     lock_fd = os.open(lock_path, lock_flags, 0o600)
-    with os.fdopen(lock_fd, "w") as lfh:
-        fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
-        app_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-        if hasattr(os, "O_NOFOLLOW"):
-            app_flags |= os.O_NOFOLLOW
-        afd = os.open(audit_path, app_flags, 0o644)
-        line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-        try:
-            os.write(afd, line)
-        finally:
-            os.close(afd)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    _queue_lock_fd = lock_fd
+
+def append_audit(qdir: str, record: dict):
+    ensure_queue_dir(qdir)
+    audit_path = os.path.join(qdir, "audit.jsonl")
+    if os.path.islink(audit_path):
+        sys.stderr.write("proposal-queue: symlink audit.jsonl refused\n")
+        sys.exit(2)
+    hold_queue_lock(qdir)
+    app_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        app_flags |= os.O_NOFOLLOW
+    afd = os.open(audit_path, app_flags, 0o644)
+    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        os.write(afd, line)
+    finally:
+        os.close(afd)
 
 def parse_proposal(path: str):
     with open(path, "r", encoding="utf-8") as fh:
@@ -337,6 +388,8 @@ def render_proposal(meta: dict, body: str) -> str:
         "created_at",
         "decided_at",
         "decision_rationale",
+        "applied_at",
+        "applied_pr",
     ]
     lines = ["---"]
     for k in keys:
@@ -361,7 +414,7 @@ if subcmd == "enqueue":
         sys.stderr.write(f"proposal-queue: invalid --reviewed-coverage '{cov}'\n")
         sys.exit(2)
     rid = run_id or "none"
-    if rid != "none" and not ID_RE.match(rid):
+    if rid != "none" and not ID_RE.fullmatch(rid):
         sys.stderr.write(f"proposal-queue: invalid --run-id '{rid}'\n")
         sys.exit(2)
     if not title or not body_file:
@@ -473,10 +526,14 @@ elif subcmd == "decide":
     if not os.path.isfile(prop_path) or os.path.islink(prop_path):
         sys.stderr.write(f"proposal-queue: proposal '{prop_id}' not found\n")
         sys.exit(2)
+    hold_queue_lock(queue_dir)
     meta, body = parse_proposal(prop_path)
     old_status = meta.get("status", "pending-operator")
     if old_status != "pending-operator":
-        sys.stderr.write(f"proposal-queue: proposal '{prop_id}' is already in terminal status '{old_status}'\n")
+        sys.stderr.write(
+            f"proposal-queue: proposal '{prop_id}' is already decided (status '{old_status}'); "
+            "decide acts only on pending-operator proposals\n"
+        )
         sys.exit(1)
     live_req, live_target = check_gated_target(meta.get("target_file", "none"))
     eval_req = (meta.get("eval_gate_required") == "true") or live_req
@@ -531,6 +588,52 @@ elif subcmd == "decide":
             "rationale": scrubbed_rat,
         },
     )
+    sys.exit(0)
+
+elif subcmd == "apply":
+    # The one transition apply makes: approved -> applied. No headless refusal here: apply records a merged PR
+    # against an approval the operator already gave and grants none (CTO ruling E3).
+    validate_id(prop_id)
+    if not PR_RE.fullmatch(pr_number):
+        sys.stderr.write("proposal-queue: apply requires --pr <N>, the merged PR number\n")
+        sys.exit(2)
+    if not rationale:
+        sys.stderr.write("proposal-queue: --rationale is required for apply\n")
+        sys.exit(2)
+    prop_path = os.path.join(queue_dir, f"{prop_id}.md")
+    if not os.path.isfile(prop_path) or os.path.islink(prop_path):
+        sys.stderr.write(f"proposal-queue: proposal '{prop_id}' not found\n")
+        sys.exit(2)
+    hold_queue_lock(queue_dir)  # a second concurrent apply waits here, then reads `applied` and is refused
+    meta, body = parse_proposal(prop_path)
+    old_status = meta.get("status", "pending-operator")
+    if old_status != "approved":
+        sys.stderr.write(
+            f"proposal-queue: apply refused: proposal '{prop_id}' has status '{old_status}'; "
+            "only an approved proposal can be applied\n"
+        )
+        sys.exit(1)
+    scrubbed_rat = scrub_text(rationale, "file")
+    now = utc_now()
+    meta["status"] = "applied"
+    meta["applied_at"] = now
+    meta["applied_pr"] = pr_number
+    atomic_write(prop_path, render_proposal(meta, body))
+    append_audit(
+        queue_dir,
+        {
+            "timestamp": now,
+            "event": "applied",
+            "id": prop_id,
+            "category": meta.get("category", "skill"),
+            "target_file": meta.get("target_file", "none"),
+            "from_status": old_status,
+            "to_status": "applied",
+            "pr": int(pr_number),
+            "rationale": scrubbed_rat,
+        },
+    )
+    print(f"applied {prop_id} pr={pr_number}")
     sys.exit(0)
 
 else:

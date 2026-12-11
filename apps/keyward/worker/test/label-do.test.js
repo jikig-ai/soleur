@@ -16,6 +16,7 @@ import {
   now,
   holdControl,
 } from "./helpers.js";
+import { ORIGIN } from "../src/config.js";
 
 const ack = (env, admin, label = "prd", r_sha256 = "a".repeat(64)) =>
   adminPost(env, "ack-recovery", { label, r_sha256 }, admin.full, { label });
@@ -190,11 +191,25 @@ describe("enroll", () => {
     expect((await enroll(env, host)).status).toBe(200);
   });
 
-  test("an age_r larger than 1 KiB is 413", async () => {
+  test("a post-quantum age_r (an armored ML-KEM-768 + X25519 ciphertext of R is 2,360 bytes) enrolls", async () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
     await openWindow(env, admin);
-    const r = await enroll(env, await genKey(), { age_r: "x".repeat(1025) });
+    expect((await enroll(env, await genKey(), { age_r: "x".repeat(2360) })).status).toBe(200);
+  });
+
+  test("a maximal 4 KiB age_r fits the 8 KiB body cap (the whole enroll body is over 4 KiB)", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    await openWindow(env, admin);
+    expect((await enroll(env, await genKey(), { age_r: "x".repeat(4096) })).status).toBe(200);
+  });
+
+  test("an age_r larger than 4 KiB is 413", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    await openWindow(env, admin);
+    const r = await enroll(env, await genKey(), { age_r: "x".repeat(4097) });
     expect(r.status).toBe(413);
   });
 });
@@ -478,6 +493,47 @@ describe("release", () => {
   });
 });
 
+describe("signed bytes bind v2 and ORIGIN (#13799, T1b)", () => {
+  // Every row is an otherwise-valid request by the right key; only the signed form differs.
+  const FOREIGN = "https://keyward.soleur.ai";
+
+  for (const [name, opts] of [
+    ["the v1 form (no ORIGIN, no suite)", { signV1: true }],
+    [`another origin (${FOREIGN})`, { signOrigin: FOREIGN }],
+  ]) {
+    test(`release: a request signed over ${name} is refused and changes nothing`, async () => {
+      const { env, host } = await enrolledEnv();
+      const s = env.__storage("prd");
+      const before = s.snapshot();
+      const writes = s.writes;
+      const r = await release(env, host, { counter: 1, ...opts });
+      expect([r.status, r.json.reason]).toEqual([401, "signature"]);
+      expect(r.json.passphrase).toBeUndefined();
+      expect(s.snapshot()).toBe(before);
+      expect(s.writes).toBe(writes);
+      expect((await s.get("meta")).last_counter).toBe(0);
+      // Control: the same request signed over v2 and ORIGIN is released.
+      expect((await release(env, host, { counter: 1 })).status).toBe(200);
+    });
+
+    test(`enroll: a request signed over ${name} is refused and leaves the window open`, async () => {
+      const env = makeEnv();
+      const admin = await installAdminKeys();
+      expect((await openWindow(env, admin)).status).toBe(200);
+      const s = env.__storage("prd");
+      const before = s.snapshot();
+      const host = await genKey();
+      const r = await enroll(env, host, opts);
+      expect([r.status, r.json.reason]).toEqual([401, "signature"]);
+      expect(s.snapshot()).toBe(before);
+      expect(await s.get("meta")).toBeUndefined();
+      expect(await s.get("kek")).toBeUndefined();
+      // Control: the same enroll signed over v2 and ORIGIN succeeds.
+      expect((await enroll(env, host)).status).toBe(200);
+    });
+  }
+});
+
 describe("ack-recovery", () => {
   test("a wrong hash is refused; the right hash acks and deletes age_r", async () => {
     const { env, admin } = await enrolledEnv();
@@ -541,12 +597,12 @@ describe("window", () => {
   test("window-open returns a boolean only, for prd only", async () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
-    const closed = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    const closed = await call(env, new Request(`${ORIGIN}/v1/window-open?label=prd`));
     expect(closed.json).toEqual({ open: false });
     await openWindow(env, admin);
-    const open = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    const open = await call(env, new Request(`${ORIGIN}/v1/window-open?label=prd`));
     expect(open.json).toEqual({ open: true });
-    const other = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=rehearsal"));
+    const other = await call(env, new Request(`${ORIGIN}/v1/window-open?label=rehearsal`));
     expect(other.status).toBe(404);
   });
 

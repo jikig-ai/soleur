@@ -363,6 +363,8 @@ if [[ -f "$TALLY_SCRIPT" ]]; then
       # would exit the hook mid-loop — the opposite of this block's fail-open
       # contract.
       _TC=$(printf '%s' "$TALLY_OUT" | grep -o "cap:${_TD}=[0-9]*" | cut -d= -f2 || true)
+      # A cap-only key (cap:escalations, #13922) has no count on the tally:
+      # line, so _TN is empty and it is skipped here — never add it there.
       _TN=$(printf '%s' "$TALLY_OUT" | grep -o "^tally:.*" | grep -o "${_TD}=[0-9]*" | cut -d= -f2 || true)
       if [[ "$_TC" =~ ^[0-9]+$ ]] && [[ "$_TN" =~ ^[0-9]+$ ]] && (( 10#$_TC > 0 )) && (( 10#$_TN >= 10#$_TC )); then
         TALLY_CAPPED="$_TD"; TALLY_CAP="$_TC"; break

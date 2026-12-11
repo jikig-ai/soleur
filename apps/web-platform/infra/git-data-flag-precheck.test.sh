@@ -858,11 +858,14 @@ check("G1-step: the precheck step runs the script, gated only off redeploy (the 
       "git-data-flag-precheck.sh" in str(p.get("run", "")) and "redeploy" in str(p.get("if")) and not p.get("continue-on-error"), p)
 check("G1-env: the precheck step binds exactly {DOPPLER_TOKEN: secrets.DOPPLER_TOKEN_PRD, FLAG_MODE (the confirm mode; refs_assert reads as proof)}",
       p.get("env") == {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN_PRD }}", "FLAG_MODE": "${{ steps.confirm.outputs.mode == 'refs_assert' && 'proof' || steps.confirm.outputs.mode }}"}, p.get("env"))
-cfg = [i for i, s in enumerate(steps) if s.get("id") == "ssh_config"]
+# J-a (#12867): the pin is consumed by the bridge's git-data-pin input (its generator writes the one pinned
+# ssh_config); the root key is fetched before the bridge and handed to it as git-data-key.
+bw = (steps[bridge[0]].get("with") or {}) if len(bridge) == 1 else {}
 pin_users = [s.get("id") or s.get("name") for s in steps if "git-data.pin" in json.dumps(s)]
-check("G1-pin: the pin the precheck writes is read by the ssh_config step, which runs after the precheck and the bridge",
-      len(cfg) == 1 and len(pre) == 1 and len(bridge) == 1 and pre[0] < bridge[0] < cfg[0]
-      and "ssh_config" in pin_users and all(u in ("ssh_config", "Tear down cloudflared SSH bridge") for u in pin_users), (pre, bridge, cfg, pin_users))
+check("G1-pin: the pin the precheck writes is consumed by the bridge's git-data-pin input (with the root key as git-data-key), and the bridge runs after the precheck and the key fetch",
+      len(pre) == 1 and len(bridge) == 1 and len(key) == 1 and pre[0] < key[0] < bridge[0]
+      and bw.get("git-data-pin") == "${{ runner.temp }}/git-data.pin" and bw.get("git-data-key") == "${{ runner.temp }}/gd-root-key"
+      and "CF Tunnel SSH bridge" in pin_users and all(u in ("CF Tunnel SSH bridge", "Tear down cloudflared SSH bridge") for u in pin_users), (pre, key, bridge, bw, pin_users))
 sites = [("step", s.get("id") or s.get("name")) for s in steps if "DOPPLER_TOKEN_PRD" in json.dumps(s)]
 job = (wf.get("jobs") or {}).get("cutover") or {}
 sites += [("job", k) for k, v in job.items() if k != "steps" and "DOPPLER_TOKEN_PRD" in json.dumps(v, default=str)]

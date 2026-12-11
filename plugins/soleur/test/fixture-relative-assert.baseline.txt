@@ -188,8 +188,11 @@
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
+3	apps/keyward/host/build.sh
+17	apps/keyward/host/build.test.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
+3	apps/web-platform/infra/bastion-jump-log.sh
 1	apps/web-platform/infra/bastion-kernel-marker.test.sh
 1	apps/web-platform/infra/bastion.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
@@ -242,6 +245,7 @@
 2	apps/web-platform/infra/inngest-cutover-flip.test.sh
 6	apps/web-platform/infra/inngest-cutover-latch.test.sh
 2	apps/web-platform/infra/inngest-doublefire-probe.sh
+1	apps/web-platform/infra/inngest-host-replace-liveness-gate.test.sh
 5	apps/web-platform/infra/inngest-inventory.sh
 1	apps/web-platform/infra/inngest-inventory.test.sh
 128	apps/web-platform/infra/inngest-key-rotate-workflow.test.sh
@@ -250,6 +254,7 @@
 2	apps/web-platform/infra/inngest-provision-rehearsal.test.sh
 2	apps/web-platform/infra/inngest-rearm-reminders.sh
 9	apps/web-platform/infra/inngest-rearm-reminders.test.sh
+4	apps/web-platform/infra/inngest-replace-preflight.test.sh
 1	apps/web-platform/infra/inngest.test.sh
 1	apps/web-platform/infra/inngest-userdata-budget.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.sh
@@ -270,6 +275,7 @@
 5	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
+1	apps/web-platform/infra/scripts/jump-dial-probe.sh
 1	apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh
 1	apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh
 1	apps/web-platform/infra/test-fixtures/curl-w-profiles.sh
@@ -334,7 +340,8 @@
 1	.claude/hooks/post-dispatch-watch-gate.sh
 3	.claude/hooks/pre-merge-auto-close-scan.test.sh
 1	.claude/hooks/pre-merge-rebase-parity.test.sh
-8	.claude/hooks/pre-merge-rebase.sh
+11	.claude/hooks/pre-merge-rebase.sh
+4	.claude/hooks/pre-merge-rebase.test.sh
 1	.claude/hooks/prod-write-defer-gate.sh
 1	.claude/hooks/session-rules-loader.sh
 3	.claude/hooks/session-rules-loader.test.sh
@@ -377,7 +384,7 @@
 1	plugins/soleur/scripts/lib/affected-tests/python.sh
 1	plugins/soleur/scripts/lib/bearer-fetch.sh
 9	plugins/soleur/scripts/lib/operator-script.sh
-8	plugins/soleur/scripts/lib/session-state.sh
+10	plugins/soleur/scripts/lib/session-state.sh
 3	plugins/soleur/scripts/lib/tmp-classify.sh
 1	plugins/soleur/scripts/pipeline-tally.sh
 5	plugins/soleur/scripts/pipeline-tally.test.sh
@@ -445,7 +452,7 @@
 1	plugins/soleur/test/c4-model-freshness.test.sh
 3	plugins/soleur/test/check-deps-adapter-drift.test.sh
 3	plugins/soleur/test/ci-head-verdict.test.sh
-1	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
+3	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
 1	plugins/soleur/test/claude-code-action-auth.test.sh
 1	plugins/soleur/test/collision-precheck.test.sh
 1	plugins/soleur/test/compaction-state-hook.test.sh
@@ -481,7 +488,7 @@
 56	plugins/soleur/test/regenerate-shard-manifest.test.sh
 1	plugins/soleur/test/required-checks-canonical-parity.test.sh
 1	plugins/soleur/test/resolve-debt.test.sh
-13	plugins/soleur/test/scripts-shard-totality-mutations.sh
+15	plugins/soleur/test/scripts-shard-totality-mutations.sh
 1	plugins/soleur/test/scripts-shard-totality.test.sh
 1	plugins/soleur/test/session-state.test.sh
 11	plugins/soleur/test/ship-battery-owed.test.sh
@@ -642,9 +649,11 @@
 7	tests/scripts/argv-bearer-sweep/10-s8-s9.sh
 3	tests/scripts/lib/gate-suite-harness.sh
 2	tests/scripts/lib/inngest-host-dark-gate.sh
+3	tests/scripts/lib/inngest-replace-preflight.sh
+3	tests/scripts/lib/jump-holder-gate.sh
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
-7	tests/scripts/test-bastion-host-replace-workflow.sh
+9	tests/scripts/test-bastion-host-replace-workflow.sh
 4	tests/scripts/test-bastion-logs-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
 9	tests/scripts/test-cf-account-migration-scope.sh

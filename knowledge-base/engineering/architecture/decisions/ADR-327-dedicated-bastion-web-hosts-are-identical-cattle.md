@@ -528,3 +528,170 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 - **The stored budget.** Measured with B and its review round (terraform 1.17.2, fixture inputs, 2026-12-06):
   `bastion.test.sh` BUDGET printed raw 61,245 B, stored 26,132 B against the 32,768 B cap (the PR body's
   "user_data headroom" section); that row and the plan-time precondition hold the cap.
+
+## Addendum — 2026-12-07 (#12867 J-log, the jump login log)
+
+**Status: adopting until the replace that boots it.** Plan:
+`knowledge-base/project/plans/archive/20261208-083217-2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md` (J-log); measured shapes in
+`knowledge-base/project/specs/archive/20261208-083217-feat-feat-12867-jump-pr/jlog-evidence.md`.
+
+- **Supersedes two statements, which stay as written above.** The 2026-12-02 addendum's "has one writer, the emitter,
+  so the source is the identity": `soleur-bastion-logs-prd` now has two writers on the same host, the kernel marker and
+  the jump login log. The source still identifies the bastion; each reader selects its writer by message prefix
+  (`SOLEUR_HOST_KERNEL` for `host-state.sh`, `SOLEUR_BASTION_JUMP` for `scripts/bastion-jump-log-read.sh`). The
+  2026-12-05 addendum's "Until the jump PR, a `soleur-jump` login is not logged off the host": the log now exists,
+  from the boot that runs it.
+- **What is logged.** `bastion-jump-log.sh`, run as root every minute by a timer, reads sshd and the kernel from the
+  journal after a stored cursor and posts one `SOLEUR_BASTION_JUMP v=1 role=bastion` line per event: `accept`,
+  `failed` (publickey, invalid_user, not_allowed, preauth), `open dst=<ip>:22` (a kernel log of a new soleur-jump
+  connection, from a log-only nft row directly above the jump accept row, which matches jump-set members only),
+  `denied src=` (a forward outside PermitOpen; no destination, which is client text), plus `start` per boot,
+  `alive` after an idle hour (a pull-side coverage line, not a monitor: no heartbeat resource, no alert), `gap` when
+  the cursor rotated away or journald suppressed sshd lines, and `refused` for a line no grammar admits. Client text
+  (user names, forward host names) is never posted. The post, token handling and egress are the kernel marker's; no
+  egress row is added.
+- **The optional Logs row now carries the jump log too.** The 2026-12-02 reasoning that the `optional` Logs egress
+  row "degrades the marker only" no longer holds: a skipped lookup also holds back the jump log. It delays without
+  losing (the cursor is held and the run exits 75 to retry each minute; the backlog drains when the lookup returns),
+  and `scripts/bastion-jump-log-read.sh` reads the delay as `not-flowing`, never as clean. The heartbeat stays
+  independent of the lookup, as ruled. The jump log reads its token and URL from `/etc/soleur/bastion-kernel-marker.env`:
+  renaming or removing the kernel marker's env file breaks it.
+- **Residuals.** Root on the bastion can stop the emitter and post lines that pass the grammar (the breach runbook
+  reads the log as INCONCLUSIVE after the earliest possible compromise time). journald's per-unit rate limit can drop
+  sshd lines; its `Suppressed N messages` notice is posted as `gap since=unknown` (which transport journald stamps on
+  it is measured on the J-log boot rehearsal). Above 30 new connections a minute the nft log row drops lines, but
+  every session also writes an unthrottled `accept`. A 2xx from the ingest is taken as delivered (the kernel
+  marker's rule), though a 2xx has been seen with nothing stored (#7811): lines lost that way inside a window under
+  two hours long are not detected by the reader. An in-place reboot can lose journald's unsynced tail; the reader
+  treats every `start` in the window as a break. A line's `boot_id` is the boot that posted it. A line can be posted
+  twice after an interruption between its 2xx and the cursor write; the reader counts exact copies once. A session
+  opened before `--since` shows only its later `open` lines. Clock steps move `ts`; the reader places lines by `ts`.
+- **Breach trigger.** The breach access-log runbook gained the jump-path / CI-key trigger and its three-outcome read
+  (#13598).
+- **The stored budget.** `bastion.test.sh` BUDGET, fixture inputs, 2026-12-07: raw 78,471 B, stored 31,528 B against
+  the 32,768 B cap, 1,240 B of headroom (26,132 B before J-log); after the review fixes of #13671, stored 31,268 B,
+  1,500 B of headroom; after the second review round (sshd by `_EXE`, SIGPIPE restored, the kernel-missed notice),
+  stored 31,412 B, 1,356 B of headroom. The emitter ships without comments to fit; its
+  contract lives in `bastion-jump-log.test.sh`'s header. The next bastion script must find bytes first.
+
+## Addendum — 2026-12-07 (#12867 jump PR, J-a)
+
+**Status: adopting until J-b merges.** At J-a's merge the holder is still web-1 and every gate below is armed. The
+bastion path goes live only with J-b's flip of the holder. Plan:
+`knowledge-base/project/plans/archive/20261209-175649-2026-12-07-feat-jump-holder-role-map-and-generator-j-a-plan.md` (rulings T1-T9 and R1-R12,
+Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `bastion-host.md`, "The jump holder".
+
+- **The split.** The jump PR is four PRs: J-log (#13671), J-a, J-b (the flip, and the ADR-220 D1a/D4 and ADR-114 I2
+  edits, T6), J-c. J-a amends only this ADR. It moves no caller onto the bastion and adds no CI SSH destination, so the
+  2026-12-07 "No re-read" clause covers it: `jump_holder` stays web-1, `tunnel_connector_holders` does not exist yet, and
+  no bastion user_data input changes.
+- **Role map (F1, R12).** `var.jump_holder` (default `"web-1"`) replaces the `jump` field of `var.web_hosts`, as the
+  2026-12-01 "Roles" bullet ruled. `local.jump_role_private_ips` in `tunnel.tf` maps every web host plus `bastion` to an
+  address; `bastion` resolves to the literal `local.bastion_private_ip`, so the per-merge `-target` set gains no bastion
+  resource. The `ssh.` ingress renders `ssh://10.0.1.10:22`, as before. A precondition on the tunnel config refuses any
+  value other than the committed default, so the holder moves only by a merged edit, never by a `TF_VAR_` override.
+  `scripts/lib/jump-holder.sh` reads the same default for every non-Terraform reader.
+- **The generator (F3, F4, R1, R8).** `.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh` is the bridge's only
+  ssh_config writer. One holder table maps a holder to its jump login, alias, algorithm and pin. It emits `Host jump` and
+  one `ProxyJump jump` block per other target, each with its own login and pin. The holder's own name and address are
+  aliases of `Host jump`, so the holder is never a hop to itself. Bash callers get `ssh -F <config>`, with no NAT. In
+  Terraform mode the bridge NATs the holder's public IP to the jump listener and each other web host's public IP to a
+  `-L` forward through `jump`. git-data's key and pin are bridge inputs, so one file serves `WEB_HOST_SSH` and
+  `GIT_DATA_SSH`. A dropped forward fails loud and is not respawned (R5). `teardown.sh` undoes the bridge on every exit.
+- **The pin (F5, T2, R10, R11).** `apps/web-platform/infra/bastion-ssh-host-key.pub` pins the Terraform host key, written
+  by `scripts/capture-bastion-host-key.sh` after a three-way fingerprint match. A precondition on `hcloud_server.bastion`
+  requires the pin to equal the key. Until the capture it is red on every plan that includes the bastion, which is the
+  hold: J-a does not merge before the capture. The replace route refuses any plan that deletes or creates
+  `tls_private_key.bastion_host_ssh`, at the gate and again at TOCTOU, recovery included.
+- **DR-1 and C2 (T1, R4).** `tests/scripts/lib/jump-holder-gate.sh` gives one verdict from the committed holder and a live
+  read of the `ssh.` ingress; a failed read is never `clear`. A bastion replace refuses unless it is `clear` (recovery
+  exempt). `ci_key_rotation_gate` runs on the saved plan before every apply of this root and refuses a plan that deletes
+  or creates `tls_private_key.ci_ssh` unless it is `clear`, because the bastion bakes the CI key as `soleur-jump`'s and
+  is never re-rendered. A plan that does not touch the key passes with no live read. Rotation order: drain, rotate,
+  replace, flip back.
+- **The probe (F6, T7, R2).** `jump-dial-probe.yml` is dispatch-only, main-only and read-only. It checks the holder arm:
+  `jump`, then each other target's banner and pinned host key, with no identity offered to a target. Each dispatch needs
+  the owner's typed go. It does not call J-log's reader (T7). The bastion rehearsal arm, its generator hosts, a
+  `github -> bastion` C4 edge and a new ledger row move to J-b (R2), because that arm adds a CI SSH destination.
+- **Sequencing.** J-log and J-a both edit this ADR, `bastion.tf`, `model.c4`, the ledger and
+  `terraform-target-parity.test.ts`. Whichever merges second rebases and re-runs those checks.
+
+### Amendment — 2026-12-08 (#12867 J-a review)
+
+The bullets above stand as ruled on 2026-12-07. The review's CTO rulings (2026-12-08, D1-D4, in the J-a spec's
+`cto-review-rulings-2026-12-08.md`) change four of them:
+
+- **Role map (D2, supersedes "Role map (F1, R12)").** The holder is `local.jump_holder = "web-1"` in `tunnel.tf`, not a
+  variable, so there is no `TF_VAR_` channel to close: the R12 precondition, its locals and the override tftests are
+  gone, and `required_version` stays `>= 1.7`. A value that is not a role-map key fails the plan at the map index.
+  `scripts/lib/jump-holder.sh` lexes that one line.
+- **The generator (D4, amends "The generator").** The holder set is every web row of the target table (a forward port)
+  plus one `bastion` row, so a flip to web-2 needs no table edit; git-data and any unlisted name refuse as
+  `holder_unknown`. In Terraform mode the bridge also logs in with the CI key to each forwarded web host before any NAT
+  (restoring #9534's end-to-end probe), and every hop keeps alive 30 s x 6.
+- **The pin (D1, amends "The pin").** The replace route admits `tls_private_key.bastion_host_ssh` only as exactly
+  no-op, in the replace gate's per-address table. The separate host-key refusal and its TOCTOU re-call are gone; DR-1
+  is still re-checked at TOCTOU.
+- **DR-1 and C2 (amends "DR-1 and C2").** The verdict compares the live `ssh.` service with the committed holder's
+  address: any other service is `live-unexpected`, never `clear`, and every verdict but `clear` names its cause on
+  stderr. C2 is called at every apply site (D3, upheld), reads a zero-change plan (no `resource_changes`) as a pass, and
+  its ABORT is a `::error::` line with the verdict's remedy. C2 also refuses a plan that deletes `hcloud_server.bastion`
+  unless `clear`, since `user_data` is ForceNew and the DR-1 sweep sees only a literal `-replace`; a create alone passes.
+
+### Addendum: 2026-12-09, J-a fix round 2 (#12867)
+
+This amends the 2026-12-08 entries "The generator" and "DR-1 and C2" above. Those entries are left as written.
+
+- **The login before NAT** also covers a web holder at `Host jump`. It runs whether or not there is a forwarded target.
+  The bastion holder is never logged in to, because `soleur-jump` has no shell.
+- **C2's scope.**
+  - C2 refuses, unless `clear`, a plan that deletes or forgets any part of the bastion. That means any
+    `hcloud_*.bastion` resource or any address in `tests/scripts/lib/bastion-resources.txt`, matched on `.address` or
+    `.previous_address`. It also refuses a plan that deletes, creates or forgets the CI key.
+  - Its input contract is `format_version` plus a list `resource_changes`, or no `resource_changes` together with
+    `planned_values`. A `terraform show -json` of state is refused.
+  - "C2 is called at every apply site" means every workflow apply that the sweep in
+    `tests/scripts/test-jump-holder-gate.sh` reads. The applies in `scripts/inngest-key-rotate.sh` and
+    `scripts/key-rotate.sh` are a second guard surface: their exact-table gates (`kr_gate`, `kk_gate`) admit no change
+    to the key or the bastion.
+- **The sweep's contract.** A gate call blocks only in one of three whole-line shapes: `<gate> <arg> || exit 1`, a
+  multi-line `if ! <gate> <arg>; then` that has only `echo` lines before `exit 1` and `fi`, or the same `if !` form on
+  one line. Every other spelling is read as not blocking.
+
+### Addendum: 2026-12-09, J-a fix round 4 (#12867)
+
+This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" above. Those entries are left as written.
+
+- **C2 grades the saved plan, and the apply is bound to it.** `ci_key_rotation_gate <saved-plan>` takes the saved plan
+  (`tfplan`) and refuses its JSON as an argument. It runs `terraform show -json` on the plan itself and takes the plan's
+  sha256 before and after the show; a difference is refused. On a pass it records that sha256 for the plan's path.
+  `ci_key_rotation_bound <saved-plan>`, the code line immediately before each apply's logical line and in the same step,
+  refuses unless that record exists and equals the file's current sha256. The call shapes, where the record lives, every
+  ABORT word, and which applies are guarded by other gates instead, are stated once, in the header of
+  `tests/scripts/lib/jump-holder-gate.sh`. Acts: `bastion-host.md`, "CI-key rotation (C2)".
+- **The key set is wider.** A plan touches the key when it deletes, creates or forgets `tls_private_key.ci_ssh` (as
+  before) or `terraform_data.root_authorized_keys` (replaced exactly when the key changes), or does anything but no-op or
+  read to `doppler_secret.deploy_ssh_private_key` (an update means the stored key changed). Each is matched on `.address`
+  or `.previous_address`, with any index, as before. The bastion family is unchanged.
+- **Why run time.** The round-3 review seats found many ways to make the static sweep grade one plan JSON while another
+  plan was applied: a second `show` onto the same JSON, `&>`, a write by `curl`, `tar` or `gh run download`, a write
+  command behind a prefix. Binding the graded bytes to the applied file at run time closes that whole family. The sweep
+  therefore no longer models JSON paths or file writes. It checks that every apply site has the gate and, on the line
+  before the apply, the bound.
+- **The sweep's class rulings.** (1) An apply step is exempt from a gate step that can be skipped only when its `if:`
+  requires the gate step's success as an exact top-level `&&` term. (2) In an `if:`, any status function other than a
+  leading `success() &&` lets the step run after a failure, so a failed gate does not stop it. (3) Quoted apply text is
+  code, unless the line is a pure `echo`, `printf` or assignment message; a heredoc body likewise, unless the heredoc is
+  opened by `cat`. (4) An apply whose working directory the sweep cannot settle is a site. (5) A step with a non-bash
+  `shell:` that mentions terraform is a violation.
+- **The sweep's class rulings (amended fix round 5).** The rulings above stand as written for round 4; round 5 changes
+  three. (2) Status functions are matched case-insensitively, as the runner matches them (`Always()` is `always()`), in
+  ruling 2 and DR-1 (ruling 1 matches no status function). (4) is reversed: every apply is a site unless its directory is a committed
+  terraform root other than `apps/web-platform/infra`, named on an explicit list in the sweep (derived from the tree:
+  every directory whose `*.tf` declares a backend; a test row recomputes it and fails on drift), and that directory is
+  certain. A step that sets `CDPATH`, makes a symbolic link, or copies a directory (`cp -r`/`-a`, `rsync`) makes it
+  uncertain, since each gives this root a second name. That check is per step and on literal spellings: a second name
+  made in an earlier step, or spelled otherwise, is residual R3 in the sweep header (#13764). (6) is new: each command is read after shell quote removal
+  (`terraform "apply"`, `ap""ply`, `\apply`, `"terraform" apply`); an apply seen only after quote removal is a
+  violation, and a command naming terraform that cannot be split into words is an unreadable apply. The full text is
+  in the sweep's header in `tests/scripts/test-jump-holder-gate.sh`.
