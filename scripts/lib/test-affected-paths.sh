@@ -263,7 +263,10 @@ ALWAYS_ON_SUITES=(
   # #8563's Tier-B credential census — a repo-global property census over every
   # workflow + Terraform tier declaration; no diff-scoped edge can reach it.
   "scripts/cron-artifact-age"
-  "scripts/rename-guard"
+  # scripts/rename-guard is NOT here: (#13849, CTO ruling 2026-12-10) the 5-run
+  # merge_group re-price put its measured median at 13,568 ms (>10s on 5/5 runs),
+  # over the fast-tier cap; demoted to edge-selection — see the
+  # withdrawn-to-edge-selection index below.
   "scripts/allowlist-diff"
   "scripts/assert-dependabot-drain-unit"
   "scripts/expenses-verify-by-check"
@@ -368,6 +371,7 @@ ALWAYS_ON_SUITES=(
   #   plugins/soleur/test/gitleaks-merge-commit.test.sh      -> AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_MERGE_COMMIT_TEST_SH_PATHS
   #   scripts/lint-gh-argv-arg-live                          -> AFFECTED_SCRIPTS_LINT_GH_ARGV_ARG_LIVE_PATHS
   #   scripts/image-cve-public-claim-guard                   -> AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS
+  #   scripts/rename-guard                                   -> AFFECTED_SCRIPTS_RENAME_GUARD_PATHS
   #
   # #11648 withdrew all eight: fresh 5-run merge_group medians (receipts/medians-11648.txt
   # under knowledge-base/project/specs/feat-one-shot-11648-fast-tier-demotion/) put each
@@ -386,6 +390,10 @@ ALWAYS_ON_SUITES=(
   # from the Lever-A re-price put it at 11,494 ms measured. Its edge set is the
   # guard's own SURFACES list, declared verbatim in
   # AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS.
+  #
+  # #13849 (CTO ruling 2026-12-10) added a tenth: scripts/rename-guard, re-priced
+  # to 13,568 ms measured (>10s on 5/5 runs). Its declared edge set lives in
+  # AFFECTED_SCRIPTS_RENAME_GUARD_PATHS.
 )
 
 # CONSUMED EDGE SETS. These labels already carry their edge declarations in
@@ -5609,6 +5617,19 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   "knowledge-base/marketing/"
   "scripts/image-cve-public-claim-guard.test.sh"
   "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/rename-guard (#13849 demotion, re-priced median 13,568 ms, >10s on 5/5 runs) —
+# live rename-laundering gate still runs unconditionally on every PR in secret-scan.yml;
+# locally this unit suite selects whenever the guard, parser, allowlist config, or test
+# fixture harness changes.
+AFFECTED_SCRIPTS_RENAME_GUARD_PATHS=(
+  "scripts/rename-guard.test.sh"
+  "apps/web-platform/scripts/rename-guard.sh"
+  "apps/web-platform/scripts/parse-gitleaks-allowlists.mjs"
+  ".gitleaks.toml"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
 # scripts/lint-gh-dedupe-shape — the suite `cp -r`s the whole real .github tree into a scratch repo and
