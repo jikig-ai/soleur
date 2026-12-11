@@ -9,7 +9,7 @@ status: draft
 
 ## Problem Statement
 
-Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe pricing map (`$49/$149/$499` BYOK), legal agreements, sales battlecards, operational runbooks, and `app.soleur.ai` UX are built for an obsolete positioning: **Company-as-a-Service (CaaS) across 8 business departments for technical solo founders**. Following beta-tester and advisor interviews, Soleur's strategy in Notion and Amélie's `Soleur UX/UI Redesign` workspace pivoted the beachhead to **Segment B: Your AI Engineering Department led by a persistent AI CTO**, taking over ongoing engineering of existing B2B SaaS MVPs for non-technical founders and small teams (`<=5` people, pre-revenue or `<=$10K` MRR). Leaving the old CaaS/`$49`/BYOK framing live actively poisons downstream AI agents, undercuts the `~$1,000/mo` Segment B pricing anchor, contradicts Amélie's UX redesign, and leaves critical security, legal, and billing NFRs unbuilt before paid design partners onboard.
+Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe pricing map (`$49/$149/$499` BYOK), legal agreements, sales battlecards, operational runbooks, and `app.soleur.ai` UX are built for an obsolete positioning: **Company-as-a-Service (CaaS) across 8 business departments for technical solo founders**. Following beta-tester and advisor interviews, Soleur's strategy in Notion and Amélie's `Soleur UX/UI Redesign` workspace pivoted the beachhead to **Segment B: Your AI Engineering Department led by a persistent AI CTO**, taking over ongoing engineering of existing SaaS MVPs for non-technical founders and small teams (`<=5` people, pre-revenue or `<=$10K` MRR). Leaving the old CaaS/`$49`/BYOK framing live actively poisons downstream AI agents, undercuts the `~$1,000/mo` Segment B pricing anchor, contradicts Amélie's UX redesign, and leaves critical security, legal, and billing NFRs unbuilt before paid design partners onboard.
 
 ## Goals
 
@@ -37,7 +37,7 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 - Archive obsolete CaaS synthetic personas/research and conversation-slot CFO memos (`knowledge-base/product/research/*`, `knowledge-base/finance/memos/2026-04-19-conversation-slot-economics-cfo-reconsult.md`, `knowledge-base/product/validation/2026-07-07-agent-operated-crm-validation.md`).
 - Pause scheduled CaaS/CLI blog and social publishing in `knowledge-base/marketing/campaign-calendar.md` until Wave 2 core pages ship.
 - Reconcile Notion `MVP — Segment B`, `Production Readiness Checklist`, and `Capabilities` DB statuses with codebase reality and Amélie's feature-flags + fix-forward + business-hours SLA decisions.
-- Deliver Amélie's alignment pack answering Q4 (business-hours Service Boundaries), Q7 (onboarding mandatory vs. optional connections), Q9 (backend cost/time estimate + credit-ledger data contract), Q10 (PWA-first + Slack/email deep links), Q11 (Next.js 16 + Tailwind + `components/ui/` + `brand-guide.md`), and Q16 (non-regulated B2B SaaS mockup scenario).
+- Deliver Amélie's alignment pack answering Q4 (business-hours Service Boundaries), Q7 (onboarding mandatory vs. optional connections), Q9 (backend cost/time estimate + credit-ledger data contract), Q10 (PWA-first + Slack/email deep links), Q11 (Next.js 16 + Tailwind + `components/ui/` + `brand-guide.md`), and Q16 (non-regulated SaaS mockup scenario).
 
 ### FR1b: Program Governance (Reconciliation 2026-12-11)
 
