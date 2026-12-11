@@ -175,10 +175,11 @@ export function createHookChannel(io: HookChannelIo): HookChannel {
         async readWebAccess() {
           return expect(await request("readWebAccess"), "readWebAccess.res").on;
         },
-        // The dispatcher lists for ITS binding's conversation (B-7). A dispatcher-side failure keeps its code (list-failed:<code>).
+        // The dispatcher lists for ITS binding's conversation (B-7). A dispatcher-side failure keeps its code (list-failed:<code>);
+        // the `fn` label names the channel op, not the RPC: this process reads no approval table (it relays the dispatcher's rows).
         async listLive() {
           const m = await request("listLive");
-          if (m.type === "error.res") throw new ApprovalServiceError("list_live_approvals", m.code);
+          if (m.type === "error.res") throw new ApprovalServiceError("hook-channel:listLive", m.code);
           return expect(m, "listLive.res").rows.map((r) => ({
             // Only the fields decideVend reads cross the channel; the rest of the row is absent by design (data minimization).
             approval: { ...r.approval } as unknown as Awaited<ReturnType<InterceptDeps["listLive"]>>[number]["approval"],

@@ -142,7 +142,11 @@ describe("plain :80 server timeouts (http-timeouts.ts)", () => {
     // inngest-exec-receiver.ts (#9137): the private-TLS step-call receiver — Node defaults are CORRECT there:
     // requestTimeout (300 s) bounds only inbound request receipt (a small POST body), never the streamed
     // step response, which must stream unbounded (ADR-243); a total deadline is exactly the 524 class.
+    // egress-adapters/iron-proxy/main.ts (#11637 PR-3b2): the per-session hook's gRPC server, mTLS-only to the session's injector
+    // on loopback, receive size capped (HOOK_GRPC_MAX_RECEIVE_BYTES); each call's channel request to the dispatcher is bounded by
+    // CHANNEL_REQUEST_TIMEOUT_MS (channel-client.ts) and the process lives only as long as its chain.
     expect(creators).toEqual([
+      "server/egress-adapters/iron-proxy/main.ts",
       "server/index.ts",
       "server/inngest-exec-receiver.ts",
       "server/origin-tls.ts",
