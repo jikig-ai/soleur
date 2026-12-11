@@ -15,7 +15,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { type VendBinding, type VendDeps, type VendRequest, decideVend, isValidVendBinding } from "@/server/credential-broker/vend-decision";
-import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -474,6 +474,38 @@ describe("RPC deadlines (AC-A9)", () => {
     const p = decideVend(d, BINDING, REQUEST);
     await vi.advanceTimersByTimeAsync(VEND_LIST_DEADLINE_MS);
     await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
+  });
+
+  // CTO 2026-12-11 (AC-B4, Phase 10): the injector sets no deadline on the transform call and git has none, so the core's own
+  // deadline on the flag re-read is the only bound on how long the agent's git waits silently (30 s measured before this).
+  it("a flag read that never answers refuses flag-off/read-failed at VEND_FLAG_READ_DEADLINE_MS, not before, and reads no approval", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.readFlag.mockImplementation(() => hang());
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS - 1);
+    expect(d.audit.refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.listLive).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a flag answer that arrives after the deadline vends nothing and leaves no timer", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.readFlag.mockImplementation(() => new Promise((r) => setTimeout(() => r({ on: true }), VEND_FLAG_READ_DEADLINE_MS + 10)));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + 20);
+    await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.consume).not.toHaveBeenCalled();
+    expect(d.audit.vended).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the flag and web-access read deadlines are 5 s (raising either past 5 s is RED)", () => {
+    expect(VEND_FLAG_READ_DEADLINE_MS).toBe(5_000);
+    expect(VEND_WEB_READ_DEADLINE_MS).toBe(5_000);
   });
 
   it("the deadlines are positive and bounded, and the body cap is the 3 MiB the agent text names", () => {

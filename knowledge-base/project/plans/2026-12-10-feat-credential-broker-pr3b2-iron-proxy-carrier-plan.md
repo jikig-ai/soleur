@@ -637,7 +637,8 @@ for later phases:
 - FR-S2 once against the dev GitHub App installation with a real scoped token (CLO L9 conditions), recorded in the PR body.
   GitHub cannot dispatch a workflow that is not yet on the default branch, so pre-merge FR-S2 runs only in a `pull_request`
   job (never `pull_request_target`, so it can never run a fork's code; CTO 2026-12-10) gated on a same-repo head and a named environment; `workflow_dispatch` re-entry is post-merge only. If neither is
-  feasible, FR-S2 moves to #13946.
+  feasible, FR-S2 moves to #13946. **Phase 10 (CTO 2026-12-11): FR-S2 moved to #13946** as a pre-flag-on blocker (a
+  pre-merge run cannot meet CLO L9: no Terraform-applied protected environment, no dev-App-only key path).
 
 **Phase 11 - ADR, C4, memo, legal record, ready.**
 - ADR-325 amendment and ADR-278 addendum; C4 edits including the flag-on dynamic view; memo section 15 with the CLO's final
@@ -1291,7 +1292,9 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
   F95 (the stand-in in a query or body arrives unsubstituted), `modified_request` echo, gRPC error and timeout,
   `type: file` re-read, per-chain RSS within the R16 budget, CPO P-c's two route rows.
 - [ ] AC-B4 B-9: with the hook down, refusing or timed out, no request leaves with a credential; the injector opens no
-  connection except through the forwarder; the hook's 5 s deadline beats iron-proxy's caller deadline (CI row). B-1 seam:
+  connection except through the forwarder; the hook's 5 s per-read deadline (flag and web-access re-reads; list, consume and
+  create 3 s) answers first; iron-proxy sets no deadline on the transform call (Phase 1.5), so the hook's deadline is the
+  only bound (CI row `channel-timeout`; CTO 2026-12-11, decision-challenges.md "AC-B4 hook deadline"). B-1 seam:
   with no PR-3c store the chain does not spawn, `chain-refused` (`stage = b1-refused`) mirrors to Sentry with only
   `workspace_id` and the condition name, and the session takes the mint-failed posture (F2, P14).
 - [ ] AC-B5 B-10: Guard 6 and Guard 11 green; CA key, leaves, hook roots and the token file are absent after teardown on
@@ -1420,7 +1423,7 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 - [ ] AC-L17 The 503 body and every F1 notice are constant copy-deck text: no request bytes, path, query, repository or token;
   the `refused` notice names no B-1 condition or member (CLO L8). The 503 text reaches the forwarder only in the arm line
   from `egress-chain.ts`, and stays the cause-neutral P-d text after every dispose cause; the F1 notice carries the cause.
-- [ ] AC-L18 FR-S2 (if run): dev GitHub App only; one named Jikigai-authored test repository; the token masked with
+- [ ] AC-L18 FR-S2 (if run; Phase 10: moved to #13946, CTO 2026-12-11, so not run in PR-3b2): dev GitHub App only; one named Jikigai-authored test repository; the token masked with
   `::add-mask::` first and revoked in an `always()` step; the real-token step only in a gated `pull_request` job (same-repo
   head, named environment) pre-merge, or on `workflow_dispatch` post-merge;
   no injector or hook log uploaded; the PR body records only outcomes, run id and date (CLO L9).

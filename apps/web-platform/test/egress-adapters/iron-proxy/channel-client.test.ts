@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApprovalServiceError, createInterceptor } from "@/server/credential-broker/intercept";
+import { VEND_CONSUME_DEADLINE_MS, VEND_CREATE_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 import { createHookChannel, CHANNEL_REQUEST_TIMEOUT_MS } from "@/server/egress-adapters/iron-proxy/channel-client";
 import { IRON_PROXY_CAPABILITIES } from "@/server/egress-adapters/iron-proxy/handler";
 import { CHANNEL_PROTOCOL_VERSION as v, encodeFrame, HookMessageSchema, type DispatcherMessage, type HookMessage } from "@/server/egress-chain/protocol";
@@ -183,6 +184,12 @@ describe("fail closed", () => {
       );
       await vi.advanceTimersByTimeAsync(CHANNEL_REQUEST_TIMEOUT_MS + 1);
       expect(await settled).toBe("rejected");
+    });
+    // CTO 2026-12-11 (AC-B4): the channel timeout is only the backstop; every core deadline answers first.
+    it("CHANNEL_REQUEST_TIMEOUT_MS is larger than every core vend deadline", () => {
+      for (const ms of [VEND_FLAG_READ_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS, VEND_CONSUME_DEADLINE_MS, VEND_CREATE_DEADLINE_MS]) {
+        expect(CHANNEL_REQUEST_TIMEOUT_MS).toBeGreaterThan(ms);
+      }
     });
   });
 });

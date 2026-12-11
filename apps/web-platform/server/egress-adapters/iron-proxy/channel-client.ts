@@ -23,7 +23,8 @@ import {
   type HookMessage,
 } from "@/server/egress-chain/protocol";
 
-/** A request the dispatcher has not answered in this long rejects (the core's own deadlines are shorter for list and consume). */
+/** A request the dispatcher has not answered in this long rejects: the outer backstop. The core's own deadlines are shorter for
+ * every op (the flag and web-access re-reads 5 s, list, consume and create 3 s; vend-limits.ts, CTO 2026-12-11). */
 export const CHANNEL_REQUEST_TIMEOUT_MS = 30_000;
 
 type Op = "readFlag" | "readWebAccess" | "listLive" | "consume" | "createVend";

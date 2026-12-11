@@ -79,7 +79,8 @@ import { vendAgentText, type VendAgentTextContext } from "./vend-agent-text";
 import { safeVendFields, VEND_FLAG_SUBREASONS, vendSubreason, type VendReason, type VendSubreason } from "./vend-audit-keys";
 import type { VendCreateOutcome, VendCreateRequest } from "./vend-create";
 import { decideVend, isValidVendBinding, type VendRequest } from "./vend-decision";
-import { VEND_BODY_CAP_BYTES } from "./vend-limits";
+import { VEND_BODY_CAP_BYTES, VEND_FLAG_READ_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS } from "./vend-limits";
+import { within } from "./vend-rpc";
 
 export type {
   BrokerDenyReason,
@@ -376,7 +377,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (latch) return latched(st, latch);
     let flag: Awaited<ReturnType<InterceptDeps["readFlag"]>>;
     try {
-      flag = await deps.readFlag({ workspaceId: session.binding.workspaceId });
+      flag = await within(deps.readFlag({ workspaceId: session.binding.workspaceId }), VEND_FLAG_READ_DEADLINE_MS);
     } catch {
       return refuse(st, "flag-off", "read-failed");
     }
@@ -392,7 +393,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     flagSeenOn = true;
     let web: unknown;
     try {
-      web = await deps.readWebAccess();
+      web = await within(deps.readWebAccess(), VEND_WEB_READ_DEADLINE_MS);
     } catch {
       web = undefined;
     }

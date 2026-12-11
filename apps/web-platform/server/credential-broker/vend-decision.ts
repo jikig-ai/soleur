@@ -6,7 +6,7 @@ import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason, type VendSubreason } from "./vend-audit-keys";
 import { VendDeadlineError, within, withCode } from "./vend-rpc";
-import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "./vend-limits";
+import { VEND_CONSUME_DEADLINE_MS, VEND_FLAG_READ_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "./vend-limits";
 
 /**
  * The vend decision (#11637, ADR-311 D4/D5): may the broker vend one GitHub credential for exactly this request? Pure apart
@@ -109,7 +109,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     // 0. The flag. Off means nothing below runs: no host check, no approval read.
     let flag: BrokerFlag;
     try {
-      flag = await deps.readFlag({ workspaceId: b.workspaceId });
+      flag = await within(deps.readFlag({ workspaceId: b.workspaceId }), VEND_FLAG_READ_DEADLINE_MS);
     } catch {
       return refuse("flag-off", "read-failed");
     }

@@ -9,8 +9,14 @@
  *   the approval; the agent's retry then reads `consume-failed`. `createVendApprovalRequest` gives the create RPC the same
  *   bound (CTO F60): a late create is `approval-unavailable` / `create-timeout`, and the row it may still write is the one
  *   the agent's retry finds.
+ * - The flag and web-access re-read deadlines (CTO 2026-12-11, AC-B4): the injector sets no deadline on the transform call and git
+ *   has none, so the core's own bound on each per-vend re-read is how long the agent's git can wait silently. Past it the read
+ *   refuses as a failed read does (`flag-off` / `read-failed`, `approval-unavailable` / `web-read-failed`): only sooner. The
+ *   hook's 30 s channel timeout stays the outer backstop.
  */
 export const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
 export const VEND_LIST_DEADLINE_MS = 3_000;
 export const VEND_CONSUME_DEADLINE_MS = 3_000;
 export const VEND_CREATE_DEADLINE_MS = 3_000;
+export const VEND_FLAG_READ_DEADLINE_MS = 5_000;
+export const VEND_WEB_READ_DEADLINE_MS = 5_000;

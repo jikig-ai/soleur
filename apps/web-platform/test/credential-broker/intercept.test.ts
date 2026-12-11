@@ -20,6 +20,7 @@ import {
   type InterceptedRequest,
 } from "@/server/credential-broker/intercept";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { VEND_FLAG_READ_DEADLINE_MS, VEND_WEB_READ_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 import type { VendCreateOutcome, VendCreateRequest } from "@/server/credential-broker/vend-create";
 import { stripComments } from "../approval/source-scan";
 import { coreHarness } from "./conformance/harness-core";
@@ -228,6 +229,74 @@ describe("decide() never rejects", () => {
       request(() => Promise.resolve({ bytes: new Uint8Array(VEND_BODY_CAP_BYTES + 1), complete: true })),
     );
     expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
+  });
+});
+
+// CTO 2026-12-11 (AC-B4, Phase 10): the gate's flag and web-access re-reads each have a 5 s core deadline. The injector sets no
+// deadline on the transform call and git none, so without it a hung dispatcher held the agent's git for the channel's 30 s.
+describe("gate read deadlines (AC-B4)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const hang = <T,>() => new Promise<T>(() => {});
+  const read = (): InterceptedRequest => ({
+    method: "GET",
+    host: "api.github.com",
+    connectTarget: null,
+    sni: null,
+    requestTarget: "/repos/acme/widgets/issues",
+    headers: [["Host", "api.github.com"]],
+    body: async () => ({ bytes: new Uint8Array(0), complete: true }),
+  });
+
+  it("a flag read that never answers refuses flag-off/read-failed at the deadline, not before, with no web-access read", async () => {
+    vi.useFakeTimers();
+    const { d, refused } = writeDeps();
+    const readWeb = vi.fn(async () => true);
+    const p = createInterceptor({ ...d, readFlag: () => hang(), readWebAccess: readWeb }, SESSION, CAPS).decide(read());
+    let settled = false;
+    void p.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toMatchObject({ outcome: "deny", reason: "flag-off", subreason: "read-failed" });
+    expect(readWeb).not.toHaveBeenCalled();
+    expect(refused.mock.calls.map((c) => c[0])).toMatchObject([{ reason: "flag-off", subreason: "read-failed" }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a web-access read that never answers (flag on) refuses approval-unavailable/web-read-failed at the deadline", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const p = createInterceptor({ ...d, readWebAccess: () => hang() }, SESSION, CAPS).decide(read());
+    let settled = false;
+    void p.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(VEND_WEB_READ_DEADLINE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "web-read-failed" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("answers that arrive after the deadline (flag on, web on) inject nothing", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const late = <T,>(v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), VEND_FLAG_READ_DEADLINE_MS + 10));
+    const p = createInterceptor({ ...d, readFlag: late({ on: true as const }) }, SESSION, CAPS).decide(read());
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + 20);
+    await expect(p).resolves.toMatchObject({ outcome: "deny", reason: "flag-off", subreason: "read-failed" });
+    const q = createInterceptor({ ...d, readWebAccess: late(true) }, SESSION, CAPS).decide(read());
+    await vi.advanceTimersByTimeAsync(VEND_WEB_READ_DEADLINE_MS + 20);
+    await expect(q).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "web-read-failed" });
+  });
+
+  it("must-pass: reads that answer just inside their deadlines decide normally (a read injects)", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const soon = <T,>(v: T, ms: number) => () => new Promise<T>((r) => setTimeout(() => r(v), ms - 5));
+    const p = createInterceptor({ ...d, readFlag: soon({ on: true as const }, VEND_FLAG_READ_DEADLINE_MS), readWebAccess: soon(true, VEND_WEB_READ_DEADLINE_MS) }, SESSION, CAPS).decide(read());
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + VEND_WEB_READ_DEADLINE_MS);
+    await expect(p).resolves.toMatchObject({ outcome: "inject" });
   });
 });
 

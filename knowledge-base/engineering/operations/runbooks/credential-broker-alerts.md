@@ -114,7 +114,7 @@ doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTR
   "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=op:approval-vend-unshown&field=approval_id&field=timestamp&statsPeriod=24h"'
 ```
 
-Then compare the first timestamp with the latest web-platform release (`gh run list --workflow web-platform-release.yml -L 5`).
+Then compare the first timestamp with the latest web-platform deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`).
 
 ## egress-chain-dead
 

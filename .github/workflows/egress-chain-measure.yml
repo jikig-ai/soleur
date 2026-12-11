@@ -2,9 +2,13 @@
 # knowledge-base/project/plans/2026-12-10-feat-credential-broker-pr3b2-iron-proxy-carrier-plan.md, Phases 1, 1.5, 10).
 #
 # An on-demand recorded measurement, never a required lane (CTO G11): the green run on the reviewed head is cited in
-# the PR body. Phases 1 and 1.5 are here; Phase 10 adds the session rows.
+# the PR body. Phases 1 and 1.5 and the Phase 10 session rows are here.
 #
 # Jobs:
+#   injector-key             the cheap first job (CTO devex review): hashes the Dockerfile's injector stages and the fetch
+#                            script. The jobs that need the test-mode binary restore it from the Actions cache under that
+#                            key and skip the Docker Hub pull when neither changed; every consumer still checks the bytes
+#                            against the committed sha256 (measure.test.sh; the Dockerfile's egress-injector-verified stage).
 #   runner-build             fetches the pinned injector binary in the fetch script's TEST mode (Docker Hub by the
 #                            same digest, anonymous, no cosign, the same sha256 check, so the bytes are identical to
 #                            the release's), then builds the Dockerfile's `runner` target with no push and checks
@@ -22,6 +26,15 @@
 #                            upstream, and fails when any row differs from the behaviour recorded in
 #                            knowledge-base/project/specs/feat-credential-broker-pr3b2-11637/premise-probe-measurements.md.
 #                            No credential: contents: read, no login; the probe's "credential" is a random decoy.
+#   session-rows             plan Phase 10 (AC-B3, AC-B4, AC-B10b, AC-B11, AC-B23, AC-L5b, AC-L6, C15, F95, CLO L20, CTO Q2,
+#                            R16, CPO P-c): measure.test.sh --suite session drives the PRODUCTION chain (the chain-mode
+#                            forwarder, spawnEgressChain called directly (R14: there is no B-1 stub), the hook bundle built
+#                            by scripts/build-egress-bundles.mjs, the injector at /app/bin/egress-injector) against a stub
+#                            gateway and stub upstream with a random decoy credential. The two P-c route rows reach real
+#                            GitHub (jikig-ai/soleur, public) with this job's own GITHUB_TOKEN, contents: read only: the
+#                            minimum the workflow has; masked, passed to the harness through a 0600 file, never printed,
+#                            never revoked (it is the job token), and scrubbed from the results. FR-S2 is not here: moved
+#                            to #13946 (CTO 2026-12-11).
 #
 # No job names the digest or the sha256: each runs the one fetch script (iron-proxy-image-pin.test.ts Guard 5).
 name: Egress chain measure
@@ -37,6 +50,13 @@ on:
       - "apps/web-platform/infra/iron-proxy-image.provenance.md"
       - "apps/web-platform/infra/cosign-trusted-root.json"
       - "apps/web-platform/test/infra/egress-chain/**"
+      - "apps/web-platform/infra/egress-forwarder.mjs"
+      - "apps/web-platform/scripts/build-egress-bundles.mjs"
+      - "apps/web-platform/server/egress-chain.ts"
+      - "apps/web-platform/server/egress-chain/**"
+      - "apps/web-platform/server/egress-forwarder.ts"
+      - "apps/web-platform/server/egress-adapters/iron-proxy/**"
+      - "apps/web-platform/server/credential-broker/**"
       - "plugins/soleur/test/lib/git-fixture-env.sh"
   workflow_dispatch: {}
 
@@ -49,7 +69,28 @@ env:
   CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
 
 jobs:
+  injector-key:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      # The Dockerfile's injector stages (egress-injector and egress-injector-verified, up to the next stage) and the fetch
+      # script: the inputs that decide the test-mode bytes.
+      - name: Hash the injector stages and the fetch script
+        id: key
+        run: |
+          set -euo pipefail
+          stages="$(sed -n '/^FROM scratch AS egress-injector$/,/ AS cli-tools$/p' apps/web-platform/Dockerfile)"
+          [[ -n "$stages" ]] || { echo "::error::injector-key: the Dockerfile's egress-injector stage was not found"; exit 1; }
+          h="$( { printf '%s\n' "$stages"; cat apps/web-platform/infra/fetch-iron-proxy-binary.sh; } | sha256sum | cut -d' ' -f1)"
+          printf 'key=egress-injector-test-%s\n' "$h" >> "$GITHUB_OUTPUT"
+
   runner-build:
+    needs: injector-key
     runs-on: ubuntu-24.04
     # The runner stage installs apt packages, the gh CLI and Playwright's Chromium cold (no cache): the release's
     # cold build peaked at 21.72 min (reusable-release.yml), so 45 leaves headroom.
@@ -62,7 +103,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the test-mode injector binary (keyed by injector-key)
+        id: injector_cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/egress-injector
+          key: ${{ needs.injector-key.outputs.key }}
+
       - name: Install crane (pinned, sha256-checked)
+        if: steps.injector_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
@@ -74,9 +123,13 @@ jobs:
 
       - name: Fetch the injector binary (test mode, Docker Hub by digest)
         id: iron_proxy_fetch
+        env:
+          CACHE_HIT: ${{ steps.injector_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
+          if [[ "${CACHE_HIT}" != "true" ]]; then
+            bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
+          fi
           printf 'dir=%s\n' "$RUNNER_TEMP/egress-injector" >> "$GITHUB_OUTPUT"
 
       # The release's "Vendor plugin into build context" (the runner stage COPYs _plugin-vendored), as ci.yml mirrors it.
@@ -130,6 +183,19 @@ jobs:
           fi
           echo "EGRESS_CHAIN_MEASURE row=runner-bake sha256=${want} owner=0:0 mode=755"
 
+      # AC-B11 (F80): the hook bundle boots in the runner image with no devDependency. With a chain dir and fd 3 open (a
+      # FIFO held read-write), a booted hook waits for the handshake, so `timeout` ends it (124); a missing module or any
+      # load error exits at once with text on stderr. Run as the image's own user.
+      - name: The hook bundle boots in the runner image (F80)
+        run: |
+          set -euo pipefail
+          out="$(docker run --rm --entrypoint /bin/sh egress-chain-measure:runner -c 'd=$(mktemp -d) && mkfifo "$d/ch" && exec 3<>"$d/ch" && timeout 5 node --max-old-space-size=128 /app/infra/egress-hook.mjs --chain-dir "$d" 2>&1; echo "rc=$?"')"
+          if [[ "$out" != "rc=124" ]]; then
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=hook-boot expected the hook to wait for its handshake (rc=124, no output); got: ${out//$'\n'/ | }"
+            exit 1
+          fi
+          echo "EGRESS_CHAIN_MEASURE row=hook-boot rc=124 (waiting for the handshake)"
+
   release-fetch-preflight:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
@@ -170,6 +236,7 @@ jobs:
           echo "EGRESS_CHAIN_MEASURE row=release-fetch-preflight head=${HEAD_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   premise-probe:
+    needs: injector-key
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
@@ -180,7 +247,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the test-mode injector binary (keyed by injector-key)
+        id: injector_cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/egress-injector
+          key: ${{ needs.injector-key.outputs.key }}
+
       - name: Install crane (pinned, sha256-checked)
+        if: steps.injector_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
@@ -191,6 +266,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Fetch the injector binary (test mode, Docker Hub by digest)
+        if: steps.injector_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
@@ -213,5 +289,85 @@ jobs:
           cat "$RUNNER_TEMP/premise-probe.json" || true
           if [[ $rc -ne 0 ]]; then
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe rc=${rc}: a row differs from premise-probe-measurements.md; re-measure before building on it"
+          fi
+          exit "$rc"
+
+  session-rows:
+    needs: injector-key
+    runs-on: ubuntu-24.04
+    # npm ci (about 1 min with the npm cache), the bundle build, and the rows (the real-GitHub tarball is the longest).
+    timeout-minutes: 30
+    permissions:
+      # The P-c rows read jikig-ai/soleur (public) with this job's token: contents: read is the whole grant.
+      contents: read
+    concurrency:
+      group: egress-chain-measure-session-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web-platform/package-lock.json
+
+      - name: Install web-platform dependencies
+        run: npm ci --ignore-scripts
+        working-directory: apps/web-platform
+
+      - name: Restore the test-mode injector binary (keyed by injector-key)
+        id: injector_cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/egress-injector
+          key: ${{ needs.injector-key.outputs.key }}
+
+      - name: Install crane (pinned, sha256-checked)
+        if: steps.injector_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the injector binary (test mode, Docker Hub by digest)
+        if: steps.injector_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
+
+      # The bwrap-chain-dir row (AC-L6) runs bwrap in the SDK sandbox's argument order; as the premise-probe job.
+      - name: Install bubblewrap and allow unprivileged user namespaces (bwrap-chain-dir row)
+        timeout-minutes: 14
+        run: |
+          set -euo pipefail
+          bash .github/scripts/apt-install-retry.sh bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # measure.test.sh installs the binary at /app/bin/egress-injector and a throwaway stub CA into the system trust store
+      # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
+      # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
+      - name: Session rows (the production chain, end to end)
+        env:
+          EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}
+          EGRESS_MEASURE_REQUIRE_REAL: "1"
+        run: |
+          set +x
+          set -euo pipefail
+          echo "::add-mask::${EGRESS_MEASURE_GITHUB_TOKEN}"
+          rc=0
+          bash apps/web-platform/test/infra/egress-chain/measure.test.sh --suite session --binary "$RUNNER_TEMP/egress-injector/iron-proxy" --out "$RUNNER_TEMP/session-rows.json" || rc=$?
+          unset EGRESS_MEASURE_GITHUB_TOKEN
+          # Secret-free: every credential and stand-in is replaced by <redacted> before the file is written.
+          cat "$RUNNER_TEMP/session-rows.json" || true
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=session-rows rc=${rc}: a session row failed; see the JSON above"
           fi
           exit "$rc"
