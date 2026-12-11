@@ -26,19 +26,21 @@
 #     residual (CTO ruling F5, fork B): after a squash merge no ref marks the
 #     branch's commits as delivered, so a count would call every merged commit
 #     stranded. pre-merge-rebase.sh still stops its sync from pushing the
-#     deleted branch back (it reads branch.<branch>.merge).
+#     deleted branch back (it reads the configured upstream, which only `push -u`
+#     writes; a branch pushed without -u and then pruned is its residual).
 #   - git fetch origin <branch> fails AND `git ls-remote --exit-code origin
 #     refs/heads/<branch>` exits 2 (the remote branch is gone: PR merged or
 #     branch deleted) AND the merge trigger is inconclusive (lexer rc 3, the
-#     stdin-shell arm, or lexer rc 2 + raw mention) AND no local commit is ahead
-#     of the stale origin/<branch> AND this is not an orchestrated child —
+#     stdin-shell arm, or lexer rc 2 + raw mention) AND every local commit is on
+#     an origin/* tracking ref (`rev-list HEAD --not --remotes=origin` is 0)
+#     AND this is not an orchestrated child —
 #     allowed with a stderr note and a `warn` incident row
 #
 # Fail-closed conditions (deny + emit_incident):
 #   - git fetch origin <branch> fails and the remote branch is gone (ls-remote
 #     rc 2): on an inconclusive trigger an orchestrated child gets the
 #     control-plane deny (a definite merge denies below anyway); otherwise any
-#     local commit on no origin branch (`rev-list HEAD --not --remotes=origin`),
+#     local commit on no origin/* tracking ref (`rev-list HEAD --not --remotes=origin`),
 #     or a count that cannot be read, denies naming the stranded commits;
 #     otherwise a definite merge denies.
 #     Nothing is left to merge and a push would recreate the branch, so these
@@ -758,9 +760,9 @@ fi
 # rc 2 changes the outcome; every other rc keeps the deny below unchanged.
 # Both network calls are bounded (timeout -> gtimeout -> unbounded, the
 # pre-merge-rebase.sh precedent) and prompt-free: at most 30 + 20 s plus the
-# 2 s kill grace each, under the 60 s default command-hook timeout (no timeout
-# is set for this hook in .claude/settings.json). Without timeout or gtimeout
-# they are unbounded. A timeout reads as a failure, which denies.
+# 2 s kill grace each, about 54 s in all. This hook sets no timeout in
+# .claude/settings.json, so the harness default applies; keep the sum under it.
+# Without timeout or gtimeout they are unbounded. A timeout reads as a failure, which denies.
 _net_bound=()
 if command -v timeout >/dev/null 2>&1; then _net_bound=(timeout -k 2)
 elif command -v gtimeout >/dev/null 2>&1; then _net_bound=(gtimeout -k 2); fi
@@ -774,8 +776,8 @@ if ! GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_
       && { [[ -f "$ORCHESTRATED_METADATA" ]] || [[ "$CURRENT_BRANCH" == feat-orc-* ]]; }; then
       deny_orchestrated_state "is a deleted branch: origin/$CURRENT_BRANCH no longer exists, so the child's PR/head binding and scope gate cannot run; run post-merge steps from a fresh worktree on origin/main"
     fi
-    # Local commits on no origin branch would be stranded. Counted against every
-    # remote-tracking ref of origin (CTO ruling F5, fork D), so origin/main merged
+    # Local commits on no origin/* tracking ref would be stranded. Counted against
+    # every LOCAL remote-tracking ref of origin (stale: the fetch just failed) (CTO ruling F5, fork D), so origin/main merged
     # in locally is not counted; --remotes= reads refs/remotes/ only, so a tag or
     # local branch named origin/<b> cannot answer. The count fails closed (CTO
     # ruling F1): an error or a non-number is never read as 0.
@@ -783,13 +785,13 @@ if ! GIT_TERMINAL_PROMPT=0 ${_net_bound[@]+"${_net_bound[@]}" 30} git -C "$WORK_
     if [[ "$MERGE_TRIGGER_CLASS" == inconclusive && "$GONE_AHEAD" == 0 ]]; then
       emit_incident "wg-ship-push-before-merge" warn \
         "Origin branch gone: inconclusive merge allowed" "$CMD"
-      echo "[ship-unpushed-commits-gate] origin/$CURRENT_BRANCH is gone (PR merged or branch deleted) and no local commit is ahead of it; merge evidence is inconclusive, so allowed" >&2
+      echo "[ship-unpushed-commits-gate] origin/$CURRENT_BRANCH is gone (PR merged or branch deleted) and every local commit is on an origin/* tracking ref; merge evidence is inconclusive, so allowed" >&2
       exit 0
     fi
     case "$GONE_AHEAD" in
       0) GONE_STRANDED="" ;;
-      '' | *[!0-9]*) GONE_STRANDED=" The local commits on no origin branch could not be counted: check \`git log HEAD --not --remotes=origin\` before leaving this worktree." ;;
-      *) GONE_STRANDED=" $GONE_AHEAD local commit(s) are on no origin branch: cherry-pick them onto a new branch cut from origin/main (never push the old name)." ;;
+      '' | *[!0-9]*) GONE_STRANDED=" The local commits on no origin/* tracking ref could not be counted: check \`git log HEAD --not --remotes=origin\` before leaving this worktree." ;;
+      *) GONE_STRANDED=" $GONE_AHEAD local commit(s) are on no origin/* tracking ref: cherry-pick them onto a new branch cut from origin/main (never push the old name)." ;;
     esac
     emit_incident "wg-ship-push-before-merge" deny \
       "Origin branch gone: MUST NOT push or re-merge" "$CMD"

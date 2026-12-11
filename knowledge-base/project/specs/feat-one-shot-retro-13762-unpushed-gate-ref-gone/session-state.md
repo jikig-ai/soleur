@@ -59,6 +59,15 @@ Each row: canonical key, the seats that raised it, then the planned fix.
 - Declined: a TOTAL floor (per-row `_check` and the CASES floor already cover vacuity); a T-merged-1c lexer record (1c pins the ref-gone deny text, which no other arm emits); the `heads/<b>` abbreviation (fails safe, as rc 0 denies).
 - Git-history P2 ("Reviewed-Coverage: full predates the fixes"): this is the designed flow. The fix-round trailer attests the fix range.
 
+## Fix round 2 (verification seat on 91600233e4..b386f609db: no P1 or P2, five P3s, all fixed)
+
+- V1: the stderr note and header said "no local commit is ahead of" origin/<b>. Both now say every local commit is on an origin/* tracking ref.
+- V2: "on no origin branch" claimed more than local tracking refs show. It now says "on no origin/* tracking ref", and the comment notes the refs are stale.
+- V3: the 60 s figure was a vendor default nothing checks. The comment now gives the sum (about 54 s) and says to keep it under the harness default.
+- V4: added T-PR19b (a CLOSED PR). T-merged-10 also plants `refs/remotes/other/<b>` at HEAD, which kills `--not --remotes`. A fetch-based state-O probe is not pinned; the shim records only ls-remote (accepted).
+- V5 (dissent, taken): a PR that is not OPEN no longer gets the review or trailer advice.
+- Ratchet lane (RED at b386f609db): `fixture-dir-operand-assert` and `fixture-relative-assert` flagged the new test helpers, which lacked `assert_fixture_dir`. Both helpers now assert it. The scanner counts `git config --get` as a write, so the upstream read is now `for-each-ref --format=%(upstream)`. That form was verified to survive `fetch --prune` and to empty on `--unset-upstream`. Both scanners are back at baseline (3151 and 11).
+
 ## Resume
 
 Rulings: decision-challenges.md (F1-F5). Next: implement the fixes, run the suites and mutations, commit `review: ...`, then the fix-round from the panel sha.

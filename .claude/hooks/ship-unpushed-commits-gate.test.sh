@@ -1524,7 +1524,7 @@ t48_orchestrated_lexer_bound_deny() {
 # `git ls-remote --exit-code origin refs/heads/<b>` in that arm only. On rc 2 (ref gone):
 #   - on an inconclusive trigger, an orchestrated child denies with the control-plane text (a definite
 #     merge denies anyway);
-#   - local commits on no origin branch (`rev-list HEAD --not --remotes=origin`, CTO ruling F5 fork D), or
+#   - local commits on no origin/* tracking ref (`rev-list HEAD --not --remotes=origin`, CTO ruling F5 fork D), or
 #     an unreadable count, deny, naming the count and the cherry-pick recovery (CTO ruling F1);
 #   - otherwise an inconclusive trigger allows (stderr note + a warn incident) and a definite merge denies,
 #     naming the origin/main worktree recovery.
@@ -1575,7 +1575,7 @@ assert_ref_gone_allow() {
   assert_pass "$name" "$incidents" "$out" "$exit_code"
   [[ -f "$jsonl" ]] && warn_rows=$(jq -r 'select(.event_type == "warn" and .rule_id == "wg-ship-push-before-merge") | .rule_id' < "$jsonl" | grep -c . || true)
   [[ -z "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out" 2>/dev/null || true)" ]] \
-    && grep -qF "[ship-unpushed-commits-gate] origin/$branch is gone (PR merged or branch deleted) and no local commit is ahead of it; merge evidence is inconclusive, so allowed" "$err" \
+    && grep -qF "[ship-unpushed-commits-gate] origin/$branch is gone (PR merged or branch deleted) and every local commit is on an origin/* tracking ref; merge evidence is inconclusive, so allowed" "$err" \
     && [[ "$warn_rows" == 1 ]] \
     && ok=1
   _check "$name: allowed by the ref-gone arm (note + one warn incident)" "$ok" "out=$out warn_rows=$warn_rows err=$(cat "$err" 2>/dev/null)"
@@ -1588,6 +1588,7 @@ assert_ref_gone_allow() {
 # the prompt disabled and under the `timeout` bound.
 write_git_lsremote_shim() {
   local tmp="$1" work="$2" b="$3" rc="$4" real_git
+  assert_fixture_dir "$tmp"
   real_git=$(command -v git)
   mkdir -p "$tmp/bin"
   cat > "$tmp/bin/git" <<SH
@@ -1620,7 +1621,7 @@ T_MERGED_INCONCLUSIVE="gh pr view 5 --json state,mergedAt --jq '.state"
 # The recovery and stranded-commit sentences, pinned whole (a bare-token pin survives a dropped clause).
 # shellcheck disable=SC2016  # literal deny text
 T_MERGED_RECOVERY='Run post-merge steps, or a merge of another PR, from a fresh worktree on origin/main (`git fetch origin main && git -C "$(git rev-parse --git-common-dir)/.." worktree add --detach .worktrees/postmerge-<PR> origin/main`). If the PR was closed without merging, push the work under a NEW branch name and open a new PR.'
-T_MERGED_CHERRY='local commit(s) are on no origin branch: cherry-pick them onto a new branch cut from origin/main (never push the old name).'
+T_MERGED_CHERRY='local commit(s) are on no origin/* tracking ref: cherry-pick them onto a new branch cut from origin/main (never push the old name).'
 
 # --- T-merged-1: ref gone + definite `gh pr merge`, nothing unpushed → DENY, canonical recovery ------------
 t_merged_1_definite_deny() {
@@ -1833,17 +1834,18 @@ SH
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-8 ref gone + unreadable unpushed count denies" "$incidents" "$out" "$exit_code"
   # shellcheck disable=SC2016  # literal deny text
-  [[ "$(_reason "$out")" == *' The local commits on no origin branch could not be counted: check `git log HEAD --not --remotes=origin` before leaving this worktree. '* && -s "$tmp/rev-list.calls" ]] && ok=1
+  [[ "$(_reason "$out")" == *' The local commits on no origin/* tracking ref could not be counted: check `git log HEAD --not --remotes=origin` before leaving this worktree. '* && -s "$tmp/rev-list.calls" ]] && ok=1
   _check "T-merged-8 deny says the count could not be read" "$ok" "$(_reason "$out")"
   rm -rf "$tmp"
 }
 
 # --- T-merged-9 / 9b: origin/main merged in locally is not counted as stranded (CTO ruling F5, fork D) ------
-# 9: HEAD reset onto an advanced origin/main → nothing on no origin branch → the inconclusive allow (the old
+# 9: HEAD reset onto an advanced origin/main → every commit on an origin/* tracking ref → the inconclusive allow (the old
 # `origin/<b>..HEAD` count read main's commit as one stranded commit). 9b: a local --no-ff merge of
 # origin/main → exactly the merge commit is stranded (the old count said 2).
 _advance_origin_main() { # <work>
   local work="$1" c
+  assert_fixture_dir "$work"
   c=$(git -C "$work" commit-tree -p refs/remotes/origin/main -m "main advance" "$(git -C "$work" rev-parse 'refs/remotes/origin/main^{tree}')")
   git -C "$work" push -q origin "$c:refs/heads/main"
   git -C "$work" fetch -q origin main
@@ -1876,12 +1878,14 @@ t_merged_9b_local_main_merge_counts_one() {
 
 # --- T-merged-10: a tag named origin/<b> at HEAD cannot answer the count → DENY ---------------------------
 # `origin/<b>` as a short name resolves refs/tags/origin/<b> before refs/remotes/; --remotes= never reads tags.
+# A tracking ref of ANOTHER remote at HEAD must not hide it either (`--not --remotes` would).
 t_merged_10_impostor_tag_deny() {
   local tmp work origin incidents out exit_code=0 reason ok=0
   tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-10" 0 1)
   assert_fixture_dir "$work"
   git -C "$work" tag "origin/feat-merged-10" HEAD
+  git -C "$work" update-ref refs/remotes/other/feat-merged-10 HEAD  # another remote: only origin's refs count
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   assert_deny "T-merged-10 ref gone + impostor tag origin/<b> at HEAD still denies" "$incidents" "$out" "$exit_code"
   reason=$(_reason "$out")

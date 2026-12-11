@@ -1329,12 +1329,13 @@ t_pr5b_own_checkout_unpushed_trailer() { _t_pr5_case "T-PR5b own checkout, unpus
 # Modes:
 #   stale   — plain push, remote branch deleted, the stale refs/remotes/origin/<b> survives.
 #   pruned  — `push -u`, remote branch deleted, then `fetch --prune` (what cleanup-merged runs) removes
-#             the tracking ref; only branch.<b>.merge says the branch was pushed (CTO ruling F5, fork A).
+#             the tracking ref; only the configured upstream says the branch was pushed (CTO ruling F5, fork A).
 #   rc:<n>  — the remote branch still exists and a git shim answers the probe with rc <n> (128 a read
 #             failure, 124 a timeout): only rc 2 skips, so the sync runs and pushes. The shim also records
 #             that the probe ran bounded and prompt-free (the row exports GIT_TERMINAL_PROMPT=1).
 _prf_lsremote_shim() { # <tmp> <work> <branch> <rc>
   local tmp="$1" work="$2" b="$3" rc="$4" real_git
+  assert_fixture_dir "$tmp"
   real_git=$(command -v git)
   cat > "$tmp/stub/git" <<SH
 #!/usr/bin/env bash
@@ -1383,7 +1384,7 @@ _t_gone_case() { # <label> <stale|pruned|rc:N>
         git -C "$wt" fetch -q --prune origin
         # Precondition: the fixture is the pruned state, with only the upstream config left.
         if git -C "$wt" rev-parse --verify -q refs/remotes/origin/feat-x >/dev/null \
-          || [[ "$(git -C "$wt" config --get branch.feat-x.merge)" != refs/heads/feat-x ]]; then
+          || [[ "$(git -C "$wt" for-each-ref --format='%(upstream)' refs/heads/feat-x)" != refs/remotes/origin/feat-x ]]; then
           printf 'FATAL: %s fixture is not the pruned state\n' "$label" >&2; exit 1
         fi
       fi
@@ -1658,22 +1659,25 @@ t_pr18_fork_pr() {
   _verdict "T-PR18 reason names the fork" "$ok" "reason=${PRF_REASON:0:200}"
 }
 
-# --- T-PR19: a PR that is not OPEN lends no evidence -----------------------------
-t_pr19_not_open() {
+# --- T-PR19 / 19b: a PR that is not OPEN (MERGED, CLOSED) lends no evidence and gets no push advice ------
+_t_pr19_case() { # <label> <state>
+  local label="$1" st="$2"
   local tmp; tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   _prf_setup "$tmp"
   _prf_wt "$tmp" feat-x
   _prf_commit "$tmp/wt-feat-x" "chore: merged work" "Reviewed-By-Soleur: soleur:review"
-  _prf_pr "$tmp" 4242 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)" false MERGED
+  _prf_pr "$tmp" 4242 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)" false "$st"
   _prf_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
-  assert_deny "T-PR19 MERGED PR's evidence is not borrowed" "$tmp/incidents" \
+  assert_deny "$label $st PR's evidence is not borrowed" "$tmp/incidents" \
     "$PRF_OUT" "$PRF_RC" "rf-never-skip-qa-review-before-merging"
-  local ok=1; [[ "$PRF_REASON" == *"is MERGED, not OPEN"* ]] || ok=0
-  [[ "$PRF_REASON" == *" PR #4242 is MERGED, so there is nothing left to merge: do not push its branch (if origin deleted it, a push recreates it) and do not re-issue gh pr merge for it. Run post-merge steps, or the merge of another PR, from a fresh worktree on origin/main. "* ]] || ok=0
-  [[ "$PRF_REASON" != *"then git push"* && "$PRF_REASON" != *"Run the trailer script and the push"* ]] || ok=0
-  _verdict "T-PR19 reason names the state and gives no push advice" "$ok" "reason=${PRF_REASON:0:600}"
+  local ok=1; [[ "$PRF_REASON" == *"is $st, not OPEN"* ]] || ok=0
+  [[ "$PRF_REASON" == *" PR #4242 is $st, so there is nothing left to merge: do not push its branch (if origin deleted it, a push recreates it) and do not re-issue gh pr merge for it. Run post-merge steps, or the merge of another PR, from a fresh worktree on origin/main. "* ]] || ok=0
+  [[ "$PRF_REASON" != *"then git push"* && "$PRF_REASON" != *"Run the trailer script and the push"* && "$PRF_REASON" != *"emit-review-trailer"* ]] || ok=0
+  _verdict "$label reason names the state and gives no review, push or re-issue advice" "$ok" "reason=${PRF_REASON:0:600}"
 }
+t_pr19_not_open() { _t_pr19_case "T-PR19" MERGED; }
+t_pr19b_closed() { _t_pr19_case "T-PR19b" CLOSED; }
 
 # --- T-PR20: cd into a checkout of ANOTHER repository → legacy -------------------
 t_pr20_cd_other_repo() {
@@ -4309,6 +4313,7 @@ for _case in \
   t_pr17_donor_pr_refused \
   t_pr18_fork_pr \
   t_pr19_not_open \
+  t_pr19b_closed \
   t_pr20_cd_other_repo \
   t_pr21_own_branch_behind \
   t_q1_queued_skips_sync \
@@ -4440,7 +4445,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=159
+EXPECTED_CASES=160
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2
