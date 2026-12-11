@@ -295,6 +295,9 @@ infra_rc=0
 # a broken parse here manufactures phantom orphans a reader would rightly ignore.
 infra_declared=$(sed -nE 's/^Derived ([0-9]+) registered infra suite.*/\1/p' "$WORK/infra_list" | head -1)
 infra_priv=$(grep -c '^  SKIP privileged: ' "$WORK/infra_list" || true)
+# DEDICATED suites (#12941) are derived, never executed by the runner (Q25), and --enumerate omits
+# them (no leg times them); their CI coverage is a `run: bash` step, which surfaces 5/6 already read.
+infra_ded=$(grep -c '^  SKIP dedicated: ' "$WORK/infra_list" || true)
 sed -nE 's/^SUITE_REGISTRATION\t(.*\.test\.sh)$/\1/p' "$WORK/infra_enum" | LC_ALL=C sort -u > "$WORK/raw3"
 infra_parsed=$(wc -l < "$WORK/raw3" | tr -d ' ')
 # SURFACE-3 FLOOR. The declared-vs-parsed check below compares two numbers that move TOGETHER:
@@ -309,8 +312,8 @@ if (( infra_parsed < MIN_INFRA_DERIVED )); then
   echo "ERROR: surface 3 derived only ${infra_parsed} infra suites, below the floor of ${MIN_INFRA_DERIVED} -- run-registered-suites.sh's derivation has narrowed. This is invisible to the declared-vs-parsed check (both numbers shrink together) and to the totals (surface 5's subtraction absorbs exactly the dropped paths), so nothing else in this file can see it." >&2
   fails=$((fails + 1))
 fi
-if (( infra_rc != 0 )) || [[ -z "$infra_declared" ]] || (( infra_parsed + infra_priv != infra_declared )); then
-  echo "ERROR: 'run-registered-suites.sh' exited ${infra_rc}; --list declared '${infra_declared:-<no header>}' derived suites (${infra_priv} privileged) while --enumerate recovered ${infra_parsed} executable -- the infra registration surface is not readable, so every infra suite would be judged against an incomplete covered set." >&2
+if (( infra_rc != 0 )) || [[ -z "$infra_declared" ]] || (( infra_parsed + infra_priv + infra_ded != infra_declared )); then
+  echo "ERROR: 'run-registered-suites.sh' exited ${infra_rc}; --list declared '${infra_declared:-<no header>}' derived suites (${infra_priv} privileged, ${infra_ded} dedicated) while --enumerate recovered ${infra_parsed} executable -- the infra registration surface is not readable, so every infra suite would be judged against an incomplete covered set." >&2
   fails=$((fails + 1))
 fi
 
@@ -339,7 +342,7 @@ fi
 # workflows' explicit `run: bash …test.sh` steps.
 #
 # Disjointness is DESIRABLE but NOT achieved, and the difference is asserted rather than
-# claimed. Measured 2026-08-13: five suites were legitimately covered twice; the array holds eight as of #12396 (seven as of #9927, six before that) -- registered both
+# claimed. Measured 2026-08-13: five suites were legitimately covered twice; the array holds nine as of #13445 (eight as of #12396, seven as of #9927, six before that) -- registered both
 # locally (test-all.sh) and in a CI workflow, which is belt-and-braces, not a defect. They are
 # listed in DOUBLE_COVERED_ACK below and the check fails on any suite not in that array.
 #
@@ -537,6 +540,8 @@ DOUBLE_COVERED_ACK=(
   "plugins/soleur/test/gdpr-gate-glob-liveness.test.sh|test-all glob AND its own gdpr-gate-self-test.yml job -- the two surfaces do DIFFERENT things and both are load-bearing: under the glob lefthook is absent so the suite loud-skips, while the workflow installs lefthook and sets SOLEUR_REQUIRE_LEFTHOOK=1 so the skip becomes a hard failure. De-registering either is NOT a no-op. #7710"
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh|infra runner glob (deploy-script-tests) AND an explicit test-all.sh run_suite in the required test-scripts leg; the second is what makes a red Guard 1 block merge and the G2f pin in terraform-target-parity.test.ts guards it, #9927"
   "scripts/ci-parked-hold.test.sh|explicit test-all.sh run_suite AND the parked-hold-selftest member step of the secret-guards umbrella in secret-scan.yml -- the workflow step is what puts the guard's own selftest into the REQUIRED check set (a red selftest blocks merge) while the run_suite keeps it in the local gate; de-registering either is not a no-op, #12396"
+  "scripts/actions-event-policy.test.sh|explicit run_suite AND the actions-event-policy-selftest member step of guards-ruleset in ci.yml -- the step puts the static guard's own selftest into the REQUIRED check set while the run_suite keeps it in the local gate, #13445"
+  "apps/keyward/infra/main.test.sh|infra-validation.yml's per-app main.test.sh hook (full mode: terraform fmt/validate + Guard 3) AND an explicit test-all.sh run_suite as --guard3-only in the scripts shard -- the run_suite is what runs Guard 3's JS half on a worker-only PR in the required test-scripts leg (no terraform there); the two run different modes, so de-registering either is not a no-op, #13620"
 )
 : > "$WORK/dupes"
 cat "$WORK"/s1 "$WORK"/s2 "$WORK"/s3 "$WORK"/s4 "$WORK"/s5 "$WORK"/s6 2>/dev/null \

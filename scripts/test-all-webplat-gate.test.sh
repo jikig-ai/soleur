@@ -110,9 +110,10 @@ echo ""
 #   * The gate sits BELOW the app-local unit gate — it must not reuse or
 #     precede `_diff_touches` (the batteries are not app-diff-relevant; they
 #     belong to exactly one surface per run).
-#   * BOTH workflows carry a `matrix.battery` list naming all three stems —
-#     a stem dropped from the matrix is a coverage hole the monitor cannot
-#     see, because the leg simply never exists.
+#   * BOTH workflows carry rows-aware matrix include entries covering all
+#     three stems: approval split over 1-180/181-285/286-432 plus unsplit
+#     destroy-ask/home-census — a dropped stem or arm is a coverage hole the
+#     monitor cannot see, because the child simply never exists.
 BATTERIES=(destroy-ask-mutation approval-guard1-mutation home-census-mutations)
 
 # $1 = the extracted want_webplat block, $2 = a battery stem. Exit 0 iff the
@@ -156,16 +157,26 @@ fi
 echo ""
 
 echo "A6: both workflows carry a matrix.battery over the same three stems"
-# $1 = workflow file. Exit 0 iff a `battery: [...]` matrix row names all three
-# stems — asserted verbatim, so a renamed or dropped stem is a RED.
+# $1 = workflow file. Exit 0 iff its test-webplat-mutations matrix is the exact
+# rows-aware five-entry coupling — asserted structurally, so a renamed stem,
+# dropped arm, or rows on an unsplit battery is a RED.
 matrix_ok() {
-  local f="$1" list b
-  list="$(awk '/^        battery: \[/{print; exit}' "$f")"
-  [[ -n "$list" ]] || return 1
-  for b in "${BATTERIES[@]}"; do
-    [[ "$list" == *"\"$b\""* ]] || return 1
-  done
-  return 0
+  python3 - "$1" >/dev/null 2>&1 <<'PYMATRIX'
+import sys, yaml
+try:
+    doc = yaml.safe_load(open(sys.argv[1]))
+    entries = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]["include"]
+except Exception:
+    raise SystemExit(1)
+expected = [
+    {"battery": "approval-guard1-mutation", "rows": "1-180"},
+    {"battery": "approval-guard1-mutation", "rows": "181-285"},
+    {"battery": "approval-guard1-mutation", "rows": "286-432"},
+    {"battery": "destroy-ask-mutation"},
+    {"battery": "home-census-mutations"},
+]
+raise SystemExit(0 if entries == expected else 1)
+PYMATRIX
 }
 CI_WF="$REPO_ROOT/.github/workflows/ci.yml"
 MON_WF="$REPO_ROOT/.github/workflows/main-health-monitor.yml"
@@ -270,7 +281,13 @@ echo ""
 # exists. Asserted against a COPY so the real workflow is never touched.
 echo "WG-M2 (matrix-drop): a stem dropped from a workflow matrix must break A6"
 cp "$MON_WF" "$TMP/mon-m2.yml"
-sed -i 's/, "home-census-mutations"//' "$TMP/mon-m2.yml"
+python3 - "$TMP/mon-m2.yml" <<'PYMUT'
+import sys
+p=sys.argv[1]
+s=open(p).read()
+s=s.replace("          - battery: home-census-mutations\n", "", 1)
+open(p,"w").write(s)
+PYMUT
 if diff -q "$MON_WF" "$TMP/mon-m2.yml" >/dev/null 2>&1; then
   echo "  FATAL: WG-M2 mutation did not land" >&2; exit 2
 fi
@@ -315,14 +332,31 @@ else
 fi
 echo ""
 
+# A7 (#12906): the re-measure suite runs on exactly the FIRST vitest shard of any matrix size, and on a local full run. The
+# block is executed with stubs, so `1/*` turned into `9/*` (declined on every CI leg) reds.
+echo "A7: the re-measure suite runs on the first vitest shard and with no shard, and declines by name elsewhere"
+A7_BLOCK="$(awk '/if \[\[ -z "\$\{VITEST_SHARD:-\}" \|\| /{p=1} p{print} p && /^  fi$/{exit}' <<<"$BLOCK")"
+a7() { (
+  run_suite() { echo "run $1"; }; skip_suite() { echo "skip $1 $2"; }
+# shellcheck disable=SC2034  # read by the evaluated block
+  if [[ -n "$1" ]]; then VITEST_SHARD="$1"; else unset VITEST_SHARD; fi
+  eval "$2"
+); }
+A7_LABEL=apps/web-platform/test/remeasure-sdk-sandbox-network-cache
+a7_table() { local s; for s in "" 1/1 1/2 1/12 2/2 3/12 11/12; do a7 "$s" "$1"; done | sed "s#$A7_LABEL#L#" | paste -sd, -; }
+A7_WANT="run L,run L,run L,run L,skip L test-webplat-first-shard,skip L test-webplat-first-shard,skip L test-webplat-first-shard"
+check "$A7_WANT" "$(a7_table "$A7_BLOCK")" "run / decline per shard"
+if [[ "$(a7_table "${A7_BLOCK//1\/\*/9\/*}")" != "$A7_WANT" ]]; then pass "a mutant shard pattern is detected (A7 can be driven red)"; else fail "a mutant shard pattern is detected" "A7 is vacuous"; fi
+echo ""
+
 echo "=== Results ==="
 echo "Passed: $PASS"
 echo "Failed: $FAIL"
-# Anti-vacuity floor: 31 assertions run above (16 for the #7498 split arms,
+# Anti-vacuity floor: 33 assertions run above (2 for A7, 16 for the #7498 split arms,
 # 15 for the #12626 battery gate: 7 A5/A6 positive + 8 Guard Contract mutant
 # rows). A refactor that silently drops arms must not read as a pass.
-if (( PASS + FAIL < 31 )); then
-  echo "ANTI-VACUITY FLOOR TRIPPED: only $((PASS + FAIL)) assertions ran, expected 31." >&2
+if (( PASS + FAIL < 33 )); then
+  echo "ANTI-VACUITY FLOOR TRIPPED: only $((PASS + FAIL)) assertions ran, expected 33." >&2
   exit 1
 fi
 if (( FAIL > 0 )); then echo "SOME TESTS FAILED"; exit 1; fi

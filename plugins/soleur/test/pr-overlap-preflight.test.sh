@@ -50,7 +50,7 @@ REPO_ROOT="$(cd -P "$SUITE_DIR/../../.." && pwd -P)"
 SCRIPT="$REPO_ROOT/plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh"
 FIXTURES="$SUITE_DIR/fixtures/pr-overlap-preflight"
 REFERENCE="$REPO_ROOT/plugins/soleur/skills/ship/references/pr-overlap.md"
-ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/SKILL.md"
+ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/references/collision-gate.md"
 SHIP_SKILL="$REPO_ROOT/plugins/soleur/skills/ship/SKILL.md"
 
 TMP="$(mktemp -d -t pr-overlap-suite.XXXXXXXX)"
@@ -201,6 +201,10 @@ mk_list() { # mk_list <json object>... -> list.json
   printf '%s\n' "$@" | jq -s -c '.' > "$SCN/list.json"
   split_list
 }
+mk_commits() { # mk_commits <pr> <message>... -> commits-<pr>.json (supports multi-line bodies)
+  local n="$1"; shift
+  printf '%s\0' "$@" | jq -R -s -c 'split("\u0000")[:-1] | map({commit: {message: .}})' > "$SCN/commits-$n.json"
+}
 
 # Per-file chunks of a change's diff, for the files of the fixture repository.
 dchunk() { # dchunk <file> <same|diff>
@@ -250,6 +254,9 @@ repo_base() { # repo_base <dir> <branch>
   git -C "$1" add a.sh b.sh old.sh
   git -C "$1" commit -q -m "base"
   git -C "$1" update-ref refs/remotes/origin/main HEAD
+  # A configured remote, so these rows test the remote path (the zero-remote arm skips them all).
+  # The URL is never contacted: the script runs no fetch, and gh is the stub.
+  git -C "$1" remote add origin https://example.invalid/example-org/example-repo.git
   git -C "$1" checkout -q -b "$2"
 }
 REPO="$TMP/repo"
@@ -304,13 +311,25 @@ mk_subject_repo() { # mk_subject_repo <dir> <subject> -> a branch with one saved
   git -C "$1" add b.sh
   git -C "$1" commit -q -m "$2"
 }
-REPO_L12="$TMP/repo-l12"; REPO_L19="$TMP/repo-l19"; REPO_L20="$TMP/repo-l20"; REPO_G="$TMP/repo-g"
+REPO_L12="$TMP/repo-l12"; REPO_L19="$TMP/repo-l19"; REPO_L20="$TMP/repo-l20"; REPO_G="$TMP/repo-g"; REPO_REV="$TMP/repo-rev"
 mk_subject_repo "$REPO_L12" "fix: a typo!"
 mk_subject_repo "$REPO_L19" "fix: typo in readme"
 mk_subject_repo "$REPO_L20" "fix: typos in readme"
 mk_subject_repo "$REPO_G" "merge upstream changes into widget cache"
 git -C "$REPO_G" commit -q --allow-empty -m "fixup! add the widget cache feature now"
 git -C "$REPO_G" commit -q --allow-empty -m "squash! add the widget cache feature now"
+mkdir -p "$REPO_REV"
+repo_base "$REPO_REV" feat-review-trailer
+printf 'echo two\n' > "$REPO_REV/a.sh"
+git -C "$REPO_REV" add a.sh
+git -C "$REPO_REV" commit -q -m "feat: tighten review gate logic"
+git -C "$REPO_REV" commit -q --allow-empty -m "review: harden overlap preflight subject filter (P2)"
+git -C "$REPO_REV" commit -q --allow-empty -m "review: review complete with extra fixes (P2)"
+git -C "$REPO_REV" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round"
+git -C "$REPO_REV" commit -q --allow-empty -m "review-fix-round: CI-red reduced fix round"
+git -C "$REPO_REV" commit -q --allow-empty -m "review: no findings"
+git -C "$REPO_REV" commit -q --allow-empty -m "review: review complete"
+git -C "$REPO_REV" commit -q --allow-empty -m "review: 3 finding(s) triaged"
 
 # A repository with NO origin/main: merge mode must refuse to guess.
 git_fixture_env "$REPO_B" || { echo "FATAL: git_fixture_env refused fixture $REPO_B" >&2; exit 64; }
@@ -318,6 +337,16 @@ git init -q -b main "$REPO_B"
 printf 'x\n' > "$REPO_B/README.md"
 git -C "$REPO_B" add README.md
 git -C "$REPO_B" commit -q -m "base"
+git -C "$REPO_B" remote add origin https://example.invalid/example-org/example-repo.git
+# A repository with NO git remote at all: no other change can exist, so the check says so and exits 0.
+REPO_Z="$TMP/repo-z"
+mkdir -p "$REPO_Z"
+git_fixture_env "$REPO_Z" || { echo "FATAL: git_fixture_env refused fixture $REPO_Z" >&2; exit 64; }
+git init -q -b main "$REPO_Z"
+printf 'x\n' > "$REPO_Z/README.md"
+git -C "$REPO_Z" add README.md
+git -C "$REPO_Z" commit -q -m "base"
+git -C "$REPO_Z" checkout -q -b feat-local-only
 git_fixture_env "$REPO" || { echo "FATAL: git_fixture_env refused fixture $REPO" >&2; exit 64; }
 
 PF_SCRIPT="$SCRIPT"
@@ -365,7 +394,7 @@ jargon_hits() { # jargon_hits <outfile> -> number of offending lines
 finish_row() { # finish_row <row-name> [expect-machine-prs]
   local name="$1" last ok=0 mcode wn un
   last="$(tail -n 1 "$OUTF")"
-  if grep -qE '^SOLEUR_OVERLAP exit=(0|2|10|11|12|13) prs=(none|[0-9]+(,[0-9]+)*) vehicle=(none|this|[0-9]+)( deadline=hit)?$' <<<"$last"; then ok=1; fi
+  if grep -qE '^SOLEUR_OVERLAP exit=(0|2|10|11|12|13) prs=(none|[0-9]+(,[0-9]+)*) vehicle=(none|this|[0-9]+)( deadline=hit)?( skipped=no-remote)?$' <<<"$last"; then ok=1; fi
   chk_eq 1 "$ok" "$name: last line is the machine line"
   mcode="${last#SOLEUR_OVERLAP exit=}"; mcode="${mcode%% *}"
   chk_eq "$RC" "$mcode" "$name: machine line exit matches the real exit"
@@ -836,6 +865,17 @@ row_nobase() {
   chk_has "$OUTF" "I could not check" "no starting point: says it could not check"
   finish_row nobase
 }
+row_noremote() {
+  new_scn noremote; fx list-clear.json list.json
+  PF_CWD="$REPO_Z"
+  run_pf --mode merge --pr 100 --vehicle 7
+  PF_CWD="$REPO"
+  chk_eq 0 "$RC" "no git remote: exit 0 (no other change can exist)"
+  chk_has "$OUTF" "SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote" "no git remote: machine line carries the skip token"
+  chk_eq 0 "$(wc -l < "$STUB/argv.log" | tr -d ' ')" "no git remote: zero gh calls of any kind"
+  chk_eq 2 "$(wc -l < "$OUTF" | tr -d ' ')" "no git remote: one plain line plus the machine line"
+  finish_row noremote
+}
 row_noise() {
   local nm
   for nm in package-lock.json bun.lock bun.lockb yarn.lock pnpm-lock.yaml scripts/suite-durations.tsv scripts/suite-shard-legs.tsv docs/x/model.likec4.json .claude/rule-body-hashes.txt tests/api.baseline.txt npm-shrinkwrap.json Gemfile.lock Cargo.lock poetry.lock uv.lock composer.lock go.sum; do
@@ -1047,7 +1087,59 @@ row_short_threshold() {
   finish_row s12
 }
 
-ALL_ROWS="clear shared vehicle dup dup_single assoc title listfail paginate diffcap diff_unreadable self view_default start start_nothing_saved hostile usage nobase noise norenames ownnames owngitfail lcap deadline deadline_clip deadline_env notimeout generic_prefix short_threshold untitle"
+row_review_trailer_generic() {
+  # Machine-written review trailer subjects from emit-review-trailer.sh are generic and never
+  # trigger exit 12 on their own (#13139). Batched into one run_pf (like row_generic_prefix): any
+  # single leaked generic subject flips exit 13 -> 12 and kills M12g-M12i. Multi-line messages
+  # exercise split("\n")[0] against the real emit-review-trailer.sh commit shape.
+  new_scn rev_generic
+  mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
+  mk_commits 280 \
+    $'review-fix-round: targeted fix-commit round\n\nTargeted fix round.\n\nReviewed-Fix-Round: full 4/4 agents' \
+    $'review-fix-round: CI-red reduced fix round\n\nReviewed-Fix-Round: full 2/2 agents' \
+    $'review: review complete\n\nReviewed-By-Soleur: soleur:review\nReviewed-Coverage: full 10/10 agents' \
+    $'review: 3 finding(s) triaged\n\nReviewed-By-Soleur: soleur:review\nReviewed-Coverage: full 10/10 agents' \
+    $'review: no findings\n\nReviewed-By-Soleur: soleur:review\nReviewed-Coverage: full 10/10 agents'
+  PF_CWD="$REPO_REV"
+  run_pf --mode merge --pr 100
+  PF_CWD="$REPO"
+  chk_eq 13 "$RC" "rev_generic: all machine-written review trailer subjects are generic (shared file only, exit 13)"
+  chk_hasnt "$OUTF" "same title" "rev_generic: not called the same title"
+  finish_row rev_generic 280
+}
+row_review_trailer_specific() {
+  # Negative controls: real shared titles — including real review fix commits (`review: <summary>`)
+  # and extended near-misses — stay specific and still exit 12.
+  new_scn rev_neg_real
+  mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
+  mk_commits 280 $'review-fix-round: targeted fix-commit round\n\nReviewed-Fix-Round: full 4/4 agents' "feat: tighten review gate logic"
+  PF_CWD="$REPO_REV"
+  run_pf --mode merge --pr 100
+  PF_CWD="$REPO"
+  chk_eq 12 "$RC" "rev_neg_real: real shared title alongside fix-round commit still exits 12"
+  chk_has "$OUTF" "same title as one of yours" "rev_neg_real: plain wording names same title"
+  finish_row rev_neg_real 280
+  new_scn rev_neg_fix
+  mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
+  mk_commits 280 "review: harden overlap preflight subject filter (P2)"
+  PF_CWD="$REPO_REV"
+  run_pf --mode merge --pr 100
+  PF_CWD="$REPO"
+  chk_eq 12 "$RC" "rev_neg_fix: real shared review fix commit still exits 12"
+  chk_has "$OUTF" "same title as one of yours" "rev_neg_fix: plain wording names same title"
+  finish_row rev_neg_fix 280
+  new_scn rev_neg_nearmiss
+  mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
+  mk_commits 280 "review: review complete with extra fixes (P2)"
+  PF_CWD="$REPO_REV"
+  run_pf --mode merge --pr 100
+  PF_CWD="$REPO"
+  chk_eq 12 "$RC" "rev_neg_nearmiss: extended near-miss review subject still exits 12"
+  chk_has "$OUTF" "same title as one of yours" "rev_neg_nearmiss: plain wording names same title"
+  finish_row rev_neg_nearmiss 280
+}
+
+ALL_ROWS="clear shared vehicle dup dup_single assoc title listfail paginate diffcap diff_unreadable self view_default start start_nothing_saved hostile usage nobase noremote noise norenames ownnames owngitfail lcap deadline deadline_clip deadline_env notimeout generic_prefix short_threshold untitle review_trailer_generic review_trailer_specific"
 
 run_rows() { # run_rows "<row names>"
   local r t0
@@ -1165,7 +1257,7 @@ done
 assert_eq "0" "$(grep -cF -- '--issue' "$SCRIPT" || true)" "the --issue option is gone from the script, header included"
 assert_eq "1" "$(grep -cF -- 'diff -z --no-renames --ignore-submodules=none --name-only' "$CODE" || true)" "our file list is read NUL-separated, without rename detection or submodule hiding"
 if command -v shellcheck >/dev/null 2>&1; then
-  set +e; shellcheck -S warning "$SCRIPT" >"$TMP/shellcheck.out" 2>&1; rc=$?; set -e
+  set +e; "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" -S warning "$SCRIPT" >"$TMP/shellcheck.out" 2>&1; rc=$?; set -e
   assert_eq "0" "$rc" "shellcheck -S warning is clean on the script"
 else
   echo "  SKIP: shellcheck not installed"; SKIPPED=$((SKIPPED + 1))
@@ -1222,7 +1314,7 @@ else
 fi
 # The blocks are in the call sites, verbatim.
 if [[ -f "$ONESHOT_SKILL" ]]; then
-  assert_eq "1" "$(grep -cF -- "$ONESHOT_BLOCK" "$ONESHOT_SKILL" || true)" "one-shot/SKILL.md carries the one-shot wiring block verbatim"
+  assert_eq "1" "$(grep -cF -- "$ONESHOT_BLOCK" "$ONESHOT_SKILL" || true)" "one-shot collision reference carries the one-shot wiring block verbatim"
 else
   echo "  FAIL: one-shot SKILL.md missing"; FAIL=$((FAIL + 1))
 fi
@@ -1288,12 +1380,18 @@ mut_expect_red dup 'EDIT_RULE_JQ='"'"'$e == $o'"'"'' "dup" "M11c two of three is
 mut_expect_red short 'def short: false;' "title" "M12 short subjects are not generic -> the short-subject row red"
 mut_expect_red short 'def short: length < 12;' "short_threshold" "M12b a 19-character title is specific -> the threshold row red"
 mut_expect_red short 'def short: length < 21;' "short_threshold" "M12c a 20-character title is generic -> the threshold row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12d merge-prefixed titles are specific -> the generic-prefix row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|squash!|merge )") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12e fixup!-prefixed titles are specific -> the generic-prefix row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|merge )") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12f squash!-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12d merge-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|squash!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12e fixup!-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12f squash!-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12g review-fix-round:-prefixed titles are specific -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12h review complete default title is specific -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|review complete)$)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12i finding(s) triaged default title is specific -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review:)") or . == "chore: record plan-phase session state" or short;' "review_trailer_specific" "M12j blanket review: prefix drops real review fix titles -> the review-trailer-specific row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged))") or . == "chore: record plan-phase session state" or short;' "review_trailer_specific" "M12k dropping end-anchor swallows extended review near-miss -> the review-trailer-specific row red"
 mut_expect_red norm 'def norm: clean | sub("\\s*\\(#[0-9]+\\)\\s*$";"") | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"");' "title" "M13a titles are compared case-sensitively -> the normalisation row red"
 mut_expect_red norm 'def norm: clean | ascii_downcase | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"");' "title" "M13b a trailing change number stays in the title -> the normalisation row red"
 mut_expect_red clean 'def clean: explode | map(select(. >= 32 and . != 127)) | implode;' "hostile" "M14 only ASCII control characters are stripped -> the hostile-unicode row red"
+mut_expect_red noremote 'if false; then # mut:noremote' "noremote" "M22 the zero-remote arm never fires -> the no-remote row red"
 mut_expect_red noise 'def noise: false;' "noise" "M15 generated files count as shared files -> the noise rows red"
 mut_expect_red assoc 'def trusted: true;' "assoc" "M16a every author can stop a merge -> the stranger rows red"
 mut_expect_red assoc 'def trusted: IN("OWNER","MEMBER");' "assoc" "M16b a collaborator is not a team author -> the collaborator row red"
@@ -1315,4 +1413,4 @@ if (( FAIL > 0 )); then
 fi
 # Floor set at the measured green count, with no slack: any assertion lost reds the suite. Ratchet
 # it with every added assertion.
-print_results 1084
+print_results 1161

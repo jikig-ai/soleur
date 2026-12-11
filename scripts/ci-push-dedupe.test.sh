@@ -635,7 +635,14 @@ fx_jobs() {
 # The canonical jobs list: every leg the oracle lane can skip must conclude `success` for the proof
 # to hold (#12156, Guard 3) — the six heavy legs plus shard-totality-mutations — alongside `test`.
 SEVEN_LEGS=(test-webplat test-webplat-mutations test-bun test-scripts test-scripts-heavy web-platform-build shard-totality-mutations)
-GOOD_JOBS=(test-webplat:success test-webplat-mutations:success test-bun:success test-scripts:success test-scripts-heavy:success web-platform-build:success shard-totality-mutations:success test:success e2e:success)
+MUT_CHILD_JOBS=(
+  'test-webplat-mutations (approval-guard1-mutation, 1-148):success'
+  'test-webplat-mutations (approval-guard1-mutation, 149-241):success'
+  'test-webplat-mutations (approval-guard1-mutation, 242-374):success'
+  'test-webplat-mutations (destroy-ask-mutation):success'
+  'test-webplat-mutations (home-census-mutations):success'
+)
+GOOD_JOBS=(test-webplat:success "${MUT_CHILD_JOBS[@]}" test-bun:success test-scripts:success test-scripts-heavy:success web-platform-build:success shard-totality-mutations:success test:success e2e:success)
 QB="gh-readonly-queue/main/pr-1-$SHA_A"
 fx_canonical() {
   fx_new "$1"
@@ -776,7 +783,7 @@ battery() {
   jq -s '{workflow_runs: (. | reverse)}' "$d/runs.ndjson" > "$d/runs.json"
   set_env_defaults; row R15-two-runs-reverse-order true true ok
   fx_new "$d"; fx_run "$MG_ID" merge_group completed success "$SHA_A" "$QB" "$REPO_SLUG" .github/workflows/ci.yml
-  fx_jobs "$MG_ID" lint-bot-statuses:skipped e2e:success test:success test-webplat:success test-webplat-mutations:success test-bun:success test-scripts:success test-scripts-heavy:success web-platform-build:success shard-totality-mutations:success advisory:skipped; fx_flush
+  fx_jobs "$MG_ID" lint-bot-statuses:skipped e2e:success test:success test-webplat:success "${MUT_CHILD_JOBS[@]}" test-bun:success test-scripts:success test-scripts-heavy:success web-platform-build:success shard-totality-mutations:success advisory:skipped; fx_flush
   set_env_defaults; row R15-job-order-extra-advisory true true ok
   fx_canonical "$d"; set_env_defaults; E[SWITCH]=on; row R15-switch-on-canonical-again true true ok
   # R16 the proof is evaluated for the dark phase: variable unset, canonical, would be elided
@@ -793,7 +800,18 @@ battery() {
     local fx="$1" omit="$2" over="${3:-}" j=()
     for _l in "${SEVEN_LEGS[@]}"; do
       [ "$_l" = "$omit" ] && continue
-      if [ -n "$over" ] && [ "${over%%:*}" = "$_l" ]; then j+=("$over"); else j+=("$_l:success"); fi
+      if [ "$_l" = test-webplat-mutations ]; then
+        if [ -n "$over" ] && [ "${over%%:*}" = "$_l" ]; then
+          c="${over#*:}"
+          j+=("test-webplat-mutations (approval-guard1-mutation, 1-148):$c")
+          j+=('test-webplat-mutations (approval-guard1-mutation, 149-241):success')
+          j+=('test-webplat-mutations (approval-guard1-mutation, 242-374):success')
+          j+=('test-webplat-mutations (destroy-ask-mutation):success')
+          j+=('test-webplat-mutations (home-census-mutations):success')
+        else
+          j+=("${MUT_CHILD_JOBS[@]}")
+        fi
+      elif [ -n "$over" ] && [ "${over%%:*}" = "$_l" ]; then j+=("$over"); else j+=("$_l:success"); fi
     done
     j+=(test:success e2e:success)
     fx_new "$fx"; fx_run "$MG_ID" merge_group completed success "$SHA_A" "$QB" "$REPO_SLUG" .github/workflows/ci.yml
@@ -819,6 +837,35 @@ battery() {
   seven_ok "$d" "test-scripts"; set_env_defaults
   jq '.jobs += [{"name":"test-scripts-heavy (1/2)","conclusion":"success"},{"name":"test-scripts-heavy (2/2)","conclusion":"success"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
   row R18-prefix-trap-heavy-not-scripts false false legs_incomplete
+  # The webplat mutation job is a five-child matrix after #13318: three approval rows arms
+  # plus the two unsplit batteries. Matrix membership satisfies the base leg only when every
+  # child succeeds; absent, skipped or cancelled children fail closed.
+  mut_children_json() { # $1 = jq object filter fragment for the children array entries
+    jq --argjson extra "$1" '.jobs += $extra' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
+  }
+  mut_child_entries() { # $1 conclusion override for rows-1-148 or empty for all success
+    local c1="${1:-success}"
+    jq -nc --arg c1 "$c1" '[
+      {name:"test-webplat-mutations (approval-guard1-mutation, 1-148)",conclusion:$c1},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 149-241)",conclusion:"success"},
+      {name:"test-webplat-mutations (approval-guard1-mutation, 242-374)",conclusion:"success"},
+      {name:"test-webplat-mutations (destroy-ask-mutation)",conclusion:"success"},
+      {name:"test-webplat-mutations (home-census-mutations)",conclusion:"success"}
+    ]'
+  }
+  seven_ok "$d" "test-webplat-mutations"; set_env_defaults
+  mut_children_json "$(mut_child_entries)"
+  row R18-mutations-five-children-success true true ok
+  seven_ok "$d" "test-webplat-mutations"; set_env_defaults
+  mut_children_json "$(mut_child_entries skipped)"
+  row R18-mutations-first-arm-skipped false false legs_incomplete
+  seven_ok "$d" "test-webplat-mutations"; set_env_defaults
+  mut_children_json "$(mut_child_entries cancelled)"
+  row R18-mutations-first-arm-cancelled false false legs_incomplete
+  seven_ok "$d" "test-webplat-mutations"; set_env_defaults
+  mut_children_json "$(mut_child_entries | jq 'del(.[0])')"
+  row R18-mutations-first-arm-absent false false legs_incomplete
+  unset -f mut_children_json mut_child_entries
   # a name that merely SHARES a prefix is not the leg
   seven_ok "$d" "test-webplat"; set_env_defaults
   jq '.jobs += [{"name":"test-webplatx","conclusion":"success"}]' "$d/jobs-$MG_ID.json" > "$d/j.json" && mv "$d/j.json" "$d/jobs-$MG_ID.json"
@@ -831,7 +878,7 @@ battery() {
   row R18-unknown-extra-leg true true ok
   # Guard 3 row 4 (must-PASS non-canonical): all seven legs + test success in a different job order
   fx_new "$d"; fx_run "$MG_ID" merge_group completed success "$SHA_A" "$QB" "$REPO_SLUG" .github/workflows/ci.yml
-  fx_jobs "$MG_ID" shard-totality-mutations:success test:success web-platform-build:success e2e:success test-scripts-heavy:success test-scripts:success test-bun:success test-webplat-mutations:success test-webplat:success
+  fx_jobs "$MG_ID" shard-totality-mutations:success test:success web-platform-build:success e2e:success test-scripts-heavy:success test-scripts:success test-bun:success "${MUT_CHILD_JOBS[@]}" test-webplat:success
   fx_flush; set_env_defaults; row R18-all-success-reordered true true ok
   unset -f seven_ok
   # R19 the pagination guard: a jobs API page-1 total_count over 100 truncates the page — the proof cannot see
@@ -1034,7 +1081,13 @@ mutate_body m-mgid-unchecked '[[ "$id" =~ ^[0-9]+$ ]] || finish' 'true' R17
 # Guard 3 mutants: dropping each required leg name from the proof must turn an R18 (or the canonical)
 # row red — the replaced name is a job that never exists, so the canonical fixture fails the proof.
 for _l in "${SEVEN_LEGS[@]}"; do
-  mutate_body "m-leg-dropped-${_l}" "\"$_l\"" "\"zz-not-a-job\"" R18
+  if [ "$_l" = test-webplat-mutations ]; then
+    # The leg also appears in the exact-five-child cardinality predicate; mutate only its
+    # required-leg array membership so the row remains constructible and still drops the leg.
+    mutate_body "m-leg-dropped-${_l}" "\"$_l\"," "\"zz-not-a-job\"," R18
+  else
+    mutate_body "m-leg-dropped-${_l}" "\"$_l\"" "\"zz-not-a-job\"" R18
+  fi
 done
 unset _l
 # and the whole six-leg requirement gone (only `test` checked again): every R18 row must go red.

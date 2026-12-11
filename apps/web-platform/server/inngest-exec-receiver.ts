@@ -34,7 +34,7 @@ import type { Server as HttpServer, IncomingMessage, ServerResponse } from "node
 import { isIP, type Socket } from "node:net";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
-import { loadProxyTlsServerOptions } from "./proxy-tls";
+import { INTERNAL_TLS_MIN_VERSION, loadProxyTlsServerOptions } from "./proxy-tls";
 import {
   isAllowedProxyBind,
   isAllowedProxyPeer,
@@ -145,7 +145,7 @@ export function startInngestExecReceiver(params: {
 
   let httpsServer: HttpsServer;
   try {
-    httpsServer = createHttpsServer({ key: tls.key, cert: tls.cert });
+    httpsServer = createHttpsServer({ key: tls.key, cert: tls.cert, minVersion: INTERNAL_TLS_MIN_VERSION });
   } catch (err) {
     const rawCode = (err as NodeJS.ErrnoException | undefined)?.code;
     const code =

@@ -167,9 +167,9 @@ fi
 # refs resolve to one local image). The move retires this host's last ghcr.io pull; the digest pin,
 # not the registry, is the trust anchor. A pull failure from gcr.io classifies as cosign_absent below.
 readonly COSIGN_IMAGE="gcr.io/projectsigstore/cosign@sha256:57c0e93a829ae213ab4273b5bd31bc24812043183040882d7cc215a12b5a6870" # v3.1.1
-readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/jikig-ai/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
+readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/(jikig-ai|soleur-ai)/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
 readonly COSIGN_WORKFLOW_REF="refs/heads/main"
-readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/soleur"
+readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")
 readonly COSIGN_OIDC_ISSUER='https://token.actions.githubusercontent.com'
 IMAGE_VERIFY_MODE="${IMAGE_VERIFY_MODE:-enforce}" # enforce (default since #6129, after the #6122 zot soak) | warn (override only)
 # #6129: fail CLOSED on anything but the two known values. The consumers test `== "enforce"`, so a
@@ -285,13 +285,21 @@ readonly CANARY_NODE_MAX_OLD_SPACE_MB="${CANARY_NODE_MAX_OLD_SPACE_MB:-1152}"
 # mount shape guard that runs before the seed's container-side `find -delete`.
 PLUGIN_MOUNT_DIR="${PLUGIN_MOUNT_DIR:-/mnt/data/plugins/soleur}"
 
+# Host-side LUKS root for per-container-generation worktrees & session transcripts (#13365).
+# Test harnesses override WORKTREE_HOST_ROOT under a tmpdir paired with WORKTREE_HOST_ROOT_ALLOW_UNSAFE=1
+# and a findmnt mock via FINDMNT_BIN or PATH.
+WORKTREE_HOST_ROOT="${WORKTREE_HOST_ROOT:-/mnt/data/worktrees}"
+WORKTREES_LUKS_EXPECTED_SOURCE="${WORKTREES_LUKS_EXPECTED_SOURCE:-/dev/mapper/workspaces}"
+FINDMNT_BIN="${FINDMNT_BIN:-findmnt}"
+WORKTREE_HOST_ROOT_ALLOW_UNSAFE="${WORKTREE_HOST_ROOT_ALLOW_UNSAFE:-0}"
+
 # -----------------------------------------------------------------------------
 # Host identity (#5274 Phase 3, ADR-068)
 # -----------------------------------------------------------------------------
 # Each web host injects its OWN stable infra id into the container as
-# SOLEUR_HOST_ID — the per-user worktree write-lease's placement authority
-# (host-identity.ts:resolveHostId, which fail-loud-THROWS in prod when the git-data
-# flag is on and this is unset). Resolved ON-HOST from the Hetzner metadata service
+# SOLEUR_HOST_ID — since #12910 the per-user worktree write-lease's FALLBACK placement
+# id (used when SOLEUR_HOST_KEY below does not verify; host-identity.ts:resolveHostId
+# fail-loud-THROWS in prod when neither is usable) and the host's telemetry id. Resolved ON-HOST from the Hetzner metadata service
 # (the hcloud_server id — the SAME value terraform knows), with /etc/machine-id as
 # a reboot-stable fallback; NEVER a per-container hostname (that would self-lock
 # each recreate-deploy out of its own worktree). Best-effort: at flag-off the
@@ -305,7 +313,7 @@ resolve_host_id() {
   fi
   local url="${SOLEUR_HOST_ID_METADATA_URL:-http://169.254.169.254/hetzner/v1/metadata/instance-id}"
   local id
-  id=$(curl -sf --max-time 3 "$url" 2>/dev/null || true)
+  id=$(curl --disable --noproxy '*' -sf --max-time 3 "$url" 2>/dev/null || true)
   if [[ "$id" =~ ^[0-9]+$ ]]; then
     printf 'hetzner-%s' "$id"
     return 0
@@ -325,6 +333,177 @@ resolve_host_id() {
 }
 HOST_ID="$(resolve_host_id || true)"
 readonly HOST_ID
+
+# SOLEUR_HOST_KEY (#12910) — the host's var.web_hosts key (`web-1`, `web-2`), the
+# id the worktree write-lease places this host under and the key SOLEUR_HOST_ROSTER
+# is keyed by. HOST_ID above is now the FALLBACK lease id (used when the key does not
+# verify) and telemetry: the Hetzner instance id changes on every replace, so keying
+# the lease by it split the roster key from the lease id.
+# Derived from the metadata `hostname` (the Terraform `name`) by inverting server.tf's
+# `each.key == <the special key, today web-1> ? "soleur-web-platform" : "soleur-${each.key}"`
+# exactly: soleur-web-platform -> web-1; soleur-web-1 is never web-1's name; any other
+# soleur-<k> -> <k>; anything else is unmapped. The result must match the key regex.
+# web-hosts-generic.test.sh C8 round-trips every var.web_hosts key through this body.
+# The app accepts the key only when the roster maps it to its own private IP
+# (host-identity.ts describeHostIdentity, CTO ruling T1), so a wrong key degrades
+# to HOST_ID, never to a peer's key. Tests point SOLEUR_HOST_KEY_METADATA_URL at a
+# file:// fixture and SOLEUR_HOST_KEY_RETRY_SLEEP at 0.
+# Prints the key (rc 0) or nothing with a reason rc: 1 metadata_unreachable (3 failed
+# reads), 2 name_unmapped (incl. an answered empty body), 3 name_reserved
+# (soleur-web-1), 4 key_malformed. host_key_fallback_reason maps the rc.
+resolve_host_key() {
+  local url="${SOLEUR_HOST_KEY_METADATA_URL:-http://169.254.169.254/hetzner/v1/metadata/hostname}"
+  local name="" key="" try read_ok=0
+  # Retry only a FAILED read (transient metadata outage); an answered empty body is final.
+  # --disable --noproxy '*' (ADR-280): no ~/.curlrc and no ambient proxy may answer the
+  # link-local metadata read.
+  for try in 1 2 3; do
+    if name="$(curl --disable --noproxy '*' -sf --max-time 3 "$url" 2>/dev/null)"; then read_ok=1; break; fi
+    name=""
+    if [[ "$try" -lt 3 ]]; then sleep "${SOLEUR_HOST_KEY_RETRY_SLEEP:-1}"; fi
+  done
+  [[ "$read_ok" -eq 1 ]] || return 1
+  name="$(printf '%s' "$name" | tr -d '[:space:]')"
+  case "$name" in
+    soleur-web-platform) key="web-1" ;;
+    soleur-web-1) return 3 ;;
+    soleur-?*) key="${name#soleur-}" ;;
+    *) return 2 ;;
+  esac
+  [[ "$key" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || return 4
+  printf '%s' "$key"
+}
+host_key_fallback_reason() { # <resolve_host_key rc> -> a closed reason token
+  case "$1" in
+    1) printf 'metadata_unreachable' ;;
+    2) printf 'name_unmapped' ;;
+    3) printf 'name_reserved' ;;
+    4) printf 'key_malformed' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+HOST_KEY_RC=0
+HOST_KEY="$(resolve_host_key)" || HOST_KEY_RC=$?
+readonly HOST_KEY HOST_KEY_RC
+
+# The key the RUNNING container had VERIFIED, from its `docker inspect` Config.Env JSON
+# array on stdin (CTO ruling T3a). Mirrors the host-identity.ts describeHostIdentity rule
+# (last entry wins, as at process start): a trimmed SOLEUR_HOST_KEY matching HOST_KEY_RE
+# whose SOLEUR_HOST_ROSTER entry (a JSON object, non-empty string values) equals the
+# trimmed SOLEUR_HOST_PRIVATE_IP (not empty, not 0.0.0.0, as readHostPrivateIp). Prints
+# that key or nothing. Three places where jq and JavaScript differ by default are pinned
+# to the JS side:
+# - `ws` is String.prototype.trim's set (WhiteSpace + LineTerminator), not jq's `\s`, which
+#   adds U+0085 and drops U+FEFF.
+# - A null Env reads as no key, not as a jq error.
+# - The roster must be text JSON.parse accepts: fromjson also admits NaN, Infinity and
+#   leading zeros, which JSON.parse rejects for the whole roster. A roster both reject
+#   (e.g. a trailing comma) reads as {} through the `try`, never a jq error.
+# One known difference is left: a string holding a lone-surrogate escape (\ud800) is
+# accepted by JSON.parse and refused here. It fails safe (a deploy of a verified host aborts
+# key_unverifiable) and needs a roster no one writes: the values are hand-kept IPs.
+# The key regex here is the fifth copy of the var.web_hosts key shape (web-hosts-generic.test.sh
+# C8 pins all five). test/fixtures/host-key-verify-cases.json drives both this body
+# (ci-deploy.test.sh HKV rows, graded on output AND exit status) and the TypeScript rules
+# (host-identity.test.ts), so the tabled cases cannot drift apart.
+host_key_running_verified() {
+  jq -r '
+    def ws: "[\u0009-\u000d    -     　﻿]";
+    def trim: sub("^" + ws + "+"; "") | sub(ws + "+$"; "");
+    def lastv($n): [ (. // [])[] | select(type == "string" and startswith($n + "=")) ] | last
+      | if . == null then "" else .[($n | length) + 1:] end;
+    def jsonparse_ok: gsub("\"([^\"\\\\]|\\\\.)*\""; "")
+      | test("^([ \t\n\r{}\\[\\]:,]|true|false|null|-?(0(?![0-9])|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?)*$");
+    (lastv("SOLEUR_HOST_KEY") | trim) as $k
+    | (lastv("SOLEUR_HOST_PRIVATE_IP") | trim) as $ip
+    | (lastv("SOLEUR_HOST_ROSTER") | trim) as $raw
+    | (if $raw == "" or ($raw | jsonparse_ok | not) then {} else (try ($raw | fromjson) catch {}) end) as $parsed
+    | (if ($parsed | type) == "object" then $parsed else {} end) as $roster
+    | if ($k | test("^[a-z][a-z0-9-]{0,30}$")) and $ip != "" and $ip != "0.0.0.0"
+         and (($roster[$k] | type) == "string") and ($roster[$k] | length) > 0
+         and $roster[$k] == $ip
+      then $k else "" end'
+}
+
+# T3 / T3a stickiness (#12910): a host whose running prod container had VERIFIED a key
+# must deploy under the SAME key. A metadata outage or a rename would otherwise move
+# every live lease to a new id mid-life (the incident this key exists to end). The
+# running container is the last-good record: no on-host state file, nothing to go stale
+# across a replace (a replaced host has no running container). Only a VERIFIED running
+# key pins: Config.Env merges the Doppler --env-file entries with the -e ones, so a
+# container started without our -e (every pre-#12910 container, the cloud-init
+# first-boot one) could otherwise show a stray fleet-wide Doppler SOLEUR_HOST_KEY as
+# its key and lock every later deploy out; and a key the app rejected never placed a
+# lease, so blocking on it would only remove the agent-runnable recovery (fix the
+# roster, redeploy). Call directly (never as `x=$(...)`): it sets HOST_KEY_RUNNING.
+# rc 0 continue; abort before the canary on 1 key_change (verified running key, new
+# key differs), 2 key_lost (verified running key, new key empty), 3 inspect_failed (a
+# docker error other than "no such container": never read as "no container").
+# host_key_abort_reason maps the rc. Only stdout is parsed: a docker CLI warning on a
+# SUCCESSFUL inspect (e.g. "WARNING: Error loading config file") goes to stderr and must
+# not reach jq, or every deploy on the host would abort inspect_failed. stderr is read
+# only on failure, by a second identical inspect, and matched case-insensitively. No
+# mktemp (see this file's WHY NO `mktemp` note). `200>&-` closes the FD-200
+# deploy lock (#5062); like every other inspect in this script it has no timeout.
+host_key_sticky_check() {
+  local out="" err="" rc=0
+  HOST_KEY_RUNNING=""
+  out="$(docker inspect --type container --format '{{json .Config.Env}}' soleur-web-platform 2>/dev/null 200>&-)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    err="$(docker inspect --type container --format '{{json .Config.Env}}' soleur-web-platform 2>&1 >/dev/null 200>&-)" || true
+    case "${err,,}" in
+      *"no such container"* | *"no such object"*) return 0 ;;
+    esac
+    return 3
+  fi
+  HOST_KEY_RUNNING="$(host_key_running_verified <<<"$out" 2>/dev/null)" || { HOST_KEY_RUNNING=""; return 3; }
+  [[ -n "$HOST_KEY_RUNNING" ]] || return 0
+  [[ -n "$HOST_KEY" ]] || return 2
+  [[ "$HOST_KEY_RUNNING" == "$HOST_KEY" ]] || return 1
+  return 0
+}
+host_key_abort_reason() { # <host_key_sticky_check rc> -> key_change | key_lost | inspect_failed
+  case "$1" in
+    1) printf 'key_change' ;;
+    2) printf 'key_lost' ;;
+    *) printf 'inspect_failed' ;;
+  esac
+}
+
+# CTO ruling (#12910 round 2, Q1): the sticky check above compares key STRINGS, but the lease id
+# is the key only if the NEW container can verify it. A late private NIC (PROXY_BIND empty) or a
+# drifted Doppler roster would keep the string and still move every live lease to HOST_ID. So,
+# after the env-file is final and before the canary, the next prod container's env is synthesized
+# in the prod run's order (the --env-file lines, then the prod `-e SOLEUR_HOST_KEY=$HOST_KEY` and
+# `-e SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND`; last entry wins, as in docker) and put through the same
+# host_key_running_verified rule. The env holds prd secrets: it is only ever piped, never printed,
+# logged or traced. ci-deploy.test.sh pins the two `-e` tokens to the prod run's lines.
+host_key_next_env_json() { # <env-file> -> the next prod container's env as a JSON array (stdout)
+  { grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$1" || true
+    printf 'SOLEUR_HOST_KEY=%s\n' "$HOST_KEY"
+    printf 'SOLEUR_HOST_PRIVATE_IP=%s\n' "$PROXY_BIND"
+  } | jq -R -s -c 'split("\n") | map(select(length > 0))'
+}
+# rc 0 continue (no verified running key, or the next env verifies the same key); 1 abort
+# key_unverifiable (the next env would not verify the running key, including a jq failure:
+# fail closed, the old container keeps serving). Uses HOST_KEY_RUNNING from host_key_sticky_check.
+host_key_next_check() { # <env-file>
+  local next="" rc=0
+  [[ -n "${HOST_KEY_RUNNING:-}" ]] || return 0
+  next="$(host_key_next_env_json "$1" | host_key_running_verified 2>/dev/null)" || rc=$?
+  [[ "$rc" -eq 0 && "$next" == "$HOST_KEY_RUNNING" ]] || return 1
+  return 0
+}
+
+# Closed-grammar lines, keys and fixed tokens only (never the raw metadata hostname). One
+# per deploy: `host_key resolved=<key>`, `host_key fallback reason=<token>`
+# (host_key_fallback_reason), or `host_key abort reason=<key_change|key_lost|inspect_failed|
+# key_unverifiable>[ running=<key>][ new=<key> (key_change)][ cause=<fallback token> (key_lost)]`;
+# a key_unverifiable abort follows that deploy's resolved= line. `fallback` and `abort` are verbs,
+# not values, so a host named soleur-fallback cannot read as a fallback.
+log_host_key() {
+  logger -t "$LOG_TAG" "host_key $1" || true
+}
 
 # Per-host owner-side relay bind (ADR-068 §(a), item 2). SOLEUR_PROXY_BIND is the
 # host's OWN private-net IP; it cannot be a fleet-wide Doppler value (two hosts
@@ -467,38 +646,57 @@ const verdict=()=>fin(buf.length>hdr+4&&buf[hdr+4]===0x88?"denied":"ok");
 setTimeout(()=>fin("timeout"),Number(process.env.RELAY_PROBE_TIMEOUT_MS)||4000);
 if(!ca)fin("tls");
 else{
-sock=tls.connect({host,port,ca,rejectUnauthorized:true});
+sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
 sock.on("secureConnect",()=>{up=true;sock.write("GET /ws-proxy HTTP/1.1\r\nHost: "+host+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+crypto.randomBytes(16).toString("base64")+"\r\n\r\n")});
 sock.on("data",(d)=>{buf=Buffer.concat([buf,d]);if(hdr>=0)return;hdr=buf.indexOf("\r\n\r\n");if(hdr<0)return;if(!/^HTTP\/1\.1 101 /.test(buf.subarray(0,hdr).toString("latin1")))return fin("refused");setTimeout(verdict,700)});
 sock.on("close",()=>{if(hdr>=0)verdict();else fin(up?"refused":"tls")});
 sock.on("error",(e)=>{const c=e&&e.code;fin(up||c==="ECONNREFUSED"||c==="EHOSTUNREACH"||c==="ENETUNREACH"?"refused":c==="ETIMEDOUT"?"timeout":"tls")});
 }
 '
-relay_peer_probe() {
-  local roster peer out res
-  local -a peers=()
+# Shared peer-roster resolver for relay_peer_probe and pqc_peer_kex_probe (#13769).
+# Emits ZERO logger lines (PE-9 contract: each caller owns its closed-grammar skip line).
+# Populates RELAY_PEERS array (returns 0) or sets RELAY_PEERS_SKIP=no_bind|no_roster|no_peers (returns 1).
+resolve_relay_peers() {
+  local roster peer
   local -A seen=()
-  if [[ -z "$PROXY_BIND" ]]; then
-    logger -t "$LOG_TAG" "relay_peer_probe skipped=no_bind"
-    return 0
+  RELAY_PEERS=()
+  RELAY_PEERS_SKIP=""
+  if [[ -z "${PROXY_BIND:-}" ]]; then
+    RELAY_PEERS_SKIP="no_bind"
+    return 1
   fi
   roster=$(sed -n 's/^SOLEUR_HOST_ROSTER=//p' "${ENV_FILE:-/dev/null}" 2>/dev/null | tail -n 1 || true)
   if [[ -z "$roster" ]]; then
-    logger -t "$LOG_TAG" "relay_peer_probe skipped=no_roster"
-    return 0
+    RELAY_PEERS_SKIP="no_roster"
+    return 1
   fi
   while IFS= read -r peer; do
     [[ "$peer" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] || continue
     [[ "$peer" == "$PROXY_BIND" ]] && continue
     [[ -n "${seen[$peer]-}" ]] && continue
     seen["$peer"]=1
-    peers+=("$peer")
+    RELAY_PEERS+=("$peer")
   done < <(jq -r 'if type == "object" then .[] | strings else empty end' <<<"$roster" 2>/dev/null || true)
-  if [[ "${#peers[@]}" -eq 0 ]]; then
-    logger -t "$LOG_TAG" "relay_peer_probe skipped=no_peers"
+  if [[ "${#RELAY_PEERS[@]}" -eq 0 ]]; then
+    RELAY_PEERS_SKIP="no_peers"
+    return 1
+  fi
+  return 0
+}
+
+relay_peer_probe() {
+  local peer out res
+  local -a RELAY_PEERS=()
+  local RELAY_PEERS_SKIP=""
+  if ! resolve_relay_peers; then
+    case "$RELAY_PEERS_SKIP" in
+      no_bind) logger -t "$LOG_TAG" "relay_peer_probe skipped=no_bind" ;;
+      no_roster) logger -t "$LOG_TAG" "relay_peer_probe skipped=no_roster" ;;
+      *) logger -t "$LOG_TAG" "relay_peer_probe skipped=no_peers" ;;
+    esac
     return 0
   fi
-  for peer in "${peers[@]}"; do
+  for peer in "${RELAY_PEERS[@]}"; do
     out=$(timeout 8 docker exec -e RELAY_PROBE_PEER="$peer" -e RELAY_PROBE_PORT=8443 soleur-web-platform node -e "$RELAY_PROBE_JS" 2>/dev/null) || out=""
     res=""
     case "$out" in
@@ -514,6 +712,148 @@ relay_peer_probe() {
       logger -t "$LOG_TAG" "relay_peer_probe peer=$peer skipped=exec_failed"
     fi
   done
+  return 0
+}
+
+# Post-swap peer TLS 1.3 / ML-KEM KEX telemetry (#13769, ADR-343, CTO T2 AMENDED).
+# Separate from relay_peer_probe so wrr_peer_judge / cf-lb-overlay.yml stays untouched.
+# Single docker exec per peer probes both :8443 and :8445 in parallel; strict ADR-323 closed-format
+# validation rejects metacharacters and 64-hex secret tokens. Single quotes forbidden inside '...'.
+readonly PQC_PEER_KEX_JS='
+const tls=require("node:tls");
+const host=process.env.PQC_PEER_KEX_PEER;
+const timeoutMs=Number(process.env.PQC_PEER_KEX_TIMEOUT_MS)||3000;
+let ca=(process.env.PROXY_TLS_CERT||"").trim();
+if(ca.indexOf("\n")<0)ca=ca.split("\\r\\n").join("\n").split("\\n").join("\n");
+function probe(port){
+  return new Promise((resolve)=>{
+    if(!ca){resolve(port+" none none error");return;}
+    let done=false;
+    let t=null;
+    const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
+    let sock;
+    try{
+      sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+    }catch{
+      fin(port+" none none error");
+      return;
+    }
+    t=setTimeout(()=>{try{sock.destroy();}catch{}fin(port+" none none error");},timeoutMs);
+    sock.once("secureConnect",()=>{
+      const proto=sock.getProtocol()||"none";
+      const info=sock.getEphemeralKeyInfo();
+      const kex=info&&typeof info==="object"&&typeof info.name==="string"&&info.name.length>0?info.name:"unknown";
+      try{sock.end();}catch{}
+      fin(port+" "+proto+" "+kex+" ok");
+    });
+    sock.once("error",()=>{fin(port+" none none error");});
+  });
+}
+Promise.all([probe(8443),probe(8445)]).then((lines)=>{process.stdout.write(lines.join("\n")+"\n");process.exit(0);});
+'
+pqc_peer_kex_probe() {
+  local peer out line p_port p_tls p_kex p_res p_extra v_tls v_kex v_res
+  local -a RELAY_PEERS=()
+  local RELAY_PEERS_SKIP=""
+  if ! resolve_relay_peers; then
+    case "$RELAY_PEERS_SKIP" in
+      no_bind) logger -t "$LOG_TAG" "pqc_peer_kex_probe skipped=no_bind" ;;
+      no_roster) logger -t "$LOG_TAG" "pqc_peer_kex_probe skipped=no_roster" ;;
+      *) logger -t "$LOG_TAG" "pqc_peer_kex_probe skipped=no_peers" ;;
+    esac
+    return 0
+  fi
+  for peer in "${RELAY_PEERS[@]}"; do
+    out=$(timeout 8 docker exec -e PQC_PEER_KEX_PEER="$peer" soleur-web-platform node -e "$PQC_PEER_KEX_JS" 2>/dev/null) || out=""
+    local seen_8443=0 seen_8445=0
+    while IFS=' ' read -r p_port p_tls p_kex p_res p_extra; do
+      [[ "$p_port" == "8443" || "$p_port" == "8445" ]] || continue
+      if [[ "$p_port" == "8443" ]]; then
+        [[ "$seen_8443" -eq 0 ]] || continue
+        seen_8443=1
+      else
+        [[ "$seen_8445" -eq 0 ]] || continue
+        seen_8445=1
+      fi
+      if [[ -n "${p_extra:-}" ]]; then
+        logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port skipped=exec_failed"
+        continue
+      fi
+      v_tls=""
+      case "$p_tls" in
+        TLSv1.3|TLSv1.2|none) v_tls="$p_tls" ;;
+      esac
+      v_res=""
+      case "$p_res" in
+        ok|error) v_res="$p_res" ;;
+      esac
+      if [[ -z "$v_tls" || -z "$v_res" ]]; then
+        logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port skipped=exec_failed"
+        continue
+      fi
+      if [[ "$p_kex" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+        v_kex="$p_kex"
+      else
+        v_kex="unknown"
+      fi
+      logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port tls=$v_tls kex=$v_kex result=$v_res"
+    done <<<"$out"
+    [[ "$seen_8443" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8443 skipped=exec_failed"
+    [[ "$seen_8445" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8445 skipped=exec_failed"
+  done
+  return 0
+}
+
+# Post-swap container runtime + OpenSSL + OpenSSH ML-KEM + origin-TLS capability telemetry (#13769, ADR-343).
+# Bounded, non-blocking (`|| true` at call site), ADR-280 loopback curl (`--disable --noproxy '*'`),
+# ADR-323 strict closed-format validation on every field.
+pqc_runtime_probe() {
+  local out line1 line2 line3 raw_node raw_openssl raw_ssh_ver raw_ssh_mlkem
+  local v_node="unknown" v_openssl="unknown" v_ssh_ver="unknown" v_ssh_mlkem="unknown" v_origin_kex="unknown"
+  out=$(timeout 8 docker exec -e PQC_RUNTIME_PROBE=1 soleur-web-platform sh -c 'node -p "process.version + \" \" + process.versions.openssl"; ssh -V 2>&1 | head -n 1; if ssh -Q kex 2>/dev/null | grep -x "mlkem768x25519-sha256" >/dev/null; then echo yes; else echo no; fi' 2>/dev/null) || out=""
+  line1=$(printf '%s\n' "$out" | sed -n '1p')
+  line2=$(printf '%s\n' "$out" | sed -n '2p')
+  line3=$(printf '%s\n' "$out" | sed -n '3p')
+  read -r raw_node raw_openssl _ <<<"$line1"
+  [[ "${raw_node:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && v_node="$raw_node"
+  [[ "${raw_openssl:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([a-z]|\+[a-z0-9]+)?$ ]] && v_openssl="$raw_openssl"
+  raw_ssh_ver=$(printf '%s' "$line2" | grep -oE 'OpenSSH_[0-9]+\.[0-9]+p[0-9]+' | head -n 1 || true)
+  [[ -n "${raw_ssh_ver:-}" ]] && v_ssh_ver="$raw_ssh_ver"
+  raw_ssh_mlkem=$(printf '%s' "$line3" | tr -d '[:space:]')
+  case "$raw_ssh_mlkem" in
+    no|yes) v_ssh_mlkem="$raw_ssh_mlkem" ;;
+  esac
+
+  local poll_max="${PQC_METRICS_POLL_MAX:-5}"
+  local poll_interval="${PQC_METRICS_POLL_INTERVAL_S:-1}"
+  [[ "$poll_max" =~ ^[1-9][0-9]*$ ]] || poll_max=5
+  [[ "$poll_interval" =~ ^[0-9]+$ ]] || poll_interval=1
+  local i metrics_body curl_rc raw_kex
+  for (( i = 1; i <= poll_max; i++ )); do
+    curl_rc=0
+    metrics_body=$(curl --disable --noproxy '*' -fsS --max-time 3 http://127.0.0.1:3000/internal/metrics 2>/dev/null) || curl_rc=$?
+    if [[ "$curl_rc" -eq 0 ]]; then
+      raw_kex=$(jq -r '.origin_tls_kex_cap // empty' <<<"$metrics_body" 2>/dev/null || true)
+      if [[ "$raw_kex" == "pending" ]]; then
+        v_origin_kex="pending"
+        if [[ "$i" -lt "$poll_max" && "$poll_interval" -gt 0 ]]; then
+          sleep "$poll_interval"
+        fi
+        continue
+      fi
+      if [[ "$raw_kex" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+        v_origin_kex="$raw_kex"
+      else
+        v_origin_kex="unknown"
+      fi
+      break
+    fi
+    if [[ "$i" -lt "$poll_max" && "$poll_interval" -gt 0 ]]; then
+      sleep "$poll_interval"
+    fi
+  done
+
+  logger -t "$LOG_TAG" "pqc_runtime_probe node=$v_node openssl=$v_openssl ssh_ver=$v_ssh_ver ssh_mlkem=$v_ssh_mlkem origin_kex_cap=$v_origin_kex"
   return 0
 }
 
@@ -3027,26 +3367,40 @@ verify_image_signature() {
   # daemon-side pull failure (the transient network/rate-limit class the cosign_absent classifier
   # below matches) gets ONE retry. A cosign-side failure (unsigned, wrong identity, bad signature)
   # is never retried.
-  local _v_attempt _v_ok=0
-  for _v_attempt in 1 2; do
-    if "${verify_env[@]}" docker run --rm --network host --quiet \
-         --user "$cosign_user" -e "DOCKER_CONFIG=$cosign_cfg_dir" \
-         -v "$GHCR_DOCKER_CONFIG:$cosign_cfg_dir/config.json:ro" \
-         -v "$COSIGN_TRUSTED_ROOT_HOST:/etc/cosign/trusted_root.json:ro" \
-         "$COSIGN_IMAGE" verify --offline \
-         ${zot_insecure:+--allow-insecure-registry} \
-         --trusted-root=/etc/cosign/trusted_root.json \
-         --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
-         --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
-         --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
-         --certificate-github-workflow-repository="$COSIGN_WORKFLOW_REPOSITORY" \
-         "$repo_digest" >/dev/null 2>"$err" 200>&-; then
-      _v_ok=1; break
-    fi
-    [[ "$_v_attempt" == "1" ]] || break
-    grep -qiE '^docker: Error response from daemon: .*(toomanyrequests|received unexpected HTTP status: 5[0-9][0-9]|no such host|dial tcp|i/o timeout|connection reset by peer|TLS handshake timeout|Client\.Timeout|context deadline exceeded)' "$err" 2>/dev/null || break
-    logger -t "$LOG_TAG" "IMAGE_VERIFY_RETRY: verifier image pull failed; retrying once (#6129)"
-    sleep 5
+  local _pull_retried=0 _v_ok=0 _wf_repo
+  for _wf_repo in "${COSIGN_WORKFLOW_REPOSITORIES[@]}"; do
+    while true; do
+      if "${verify_env[@]}" docker run --rm --network host --quiet \
+           --user "$cosign_user" -e "DOCKER_CONFIG=$cosign_cfg_dir" \
+           -v "$GHCR_DOCKER_CONFIG:$cosign_cfg_dir/config.json:ro" \
+           -v "$COSIGN_TRUSTED_ROOT_HOST:/etc/cosign/trusted_root.json:ro" \
+           "$COSIGN_IMAGE" verify --offline \
+           ${zot_insecure:+--allow-insecure-registry} \
+           --trusted-root=/etc/cosign/trusted_root.json \
+           --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
+           --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
+           --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
+           --certificate-github-workflow-repository="$_wf_repo" \
+           "$repo_digest" >/dev/null 2>"$err" 200>&-; then
+        _v_ok=1; break 2
+      fi
+      if grep -qiE '^docker: Error response from daemon: .*(toomanyrequests|received unexpected HTTP status: 5[0-9][0-9]|no such host|dial tcp|i/o timeout|connection reset by peer|TLS handshake timeout|Client\.Timeout|context deadline exceeded)' "$err" 2>/dev/null; then
+        if [[ "$_pull_retried" == "0" ]]; then
+          _pull_retried=1
+          logger -t "$LOG_TAG" "IMAGE_VERIFY_RETRY: verifier image pull failed; retrying once (#6129)"
+          sleep 5
+          continue
+        fi
+        break 2
+      fi
+      # Fall through to the next allowed workflow repository ONLY on an exact workflow-repository
+      # mismatch (empirically verified on Cosign v3.1.1: "expected GithubWorkflowRepository to be ...";
+      # legacy/mock: "expected GitHub Workflow Repository"). Keeps unsigned at exact 1 attempt (#6129).
+      if grep -qiE 'expected (GitHub Workflow Repository|GithubWorkflowRepository)' "$err" 2>/dev/null; then
+        break
+      fi
+      break 2
+    done
   done
   if [[ "$_v_ok" == "1" ]]; then
     logger -t "$LOG_TAG" "IMAGE_VERIFY: ok ref=$repo_digest"
@@ -3059,8 +3413,8 @@ verify_image_signature() {
   # best-effort string match on cosign stderr; never load-bearing).
   local result="verify_failed" tail
   tail="$(tail -c 400 "$err" 2>/dev/null || true)"
-  if   printf '%s' "$tail" | grep -ciE 'no matching signatures|no signatures found' >/dev/null; then result="unsigned"
-  elif printf '%s' "$tail" | grep -ciE 'certificate identity|none of the expected identities|subject.*mismatch|expected GitHub Workflow' >/dev/null; then result="wrong_identity"
+  if   printf '%s' "$tail" | grep -ciE 'certificate identity|none of the expected identities|subject.*mismatch|expected (GitHub Workflow|GithubWorkflow)' >/dev/null; then result="wrong_identity"
+  elif printf '%s' "$tail" | grep -ciE 'no matching signatures|no signatures found' >/dev/null; then result="unsigned"
   elif printf '%s' "$tail" | grep -ciE 'rekor|tlog|transparency|tuf' >/dev/null; then result="rekor_unreachable"
   elif printf '%s' "$tail" | grep -ciE 'Unable to find image|manifest unknown|pull access denied|no such image' >/dev/null; then result="cosign_absent"
   # #8714: a daemon-side PULL failure of the verifier image (gcr.io rate limit or 5xx, DNS, TLS, reset, timeout).
@@ -3323,6 +3677,48 @@ sdk_bash_smoke_stale_event() {
       || logger -t "$LOG_TAG" "SDK_BASH_SMOKE: Sentry POST failed" || true
   fi
   return 0
+}
+
+# run_kb_semantic_canary_probe: BLOCKING canary gate (#13311, ADR-337; promoted per CTO Ruling T2, 2026-12-06
+# after #13455 72h OOM soak passed). Runs weight-free integrity, module-resolve, and node:sqlite FTS5
+# verification inside the canary container without loading ONNX weights (<15 MiB RSS within 1536m cap).
+# Pre-check absence (`pre_rc != 0`, verdict=probe_absent) and #4941 infra exit codes
+# (124/125/126/127/137/143, verdict=infra_error) stay non-blocking (return 0) so rollbacks to
+# pre-Stage-3 images and transient daemon/timeout/OOM-killer hiccups never falsely roll back deploys.
+# Any other non-zero exit blocks promotion (sets canary_kb_semantic_probe_failed and returns 1).
+KB_SEMANTIC_CANARY_PROBE="${KB_SEMANTIC_CANARY_PROBE:-/app/scripts/kb-semantic-canary-probe.mjs}"
+KB_SEMANTIC_CANARY_PROBE_TIMEOUT="${KB_SEMANTIC_CANARY_PROBE_TIMEOUT:-15}"
+run_kb_semantic_canary_probe() {
+  local ctr="soleur-web-platform-canary"
+  local pre_rc=0 probe_rc=0 out=""
+  if timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" /bin/sh -c 'test -f "$1"' sh "$KB_SEMANTIC_CANARY_PROBE" >/dev/null 2>&1 200>&-; then
+    pre_rc=0
+  else
+    pre_rc=$?
+  fi
+  if [[ "$pre_rc" -ne 0 ]]; then
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=probe_absent pre_rc=${pre_rc} non_blocking=true" || true
+    return 0
+  fi
+  if out="$(timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" env -i PATH=/usr/local/bin:/usr/bin:/bin node "$KB_SEMANTIC_CANARY_PROBE" 2>&1 200>&-)"; then
+    probe_rc=0
+  else
+    probe_rc=$?
+  fi
+  out="$(printf '%s' "$out" | LC_ALL=C tr '\r\n' '  ' | LC_ALL=C tr -cd '\040-\176' | LC_ALL=C cut -c1-480)" || out=""
+  if [[ "$probe_rc" -eq 0 ]]; then
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=ok rc=0 blocking=true detail=${out}" || true
+    return 0
+  fi
+  case "$probe_rc" in
+    124|125|126|127|137|143)
+      logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=infra_error rc=${probe_rc} non_blocking=true detail=${out}" || true
+      return 0
+      ;;
+  esac
+  logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${probe_rc} blocking=true detail=${out}" || true
+  CANARY_FAIL_REASON="canary_kb_semantic_probe_failed"
+  return 1
 }
 
 # run_sdk_bash_smoke: NON-BLOCKING dark-launch (#10453; wg-dark-launch-deploy-gates; ADR-079 addendum 2026-10-19). The faithful
@@ -3635,7 +4031,14 @@ overlay_github_app_key() {
     return 0
   fi
   # Bounded retry, like the prd download's: a transient Doppler error must not cost the key.
-  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer.
+  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer. The fetch is
+  # the single needed name with --raw, not a bulk download of the isolated project: Doppler resolves
+  # secret references on computed reads, and the bulk shape injects every name the project carries.
+  # `--plain` prints one CLI terminator newline after the value. A plain command substitution would strip
+  # that terminator AND every newline belonging to the key, so the capture carries a control-byte sentinel
+  # plus the child status: PEM base64 cannot contain that byte, the exact stdout survives, and python3 (a
+  # cloud-init dependency already used by this boot script) removes exactly one terminator before encoding
+  # every remaining newline as docker-format literal `\n` separators.
   # The two knobs are test seams (digits only; anything else falls back to the default).
   _gak_max=${GITHUB_APP_KEY_FETCH_ATTEMPTS:-3}
   _gak_bo=${GITHUB_APP_KEY_FETCH_BACKOFF:-2}
@@ -3644,11 +4047,21 @@ overlay_github_app_key() {
   _gak_try=1
   while :; do
     _gak_rc=0
-    _gak_dl=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets download --no-file --format docker --project soleur-github-app --config prd 2>/dev/null) || _gak_rc=$?
+    _gak_sent=$(printf '\036')
+    _gak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets get GITHUB_APP_PRIVATE_KEY --plain --raw --project soleur-github-app --config prd 2>/dev/null; printf '%s%s' "$_gak_sent" "$?")
+    _gak_rc=${_gak_raw##*"$_gak_sent"}
+    _gak_raw=${_gak_raw%"$_gak_sent$_gak_rc"}
+    case $_gak_rc in '' | *[!0-9]*) _gak_rc=1 ;; esac
     if [ "$_gak_rc" -eq 0 ] || [ "$_gak_try" -ge "$_gak_max" ]; then break; fi
     sleep $((_gak_try * _gak_bo))
     _gak_try=$((_gak_try + 1))
   done
+  _gak_dl=
+  if [ "$_gak_rc" -eq 0 ] && [ -n "$_gak_raw" ]; then
+    _gak_line="GITHUB_APP_PRIVATE_KEY=$(printf '%s' "$_gak_raw" | python3 -c 'import sys; d=sys.stdin.buffer.read(); d=d[:-1] if d.endswith(b"\n") else d; sys.stdout.write(d.decode("ascii").replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n"))' 2>/dev/null)"
+    _gak_dl=$_gak_line
+  fi
+  unset _gak_raw
   _gak_n=$(printf '%s\n' "$_gak_dl" | grep -cE '^GITHUB_APP_PRIVATE_KEY=.') || _gak_n=0
   if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then
     GITHUB_APP_KEY_FETCH=failed
@@ -3705,6 +4118,244 @@ github_app_key_emit() {
       -d "$payload" 2>/dev/null \
       || logger -t "$LOG_TAG" "GITHUB_APP_KEY: Sentry POST failed" || true
   fi
+  return 0
+}
+
+# -----------------------------------------------------------------------------
+# Per-generation LUKS worktrees & session transcripts (#13365, ADR-068 addendum)
+# -----------------------------------------------------------------------------
+
+# worktrees_luks_emit <reason> <level> [detail]: journald always (Vector Source 4 -> Better Stack);
+# best-effort Sentry POST (feature=workspaces-luks, op=workspaces-luks-drift) on non-info levels,
+# routing through existing sentry_alert.workspaces_luks_drift without new Terraform alert resources.
+worktrees_luks_emit() {
+  local reason="$1" level="$2" detail="${3:-}" payload host_tag
+  logger -t "$LOG_TAG" "WORKTREES_LUKS: reason=${reason} level=${level}${detail:+ ${detail}}" || true
+  [[ "$level" == info ]] && return 0
+  if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
+    host_tag="${HOST_ID:-$(hostname 2>/dev/null || echo unknown)}"
+    payload="$(jq -nc --arg r "$reason" --arg l "$level" --arg d "$detail" --arg t "${TAG:-}" --arg h "$host_tag" \
+      '{message: ("worktrees LUKS " + $r), level: $l, platform: "other", logger: "ci-deploy",
+        tags: {feature: "workspaces-luks", op: "workspaces-luks-drift", reason: $r, host: $h},
+        extra: {detail: $d, tag: $t}}' 2>/dev/null)" || return 0
+    curl --disable --noproxy '*' -sf -o /dev/null --max-time 10 -X POST \
+      "https://${SENTRY_INGEST_DOMAIN}/api/${SENTRY_PROJECT_ID}/store/" \
+      -H "Content-Type: application/json" \
+      -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=${SENTRY_PUBLIC_KEY}" \
+      -d "$payload" 2>/dev/null \
+      || logger -t "$LOG_TAG" "WORKTREES_LUKS: Sentry POST failed" || true
+  fi
+  return 0
+}
+
+# Shape guard matching PLUGIN_MOUNT_DIR: root helper containers (soleur-worktrees-prep /
+# soleur-worktrees-reap) mutate/delete children under WORKTREE_HOST_ROOT as uid 0, so pin
+# WORKTREE_HOST_ROOT to exact /mnt/data/worktrees (unless harness-only ALLOW_UNSAFE=1) and
+# refuse symlinks on the root or its parent. Returns 1 on failure; callers decide abort vs warn.
+validate_worktree_host_root() {
+  local _wtr="${WORKTREE_HOST_ROOT%/}" _parent=""
+  if [[ -z "$_wtr" || "$_wtr" == *..* ]]; then
+    echo "WORKTREES_MOUNT_UNSAFE: refusing worktrees operation — WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT' is empty or contains '..'" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: WORKTREES_MOUNT_UNSAFE WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT' refused by shape guard" || true
+    return 1
+  fi
+  if [[ "${WORKTREE_HOST_ROOT_ALLOW_UNSAFE:-0}" != "1" && "$_wtr" != "/mnt/data/worktrees" ]]; then
+    echo "WORKTREES_MOUNT_UNSAFE: refusing worktrees operation — WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT' must equal /mnt/data/worktrees" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: WORKTREES_MOUNT_UNSAFE WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT' refused by shape guard" || true
+    return 1
+  fi
+  _parent="$(dirname "$_wtr")"
+  if [[ -L "$_wtr" || -L "$_parent" ]]; then
+    echo "WORKTREES_MOUNT_UNSAFE: refusing worktrees operation — symlink detected at '$_wtr' or '$_parent'" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: WORKTREES_MOUNT_UNSAFE symlink detected WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT'" || true
+    return 1
+  fi
+  return 0
+}
+
+# verify_worktrees_luks_mount <phase> <target> [gen]: fail-closed host-side LUKS source verification.
+# Refuses unless findmnt confirms the mount backing <target> is /dev/mapper/workspaces.
+# webhook.service (ProtectSystem=strict + ReadWritePaths=/mnt/data) creates stacked mounts in
+# /proc/self/mountinfo; findmnt prints oldest-first, so tail -n 1 reads the kernel-served top layer
+# (matching cloud-init-inngest.yml).
+verify_worktrees_luks_mount() {
+  local phase="$1" target="$2" gen="${3:-}" src
+  src="$("$FINDMNT_BIN" -no SOURCE --target "$target" 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)"
+  if [[ "$src" != "$WORKTREES_LUKS_EXPECTED_SOURCE" ]]; then
+    echo "DEPLOY_ABORT: worktrees_luks_not_mounted phase=${phase} target=${target} source=${src:-<empty>} expected=${WORKTREES_LUKS_EXPECTED_SOURCE}" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_luks_not_mounted phase=${phase} target=${target} source=${src:-<empty>} expected=${WORKTREES_LUKS_EXPECTED_SOURCE}${gen:+ gen=${gen}}" || true
+    worktrees_luks_emit "worktrees_luks_not_mounted" "error" "phase=${phase} target=${target} source=${src:-<empty>}${gen:+ gen=${gen}}"
+    final_write_state 1 "worktrees_luks_not_mounted"
+    return 1
+  fi
+  logger -t "$LOG_TAG" "WORKTREES_LUKS_CHECK: ok phase=${phase} target=${target} source=${src}${gen:+ gen=${gen}}" || true
+  return 0
+}
+
+# prepare_worktrees_gen_dir <phase> <gen>: validates root shape + parent LUKS mount (preventing
+# first-deploy ENOENT on /mnt/data/worktrees), creates + chowns 1001:1001 disjoint sibling dirs
+# (<gen>/worktrees and <gen>/claude/projects, R-PR3-CLAUDE-MOUNT) via one-shot single-line root
+# helper container (zero sudoers expansion), and re-verifies LUKS. Returns 1 on failure.
+prepare_worktrees_gen_dir() {
+  local phase="$1" gen="$2" parent_dir
+  if [[ ! "$gen" =~ ^(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+    echo "DEPLOY_ABORT: worktrees_prep_failed invalid gen=${gen}" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_prep_failed phase=${phase} gen=${gen} reason=invalid_gen" || true
+    final_write_state 1 "worktrees_prep_failed"
+    return 1
+  fi
+  if ! validate_worktree_host_root; then
+    final_write_state 1 "worktrees_mount_unsafe"
+    return 1
+  fi
+  parent_dir="$(dirname "${WORKTREE_HOST_ROOT%/}")"
+  verify_worktrees_luks_mount "${phase}_parent" "$parent_dir" "$gen" || return 1
+  if ! mkdir -p "$WORKTREE_HOST_ROOT"; then
+    echo "DEPLOY_ABORT: worktrees_prep_failed mkdir_root phase=${phase} gen=${gen}" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_prep_failed phase=${phase} gen=${gen} reason=mkdir_root" || true
+    worktrees_luks_emit "worktrees_prep_failed" "error" "phase=${phase} gen=${gen} reason=mkdir_root"
+    final_write_state 1 "worktrees_prep_failed"
+    return 1
+  fi
+  verify_worktrees_luks_mount "${phase}_root" "$WORKTREE_HOST_ROOT" "$gen" || return 1
+  docker rm -f soleur-worktrees-prep >/dev/null 2>&1 || true
+  # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
+  if ! docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh \
+       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
+       -e "WORKTREE_GEN=$gen" \
+       "$VERIFIED_REF" -c 'set -eu; case "$WORKTREE_GEN" in ""|*/*|*..*) exit 2;; canary-*|prod-*) ;; *) exit 2;; esac; g="/worktrees-root/$WORKTREE_GEN"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/claude" ] || [ -L "$g/claude/projects" ]; then exit 3; fi; mkdir -p "$g/worktrees" "$g/claude/projects"; chown -R 1001:1001 "$g"; chmod 0700 "$g" "$g/worktrees" "$g/claude" "$g/claude/projects"' 200>&-; then
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_prep_failed phase=${phase} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_prep_failed" "error" "phase=${phase} gen=${gen}"
+    final_write_state 1 "worktrees_prep_failed"
+    return 1
+  fi
+  verify_worktrees_luks_mount "$phase" "${WORKTREE_HOST_ROOT%/}/${gen}" "$gen" || return 1
+  return 0
+}
+
+# worktrees_luks_canary_check <gen>: probes loopback /internal/readyz inside the canary container.
+# Evaluates .checks.workspaces_writable == true alongside the 4 worktree/transcript booleans directly
+# so web-2 (HTTP 503 with workspaces_populated=false and workspaces_writable=true) passes when all 5
+# checks are strict boolean true, while any false/non-boolean/unreachable/malformed check aborts promotion.
+# Pre-PR-3b images (valid readyz JSON lacking worktrees_on_luks) pass as probe_absent ONLY when
+# .checks.workspaces_writable == true (otherwise fail closed).
+worktrees_luks_canary_check() {
+  local gen="$1" raw="" rc=0 body="" http_code="" has_check="" ws_wr="" wt_luks="" wt_wr="" tr_luks="" tr_wr=""
+  raw="$(docker exec soleur-web-platform-canary curl -sS --max-time 5 -w '\n%{http_code}' http://127.0.0.1:3000/internal/readyz 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) || [[ -z "$raw" ]]; then
+    logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=readyz_unreachable rc=${rc} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=readyz_unreachable rc=${rc} gen=${gen}"
+    CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+    return 1
+  fi
+  if [[ "$raw" != *$'\n'* ]]; then
+    logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=readyz_malformed http=missing gen=${gen}" || true
+    worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=readyz_malformed http=missing gen=${gen}"
+    CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+    return 1
+  fi
+  http_code="${raw##*$'\n'}"
+  body="${raw%$'\n'*}"
+  if [[ ! "$http_code" =~ ^(200|503)$ ]]; then
+    logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=readyz_unexpected_http http=${http_code} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=readyz_unexpected_http http=${http_code} gen=${gen}"
+    CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+    return 1
+  fi
+  if ! printf '%s' "$body" | jq -e '(.checks | type) == "object"' >/dev/null 2>&1; then
+    logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=readyz_malformed http=${http_code} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=readyz_malformed http=${http_code} gen=${gen}"
+    CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+    return 1
+  fi
+  ws_wr="$(printf '%s' "$body" | jq -r '.checks.workspaces_writable == true' 2>/dev/null || echo "false")"
+  has_check="$(printf '%s' "$body" | jq -r '.checks | has("worktrees_on_luks")' 2>/dev/null || echo "false")"
+  if [[ "$has_check" != "true" ]]; then
+    if [[ "$ws_wr" != "true" ]]; then
+      logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=probe_absent_workspaces_unwritable http=${http_code} workspaces_writable=${ws_wr} gen=${gen}" || true
+      worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=probe_absent_workspaces_unwritable http=${http_code} workspaces_writable=${ws_wr} gen=${gen}"
+      CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+      return 1
+    fi
+    logger -t "$LOG_TAG" -p user.warning "WORKTREES_LUKS_CANARY: probe_absent http=${http_code} workspaces_writable=true gen=${gen}" || true
+    return 0
+  fi
+  wt_luks="$(printf '%s' "$body" | jq -r '.checks.worktrees_on_luks == true' 2>/dev/null || echo "false")"
+  wt_wr="$(printf '%s' "$body" | jq -r '.checks.worktrees_writable == true' 2>/dev/null || echo "false")"
+  tr_luks="$(printf '%s' "$body" | jq -r '.checks.transcripts_on_luks == true' 2>/dev/null || echo "false")"
+  tr_wr="$(printf '%s' "$body" | jq -r '.checks.transcripts_writable == true' 2>/dev/null || echo "false")"
+  if [[ "$ws_wr" == "true" && "$wt_luks" == "true" && "$wt_wr" == "true" && "$tr_luks" == "true" && "$tr_wr" == "true" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_LUKS_CANARY: ok http=${http_code} workspaces_writable=true worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=${gen}" || true
+    return 0
+  fi
+  logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed http=${http_code} workspaces_writable=${ws_wr} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}" || true
+  worktrees_luks_emit "worktrees_luks_canary_failed" "error" "http=${http_code} workspaces_writable=${ws_wr} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}"
+  CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+  return 1
+}
+
+# reap_worktrees_generations <mode> <target_gen>: idempotent cleanup of generation dirs under
+# WORKTREE_HOST_ROOT via one-shot single-line root helper container. No mktemp (see WHY NO mktemp).
+#   single <gen>: deletes ONLY <gen> (canary rollback / production_start_failed).
+#   except <prod_gen>: deletes every generation-shaped child (first-boot|canary-*|prod-*) except
+#     <prod_gen> (post-swap cleanup after prod confirmed running).
+reap_worktrees_generations() {
+  local mode="$1" target_gen="$2" out="" rc=0 reaped_count="0" freed_bytes="0" src=""
+  if [[ "$mode" != "single" && "$mode" != "except" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: invalid mode=${mode}" || true
+    return 1
+  fi
+  if ! validate_worktree_host_root; then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing reap — unsafe WORKTREE_HOST_ROOT=${WORKTREE_HOST_ROOT}" || true
+    return 1
+  fi
+  if [[ -L "$WORKTREE_HOST_ROOT" || ! -d "$WORKTREE_HOST_ROOT" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing reap — WORKTREE_HOST_ROOT missing or symlink (${WORKTREE_HOST_ROOT})" || true
+    return 1
+  fi
+  # Never launch -u 0 on unmounted rootfs; tail -n 1 reads top stacked mount layer (webhook.service).
+  src="$("$FINDMNT_BIN" -no SOURCE --target "$WORKTREE_HOST_ROOT" 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)"
+  if [[ "$src" != "$WORKTREES_LUKS_EXPECTED_SOURCE" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing reap — LUKS not mounted target=${WORKTREE_HOST_ROOT} source=${src:-<empty>} expected=${WORKTREES_LUKS_EXPECTED_SOURCE}" || true
+    return 1
+  fi
+  if [[ "$mode" == "except" ]]; then
+    if [[ ! "$target_gen" =~ ^prod-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+      logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing except-mode reap for invalid target_gen=${target_gen}" || true
+      return 1
+    fi
+    if [[ ! -d "${WORKTREE_HOST_ROOT%/}/${target_gen}" ]]; then
+      logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing except-mode reap — active prod dir missing (${target_gen})" || true
+      return 1
+    fi
+  else
+    if [[ ! "$target_gen" =~ ^(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+      logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing single-mode reap for invalid target_gen=${target_gen}" || true
+      return 1
+    fi
+    if [[ ! -e "${WORKTREE_HOST_ROOT%/}/${target_gen}" && ! -L "${WORKTREE_HOST_ROOT%/}/${target_gen}" ]]; then
+      return 0
+    fi
+  fi
+  docker rm -f soleur-worktrees-reap >/dev/null 2>&1 || true
+  # Single physical line -c script with docker run on its own line inside $(...) so
+  # docker-run-tuple.py parses prefix=[] cleanly and no mktemp file is needed.
+  out="$(
+    docker run --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh \
+      -v "$WORKTREE_HOST_ROOT":/worktrees-root \
+      -e "REAP_MODE=$mode" \
+      -e "TARGET_GEN=$target_gen" \
+      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p"; c=1; fi; elif [ "$REAP_MODE" = except ]; then for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; rm -rf -- "$d"; c=$((c + 1)); done; else exit 3; fi; if [ "$c" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s\n" "$c" "$b"' 200>&-
+  )" || rc=$?
+  if (( rc != 0 )); then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
+    return 1
+  fi
+  if [[ "$out" =~ reaped_count=([0-9]+)[[:space:]]+freed_bytes=([0-9]+) ]]; then
+    reaped_count="${BASH_REMATCH[1]}"
+    freed_bytes="${BASH_REMATCH[2]}"
+  fi
+  logger -t "$LOG_TAG" "WORKTREES_REAP: mode=${mode} target=${target_gen} reaped_count=${reaped_count} freed_bytes=${freed_bytes}" || true
   return 0
 }
 
@@ -4330,8 +4981,9 @@ inngest_link_canary_check() {
 # reachable (a dead process must fail the deploy).
 # The cron-plan check is ADVISORY: a standalone inngest-server restart DE-PLANS
 # all cron triggers, and they re-arm ONLY asynchronously — via a web-platform
-# redeploy (new appVersion → SDK syncs `modified:true` → immediate re-arm) or
-# the server's own `--poll-interval` self-heal (~minutes). A loopback
+# redeploy (the fresh app boot re-registers, #5196 → immediate re-arm) or
+# the server's one-minute cron health check, for a function still in its store. A
+# function missing from the store returns only by an app registration (#12787). A loopback
 # `PUT /api/inngest` does NOT re-arm them (it's a `modified:false` no-op,
 # proven #5159). So after /health passes we poll /v1/functions a FEW times
 # best-effort: if a cron trigger appears we log success; if not, we log an
@@ -4344,7 +4996,7 @@ verify_inngest_health() {
   local max_attempts="${1:-10}"
   local interval="${2:-3}"
   # Advisory cron-plan probe budget (#5159). Best-effort only: crons re-arm
-  # async (redeploy or --poll-interval), so a few attempts suffice to catch the
+  # async (redeploy or the cron health check), so a few attempts suffice to catch the
   # common fast-resync case. A missing cron after these attempts is NOT a deploy
   # failure — the Sentry cron monitors are the real safety net. Plain constant,
   # NOT a positional default — the call sites must stay arg-less
@@ -4410,11 +5062,11 @@ verify_inngest_health() {
 
   # Cron-plan probe (#4650 / AC9, ADVISORY post-#5159, #5520): /health proves
   # only process liveness. A standalone inngest restart de-plans cron triggers;
-  # they re-arm async (web-platform redeploy → modified:true sync, or the
-  # server's --poll-interval self-heal). Best-effort poll /v0/gql for a
+  # they re-arm async (web-platform redeploy → re-registration, or the
+  # server's cron health check). Best-effort poll /v0/gql for a
   # re-armed cron trigger; if none appears, log an advisory and STILL succeed
   # (the Sentry cron monitors are the real safety net). GET /v1/functions is an
-  # unregistered 404 in inngest v1.45.1 (#5520); the GraphQL `functions` field
+  # unregistered 404 in inngest v1.53.0 (#5520); the GraphQL `functions` field
   # on /v0/gql returns triggers as {type,value} objects — cron triggers carry
   # type="CRON". Dependency-free substring match on `"type":"CRON"` in the
   # minified GQL response (jq is not a host dependency).
@@ -4430,7 +5082,7 @@ verify_inngest_health() {
     sleep "$interval"
   done
 
-  logger -t "$LOG_TAG" "INNGEST_CRON_PLAN: advisory — no cron trigger re-armed yet; a standalone inngest restart de-plans crons until a web-platform redeploy (modified:true sync) or the --poll-interval self-heal re-arms them (#5159). NOT failing the deploy — Sentry cron monitors are the H9b safety net."
+  logger -t "$LOG_TAG" "INNGEST_CRON_PLAN: advisory — no cron trigger re-armed yet; a standalone inngest restart de-plans crons until a web-platform redeploy (re-registration) or the server's cron health check re-arms them (#5159, #12787). NOT failing the deploy — Sentry cron monitors are the H9b safety net."
   return 0
 }
 
@@ -4584,6 +5236,7 @@ declare -A ALLOWED_IMAGES=(
   [web-platform]="ghcr.io/jikig-ai/soleur-web-platform"
   [inngest]="ghcr.io/jikig-ai/soleur-inngest-bootstrap"
 )
+readonly -a ALLOWED_IMAGE_ORGS=("jikig-ai" "soleur-ai")
 
 # Log truncated command to avoid persisting attacker payloads to syslog
 logger -t "$LOG_TAG" "SSH_ORIGINAL_COMMAND: ${SSH_ORIGINAL_COMMAND:0:200}"
@@ -4657,8 +5310,16 @@ else
     exit 1
   fi
 
-  # Validate image matches exact expected value for this component
-  if [[ "$IMAGE" != "${ALLOWED_IMAGES[$COMPONENT]}" ]]; then
+  # Validate image matches exact expected value for this component across allowed orgs (#13471)
+  _img_allowed=0
+  _img_suffix="${ALLOWED_IMAGES[$COMPONENT]#ghcr.io/*/}"
+  for _org in "${ALLOWED_IMAGE_ORGS[@]}"; do
+    if [[ "$IMAGE" == "ghcr.io/${_org}/${_img_suffix}" ]]; then
+      _img_allowed=1
+      break
+    fi
+  done
+  if [[ "$_img_allowed" != "1" ]]; then
     logger -t "$LOG_TAG" "REJECTED: invalid image '$IMAGE' for component '$COMPONENT'"
     echo "Error: invalid image" >&2
     final_write_state 1 "image_mismatch"
@@ -5146,6 +5807,31 @@ zot_gate_and_login
 # Component-specific deploy logic
 case "$COMPONENT" in
   web-platform)
+    # #12910 T3/T3a: refuse a key change on a host whose running container verified its key,
+    # first, before any prune, pull or container. A stray fleet-wide SOLEUR_HOST_KEY in the Doppler
+    # env-file can neither move a lease (the app verifies the key against the roster and its own
+    # private IP) nor pin this check (only a key the running container verified pins).
+    HK_STICKY_RC=0
+    host_key_sticky_check || HK_STICKY_RC=$?
+    if [[ "$HK_STICKY_RC" -ne 0 ]]; then
+      HK_ABORT="$(host_key_abort_reason "$HK_STICKY_RC")"
+      # The abort line carries what an operator needs without a second line: the new key on a
+      # change, and on a loss WHY the key did not resolve (metadata_unreachable re-runs; the
+      # rest need a naming fix). This deploy writes no `fallback reason=` line.
+      HK_DETAIL=""
+      case "$HK_ABORT" in
+        key_change) HK_DETAIL=" new=${HOST_KEY}" ;;
+        key_lost) HK_DETAIL=" cause=$(host_key_fallback_reason "$HOST_KEY_RC")" ;;
+      esac
+      log_host_key "abort reason=${HK_ABORT}${HOST_KEY_RUNNING:+ running=${HOST_KEY_RUNNING}}${HK_DETAIL}"
+      final_write_state 1 "host_key_${HK_ABORT#key_}"
+      exit 1
+    fi
+    if [[ -n "$HOST_KEY" ]]; then
+      log_host_key "resolved=${HOST_KEY}"
+    else
+      log_host_key "fallback reason=$(host_key_fallback_reason "$HOST_KEY_RC")"
+    fi
     echo "Pruning unused Docker images..."
     # `200>&-` closes the FD-200 advisory lock for these long-running docker
     # children (#5062). Without it, a `docker pull` blocked on a network syscall
@@ -5375,6 +6061,25 @@ case "$COMPONENT" in
       exit 1
     fi
 
+    # #12910 round 2 (CTO Q1): the env-file is final (overlay + scrub above). Refuse a deploy whose
+    # next prod container could not verify the key the running one verified (host_key_next_check).
+    if ! host_key_next_check "$ENV_FILE"; then
+      log_host_key "abort reason=key_unverifiable running=${HOST_KEY_RUNNING}"
+      final_write_state 1 host_key_unverifiable
+      exit 1
+    fi
+
+    # #13365 (R-PR3-CLAUDE-MOUNT): bind disjoint sibling per-container-generation LUKS
+    # directories onto /var/lib/soleur/worktrees and /home/soleur/.claude. Distinct canary
+    # and prod generation IDs ensure canary rollback or prod-start failure never touches
+    # the running production container's generation directory.
+    _wt_ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    CANARY_WORKTREE_GEN="canary-${_wt_ts}-$$"
+    PROD_WORKTREE_GEN="prod-${_wt_ts}-$$"
+    CANARY_WORKTREE_DIR="${WORKTREE_HOST_ROOT%/}/${CANARY_WORKTREE_GEN}"
+    PROD_WORKTREE_DIR="${WORKTREE_HOST_ROOT%/}/${PROD_WORKTREE_GEN}"
+    prepare_worktrees_gen_dir canary "$CANARY_WORKTREE_GEN" || exit 1
+
     # The container's NODE_OPTIONS is ours alone: the heap cap via `-e NODE_OPTIONS=` below. The
     # #5417 lever (append the cap to an operator-set NODE_OPTIONS from the Doppler env-file) is
     # retired under #8609: the overlay above refuses any prd env carrying a NODE_* name other than
@@ -5413,10 +6118,13 @@ case "$COMPONENT" in
       -e NODE_EXTRA_CA_CERTS=/etc/soleur/inngest-ca.pem \
       -e CRON_WORKSPACE_ROOT=/workspaces \
       -e SOLEUR_HOST_ID="$HOST_ID" \
+      -e SOLEUR_HOST_KEY= \
       -e SOLEUR_PROXY_BIND= \
       -e SOLEUR_HOST_PRIVATE_IP= \
       -e NODE_OPTIONS="$CANARY_NODE_OPTIONS" \
       -v /mnt/data/workspaces:/workspaces \
+      -v "${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees" \
+      -v "${CANARY_WORKTREE_DIR}/claude:/home/soleur/.claude" \
       -v /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro \
       -v /mnt/data/inngest-link/inngest-ca.pem:/etc/soleur/inngest-ca.pem:ro \
       -p 0.0.0.0:3001:3000 \
@@ -5642,6 +6350,7 @@ case "$COMPONENT" in
         emit_canary_sandbox_diag legacy || true
         { docker stop soleur-web-platform-canary 2>/dev/null || true; }
         { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
         # ENV_FILE trap still runs to clean up the secrets file.
         final_write_state 1 "canary_sandbox_failed"
         exit 1
@@ -5677,6 +6386,29 @@ case "$COMPONENT" in
       run_workspace_isolation_probe || true
     fi
 
+    # #12857 (#12824 F4): cron plugin-mount readiness gate. The same invariants resolveCronPluginRoot() enforces on every
+    # cron spawn (manifest present, `.seed-complete` present, root and hooks/ not writable by the app user) are checked
+    # in the CANARY container, so a broken mount (missing :ro, failed seed) fails the deploy before any cron runs instead
+    # of surfacing as a fail-closed cron-plugin-root-untrusted run. Runs as the container's app user, like the cron spawn.
+    if [[ "$CANARY_HEALTHY" == "true" ]]; then
+      PLUGIN_MOUNT_RC=0
+      docker exec soleur-web-platform-canary /bin/sh -c 'R=/app/shared/plugins/soleur; [ -f "$R/.claude-plugin/plugin.json" ] || exit 11; [ -f "$R/.seed-complete" ] || exit 12; if [ -w "$R" ] || [ -w "$R/hooks" ]; then exit 13; fi' || PLUGIN_MOUNT_RC=$?
+      if (( PLUGIN_MOUNT_RC != 0 )); then
+        PLUGIN_MOUNT_LINE="DEPLOY_ROLLBACK: cron plugin mount unusable in $IMAGE:$TAG rc=$PLUGIN_MOUNT_RC (11=manifest missing, 12=seed incomplete, 13=writable)"
+        logger -t "$LOG_TAG" "$PLUGIN_MOUNT_LINE" || printf '%s\n' "$PLUGIN_MOUNT_LINE"
+        CANARY_FAIL_REASON="canary_plugin_mount_untrusted"
+        CANARY_HEALTHY=false
+      else
+        logger -t "$LOG_TAG" "PLUGIN_MOUNT_OK: cron plugin mount verified in $IMAGE:$TAG" || true
+      fi
+    fi
+
+    # #13365: verify in-container LUKS device equality + O_EXCL writability for both
+    # WORKTREE_ROOT and $HOME/.claude/projects via loopback /internal/readyz.
+    if [[ "$CANARY_HEALTHY" == "true" ]] && ! worktrees_luks_canary_check "$CANARY_WORKTREE_GEN"; then
+      CANARY_HEALTHY=false
+    fi
+
     # #8609 (plan §3.3): the GitHub App key check is the last gate before promotion.
     if [[ "$CANARY_HEALTHY" == "true" ]] && ! github_app_key_canary_check; then
       CANARY_HEALTHY=false
@@ -5689,10 +6421,18 @@ case "$COMPONENT" in
       CANARY_HEALTHY=false
     fi
 
+    # #13311 (ADR-337; canary-probe-set.md layer 6; promoted per CTO Ruling T2, 2026-12-06 after #13455 72h OOM soak passed):
+    # weight-free KB semantic canary gate (baked model SHA256 integrity, @huggingface/transformers resolution, node:sqlite FTS5).
+    # Runs after inngest_link_canary_check and before non-blocking run_sdk_bash_smoke || true.
+    # probe_absent (pre_rc != 0) and #4941 infra exit codes (124/125/126/127/137/143) remain non-blocking (return 0).
+    if [[ "$CANARY_HEALTHY" == "true" ]] && ! run_kb_semantic_canary_probe; then
+      CANARY_HEALTHY=false
+    fi
+
     # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). One real wrapped Bash call
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
     # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
-    # It runs AFTER the last promotion gates (the key and Inngest link checks above) so that a probe OOM in the memory-capped canary, or a probe
+    # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe
     # still running after a host-cap 124, cannot fail that gate and roll back a healthy deploy, even indirectly (2026-10-19 review ruling; rationale: ADR-079 addendum).
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
@@ -5711,6 +6451,15 @@ case "$COMPONENT" in
       # crons, so removing it now is safe.
       { docker stop soleur-web-platform-canary 2>/dev/null || true; }
       { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+
+      # #13365: prepare the prod generation directory on LUKS BEFORE stopping old prod.
+      # If findmnt refuses or prep fails, old prod keeps serving untouched; reap unused
+      # canary/prod generations best-effort (reap checks LUKS mount & target existence).
+      if ! prepare_worktrees_gen_dir prod "$PROD_WORKTREE_GEN"; then
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
+        exit 1
+      fi
 
       # Write the deploy lease so NEW cron runs defer (the substrate reads
       # /workspaces/.deploy-lease == this host-mounted path) — closes the
@@ -5745,6 +6494,15 @@ case "$COMPONENT" in
       write_cron_drain_state "$CRON_DRAIN_WAIT_SECS" "$cron_drain_timed_out" || true
       logger -t "$LOG_TAG" "CRON_DRAIN: waited ${CRON_DRAIN_WAIT_SECS}s (timed_out=${cron_drain_timed_out}) before prod stop"
 
+      # #13365: re-verify LUKS mount immediately after cron drain and BEFORE stopping old prod.
+      # If LUKS unmounted during drain, clear the deploy lease and abort with old prod still running.
+      if ! verify_worktrees_luks_mount prod_pre_stop "$PROD_WORKTREE_DIR" "$PROD_WORKTREE_GEN"; then
+        rm -f "$CRON_DEPLOY_LEASE_FILE" 2>/dev/null || true
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
+        exit 1
+      fi
+
       { docker stop --time=12 soleur-web-platform 2>/dev/null || true; }
       { docker rm soleur-web-platform 2>/dev/null || true; }
 
@@ -5761,7 +6519,16 @@ case "$COMPONENT" in
         echo "       knowledge-base/engineering/architecture/decisions/ADR-027-process-local-state-for-runners.md" >&2
         { docker stop soleur-web-platform-canary 2>/dev/null || true; }
         { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
         final_write_state 1 "adr027_prod_already_running"
+        exit 1
+      fi
+
+      # #13365: re-verify LUKS mount immediately before starting prod (closes mount TOCTOU window).
+      # Skip reaping here: LUKS check just failed, so never launch -u 0 against unmounted rootfs.
+      if ! verify_worktrees_luks_mount prod_pre_run "$PROD_WORKTREE_DIR" "$PROD_WORKTREE_GEN"; then
+        rm -f "$CRON_DEPLOY_LEASE_FILE" 2>/dev/null || true
         exit 1
       fi
 
@@ -5783,6 +6550,10 @@ case "$COMPONENT" in
       # and a canary reaper would revoke live tokens. lib/docker-run-tuple.py pins both
       # halves of the ARGV; env injected through --env-file (Doppler prd) or
       # EGRESS_TOKEN_DIR is a stated residual there.
+      # `-e SOLEUR_PROXY_BIND=0.0.0.0` is also the app's prod-container marker (#12910): the
+      # host-identity.ts boot report sends the resolveHostId.key-fallback Sentry event only
+      # when it reads exactly this value, so changing it darkens that alarm. host-identity.test.ts
+      # pins the app literal to docker-run-tuple.py's RELAY_PROD_ENV.
       if docker run -d \
         --name soleur-web-platform \
         --log-driver journald \
@@ -5799,12 +6570,15 @@ case "$COMPONENT" in
         -e NODE_EXTRA_CA_CERTS=/etc/soleur/inngest-ca.pem \
         -e CRON_WORKSPACE_ROOT=/workspaces \
         -e SOLEUR_HOST_ID="$HOST_ID" \
+        -e SOLEUR_HOST_KEY="$HOST_KEY" \
         -e SOLEUR_HOST_PRIVATE_IP="$PROXY_BIND" \
         -e SOLEUR_PROXY_BIND=0.0.0.0 \
         -e SOLEUR_PROXY_PORT=8443 \
         -e NODE_OPTIONS="$PROD_NODE_OPTIONS" \
         -e SOLEUR_EGRESS_REAPER=1 \
         -v /mnt/data/workspaces:/workspaces \
+        -v "${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees" \
+        -v "${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude" \
         -v /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro \
         -v /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens \
         -v /mnt/data/inngest-link/inngest-ca.pem:/etc/soleur/inngest-ca.pem:ro \
@@ -5832,6 +6606,14 @@ case "$COMPONENT" in
         # real backstop if a crash skips this clear, but clearing now avoids
         # deferring the next cron fire.
         rm -f "$CRON_DEPLOY_LEASE_FILE" 2>/dev/null || true
+
+        # #13365: reap earlier generations (prior prod-*, canary-*, first-boot) ONLY after
+        # confirming the new prod container is running. Best-effort: never fail a live deploy.
+        if [[ "$(docker inspect -f '{{.State.Running}}' soleur-web-platform 2>/dev/null || true)" == "true" ]]; then
+          reap_worktrees_generations except "$PROD_WORKTREE_GEN" || true
+        else
+          logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: skipping except-mode reap — soleur-web-platform not confirmed running" || true
+        fi
 
         # Inngest health sanity check (informational, #4538).
         # Non-blocking: does NOT gate deploy success.
@@ -5879,14 +6661,25 @@ case "$COMPONENT" in
         # Session-relay peer probe (#12167 PR-E): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
         relay_peer_probe || true
 
+        # Post-swap PQC runtime telemetry (#13769, ADR-343): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
+        pqc_runtime_probe || true
+
         echo "Deploy succeeded"
         # Local prod swap succeeded — now fan out to peer hosts (dormant/no-op at
         # single-host state). A peer forward failure does NOT fail this host's
         # deploy (it succeeded); it degrades the state reason so deploy-status
         # surfaces "web-1 ok, web-2 down" (#5274 Phase 3, ADR-068).
+        # Run pqc_peer_kex_probe AFTER fan_out_to_peers. Because fan_out_to_peers
+        # returns on async HTTP 202 (spawn-acceptance only), rollout #1 on the
+        # primary host may still observe pre-convergence skew on a peer still
+        # upgrading; web-platform-node24-pqc-13769.sh grades pre-convergence
+        # TLSv1.3/X25519/ok as NOT YET (rolling_upgrade_skew) until all hosts
+        # have reached Node 24 and a post-convergence probe runs (#13769).
         if fan_out_to_peers; then
+          pqc_peer_kex_probe || true
           final_write_state 0 "ok"
         else
+          pqc_peer_kex_probe || true
           final_write_state 0 "ok_peer_fanout_degraded"
         fi
         exit 0
@@ -5895,6 +6688,8 @@ case "$COMPONENT" in
         logger -t "$LOG_TAG" "DEPLOY_ERROR: production container failed to start after canary passed"
         { docker stop soleur-web-platform-canary 2>/dev/null || true; }
         { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
         final_write_state 1 "production_start_failed"
         exit 1
       fi
@@ -5904,6 +6699,7 @@ case "$COMPONENT" in
       { docker logs soleur-web-platform-canary --tail 30 2>&1 || true; } | logger -t "$LOG_TAG"
       { docker stop soleur-web-platform-canary 2>/dev/null || true; }
       { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+      reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
       logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: canary failed for $IMAGE:$TAG (reason=$CANARY_FAIL_REASON), keeping previous version"
       final_write_state 1 "$CANARY_FAIL_REASON"
       exit 1
@@ -6092,13 +6888,12 @@ case "$COMPONENT" in
     # HARD gate is /health (process liveness) — verify_inngest_health returns 1
     # only when /health is unreachable. The cron-plan probe inside it is ADVISORY:
     # deploying the INNGEST image cannot re-arm web-platform crons (only a
-    # web-platform redeploy mints a new appVersion → modified:true sync that
-    # re-arms; a standalone inngest restart de-plans crons until that or the
-    # --poll-interval self-heal — proven #5159, the loopback PUT is a
-    # modified:false no-op). So a de-planned registry here is NOT a deploy
-    # failure; persistent de-plans are caught out-of-band by the Sentry cron
+    # web-platform redeploy re-registers and re-arms; a standalone inngest restart
+    # de-plans crons until that, or the server's cron health check for a stored
+    # function (#12787); the loopback PUT is a modified:false no-op, proven #5159).
+    # So a de-planned registry here is NOT a deploy failure; persistent de-plans are caught out-of-band by the Sentry cron
     # monitors (apps/web-platform/infra/sentry/cron-monitors.tf, failure_issue
-    # _threshold=1). See the H9 runbook for redeploy/poll recovery.
+    # _threshold=1). See the H9 runbook for recovery.
     set +e
     verify_inngest_health
     VERIFY_RC=$?

@@ -924,8 +924,9 @@ locals {
       AND multiSearchAny(JSONExtractString(raw, 'message', 'error'), ['invalid status code: 524', 'error parsing stream: error reading response body', 'Your server reset the connection while we were reading the reply'])
     GROUP BY time
   SQL
-  # The two later needles are the inngest v1.45.1 inngest-server `error` texts for a step STREAM that
-  # dropped mid-response, measured in the #8611 spike (streaming-spike.md): S7's network cut and
+  # The two later needles are inngest-server `error` texts for a step STREAM that dropped
+  # mid-response, measured in the #8611 spike (streaming-spike.md); their literals are unchanged
+  # in the inngest v1.53.0 source (#12787): S7's network cut and
   # app kill -> "error parsing stream: error reading response body to check for status code:
   # unexpected end of JSON input"; S3's ~20-min drop -> "Your server reset the connection while we
   # were reading the reply: Unexpected ending response". Under streaming a 524 should not recur,
@@ -2131,40 +2132,34 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0) over the object-typed rows from the production host:
 # 0 = healthy, 1 = no object row in the window. The alert pages on `higher_than 0`, so an evaluator step that reads 0
 # now reads healthy instead of opening a false incident. The greatest/toInt64 form is kept on purpose although the
-# roster is one host: it is the egress_gw_probe_silent_sql form with the roster constant 1, the only inverted shape
-# whose canary fired (incident 1048213461); relay_probe_silent_sql uses another form with no canary of its own. No
-# GROUP BY: an aggregate without one always returns one row, so a fully dark window reads 1, not "no data". The
-# mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the alert object carries an
-# evaluated value.
+# roster is one host: it is the egress_gw_probe_silent_sql form with the roster constant 1, the inverted form
+# whose canaries opened an incident (egress 1048213461, this predicate's own 1054716397); relay_probe_silent_sql uses
+# another form with no canary of its own. No GROUP BY: an aggregate without one always returns one row, so a fully dark window
+# reads 1, not "no data". The mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the
+# alert object carries an evaluated value.
 #
-# THE CANARY (#12726, throwaway; tracker #12878). The canary pair below runs this exact query with only the host pin
-# swapped, by one replace() on the local, to a host no machine has. It is expected (predicted, until the apply +25 min
-# tracker read measures it) to read 1 on every evaluation and to open an incident that never recovers: the positive
-# evidence that the evaluator delivers a non-zero value for THIS predicate shape (the tag IN, the host pin and
-# JSONType), which the egress canary never exercised. If it never fires, the response is the egress rule: keep this
-# alert armed in the inverted shape, build the heartbeat poller (#12190) next, and rely on the LUKS key-probe deadman
-# meanwhile. Never revert, never guess a predicate. Its mirror issue is expected and must not be closed while the
-# canary lives.
-# RETIREMENT (CTO F2 amended, tracker #12878): the canary-removal PR opens at the FIRST of (i) the first tracker read
-# at or after apply +4 h showing the canary incident exists (it fired), (ii) the +25 min read showing the canary absent
-# while its alert has been live and unpaused for more than 20 min (the F3 response above), (iii) apply +24 h, whatever
-# the read shows. No production incident since the apply floor, 1051496324 resolved, this alert unpaused at
-# `higher_than 0` and object rows present gate CLOSING #12726 and #12878, not the removal. A canary incident that
-# recovered is a finding for #12190 that blocks closing #12726, not the retirement.
-# DELETION TRAP: the removal PR deletes the two canary blocks but KEEPS their two bare `-target=` lines in
-# apply-web-platform-infra.yml (and lists both addresses in the census INTENDED_DESTROYS) for its own destroying
-# apply, because a bare target on an address with no configuration is what plans the delete; the removal PR merges
-# with its standalone `[ack-destroy]` line, and after that apply a follow-up removes the lines and both
-# INTENDED_DESTROYS entries. The egress canary went the same way (#12268 kept the targets, #12306 removed them).
+# RETIRED CANARY (#12726, tracker #12878). A throwaway pair, `inngest_cutover_flip_silent_canary`, ran this exact query
+# with only the host pin swapped, by one replace() on the local, to a host no machine has. PR 12865 added it to the
+# config. Run 44427650696 (push of PR 12704) first applied it: its Terraform apply step succeeded
+# 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The vendor alert `created_at` is
+# 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it (cause unmeasured, consistent
+# with window back-dating). The incident was still open, `resolved_at` null, at the one read on 2026-11-30. INFERENCE:
+# the evaluator delivered a non-zero value for THIS predicate shape (the tag IN, the host pin and JSONType). The
+# discriminating control: the production alert was inverted in the same apply and had opened no incident at the one read
+# on 2026-11-30. One incident does not show continued evaluation. PR 13218 removed the pair from the config; its
+# push apply (run 46827849223, 2026-12-02) destroyed both objects, the vendor reads on #12878 found them absent, and
+# incident 1054716397 resolved at 2026-12-02T06:52:03Z. The cleanup PR removed the two bare `-target=` lines and
+# both census INTENDED_DESTROYS entries.
 #
 # FALSE-SILENCE RESIDUAL (accepted, CTO R2/R7). Under treat_as_zero an evaluator error or timeout also reads 0, which
-# this shape reads as healthy. Compensating controls, each scoped to what it sees: the canary (this predicate shape,
-# only while it lives; after its retirement this residual has no positive control); the LUKS key-probe deadman
-# (soleur-inngest-luks-key-probe-deadman-prd, about 26 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
-# feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; the server-probe
-# heartbeat (soleur-inngest-server-probe-prd) for a dark host; and the heartbeat poller (#12190) as the fallback. Also
-# not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the evaluator's window reads 1 under either
-# operator. Under this shape it would show as a NEW incident on healthy data; the response is the poller, not a revert.
+# this shape reads as healthy. There is no live positive control (the canary above is out of the config).
+# Compensating controls, each scoped to what it sees: the LUKS key-probe deadman
+# (soleur-inngest-luks-key-probe-deadman-prd, up to about 29 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
+# feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; and the server-probe
+# heartbeat (soleur-inngest-server-probe-prd) for a dark host. The fallback, the heartbeat poller (#12190), is not
+# built, and scoped to egress today. Also not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the
+# evaluator's window reads 1 under either operator. Under this shape it would show as a NEW incident on healthy data;
+# the response is the poller, not a revert.
 #
 # THIS ALERT HAS NO REPLACE-WINDOW SUPPRESSION AND WILL EMAIL DURING AN OWNER-AUTHORIZED
 # `apply_target=inngest-host-replace`: the host is legitimately dark from the destroy until the
@@ -2194,9 +2189,6 @@ locals {
       AND JSONExtractString(raw, 'host_name') = 'soleur-inngest-prd'
       AND JSONType(raw, 'message') = 'Object'
   SQL
-
-  # The canary (#12726, throwaway): the production query with ONLY the host pin swapped to a host no machine has.
-  inngest_cutover_flip_silent_canary_sql = replace(local.inngest_cutover_flip_silent_sql, "'soleur-inngest-prd'", "'soleur-inngest-canary-absent'")
 
   inngest_cutover_flip_silent_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server.md#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4"
 }
@@ -2249,63 +2241,6 @@ resource "logtail_exploration_alert" "inngest_cutover_flip_silent" {
   critical_alert = false
 
   incident_cause = "No JSON inngest-cutover-flip row arrived from the production Inngest host in 15+ min (the value is 1 when the production host sent no object row in the window, 0 when it did). The flip unit is not running to completion: a revoked, rotated-alone or invalid flip Doppler token fails it before the script starts, the boot-time flip-file write may have aborted, or Vector stopped shipping the tag. The LUKS key-continuity probe is silent with it. EXPECTED during an owner-authorized inngest-host-replace (the host is dark until the first noop row after boot), and then it clears on its own. Runbook: ${local.inngest_cutover_flip_silent_runbook_url}"
-  metadata = {
-    runbook = local.inngest_cutover_flip_silent_runbook_url
-  }
-
-  escalation_target {
-    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
-    team_name = var.betterstack_paid_tier ? null : "Your team"
-  }
-}
-
-# The throwaway canary for the alert above (#12726): the same query with only the host pin swapped (see THE CANARY
-# above). It is expected to fire and stay open. Its removal PR opens at the first of the apply +4 h tracker read
-# showing it fired, the +25 min read showing it absent after more than 20 min live and unpaused, or apply +24 h
-# (RETIREMENT above, tracker #12878); that PR keeps the two canary -target= lines (DELETION TRAP above).
-resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {
-  name      = "soleur-inngest-cutover-flip-silent-canary-prd"
-  team_name = "Your team"
-
-  chart {
-    chart_type = "line_chart"
-  }
-
-  query {
-    query_type      = "sql_expression"
-    source_variable = "source"
-    sql_query       = replace(trimspace(local.inngest_cutover_flip_silent_canary_sql), "/\\s+/", " ")
-  }
-
-  variable {
-    name          = "source"
-    variable_type = "source"
-    values        = [local.vector_prd_source_id]
-  }
-}
-
-resource "logtail_exploration_alert" "inngest_cutover_flip_silent_canary" {
-  exploration_id = logtail_exploration.inngest_cutover_flip_silent_canary.id
-  name           = "soleur-inngest-cutover-flip-silent-canary-prd"
-
-  alert_type          = "threshold"
-  operator            = "higher_than"
-  value               = 0
-  check_period        = 300
-  query_period        = 900
-  confirmation_period = 0
-  recovery_period     = 900
-  on_missing_data     = "treat_as_zero"
-
-  paused = false
-
-  email          = true
-  push           = false
-  call           = false
-  sms            = false
-  critical_alert = false
-
-  incident_cause = "CANARY, expected to stay open; do not resolve or close its mirror issue (closing it files a fresh P1 at the next mirror run). Throwaway positive control for soleur-inngest-cutover-flip-silent-prd (#12726), NOT an outage: it runs that alert's query against a host no machine has, so it is expected to read 1 on every evaluation. Never firing = the evaluator cannot evaluate this predicate shape: keep the production alert armed and build the poller (#12190). Removal PR opens per tracker #12878 (first of: fired at the +4 h read, absent at +25 min after 20+ min live and unpaused, apply +24 h). Runbook: ${local.inngest_cutover_flip_silent_runbook_url}"
   metadata = {
     runbook = local.inngest_cutover_flip_silent_runbook_url
   }
@@ -2651,6 +2586,98 @@ resource "logtail_exploration_alert" "inngest_registry_empty" {
   incident_cause = "A serving dedicated Inngest host (server_active=active, http_code=200, uptime above 900 s) reports registry_fns that is not a positive integer: it owns no functions or cannot read its registry, so no step and no cron is planned. After an inngest-host-replace the public sdk_url poll (https://app.soleur.ai/api/inngest, #10538) may be failing. If Vector was down, the row arrived on the phone-home channel (shipper=cloud-init-phone-home, stage=inngest-server-probe-vector-down): decode its .detail. This alert does NOT detect a stale non-zero registry (#12742 adds that field). Runbook: ${local.inngest_registry_empty_runbook_url}"
   metadata = {
     runbook = local.inngest_registry_empty_runbook_url
+  }
+
+  escalation_target {
+    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
+    team_name = var.betterstack_paid_tier ? null : "Your team"
+  }
+}
+
+# ── #12585: a granted session's sandboxed network request was denied because its egress is degraded ───────────────
+# WHAT IT DETECTS. server/permission-callback.ts answers the Agent SDK's `SandboxNetworkAccess` request (a sandboxed
+# command dialing a host) and logs EVERY deny as one pino warn row: feature `cc-permissions`, op `sandbox-network-denied`,
+# msg `sandboxed network request denied`, with the extra keys `reason`, `granted` (a JSON boolean: the workspace's web
+# access grant), `matchedEntry` and `subagent`. This alert pages on the degraded case only: `granted` true AND reason
+# `not-entitled` (the grant is on but the session's egress forwarder failed to spawn) or `egress-not-running` (it died
+# mid-session). Normal count is about zero. Every other reason is expected volume and is read on demand: `not-entitled`
+# with granted false is the default posture, the host reasons are the model's own attempts, and `gateway-unverified` is
+# EVERY sandboxed request of an entitled session while the arm ships deny-all (plan row 6').
+#
+# ROW SHAPE: the agent_sandbox_bash_denial shape above (raw.CONTAINER_NAME `soleur-web-platform`, raw.message an OBJECT
+# with the extra keys at top level). `granted` is read with JSONExtractRaw so only the JSON boolean matches (live-probed
+# 2026-11-18: JSONExtractRaw gives `true` for a boolean and `"true"` for a string, while JSONExtractString gives `true`
+# for both). NO host_name conjunct: the signal belongs to every web host. Live-probed 2026-11-18 over the hot window: the
+# predicate runs and counts 0 while the container population counted 682; no row of this op exists before the deploy, so
+# its first real hit is the positive control, and the drift guard evaluates the predicate on fixture rows.
+#
+# Paging semantics are agent_sandbox_bash_denial's (ADR-218): one matching row in the 5-min window alerts, treat_as_zero
+# so the open incident observes recovery; on the free tier the channel is team email only.
+# Both -target= lines are enforced by apps/web-platform/test/infra/sandbox-network-denied-alert.test.sh.
+locals {
+  sandbox_network_degraded_sql = <<-SQL
+    SELECT {{time}} AS time, count(*) AS value
+    FROM {{source}}
+    WHERE time BETWEEN {{start_time}} AND {{end_time}}
+      AND JSONExtractString(raw, 'CONTAINER_NAME') = 'soleur-web-platform'
+      AND JSONExtractString(raw, 'message', 'feature') = 'cc-permissions'
+      AND JSONExtractString(raw, 'message', 'op') = 'sandbox-network-denied'
+      AND JSONExtractRaw(raw, 'message', 'granted') = 'true'
+      AND JSONExtractString(raw, 'message', 'reason') IN ('not-entitled', 'egress-not-running')
+    GROUP BY time
+  SQL
+
+  sandbox_network_degraded_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"
+}
+
+resource "logtail_exploration" "sandbox_network_degraded" {
+  name      = "soleur-sandbox-network-degraded-prd"
+  team_name = "Your team"
+
+  chart {
+    chart_type = "line_chart"
+  }
+
+  query {
+    query_type      = "sql_expression"
+    source_variable = "source"
+    # Single-line at the resource site, for the same perpetual-diff reason as the siblings above.
+    sql_query = replace(trimspace(local.sandbox_network_degraded_sql), "/\\s+/", " ")
+  }
+
+  variable {
+    name          = "source"
+    variable_type = "source"
+    values        = [local.vector_prd_source_id]
+  }
+}
+
+resource "logtail_exploration_alert" "sandbox_network_degraded" {
+  exploration_id = logtail_exploration.sandbox_network_degraded.id
+  name           = "soleur-sandbox-network-degraded-prd"
+
+  # agent_sandbox_bash_denial's values: one row alerts within about a minute, the 5-min window holds ONE incident
+  # across a burst, and 10 quiet minutes auto-resolve it.
+  alert_type          = "threshold"
+  operator            = "higher_than"
+  value               = 0
+  check_period        = 60
+  query_period        = 300
+  confirmation_period = 0
+  recovery_period     = 600
+  on_missing_data     = "treat_as_zero"
+
+  paused = false
+
+  email          = true
+  push           = false
+  call           = false
+  sms            = false
+  critical_alert = false
+
+  incident_cause = "A workspace with web access turned on ran an agent session whose egress forwarder was not running (reason not-entitled: the forwarder failed to spawn; reason egress-not-running: it died mid-session), so the session has no working web egress. The row is the app container's op=sandbox-network-denied pino warn line with granted=true; it carries only the reason, granted, matchedEntry and subagent, never the host. Correlate with feature=cc-dispatcher op=web-egress-forwarder-spawn and feature=egress-forwarder rows in the same window via the runbook Query block, without SSH. This incident auto-resolves after 10 quiet minutes; resolution does NOT mean the cause was fixed. Runbook: ${local.sandbox_network_degraded_runbook_url}"
+  metadata = {
+    runbook = local.sandbox_network_degraded_runbook_url
   }
 
   escalation_target {

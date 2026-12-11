@@ -263,7 +263,10 @@ ALWAYS_ON_SUITES=(
   # #8563's Tier-B credential census — a repo-global property census over every
   # workflow + Terraform tier declaration; no diff-scoped edge can reach it.
   "scripts/cron-artifact-age"
-  "scripts/rename-guard"
+  # scripts/rename-guard is NOT here: (#13849, CTO ruling 2026-12-10) the 5-run
+  # merge_group re-price put its measured median at 13,568 ms (>10s on 5/5 runs),
+  # over the fast-tier cap; demoted to edge-selection — see the
+  # withdrawn-to-edge-selection index below.
   "scripts/allowlist-diff"
   "scripts/assert-dependabot-drain-unit"
   "scripts/expenses-verify-by-check"
@@ -368,6 +371,7 @@ ALWAYS_ON_SUITES=(
   #   plugins/soleur/test/gitleaks-merge-commit.test.sh      -> AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_MERGE_COMMIT_TEST_SH_PATHS
   #   scripts/lint-gh-argv-arg-live                          -> AFFECTED_SCRIPTS_LINT_GH_ARGV_ARG_LIVE_PATHS
   #   scripts/image-cve-public-claim-guard                   -> AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS
+  #   scripts/rename-guard                                   -> AFFECTED_SCRIPTS_RENAME_GUARD_PATHS
   #
   # #11648 withdrew all eight: fresh 5-run merge_group medians (receipts/medians-11648.txt
   # under knowledge-base/project/specs/feat-one-shot-11648-fast-tier-demotion/) put each
@@ -386,6 +390,10 @@ ALWAYS_ON_SUITES=(
   # from the Lever-A re-price put it at 11,494 ms measured. Its edge set is the
   # guard's own SURFACES list, declared verbatim in
   # AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS.
+  #
+  # #13849 (CTO ruling 2026-12-10) added a tenth: scripts/rename-guard, re-priced
+  # to 13,568 ms measured (>10s on 5/5 runs). Its declared edge set lives in
+  # AFFECTED_SCRIPTS_RENAME_GUARD_PATHS.
 )
 
 # CONSUMED EDGE SETS. These labels already carry their edge declarations in
@@ -409,7 +417,7 @@ AFFECTED_CONSUMED_EDGES=(
   "apps/web-platform [repo-wide+component]|AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS"
   # The infra runner maps to AFFECTED_INFRA_RUNNER_PATHS (declared just below,
   # in THIS lib — the consumed mapping mechanism does not care which file owns
-  # the array). Its edges are the same two predicates _infra_in_diff checks.
+  # the array). Its edges are the same predicates _infra_in_diff checks.
   "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"
   # ADR-262: the self-test mutation batteries, classified by consumed edge. The first five were
   # withdrawn from ALWAYS_ON_SUITES; the reaper battery was already edge:declared and joins here
@@ -427,8 +435,8 @@ AFFECTED_CONSUMED_EDGES=(
   "scripts/orphan-process-reaper-mutations|AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS"
 )
 
-# The infra runner's edges — the same two predicates _infra_in_diff checks
-# (test-all.sh:1213-1220). Declared so the classifier sees the infra
+# The infra runner's edges — the same predicates _infra_in_diff checks
+# (test-all.sh, the block after `_infra_in_diff=0`). Declared so the classifier sees the infra
 # registration as positively edge-derived, never accidentally always-on: an
 # explicit `TEST_GROUP=infra` ask must still EXECUTE it (group rung), and an
 # infra diff must select it without depending on the group ask.
@@ -463,6 +471,7 @@ AFFECTED_CLAUDE_HOOKS_PROD_WRITE_DEFER_GATE_TEST_SH_PATHS=(
 )
 AFFECTED_CLAUDE_HOOKS_SHIP_KB_ARCHIVE_GATE_TEST_SH_PATHS=(
   ".claude/hooks/devin-dispositions.tsv"  # .claude/hooks/ship-kb-archive-gate.test.sh:1327
+  ".claude/hooks/lib/sh-tok.pl"  # the -R tokenizer, run by ship-kb-archive-gate.sh
   ".claude/hooks/ship-kb-archive-gate.test.sh"
   ".claude/settings.json"  # .claude/hooks/ship-kb-archive-gate.test.sh:1291
   ".devin/config.json"  # .claude/hooks/ship-kb-archive-gate.test.sh:1309
@@ -478,6 +487,7 @@ AFFECTED_CLAUDE_HOOKS_SHIP_UNPUSHED_COMMITS_GATE_TEST_SH_PATHS=(
 AFFECTED_INFRA_RUNNER_PATHS=(
   "apps/web-platform/infra/"
   ".github/workflows/apply-web-platform-infra.yml"
+  "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
 # The web-platform [repo-wide+component] bundle's edges. The first NINE entries are
@@ -518,6 +528,16 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   ".github/workflows/test-pretooluse-hooks.yml"  # claude-pin-lockstep.test.ts › EXPECTED_CARRIERS
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
+  ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
+  # test/infra/<image>-pin.test.ts › ENGINE and WORKFLOW. Globs, not literals: a
+  # literal spelling of the image name here would join that test's closed
+  # no-reference allowlist. Its git-grep walk over every tracked file is not
+  # declared, for the same reason as discover() above; CI's bundle run catches it.
+  # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
+  "glob:scripts/*-image-mirror.sh"
+  "glob:.github/workflows/*-image-mirror.yml"
+  "apps/keyward/worker/src/"  # sentry-keyward-alerts-op-contract.test.ts › reads the worker's emit sites
+  "apps/keyward/infra/"  # cron-keyward-deploy-watch.test.ts › reads worker.tf and variables.tf
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -540,12 +560,35 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "plugins/soleur/skills/community/test/community-argv.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# compound route step 3 budget-fit pins (#13353 retro): reads SKILL.md step 3 and the fit reference.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
+  "plugins/soleur/skills/compound/SKILL.md"
+  "plugins/soleur/skills/compound/references/route-budget-fit.md"
+  "plugins/soleur/skills/compound/test/route-budget-fit.test.sh"
+  "plugins/soleur/skills/compound-capture/SKILL.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+# postmerge Phase 5.85 classifier (r13707 retro P7): the suite runs the SUT through a `$SCRIPT_DIR/../scripts` path in a
+# sibling directory, which neither the argv-literal derive nor the <x>.test.sh -> <x>.sh stem convention reaches.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_POSTMERGE_TEST_PLAN_AGENT_STEPS_TEST_SH_PATHS=(
+  "plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh"
+  "plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion.tf"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"  # km_census reads its BKM= line and bastion_parity call
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/server.tf"
   "apps/web-platform/infra/variables.tf"
+  "glob:apps/web-platform/infra/*.tf"  # km_census reads every hcloud_server block in infra/*.tf
   "plugins/soleur/skills/cve-exposure/SKILL.md"
   "plugins/soleur/skills/cve-exposure/references/component-map.md"
   "plugins/soleur/skills/cve-exposure/references/disclosure-and-verdicts.md"
@@ -587,6 +630,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_HEAD_VERDICT_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_READONLY_TEST_SH_PATHS=(
   "apps/web-platform/infra/seo-config-rules.tf"  # real read: snapshot pin counts rules{}/ssl= against the SUT header (#10479 drift pin)
+  "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"  # real read: the wrapper-to-recipe link row extracts the R2 recipe (#12846)
   "plugins/soleur/scripts/cloudflare-readonly.sh"  # SUT
   "plugins/soleur/test/cloudflare-readonly.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
@@ -619,17 +663,65 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_ARM_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/test/destructive-command-guard-hook.test.sh:1029
+  "knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"  # real read: the bound-deadline tail row (destructive-command-guard-hook.test.sh)
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+# plugins/soleur/test/review-seat-guard-hook.test.sh — its `find .` / `git ls-files` text is row DATA fed to the
+# hook on stdin, never run; the suite reads only the files below (ADR-339).
+AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
+  "plugins/soleur/hooks/review-seat-guard.sh"
+  "plugins/soleur/hooks/lib/shell-argv.pl"
+  "plugins/soleur/hooks/destructive-command-guard.sh"
+  "plugins/soleur/test/fixtures/review-seat-envelope.json"
+  "plugins/soleur/test/review-seat-guard-probe.sh"
+  "plugins/soleur/test/review-seat-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
+  "knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"  # ratchet coverage, one hop: the mutation suite names the hook suite, whose bound-deadline tail row reads the ADR (its own runs use a scratch copy and never select that row)
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-local-file fingerprint
+  # Real read: T13 git check-ignore reads every tracked .gitignore. Dir-anchored
+  # `glob:<top-dir>/**.gitignore` rows in the form the #11810 block documents
+  # (never the recursive root `**` spellings). Same root list as the #11810
+  # block in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS; the th6
+  # census in scripts/test-all-affected.test.sh checks both against the live
+  # top-level roots, so a NEW top-level dir reds there until re-enumerated.
+  ".gitignore"
+  "glob:.agents/**.gitignore"
+  "glob:.claude/**.gitignore"
+  "glob:.claude-plugin/**.gitignore"
+  "glob:.codex/**.gitignore"
+  "glob:.cursor-plugin/**.gitignore"
+  "glob:.devin/**.gitignore"
+  "glob:.github/**.gitignore"
+  "glob:.grok/**.gitignore"
+  "glob:LICENSES/**.gitignore"
+  "glob:apps/**.gitignore"
+  "glob:bin/**.gitignore"
+  "glob:docs/**.gitignore"
+  "glob:infra/**.gitignore"
+  "glob:knowledge-base/**.gitignore"
+  "glob:packages/**.gitignore"
+  "glob:plugins/**.gitignore"
+  "glob:scripts/**.gitignore"
+  "glob:spike/**.gitignore"
+  "glob:test/**.gitignore"
+  "glob:tests/**.gitignore"
+  "glob:todos/**.gitignore"
   "plugins/soleur/test/gitleaks-rules.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_HEALTH_COLO_FALSIFICATION_TEST_SH_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"  # real read: the recipe and recorded-outputs marker blocks (CTO D3, #12846)
+  "plugins/soleur/test/fixtures/health-colo-falsification/"  # the synthetic base fixture every case patches
+  "plugins/soleur/test/health-colo-falsification.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_HOLD_GATE_EVAL_TEST_SH_PATHS=(
@@ -672,6 +764,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TECHNICAL_RULING_GATE_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_IMAGE_MIRROR_PUBLISH_TEST_SH_PATHS=(
   ".github/workflows/zot-image-mirror.yml"  # plugins/soleur/test/zot-image-mirror-publish.test.sh:3
   "plugins/soleur/test/zot-image-mirror-publish.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_SCRIPTS_CLA_STARTUP_FAILURE_CHECK_PATHS=(
+  "scripts/actions-event-policy-canonical.json"  # scripts/cla-startup-failure-check.test.sh canonical pin (#13457; #13480 edits only this file)
+  "scripts/cla-startup-failure-check.sh"
+  "scripts/cla-startup-failure-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_SCRIPTS_COMPOUND_PROMOTE_PATHS=(
@@ -830,6 +928,7 @@ AFFECTED_CLAUDE_HOOKS_HOOK_SUITE_DEP_UNRESOLVED_TEST_SH_PATHS=(
   "glob:scripts/*.test.sh"
   "glob:scripts/followthroughs/*.test.sh"
   "glob:tests/scripts/*.sh"
+  "glob:tests/scripts/argv-bearer-sweep/*.sh"
   "scripts/context-reviewed-gate-discoverability.sh"
   "scripts/hook-input-fault-discoverability-probe.sh"
   "scripts/resend-alert-path-discoverability.sh"
@@ -846,6 +945,7 @@ AFFECTED_CLAUDE_HOOKS_POST_DISPATCH_WATCH_GATE_TEST_SH_PATHS=(
 )
 AFFECTED_CLAUDE_HOOKS_PRE_MERGE_REBASE_TEST_SH_PATHS=(
   ".claude/hooks/pre-merge-rebase.sh"
+  ".claude/hooks/lib/sh-tok.pl"  # the gate's tokenizer, run by pre-merge-rebase.sh
   ".claude/hooks/pre-merge-rebase.test.sh"
   # sourced by .claude/hooks/lib/incidents.sh:34-38 when present (boundary-regex provider)
   "plugins/soleur/scripts/lib/wrapper-boundary.sh"
@@ -917,6 +1017,17 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_WEB_PLATFORM_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
   "tests/scripts/test-destroy-guard-counter-web-platform.sh"
 )
+# tests/scripts/test-keyward-mint-browser.sh (#13799): the pinned mint/revoke bodies and their manifest under
+# apps/keyward/bin/, the README that cites the sink pin, the archived p5 sink and its pin, and the archived
+# phase0-measurements.md that the LEGACY parity row reads.
+AFFECTED_TESTS_SCRIPTS_KEYWARD_MINT_BROWSER_PATHS=(
+  "apps/keyward/bin/"
+  "apps/keyward/README.md"
+  "knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/"
+  "knowledge-base/project/specs/archive/20261209-133220-feat-one-shot-13799-keyward-dedicated-cf-account/phase0-measurements.md"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "tests/scripts/test-keyward-mint-browser.sh"
+)
 AFFECTED_TESTS_SCRIPTS_INNGEST_HOST_SHAPE_GATE_PATHS=(
   ".github/workflows/apply-web-platform-infra.yml"  # tests/scripts/test-inngest-host-shape-gate.sh:3
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
@@ -924,6 +1035,7 @@ AFFECTED_TESTS_SCRIPTS_INNGEST_HOST_SHAPE_GATE_PATHS=(
 )
 AFFECTED_TEST_PRE_MERGE_REBASE_PATHS=(
   ".claude/hooks/pre-merge-rebase.sh"
+  ".claude/hooks/lib/sh-tok.pl"  # the gate's tokenizer, run by pre-merge-rebase.sh
   "test/pre-merge-rebase.test.ts"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -1030,6 +1142,7 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/affected-glob.sh"
   "scripts/lint-trap-tempfile-ownership.py"
   "scripts/lint-supabase-deprecated-endpoints.sh"
   "scripts/lint-diagnosis-claims.sh"
@@ -1139,6 +1252,7 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_INNGEST_LUKS_KEEPER_DARK_11265_PATHS=(
 AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "scripts/tunnel-connector-census.sh"
   "scripts/tunnel-connector-census.test.sh"
+  ".github/workflows/scheduled-inngest-health.yml"
   "scripts/lib/test-affected-paths.sh"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
@@ -1253,6 +1367,39 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DIAGNOSE_INNGEST_VERIFY_WORKFLOW_TEST_SH_PATHS=(
   "plugins/soleur/test/diagnose-inngest-verify-workflow.test.sh"  # self-inclusion
   "scripts/lib/test-affected-paths.sh"                            # THIS FILE
 )
+# plugins/soleur/test/kb-semantic-guards.test.sh (#4206 / ADR-337) — drives scripts/probe-kb-semantic-stage1.sh
+# and compares ADR-174 exclusion parity against scripts/generate-kb-index.sh over real repo KB paths.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_GUARDS_TEST_SH_PATHS=(
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "scripts/generate-kb-index.sh"
+  "scripts/probe-kb-semantic-stage1.sh"
+  "knowledge-base/engineering/architecture/decisions/"
+  "knowledge-base/project/"
+  "plugins/soleur/test/kb-semantic-guards.test.sh"  # self-inclusion
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
+)
+# plugins/soleur/test/kb-semantic-stage2.test.sh (#13310 / ADR-337 Stage 2) — tests kb-semantic-recall.sh,
+# hydrate-kb-semantic-deps.sh, and lifecycle phase-boundary recall wiring.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_STAGE2_TEST_SH_PATHS=(
+  "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
+  "apps/web-platform/lib/legal/legal-doc-shas.ts"
+  "docs/legal/data-protection-disclosure.md"
+  "docs/legal/gdpr-policy.md"
+  "docs/legal/privacy-policy.md"
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "plugins/soleur/skills/kb-search/"
+  "plugins/soleur/skills/brainstorm/SKILL.md"
+  "plugins/soleur/skills/plan/SKILL.md"
+  "plugins/soleur/skills/work/SKILL.md"
+  "plugins/soleur/skills/review/SKILL.md"
+  "plugins/soleur/agents/engineering/research/learnings-researcher.md"
+  "plugins/soleur/test/kb-semantic-stage2.test.sh"  # self-inclusion
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/probe-kb-semantic-stage2.sh"
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_PROC_TEST_SH_PATHS=(
   "plugins/soleur/scripts/lib/proc.sh"
   "plugins/soleur/test/proc.test.sh"
@@ -1344,6 +1491,24 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CHANGED_PATH_READERS_TEST_SH_PATHS=(
   "plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md"
   "scripts/hooks/pre-push"  # extension-less, so the code census cannot see it: held by a PINNED_Z row
   "scripts/test-all.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# plugins/soleur/test/token-sweep-registry.test.sh — drift over the registry's rows and the suites they name;
+# preflight selection over synthesized repos plus the 2c2e7e2d03 replay.
+AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_SWEEP_REGISTRY_TEST_SH_PATHS=(
+  "scripts/token-sweep-registry.tsv"
+  "plugins/soleur/scripts/token-sweep-preflight.sh"
+  "apps/web-platform/test/plugin-root-anchoring.test.ts"
+  "plugins/soleur/test/ship-battery-owed.test.sh"
+  "plugins/soleur/test/arm-check-sites.test.sh"
+  "plugins/soleur/test/changed-path-readers.test.sh"
+  "plugins/soleur/test/token-sweep-registry.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# plugins/soleur/test/ready-ratchet-lane-fence.test.sh — executes the ready-run-wait.md lane blocks verbatim.
+AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS=(
+  "plugins/soleur/skills/ship/references/ready-run-wait.md"
+  "plugins/soleur/test/ready-ratchet-lane-fence.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PHASE_7_POLL_FIXTURES_TEST_SH_PATHS=(
@@ -1458,6 +1623,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
   "apps/web-platform/infra/inngest-doublefire-probe.sh"
@@ -1525,10 +1691,14 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "scripts/ship-incident-pir-gate.sh"
   # web-host-escrow-preflight-census.test.ts:50,203 PREFLIGHT_RUN: the census asserts every rebirth-shaped workflow runs exactly this command (wiring pin).
   "scripts/web-host-escrow-preflight.sh"
+  "tests/scripts/lib/apply-refusals.sh"  # plugins/soleur/test/terraform-target-parity.test.ts pins and runs it (#13826)
   "tests/scripts/lib/destroy-guard-filter-web-platform.jq"  # plugins/soleur/test/token-drift-workflow-causes.test.sh:1218
   "tests/scripts/lib/git-data-host-birth-gate.sh"
   "tests/scripts/lib/git-data-host-replace-gate.sh"
+  "tests/scripts/lib/inngest-first-probe-gate.sh"  # plugins/soleur/test/terraform-target-parity.test.ts reads it (#13663)
   "tests/scripts/lib/inngest-host-shape-gate.sh"
+  "tests/scripts/lib/inngest-public-sdk-url-preflight.sh"  # plugins/soleur/test/terraform-target-parity.test.ts B10 runs it (#12742)
+  "tests/scripts/lib/inngest-replace-preflight.sh"  # apps/web-platform/test/seo-config-rules.test.ts drift rows run it (#13535)
   "tests/scripts/lib/tf-redact-random-ids.sh"
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web-host-replace-gate.sh"
@@ -1614,10 +1784,13 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_REGEX_PARITY_PATHS=(
   ".github/workflows/apply-github-infra.yml"
   ".github/workflows/apply-sentry-infra.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/apply-rundevoo-infra.yml"
   "tests/scripts/test-destroy-guard-counter.sh"
   "tests/scripts/test-destroy-guard-counter-sentry.sh"
   "tests/scripts/test-destroy-guard-counter-web-platform.sh"
+  "tests/scripts/test-destroy-guard-counter-rundevoo.sh"
   "scripts/sentry-squash-ack-detect.sh"
+  "scripts/rundevoo-squash-ack-detect.sh"
   "tests/scripts/test-destroy-guard-regex-parity.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
@@ -1728,6 +1901,72 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "tests/scripts/test-git-data-boot-signal-poll.sh"
 )
 
+# tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
+# path inside an embedded python3 block; neither is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/git-data-birth-disclosure.yml"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
+)
+
+# tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
+# runs the library under `env -i` with a stubbed reader); declared from the repo paths it names, plus
+# the reader the library calls by default and the reusable workflow that sources it. #12879: the suite
+# also drives the birth-readiness interlock library (scripts/lib/bastion-birth-readiness.sh).
+AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
+  ".github/workflows/bastion-host-create.yml"
+  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
+  "scripts/lib/bastion-birth-readiness.sh"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-boot-verify.sh"
+)
+
+# tests/scripts/bastion-host-replace-gate (#12879) — derived edges could not reach the shared create-side
+# checks the gate sources from its own directory, nor the dispatch-line template bastion_replace_next_dispatch
+# sources lazily through a variable (_BHRG_BBV -> scripts/lib/bastion-boot-verify.sh, which sources
+# bearer-curl.sh); declared from the repo paths the suite and the gate name. (The workflow wiring is the
+# bastion-host-replace-workflow suite's; the workflow path stays as harmless over-selection.)
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
+  ".github/workflows/bastion-host-replace.yml"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/bastion-gate-common.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
+  "tests/scripts/lib/bastion-resources.txt"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/test-bastion-host-replace-gate.sh"
+)
+
+# tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
+# not the create-side checks it sources from its own directory (bastion-gate-common.sh) nor the address
+# list it reads (bastion-resources.txt).
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_BIRTH_GATE_PATHS=(
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/bastion-gate-common.sh"
+  "tests/scripts/lib/bastion-resources.txt"
+  "tests/scripts/test-bastion-host-birth-gate.sh"
+)
+
+# tests/scripts/bastion-host-replace-workflow (#12879, CTO ruling Q-R4) — the suite reads and EXECUTES the
+# two reusable bastion workflows' step bodies against the real boot-verify, bearer-curl and
+# birth-readiness libraries and the real bastion-cloud-init.yml (symlinked into each fake workspace), and
+# reads the credential loader's declared outputs; none of those is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/actions/infra-credentials/action.yml"
+  ".github/workflows/bastion-host-create.yml"
+  ".github/workflows/bastion-host-replace.yml"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "scripts/lib/bastion-birth-readiness.sh"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-host-replace-workflow.sh"
+)
+
 # tests/scripts/git-data-rung2-evidence-capture — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_TESTS_SCRIPTS_GIT_DATA_RUNG2_EVIDENCE_CAPTURE_PATHS=(
@@ -1819,6 +2058,10 @@ AFFECTED_TESTS_SCRIPTS_ARGV_BEARER_SWEEP_PATHS=(
   # S5 Guard 1: the census ceiling table is read for the row-identity comparison.
   "scripts/fixtures/shell-trace-refusal/rule-e-census-ceiling.tsv"
   "scripts/followthroughs/"
+  # The suite is a split driver (#13099): the assertions live in the sourced fragments, so an edit to
+  # any fragment must select the suite. The edge is the directory prefix, never a member list, because
+  # the fragment population is derived by the driver's structural preamble, not fixed.
+  "tests/scripts/argv-bearer-sweep/"
   # G1 PR-4a (#10937): the parity script is the one HMAC surface this suite still EXECUTES directly under the shim
   # (live status arm, hostile-credential, xtrace, big-secret and mutant rows); it used to be reached only through the retired probes.
   "scripts/check-deploy-script-parity.sh"
@@ -1876,11 +2119,12 @@ AFFECTED_TESTS_SCRIPTS_ARGV_BEARER_SWEEP_PATHS=(
   "apps/web-platform/infra/seccomp-bwrap.json"
   "scripts/inngest-liveness-classify.sh"
   "scripts/inngest-restart-poll-classify.sh"
-  # S4 manifest member (test-argv-bearer-sweep.sh:4336,5466): the stage names the script in S4_SCRIPT_MANIFEST /
+  # S4 manifest member (the S4_SCRIPT_MANIFEST assignment in tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh
+  # and the S4_REPLAY_FILES assignment in 06-s4-guard2-rows13-24.sh): the stage names the script in S4_SCRIPT_MANIFEST /
   # S4_REPLAY_FILES and executes/scans its real content under the recording curl.
   "scripts/key-rotate.sh"
   # Real reads: the S4/HMAC census and Rule-E sweep grep the CONTENT of every `git ls-files 'scripts/*.sh'`
-  # member (test-argv-bearer-sweep.sh:3288,4264) — an edit to any of these changes the derived set the census compares.
+  # member (the HM5_HOLDERS census derivation in tests/scripts/argv-bearer-sweep/03-s2b-s2c.sh and the s4_file_has_argv_hmac sweeps in 05-s4-through-guard2-row12.sh) — an edit to any of these changes the derived set the census compares.
   "scripts/betterstack-ingest-probe.sh"
   "scripts/ensure-doppler.sh"
   "scripts/kb-drift-walker.sh"
@@ -1946,10 +2190,56 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_SENTRY_PATHS=(
   "tests/scripts/test-destroy-guard-counter-sentry.sh"
 )
 
+# tests/scripts/destroy-guard-counter-rundevoo (#12971) — the counter suite's
+# subjects are the jq filter, the shipped counts script, and the apply
+# workflow whose gate pipeline it mirrors.
+AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_RUNDEVOO_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  "scripts/rundevoo-destroy-counts.sh"
+  "tests/scripts/lib/destroy-guard-filter-rundevoo.jq"
+  "tests/scripts/test-destroy-guard-counter-rundevoo.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/rundevoo-destroy-gate-verdict — subjects are the verdict
+# script and the aggregator job that calls it.
+AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DESTROY_GATE_VERDICT_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  "scripts/rundevoo-destroy-gate-verdict.sh"
+  "tests/scripts/test-rundevoo-destroy-gate-verdict.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/rundevoo-squash-ack-detect — subjects are the squash-body
+# emulator and the workflow gate that calls it.
+AFFECTED_TESTS_SCRIPTS_RUNDEVOO_SQUASH_ACK_DETECT_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  "scripts/rundevoo-squash-ack-detect.sh"
+  "tests/scripts/test-rundevoo-squash-ack-detect.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/rundevoo-dns-set-equality — subjects are the probe script,
+# the drift leg that invokes it, the zone.tf import block the zone id is
+# derived from, and the shared bearer helper it sources.
+AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DNS_SET_EQUALITY_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "apps/cla-evidence/scripts/_cf-admin-token.sh"
+  "infra/rundevoo-run/"
+  "scripts/rundevoo-dns-set-equality.sh"
+  "tests/scripts/test-rundevoo-dns-set-equality.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
 # tests/scripts/host-image-coherence-preflight — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
+  "apps/web-platform/infra/server.tf"
+  "knowledge-base/engineering/operations/runbooks/web-host-birth.md"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-host-image-coherence-preflight.sh"
 )
@@ -2128,9 +2418,10 @@ AFFECTED_SCRIPTS_SECRET_SCAN_SMOKE_GATE_PATHS=(
   "scripts/secret-scan-smoke-gate.test.sh"
 )
 
-# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test once, as a subprocess, under a
-# hostile environment; the subject is the script, and the suite file is its own edge.
+# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test and AT5 hybrid checks under a
+# hostile environment; the learnings/ edge is the conservative cover for the kb-consumer ratchet.
 AFFECTED_SCRIPTS_LEARNING_RETRIEVAL_BENCH_PATHS=(
+  "knowledge-base/project/learnings/"
   "scripts/guard-vacuity-floor.test.sh"
   "scripts/learning-retrieval-bench.sh"
   "scripts/learning-retrieval-bench.test.sh"
@@ -2218,6 +2509,24 @@ AFFECTED_SCRIPTS_CI_PARKED_HOLD_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
+# scripts/ci-kb-archive-gate (#13123) — the suite runs scripts/ci-kb-archive-gate.sh under a stubbed gh, runs the real
+# PreToolUse hook (which sources .claude/hooks/lib/, and through it _CLOSURE_LEAF_INCIDENTS_LIBS) over the same commits,
+# parses .github/workflows/ci.yml for the wiring pins, and reads scripts/ci-parked-hold.sh (queue-ref parity),
+# .github/CODEOWNERS and scripts/required-checks.txt, and runs archive-kb.sh as the printed remedy. Edge set = the files it opens.
+AFFECTED_SCRIPTS_CI_KB_ARCHIVE_GATE_PATHS=(
+  "${_CLOSURE_LEAF_INCIDENTS_LIBS[@]}"
+  ".claude/hooks/lib/"
+  ".claude/hooks/ship-kb-archive-gate.sh"
+  ".github/CODEOWNERS"
+  ".github/workflows/ci.yml"
+  "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
+  "scripts/ci-kb-archive-gate.sh"
+  "scripts/ci-kb-archive-gate.test.sh"
+  "scripts/ci-parked-hold.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "scripts/required-checks.txt"
+)
+
 # scripts/legal-acceptance-counts (#12429) — the suite runs scripts/legal-acceptance-counts.sh against a stubbed
 # fetch and sources plugins/soleur/scripts/lib/bearer-fetch.sh through it. Edge set = the files it opens.
 AFFECTED_SCRIPTS_LEGAL_ACCEPTANCE_COUNTS_PATHS=(
@@ -2246,6 +2555,23 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_SHARD_TOTALITY_SKIP_TEST_SH_PATHS=(
   ".github/workflows/"
   "plugins/soleur/test/ci-shard-totality-skip.test.sh"
   "scripts/ci-e2e-classify.sh"
+  "scripts/ci-shard-totality-classify.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/ci-webplat-mutations-skip (#12717) — pins the webplat mutation classify/skip wiring in ci.yml,
+# smoke-tests the shared classifier, verifies the executed-step harness registration, and pins all three batteries'
+# sandbox markdown isolation controls. Declared from the repo paths its suite file opens.
+AFFECTED_PLUGINS_SOLEUR_TEST_CI_WEBPLAT_MUTATIONS_SKIP_TEST_SH_PATHS=(
+  ".github/workflows/"
+  "apps/web-platform/"
+  "plugins/soleur/test/ci-classify-step-exec.test.sh"
+  "plugins/soleur/test/lib/"
+  "plugins/soleur/skills/"
+  "plugins/soleur/agents/"
+  "plugins/soleur/commands/"
+  "plugins/soleur/test/ci-webplat-mutations-kb-census.py"
+  "plugins/soleur/test/ci-webplat-mutations-skip.test.sh"
   "scripts/ci-shard-totality-classify.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -2316,6 +2642,8 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PREPUSH_SECRET_SCAN_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_CI_TEST_AGGREGATOR_DIAGNOSIS_TEST_SH_PATHS=(
   ".github/workflows/"
   ".github/workflows/ci.yml"
+  "knowledge-base/legal/compliance-posture.md"  # one-hop transitive via scripts/lint-encryption-posture.py (#13767)
+  "knowledge-base/operations/expenses.md"  # one-hop transitive via scripts/lint-encryption-posture.py (#13767)
   "plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -2445,6 +2773,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SOLE_COPY_DRIFT_CHECK_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# plugins/soleur/test/deploy-channel-absent-check.test.sh (#13587, Guard 3) — parses the drift workflow's
+# deploy-channel-absent-check job (and its Doppler pin against the sole-copy job) plus the check script's text.
+AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_CHANNEL_ABSENT_CHECK_TEST_SH_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "plugins/soleur/test/deploy-channel-absent-check.test.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/test/hosted-ship-shallow-merge-base.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
@@ -2454,12 +2791,11 @@ AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# plugins/soleur/test/kb-search-lockstep.test.sh — derived edges could not reach its subject; declared from the
-# repo paths its suite file names.
+# plugins/soleur/test/kb-search-lockstep.test.sh — Stage 2 paraphrase retirement & CLI/scope/script lockstep (#13310).
 AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEARCH_LOCKSTEP_TEST_SH_PATHS=(
-  "plugins/soleur/skills/kb-search/SKILL.md"
+  "plugins/soleur/lib/kb-semantic/paths.mjs"
+  "plugins/soleur/skills/kb-search/"
   "plugins/soleur/test/kb-search-lockstep.test.sh"
-  "scripts/learning-retrieval-bench.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -2484,6 +2820,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CLAUDE_CODE_ACTION_AUTH_TEST_SH_PATHS=(
 # plugins/soleur/test/main-health-monitor-workflow.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_MAIN_HEALTH_MONITOR_WORKFLOW_TEST_SH_PATHS=(
+  ".github/workflows/ci.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:50
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
   ".github/workflows/main-health-monitor.yml"
   "apps/web-platform/infra/"
@@ -2561,6 +2898,32 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REUSABLE_RELEASE_ZOT_MIRROR_RETRY_TEST_SH_PATHS=(
   "scripts/betterstack-query.sh"
   "scripts/lib/test-affected-paths.sh"
   "scripts/zot-mirror-diagnosis.test.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"  # one hop: scripts/zot-mirror-diagnosis.test.sh pins the marker's runbook= pointer (#12937)
+)
+
+# plugins/soleur/test/zot-bridge-marker-emission.test.sh — derived edges reach only the suite and plugins/soleur/
+# (its subjects are named through $REPO_ROOT/... variables); declared from the repo paths its suite file names (#12937).
+AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_BRIDGE_MARKER_EMISSION_TEST_SH_PATHS=(
+  ".github/actions/cf-tunnel-registry-bridge/action.yml"
+  ".github/workflows/reusable-release.yml"
+  "plugins/soleur/test/zot-bridge-marker-emission.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/zot-mirror-diagnosis.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"  # the marker's runbook= pointer (plugins/soleur/test/zot-bridge-marker-emission.test.sh RUNBOOK=)
+  # The dir ref is the oracle's tracked-prefix trim of the validator regex's `zot-registry-revert\.md` spelling in
+  # scripts/zot-mirror-diagnosis.sh (one hop); only the dir prefix covers it. Cost: a ~2 s suite on runbook diffs.
+  "knowledge-base/engineering/operations/runbooks/"
+)
+
+# scripts/zot-mirror-diagnosis — the derive reaches the lib and its suite; declared to add the runbook the marker
+# points at (scripts/zot-mirror-diagnosis.test.sh RUNBOOK_SUFFIX= pins the runbook= pointer, #12937). The dir entry
+# covers the oracle's tracked-prefix trim of the lib's validator regex (`zot-registry-revert\.md`); a ~0.5 s suite.
+AFFECTED_SCRIPTS_ZOT_MIRROR_DIAGNOSIS_PATHS=(
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/zot-mirror-diagnosis.sh"
+  "scripts/zot-mirror-diagnosis.test.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"
+  "knowledge-base/engineering/operations/runbooks/"
 )
 
 # plugins/soleur/test/inngest-config-bundle-mirror.test.sh — executes the mirror step body extracted from the bundle
@@ -3151,7 +3514,9 @@ AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS=(
   # it mints a root-only edge matching dir-less lines, masquerading as coverage.
   # A `.gitignore` under a NEW
   # top-level dir stays uncovered until re-enumerated — same residual as the
-  # #11648 enumeration above; the th6 census bounds it.
+  # #11648 enumeration above; the th6 census (its `.gitignore` arm) bounds it.
+  # The gitleaks-rules T13 edges in
+  # AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS repeat this list.
   ".gitignore"
   "glob:.agents/**.gitignore"
   "glob:.claude/**.gitignore"
@@ -3214,11 +3579,27 @@ AFFECTED_PLUGINS_SOLEUR_TEST_LINT_REJECTED_REGISTER_TEST_SH_PATHS=(
 )
 
 # plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh — pins the
-# archive-kb.sh partial-run warning (#8416); the SUT path is composed at runtime
-# ("$ROOT/../scripts/archive-kb.sh"), which derivation cannot expand.
+# archive-kb.sh partial-run warning (#8416) and the archive-commit-check.sh rows
+# (retro #13543 item 3); both SUT paths and the git-fixture-env.sh source are
+# composed at runtime ("$ROOT/../scripts/<name>.sh"), which derivation cannot expand.
+# The R rows also extract the evidence route from archive-kb SKILL.md and the arm
+# check's selector from review-evidence-comment.md, both read through composed paths.
 AFFECTED_PLUGINS_SOLEUR_SKILLS_ARCHIVE_KB_TEST_ARCHIVE_KB_PARTIAL_RUN_TEST_SH_PATHS=(
+  "plugins/soleur/skills/archive-kb/SKILL.md"
+  "plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh"
   "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
   "plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh"
+  "plugins/soleur/skills/review/references/review-evidence-comment.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh — language-policy check
+# and real scan of the custom semgrep rules (#13241). The rules file is reached through a
+# composed default ("$REPO_ROOT/plugins/..."), which derivation cannot expand.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEMGREP_CUSTOM_RULES_TEST_SH_PATHS=(
+  "plugins/soleur/skills/review/references/semgrep-custom-rules.yaml"
+  "plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -3504,6 +3885,7 @@ AFFECTED_TESTS_SCRIPTS_TRIO_BASELINE_CENSUS_PATHS=(
   ".markdownlintignore"
   ".mcp.json"
   ".nvmrc"
+  ".soleur-format-lint.json"
   ".soleur-test-gate.json"
   "AGENTS.md"
   "AGENTS.rules.md"
@@ -3938,6 +4320,61 @@ AFFECTED_SCRIPTS_CHECK_CLOUDFLARE_TOKEN_DRIFT_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/check-deploy-channel-absent-prd-terraform (#13587, Guard 2) — row 10 parses the committed @stems record, and
+# the script runs as the drift workflow's deploy-channel-absent-check probe.
+AFFECTED_SCRIPTS_CHECK_DEPLOY_CHANNEL_ABSENT_PRD_TERRAFORM_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/deploy-channel-first-run-log-13587 (#13587, Guard 4) — the probe suite reads the drift workflow's probe step
+# (name, run source, env pins), the check script's --vocabulary and the committed @stems record at run time.
+AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"  # the exit-5 pointer names its #leak-response-follow-through-exit-5 anchor (R10)
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
+# name and its runner label; the release workflow is where those literals come from.
+AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
+  ".github/workflows/web-platform-release.yml"
+  "scripts/followthroughs/live-verify-runner-pin-13706.sh"
+  "scripts/followthroughs/live-verify-runner-pin-13706.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/playwright-host-runner-pin.test.sh (#13706, Guard 1) — derived edges could not reach its subject
+# (every workflow job's runs-on and run text, the Playwright lockfile pin, every tracked package.json's scripts, and
+# a census of tracked script and YAML files); declared from the repo paths its analyser reads. The census also reads
+# script files elsewhere in the tree (apps/**, plugins/**); those ride the full run, not an affected selection.
+AFFECTED_PLUGINS_SOLEUR_TEST_PLAYWRIGHT_HOST_RUNNER_PIN_TEST_SH_PATHS=(
+  ".github/actions/"
+  ".github/workflows/"
+  "apps/keyward/worker/package.json"
+  "apps/web-platform/package-lock.json"
+  "apps/web-platform/package.json"
+  "package.json"
+  "packages/opencode-plugin/package.json"
+  "plugins/soleur/docs/package.json"
+  "plugins/soleur/lib/kb-semantic/package.json"
+  "plugins/soleur/skills/code-to-prd/test/fixture/package.json"
+  "plugins/soleur/skills/pencil-setup/scripts/package.json"
+  "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package.json"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/playwright-host-runner-pin.test.sh"
+  "scripts/"
+  "scripts/lib/test-affected-paths.sh"
+  "spike/package.json"
+)
+
 # plugins/soleur/test/fanout-suite-scope — drives a sandbox recorder over test-all.sh's
 # registration corpus; subject is the runner itself.
 AFFECTED_PLUGINS_SOLEUR_TEST_FANOUT_SUITE_SCOPE_TEST_SH_PATHS=(
@@ -4203,7 +4640,6 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/image-cve-scan-window-9826.sh"
   "scripts/followthroughs/inngest-private-nic-8539.sh"  # ./scripts/followthroughs/inngest-provision-unit-8562.sh:4
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/inngest-soak-6178.sh"  # AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS
   "scripts/followthroughs/inngest-tls-soak-10136.sh"
   "scripts/followthroughs/inngest-watchdog-functions-query-6407.sh"
   "scripts/followthroughs/inngest-zot-boot-7462.sh"
@@ -4218,7 +4654,7 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/ship-merge-mergebase-verdict-8151.sh"
   "scripts/followthroughs/web2-standby-soak-6459.sh"
   "scripts/followthroughs/workspaces-luks-soak-6604.sh"  # ./scripts/sweep-followthroughs.test.sh:489:# (see workspaces-luks-soak-6604.sh
-  "scripts/followthroughs/zot-fill-rate-7341.sh"
+  "scripts/followthroughs/zot-fill-rate-probe.sh"
   "scripts/followthroughs/zot-last-err-redact-7500.sh"
   "scripts/followthroughs/zot-log-channel-7440.sh"  # plugins/soleur/test/preflight-discoverability-test.test.ts:2371
   "scripts/followthroughs/zot-login-gate-names-failure-6497.sh"
@@ -4250,7 +4686,6 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "apps/web-platform/infra/server.tf"  # check-deploy-script-parity.sh:113 assert_host_name_mapping_stable
   "apps/web-platform/infra/variables.tf"  # check-deploy-script-parity.sh:112 parse_host_keys
   "apps/web-platform/infra/zot-registry.tf"  # registry-replace-preflight.sh:142 [[ -r ]]; :147 grep -E
-  "scripts/followthroughs/inngest-soak-6178.function-ids.txt"  # inngest-soak-6178.sh:248 [[ -r ]]; :249 grep -vE
   "scripts/inngest-dedicated-host-classify.sh"  # inngest-probe-heartbeat-feeder.sh:166 source _ic_lib
   "scripts/lib/inngest-probe-row.sh"  # inngest-probe-heartbeat-feeder.sh:150 source _ipr_lib
   "glob:.github/workflows/*apply-deploy-pipeline-fix.yml"  # names-as-data mention; anchor scripts/lint-betterstack-emitter-read.sh churned 16 commits/90d — accept row refused, declared-not-scanned
@@ -4367,6 +4802,7 @@ AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS=(
   "plugins/soleur/scripts/affected-tests.sh"
   "plugins/soleur/scripts/affected-tests.test.sh"
   "plugins/soleur/scripts/lib/affected-tests/"
+  "plugins/soleur/skills/ship/references/affected-gate-contract.md"  # F4n/F4n2 pin its rc 1 contended runner-signal text
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
@@ -4879,6 +5315,26 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
   "knowledge-base/marketing/distribution-content/2026-11-19-first-we-made-green-mean-something.md"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
+  "scripts/followthroughs/web-platform-node24-pqc-13769.sh"
+  "scripts/followthroughs/web-platform-node24-pqc-13769.test.sh"
+  "scripts/betterstack-query.sh"
+  "scripts/lib/betterstack-sources.sh"
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
+  "apps/web-platform/infra/ci-deploy.sh"
+  "apps/web-platform/infra/lib/apt-bounded.sh"
+  "apps/web-platform/infra/variables.tf"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
+  "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
+  "apps/web-platform/infra/cloudflare-settings.tf"
+  "apps/web-platform/infra/variables.tf"
+  "apps/web-platform/infra/cloudflared.provenance.md"
+  ".github/actions/"
+  ".github/workflows/"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 
 # --- #11648 fast-tier demotions: declared scopes for the eight suites withdrawn from
 # ALWAYS_ON_SUITES on the fresh 5-run merge_group medians (each > LOCAL_FAST_CAP_MS=10000;
@@ -4981,20 +5437,76 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # it skips node_modules/.git/.next/.worktrees/.claude/.terraform/dist/build by name,
 # so every top-level dir except .claude gets a dir-anchored glob:<dir>/**package.json
 # row and the root file an exact entry). The ledger's disclosed_as citations are
-# resolved against the real tree too — currently docs/legal/privacy-policy.md
-# (resolve_disclosed_as). Fixture trees are writes.
+# resolved against the real tree too, on every row since #8620 — currently
+# docs/legal/privacy-policy.md and docs/legal/data-protection-disclosure.md, plus
+# their published mirrors under plugins/soleur/docs/pages/legal/
+# (check_disclosed_as_resolves). Since #13365 (R-PR3C-LEDGER-LUKS), non-IaC
+# bind_mounted_onto LUKS rows also verify enforcement anchors in
+# apps/web-platform/server/readiness.ts (ci-deploy.sh and cloud-init.yml are
+# already covered by glob:apps/*/infra/**). Since #13767 (ADR-343), Layer A also
+# scans all legal docs under docs/legal/** and plugins/soleur/docs/pages/legal/**
+# (Guards 1a/1b), cross-checks providers[] against compliance-posture.md and
+# expenses.md (Guard 2), and resolves connections[].enforced_at,
+# asymmetric_primitives[].enforced_at, and app-layer-envelope evidence
+# (byok.ts; Guard 3). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
+  "scripts/lib/encryption_posture/"
   "scripts/lint-encryption-posture.test.sh"
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"
   "apps/web-platform/infra/"
+  "apps/web-platform/server/readiness.ts"
+  "apps/web-platform/server/byok.ts"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
   "glob:apps/*/infra/**"
   "plugins/soleur/skills/plan/references/plan-issue-templates.md"
-  "docs/legal/privacy-policy.md"
+  "glob:docs/legal/**.md"
+  "glob:plugins/soleur/docs/pages/legal/**.md"
+  "knowledge-base/legal/compliance-posture.md"
+  "knowledge-base/operations/expenses.md"
+  ".github/actions/cf-tunnel-registry-bridge/action.yml"
+  ".github/actions/cf-tunnel-ssh-bridge/action.yml"
+  ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+  ".github/actions/cf-tunnel-ssh-bridge/teardown.sh"
+  "scripts/lib/jump-dial.sh"
+  "scripts/lib/jump-holder.sh"
+  ".github/workflows/build-inngest-bootstrap-image.yml"
+  ".github/workflows/build-inngest-config-bundle.yml"
+  ".github/workflows/cla-evidence-timestamp.yml"
+  ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/reusable-release.yml"
+  "apps/cla-evidence/freetsa/cacert.pem"
+  "apps/cla-evidence/freetsa/tsa.crt"
+  "apps/keyward/bin/keyward-admin.ts"
+  "apps/keyward/worker/src/config.js"
+  "apps/keyward/worker/src/crypto.js"
+  "apps/keyward/worker/src/label-do.js"
+  "apps/keyward/worker/src/telemetry.js"
+  "apps/web-platform/app/api/inngest/route.ts"
+  "apps/web-platform/lib/push-subscription.ts"
+  "apps/web-platform/lib/supabase/client.ts"
+  "apps/web-platform/lib/supabase/server.ts"
+  "apps/web-platform/lib/supabase/service.ts"
+  "apps/web-platform/lib/supabase/tenant.ts"
+  "apps/web-platform/server/git-auth.ts"
+  "apps/web-platform/server/git-data-replication.ts"
+  "apps/web-platform/server/github-app.ts"
+  "apps/web-platform/server/github/app-client.ts"
+  "apps/web-platform/server/inngest-exec-receiver.ts"
+  "apps/web-platform/server/inngest/exec-forward-client.ts"
+  "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
+  "apps/web-platform/server/notifications.ts"
+  "apps/web-platform/server/origin-tls.ts"
+  "apps/web-platform/server/proxy-tls.ts"
+  "apps/web-platform/server/session-proxy.ts"
+  "apps/web-platform/test/seo-config-rules.test.ts"
+  "scripts/inngest-host-state.sh"
+  "scripts/tunnel-connector-census.sh"
+  "scripts/zot-inventory.sh"
   "package.json"
   "glob:.agents/**package.json"
   "glob:.claude-plugin/**package.json"
@@ -5107,6 +5619,19 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/rename-guard (#13849 demotion, re-priced median 13,568 ms, >10s on 5/5 runs) —
+# live rename-laundering gate still runs unconditionally on every PR in secret-scan.yml;
+# locally this unit suite selects whenever the guard, parser, allowlist config, or test
+# fixture harness changes.
+AFFECTED_SCRIPTS_RENAME_GUARD_PATHS=(
+  "scripts/rename-guard.test.sh"
+  "apps/web-platform/scripts/rename-guard.sh"
+  "apps/web-platform/scripts/parse-gitleaks-allowlists.mjs"
+  ".gitleaks.toml"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 # scripts/lint-gh-dedupe-shape — the suite `cp -r`s the whole real .github tree into a scratch repo and
 # runs the linter over it (a planted-regression probe on each workflow), so EVERY .github file's state
 # feeds the verdict; dir entry, not a per-workflow name list.
@@ -5129,6 +5654,49 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
+# through a variable ($BKM), which neither argv nor the name stem reaches: an emitter edit must re-run the parity rows.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
+  "apps/web-platform/infra/bastion-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# apps/web-platform/infra/bastion-hostkey-proof-parity (#12867, PR B, Guard 2) — the suite reads git-data's
+# cloud-init template and the bastion proof script through $DIR variables, which neither argv nor the name
+# stem reaches: a git-data proof edit must re-run the parity rows (the two bodies are held byte-equal).
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PARITY_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/cloud-init-git-data.yml"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# apps/web-platform/infra/bastion-hostkey-proof (#12867, PR B, Guard 1) — the name stem reaches the SUT; the
+# committed `nft list` capture the good-path rows read is reached by nothing else.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.test.sh"
+  "apps/web-platform/infra/fixtures/bastion-hostkey-proof/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# scripts/capture-bastion-host-key (#12867 J-a, T2) — one hop into bastion-ssh-host-key.test.sh, which reads the
+# archived bastion plans (`git grep` for the published fingerprint) and the committed pin.
+AFFECTED_SCRIPTS_CAPTURE_BASTION_HOST_KEY_PATHS=(
+  "apps/web-platform/infra/bastion-ssh-host-key.test.sh"
+  "apps/web-platform/infra/bastion-ssh-host-key.pub"
+  "knowledge-base/project/plans/archive/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# tests/scripts/jump-holder-gate (#12867 J-a) — reads the bastion runbook's J-a sections as text.
+AFFECTED_TESTS_SCRIPTS_JUMP_HOLDER_GATE_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/host-tcp-exposure (#12008): reads every Terraform file in the infra directory as TEXT (no host, no
@@ -5141,10 +5709,12 @@ AFFECTED_SCRIPTS_HOST_TCP_EXPOSURE_PATHS=(
 )
 # scripts/host-kernel-cadence-12008 (#12008): its hygiene section reads the cadence runbook, the exposure suite and
 # the server name values in the infra Terraform, and its contract case reads the reader's role table and column
-# header; the probe itself is reached by the name-stem convention.
+# header; its bastion tie case (#13113) reads the exposure suite's census exemption; the probe itself is
+# reached by the name-stem convention.
 AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "scripts/followthroughs/host-kernel-cadence-12008.sh"
   "plugins/soleur/skills/cve-exposure/scripts/host-state.sh"
+  "plugins/soleur/skills/cve-exposure/test/host-state.test.sh"
   "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-read-classify.sh"
   "scripts/lib/test-affected-paths.sh"
@@ -5167,4 +5737,158 @@ AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
   "scripts/cutover-inngest.sh"
   "tests/scripts/test-relay-inngest-write-token-12158.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# tests/scripts/cf-account-migration-scope — the deploy-channel narrow-load check (12) of #9294, which outlived the
+# #12931 migration machinery (Phase 5 cleanup). It walks every workflow and action under .github/ and runs the
+# infra-credentials load body, so its edge is the whole .github YAML tree (#13303 tracks the rename).
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_SCOPE_PATHS=(
+  ".github/"  # real read: the analyzer walks every workflow and action.yml, and A12-token reads every file under .github
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-account-migration-scope.sh"
+)
+# tests/scripts/web-platform-plan-time-data — no data "http"/"external" and no .tf.json in the web-platform root or its
+# modules (#13300 review, CTO ruling R1). It scans every *.tf at the root and under modules/**, so its edge is the root.
+AFFECTED_TESTS_SCRIPTS_WEB_PLATFORM_PLAN_TIME_DATA_PATHS=(
+  "apps/web-platform/infra/"  # real read: every root and modules/** .tf file, and any .tf.json there
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-web-platform-plan-time-data.sh"
+)
+# tests/scripts/cf-old-login-token-remint-bootstrap — the #12931 Phase 5 token-slice bootstrap suite, which finds
+# bootstrap.sh by glob (CTO ruling F11); the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/scripts/cloudflare-readonly.sh"  # real read: its first-line message format and subcommand names
+  "apps/web-platform/infra/doppler-config-inventory.txt"  # real read: the D2 census floor (B load_targets; S INV_CFGS)
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-old-login-token-remint-bootstrap.sh"
+)
+# tests/scripts/bastion-logs-bootstrap — the #13157 bastion Logs-source bootstrap suite, which finds bootstrap.sh by
+# glob; the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_BASTION_LOGS_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/betterstack-read-classify.sh"  # real read: copied into the fixture repo
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-logs-bootstrap.sh"
+)
+# tests/scripts/cf-old-login-token-remint-browser — the #12931 Phase 5 dashboard browser bodies and sink beside
+# that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.
+AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/p5-*"  # real read: the bodies, the sink, the sha256 manifest
+  "knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"  # real read: its `<file> sha256=` citations and section 6 mint holds
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/bootstrap.sh"  # real read: its # P5-MANIFEST pins
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-old-login-token-remint-browser.sh"
+)
+# tests/scripts/cf-account-migration-runbook — runbook-content assertions for #12931 (CTO rulings D4, D5).
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_RUNBOOK_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md"  # real read: the runbook text
+  "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-account-migration-runbook.sh"
+)
+
+# Declared because d4_row reads sibling files by a `sed` argument, which derives no edge: an edit to the
+# zone or account constant there must select the row that checks it (#13300 fix round).
+AFFECTED_TESTS_SCRIPTS_CF_LB_OVERLAY_GATE_PATHS=(
+  ".github/workflows/cf-lb-overlay.yml"
+  "apps/web-platform/infra/cloudflare-lb.tf"
+  "apps/web-platform/infra/variables.tf"
+  "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
+  "scripts/followthroughs/ga-lb-pool-soak-6027.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/cf-lb-overlay-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/tf-redact-random-ids.sh"
+  "tests/scripts/test-cf-lb-overlay-gate.sh"
+)
+
+# plugins/soleur/test/seat-liveness.test.sh (#12524) — carries "liveness" in its label, so the
+# live-scanner census requires an explicit declared edge set covering its SUTs and helpers.
+AFFECTED_PLUGINS_SOLEUR_TEST_SEAT_LIVENESS_TEST_SH_PATHS=(
+  "plugins/soleur/scripts/seat-liveness.sh"
+  "plugins/soleur/scripts/run-health-emit.sh"
+  "plugins/soleur/test/seat-liveness.test.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/shellcheck-polite.test.sh (#13636) — T14/T15 exercise scripts/lint-workflows.sh
+# and verify call-site wiring across all 7 routed callers (5 outside plugins/soleur/), which 3-level
+# $REPO_ROOT derivation cannot resolve automatically.
+AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
+  "plugins/soleur/scripts/lib/shellcheck-polite.sh"
+  "plugins/soleur/test/shellcheck-polite.test.sh"
+  "scripts/lint-workflows.sh"
+  "plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"
+  "apps/web-platform/infra/inngest-key-rotate-workflow.test.sh"
+  "apps/web-platform/infra/inngest-link-flip-workflow.test.sh"
+  "apps/web-platform/infra/inngest-nic-wait.test.sh"
+  "apps/web-platform/infra/key-rotate-workflow.test.sh"
+  "plugins/soleur/test/pr-overlap-preflight.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/infra/main.test.sh --guard3-only (#13620, ADR-341) — its `find .` runs inside
+# `cd "$1"` on a sandbox copy, so the scan is scoped to the keyward root it copies: every file
+# under infra/ (except .terraform) and every file under worker/src/, uploaded or not (Guard 3
+# rejects what the root would not upload, so a non-.js file there must select this suite).
+AFFECTED_APPS_KEYWARD_INFRA_MAIN_GUARD3_PATHS=(
+  "apps/keyward/infra/"
+  "apps/keyward/worker/src/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/worker (#13799) — bun test over apps/keyward/worker/ reads files outside its own directory as
+# data: account-census.test.js scans the keyward Terraform, every apps/keyward/bin surface and the deploy
+# watcher; infra-parity.test.js reads the keyward Terraform, web-platform's keyward Doppler secret and uptime
+# monitor, and imports keyward-admin.ts's STATE_* constants; admin-cli.test.js imports keyward-admin.ts.
+AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
+  "glob:apps/keyward/infra/*.tf"
+  "apps/keyward/bin/"
+  "apps/web-platform/infra/uptime-alerts.tf"
+  "apps/web-platform/infra/keyward-account.tf"
+  "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/host (#13762) — test.sh runs go vet/test over the whole Go module, and the Go tests read the
+# keyward Worker as data: canonical parity against apps/keyward/worker/src/crypto.js and the
+# canonical.json fixture, the policy.js oracle through bun, ORIGIN from config.js, label-do.js's reasons; the bun oracle also reads the worker's package.json and bunfig.toml.
+AFFECTED_APPS_KEYWARD_HOST_PATHS=(
+  "apps/keyward/host/"
+  "apps/keyward/worker/src/"
+  "apps/keyward/worker/package.json"
+  "apps/keyward/worker/bunfig.toml"
+  "apps/keyward/worker/test/fixtures/canonical.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/host/build.test.sh (#13762) — copies the whole host module and builds it with build.sh, and
+# drives test.sh's tool gates, so any file under apps/keyward/host/ can move it (the stem edge reaches
+# build.sh alone).
+AFFECTED_APPS_KEYWARD_HOST_BUILD_TEST_SH_PATHS=(
+  "apps/keyward/host/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/pqc-provider-probe.test.sh (#13768 / ADR-343) — exercises
+# scripts/probe-pqc-compliance.sh, scripts/lib/pqc_probe/{tls_probe.go,evaluate.py},
+# and .github/workflows/scheduled-terraform-drift.yml job pqc-provider-probe.
+AFFECTED_PLUGINS_SOLEUR_TEST_PQC_PROVIDER_PROBE_TEST_SH_PATHS=(
+  "plugins/soleur/test/pqc-provider-probe.test.sh"
+  "scripts/probe-pqc-compliance.sh"
+  "scripts/lib/pqc_probe/"
+  "scripts/encryption-posture-ledger.json"
+  "scripts/encryption-posture-ledger.schema.json"
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/lib/test-affected-paths.sh"
 )

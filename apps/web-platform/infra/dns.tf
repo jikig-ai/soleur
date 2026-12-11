@@ -38,6 +38,9 @@ resource "cloudflare_record" "deploy" {
   type    = "CNAME"
   proxied = true
   ttl     = 1
+
+  # A failed Access create leaves the hostname unrouted instead of reachable without a gate (#12937).
+  depends_on = [cloudflare_zero_trust_access_policy.deploy_service_token]
 }
 
 # SSH ingress for CI runner via Cloudflare Tunnel (see #4177).
@@ -50,6 +53,9 @@ resource "cloudflare_record" "ssh" {
   type    = "CNAME"
   proxied = true
   ttl     = 1
+
+  # A failed Access create leaves the hostname unrouted instead of reachable without a gate (#12937).
+  depends_on = [cloudflare_zero_trust_access_policy.ci_ssh_service_token]
 }
 
 # #6122 (ADR-096) — registry PUSH ingress for CI via Cloudflare Tunnel (CTO ruling).
@@ -66,6 +72,9 @@ resource "cloudflare_record" "registry" {
   type    = "CNAME"
   proxied = true
   ttl     = 1
+
+  # A failed Access create leaves the hostname unrouted instead of reachable without a gate (#12937).
+  depends_on = [cloudflare_zero_trust_access_policy.registry_push_service_token]
 }
 
 # Email authentication records for Resend SMTP (sends via Amazon SES, eu-west-1)
@@ -219,6 +228,21 @@ resource "cloudflare_record" "google_site_verification" {
   content = "google-site-verification=zbo0JKaBz4mZwUq9sv_gXtmw5RmiN6dw_O8bqK2nq6s"
   type    = "TXT"
   ttl     = 1
+}
+
+# Google Workspace recovery-domain verification for the GCP startup-credits
+# request (Google Workspace Support, 2026-10-20). CNAME is the method Google
+# marked preferred. The host label is the token, so this does not touch the
+# apex (mail, SPF, or the site). DNS-only: a proxied CNAME hides google.com
+# and the ownership check fails.
+resource "cloudflare_record" "google_gws_recovery" {
+  zone_id         = var.cf_zone_id
+  name            = "76624499"
+  content         = "google.com"
+  type            = "CNAME"
+  proxied         = false
+  ttl             = 3600
+  allow_overwrite = true
 }
 
 # ProtonMail domain ownership verification (apex TXT). Required to enable
@@ -443,5 +467,7 @@ resource "cloudflare_record" "buttondown_ns2" {
 # Status is computed-only in provider v4.x (not configurable).
 # Verify: dig soleur.ai DS @8.8.8.8 +short
 resource "cloudflare_zone_dnssec" "soleur_ai" {
+  # Off during the #12931 cutover; re-enable tracked in #12982 (variables.tf locks it off until then).
+  count   = var.cf_zone_dnssec_enabled ? 1 : 0
   zone_id = var.cf_zone_id
 }

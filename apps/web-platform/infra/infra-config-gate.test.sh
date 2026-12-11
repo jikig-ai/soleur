@@ -353,10 +353,10 @@ if [[ ! -f "$APPLY_WF" ]]; then
 elif [[ ! -f "$VERIFY_SH" ]]; then
   fail "infra-config-verify.sh not found — the extracted gate body is missing, so production runs nothing"
 else
-  # (1) production INVOKES the extracted body. Anchored on the `run:` command
-  #     shape, not a bare basename: a bare grep would match a comment naming
-  #     the file (cq-assert-anchor-not-bare-token).
-  invoke_line=$(grep -nE '^[[:space:]]*run:[[:space:]]+bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
+  # (1) production INVOKES the extracted body. Anchored on the command line
+  #     shape, not a bare basename: the workflow uses a `run: |` block, so the
+  #     invocation is the indented bash command rather than text on the `run:` line.
+  invoke_line=$(grep -nE '^[[:space:]]*bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
   # (2) the terminal adjudication is called at all, inside the extracted body
   adj_line=$(grep -nE '(^|[^_[:alnum:]])adjudicate_infra_config[[:space:]]+"\$STATUS_RESPONSE"' "$VERIFY_SH" | sed -n '1p' | cut -d: -f1)
   # (3) the in-loop fast-path uses count_invariant (NOT adjudicate)
@@ -1611,7 +1611,7 @@ else
   # Ordering across the boundary: the sensor read must precede the step that runs
   # the verification body.
   DPF_LINE=$(grep -nE '\$\(infra_config_dpf_replaced[[:space:]]' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
-  INVOKE_LINE=$(grep -nE '^[[:space:]]*run:[[:space:]]+bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
+  INVOKE_LINE=$(grep -nE '^[[:space:]]*bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
   if [[ -n "$DPF_LINE" && -n "$INVOKE_LINE" && "$DPF_LINE" -lt "$INVOKE_LINE" ]]; then
     pass "#7104 call-site: the sensor is read (L$DPF_LINE) before the step that runs the verification body (L$INVOKE_LINE)"
   else
@@ -2473,15 +2473,16 @@ fi
 LEVER_AUDIT=$(awk '/apply -replace=terraform_data\.infra_config_handler_bootstrap/{
     n++
     if (!/-target=terraform_data\.infra_config_handler_bootstrap/) bad = bad " L" NR ":no-target"
-    if (!/doppler run --name-transformer tf-var/)                  bad = bad " L" NR ":no-doppler"
+    if (!/doppler-read\.sh" tfapply|doppler-read\.sh tfapply/)     bad = bad " L" NR ":no-tfapply"
+    if (!/-input=true/)                                             bad = bad " L" NR ":noninteractive-input"
     if (!/Do NOT run terraform apply -replace=hcloud_server\.web/) bad = bad " L" NR ":no-guardrail"
   } END { printf "%d%s", n+0, bad }' "$APPLY_WF")
 lever_n="${LEVER_AUDIT%%[!0-9]*}"
 lever_bad="${LEVER_AUDIT#"$lever_n"}"
 if [[ "${lever_n:-0}" -ge 1 && -z "$lever_bad" ]]; then
-  pass "#7104 lever: all $lever_n operator-facing handler-replace lever(s) are TARGETED (-replace alone plans the whole 230-resource graph), doppler-wrapped (so the operator is never prompted for 20 secret variables), and name the forbidden hcloud_server.web target"
+  pass "#7104 lever: all $lever_n operator-facing handler-replace lever(s) are TARGETED (-replace alone plans the whole 230-resource graph), tfapply-wrapped (so the operator is never prompted for 20 secret variables), interactive-input explicit, and name the forbidden hcloud_server.web target"
 else
-  fail "#7104 lever: operator-facing recovery command(s) are incomplete or unguarded ($lever_n site(s);$lever_bad). A bare -replace plans the WHOLE graph, an unwrapped terraform prompts a non-technical founder for every secret variable, and an emission without the forbidden-target sentence is how a prior annotation told an operator to destroy an unreplaceable host."
+  fail "#7104 lever: operator-facing recovery command(s) are incomplete or unguarded ($lever_n site(s);$lever_bad). A bare -replace plans the WHOLE graph, an unwrapped terraform prompts a non-technical founder for every secret variable, a missing -input=true leaves the recovery unable to approve interactively, and an emission without the forbidden-target sentence is how a prior annotation told an operator to destroy an unreplaceable host."
 fi
 
 # Cardinality floor: if the reference extractor silently matches nothing, the clean

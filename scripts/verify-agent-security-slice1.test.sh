@@ -174,7 +174,7 @@ row "the probe prints its ok line from exactly one place" "$([[ "$ok_lines" == 1
 
 # ---- E. the probe's setup lines are load-bearing (observable through a stub that judges its own environment) ---------------
 # The stub answers like the real guard (ask for terraform destroy, deny for rm -rf ~, nothing otherwise) ONLY when it runs in the
-# environment the probe promises: no GIT_* variable, no kill switch, HOME the probe's temp dir, the working directory that same
+# environment the probe promises: no GIT_* variable, no kill switch, no guard test seam, HOME the probe's temp dir, the working directory that same
 # dir and the envelope's cwd. In any other environment it answers nothing, which the probe reports as three named FAILs.
 mk_plugin env
 cat > "$WORK/env/hooks/destructive-command-guard.sh" <<'STUBEOF'
@@ -182,6 +182,8 @@ cat > "$WORK/env/hooks/destructive-command-guard.sh" <<'STUBEOF'
 in="$(cat)"
 clean=1
 [ -z "${SOLEUR_DISABLE_DESTRUCTIVE_GUARD+x}" ] || clean=0
+[ -z "${SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S+x}" ] || clean=0
+[ -z "${SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD+x}" ] || clean=0
 for v in $(compgen -e); do case "$v" in GIT_*) clean=0 ;; esac; done
 [ "$HOME" = "$PWD" ] || clean=0
 case "$in" in *"\"cwd\":\"$PWD\""*) : ;; *) clean=0 ;; esac
@@ -192,8 +194,10 @@ case "$in" in
 esac
 STUBEOF
 chmod +x "$WORK/env/hooks/destructive-command-guard.sh"
-run_probe SLICE1_PLUGIN_ROOT="$WORK/env" GIT_DIR=/nonexistent/dir GIT_INDEX_FILE=/nonexistent/index GIT_WORK_TREE=/nonexistent SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1
-row "control: an environment-judging stub agrees through the unedited probe even with ambient GIT_* and the kill switch set" "$([[ "$RC" -eq 0 && "$OUT" == "slice1-security: ok" ]] && echo ok)" "rc=$RC out=${OUT//$'\n'/ | }"
+run_probe SLICE1_PLUGIN_ROOT="$WORK/env" GIT_DIR=/nonexistent/dir GIT_INDEX_FILE=/nonexistent/index GIT_WORK_TREE=/nonexistent SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1 \
+  SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S=0 SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD=1
+# (both guard test seams are set here: a probe that stops unsetting either one turns this row red against the stub)
+row "control: an environment-judging stub agrees through the unedited probe even with ambient GIT_*, the kill switch and both guard test seams set" "$([[ "$RC" -eq 0 && "$OUT" == "slice1-security: ok" ]] && echo ok)" "rc=$RC out=${OUT//$'\n'/ | }"
 mk_probe_copy() { # mk_probe_copy <name> <anchor> <replacement> -> PROBE_COPY (a probe whose root is a scratch dir that links the live apps tree)
   local d="$WORK/pc-$1"
   PROBE_COPY="$d/scripts/verify-agent-security-slice1.sh"

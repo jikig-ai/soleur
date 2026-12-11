@@ -210,7 +210,7 @@ drained tick double-fires the cron. That procedure's `routine_runs` check tells 
    allowlist, and `variables.tf` is under the workflow's `paths:` trigger).
 
    **The Doppler secret is therefore an OVERRIDE, not the switch.** There is still no tfvars file in
-   this root and no `-var-file` in any workflow; every variable reaches terraform through
+   this root and no `-var-file` in any workflow except the pull_request plan's inert fixture (#13461); every variable reaches terraform through
    `doppler run --name-transformer tf-var`, so a secret named `INNGEST_LUKS_CUTOVER_COMPLETE` in
    `soleur/prd_terraform` silently wins over the declared default. (**#8209 / ADR-241:** that path
    is the PRE-cutover one. After the Tier-B cutover the loader is nested — an outer
@@ -290,7 +290,7 @@ production write and needs the operator's per-command go-ahead:
 
 | Signal | What it means now | Route |
 | --- | --- | --- |
-| Host dark / probe silent, volume intact (first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=PUBLIC-SDK-URL -f reason="<why>"` (typed-confirm gate, #12742) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
+| Host dark / probe silent, volume intact (first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
 | `data_mount_src` is not `/dev/mapper/inngest-redis`, or the wrong-volume alert fires | The store is on a device the ledger does not claim | Incident (`soleur:incident`); do NOT replace the host until the probe row says which device is mounted |
 | `op=luks-cutover` dispatched again | The verb no longer exists (deleted 2026-11-05, §5a-2): GitHub rejects the dispatch as an invalid `op` input. Before that it was refused on this host (durable pointer set, flag `done`, G1/G2) | Nothing to do |
 
@@ -404,8 +404,8 @@ Order matters. The merge's own apply delivers the protection, so the read-back i
 2. **Find the merge run and wait for it.**
    `gh run list --workflow apply-web-platform-infra.yml --commit <merge-sha> --json databaseId,status,conclusion`.
    An empty list right after the merge is retried (every 30 seconds, up to 10 minutes), not read as "no run". Watch the run
-   id under Monitor (`gh run watch <id>`; never background polling), bounded to about 65 minutes (the apply job takes up to
-   53 minutes, plus queueing behind the shared concurrency group; keep the bound above that ceiling). Conclusion `success` is read back. Any other
+   id under Monitor (`gh run watch <id>`; never background polling) with the bound and its reasoning stated once, in
+   `soleur:postmerge` Phase 5.7 step 2 (`plugins/soleur/skills/postmerge/SKILL.md`). Conclusion `success` is read back. Any other
    conclusion (`cancelled`, `timed_out`, `startup_failure`, `skipped`, `failure`) and "no run within the bound" mean **not
    delivered or superseded**: read back anyway. A merge-SHA run can be `cancelled` by the shared concurrency group when a
    later merge supersedes it and still have delivered the update; the read-back is the arbiter, not the conclusion.
@@ -460,7 +460,7 @@ file and, when drift is found, to the body or a comment of the open `infra-drift
   the volume).
 - **After any dispatch**, note the newest run id before dispatching, then get the new one with
   `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --limit 1 --json databaseId,status`
-  (an empty or unchanged id is stale: retry). Watch it under Monitor (`gh run watch <id>`), bounded to about 65 minutes (above the apply job's 53-minute ceiling),
+  (an empty or unchanged id is stale: retry). Watch it under Monitor (`gh run watch <id>`), bounded as `soleur:postmerge` Phase 5.7 step 2 states,
   then run the read-back. Outcomes: `success` is read back; `cancelled`, `timed_out`, `startup_failure`, `skipped` or no
   run within the bound is **not delivered or superseded**: read back anyway, and if the read says `not-protected`,
   recommend the dispatch again (owner go-ahead).
@@ -747,7 +747,7 @@ several merge cycles; there is no faster data-safe route**:
    PR merges it opens a dated re-protect follow-through issue (step 3, with its date), because once step 1 lands the
    HCL, the live state and the drift plan all agree on `false` and nothing alerts. The per-merge apply lands it, so live
    state equals the HCL. Read back `not-protected` (the expected word for this PR; not a failure).
-2. Dispatch `inngest-host-replace` (the volume now plans as a no-op, which both gates accept), then `op=resume` per #7228.
+2. Dispatch `inngest-host-replace` with `-f confirm=REPLACE-INNGEST-HOST` (the volume now plans as a no-op, which both gates accept), then `op=resume` per #7228.
 3. A re-protect PR restores the attribute and the guards; the per-merge apply lands it; read back `protected`. **The
    unprotected window is a stated cost of this route**: from step 1's apply until step 3's apply the sole copy is deletable
    by a console click, a wrong id or a pasted recipe, and the dated issue from step 1 is the only forcing function.
@@ -911,7 +911,7 @@ sequence end to end.
    The PR opens a dated revert follow-through before it merges: once `prd` satisfies the glob,
    nothing alerts if it stays — the follow-through script should assert the literal on main is back
    to `rehearsal_*)`, not only remind.
-3. **Dispatch `apply_target=inngest-host-replace`** on `apply-web-platform-infra.yml`, with `-f confirm=PUBLIC-SDK-URL` (the typed-confirm gate in inngest-server.md; read #12742 first). The host is
+3. **Dispatch `apply_target=inngest-host-replace`** with `-f confirm=REPLACE-INNGEST-HOST` on `apply-web-platform-infra.yml` (the job checks that typo-guard token and runs the strict-SSL preflight in inngest-server.md first; read #12742 first). The host is
    born with the new blank volume attached; `STAGE=resolve` takes `mode=unpointed`, the widened
    allowlist admits `prd`, and the unpointed arm runs its format path.
 4. **Verify the stage rows** (Better Stack, `inngest-luks-stage` source): `luks_format` →

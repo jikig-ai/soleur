@@ -227,6 +227,15 @@ Sentry and BetterStack tokens are printed in full. That has already happened onc
 > Stack reports current status only, so the `export CUTOVER_SINCE=` line above can be
 > skipped. The 2026-09-07 note above and the paragraph below are kept as written.
 
+> **Amended 2026-12-01 (#13253).** The re-capture is done, so neither note above is
+> pending any more. CUT8 grades four Better Stack monitors (apex, www redirect,
+> changelog, legal terms), and the baseline holds no Sentry row. The baseline carries
+> no freshness check: re-capture it immediately before any cutover, under
+> `doppler run -p soleur -c prd_terraform --`, and fix or explicitly accept any
+> `unhealthy` row first. CUT8 carries such a row as `pre-existing`, so it cannot show a
+> regression on that monitor. The capture itself refuses `unknown` rows. This replaces
+> the "If #7798 is fixed" condition and the bare command below.
+
 `soleur-ai-www` is in an active failure incident *before* this cutover: it records
 its own correct `301` as a failure because the `equals 301` assertion declared in
 `sentry/uptime-monitors.tf` is not live on the monitor (#7798). Read absolutely,
@@ -256,7 +265,8 @@ before you get to spend it on judgement:
   tighter than that and was not stated: the forward apply and the rollback apply
   are the SAME workflow and therefore the same group, with
   `cancel-in-progress: false`, and that workflow's own comment budgets a worst
-  case of preflight 1 + apply 53 + notify 5 = 59 minutes (as of 2026-10-22; read the workflow comment, not this sentence, for the live figure). So at T+20 the rollback
+  case of preflight 1 + apply 53 + notify 5 = 59 minutes (as of 2026-10-22; read the workflow comment, not this sentence, for the live figure)
+  (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum of `apply-web-platform-infra-job-rationale.md`). So at T+20 the rollback
   can be queued behind the tail of the very run you are rolling back.
 
   The lever is therefore confirming the forward run has actually CONCLUDED

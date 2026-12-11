@@ -170,7 +170,7 @@ docker exec -i "$DB_CTR" psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -U postgres -
   -v tool="$TOOL_NAME" > "$SPIKE_WORK/check-widen.log" 2>&1 <<'SQL' || harness_fail CHECK_WIDEN "$(tail -2 "$SPIKE_WORK/check-widen.log" | tr '\n' ' ')"
 SELECT conname AS con, regexp_replace(pg_get_constraintdef(oid), '^CHECK ', '') AS expr
   FROM pg_constraint
- WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%tool_name%'
+ WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname = 'approval_request_tool_name_check'
 \gset
 \if :{?con}
 \else

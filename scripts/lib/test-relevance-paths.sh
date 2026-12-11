@@ -153,6 +153,7 @@ CF_TUNNEL_BATTERY_PATHS=(
   ".github/workflows/git-data-cutover.yml"                  # W7_EXPECTED, and mutated directly by M4
   ".github/workflows/workspaces-luks-cutover.yml"           # W7_EXPECTED (two call sites)
   ".github/workflows/workspaces-luks-verify.yml"            # W7_EXPECTED
+  ".github/workflows/jump-dial-probe.yml"                   # W7_EXPECTED (J-a, #12867)
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "scripts/cf-tunnel-liveness-gate-mutations.test.sh"       # SELF — see the note above
   "scripts/lib/test-relevance-paths.sh"                      # THIS FILE — see the self-reference note above
@@ -189,6 +190,8 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/apply-git-data-root-key.yml"
   ".github/workflows/apply-github-infra.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/bastion-host-create.yml"
+  ".github/workflows/bastion-host-replace.yml"
   ".github/workflows/board-status-sync.yml"
   ".github/workflows/build-inngest-bootstrap-image.yml"
   ".github/workflows/build-inngest-config-bundle.yml"
@@ -238,6 +241,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/scheduled-zot-restart-loop.yml"
   ".github/workflows/secret-scan.yml"
   ".github/workflows/shard-balance-watch.yml"
+  ".github/workflows/shell-launch-smoke.yml"
   ".github/workflows/validate-vector-config.yml"
   ".github/workflows/vendor-pin-verify.yml"
   ".github/workflows/wallclock-p90-watch.yml"

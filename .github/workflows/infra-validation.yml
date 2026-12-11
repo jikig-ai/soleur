@@ -34,6 +34,10 @@ on:
       # (#8097) Suites under apps/web-platform/test/infra/ run inside deploy-script-tests-fixed
       # (the SEND_FAILED alert guard + battery); editing a suite must run the suite.
       - "apps/web-platform/test/infra/**"
+      # (#13620) Guard 3's JS half in apps/keyward/infra/main.test.sh scans the keyward Worker source; the dirs
+      # step maps these paths to the apps/keyward/infra root, so a worker- or CLI-only change validates it.
+      - "apps/keyward/worker/**"
+      - "apps/keyward/bin/**"
       # The gate itself. What this actually buys, stated precisely: `detect-changes` maps only
       # the two content globs to directories, so a workflow-ONLY push yields DIRS=[] and both
       # `validate` and `registry-userdata-budget` skip. What still runs is `deploy-script-tests`
@@ -64,6 +68,9 @@ on:
       # and the classifier; a reworded needle must run the guard that pins the alert to them.
       - "apps/web-platform/server/cc-dispatcher.ts"
       - "apps/web-platform/server/sandbox-startup-classifier.ts"
+      # (#12585) sandbox-network-denied-alert.test.sh reads the alert's needles from the deny reporter and the reason union.
+      - "apps/web-platform/server/permission-callback.ts"
+      - "apps/web-platform/server/sandbox-network-access.ts"
       # (#8097) Suites under apps/web-platform/test/infra/ run inside deploy-script-tests-fixed
       # (the SEND_FAILED alert guard + battery); editing a suite must run the suite.
       - "apps/web-platform/test/infra/**"
@@ -114,9 +121,21 @@ on:
       - ".github/workflows/cf-lb-overlay.yml"
       - "tests/scripts/lib/cf-lb-overlay-gate.sh"
       - "tests/scripts/test-cf-lb-overlay-gate.sh"
+      # (#12931, #9294) Same class for the deploy-channel narrow-load check (12), which outlived the
+      # Cloudflare account migration, and for the tunnel census account parity (AC5 of
+      # tunnel-origin-relative-ingress.test.sh compares these two scripts' account literals).
+      - "tests/scripts/test-cf-account-migration-scope.sh"
+      - "scripts/check-cloudflare-token-drift.sh"
+      - "scripts/tunnel-connector-census.sh"
       - ".github/workflows/git-data-cutover.yml"
       - ".github/workflows/apply-web-platform-infra.yml"
       - ".github/workflows/scheduled-terraform-drift.yml"
+      # (#13461, F8) The other workflows that apply apps/web-platform/infra. pr-plan-inert-tfvars.test.sh
+      # proves no apply path reads the PR plan's inert placeholder file; a PR editing only one of these
+      # must run it. The bastion pair is a glob on purpose: test-bastion-host-replace-workflow.sh S9 counts every
+      # line naming either file as a caller.
+      - ".github/workflows/apply-deploy-pipeline-fix.yml"
+      - ".github/workflows/bastion-host-*.yml"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178
@@ -219,6 +238,15 @@ on:
       # decode-before-match. Same reason as the entry above: without this path a PR editing only
       # that workflow would not run the guard whose whole job is protecting it.
       - ".github/workflows/scheduled-inngest-health.yml"
+      # (#13534, #13660) The same two suites (inngest-dedicated-host-classify.test.sh and
+      # inngest-gate-witness-classify.test.sh) EXECUTE the dedicated arm's flip-guard evidence read
+      # through the shared emitter-row lib, unit-test both extracted classifiers, and EVALUATE the
+      # watchdog's step `if:`s with the repo's Actions-expression interpreter. A PR editing only one
+      # of these must run the suites that depend on it.
+      - "plugins/soleur/test/lib/gha-expr.py"
+      - "scripts/lib/bs-emitter-row.sh"
+      - "scripts/inngest-dedicated-host-classify.sh"
+      - "scripts/inngest-gate-witness-classify.sh"
       # (#6808) workspaces-luks-verify-workflow.test.sh asserts the classification contract OF
       # workspaces-luks-verify.yml -- that all four outcome classes are producible, that the alarm
       # step's `if:` is reachable on a failing run (a bare `failure()` would make it unreachable on
@@ -240,10 +268,19 @@ on:
       # (and reuses web2-luks-rows.sh's query); lb-weight-gate.test.sh EXECUTES the step against it, so a
       # PR editing ONLY the helper (loosening the grammar, say) must still run that suite.
       - "scripts/lib/web2-relay-rows.sh"
+      # (#12849) The serve arm's soak evidence helper, its read-only probe and the per-instance soak grader the
+      # serve arm now runs: lb-weight-gate.test.sh EXECUTES the helper and the probe, and its parity row reads the
+      # grader's SOAK_DAYS, so a PR editing ONLY one of them must still run that suite.
+      - "scripts/followthroughs/web2-luks-live-6931.sh"
+      - "scripts/lib/serve-soak-evidence.sh"
+      - "scripts/serve-soak-evidence-last.sh"
       # (#9879) The shared HCL effective-text lexer sourced by workspaces-luks.test.sh (Guard B4) and
       # inngest-luks-sole-copy.test.sh (Guard 1). It sits under tests/scripts/lib/, outside every glob
       # above, so a lexer-ONLY edit (weakening strip_comments, say) would skip both consuming suites.
       - "tests/scripts/lib/hcl-effective-text.sh"
+      # (#13826) The apply refusals both apply-web-platform-infra.yml apply steps source. pr-plan-inert-tfvars.test.sh
+      # exempts its auto-load refusal line by exact text there, so a script-ONLY edit must run that suite.
+      - "tests/scripts/lib/apply-refusals.sh"
       # (#9879) inngest-luks-sole-copy.test.sh (under apps/*/infra/**) asserts that the runbook heading every
       # failure message cites exists (H1b) and that the read-back command it carries matches the postmerge
       # skill's (H2). A docs-only heading rename or runbook command edit would otherwise skip the suite. PR list only:
@@ -275,6 +312,15 @@ on:
       - ".github/workflows/registry-zot-inventory.yml"
       - ".github/workflows/scheduled-zot-restart-loop.yml"
       - ".github/actions/cf-tunnel-registry-bridge/action.yml"
+      # The same suite pins the bridge's caller set exactly (EXPECTED_CALLERS) and each caller's
+      # literal skip-docker-login, so every caller must trip it when edited alone; the suite
+      # asserts each EXPECTED_CALLERS member matches a path here. The image mirror workflow is
+      # matched by a glob: a literal name would put this file on the image-pin guard's reviewed
+      # list (Guard 3), whose categories DPIA section 14 item 3 enumerates; CI wiring is not one
+      # of them (the PR fan-out ledger is, by name: its rows are exact basenames).
+      - ".github/workflows/build-inngest-config-bundle.yml"
+      - ".github/workflows/iron-*-image-mirror.yml"
+      - ".github/workflows/reusable-release.yml"
       # (#8449 UC2) inngest-host-state-workflow-guard.test.sh executes the dispatch wrapper's
       # run: block against the script's own exit-code header; neither file is under apps/*/infra/**.
       - ".github/workflows/inngest-host-state.yml"
@@ -317,6 +363,10 @@ on:
       # canary-probe-set.md; a docs-only heading rename must run the guard. The probe's literal sandbox config and
       # its verdict table are pinned by test/sdk-bash-probe-parity.test.ts (vitest, run by the web-platform test job).
       - "knowledge-base/engineering/operations/runbooks/canary-probe-set.md"
+      # (#13620) Guard 3's JS half in apps/keyward/infra/main.test.sh scans the keyward Worker source; the dirs
+      # step maps these paths to the apps/keyward/infra root, so a worker- or CLI-only PR validates it.
+      - "apps/keyward/worker/**"
+      - "apps/keyward/bin/**"
   workflow_dispatch:
 
 permissions:
@@ -456,6 +506,12 @@ jobs:
                 | jq -R -s -c 'split("\n") | map(select(. != ""))')
             fi
           fi
+          # (#13620) apps/keyward/infra/main.test.sh (Guard 3) also scans apps/keyward/worker/src, so a change under
+          # the keyward Worker or its operator CLI validates that root even when no .tf file moved. CHANGED is unset
+          # only in arms that already validate every root. A here-string, not a pipe, feeds grep -q (no SIGPIPE).
+          if grep -qE '^apps/keyward/(worker|bin)/' <<<"${CHANGED:-}"; then
+            DIRS=$(printf '%s' "$DIRS" | jq -c '. + ["apps/keyward/infra"] | unique')
+          fi
           printf 'directories=%s\n' "$DIRS" >> "$GITHUB_OUTPUT"
 
           # (#10715) plan_directories = DIRS minus roots carrying a
@@ -511,7 +567,7 @@ jobs:
           fi
           bash scripts/main-push-duplicate-skip.sh \
             infra-validation.yml "$MERGE_SHA" \
-            validate deploy-script-tests deploy-script-tests-fixed \
+            validate deploy-script-tests deploy-script-tests-fixed bastion-boot-rehearsal \
             >> "$GITHUB_OUTPUT"
 
   validate:
@@ -776,6 +832,13 @@ jobs:
           # checkout — least privilege: nothing in this job pushes.
           persist-credentials: false
 
+      # (#13769) Pin Node 24 (OpenSSL 3.5+) so ci-deploy-pqc-probes.test.sh exercises
+      # real TLS 1.3 TLSSocket.getEphemeralKeyInfo() X25519MLKEM768 negotiation instead
+      # of ubuntu-24.04's preinstalled Node 22 (where getEphemeralKeyInfo() returns {}).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+
       # #6178: the cloud-init-inngest-bootstrap drift-guard (a glob suite on this
       # leg) includes an AC7 terraform-render leg — the behavioral authority for
       # the web_colocate_inngest gate (only a real `terraform templatefile` render
@@ -999,6 +1062,12 @@ jobs:
       - name: Run agent sandbox Bash denial alert drift guard (#10445)
         run: bash apps/web-platform/test/infra/sandbox-alerts.test.sh
 
+      # (#12585) The granted-but-degraded sandboxed-egress Logs alert: the feature/op needles read from the
+      # permission-callback deny reporter and the reason union, the five-conjunct predicate evaluated against
+      # production-shaped fixture rows, the paging semantics, both -target lines, the runbook row, and the mutation rows.
+      - name: Run sandbox network degraded alert drift guard (#12585)
+        run: bash apps/web-platform/test/infra/sandbox-network-denied-alert.test.sh
+
       # (#10453) The deploy-time SDK Bash smoke Logs alert: the marker, reason and op needles read from ci-deploy.sh's
       # own sandbox_canary_sentry_event format and the smoke's page call, the three-conjunct predicate EVALUATED against
       # fixture rows in the real raw shape (outer-wrap, inner bwrap_*, quoting rows must not match), the paging semantics,
@@ -1049,9 +1118,8 @@ jobs:
         run: bash apps/web-platform/test/infra/web-nic-guard-unpinned-url-alert.test.sh
 
       # (#11820, #12726) The cutover-flip silence alert: the missing-count predicate with the JSON-object
-      # discriminator and host pin compared whole, higher_than/0/treat_as_zero on it and its canary, the
-      # canary's replace() derivation, the window against the emitter's throttle, the four -target lines
-      # (the alert, its exploration, the canary alert and the canary exploration), the runbook and
+      # discriminator and host pin compared whole, higher_than/0/treat_as_zero, the window against the
+      # emitter's throttle, both -target lines (the alert and its exploration), the runbook and
       # standing-alarms rows, this suite's own dispatch, and its mutation rows.
       - name: Run Inngest cutover-flip silence alert drift guard (#11820)
         run: bash apps/web-platform/test/infra/inngest-cutover-flip-silent-alert.test.sh
@@ -1421,7 +1489,7 @@ jobs:
   # `timeout-minutes` reads `cancelled`/`failure` identically to a superseded run —
   # the classifier below names which shape it saw instead of guessing.
   deploy-script-tests-done:
-    needs: [detect-changes, deploy-script-tests, deploy-script-tests-fixed]
+    needs: [detect-changes, deploy-script-tests, deploy-script-tests-fixed, bastion-boot-rehearsal]
     # always() so upstream FAILURES still surface; the conjunct only drops the
     # aggregator when the whole push run is a proven duplicate (#8919).
     if: always() && needs.detect-changes.outputs.pr_duplicate != 'true'
@@ -1432,6 +1500,7 @@ jobs:
         env:
           MATRIX_RESULT: ${{ needs.deploy-script-tests.result }}
           FIXED_RESULT: ${{ needs.deploy-script-tests-fixed.result }}
+          BASTION_REHEARSAL_RESULT: ${{ needs.bastion-boot-rehearsal.result }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           # deploy-script-tests is a MATRIX — its result rolls four legs into one
@@ -1440,7 +1509,7 @@ jobs:
           # `test` aggregator carries: supersession cancels the WHOLE run (all legs
           # cancelled), a timeout-minutes kill stops ONE leg while siblings conclude.
           fail=0
-          entries=( "deploy-script-tests:$MATRIX_RESULT" "deploy-script-tests-fixed:$FIXED_RESULT" )
+          entries=( "deploy-script-tests:$MATRIX_RESULT" "deploy-script-tests-fixed:$FIXED_RESULT" "bastion-boot-rehearsal:$BASTION_REHEARSAL_RESULT" )
           for entry in "${entries[@]}"; do
             shard="${entry%%:*}"
             result="${entry#*:}"
@@ -1460,26 +1529,34 @@ jobs:
                 echo "$shard: SKIPPED — the job did not run" >&2
                 ;;
               cancelled)
-                other_result=""
+                # Order-free over ANY number of siblings (#12941 made it three): supersession
+                # cancels EVERY job of the run, a timeout-minutes kill stops one job while its
+                # siblings conclude. So classify on "any sibling concluded" vs "all cancelled" —
+                # never on one picked sibling, whose verdict would then depend on entry order.
+                concluded=""
                 for other in "${entries[@]}"; do
                   [[ "${other%%:*}" == "$shard" ]] && continue
-                  other_result="${other#*:}"
+                  if [[ "${other#*:}" != "cancelled" ]]; then
+                    concluded="${other%%:*}='${other#*:}'"
+                    break
+                  fi
                 done
-                if [[ "$other_result" == "cancelled" ]]; then
+                if [[ -z "$concluded" ]]; then
                   if [[ "$EVENT_NAME" == "pull_request" ]]; then
-                    # NOTE: this workflow carries no `concurrency:` block, so an
-                    # intra-workflow supersession cannot occur here — a both-
-                    # cancelled pull_request pair is an external actor: the
-                    # GitHub reaper cancelling a superseded queued run (the
-                    # same supersession class ci.yml's concurrency produces
-                    # in-workflow), or a manual cancel. Name the class, not a
-                    # mechanism this file does not have.
-                    echo "$shard: SUPERSEDED-CLASS — the run was cancelled on pull_request (the GitHub reaper retiring a superseded queued run, or a manual cancel — this workflow has no concurrency block of its own)" >&2
+                    # Every sibling cancelled on pull_request: this workflow's own
+                    # concurrency block (cancel-in-progress on pull_request) retiring a
+                    # superseded run, the GitHub reaper retiring a superseded queued run, or
+                    # a manual cancel. Name the class, not one mechanism.
+                    echo "$shard: SUPERSEDED-CLASS — every job was cancelled on pull_request (a newer push superseding this run via cancel-in-progress, or a manual cancel)" >&2
                   else
                     echo "$shard: CANCELLED — the whole run was cancelled on a '$EVENT_NAME' event; supersession cannot occur here (cancel-in-progress is pull_request-only), so this is a manual or infra cancellation" >&2
                   fi
+                elif [[ "$EVENT_NAME" == "pull_request" ]]; then
+                  # On pull_request a sibling that concluded before a cancel-in-progress
+                  # supersession is indistinguishable here from a timeout-minutes kill.
+                  echo "$shard: CANCELLED while sibling $concluded concluded — timeout-minutes or supersession (cancel-in-progress); check the job annotation" >&2
                 else
-                  echo "$shard: CANCELLED while its sibling concluded '$other_result' — the usual cause is its own declared timeout-minutes" >&2
+                  echo "$shard: CANCELLED while sibling $concluded concluded — the usual cause is its own declared timeout-minutes" >&2
                 fi
                 ;;
               *)
@@ -1490,8 +1567,75 @@ jobs:
           if [[ $fail -ne 0 ]]; then
             exit 1
           fi
-          echo "deploy-script-tests: matrix + fixed legs all succeeded"
+          echo "deploy-script-tests: matrix + fixed legs + bastion-boot-rehearsal all succeeded"
 
+
+  # Bastion first-boot rehearsal (#12941; CTO rulings Q6, Q14, Q21, Q22, Q25, Q26). The suite boots the
+  # rendered bastion user-data under REAL cloud-init with systemd as PID 1 in privileged
+  # containers from the pinned ubuntu:24.04 image (9 boots in three waves of up to three; green jobs took 2 to 7 min on 2026-11-30),
+  # so a matrix leg cannot absorb it: run-registered-suites.sh lists it in DEDICATED_JOB_WHY, never
+  # executes it, sharded or unsharded, and omits it from --enumerate (CTO Q25). It runs in this job and in
+  # the two dispatch callees that copy it, bastion-host-create.yml and bastion-host-replace.yml
+  # (.github/scripts/test/test-infra-suite-registration.sh pins that: the step below exists, is unmasked,
+  # sits in this job on a hosted runner with contents: read and no secret, and each copy equals this job
+  # minus needs:/if:). A change to this job's lines must be made in both copies.
+  #
+  # ADVISORY, not a merge gate (CTO Q22): neither this job nor deploy-script-tests-done is a
+  # required context in infra/github/ruleset-ci-required.tf (#6480 owns why this paths-filtered
+  # workflow cannot be required), so a red run can merge. The birth and the replace carry their own gate
+  # (#12942, CTO Q26): the rehearsal runs inside the dispatch, at its commit, and the apply job needs it.
+  # A red run on main still alerts, through deploy-script-tests-done ->
+  # notify-main-failure, which names this job's result.
+  #
+  # NO CREDENTIALS. No Hetzner, Doppler or Sentry secret is bound (the suite's Sentry is a local
+  # stub with a synthesized DSN), and checkout sets persist-credentials: false so no GITHUB_TOKEN
+  # sits in .git/config on a disk a privileged container could read.
+  bastion-boot-rehearsal:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.pr_duplicate != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    # 18 min (CTO Q14, #13286): the suite computes its own deadline from its
+    # constants — image-build cap 300 s + the worst row of each of the three boot waves
+    # (boots x the 150 s per-boot cap: 300 + 150 + 150) = 900 s = 15 min — and reports a row the
+    # deadline cuts by name. Measured over 30 jobs (#13286): under 70 s from the job's start to the build's,
+    # and up to 45 s after the deadline (re-probe, verdict, failure upload), so 70 + 900 + 45 = 1015 s of 1080 s
+    # and this ceiling never pre-empts the suite's own verdict. A job-timeout kill here reads as `cancelled`
+    # in deploy-script-tests-done.
+    timeout-minutes: 18
+    steps:
+      # Same pin as the legs. Default fetch depth: the suite reads only working-tree files (the
+      # template, the egress script, the pinned image digest in git-data-runcmd-rehearsal.test.sh).
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      # The suite renders the template through `terraform console` (templatefile), so the wrapper
+      # must be off for byte-clean stdout and the version pinned to the one every leg uses.
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Rehearse the bastion first boot (real cloud-init, pinned ubuntu:24.04)
+        run: bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh
+
+      # On failure the suite keeps its work dir (renders, stub captures, each container's
+      # cloud-init-output.log and journal) after deleting every private key and the seed
+      # user-data that embeds the synthesized host key; everything left is a per-run fixture.
+      # Only `brh.*` paths are uploaded, under both TMPDIR homes the suite can use. `cancelled()`
+      # too: a timeout-minutes kill cancels the job, and that run has the least log context.
+      - name: Upload kept rehearsal work dir
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bastion-boot-rehearsal-workdir
+          path: |
+            ${{ runner.temp }}/brh.*
+            /var/tmp/brh.*
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Registry user_data byte budget (#7282). Its OWN job, deliberately, for two reasons.
   #
@@ -1688,7 +1832,7 @@ jobs:
         run: |
           set -euo pipefail
           # Read the read-only Hetzner value FIRST, so every write to $GITHUB_ENV can be
-          # one grouped redirect (shellcheck SC2129) rather than four separate ones.
+          # one grouped redirect (shellcheck SC2129) rather than five separate ones.
           # One read, one name. Absent or unusable FAILS this step with a named verdict and
           # writes NOTHING to $GITHUB_ENV: a `pull_request` plan that silently planned with a
           # missing or read/write token would be a green check over the wrong credential.
@@ -1718,14 +1862,17 @@ jobs:
             # Well-formed but inert. The FORMATS were measured in M8 because a malformed
             # value fails provider CONFIGURATION (which a -refresh=false plan still does)
             # rather than an API call (which it does not): `dp.pt.` is the Doppler
-            # personal-token prefix, and an R2 token is 40 chars of [a-z0-9].
+            # personal-token prefix, and each R2 token placeholder is exactly 40 characters
+            # from [A-Za-z0-9_-]: the provider's 40-char token check, and also the
+            # cf_api_token_r2_soleur validation (40+ of that set, #13199).
             printf 'TF_VAR_doppler_token_tf=%s\n' "dp.pt.tierAplaceholderNotARealToken0000000000"
             printf 'TF_VAR_cf_api_token_r2=%s\n' "0000000000tierAplaceholder0000000000zzzz"
+            printf 'TF_VAR_cf_api_token_r2_soleur=%s\n' "0000000000tierAplaceholder0000000000zzzz"
             # HEREDOC DELIMITER for the one value that is not a literal. `$RO` is read from
             # `prd_terraform`, which the branch-nameable `DOPPLER_TOKEN_WRITE` repo secret
             # can write until operator step O11 — and THIS job runs on `pull_request`, so a
             # `K=V` write of `tok\nBASH_ENV=/tmp/x` would give a branch actor code execution
-            # in a job holding `pull-requests: write`. The two placeholders above are
+            # in a job holding `pull-requests: write`. The three placeholders above are
             # in-line literals and cannot carry a newline.
             printf 'TF_VAR_hcloud_token<<%s\n%s\n%s\n' "$rodelim" "$RO" "$rodelim"
           } >> "$GITHUB_ENV"
@@ -1760,6 +1907,16 @@ jobs:
           if grep -q 'variable "ssh_key_path"' variables.tf 2>/dev/null; then
             VAR_ARGS+=(-var="ssh_key_path=/tmp/ci_ssh_key.pub")
           fi
+          # (#13461) Inert placeholders for this root's no-default deploy-channel variables; why, precedence
+          # and the no-apply rule are in the header of the file below. Root-keyed, fail-closed, LAST so it
+          # wins; apps/web-platform/infra/pr-plan-inert-tfvars.test.sh pins this block.
+          if [[ "$PWD" == */apps/web-platform/infra ]]; then
+            if [[ ! -f tests/pr-plan-inert.tfvars ]]; then
+              echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/tests/pr-plan-inert.tfvars (restore it; see #13461)"
+              exit 1
+            fi
+            VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)
+          fi
           # NARROW BRACKET around the capture only. Actions runs a run: block with no shell:
           # key under `bash -e {0}`, so errexit is ON here even though this body sets no
           # shell options at all — and without the clear below, a FAILING `terraform plan`
@@ -1781,10 +1938,10 @@ jobs:
           # different change from repairing errexit. #7304.
           set +e
           # (#8209, ADR-241 D4) `--preserve-env=<names>` is NAMED, not bare. The named
-          # form keeps exactly the four Tier-A substitutes the step above exported and
+          # form keeps exactly the five Tier-A substitutes the step above exported and
           # lets Doppler supply everything else, which is what makes this PR's own CI
           # exercise the Tier-A path in BOTH states -- without it, the before state
-          # overrides all four with the real prd_terraform values and AC5 tests nothing.
+          # overrides all five with the real prd_terraform values and AC5 tests nothing.
           # Measured: `--preserve-env=TF_VAR_hcloud_token` keeps the environment value;
           # the SOURCE name (HCLOUD_TOKEN) does not, and there is no DOPPLER_PRESERVE_ENV
           # variable form.
@@ -1793,7 +1950,7 @@ jobs:
           # the Doppler and R2 APIs, a config-vs-state plan does not (M8). The cost is
           # that this comment no longer shows live drift -- which is
           # scheduled-terraform-drift's job, and the comment header says so.
-          PLAN_OUTPUT=$(doppler run --preserve-env=TF_VAR_github_plan_actions_credential,TF_VAR_doppler_token_tf,TF_VAR_cf_api_token_r2,TF_VAR_hcloud_token --name-transformer tf-var -- \
+          PLAN_OUTPUT=$(doppler run --preserve-env=TF_VAR_github_plan_actions_credential,TF_VAR_doppler_token_tf,TF_VAR_cf_api_token_r2,TF_VAR_cf_api_token_r2_soleur,TF_VAR_hcloud_token --name-transformer tf-var -- \
             terraform plan -refresh=false -no-color -input=false \
             "${VAR_ARGS[@]}" 2>&1)
           PLAN_EXIT=$?
@@ -1879,7 +2036,7 @@ jobs:
     # used to fall through this notification entirely). A non-success aggregator
     # result — failure OR cancelled — is alertable on push: supersession cannot
     # occur on push (cancel-in-progress is pull_request-only).
-    needs: [detect-changes, validate, deploy-script-tests-done, registry-userdata-budget, inngest-userdata-budget, infra-validate-required]
+    needs: [detect-changes, validate, deploy-script-tests-done, bastion-boot-rehearsal, registry-userdata-budget, inngest-userdata-budget, infra-validate-required]
     if: |
       always() && github.event_name == 'push' &&
       needs.detect-changes.outputs.pr_duplicate != 'true' &&
@@ -1897,5 +2054,5 @@ jobs:
         uses: ./.github/actions/notify-ops-email
         with:
           subject: '[ALERT] Infra Validation failed on main'
-          body: '<p><strong>Infra Validation failed on a push to main.</strong></p><p>Commit: <code>${{ github.sha }}</code></p><p>validate=${{ needs.validate.result }} · deploy-script-tests-done=${{ needs.deploy-script-tests-done.result }} · registry-userdata-budget=${{ needs.registry-userdata-budget.result }} · inngest-userdata-budget=${{ needs.inngest-userdata-budget.result }} · infra-validate-required=${{ needs.infra-validate-required.result }}</p><p>A red infra gate on main means the merged state was never validated by a PR run of this workflow — an admin/force merge, or two individually-green PRs whose merge order produced an untested state.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">View run</a></p>'
+          body: '<p><strong>Infra Validation failed on a push to main.</strong></p><p>Commit: <code>${{ github.sha }}</code></p><p>validate=${{ needs.validate.result }} · deploy-script-tests-done=${{ needs.deploy-script-tests-done.result }} · bastion-boot-rehearsal=${{ needs.bastion-boot-rehearsal.result }} · registry-userdata-budget=${{ needs.registry-userdata-budget.result }} · inngest-userdata-budget=${{ needs.inngest-userdata-budget.result }} · infra-validate-required=${{ needs.infra-validate-required.result }}</p><p>A red infra gate on main means the merged state was never validated by a PR run of this workflow — an admin/force merge, or two individually-green PRs whose merge order produced an untested state.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">View run</a></p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}

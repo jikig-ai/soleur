@@ -15,6 +15,7 @@
 
 import { inngest } from "@/server/inngest/client";
 import { createProbeOctokit } from "@/server/github/probe-octokit";
+import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import { generateInstallationToken } from "@/server/github-app";
 import { reportSilentFallback } from "@/server/observability";
 
@@ -27,7 +28,7 @@ const SENTRY_HEARTBEAT_TIMEOUT_MS = 10_000;
 
 const TOKEN_MIN_LIFETIME_MS = 15 * 60 * 1000;
 
-const REPO_OWNER = "jikig-ai";
+const REPO_OWNER = getSoleurRepoOwner();
 const REPO_NAME = "soleur";
 
 const SENTRY_DOMAIN_RE = /^[a-z0-9.-]+\.sentry\.io$/i;

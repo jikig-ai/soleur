@@ -3,6 +3,7 @@ import { PROVIDER_CONFIG } from "./providers";
 import { assertTrustedPluginPath, isPluginPathTestEnv } from "./plugin-path";
 import { API_KEY_ENV_VAR, OAUTH_ENV_VAR } from "./agent-auth-env-vars";
 import { AGENT_GIT_GLOBAL_CONFIG } from "./host-git";
+import { WEB_EGRESS_NO_PROXY } from "./sandbox-network-access";
 import { SECCOMP_SELECTOR_ENV, seccompArtifactFor, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
 
 /**
@@ -108,6 +109,11 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK: "1",
   // `destructive-command-guard.sh` is a no-op in hosted sessions by decision D8 (ADR-277), which also states what actually gates hosted Bash. Hosted `canUseTool` asks, through a must-ask lane, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (ADR-284, #9776); the hook itself stays off here and enabling it is a later consolidation.
   SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
+  // `review-seat-guard.sh` (ADR-339, #13331) makes a review subagent run every Bash call under a credential-strip prefix. It is off
+  // here NOT because a hosted session holds no login (it holds the founder's installation GH_TOKEN) but because that prefix sets
+  // GIT_CONFIG_COUNT and would overwrite the safe.bareRepository pair above, and the hosted ask path is unmeasured (ADR-277 D8).
+  // The hosted exposure is an ADR-339 residual with its own follow-up.
+  SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check files issues in a customer's tracker, so the skill refuses `issues --create` and the report write when the run is unattended (CI set,
   // or this variable). A hosted session has no human at a terminal, so the refusal is switched on here: a seatbelt against an ambient or accidental run, and
   // not a mechanical gate (a Bash call can set the variable inline; no hosted Bash deny is added for it, ADR-314 L9). With it a hosted session may scan,
@@ -324,12 +330,16 @@ export function buildAgentEnv(
   // the proxy even with these hosts listed — the gateway must therefore
   // allow them (they are ordinary public CONNECTs) and the ADR records the
   // control-plane audit noise as accepted Phase-A posture.
+  // > Superseded 2026-11-18 (#12585): re-measured on SDK 0.3.321, the CLI's
+  // > own Messages API traffic to a NO_PROXY host (api.anthropic.com) goes
+  // > DIRECT and never reaches the gateway (ADR-278 addendum, measurement 4).
+  // > Sandboxed commands never see this env: the SDK proxy gives them its
+  // > own, and the canUseTool SandboxNetworkAccess arm denies the hosts below.
   if (opts?.egressProxy) {
     const proxyUrl = `http://${opts.egressProxy.workspaceId}:${opts.egressProxy.token}@127.0.0.1:${opts.egressProxy.port}`;
-    // Curl-class stacks DO honor this — keep it complete for those even
-    // though the SDK API path ignores it (spec TR7 arm on NO_PROXY).
-    const noProxy =
-      "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,statsig.anthropic.com,*.sentry.io,*.datadoghq.com,*.supabase.co,*.supabase.in,api.stripe.com,github.com,*.github.com";
+    // Curl-class stacks DO honor this. One source with the SandboxNetworkAccess
+    // arm (#12585, CTO T1): server/sandbox-network-access.ts.
+    const noProxy = WEB_EGRESS_NO_PROXY;
     env.HTTP_PROXY = proxyUrl;
     env.HTTPS_PROXY = proxyUrl;
     env.http_proxy = proxyUrl;

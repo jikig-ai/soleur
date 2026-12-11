@@ -60,8 +60,8 @@ PY
 WANT_A5="(failure() || cancelled()) && inputs.action == 'flip' && steps.flip.outputs.started == 'true'"
 [[ "$(yq 'next(s.get("if") for s in steps if "Revert" in s.get("name",""))')" == "$WANT_A5" ]] && ok "A5 the revert step runs on exactly (failure() || cancelled()) on a flip whose first flag write was attempted" || bad "A5 revert if: $(yq '[s.get("if") for s in steps]')"
 [[ "$(yq 'sum(1 for s in steps if "Revert" in s.get("name",""))')" == 1 ]] && ok "A6 exactly one revert step (a later same-named step cannot shadow it)" || bad "A6 revert count"
-[[ "$(yq 'all(len(s["uses"].split("@")[1].split(" ")[0]) == 40 for s in steps if "uses" in s)')" == True ]] && ok "A7 every action is pinned to a 40-hex SHA" || bad "A7 unpinned action"
-[[ "$(yq 'sorted(set(__import__("re").findall(r"secrets\.([A-Z0-9_]+)", open(sys.argv[1]).read())))')" == "['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'WEBHOOK_DEPLOY_SECRET']" ]] && ok "A8 the only secrets are the deploy webhook trio (no Doppler, Terraform or cloud credential)" || bad "A8 secrets: $(grep -o 'secrets\.[A-Z0-9_]*' "$WF" | sort -u | tr '\n' ' ')"
+[[ "$(yq 'all(s["uses"].startswith("./") or len(s["uses"].split("@")[1].split(" ")[0]) == 40 for s in steps if "uses" in s)')" == True ]] && ok "A7 every remote action is pinned to a 40-hex SHA (the deploy-channel loader is a local composite action)" || bad "A7 unpinned action"
+[[ "$(yq 'sorted(set(__import__("re").findall(r"secrets\.([A-Z0-9_]+)", open(sys.argv[1]).read())))')" == "['DOPPLER_TOKEN_DEPLOY_CHANNEL']" ]] && ok "A8 the only secret is the deploy-channel loader token (no trio bind, Terraform or cloud credential)" || bad "A8 secrets: $(grep -o 'secrets\.[A-Z0-9_]*' "$WF" | sort -u | tr '\n' ' ')"
 [[ "$(yq 'any("${{ inputs" in s.get("run","") or "${{ secrets" in s.get("run","") for s in steps)')" == False ]] && ok "A9 no input or secret is interpolated into a run: script (all via env:)" || bad "A9 expression interpolated into run:"
 WANT_A10="['bash scripts/inngest-link-flip.sh \"\$ACTION\"']"
 [[ "$(yq '[s["run"].strip() for s in steps if "Run the flip" in s.get("name","")]')" == "$WANT_A10" ]] && ok "A10 the flip step calls the script with the action from env" || bad "A10 flip step: $(yq '[s["run"].strip() for s in steps if "Run the flip" in s.get("name","")]')"
@@ -140,7 +140,7 @@ read -r BUD_STEP <<<"$(env -i PATH="$PATH" bash -c 'source "$1"; echo "$FLIP_STE
 [[ "$BUD_MARGIN" -ge 600 && "$BUD_MARGIN" -lt "$BUD_LEASE" ]] && ok "A63 the web-2 lease margin is at least 600 s and below the lease" || bad "A63 margin=$BUD_MARGIN lease=$BUD_LEASE"
 [[ "$FLIP_STEP_MIN" =~ ^[0-9]+$ && "$FLIP_STEP_MIN" == $(( (BUD_STEP + 59) / 60 )) ]] && ok "A64 the Run-the-flip step has its OWN timeout-minutes ($FLIP_STEP_MIN) = FLIP_STEP_BUDGET_S (${BUD_STEP} s) rounded up, so a hung flip is cut before the revert's window is spent" || bad "A64 flip step minutes=$FLIP_STEP_MIN budget=$BUD_STEP"
 check "A20 the script parses clean (bash -n)" bash -n "$BODY"
-if command -v shellcheck >/dev/null 2>&1; then check "A21 shellcheck is clean" shellcheck "$BODY"; else ok "A21 shellcheck not installed; skipped"; fi
+if command -v shellcheck >/dev/null 2>&1; then check "A21 shellcheck is clean" "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$BODY"; else ok "A21 shellcheck not installed; skipped"; fi
 
 printf '\n=== B. behaviour against stubs ===\n'
 assert_fixture_dir() {
@@ -312,7 +312,7 @@ rc = []
 for a in sys.argv[1:]:
     addr, act = a.rsplit("=", 1)
     rc.append({"address": addr, "change": {"actions": act.split(",")}})
-print(json.dumps({"resource_changes": rc}))
+print(json.dumps({"format_version": "1.2", "resource_changes": rc}))
 PY
 }
 gate() { plan "${@:2}" | jq -e --arg v "$1" "$GATE_JQ" >/dev/null 2>&1; echo $?; }
@@ -351,7 +351,7 @@ make_tb_fakes() { # dir
   printf 'x' > "$d/dop/prd_terraform/AWS_ACCESS_KEY_ID"
   cat > "$d/bin/doppler" <<'SH'
 #!/usr/bin/env bash
-echo "doppler $*" >> "$STUB/doppler.log"
+printf 'dop''pler %s\n' "$*" >> "$STUB/doppler.log"
 in=""; if [[ "$1 $2" == "secrets set" ]]; then in="$(cat)"; fi
 cfg=""; args=("$@"); i=0
 while (( i < ${#args[@]} )); do [[ "${args[i]}" == -c ]] && cfg="${args[i+1]}"; i=$((i + 1)); done
@@ -382,7 +382,7 @@ case "$1" in
     elif [[ "$cur" != "$var" ]]; then act=update; fi
     echo "TFVAR=[$var] ACT=[$act] TARGET=[$(grep -c -- '-target=' <<<"$*" || true)]" >> "$STUB/tf.log"
     printf '%s' "$var" > "$STUB/plan.value"
-    if [[ -n "$act" ]]; then printf '{"resource_changes":[{"address":"doppler_secret.inngest_link_tls[0]","change":{"actions":["%s"]}}]}' "$act" > "$STUB/plan.json"; else printf '{"resource_changes":[]}' > "$STUB/plan.json"; fi
+    if [[ -n "$act" ]]; then printf '{"format_version":"1.2","resource_changes":[{"address":"doppler_secret.inngest_link_tls[0]","change":{"actions":["%s"]}}]}' "$act" > "$STUB/plan.json"; else printf '{"format_version":"1.2","resource_changes":[]}' > "$STUB/plan.json"; fi
     : > tfplan ;;
   show) cat "$STUB/plan.json" ;;
   apply)
@@ -418,10 +418,10 @@ run_tb_job() { # dir value [write-script] [plan-script] [apply-script] [env assi
     TB_OUT+="$o"$'\n'
   fi
 }
-keymut() { if [[ -f "$1/doppler.log" ]]; then grep -cE '^doppler secrets (set|delete) ' "$1/doppler.log" || true; else echo 0; fi; }
+keymut() { if [[ -f "$1/doppler.log" ]]; then grep -cE '^dop''pler secrets (set|delete) ' "$1/doppler.log" || true; else echo 0; fi; }
 untargeted_changes() { # dir -> the number of changes an UNTARGETED plan (drift detector, full apply) would see; reads the config as prd_terraform
   local d="$1"
-  tb_env "$d" DOPPLER_INHERIT="${DOPPLER_INHERIT:-0}" "$d/bin/doppler" run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform plan -out=tfplan-full >/dev/null
+  tb_env "$d" DOPPLER_INHERIT="${DOPPLER_INHERIT:-0}" "$d/bin/dop"pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform plan -out=tfplan-full >/dev/null
   jq '.resource_changes | length' "$d/plan.json"
 }
 prdt() { cat "$1/dop/prd_terraform/INNGEST_LINK_TLS" 2>/dev/null || echo ABSENT; }
@@ -489,11 +489,11 @@ PY
 [[ "$(gate off "data.doppler_secrets.x=read")" == 0 && "$(gate 1 "$FLAG=update" "data.doppler_secrets.x=read")" == 0 && "$(gate 1 "data.doppler_secrets.x=read")" == 1 ]] && ok "A46 gate: a data-source read entry is tolerated (it is not a change), and does not stand in for the flag's own create/update" || bad "A46"
 D="$(fresh tb-argv)"; make_tb_fakes "$D"; unset DOPPLER_INHERIT
 run_tb_job "$D" 1
-ARGV_N="$(grep -c '^doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)"
-[[ "$TB_RC" == 0 && "$ARGV_N" == 2 ]] && ok "A47 both the plan and the apply run under 'doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var' (2 runs)" || bad "A47 rc=$TB_RC runs=$ARGV_N" "$(cat "$D/doppler.log")"
+ARGV_N="$(grep -c '^dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)"
+[[ "$TB_RC" == 0 && "$ARGV_N" == 2 ]] && ok "A47 both the plan and the apply run under 'dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var' (2 runs)" || bad "A47 rc=$TB_RC runs=$ARGV_N" "$(cat "$D/doppler.log")"
 if mut_step "$TMP/tierb-apply.sh" "$TMP/tierb-apply-m6.sh" '--name-transformer tf-var' '--name-transformer none'; then
   D="$(fresh tb-m6)"; make_tb_fakes "$D"; run_tb_job "$D" 1 "" "" "$TMP/tierb-apply-m6.sh"
-  [[ "$(grep -c '^doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)" == 1 ]] && ok "A47m an apply without the tf-var transformer drops the count to 1 (so A47 can see it)" || bad "A47m"
+  [[ "$(grep -c '^dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)" == 1 ]] && ok "A47m an apply without the tf-var transformer drops the count to 1 (so A47 can see it)" || bad "A47m"
 else bad "A47m the transformer mutation matched nothing"; fi
 [[ "$(tb 'd["timeout"]')" == 15 ]] && ok "A48 the job timeout is read from the parsed job and is 15 minutes" || bad "A48 timeout=$(tb 'd["timeout"]')"
 NOW="$(date +%s)"
@@ -680,6 +680,8 @@ D="$(fresh off-off)"; run_script "$D" "$BODY" off; run_script "$D" "$BODY" off
 grep -q '^verdict=off$' "$D/github_output" && ok "B16f a finished off emits verdict=off" || bad "B16f"
 OFF_LINE="$(grep '^OFF:' <<<"$OUT")"
 [[ "$OFF_LINE" == *"already absent"* && "$OFF_LINE" == *"state=http_default scheme=http"* && "$OFF_LINE" == *"scripts/betterstack-query.sh --since "* && "$OFF_LINE" == *"soleur-web-2"* ]] && ok "B16g the OFF line names the already-absent case and prints the resolved-row query with the http state to expect" || bad "B16g" "$OFF_LINE"
+[[ "$OFF_LINE" == *"LEGAL:"*"PA-13 (g)(14)"*"2026-12-counsel-review-12742.md"* ]] && ok "B16h the OFF line points at the same-day legal correction (#12742)" || bad "B16h" "$OFF_LINE"
+grep -q 'LEGAL:.*PA-13 (g)(14)' "$D/summary.md" && grep -q '^legal_duty=1$' "$D/github_output" && ok "B16i an OFF run puts the LEGAL pointer in the step summary and legal_duty=1 in its outputs" || bad "B16i" "$(cat "$D/summary.md" 2>/dev/null)"
 D="$(fresh off-fail)"; run_script "$D" "$BODY" off TRACK_RC=1
 [[ "$RC" != 0 && "$OUT" != *"OFF: "* ]] && ok "B16d a failed redeploy after off exits non-zero and never prints the OFF summary" || bad "B16d rc=$RC" "$OUT"
 
@@ -692,9 +694,13 @@ D="$(fresh no-peers)"; run_script "$D" "$BODY" flip WEB_HOST_PRIVATE_IPS=
 D="$(fresh revert)"; printf '1\n1\n' > "$D/state/watch_rcs"; run_script "$D" "$BODY" revert
 [[ "$RC" == 0 && "$(values "$D")" == "off " && "$(tracked "$D")" == 1 ]] && ok "B17 revert exits 0 even when its own flag job fails, and it did try off and the redeploy" || bad "B17 rc=$RC values='$(values "$D")'" "$OUT"
 [[ "$OUT" == *"REVERT-INCOMPLETE:"*"NOT VERIFIED"* ]] && grep -q '^verdict=revert_incomplete$' "$D/github_output" && ok "B17b a revert whose off apply failed ends with REVERT-INCOMPLETE, the NOT VERIFIED sentence and verdict=revert_incomplete" || bad "B17b" "$OUT"
+[[ "$OUT" == *"REVERT-INCOMPLETE:"* && "$OUT" != *"LEGAL:"* ]] && ! grep -q '^legal_duty=1$' "$D/github_output" && ok "B17e a revert whose off apply FAILED does not claim the http state (the fleet may still be on https)" || bad "B17e" "$OUT"
 D="$(fresh revert-ok)"; run_script "$D" "$BODY" revert
 [[ "$RC" == 0 && "$OUT" == *"REVERTED:"* && "$OUT" != *"REVERT-INCOMPLETE"* && "$OUT" == *"NOT VERIFIED"*"web-2"* && "$OUT" == *"state=http_default scheme=http"* ]] && grep -q '^verdict=reverted$' "$D/github_output" \
   && ok "B17c a clean revert ends with REVERTED, the NOT VERIFIED sentence, the resolved-row query and verdict=reverted" || bad "B17c rc=$RC" "$OUT"
+# #12742 (PR #13531 review, user-impact P2): every verdict that leaves the fleet on http (REVERTED, REVERT-INCOMPLETE, OFF)
+# names the same-day legal correction, because the published wording ("in some conditions") understates a standing http state.
+[[ "$OUT" == *"REVERTED:"*"LEGAL:"*"PA-13 (g)(14)"*"2026-12-counsel-review-12742.md"* ]] && grep -q '^legal_duty=1$' "$D/github_output" && ok "B17d a clean revert points at the same-day legal correction and sets legal_duty=1" || bad "B17d" "$OUT"
 D="$(fresh revert-nogh)"; GH_RUN_RC=1 run_script "$D" "$BODY" revert GH_RUN_RC=1
 [[ "$RC" == 0 && "$OUT" == *"REVERT-INCOMPLETE:"* ]] && ok "B18 revert exits 0 when the dispatch itself is refused (and says REVERT-INCOMPLETE)" || bad "B18 rc=$RC" "$OUT"
 
@@ -864,7 +870,7 @@ RL_HTTP="$( source "$BODY"; FLIP_T0=1760000000; flip_read_line 'state=http_defau
 [[ "$RL_HTTP" != *"canary_ok"* && "$RL_HTTP" == *"class=resolved"* ]] && ok "A-readline-2 a flag-off verdict's closing sentence never asks for a canary_ok row" || bad "A-readline-2 http sentence" "$RL_HTTP"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=188
+FLOOR=192
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

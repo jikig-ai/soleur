@@ -14,8 +14,8 @@
 #
 # Contract: member <name> <scope> <id-csv> <conclusion-csv> <outcome-csv>.
 # Per member: any failed/cancelled step FAILs the member; all-skipped on an
-# event the member covers (scope `*` = every event this workflow fires on, and
-# every member here is unconditional) FAILs it too — a member may never report
+# event the member covers (scope `*` = every event this workflow fires on; a
+# named scope = only those events) FAILs it too — a member may never report
 # a skip as a pass. `outcome` is printed where it differs from `conclusion`
 # (continue-on-error honesty; no member here carries it, but the aggregate
 # stays truthful if one is added). Reads $EVENT_NAME from the step env at call

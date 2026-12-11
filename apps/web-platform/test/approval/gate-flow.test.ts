@@ -26,7 +26,8 @@ vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecisi
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { canonicalizeAction, computeActionHash, handlerArgsKey } from "@/server/approval/canonical";
+import { canonicalizeAction, handlerArgsKey } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters, wakeWaiter, waiterCount } from "@/server/approval/waiters";
 import {
@@ -36,7 +37,7 @@ import {
   type ApprovalRpcClient,
   type RpcResult,
 } from "@/server/approval/service";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
   APPROVAL_ABORTED_SPENT_DENY,
@@ -175,7 +176,7 @@ class FakeDb {
 // ---------------------------------------------------------------------------
 
 const P = "mcp__soleur_platform__";
-const TOOL_NAMES: string[] = [...APPROVAL_REQUIRED_TOOLS];
+const TOOL_NAMES: string[] = [...APPROVAL_TOOL_CALL_TOOLS];
 
 type Frame = Record<string, unknown> & { type: string };
 
