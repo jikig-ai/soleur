@@ -1734,9 +1734,10 @@ PYX
   check_true "G3 depth-1 fixture has no origin/main ref (precondition)" \
     "$(! git -C "$_d1/repo" rev-parse --verify origin/main >/dev/null 2>&1; echo $?)"
   cp "$REPO_ROOT/scripts/test-all.sh" "$_d1/sbx/test-all.sh"
-  for _lib in test-relevance-paths.sh repo-write-boundary.sh affected-glob.sh test-affected-paths.sh; do
-    cp "$REPO_ROOT/scripts/lib/$_lib" "$_d1/sbx/lib/"
-  done
+  cp "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" "$_d1/sbx/lib/"
+  cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$_d1/sbx/lib/"
+  cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$_d1/sbx/lib/"
+  cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$_d1/sbx/lib/"
   # Execute the exact python snippet from scripts/test-all-affected.test.sh::build_sandbox against our sandbox copy.
   python3 - "$REPO_ROOT/scripts/test-all-affected.test.sh" "$_d1/sbx/test-all.sh" > "$_d1/build.out" 2>&1 <<'PYX'
 import re, sys
