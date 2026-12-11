@@ -39,12 +39,13 @@ assert_fixture_dir() {
 # realpath: build.sh reports resolved paths, and the needles below quote them. Each root is
 # guarded before the trap that removes it, and the first trap names $tmp alone, so a failing
 # second mktemp still removes $tmp (#13942 T3; under set -u a trap naming an unset $outbase
-# would abort before removing anything).
+# would abort before removing anything). `|| exit 2`: this file runs without set -e, so a guard
+# whose definition moved below this point (rc 127) would otherwise be skipped silently.
 tmp=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/kh-build-test.XXXXXX")") || exit 1
-assert_fixture_dir "$tmp"
+assert_fixture_dir "$tmp" || exit 2
 trap 'rm -rf "$tmp"' EXIT
 outbase=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/kh-build-out.XXXXXX")") || exit 1
-assert_fixture_dir "$outbase"
+assert_fixture_dir "$outbase" || exit 2
 trap 'rm -rf "$tmp" "$outbase"' EXIT
 # The copy sits at <tmp>/keyward/host, so the copy's build.sh treats <tmp>/keyward
 # as apps/keyward; every --out below is under $outbase, outside it.
