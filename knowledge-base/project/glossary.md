@@ -98,6 +98,15 @@ diff cannot raise its own limit. `scripts/lint-skill-body-budget.py` carries the
 in its module docstring — the ceiling rows, why the base and not the working tree, and _one-sided by
 design_. A guard that reds when a count falls is not a ratchet; it is a pin.
 
+**Plugin root**:
+Settled by the "Plugin root in this file" header of
+`plugins/soleur/skills/ship/references/ready-run-wait.md` (in this repository it is the main checkout's
+`plugins/soleur`), with the repository-suite sentence of that file's "Run the heavy guards by name"
+bullet for what it does not govern; ADR-179 for why a checked-out tree never supplies it.
+_Avoid_: calling `<worktree>/plugins/soleur` the plugin root, and repointing the root at the worktree
+to run a repository suite — PR #13884 needed a corrective commit (`c7ab39d9c4` on its branch, squash
+`cf166524f6` on main) after the plugin root's copy of a suite passed a tree it never read.
+
 **Seat**:
 One reviewer's slot in a review panel or fix round. A seat's registry leaf name and its spawnable
 agent id are not interchangeable, and some seats have no agent id at all;
