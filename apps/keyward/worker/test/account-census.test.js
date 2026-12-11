@@ -1,0 +1,190 @@
+// Guard 1 census (#13799, plan "Guard Contract" mutation 7). What it measures, over a closed list of the
+// surfaces that deploy, audit or watch keyward:
+//   - every 32-hex literal in code (comments stripped; any case, lowered before the compare) is on a
+//     reviewed per-file allowlist, and a comment may name only an id that file is allowed;
+//   - the main Soleur account id appears in no surface, in any case, code or comment, except once in the code
+//     of keyward-revoke.js's pinned LEGACY mode (deletes the two keyward tokens left on it; CTO ruling D3);
+//   - every Doppler read whose secret name is a string literal (a three-literal getter call, a literal
+//     `["secrets", "get", NAME]` argv, or a shell `doppler secrets get NAME`) is on a reviewed list;
+//   - every environment read whose name contains ACCOUNT or ZONE (`env.X`, `env["X"]`, a destructuring
+//     of `process.env` / `Bun.env`, a shell `$X` / `${X}`) is on a reviewed per-file list.
+// The Doppler and env extractors run on BOTH the comment-stripped code (exact per-read list) and the raw
+// file (its distinct names must be a subset of the same list), so a stripper desync (a regex literal holding
+// a lone quote turns the rest of a line into a "comment") cannot hide a read. Name patterns are
+// case-insensitive (`env.cfAccountId`, `$cf_zone_id`).
+// Guard 3 (apps/keyward/infra/main.test.sh) pins every Terraform account_id to the local, and the
+// account-owned deploy token is the runtime backstop.
+// RESIDUALS - forms this census does NOT see (stated, not chased):
+//   - a computed id (join/concat/fromCharCode), a computed Doppler name, or an env name without ACCOUNT or
+//     ZONE in it;
+//   - an aliased environment (`const e = process.env; e.CF_ACCOUNT_ID`, `Deno.env.get("X")`, a helper that
+//     takes the name as an argument);
+//   - a multi-name doppler argv (`doppler secrets get A B` captures only A) or a flag-first literal argv
+//     (`["secrets", "get", "--plain", NAME]`);
+//   - a shell `\` line continuation splitting `doppler secrets get` from its name;
+//   - regex-literal tokenization: stripComments does not know JS regex literals or nested `${}` templates;
+//     the raw-file pass is the backstop for the Doppler/env extractors and the raw `other` check for ids.
+import { describe, expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { CF_ACCOUNT_ID } from "../src/config.js";
+
+const ROOT = join(import.meta.dir, "..", "..", "..", "..");
+const MAIN_ACCOUNT = "66d4f93f7397f196544e9fe84c3557c2";
+const LEGACY_R2_ACCOUNT = "4d5ba6f096b2686fbdd404167dd4e125";
+const SENTRY_KEY = "f473d6708fcc759122278b9e48222dd9";
+const WATCHER = "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts";
+const ADMIN = "apps/keyward/bin/keyward-admin.ts";
+const AUDIT = "apps/keyward/bin/keyward-custody-audit.sh";
+const REVOKE = "apps/keyward/bin/keyward-revoke.js";
+
+const list = (dir, re) => readdirSync(join(ROOT, dir)).filter((f) => re.test(f)).map((f) => `${dir}/${f}`);
+const SURFACES = [
+  ...list("apps/keyward/bin", /\.(ts|js|sh)$/).filter((f) => !f.endsWith(".test.sh")),
+  ...list("apps/keyward/worker/src", /\.js$/),
+  ...list("apps/keyward/infra", /\.tf$/),
+  WATCHER,
+];
+
+// file -> exact sorted list of the 32-hex literals its CODE may hold (one entry per occurrence).
+const ALLOWED_HEX = {
+  [ADMIN]: [LEGACY_R2_ACCOUNT],
+  "apps/keyward/bin/keyward-mint.js": [CF_ACCOUNT_ID],
+  // LEGACY_ACCT: the pinned legacy delete mode (plan Step 0.5, CTO ruling D3); its exactly-once count is the pin.
+  [REVOKE]: [CF_ACCOUNT_ID, MAIN_ACCOUNT].sort(),
+  "apps/keyward/infra/main.tf": [LEGACY_R2_ACCOUNT],
+  "apps/keyward/infra/variables.tf": [CF_ACCOUNT_ID],
+  "apps/keyward/worker/src/config.js": [CF_ACCOUNT_ID, SENTRY_KEY].sort(),
+  [WATCHER]: [CF_ACCOUNT_ID],
+};
+// file -> exact sorted list of the literal Doppler names it reads (one entry per read).
+const ALLOWED_DOPPLER = {
+  [ADMIN]: ["DOPPLER_TOKEN_TF", "KEYWARD_CF_ACCOUNT_ID", "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY"],
+};
+// file -> the distinct ACCOUNT/ZONE env names it may read. The custody audit reads the id deploy passes in
+// (the pinned CF_ACCOUNT_ID), never one of its own choosing.
+const ALLOWED_ENV = {
+  [AUDIT]: ["CF_ACCOUNT_ID"],
+};
+
+// `//`, `/* */` (and `#` when hash) comments removed outside "…", '…' and `…` strings.
+export function stripComments(src, { hash = false } = {}) {
+  let out = "", i = 0, q = null;
+  while (i < src.length) {
+    const c = src[i];
+    if (q) {
+      out += c;
+      if (c === "\\") out += src[++i] ?? "";
+      else if (c === q) q = null;
+      i++;
+    } else if (c === '"' || c === "'" || c === "`") {
+      q = c; out += c; i++;
+    } else if (src.startsWith("//", i) || (hash && c === "#")) {
+      const j = src.indexOf("\n", i);
+      i = j < 0 ? src.length : j;
+    } else if (src.startsWith("/*", i)) {
+      const j = src.indexOf("*/", i + 2);
+      i = j < 0 ? src.length : j + 2;
+      out += " ";
+    } else {
+      out += c; i++;
+    }
+  }
+  return out;
+}
+const code = (f, src) => (/\.(js|ts)$/.test(f) ? stripComments(src) : f.endsWith(".tf") ? stripComments(src, { hash: true }) : src);
+
+export const hexLiterals = (src) =>
+  [...src.matchAll(/(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])/g)].map((m) => m[0].toLowerCase()).sort();
+// Doppler names read with a literal name: a (project, config, NAME) getter call with any quote style, a
+// literal ["secrets", "get", NAME] argv, or a shell `doppler secrets get NAME`.
+const Q = `["'\`]`;
+export const dopplerNames = (src) =>
+  [
+    ...src.matchAll(new RegExp(`\\b(?:dopplerGet|get)\\(\\s*${Q}[^"'\`]*${Q}\\s*,\\s*${Q}[^"'\`]*${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*\\)`, "g")),
+    ...src.matchAll(new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}`, "g")),
+    ...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g),
+  ].map((m) => m[1]).sort();
+const ACCT_NAME = /^[A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*$/i;
+// Environment reads whose name mentions an account or a zone (any case; `?.` included).
+export const envAccountReads = (src) =>
+  [
+    ...[...src.matchAll(/\benv\s*(?:\?\.|\.|(?:\?\.)?\[\s*["'`])\s*([A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*)/gi)].map((m) => m[1]),
+    // const { CF_ACCOUNT_ID: acct, ... } = process.env / Bun.env / env
+    ...[...src.matchAll(/\{([^{}]*)\}\s*=\s*(?:process\.|Bun\.)?env\b/g)].flatMap((m) =>
+      m[1].split(",").map((p) => p.split(":")[0].replace(/["'`\s]/g, "")).filter((n) => ACCT_NAME.test(n))),
+  ].sort();
+export const shellAccountReads = (src) =>
+  [...src.matchAll(/\$\{?([A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*)/gi)].map((m) => m[1]).sort();
+
+const read = (f) => readFileSync(join(ROOT, f), "utf8");
+const uniq = (a) => [...new Set(a)].sort();
+
+describe("Guard 1 census: account ids in keyward surfaces", () => {
+  test("the scan covers every expected surface (anti-vacuity)", () => {
+    for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_ENV)]) expect(SURFACES).toContain(f);
+    expect(SURFACES.length).toBeGreaterThanOrEqual(10);
+  });
+
+  test("every 32-hex literal in code is on the reviewed allowlist; comments name only allowed ids; no main id anywhere", () => {
+    for (const f of SURFACES) {
+      const raw = read(f);
+      const allowed = ALLOWED_HEX[f] ?? [];
+      expect({ f, hex: hexLiterals(code(f, raw)) }).toEqual({ f, hex: allowed });
+      const okIds = new Set([CF_ACCOUNT_ID, ...allowed]);
+      expect({ f, other: uniq(hexLiterals(raw).filter((h) => !okIds.has(h))) }).toEqual({ f, other: [] });
+      if (f !== REVOKE) expect({ f, main: raw.toLowerCase().includes(MAIN_ACCOUNT) }).toEqual({ f, main: false });
+    }
+  });
+
+  test("every literal-name Doppler read is on the reviewed list, per file (code exact; raw file a subset)", () => {
+    for (const f of SURFACES) {
+      const allowed = ALLOWED_DOPPLER[f] ?? [];
+      expect({ f, names: dopplerNames(code(f, read(f))) }).toEqual({ f, names: allowed });
+      const okNames = new Set(allowed);
+      expect({ f, rawExtra: uniq(dopplerNames(read(f))).filter((n) => !okNames.has(n)) }).toEqual({ f, rawExtra: [] });
+    }
+  });
+
+  test("no surface reads an account or zone id from the environment beyond its reviewed list (code and raw)", () => {
+    for (const f of SURFACES) {
+      const src = read(f);
+      const reads = f.endsWith(".sh") ? shellAccountReads(src) : [...envAccountReads(code(f, src)), ...envAccountReads(src)];
+      expect({ f, reads: uniq(reads) }).toEqual({ f, reads: ALLOWED_ENV[f] ?? [] });
+    }
+  });
+});
+
+describe("census extractors (harness rows)", () => {
+  test("H2: a fixture with another id is reported, not assumed", () => {
+    expect(hexLiterals(`const X = "${MAIN_ACCOUNT}"; // ${CF_ACCOUNT_ID}`)).toEqual([CF_ACCOUNT_ID, MAIN_ACCOUNT].sort());
+    expect(hexLiterals(`x = "${MAIN_ACCOUNT.toUpperCase()}"`)).toEqual([MAIN_ACCOUNT]);
+    expect(dopplerNames(`dopplerGet("soleur", "prd_terraform", "CF_ACCOUNT_ID")`)).toEqual(["CF_ACCOUNT_ID"]);
+    expect(dopplerNames(`get( "soleur" , "prd_terraform" , "CF_ZONE_ID" )`)).toEqual(["CF_ZONE_ID"]);
+    expect(dopplerNames(`dopplerGet('soleur', \`prd\`, 'CF_ACCOUNT_ID')`)).toEqual(["CF_ACCOUNT_ID"]);
+    expect(dopplerNames(`run("doppler", ["secrets", "get", "CF_ACCOUNT_ID", "--plain"])`)).toEqual(["CF_ACCOUNT_ID"]);
+    expect(dopplerNames(`A="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd --plain)"`)).toEqual(["CF_ACCOUNT_ID"]);
+    expect(dopplerNames(`doppler secrets get --plain -p soleur "CF_ZONE_ID"`)).toEqual(["CF_ZONE_ID"]);
+    expect(envAccountReads(`process.env.KEYWARD_WATCH_CF_ACCOUNT_ID; env["CF_ZONE_ID"]`)).toEqual(["CF_ZONE_ID", "KEYWARD_WATCH_CF_ACCOUNT_ID"]);
+    expect(envAccountReads(`const { CF_ACCOUNT_ID: acct, PATH } = process.env;`)).toEqual(["CF_ACCOUNT_ID"]);
+    expect(envAccountReads(`const {\n  KW_ZONE,\n} = Bun.env;`)).toEqual(["KW_ZONE"]);
+    expect(shellAccountReads(`acct="\${KEYWARD_ACCOUNT_ID:?}"; z=$CF_ZONE_ID`)).toEqual(["CF_ZONE_ID", "KEYWARD_ACCOUNT_ID"]);
+  });
+  test("H4: names in any case and optional-chained env reads are reported", () => {
+    expect(envAccountReads(`env.cfAccountId; process.env?.CF_ZONE_ID; env?.["kw_zone"]`)).toEqual(["CF_ZONE_ID", "cfAccountId", "kw_zone"]);
+    expect(shellAccountReads(`a=$cf_account_id`)).toEqual(["cf_account_id"]);
+  });
+  test("H5: a stripper desync hides a read from code() but not from the raw pass", () => {
+    const f = "apps/keyward/bin/x.ts";
+    const src = `const r = /"/, s = "// "; const a = process.env.CF_ACCOUNT_ID; dopplerGet("p", "c", "CF_ZONE_ID");\n`;
+    expect([envAccountReads(code(f, src)), dopplerNames(code(f, src))]).toEqual([[], []]);
+    expect([envAccountReads(src), dopplerNames(src)]).toEqual([["CF_ACCOUNT_ID"], ["CF_ZONE_ID"]]);
+  });
+  test("H1: a longer hex run is not mistaken for an id", () => {
+    expect(hexLiterals("a".repeat(64))).toEqual([]);
+  });
+  test("H3: comments are stripped, strings are not", () => {
+    expect(stripComments(`const u = "https://x//y"; // ${CF_ACCOUNT_ID}\n/* ${MAIN_ACCOUNT} */ 'a#b'`)).toBe(`const u = "https://x//y"; \n  'a#b'`);
+    expect(stripComments(`a = "x#y" # ${CF_ACCOUNT_ID}\n`, { hash: true })).toBe(`a = "x#y" \n`);
+  });
+});

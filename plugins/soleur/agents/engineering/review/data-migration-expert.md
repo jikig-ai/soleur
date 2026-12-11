@@ -50,6 +50,7 @@ For every data migration or backfill, you must:
 - [ ] Is the code path behind a feature flag or environment variable?
 - [ ] If we need to revert, how do we restore the data? Is there a snapshot/backfill procedure?
 - [ ] Are manual scripts written as idempotent rake tasks with SELECT verification?
+- [ ] Does a restore or replay call an erasure/anonymise function only after every row it keys on or touches is inserted, with those key columns untransformed? (#13798: nulling ids first, or inserting dependent inbox rows after the call, left erased users' data restored; see `knowledge-base/project/learnings/2026-12-09-a-restore-must-let-the-erasure-function-see-every-row-it-reaches.md`)
 
 ### 6. Structural Refactors & Code Search
 

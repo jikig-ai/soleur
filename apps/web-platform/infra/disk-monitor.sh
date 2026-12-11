@@ -63,22 +63,28 @@ if [[ -z "${RESEND_API_KEY:-}" ]]; then
   exit 0
 fi
 
-# --- Check Disk Usage ---
-USAGE_PCT=$(df --output=pcent / 2>/dev/null | tail -1 | tr -d ' %') || {
-  echo "WARNING: df command failed" >&2
-  exit 0
+# --- Cooldown Check (per-mount, per-threshold) ---
+# Root `/` keeps the legacy cooldown filename `disk-monitor-alert-${threshold}`
+# for backward compatibility; extra mounts append a sanitized path slug.
+cooldown_path_for() {
+  local target="$1" threshold="$2"
+  if [[ "$target" == "/" ]]; then
+    printf '%s/disk-monitor-alert-%s' "$COOLDOWN_DIR" "$threshold"
+  else
+    local slug
+    slug=$(printf '%s' "$target" | LC_ALL=C tr -c 'A-Za-z0-9' '_' | sed 's/^_*//; s/_*$//')
+    printf '%s/disk-monitor-alert-%s-%s' "$COOLDOWN_DIR" "$slug" "$threshold"
+  fi
 }
-AVAIL_KB=$(df --output=avail / 2>/dev/null | tail -1 | tr -d ' ') || AVAIL_KB="0"
-[[ "$AVAIL_KB" =~ ^[0-9]+$ ]] || AVAIL_KB=0
-AVAIL_GB=$(( AVAIL_KB / 1048576 ))
 
-# --- Cooldown Check (per-threshold) ---
 check_cooldown() {
-  local threshold="$1"
-  local cooldown_file="${COOLDOWN_DIR}/disk-monitor-alert-${threshold}"
+  local target="$1" threshold="$2"
+  local cooldown_file
+  cooldown_file=$(cooldown_path_for "$target" "$threshold")
   if [[ -f "$cooldown_file" ]]; then
     local last_alert
-    last_alert=$(cat "$cooldown_file")
+    last_alert=$(cat "$cooldown_file" 2>/dev/null | tr -d ' \n\r') || last_alert="0"
+    [[ "$last_alert" =~ ^[0-9]+$ ]] || last_alert=0
     local now
     now=$(date +%s)
     if [[ "$now" -lt "$((last_alert + COOLDOWN_SECONDS))" ]]; then
@@ -89,24 +95,58 @@ check_cooldown() {
 }
 
 update_cooldown() {
-  local threshold="$1"
-  date +%s > "${COOLDOWN_DIR}/disk-monitor-alert-${threshold}"
+  local target="$1" threshold="$2"
+  local cooldown_file
+  cooldown_file=$(cooldown_path_for "$target" "$threshold")
+  date +%s > "$cooldown_file"
+}
+
+# Privacy-safe top-consumer summary (#13311 S3): NEVER run `du` directly on
+# `/mnt/data/workspaces/*` or `/var/lib/soleur/worktrees/*` (their direct
+# children are raw workspace UUIDs, which must never enter Resend alert emails).
+# Uses `-x` (single-filesystem) and `sed -n '1,5p'` (drains stdin, zero SIGPIPE
+# under `set -euo pipefail`).
+top_consumers_for() {
+  local target="$1" du_raw=""
+  if [[ "$target" == "/" ]]; then
+    du_raw=$(timeout 10 du -xsh /* 2>/dev/null || true)
+  elif [[ "$target" == /mnt/data/* || "$target" == "/mnt/data" ]]; then
+    du_raw=$(timeout 10 du -xsh /mnt/data/* 2>/dev/null || true)
+  elif [[ "$target" == /var/lib/soleur/* || "$target" == "/var/lib/soleur" ]]; then
+    du_raw=$(timeout 10 du -xsh /var/lib/soleur/* 2>/dev/null || true)
+  else
+    local parent_dir
+    parent_dir=$(dirname "$target")
+    du_raw=$(timeout 10 du -xsh "${parent_dir}"/* 2>/dev/null || true)
+  fi
+  if [[ -z "$du_raw" ]]; then
+    printf '(unavailable)'
+  else
+    printf '%s\n' "$du_raw" | sort -rh | sed -n '1,5p'
+  fi
 }
 
 # --- Send Alert ---
 send_alert() {
-  local level="$1" threshold="$2"
+  local level="$1" threshold="$2" target="$3" usage_pct="$4" avail_gb="$5" top_consumers="${6:-}"
   local server_hostname
   server_hostname=$(hostname)
 
-  # Build disk consumer report lazily (only when alerting)
-  local TOP_CONSUMERS
-  TOP_CONSUMERS=$(timeout 10 du -sh /* 2>/dev/null | sort -rh | head -5) || TOP_CONSUMERS="(timed out)"
+  # Build disk consumer report lazily (only when alerting; reusable across CRIT+WARN)
+  local TOP_CONSUMERS="$top_consumers"
+  if [[ -z "$TOP_CONSUMERS" ]]; then
+    TOP_CONSUMERS=$(top_consumers_for "$target") || TOP_CONSUMERS="(timed out)"
+  fi
 
-  local SUBJECT="[${level}] Disk usage at ${USAGE_PCT}% on ${server_hostname}"
+  local SUBJECT
+  if [[ "$target" == "/" ]]; then
+    SUBJECT="[${level}] Disk usage at ${usage_pct}% on ${server_hostname}"
+  else
+    SUBJECT="[${level}] Disk usage at ${usage_pct}% on ${server_hostname} (${target})"
+  fi
   local BODY
-  BODY=$(printf 'Disk usage: %s%%\nAvailable: %sGB\n\nTop consumers:\n%s' \
-    "$USAGE_PCT" "$AVAIL_GB" "$TOP_CONSUMERS")
+  BODY=$(printf 'Mount: %s\nDisk usage: %s%%\nAvailable: %sGB\n\nTop consumers:\n%s' \
+    "$target" "$usage_pct" "$avail_gb" "$TOP_CONSUMERS")
 
   local PAYLOAD
   PAYLOAD=$(jq -n \
@@ -138,22 +178,64 @@ send_alert() {
   fi
 }
 
-# --- Evaluate Thresholds ---
-# Both thresholds are evaluated independently (not elif) so a 96% disk triggers
-# both CRITICAL and WARNING if neither is in cooldown. This matches standard
-# monitoring practice: warning and critical are separate alert channels.
-if [[ "$USAGE_PCT" -ge "$CRIT_THRESHOLD" ]]; then
-  if check_cooldown "$CRIT_THRESHOLD"; then
-    send_alert "CRITICAL" "$CRIT_THRESHOLD"
-    update_cooldown "$CRIT_THRESHOLD"
-  fi
+# --- Check Disk Usage across `/` + workspace/worktree mounts (#13311) ---
+# Deduplicate by `df --output=source` so a path sharing `/` (e.g. container
+# root-layer worktrees when not separately mounted) never fires duplicate alerts.
+# Uses `-` (not `:-`) so callers/tests can explicitly set DISK_MONITOR_EXTRA_PATHS="".
+EXTRA_PATHS="${DISK_MONITOR_EXTRA_PATHS-/mnt/data/workspaces /var/lib/soleur/worktrees}"
+TARGETS=("/")
+if [[ -n "$EXTRA_PATHS" ]]; then
+  read -r -a _extra_arr <<< "$EXTRA_PATHS"
+  TARGETS+=("${_extra_arr[@]}")
 fi
 
-if [[ "$USAGE_PCT" -ge "$WARN_THRESHOLD" ]]; then
-  if check_cooldown "$WARN_THRESHOLD"; then
-    send_alert "WARNING" "$WARN_THRESHOLD"
-    update_cooldown "$WARN_THRESHOLD"
+SEEN_DEVICES=" "
+for target in "${TARGETS[@]}"; do
+  if [[ "$target" != "/" && ! -e "$target" ]]; then
+    continue
   fi
-fi
+
+  dev=$(df --output=source "$target" 2>/dev/null | tail -1 | tr -d ' \r') || dev=""
+  if [[ -n "$dev" ]]; then
+    if [[ "$SEEN_DEVICES" == *" ${dev} "* ]]; then
+      continue
+    fi
+    SEEN_DEVICES="${SEEN_DEVICES}${dev} "
+  fi
+
+  USAGE_PCT=$(df --output=pcent "$target" 2>/dev/null | tail -1 | tr -d ' %\r') || {
+    echo "WARNING: df command failed for ${target}" >&2
+    continue
+  }
+  if [[ ! "$USAGE_PCT" =~ ^[0-9]+$ ]]; then
+    echo "WARNING: non-numeric df usage for ${target}, skipping" >&2
+    continue
+  fi
+  AVAIL_KB=$(df --output=avail "$target" 2>/dev/null | tail -1 | tr -d ' \r') || AVAIL_KB="0"
+  [[ "$AVAIL_KB" =~ ^[0-9]+$ ]] || AVAIL_KB=0
+  AVAIL_GB=$(( AVAIL_KB / 1048576 ))
+
+  # Both thresholds are evaluated independently (not elif) so a 96% disk triggers
+  # both CRITICAL and WARNING if neither is in cooldown. Compute top_consumers
+  # at most once per mount per tick.
+  cached_consumers=""
+  if [[ "$USAGE_PCT" -ge "$CRIT_THRESHOLD" ]]; then
+    if check_cooldown "$target" "$CRIT_THRESHOLD"; then
+      cached_consumers=$(top_consumers_for "$target") || cached_consumers="(timed out)"
+      send_alert "CRITICAL" "$CRIT_THRESHOLD" "$target" "$USAGE_PCT" "$AVAIL_GB" "$cached_consumers"
+      update_cooldown "$target" "$CRIT_THRESHOLD"
+    fi
+  fi
+
+  if [[ "$USAGE_PCT" -ge "$WARN_THRESHOLD" ]]; then
+    if check_cooldown "$target" "$WARN_THRESHOLD"; then
+      if [[ -z "$cached_consumers" ]]; then
+        cached_consumers=$(top_consumers_for "$target") || cached_consumers="(timed out)"
+      fi
+      send_alert "WARNING" "$WARN_THRESHOLD" "$target" "$USAGE_PCT" "$AVAIL_GB" "$cached_consumers"
+      update_cooldown "$target" "$WARN_THRESHOLD"
+    fi
+  fi
+done
 
 exit 0

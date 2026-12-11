@@ -14,9 +14,18 @@
  *   `e2e/.auth/founder.json`). `/auth/v1/user` picks the user by the bearer JWT's
  *   `sub` claim; `/auth/v1/token` refresh picks the session by `refresh_token`
  *   and answers 400 for an unknown one, so a silent identity swap fails loudly.
+ *
+ * Fixture-only branches (answered only when the request names a fixture id, so no other spec changes):
+ * - HELD_E2E_USERS (#12714): the held-files Settings states.
+ * - EGRESS_E2E_USERS (#12605): the Scope Grants web-egress states. The page's own reads are `/auth/v1/user`,
+ *   `user_session_state`, `workspace_members` and `workspaces`. The tenant `web_egress` read goes through
+ *   `getFreshTenantClient` in lib/supabase/tenant.ts: `mintFounderJwt` (admin getUserById, `runtime_mint_intent`,
+ *   `generate_link`, `verify`), then `denyProbe` (`is_jti_denied`), then the `get_workspace_web_egress` RPC.
+ * Every other request gets a 404 and one `[mock-supabase] unhandled` stderr line per actor, method and path.
  */
 import http from "node:http";
 import { TC_VERSION } from "../lib/legal/tc-version";
+import { sanitizeForLog } from "../lib/log-sanitize";
 
 export const MOCK_USER = {
   id: "test-user-id",
@@ -56,7 +65,7 @@ export const MOCK_FOUNDER: MockUser = {
  * the edge decoder is `Unsafe` (no signature check); the test mock
  * trusts itself.
  */
-function mintMockJwt(nowSeconds: number, user: MockUser = MOCK_USER): string {
+function mintMockJwt(nowSeconds: number, user: MockUser = MOCK_USER, jti?: string): string {
   const b64url = (obj: object) =>
     Buffer.from(JSON.stringify(obj))
       .toString("base64")
@@ -70,6 +79,7 @@ function mintMockJwt(nowSeconds: number, user: MockUser = MOCK_USER): string {
     role: "authenticated",
     iat: nowSeconds,
     exp: nowSeconds + 86400,
+    ...(jti === undefined ? {} : { jti }),
   });
   return `${header}.${payload}.mock-signature`;
 }
@@ -93,6 +103,113 @@ export const MOCK_FOUNDER_SESSION = {
   refresh_token: "test-founder-refresh-token",
   user: MOCK_FOUNDER,
 };
+
+/**
+ * #12714 Settings held-files card (e2e/settings-kb-sync-held.e2e.ts). Synthesized fixtures
+ * (cq-test-fixtures-synthesized-only): one user per card state, each answered ONLY for its own id, so no other spec
+ * sees these rows (MOCK_USER and MOCK_FOUNDER keep the 404 defaults). Solo users own the workspace whose id is their
+ * own; the two members belong to a team workspace through `user_session_state` + `workspace_members`.
+ * `ownerRpc` is the `is_workspace_owner` answer; "error" is the V10 role-unknown case (a 500 from the RPC).
+ */
+const HELD_ORG_ID = "00000000-0000-4000-8000-00000000c0a0";
+export const HELD_ORG_NAME = "Acme Team";
+const HELD_TEAM_WS = "00000000-0000-4000-8000-0000000012b1";
+const HELD_TEAM_WS_ZERO = "00000000-0000-4000-8000-0000000012b2";
+
+interface HeldUserFixture {
+  readonly id: string;
+  /** null: solo (the workspace id is the user id). */
+  readonly teamWorkspaceId: string | null;
+  readonly ownerRpc: boolean | "error";
+}
+
+export const HELD_E2E_USERS = {
+  ownerHeld: { id: "00000000-0000-4000-8000-0000000012a1", teamWorkspaceId: null, ownerRpc: true },
+  ownerZero: { id: "00000000-0000-4000-8000-0000000012a2", teamWorkspaceId: null, ownerRpc: true },
+  ownerNull: { id: "00000000-0000-4000-8000-0000000012a3", teamWorkspaceId: null, ownerRpc: true },
+  ownerPullBlocked: { id: "00000000-0000-4000-8000-0000000012a4", teamWorkspaceId: null, ownerRpc: true },
+  ownerCap: { id: "00000000-0000-4000-8000-0000000012a5", teamWorkspaceId: null, ownerRpc: true },
+  roleUnknown: { id: "00000000-0000-4000-8000-0000000012a6", teamWorkspaceId: null, ownerRpc: "error" },
+  memberHeld: { id: "00000000-0000-4000-8000-0000000012a7", teamWorkspaceId: HELD_TEAM_WS, ownerRpc: false },
+  memberZero: { id: "00000000-0000-4000-8000-0000000012a8", teamWorkspaceId: HELD_TEAM_WS_ZERO, ownerRpc: false },
+} as const satisfies Record<string, HeldUserFixture>;
+
+/** `workspaces` rows by id: the repo columns, the held count (migration 187) and the pull-blocked reason (188). */
+export const HELD_E2E_WORKSPACES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = (() => {
+  const row = (heldFiles: number | null, pullBlocked: string | null = null) => ({
+    organization_id: HELD_ORG_ID,
+    logo_path: null,
+    repo_url: "https://github.com/acme/widgets",
+    repo_status: "ready",
+    repo_last_synced_at: "2026-11-16T09:00:00Z",
+    github_installation_id: 4242,
+    kb_sync_held_files: heldFiles,
+    kb_sync_held_checked_at: "2026-11-16T09:00:00Z",
+    kb_sync_pull_blocked: pullBlocked,
+  });
+  const u = HELD_E2E_USERS;
+  return {
+    [u.ownerHeld.id]: row(3),
+    [u.ownerZero.id]: row(0),
+    [u.ownerNull.id]: row(null),
+    [u.ownerPullBlocked.id]: row(2, "untracked_collision"),
+    [u.ownerCap.id]: row(10_000),
+    [u.roleUnknown.id]: row(3),
+    [HELD_TEAM_WS]: row(3),
+    [HELD_TEAM_WS_ZERO]: row(0),
+  };
+})();
+
+const HELD_USERS_BY_ID: ReadonlyMap<string, HeldUserFixture> = new Map(
+  Object.values(HELD_E2E_USERS).map((u) => [u.id, u]),
+);
+
+/**
+ * A signed-in session for a fixture user (held-files or egress); each spec builds its storage state from it.
+ * `/auth/v1/token` refresh accepts held-files fixtures only. An egress fixture's session lasts 24 hours, well past
+ * one test, and a refresh would get a 400 and sign the test out loudly rather than pass (ruling R5-r).
+ */
+export function heldSessionFor(userId: string) {
+  const user: MockUser = { ...MOCK_USER, id: userId, email: `held-${userId.slice(-4)}@example.com` };
+  return {
+    access_token: mintMockJwt(MOCK_NOW_SECONDS, user),
+    token_type: "bearer",
+    expires_in: 86400,
+    expires_at: MOCK_NOW_SECONDS + 86400,
+    refresh_token: `held-refresh-${userId}`,
+    user,
+  };
+}
+
+/**
+ * #12605 Scope Grants web-egress disclosures (e2e/nav-states-scope-grants-web-egress.e2e.ts). Synthesized fixtures
+ * (cq-test-fixtures-synthesized-only), answered ONLY for these ids so no other spec sees them. Each is the Owner of a
+ * solo workspace whose id is its own, with a null organization so the dialog renders its longest ("unknown") copy.
+ * `jti` is the UUID the tenant mint requires in the minted token.
+ */
+export const EGRESS_E2E_USERS = {
+  on: { id: "00000000-0000-4000-8000-0000000012c1", jti: "00000000-0000-4000-8000-0000000012d1" },
+  off: { id: "00000000-0000-4000-8000-0000000012c2", jti: "00000000-0000-4000-8000-0000000012d2" },
+} as const;
+
+type EgressUserFixture = (typeof EGRESS_E2E_USERS)[keyof typeof EGRESS_E2E_USERS];
+
+const EGRESS_E2E_WORKSPACES: Readonly<
+  Record<string, { readonly organization_id: null; readonly name: string; readonly web_egress: boolean }>
+> = {
+  [EGRESS_E2E_USERS.on.id]: { organization_id: null, name: "Egress On Workspace", web_egress: true },
+  [EGRESS_E2E_USERS.off.id]: { organization_id: null, name: "Egress Off Workspace", web_egress: false },
+};
+
+const EGRESS_FIXTURES: readonly EgressUserFixture[] = Object.values(EGRESS_E2E_USERS);
+const EGRESS_USERS_BY_ID: ReadonlyMap<string, EgressUserFixture> = new Map(EGRESS_FIXTURES.map((u) => [u.id, u]));
+const egressHashedToken = (id: string) => `egress-hashed-token-${id}`;
+
+/** The `eq.` value of a PostgREST filter param, or null. */
+function eqParam(url: URL, col: string): string | null {
+  const v = url.searchParams.get(col);
+  return v?.startsWith("eq.") ? v.slice(3) : null;
+}
 
 /**
  * The `sub` claim of an unsigned bearer JWT, or null. Keyed on `sub`, never on
@@ -125,6 +242,8 @@ export const AUTH_COOKIE_NAME = "sb-localhost-auth-token";
 
 export function startMockSupabase(port: number): Promise<http.Server> {
   return new Promise((resolve, reject) => {
+    // One stderr line per distinct actor, method and path: the mock runs in the Playwright runner, so it reaches the CI log.
+    const unhandled = new Set<string>();
     const server = http.createServer((req, res) => {
       const url = new URL(req.url!, `http://localhost:${port}`);
       const accept = req.headers.accept ?? "";
@@ -149,6 +268,52 @@ export function startMockSupabase(port: number): Promise<http.Server> {
         res.end(JSON.stringify(wantsSingle ? rows[0] ?? {} : rows));
       }
 
+      function notFound() {
+        if (res.headersSent) return;
+        const actor = eqParam(url, "user_id") ?? bearerSub(req.headers.authorization ?? "") ?? "-";
+        const key = `${actor} ${req.method} ${url.pathname}`;
+        if (!unhandled.has(key)) {
+          unhandled.add(key);
+          // The key carries request-supplied text (query, bearer claim, path), so strip control characters first.
+          process.stderr.write(`[mock-supabase] unhandled actor=${sanitizeForLog(key, 300)}\n`);
+        }
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: "Not found", path: url.pathname }));
+      }
+
+      /**
+       * Run a handler on the parsed JSON body; a handler declines with `notFound()`. Always call it as
+       * `return withJsonBody(...)`: without the synchronous return the catch-all writes first and the late write throws.
+       */
+      function withJsonBody(handler: (body: Record<string, unknown>) => void): void {
+        void readBody(req)
+          .then((raw) => {
+            // A body that is not a JSON object is a request the mock does not answer.
+            let body: unknown;
+            try {
+              body = JSON.parse(raw || "{}");
+            } catch {
+              return notFound();
+            }
+            if (body === null || typeof body !== "object" || Array.isArray(body)) return notFound();
+            handler(body as Record<string, unknown>);
+          })
+          .catch((err: unknown) => {
+            // A handler or stream failure is a defect in the mock, not a missing branch: log it and answer 500, so the
+            // runner log does not point at an `unhandled` line for a branch that exists.
+            process.stderr.write(
+              `[mock-supabase] handler error ${req.method} ${sanitizeForLog(url.pathname, 200)}: ${sanitizeForLog(String(err), 300)}\n`,
+            );
+            if (res.destroyed) return;
+            if (res.headersSent) {
+              if (!res.writableEnded) res.end(); // writeHead ran before the throw; close the response so it cannot hang.
+              return;
+            }
+            res.writeHead(500);
+            res.end(JSON.stringify({ error: "mock handler error", path: url.pathname }));
+          });
+      }
+
       // ---- Auth endpoints ----
 
       if (url.pathname === "/auth/v1/user") {
@@ -161,8 +326,17 @@ export function startMockSupabase(port: number): Promise<http.Server> {
           res.end(JSON.stringify({ error: "unauthorized", message: "No authorization header" }));
           return;
         }
+        const sub = bearerSub(auth);
         res.writeHead(200);
-        res.end(JSON.stringify(bearerSub(auth) === MOCK_FOUNDER.id ? MOCK_FOUNDER : MOCK_USER));
+        res.end(
+          JSON.stringify(
+            sub === MOCK_FOUNDER.id
+              ? MOCK_FOUNDER
+              : sub !== null && (HELD_USERS_BY_ID.has(sub) || EGRESS_USERS_BY_ID.has(sub))
+                ? heldSessionFor(sub).user
+                : MOCK_USER,
+          ),
+        );
         return;
       }
 
@@ -191,7 +365,14 @@ export function startMockSupabase(port: number): Promise<http.Server> {
             } catch {
               refreshToken = undefined;
             }
-            const session = [MOCK_FOUNDER_SESSION, MOCK_SESSION].find((x) => x.refresh_token === refreshToken);
+            const heldId =
+              typeof refreshToken === "string" && refreshToken.startsWith("held-refresh-")
+                ? refreshToken.slice("held-refresh-".length)
+                : null;
+            const session =
+              heldId !== null && HELD_USERS_BY_ID.has(heldId)
+                ? heldSessionFor(heldId)
+                : [MOCK_FOUNDER_SESSION, MOCK_SESSION].find((x) => x.refresh_token === refreshToken);
             if (session === undefined) {
               res.writeHead(400);
               res.end(JSON.stringify({ error: "invalid_grant", error_description: "Invalid Refresh Token" }));
@@ -208,7 +389,108 @@ export function startMockSupabase(port: number): Promise<http.Server> {
         return;
       }
 
+      // #12605: the tenant mint path (mintFounderJwt in lib/supabase/tenant.ts), for EGRESS_E2E_USERS only, so the page
+      // reads `web_egress` through the real fail-closed resolver. Anything else reaches the 404 it always did.
+      if (req.method === "GET" && url.pathname.startsWith("/auth/v1/admin/users/")) {
+        const id = url.pathname.slice("/auth/v1/admin/users/".length);
+        if (EGRESS_USERS_BY_ID.has(id)) {
+          res.writeHead(200);
+          res.end(JSON.stringify(heldSessionFor(id).user));
+          return;
+        }
+      }
+      if (req.method === "POST" && url.pathname === "/auth/v1/admin/generate_link") {
+        return withJsonBody((body) => {
+          const fixture = EGRESS_FIXTURES.find((u) => heldSessionFor(u.id).user.email === body.email);
+          if (!fixture) return notFound();
+          // auth-js reads hashed_token from the top level, alongside the user fields.
+          res.writeHead(200);
+          res.end(JSON.stringify({ ...heldSessionFor(fixture.id).user, hashed_token: egressHashedToken(fixture.id) }));
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/auth/v1/verify") {
+        return withJsonBody((body) => {
+          const fixture = EGRESS_FIXTURES.find((u) => egressHashedToken(u.id) === body.token_hash);
+          if (!fixture) return notFound();
+          const session = heldSessionFor(fixture.id);
+          res.writeHead(200);
+          res.end(
+            JSON.stringify({
+              ...session,
+              access_token: mintMockJwt(Math.floor(Date.now() / 1000), session.user, fixture.jti),
+            }),
+          );
+        });
+      }
+
       // ---- PostgREST endpoints ----
+
+      if (req.method === "POST" && url.pathname === "/rest/v1/runtime_mint_intent") {
+        return withJsonBody((body) => {
+          if (typeof body.user_id !== "string" || !EGRESS_USERS_BY_ID.has(body.user_id)) return notFound();
+          res.writeHead(201);
+          res.end();
+        });
+      }
+
+      // #12714 held-files fixtures (HELD_E2E_USERS): answered only when the filter names a fixture id, else falls
+      // through to the defaults below (which 404 these tables), so no other spec changes behaviour.
+      if (url.pathname === "/rest/v1/user_session_state") {
+        const egressFixture = EGRESS_USERS_BY_ID.get(eqParam(url, "user_id") ?? "");
+        if (egressFixture) {
+          // Mirrors the production read order; not load-bearing for these null-org fixtures (ruling R2-r). Without it the
+          // 404 sends resolveCurrentWorkspaceId down its error fallback (reportSilentFallback, then userId), the same id,
+          // and the egress card's pointer read throws to `collection: "unknown"`, which equals the null-org result. A
+          // fixture with an organization_id would make this branch load-bearing.
+          sendRows([{ current_workspace_id: egressFixture.id, current_organization_id: null }]);
+          return;
+        }
+        const fixture = HELD_USERS_BY_ID.get(eqParam(url, "user_id") ?? "");
+        if (fixture) {
+          sendRows(
+            fixture.teamWorkspaceId
+              ? [{ current_workspace_id: fixture.teamWorkspaceId, current_organization_id: HELD_ORG_ID }]
+              : [],
+          );
+          return;
+        }
+      }
+      if (url.pathname === "/rest/v1/workspace_members") {
+        const egressFixture = EGRESS_USERS_BY_ID.get(eqParam(url, "user_id") ?? "");
+        if (egressFixture) {
+          const ws = eqParam(url, "workspace_id");
+          // Only the probe that names the fixture's own workspace gets a row; a read with no workspace_id filter gets none.
+          sendRows(
+            ws === egressFixture.id
+              ? [{ user_id: egressFixture.id, workspace_id: egressFixture.id, role: "owner" }]
+              : [],
+          );
+          return;
+        }
+        const fixture = HELD_USERS_BY_ID.get(eqParam(url, "user_id") ?? "");
+        if (fixture) {
+          // The membership probe (workspace_id + user_id): a member row only for the fixture's own team workspace.
+          const ws = eqParam(url, "workspace_id");
+          sendRows(
+            fixture.teamWorkspaceId && ws === fixture.teamWorkspaceId
+              ? [{ user_id: fixture.id, workspace_id: ws }]
+              : [],
+          );
+          return;
+        }
+      }
+      if (url.pathname === "/rest/v1/workspaces") {
+        const id = eqParam(url, "id") ?? "";
+        const row = HELD_E2E_WORKSPACES[id] ?? EGRESS_E2E_WORKSPACES[id];
+        if (row) {
+          sendRows([row]);
+          return;
+        }
+      }
+      if (url.pathname === "/rest/v1/organizations" && eqParam(url, "id") === HELD_ORG_ID) {
+        sendRows([{ name: HELD_ORG_NAME, owner_user_id: null }]);
+        return;
+      }
 
       if (url.pathname === "/rest/v1/users") {
         const select = url.searchParams.get("select") ?? "";
@@ -304,6 +586,44 @@ export function startMockSupabase(port: number): Promise<http.Server> {
         return;
       }
 
+      // #12714: the owner check the Settings identity resolver makes (supabase.rpc("is_workspace_owner")), answered
+      // only for a held-files fixture user; "error" is the V10 role-unknown case.
+      if (url.pathname === "/rest/v1/rpc/is_workspace_owner") {
+        const fixture = HELD_USERS_BY_ID.get(bearerSub(req.headers.authorization ?? "") ?? "");
+        if (fixture) {
+          if (fixture.ownerRpc === "error") {
+            res.writeHead(500);
+            res.end(JSON.stringify({ code: "XX000", message: "e2e: owner check failed" }));
+          } else {
+            res.writeHead(200);
+            res.end(JSON.stringify(fixture.ownerRpc));
+          }
+          return;
+        }
+      }
+
+      // #12605: the post-mint deny probe (`denyProbe` in `getFreshTenantClient`), for the fixtures' own jti values only.
+      if (req.method === "POST" && url.pathname === "/rest/v1/rpc/is_jti_denied") {
+        return withJsonBody((body) => {
+          if (!EGRESS_FIXTURES.some((u) => u.jti === body.p_jti)) return notFound();
+          res.writeHead(200);
+          res.end("false");
+        });
+      }
+
+      // #12605: the row's `web_egress` for the caller's own workspace, else null, as the real RPC answers a non-member.
+      if (req.method === "POST" && url.pathname === "/rest/v1/rpc/get_workspace_web_egress") {
+        const fixture = EGRESS_USERS_BY_ID.get(bearerSub(req.headers.authorization ?? "") ?? "");
+        if (fixture) {
+          return withJsonBody((body) => {
+            const webEgress =
+              body.p_workspace_id === fixture.id ? (EGRESS_E2E_WORKSPACES[fixture.id]?.web_egress ?? null) : null;
+            res.writeHead(200);
+            res.end(JSON.stringify(webEgress));
+          });
+        }
+      }
+
       // ---- Realtime (WebSocket upgrade attempt — reject gracefully) ----
 
       if (url.pathname.startsWith("/realtime/")) {
@@ -313,8 +633,7 @@ export function startMockSupabase(port: number): Promise<http.Server> {
       }
 
       // ---- Catch-all ----
-      res.writeHead(404);
-      res.end(JSON.stringify({ error: "Not found", path: url.pathname }));
+      notFound();
     });
 
     server.on("error", reject);

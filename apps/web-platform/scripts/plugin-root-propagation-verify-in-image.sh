@@ -6,7 +6,7 @@
 # `buildAgentEnv` injects reach the bwrap-SANDBOXED Bash — is a function of the
 # SDK's claude-CLI → bwrap env projection, which the SDK exercises only when the
 # sandbox actually ENGAGES. The SDK's sandbox availability check requires BOTH
-# bubblewrap AND socat; the deploy base image (node:22-slim) ships NEITHER by
+# bubblewrap AND socat; the deploy base image (node:24-trixie-slim) ships NEITHER by
 # default, so the probe must run in that base image with socat installed to be
 # faithful (same capture-env==replay-env==deploy-image invariant as ADR-079's
 # sandbox-canary-verify-in-image.sh). bwrap itself is replaced by an in-process
@@ -38,7 +38,7 @@ esac
 
 APP_DIR="${PLUGIN_ROOT_PROBE_APP_DIR:-apps/web-platform}"
 # Pin to the same base as apps/web-platform/Dockerfile (keep in sync on a base bump).
-IMG="${PLUGIN_ROOT_PROBE_BASE_IMAGE:-node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da}"
+IMG="${PLUGIN_ROOT_PROBE_BASE_IMAGE:-node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143}"
 
 if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   printf '{"verdict":"infra_error","reason":"creds_absent"}\n'

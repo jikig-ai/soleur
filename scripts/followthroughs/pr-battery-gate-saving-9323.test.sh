@@ -76,8 +76,8 @@ FAKE
 chmod +x "$TMP/bin/gh"
 
 # build_fx <dir> <n-runs> <minutes-per-run> [bot-count] [machinery-count] [escape-pr] [tsv-mode] [arts-per-run]
-# tsv-mode: full = every gated skip_suite label (realized ~51 suite-min, PASS), lite = one cheap label
-# (realized ~0.24, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
+# tsv-mode: full = every gated skip_suite label (realized ~71.4 suite-min, PASS), lite = one cheap label
+# (realized ~0.19, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
 # arts-per-run: how many suite-timings-(scripts|scripts-heavy)-N artifacts each run carries (a real run has ~11).
 build_fx() {
   local fx="$1" n="$2" mins="$3" bots="${4:-0}" mach="${5:-0}" esc="${6:-}" tsv_mode="${7:-full}" arts_n="${8:-1}"
@@ -116,7 +116,7 @@ build_fx() {
     # suite-timings-(scripts|scripts-heavy)-N artifacts (the strict selector the probe shares with watch-shard-balance)
     local aj="" an anm
     for ((an = 1; an <= arts_n; an++)); do
-      anm="suite-timings-scripts-$an"; (( an > 8 )) && anm="suite-timings-scripts-heavy-$((an - 8))"
+      anm="suite-timings-scripts-$an"; (( an > 12 )) && anm="suite-timings-scripts-heavy-$((an - 12))"
       aj="${aj:+$aj,}{\"id\":$((5000 + i * 100 + an)),\"name\":\"$anm\"}"
     done
     [ "$tsv_mode" != none ] && aj="[$aj]" || aj="[]"
@@ -139,9 +139,9 @@ expect() {
   if [[ "$rc" == "$want" && "$out" == *"$text"* ]]; then pass "$label (rc=$rc)"; else fail "$label: want rc=$want containing '$text', got rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 }
 
-build_fx "$TMP/s1" 25 40;           expect "PASS: 25 runs at 40 runner-min (realized ~51.5 suite-min clears the 20-min bar), a skipped job is not counted" 0 "PASS" "$TMP/s1"
+build_fx "$TMP/s1" 25 40;           expect "PASS: 25 runs at 40 runner-min (realized ~71.4 suite-min clears the 20-min bar), a skipped job is not counted" 0 "PASS" "$TMP/s1"
 if grep -q 'runs/500[0-9]*/jobs' "$TMP/s1/requests.log"; then fail "a green push run issued a jobs read — the jobs read is red-run-only"; else pass "a green push run issues no jobs read (the need_min listing bound holds)"; fi
-build_fx "$TMP/s2" 25 70 0 0 "" lite; expect "FAIL: realized saving 0.24 suite-min is under the 20-min bar" 1 "FAIL: mean realized saving" "$TMP/s2"
+build_fx "$TMP/s2" 25 70 0 0 "" lite; expect "FAIL: realized saving 0.19 suite-min is under the 20-min bar" 1 "FAIL: mean realized saving" "$TMP/s2"
 build_fx "$TMP/s3" 25 40 0 0 110;   expect "FAIL: a green PR whose merge-commit push run is red is an escape" 1 "ESCAPE: PR 110" "$TMP/s3"
 build_fx "$TMP/s4" 5 40;            expect "NOT YET: 5 qualifying runs (< 20)" 2 "NOT YET" "$TMP/s4"
 build_fx "$TMP/s5" 25 40; printf '{"merged_at":null}\n' > "$TMP/s5/pr-9324.json"
@@ -152,8 +152,8 @@ build_fx "$TMP/s7" 25 40 0 10;      expect "machinery-touching PRs are excluded 
 build_fx "$TMP/s8" 25 40 10;        expect "bot PRs are excluded (25 - 10 = 15 < 20)" 2 "NOT YET: 15" "$TMP/s8"
 build_fx "$TMP/s9" 25 40;           expect "an unset GH_TOKEN is CANNOT ESTABLISH, never a pass" 3 "GH_TOKEN is not set" "$TMP/s9" GH_TOKEN=
 # --- boundaries and the qualification rules a reviewer found unpinned -----------------------------------
-build_fx "$TMP/b1" 20 56;           expect "realized saving at the full gated skip set (~51 suite-min) meets the 20-min bar" 0 "PASS" "$TMP/b1"
-build_fx "$TMP/b2" 20 56.1 0 0 "" lite; expect "realized saving under the bar FAILs honestly (0.24 suite-min, never a baseline pass)" 1 "FAIL: mean realized saving" "$TMP/b2"
+build_fx "$TMP/b1" 20 56;           expect "realized saving at the full gated skip set (~71.4 suite-min) meets the 20-min bar" 0 "PASS" "$TMP/b1"
+build_fx "$TMP/b2" 20 56.1 0 0 "" lite; expect "realized saving under the bar FAILs honestly (0.19 suite-min, never a baseline pass)" 1 "FAIL: mean realized saving" "$TMP/b2"
 build_fx "$TMP/b3" 19 40;           expect "boundary: 19 qualifying runs is NOT YET" 2 "NOT YET: 19" "$TMP/b3"
 build_fx "$TMP/b4" 25 2; sed -i 's/"conclusion":"success"/"conclusion":"failure"/g' "$TMP/b4/runs.json"
                                     expect "red runs are excluded: 25 cheap FAILED runs must not read as a saving" 2 "NOT YET: 0" "$TMP/b4"
@@ -352,18 +352,18 @@ if grep -qE 'page=[2-9]' "$TMP/s1/requests.log"; then fail "a short page 1 must 
 build_fx "$TMP/q1" 25 40; printf '{"resources":{"core":{"remaining":5}}}' > "$TMP/q1/rate_limit.json"
                                     expect "quota cut: remaining=5 under the floor is NOT YET, never a failed read" 2 "NOT YET" "$TMP/q1"
 build_fx "$TMP/e1" 25 40 0 0 "" none; expect "missing suite-timings artifact evidence is NOT YET, never FAIL" 2 "NOT YET" "$TMP/e1"
-# --- the review-round rows: the real ~11-artifact run shape, cross-artifact dedupe, transport-vs-absent, the
+# --- the review-round rows: the real ~15-artifact run shape at K=12+3, cross-artifact dedupe, transport-vs-absent, the
 # strict name selector, the hostile branch, the unpriced gated label, the wall deadline ---------------------
-build_fx "$TMP/m11" 25 40 0 0 "" full 11
-                                    expect "11 suite-timings artifacts per run (the real shape, 12 reads/run): 21 fully evidenced under the 260 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=21" "$TMP/m11"
+build_fx "$TMP/m11" 25 40 0 0 "" full 15
+                                    expect "15 suite-timings artifacts per run (the real shape at K=12+3, 16 reads/run): 20 fully evidenced under the 320 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=20" "$TMP/m11"
 out="$(env FX="$TMP/m11" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc=$?
-if [[ "$rc" == 0 && "$out" == *"realized_saving_min=51.5"* && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
-  pass "11-artifact fixture: cross-artifact dedupe holds (51.5 suite-min, not ~540) and the unpriced gated label is named on the status line"
+if [[ "$rc" == 0 && "$out" == *"realized_saving_min=71.4"* && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
+  pass "15-artifact fixture: cross-artifact dedupe holds (71.4 suite-min, not ~1070) and the unpriced gated label is named on the status line"
 else fail "multi-artifact dedupe/unpriced: rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 build_fx "$TMP/dx" 25 40 0 0 "" full 2
 mkdir -p "$TMP/dx/zd1" "$TMP/dx/zd2"
 # one gated label priced twice in a run — once inside a single artifact and once across two artifacts: dedupe must
-# count it once either way (b+b+c / c+d unions to b+c+d = 27.2 suite-min; without dedupe it reads 35.8 or 44.2)
+# count it once either way (b+b+c / c+d unions to b+c+d = 27.2 suite-min; without dedupe it reads 36.8 or 45.2)
 printf 'scripts/test-all-affected-b\t0\tskip=relevance\nscripts/test-all-affected-b\t0\tskip=relevance\nscripts/test-all-affected-c\t0\tskip=relevance\n' > "$TMP/dx/zd1/suite-timings.tsv"
 printf 'scripts/test-all-affected-c\t0\tskip=relevance\nscripts/test-all-affected-d\t0\tskip=relevance\n' > "$TMP/dx/zd2/suite-timings.tsv"
 for i in $(seq 1 25); do

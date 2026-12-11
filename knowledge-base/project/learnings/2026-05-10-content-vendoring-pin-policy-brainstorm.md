@@ -73,6 +73,7 @@ That framing collapses the cost of the second future lift to "add a registry row
 - **Brainstorm Phase 1.1:** Add a sanity-check anchor to the learnings-researcher prompt — pass at least one known-existing learning path; if the agent reports it absent, re-prompt with absolute paths. Pattern: `Verify <path> exists via 'test -f'; if not, your search scope is wrong — re-scope before reporting findings.`
 
 - **Brainstorm Phase 0.25:** Add an early exit: "If `last_updated` is within 7 days AND the brainstorm topic is in [governance, infra, ops, ci, content-vendoring, internal-tooling], skip the milestone reconciliation." This makes the shortcut legitimate-by-spec.
+  (Superseded 2026-11-26: brainstorm Phase 0.25 is report-only and no longer reads `last_updated`; see the ADR-094 amendment of 2026-11-26.)
 
 - **Cron-freshness designs:** Add a checklist item to spec-templates: "Does this design depend on a cron's success? If yes, what runtime check fails loud when the cron fell behind?"
 

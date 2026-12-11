@@ -76,6 +76,7 @@ const SURFACE_GROUPS: readonly string[] = [
   "components/analytics/analytics-dashboard.tsx",
   "components/inbox/conversation-row.tsx",
   "components/dashboard/foundation-cards.tsx",
+  "components/pwa/pwa-controls.tsx",
   "app/shared/[token]/page.tsx",
 
   // Group F — UI primitives + global-error

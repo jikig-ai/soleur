@@ -1,10 +1,12 @@
 name: CI
+# Runner pinned to ubuntu-24.04 until the uutils-on-ubuntu-26.04 test failures are fixed (un-pin tracker #12790). push-dedupe, draft-light and the `test` aggregator stay on ubuntu-latest: their structural tests pin that runner.
 
 on:
   push:
     branches: [main]
   # `ready_for_review` is listed so a draft PR that is marked ready gets a FULL run (ADR-276 S3, #9728); naming only the new
-  # type would drop the defaults, so the whole list is spelled out.
+  # type would drop the defaults, so the whole list is spelled out. Here FULL means no draft-light elision;
+  # a separately proven content-based in-job skip (for example markdown-only mutation-battery rows) is full-equivalent evidence.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue (#5780). The queue dispatches `merge_group` against the
@@ -13,8 +15,8 @@ on:
   # the CLA rows (CodeQL is advisory, not required) — e.g. `test`, `e2e`, and the
   # `guards-ruleset` umbrella, whose `name:` IS the required context for the
   # folded member guards: adr-ordinals, rule-body-lint, tc-document-sha-guard,
-  # marketplace-manifest-guard, service-role-allowlist-gate, credential-path-guard,
-  # cve-safe-status, lockfile-sync, grok-fidelity) must run on
+  # marketplace-manifest-guard, actions-event-policy, service-role-allowlist-gate, credential-path-guard,
+  # cve-safe-status, kb-archive, lockfile-sync, grok-fidelity) must run on
   # `merge_group` — do NOT add an `event_name == 'pull_request'` gate to any of
   # them or that required context never reports → the queue entry stalls pending
   # forever. Since ADR-276 S2 (#9512) the heavy jobs, incl. `test` and `e2e`, DO carry an event-aware `if:` whose
@@ -24,7 +26,8 @@ on:
   # required-checks.txt is.
   # ADR-276 S3 (#9728): while the repository variable CI_DRAFT_LIGHT is exactly `on`, a push to a DRAFT pull request skips the four
   # heavy families (see `draft-light`) and the `test` aggregator then concludes RED by design (Option R), so a light run can never
-  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run are full.
+  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run have no draft-light elision. Any reduction
+  # must be an independently proven content-based in-job skip carrying full-equivalent evidence, never draft-light elision.
   # `tc-document-sha-guard` (a member step of `guards-ruleset`) additionally
   # receives `MERGE_GROUP_BASE_SHA` so its T&C TC_VERSION-bump bypass still works
   # on the candidate (github.base_ref is empty on merge_group). `detect-changes`
@@ -98,7 +101,7 @@ jobs:
     # 15m — measured max 0.3m over 10 successful main runs (#8020);
     # >=3x headroom. Was UNDECLARED, i.e. GitHub's 360m default.
     timeout-minutes: 15
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       docs: ${{ steps.filter.outputs.docs }}
     steps:
@@ -241,8 +244,9 @@ jobs:
           # full battery — eliding the push run here would leave main with no post-merge full-battery run for that SHA, which
           # is the oracle's backstop. Every leg the lane can skip must have concluded `success` in that merge_group run: the
           # six heavy legs PLUS shard-totality-mutations. A `skipped`, absent, running or malformed entry fails closed.
-          # Matrix children are grouped by their base name (`test-scripts (1/8)` -> `test-scripts`), so the set check is over
-          # the SEVEN lane-skippable legs and every one of their child jobs. The leg-name set is pinned bi-directionally with
+          # Matrix children are grouped by their base name (`test-scripts (1/12)` -> `test-scripts`), so the set check is over
+          # the SEVEN lane-skippable legs and every one of their child jobs. test-webplat-mutations additionally
+          # requires exactly five children after the #13318 rows split — a missing arm is not complete coverage. The leg-name set is pinned bi-directionally with
           # the driver's allowlist and the aggregator's six-name regex by the sentinel: a new skippable leg requires editing
           # all three in the same diff.
           reason=legs_incomplete
@@ -251,8 +255,9 @@ jobs:
              | {b: (.name | sub(" \\(.*$"; "")), c: .conclusion}
              | select(.b as $x | ["test-webplat","test-webplat-mutations","test-bun","test-scripts","test-scripts-heavy","web-platform-build","shard-totality-mutations"] | index($x))]
             | group_by(.b)
-            | map(all(.[]; .c == "success"))
-            | (length == 7) and all(.[]; .)' 2>/dev/null) || finish
+            | map({b: .[0].b, n: length, ok: all(.[]; .c == "success")})
+            | (length == 7) and all(.[]; .ok)
+              and (((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' 2>/dev/null) || finish
           [ "$legs_ok" = "true" ] || finish
           would=true
           emit "would_elide=true"
@@ -390,7 +395,7 @@ jobs:
   oracle-selection:
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && vars.CI_ORACLE_LANE != '' }}
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       contents: read
@@ -445,17 +450,18 @@ jobs:
             printf 'oracle-lane: switch=unreadable locked=na reason=no_base_driver files=0 oracle_only=false would_skip=none active=false\n' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06): the bound owner-review gate for the
-  # oracle surface (scripts/ci-oracle-surface.txt), REQUIRED from its first commit (paired-edit contract, ADR-032). pull_request: the
-  # merge-ref diff's intersection with the BASE commit's resolved oracle list must be empty, or the author is deruelle, or a
-  # deruelle APPROVED review bound to the head SHA exists. merge_group: every member's queued head must show its
+  # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06, amended 2026-12-04): the bound
+  # admin/maintainer review gate for the oracle surface (scripts/ci-oracle-surface.txt), REQUIRED from its first
+  # commit (paired-edit contract, ADR-032). pull_request: the merge-ref diff's intersection with the BASE commit's
+  # resolved oracle list must be empty, or the author is a human repository admin/maintainer, or a human repository
+  # admin/maintainer APPROVED review bound to the head SHA exists. merge_group: every member's queued head must show its
   # LATEST oracle-review-required check-run completed/success — the self-loop is closed by enumerating members, never
   # by self-report. Fail-closed on every unknown (API failure, truncated enumeration, unbindable anchor, missing
   # member context, unreadable base list). Runs on pull_request and merge_group only, written positively — a required
   # context must report on every PR. pull-requests: read is what the reviews read needs.
   oracle-review-required:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -550,7 +556,7 @@ jobs:
     # old job name as the leading token and are quoted because ` #` would
     # otherwise start a YAML comment mid-scalar.
     timeout-minutes: 15
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Pinned + checksum-verified, same shape as the gitleaks install below. Variables are
     # workflow-internal literals; no untrusted input is interpolated into the run: blocks.
     # To upgrade, bump BOTH together — the checksum is for actionlint_<VERSION>_linux_amd64.tar.gz.
@@ -768,21 +774,21 @@ jobs:
     # 15m — measured max 0.2m over 10 successful main runs (#8020);
     # >=3x headroom. Was UNDECLARED, i.e. GitHub's 360m default.
     timeout-minutes: 15
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Encryption posture — Layer A repo-sweep (ADR-140)
         run: python3 scripts/lint-encryption-posture.py --repo-sweep
 
   # ─── guards-ruleset (#12089): ONE required-context umbrella over the small
-  # guard jobs (eight at the fold; cve-safe-status joined in #12348) that each used to burn a runner slot — the
+  # guard jobs (eight at the fold; cve-safe-status joined in #12348, kb-archive in #13123) that each used to burn a runner slot — the
   # `lint-bot-statuses` fold precedent (#8149) applied to the required set. The
   # REQUIRED CONTEXT is this job's `name:` — `guards-ruleset` — pinned in
   # infra/github/ruleset-ci-required.tf +
   # scripts/ci-required-ruleset-canonical-required-status-checks.json +
   # scripts/required-checks.txt (16 → 3 umbrella contexts, ADR-032 amendment
   # 2026-11-06). The folded contexts are gone as check names but live on as
-  # MEMBER step ids: every member step carries `if: ${{ !cancelled() }}` so one
+  # MEMBER step ids: every member step carries a `!cancelled()` `if:` so one
   # red member never hides the rest, and the `aggregate` step at the bottom
   # prints every member's verdict and fails the job iff any member failed —
   # skipped ≠ success: a member that produced no verdict on an event it owes
@@ -790,16 +796,22 @@ jobs:
   #
   # NO job-level event `if:` — a required context that does not report on
   # merge_group pends the queue forever (the header note's INVARIANT; every
-  # member below is always-run by the same argument: the `rule-body-lint` /
-  # `enforce` / `tenant-integration-required` precedent — each member is green
-  # on its own no-op path, so no event gating is needed or allowed here).
+  # member but one is always-run by the same argument: the `rule-body-lint` /
+  # `enforce` / `tenant-integration-required` precedent — each is green on its
+  # own no-op path. The exception is kb-archive, whose STEP-level `if:` names
+  # pull_request and merge_group and whose aggregate row carries that scope).
   guards-ruleset:
     name: guards-ruleset
+    # `pull-requests: read` is for the kb-archive member's live label read (#13123). No other member `run:` step is given
+    # the token; the two setup actions and checkout take it as their default input, read-only.
+    permissions:
+      contents: read
+      pull-requests: read
     # 20m — the eight folded jobs measured ~4m serial over the #8020 sample
     # (max member 1.4m lockfile-sync; the rest <=0.8m) plus ~2m of member
     # installs (npm@11 pin, Bun, the pinned Grok CLI); >=3x headroom.
     timeout-minutes: 20
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       GROK_PIN: "1.0.41"
       # sha256 of grok-${GROK_PIN}-linux-x86_64, measured 2026-09-24. xAI publishes no
@@ -836,6 +848,30 @@ jobs:
         if: ${{ !cancelled() }}
         name: Lint advisory-id safe-status pairings in knowledge-base (full scan)
         run: python3 -I scripts/lint-cve-safe-status.py
+
+      # ── member: kb-archive (#13123, ADR-032 addendum 2026-11-29 — live
+      # knowledge-base artifacts). The server-side arm of
+      # .claude/hooks/ship-kb-archive-gate.sh: it reads the diff, so it does not
+      # matter how the merge command was spelled. The one event-gated member
+      # here: a push or dispatch run has no pull request to judge. No fetch:
+      # the depth-0 checkout already holds origin/main, the PR head and the
+      # queue base. Only the checkout and
+      # cve-safe-status run before it.
+      # Pinned by scripts/ci-kb-archive-gate.test.sh. ──
+      - id: kb-archive
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        name: Refuse unarchived knowledge-base artifacts (live paths)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-kb-archive-gate.sh
 
       # ── member: adr-ordinals (PR-B #4379 ADR-040 + ADR-041 sentinel) ──
       - id: adr-ordinals
@@ -900,6 +936,24 @@ jobs:
         name: Guard 1 self-test (marketplace ruleset probe, fixture-driven)
         run: bash scripts/verify-marketplace-ruleset.test.sh
 
+      # ── member: actions-event-policy (#13445 — the pull_request_target
+      # Actions event policies). Any repo-level `restrict_action_events` policy
+      # lifts GitHub's pull_request_target block REPO-WIDE, so this guard is the
+      # sole control: the set of workflows declaring pull_request_target must
+      # equal the canonical's exact include paths, and each file's full event set
+      # must equal its policy's allowed_events
+      # (scripts/actions-event-policy-canonical.json). No automation reads the
+      # live policies (#13457); the drift leg watches CLA run outcomes, and
+      # `--check` is a local maintainer tool. `-I` as for cve-safe-status. ──
+      - id: actions-event-policy
+        if: ${{ !cancelled() }}
+        name: Lint pull_request_target workflows against the Actions event policy canonical
+        run: python3 -I scripts/lint-actions-event-policy.py
+      - id: actions-event-policy-selftest
+        if: ${{ !cancelled() }}
+        name: Actions event policy guard self-test (mutation matrix)
+        run: bash scripts/actions-event-policy.test.sh
+
       # ── member: service-role-allowlist-gate (PR-B §1.6 — rejects any importer
       # of createServiceClient / getServiceClient in apps/web-platform/{server,
       # lib} not in .service-role-allowlist; CODEOWNERS pins the allowlist). ──
@@ -935,16 +989,14 @@ jobs:
         name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
       - id: lockfile-sync-npm-pin
         if: ${{ !cancelled() }}
         name: Override bundled npm with npm@11
-        # `actions/setup-node@v4.4.0` ships npm 10.9.x with node-version 22 and
-        # has no `npm-version` input — `npm install -g npm@<exact>` is the only
-        # available pin mechanism. Operators on Node 23+ or post-`bun add`
-        # flows produce npm 11 lockfiles; pinning here keeps CI and the
-        # committed lockfile on the same major so the regenerate-and-diff
-        # check below is meaningful. The bundled npm 10.x is discarded
+        # `actions/setup-node@v4.4.0` has no `npm-version` input, so even with
+        # node-version 24 bundling npm 11.x, `npm install -g npm@<exact>` is the
+        # only pin mechanism that keeps CI and the committed lockfile on the
+        # exact same npm 11 patch so the regenerate-and-diff check is meaningful.
         # (the global install replaces it for the rest of this job only).
         run: npm install -g npm@11.21.1
       - id: lockfile-sync-regen-webplat
@@ -971,11 +1023,16 @@ jobs:
         name: Regenerate package-lock.json (pen-cli prefix)
         working-directory: plugins/soleur/skills/pencil-setup/scripts/pen-cli
         run: npm install --package-lock-only
+      - id: lockfile-sync-regen-kb-semantic
+        if: ${{ !cancelled() }}
+        name: Regenerate package-lock.json (kb-semantic engine)
+        working-directory: plugins/soleur/lib/kb-semantic
+        run: npm install --package-lock-only
       - id: lockfile-sync
         if: ${{ !cancelled() }}
         name: Check lockfile sync
         run: |
-          if ! git diff --exit-code apps/web-platform/package-lock.json package-lock.json plugins/soleur/skills/pencil-setup/scripts/package-lock.json plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json spike/package-lock.json; then
+          if ! git diff --exit-code apps/web-platform/package-lock.json package-lock.json plugins/soleur/skills/pencil-setup/scripts/package-lock.json plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json plugins/soleur/lib/kb-semantic/package-lock.json spike/package-lock.json; then
             echo "::error::A package-lock.json is out of sync with its package.json."
             echo "::error::Run 'npx --yes npm@11 install --package-lock-only' in the affected directory (apps/web-platform/ and/or the repo root) and commit the result. (CI pins npm@11 — a different npm version locally produces a divergent lockfile shape.)"
             exit 1
@@ -1074,7 +1131,8 @@ jobs:
       # required context — is green iff every member guard produced a verdict
       # and none failed. Per member: any failed/cancelled step FAILs the member;
       # all-skipped on an event the member covers (scope `*` = every event this
-      # workflow fires on, and every member here is unconditional) FAILs it too
+      # workflow fires on; kb-archive covers pull_request and merge_group, and
+      # every other member here is unconditional) FAILs it too
       # — a member may never report a skip as a pass. `outcome` is printed where
       # it differs from `conclusion` (continue-on-error honesty; no member here
       # carries it, but the aggregate stays truthful if one is added).
@@ -1091,10 +1149,12 @@ jobs:
           member rule-body-lint '*' 'rule-body-lint,rule-body-lint-ratchet' '${{ steps.rule-body-lint.conclusion }},${{ steps.rule-body-lint-ratchet.conclusion }}' '${{ steps.rule-body-lint.outcome }},${{ steps.rule-body-lint-ratchet.outcome }}' || failed=1
           member tc-document-sha-guard '*' 'tc-document-sha-guard' '${{ steps.tc-document-sha-guard.conclusion }}' '${{ steps.tc-document-sha-guard.outcome }}' || failed=1
           member marketplace-manifest-guard '*' 'marketplace-manifest-guard,marketplace-manifest-guard-selftest,marketplace-manifest-guard-probe' '${{ steps.marketplace-manifest-guard.conclusion }},${{ steps.marketplace-manifest-guard-selftest.conclusion }},${{ steps.marketplace-manifest-guard-probe.conclusion }}' '${{ steps.marketplace-manifest-guard.outcome }},${{ steps.marketplace-manifest-guard-selftest.outcome }},${{ steps.marketplace-manifest-guard-probe.outcome }}' || failed=1
+          member actions-event-policy '*' 'actions-event-policy,actions-event-policy-selftest' '${{ steps.actions-event-policy.conclusion }},${{ steps.actions-event-policy-selftest.conclusion }}' '${{ steps.actions-event-policy.outcome }},${{ steps.actions-event-policy-selftest.outcome }}' || failed=1
           member service-role-allowlist-gate '*' 'service-role-allowlist-gate,service-role-allowlist-gate-selftest' '${{ steps.service-role-allowlist-gate.conclusion }},${{ steps.service-role-allowlist-gate-selftest.conclusion }}' '${{ steps.service-role-allowlist-gate.outcome }},${{ steps.service-role-allowlist-gate-selftest.outcome }}' || failed=1
           member credential-path-guard '*' 'credential-path-guard' '${{ steps.credential-path-guard.conclusion }}' '${{ steps.credential-path-guard.outcome }}' || failed=1
           member cve-safe-status '*' 'cve-safe-status' '${{ steps.cve-safe-status.conclusion }}' '${{ steps.cve-safe-status.outcome }}' || failed=1
-          member lockfile-sync '*' 'lockfile-sync-setup-node,lockfile-sync-npm-pin,lockfile-sync-regen-webplat,lockfile-sync-regen-root,lockfile-sync-regen-pencil,lockfile-sync-regen-spike,lockfile-sync-regen-pencli,lockfile-sync,lockfile-sync-dual-lockfile,lockfile-sync-install-sites,lockfile-sync-sdk-bump' '${{ steps.lockfile-sync-setup-node.conclusion }},${{ steps.lockfile-sync-npm-pin.conclusion }},${{ steps.lockfile-sync-regen-webplat.conclusion }},${{ steps.lockfile-sync-regen-root.conclusion }},${{ steps.lockfile-sync-regen-pencil.conclusion }},${{ steps.lockfile-sync-regen-spike.conclusion }},${{ steps.lockfile-sync-regen-pencli.conclusion }},${{ steps.lockfile-sync.conclusion }},${{ steps.lockfile-sync-dual-lockfile.conclusion }},${{ steps.lockfile-sync-install-sites.conclusion }},${{ steps.lockfile-sync-sdk-bump.conclusion }}' '${{ steps.lockfile-sync-setup-node.outcome }},${{ steps.lockfile-sync-npm-pin.outcome }},${{ steps.lockfile-sync-regen-webplat.outcome }},${{ steps.lockfile-sync-regen-root.outcome }},${{ steps.lockfile-sync-regen-pencil.outcome }},${{ steps.lockfile-sync-regen-spike.outcome }},${{ steps.lockfile-sync-regen-pencli.outcome }},${{ steps.lockfile-sync.outcome }},${{ steps.lockfile-sync-dual-lockfile.outcome }},${{ steps.lockfile-sync-install-sites.outcome }},${{ steps.lockfile-sync-sdk-bump.outcome }}' || failed=1
+          member kb-archive 'pull_request,merge_group' 'kb-archive' '${{ steps.kb-archive.conclusion }}' '${{ steps.kb-archive.outcome }}' || failed=1
+          member lockfile-sync '*' 'lockfile-sync-setup-node,lockfile-sync-npm-pin,lockfile-sync-regen-webplat,lockfile-sync-regen-root,lockfile-sync-regen-pencil,lockfile-sync-regen-spike,lockfile-sync-regen-pencli,lockfile-sync-regen-kb-semantic,lockfile-sync,lockfile-sync-dual-lockfile,lockfile-sync-install-sites,lockfile-sync-sdk-bump' '${{ steps.lockfile-sync-setup-node.conclusion }},${{ steps.lockfile-sync-npm-pin.conclusion }},${{ steps.lockfile-sync-regen-webplat.conclusion }},${{ steps.lockfile-sync-regen-root.conclusion }},${{ steps.lockfile-sync-regen-pencil.conclusion }},${{ steps.lockfile-sync-regen-spike.conclusion }},${{ steps.lockfile-sync-regen-pencli.conclusion }},${{ steps.lockfile-sync-regen-kb-semantic.conclusion }},${{ steps.lockfile-sync.conclusion }},${{ steps.lockfile-sync-dual-lockfile.conclusion }},${{ steps.lockfile-sync-install-sites.conclusion }},${{ steps.lockfile-sync-sdk-bump.conclusion }}' '${{ steps.lockfile-sync-setup-node.outcome }},${{ steps.lockfile-sync-npm-pin.outcome }},${{ steps.lockfile-sync-regen-webplat.outcome }},${{ steps.lockfile-sync-regen-root.outcome }},${{ steps.lockfile-sync-regen-pencil.outcome }},${{ steps.lockfile-sync-regen-spike.outcome }},${{ steps.lockfile-sync-regen-pencli.outcome }},${{ steps.lockfile-sync-regen-kb-semantic.outcome }},${{ steps.lockfile-sync.outcome }},${{ steps.lockfile-sync-dual-lockfile.outcome }},${{ steps.lockfile-sync-install-sites.outcome }},${{ steps.lockfile-sync-sdk-bump.outcome }}' || failed=1
           member grok-fidelity '*' 'grok-fidelity-setup-bun,grok-fidelity-install,grok-fidelity,grok-fidelity-verify' '${{ steps.grok-fidelity-setup-bun.conclusion }},${{ steps.grok-fidelity-install.conclusion }},${{ steps.grok-fidelity.conclusion }},${{ steps.grok-fidelity-verify.conclusion }}' '${{ steps.grok-fidelity-setup-bun.outcome }},${{ steps.grok-fidelity-install.outcome }},${{ steps.grok-fidelity.outcome }},${{ steps.grok-fidelity-verify.outcome }}' || failed=1
           if [ "$failed" -ne 0 ]; then
             echo "::error::guards-ruleset: member guard(s) failed — see the FAIL rows above"
@@ -1108,11 +1168,11 @@ jobs:
   # the ruleset; a PR can merge with it red).
   #   - sandbox-canary-capture-gate (#5913 / ADR-079 deferral B): creds-gated
   #     canary CAPTURE gate. DARK-LAUNCH. Same-repo PRs only — fork PRs get no
-  #     secrets. The --verify runs INSIDE the node:22-slim deploy base via
+  #     secrets. The --verify runs INSIDE the node:24-trixie-slim deploy base via
   #     sandbox-canary-verify-in-image.sh (capture-env==replay-env invariant).
   #   - plugin-root-propagation-gate (Slice B / AC7a, #6121): proves
   #     CLAUDE_PLUGIN_ROOT reaches the bwrap-SANDBOXED Bash env (in-image,
-  #     node:22-slim). Creds-gated, same-repo PRs only.
+  #     node:24-trixie-slim). Creds-gated, same-repo PRs only.
   #   - harness-discovery (ADR-245): NON-REQUIRED on purpose — it drives three
   #     vendor CLIs over the network; #8574 owns promotion. Its folded job's
   #     `continue-on-error: true` became per-step `continue-on-error` below, so
@@ -1129,7 +1189,7 @@ jobs:
     # propagation + 15m harness-discovery) is far tighter than that; the
     # harness-discovery installs dominate (~10m worst case, three CLIs serial).
     timeout-minutes: 20
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # One declaration per pin, hoisted from the folded harness-discovery job
       # (#8574 bumps these monthly).
@@ -1156,14 +1216,20 @@ jobs:
         name: Detect capture-input changes
         run: |
           git fetch --no-tags origin main 2>/dev/null || true  # NOT --depth=1: a shallow base has no merge base, so `git log base..HEAD` exits 128 and the ack scan silently reads empty
-          CHANGED="$(git diff --no-renames --name-only origin/main...HEAD 2>/dev/null || true)"
-          if printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
+          # NUL stream (-z) so a C-quoted name cannot dodge the match; gitlinks visible; the
+          # pipefail is scoped to the capture so a git failure is NOT read as "no change".
+          rc=0
+          CHANGED="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only origin/main...HEAD | tr '\0' '\n')" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::sandbox-canary-capture-gate: git diff failed (rc=$rc) - cannot prove no capture-input change; running the gate."
+            echo "hit=1" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"
             echo "sandbox-canary-capture-gate: no capture-input change — skipping (nothing to re-verify)."
           fi
-      # No node/bun/npm-ci on the runner: the --verify runs inside a node:22-slim
+      # No node/bun/npm-ci on the runner: the --verify runs inside a node:24-trixie-slim
       # container (the deploy base image) via the helper below, which does its own
       # npm ci. The runner needs only docker (preinstalled) + git.
       - id: sandbox-canary-capture-gate
@@ -1172,7 +1238,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SANDBOX_CANARY_GATE_ENABLED: "1"
-          # --verify runs inside node:22-slim (deploy base) — see helper header.
+          # --verify runs inside node:24-trixie-slim (deploy base) — see helper header.
           SDK_GATE_VERIFY_CMD: bash apps/web-platform/scripts/sandbox-canary-verify-in-image.sh
         run: |
           git fetch --no-tags origin main 2>/dev/null || true  # NOT --depth=1: a shallow base has no merge base, so `git log base..HEAD` exits 128 and the ack scan silently reads empty
@@ -1184,7 +1250,10 @@ jobs:
         name: Detect propagation-input changes
         run: |
           git fetch --no-tags origin main 2>/dev/null || true  # NOT --depth=1: a shallow base has no merge base, so `git log base..HEAD` exits 128 and the ack scan silently reads empty
-          CHANGED="$(git diff --no-renames --name-only origin/main...HEAD 2>/dev/null || true)"
+          # NUL stream (-z) so a C-quoted name cannot dodge the match; gitlinks visible; the
+          # pipefail is scoped to the capture so a git failure is NOT read as "no change".
+          rc=0
+          CHANGED="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only origin/main...HEAD | tr '\0' '\n')" || rc=$?
           # Trigger set = the probe's ACTUAL inputs: it imports buildAgentEnv
           # (agent-env.ts) + buildAgentSandboxConfig (agent-runner-sandbox-config.ts)
           # + the SDK (package-lock.json) + the probe itself. Deliberately NOT
@@ -1192,13 +1261,16 @@ jobs:
           # so a query-options `pluginPath`-threading regression is invisible to it
           # (covered by agent-runner-query-options.test.ts instead) — including it
           # would burn a paid Haiku turn on a probe that cannot detect the change.
-          if printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|server/agent-env\.ts|server/agent-auth-env-vars\.ts|server/agent-runner-sandbox-config\.ts|server/c4-staging-root\.ts|scripts/plugin-root-sandbox-propagation-probe\.mjs)' >/dev/null; then
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::plugin-root-propagation-gate: git diff failed (rc=$rc) - cannot prove no propagation-input change; running the gate."
+            echo "hit=1" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|server/agent-env\.ts|server/agent-auth-env-vars\.ts|server/agent-runner-sandbox-config\.ts|server/c4-staging-root\.ts|scripts/plugin-root-sandbox-propagation-probe\.mjs)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"
             echo "plugin-root-propagation-gate: no propagation-input change — skipping."
           fi
-      # Runs entirely inside node:22-slim (deploy base) via the helper, which does
+      # Runs entirely inside node:24-trixie-slim (deploy base) via the helper, which does
       # its own apt (socat) + npm ci. The runner needs only docker + git.
       - id: plugin-root-propagation-gate
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.trigger-propagation.outputs.hit == '1' }}
@@ -1365,7 +1437,7 @@ jobs:
   # there. What being non-required buys is that this job's own red -- a readable
   # stylish log, and the file-count floor below -- does not gate an unrelated PR.
   lint-webplat:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The only wall-clock bound on this job. The guard suite's own ESLINT_TIMEOUT_MS
     # caps the vitest side; nothing capped this one, and a config that hangs would have
     # run to the Actions six-hour default. Measured cost of the whole job is ~82s.
@@ -1376,7 +1448,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1441,7 +1513,7 @@ jobs:
     # built here (apt, cli.github.com and the Playwright CDN would sit inside a required
     # aggregate); it is FROM `cli-tools`, which holds both global installs the release layers.
     timeout-minutes: 10
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
@@ -1514,9 +1586,9 @@ jobs:
   # and test-scripts-heavy are shard matrices over the same runner (leg
   # assignment is manifest-driven, positional when the table is absent or
   # stale — see scripts/test-all.sh); test-bun is a single leg, test-webplat
-  # is a 2-way vitest --shard matrix, and test-webplat-mutations is a 3-way
-  # battery-name matrix — the three web-platform mutation batteries that used
-  # to run in FULL on every webplat shard, moved here by #12626.
+  # is a 2-way vitest --shard matrix, and test-webplat-mutations is a five-child
+  # battery/rows matrix — the three web-platform mutation batteries moved here by
+  # #12626, with approval-guard1 split into three duration-balanced rows arms by #13318.
   # The synthetic `test`
   # aggregator (below) is the required status check on branch-protection
   # ruleset 14145388 — its NAME and EXISTENCE are load-bearing for
@@ -1543,14 +1615,17 @@ jobs:
   test-webplat:
     needs: [push-dedupe, draft-light, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-webplat,')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Bounds a HUNG job (#7902). As of #12626 this leg carries vitest + the light webplat suites
     # ONLY — the three mutation batteries that used to run in FULL on BOTH shards
-    # (approval-guard1-mutation ~12-15 min, destroy-ask-mutation ~2 min, home-census-mutations)
+    # (approval-guard1-mutation, destroy-ask-mutation ~2 min, home-census-mutations)
     # moved to the dedicated `test-webplat-mutations` job below, and scripts/test-all.sh
-    # skip_suite-declines their registrations whenever VITEST_SHARD is set. With the batteries
+    # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
+    # carries the serial re-measure suite, ~4 min locally.) With the batteries
     # gone a healthy shard is back to the ~10-15 min shape it had before their growth; 35 min
-    # stays a real bound on a hang with deliberate slack for runner starvation. (Interim
+    # stays a real bound on a hang with deliberate slack for runner starvation. The apt step's
+    # 690 s worst case (#13512) fits: ~2 + 11.5 + 15 = ~29 (pinned by W5 in test-apt-install-retry.sh,
+    # which carries the 15-min shard budget in its UNTIMED_BUDGET table). (Interim
     # history: the ceiling went 25 -> 35 at #12279 and 35 -> 45 at #12646 while the
     # batteries still ran duplicated inside the shards; #12646's own comment names this
     # diff as the tighter-bound restore.)
@@ -1585,7 +1660,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1628,17 +1703,17 @@ jobs:
       # (test/c4-render-tenant-config.test.ts) also renders THROUGH real bwrap
       # and measures what a sandboxed
       # payload can reach (H4). Ephemeral GH-hosted runner only: relaxing the
-      # userns sysctl mirrors scripts/sandbox-canary-regression.test.sh, and like
+      # userns sysctl mirrors apps/web-platform/scripts/sandbox-canary-regression.test.sh, and like
       # it is best-effort: the suite's own bwrap probe plus C4_BWRAP_REQUIRED
       # decide whether the sandbox works here.
       # ubuntu-latest ships a newer bwrap than prod's 0.8.0; every option the
       # argv uses exists in 0.8.0 (measured, ADR-050 amendment).
       # C4_BWRAP_REQUIRED on the run step makes an unusable bwrap FAIL.
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -1652,6 +1727,8 @@ jobs:
 
   # #12626 — the dedicated home for the three web-platform mutation batteries
   # (approval-guard1-mutation, destroy-ask-mutation, home-census-mutations).
+  # #13318 splits approval-guard1 into three rows arms, so this job has five
+  # matrix children while remaining one logical job for the `test` aggregator.
   # VITEST_SHARD partitions vitest only, so registering them in the webplat
   # group ran each battery IN FULL on EVERY vitest shard — the duplicated
   # serial cost that pushed the legs past their ceilings. The runner now
@@ -1664,34 +1741,108 @@ jobs:
   test-webplat-mutations:
     needs: [push-dedupe, draft-light, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-webplat-mutations,')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]
-    # Job-level only, no step ceiling — the shard-totality-mutations shape this job copies.
-    # Derived: the worst battery (approval-guard1-mutation) is ~25 min nominal (its own
-    # WALL_BUDGET_S=3000 advisory bounds at 50) and was censored at ~20.7 min still running
-    # on the starved leg that triggered #12626 — measured_max ~30; roundup5(30 x 1.5) = 45.
-    timeout-minutes: 45
+        include:
+          - battery: approval-guard1-mutation
+            rows: "1-180"
+          - battery: approval-guard1-mutation
+            rows: "181-285"
+          - battery: approval-guard1-mutation
+            rows: "286-432"
+          - battery: destroy-ask-mutation
+          - battery: home-census-mutations
+    # Job-level ceiling after the #13318 rows split. The battery step carries
+    # a 20-minute ceiling; the apt step's 690s worst case (#13512), untimed
+    # dependency setup, and checkout margin fit inside 40 minutes without
+    # preserving the unsplit battery's 45-minute ceiling.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
 
+      - name: Validate mutation matrix shape
+        env:
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+
+      # In-job applicability classifier (#12717), the shard-totality shape: a pull request whose diff is only
+      # markdown under knowledge-base/ or at the repo root cannot reach these batteries' mutation subjects, so the
+      # expensive setup and battery steps are skipped while every matrix child stays present and green. The verdict is
+      # judged by the BASE ref's classifier (a PR must not weaken the gate it is judged by); every unknown, malformed
+      # row, non-doc row, non-PR event or extraction failure runs the full battery. Deliberately in-job rather than a
+      # job-level `if:`/`needs:` or matrix change: the `test` aggregator's leg contract is unchanged.
+      - name: Classify webplat-mutations applicability
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            GIT_ERR="$RUNNER_TEMP/webplat-mutations-git.err"
+            : > "$GIT_ERR"
+            # Raw rows, not --name-status: the classifier gates on file MODES, so an added symlink or an exec-bit
+            # markdown row runs the battery. A base-ref classifier that predates this feed fails closed (true).
+            # Diff the merge base against the PR HEAD, never the synthetic merge result: pairing `...HEAD` here would
+            # recount post-merge-base base-ref arc rows (#12418) and waste the battery on unrelated base changes.
+            if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "$PR_HEAD_SHA^{commit}" 2>>"$GIT_ERR" \
+              && CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...$PR_HEAD_SHA" 2>>"$GIT_ERR")" \
+              && git show "origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh" > "$RUNNER_TEMP/ci-shard-totality-classify.sh" 2>>"$GIT_ERR"; then
+              # Here-string, not `printf | bash`: a large diff must not turn SIGPIPE into a fabricated verdict.
+              RUN_BATTERY="$(bash "$RUNNER_TEMP/ci-shard-totality-classify.sh" pull_request <<<"$CHANGED")"
+            else
+              echo "::warning::webplat-mutations classification fell back to enum-failed; git stderr: [$(tr '\n' ' ' < "$GIT_ERR" | cut -c1-300)] shallow=$(git rev-parse --is-shallow-repository 2>&1 | head -1) base_ref_resolves=$(git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1 && echo yes || echo no) pr_head_resolves=$(if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null; then echo yes; else echo no; fi) head=$(git rev-parse --short HEAD 2>&1 | head -1) uid=$(id -u)"
+              RUN_BATTERY=true
+            fi
+          else
+            # Non-PR events are the full-battery authority. Never execute candidate-controlled classifier code here:
+            # a constant true is the only verdict compatible with the unchanged `test` umbrella and push-dedupe proof.
+            RUN_BATTERY=true
+          fi
+          case "$RUN_BATTERY" in
+            true|false) ;;
+            *) echo "::error::webplat-mutations classifier emitted invalid verdict '$RUN_BATTERY'" >&2; exit 1 ;;
+          esac
+          echo "run_battery=$RUN_BATTERY" >> "$GITHUB_OUTPUT"
+          echo "::notice::webplat-mutations run_battery=$RUN_BATTERY (event=$EVENT_NAME)"
+
+      - name: Record webplat-mutations skip verdict
+        if: steps.detect.outputs.run_battery == 'false'
+        run: |
+          echo "::notice::SKIP webplat-mutations: markdown-only diff"
+          echo "**SKIP webplat-mutations: markdown-only diff** — classifier allowlist is markdown under \`knowledge-base/\` and root \`*.md\` only (#12717)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Setup Bun
+        # `!= 'false'`, not `== 'true'`: an absent or unexpected output must RUN the battery, never skip it.
+        if: steps.detect.outputs.run_battery != 'false'
         uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
         with:
           bun-version-file: ".bun-version"
 
       - name: Setup Node.js
+        if: steps.detect.outputs.run_battery != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
       - name: Install web-platform dependencies
+        if: steps.detect.outputs.run_battery != 'false'
         run: npm ci --ignore-scripts
         working-directory: apps/web-platform
 
@@ -1703,28 +1854,48 @@ jobs:
       # preamble difference can never read as a battery defect. LIKEC4_REQUIRED
       # / C4_BWRAP_REQUIRED stay UNSET — nothing here must fail on their probe.
       - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
+        if: steps.detect.outputs.run_battery != 'false'
         run: |
           set -euo pipefail
           npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
           likec4 --version
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        if: steps.detect.outputs.run_battery != 'false'
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
       - name: Run mutation battery
+        if: steps.detect.outputs.run_battery != 'false'
+        timeout-minutes: 20
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash "apps/web-platform/test/${{ matrix.battery }}.test.sh"
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+          if [ -n "$MATRIX_ROWS" ]; then
+            args+=(--rows "$MATRIX_ROWS")
+          fi
+          bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"
 
   test-bun:
     needs: [push-dedupe, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-bun,')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Bounds a HUNG job (#7902). Measured p90 under 2 min; 20 is deliberate slack for a cold
     # runner. No suite on this path declares a per-suite budget.
     timeout-minutes: 20
@@ -1742,6 +1913,19 @@ jobs:
         with:
           bun-version-file: ".bun-version"
 
+      # keyward-host (apps/keyward/host, #13762): the Go toolchain go.mod pins, for test.sh
+      # and build.test.sh (both set GOTOOLCHAIN=local and fail closed under CI without go).
+      # The module cache is keyed on go.sum; test.sh's go mod verify re-hashes it against
+      # go.sum but never contacts sum.golang.org. The sum.golang.org check is
+      # keyward-host.yml's repro job (go.sum re-derived on an empty module cache).
+      - name: Setup Go (keyward-host)
+        timeout-minutes: 5
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/keyward/host/go.mod
+          cache: true
+          cache-dependency-path: apps/keyward/host/go.sum
+
       # setup-node is required for `npx --yes @11ty/eleventy` inside
       # scripts/validate-blog-links.sh (one of the bun-group suites).
       - name: Setup Node.js
@@ -1749,9 +1933,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            plugins/soleur/lib/kb-semantic/package-lock.json
 
       - name: Install root dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install kb-semantic dependencies
+        working-directory: plugins/soleur/lib/kb-semantic
         run: npm ci --ignore-scripts
 
       - name: Run bun-side tests
@@ -1762,9 +1952,9 @@ jobs:
   test-scripts:
     needs: [push-dedupe, draft-light, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-scripts,')) }}
-    runs-on: ubuntu-latest
-    # MATRIX SHARDED (#7902), K=8 after the heavy carve-out (#8006 phase 2) and
-    # the K=6 -> K=7 -> K=8 rebalances (history and measurements: the runbook
+    runs-on: ubuntu-24.04
+    # MATRIX SHARDED (#7902), K=12 after the heavy carve-out (#8006 phase 2) and
+    # the K=6 -> K=7 -> K=8 -> K=12 rebalances (history and measurements: the runbook
     # named below). The three cost-heaviest registrations moved to
     # `test-scripts-heavy` below; what is left is the light suite pool — per-leg
     # predicted suite time lives in the committed manifest and the runbook
@@ -1772,7 +1962,7 @@ jobs:
     # the ~9.5-min figure this comment once carried measured 54.9 min on the
     # worst leg by #11562). The atomic mega-suites were split via in-runner
     # --rows arms (#8864, #11562); the duration-aware manifest keeps assignment
-    # balanced as suites drift. Cost of the 8th leg: one more job competing for the runner pool
+    # balanced as suites drift. Cost of the 9th-12th legs: four more jobs competing for the runner pool
     # (see the concurrency note near the top of this file and the runbook).
     #
     # Leg membership is NOT positional: `scripts/suite-shard-legs.tsv` pins each
@@ -1789,7 +1979,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
     # A SILENT BOUND MUST NEVER FIRE BEFORE A LOUD ONE (#7902 review).
     #
     # CORRECTED during review. An earlier revision claimed three bounds sit on this leg, "two of
@@ -1815,7 +2005,7 @@ jobs:
     #     5.7x off the worst measured leg). No light suite carries a
     #     declared `_suite_budget_ms` — the only declaration (the battery's 41.67 min)
     #     moved to test-scripts-heavy, whose own derivation sits on that job.
-    #   -> 60 stays as the hang cap; it is ~6x the nominal leg, not a leg estimate.
+    #   -> 60 stays as the hang cap; it is ~3.3x the nominal leg, not a leg estimate.
     #
     # An earlier revision of this file set 30, sized against the leg's NOMINAL value. That
     # was a new silent-kill path: the battery measures 14.3-27.9 min and its own budget
@@ -1967,7 +2157,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # One artifact per shard, keyed on `strategy.job-index` (0-based) rather
-          # than `matrix.shard`. NOT a normalisation: `matrix.shard` is `1/8` and
+          # than `matrix.shard`. NOT a normalisation: `matrix.shard` is `1/12` and
           # `/` is not permitted in an artifact name, so it is not used at all —
           # an earlier revision of this comment described a `/`->`-` rewrite the
           # code never performed. job-index is also matrix-resize-safe, matching
@@ -1990,7 +2180,7 @@ jobs:
   # (~6 min) from sharing a leg — on the measured order they DID share one,
   # which is where the 31-39 min long pole came from. A dedicated 3-leg
   # matrix over `want_scripts_heavy` gives each its own leg; the light group
-  # fans out to eight legs above.
+  # fans out to twelve legs above.
   #
   # TOOLCHAIN PARITY IS ASSERTED, NOT ASSUMED. scripts-shard-runtime-coverage.test.sh
   # extracts BOTH job blocks and requires every runtime a scripts-group suite
@@ -2001,7 +2191,7 @@ jobs:
   test-scripts-heavy:
     needs: [push-dedupe, draft-light, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-scripts-heavy,')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -2094,7 +2284,7 @@ jobs:
   shard-totality-mutations:
     needs: [push-dedupe, draft-light, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha)) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # THREE-LEG ROW SPLIT (#9035). The battery declares 42 numbered row
     # sites and takes `--rows A-B`; each leg runs its third plus the
     # unconditional control and instrument self-test. The battery's own
@@ -2203,7 +2393,7 @@ jobs:
   oracle-index-check:
     if: ${{ always() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     needs: [oracle-selection]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2593,7 +2783,7 @@ jobs:
     # 20m — measured max 4.2m over 10 successful main runs (#8020);
     # >=3x headroom. Was UNDECLARED, i.e. GitHub's 360m default.
     timeout-minutes: 20
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
       # Pinned by both tag (greppable version) AND multi-arch manifest-list
       # digest (vendor-pin discipline, per AGENTS.md
@@ -2719,7 +2909,7 @@ jobs:
     timeout-minutes: 15
     needs: detect-changes
     if: needs.detect-changes.outputs.docs == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
       # Pinned by both tag (greppable version) AND digest (vendor-pin discipline,
       # per AGENTS.md hr-mcp-tools-playwright-etc-resolve-paths). The Playwright

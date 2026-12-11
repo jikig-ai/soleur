@@ -77,7 +77,7 @@ export const inngest = new Inngest({
   // execution model with SDK→server POST /v1/checkpoint* calls, a different
   // transport shape than the one ADR-243's streaming decision and the unit
   // harness model (one new step per request). Self-hosted support on the
-  // pinned v1.45.1 server is upstream-docs-only (unverified), so this PR
+  // pinned server is upstream-docs-only (unverified on v1.45.1 and v1.53.0), so this
   // pins it OFF — spike row S9 measures both arms; flip-on is a future
   // one-flag decision (CTO ruling 2026-10-28,
   // knowledge-base/project/specs/archive/20261028-165529-feat-one-shot-8628-inngest-4-upgrade/decision-challenges.md).

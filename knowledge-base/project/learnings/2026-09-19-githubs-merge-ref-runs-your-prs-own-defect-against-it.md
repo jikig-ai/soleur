@@ -20,7 +20,7 @@ PR #8151 bundles fixes for #8091 (hosted ship merge-base failure on shallow clon
 Two instrument-level traps surfaced while diagnosing:
 
 - `git log BASE..HEAD -- <path>` prints **nothing** for changes that arrived via merge commits — per-path log filtering skips merge diffs. An empty result proved nothing; `git log --follow <path> origin/main` located the rename's true origin.
-- `git diff --name-only --diff-filter=U` on a `merge-tree`-detected conflict is **guaranteed empty** — merge-tree never touches the worktree, so no unmerged paths exist. The real conflicted paths live in merge-tree's discarded stdout (`^CONFLICT ` lines). Three surfaces in this diff carried the vacuous diagnostic; all now emit merge-tree's own output.
+- `git diff --name-only --diff-filter=U` on a `merge-tree`-detected conflict is **guaranteed empty** — merge-tree never touches the worktree, so no unmerged paths exist. The real conflicted paths live in merge-tree's discarded stdout (lines starting `CONFLICT` followed by a space). Three surfaces in this diff carried the vacuous diagnostic; all now emit merge-tree's own output.
 
 ## Session Errors
 
@@ -29,6 +29,7 @@ Two instrument-level traps surfaced while diagnosing:
 3. **`git log -- path` misread** — empty range output led to a momentary "rename not in range" conclusion before remembering merge diffs are skipped. Recovery: `--follow` against `origin/main`. Prevention: for "when did this path change" questions, never trust per-path `git log` over a range containing merge commits.
 4. **Pre-commit flock serialization** — two ~1h waits behind `test-all.lock` (flock `-w 3600` vs holders on `-w 14400`). Recovery: patience + retry. Prevention: tracked upstream as #7697 (wedged-holder lock); the queue cost is inherent until that lands.
 5. **rename-guard CI failure** — merge-back re-attribution, fixed by the `secret-scan-allow-rename` label. Prevention: tracked as #8348; until it lands, expect the label tax on any branch that merges main after a vouched rename.
+   > **Superseded 2026-12-07 (#13657):** do not use the label for a sync-merge red. Prove each hit is main's own and rebase instead, per `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet).
 6. **AC17 merge-ref failure** — fixed by main merge + `generate-kb-index.sh` re-run. Prevention: tracked as #8370; mitigation until fixed is "regen INDEX.md immediately before push when the diff touches it".
 
 ## Tags

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "origin": {
+    "design_path": "plugins/soleur/test/fixtures/feature-orchestrator/design.md",
+    "design_sha256": "175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f",
+    "parent_issue": 12528
+  },
+  "nodes": [
+    {
+      "id": "a",
+      "title": "Ship alpha",
+      "scope": "Implement alpha behind its declared file boundary",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "plugins/soleur/skills/alpha/"
+      ],
+      "acceptance": [
+        "alpha preview exits zero"
+      ],
+      "shared_resources": []
+    },
+    {
+      "id": "b",
+      "title": "Ship beta",
+      "scope": "Implement beta after alpha",
+      "exclusions": [],
+      "depends_on": [
+        "a"
+      ],
+      "file_hints": [
+        "plugins/soleur/skills/beta/"
+      ],
+      "acceptance": [
+        "beta preview exits zero"
+      ],
+      "shared_resources": []
+    }
+  ]
+}

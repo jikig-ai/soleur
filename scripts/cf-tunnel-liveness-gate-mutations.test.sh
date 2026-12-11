@@ -271,6 +271,43 @@ assert_landed ".github/workflows/scheduled-terraform-drift.yml"
 arm "M6 the escalation is rebound from the DEAD verdict to 'unverifiable'" "W10" \
     "must itself be guarded on verdict == .dead."
 
+# --- M9 / M10: the jump up-check's cause read (#12867 J-a) ----------------------------------
+# W1/W2/W6 exclude exactly one line, the up-check's `--json-file "$RUNNER_TEMP/jump-cause.json"`
+# read, and W1b pins that line to one site in the up-check step, ahead of the gate. Without these
+# arms the exclusion is a hole: a second gate spelled as the cause read would go uncounted.
+# M9 moves the cause read into the gate step (after the gate line); M10 copies it into a workflow.
+restore
+python3 - "$SB/repo/$BRIDGE_REL" <<'PY'
+import sys, io, re
+p = sys.argv[1]; s = io.open(p, encoding="utf-8").read()
+m = re.search(r'(?m)^[ \t]*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file "\$RUNNER_TEMP/jump-cause\.json"[^\n]*\n', s)
+assert m, "cause-read anchor missing"
+line = m.group(0)
+s = s[:m.start()] + s[m.end():]
+g = re.search(r'(?m)^[ \t]*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file "\$RUNNER_TEMP/ci-ssh-liveness\.json"[^\n]*\n', s)
+assert g, "gate anchor missing"
+s = s[:g.end()] + line + s[g.end():]
+io.open(p, "w", encoding="utf-8").write(s)
+PY
+assert_landed "$BRIDGE_REL"
+arm "M9 the cause read is moved into the gate step, after the gate" "W1b" \
+    "jump-cause.json read must be exactly one line"
+
+restore
+python3 - "$SB/repo/$BRIDGE_REL" "$SB/repo/.github/workflows/git-data-cutover.yml" <<'PY'
+import sys, io, re
+src, wf = sys.argv[1], sys.argv[2]
+s = io.open(src, encoding="utf-8").read()
+m = re.search(r'(?m)^[ \t]*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file "\$RUNNER_TEMP/jump-cause\.json"[^\n]*\n', s)
+assert m, "cause-read anchor missing"
+d = io.open(wf, encoding="utf-8").read()
+i = d.index("        run: |\n")
+io.open(wf, "w", encoding="utf-8").write(d[:i + len("        run: |\n")] + "          " + m.group(0).lstrip() + d[i + len("        run: |\n"):])
+PY
+assert_landed ".github/workflows/git-data-cutover.yml"
+arm "M10 a workflow re-implements the cause read (the exclusion is not a second-gate loophole)" "W1b" \
+    "jump-cause.json read must be exactly one line"
+
 # --- M8: ANTI-VACUITY — delete every assertion call ------------------------------------------
 # The sibling suite carries an assertion floor. Gutting its pass/fail calls must NOT yield a
 # clean exit 0, or "N/N passed" could be produced by a suite that asserts nothing — the exact
@@ -318,7 +355,7 @@ echo "cf-tunnel-liveness-gate-mutations.test.sh: $PASS passed, $FAIL failed"
 #
 # A FLOOR, not equality: the count is developer-incremented, so `-eq` would turn every added arm
 # into a spurious red — the failure mode that gets a floor deleted rather than updated.
-MIN_ASSERTIONS=8
+MIN_ASSERTIONS=10
 if [[ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FATAL: only $((PASS + FAIL)) arms ran, expected >= $MIN_ASSERTIONS — this battery was stranded, not clean." >&2
   exit 1

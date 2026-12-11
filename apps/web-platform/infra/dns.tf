@@ -38,6 +38,9 @@ resource "cloudflare_record" "deploy" {
   type    = "CNAME"
   proxied = true
   ttl     = 1
+
+  # A failed Access create leaves the hostname unrouted instead of reachable without a gate (#12937).
+  depends_on = [cloudflare_zero_trust_access_policy.deploy_service_token]
 }
 
 # SSH ingress for CI runner via Cloudflare Tunnel (see #4177).
@@ -50,6 +53,9 @@ resource "cloudflare_record" "ssh" {
   type    = "CNAME"
   proxied = true
   ttl     = 1
+
+  # A failed Access create leaves the hostname unrouted instead of reachable without a gate (#12937).
+  depends_on = [cloudflare_zero_trust_access_policy.ci_ssh_service_token]
 }
 
 # #6122 (ADR-096) — registry PUSH ingress for CI via Cloudflare Tunnel (CTO ruling).
@@ -66,6 +72,9 @@ resource "cloudflare_record" "registry" {
   type    = "CNAME"
   proxied = true
   ttl     = 1
+
+  # A failed Access create leaves the hostname unrouted instead of reachable without a gate (#12937).
+  depends_on = [cloudflare_zero_trust_access_policy.registry_push_service_token]
 }
 
 # Email authentication records for Resend SMTP (sends via Amazon SES, eu-west-1)
@@ -221,6 +230,21 @@ resource "cloudflare_record" "google_site_verification" {
   ttl     = 1
 }
 
+# Google Workspace recovery-domain verification for the GCP startup-credits
+# request (Google Workspace Support, 2026-10-20). CNAME is the method Google
+# marked preferred. The host label is the token, so this does not touch the
+# apex (mail, SPF, or the site). DNS-only: a proxied CNAME hides google.com
+# and the ownership check fails.
+resource "cloudflare_record" "google_gws_recovery" {
+  zone_id         = var.cf_zone_id
+  name            = "76624499"
+  content         = "google.com"
+  type            = "CNAME"
+  proxied         = false
+  ttl             = 3600
+  allow_overwrite = true
+}
+
 # ProtonMail domain ownership verification (apex TXT). Required to enable
 # Proton Mail on soleur.ai.
 resource "cloudflare_record" "protonmail_verification" {
@@ -340,6 +364,14 @@ resource "cloudflare_record" "protonmail_dkim_3" {
 #   pinned by www-apex-canonicalizer.test.sh so this sentence cannot go stale
 #   silently; do not widen it without revisiting this ruling. ADR-204 and
 #   knowledge-base/engineering/operations/runbooks/www-redirect-alarm.md.
+#
+#   DETECTION IS BETTER STACK ONLY since ADR-328, which removed every Sentry
+#   marketing-site monitor (the Sentry www reachability probe caught the rejected
+#   522 outcome ~8 min sooner). Both outcomes -- www serving its own 200 (chosen)
+#   and a hard 522 (rejected) -- now page through the same
+#   betteruptime_monitor.soleur_www_redirect on the same ~23 min timer, because
+#   any response other than the 301 fails it (DNS, TLS and 5xx included). The
+#   ruling turns on which failure is preferable to a user, not on latency.
 
 # THE TWO-MERGE CONTRACT (#7640, ADR-194 D5). Read this before editing either block.
 #
@@ -435,5 +467,7 @@ resource "cloudflare_record" "buttondown_ns2" {
 # Status is computed-only in provider v4.x (not configurable).
 # Verify: dig soleur.ai DS @8.8.8.8 +short
 resource "cloudflare_zone_dnssec" "soleur_ai" {
+  # Off during the #12931 cutover; re-enable tracked in #12982 (variables.tf locks it off until then).
+  count   = var.cf_zone_dnssec_enabled ? 1 : 0
   zone_id = var.cf_zone_id
 }

@@ -791,6 +791,8 @@ deduplicated `apply-delivery-gap` issue (a table keyed by workflow and push SHA,
 a green run (the issue is the page); a failed or partial read is a red run plus an `apply-delivery-gap-degraded` issue,
 because a run triggered by a queue-made push has no human actor.
 
+> **Amended 2026-11-30 (#13166):** the issue prints a dispatch command for `deploy-fix` rows only; an `infra` row points at "Re-running" in `apply-web-platform-infra-red-run.md`.
+
 Why the two fixes stay deferred (tracked by the still-open #10033 and #8167): merging the two workflows would change the sole
 serializer of lock-less R2 state; a re-dispatch follower writes production and would have to honour two kill switches;
 "poll for the sibling" (the second option on #8167) is rejected because evicted runs have zero jobs and so carry no signal
@@ -1251,6 +1253,26 @@ checks are green, or (b) another authored pin-bump PR sitting armed + green +
 not-queued (the #12489 shape), which would prove armed auto-merge's
 self-enqueue still has a gap the explicit arm is placed too early to cover.
 
+Resolved 2026-11-12: #12652 closed not-planned after the fabricated mint
+`vinngest-v1.1.73` post-merge verification (PR #12700, build run
+43310087556, bump job 131504429142). Neither criterion materialized. The live
+`::warning::` surfaced the refusal reason — a third textual shape, the
+GraphQL UNPROCESSABLE form `Pull request 11 of 11 required status checks
+have not succeeded: 4 expected. 2 of 2 required status checks are queued.`
+(same pending-required-check class; checks were not green at call time). And
+armed auto-merge self-enqueued the PR at first-green — `isInMergeQueue`
+false→true and `mergeStateStatus` BEHIND→CLEAN in one ≤91s poll window —
+even though the head had gone BEHIND mid-checks when #12536 merged under it,
+the exact precondition under which #12489 sat armed 5h20m. Armed auto-merge
+covers the green-at-call-time case including the BEHIND variant; the explicit
+arm stays as residual cover for green + met-protection + no self-enqueue, and
+the `::warning::` line is the monitoring surface that would surface a
+green-time refusal for re-evaluation. Residual measured on this very PR: a
+merge-queue EJECTION disarms auto-merge outright (`autoMergeRequest` removed)
+— #12700 was ejected by a merge-group flake at 23:05Z and sat
+green+CLEAN+disarmed until a manual re-arm re-enqueued it; that stall class
+is tracked at #12724.
+
 ### Addendum 2026-11-09: `max_entries_to_build` 2→1 shipped on the lever-E verdict (#12269)
 
 The #12269 measured experiment's 28-day decision gate (SINCE=2026-10-12T16:09:07Z) counted **27 cancelled `merge_group` `ci.yml` runs** (FLIP threshold ≥2; clustered 19+3 on the 2026-11-06/07 congestion burst — the waste premise the earlier 12h decline window could not see materialized at burst traffic). The gate was OR'd with a demand-share signal; the cancelled-run count alone decided it.
@@ -1266,3 +1288,11 @@ The #12269 measured experiment's 28-day decision gate (SINCE=2026-10-12T16:09:07
 **Known hazard — promotion false-positive.** Under `position <= 1` a depth-≥2 entry promotes to head already past the 45-min enqueuedAt threshold during congestion, filing a SUSPECTED stall at the start of its own legitimate build. Filings dedupe per PR and self-close on merge via the drain step; the fix (age from the correlated `merge_group` run's `createdAt` when `headCommit.oid` is non-null) is tracked as a follow-up issue.
 
 **Probe rework (review pass).** The soak probe was reworked after the design-validity pass: inputs are derived in-probe (tracker via the watch's own find-or-file; flip timestamp via `git log -S` pickaxe — `SOLEUR_FT_*` env is a reserved sweeper prefix and `secrets=` forwards names not values), the tracker parse reads the real 8-column seconds schema, and `Report refreshed:` is the postdate carrier (the body has no per-row window column).
+
+### Addendum 2026-11-29 (#13165): the draft run's red `test` counts as pending in the queue wait
+
+The 2026-10-07 amendment (#9710) counts an idle tick when no REQUIRED check is pending. The red `test` row a draft run
+leaves on a readied head is neither pending nor absent, so the wait expired and the fallback sync cancelled the battery
+deciding `test`. The wait now takes the verdict the failure scan of the same tick read from `ci-head-verdict.sh`
+(ADR-276): the row counts as pending on `pending-full`, and on `no-run` for at most 5 ticks per poll. The bound and the
+states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns them. Nothing else in the amendment changes.

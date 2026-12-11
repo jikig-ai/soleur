@@ -23,13 +23,13 @@ import { getCurrentRepoUrl } from "@/server/current-repo-url";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
-import { decideApproval } from "./approval/decide";
+import { ApprovalVendUnshownError, decideApproval } from "./approval/decide";
 import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
 import { logApprovalMarker, reportApprovalOp } from "./approval/ops";
 import { hasWaiter as hasApprovalWaiter, wakeWaiter as wakeApprovalWaiter } from "./approval/waiters";
-import type { ApprovalRpcClient } from "./approval/service";
+import { toApprovalRpcClient } from "./approval/rpc-client";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "./agent-engine-persistence";
 import { assertLegacyConversationEngineBinding, assertLegacyEngineBinding } from "./agent-engine-route-guard";
 
@@ -108,7 +108,7 @@ import {
   dispatchSoleurGo,
   getCcStartSessionRateLimiter,
   handleInteractivePromptResponseCase,
-  hasActiveCcQuery,
+  hasWarmCcQuery,
   resolveCcBashGate,
   drainAutonomousDisclosureGates,
   markConversationAcked,
@@ -1368,7 +1368,7 @@ export async function dispatchSoleurGoForConversation(
   let documentArgs: Awaited<
     ReturnType<typeof resolveConciergeDocumentContext>
   > = {};
-  const warmCcQuery = hasActiveCcQuery(conversationId);
+  const warmCcQuery = hasWarmCcQuery(conversationId);
   // crm-lead is a mode flag. A client path (or the stamped sentinel) is not
   // a KB document — do not resolve it.
   const crmLeadTurn = context?.type === "crm-lead" || isCrmLeadModePath(context?.path);
@@ -1821,7 +1821,7 @@ function reattachApprovals(
       // The flag is read per workspace. Each row is checked again against its own workspace inside.
       workspaceId,
       send: sendToClient,
-      client: () => supabase as unknown as ApprovalRpcClient,
+      client: () => toApprovalRpcClient(supabase),
       // One labeler per attach: its memo is never shared across attaches. Reads through the lazy service proxy above.
       requesterLabel: createRequesterLabeler(() => supabase as unknown as RequesterQueryClient),
       viewerRole: async (workspaceId) => {
@@ -2958,9 +2958,10 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
       try {
-        const result = await decideApproval(tenantDecide as unknown as ApprovalRpcClient, {
+        const result = await decideApproval(toApprovalRpcClient(tenantDecide), {
           id: msg.approvalId,
           decision: msg.decision,
+          shownActionSha256: msg.shownActionSha256,
         });
         const row = result.approval;
         logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
@@ -2986,6 +2987,19 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           sendToClient(row.requested_by_user_id, statusFrame);
         }
       } catch (err) {
+        // AP409 (#11637, mig 198): the card did not show the current credential vend request. Nothing was recorded and
+        // the row is still pending: the card shows its out-of-date state ("stale") in place; no waiter is woken.
+        if (err instanceof ApprovalVendUnshownError) {
+          reportApprovalOp("vendUnshown", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "stale",
+          });
+          break;
+        }
         reportApprovalOp("decideFailed", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
         sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }
