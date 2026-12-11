@@ -209,3 +209,16 @@ the parent model and routed around the outage; the three seats ran on that profi
 - Lexer differential probes: redirection forms, ANSI-C hex/unicode/octal, comment-backslash, heredoc skipping, quote concatenation, continuation gluing all match bash ground truth.
 - Scanner regression probes: heredoc/comment evidence forgery rejected; quoted-pair evidence accepted; non-string run fail-closed; alias amplification fail-closed; .yaml scanned; composite-positive green.
 - shellcheck clean on all three modified shell files (SC2337 race in a new fixture fixed with herestring).
+
+## 2026-12-12 round-4 — the containment contraction (in progress, uncommitted)
+
+Round-3 review (three seats, all NEEDS-FIX) proved the evidence-validation layer unsound at depths no patch converges on. Round-4 response: contract contraction to capability containment — see decision-challenges.md round-4 section for the full adjudication.
+
+State:
+- lint rewritten wholesale: evidence machinery deleted; forbidden-shape detection (pr-create, api-pulls-post, api-checkruns-post, api-statuses-post, curl-post); content-pinned sha256 exemptions replacing bearer basenames; lexer hardened for every seat-demonstrated evasion: process substitution, dynamic-fd redirection `{fd}>`, empty-quoted heredoc delimiters (started-word tracking), ANSI-C NUL fragment truncation + exact edge semantics (backslash-preserved unknown escapes, \c? DEL, literal backslash-newline), unquoted-heredoc command substitution scanning, heredoc bodies attributed backwards to their declaring segment and scanned when fed to bash/sh, nested bash -c/sh -c/eval recursion (depth-capped), /usr/bin/gh basename matching, template-expression single-word wildcarding (multi-word expansion documented residual), transparent wrapper stripping.
+- 34-probe lexer harness green; 6 mutant-anti-vacuity probes discriminating; corpus green: 115 workflows clean, exactly the 3 sanctioned files pin-skipped.
+- fixtures rewritten wholesale for the containment contract: 69 assertions (floor exact), including documented-residual negative pins (brace expansion, multi-word template expansion) that pin the guardrail boundary deliberately.
+- parity extractor: execution-envelope binding (runs exactly {using: composite, steps}; step keys exactly {name, shell, env, run}; shell bash; env exactly the 12-key input pass-through set), anchor/alias rejection on the parse event stream (bare anchors invisible in compose graph), merge-key + duplicate-key rejection on compose graph, difflib bytes/str TypeError in the mismatch diagnostic fixed, 6e17 now discriminating (expression-matched golden + stderr assertion). regen script mirrors the validation.
+- CI invocation contract unchanged (bare invocation, no args) — ci.yml and grok-pre-push-gate compatible.
+
+Pending: full parity/watch suite verification, commit+push, round-4 review seats, then ship sequence. cla-check remains red on every branch commit — structural: author devin-ai-integration[bot] not in the CLA allowlist; operator decision required at ship time.

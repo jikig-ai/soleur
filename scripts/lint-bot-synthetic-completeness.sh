@@ -1,187 +1,108 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Lint: bot workflows that create PRs via GITHUB_TOKEN must post synthetic
-# check-runs for ALL required checks.
+# Lint: synthetic-check fabrication and bot-PR creation capability is
+# CONTAINED — it may exist only inside the byte-pinned, behaviorally-tested
+# composite action .github/actions/bot-pr-with-synthetic-checks, never inline
+# in a workflow's shell.
 #
-# Bot PRs created via GITHUB_TOKEN do not trigger CI (GitHub prevents
-# infinite loops). Without synthetic check-runs for every required check,
-# auto-merge is permanently blocked.
+# Why containment rather than completeness-validation (the pre-#12885-round-4
+# contract): no static scan can prove what bytes a shell will execute or what
+# object a command name resolves to at runtime (shell functions, PATH, gh's
+# own persisted alias config), and no token scan can validate posting
+# semantics (one POST creates at most one check-run; names in loops are
+# runtime variables). The evidence-validation layer was therefore unsound at
+# a depth no patch converged on — and it certified a use case the corpus does
+# not contain: no workflow posts synthetics inline by hand, because the
+# composite exists precisely to do it right (#6049). Round-4 adjudication in
+# knowledge-base/project/specs/feat-one-shot-12885-wallclock-parity/decision-challenges.md.
 #
-# Scope is content-based (since #3548): the lint walks every workflow in
-# .github/workflows/ (both .yml and .yaml — GitHub executes either),
-# exempts pr-quality-guards.yml (real CI, not a bot workflow), and applies
-# a two-part predicate:
+# The invariant has two halves:
 #
-#   (1) `gh pr create` appears inside a shell `run:` block (not a prompt:
-#       block, not a YAML-level comment). The YAML-aware scan_workflow_yaml
-#       classifier handles this.
-#   (2) `gh api .../check-runs` appears inside a shell `run:` block — i.e.,
-#       the workflow posts synthetic check-runs inline rather than via the
-#       shared bot-pr-with-synthetic-checks composite action. Composite-
-#       action consumers are exempt only when a step-level `uses:` key
-#       positively references the composite path.
+#   (1) Inline bot-PR CREATION is forbidden: `gh pr create`, and POST-shaped
+#       `gh api` calls to the `/pulls` endpoint. Bot PRs created via
+#       GITHUB_TOKEN do not trigger CI, and the composite is the single
+#       sanctioned creation path (it posts the synthetics its own PR needs,
+#       byte-pinned to exactly that behavior).
+#   (2) Inline FABRICATION capability is forbidden: POST-shaped `gh api`
+#       calls to `check-runs` or `/statuses/`, and curl equivalents. A
+#       synthetic check-run carries the same name as a real required check —
+#       posted to the head sha of a PR that runs real CI it can green a
+#       context real CI would have failed. This capability existing nowhere
+#       outside pinned machinery is the security invariant.
 #
-# Workflows where `gh pr create` only appears inside claude-code-action
-# prompt blocks are exempt -- the App token (app/claude) triggers real CI.
-# These print a `skip:` line for operator visibility.
+# GET reads of either endpoint are fine and common; POST-shape is gh's
+# method determination exactly (explicit -X/--method wins; otherwise any
+# -f/-F/--field/--raw-field/--input implies POST).
+#
+# Exemptions are content-bound, not name-bound: the table below pins
+# sha256 of each exempted file, so repurposing or editing an exempted
+# workflow fails loud and forces conscious re-review of the exception
+# rather than silently inheriting it. Each entry references its audit
+# trail. New entries are a policy decision.
 #
 # Shell analysis is a hand-rolled linear lexer (shlex measured quadratic on
 # adversarial inputs) implementing the lexical grammar detection depends on:
 # quote removal with concatenation, $'...' ANSI-C expansion, in-machine
 # continuations (comment-aware), redirection removal with fd digits and
-# target words, heredoc body skipping, and command segmentation. Detection
-# is contiguous-token on reconstructed argv words. Completeness evidence is
-# collected only from segments that are themselves check-runs postings, so
-# comments, heredoc bodies, and echo data cannot forge coverage.
+# target words, process substitution not mislexed as redirection, heredoc
+# body capture, and command segmentation. Detection anchors on command
+# position (after assignment and transparent-wrapper stripping), reconstructs
+# nested `bash -c`/`sh -c`/`eval` single-word payloads recursively, scans
+# heredoc bodies attached to bash/sh segments, basename-matches `/usr/bin/gh`
+# style invocations, and treats a standalone ${{ }} template expression word
+# as a wildcard that can fill any single chain position — over-detection is
+# always the safe direction under containment.
 #
-# Documented residuals (guardrail layer, not a proof):
-#   - expansion indirection: tokens hidden behind $VAR or $(...) are not
-#     resolved, in either direction
-#   - reachability: evidence inside dead conditional branches still counts —
-#     static reachability proof is unsound in shell (see the workflow-patterns
-#     learning on byte-binding), so a sufficiently motivated committer can
-#     forge coverage with visibly dead code; review remains the backstop
-#   - heredoc bodies are skipped as data; a posting ENTIRELY inside a heredoc
-#     piped to bash would evade detection — again visible in review
-#   - command wrappers other than assignment prefixes (`env`, `sudo`,
-#     `command`, `time`) hide command position: a posting through them fails
-#     closed red rather than counting — bizarre-shaped in review either way
+# Documented residuals (guardrail layer, not a security boundary — the same
+# PR can edit this lint, so CODEOWNERS review of .github/workflows/ is the
+# control for adversarial change; the lint's threat model is mistakes and
+# careless automation):
+#   - template expressions expanding to MULTIPLE shell words carry tokens
+#     invisibly (no expression evaluator exists in the scan)
+#   - brace expansion (`gh pr {,create}`) and pathname expansion (`[g]h`)
+#     are not expanded — visible adversarial craft in review
+#   - runtime argv construction (xargs, `env -S`, shell aliases,
+#     printf-into-eval pipelines) is not modeled
+#   - expansion indirection: tokens hidden behind $VAR or $(...) results
+#   - heredoc bodies are scanned only when the segment command resolves to
+#     bash/sh lexically; piped-to-shell and indirect feeds are not
 #
-# Refs: #826, #1468, #3543, #3548
+# Refs: #826, #1468, #3543, #3548, #12885 round-4
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKFLOW_DIR="${WORKFLOW_DIR:-.github/workflows}"
-CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/required-checks.txt}"
 
-# --- Load required checks from config ---
+# --- Content-pinned exemptions ---
+# Format per line: <sha256-of-file-bytes>  <basename>  # audit reference
+# EXEMPTIONS_OVERRIDE replaces the table (test fixtures only — in CI the
+# table is embedded here and a PR editing it is review-visible).
+read -r -d '' EMBEDDED_EXEMPTIONS <<'EXEMPTION_TABLE' || true
+6eaaa2914719718a043904226f61f0a2560b0db504fc223aeee5a30f6f0ce137  cla-evidence-timestamp.yml  # creates PRs targeting the unprotected cla-signatures branch, merged directly not through auto-merge — synthetic invariant inapplicable. Audit: #14007
+e7637436da00ca5c146ed9fdafe1e83e96dbc9ab317f5af563a01869c33c3ad8  fix-constraints-stage-b.yml  # creates draft PRs as recovery artifacts for human pickup; human interaction re-triggers real CI. Audit: #14007
+52521799befcf3d2aeb6ae3571bd5f6fd6cbad43d3b5e9d999a755ec390e913c  merge-queue-cla-synthetics.yml  # re-posts VERIFIED cla-check/cla-evidence results onto merge-queue candidates (success or failure) — the merge_group event cannot re-run the PR-head verification, and the composite creates PRs rather than re-reporting on group shas. Audit: #5780, #9454
+EXEMPTION_TABLE
+EXEMPTIONS="${EXEMPTIONS_OVERRIDE:-$EMBEDDED_EXEMPTIONS}"
 
+# --- CI-log sanitization ---
+# CI-log output must not re-emit workflow-command introducers or terminal/
+# line-control bytes carried by committer-controlled file names.
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "FAIL: python3 is required to validate and safely report required-check names" >&2
+  echo "FAIL: python3 is required for workflow scanning" >&2
   exit 1
 fi
-
-# CI-log output must not re-emit workflow-command introducers or terminal/
-# line-control bytes carried by committer-controlled file or check names.
 sanitize_log() {
   printf '%s' "$1" | python3 -c 'import re, sys, unicodedata; raw = sys.stdin.buffer.read(); text = raw.decode("utf-8", "replace"); visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch for ch in text); visible = re.sub(r":(?=:)", ": ", visible); visible = re.sub(r"#(?=#\[)", "# ", visible); sys.stdout.buffer.write(visible.encode("utf-8"))'
 }
 
-if [[ ! -f "$CONFIG_FILE" ]]; then
-  printf 'FAIL: Config file not found: %s\n' "$(sanitize_log "$CONFIG_FILE")" >&2
-  exit 1
-fi
-
-input_rc=0
-python3 - "$CONFIG_FILE" 2>/dev/null <<'PYEOF' || input_rc=$?
-import sys
-try:
-    data = open(sys.argv[1], "rb").read()
-except OSError:
-    sys.exit(5)
-if b"\0" in data:
-    sys.exit(1)
-if data and not data.endswith(b"\n"):
-    sys.exit(2)
-try:
-    data.decode("utf-8")
-except UnicodeDecodeError:
-    sys.exit(4)
-PYEOF
-if [[ "$input_rc" -eq 1 ]]; then
-  echo "FAIL: required-checks config contains a NUL byte" >&2
-  exit 1
-fi
-if [[ "$input_rc" -eq 2 ]]; then
-  echo "FAIL: required-checks config has an unterminated final line" >&2
-  exit 1
-fi
-if [[ "$input_rc" -eq 4 ]]; then
-  echo "FAIL: required-checks config is not valid UTF-8" >&2
-  exit 1
-fi
-if [[ "$input_rc" -ne 0 ]]; then
-  echo "FAIL: could not validate the required-checks config byte input" >&2
-  exit 1
-fi
-
-# Check names are byte-oriented measurement keys. Pin the parser to the C
-# locale so Unicode whitespace stays exact data here just as it does in the
-# wallclock watch/parity comparator; otherwise C.UTF-8 trims it away.
-export LC_ALL=C
-required_checks=()
-while IFS= read -r line; do
-  # Full-line comments only: a line is a comment iff it starts with optional
-  # whitespace then '#'. Do NOT strip inline '#'-suffixes — a check name may
-  # legitimately contain '#' (e.g. "waiver discipline (issue:#NNN trailer)").
-  # The old inline `${line%%#*}` strip truncated such names, breaking the bot's
-  # synthetic post AND the required-checks↔canonical parity test. (#6049)
-  [[ "$line" =~ ^[[:space:]]*# ]] && continue
-  # Trim surrounding whitespace, but PRESERVE internal whitespace -- check names
-  # may contain spaces (e.g. "skill-security-scan PR gate" is one check, not
-  # three).
-  line="${line#"${line%%[![:space:]]*}"}"
-  line="${line%"${line##*[![:space:]]}"}"
-  # Strip a single matching pair of surrounding double quotes — operators
-  # may write `"foo bar"` to make the spaces explicit; the grep patterns
-  # below match the workflow's `-f name="foo bar"` form independently.
-  if [[ "$line" == \"*\" ]]; then
-    line="${line#\"}"
-    line="${line%\"}"
-  fi
-  [[ -z "$line" ]] && continue
-  required_checks+=("$line")
-done < "$CONFIG_FILE"
-
-if [[ ${#required_checks[@]} -eq 0 ]]; then
-  printf 'FAIL: No required checks found in %s\n' "$(sanitize_log "$CONFIG_FILE")" >&2
-  exit 1
-fi
-
-duplicate_checks=()
-while IFS= read -r duplicate_name; do
-  [[ -n "$duplicate_name" ]] && duplicate_checks+=("$duplicate_name")
-done < <(printf '%s\n' "${required_checks[@]}" | sort | uniq -d)
-if [[ ${#duplicate_checks[@]} -gt 0 ]]; then
-  echo "FAIL: duplicate required check name(s):" >&2
-  for duplicate_name in "${duplicate_checks[@]}"; do
-    printf '  %s\n' "$(sanitize_log "$duplicate_name")" >&2
-  done
-  exit 1
-fi
-
-printf 'Required synthetic checks:'
-for check_name in "${required_checks[@]}"; do
-  printf ' %s' "$(sanitize_log "$check_name")"
-done
-printf '\n'
-echo "---"
-
-# scan_workflow_yaml extracts every step-level `run` scalar with a real YAML
-# parser and scans the shell text the runner actually receives. This replaced
-# the line-oriented scanner: a regex over physical lines cannot reconstruct
-# YAML's scalar layer (folded/plain/quoted multiline forms, chomping and
-# indentation indicators, anchors/aliases, CRLF/NEL normalization — the
-# round-2 review demonstrated false-skips through every one of them, plus
-# valid non-adversarial spellings like `run: >2` or `run :`) and its string
-# accumulator was quadratic on long inputs. Shell-layer token reconstruction
-# uses a single-pass linear tokenizer (shlex posix was measured quadratic on
-# long inputs — 59s for a 1MB line, a CI denial-of-service surface — and
-# mishandles continuation deletion), so line continuations and quote
-# concatenation reconstruct to the tokens the shell really executes. Expansion-based indirection (hiding tokens inside
-# variables or command substitution) remains a documented residual — the lint
-# is a guardrail layer, not a proof, and such a workflow is bizarre-shaped in
-# review.
-#
-# Output contract: prints exactly `prcreate=<0|1> checkruns=<0|1> composite=<0|1>`
-# on stdout, and writes base64-encoded coverage evidence values (one per line)
-# to the path in $2.
+# --- YAML-aware scanner ---
+# Output contract: prints one `violation:<kind>` line per detected forbidden
+# shape (deduplicated by kind), nothing when clean.
 # Exit 2 means PyYAML is missing; exit 3 means the workflow could not be
 # parsed/classified — both must fail loud rather than silently skip a file.
 scan_workflow_yaml() {
-  python3 - "$1" "$2" <<'PYSCAN'
-import base64
+  python3 - "$1" <<'PYSCAN'
 import os
+import re
 import sys
 
 # Import-shadowing hygiene: for `python3 -` the script directory entry is the
@@ -195,7 +116,7 @@ try:
 except ImportError:
     sys.exit(2)
 
-path, evidence_out = sys.argv[1], sys.argv[2]
+path = sys.argv[1]
 try:
     with open(path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
@@ -203,7 +124,6 @@ except (yaml.YAMLError, UnicodeDecodeError, OSError):
     sys.exit(3)
 
 runs = []
-composite = 0
 if isinstance(doc, dict):
     jobs = doc.get("jobs")
     if isinstance(jobs, dict):
@@ -226,35 +146,53 @@ if isinstance(doc, dict):
                             # honestly, so it fails closed loud.
                             sys.exit(3)
                         runs.append(value)
-                    uses = step.get("uses")
-                    if isinstance(uses, str):
-                        norm = uses.strip()
-                        while norm.startswith("./"):
-                            norm = norm[2:]
-                        if norm == ".github/actions/bot-pr-with-synthetic-checks":
-                            composite = 1
 
 # Alias-amplification budget: PyYAML resolves aliases by reference, but the
 # scan concatenates scalars, so a small hostile file can expand to unbounded
 # work. The legitimate corpus is tens of KB; 2 MB is generous headroom.
-total = sum(len(r) for r in runs)
-if total > 2_000_000:
+if sum(len(r) for r in runs) > 2_000_000:
     sys.exit(3)
+
+# GitHub evaluates ${{ }} expressions before invoking the shell, so the bytes
+# the shell parses are not the bytes in the file. No expression evaluator
+# exists here, but a STANDALONE expression word is a wildcard that can fill
+# any single chain position — `${{ format('{0}h','g') }} pr create` really
+# executes `gh pr create`. Substituting each expression span with a NUL
+# marker preserves word structure: a standalone expression lexes to a lone
+# marker word (wildcard), an expression glued to other characters makes the
+# word inert for exact-token matching either way. Expressions expanding to
+# MULTIPLE words are the documented irreducible residual.
+WILD = "\x00"
+texts = [re.sub(r"\$\{\{.*?\}\}", WILD, r, flags=re.S) for r in runs]
 
 
 def lex_tokens(text):
-    """Linear shell lexer for detection scanning. See the lint header for why
-    this is a hand-rolled state machine (shlex measured quadratic). Implements
-    the POSIX/bash lexical grammar detection depends on: quote removal with
-    concatenation, backslash escapes, $'...' ANSI-C expansion, in-machine
-    continuations (a trailing backslash inside a comment does NOT continue the
-    comment — the preprocessing approach was a proven false-skip), redirection
+    """Linear shell lexer for detection scanning. Implements the lexical
+    grammar detection depends on: quote removal with concatenation, backslash
+    escapes, $'...' ANSI-C expansion, in-machine continuations (a trailing
+    backslash inside a comment does NOT continue the comment), redirection
     removal with fd digits and target words (redirections never reach argv,
-    and interspersed redirections are legal inside simple commands), heredoc
-    body skipping (bodies are data — they must not forge tokens or evidence),
-    and command boundary emission for segment analysis."""
+    and interspersed redirections are legal inside simple commands), process
+    substitution NOT consumed as a redirection target (the inner command
+    really executes, so its words join the token stream), heredoc body
+    capture as data tokens attributed to the preceding segment, and command
+    boundary emission for segment analysis."""
     tokens = []
     cur = []
+    # `started` tracks whether a word was begun even when it reconstructs to
+    # zero characters: bash treats a present-but-empty quoted word ('' / "")
+    # as a real word, so `cat <<''` really does assign the empty heredoc
+    # delimiter. Without this the pending redirection consumes the next
+    # command's first word and the body scan never terminates correctly.
+    started = [False]
+    # `truncated` implements bash's NUL semantics: argv strings are C strings,
+    # so once an ANSI-C escape contributes a NUL byte the word ends there —
+    # gh$'\\0junk' really is the two-letter word `gh` in bash argv.
+    truncated = [False]
+    # `quoted` tracks whether any quote state was entered while building the
+    # current word — heredoc delimiter quoting decides whether the body
+    # undergoes expansion in bash.
+    was_quoted = [False]
     state = [0]  # 0 normal, 1 sq, 2 dq, 3 ansic
     at_start = True
     i = 0
@@ -263,10 +201,12 @@ def lex_tokens(text):
     heredocs = []
 
     def end_word():
-        if not cur:
+        if not cur and not started[0]:
             return
         w = "".join(cur)
         del cur[:]
+        started[0] = False
+        truncated[0] = False
         if redir_expect[0] is not None:
             info = redir_expect[0]
             redir_expect[0] = None
@@ -274,8 +214,11 @@ def lex_tokens(text):
                 for h in heredocs:
                     if h["delim"] is None:
                         h["delim"] = w
+                        h["quoted"] = was_quoted[0]
                         break
+            was_quoted[0] = False
             return
+        was_quoted[0] = False
         tokens.append(("word", w))
 
     def sep():
@@ -290,6 +233,7 @@ def lex_tokens(text):
             if h["delim"] is None:
                 continue
             delim = h["delim"]
+            body_lines = []
             while pos < n:
                 nl = text.find("\n", pos)
                 if nl == -1:
@@ -298,10 +242,12 @@ def lex_tokens(text):
                 else:
                     line = text[pos:nl]
                     next_pos = nl + 1
-                check = line.lstrip("\t") if h["strip"] else line
                 pos = next_pos
+                check = line.lstrip("\t") if h["strip"] else line
                 if check == delim:
                     break
+                body_lines.append(line)
+            tokens.append((("heredoc_body_q" if h["quoted"] else "heredoc_body_u"), "\n".join(body_lines)))
         heredocs[:] = []
         return pos
 
@@ -341,9 +287,10 @@ def lex_tokens(text):
                     "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
                     "\\": "\\", "'": "'", '"': '"', "?": "?",
                 }
+                produced = None
+                advance = 2
                 if esc in simple:
-                    cur.append(simple[esc])
-                    i += 2
+                    produced = simple[esc]
                 elif esc == "x":
                     j = i + 2
                     hexd = ""
@@ -351,11 +298,11 @@ def lex_tokens(text):
                         hexd += text[j]
                         j += 1
                     if hexd:
-                        cur.append(chr(int(hexd, 16)))
-                        i = j
+                        produced = chr(int(hexd, 16))
+                        advance = j - i
                     else:
-                        cur.append("x")
-                        i += 2
+                        # bash preserves the backslash when no hex digits follow
+                        produced = "\\x"
                 elif esc in "uU":
                     width = 4 if esc == "u" else 8
                     j = i + 2
@@ -365,35 +312,59 @@ def lex_tokens(text):
                         j += 1
                     if hexd:
                         cp = int(hexd, 16)
+                        produced = ""
                         if cp <= 0x10FFFF:
                             try:
-                                cur.append(chr(cp))
+                                produced = chr(cp)
                             except ValueError:
-                                pass
-                        i = j
+                                produced = ""
+                        advance = j - i
                     else:
-                        cur.append(esc)
-                        i += 2
+                        produced = "\\" + esc
                 elif esc == "c" and i + 2 < n:
-                    cur.append(chr(ord(text[i + 2].upper()) & 0x1F))
-                    i += 3
+                    # control chars: \c? is DEL (0x7f) in bash, others mask 0x1f
+                    if text[i + 2] == "?":
+                        produced = "\x7f"
+                    else:
+                        produced = chr(ord(text[i + 2].upper()) & 0x1F)
+                    advance = 3
                 elif esc in "01234567":
                     j = i + 1
                     octd = ""
                     while j < n and len(octd) < 3 and text[j] in "01234567":
                         octd += text[j]
                         j += 1
-                    cur.append(chr(int(octd, 8)))
-                    i = j
+                    produced = chr(int(octd, 8))
+                    advance = j - i
                 elif esc == "\n":
-                    i += 2
+                    # backslash-newline is LITERAL inside ANSI-C quoting in
+                    # bash (no continuation processing) — od-verified
+                    produced = "\\\n"
                 else:
-                    cur.append(esc)
-                    i += 2
+                    # unknown escapes keep the backslash in bash (\q -> \q)
+                    produced = "\\" + esc
+                if produced is not None and "\x00" in produced:
+                    # NUL truncates the ANSI-C FRAGMENT in bash: the fragment's
+                    # contribution ends at the first NUL byte, but concatenation
+                    # OUTSIDE the fragment continues — bash verifies gh$'\0'x
+                    # reconstructs to `ghx` while gh$'\0junk' is `gh`. Consume
+                    # the remainder of the fragment without appending.
+                    cur.append(produced[:produced.index("\x00")])
+                    state[0] = 4
+                elif produced is not None:
+                    cur.append(produced)
+                i += advance
             else:
                 cur.append(ch)
                 i += 1
             at_start = False
+            continue
+        if st == 4:
+            # dead ANSI-C fragment: a NUL escape ended this fragment's
+            # contribution — consume without appending until the closing quote
+            if ch == "'":
+                state[0] = 0
+            i += 1
             continue
 
         if ch in " \t":
@@ -416,21 +387,29 @@ def lex_tokens(text):
             continue
         if ch == "'":
             state[0] = 1
+            started[0] = True
+            was_quoted[0] = True
             at_start = False
             i += 1
             continue
         if ch == '"':
             state[0] = 2
+            started[0] = True
+            was_quoted[0] = True
             at_start = False
             i += 1
             continue
         if ch == "$" and i + 1 < n and text[i + 1] == "'":
             state[0] = 3
+            started[0] = True
+            was_quoted[0] = True
             at_start = False
             i += 2
             continue
         if ch == "$" and i + 1 < n and text[i + 1] == '"':
             state[0] = 2
+            started[0] = True
+            was_quoted[0] = True
             at_start = False
             i += 2
             continue
@@ -443,8 +422,28 @@ def lex_tokens(text):
             at_start = False
             continue
         if ch in "<>":
+            # Process substitution <( / >( is not redirection: the inner
+            # command really executes, so do not consume a target word —
+            # treat both characters as separators and let the inner words
+            # join the token stream (over-detection is the safe direction).
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt == "(" and not cur:
+                sep()
+                i += 1
+                at_start = True
+                continue
             if cur:
-                if "".join(cur).isdigit():
+                joined = "".join(cur)
+                # fd-specifying prefixes never reach argv: all-digit IO
+                # numbers and bash dynamic-fd brace forms {fd}>file — the
+                # brace word allocates the descriptor at runtime, so leaving
+                # it in the token stream breaks adjacency of the real argv.
+                if joined.isdigit() or (
+                    len(joined) > 2
+                    and joined.startswith("{")
+                    and joined.endswith("}")
+                    and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", joined[1:-1])
+                ):
                     del cur[:]
                 else:
                     end_word()
@@ -461,7 +460,7 @@ def lex_tokens(text):
                 if j < n and text[j] == "-":
                     strip = True
                     j += 1
-                heredocs.append({"delim": None, "strip": strip})
+                heredocs.append({"delim": None, "strip": strip, "quoted": False})
                 redir_expect[0] = {"heredoc": True}
             else:
                 redir_expect[0] = {"heredoc": False}
@@ -513,120 +512,210 @@ def lex_tokens(text):
 
 
 def segments(tokens):
+    """Split the token stream into command segments. Heredoc body tokens are
+    data captured where the body appears in the stream — immediately AFTER
+    the newline terminating the command that declared the heredoc — so they
+    attribute backwards to the segment that sep just closed, not forwards to
+    the next command."""
     segs = []
     cur = []
+    cur_bodies = []
+    last_bodies = None
     for kind, val in tokens:
         if kind == "sep":
             if cur:
-                segs.append(cur)
+                segs.append((cur, cur_bodies))
+                last_bodies = cur_bodies
                 cur = []
+                cur_bodies = []
+        elif kind in ("heredoc_body_u", "heredoc_body_q"):
+            if cur:
+                cur_bodies.append((kind, val))
+            elif last_bodies is not None:
+                last_bodies.append((kind, val))
         else:
             cur.append(val)
     if cur:
-        segs.append(cur)
+        segs.append((cur, cur_bodies))
     return segs
 
 
-def scan_run(text):
-    """Returns (prcreate, checkruns, evidence_values). Detection is per
-    command segment: contiguous [gh, pr, create] after redirection stripping
-    (over-detection here moves toward scrutiny, the safe direction). Posting
-    detection and evidence are stricter: the gh invocation must be in COMMAND
-    position — the first word after leading VAR=value assignments — because a
-    segment merely CONTAINING the tokens (`echo gh api check-runs -f name=x`)
-    is one simple command whose argv never reaches gh, and anchoring evidence
-    on token presence alone makes that echo a complete forgery. Evidence is
-    collected only inside posting segments: `-f`/`--field`/`-F` followed by a
-    `name=`/`context=` word, or the glued `--field=name=`/`--field=context=`
-    form. Comments, heredoc bodies, echo data, and non-posting segments cannot
-    forge evidence because none of them reconstruct to posting argv."""
-    prcreate = 0
-    checkruns = 0
-    evidence = []
-    import re as _re
-    assign = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-    for words in segments(lex_tokens(text)):
-        for k in range(len(words) - 2):
-            if words[k] == "gh" and words[k + 1] == "pr" and words[k + 2] == "create":
-                prcreate = 1
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+TRANSPARENT_WRAPPERS = {"env", "command", "sudo", "time", "builtin",
+                        "stdbuf", "nice", "nohup"}
+FIELD_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
+CURL_DATA_FLAGS = {"-d", "--data", "--data-raw", "--data-binary",
+                   "--data-ascii", "--data-urlencode", "-T", "--upload-file"}
+
+violations = set()
+
+
+def wm(word, token):
+    """Chain-position match: exact token or a standalone template-expression
+    wildcard, which can evaluate to any single word."""
+    return word == token or word == WILD
+
+
+def gh_like(word):
+    return word == "gh" or word.endswith("/gh") or word == WILD
+
+
+def curl_like(word):
+    return word == "curl" or word.endswith("/curl")
+
+
+def method_and_fields(args):
+    """gh api method determination: explicit -X/--method wins; otherwise any
+    field/input flag implies POST. Returns (explicit_method, field_present)."""
+    explicit = None
+    field = False
+    for k, w in enumerate(args):
+        if w in ("-X", "--method") and k + 1 < len(args):
+            explicit = args[k + 1].upper()
+        elif w.startswith("--method="):
+            explicit = w[len("--method="):].upper()
+        elif w.startswith("-X") and len(w) > 2:
+            explicit = w[2:].upper()
+        elif w in FIELD_FLAGS or w.startswith("--field=") or w.startswith("--raw-field="):
+            field = True
+        elif w.startswith("-f") and len(w) > 2:
+            # pflag glued shorthand (-fname=value)
+            field = True
+    return explicit, field
+
+
+def extract_substitutions(body):
+    """Unquoted heredoc bodies are NOT inert data in bash: the shell performs
+    command substitution inside them, so $(...) and `...` spans really execute
+    even when the body feeds a pure-data command like cat. Quoting is not
+    special inside heredoc bodies, so extraction is a balanced-paren/backtick
+    scan — over-extraction is the safe direction under containment."""
+    spans = []
+    i = 0
+    n = len(body)
+    while i < n:
+        if body[i] == "$" and i + 1 < n and body[i + 1] == "(":
+            depth_p = 1
+            j = i + 2
+            while j < n and depth_p > 0:
+                if body[j] == "(":
+                    depth_p += 1
+                elif body[j] == ")":
+                    depth_p -= 1
+                j += 1
+            spans.append(body[i + 2:j - 1] if depth_p == 0 else body[i + 2:])
+            i = j
+        elif body[i] == "`":
+            j = body.find("`", i + 1)
+            if j == -1:
+                spans.append(body[i + 1:])
                 break
+            spans.append(body[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return spans
+
+
+def scan_text(text, depth=0):
+    if depth > 4:
+        return
+    for words, bodies in segments(lex_tokens(text)):
         argv = list(words)
-        while argv and assign.match(argv[0]):
+        while argv and ASSIGN.match(argv[0]):
             argv.pop(0)
-        is_post = (
-            len(argv) > 1
-            and argv[0] == "gh"
-            and argv[1] == "api"
-            and any("check-runs" in w for w in argv[2:])
-        )
-        if is_post:
-            checkruns = 1
-        if is_post:
-            for k, w in enumerate(words):
-                if w in ("-f", "--field", "-F") and k + 1 < len(words):
-                    kv = words[k + 1]
-                    if kv.startswith("name="):
-                        evidence.append(kv[5:])
-                    elif kv.startswith("context="):
-                        evidence.append(kv[8:])
-                elif w.startswith("--field=name="):
-                    evidence.append(w[len("--field=name="):])
-                elif w.startswith("--field=context="):
-                    evidence.append(w[len("--field=context="):])
-    return prcreate, checkruns, evidence
-
-
-prcreate = 0
-checkruns = 0
-all_evidence = []
-for text in runs:
-    pc, cr, ev = scan_run(text)
-    prcreate |= pc
-    checkruns |= cr
-    all_evidence.extend(ev)
-
-try:
-    with open(evidence_out, "w", encoding="ascii") as ef:
-        for value in all_evidence:
-            try:
-                encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-            except UnicodeEncodeError:
-                # Lone-surrogate evidence cannot represent real argv bytes;
-                # dropping it under-collects, which fails closed red.
+        # Transparent wrapper stripping: a wrapper in command position does
+        # not change what the inner command does. Only the plain forms are
+        # transparent — flag-carrying wrappers (`env -i`, `sudo -u`) are the
+        # documented runtime-argv residual.
+        while argv and argv[0] in TRANSPARENT_WRAPPERS:
+            argv.pop(0)
+            if argv and argv[0] in TRANSPARENT_WRAPPERS:
                 continue
-            ef.write(encoded + "\n")
-except OSError:
-    sys.exit(3)
+            while argv and ASSIGN.match(argv[0]):
+                argv.pop(0)
+            break
+        if not argv:
+            continue
 
-sys.stdout.write("prcreate=%d checkruns=%d composite=%d\n" % (prcreate, checkruns, composite))
+        a0 = argv[0]
+
+        # Nested-shell recursion: bash/sh carrying `-c <word>` and eval with
+        # a single payload word re-parse their payload as shell. Scanning it
+        # recursively closes the plausible nested shapes; deeper composition
+        # is the documented runtime-construction residual.
+        if a0 in ("bash", "sh") or a0.endswith("/bash") or a0.endswith("/sh"):
+            for k, w in enumerate(argv[1:], 1):
+                if w == "-c" and k + 1 < len(argv):
+                    scan_text(argv[k + 1], depth + 1)
+                    break
+            for _kind, body in bodies:
+                scan_text(body, depth + 1)
+            # A bare bash/sh segment is itself a shell consumer — its heredoc
+            # bodies were scanned above; nothing further matches below.
+        if a0 == "eval" and len(argv) > 1:
+            scan_text(" ".join(argv[1:]), depth + 1)
+
+        # Unquoted heredoc bodies undergo command substitution regardless of
+        # the command they feed — scan substitution spans recursively. The
+        # whole-body scan for bash/sh segments above already covers those.
+        if not (a0 in ("bash", "sh") or a0.endswith("/bash") or a0.endswith("/sh")):
+            for body_kind, body in bodies:
+                if body_kind == "heredoc_body_u":
+                    for span in extract_substitutions(body):
+                        scan_text(span, depth + 1)
+
+        # --- Forbidden shape 1: bot-PR creation ---
+        if (
+            len(argv) >= 3
+            and gh_like(argv[0])
+            and wm(argv[1], "pr")
+            and wm(argv[2], "create")
+        ):
+            violations.add("pr-create")
+
+        # --- Forbidden shape 2: POST-shaped gh api to sensitive endpoints ---
+        if len(argv) >= 2 and gh_like(argv[0]) and wm(argv[1], "api"):
+            rest = argv[2:]
+            explicit, field = method_and_fields(rest)
+            post = explicit == "POST" or (explicit is None and field)
+            if post:
+                for w in rest:
+                    if "check-runs" in w:
+                        violations.add("api-checkruns-post")
+                    if "/statuses/" in w:
+                        violations.add("api-statuses-post")
+                    if w.endswith("/pulls") or w == "pulls":
+                        violations.add("api-pulls-post")
+
+        # --- Forbidden shape 3: curl POST to the same API surface ---
+        if curl_like(argv[0]):
+            rest = argv[1:]
+            explicit = None
+            data = False
+            for k, w in enumerate(rest):
+                if w in ("-X", "--request") and k + 1 < len(rest):
+                    explicit = rest[k + 1].upper()
+                elif w.startswith("-X") and len(w) > 2:
+                    explicit = w[2:].upper()
+                elif w in CURL_DATA_FLAGS or w.startswith("--data"):
+                    data = True
+            post = explicit == "POST" or (explicit is None and data)
+            if post:
+                for w in rest:
+                    if "api.github.com" not in w:
+                        continue
+                    if "check-runs" in w or "/statuses/" in w or w.endswith("/pulls"):
+                        violations.add("curl-post")
+
+
+for text in texts:
+    scan_text(text)
+
+for kind in sorted(violations):
+    sys.stdout.write("violation:%s\n" % kind)
 
 PYSCAN
-}
-
-
-# Exact-basename match for the CI-not-bot exclusion. Substring matching
-# (`*pr-quality-guards*`) would silently exclude attacker- or
-# typo-introduced files like `evil-pr-quality-guards.yml` or
-# `pr-quality-guards-v2.yml`.
-is_excluded_workflow() {
-  [[ "$(basename "$1")" == "pr-quality-guards.yml" ]]
-}
-
-# Exact-basename exemptions from the positive composite/inline-posting
-# requirement, each carrying its justification inline. New entries are a
-# policy decision — they must reference the audit trail in #14007.
-is_exempt_noninline() {
-  case "$(basename "$1")" in
-    # Targets the cla-signatures branch, which has no required checks; the
-    # PR is merged directly rather than through auto-merge, so the synthetic
-    # invariant does not apply. Audit: #14007.
-    cla-evidence-timestamp.yml) return 0 ;;
-    # Creates draft PRs as recovery artifacts for human pickup; human
-    # interaction re-triggers the real CI the token-created PR cannot.
-    # Audit: #14007.
-    fix-constraints-stage-b.yml) return 0 ;;
-    *) return 1 ;;
-  esac
 }
 
 # --- Scan workflows ---
@@ -634,122 +723,95 @@ is_exempt_noninline() {
 failures=0
 checked=0
 skipped=0
-TMPDIR_SCAN=$(mktemp -d)
-trap 'rm -rf "$TMPDIR_SCAN"' EXIT
 
 for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
   [[ -f "$file" ]] || continue
 
-  # Exclude pr-quality-guards.yml: real CI workflow on
-  # pull_request_target, not a bot PR-creator. Matches the exclusion in
-  # scripts/audit-bot-codeql-coverage.sh.
-  is_excluded_workflow "$file" && continue
-
-  # One YAML-aware scan per file. There is no line-oriented pre-filter: the
-  # round-1 prefilter was itself a false-skip class, and the PyYAML/shlex
-  # classifier is fast enough over the whole corpus that the cheap gate only
-  # added a second divergent approximation of the same grammar.
-  evidence_file="$TMPDIR_SCAN/$(basename "$file").evidence"
   scan_rc=0
-  scan_out=$(scan_workflow_yaml "$file" "$evidence_file") || scan_rc=$?
+  scan_out=$(scan_workflow_yaml "$file") || scan_rc=$?
   if [[ "$scan_rc" -eq 2 ]]; then
     echo "FAIL: PyYAML is required to parse workflow YAML (python3 -c 'import yaml' failed)" >&2
     exit 1
   fi
   if [[ "$scan_rc" -ne 0 ]]; then
-    printf 'FAIL: %s could not be parsed as workflow YAML — cannot classify inline synthetic posting\n' "$(sanitize_log "$file")"
-    failures=$((failures + 1))
-    checked=$((checked + 1))
-    continue
-  fi
-
-  # Check if gh pr create appears in a shell run: block
-  if [[ "$scan_out" != *prcreate=1* ]]; then
-    # gh pr create only in prompt: blocks (App token handles CI) or in
-    # YAML-level comments (e.g., pr-auto-close-scanner.yml). The raw grep is
-    # noise classification ONLY — it decides whether the skip line prints, never
-    # whether the file is scrutinized: every file already went through the
-    # YAML-aware scan above, so a token hidden from the raw grep by YAML folding
-    # is still reconstructed and classified by the scanner.
-    if grep -qE "gh[[:space:]]+pr[[:space:]]+create" "$file"; then
-      skipped=$((skipped + 1))
-      printf 'skip: %s (no shell-level PR creation — App token or comment-only)\n' "$(sanitize_log "$file")"
-    fi
-    continue
-  fi
-
-  # Composite-action consumers do not post synthetics inline — coverage is
-  # provided by .github/actions/bot-pr-with-synthetic-checks/action.yml. The
-  # exemption is a POSITIVE detection: the scan inventories step-level `uses:`
-  # keys and only the composite's exact path (leading ./ normalized) exempts.
-  # A workflow with shell-level PR creation but neither inline posting nor the
-  # composite fails closed.
-  if [[ "$scan_out" != *checkruns=1* ]]; then
-    if [[ "$scan_out" == *composite=1* ]]; then
-      continue
-    fi
-    if is_exempt_noninline "$file"; then
-      continue
-    fi
-    printf 'FAIL: %s creates PRs in a shell run block but posts no synthetic check-runs inline and does not use the bot-pr-with-synthetic-checks composite action\n' "$(sanitize_log "$file")"
+    printf 'FAIL: %s could not be parsed as workflow YAML — cannot classify inline capability\n' "$(sanitize_log "$file")"
     failures=$((failures + 1))
     checked=$((checked + 1))
     continue
   fi
 
   checked=$((checked + 1))
-  file_failures=()
 
-  for check_name in "${required_checks[@]}"; do
-    # Evidence is token-level argv reconstructed by the scanner from segments
-    # that are themselves check-runs postings — comments, heredoc bodies, and
-    # echo data cannot forge it — emitted as one base64-encoded value per
-    # line. Comparison is exact whole-line equality of the name's own base64,
-    # byte-exact for every valid UTF-8 name without regex escaping hazards.
-    name_b64=$(printf '%s' "$check_name" | base64 --wrap=0)
-    if ! grep -qxF "$name_b64" "$evidence_file"; then
-      file_failures+=("$check_name")
+  if [[ -z "$scan_out" ]]; then
+    continue
+  fi
+
+  # Violations found — check the content-pinned exemption table.
+  base="$(basename "$file")"
+  file_sha="$(sha256sum "$file" | cut -d' ' -f1)"
+  exempted=0
+  pin_mismatch=0
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ -z "${line//[[:space:]]/}" ]] && continue
+    entry_sha=""
+    entry_base=""
+    read -r entry_sha entry_base _ <<< "$line"
+    if [[ "$entry_base" == "$base" ]]; then
+      if [[ "$entry_sha" == "$file_sha" ]]; then
+        exempted=1
+      else
+        pin_mismatch=1
+      fi
     fi
-  done
+  done <<< "$EXEMPTIONS"
 
-  if [[ ${#file_failures[@]} -gt 0 ]]; then
-    printf 'FAIL: %s is missing synthetic check-runs for:' "$(sanitize_log "$file")"
-    for check_name in "${file_failures[@]}"; do
-      printf ' %s' "$(sanitize_log "$check_name")"
-    done
-    printf '\n'
+  if [[ "$exempted" -eq 1 ]]; then
+    skipped=$((skipped + 1))
+    printf 'skip: %s (content-pinned exemption — capabilities present but sanctioned, see lint header)\n' "$(sanitize_log "$file")"
+    continue
+  fi
+
+  while IFS= read -r vline; do
+    [[ -z "$vline" ]] && continue
+    kind="${vline#violation:}"
+    case "$kind" in
+      pr-create)
+        printf 'FAIL: %s creates PRs inline — bot-PR creation is contained to the bot-pr-with-synthetic-checks composite action\n' "$(sanitize_log "$file")" ;;
+      api-pulls-post)
+        printf 'FAIL: %s POSTs to the /pulls endpoint inline — bot-PR creation is contained to the composite action\n' "$(sanitize_log "$file")" ;;
+      api-checkruns-post)
+        printf 'FAIL: %s POSTs check-runs inline — synthetic check fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
+      api-statuses-post)
+        printf 'FAIL: %s POSTs commit statuses inline — synthetic status fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
+      curl-post)
+        printf 'FAIL: %s POSTs to the GitHub checks/pulls API via curl inline — fabrication capability is contained to pinned machinery\n' "$(sanitize_log "$file")" ;;
+      *)
+        printf 'FAIL: %s has unclassified inline capability (%s)\n' "$(sanitize_log "$file")" "$(sanitize_log "$kind")" ;;
+    esac
     failures=$((failures + 1))
-  else
-    printf 'ok: %s (all %s synthetics present)\n' "$(sanitize_log "$file")" "${#required_checks[@]}"
+  done <<< "$scan_out"
+
+  if [[ "$pin_mismatch" -eq 1 ]]; then
+    printf 'FAIL: %s is named in the exemption table but its content diverges from the pin — the exemption does not transfer to edited content; re-review the exemption and update the pin deliberately\n' "$(sanitize_log "$file")"
+    failures=$((failures + 1))
   fi
 done
 
 echo "---"
 
-if [[ "$checked" -eq 0 && "$skipped" -gt 0 ]]; then
-  echo "All $skipped PR-creating workflow(s) use App tokens (no synthetics needed)."
-  exit 0
-fi
-
-if [[ "$checked" -eq 0 ]]; then
-  echo "No bot workflows with inline synthetic check-runs posting found."
-  exit 0
-fi
-
 if [[ "$failures" -gt 0 ]]; then
   echo ""
-  echo "$failures of $checked workflow(s) are missing synthetic check-runs."
-  echo "Bot PRs from these workflows will deadlock on the CI Required ruleset."
-  echo ""
-  echo "Fix: add synthetic check-run posts for all required checks after 'gh pr create'."
-  echo "See scheduled-weekly-analytics.yml for the correct pattern."
-  printf 'Required checks are defined in: %s\n' "$(sanitize_log "$CONFIG_FILE")"
-  echo "Ref: #1468"
+  echo "$failures violation(s) across $checked workflow(s)."
+  echo "Bot-PR creation and synthetic check fabrication are contained to the"
+  echo "byte-pinned composite action .github/actions/bot-pr-with-synthetic-checks."
+  echo "Use it, or seek a content-pinned exemption with an audit reference (#14007)."
+  echo "Ref: #826, #1468, #12885 round-4"
   exit 1
 fi
 
-echo "All $checked GITHUB_TOKEN workflow(s) post complete synthetic check-runs."
+echo "All $checked workflow(s) clean of inline creation/fabrication capability."
 if [[ "$skipped" -gt 0 ]]; then
-  echo "($skipped additional workflow(s) skipped -- PR creation via App token)"
+  echo "($skipped workflow(s) skipped via content-pinned exemptions)"
 fi
 exit 0

@@ -515,7 +515,10 @@ expected = {
     # impossible, so registering it here cannot hide an independent edit.
     "plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden": 1,
     "plugins/soleur/test/required-checks-canonical-parity.test.sh": 1,
-    "scripts/lint-bot-synthetic-completeness.sh": 1,
+    # scripts/lint-bot-synthetic-completeness.sh carried a copy until the
+    # round-4 containment contraction deleted its evidence-validation layer:
+    # the lint no longer reads the required-checks population at all, so it
+    # has no parser to census.
     "scripts/watch-wallclock-p90-11774.sh": 1,
 }
 actual = {}
@@ -538,10 +541,10 @@ if actual != expected:
     print("expected=" + ",".join("%s:%d" % (p, expected[p]) for p in sorted(expected)))
     print("actual=" + ",".join("%s:%d" % (p, actual[p]) for p in sorted(actual)))
     sys.exit(1)
-print("registered=5 copies=5")
+print("registered=4 copies=4")
 PY
 ); then
-  echo "  PASS: (6c) required-checks parser census matches the five registered copies exactly once each"
+  echo "  PASS: (6c) required-checks parser census matches the four registered copies exactly once each"
   PASS=$((PASS + 1))
 else
   echo "  FAIL: (6c) parser census drifted: $parser_census"
@@ -610,12 +613,102 @@ src, golden_path, dst = sys.argv[1:4]
 # AND regenerates the golden is caught by the behavioral fixtures (6d/6e/6e2+),
 # which pin parser semantics independently of the byte binding.
 try:
-    doc = yaml.safe_load(open(src, encoding="utf-8"))
+    raw_src = open(src, encoding="utf-8").read()
+except OSError:
+    sys.exit(1)
+# Anchor/alias/merge-key/duplicate-key rejection runs on the yaml.compose
+# node graph BEFORE safe_load resolution: PyYAML silently resolves all four
+# constructs, but the actions/runner manifest loader rejects anchors and the
+# template evaluator errors on duplicate keys — so a manifest that passes a
+# resolved-value byte pin can be one production cannot even load. Worse,
+# silent resolution hides semantic duplication a reviewer reading the raw
+# file would never accept. Aliases reuse the SAME node object in the compose
+# graph, merge keys surface as a literal `<<` key, and duplicates are visible
+# as repeated keys inside one mapping — all three are exact graph properties,
+# not text greps, so block-scalar shell content (full of `&`/`*` bytes) does
+# not false-positive.
+# Bare anchors are invisible in the compose graph unless aliased (only aliases
+# reuse node objects), but the runner rejects anchor SYNTAX whether or not it
+# is ever referenced — so anchors/aliases are detected on the yaml.parse event
+# stream, where every anchored node carries its anchor name and every alias is
+# an AliasEvent. The compose walk below remains for merge keys and duplicate
+# mapping keys, which are structural properties events do not disambiguate.
+try:
+    events = list(yaml.parse(raw_src))
+except yaml.YAMLError:
+    sys.exit(1)
+if any(
+    type(e).__name__ == "AliasEvent" or getattr(e, "anchor", None) is not None
+    for e in events
+):
+    print(
+        "action.yml uses YAML anchors or aliases — the actions/runner manifest "
+        "loader rejects anchor syntax, so the byte pin would certify semantics "
+        "production cannot load",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+try:
+    node_graph = yaml.compose(raw_src)
+except yaml.YAMLError:
+    sys.exit(1)
+if node_graph is None:
+    sys.exit(1)
+_seen_nodes = set()
+_construct_violation = False
+def _walk(n):
+    global _construct_violation
+    if id(n) in _seen_nodes:
+        _construct_violation = True
+        return
+    _seen_nodes.add(id(n))
+    if isinstance(n, yaml.MappingNode):
+        keys = []
+        for k, v in n.value:
+            if getattr(k, "value", None) == "<<":
+                _construct_violation = True
+            keys.append(getattr(k, "value", None))
+            _walk(k)
+            _walk(v)
+        if len(keys) != len(set(keys)):
+            _construct_violation = True
+    elif isinstance(n, yaml.SequenceNode):
+        for c in n.value:
+            _walk(c)
+_walk(node_graph)
+if _construct_violation:
+    print(
+        "action.yml uses YAML anchors/aliases, merge keys, or duplicate mapping "
+        "keys — PyYAML resolves these silently but the actions/runner loader "
+        "rejects them, so the byte pin would certify semantics production "
+        "cannot load",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+try:
+    doc = yaml.safe_load(raw_src)
 except yaml.YAMLError:
     sys.exit(1)
 if not isinstance(doc, dict):
     sys.exit(1)
-steps = doc.get("runs", {}).get("steps", [])
+runs_section = doc.get("runs")
+if not isinstance(runs_section, dict):
+    sys.exit(1)
+# Execution-envelope binding: the byte pin certifies the run scalar, but the
+# runner executes that scalar inside an envelope — the runtime (`using`), the
+# shell, the injected env, and step conditionals all change what production
+# does while leaving the run bytes identical. The envelope is therefore pinned
+# structurally: exactly `using: composite` with no sibling keys, exactly one
+# step carrying exactly the keys {name, shell, env, run} (an added `if: false`
+# or `working-directory` fails the set equality loud), the shell exactly
+# `bash`, and the env mapping exactly the documented input-pass-through key
+# set. Values inside env are ${{ inputs.* }} pass-throughs — runtime inputs,
+# not pinnable bytes — so the pin covers key identity, not values.
+if set(runs_section.keys()) != {"using", "steps"}:
+    sys.exit(1)
+if runs_section.get("using") != "composite":
+    sys.exit(1)
+steps = runs_section.get("steps")
 if not isinstance(steps, list):
     sys.exit(1)
 # The census counts every step carrying a `run` key REGARDLESS of value type:
@@ -633,7 +726,31 @@ if len(run_steps) != 1:
 # scope rather than silently widening production behavior outside the pin.
 if len(steps) != 1:
     sys.exit(1)
-if not isinstance(run_steps[0]["run"], str):
+the_step = run_steps[0]
+if set(the_step.keys()) != {"name", "shell", "env", "run"}:
+    print(
+        "action step keys diverge from the pinned {name, shell, env, run} set — "
+        "an added conditional/working-directory/timeout changes the execution "
+        "envelope outside the byte binding",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+if the_step.get("shell") != "bash":
+    sys.exit(1)
+env_map = the_step.get("env")
+if not isinstance(env_map, dict):
+    sys.exit(1)
+if set(env_map.keys()) != {
+    "PR_TOKEN", "GATE_TOKEN", "ADD_PATHS", "BRANCH_PREFIX", "COMMIT_MESSAGE",
+    "PR_TITLE_PREFIX", "PR_BODY", "CHANGE_SUMMARY", "DRAFT",
+    "SKIP_AUTO_MERGE", "LABELS", "REPO",
+}:
+    print(
+        "action step env keys diverge from the pinned input-pass-through set",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+if not isinstance(the_step["run"], str):
     sys.exit(1)
 shell_text = run_steps[0]["run"]
 # GitHub evaluates ${{ ... }} expressions in run blocks BEFORE invoking the
@@ -661,8 +778,13 @@ if shell_text.encode("utf-8") != golden:
     # few lines, and the bytes are committer-controlled rather than hostile in
     # this diagnostic context.
     import difflib
+    # Both sides are decoded losslessly for the diagnostic only — the decisive
+    # comparison above already ran on exact bytes; mixing bytes.splitlines()
+    # with str.splitlines() here would TypeError and mask the controlled
+    # rejection behind a traceback.
     diff = list(difflib.unified_diff(
-        golden.splitlines(), shell_text.splitlines(),
+        golden.decode("utf-8", "backslashreplace").splitlines(),
+        shell_text.splitlines(),
         fromfile="golden", tofile="action.yml-run-block", lineterm="",
     ))
     print("action run block diverges from the golden fixture:", file=sys.stderr)
@@ -995,12 +1117,32 @@ if export_line not in text:
 text = text.replace(export_line, "        # ${{ inputs.change-summary }}\n" + export_line, 1)
 open(dst, "w", encoding="utf-8").write(text)
 PY
-  if python3 "$TMP/extract-action-run-block.py" "$TMP/action-expression-injection.yml" "$ACTION_RUN_GOLDEN" "$TMP/action-expression-injection.sh" 2>/dev/null; then
+  # The extraction must run against a golden REGENERATED from the mutated
+  # file: with the original golden the byte comparison alone rejects the
+  # mutated run block even if the expression check is deleted entirely, so
+  # the pin could not distinguish the expression rejection from ordinary
+  # byte divergence. With an expression-matched golden only the expression
+  # check can reject — and the stderr diagnostic is asserted so the pin dies
+  # if the rejection ever moves back to the byte comparison.
+  python3 - "$TMP/action-expression-injection.yml" "$TMP/expression-matched.golden" <<'PY'
+import sys
+import yaml
+src, dst = sys.argv[1:3]
+doc = yaml.safe_load(open(src, encoding="utf-8"))
+steps = doc["runs"]["steps"]
+run_steps = [s for s in steps if isinstance(s, dict) and "run" in s]
+open(dst, "w", encoding="utf-8").write(run_steps[0]["run"])
+PY
+  expr_err=""
+  if expr_err=$(python3 "$TMP/extract-action-run-block.py" "$TMP/action-expression-injection.yml" "$TMP/expression-matched.golden" "$TMP/action-expression-injection.sh" 2>&1); then
     echo "  FAIL: (6e17) extraction accepted a run block carrying a template expression"
     FAIL=$((FAIL + 1))
-  else
+  elif printf '%s' "$expr_err" | grep -q "expression"; then
     echo "  PASS: (6e17) extraction rejects a run block carrying a template expression"
     PASS=$((PASS + 1))
+  else
+    echo "  FAIL: (6e17) rejection did not come from the expression check (stderr: $(printf '%s' "$expr_err" | head -1))"
+    FAIL=$((FAIL + 1))
   fi
 
   # 6e18: parser-differential hidden step — a second run step whose plain
