@@ -30,7 +30,7 @@ The first pre-merge-rebase fix asked origin only when the stale tracking ref `re
 
 A guard about a remote state must not key on the local mirror of that state, when routine housekeeping deletes the mirror. Ask what else in the system mutates the marker you test. Here `cleanup-merged` prunes refs/remotes on every run, so "the tracking ref exists" means "nobody has pruned yet", not "this branch was pushed". Look for a marker the housekeeping leaves alone (here, the branch's upstream config), and add a fixture that runs the housekeeping step itself (`fetch --prune`), not a simulation that skips it.
 
-A second, smaller insight: the repo's fixture-scan ratchets (`fixture-dir-operand-assert`, `fixture-relative-assert`) run only in the pre-push ratchet lane, not in the hook suites. Run them before the verification seat. Otherwise their findings land after the verification pass, where any fix forces an escalated panel. `fixture-scan.py` also counts `git -C <dir> config --get` as a write verb, so read config with `for-each-ref` or `rev-parse` in code the scanner reads.
+A second, smaller insight: the repo's fixture-scan ratchets (`fixture-dir-operand-assert`, `fixture-relative-assert`) run locally only in the pre-push ratchet lane, not in the hook suites (CI's `test` job also runs them, but after the verifier). Run them before the verification seat. Otherwise their findings land after the verification pass, where any fix forces an escalated panel. `fixture-scan.py` also counts `git -C <dir> config --get` as a write verb, so read config with `for-each-ref` or `rev-parse` in code the scanner reads.
 
 ## Session Errors
 
