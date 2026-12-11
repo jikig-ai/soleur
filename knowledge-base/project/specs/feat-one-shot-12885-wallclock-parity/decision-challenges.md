@@ -146,3 +146,27 @@ The round-4 security seat probed the containment contract end-to-end and found i
 **7. Test-design contract repairs.** Duplicate exemption-table basenames are a loud config error rather than silent first-match-wins (order-dependent exemption semantics); parity Test 6's parser census dropped the lint honestly (the containment contraction deleted its required-checks parser — the exemption table's comment regex was vacuously satisfying the census greps without evidencing any parser); wildcard positions beyond command position and POST-shape branch coverage fixtures added (zq series); zr series pins every seat-demonstrated evasion shape as a committed regression fixture.
 
 One meta-lesson worth recording: the round-5 stub-debugging loop burned an hour on a false `STUB-MISS` that was really **control falling past `esac` into the bottom fallthrough** — every case in a stub must exit explicitly, and the fix comments now say so at both sites. State-preservation debugging (per-run copytree keyed by source hash) beat hypothesis-testing after the third wrong guess; use it earlier next time.
+
+## Round-5 adjudication (2026-12-12) — operator-capped final round
+
+The operator capped the review loop at round 5-6 and directed ship. Round-5 seats reviewed bc57a8b120.
+
+### Test-design seat (e739b1a3): NEEDS-FIX — all findings fixed in b7bda63259
+
+Three mutation survivors pinned behaviorally: curl `--url` collection (zt1/zt2), graphql static-provability (zt3), recursion-budget loudness (zt4, replacing the vacuous grep pin with a benign deep-nesting payload). The `@`-indirection graphql check is documented as intentional defense-in-depth redundancy. Positive evidence the seat surfaced: the ahead_by inversion mutation flips 11e all the way to OK — the behavioral probe is non-vacuous; the ordering mutation is caught by the stub contract.
+
+### Correctness seat (e6005314): NEEDS-FIX — five P1s fixed in c3cc426231
+
+1. **Index containment hole (P1)**: ahead_by verified ancestry but not the index — `git commit` ships the whole index, so pre-staged content rode the bot PR. Fixed: pre-staging index-empty refusal + branch cut from the verified pinned SHA (TOCTOU). Test-11 pins ordering both ways.
+2. **gh api arity (P1)**: `-p/--preview`/`-t/--template` missing — endpoint consumed as flag value in the scanner while gh POSTed. Tables completed from CLI ground truth.
+3. **Substitution extraction (P1)**: dq-apostrophe and quoted-close-paren both masked executing payloads. Rewritten shell-aware in both modes.
+4. **curl arity (P1)**: 110 value-taking options missing. Tables scraped complete from `curl --help all` (145/114); unknown-as-boolean is now truly safe.
+5. **trap (P1)**: scanned recursively now.
+
+Adjudicated as documented residuals (not scanner features): command-position template wildcards — separator-unaware anywhere-scanning cannot distinguish command-position from argument-position wildcards, treating all as commands false-reds the corpus structurally, and the shape is visible adversarial craft in the same layer as the documented multiword expansion residual; curl `--connect-to`/Host routing decoupling — HTTP routing authority is not a textual property; PROMPT_COMMAND — interactive-only; stale-main acceptance — the behind-is-not-a-violation tradeoff is consciously accepted (closing it requires a freshness window the API cannot attest).
+
+### Security seat (6dd60f54): pending at ship-freeze time; triage plan — new exploitable shell-text P1s fixed inline if cheap, architectural items already covered by #14018 and the lint-header residual documentation.
+
+### Round-cap rationale
+
+Five rounds converged asymptotically: each round's marginal findings shifted from exploitable holes (rounds 1-3) to parser-completeness and adversarial-craft shapes (rounds 4-5) increasingly adjudicated as documented residuals. The remaining adversarial layer is honestly bounded: the lint is a guardrail against mistakes and plausible carelessness, not a security boundary against deliberate adversaries who can edit the lint in the same PR — that layer's control is CODEOWNERS review and the architectural follow-up #14018. The operator accepted this boundary explicitly when capping the loop.
