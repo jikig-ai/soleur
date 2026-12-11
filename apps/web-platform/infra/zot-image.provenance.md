@@ -165,7 +165,7 @@ carriers (`ci-deploy-test-05-retry-login-credential-hygiene.sh`, `cloud-init-reg
 | No sanctioned on-demand gc HTTP endpoint is exposed | `cloud-init-registry.yml`, config.json rationale block | Re-measured against v2.1.22 on 2026-10-08: `/v2/_zot/gc`, `/v2/_catalog/gc`, `/_zot/gc`, `/v2/_zot/ext/gc` all 404. Non-adoption of an on-boot gc trigger is unchanged. |
 | With `readTimeout`/`writeTimeout` omitted, zot supplies 60000000000 ns for both | `cloud-init-registry.yml`, the `http.readTimeout` rationale block | Re-read against v2.1.22 on 2026-10-08 from the pinned digest's own boot config (`"ReadTimeout":60000000000`, `"WriteTimeout":60000000000`). |
 | `reusable-release.yml` states zot's built-in ReadTimeout/WriteTimeout (60000000000 ns) | `.github/workflows/reusable-release.yml` | Unregistered (found by the #9252 bump; update at the next bump). True of v2.1.22 too (the row above); left alone because editing a workflow removes the agent admin-merge path. Staleness check 7 does not read it. |
-| zot#4235 is fixed upstream (#4236, v2.1.21+) | `scripts/followthroughs/zot-fill-rate-7341.sh` | Unregistered (found by the #9252 bump). Reworded 2026-10-08; staleness check 7 does not read it. |
+| zot#4235 is fixed upstream (#4236, v2.1.21+) | `scripts/followthroughs/zot-fill-rate-probe.sh` | Unregistered (found by the #9252 bump). Reworded 2026-10-08; staleness check 7 does not read it. |
 
 ## Known coupling
 

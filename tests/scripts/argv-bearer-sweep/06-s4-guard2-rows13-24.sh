@@ -659,7 +659,7 @@ done
 [[ -z "$S4_SHAPE_BAD" ]] && row "S4 must-PASS shapes: a 64-hex signature, a <hex>.access Cloudflare id, a Supabase sbp_ token, a JWT with dots, a ghs_ installation token, a Hetzner token and a Resend re_ key are ALL accepted by the library (and arrive on stdin only), by the inline _bearer_ok and by infra-config-verify's case pattern" ok || row "S4 must-PASS shapes: a realistic credential is refused" fail "$S4_SHAPE_BAD"
 
 # ---- the replay (binding lesson 3): every converted call's non-credential argument list passes the library's own `_bc_tail_ok` ----
-# STATIC: each `bc_curl` statement of the nine library-user files is evaluated with `bc_curl` overridden to hand its argument list (after `--`) to the real
+# STATIC: each `bc_curl` statement of the eleven files in S4_REPLAY_FILES is evaluated with `bc_curl` overridden to hand its argument list (after `--`) to the real
 # `_bc_tail_ok` (a statement that does not parse, or a refusal, is a failure). DYNAMIC: every call the well-formed runs above recorded (the real bodies:
 # the SQL payload, the Resend HTML, the push payload path) is replayed the same way.
 s4_replay_py='
@@ -690,7 +690,7 @@ for f in sys.argv[2:]:
 print(n)
 '
 S4_RP="$S4/replay"; assert_fixture_dir "$S4_RP"; mkdir -p "$S4_RP"
-S4_REPLAY_FILES=".github/actions/dispatch-web-redeploy/track.sh .github/actions/mint-infra-app-token/action.yml .github/workflows/apply-deploy-pipeline-fix.yml .github/workflows/apply-github-infra.yml .github/workflows/apply-inngest-rls.yml .github/workflows/restart-inngest-server.yml .github/workflows/scheduled-inngest-health.yml apps/web-platform/infra/push-infra-config.sh apps/web-platform/scripts/github-app-key-status.sh scripts/key-rotate.sh apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh"
+S4_REPLAY_FILES=".github/actions/dispatch-web-redeploy/track.sh .github/actions/mint-infra-app-token/action.yml .github/workflows/apply-deploy-pipeline-fix.yml .github/workflows/apply-github-infra.yml .github/workflows/apply-inngest-rls.yml .github/workflows/restart-inngest-server.yml .github/workflows/scheduled-inngest-health.yml apps/web-platform/infra/push-infra-config.sh apps/web-platform/scripts/github-app-key-status.sh scripts/key-rotate.sh apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh"
 S4_RP_N="$(cd "$REPO_ROOT" && python3 -I -c "$s4_replay_py" "$S4_RP" $S4_REPLAY_FILES)"
 S4_RP_OK=0; S4_RP_BAD=""
 for stm in "$S4_RP"/*.stm; do
@@ -702,8 +702,10 @@ for stm in "$S4_RP"/*.stm; do
   res="$(grep -cx OK "$stm.out" || true)"; [[ "$(grep -c REFUSED "$stm.out" || true)" == 0 ]] || res=0
   [[ "$res" -ge 1 ]] && S4_RP_OK=$((S4_RP_OK + 1)) || S4_RP_BAD+=" $(basename "$stm")"
 done
-# BOTH operands are literals on the lines IMMEDIATELY above the `if`: 29 bc_curl statements in the twelve files.
-S4_REPLAY_FLOOR=29
+# BOTH operands are literals on the lines IMMEDIATELY above the `if`: 27 bc_curl statements in the eleven files
+# (29 in twelve until the #12931 Phase 5 cleanup deleted the tunnel-host predelete script and its one call; 28 until
+# #13382 removed cf-access-deploy-token-mint's repo-level GitHub-secret cleanup DELETE, its holders being Doppler only).
+S4_REPLAY_FLOOR=27
 if [[ -z "$S4_RP_BAD" && "$S4_RP_OK" == "$S4_RP_N" && "$S4_RP_OK" -ge "$S4_REPLAY_FLOOR" ]]; then row "S4 replay (static): all $S4_RP_OK converted bc_curl statements hand an argument list the library's own _bc_tail_ok accepts (zero refusals; anti-vacuity floor $S4_REPLAY_FLOOR)" ok
 else row "S4 replay (static): a converted call's argument list is refused or does not parse" fail "ok=$S4_RP_OK of $S4_RP_N bad:$S4_RP_BAD"; fi
 s4_tail_probe() { # <argv file>: the recorded call minus the library's own prefix and the config channel, judged by _bc_tail_ok

@@ -167,6 +167,31 @@ describe("POST /api/approvals/[id]/decide", () => {
     expect(h.rpc).not.toHaveBeenCalled();
   });
 
+  // #11637 PR-3a (AC-A2, AC-A19): the landing page sends the shown action hash of a credential vend row.
+  it("passes the shown action hash to the RPC only when the body carries one", async () => {
+    const shown = "b".repeat(64);
+    await POST(req({ decision: "approve", shownActionSha256: shown }));
+    expect(h.rpc).toHaveBeenLastCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: shown });
+    await POST(req({ decision: "approve" }));
+    expect(h.rpc).toHaveBeenLastCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve" });
+  });
+
+  it("a malformed shown hash is a 400 with no database call", async () => {
+    for (const shownActionSha256 of ["B".repeat(64), "b".repeat(63), 7, ["b".repeat(64)], ""]) {
+      expect((await POST(req({ decision: "approve", shownActionSha256 }))).status).toBe(400);
+    }
+    expect(h.rpc).not.toHaveBeenCalled();
+  });
+
+  it("AP409 (vend approve without the matching hash) is a 409 with outcome 'stale' and the approval-vend-unshown op carrying the approval id", async () => {
+    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: approve the request that was shown", code: "AP409" } });
+    const res = await POST(req({ decision: "approve", shownActionSha256: "b".repeat(64) }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ outcome: "stale" });
+    expect(h.report).toHaveBeenCalledWith("vendUnshown", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID }));
+    expect(h.report).not.toHaveBeenCalledWith("decideFailed", expect.anything(), expect.anything());
+  });
+
   it("logs the decision marker (lifecycle reconstructable from one grep)", async () => {
     await POST(req({ decision: "approve" }));
     expect(h.marker).toHaveBeenCalledWith("SOLEUR_APPROVAL_DECIDED", expect.objectContaining({ approval_id: APPROVAL_ID, decision: "approve", outcome: "decided", path: "http" }));

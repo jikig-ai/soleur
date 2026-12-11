@@ -90,9 +90,10 @@ export const FLOORS: Record<Phase, ArtifactCheck[]> = {
     },
     {
       id: "attestation-trailers",
-      description: "Latest commit carries attestation trailers.",
+      description: "First-parent branch range since base carries a parsed Reviewed-Coverage attestation trailer.",
       predicate: (ctx) => true,
-      remediation: "Add attestation trailers to the commit message.",
+      remediation:
+        "Run soleur:review (which invokes ${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/emit-review-trailer.sh with --agents-ran/--agents-expected on the feature branch) and ensure the base ref is fetched; if a prior Reviewed-By-Soleur commit lacks a parsed Reviewed-Coverage trailer, emit a superseding trailer commit.",
     },
   ],
   qa: [
@@ -115,6 +116,25 @@ export const FLOORS: Record<Phase, ArtifactCheck[]> = {
       description: "gh pr view reports state == MERGED.",
       predicate: (ctx) => true,
       remediation: "Merge the PR before advancing to postmerge.",
+    },
+    {
+      id: "local-merge",
+      description:
+        "Zero git remotes: the branch is contained in the local default branch, is not that branch, and has no uncommitted tracked changes (ship/references/no-remote-local-merge.md).",
+      predicate: (ctx) => true,
+      remediation: "Run the ship local merge (local-merge-no-remote.sh merge), or leave the branch unmerged on purpose.",
+    },
+    {
+      id: "uncommitted-changes",
+      description: "Zero git remotes: the worktree has no uncommitted tracked changes.",
+      predicate: (ctx) => true,
+      remediation: "Commit the changes, then run the ship local merge again.",
+    },
+    {
+      id: "git-error",
+      description: "Zero git remotes: git could compare the branch with the local default branch.",
+      predicate: (ctx) => true,
+      remediation: "Check the repository with git status and git log, then run the floor again.",
     },
   ],
   postmerge: [

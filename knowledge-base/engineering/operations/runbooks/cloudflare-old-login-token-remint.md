@@ -138,11 +138,14 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `86aa993e` | soleur-pagerules-read | `CF_API_TOKEN_PAGERULES_READ` in `soleur/prd_terraform` | `pagerules-ssl` -> `unverified - token-lacks-scope` (reads as unknown, not as "no page rules") | Re-mint, then the post-swap fate read (`P5-PAGERULES-FATE`). |
 | `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; v0.415.1 and later load the new value (inferred until a share revoke answers `200`). | Revoked 2026-11-29 after the share-revoke proof; `_PREV` key deleted. Historical procedure: section 8. |
 | `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Revoked 2026-11-29 after the section 9 census and `OCA-REVOKED` record; `_PREV` key deleted. Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20, #12931 comment 7254443759), not re-scoped (comment 7247665496). Historical procedure: section 9. |
-| `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` (a user token, `status=active expires=none`) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
+| `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (a user token, `status=active expires=none`); the copy in `soleur-infra-privileged/prd` (digest-equal at R2-O3, 2026-12-08) was deleted at R2-O4 on 2026-12-10 (#13623) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
-Holder search scope: a names-only census of all nine Doppler projects the agent's identity lists. `CF_API_TOKEN*` names
-exist only in `soleur` (16 configs) and in `soleur-infra-privileged/prd` (`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`,
-and since 2026-11-28 `CF_API_TOKEN_ORIGIN_CA_PREV`).
+Holder search scope (read 2026-11-28): a names-only census of all nine Doppler projects the agent's identity then
+listed. `CF_API_TOKEN*` names existed only in `soleur` (16 configs) and in `soleur-infra-privileged/prd`
+(`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`, and since 2026-11-28 `CF_API_TOKEN_ORIGIN_CA_PREV`). Changes since:
+`CF_API_TOKEN_ORIGIN_CA_PREV` was deleted 2026-11-29; `CF_API_TOKEN_R2_SOLEUR` joined `soleur-infra-privileged/prd`
+with #13416 (2026-12-04); and since R2-O3 (2026-12-08, #13623) the project `soleur-r2-account-tokens` holds both R2
+names in `prd`.
 A copy of a value under some other key name was not searched for (CTO F2').
 
 Ids (from the migration runbook's `### Ids (not secrets)` table): new account `66d4f93f7397f196544e9fe84c3557c2`, new
@@ -606,7 +609,9 @@ answers `200`. The hold is the PURGE line of section 6. After it, a PR removes t
 
 **Completed 2026-11-29.** The token was revoked, `OCA-REVOKED id8=34acd675 status=200 success=true` was posted,
 `CF_API_TOKEN_ORIGIN_CA_PREV` was deleted, and the final census printed `verdict=ok prev=absent origin_ca=433ca7e7:active
-r2=bb4a334a:active`. The procedure below is the historical record, not pending work.
+r2=bb4a334a:active`. The procedure below is the historical record, not pending work. The census block itself is
+maintained: since 2026-12-10 (#13873) it reads the R2 token from `soleur-r2-account-tokens/prd` (the 2026-11-29 runs
+read the broad copy). Run it unchanged before and after any later old-login revoke sitting.
 
 - **Origin CA** (`34acd675`, named `soleur-origin-ca`): superseded on 2026-11-28 by the account-owned `433ca7e7`, which
   `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` now holds. The old value is staged as
@@ -619,8 +624,8 @@ r2=bb4a334a:active`. The procedure below is the historical record, not pending w
      rows on #12931: they hold names and 8-character ids only. `denied` at both endpoints is recorded, not a stop.
   2. `Operator-authorizes:` the section 6 hold: the migration runbook's `## Revoke recipe` step 3 only, with prefix
      `34acd675`. The list must hold exactly one such token, named `soleur-origin-ca`; otherwise return
-     `{matches: <n>, named: false}` and stop. Refuse any id that starts `bb4a334a` (R2, kept, a user token in the same
-     config) or `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their
+     `{matches: <n>, named: false}` and stop. Refuse any id that starts `bb4a334a` (R2, kept, a user token held in
+     `soleur-r2-account-tokens/prd`; the copy in this config was deleted at R2-O4, 2026-12-10) or `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their
      inventory cannot see this project. Only on `{status: 200, success: true}`, post at once a #12931 comment whose first
      line is `OCA-REVOKED id8=34acd675 status=200 success=true`.
   3. `Agent:` re-run the census. Step 3, the section 6 key delete and any resume require that exact line, unedited, by
@@ -671,24 +676,30 @@ r2=bb4a334a:active`. The procedure below is the historical record, not pending w
         esac
         case "$at" in
           soleur-infra-privileged/prd/CF_API_TOKEN_ORIGIN_CA) ca="$a" ;;
-          soleur-infra-privileged/prd/CF_API_TOKEN_R2) r2="$u" ;;
+          soleur-r2-account-tokens/prd/CF_API_TOKEN_R2) r2="$u" ;;
         esac
+        case "$k" in CF_API_TOKEN_R2) case "$u" in bb4a334a:active) ;; *) stop "$at is $u" ;; esac ;; esac
       done
     done
   done
   for p in $floor; do case "$seen" in *" $p/"*) ;; *) stop "project not listed $p" ;; esac; done
   case "$seen" in *" soleur-infra-privileged/prd "*) ;; *) stop "config not listed soleur-infra-privileged/prd" ;; esac
+  case "$seen" in *" soleur-r2-account-tokens/prd "*) ;; *) stop "config not listed soleur-r2-account-tokens/prd" ;; esac
   for c in $inv; do case "$seen" in *" soleur/$c "*) ;; *) stop "config not listed soleur/$c" ;; esac; done
   [ "$ca" = 433ca7e7:active ] || stop "CF_API_TOKEN_ORIGIN_CA is $ca"
-  [ "$r2" = bb4a334a:active ] || stop "CF_API_TOKEN_R2 is $r2"
+  [ "$r2" = bb4a334a:active ] || stop "soleur-r2-account-tokens/prd/CF_API_TOKEN_R2 is $r2"
   case "$prev" in 34acd675:active|denied|absent) ;; *) stop "PREV is $prev" ;; esac
   v=ok; [ "$bad" = 0 ] || v=stop
   echo "SOLEUR_OCA_CENSUS verdict=$v prev=$prev origin_ca=$ca r2=$r2 configs=$(wc -w <<<"$seen" | tr -d ' ') keys=$keys" )
   ```
 
   A copy of the value under another key name is not searched for (CTO F2').
-- **R2** (`bb4a334a`): held in `soleur-infra-privileged/prd` as `CF_API_TOKEN_R2`. It stays: the old account keeps R2
-  (ADR-329).
+- **R2** (`bb4a334a`): the census reads it as `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (since #13873; that copy
+  exists since R2-O3, 2026-12-08). The `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` was deleted at R2-O4 on 2026-12-10 (#13623).
+  Before then the census listed it as a `SOLEUR_OCA_KEY` row and required it, like every key named
+  `CF_API_TOKEN_R2`, to answer `bb4a334a:active` at the user endpoint, so a copy a rotation left stale, or a third holder
+  of another token, stopped the census; a read failure and the `34acd675` scan also applied. Its absence after R2-O4 is
+  not a stop. The token `bb4a334a` itself stays: the old account keeps R2 (ADR-329).
 
 No stage writes `soleur-infra-privileged`.
 
@@ -696,11 +707,14 @@ No stage writes `soleur-infra-privileged`.
 
 The repo secrets `CF_API_TOKEN` and `CF_ACCOUNT_ID` exist. Both were last updated 2026-11-02, before the move, so they
 hold pre-move values. GitHub does not let anyone read them back. Their only reader is
-`scheduled-followthrough-sweeper.yml`, through `scripts/followthroughs/ga-lb-pool-soak-6027.sh`. That script checks
-only presence and shape, then exits NOT YET before any network call while Load Balancing is off.
+`scheduled-followthrough-sweeper.yml`, through `scripts/followthroughs/ga-lb-pool-soak-6027.sh`. That script exits NOT YET
+before any network call unless `CF_ACCOUNT_ID` is the Soleur account (pinned in the script since #12983), so the old
+account cannot be graded.
 
-They stay as they are (CTO F3). Before Load Balancing returns, repoint them to a least-privilege Load Balancing read
-token on the new account. That is a precondition of #12983 (marker `P5-GH-SECRET` on that issue).
+They stay as they are until the owner's go (CTO F3). Then repoint both: an account token on the new account with
+`Load Balancing: Monitors and Pools: Read` and nothing else, never a copy of the infra token. The pin satisfies the
+"before Load Balancing returns" condition by guard; the rotation itself must land before the soak can grade (marker
+`P5-GH-SECRET` on #12983).
 
 ## 11. Rotation
 

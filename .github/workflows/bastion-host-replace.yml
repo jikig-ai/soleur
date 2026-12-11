@@ -20,6 +20,9 @@
 # status, private network) and the live firewall (no label selector; only the pinned server, or none)
 # immediately before the apply. Lost state while a server is live is refused (#13117); a deliberate
 # host-key rotation is #13116. The wiring is pinned by tests/scripts/test-bastion-host-replace-workflow.sh.
+# #12867 J-a: the plan step and the TOCTOU step also refuse a plan that deletes or creates the host key (R10) and a
+# replace while the bastion holds the CI jump (DR-1, bastion_replace_jump_refusal); the plan step gates the CI SSH key
+# rotation (C2, ci_key_rotation_gate). Pinned by tests/scripts/test-jump-holder-gate.sh's sweeps.
 #
 # THE PLAN JSON HOLDS SECRETS. tfplan.json holds the values of every declared root variable, sensitive ones
 # included, in clear. The controls are umask 077, never printed or uploaded, and deleted on always(). The
@@ -102,6 +105,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # The API reads, the TOCTOU re-read and the power-offs use the loader-exported $HCLOUD_TOKEN. The
       # legacy arm exports only HCLOUD_TOKEN_READONLY (with which a power-off returns 403). Refuse first.
@@ -277,11 +281,32 @@ jobs:
           fi
           while IFS= read -r line; do if [[ -n "$line" ]]; then printf '::add-mask::%s\n' "$line"; fi; done <<<"$keys"
           unset keys
+          # (#13157) The bastion Logs ingest token is a root variable, so it sits in clear in the plan JSON's
+          # variables block too. Mask it the same way (no value pre-mint: the placeholder is empty).
+          rc=0; tok="$(jq -r '.variables.bastion_betterstack_logs_token.value // empty | strings' "$PLAN_DIR/tfplan.json")" || rc=$?
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::could not read the plan JSON to mask the Logs token (jq exit ${rc}). Fail-closed: nothing was destroyed."
+            exit 1
+          fi
+          if [[ -n "$tok" ]]; then printf '::add-mask::%s\n' "$tok"; fi
+          unset tok
           # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh"
           if ! bastion_host_replace_gate "$PLAN_DIR/tfplan.json" "$EXPECTED_ID" "$PLAN_DIR/hetzner-servers.json"; then
             echo "::error::bastion-host-replace gate ABORTED: the plan is not the pinned scoped replace (or recovery) of hcloud_server.bastion. The gate's ABORT line above names which arm refused. NOTHING HAS BEEN DESTROYED."
             grep -E 'will be destroyed|must be replaced|will be updated in-place|Plan:' "$PLAN_DIR/tfplan.txt" | head -30 >&2
+            exit 1
+          fi
+          # DR-1 (#12867 J-a): never replace the bastion while it holds the jump, committed or live. Pin none reads nothing;
+          # otherwise the live ssh. ingress is read with prd_terraform's CF_API_TOKEN (this step's DOPPLER_TOKEN) and the
+          # tunnel ids from terraform output, as verify-tunnel-ingress-origin.sh reads them. A failed read refuses.
+          if ! bastion_replace_jump_refusal "$EXPECTED_ID"; then
+            echo "::error::bastion-host-replace DR-1 ABORTED: the bastion holds (or may hold) the jump; the ABORT line above names the verdict. NOTHING HAS BEEN DESTROYED."
+            exit 1
+          fi
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          if ! ci_key_rotation_gate "$PLAN_DIR/tfplan"; then
+            echo "::error::bastion-host-replace C2 ABORTED: the ABORT line above names the cause (a plan that changes the jump key set or deletes part of the bastion while the holder is not clear, or a plan C2 cannot read or bind). NOTHING HAS BEEN DESTROYED."
             exit 1
           fi
           HCLOUD_TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)
@@ -353,6 +378,7 @@ jobs:
         if: inputs.plan_only != true
         id: toctou
         env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           EXPECTED_ID: ${{ inputs.expected_bastion_server_id }}
         run: |
           set -euo pipefail
@@ -404,6 +430,15 @@ jobs:
               fi
             done
           fi
+          # DR-1 again, immediately before the apply (#12867 J-a): the bastion still does not hold the jump (a fresh live
+          # read; DOPPLER_TOKEN above carries the CF_API_TOKEN read). R10 needs no re-check: the plan file is the one the
+          # plan step graded, and its per-address table already holds the host key to exactly no-op (CTO 2026-12-08, D1).
+          # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh"
+          if ! bastion_replace_jump_refusal "$EXPECTED_ID"; then
+            echo "::error::bastion-host-replace: the TOCTOU DR-1 re-check refused (the bastion holds or may hold the jump). Nothing applied."
+            exit 1
+          fi
           printf 'pre_ids=%s\n' "$pre" >> "$GITHUB_OUTPUT"
           echo "TOCTOU re-pin PASSED: the live bastion and its firewall binding are unchanged since the plan (pre-apply ids: ${pre})."
 
@@ -426,6 +461,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless "$PLAN_DIR/tfplan" is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound "$PLAN_DIR/tfplan" || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false "$PLAN_DIR/tfplan" 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -459,7 +498,8 @@ jobs:
           exit "$rc"
 
       # A cancel (operator, or the job timeout) skips the verify step's power-off. A replacement that
-      # landed and was not proven ready must not sit running with no heartbeat (#13113).
+      # landed and was not proven ready must not sit running: whether its heartbeat (#13113) pages is live
+      # state (runbook bastion-host.md, Heartbeat).
       - name: Power off on cancel (unverified replacement; never a pre-apply server)
         id: cancel_poweroff
         if: ${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}
@@ -582,7 +622,7 @@ jobs:
             echo "- outcome: ${RUN_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
             echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr -d '<>`' | tr '\r\n' '  ')"
             echo ""
-            echo "A green run means: the pinned plan applied AND the replacement reported fresh_boot_ready after this run's anchor. It does NOT mean monitoring: the bastion has no heartbeat until #13113, and nothing dials it until #12880."
+            echo "A green run means: the pinned plan applied AND the replacement reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion has no role until step 3 (#12867)."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
             [[ -z "${cm}" ]] || echo "${cm}"
             echo ""

@@ -300,6 +300,38 @@ resource "betteruptime_monitor" "app_health" {
   paused     = false
 }
 
+# ── keyward /health (#13620, ADR-341) ───────────────────────────────────────
+# keyward answers {"status":"ok"} or {"status":"degraded"}: degraded when its control object is unreachable or a
+# Sentry send failed in the last hour, so this monitor is also the page for "keyward's own Sentry went quiet". It is
+# applied with the rest of this root on merge, before the attended act-1 deploy: until then it pages "down", which is
+# true. /health reveals one field and nothing else. keyward runs on its dedicated Cloudflare account (#13799) and is
+# reached only at its workers.dev ORIGIN; a parity test holds this URL to ORIGIN in apps/keyward/worker/src/config.js.
+resource "betteruptime_monitor" "keyward_health" {
+  monitor_type       = "keyword"
+  url                = "https://keyward.soleur-keyward.workers.dev/health"
+  pronounceable_name = "keyward key release health"
+
+  # Compact JSON, exactly as apps/keyward/worker/src/index.js serializes it.
+  required_keyword = "\"status\":\"ok\""
+
+  check_frequency     = 180
+  request_timeout     = 10
+  confirmation_period = 180
+  recovery_period     = 180
+  follow_redirects    = false
+
+  email = true
+  call  = false
+  sms   = false
+  push  = false
+
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+
+  verify_ssl = true
+  paused     = false
+}
+
 # ── The www→apex 301 redirect alarm (#7798, ADR-204) ───────────────────────
 #
 # This monitor exists because the one that was supposed to hold this role never
@@ -857,6 +889,41 @@ resource "betteruptime_heartbeat" "host_kernel_registry" {
   lifecycle {
     # Armed out-of-band by the owner after observed qualifying rows (#12386); a later apply
     # MUST NOT revert the unpause (mirrors every sibling heartbeat).
+    ignore_changes = [paused]
+  }
+}
+
+# #13113 (ADR-327): the dedicated bastion's own liveness beat. bastion-heartbeat.timer on the host pings
+# it every 60 s, and sends <url>/fail with a reason when the egress allowlist refresh is stale. Declared
+# here and not in bastion.tf, which must hold exactly tests/scripts/lib/bastion-resources.txt.
+#
+# Created paused by the per-merge apply, before any bastion replace bakes its URL into user_data. It is
+# NOT on the per-merge arm list (arm-heartbeats.sh): the feeder reaches the host only through the
+# owner-authorized bastion-host-replace, so an arm line would wait, roll back and fail every merge until
+# then. Armed 2026-12-02 (heartbeat-manifest.ts, the bastion row).
+#
+# grace 480 (#12867) covers one 5-minute egress refresh plus the timer's default 60 s slack (360 s), in
+# which the vendor's address can leave the allow set; silence pages about 9 minutes (60 + 480 s) after the
+# last beat. Boot-verify, not this page, decides a replace; replace run 47296484060 on the #13157 template
+# took 187 s from apply start to READY. It was 1200 while the refresh ran every 15 minutes: a template whose
+# refresh + 60 s is not below grace needs grace raised first (bastion-host.md, "Rolling the template back").
+resource "betteruptime_heartbeat" "bastion" {
+  name      = "soleur-bastion-prd"
+  period    = 60
+  grace     = 480
+  call      = false
+  sms       = false
+  email     = true
+  push      = false
+  team_wait = 0
+  # Literal name of the only team in this Better Stack workplace (case-sensitive provider lookup).
+  team_name  = "Your team"
+  policy_id  = var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null
+  paused     = true
+  sort_index = 0
+
+  lifecycle {
+    # The owner's live unpause MUST NOT be reverted by subsequent applies.
     ignore_changes = [paused]
   }
 }

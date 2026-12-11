@@ -140,6 +140,14 @@ assert "implicit repo, milestone alone no longer allows" "deny" \
 # Explicit OUR repo without --milestone → deny (still gated).
 assert "explicit jikig-ai repo, no milestone denies" "deny" \
   'gh issue create --repo jikig-ai/soleur --title "x" --body "y"'
+assert "explicit soleur-ai repo, no milestone denies (#13471)" "deny" \
+  'gh issue create --repo soleur-ai/soleur --title "x" --body "y"'
+assert "mixed-case Soleur-ai repo, no milestone denies (#13471)" "deny" \
+  'gh issue create --repo Soleur-ai/soleur --title "x" --body "y"'
+assert "chained external then soleur-ai denies second filing (#13471)" "deny" \
+  'gh issue create -R octocat/repo --title "x" && gh issue create -R soleur-ai/soleur --title "y"'
+assert "URL-form mixed-case External-Org allows (#13471)" "<none>" \
+  'gh issue create --repo https://github.com/External-Org/demo --title "x" --body "y"'
 
 # #10248 — the shared wrapper-boundary fragment: rtk-prefixed spellings reach
 # the same boundary-anchored gates.
@@ -1248,6 +1256,11 @@ assert "guard3: exit 1 + nonexistent --body-file allows" "<none>" \
 assert_reason "guard3: exit-2-shaped filing + nonexistent --body-file still denies on the body" \
   "which this gate cannot read" \
   "gh issue create --title t --body-file /nonexistent/soleur-no-such-body.md --label type/bug $MS"
+# (c2) the refusal names a known-readable location (issue-filing-contract-one-checklist,
+# folded into ja-nc-03): the run directory under the worktree, by literal absolute path.
+assert_reason "guard3: unreadable --body-file refusal names a readable location" \
+  "Write the body with the Write tool under the worktree (for example .soleur/runs/<run>/issue-body.md) and pass its literal absolute path." \
+  "gh issue create --title t --body-file /nonexistent/soleur-no-such-body.md --label type/bug $MS"
 
 # (d) unbalanced quoting OUTSIDE any heredoc: fail-closed, actionable.
 TOK_MSG="BLOCKED: the command could not be tokenized (unbalanced quoting); write the body to a file and pass --body-file"
@@ -1680,7 +1693,9 @@ rm -rf "$_pc_sb"
 # 300 KiB row and the 12-deep tripwire) = 323, + 32 review-round rows (one
 # per reproduced finding, the R-RAWAT2 counter-row, and decision_of's
 # positive control) = 355.
-MIN_ASSERTIONS=359
+# + 1 ja-nc-03 row (the unreadable --body-file refusal names a readable location)
+# = 369 (the suite ran 368 before it).
+MIN_ASSERTIONS=369
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FLOOR: only %s assertions ran, expected at least %s. A suite that\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   printf 'asserts nothing exits 0 and reads as a pass -- refusing to report one.\n' >&2

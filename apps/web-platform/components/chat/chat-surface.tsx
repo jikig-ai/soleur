@@ -470,8 +470,10 @@ export function ChatSurface({
   // #4672 — the Owner's decision on a durable approval card. False = nothing was sent (socket not open): the card shows
   // a static error. Never an optimistic state: the card settles only from the server's approval_status reply.
   const handleApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny"): boolean => {
-      const sent = sendApprovalDecide(approvalId, decision);
+    (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string): boolean => {
+      // The three-argument call only for a vend Approve; every other decide keeps its two-argument shape.
+      const sent =
+        shownActionSha256 !== undefined ? sendApprovalDecide(approvalId, decision, shownActionSha256) : sendApprovalDecide(approvalId, decision);
       if (sent) setShowNotificationPrompt(true);
       return sent;
     },
@@ -1366,7 +1368,8 @@ export function ChatSurface({
                           ? "by you"
                           : undefined
                       }
-                      onDecide={(decision) => handleApprovalDecide(msg.approvalId, decision)}
+                      actionSha256={msg.actionSha256}
+                      onDecide={(decision, shown) => handleApprovalDecide(msg.approvalId, decision, shown)}
                     />
                   );
                   break;

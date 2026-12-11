@@ -90,6 +90,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # The verify and cancel steps power the bastion off with the loader-exported $HCLOUD_TOKEN
       # (git_data_host_create reads the same export for its Hetzner calls). The legacy arm exports
@@ -231,6 +232,13 @@ jobs:
             grep -E 'will be destroyed|must be replaced|will be updated in-place|Plan:' tfplan.txt | head -30 >&2
             exit 1
           fi
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          if ! ci_key_rotation_gate tfplan; then
+            echo "::error::bastion-host-create C2 ABORTED: the ABORT line above names the cause (a plan that changes the jump key set or deletes part of the bastion while the holder is not clear, or a plan C2 cannot read or bind). Nothing was created."
+            exit 1
+          fi
           HCLOUD_TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)
           [[ -n "$HCLOUD_TOKEN" ]] && printf '::add-mask::%s\n' "$HCLOUD_TOKEN"
           if [[ -z "$HCLOUD_TOKEN" ]]; then
@@ -319,6 +327,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -353,7 +365,8 @@ jobs:
           exit "$rc"
 
       # A cancel (operator, or the job timeout) skips the verify step's power-off. A server that
-      # landed and was not proven ready must not sit running with no heartbeat (#13113).
+      # landed and was not proven ready must not sit running: whether its heartbeat (#13113) pages is live
+      # state (runbook bastion-host.md, Heartbeat).
       - name: Power off on cancel (unverified bastion)
         id: cancel_poweroff
         if: ${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}
@@ -412,7 +425,8 @@ jobs:
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
           # The power-off line states what the library REPORTED, never what it was meant to do:
-          # a failed power-off leaves an unverified bastion running with no heartbeat (#13113).
+          # a failed power-off leaves an unverified bastion running, and whether its heartbeat (#13113)
+          # pages is live state (runbook bastion-host.md, Heartbeat).
           case "${POWEROFF_RESULT}" in
             powered_off) po="Not ready: soleur-bastion was powered off (disk kept)." ;;
             absent) po="Not ready: no soleur-bastion server exists, so there was nothing to power off." ;;
@@ -446,7 +460,7 @@ jobs:
             echo "- outcome: ${JOB_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
             echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr -d '<>`' | tr '\r\n' '  ')"
             echo ""
-            echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitoring: the bastion has no heartbeat until #13113, and nothing dials it until #12880."
+            echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion has no role until step 3 (#12867)."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
             [[ -z "${cm}" ]] || echo "${cm}"
             echo ""

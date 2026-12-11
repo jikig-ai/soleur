@@ -58,6 +58,7 @@ import { cronGrowthExecution } from "@/server/inngest/functions/cron-growth-exec
 import { cronInngestConfigDrift } from "@/server/inngest/functions/cron-inngest-config-drift";
 import { cronInngestCronWatchdog } from "@/server/inngest/functions/cron-inngest-cron-watchdog";
 import { cronKbTemplateHealth } from "@/server/inngest/functions/cron-kb-template-health";
+import { cronKeywardDeployWatch } from "@/server/inngest/functions/cron-keyward-deploy-watch";
 import { cronLegalAudit } from "@/server/inngest/functions/cron-legal-audit";
 import { cronLinkedinTokenCheck } from "@/server/inngest/functions/cron-linkedin-token-check";
 import { cronMainHealthMonitor } from "@/server/inngest/functions/cron-main-health-monitor";
@@ -108,8 +109,8 @@ import { workspaceReconcileOnPush } from "@/server/inngest/functions/workspace-r
 // serveOrigin (serveHost in v3 — renamed in inngest@4) makes EVERY registration
 // path — container boot, the server's
 // --poll-interval sync, AND the in-loop loopback PUT — report the canonical public
-// URL, so a standalone inngest restart self-recovers (the #5160 design intent that
-// the loopback PUT alone could not achieve).
+// URL (the #5160 design intent that the loopback PUT alone could not achieve). The
+// --poll-interval sync re-pings only rows with a stored error (#12787).
 //
 // HARDCODED, not env-derived: #5182 read this from `process.env.NEXT_PUBLIC_APP_URL`
 // and was a silent no-op — Next.js statically inlines `process.env.NEXT_PUBLIC_*` at
@@ -167,6 +168,7 @@ const handlers = serve({
     cronInngestConfigDrift,
     cronInngestCronWatchdog,
     cronKbTemplateHealth,
+    cronKeywardDeployWatch,
     cronLegalAudit,
     cronLinkedinTokenCheck,
     cronMainHealthMonitor,

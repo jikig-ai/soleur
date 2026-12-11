@@ -22,11 +22,15 @@
 # 'Ruled by' lines are self-attested text in this repository: the ratchet defends against accident and drift, not
 # against a PR author (the platform does not require a second reviewer).
 #
-# PRODUCTION CONSUMER OF @stems (Ruled by CTO agent, 2026-11-20, D-1): scripts/sweep-followthroughs.sh parses the
-# @stems record below AT RUNTIME on every cron invocation, fail-closed — exactly one ^@stems record of
-# comma-separated ^[A-Z][A-Z0-9_]*$ names, else non-zero exit on both sweep arms. Any edit that adds, drops,
-# duplicates, re-formats or re-cases a stem reds the production sweeper at its next tick. Keep the record exactly
-# in step with the scanner constant.
+# PRODUCTION CONSUMERS OF @stems (two). (1) Ruled by CTO agent, 2026-11-20, D-1: scripts/sweep-followthroughs.sh
+# parses the @stems record below AT RUNTIME on every cron invocation, fail-closed — exactly one ^@stems record of
+# comma-separated ^[A-Z][A-Z0-9_]*$ names, else non-zero exit on both sweep arms. (2) #13587 (CTO ruling F2,
+# 2026-12-06): scripts/check-deploy-channel-absent-prd-terraform.sh, run twice daily by the deploy-channel-absent-check
+# job of scheduled-terraform-drift.yml, derives the name family it looks for in soleur/prd_terraform from the same
+# record with the same parse (and also requires >= 3 stems), else verdict could-not-read. Any edit that adds, drops,
+# duplicates, re-formats or re-cases a stem reds the production sweeper at its next tick and moves that check (its
+# suite's row 10 parses this committed file, so a reshaped record reds on the PR). Keep the record exactly in step
+# with the scanner constant.
 #
 # Records (tab-separated; '#' lines and blank lines are ignored):
 #   @stems / @exempt / @binary / @kbcode   the pinned guard constants (stems of the name family; the structural
@@ -92,11 +96,6 @@
 @exempt __tests__,fixtures,test,tests;.test.*,.spec.*,.tftest.hcl
 @binary 7z,a,avif,bin,bmp,bpf,bz2,class,db,dylib,eot,gif,gz,ico,jar,jpeg,jpg,mov,mp3,mp4,o,otf,pdf,pen,png,so,sqlite,tgz,tif,tiff,tsq,tsr,ttf,wasm,webm,webp,woff,woff2,xz,zip
 @kbcode bash,cfg,cjs,hcl,js,json,jsx,mjs,mk,pl,ps1,py,rb,service,sh,tf,tfvars,timer,tmpl,toml,ts,tsx,yaml,yml,zsh;Makefile
-@allow	apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/cloud-init.yml	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET_NEXT	2026-11-30	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
@@ -118,25 +117,29 @@
 .github/workflows/web-platform-release.yml	CF_ACCESS_CLIENT_ID	tier-b	-	#9294:PR-3
 .github/workflows/web-platform-release.yml	CF_ACCESS_CLIENT_SECRET	tier-b	-	#9294:PR-3
 .github/workflows/web-platform-release.yml	WEBHOOK_DEPLOY_SECRET	tier-b	-	#9294:PR-3
-apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-11-30	#9294:PR-2
+apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_ID	tier-a	2027-01-31	#9294:PR-2
+apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2027-01-31	#9294:PR-2
 apps/web-platform/infra/cloud-init.yml	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/infra/infra-config-verify.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/infra-config-verify.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/infra-config-verify.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
-apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-11-30	#9294:PR-2
+apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_ID	tier-a	2027-01-31	#9294:PR-2
+apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2027-01-31	#9294:PR-2
 apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
+apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/scripts/github-app-key-status.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-4
 apps/web-platform/scripts/github-app-key-status.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-4
 apps/web-platform/scripts/github-app-key-status.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-4
@@ -171,6 +174,6 @@ scripts/inngest-link-flip.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 scripts/key-rotate.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 scripts/key-rotate.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 scripts/key-rotate.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
-tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-11-30	#9294:PR-2
-tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-11-30	#9294:PR-2
-tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	WEBHOOK_DEPLOY_SECRET	tier-a	2026-11-30	#9294:PR-2
+tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-12-15	#9294:PR-2
+tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-12-15	#9294:PR-2
+tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	WEBHOOK_DEPLOY_SECRET	tier-a	2026-12-15	#9294:PR-2

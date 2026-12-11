@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { lexSql } from "../helpers/sql-lex";
+import { flat, lexSql } from "../helpers/sql-lex";
 import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
 
 // Shape test for 189_approval_request_credential_vend.sql, its down and its verify sentinel (#11637 PR-1, plan Guard 4, CTO
@@ -17,13 +17,6 @@ const read = (dir: string, f: string): string => readFileSync(path.join(dir, f),
 const up = read(MIG, "189_approval_request_credential_vend.sql");
 const down = read(MIG, "189_approval_request_credential_vend.down.sql");
 const verify = read(path.join(__dirname, "../../supabase/verify"), "189_approval_request_credential_vend.sql");
-
-/** Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte). */
-const flat = (sql: string): string =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .trim();
 
 /** The string literals of every `tool_name IN (...)` list in the executable SQL; a member that is not one is `<non-literal>`. */
 function toolNameInLists(sql: string): string[][] {
@@ -99,7 +92,7 @@ const DOWN = [
 
 const VERIFY = [
   String.raw`SELECT 'approval_request_exactly_one_tool_name_check' AS check_name, CASE WHEN (SELECT count(*) FROM pg_constraint`,
-  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1 THEN 0 ELSE 1 END::int AS bad`,
+  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname <> 'approval_request_vend_shown_hash_check' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1 THEN 0 ELSE 1 END::int AS bad`,
   String.raw`UNION ALL`,
   String.raw`SELECT 'approval_request_tool_name_check_named', CASE WHEN EXISTS (SELECT 1 FROM pg_constraint`,
   String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname = 'approval_request_tool_name_check' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') THEN 0 ELSE 1 END::int`,

@@ -58,7 +58,22 @@
 #       Q6/Q6b/Q6c/Q6d/Q6e/Q6f/Q6g/Q6h expiry (grace boundary, latch + budget, consecutive reset, pending-then-settled,
 #       errexit, advisory pending, idle-pending-idle, armed flap), Q7 DIRTY-derived BEHIND still syncs, Q8 dequeue while
 #       waiting, Q9 a queued PR is reported once and never expires, Q9b an unreadable queue read at expiry stops the poll,
-#       Q10 required failure, Q11 sync disabled. (Q5 was folded into Q4's armed-error loop.) The row set is pinned by WANTQ.
+#       Q10 required failure, Q11 sync disabled, Q13/Q13b/Q13c the queued heartbeat (every 15th tick while the last queue read
+#       says queued, the queued line again when that answer changes, every 3rd again once it does not). (Q5 was folded into
+#       Q4's armed-error loop.) The row set is pinned by WANTQ.
+#   Q14..Q14j, Q4d, Q6i, Q6j (2026-12-08) the disarm exit and #13597: a poll that saw the PR armed (a qwait tick, an armed/queued
+#       queue read, or the ASEEN0 placeholder substituted to 1) re-reads --queue-state before syncing a real BEHIND whose raw read is
+#       `false`, and stops with [ship.phase7.disarmed] (Q14/Q14b/Q14b-errexit/Q14j) or on the dequeue line (Q14f), skips a tick
+#       on MERGED/CLOSED (Q14h) and on a failed raw read (Q14i/Q14i-errexit: no queue read, no sync, no stop), takes today's queued
+#       path when the confirming read answers queued (Q14k), and keeps today's sync when never armed, on a non-queue base or after expiry (Q14c/Q4d/Q14d/Q14g/
+#       Q14j-unset); a fetch-error tick neither counts nor resets the queue idle count (Q6i) or the required-set dwell (Q6j).
+#   A1..A11 (#13415 retro) absent required context + startup_failure: at queue-wait expiry only, a probe `hit` prints
+#       [ship.phase7.required_absent_startup_failure] and exits with no sync (A1/A9 real probe, A1u/A1u2 untrusted-ci with and
+#       without the verdict script, A10 the accepted false stop, A11 multi-word + ci.yml); none / error / in flight / no script /
+#       another PR's line keep today's expiry and sync (A2-A5, A3e, A8; each prints the probe's state/reason or no-answer); A5f an
+#       identity-failed root never probes; A6 no probe off the expiry path. Pinned by WANTA.
+#   S1..S3 (13441-p5) a red NON-required check: one non-exiting, sanitized [ship.phase7.shard_red] line per name (S1 staggered
+#       shards then the required failure, S2 hostile names under errexit and C.UTF-8, S3 required listed first). Pinned by WANTS.
 #
 # Every run_scenario row also asserts: no git call fell through to the mock catch-all, and no
 # temp file (the per-poll snapshot) outlived the block. CLAUDE_PLUGIN_ROOT is a
@@ -145,6 +160,19 @@ chmod +x "$PLUGIN_COPY/scripts/ci-head-verdict.sh"
 # stub prints a body the row chose, and R7 a root (RREAL) that keeps the REAL script behind the real fence.
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$MOCK_STATE/rs-calls"\nprintf "REQUIRED-SET READ — no marker (default stub): treat as state=error\\n"\n' > "$PLUGIN_COPY/scripts/required-set-report.sh"
 chmod +x "$PLUGIN_COPY/scripts/required-set-report.sh"
+# The absent-required startup_failure probe (#13415 retro) runs once, at queue-wait expiry. The default root carries a STUB that logs
+# its argv to $MOCK_STATE/af-calls and prints the line MOCK_AF_STATE names (default `none`, bound to MOCK_AF_PR or the PR it was
+# given): run_scenario fails any row whose af-calls count differs from X_AF_CALLS (default 0). The A rows switch the probe slot of
+# RROOT / RNOVERD between this stub, the REAL probe and no probe at all (af_root below).
+AF_STUB_FILE="$(mktemp)"
+_TMP_OWNED+=("$AF_STUB_FILE")
+cat > "$AF_STUB_FILE" <<'AFSTUB'
+#!/usr/bin/env bash
+printf "%s\n" "$*" >> "$MOCK_STATE/af-calls"
+printf "SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=%s pr=%s sha=abc123 reason=stub event=pull_request ctx=cla-check wf=.github/workflows/cla.yml\n" "${MOCK_AF_STATE:-none}" "${MOCK_AF_PR:-$1}"
+AFSTUB
+cp "$AF_STUB_FILE" "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"
+chmod +x "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"
 
 # ---------------------------------------------------------------------------
 # Extract the Phase 7 bash block. Two anchors:
@@ -201,7 +229,8 @@ MIRROR_FILE="$(mktemp)"
 _TMP_OWNED+=("$MIRROR_FILE" "$MIRROR_FILE.err")
 # The `<number>` substitution is what makes the mirror EXECUTABLE: sourced
 # verbatim, `gh pr view <number>` parses `<number>` as an input redirect and
-# `$s` degrades to `fetch-error:` on tick 1, breaking before the BEHIND arm.
+# `$s` degrades to `fetch-error:` on every tick, so the third consecutive failure ends the poll
+# before any BEHIND arm runs.
 extract_block "$MIRROR" | sed 's/<number>/4387/g' > "$MIRROR_FILE"
 if [[ ! -s "$MIRROR_FILE" ]]; then
   fail "could not extract Phase 7 mirror from $MIRROR"
@@ -245,32 +274,59 @@ else
                '--queue-state 2>&1 | head -1' \
                'select(.type == "merge_queue")' 'QUEUE_GRACE_TICKS=5' '.autoMergeRequest != null' \
                'real_behind=0; [[ "$s" == "OPEN BEHIND" ]] && real_behind=1' \
-               '(( qwait == 1 )) || qidle=0' \
+               '(( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0' \
                '[ship.phase7.queue_wait]' '[ship.phase7.queue_wait_expired]' '[ship.phase7.queued]' \
                '[ship.phase7.ready_unarmed]' 'VERDICT_OK=1' '"$VERDICT_OK" -eq 1' 'ci-head-verdict.sh" verdict "$PR"' '"$vstate" == pending-full || "$vstate" == no-run' \
-               '[ship.phase7.required_set]' 'RS_SH="$SYNC_ROOT/scripts/required-set-report.sh"' 'done < <(bash "$RS_SH" "$PR" 2>/dev/null)'; do
+               '[ship.phase7.required_set]' 'RS_SH="$SYNC_ROOT/scripts/required-set-report.sh"' 'done < <(bash "$RS_SH" "$PR" 2>/dev/null)' \
+               '[ship.phase7.required_absent_startup_failure]' 'AF_SH="$SYNC_ROOT/scripts/required-absent-startup-failure.sh"' \
+               'af_probe && break'; do
     if ! grep -qF -- "$token" "$MIRROR_FILE"; then
       fail "merge-pr mirror missing canonical token: $token"
     fi
   done
   [[ "$FAIL" -eq 0 ]] && pass "merge-pr mirror skeleton matches canonical block"
+  # The `amr=$(''gh` token is one shell word equal to the fence text; the empty '' keeps the tempfile-ownership lint, which
+  # reads raw source, from taking it for a call of the mocked gh() (#13707). Do not tidy it into `$(gh`.
   # Queue-mode vocabulary (#9710) must exist in BOTH fences: the rows run both blocks, but a one-line revert of a line no
   # row's observable depends on (a ship-only edit, the required-intersection read) is caught here.
   for token in 'select(.type == "merge_queue")' 'QUEUE_GRACE_TICKS=5' '.autoMergeRequest != null' \
                '(( ${#REQUIRED_CHECKS[@]} > 0 )) || QUEUE_RULE=0' '.[] | "\(.bucket)\t\(.name)"' 'seen+="$n"' \
                '(( qidle > QUEUE_GRACE_TICKS ))' '[[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && qidle=0' \
-               '(( qwait == 1 )) || qidle=0' 'real_behind=0; [[ "$s" == "OPEN BEHIND" ]] && real_behind=1' \
+               '(( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0' 'real_behind=0; [[ "$s" == "OPEN BEHIND" ]] && real_behind=1' \
+               '[ship.phase7.disarmed]' 'aseen=1' 'aseen=$ASEEN0' 'ASEEN0="<armed-by-this-run>"; [[ "$ASEEN0" =~ ^[01]$ ]] || ASEEN0=0' \
+               '(( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(''gh pr view "$PR" --json autoMergeRequest --jq '"'"'.autoMergeRequest != null'"'"' 2>/dev/null || echo ERR)' \
+               'if [[ "$amr" == true ]]; then' 'if (( aseen == 1 )) && [[ -n "$amr" && "$amr" != true ]]; then' \
+               'q=ERR; [[ "$amr" == ERR ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""' 'ERR|*" MERGED "*|*" CLOSED "*) dq=skip ;;' \
+               'queued*|"not_queued "*" armed "*) ;;' 'dequeued*) dq_stop "$q"; break ;;' 'elif [[ "$dq" == skip ]]; then :' \
+               'dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1).' \
+               '[[ "$qs" == dequeued* ]] && { dq_stop "$qs"; break; }' '[[ "$qs" == queued* || "$qs" == *" armed "* ]] && aseen=1' \
                '[ship.phase7.queue_wait]' '[ship.phase7.queue_wait_expired]' '[ship.phase7.queued]' \
+               '(a push is refused)' 'a queued PR refuses it' \
                '[ship.phase7.required_set]' 'RS_SH="$SYNC_ROOT/scripts/required-set-report.sh"' 'done < <(bash "$RS_SH" "$PR" 2>/dev/null)' \
                'RS_AFTER=10; RS_MAX=3' '"$qs" == "not_queued OPEN armed "*' 'rs_to="timeout -k 5 60"' 'absent|failed)' \
                '"$VERDICT_OK" -eq 1 ]] && (( rs_reads < RS_MAX ))' 'rs_hold >= RS_AFTER && rs_reads < RS_MAX' \
                'read budget spent' 'reason=untrusted-ci' 'rs_state=""; rs_reason=""; rs_own=0' '[[ -z "$rs_state" && "$rs_own" -eq 0 ]]' \
-               'if (( rs_reads < RS_MAX )); then echo "$rs_t' 'rs_hold=$((rs_hold+1)); else rs_hold=0'; do
+               'if (( rs_reads < RS_MAX )); then echo "$rs_t' 'rs_hold=$((rs_hold+1)); elif [[ "$s" != fetch-error* ]]; then rs_hold=0' \
+               '[ship.phase7.required_absent_startup_failure]' 'AF_SH="$SYNC_ROOT/scripts/required-absent-startup-failure.sh"' \
+               'af_probe && break' '[[ "$AF_OK" -eq 1 ]] || { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.startup_failure_probe]' \
+               'the queue-wait expiry runs as usual"; return 1; }' '"${REQUIRED_CHECKS[@]}" 2>/dev/null)" || af_out=""' \
+               '"^SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=hit pr=${PR} "' '[ship.phase7.startup_failure_probe]' \
+               '(up to ~65s; this poll is alive, do not stop or re-arm it)"' 'reason=[a-z-]+" <<<"$af_out")" || af_st=""' \
+               '${af_st:-no-answer (timeout or no marker line)}' 'no-answer (no usable probe in this plugin root)' \
+               '(its step 1 is a sanctioned re-fire)' '[ship.phase7.shard_red]' "shard_names=\$'\\n'" \
+               'n="${n//[^A-Za-z0-9 ._\/(),-]/}"; n="${n:0:100}"' \
+               'st_read() {' 'then fe=$((fe+1)); (( fe < 3 )) || s+=" (3 in a row: poll stops)"; else fe=0; fi; }' '(( fe >= 3 )) && break' '${s}"; prev="$s"; }' 'hb=15' '"$qs" != "$qlast"' 'qs=""; qlast=""; fe=0'; do
     for qf in "$BLOCK_FILE" "$MIRROR_FILE"; do
       if ! grep -qF -- "$token" "$qf"; then
         fail "queue-mode token missing from $([[ "$qf" == "$BLOCK_FILE" ]] && echo ship || echo merge-pr): $token"
       fi
     done
+  done
+  # The absent-required probe has ONE dispatch site per fence (the queue-wait expiry, CTO G1).
+  for qf in "$BLOCK_FILE" "$MIRROR_FILE"; do
+    lbl="$([[ "$qf" == "$BLOCK_FILE" ]] && echo ship || echo merge-pr)"
+    n_af="$(grep -c 'af_probe && break' "$qf" || true)"
+    if [[ "$n_af" -eq 1 ]]; then pass "[$lbl] exactly one af_probe dispatch"; else fail "[$lbl] af_probe dispatch lines: $n_af (want 1)"; fi
   done
   # The stderr strip and the admin-hatch command must read the same in BOTH fences. The hatch names the PR: the hatch runs from a
   # detached worktree (settle-then-admin-merge.md), where a number-less `gh pr merge` cannot find the PR.
@@ -397,7 +453,7 @@ run_scenario() {
       "")    export CLAUDE_PLUGIN_ROOT="$PLUGIN_COPY" ;;
       *)     export CLAUDE_PLUGIN_ROOT="$SCEN_ROOT" ;;
     esac
-    sleep() { return 0; }
+    sleep() { echo "${i:-}" >> "$MOCK_STATE/sleeps"; }   # records the tick (Q14h); never sleeps
     date() { echo "00:00:00"; }
     eval "$GIT_BASE_MOCK"
     git() { _git_base "$@"; }
@@ -426,6 +482,17 @@ run_scenario() {
     else pass "[$label] no state line carries the gh hint"; fi
     if grep -qFx -f "$H_HINT_FILE" "$logfile"; then fail "[$label] a gh hint line reached stdout: $(grep -m1 -Fx -f "$H_HINT_FILE" "$logfile" | cut -c1-120)"
     else pass "[$label] no gh hint line on stdout"; fi
+  fi
+  # X_SHARD_SHAPE=N (the S rows): on the STDOUT capture, exactly N shard_red lines, each the whole-line shape under LC_ALL=C (a
+  # cleaned name is ASCII from a fixed set, at most 100 characters, and the tail says the poll continues and names the disarm, r13707).
+  if [[ -n "${X_SHARD_SHAPE:-}" ]]; then
+    local sr_n sr_bad
+    sr_n="$(grep -c 'ship\.phase7\.shard_red' "$logfile" || true)"
+    sr_bad="$(grep 'ship\.phase7\.shard_red' "$logfile" | LC_ALL=C grep -vE "^00:00:00 \[[0-9]+/90\] \[ship\.phase7\.shard_red\] check='[A-Za-z0-9 ._/(),-]{0,100}' — non-required red, untrusted name: poll continues\. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge 4387 --disable-auto' as its own command \(ship 4a\)\. A non-required red does not block a merge-queue merge\.\$" | head -1 || true)"
+    if [[ "$sr_n" -eq "$X_SHARD_SHAPE" ]]; then pass "[$label] $sr_n shard_red line(s) on stdout (want $X_SHARD_SHAPE)"
+    else fail "[$label] shard_red lines on stdout: $sr_n, want $X_SHARD_SHAPE"; fi
+    if [[ -z "$sr_bad" ]]; then pass "[$label] every shard_red line has the sanitized shape"
+    else fail "[$label] malformed shard_red line: $(printf '%s' "$sr_bad" | cut -c1-160 | cat -v)"; fi
   fi
   assert_no_tag_on_stderr "$label" "$errfile"
   # Any git call no mock arm answered (the child's too — many run under 2>/dev/null,
@@ -464,6 +531,14 @@ run_scenario() {
     pass "[$label] required-set-report.sh called ${rs_n}x (want ${X_RS_CALLS:-0})"
   else
     fail "[$label] required-set-report.sh called ${rs_n}x, want ${X_RS_CALLS:-0}"
+  fi
+  # The absent-required startup_failure probe (#13415 retro): called only at queue-wait expiry, so every row declares its count.
+  local af_n=0
+  [[ -f "$MOCK_STATE/af-calls" ]] && af_n="$(grep -c '' "$MOCK_STATE/af-calls" || true)"
+  if [[ "$af_n" -eq "${X_AF_CALLS:-0}" ]]; then
+    pass "[$label] required-absent-startup-failure.sh called ${af_n}x (want ${X_AF_CALLS:-0})"
+  else
+    fail "[$label] required-absent-startup-failure.sh called ${af_n}x, want ${X_AF_CALLS:-0}"
   fi
   if [[ -n "${X_V_CALLS:-}" ]]; then
     v_n=0
@@ -1449,7 +1524,10 @@ rm -f "$SCEN16"
 # Scenarios 18 — the merge queue (#9454). The mock `gh` serves RAW GraphQL for `api graphql`
 # and runs the --jq program the script passes, so the real verdict program executes inside the
 # real sync-pr-behind.sh --step child. MOCK_GQL_SEQ is the answer per call (last repeats):
-# queued | not_queued (armed) | dequeued (auto-merge disarmed) | removed (a current removal event, still armed) | fail.
+# queued (autoMergeRequest null, as GitHub serves a queued PR, #11789) | not_queued (armed) | dequeued (auto-merge disarmed) |
+# removed (a current removal event, still armed) | merged | closed (out of the queue, that state, disarmed) | fail.
+# A queued answer's entry carries `"position":N`, N from MOCK_QPOS_SEQ per call (default 1, last repeats), served only to a query
+# whose `mergeQueueEntry { … }` selection names `position` (read before the nested braces are stripped below).
 # MOCK_MERGED_AT=N flips `gh pr view` to MERGED from tick N; MOCK_MSS sets the mergeStateStatus (default BEHIND). PR_QUEUE_RETRY_SLEEP=0: the child's retry sleep is real
 # (the parent's `sleep` shadow does not reach it).
 # ---------------------------------------------------------------------------
@@ -1460,21 +1538,26 @@ gh() {
       if [[ -e "$MOCK_STATE/pushed" ]] || { [[ -n "${MOCK_MERGED_AT:-}" ]] && (( i >= MOCK_MERGED_AT )); }; then echo "MERGED CLEAN"; else echo "OPEN ${MOCK_MSS:-BEHIND}"; fi ;;
     "pr checks") : ;;
     "api graphql")
-      local n a jqx="" q="" prev="" modes m pr c tops t2 f
+      local n a jqx="" q="" prev="" modes m pr c tops t2 f qps qp mqe
       n=$(( $(cat "$MOCK_STATE/gql-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_STATE/gql-n"
       for a in "$@"; do [[ "$prev" == --jq ]] && jqx="$a"; [[ "$a" == query=* ]] && q="${a#query=}"; prev="$a"; done
       IFS=, read -ra modes <<<"$MOCK_GQL_SEQ"
       m="${modes[$((n-1))]:-${modes[${#modes[@]}-1]}}"
+      IFS=, read -ra qps <<<"${MOCK_QPOS_SEQ:-1}"
+      qp="${qps[$((n-1))]:-${qps[${#qps[@]}-1]}}"
       c='"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}'
       case "$m" in
-        queued)     pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED"},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},'"$c"'}' ;;
+        queued)     pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":'"$qp"'},"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},'"$c"'}' ;;   # #11789: GitHub serves null for a queued PR
         not_queued) pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},'"$c"'}' ;;
         dequeued)   pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},'"$c"'}' ;;
+        merged|closed) pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"'"${m^^}"'","autoMergeRequest":null,"timelineItems":{"nodes":[]},'"$c"'}' ;;
         removed)    pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[{"reason":"checks_timed_out","createdAt":"2026-10-04T01:00:00Z"}]},'"$c"'}' ;;
         *) echo "gh: HTTP 502 from fixture (graphql)" >&2; return 1 ;;
       esac
       # Keep only the TOP-LEVEL fields of the pullRequest selection (nested braces stripped): a query that
       # drops state / autoMergeRequest / the removal timeline / the head commit date gets an answer without it.
+      mqe="$(printf '%s' "$q" | tr '\n' ' ' | sed -nE 's/.*mergeQueueEntry *\{([^{}]*)\}.*/\1/p')"
+      [[ "$mqe" =~ (^|[^A-Za-z_])position([^A-Za-z_]|$) ]] || pr="$(jq -c 'if (.mergeQueueEntry | type) == "object" then del(.mergeQueueEntry.position) else . end' <<<"$pr")"
       tops=" $(printf '%s' "$q" | tr '\n' ' ' | sed -E 's/.*pullRequest\(number: \$number\) *\{//') "
       while :; do t2="$(sed -E 's/\{[^{}]*\}//g' <<<"$tops")"; [[ "$t2" == "$tops" ]] && break; tops="$t2"; done
       for f in isInMergeQueue mergeQueueEntry state autoMergeRequest timelineItems commits; do
@@ -1579,7 +1662,7 @@ ${GQL_GH}
 EOF
   run_scenario_both "19-dequeue-seen-on-$MSS-ticks" "$SCEN19" \
     "\[1/90\] PR 4387 OPEN $MSS
-\[10/90\] \[ship\.phase7\.dequeued\] PR 4387 left the merge queue unmerged \(dequeued OPEN armed removal=checks_timed_out\)\. Stopping the poll; see .*references/merge-queue-dequeue\.md
+\[10/90\] \[ship\.phase7\.dequeued\] PR 4387 left the merge queue unmerged \(dequeued OPEN armed removal=checks_timed_out pos=-\)\. Stopping the poll; see .*references/merge-queue-dequeue\.md
 \[scenario exit rc=0\]" \
     "\[11/90\]|\[[1-9]/90\] \[ship\.phase7\.dequeued\]|ship\.phase7\.sync_failed|Merge poll timed out|auto-sync|UNEXPECTED gh call"
   rm -f "$SCEN19"
@@ -1687,7 +1770,7 @@ run_relaunch() {  # <label> <block-file> <mocks-file>
   marker="$MOCK_STATE/pr-queue-seen-4387"
   : > "$marker"
   _relaunch_pass "$mocks" "$block" "$log1" "$err1"
-  assert_log "$label:launch-1" "$log1" "\[5/90\] \[ship\.phase7\.dequeued\] PR 4387 left the merge queue unmerged \(dequeued OPEN armed removal=none\)
+  assert_log "$label:launch-1" "$log1" "\[5/90\] \[ship\.phase7\.dequeued\] PR 4387 left the merge queue unmerged \(dequeued OPEN armed removal=none pos=-\)
 \[scenario exit rc=0\]" "\[6/90\]|Merge poll timed out|auto-sync|UNEXPECTED gh call"
   if [[ ! -e "$marker" ]]; then pass "[$label:launch-1] the dequeued report consumed the seen-queued marker"; else fail "[$label:launch-1] the marker survived its own report"; fi
   rm -f "$MOCK_STATE/gql-n"
@@ -1768,7 +1851,9 @@ fi
 #                                      first-index or last-index reader fails)
 #   pr view autoMergeRequest  $MOCK_ARMED   true | false | error   (serves the JSON the real call asks for and runs
 #                                      the handed --jq through real jq, like the other two arms;
-#                                      MOCK_ARMED_FALSE_AT=N reads disarmed on tick N only)
+#                                      MOCK_ARMED_FALSE_AT=N reads disarmed on tick N only, MOCK_ARMED_ERR_AT=N errors on tick N only;
+#                                      GitHub reads a queued PR disarmed here (#11789): a row whose confirming queue read answers
+#                                      `queued` reads disarmed on that tick (Q14k); Q8/Q9/H3 keep the defensive armed-while-queued state)
 #   pr checks  $MOCK_CHECKS   pending | pending_optional | mixed | absent_pending | absent_settled | green | none | required_fail |
 #                                      draft_red | draft_red_scan_err | draft_red_wait_err (#13165: a red required `test` beside a green `e2e`; from tick 4
 #                                      `_scan_err` errors on the failure scan's read only, `_wait_err` on the queue wait's read only) | error
@@ -1776,9 +1861,20 @@ fi
 #                                      required-check failure scan; `mixed` (three members) and `pending_optional` (two) carry several members
 #                                      so a first-element-only reader or a count over non-required checks is visible;
 #                                      MOCK_PENDING_FROM=N / MOCK_PENDING_UNTIL=M bound the ticks on which `pending` is pending)
+#              | staggered | hostile | same_tick (13441-p5, the S rows). staggered: a CUMULATIVE failing list in a FIXED order,
+#                                      from MOCK_SHARD_A_FROM `test-webplat (2/2)`, from MOCK_SHARD_BC_FROM add `shard-b` then
+#                                      `shard-c`, from MOCK_SHARD_D_FROM add `shard-d`, then `test` (pending until
+#                                      MOCK_REQ_FAIL_FROM, fail from it). S1's tick-6 lines and S3 are the order contract for
+#                                      `gh pr checks` output. hostile: a green `test` beside thirteen failing names whose cleaned forms
+#                                      are distinct (quote, bracket, ESC, U+2028, U+202E, a forged marker, control bytes only, a
+#                                      non-ASCII letter, a matrix name, `.`/`_`, 10 control bytes + 150 chars, shell metacharacters,
+#                                      an uppercase name), plus `dup`/`dup<SOH>`, two raw names that clean to one string. same_tick: a red `test` listed before
+#                                      a red shard.
 # `gh pr view` state: MOCK_MERGED_AT=N merges from tick N; MOCK_BLOCKED_AT=N reads BLOCKED on tick N only; MOCK_FLAP_AT=N reads
 # OPEN CLEAN on tick N only (the inverse shape, for a BLOCKED poll that flaps once; the R and F rows);
-# MOCK_NO_MERGE_ON_PUSH=1 keeps the PR OPEN after a push (the saturation shape); MOCK_MSS defaults BEHIND.
+# MOCK_NO_MERGE_ON_PUSH=1 keeps the PR OPEN after a push (the saturation shape); MOCK_MSS defaults BEHIND. MOCK_PV_FAIL_AT (comma
+# list of ticks) fails the state read on those ticks (#13597); MOCK_CLOSED_AT=N reads CLOSED from tick N; MOCK_BEHIND_FROM=N reads
+# OPEN BLOCKED before tick N (the disarm-exit rows).
 # MOCK_GQL_SEQ defaults to not_queued: the Q rows that do not set it still run the child's queue read.
 # ---------------------------------------------------------------------------
 QGH="$(cat <<'EOF'
@@ -1805,13 +1901,20 @@ gh() {
         *"--json autoMergeRequest"*)
           armed="${MOCK_ARMED:-true}"
           if [[ -n "${MOCK_ARMED_FALSE_AT:-}" ]] && (( i == MOCK_ARMED_FALSE_AT )); then armed=false; fi
+          if [[ -n "${MOCK_ARMED_ERR_AT:-}" ]] && (( i == MOCK_ARMED_ERR_AT )); then armed=error; fi
           case "$armed" in
             true)  data='{"autoMergeRequest":{"enabledAt":"2026-10-07T00:00:00Z","mergeMethod":"SQUASH"}}' ;;
             false) data='{"autoMergeRequest":null}' ;;
             *) echo "gh: HTTP 502 from fixture (pr view autoMergeRequest)" >&2; return 1 ;;
           esac
           jq -r "$(_q_jqx "$@")" <<<"$data" ;;
+        *"--json headRefOid"*)
+          # The absent-required probe's head read (#13415 retro; the A rows run the REAL probe through this arm).
+          jq -r "$(_q_jqx "$@")" <<<'{"headRefOid":"0123456789abcdef0123456789abcdef01234567"}' ;;
         *)
+          if [[ ",${MOCK_PV_FAIL_AT:-}," == *",${i:-x},"* ]]; then echo "gh: HTTP 502 from fixture (pr view state)" >&2; return 1; fi
+          if [[ -n "${MOCK_CLOSED_AT:-}" ]] && (( i >= MOCK_CLOSED_AT )); then echo "CLOSED UNKNOWN"; return 0; fi
+          if [[ -n "${MOCK_BEHIND_FROM:-}" ]] && (( i < MOCK_BEHIND_FROM )); then echo "OPEN BLOCKED"; return 0; fi
           if [[ -n "${MOCK_MERGED_AT:-}" ]] && (( i >= MOCK_MERGED_AT )); then echo "MERGED CLEAN"
           elif [[ -e "$MOCK_STATE/pushed" && -z "${MOCK_NO_MERGE_ON_PUSH:-}" ]]; then echo "MERGED CLEAN"
           elif [[ -n "${MOCK_FLAP_AT:-}" ]] && (( i == MOCK_FLAP_AT )); then echo "OPEN CLEAN"
@@ -1838,6 +1941,18 @@ gh() {
           if (( i >= 4 )) && { [[ "$mode" == draft_red_scan_err && "$*" == *'bucket == "fail"'* ]] \
              || [[ "$mode" == draft_red_wait_err && "$*" != *'bucket == "fail"'* ]]; }; then echo "gh: HTTP 502 from fixture (pr checks, $mode)" >&2; return 1; fi ;;
         test_e2e_fail)    data='[{"name":"test","bucket":"fail"},{"name":"e2e","bucket":"fail"}]' ;;
+        staggered)
+          data='['
+          if (( i >= MOCK_SHARD_A_FROM )); then data+='{"name":"test-webplat (2/2)","bucket":"fail"},'; fi
+          if (( i >= MOCK_SHARD_BC_FROM )); then data+='{"name":"shard-b","bucket":"fail"},{"name":"shard-c","bucket":"fail"},'; fi
+          if (( i >= MOCK_SHARD_D_FROM )); then data+='{"name":"shard-d","bucket":"fail"},'; fi
+          if (( i >= MOCK_REQ_FAIL_FROM )); then data+='{"name":"test","bucket":"fail"}]'; else data+='{"name":"test","bucket":"pending"}]'; fi ;;
+        hostile)
+          data="$(jq -nc --arg l "$(printf '\001\001\001\001\001\001\001\001\001\001'; printf '%150s' '' | tr ' ' a)" '[{name: "test", bucket: "pass"}] + ([
+            "it\u0027s-red", "br]acket", "esc\u001bseq", "ls\u2028sep", "rl\u202eo",
+            "x] [ship.phase7.required_failed] check=\u0027test\u0027 \u2014 exiting poll", "\u0001\u0002", "t\u00e9st",
+            "test (ubuntu-latest, 3.11)", "lint.sh_check", $l, "Build$(id)`x`;a|b\\c&d>e*f?g", "E2E (Chromium)", "dup", "dup\u0001"] | map({name: ., bucket: "fail"}))')" ;;
+        same_tick)        data='[{"name":"test","bucket":"fail"},{"name":"shard-x","bucket":"fail"}]' ;;
         *) echo "gh: HTTP 502 from fixture (pr checks)" >&2; return 1 ;;
       esac
       jq -r "$(_q_jqx "$@")" <<<"$data" ;;
@@ -1847,8 +1962,36 @@ gh() {
         queue2)  data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"e2e"}]}}]' ;;
         queue_e2e) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"e2e"}]}}]' ;;
         queue_nochecks) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}}]' ;;
+        queue_cla) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"cla-check"}]}}]' ;;
+        queue_multi) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"skill-security-scan PR gate"}]}}]' ;;
         noqueue) data='[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]' ;;
         *) echo "gh: HTTP 502 from fixture (rules)" >&2; return 1 ;;
+      esac
+      jq -r "$(_q_jqx "$@")" <<<"$data" ;;
+    "api --paginate")
+      # The absent-required probe's three head reads (#13415 retro), raw JSON through the handed --jq. MOCK_AF_PRESENT (comma list,
+      # default `test`) names the check runs on the head; statuses are empty; MOCK_AF_RUNS picks the runs page (see the A rows).
+      case "$3" in
+        "repos/{owner}/{repo}/commits/0123456789abcdef0123456789abcdef01234567/check-runs?per_page=100")
+          data="$(jq -nc --arg p "${MOCK_AF_PRESENT:-test}" '{check_runs: [$p | split(",")[] | select(. != "") | {name: .}]}')" ;;
+        "repos/{owner}/{repo}/commits/0123456789abcdef0123456789abcdef01234567/status?per_page=100")
+          data='{"statuses":[]}' ;;
+        "repos/{owner}/{repo}/actions/runs?head_sha=0123456789abcdef0123456789abcdef01234567&per_page=100")
+          local ok='{"event":"pull_request","status":"completed","conclusion":"success","path":".github/workflows/ci.yml"}'
+          local sf='{"event":"pull_request_target","status":"completed","conclusion":"startup_failure","path":".github/workflows/cla.yml"}'
+          local fl='{"event":"pull_request","status":"in_progress","conclusion":null,"path":".github/workflows/e2e.yml"}'
+          local cs='{"event":"pull_request","status":"completed","conclusion":"startup_failure","path":".github/workflows/ci.yml"}'
+          case "${MOCK_AF_RUNS:-startup}" in
+            startup|error)      data="{\"workflow_runs\":[$sf,$ok]}" ;;
+            none)               data="{\"workflow_runs\":[$ok]}" ;;
+            startup_inprogress) data="{\"workflow_runs\":[$sf,$ok,$fl]}" ;;
+            unrelated)          data="{\"workflow_runs\":[${sf/cla.yml/dev-ledger-reconcile.yml},$ok]}" ;;
+            ci_startup)         data="{\"workflow_runs\":[$cs]}" ;;
+            *) _gh_unexpected "$@"; return 2 ;;
+          esac
+          # error: the page prints, then the read fails (a probe that parses partial stdout would see a hit).
+          if [[ "${MOCK_AF_RUNS:-}" == error ]]; then jq -r "$(_q_jqx "$@")" <<<"$data"; echo "gh: HTTP 502 from fixture (actions/runs)" >&2; return 1; fi ;;
+        *) _gh_unexpected "$@"; return 2 ;;
       esac
       jq -r "$(_q_jqx "$@")" <<<"$data" ;;
     *) _gql_gh "$@" ;;
@@ -1950,10 +2093,12 @@ rm -f "$QF"
 
 # Q3b — the enqueue report is gated on the queue rule: with the rules read failing and the PR actually queued (the child
 # skips it every tick, kind=queued), the 5th-tick read sees `queued` and must still print nothing (Q2/Q3 default to
-# not_queued, so their forbid on the queued line cannot discriminate). MOCK_MERGED_AT=8 ends the poll after the 5th-tick read.
+# not_queued, so their forbid on the queued line cannot discriminate), and the heartbeat stays every 3rd tick ([7/90]): the
+# 15-tick cadence needs QUEUE_RULE=1 as well as a queued answer. MOCK_MERGED_AT=8 ends the poll after the 5th-tick read.
 q_mocks MOCK_RULES=error MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=queued MOCK_MERGED_AT=8
 q_both "Q3b-rules-error-with-a-queued-pr-prints-no-queued-line" "$QF" \
   "kind=queued rc=11
+\[7/90\] PR 4387 OPEN BEHIND
 MERGED CLEAN" \
   "ship\.phase7\.queued\]|queue_wait|auto-sync [0-9/]+ pushed|$Q_FORBID"
 rm -f "$QF"
@@ -1972,14 +2117,14 @@ done
 # CONSECUTIVE idle count exceeds 5 (tick 6) and that same tick syncs. Exactly one expiry line.
 for CK in green none error; do
   q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=$CK
-  ONCE='queue_wait_expired\]' q_both "Q6-settled-$CK-expires-and-syncs" "$QF" \
+  ONCE='queue_wait_expired\]' X_AF_CALLS=1 q_both "Q6-settled-$CK-expires-and-syncs" "$QF" \
     "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 has been BEHIND with auto-merge armed and no required check pending for 6 ticks
 \[6/90\] $Q_SYNCED" \
     "\[[1-5]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
   rm -f "$QF"
 done
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green
-ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 q_both "Q6e-expiry-under-errexit" "$QF" \
+ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 X_AF_CALLS=1 q_both "Q6e-expiry-under-errexit" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
 \[6/90\] $Q_SYNCED" \
   "$Q_FORBID"
@@ -1989,7 +2134,7 @@ rm -f "$QF"
 # never re-entered (exactly one expiry line) and the budget then ends in behind_exhausted after 6 syncs. The poll is
 # stopped at tick 14, after the six syncs (ticks 6-11) and the exhaustion line (tick 12).
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_NO_MERGE_ON_PUSH=1 MOCK_MERGED_AT=14
-ONCE='queue_wait_expired\]' q_both "Q6b-expiry-latches-then-budget-exhausts" "$QF" \
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 q_both "Q6b-expiry-latches-then-budget-exhausts" "$QF" \
   "queue_wait_expired\] PR 4387
 \[ship\.phase7\.behind_exhausted\] BEHIND budget exhausted after 6 auto-syncs" \
   "$Q_FORBID"
@@ -1999,7 +2144,7 @@ rm -f "$QF"
 # With the reset the streak restarts at tick 5 and crosses the grace on tick 10; without it the count (3 before the
 # BLOCKED tick) would expire on tick 7.
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_BLOCKED_AT=4
-q_both "Q6c-idle-count-is-consecutive" "$QF" \
+X_AF_CALLS=1 q_both "Q6c-idle-count-is-consecutive" "$QF" \
   "\[10/90\] \[ship\.phase7\.queue_wait_expired\]
 \[10/90\] $Q_SYNCED" \
   "\[[1-9]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
@@ -2008,7 +2153,7 @@ rm -f "$QF"
 # Q6d — pending, then settled: the pending ticks reset the count and the grace runs from the LAST pending tick (checks
 # pending on ticks 1-4, green from tick 5, so the idle ticks are 5-10 and the expiry is tick 10, not 6 or 9).
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_PENDING_UNTIL=4
-q_both "Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending" "$QF" \
+X_AF_CALLS=1 q_both "Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending" "$QF" \
   "\[10/90\] \[ship\.phase7\.queue_wait_expired\]
 \[10/90\] $Q_SYNCED" \
   "\[[1-9]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
@@ -2018,7 +2163,7 @@ rm -f "$QF"
 # 3-4, green from 5: the idle ticks are 5-10, expiry on tick 10). A pending check that merely paused the count would
 # expire on tick 8.
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_PENDING_FROM=3 MOCK_PENDING_UNTIL=4
-q_both "Q6g-idle-then-pending-then-idle-resets-the-count" "$QF" \
+X_AF_CALLS=1 q_both "Q6g-idle-then-pending-then-idle-resets-the-count" "$QF" \
   "\[10/90\] \[ship\.phase7\.queue_wait_expired\]
 \[10/90\] $Q_SYNCED" \
   "\[[1-9]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
@@ -2028,7 +2173,7 @@ rm -f "$QF"
 # syncs as today and restarts the count), then idle ticks 5-10, expiry on tick 10 with the second sync. A reset keyed on
 # `real_behind` alone would not restart on tick 4 and would expire on tick 7. The PR stays BEHIND after each push.
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_ARMED_FALSE_AT=4 MOCK_NO_MERGE_ON_PUSH=1 MOCK_MERGED_AT=12
-ONCE='queue_wait_expired\]' q_both "Q6h-armed-flap-restarts-the-idle-count" "$QF" \
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 q_both "Q6h-armed-flap-restarts-the-idle-count" "$QF" \
   "\[4/90\] auto-sync 1(/6)? pushed
 \[10/90\] \[ship\.phase7\.queue_wait_expired\]
 \[10/90\] auto-sync 2(/6)? pushed" \
@@ -2038,7 +2183,7 @@ rm -f "$QF"
 # Q6f — only REQUIRED checks hold the wait: the required `test` check passed and an advisory one (`test-e2e`, whose name
 # starts with the required name) is still pending, so the wait expires on tick 6 instead of waiting out the advisory check.
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending_optional
-ONCE='queue_wait_expired\]' q_both "Q6f-pending-advisory-check-does-not-hold-the-wait" "$QF" \
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 q_both "Q6f-pending-advisory-check-does-not-hold-the-wait" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
 \[6/90\] $Q_SYNCED" \
   "\[[1-5]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
@@ -2058,7 +2203,7 @@ rm -f "$QF"
 # Q12b — … but when NOTHING is pending and the required check is still absent, it will not appear: that is idle, and the
 # wait expires on tick 6 (fails toward today's sync, so a required check no workflow produces cannot hold the wait).
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=absent_settled
-ONCE='queue_wait_expired\]' q_both "Q12b-absent-required-check-with-nothing-running-expires" "$QF" \
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 q_both "Q12b-absent-required-check-with-nothing-running-expires" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
 \[6/90\] $Q_SYNCED" \
   "\[[1-5]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
@@ -2095,11 +2240,44 @@ rm -f "$QF"
 # expires on tick 6 and the fallback `--step` fails closed on the same unreadable read (kind=gh, exit 4), stopping the poll
 # loudly; nothing is ever pushed.
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_GQL_SEQ=fail
-q_both "Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes" "$QF" \
+X_AF_CALLS=1 q_both "Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
 kind=gh rc=4
 \[6/90\] \[ship\.phase7\.sync_failed\] sync-pr-behind\.sh exited 4 \(see its line above\)\. Stopping the poll\." \
   "auto-sync [0-9/]+ pushed|\[7/90\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q13 — a PR the queue holds (Guard 4): state lines every 15th tick, not every 3rd. The first queue read is at tick 5, after that
+# tick's print, so ticks 1 and 4 keep the every-3rd heartbeat; from then on the only state lines are tick 16 and the MERGED change.
+# The queued line carries the position and prints once while the answer is unchanged (reads at 5, 10, 15, 20, 25, 30).
+Q13_KNOBS=(MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=queued MOCK_MSS=UNKNOWN)
+q_mocks "${Q13_KNOBS[@]}" MOCK_MERGED_AT=31
+ONCE='\[ship\.phase7\.queued\] PR 4387 is in the merge queue \(queued OPEN armed removal=none pos=[0-9]+\)' q_both "Q13-queued-heartbeat-every-15th-tick" "$QF" \
+  "\[1/90\] PR 4387 OPEN UNKNOWN
+\[4/90\] PR 4387 OPEN UNKNOWN
+\[5/90\] \[ship\.phase7\.queued\] PR 4387 is in the merge queue \(queued OPEN armed removal=none pos=1\)
+\[16/90\] PR 4387 OPEN UNKNOWN
+\[31/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[([235-9]|1[0-57-9]|2[0-9]|30)/90\] PR 4387 |queue_wait|auto-sync|$Q_FORBID"
+rm -f "$QF"
+# Q13b — the queue position moves (3, then 2): the queued line prints again, once per distinct answer.
+q_mocks "${Q13_KNOBS[@]}" MOCK_QPOS_SEQ=3,2 MOCK_MERGED_AT=17
+ONCE='queued\].*pos=3\)
+queued\].*pos=2\)' q_both "Q13b-queued-line-reprints-when-the-position-moves" "$QF" \
+  "\[5/90\] \[ship\.phase7\.queued\] PR 4387 is in the merge queue \(queued OPEN armed removal=none pos=3\)
+\[10/90\] \[ship\.phase7\.queued\] PR 4387 is in the merge queue \(queued OPEN armed removal=none pos=2\)
+MERGED CLEAN" \
+  "auto-sync|$Q_FORBID"
+rm -f "$QF"
+# Q13c — the PR leaves the queue without a dequeue (removal=none, never seen queued by --step): the read at tick 10 says
+# not_queued, so the cadence returns to every 3rd tick at once (tick 13), never latched on the earlier queued sighting.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=queued,not_queued MOCK_MSS=UNKNOWN MOCK_MERGED_AT=14
+q_both "Q13c-leaving-the-queue-restores-every-3rd-tick" "$QF" \
+  "\[13/90\] PR 4387 OPEN UNKNOWN
+\[14/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[(7|10)/90\] PR 4387 |ship\.phase7\.dequeued|removed|$Q_FORBID"
 rm -f "$QF"
 
 # Q10 — a required check failing still exits the poll on its own tick under queue mode.
@@ -2153,12 +2331,12 @@ V_FORBID="$Q_FORBID"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail MOCK_MERGED_AT=3 'echo pending-full > "$MOCK_STATE/vstate"'
 v_both "V1-pending-full-ignores-the-draft-red-test" "$QF" \
   "MERGED CLEAN" \
-  "required_failed|ready_unarmed|$V_FORBID"
+  "required_failed|ready_unarmed|shard_red|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail MOCK_MERGED_AT=3 'echo no-run > "$MOCK_STATE/vstate"'
 v_both "V2-no-run-keeps-polling-never-required_failed" "$QF" \
   "MERGED CLEAN" \
-  "required_failed|ready_unarmed|$V_FORBID"
+  "required_failed|ready_unarmed|shard_red|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail 'echo stalled > "$MOCK_STATE/vstate"'
 v_both "V3-stalled-stops-with-the-recovery-command" "$QF" \
@@ -2206,7 +2384,7 @@ MERGED CLEAN
 rm -f "$QF"
 # V12b — a no-run that never becomes a run: 5 held ticks, then 6 idle ones; the wait expires on tick 11 and syncs. Errexit host.
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red 'echo no-run > "$MOCK_STATE/vstate"'
-ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 v_both "V12b-a-permanent-no-run-expires-at-tick-11" "$QF" \
+ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 X_AF_CALLS=1 v_both "V12b-a-permanent-no-run-expires-at-tick-11" "$QF" \
   "\[11/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
 \[11/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
@@ -2214,7 +2392,7 @@ rm -f "$QF"
 # V12c — the allowance is spent per poll, not per streak: three no-run ticks, one pending-full, then no-run for good expires on tick 12
 # (an allowance the pending-full tick refilled would expire on tick 15).
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red 'echo no-run,no-run,no-run,pending-full,no-run > "$MOCK_STATE/vseq"'
-ONCE='queue_wait_expired\]' X_V_CALLS=12 v_both "V12c-the-no-run-allowance-is-per-poll" "$QF" \
+ONCE='queue_wait_expired\]' X_V_CALLS=12 X_AF_CALLS=1 v_both "V12c-the-no-run-allowance-is-per-poll" "$QF" \
   "\[12/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
 \[12/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
@@ -2222,14 +2400,14 @@ rm -f "$QF"
 # V13 — a verdict never outlives its tick: from tick 4 the failure-scan read errors (no verdict this tick) while the wait's own read
 # still shows the red row, so ticks 4 to 9 are idle and the wait expires on tick 9 (the 6th idle tick).
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red_scan_err 'echo pending-full > "$MOCK_STATE/vstate"'
-ONCE='queue_wait_expired\]' X_V_CALLS=3 v_both "V13-a-stale-verdict-never-holds" "$QF" \
+ONCE='queue_wait_expired\]' X_V_CALLS=3 X_AF_CALLS=1 v_both "V13-a-stale-verdict-never-holds" "$QF" \
   "\[9/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
 \[9/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
 # V14 — the mirror of V13: the hold reads the ROW, so a wait read that errors from tick 4 is idle whatever the scan's verdict says.
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red_wait_err 'echo pending-full > "$MOCK_STATE/vstate"'
-ONCE='queue_wait_expired\]' X_V_CALLS=9 v_both "V14-a-failed-wait-read-is-idle" "$QF" \
+ONCE='queue_wait_expired\]' X_V_CALLS=9 X_AF_CALLS=1 v_both "V14-a-failed-wait-read-is-idle" "$QF" \
   "\[9/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
 \[9/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
@@ -2237,7 +2415,7 @@ rm -f "$QF"
 # V15 — a tick that is not a wait tick (BLOCKED on tick 3) neither refills the no-run allowance nor spends it: held on ticks 1, 2, 4, 5
 # and 6, idle from 7, expiry on tick 12 with 11 no-run ticks (a spend on tick 3 would expire on 11, a refill on 14).
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_BLOCKED_AT=3 'echo no-run > "$MOCK_STATE/vstate"'
-ONCE='queue_wait_expired\]' v_both "V15-a-non-wait-tick-neither-refills-nor-spends" "$QF" \
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 v_both "V15-a-non-wait-tick-neither-refills-nor-spends" "$QF" \
   "\[12/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 .* \(no-run ticks: 11\)
 \[12/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
@@ -2246,9 +2424,11 @@ rm -f "$QF"
 # and the absent required e2e does not borrow it, so the wait expires on tick 6.
 for vs in full-decided n/a; do
   q_mocks MOCK_RULES=queue_e2e MOCK_ARMED=true MOCK_CHECKS=required_fail "echo $vs > \"\$MOCK_STATE/vstate\""
-  ONCE='queue_wait_expired\]' X_V_CALLS=6 v_both "V16-$vs-does-not-hold" "$QF" \
+  ONCE="queue_wait_expired\]
+shard_red\] check='test'" X_V_CALLS=6 X_AF_CALLS=1 v_both "V16-$vs-does-not-hold" "$QF" \
     "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 .* \(no-run ticks: 0\)
-\[6/90\] $Q_SYNCED" \
+\[6/90\] $Q_SYNCED
+\[1/90\] \[ship\.phase7\.shard_red\] check='test'" \
     "required_failed|ready_unarmed|$V_FORBID"
   rm -f "$QF"
 done
@@ -2286,11 +2466,247 @@ if [[ "${RANV[*]}" == "$WANTV" ]]; then
 else
   fail "[V-rows] verdict row set drifted: got '${RANV[*]}'"
 fi
-WANTQ="Q1-queue-armed-pending-waits-no-sync Q1e-queue-wait-under-errexit Q1m-mixed-members-pending-required-holds-the-wait Q1n-queue-rule-without-required-checks-syncs-as-today Q2-no-queue-rule-syncs-as-today Q2e-no-queue-rule-under-errexit Q3-rules-api-error-syncs-as-today Q3b-rules-error-with-a-queued-pr-prints-no-queued-line Q4-queue-but-armed-is-false-syncs-as-today Q4-queue-but-armed-is-error-syncs-as-today Q6-settled-green-expires-and-syncs Q6-settled-none-expires-and-syncs Q6-settled-error-expires-and-syncs Q6e-expiry-under-errexit Q6b-expiry-latches-then-budget-exhausts Q6c-idle-count-is-consecutive Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending Q6g-idle-then-pending-then-idle-resets-the-count Q6h-armed-flap-restarts-the-idle-count Q6f-pending-advisory-check-does-not-hold-the-wait Q12-absent-required-check-while-a-shard-runs-holds-the-wait Q12b-absent-required-check-with-nothing-running-expires Q7-dirty-derived-behind-still-syncs Q8-dequeue-while-waiting-stops Q9-queued-pr-reported-once-and-never-expired Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes Q10-required-check-failure-exits Q11-queue-rule-with-sync-disabled-keeps-the-named-stop"
-if [[ "${RANQ[*]}" == "$WANTQ" ]]; then
-  pass "[Q-rows] merge-queue row set is exactly: ${#RANQ[@]} rows"
+
+# ── Q14 rows — the disarm exit (P1, 2026-12-08) and fetch-error neutrality (#13597) ─────────────────────────────────────────
+# On a merge-queue main, a poll that has seen the PR armed (aseen: a qwait tick, an armed/queued every-5th-tick queue read, or the
+# fence's ASEEN0 placeholder substituted to 1) never syncs a GitHub BEHIND whose raw autoMergeRequest read is `false` without one
+# fresh --queue-state read: queued / not_queued … armed -> today's sync; MERGED / CLOSED -> no sync that tick; dequeued -> the
+# dequeue stop; anything else, unreadable included -> [ship.phase7.disarmed] and the poll stops, nothing merged or pushed. A raw read
+# that fails (ERR) is a no-op tick: no queue read, no sync, no stop (RV6i).
+# q_both_a <ASEEN0> <label> <mocks> <must> [forbid] — q_both on copies of both fences with `<armed-by-this-run>` substituted.
+q_both_a() {
+  local v="$1" ab am; shift
+  ab="$(mktemp)"
+  _TMP_OWNED+=("$ab")
+  am="$(mktemp)"
+  _TMP_OWNED+=("$am")
+  sed "s/<armed-by-this-run>/$v/g" "$BLOCK_FILE" > "$ab"; sed "s/<armed-by-this-run>/$v/g" "$MIRROR_FILE" > "$am"
+  if cmp -s "$ab" "$BLOCK_FILE" || cmp -s "$am" "$MIRROR_FILE"; then fail "[$1] substituting <armed-by-this-run> changed nothing in a fence"; fi
+  RANQ+=("$1")
+  run_scenario "$1:ship" "$2" "$3" "${4:-}" "$ab"
+  run_scenario "$1:merge-pr" "$2" "$3" "${4:-}" "$am"
+  rm -f "$ab" "$am"
+}
+# X_POST hook: the git mock records a merge in $MOCK_STATE/merges and a push in $MOCK_STATE/pushed.
+q_no_push() { if [[ -e "$MOCK_STATE/merges" || -e "$MOCK_STATE/pushed" ]]; then fail "[$1] the poll ran git merge or git push"; else pass "[$1] no git merge, no git push"; fi; }
+Q_DIS='\[ship\.phase7\.disarmed\] PR 4387 raw='
+Q_NOSYNC="BEHIND detected|auto-sync|Merge made by|MOCK: git merge|$Q_FORBID"
+
+# Q14 — armed (qwait ticks 1-2 latch aseen), then the raw read says disarmed on BEHIND tick 3 and the confirming read answers
+# not_queued OPEN disarmed (no seen-queued marker): one disarmed line on tick 3, the poll stops, nothing merged or pushed.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_ARMED_FALSE_AT=3 MOCK_GQL_SEQ=dequeued
+ONCE="$Q_DIS" X_POST=q_no_push q_both "Q14-armed-then-disarmed-behind-exits-no-push" "$QF" \
+  "\[1/90\] \[ship\.phase7\.queue_wait\]
+\[3/90\] $Q_DIS"'false queue-state=not_queued OPEN disarmed removal=none pos=-: '"
+\[scenario exit rc=0\]" \
+  "\[4/90\]|$Q_NOSYNC"
+rm -f "$QF"
+
+# Q14b — the same, the confirming read fails (exit 4): queue-state=unreadable, no push. Q14b-errexit: under `set -e` the failed read
+# still reaches the marker line.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_ARMED_FALSE_AT=3 MOCK_GQL_SEQ=fail
+ONCE="$Q_DIS" X_POST=q_no_push q_both "Q14b-unreadable-confirm-exits-no-push" "$QF" \
+  "\[3/90\] $Q_DIS"'false queue-state=unreadable: '"
+\[scenario exit rc=0\]" \
+  "\[4/90\]|kind=gh|$Q_NOSYNC"
+ONCE="$Q_DIS" X_POST=q_no_push SCENARIO_SET_E=1 q_both "Q14b-errexit" "$QF" \
+  "\[3/90\] $Q_DIS"'false queue-state=unreadable: '"
+\[scenario exit rc=0\]" \
+  "\[4/90\]|$Q_NOSYNC"
+rm -f "$QF"
+
+# Q14c — never armed: BLOCKED on ticks 1-5 (the tick-5 queue read answers not_queued OPEN disarmed, which never latches), BEHIND
+# and disarmed from tick 6: today's sync on tick 6, no disarmed line.
+q_mocks MOCK_RULES=queue MOCK_ARMED=false MOCK_CHECKS=pending MOCK_GQL_SEQ=dequeued MOCK_BEHIND_FROM=6
+q_both "Q14c-never-armed-syncs-as-today" "$QF" \
+  "\[6/90\] BEHIND detected .* auto-sync attempt 1/6
+\[6/90\] $Q_SYNCED" \
+  "disarmed\]|queue_wait\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q4d — Q4's shape (queue rule, disarmed from tick 1) with every queue read answering disarmed: the poll never saw the PR armed,
+# so tick 1 syncs as today. A disarm test without the latch reads this as a disarm and stops.
+q_mocks MOCK_RULES=queue MOCK_ARMED=false MOCK_CHECKS=pending MOCK_GQL_SEQ=dequeued
+q_both "Q4d-queue-unarmed-dequeued-syncs" "$QF" \
+  "BEHIND detected .* auto-sync attempt 1/6
+$Q_SYNCED" \
+  "disarmed\]|queue_wait\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q14d — no merge-queue rule, ASEEN0=1 (this run armed), the raw read disarmed: the capture needs QUEUE_RULE == 1, so amr stays
+# empty and tick 1 syncs as today.
+q_mocks MOCK_RULES=noqueue MOCK_ARMED=true MOCK_ARMED_FALSE_AT=1 MOCK_CHECKS=pending MOCK_GQL_SEQ=dequeued
+q_both_a 1 "Q14d-no-queue-armed-then-disarmed-syncs" "$QF" \
+  "\[1/90\] BEHIND detected .* auto-sync attempt 1/6
+$Q_SYNCED" \
+  "disarmed\]|queue_wait\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q14f — latched, then the confirming read prints `dequeued OPEN armed …` (the seen-queued marker is present, so --queue-state
+# consumes it): the existing dequeue stop prints the confirming read, nothing merged or pushed.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_ARMED_FALSE_AT=3 ': > "$MOCK_STATE/pr-queue-seen-4387"'
+ONCE='\[ship\.phase7\.dequeued\]' X_POST=q_no_push q_both "Q14f-confirm-reads-dequeued-no-push" "$QF" \
+  "\[3/90\] \[ship\.phase7\.dequeued\] PR 4387 left the merge queue unmerged \(dequeued OPEN armed removal=none pos=-\)\. Stopping the poll
+\[scenario exit rc=0\]" \
+  "disarmed\]|\[4/90\]|$Q_NOSYNC"
+rm -f "$QF"
+
+# Q14g — the queue wait expires on tick 6 and syncs; the PR stays BEHIND and the raw read says disarmed on tick 7. After the expiry
+# the raw read is not taken (qwait_expired), so tick 7 syncs as the fallback does, and the GraphQL calls are the fallback's own.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_NO_MERGE_ON_PUSH=1 MOCK_ARMED_FALSE_AT=7 MOCK_MERGED_AT=9 MOCK_GQL_SEQ=dequeued
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 X_FILE=gql-n X_FILE_RE='^4$' q_both "Q14g-expired-then-behind-syncs-no-extra-queue-read" "$QF" \
+  "\[6/90\] \[ship\.phase7\.queue_wait_expired\]
+\[6/90\] auto-sync 1(/6)? pushed
+\[7/90\] auto-sync 2(/6)? pushed" \
+  "disarmed\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q14h — latched, then the confirming read answers MERGED (or CLOSED): no sync and no disarmed line on tick 3, the tick still
+# sleeps (the sleep log records tick 3), and tick 4's state read ends the poll through the normal MERGED / CLOSED path.
+for ST in merged closed; do
+  if [[ "$ST" == merged ]]; then END=MOCK_MERGED_AT=4; ENDRE='MERGED CLEAN'; else END=MOCK_CLOSED_AT=4; ENDRE='CLOSED UNKNOWN'; fi
+  q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_ARMED_FALSE_AT=3 MOCK_GQL_SEQ=$ST "$END"
+  X_POST=q_no_push X_FILE=sleeps X_FILE_RE='^3$' q_both "Q14h-confirm-reads-$ST-skips-tick" "$QF" \
+    "\[4/90\] PR 4387 $ENDRE
+\[scenario exit rc=0\]" \
+    "disarmed\]|dequeued\]|\[5/90\]|$Q_NOSYNC"
+  rm -f "$QF"
+done
+
+# Q14j — ASEEN0=1 (this run armed): armed on ticks 1-3 while BLOCKED (no qwait tick, no queue read), then BEHIND and disarmed on
+# tick 4: the substituted latch alone stops the poll. Q14j-unset: the placeholder left unsubstituted reads as 0, so tick 4 syncs
+# (the residual, asserted).
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_BEHIND_FROM=4 MOCK_ARMED_FALSE_AT=4 MOCK_GQL_SEQ=dequeued
+ONCE="$Q_DIS" X_POST=q_no_push q_both_a 1 "Q14j-aseen0-seeds-latch" "$QF" \
+  "\[4/90\] $Q_DIS"'false queue-state=not_queued OPEN disarmed removal=none pos=-: '"
+\[scenario exit rc=0\]" \
+  "queue_wait\]|\[5/90\]|$Q_NOSYNC"
+q_both "Q14j-unset" "$QF" \
+  "\[4/90\] BEHIND detected .* auto-sync attempt 1/6
+\[4/90\] $Q_SYNCED" \
+  "disarmed\]|queue_wait\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q14i — RV6i: latched (qwait ticks 1-2), BEHIND, then the raw autoMergeRequest read FAILS on tick 3 (amr=ERR). A failed read is not
+# a disarm: tick 3 is a no-op (no confirming queue read, no sync, no stop), tick 4 waits again and tick 5's MERGED ends the poll.
+# The X_POST proves the tick made no GraphQL call (gql-n absent: the confirming read would answer dequeued -> disarmed) and no
+# git merge/push; the sleep log proves tick 4 ran. Q14i-errexit: the same under `set -e`. (Never latched + ERR syncs: Q4-error.)
+q_no_push_no_gql() {
+  q_no_push "$1"
+  if [[ -e "$MOCK_STATE/gql-n" ]]; then fail "[$1] the ERR tick made a confirming queue read (gql-n=$(cat "$MOCK_STATE/gql-n"))"; else pass "[$1] no queue read on the ERR tick"; fi
+}
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_ARMED_ERR_AT=3 MOCK_GQL_SEQ=dequeued MOCK_MERGED_AT=5
+for SE in 0 1; do
+  LBL="Q14i-latched-amr-err-is-a-neutral-tick"; (( SE == 1 )) && LBL="Q14i-errexit"
+  ONCE='\[ship\.phase7\.queue_wait\]' X_POST=q_no_push_no_gql X_FILE=sleeps X_FILE_RE='^4$' SCENARIO_SET_E=$SE q_both "$LBL" "$QF" \
+    "\[1/90\] \[ship\.phase7\.queue_wait\]
+\[5/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+    "disarmed\]|dequeued\]|sync_failed|\[6/90\]|$Q_NOSYNC"
+done
+rm -f "$QF"
+
+# Q14k — TD1: latched (qwait ticks 1-2), BEHIND, the raw read null on tick 3 because the PR is IN the queue (GitHub serves
+# autoMergeRequest null for a queued PR, #11789; the GraphQL queued answer carries null too). The confirming read answers queued:
+# no disarmed line, today's queued path (the --step sync skips a queued PR: kind=queued, exit 11, sync_noop), nothing pushed.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_ARMED_FALSE_AT=3 MOCK_GQL_SEQ=queued MOCK_MERGED_AT=5
+ONCE='\[ship\.phase7\.sync_noop\]' X_POST=q_no_push q_both "Q14k-confirm-reads-queued-no-disarm" "$QF" \
+  "\[3/90\] \[ship\.phase7\.sync_noop\]
+\[5/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "disarmed\]|dequeued\]|auto-sync [0-9/]+ pushed|Merge made by|\[6/90\]|$Q_FORBID"
+rm -f "$QF"
+
+# Q6i — #13597 (i): Q6's shape with one fetch-error tick (3) inside the wait. The error tick neither counts nor resets the idle
+# count, so the expiry lands on tick 7, one tick after Q6's, never back at the start of a fresh grace window (tick 9).
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=green MOCK_PV_FAIL_AT=3
+ONCE='queue_wait_expired\]' X_AF_CALLS=1 q_both "Q6i-fetch-error-does-not-reset-queue-idle" "$QF" \
+  "\[3/90\] PR 4387 fetch-error: gh: HTTP 502 from fixture \(pr view state\)
+\[7/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 has been BEHIND with auto-merge armed and no required check pending for 6 ticks
+\[7/90\] $Q_SYNCED" \
+  "\[[1-6]/90\] \[ship\.phase7\.queue_wait_expired\]|$Q_FORBID"
+rm -f "$QF"
+
+# ── S rows — a red NON-required check (13441-p5) ────────────────────────────────────────────────────────────────────────────────
+# A failed shard used to stay silent until the aggregate `test` settled. The scan now prints one non-exiting
+# [ship.phase7.shard_red] line per failing non-required check name, sanitized (the name is untrusted PR data), and keeps polling.
+# Every S row reads OPEN UNSTABLE with no queue rule (a red non-required check is UNSTABLE; the default BEHIND would sync and merge
+# on tick 2), resets SCEN_ROOT and Q_TAIL, and backstops a merge so a broken mock fails in a few ticks rather than 90.
+RANS=()
+s_both() { RANS+=("$1"); run_scenario_both "$@"; }
+SCEN_ROOT=""; Q_TAIL=""
+# S1's gh stub records every call (r13707, D4b): the shard_red line names `gh pr merge <PR> --disable-auto` for the agent to run,
+# so the tick that prints it must make ZERO `pr merge` calls (the text census alone cannot prove the echo never runs it), while
+# the same run logs at least one `pr checks` call (positive control: the recorder saw the scan). The recorder's first statement
+# appends the argv to a per-row calls file, then the shared stub answers.
+Q_TAIL="$(cat <<'EOF'
+eval "$(declare -f gh | sed '1s/^gh/_s1_gh/')"
+export -f _s1_gh
+gh() { printf '%s\n' "$*" >> "$MOCK_STATE/s1-gh-calls"; _s1_gh "$@"; }
+EOF
+)"
+q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_MERGED_AT=8 MOCK_CHECKS=staggered MOCK_SHARD_A_FROM=2 MOCK_SHARD_BC_FROM=4 \
+  MOCK_SHARD_D_FROM=6 MOCK_REQ_FAIL_FROM=6
+Q_TAIL=""
+ONCE="shard_red\] check='test-webplat \(2/2\)'
+shard_red\] check='shard-b'
+shard_red\] check='shard-c'
+shard_red\] check='shard-d'" X_NO_FILE=s1-gh-calls X_NO_RE='^pr merge' X_FILE=s1-gh-calls X_FILE_RE='^pr checks' \
+  s_both "S1-staggered-shards-then-required" "$QF" \
+  "^00:00:00 \[2/90\] \[ship\.phase7\.shard_red\] check='test-webplat \(2/2\)' — non-required red, untrusted name: poll continues\. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge 4387 --disable-auto' as its own command \(ship 4a\)\. A non-required red does not block a merge-queue merge\.\$
+\[4/90\] .*shard_red\] check='shard-b'
+\[4/90\] .*shard_red\] check='shard-c'
+\[6/90\] .*shard_red\] check='shard-d'
+\[6/90\] \[ship\.phase7\.required_failed\] check='test'" \
+  "shard_red\] check='test'|MERGED|\[7/90\]|$Q_FORBID"
+rm -f "$QF"
+# S2 — fifteen hostile names clean to fourteen distinct strings, each printed once in the sanitized shape (the dedup key
+# is the CLEANED name: `dup` and `dup<SOH>` share one line, so 14 lines pin it; a raw-name key prints 15); the forged marker never yields a second bracketed
+# marker, `tést` prints as `tst`, the control-prefixed 150-character name is sanitized THEN cut to exactly 100, shell
+# metacharacters are stripped, and uppercase letters survive.
+q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_MERGED_AT=4 MOCK_CHECKS=hostile LC_ALL=C.UTF-8
+SCENARIO_SET_E=1 X_SHARD_SHAPE=14 s_both "S2-hostile-names-are-sanitized" "$QF" \
+  "check='tst' —
+check='Build\(id\)xabcdefg' —
+check='E2E \(Chromium\)' —
+check='dup' —
+check='test \(ubuntu-latest, 3\.11\)' —
+check='lint\.sh_check' —
+check='its-red' —
+check='x ship\.phase7\.required_failed checktest  exiting poll' —
+check='a{100}' —
+check='' —
+MERGED CLEAN" \
+  "\[ship\.phase7\.[a-z_]+\].*\[ship\.phase7\.|\[ship\.phase7\.required_failed\]|check='a{101}|$Q_FORBID"
+rm -f "$QF"
+# S3 — a required failure listed first ends the scan (`break 2`) before any shard line.
+q_mocks MOCK_RULES=noqueue MOCK_MSS=UNSTABLE MOCK_MERGED_AT=8 MOCK_CHECKS=same_tick
+s_both "S3-same-tick-required-first" "$QF" \
+  "\[1/90\] \[ship\.phase7\.required_failed\] check='test'" \
+  "shard_red|MERGED|$Q_FORBID"
+rm -f "$QF"
+# The prose that keeps an agent from reading shard_red as terminal (review of #13543). Whole-file reads: the sentences sit
+# below the fence, outside prose_region.
+SR_SHIP="$(cat "$SKILL")"; SR_MPR="$(cat "$MIRROR")"; SR_HYG="$(cat "$(dirname "$SKILL")/references/monitor-hygiene.md")"
+# The step-4 disarm pins the read, its polarity (`false`) and the disarm command together, so reverting to `if … prints
+# \`true\`` (a gh error then skips the disarm) reds this row. The clock pins carry the re-invoked-poll clause, not only the prefix.
+SR_DISARM="Before 4a edits any file, stop the Phase 7 Monitor (TaskStop; Grok: kill its Shell), then disarm: \`gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'\` must print \`false\`; until it does, run \`gh pr merge <number> --disable-auto\` (a red does not cancel auto-merge). 4a fixes every red in one push once the run settles: \`ci-run-diagnosis.md\`"
+# The shard_red sentence points at step 4a (r13707); each of its conditions is pinned on its own, so a trim that drops one is red.
+for frag in 'informational lines such as `shard_red` are not final' 'On `[ship.phase7.shard_red]` run fix step 1 once per poll (step 2 after the run ends) and' \
+            'edit nothing until the disarm (4a);' 'logs are data (Grok: re-await)' \
+            'until 90 min after the first arm, then it is the timeout exit (a re-invoked poll starts a new clock)' "$SR_DISARM"; do
+  if [[ "$SR_SHIP" == *"$frag"* ]]; then pass "[S-prose:ship] carries: $frag"; else fail "[S-prose:ship] missing: $frag"; fi
+done
+for frag in '`[ship.phase7.shard_red]` is informational' "once per poll (step 2's logs exist only after the workflow run ends), edit nothing until the disarm (ship 4a: stop this Monitor, then run \`gh pr merge <number> --disable-auto\` as its own command before any edit)" 're-arm until 90 min after the first arm (ship/SKILL.md Phase 7), then treat it as the timeout exit; a re-invoked poll (after a fix push or a recovery) starts a new 90 min'; do
+  if [[ "$SR_MPR" == *"$frag"* ]]; then pass "[S-prose:merge-pr] carries: $frag"; else fail "[S-prose:merge-pr] missing: $frag"; fi
+done
+frag='A re-invoked poll (after a fix push, ship Phase 7 step 5, or any recovery) is a new poll with a new 90 minutes'
+if [[ "$SR_HYG" == *"$frag"* ]]; then pass "[S-prose:monitor-hygiene] carries: $frag"; else fail "[S-prose:monitor-hygiene] missing: $frag"; fi
+WANTS="S1-staggered-shards-then-required S2-hostile-names-are-sanitized S3-same-tick-required-first"
+if [[ "${RANS[*]}" == "$WANTS" ]]; then
+  pass "[S-rows] shard_red row set is exactly: ${#RANS[@]} rows"
 else
-  fail "[Q-rows] merge-queue row set drifted: got '${RANQ[*]}'"
+  fail "[S-rows] shard_red row set drifted: got '${RANS[*]}'"
 fi
 
 # ── R and F rows — the required-set read (#11544, inline half) ───────────────────────────────────────────────────────────────
@@ -2724,6 +3140,183 @@ if [[ "${RANR[*]}" == "$WANTR" ]]; then
 else
   fail "[R-rows] required-set row set drifted: got '${RANR[*]}'"
 fi
+# Q6j — #13597 (ii), a Q row run here because it needs RROOT: R2's gate-holding BLOCKED poll with one fetch-error tick (8) inside
+# the 10-tick dwell. The error tick neither counts nor resets the dwell, so the read runs at tick 15 (one tick after the error-free
+# tick 14), never later (a reset would move it to tick 18, after the merge on tick 16).
+r_mocks "$(rsm complete)" MOCK_MERGED_AT=16 MOCK_PV_FAIL_AT=8
+SCEN_ROOT="$RROOT" ONCE="$R_HEAD.*required-set read 1/3" X_RS_CALLS=1 X_V_CALLS=3 q_both "Q6j-fetch-error-does-not-reset-rs-dwell" "$QF" \
+  "\[8/90\] PR 4387 fetch-error: gh: HTTP 502 from fixture \(pr view state\)
+\[15/90\] $R_HEAD
+MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[(1[0-46-9]|[0-9])/90\] \[ship\.phase7\.required_set\]|$R_FORBID"
+rm -f "$QF"
+# The Q row set is checked here, after Q6j.
+WANTQ="Q1-queue-armed-pending-waits-no-sync Q1e-queue-wait-under-errexit Q1m-mixed-members-pending-required-holds-the-wait Q1n-queue-rule-without-required-checks-syncs-as-today Q2-no-queue-rule-syncs-as-today Q2e-no-queue-rule-under-errexit Q3-rules-api-error-syncs-as-today Q3b-rules-error-with-a-queued-pr-prints-no-queued-line Q4-queue-but-armed-is-false-syncs-as-today Q4-queue-but-armed-is-error-syncs-as-today Q6-settled-green-expires-and-syncs Q6-settled-none-expires-and-syncs Q6-settled-error-expires-and-syncs Q6e-expiry-under-errexit Q6b-expiry-latches-then-budget-exhausts Q6c-idle-count-is-consecutive Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending Q6g-idle-then-pending-then-idle-resets-the-count Q6h-armed-flap-restarts-the-idle-count Q6f-pending-advisory-check-does-not-hold-the-wait Q12-absent-required-check-while-a-shard-runs-holds-the-wait Q12b-absent-required-check-with-nothing-running-expires Q7-dirty-derived-behind-still-syncs Q8-dequeue-while-waiting-stops Q9-queued-pr-reported-once-and-never-expired Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes Q13-queued-heartbeat-every-15th-tick Q13b-queued-line-reprints-when-the-position-moves Q13c-leaving-the-queue-restores-every-3rd-tick Q10-required-check-failure-exits Q11-queue-rule-with-sync-disabled-keeps-the-named-stop Q14-armed-then-disarmed-behind-exits-no-push Q14b-unreadable-confirm-exits-no-push Q14b-errexit Q14c-never-armed-syncs-as-today Q4d-queue-unarmed-dequeued-syncs Q14d-no-queue-armed-then-disarmed-syncs Q14f-confirm-reads-dequeued-no-push Q14g-expired-then-behind-syncs-no-extra-queue-read Q14h-confirm-reads-merged-skips-tick Q14h-confirm-reads-closed-skips-tick Q14j-aseen0-seeds-latch Q14j-unset Q14i-latched-amr-err-is-a-neutral-tick Q14i-errexit Q14k-confirm-reads-queued-no-disarm Q6i-fetch-error-does-not-reset-queue-idle Q6j-fetch-error-does-not-reset-rs-dwell"
+if [[ "${RANQ[*]}" == "$WANTQ" ]]; then
+  pass "[Q-rows] merge-queue row set is exactly: ${#RANQ[@]} rows"
+else
+  fail "[Q-rows] merge-queue row set drifted: got '${RANQ[*]}'"
+fi
+SCEN_ROOT=""
+
+# ── A rows — absent required context whose workflow failed at startup (#13415 retro, proposals 1 and 8) ─────────────────────────────
+# PR #13415 was armed in merge-queue mode; its required `cla-check` never reported because every pull_request_target workflow failed
+# at startup, and the queue wait read that as idle: it expired on tick 6 and synced, and the new head's CLA runs failed again. The
+# fences now run scripts/required-absent-startup-failure.sh ONCE, at queue-wait expiry only (`af_probe && break`), and on a
+# `state=hit` line bound to this PR print `[ship.phase7.required_absent_startup_failure]` and exit the poll with no sync. Every other
+# answer (none, error, a line for another PR, no script) is today's expiry and sync. The rows run on RROOT / RNOVERD, whose probe slot
+# af_root switches between the logging STUB (MOCK_AF_STATE / MOCK_AF_PR), the REAL probe (with one argv-logging line added after its
+# shebang, so X_AF_CALLS counts it too; QGH answers its reads from MOCK_AF_RUNS / MOCK_AF_PRESENT) and no probe at all.
+# MOCK_AF_RUNS: startup (cla.yml pull_request_target startup_failure + ci.yml success) | none (ci.yml success) | startup_inprogress
+# (startup + an e2e.yml run in_progress) | error (the startup page, then the read fails) | unrelated (dev-ledger-reconcile.yml
+# startup_failure + ci.yml success) | ci_startup (ci.yml pull_request startup_failure).
+AF_REAL="$REPO_ROOT/plugins/soleur/scripts/required-absent-startup-failure.sh"
+af_root() {   # af_root <root> <stub|real|gone>
+  local f="$1/scripts/required-absent-startup-failure.sh"
+  assert_fixture_dir "$f"
+  case "$2" in
+    stub) cp "$AF_STUB_FILE" "$f" ;;
+    real) { head -n 1 "$AF_REAL"; printf '%s\n' '[[ -n "${MOCK_STATE:-}" ]] && printf "%s\n" "$*" >> "$MOCK_STATE/af-calls"'; tail -n +2 "$AF_REAL"; } > "$f" ;;
+    gone) rm -f "$f" ;;
+  esac
+}
+RANA=()
+a_both() { RANA+=("$1"); run_scenario_both "$@"; }
+A_MARK='\[ship\.phase7\.required_absent_startup_failure\]'
+A_HIT="\[6/90\] $A_MARK PR 4387: ctx=cla-check wf=\.github/workflows/cla\.yml — required context\(s\) absent on the head"
+A_NOSYNC="queue_wait_expired|BEHIND detected|auto-sync|Merge made by|MOCK: git merge|\[7/90\]|Merge poll timed out|$Q_FORBID"
+# The probe's own lines (#13467 review): a liveness line before every call, and on every non-hit one line carrying the probe's
+# state/reason, or no-answer when nothing usable answered (timeout, no marker for this PR, or AF_OK=0).
+A_INFO='\[6/90\] \[ship\.phase7\.startup_failure_probe\] PR 4387: '
+A_LIVE="${A_INFO}reading whether an absent required context failed at startup, before the fallback sync \(up to ~65s; this poll is alive, do not stop or re-arm it\)"
+A_NOTSTOP=' — no startup_failure stop; the queue-wait expiry runs as usual$'
+A_REFIRE="Exiting poll: the poll's blind sync is skipped; follow the startup_failure bullet \(its step 1 is a sanctioned re-fire\)\. Recovery: "
+
+# A1 — the #13415 shape behind the REAL probe: queue rule, armed, BEHIND, required {test, cla-check}, `test` green, cla-check absent,
+# cla.yml ended startup_failure on pull_request_target, nothing running. Tick 6 (the expiry tick) prints the marker, the poll exits,
+# no expiry line, no sync, no push, no tick 7. The probe was handed the fence's own required set (G4).
+af_root "$RROOT" real
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_RUNS=startup
+SCEN_ROOT="$RROOT" ONCE="$A_MARK" X_AF_CALLS=1 X_FILE=af-calls X_FILE_RE='^4387 test cla-check$' a_both "A1-cla-absent-startup-failure-stops-the-expiry-sync" "$QF" \
+  "$A_HIT
+$A_LIVE
+$A_REFIRE
+Recovery: .*/skills/ship/references/ready-run-wait\.md \(the startup_failure bullet\)
+\[scenario exit rc=0\]" \
+  "$A_NOSYNC"
+# A9 — the same under an errexit host shell.
+SCEN_ROOT="$RROOT" ONCE="$A_MARK" SCENARIO_SET_E=1 X_AF_CALLS=1 a_both "A9-the-stop-under-errexit" "$QF" \
+  "$A_HIT
+\[scenario exit rc=0\]" \
+  "$A_NOSYNC"
+rm -f "$QF"
+
+# A1u — the untrusted-ci case (proposal 8, case 2): the stop depends on neither the verdict script nor the trust verdict. RNOVERD has
+# NO ci-head-verdict.sh (VERDICT_OK=0: only removal makes a VERDICT_OK-gated dispatch skip) and its required-set stub answers
+# state=error reason=untrusted-ci; the probe stub answers hit. A1u' — the same with the verdict script present (RROOT).
+af_root "$RROOT" stub; af_root "$RNOVERD" stub
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit "$(rs_put rs-body "$(rsm error untrusted-ci)")"
+SCEN_ROOT="$RNOVERD" ONCE="$A_MARK" X_AF_CALLS=1 a_both "A1u-untrusted-ci-without-the-verdict-script-still-stops" "$QF" \
+  "$A_HIT
+\[scenario exit rc=0\]" \
+  "$A_NOSYNC"
+SCEN_ROOT="$RROOT" ONCE="$A_MARK" X_AF_CALLS=1 a_both "A1u2-untrusted-ci-with-the-verdict-script-still-stops" "$QF" \
+  "$A_HIT
+\[scenario exit rc=0\]" \
+  "$A_NOSYNC"
+rm -f "$QF"
+
+# A2 / A3 / A3e / A4 — the REAL probe answers none (no startup_failure), error (the runs read fails after printing a hit-shaped
+# page) or none (a run still in flight): today's expiry and sync on tick 6, no marker.
+af_root "$RROOT" real
+for v in none error startup_inprogress; do
+  case "$v" in
+    none)  an="A2-no-startup-failure-syncs-as-today"; ar="state=none pr=4387 sha=[0-9a-f]+ reason=no-startup-failure" ;;
+    error) an="A3-a-failed-probe-read-syncs-as-today"; ar="state=error pr=4387 sha=[0-9a-f]+ reason=runs" ;;
+    *)     an="A4-a-run-in-flight-syncs-as-today"; ar="state=none pr=4387 sha=[0-9a-f]+ reason=run-in-flight" ;;
+  esac
+  q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_RUNS=$v
+  SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' X_AF_CALLS=1 a_both "$an" "$QF" \
+    "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+$A_LIVE
+$A_INFO$ar$A_NOTSTOP
+\[6/90\] $Q_SYNCED" \
+    "$A_MARK|$Q_FORBID"
+  if [[ "$v" == error ]]; then
+    SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 X_AF_CALLS=1 a_both "A3e-a-failed-probe-read-under-errexit" "$QF" \
+      "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[6/90\] $Q_SYNCED" \
+      "$A_MARK|$Q_FORBID"
+  fi
+  rm -f "$QF"
+done
+
+# A5 — no probe in the root (AF_OK=0): today's expiry and sync, and the readability gate held (no `No such file`, no script path).
+af_root "$RROOT" gone
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit
+SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' a_both "A5-no-probe-script-syncs-as-today" "$QF" \
+  "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+${A_INFO}no-answer \(no usable probe in this plugin root\)$A_NOTSTOP
+\[6/90\] $Q_SYNCED" \
+  "$A_MARK|required-absent-startup-failure\.sh|No such file|this poll is alive|$Q_FORBID"
+rm -f "$QF"
+# A5f — a root whose plugin.json does not name soleur, carrying a probe that would answer hit: never called, never a stop; today's
+# named behind_no_sync stop on the first BEHIND tick. Pinned end to end only: the same identity check disables the sync snapshot,
+# so QUEUE_RULE stays 0 and the expiry is unreachable on such a root (AF_OK's own identity clause is shadowed by that gate; a
+# mutant removing only that clause is not observable from any row).
+af_root "$RFOREIGN" stub
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit
+SCEN_ROOT="$RFOREIGN" a_both "A5f-an-identity-failed-root-never-probes" "$QF" \
+  "\[ship\.phase7\.precondition\].*does not name soleur
+\[1/90\] \[ship\.phase7\.behind_no_sync\] PR 4387 is BEHIND" \
+  "$A_MARK|startup_failure_probe|queue_wait|$Q_FORBID"
+rm -f "$QF"
+
+# A6 — one dispatch site (CTO G1): OPEN BLOCKED, armed and not queued for 12 ticks, then MERGED, with a probe that would answer hit:
+# it is never called off the expiry path.
+af_root "$RROOT" stub
+q_mocks MOCK_MSS=BLOCKED MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_GQL_SEQ=not_queued MOCK_MERGED_AT=13 MOCK_AF_STATE=hit
+SCEN_ROOT="$RROOT" a_both "A6-a-blocked-armed-poll-never-probes" "$QF" \
+  "MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "$A_MARK|queue_wait|auto-sync|$Q_FORBID"
+rm -f "$QF"
+
+# A8 — the marker is matched anchored and bound to THIS PR with its trailing space: a hit line for pr=43877 does not stop the poll.
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit MOCK_AF_PR=43877
+SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' X_AF_CALLS=1 a_both "A8-a-hit-for-a-prefix-extended-pr-does-not-stop" "$QF" \
+  "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+${A_INFO}no-answer \(timeout or no marker line\)$A_NOTSTOP
+\[6/90\] $Q_SYNCED" \
+  "$A_MARK|$Q_FORBID"
+rm -f "$QF"
+
+# A10 — the accepted false-stop class, pinned as a decision (CTO F2): cla-check absent and an UNRELATED, non-required
+# pull_request_target workflow ended startup_failure → the marker prints (no pairing is provable; a false stop costs a human look).
+af_root "$RROOT" real
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_RUNS=unrelated
+SCEN_ROOT="$RROOT" ONCE="$A_MARK" X_AF_CALLS=1 a_both "A10-an-unrelated-startup-failure-still-stops" "$QF" \
+  "\[6/90\] $A_MARK PR 4387: ctx=cla-check wf=\.github/workflows/dev-ledger-reconcile\.yml —
+\[scenario exit rc=0\]" \
+  "$A_NOSYNC"
+rm -f "$QF"
+
+# A11 — not CLA-shaped (Guard 1 H2): a multi-word required context absent and ci.yml ended startup_failure on pull_request → the
+# marker names the context whole; the fence handed the multi-word name through as ONE argument.
+q_mocks MOCK_RULES=queue_multi MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_RUNS=ci_startup
+SCEN_ROOT="$RROOT" ONCE="$A_MARK" X_AF_CALLS=1 X_FILE=af-calls X_FILE_RE='^4387 test skill-security-scan PR gate$' a_both "A11-a-multi-word-context-and-ci-yml-stop" "$QF" \
+  "\[6/90\] $A_MARK PR 4387: ctx=skill-security-scan PR gate wf=\.github/workflows/ci\.yml —
+\[scenario exit rc=0\]" \
+  "$A_NOSYNC"
+rm -f "$QF"
+af_root "$RROOT" stub
+WANTA="A1-cla-absent-startup-failure-stops-the-expiry-sync A9-the-stop-under-errexit A1u-untrusted-ci-without-the-verdict-script-still-stops A1u2-untrusted-ci-with-the-verdict-script-still-stops A2-no-startup-failure-syncs-as-today A3-a-failed-probe-read-syncs-as-today A3e-a-failed-probe-read-under-errexit A4-a-run-in-flight-syncs-as-today A5-no-probe-script-syncs-as-today A5f-an-identity-failed-root-never-probes A6-a-blocked-armed-poll-never-probes A8-a-hit-for-a-prefix-extended-pr-does-not-stop A10-an-unrelated-startup-failure-still-stops A11-a-multi-word-context-and-ci-yml-stop"
+if [[ "${RANA[*]}" == "$WANTA" ]]; then
+  pass "[A-rows] absent-required startup_failure row set is exactly: ${#RANA[@]} rows"
+else
+  fail "[A-rows] absent-required startup_failure row set drifted: got '${RANA[*]}'"
+fi
 SCEN_ROOT=""
 
 # ── H rows — gh prints a hint on STDERR for `gh pr view` of an open PR (#12697/#12963) ────────────────────────────────────────────────────
@@ -2738,8 +3331,10 @@ SCEN_ROOT=""
 # MOCK_PV_FAIL=502|hint|esc makes the fence's own state read (`--json state,mergeStateStatus --jq`, not the child's
 # `state,mergeStateStatus,autoMergeRequest,…` snapshot) exit MOCK_PV_RC (default 1) with the hint plus `gh: HTTP 502`, with
 # the hint alone, or with the hint plus a line carrying ESC/BEL/CR. A `-after-push` suffix fails only the reads made after the
-# sync's push (the post-sync re-read), so the per-tick read on tick 1 still answers OPEN BEHIND.
-# The post-sync re-read never prints its value (it only breaks), so rows that pin it read X_FINAL_S's `FINAL-S:` line.
+# sync's push (the post-sync re-read), so the per-tick read on tick 1 still answers OPEN BEHIND; `-after-push-once` fails only
+# the first of those reads.
+# MOCK_PV_FAIL_TICKS=1,2,… fails the same read (with `gh: HTTP 502` unless MOCK_PV_FAIL names another text) on those ticks only.
+# The post-sync re-read never prints a MERGED/CLOSED value (it only breaks), so rows that pin it read X_FINAL_S's `FINAL-S:` line.
 H_WRAP='H_HINT_FILE="${H_HINT_FILE:?}"
 eval "$(declare -f gh | sed "1s/^gh/_h_gh/")"
 export -f _h_gh
@@ -2747,9 +3342,10 @@ gh() {
   case "$1 $2" in
     "pr view"|"run view")
       cat "$H_HINT_FILE" >&2
-      if [[ -n "${MOCK_PV_FAIL:-}" && "$*" == *"state,mergeStateStatus --jq"* ]] \
-         && { [[ "$MOCK_PV_FAIL" != *-after-push ]] || [[ -e "$MOCK_STATE/pushed" ]]; }; then
-        case "$MOCK_PV_FAIL" in
+      if [[ "$*" == *"state,mergeStateStatus --jq"* ]] && { [[ -n "${MOCK_PV_FAIL_TICKS:-}" && ",$MOCK_PV_FAIL_TICKS," == *",${i:-x},"* ]] \
+         || { [[ -n "${MOCK_PV_FAIL:-}" ]] && { [[ "$MOCK_PV_FAIL" != *-after-push* ]] || { [[ -e "$MOCK_STATE/pushed" ]] \
+           && { [[ "$MOCK_PV_FAIL" != *-once ]] || { [[ ! -e "$MOCK_STATE/pv-once" ]] && : > "$MOCK_STATE/pv-once"; }; }; }; }; }; }; then
+        case "${MOCK_PV_FAIL:-502}" in
           502*) echo "gh: HTTP 502" >&2 ;;
           esc*) printf "gh: \033[31mboom\007\r\n" >&2 ;;
         esac
@@ -2794,10 +3390,10 @@ for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   lbl="${pair%%:*}"; f="${pair#*:}"
   n_redir="$(grep -cF '2>"${GH_ERR:-/dev/null}"' "$f" || true)"
   n_merged="$(grep -cF "mergeStateStatus)\"' 2>&1)" "$f" || true)"
-  if [[ "$n_redir" -eq 2 && "$n_merged" -eq 0 ]]; then
-    pass "[H-$lbl] both state reads send stderr to \${GH_ERR:-/dev/null} and none merges it (2 / 0)"
+  if [[ "$n_redir" -eq 1 && "$n_merged" -eq 0 ]]; then
+    pass "[H-$lbl] the one state read (st_read) sends stderr to \${GH_ERR:-/dev/null} and none merges it (1 / 0)"
   else
-    fail "[H-$lbl] state reads: $n_redir with 2>\"\${GH_ERR:-/dev/null}\" (want 2), $n_merged merging stderr with 2>&1 (want 0)"
+    fail "[H-$lbl] state reads: $n_redir with 2>\"\${GH_ERR:-/dev/null}\" (want 1), $n_merged merging stderr with 2>&1 (want 0)"
   fi
   # The count above sees the good redirect, not the absence of a second one: `2>"${GH_ERR:-/dev/null}" 2>& 1` keeps it and
   # merges anyway. So each state-read capture, joined across its backslash continuation and cut at its `|| s="fetch-error`,
@@ -2805,10 +3401,32 @@ for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   reads="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$f" | grep -F 's=$(gh pr view "$PR" --json state,mergeStateStatus' | sed 's/|| s="fetch-error.*//' || true)"
   n_reads="$(grep -c 'gh pr view' <<<"$reads" || true)"
   bad_reads="$(grep -E '>&|\|&|&>' <<<"$reads" || true)"
-  if [[ "$n_reads" -eq 2 && -z "$bad_reads" ]]; then
-    pass "[H-$lbl] neither joined state-read capture merges stderr in any spelling (>&, |&, &>)"
+  if [[ "$n_reads" -eq 1 && -z "$bad_reads" ]]; then
+    pass "[H-$lbl] the joined state-read capture merges no stderr in any spelling (>&, |&, &>)"
   else
-    fail "[H-$lbl] joined state-read captures: $n_reads (want 2), merging: [$(tr '\n' '|' <<<"$bad_reads" | cut -c1-200)]"
+    fail "[H-$lbl] joined state-read captures: $n_reads (want 1), merging: [$(tr '\n' '|' <<<"$bad_reads" | cut -c1-200)]"
+  fi
+  # Census (Guard 3): every `gh pr view` / `gh api` read in the block, joined across continuations, equals the reviewed set below
+  # (the non-state reads plus the ONE state read inside st_read), so a second state read in any spelling or via `gh api` is red;
+  # st_read is defined once and called on exactly two lines (the per-tick read and the post-sync re-read), both owning one counter.
+  want_census="gh api 'repos/{owner}/{repo}/rules/branches/main'|gh api 'repos/{owner}/{repo}/rules/branches/main'|gh pr view \"\$PR\" --json autoMergeRequest|"
+  [[ "$lbl" == ship ]] && want_census+="gh pr view \"\$PR\" --json headRefName|"
+  want_census+="gh pr view \"\$PR\" --json state,mergeStateStatus|"
+  # Joined across continuations and whitespace-squeezed, so `gh \` + an indented next line or `gh  pr` is still seen. Full-line
+  # comments and the text of an `echo "…"` with no `$(` or backtick are dropped first: prose naming a gh command is not a read.
+  joined="$(sed -E -e '/^[[:space:]]*#/d' -e '/\$\(|`/!s/echo "[^"]*"/echo ""/' "$f" | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' | tr -s ' \t' ' ')"
+  census="$(grep -E 'gh (pr view|api)' <<<"$joined" | grep -oE 'gh (pr view|api) [^ ]+( --json [A-Za-z,]+)?' | LC_ALL=C sort | tr '\n' '|' || true)"
+  # Every `gh <verb>` in the block, counted: a new read via `gh pr list`, `gh pr status` or a third `gh pr checks` changes it.
+  verbs="$(grep -oE '(^|[^A-Za-z0-9_./-])gh (api|[a-z]+ [a-z-]+)' <<<"$joined" | sed -E 's/^[^g]//' | LC_ALL=C sort | uniq -c | tr -s ' ' | tr '\n' '|' || true)"
+  want_verbs=" 2 gh api| 2 gh pr checks| 1 gh pr merge| 2 gh pr view|"
+  [[ "$lbl" == ship ]] && want_verbs=" 2 gh api| 2 gh pr checks| 1 gh pr merge| 3 gh pr view|"   # + the headRefName read
+  n_curl="$(grep -cE '(^|[^A-Za-z0-9_-])curl ' <<<"$joined" || true)"
+  n_def="$(grep -cE '^[[:space:]]*st_read\(\) \{' "$f" || true)"
+  n_call="$(grep -cE '(^|[;{[:space:]])st_read(;|[[:space:]]*$)' "$f" || true)"
+  if [[ "$census" == "$want_census" && "$verbs" == "$want_verbs" && "$n_curl" -eq 0 && "$n_def" -eq 1 && "$n_call" -eq 2 ]]; then
+    pass "[H-$lbl] gh read census is the reviewed set (every gh verb counted, no curl), st_read defined once and called on 2 lines"
+  else
+    fail "[H-$lbl] gh read census [$census] (want [$want_census]), verbs [$verbs] (want [$want_verbs]), curl $n_curl (want 0), st_read definitions $n_def (want 1), call lines $n_call (want 2)"
   fi
   traps="$(grep -E '(^|[^A-Za-z_])trap .*EXIT' "$f" || true)"
   if [[ "$(grep -c '' <<<"$traps")" -eq 1 && "$(sed -E 's/^[[:space:]]+//' <<<"$traps")" == "$H_TRAP" ]]; then
@@ -2851,45 +3469,86 @@ X_STATE_SHAPE=1 h_both "H3-hint-on-stderr-dequeue-is-seen" "$QF" \
   "\[11/90\]|auto-sync|Merge made by|$Q_FORBID"
 rm -f "$QF"
 
-# H4 / H4b — the state read exits 1. Its error text is the first stderr line that is neither the hint nor its indented tail; with
-# only the hint it is rc=1. The order is measured: `gh pr view <open PR> --jq 'error("boom")'` exits 1 and prints the hint BEFORE
-# `error: boom`. The `gh: HTTP 502` text is synthetic.
-q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=502
-X_STATE_SHAPE=1 h_both "H4-fetch-error-names-the-gh-error-not-the-hint" "$QF" \
+# H4a — ONE failed state read (tick 1) is informational: the fetch-error line prints and the poll goes on (Guard 3).
+q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL_TICKS=1 MOCK_MSS=CLEAN MOCK_MERGED_AT=4
+ONCE='fetch-error: gh: HTTP 502' X_STATE_SHAPE=1 h_both "H4a-one-fetch-error-does-not-end-the-poll" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[2/90\] PR 4387 OPEN CLEAN\$
+\[4/90\] PR 4387 MERGED CLEAN
 \[scenario exit rc=0\]" \
-  "\[2/90\]|fetch-error: hint|BEHIND detected|$Q_FORBID"
+  "\[5/90\]|fetch-error: hint|$Q_FORBID"
+rm -f "$QF"
+# H4 / H4b — the state read exits 1 on every tick: each failure prints its own line and the THIRD consecutive one ends the poll.
+# Its error text is the first stderr line that is neither the hint nor its indented tail; with only the hint it is rc=1. The
+# order is measured: `gh pr view <open PR> --jq 'error("boom")'` exits 1 and prints the hint BEFORE `error: boom`. The
+# `gh: HTTP 502` text is synthetic. assert_log greps each pattern on its own, so "the last line" is the forbidden `[4/90]`.
+H_THREE='\[1/90\] PR 4387 fetch-error
+\[2/90\] PR 4387 fetch-error
+\[3/90\] PR 4387 fetch-error'
+q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=502
+ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4-fetch-error-names-the-gh-error-not-the-hint" "$QF" \
+  "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: gh: HTTP 502 \(3 in a row: poll stops\)\$
+\[scenario exit rc=0\]" \
+  "\[4/90\]|fetch-error: hint|BEHIND detected|$Q_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=hint
-X_STATE_SHAPE=1 h_both "H4b-fetch-error-with-only-the-hint-is-rc" "$QF" \
+ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4b-fetch-error-with-only-the-hint-is-rc" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: rc=1\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: rc=1 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
-  "\[2/90\]|fetch-error: hint|BEHIND detected|$Q_FORBID"
+  "\[4/90\]|fetch-error: hint|BEHIND detected|$Q_FORBID"
 rm -f "$QF"
 # H4d — the same hint-only failure with rc 4: the line names gh's own rc, so a `gh_err_line 1` (a literal for `$?`) is red here.
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=hint MOCK_PV_RC=4
-X_STATE_SHAPE=1 h_both "H4d-fetch-error-names-the-real-rc" "$QF" \
+ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4d-fetch-error-names-the-real-rc" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: rc=4\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: rc=4 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
-  "\[2/90\]|fetch-error: hint|fetch-error: rc=1|BEHIND detected|$Q_FORBID"
+  "\[4/90\]|fetch-error: hint|fetch-error: rc=1|BEHIND detected|$Q_FORBID"
 rm -f "$QF"
 # H4e — the error line carries ESC, BEL and CR: they are dropped before the filter (`tr -cd '[:print:]\t\n'`), so the Monitor line
 # is printable ASCII only, the same rule as parsePrPollRead.
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=esc
-X_STATE_SHAPE=1 h_both "H4e-fetch-error-drops-control-characters" "$QF" \
+ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4e-fetch-error-drops-control-characters" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: \[31mboom\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: gh: \[31mboom \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
-  "\[2/90\]|fetch-error: hint|BEHIND detected|$(printf '\033')|$Q_FORBID"
+  "\[4/90\]|fetch-error: hint|BEHIND detected|$(printf '\033')|$Q_FORBID"
 rm -f "$QF"
-# H4c — OPEN BEHIND on tick 1, the sync pushes, and the POST-SYNC re-read fails with the hint plus a real error: the poll stops on
-# `fetch-error: <that line>` (FINAL-S), never on the empty stdout capture (`fetch-error: $s` would print `fetch-error: `).
+# H4c — OPEN BEHIND on tick 1, the sync pushes, and the POST-SYNC re-read fails with the hint plus a real error, as does every
+# later read: the re-read prints its own fetch-error line and counts toward the SAME counter, so ticks 2 and 3 end the poll (a
+# separate post-sync counter would reach [4/90]; a post-sync break on the first failure would never reach [2/90]). FINAL-S pins
+# the value the poll stopped on, never the empty stdout capture (`fetch-error: $s` would print `fetch-error: `).
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=502-after-push
-X_STATE_SHAPE=1 X_FINAL_S=1 h_both "H4c-post-sync-fetch-error-names-the-gh-error" "$QF" \
+ONCE="$H_THREE" X_STATE_SHAPE=1 X_FINAL_S=1 h_both "H4c-post-sync-fetch-error-names-the-gh-error" "$QF" \
   "\[1/90\] PR 4387 OPEN BEHIND\$
 \[1/90\] auto-sync 1(/6)? pushed
-^FINAL-S: fetch-error: gh: HTTP 502\$
+^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: gh: HTTP 502 \(3 in a row: poll stops\)\$
+^FINAL-S: fetch-error: gh: HTTP 502 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
-  "\[2/90\]|fetch-error: hint|FINAL-S: fetch-error: \$|$Q_FORBID"
+  "\[4/90\]|fetch-error: hint|FINAL-S: fetch-error: \$|$Q_FORBID"
+rm -f "$QF"
+# H4f — failures on ticks 1, 2, 4 and 5: a good read (3) resets the count, so no run reaches 3 and the poll reaches MERGED.
+q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL_TICKS=1,2,4,5 MOCK_MSS=CLEAN MOCK_MERGED_AT=7
+X_STATE_SHAPE=1 h_both "H4f-a-good-read-resets-the-fetch-error-count" "$QF" \
+  "^00:00:00 \[2/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[5/90\] PR 4387 fetch-error: gh: HTTP 502\$
+\[7/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[8/90\]|fetch-error: hint|$Q_FORBID"
+rm -f "$QF"
+
+# H4g — the post-sync re-read fails ONCE and tick 2 reads the pre-sync state again: that line prints, because the failure set
+# `prev` (a fence that left `prev` at the pre-sync OPEN BEHIND would skip [2/90] until the heartbeat).
+q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=502-after-push-once MOCK_NO_MERGE_ON_PUSH=1 MOCK_MERGED_AT=3
+X_STATE_SHAPE=1 h_both "H4g-a-post-sync-fetch-error-keeps-prev-current" "$QF" \
+  "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[2/90\] PR 4387 OPEN BEHIND\$
+\[3/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[4/90\]|fetch-error: hint|$Q_FORBID"
 rm -f "$QF"
 
 # H6 — only the GH_ERR allocation fails (no hint: see below). The mktemp mock counts every call in $MOCK_STATE/mktemp-n (command substitution runs in a
@@ -2940,7 +3599,7 @@ X_STATE_SHAPE=1 X_POST=h6_post X_NO_FILE=rm-calls X_NO_RE='/dev/null' h_both "H6
 rm -f "$QF"
 Q_TAIL=""
 
-WANTH="H1-hint-on-stderr-required-set-absent-ends-the-poll H1f-hint-on-stderr-required-set-failed-ends-the-poll H2-hint-on-stderr-behind-auto-syncs H3-hint-on-stderr-dequeue-is-seen H4-fetch-error-names-the-gh-error-not-the-hint H4b-fetch-error-with-only-the-hint-is-rc H4d-fetch-error-names-the-real-rc H4e-fetch-error-drops-control-characters H4c-post-sync-fetch-error-names-the-gh-error H6-gh-err-mktemp-fails-sync-stays-on"
+WANTH="H1-hint-on-stderr-required-set-absent-ends-the-poll H1f-hint-on-stderr-required-set-failed-ends-the-poll H2-hint-on-stderr-behind-auto-syncs H3-hint-on-stderr-dequeue-is-seen H4a-one-fetch-error-does-not-end-the-poll H4-fetch-error-names-the-gh-error-not-the-hint H4b-fetch-error-with-only-the-hint-is-rc H4d-fetch-error-names-the-real-rc H4e-fetch-error-drops-control-characters H4c-post-sync-fetch-error-names-the-gh-error H4f-a-good-read-resets-the-fetch-error-count H4g-a-post-sync-fetch-error-keeps-prev-current H6-gh-err-mktemp-fails-sync-stays-on"
 if [[ "${RANH[*]}" == "$WANTH" ]]; then
   pass "[H-rows] stderr-hint row set is exactly: ${#RANH[@]} rows"
 else
@@ -3080,6 +3739,9 @@ _TMP_OWNED+=("$SCEN10_ERR")
   gh() {
     case "$1 $2" in
       "pr view")
+        # resolve-ship-branch (#13384) asks for headRefName on a detached HEAD (rows D, E);
+        # answer it without consuming the state tick, or the poll reads MERGED first.
+        if [[ " $* " == *" headRefName "* ]]; then echo feat; return 0; fi
         if [[ -e "$tmp/tick" ]]; then echo "MERGED CLEAN"; else : > "$tmp/tick"; echo "OPEN BEHIND"; fi ;;
       "pr checks") : ;;
       "api graphql") echo not_queued ;;  # sync-pr-behind.sh --step's merge-queue read (#9454)
@@ -3246,7 +3908,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=2404
+MIN_VERDICTS=3609
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

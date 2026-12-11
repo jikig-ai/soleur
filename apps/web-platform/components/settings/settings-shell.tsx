@@ -3,6 +3,7 @@
 import { NavLink } from "@/components/ui/nav-link";
 import { usePathname } from "next/navigation";
 import { RailSlotPortal, useRailCollapsed } from "@/components/dashboard/rail-slot";
+import { isRouteActive } from "@/lib/route-active";
 
 interface SettingsTab {
   href: string;
@@ -84,10 +85,9 @@ export function SettingsShell({
           >
             <ul className="space-y-1">
               {SETTINGS_TABS.map((tab) => {
-                const active =
-                  tab.href === "/dashboard/settings"
-                    ? pathname === "/dashboard/settings"
-                    : pathname.startsWith(tab.href);
+                const active = isRouteActive(pathname, tab.href, {
+                  exact: tab.href === "/dashboard/settings",
+                });
                 const Icon = iconForHref(tab.href);
 
                 return (

@@ -9,9 +9,11 @@
  */
 
 import type { ApprovalWireStatus } from "@/lib/approval-wire";
-import { CANONICAL_VERSION, computeActionHash, type CanonicalAction } from "./canonical";
+import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type VendCanonicalAction } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { renderApprovalView, type ApprovalView } from "./render";
-import { isToolCallApprovalTool } from "./tools";
+import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
+import { isObj } from "./is-obj";
 
 export interface StoredApprovalRow {
   id: string;
@@ -40,21 +42,30 @@ export interface StoredApprovalRowWithRequester extends StoredApprovalRow {
   requested_by_user_id: string | null;
 }
 
-export type ApprovalRead =
-  | { kind: "ok"; action: CanonicalAction; view: ApprovalView }
-  | { kind: "removed" }
-  | { kind: "unverifiable" };
+/**
+ * Why a stored row does not verify (CTO F62): its action is not a card-shaped canonical action (`shape`), names another
+ * tool than the row (`tool-mismatch`), re-hashes to another value (`hash-mismatch`), or cannot be hashed at all because the
+ * hash key is unset (`key-unavailable`, the same fault the gate reports). Ids and this token only: never row content.
+ */
+export type UnverifiableCause = "shape" | "tool-mismatch" | "hash-mismatch" | "key-unavailable";
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+export type ApprovalRead =
+  | { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView }
+  | { kind: "removed" }
+  | { kind: "unverifiable"; cause: UnverifiableCause };
+
+/** A name with a card: the eight tool-call names and the credential vend. */
+const hasCard = (t: unknown): boolean => typeof t === "string" && (isToolCallApprovalTool(t) || t === CREDENTIAL_VEND_TOOL);
 
 export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
   if (row.canonical_action === null || row.canonical_action === undefined) return { kind: "removed" };
   const c = row.canonical_action;
-  if (!isObj(c) || c.v !== CANONICAL_VERSION || typeof c.tool !== "string" || !isToolCallApprovalTool(c.tool) || !isObj(c.fields)) {
-    // A credential-vend row (#11637) has no card in PR-1: it reads `unverifiable` here and never reaches render.
-    return { kind: "unverifiable" };
-  }
-  const action = c as unknown as CanonicalAction;
+  // #11637 PR-3a: a credential-vend row is read like a tool-call row. `computeActionHash` refuses any vend action that is not
+  // in exactly the shape `canonicalizeVendAction` builds (Q2), so render only ever sees a builder-shaped action. The stored
+  // action's tool must be the row's own tool name (a vend action on a tool-call row, or the reverse, is unverifiable).
+  if (!isObj(c) || c.v !== CANONICAL_VERSION || !hasCard(c.tool) || !isObj(c.fields)) return { kind: "unverifiable", cause: "shape" };
+  if (c.tool !== row.tool_name) return { kind: "unverifiable", cause: "tool-mismatch" };
+  const action = c as unknown as CanonicalAction | VendCanonicalAction;
   try {
     const hash = computeActionHash({
       toolName: row.tool_name,
@@ -62,9 +73,9 @@ export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
       conversationId: row.conversation_id,
       action,
     });
-    if (hash !== row.action_sha256) return { kind: "unverifiable" };
+    if (hash !== row.action_sha256) return { kind: "unverifiable", cause: "hash-mismatch" };
     return { kind: "ok", action, view: renderApprovalView(action) };
-  } catch {
-    return { kind: "unverifiable" };
+  } catch (e) {
+    return { kind: "unverifiable", cause: e instanceof ApprovalCanonicalError && e.code === "key_unavailable" ? "key-unavailable" : "shape" };
   }
 }

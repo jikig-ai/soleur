@@ -319,6 +319,40 @@ export interface ApprovalCardViewRow {
   kind: "text" | "code" | "block";
 }
 
+export interface ApprovalCardViewSpan {
+  text: string;
+  code: boolean;
+}
+
+/** Structural mirror of `VendView` (server/approval/render.ts): the credential vend card (#11637 PR-3a). */
+export interface ApprovalCardVendView {
+  kind: "git-push" | "rest";
+  what: "push" | "request";
+  title: ApprovalCardViewSpan[];
+  subLine: string;
+  warnings: Array<{
+    kind: "force-push" | "branch-delete";
+    title: ApprovalCardViewSpan[];
+    body: ApprovalCardViewSpan[];
+    note: string | null;
+  }>;
+  changes: Array<{
+    chip: string;
+    forcePush: boolean;
+    branch: string;
+    ref: string;
+    old: string;
+    new: string;
+    oldNone: boolean;
+    newNone: boolean;
+  }>;
+  changesLabel: string | null;
+  changesHelper: string | null;
+  rows: Array<{ label: string; helper: string | null; lines: string[]; inline: boolean; methodChip: string | null; notes: string[] }>;
+  /** Repository and refs (push) or repository, method and path (request): the newer-request key, never the hash. */
+  targets: string[];
+}
+
 export interface ApprovalCardView {
   tool: string;
   title: string;
@@ -331,6 +365,8 @@ export interface ApprovalCardView {
   approveLabel: "Approve";
   denyLabel: "Deny";
   danger: boolean;
+  /** Present exactly on a credential vend card: the card renders it instead of `fields`. */
+  vend?: ApprovalCardVendView;
 }
 
 // WebSocket message protocol
@@ -351,7 +387,7 @@ export type WSMessage =
   // string, so "approve all" cannot be expressed. `userId` is NOT a wire field: the decider is the authenticated socket
   // (strictObject rejects forgery) and the RPC re-derives the actor from `auth.uid()`. This frame can only ever reach
   // the approval decide path; `review_gate_response` can never resolve an approval and vice versa.
-  | { type: "approval_decide"; approvalId: string; decision: ApprovalDecisionWire }
+  | { type: "approval_decide"; approvalId: string; decision: ApprovalDecisionWire; shownActionSha256?: string }
   // Client → server: user-initiated Stop. The server resolves `userId`
   // from the authenticated socket session — `userId` is intentionally
   // NOT part of the wire shape (TR4 cross-user invariant; see
@@ -513,6 +549,11 @@ export type WSMessage =
        * never part of the hashed view.
        */
       requester?: string;
+      /**
+       * #11637 PR-3a: the credential vend row's `action_sha256`, present exactly when `toolName` is the vend name. The vend
+       * card sends it back unchanged as `shownActionSha256` on approve (echoed, never recomputed; CTO F15).
+       */
+      actionSha256?: string;
     }
   // #4672 — a status change of an approval request (server→client). `outcome` is set only on the reply to the socket
   // that sent `approval_decide`.

@@ -1248,3 +1248,122 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
 - **Landing.** A pull request with live rows that is open when this lands keeps its earlier green until a new (not re-run)
   run; the queue build judges it with main's workflow and ejects it unless it is labelled, and an admin merge on the old green does not. #13006 and #12888 were the two
   non-draft ones measured on 2026-11-29.
+
+## Addendum 2026-12-03 (#13445): Actions event policies are script-managed, a bounded AP-001 exception
+
+**Bounded exception: a GitHub setting the provider cannot manage is script-managed.** Since 2026-12-02 GitHub blocks
+`pull_request_target` on public repositories without an Actions event policy, and the required CLA checks stopped
+starting. The `integrations/github` provider has no Actions-policy resource (locked 6.12.1, latest 6.13.0; upstream
+PR #3725 closed unmerged 2026-11-25), so the two repository policies (ids 20687 and 20709) live as
+`scripts/actions-event-policy-canonical.json`, the idempotent `scripts/apply-actions-event-policy.sh`
+(`--check` | `--apply`), a twice-daily read-only `--check` on the `infra/github` leg of
+`scheduled-terraform-drift.yml`, and the required static guard `scripts/lint-actions-event-policy.py` in
+`guards-ruleset`. `--apply` is an operator-authorized live write; no workflow writes these policies. The exception
+covers only a setting with no provider resource; everything with one stays in this root. It is registered as AP-029 in
+`knowledge-base/engineering/architecture/principles-register.md` (a narrow AP-001 exception, AP-019 precedent).
+
+> **Superseded 2026-12-04 (#13457):** the clause "a twice-daily read-only `--check` on the `infra/github` leg of
+> `scheduled-terraform-drift.yml`". The policy GET needs Administration: write for a GitHub App token, so the probe got
+> HTTP 403 on every run; it was removed. The `infra/github` leg now checks CLA run outcomes instead, and `--check` is a
+> local maintainer tool. See the 2026-12-04 addendum below.
+
+| Alternative | Verdict |
+|---|---|
+| `Mastercard/restapi` provider in `infra/github` | Rejected: third-party code beside the App key, token in state and posted plan output, weaker `-lockfile=readonly` |
+| `terraform_data` + `local-exec` | Rejected: runs the write with the apply credential, hides the API in HCL |
+| Auto-apply on merge | Rejected: needs a standing `administration:write` token |
+| Catch-all default-deny policy | Rejected: enumerates every workflow's events, relies on an undocumented wildcard |
+
+Measured: creating any policy lifts GitHub's default block for the whole repository, so the static guard is the sole
+control against a new `pull_request_target` workflow. Residual: one diff can add such a workflow together with its
+canonical entry (or edit the guard), and code-owner review is not ruleset-enforced on this repo.
+
+**Revisit** when `integrations/github` ships an Actions-policy resource, or GitHub ships a deny-list rule type. Detail,
+commands and rollback: `infra/github/README.md#actions-event-policies`.
+
+## Addendum 2026-12-04 (#13457, #13520): the live policy probe is replaced by a CLA run-outcome check
+
+Ruled by CTO agent, 2026-12-04 (recorded on #13520). The 2026-12-03 addendum put a read-only `--check` on the
+`infra/github` leg of `scheduled-terraform-drift.yml`, minted with a read-only Administration grant. GitHub's
+"Permissions required for GitHub Apps" page lists repository Administration **write** for
+`GET /repos/{owner}/{repo}/actions/policies` and `.../{policy_id}`, so the first scheduled run after the policies PR
+merged (run 47282951228, 2026-12-04 06:39 UTC) got HTTP 403 and reported `verdict=unverifiable`; a read-only `--check`
+with an operator token returns `clean`. The probe could never pass as built.
+
+**Decision.** Remove the probe (its App-token mint, check, issue filer and close steps) instead of widening the mint.
+The `infra/github` leg runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`,
+no App token). It reads the `pull_request_target` runs of `cla.yml` and `cla-evidence.yml` and returns one verdict:
+
+- `drift` when a run ended `startup_failure` in the last 26h, OR the newest completed `pull_request_target` run did;
+- `no-evidence` when a watched workflow has no completed `pull_request_target` run, or none in 7 days;
+- `unverifiable` when a read failed or a response was malformed (never read as clean);
+- `clean` otherwise, and only when both workflows were evaluated.
+
+Any non-clean verdict files or comments on `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`
+(label `infra-drift`), sends the ops email and sets the Sentry check-in to `error`; a `clean` run closes that issue.
+`scripts/apply-actions-event-policy.sh` and the canonical JSON stay for local use (`--check` with a repo admin's
+`gh auth token`; `--apply` stays operator-authorized).
+
+**Why.** An admin-write token minted twice a day for a read with no security impact is the wrong trade. Any one
+policy lifts GitHub's default block repo-wide (measured 2026-12-03), so the policies are not the boundary; the
+required lint `scripts/lint-actions-event-policy.py` in `guards-ruleset` is. What the live state can break is
+availability, and a refused CLA start (`startup_failure`) is that failure observed directly.
+
+| Alternative | Verdict |
+|---|---|
+| Widen the drift mint to Administration: write | Rejected: a standing admin-write mint on `soleur` twice a day to read a setting that is not the boundary |
+| Keep the probe with the read grant | Rejected: 403 on every run, a permanent `unverifiable` page |
+| Fold the CLA signal into the generic `infra: drift detected in github` issue | Rejected: its remedy is `terraform apply` and it never auto-closes |
+
+**Residual.** Policy configuration is no longer compared by automation: a change that leaves the CLA runs starting,
+or a narrowed `dev-ledger-reconcile` policy (that workflow is not watched, #13528), is unseen until a local `--check`.
+
+**Revisit** when the CLA workflows leave `pull_request_target` (#13480): remove the check step, its issue filer and
+close arm, the three reporter `if:` disjuncts, the Sentry status term and the job's `actions: read`, and close any
+open issue with the CLA title (the check's test pins its watched paths to the canonical, so that PR goes red until
+it does). Also revisit if GitHub scopes the default block per policy: the policies would then become a boundary and
+an automated configuration comparison would earn its admin-write cost.
+
+**Review round, 2026-12-04 (PR #13526; ruled by CTO agent, appended rather than rewritten).** The check described
+above gained these reads and arms before merge; it now makes 9 GETs per run:
+
+- **R1, `issue_comment` window.** A third read per watched workflow: `issue_comment` runs that ended
+  `startup_failure` in the last 26h are `drift`. `issue_comment` is covered by that window only, with no staleness
+  or newest-run arm, because its runs follow PR comments, not every PR.
+- **R2, `STALE_DAYS` 7 -> 2.** `no-evidence` now fires when a watched workflow has no completed
+  `pull_request_target` run in 2 days (the longest gap over 60 days was 20.74h). The "none in 7 days" bullet above
+  reads "none in 2 days" from this round on.
+- **R7, workflow state.** One GET per watched workflow (`repos/{owner}/{repo}/actions/workflows/<file>`): a `state`
+  other than `active` is `drift` (a disabled CLA workflow never starts); a failed or malformed read is
+  `unverifiable`.
+- **R8, `skipped`.** A newest completed `pull_request_target` run that concluded `skipped` is `drift`: a skipped
+  required check counts as passing, so it would let unsigned PRs merge. `cancelled` stays clean.
+- **R9, positive control.** One GET per run lists `cla.yml`'s `pull_request_target` runs with
+  `status=startup_failure` and no date bound; zero results, or a result whose conclusion is not `startup_failure`,
+  is `unverifiable`. It proves the undocumented `status=startup_failure` filter is still honoured. It goes loud
+  (`unverifiable` on every run) once the historical `startup_failure` runs leave GitHub's run retention; how long
+  GitHub keeps them listed is unverified.
+
+Recovery steps for blocked PRs live in `infra/github/README.md#cla-startup-failure-recovery`.
+
+**Fix round, 2026-12-04 (PR #13526; re-ruled by CTO agent on evidence from the review's fix round; appended, the
+R2 and R8 bullets above stand as the record of the earlier ruling).** The check now makes 11 GETs per run:
+
+- **R2', `STALE_DAYS` back to 7.** Three 2026 gaps with zero completed `pull_request_target` runs on both CLA
+  workflows were measured (73h, 96h and 110h; only `GITHUB_TOKEN`-created bot PRs were opened, which trigger no
+  workflows, so nobody was blocked). At 2 days each would have paged `no-evidence` several times; at 5 days the
+  margin over the longest gap is about one 12h check. The R7 `state` read is the fast detector for a disabled
+  workflow. Dissent: a suppression `state` does not show goes unseen for up to 7 days; flip back to 2 days with
+  lower-severity labels if human PRs get no CLA run while `state` is `active`.
+- **R8', `skipped` window.** One more read per watched workflow: `pull_request_target` runs that ended `skipped`
+  in the last 26h are `drift` (every returned run must have concluded `skipped`, else `unverifiable`). The
+  newest-run term stays. Reason: an `if:` that skips only fork PRs is hidden within minutes by the next bot run
+  when only the newest run is read; zero `skipped` `pull_request_target` runs were ever recorded, so the window
+  raises no false pages.
+
+**Correction note, 2026-12-04.** The opening paragraph's "the first scheduled run after the policies PR merged (run
+47282951228, 2026-12-04 06:39 UTC)" is inexact: that run was the first after the merge but was dispatched manually
+by an operator (`workflow_dispatch`, actor a user, created 2026-12-04T06:38:56Z), not scheduled. Its result
+(HTTP 403, `verdict=unverifiable`) stands. And "sets the Sentry check-in to `error`" needs a qualifier: the
+check-in's monitor slug is shared by the sibling drift legs, so a sibling leg's `ok` can resolve this leg's
+`error`; the CLA issue and the ops email are the durable channels (per-leg liveness is #13538).

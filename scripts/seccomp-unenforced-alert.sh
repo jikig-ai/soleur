@@ -25,13 +25,31 @@
 # SENTRY_PUBLIC_KEY (Sentry emit skipped if any is unset); SECCOMP_ALERT_RUN_URL /
 # SECCOMP_ALERT_SHA (context woven into the issue body / recurrence comment); GH_TOKEN for `gh`.
 
+# Refuse under xtrace (#7797): -x would print the Sentry curl, whose header expands
+# SENTRY_PUBLIC_KEY (GH_TOKEN is only read by gh from the environment, never expanded here).
+# `return` ends a `source` without killing the workflow step; `exit` covers direct execution.
+case "$-" in
+  *x*)
+    printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2
+    return 78 2>/dev/null || exit 78
+    ;;
+esac
+
 seccomp_unenforced_alert() {
   local detail="${1:-unspecified}"
   local run_url="${SECCOMP_ALERT_RUN_URL:-}"
   local sha="${SECCOMP_ALERT_SHA:-}"
 
   # 1. Sentry event (dedicated seccomp_remediation_failed issue-alert). Fail-open.
-  if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
+  # Destination pin (#13331, the Rule D shape of apps/web-platform/infra/ci-deploy.sh): the key is
+  # forwarded to "https://${SENTRY_INGEST_DOMAIN}/api/${SENTRY_PROJECT_ID}/store/", and both halves
+  # are env-settable. A value outside the shape Sentry issues skips the emit (fail-open: the GitHub
+  # issue below still files) instead of sending the key to an arbitrary host.
+  if [[ -n "${SENTRY_INGEST_DOMAIN:-}" ]] && ! [[ "$SENTRY_INGEST_DOMAIN" =~ ^o[0-9]+\.ingest\.(de\.|us\.)?sentry\.io$ ]]; then
+    echo "::warning::seccomp-unenforced: SENTRY_INGEST_DOMAIN is not a Sentry ingest host; Sentry event skipped"
+  elif [[ -n "${SENTRY_PROJECT_ID:-}" ]] && ! [[ "$SENTRY_PROJECT_ID" =~ ^[0-9]+$ ]]; then
+    echo "::warning::seccomp-unenforced: SENTRY_PROJECT_ID is not numeric; Sentry event skipped"
+  elif [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
     local payload=""
     payload="$(jq -n --arg d "$detail" \
       '{message: ("seccomp remediation redeploy failed — running container left UNENFORCED: " + $d),
@@ -39,7 +57,7 @@ seccomp_unenforced_alert() {
         tags: {feature: "agent-sandbox", op: "seccomp-remediation-failed"},
         extra: {detail: $d}}' 2>/dev/null || true)"
     if [[ -n "$payload" ]]; then
-      curl -s -o /dev/null --max-time 10 -X POST \
+      curl --disable --noproxy '*' -s -o /dev/null --max-time 10 -X POST \
         "https://${SENTRY_INGEST_DOMAIN}/api/${SENTRY_PROJECT_ID}/store/" \
         -H "Content-Type: application/json" \
         -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=${SENTRY_PUBLIC_KEY}" \
@@ -90,7 +108,20 @@ EOF
   return 0
 }
 
-# Direct-exec convenience: `seccomp-unenforced-alert.sh "<detail>"`.
+# Direct execution writes only under --apply (#13331): a bare invocation -- by a person, or by an
+# agent executing every path a data file lists -- must not file an issue or post to Sentry. The
+# workflow SOURCES this file and calls seccomp_unenforced_alert directly, so the gate lives here, outside the
+# function, and the sourced path is unchanged.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  seccomp_unenforced_alert "${1:-}"
+  USAGE="usage: seccomp-unenforced-alert.sh --apply <detail>
+  Files (or comments on) a GitHub alert issue and posts a Sentry event. Without --apply it writes
+  nothing and exits 64 (--help alone prints this and exits 0). The workflow sources this file;
+  direct execution is for a person only."
+  if [[ "${1:-}" == --apply && $# -eq 2 && -n "${2}" && "${2}" != -* ]]; then
+    seccomp_unenforced_alert "${2}"
+  elif [[ $# -eq 1 && ( "${1}" == -h || "${1}" == --help ) ]]; then
+    printf '%s\n' "$USAGE"; exit 0
+  else
+    printf '%s\n' "$USAGE" >&2; exit 64
+  fi
 fi

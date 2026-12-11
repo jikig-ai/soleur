@@ -68,6 +68,7 @@ _sentry_emit() {
 
 emit_fail() {
   trap - EXIT
+  [ -z "${CFPQ_TMP:-}" ] || rm -f "$CFPQ_TMP" 2>/dev/null || true
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap failed","level":"fatal","tags":{"stage":"%s","failed_file":"%s","host_id":"%s"}}' "$STAGE" "$FAILED_FILE" "$HOST_ID")"
   exit 1
 }
@@ -171,15 +172,42 @@ install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99
 STAGE=hooks
 FAILED_FILE=hooks.json
 install -D -m 0640 -o root -g deploy /dev/null /etc/webhook/hooks.json
-# NOTE: json.dumps defaults to ensure_ascii=True (\uXXXX-escapes non-ASCII), whereas the
-# running-host SSH path renders hooks.json via Terraform jsonencode() (raw UTF-8). For the
-# generated ASCII webhook_deploy_secret these produce byte-identical output; a non-ASCII
-# secret would diverge cosmetically (HMAC is unaffected — only the decoded secret matters).
+# The HMAC shape gate admits ASCII only, so json.dumps and Terraform jsonencode produce
+# byte-identical secret string literals here.
 python3 - "$SEED/hooks.json.tmpl" /etc/webhook/hooks.json <<'PYEOF'
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 secret = os.environ["WEBHOOK_DEPLOY_SECRET"]
-data = open(src).read().replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
+# Fresh-host creation is frozen for the rotation window, so this birth renderer
+# intentionally evaluates the template in its empty-next steady state only.
+active = False
+out = []
+in_cond = False
+suppress = False
+for line in open(src):
+    stripped = line.strip()
+    if stripped == '%{ if webhook_deploy_secret_next != "" }':
+        if in_cond:
+            raise SystemExit("nested webhook_deploy_secret_next conditional")
+        in_cond = True
+        suppress = not active
+        continue
+    if stripped == "%{ else }":
+        if not in_cond:
+            raise SystemExit("else outside webhook_deploy_secret_next conditional")
+        raise SystemExit("else is outside the supported webhook_deploy_secret_next conditional shape")
+    if stripped == "%{ endif }":
+        if not in_cond:
+            raise SystemExit("endif outside webhook_deploy_secret_next conditional")
+        in_cond = False
+        suppress = False
+        continue
+    if not suppress:
+        out.append(line)
+if in_cond:
+    raise SystemExit("unterminated webhook_deploy_secret_next conditional")
+data = "".join(out)
+data = data.replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
 json.loads(data)  # abort (non-zero) if the injected result is not valid JSON
 open(dst, "w").write(data)
 PYEOF
@@ -301,6 +329,10 @@ cat > /usr/local/bin/soleur-boot-emit <<'EMITEOF'
                   -e 's#github_pat_[A-Za-z0-9._~+/=-]\{20,\}#REDACTED_GH#g' \
                 -e 's#://[A-Za-z0-9._%+-]\{1,\}:[^@/[:space:]]\{1,\}@#://REDACTED@#g' \
                 -e 's/[Bb]earer[[:space:]]\{1,\}[A-Za-z0-9._~+/=-]\{8,\}/Bearer REDACTED/g' \
+                -e 's/--token\([[:space:]]\{1,\}\|=\)["'\'']*[^[:space:]"'\'']\{1,\}["'\'']*/--token REDACTED/g' \
+                -e 's/TUNNEL_TOKEN=["'\'']*[^[:space:]"'\'']\{1,\}["'\'']*/TUNNEL_TOKEN=REDACTED/g' \
+                -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                -e 's/eyJ[A-Za-z0-9._+/=-]\{20,\}/REDACTED_JWT/g' \
                 -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[PRIVATE KEY REDACTED]/' \
     | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
     | LC_ALL=C tr -d '"\\' \
@@ -335,7 +367,7 @@ fi
 # (#6969) the per-stage detail directory must exist before the terminal block's `docker run`
 # redirects its stderr into it. /run is tmpfs and this bootstrap runs in an earlier runcmd item
 # of the same boot, so the directory is guaranteed present by the time the terminal block runs.
-mkdir -p /run/soleur-stage-detail.d
+mkdir -m 700 -p /run/soleur-stage-detail.d
 # Bounded readiness poll (#6090, H4) — baked (0 user_data; only ~0.4 KB cap headroom, so the
 # poll body cannot live inline). systemd enable commands
 # return 0 the instant a unit launches, NOT when it connects/binds; this polls the real
@@ -351,7 +383,41 @@ while :; do
     service) systemctl is-active --quiet "$NAME" && break ;;
     port) { ss -ltn 2>/dev/null | grep -c ":$NAME" >/dev/null || curl -s -o /dev/null --max-time 3 "http://localhost:$NAME/" 2>/dev/null; } && break ;;
   esac
-  n=$((n+1)); [ "$n" -ge 30 ] && { soleur-boot-emit "$STAGE" fatal; exit 1; }; sleep 2
+  n=$((n+1))
+  if [ "$n" -ge 30 ]; then
+    if [ "$KIND" = "service" ]; then
+      # (#13770) Capture bounded, redacted recent journal lines + unit state before fatal emit
+      # so fresh-host-boot-trail.sh surfaces SSH-free startup diagnostics (never ExecStart or
+      # `systemctl status`, which carry --token <jwt>). Unit state is emitted LAST so
+      # soleur-boot-emit's `tail -c 180` always preserves ActiveState/SubState/Result/ExecMainStatus.
+      case "$STAGE" in
+        ''|*/*|*..*|*[!A-Za-z0-9_.-]*) ;;
+        *)
+          DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
+          if [ ! -L "$DDIR" ]; then
+            [ -d "$DDIR" ] || mkdir -m 700 -p "$DDIR" 2>/dev/null || true
+            chmod 700 "$DDIR" 2>/dev/null || true
+            if [ -d "$DDIR" ] && [ ! -L "$DDIR" ] && [ ! -L "$DDIR/$STAGE" ]; then
+              (
+                umask 077
+                {
+                  timeout 5 journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
+                  timeout 5 systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
+                } | LC_ALL=C sed -E \
+                  -e 's/--token([[:space:]]+|=)["'\'']*[^[:space:]"'\'']+["'\'']*/--token REDACTED/g' \
+                  -e 's/TUNNEL_TOKEN=["'\'']*[^[:space:]"'\'']+["'\'']*/TUNNEL_TOKEN=REDACTED/g' \
+                  -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                  -e 's/eyJ[A-Za-z0-9._+/=-]{20,}/REDACTED_JWT/g' \
+                  > "$DDIR/$STAGE"
+              ) 2>/dev/null || true
+            fi
+          fi
+          ;;
+      esac
+    fi
+    soleur-boot-emit "$STAGE" fatal; exit 1
+  fi
+  sleep 2
 done
 soleur-boot-emit "$STAGE" info
 WAITEOF
@@ -739,6 +805,28 @@ exit 0
 GAKEOF
 chmod 0755 /usr/local/bin/soleur-github-app-key-check
 
+# (#13770, ADR-343 Wave 1.3) Strict hybrid post-quantum KEX on the cloudflared tunnel
+# connector (web-2). Written before `cloudflared service install` runs in cloud-init.yml
+# so systemd loads TUNNEL_POST_QUANTUM=true on first start with 0 user_data bytes.
+# Safe ungated on non-connector hosts (systemd ignores drop-ins for absent units; matches
+# the ungated cloudflared .deb install so promoted hosts inherit PQ automatically).
+STAGE=cloudflared_pq; FAILED_FILE=10-post-quantum.conf
+CFPQ_DIR=/etc/systemd/system/cloudflared.service.d
+CFPQ_FILE="$CFPQ_DIR/10-post-quantum.conf"
+[ ! -L "$CFPQ_DIR" ]
+install -d -o root -g root -m 0755 "$CFPQ_DIR"
+[ ! -L "$CFPQ_FILE" ]
+CFPQ_TMP=$(mktemp "$CFPQ_DIR/.10-post-quantum.conf.XXXXXX")
+cat > "$CFPQ_TMP" <<'CFPQEOF'
+[Service]
+Environment=TUNNEL_POST_QUANTUM=true
+TimeoutStartSec=60
+CFPQEOF
+chown root:root "$CFPQ_TMP"
+chmod 0644 "$CFPQ_TMP"
+mv -f "$CFPQ_TMP" "$CFPQ_FILE"
+CFPQ_TMP=""
+
 # (#6969) Existence assertions for the two HEREDOC-authored helpers. These MUST sit AFTER both
 # heredocs: the `test -x` loop far above covers only SEED-installed files, which are installed
 # before it runs, whereas these two are authored here. An earlier revision of this PR put these
@@ -758,6 +846,13 @@ FAILED_FILE=soleur-doppler-fetch
 test -x /usr/local/bin/soleur-doppler-fetch
 FAILED_FILE=soleur-github-app-key-check
 test -x /usr/local/bin/soleur-github-app-key-check
+FAILED_FILE=cloudflared-10-post-quantum.conf
+[ ! -L /etc/systemd/system/cloudflared.service.d ]
+[ ! -L /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf ]
+test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
+[ "$(stat -c %a /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = 644 ]
+[ "$(find /etc/systemd/system/cloudflared.service.d -maxdepth 1 -type f -name '*.conf' | wc -l)" -eq 1 ]
+[ "$(cat /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = "$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')" ]
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour

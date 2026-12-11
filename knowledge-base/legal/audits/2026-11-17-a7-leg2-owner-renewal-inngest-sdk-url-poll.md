@@ -5,6 +5,7 @@ date: 2026-11-17
 related: [10136, 10538, 12742, 12887, 10479, 10205]
 renews: "2026-11-13-a7-leg2-owner-extension-inngest-sdk-url-poll.md"
 outer_limit: 2026-12-10
+addenda: ["2026-12-03 closure addendum (the acceptance ends on the merge of PR #13479, which converts the ledger row 'dedicated inngest host -> web-platform app sdk_url poll' to verified TLS): see 'Addendum — 2026-12-03 (closure on conversion, PR #13479)'"]
 ---
 
 # A7 ledger: owner renewal before expiry, leg-2 Inngest `sdk_url` poll
@@ -124,6 +125,9 @@ is needed. It is recorded as an instruction to the work, not as a term of the ac
 
 - The owner's own words for the 2026-11-13 acceptance (Q-3) stay owner-pending on #12742. The 2026-11-17 words
   concern this renewal and do not supply them after the fact.
+
+  > **Superseded 2026-12-09 (#10538), as to "stay owner-pending on #12742":** recorded on #10538 (Q-3's home from the merge of PR #13531), comment 7544706139, in the owner's own words given in session on 2026-12-09. The second sentence stands: the 2026-11-17 words did not supply them.
+
 - The owner-typed "SIGNED BY OWNER" record that #12742 item 8, runbook precondition 4 and the 2026-11-13 addendum
   required if the replace landed after 2026-11-20 is no longer required for a replace before 2026-12-10
   (CLO ruling 2026-11-17). It is superseded, not discharged: nobody typed it.
@@ -158,3 +162,50 @@ On GitHub: #12742 item 8, a marker added to the issue body (2026-11-18).
 - It does not close #10538 (closes only as "not planned, superseded by #12742") or #12742.
 - It does not discharge Q-3.
 - It authorizes nothing past 2026-12-10.
+
+## Addendum — 2026-12-03 (closure on conversion, PR #13479)
+
+Filed on 2026-12-03 by a Claude Code agent, on the CLO agent's ruling of 2026-12-03 (agent ruling, not counsel
+advice). It is not a signature. The record above stays as filed.
+
+**(a) How the acceptance ends.** The acceptance recorded above ends on the merge of PR #13479, which converts the ledger
+row 'dedicated inngest host -> web-platform app sdk_url poll' (leg 2; row 6 at that merge) to `cert_verification: on` and removes its exception block. It ends by cure, because
+the poll no longer travels as plain HTTP, and not by lapse on 2026-12-10. Until that merge, the acceptance above
+stands on its own terms.
+
+**(b) Evidence, with dates and scope** (all on #12742):
+
+- Comment 7317031018 (2026-12-01): hop 1 measured. Both the poll client and the step client refused an empty trust
+  store, a different CA and a wrong-name certificate. Scope: Inngest v1.45.1 linux amd64 only.
+- Comment 7317174349 (2026-12-01): the CLO agent's read accepting that measurement.
+- Comment 7342490880 (2026-12-02): the `inngest-host-replace` ran from main a1677013c7 and the scheduler served
+  again. That commit contains PR #12737, and its `inngest-host.tf` declares the public `sdk_url`
+  `https://app.soleur.ai/api/inngest` (a configuration read, not a read of the live host's unit). Comment 7343424983
+  (2026-12-02) reads the new host as `hetzner-178644626`, `cli_version=1.45.1-9059f14a7`.
+- Comment 7380826902 (2026-12-03): the two stale private app rows were archived at 14:03Z (run 47121247807,
+  `functions_total` 77 before and after).
+- Comment 7383483658 (2026-12-03): the 14:18:05Z dedicated probe row read `sdk_sync=ok` and `sdk_app_url` exactly
+  `https://app.soleur.ai/api/inngest!ok` (841 B row, `redis_key_patterns` 128 B); the first web-1 container start after
+  the archive (14:51:14Z) logged 0 `Rejected origin` rows naming `10.0.1.10:3000` in 10 minutes, against a positive
+  control of 1 row for the 13:47:29Z start.
+
+**(c) The interval this acceptance covered at the end.** After the 2026-12-02 replace, the errored private app row
+`http://10.0.1.10:3000/api/inngest` received a signed plain-HTTP PUT on the private network on each 60 s tick while it
+errored, until the 2026-12-03T14:03Z archive (the start inferred from the stored row, the stop inferred from the
+archive and first measured clean from the 14:51:14Z web-1 container start; one PUT measured, as web-1's `Rejected
+origin` row at 13:48:02Z, and web-1 logs a given rejected origin at most once per process unless 256 newer rejected
+origins push it out of its log cache (`resolveOrigin`, `REJECTED_ORIGIN_LOG_CAP`, #7665), so one row is normally all a
+running container shows). Each PUT is an HMAC-signed request and carries no user content. What the app returned to it was not
+measured. In an out-of-band sync the response is a short status message. In an in-band sync, once the signature
+validates, the pinned SDK (`inngest` 4.26.0, `InngestCommHandler` `introspectionBody`) returns the function
+configuration together with key-derived values (`event_key_hash`, a hash of `INNGEST_EVENT_KEY`, and the first 12
+characters of the hashed signing key), not the keys themselves (ADR-294). Which sync kind Inngest v1.45.1 sends on this
+poll is not verified. That interval falls inside the acceptance above.
+
+**(d) No further renewal.** The record's terms stand: a fallback of this leg to plain HTTP cannot be accepted again
+under A7, by any route. A rollback of `sdk_url` to a private URL would need the ledger row set back to
+`cert_verification: off`, and no acceptance is available to cover it.
+
+**(e) What this addendum does not do.** It does not change any published legal wording (#12742 item 7, a later CLO
+step). It does not close #12742 or #10538. It does not discharge Q-3. It signs nothing, and it authorizes no
+`inngest-host-replace`, `inngest-host` or `cutover-inngest.yml` dispatch.

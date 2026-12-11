@@ -127,7 +127,7 @@ Re-dispatch **once**. If it repeats, the gate or `terraform show -json` is broke
 
 `vector_out_of_scope_changes ≥ 1` from pending closure drift is **circular**: clearing that drift needs the push apply, and the push apply is exactly what was unavailable when you reached for this arm. Left alone, `vector.toml` becomes undeliverable by any route — the condition this arm exists to end.
 
-Do **not** widen the allow-set and do **not** add an ack trailer to a merge commit. The named break-glass is the operator-local untargeted apply under the `OPERATOR_APPLIED_EXCLUSIONS` contract (ADR-096), which does **not** go through the wedged CI path.
+Do **not** widen the allow-set and do **not** add an ack trailer to a merge commit. The named break-glass is the operator-local untargeted apply under the `OPERATOR_APPLIED_EXCLUSIONS` contract (ADR-096), which does **not** go through the wedged CI path. Read its plan first: "Pre-step for any local full-root run" in `cf-lb-a-record-gaplessness-verify.md` (#12983).
 
 > Do not go looking for that pointer in this arm's own step log — it is not there. The `OPERATOR_APPLIED_EXCLUSIONS` / ADR-096 remediation text lives in the **push-apply** preflight halt (`apply-web-platform-infra.yml:660`, `:667`), a different job. This arm's refusal prints only the gate's own message and a pointer back to this runbook, which is why the route is written out here:
 
@@ -232,7 +232,10 @@ Verify **off-host**. No SSH (`hr-no-ssh-fallback-in-runbooks`).
 
 - **`hcloud_ssh_key.default` is inside the closure.** It stays a no-op only via its own `lifecycle { ignore_changes = [public_key] }`. The job generates a throwaway keypair to satisfy HCL's `file()` parsing; if that lifecycle block is ever removed, the throwaway key becomes a real diff and the gate refuses every dispatch.
 
-- **This arm reaches web-1 and nothing else — and web-2 is a real host.** The resource's `connection`
+- **This arm delivers to web-1 and nothing else — and web-2 is a real host.** Since #12867 J-a the shared bridge
+  still needs web-2 to be up and to accept the CI key: in Terraform mode it forwards and logs in to every web host
+  that is not the jump holder before any NAT, so a web-2 outage stops this arm too (`forward_down` or
+  `target_login_failed target=web-2`). Bring web-2 back, or redeliver after its rebuild. The resource's `connection`
   block pins `host = hcloud_server.web["web-1"].ipv4_address`, and the staged config has its
   `@@HOST_NAME@@` sentinel resolved with `hcloud_server.web["web-1"].name`, so what this arm installs
   is a web-1-branded file by construction. web-2 (ADR-143, #6459) receives `vector.toml` on its next

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-06-08
+last_updated: 2026-12-01
 last_reviewed: 2026-06-08
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,8 @@ convergence_risk: High
 ---
 
 # Battlecard: NanoCorp
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-06-08 to 2026-07-22 and must be re-checked before use in a live deal.
 
 > **[2026-06-08 Created via cascade]** New battlecard from the full six-tier scan. **Data-reconciliation warning for reps:** NanoCorp's metrics are marketing-only and mutually contradictory — do NOT quote a specific ARR. The marketing site lists Google Search Ads as "**Coming Soon**," so any pitch deck or comparison that says NanoCorp "runs your ads" is overstating shipped capability. Source: `knowledge-base/product/competitive-intelligence.md` (2026-06-08).
 
@@ -82,4 +84,4 @@ Review monthly. NanoCorp's closest analog is Polsia; watch both together.
 
 ---
 
-_Created: 2026-06-08 (cascade from full six-tier scan). Source: competitive-intelligence.md (2026-06-08)._
+_Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Created: 2026-06-08 (cascade from full six-tier scan). Source: competitive-intelligence.md (2026-06-08)._

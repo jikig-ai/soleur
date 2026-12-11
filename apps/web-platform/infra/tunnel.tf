@@ -17,12 +17,30 @@ resource "cloudflare_zero_trust_tunnel_cloudflared" "web" {
   # secret: original b64 value is irrecoverable.
   # config_src: forces replacement on import; the live tunnel already
   #   uses remote config, so ignoring is safe (#967).
-  # LOAD-BEARING during the #12931 migration: every tunnel-phase dispatch re-runs
-  # -replace=random_id.tunnel_secret, and without `secret` here each re-dispatch would replace the
-  # live tunnel. The Phase 5 cleanup PR removes this ignore together with that -replace.
+  # The #12931 tunnel phase recreated this tunnel on the Soleur account (PR #12958); its
+  # re-dispatches ran -replace=random_id.tunnel_secret, which this ignore made safe. That
+  # -replace was deleted with the migrate job in the Phase 5 cleanup (PR #13300). The ignore
+  # STAYS: removing it needs its own reviewed PR whose plan read shows no tunnel replace,
+  # because a secret that differs from random_id.tunnel_secret would force-replace the live
+  # tunnel (deploy, ssh and registry go down).
   lifecycle {
     ignore_changes = [secret, config_src]
   }
+}
+
+# (#12867 J-a, F1) The jump role map: every web host's private address plus the bastion's, beside its only Terraform
+# reader (the ssh. ingress below). local.bastion_private_ip stays a literal in bastion.tf, so reading it here adds no
+# bastion resource to the per-merge -target set (ADR-327 "Roles"); web-hosts-generic.test.sh pins the literal.
+#
+# local.jump_holder is the ONE value that names the host CI's ssh. ingress lands on: a var.web_hosts key or "bastion".
+# A local, not a variable, so a committed edit of this line is the only way to move it: a local has no TF_VAR_ channel
+# (Ruled by CTO agent, 2026-12-08, D2). An unknown name fails the plan at the map index below. J-b's flip is a one-line
+# edit of it. scripts/lib/jump-holder.sh reads the same line for the bridge, DR-1 and C2: keep exactly one top-level
+# `  jump_holder = "<bastion|web-N>"` line in a locals block of this file (the `terraform fmt` shape).
+locals {
+  jump_holder            = "web-1"
+  jump_role_private_ips  = merge({ for k, h in var.web_hosts : k => h.private_ip }, { bastion = local.bastion_private_ip })
+  jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
 }
 
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
@@ -70,8 +88,9 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # public SERVER_IP).
     ingress_rule {
       hostname = "ssh.${var.app_domain_base}"
-      # The jump host is the keyed `jump` field (exactly one, variables.tf; web-1 today).
-      service = "ssh://${one([for h in values(var.web_hosts) : h.private_ip if h.jump])}:22"
+      # The jump holder's address (#12867 J-a): local.jump_holder through local.jump_role_private_ips, so a web host key
+      # or the bastion. web-1 today, which renders the same ssh://<web-1 private ip>:22 as before J-a.
+      service = "ssh://${local.jump_holder_private_ip}:22"
     }
     # #6122 (ADR-096) — registry PUSH ingress. A web-host cloudflared connector proxies to
     # the private-net zot host, so the registry host needs NO cloudflared of its own. CI runs
@@ -150,7 +169,8 @@ resource "cloudflare_zero_trust_access_application" "deploy" {
 # The deploy Access service token is no longer a Terraform resource (#9294 G1, ADR-241 D10).
 # Its client_id/client_secret were sensitive attributes of this resource, so they sat in the
 # Tier-A-readable state. They now live only in Doppler (Tier B, soleur-infra-privileged/prd); the
-# token itself is minted outside Terraform and rotated by the owner-named sequence in the plan.
+# token itself is minted outside Terraform and rotated in place by scripts/cf-access-deploy-token-mint.sh
+# --rotate-secret (runbook cloudflare-service-token-rotation.md).
 #
 # `removed { destroy = false }` FORGETS the resource: the token in Cloudflare is untouched and keeps
 # working, only the state entry (and the secret in it) goes. NEVER `-replace` or `destroy` it, and
@@ -173,22 +193,17 @@ removed {
 # amending 2026-10-15 Fork 2 on the mechanism only): a root variable can be overridden from the
 # environment, and the web-platform plan runs under `doppler run --name-transformer tf-var` against
 # prd_terraform, so a planted DEPLOY_SERVICE_TOKEN_IDS key would silently replace a committed default.
-# A local cannot be set from outside the repository. Rotation stays two PRs: add the new id (both tokens
-# admitted), then remove the old one; each carries `[ack-deploy-policy]` because the policy changes in place.
+# A local cannot be set from outside the repository. Routine rotation is Cloudflare's in-place /rotate,
+# which keeps the token id, so this list and the policy do not change. Only a NEW token id takes two PRs:
+# add the new id (both tokens admitted), then remove the old one; each carries `[ack-deploy-policy]`
+# because the policy changes in place, and the second updates DEPLOY_TOKEN_UUID in the mint script.
 #
-# OWNER: replace the empty list with the live token id (read-only: terraform state show on the deploy
-# token, id line only) BEFORE this change merges. The policy's precondition refuses an empty or malformed
-# list, so a plan of this root fails loudly until then rather than locking the deploy webhook out.
+# The policy's precondition refuses an empty or malformed list, so a plan of this root fails loudly
+# rather than locking the deploy webhook out.
 locals {
-  # Rotation PR-B: Tier-B copies + the redeploy canary proved the new pair, so the
-  # old id (baa7825d-…) is dropped; the old token is revoked at the provider after
-  # this applies. NOTE for the next rotation: deploy_policy_gate wants the
-  # [ack-deploy-policy] token alone on its own line in a push commit message —
-  # inline in the squash title does not satisfy it.
-  #
-  # #12931 tunnel phase (ADR-329): this policy is recreated on the Soleur account, where the legacy
-  # id (d9204def-…) does not exist. cf-access-deploy-token-mint.sh mints the new token, and its id
-  # replaces this nil placeholder before merge. The policy's precondition refuses the placeholder.
+  # The live deploy token on the Soleur account (#12931 tunnel phase, ADR-329); /rotate leaves it
+  # unchanged. NOTE for a new-id swap: deploy_policy_gate wants the [ack-deploy-policy] token alone
+  # on its own line in a push commit message; inline in the squash title does not satisfy it.
   deploy_service_token_ids = ["1755f023-7f9b-456b-90ca-97ce27d3420e"]
 }
 
@@ -215,8 +230,8 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
 # GitHub Actions runs `cloudflared access tcp --hostname ssh.${app_domain_base}`
 # carrying TUNNEL_SERVICE_TOKEN_ID + TUNNEL_SERVICE_TOKEN_SECRET. CF Access
 # validates the headers and bridges the raw TCP forward into the tunnel,
-# where the answering cloudflared connector delivers to the jump host's sshd (the
-# var.web_hosts key with `jump = true`, web-1 today) — origin-relative since #6594, so the
+# where the answering cloudflared connector delivers to the jump holder's sshd
+# (local.jump_holder, web-1 today) — origin-relative since #6594, so the
 # bridge lands on the jump host no matter which connector replica CF selects.
 
 resource "cloudflare_zero_trust_access_application" "ssh" {

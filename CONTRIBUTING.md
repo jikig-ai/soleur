@@ -138,6 +138,15 @@ While a Corporate CLA **of yours** is in flight, your pull request is reviewed a
 
 **What one Corporate CLA covers.** No employer ever signs a second one -- but coverage runs through the list of Authorized Representatives held with it, not through the company as a whole. A colleague is covered once your employer adds them to that list (Corporate CLA [Section 5](https://soleur.ai/pages/legal/corporate-cla.html)), which is an email to <legal@jikigai.com> from the signatory, and again our job to chase rather than yours. Each colleague also signs the Individual CLA once, on their own first pull request.
 
+### Before You Sign (Clean-Title Checklist)
+
+Before commenting to sign the Individual CLA on your first pull request, confirm that:
+
+- **Personal time & equipment (or cleared organization):** You are contributing on your own time and hardware using a personal GitHub account -- or your employer / university has waived IP rights, given permission, or executed a Corporate CLA naming you.
+- **No third-party confidential code:** Your PR contains no confidential information, trade secrets, or proprietary code from any current or former employer.
+- **Students & academic projects (*projets tuteurés* / *alternance*):** Confirm you are of legal age of majority (or have guardian authorization), that your school's project agreement authorizes contributing publicly under Soleur's Individual CLA (or that your school has executed a Corporate CLA), and that you are not using an *alternance* or internship employer's device, time, or code.
+- **Voluntary, best-effort participation:** Public-repo contributions are voluntary and best-effort (picking up public issues/milestones creates no mandatory deadlines, employment relationship, pay, or equity unless separately agreed in writing).
+
 ## Submitting Changes
 
 1. **Check existing issues** before starting work to avoid duplicates.

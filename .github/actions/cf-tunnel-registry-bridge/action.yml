@@ -301,6 +301,10 @@ runs:
         export TUNNEL_SERVICE_TOKEN_ID="$TOKEN_ID"
         export TUNNEL_SERVICE_TOKEN_SECRET="$TOKEN_SECRET"
         printf 'ZOT_BRIDGE_STAGE=listener\n' >> "$GITHUB_ENV" || true
+        # (#13770, CTO ruling T3) `cloudflared access tcp` does NOT accept `--post-quantum` on
+        # 2026.10.4 (Go 1.27.3) and already negotiates X25519MLKEM768 by default under Go crypto/tls
+        # (tlsmlkem=1); scrub ambient Go/TLS vars so nothing downgrades KEX or leaks keys.
+        unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM
         cloudflared access tcp \
           --loglevel warn \
           --hostname "registry.${APP_DOMAIN_BASE}" \
