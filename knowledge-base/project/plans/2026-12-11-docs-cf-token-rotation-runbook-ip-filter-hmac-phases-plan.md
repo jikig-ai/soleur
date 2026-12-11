@@ -14,6 +14,12 @@ lane: cross-domain
 
 Spec lacks a `lane:` (no brainstorm or spec ran on the one-shot path): defaulted to `cross-domain` (fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-11. **Halt gates:** 4.6 User-Brand Impact present (`aggregate pattern`); 4.7, 4.9, 4.10, 4.11, 4.13 skipped (pure docs, no UI, no store, no guard, no task); 4.8 PAT sweep no hits; 4.12 Scope Check present once unfenced. Cited rule id `hr-menu-option-ack-not-prod-write-auth` exists; PR #13382 (merged, gapless deploy credential rotation) confirmed via `gh pr view` and `git log` on `server.tf`.
+**Review passes (sonnet):** security-sentinel (9 findings), spec-flow-analyzer (10 gaps). Applied: dangling-symlink and foreign-directory refusal, exclusive create, read-back before fingerprint, fail-closed git check, Phase 0 refuses when `_NEXT` exists or primaries differ, Phase 0 labeled `Operator-authorizes:`, probe loads `bearer-curl.sh` from `origin/main`, probe stderr kept, W=2 precondition and W=3 equal-primaries check, W authorization must quote `W=<n>`, delivery check as a union across runs with skipped/queued/no-run distinguished, complete freeze text, resume-by-observed-state table, corrected hand-rollback, probe outcome table, `--expires-at` read path for steps 6 and 7. Declined: keeping the fingerprint local only (the CTO ruling requires the sha256 on the epic).
+All recipes re-run against stub `doppler`/`curl` after the changes: guards behave as listed in Test Scenarios, no value on recorded argv, `bash -n` clean on all fenced blocks.
+
 ## Overview
 
 One file changes: `knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md`. Three edits, all ruled by the CTO agent on 2026-12-11 (binding, recorded in `knowledge-base/project/specs/feat-one-shot-13971-rotation-runbook-hmac-phases/decision-challenges.md`):
@@ -94,7 +100,7 @@ Replace the last sentence of step 6 (from "The procedure does not retain the old
 ```markdown
    **Evidence that the old Access pair is denied.** The procedure does not retain the old secret, so a direct "old pair gets HTTP 403"
    probe exists only if the owner chose to keep it in a 0600 file. When it was not retained, the accepted evidence is all three of:
-   Cloudflare's `previous_client_secret_expires_at` has passed; both post-expiry canaries (step 7) pass, the `git-data-cutover.yml`
+   Cloudflare's `previous_client_secret_expires_at` has passed (read it from the `--expires-at` value passed to the step-3 `--apply`, recorded on #9294 at step 3: after step 5 revokes the rotation token there is no read path); both post-expiry canaries (step 7) pass, the `git-data-cutover.yml`
    redeploy for holder `soleur-infra-privileged` and `canary-status.yml` for holder `soleur-deploy-channel`; and the step-5 check
    shows the rotation token absent. Label this **vendor-attested, not independently probed**: Cloudflare says the old secret expired,
    and nothing here sent it. **The client id counts as rotated.** `/rotate` keeps the token id and the client id by design and
@@ -127,25 +133,33 @@ Never swap the primary in one step. Signers would move to the new value while th
 
 **Labels.** `Operator-authorizes:` marks every Doppler write, every merge of a generation-bump PR and every workflow dispatch: an agent runs it only after the owner's typed go names the exact command (a menu answer is not authorization). **Agent-runnable (read-only)** marks reads and probes. No value is ever printed or put on a command line.
 
-**Freeze, Phase 0 to Phase C.** No release (other than the one canary release of Phase B), no `apply-deploy-pipeline-fix` run other than the rotation's own bumps, and no web-host creation or replace: a new host bakes the then-current primary from cloud-init and never receives `_NEXT`. Announce the freeze on #9294 at Phase 0 and lift it after Phase C. One operator at a time, and not alongside an Access-pair rotation.
+**Freeze, Phase 0 to Phase C.** No merge to `main` that touches `apps/web-platform/infra/**`, the `apply-deploy-pipeline-fix` path list or any release-triggering path, other than the rotation's own bump PRs, and no web-host creation or replace (a new host bakes the then-current primary from cloud-init and never receives `_NEXT`). Releases and the two apply workflows fire on every such push, so the freeze is a merge freeze. Before merging a generation-bump PR confirm no `web-platform-release`, `apply-web-platform-infra` or `apply-deploy-pipeline-fix` run is in progress or queued (`gh run list -w <workflow> -s in_progress`, then `-s queued`): they share a concurrency group and GitHub keeps one pending run per group, so a second queued push cancels the first. A release that lands before generation 3 is HMAC-safe (hosts accept both keys) but delays delivery; wait for it to finish. Never put `[skip-deploy-fix-apply]` in a bump PR's commits or body. Announce the freeze on #9294 at Phase 0 and lift it after Phase C. One operator at a time, and not alongside an Access-pair rotation.
 
-**Phase 0 (retain).** **Agent-runnable (read-only toward production; it writes only the local file).** Before the first Doppler write, keep the old primary: the Phase C probe needs it, and it is the rollback value. The file lives in a 0700 directory under `~/.local/state`, outside every worktree and surviving reboots (never `/tmp`). The recipe refuses to overwrite an existing file, because a second run after Phase B would replace the old value with the new one. Post only the printed `sha256=` line on #9294.
+**Phase 0 (retain).** `Operator-authorizes:` (it copies the live primary to a local file; it is not a Doppler write, but it persists a production signing key, so an agent runs it only on the owner's go). Before the first Doppler write, keep the old primary: the Phase C probe needs it. The file lives in a 0700 directory under `~/.local/state`, outside every worktree and surviving reboots (never `/tmp`); the recipe refuses a symlinked or foreign directory, a directory inside a git work tree (or one git cannot classify), an existing file (a second run after Phase B would replace the old value with the new one), a rotation already started (`_NEXT` present) and two primaries that differ, creates the file exclusively, and reads it back before it prints the fingerprint. To use another directory, change `d` identically in the retain, compare, promote, probe and delete blocks (there is no override variable). Post only the printed `sha256=` line on #9294 (the brief requires the recorded fingerprint; a salted or local-only variant was considered and declined because the compare block must work from a fresh session) and write down the deadline by which the file is deleted. The file is a live signing key in plaintext until then: if the rotation is abandoned before Phase C, delete it at once with `shred -u` and say so on #9294.
 
 ```bash
 (
   set +x
   set -o pipefail
   umask 077
-  d="$HOME/.local/state/soleur-rotation-9294"
-  mkdir -p "$d" && chmod 700 "$d" || { echo "retain: directory not usable"; exit 1; }
-  git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && { echo "retain: $d is inside a git work tree; pick a directory outside every worktree"; exit 1; }
-  [ ! -e "$d/webhook-old" ] || { echo "retain: $d/webhook-old already exists; refusing to overwrite the only copy of the old value"; exit 1; }
-  v="$(timeout 60 doppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw -p soleur-deploy-channel -c prd 2>/dev/null)" || { echo "retain: source unreadable"; exit 1; }
-  [ -n "$v" ] || { echo "retain: source empty"; exit 1; }
-  printf '%s' "$v" >"$d/webhook-old" || { v=""; echo "retain: write failed"; exit 1; }
-  chmod 600 "$d/webhook-old"
-  printf 'retain: sha256=%s\n' "$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"
+  d="$HOME/.local/state/soleur-rotation-9294"   # to use another directory, change d identically in the retain, compare, promote, probe and delete blocks
+  mkdir -p "$d" || { echo "retain: directory not creatable"; exit 1; }
+  { [ ! -L "$d" ] && [ -O "$d" ]; } || { echo "retain: $d is a symlink or not yours"; exit 1; }
+  chmod 700 "$d" || { echo "retain: chmod failed"; exit 1; }
+  g="$(LC_ALL=C env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$d" rev-parse --is-inside-work-tree 2>&1)"
+  case "$g" in *"not a git repository"*) ;; *) echo "retain: $d is inside a git work tree, or git could not tell; choose a directory outside every worktree"; exit 1 ;; esac
+  { [ ! -e "$d/webhook-old" ] && [ ! -L "$d/webhook-old" ]; } || { echo "retain: $d/webhook-old already exists; refusing to overwrite what may be the only copy of the old value"; exit 1; }
+  names="$(timeout 60 doppler secrets --only-names --json -p soleur-infra-privileged -c prd 2>/dev/null | jq -r 'keys[]')" || { echo "retain: names unreadable"; exit 1; }
+  ! grep -qx WEBHOOK_DEPLOY_SECRET_NEXT <<<"$names" || { echo "retain: WEBHOOK_DEPLOY_SECRET_NEXT exists, so a rotation has started; do not run Phase 0 now"; exit 1; }
+  v="$(timeout 60 doppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw -p soleur-deploy-channel -c prd 2>/dev/null)" || { echo "retain: deploy-channel primary unreadable"; exit 1; }
+  p="$(timeout 60 doppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw -p soleur-infra-privileged -c prd 2>/dev/null)" || { v=""; echo "retain: infra-privileged primary unreadable"; exit 1; }
+  { [ -n "$v" ] && [ "$v" = "$p" ]; } || { v=""; p=""; echo "retain: the two primaries are empty or differ; resolve that before Phase 0"; exit 1; }
+  p=""
+  h="$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"
+  ( set -o noclobber; printf '%s' "$v" >"$d/webhook-old" ) || { v=""; rm -f "$d/webhook-old"; echo "retain: write failed"; exit 1; }
   v=""
+  [ "$(sha256sum <"$d/webhook-old" | cut -d' ' -f1)" = "$h" ] || { rm -f "$d/webhook-old"; echo "retain: read-back mismatch"; exit 1; }
+  echo "retain: sha256=$h"
 )
 ```
 
@@ -158,7 +172,7 @@ Never swap the primary in one step. Signers would move to the new value while th
   set +x
   set -o pipefail
   names="$(timeout 60 doppler secrets --only-names --json -p soleur-infra-privileged -c prd 2>/dev/null | jq -r 'keys[]')" || { echo "stage: names unreadable"; exit 1; }
-  ! grep -qx WEBHOOK_DEPLOY_SECRET_NEXT <<<"$names" || { echo "stage: WEBHOOK_DEPLOY_SECRET_NEXT already exists; refusing to overwrite it (Phase C step 1 deletes it)"; exit 1; }
+  ! grep -qx WEBHOOK_DEPLOY_SECRET_NEXT <<<"$names" || { echo "stage: WEBHOOK_DEPLOY_SECRET_NEXT already exists; refusing to overwrite it (this rotation's own value: continue at step 2; otherwise see Resume by observed state)"; exit 1; }
   v="$(openssl rand -hex 32)" && [ "${#v}" -eq 64 ] || { echo "stage: could not generate a value"; exit 1; }
   printf '%s' "$v" | timeout 60 doppler secrets set WEBHOOK_DEPLOY_SECRET_NEXT --silent --no-interactive -p soleur-infra-privileged -c prd >/dev/null 2>&1 || { v=""; echo "stage: write failed"; exit 1; }
   v=""
@@ -167,7 +181,7 @@ Never swap the primary in one step. Signers would move to the new value while th
 ```
 
 2. `Operator-authorizes:` the PR that changes `webhook_secret_generation = "0"` to `"1"` in `apps/web-platform/infra/server.tf` (one line) and its merge. The merge triggers `apply-web-platform-infra` and `apply-deploy-pipeline-fix` (`server.tf` is in its `paths:`).
-3. Both hosts must report delivered. **Agent-runnable (read-only):** find the push-triggered run (`gh run list -w apply-deploy-pipeline-fix.yml -b main -e push -L 5 --json databaseId,headSha,createdAt,conclusion`), confirm its `headSha` is the merge commit of the generation-bump PR (`gh pr view <n> --json mergeCommit --jq .mergeCommit.oid`; a run for any other commit is not evidence) and that it concluded `success`, then list the delivery lines from the repository root (they print resource names, never values; an unreplaced run-id placeholder makes `gh` fail and the block print nothing, which reads as "not delivered"). Expect three lines: web-1 is `deploy_pipeline_fix` and `infra_config_handler_bootstrap`, web-2 is `deploy_pipeline_fix_web2`. If any is missing, or web-1 updated and web-2 failed, `Operator-authorizes:` a re-dispatch of `apply-deploy-pipeline-fix.yml` on `main` and wait for the three lines before the next phase; the generation literal makes the push idempotent.
+3. Both hosts must report delivered. **Agent-runnable (read-only):** find the push-triggered run (`gh run list -w apply-deploy-pipeline-fix.yml -b main -e push -L 5 --json databaseId,headSha,createdAt,conclusion`), confirm its `headSha` is the merge commit of the generation-bump PR (`gh pr view <n> --json mergeCommit --jq .mergeCommit.oid`; a run for any other commit is not evidence) and that it concluded `success`, then list the delivery lines from the repository root (they print resource names, never values; an unreplaced run-id placeholder makes `gh` fail and the block print nothing, which reads as "not delivered"). Wait for the run to be `completed` first (`gh run watch <id> --exit-status`). "Delivered" means each of the three resources has a `Creation complete` line in a successful run: web-1 is `deploy_pipeline_fix` and `infra_config_handler_bootstrap`, web-2 is `deploy_pipeline_fix_web2`. Take the union across the push run for the merge commit and any later re-dispatch (a re-dispatch after a partial failure only replaces what the failed run left tainted, and its `headSha` is whatever `main` is then); record which run id supplied each line. Three different states look alike and are not: an apply job `skipped` (the kill switch), a run still queued, and no push run at all for the merge SHA after about 5 minutes. Only the first and the last call for `Operator-authorizes:` a `workflow_dispatch` of `apply-deploy-pipeline-fix.yml` on `main`; a queued run is waited for. A web-1-updated, web-2-failed run is re-dispatched the same way before the next phase; the generation literal makes the push idempotent.
 
 ```bash
 (
@@ -183,7 +197,7 @@ Never swap the primary in one step. Signers would move to the new value while th
 
 **Gate (hard stop).** Run no W write unless the Phase A delivery check printed three lines for the merge commit of the generation-"1" PR and the Phase A probe printed `probe: as expected` (`new_key_http=200 old_key_http=200`). W=1 moves the signers to the new value, so with hosts that do not yet accept `_NEXT` every signed request, including the push that would fix it, returns 403.
 
-1. **Agent-runnable (read-only):** before any write, compare the recorded sha256 with the retained file and the live primary (both read into variables, never printed; an unreplaced placeholder makes it print `differ`). Expect `equal`. `differ` means the primary changed since Phase 0: stop and re-plan.
+1. **Agent-runnable (read-only):** before any write, compare the recorded sha256 with the retained file and the live primary (both read into variables, never printed; an unreplaced placeholder makes it print `differ`). Expect `equal`. `differ` means the primary changed since Phase 0, or any W has already run (see Resume by observed state): do not continue until the table below names the state.
 
 ```bash
 (
@@ -201,7 +215,7 @@ Never swap the primary in one step. Signers would move to the new value while th
 )
 ```
 
-2. `Operator-authorizes:` three writes, each its own owner-named command, in this order (set `W` to 1, then 2, then 3 in the block). W=1 sets the primary in `soleur-deploy-channel/prd` to the new value (read from `_NEXT`); W=2 sets the primary in `soleur-infra-privileged/prd` to the same value; W=3 sets `WEBHOOK_DEPLOY_SECRET_NEXT` in `soleur-infra-privileged/prd` to the old value (from the retained file), and only there. The new value stays in `_NEXT` until W=3 and the old one stays in the retained file, so neither exists only in memory. The block refuses W=3 until both primaries have moved off the old value, and refuses W=1 or W=2 after W=3. Run W=3 immediately after W=2: between them `_NEXT` equals the primary in `soleur-infra-privileged/prd`, and `server.tf` rejects any plan or apply in that gap. Open the generation-"2" PR only after W=3.
+2. `Operator-authorizes:` three writes, each its own owner-named command, in this order (set `W` to 1, then 2, then 3 in the block). The owner's go must quote the `W=<n>` line and its write; a go that names only "Phase B" or "the promote block" authorizes nothing. W=1 sets the primary in `soleur-deploy-channel/prd` to the new value (read from `_NEXT`); W=2 sets the primary in `soleur-infra-privileged/prd` to the same value; W=3 sets `WEBHOOK_DEPLOY_SECRET_NEXT` in `soleur-infra-privileged/prd` to the old value (from the retained file), and only there. The new value stays in `_NEXT` until W=3 and the old one stays in the retained file, so neither exists only in memory. The block refuses W=2 and W=3 until the deploy-channel primary has moved off the old value, refuses W=3 unless both primaries are the same new value, and refuses W=1 or W=2 after W=3. Run W=3 immediately after W=2: between them `_NEXT` equals the primary in `soleur-infra-privileged/prd`, and `server.tf` rejects any plan or apply in that gap. Open the generation-"2" PR only after W=3.
 
 ```bash
 (
@@ -209,26 +223,30 @@ Never swap the primary in one step. Signers would move to the new value while th
   set -o pipefail
   W=1   # run this block three times, W=1 then W=2 then W=3, each as its own owner-named command
   f="$HOME/.local/state/soleur-rotation-9294/webhook-old"
+  dget() { timeout 60 doppler secrets get "$1" --plain --raw -p "$2" -c prd 2>/dev/null; }
   old="$(cat "$f" 2>/dev/null)"
   [ -n "$old" ] || { echo "promote: retained old value unreadable or empty"; exit 1; }
   case "$W" in
-    1) sp=soleur-infra-privileged sn=WEBHOOK_DEPLOY_SECRET_NEXT dp=soleur-deploy-channel dn=WEBHOOK_DEPLOY_SECRET ;;
-    2) sp=soleur-infra-privileged sn=WEBHOOK_DEPLOY_SECRET_NEXT dp=soleur-infra-privileged dn=WEBHOOK_DEPLOY_SECRET ;;
-    3) sp=soleur-deploy-channel sn=WEBHOOK_DEPLOY_SECRET dp=soleur-infra-privileged dn=WEBHOOK_DEPLOY_SECRET_NEXT ;;
+    1) dp=soleur-deploy-channel dn=WEBHOOK_DEPLOY_SECRET ;;
+    2) dp=soleur-infra-privileged dn=WEBHOOK_DEPLOY_SECRET ;;
+    3) dp=soleur-infra-privileged dn=WEBHOOK_DEPLOY_SECRET_NEXT ;;
     *) echo "promote: W must be 1, 2 or 3"; exit 1 ;;
   esac
+  if [ "$W" != 1 ]; then
+    # W=2 and W=3 need W=1 done: the deploy-channel primary must already differ from the old value.
+    cur="$(dget WEBHOOK_DEPLOY_SECRET soleur-deploy-channel)" || { old=""; echo "promote: deploy-channel primary unreadable"; exit 1; }
+    { [ -n "$cur" ] && [ "$cur" != "$old" ]; } || { old=""; cur=""; echo "promote: the deploy-channel primary is still the old value (or unreadable); run W=1 first"; exit 1; }
+  fi
   if [ "$W" = 3 ]; then
-    # W3 writes the OLD value into NEXT, so it only makes sense once the deploy-channel primary is no longer the old value.
-    cur="$(timeout 60 doppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw -p soleur-deploy-channel -c prd 2>/dev/null)" || { old=""; echo "promote: current primary unreadable"; exit 1; }
-    [ -n "$cur" ] && [ "$cur" != "$old" ] || { old=""; cur=""; echo "promote: the primary is still the old value (or unreadable); run W=1 first"; exit 1; }
-    ip="$(timeout 60 doppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw -p soleur-infra-privileged -c prd 2>/dev/null)" || { old=""; cur=""; echo "promote: infra-privileged primary unreadable"; exit 1; }
-    [ -n "$ip" ] && [ "$ip" != "$old" ] || { old=""; cur=""; ip=""; echo "promote: W=2 has not run (the infra-privileged primary is still the old value, or unreadable)"; exit 1; }
+    # W=3 parks the OLD value in NEXT: both primaries must already be the same new value.
+    ip="$(dget WEBHOOK_DEPLOY_SECRET soleur-infra-privileged)" || { old=""; cur=""; echo "promote: infra-privileged primary unreadable"; exit 1; }
+    { [ -n "$ip" ] && [ "$ip" = "$cur" ]; } || { old=""; cur=""; ip=""; echo "promote: W=2 has not run, or the two primaries differ"; exit 1; }
     cur=""; ip=""; v="$old"
   else
-    v="$(timeout 60 doppler secrets get "$sn" --plain --raw -p "$sp" -c prd 2>/dev/null)" || { old=""; echo "promote: source unreadable"; exit 1; }
-    [ -n "$v" ] && [ "$v" != "$old" ] || { v=""; old=""; echo "promote: source empty, or it already equals the old value (W=3 has run: do not repeat W=1 or W=2)"; exit 1; }
+    v="$(dget WEBHOOK_DEPLOY_SECRET_NEXT soleur-infra-privileged)" || { old=""; cur=""; echo "promote: NEXT unreadable"; exit 1; }
+    { [ -n "$v" ] && [ "$v" != "$old" ]; } || { v=""; old=""; cur=""; echo "promote: NEXT is empty, or already the old value (W=3 has run: do not repeat W=1 or W=2)"; exit 1; }
   fi
-  old=""
+  old=""; cur=""
   printf '%s' "$v" | timeout 60 doppler secrets set "$dn" --silent --no-interactive -p "$dp" -c prd >/dev/null 2>&1 || { v=""; echo "promote: write $W failed"; exit 1; }
   v=""
   echo "promote: write $W done"
@@ -239,7 +257,17 @@ Never swap the primary in one step. Signers would move to the new value while th
 4. `Operator-authorizes:` `gh workflow run canary-status.yml --ref main` once, and `gh run watch <id> --exit-status` it (find the run as in the removal procedure above). It signs with the new primary through Access and fails on any non-200.
 5. `Operator-authorizes:` one release (the owner names it). It deploys web-1 and fans out to web-2, so it exercises both hosts with the new primary; read the release's own `Verify peer deploy completion` step. This is the only release the freeze allows.
 
-Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes above only move forward, so a bad Phase B is not undone with them: stop, keep the retained file and re-plan on #9294. If you must roll back by hand, write the old value to both primaries first (hosts still accept it), then bump the generation. After Phase C the retained file is the only copy of a value no host accepts: go forward, not back.
+**Resume by observed state.** Read the state before acting after any interruption (the names check below, the compare block, and the primaries by hash); do not re-run Phase B step 1 once any W has run (it prints `differ` from then on, by design).
+
+| Observed state | Meaning | Action |
+|---|---|---|
+| `_NEXT` present, both primaries still the old value | Phase A written, bump not yet applied | Continue at Phase A step 2 |
+| deploy-channel primary new, infra-privileged primary old | W=1 done | Run W=2, then W=3 at once |
+| both primaries new and equal to `_NEXT` | W=2 done, W=3 not yet | Run W=3 now: until then `server.tf` rejects every plan and apply (and the scheduled drift run) |
+| `_NEXT` equals the retained old value, primaries new | Phase B writes done | Continue at Phase B step 3 |
+| retained file lost after W=2 | old value unrecoverable locally | Deleting `_NEXT` restores plans (hosts keep accepting both until the next render); whether Doppler's change history still holds the old value is unverified |
+
+Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes above only move forward, so a bad Phase B is investigated, not undone with them. If signers must return to the old value by hand: read the new value from a primary first, write the old value to both primaries and the new value to `_NEXT` in `soleur-infra-privileged/prd` (so `_NEXT` differs from the primary), bump the generation to the next unused integer (never reuse one) and run the delivery check. After Phase C the retained file is the only copy of a value no host accepts: go forward, not back.
 
 **Phase C (retire).** Hosts accept only the new value.
 
@@ -258,16 +286,25 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
 
 3. `Operator-authorizes:` the PR that changes the generation to `"3"` and its merge; then the delivery check (three lines).
 4. **Agent-runnable (read-only):** the probe below with `P=C`: the new-key positive control must print `200` and the old key (from the retained file) must print `403`.
-5. When the probe printed `as expected`, delete the retained file (**Agent-runnable**, local only: `rm -f "$HOME/.local/state/soleur-rotation-9294/webhook-old"; rmdir "$HOME/.local/state/soleur-rotation-9294"`), lift the freeze and record the result on #9294. If it did not, keep the file and investigate.
+5. Read the probe result:
 
-**The probe.** One signed, empty-body `GET` of the `deploy-status` hook (the hook accepts `GET` only; the HMAC covers the empty body) using the current Access pair from `soleur-deploy-channel/prd`. The key is read into a variable from Doppler or from the retained file, reaches python through its environment, and the signature and the pair reach curl on its stdin config (`scripts/lib/bearer-curl.sh`, ADR-280): nothing is on argv and only the HTTP status is printed. Run it from the repository root of `main`.
+| Outcome | Meaning | Action |
+|---|---|---|
+| new 200, old 403 (`as expected`) | Pass | Delete the retained file (**Agent-runnable**, local only: `shred -u "$HOME/.local/state/soleur-rotation-9294/webhook-old"; rmdir "$HOME/.local/state/soleur-rotation-9294"`), lift the freeze, record the result on #9294 |
+| new 200, old 200 | Old key still accepted | Keep the file and the freeze. Re-run the delivery check, confirm `_NEXT` is absent, re-dispatch; never lift the freeze |
+| new 403 (any old) | New key rejected | Treat as an outage: keep the file, check the Access pair first, then use the hand rollback above |
+| `unsigned` or `curl-failed` | No verdict | Read the marker the probe printed, fix, re-run |
+
+**The probe.** One signed, empty-body `GET` of the `deploy-status` hook (the hook accepts `GET` only; the HMAC covers the empty body) using the current Access pair from `soleur-deploy-channel/prd`. The key is read into a variable from Doppler or from the retained file, reaches python through its environment, and the signature and the pair reach curl on its stdin config (`scripts/lib/bearer-curl.sh`, ADR-280): nothing is on argv and only the HTTP status is printed. The library is loaded from `origin/main`, not the working tree, because the shell already holds the Access pair and both keys when it sources it; run it from any checkout of this repository.
 
 ```bash
 (
   set +x
   set -o pipefail
   P=C   # A: after the Phase A apply (expect old=200 new=200). C: after the Phase C apply (expect old=403 new=200).
-  source scripts/lib/bearer-curl.sh || { echo "probe: scripts/lib/bearer-curl.sh not loadable (run from the repo root)"; exit 1; }
+  git fetch -q origin main || { echo "probe: fetch of origin/main failed"; exit 1; }
+  lib="$(git show origin/main:scripts/lib/bearer-curl.sh)" || { echo "probe: library not readable from origin/main"; exit 1; }
+  source /dev/stdin <<<"$lib" || { echo "probe: library not loadable"; exit 1; }
   dget() { timeout 60 doppler secrets get "$1" --plain --raw -p "$2" -c prd 2>/dev/null; }
   CF_ACCESS_CLIENT_ID="$(dget CF_ACCESS_CLIENT_ID soleur-deploy-channel)" && CF_ACCESS_CLIENT_SECRET="$(dget CF_ACCESS_CLIENT_SECRET soleur-deploy-channel)" || { echo "probe: access pair unreadable"; exit 1; }
   case "$P" in
@@ -281,17 +318,17 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
     SIG="$(printf '' | bc_hmac_sha256_hex "$1")" || SIG=""
     [[ "$SIG" =~ ^[0-9a-f]{64}$ ]] || { echo unsigned; return 0; }
     CODE="$(bc_curl webhook-probe 'X-Signature-256:sha256=:SIG' 'CF-Access-Client-Id::CF_ACCESS_CLIENT_ID' 'CF-Access-Client-Secret::CF_ACCESS_CLIENT_SECRET' -- \
-      -sS --max-time 20 -o /dev/null -w '%{http_code}' -X GET https://deploy.soleur.ai/hooks/deploy-status 2>/dev/null)" || CODE=curl-failed
+      -sS --max-time 20 -o /dev/null -w '%{http_code}' -X GET https://deploy.soleur.ai/hooks/deploy-status)" || CODE=curl-failed
     echo "$CODE"
   }
   n="$(status NEW_KEY)"; o="$(status OLD_KEY)"
   echo "probe: phase=$P new_key_http=$n old_key_http=$o"
   if [ "$P" = A ]; then want_old=200; else want_old=403; fi
-  if [ "$n" = 200 ] && [ "$o" = "$want_old" ]; then echo "probe: as expected"; else echo "probe: NOT as expected (a 403 on the new key means the Access pair or the new key is wrong, so an old-key 403 proves nothing)"; fi
+  if [ "$n" = 200 ] && [ "$o" = "$want_old" ]; then echo "probe: as expected"; else echo "probe: NOT as expected (unsigned or curl-failed is no verdict: read the marker above; a 403 on the new key means the Access pair or the new key is wrong, so an old-key 403 proves nothing)"; fi
 )
 ```
 
-Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1's private address (`tunnel.tf`), so the probe proves web-1 only; web-2 is evidenced by its `deploy_pipeline_fix_web2` delivery line and the Phase B release's peer verify, **not independently probed**. (2) Cloudflare Access also answers 403 for a bad Access pair, so an old-key 403 counts only when the new-key control printed 200 in the same run. (3) 403 for a bad signature holds because every hook keeps the HMAC arm inside an `or` with `trigger-signature-soft-failures` (the comment on `local.hooks_json` in `server.tf`): webhook v2.8.2 turns a top-level mismatch into a 500, so a 500 means a render left the `or`.
+Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1's private address (`tunnel.tf`), so the probe proves web-1 only; web-2's acceptance of the new key is evidenced by the Phase B release's peer verify, and its rejection of the old key rests on its generation-3 `deploy_pipeline_fix_web2` delivery line alone, **not independently probed**. (2) Cloudflare Access also answers 403 for a bad Access pair, so an old-key 403 counts only when the new-key control printed 200 in the same run. (3) 403 for a bad signature holds because every hook keeps the HMAC arm inside an `or` with `trigger-signature-soft-failures` (the comment on `local.hooks_json` in `server.tf`): webhook v2.8.2 turns a top-level mismatch into a 500, so a 500 means a render left the `or`.
 
 ````
 
@@ -381,7 +418,9 @@ None. This is documentation; no operator act is required for or implied by the m
 - A reader following routine step 1 on a host whose `api.cloudflare.com` IPv4 differs from `1.1.1.1`'s mints a token that the step-2 dry run can read (no `token-read-unreadable`).
 - An agent hits `reason=token-read-unreadable http=401` right after staging: the table row points to the IP filter, not to the scope or expiry first.
 - Phase 0 run twice: the second run refuses and the retained file is unchanged.
-- Phase B W=3 before W=1: refused. W=1 after W=3: refused. A partial W=1 then W=2 then stop: the state is recoverable because `_NEXT` still holds the new value and the file holds the old.
+- Phase B W=2 or W=3 before W=1: refused; W=3 before W=2 (primaries differ): refused; W=1 or W=2 after W=3: refused.
+- Phase 0 with `_NEXT` present, with differing primaries, with a symlinked directory or a dangling symlink at `webhook-old`: refused.
+- Partial gen-2 delivery (web-1 applied, web-2 failed): the union-across-runs delivery rule applies; the hand-rollback keeps `_NEXT` different from the primary. A partial W=1 then W=2 then stop: the state is recoverable because `_NEXT` still holds the new value and the file holds the old.
 - Phase C probe with a wrong Access pair: new-key control prints 403, the block prints `NOT as expected` and the 403 on the old key is not accepted as proof.
 - Phase C probe in the intended state: `new_key_http=200 old_key_http=403`, `as expected`.
 

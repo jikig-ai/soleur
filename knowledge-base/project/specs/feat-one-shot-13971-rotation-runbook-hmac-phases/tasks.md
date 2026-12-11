@@ -26,3 +26,5 @@ Plan: `knowledge-base/project/plans/2026-12-11-docs-cf-token-rotation-runbook-ip
 
 - 4.1 PR body: `Ref #9294`, `Closes #13971`; include the decision rows from `decision-challenges.md`.
 - 4.2 CI green (ci-is-the-gate); no post-merge operator step.
+
+- 2.6 Include the deepen-plan hardening in the webhook section: symlink/ownership/exclusive-create guards in the retain block, W=2/W=3 order guards, origin/main library load in the probe, resume-by-observed-state table, probe outcome table, union delivery rule, full freeze text; state that steps 6/7 read `previous_client_secret_expires_at` from the step-3 `--apply` output recorded on #9294.
