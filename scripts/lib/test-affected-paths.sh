@@ -1145,6 +1145,7 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/workflow-consumer-suites.test.sh"
   "scripts/workflow-consumer-census.tsv"
   "scripts/suite-durations.tsv"
+  "scripts/suite-durations-heavy.tsv"
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
 )

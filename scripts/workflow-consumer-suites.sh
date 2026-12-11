@@ -13,9 +13,10 @@
 # Census rows run FIRST and are never cut by --cap; --cap (default 12) bounds the name-matched suites only, filled
 # round-robin across the changed workflows, rarest-referenced first (F4e'): a suite counts toward every workflow it
 # names and is labelled with the one it was taken through; each suite the cap cuts prints a `dropped` line.
-# A selected suite is SKIPped (printed, not run) when it is registered outside the `scripts` group (needs-deps), when
-# its registration is a --rows split (rows-split), or when the branch diff itself touches it (branch-tier: the lane's
-# branch tier already runs it).
+# A selected suite is SKIPped (printed, not run) when it is registered outside the `scripts` group (needs-deps) or
+# when its registration is a --rows split (rows-split). A suite the branch diff itself touches is NOT skipped: the
+# lane's branch tier runs only `*.test.sh`-shaped names and is capped, so it does not cover every consumer (a `.py`
+# lint, a capped-out suite); running it here as well is the only way it is covered before ready.
 #
 # COMPLETENESS (S15, F4f'). Every registered argv file whose non-comment lines match the directory-read idiom
 # (--print-idiom: WORKFLOWS_DIR, or any `.github/workflows` reference not followed by a filename) must be a `census` or `exclude` row, else `census-unclassified`. Reasons are `<category>: <evidence>`;
@@ -33,13 +34,17 @@
 # NO TIME BUDGET OF ITS OWN (F4b'): the lane's COND_TIMEOUT kill decides; a selector that stopped early would
 # PASS on a prefix. The enumerate probe runs under `timeout --foreground` so the lane's group kill reaches it.
 #
-# EXIT  0 selected (and with --run, all green) | 1 --run and a selected suite went red | 2 the set could not be
-#       computed (blocked reason=..., census-unclassified, census-bad-reason, status=missing, census-over-budget) |
-#       124 an enumerate probe exceeded WORKFLOW_CONSUMERS_PROBE_TIMEOUT. A non-zero exit never prints `selected=`.
+# EXIT  0 selected (and with --run, all green) | 1 --run and a selected suite went red (after `selected=N` and a
+#       `red:` line) | 2 the set could not be computed: `blocked reason=<r>` (no-top, cd-failed, usage, mktemp,
+#       changed-list-unreadable, diff-failed, registry-missing, registry-bad-header, enumerate-failed, read-error),
+#       census-unclassified, census-bad-reason, census-unregistered, status=missing, census-over-budget |
+#       124 an enumerate probe exceeded WORKFLOW_CONSUMERS_PROBE_TIMEOUT (`blocked reason=probe-timeout`).
+#       Exit 2 and 124 never print `selected=`; exit 1 always follows a printed `selected=N`.
+#       (assert_fixture_dir's FATAL lines are the one exit-2 path without `reason=`: the helper is byte-identical.)
 set -uo pipefail
 
 TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || { echo "WORKFLOW_CONSUMERS blocked reason=no-top"; exit 2; }
-cd "$TOP" || exit 2
+cd "$TOP" || { echo "WORKFLOW_CONSUMERS blocked reason=cd-failed"; exit 2; }
 REGISTRY="scripts/workflow-consumer-census.tsv"
 IDIOM='WORKFLOWS_DIR|\.github/workflows($|[^/A-Za-z0-9_.-]|/($|[^A-Za-z0-9_]))'
 PROBE_TIMEOUT="${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-90}"
@@ -65,7 +70,8 @@ blocked() { say "blocked reason=$*"; exit 2; }
 mode=select base="" from="" run=0 cap=12
 while (( $# )); do
   case "$1" in
-    --base) base="${2-}"; shift 2 || blocked usage ;;
+    --base) base="${2-}"; shift 2 || blocked usage
+            [[ "$base" != -* ]] || blocked "usage base=$base" ;;   # an option-shaped ref would reach git diff as an option
     --changed-from) from="${2-}"; shift 2 || blocked usage ;;
     --run) run=1; shift ;;
     --cap) cap="${2-}"; shift 2 || blocked usage ;;
@@ -84,7 +90,6 @@ CHANGED="$WORK/changed"
 assert_fixture_dir "$CHANGED"
 
 # --- the changed set ----------------------------------------------------------------------------------------------
-declare -A TOUCHED=()
 WORKFLOWS=()
 if [[ "$mode" == select ]]; then
   if [[ -n "$from" ]]; then
@@ -102,7 +107,6 @@ if [[ "$mode" == select ]]; then
   declare -A seen_wf=()
   while IFS= read -r p || [[ -n "$p" ]]; do
     [[ -n "$p" ]] || continue
-    TOUCHED[$p]=1
     if [[ "$p" == .github/workflows/* ]]; then
       b="${p##*/}"
       [[ -n "$b" && -z "${seen_wf[$b]:-}" ]] && { seen_wf[$b]=1; WORKFLOWS+=("$b"); }
@@ -112,8 +116,8 @@ if [[ "$mode" == select ]]; then
 fi
 
 # --- the registry ---------------------------------------------------------------------------------------------------
-[[ -f "$REGISTRY" ]] || blocked registry-missing
-[[ "$(head -n 1 "$REGISTRY")" == $'kind\tsuite\twhy' ]] || blocked registry-missing
+[[ -f "$REGISTRY" && -r "$REGISTRY" ]] || blocked registry-missing
+[[ "$(head -n 1 "$REGISTRY")" == $'kind\tsuite\twhy' ]] || blocked registry-bad-header
 declare -A ROW_KIND=()
 CENSUS=()
 bad=0 missing=0 rows=0
@@ -128,7 +132,10 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     exclude:lane-member:\ ?*|exclude:fixture-only:\ ?*|exclude:named-file:\ ?*|exclude:string-literal:\ ?*|exclude:cost:\ ?*) ok=1 ;;
   esac
   if (( ok == 0 )) || [[ -z "$p" ]]; then say "census-bad-reason $p"; bad=1; fi
-  if ! git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then say "suite=$p status=missing"; missing=1; fi
+  # literal pathspec, and the one tracked path must BE the row: a glob or a directory row names no single suite
+  if [[ "$(git --literal-pathspecs ls-files --error-unmatch -- "$p" 2>/dev/null)" != "$p" ]]; then
+    say "suite=$p status=missing"; missing=1
+  fi
   ROW_KIND[$p]="$kind"
   [[ "$kind" == census ]] && CENSUS+=("$p")
 done < <(tail -n +2 "$REGISTRY")
@@ -144,11 +151,11 @@ for grp in "${GROUPS_ALL[@]}"; do
   SOLEUR_TEST_FORCE_ALL=1 env -u SCRIPTS_SHARD -u TEST_GROUP timeout --foreground -k 5 "$PROBE_TIMEOUT" \
     bash scripts/test-all.sh --enumerate-commands "$grp" < /dev/null > "$out" 2>&1
   rc=$?
-  if (( rc == 124 || rc == 137 )); then say "probe-timeout group=$grp bound=${PROBE_TIMEOUT}s"; exit 124; fi
+  if (( rc == 124 || rc == 137 )); then say "blocked reason=probe-timeout group=$grp bound=${PROBE_TIMEOUT}s"; exit 124; fi
   (( rc == 0 )) || blocked "enumerate-failed group=$grp rc=$rc"
   n=0
   while IFS=$'\t' read -r -a rec; do
-    [[ "${rec[0]}" == SUITE_COMMAND ]] || continue
+    [[ "${rec[0]-}" == SUITE_COMMAND ]] || continue   # a blank line is rec=(): no unbound-variable abort
     n=$((n + 1))
     f=""
     for tok in "${rec[@]:2}"; do [[ "$tok" != -* && -f "$tok" ]] && { f="$tok"; break; }; done
@@ -166,12 +173,21 @@ done
 # --- completeness (S15) ---------------------------------------------------------------------------------------------
 unclassified=0
 for f in "${FILES[@]}"; do
-  # process substitution, never `producer | grep -q` (pipefail + SIGPIPE would read a match as a miss)
-  if grep -qE -- "$IDIOM" < <(grep -v '^[[:space:]]*#' -- "$f" 2>/dev/null); then
+  # a here-string, never `producer | grep -q` (pipefail + SIGPIPE would read a match as a miss); grep -v rc 1 is
+  # "every line a comment", rc >= 2 is a read error and fails closed (never read as "not a reader").
+  body="$(grep -v '^[[:space:]]*#' -- "$f" 2>/dev/null)"; rc=$?
+  (( rc <= 1 )) || blocked "read-error suite=$f"
+  if grep -qE -- "$IDIOM" <<<"$body"; then
     [[ -n "${ROW_KIND[$f]:-}" ]] || { say "census-unclassified $f"; unclassified=1; }
   fi
 done
-(( bad == 0 && missing == 0 && unclassified == 0 )) || exit 2
+# a census row whose suite no registration runs would SKIP `unregistered` on every workflow change: its coverage
+# would be gone with exit 0, so it fails the check instead
+unregistered=0
+for p in ${CENSUS[@]+"${CENSUS[@]}"}; do
+  [[ -n "${CAND_GROUP[$p]:-}" ]] || { say "census-unregistered suite=$p"; unregistered=1; }
+done
+(( bad == 0 && missing == 0 && unclassified == 0 && unregistered == 0 )) || exit 2
 
 if [[ "$mode" == census ]]; then
   # cost of the census rows: a file-keyed row wins, else the sum of its registration labels' rows
@@ -204,7 +220,6 @@ CENSUS_SEL=() NAMED_SEL=()
 skip_reason() {  # prints the SKIP reason of suite $1, nothing when it runs
   local f="$1"
   if [[ -z "${CAND_GROUP[$f]:-}" ]]; then echo unregistered
-  elif [[ -n "${TOUCHED[$f]:-}" ]]; then echo branch-tier
   elif [[ "${CAND_GROUP[$f]}" != scripts ]]; then echo needs-deps
   elif [[ -n "${ROWSPLIT[$f]:-}" ]]; then echo rows-split
   fi
@@ -223,7 +238,9 @@ for wf in "${WORKFLOWS[@]}"; do
   START[$wf]=${#ELIG_F[@]}; n=0
   for f in "${FILES[@]}"; do
     [[ -n "${PICKED[$f]:-}" ]] && continue
-    grep -qE -- "\.github/workflows/${esc}([^A-Za-z0-9_.-]|\$)" "$f" 2>/dev/null || continue
+    grep -qE -- "\.github/workflows/${esc}([^A-Za-z0-9_.-]|\$)" "$f" 2>/dev/null; rc=$?
+    (( rc <= 1 )) || blocked "read-error suite=$f"   # rc >= 2 is a read error: fail closed, never "not a consumer"
+    (( rc == 0 )) || continue
     [[ -n "${SKIP_OF[$f]+x}" ]] || SKIP_OF[$f]="$(skip_reason "$f")"
     [[ -z "${SKIP_OF[$f]}" ]] || continue
     ELIG_F+=("$f"); n=$((n + 1))
