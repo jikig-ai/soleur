@@ -32,7 +32,7 @@ import {
   writeSync,
 } from "node:fs";
 import { constants as osConstants, homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { b64, canonical, sha256Hex, unb64, verifySignature } from "../worker/src/crypto.js";
 import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../worker/src/config.js";
 import { LABEL_SCOPED_ADMIN_OPS } from "../worker/src/policy.js";
@@ -147,7 +147,7 @@ const importPkcs8 = (text: string, extractable: boolean) => crypto.subtle.import
 // A missing key names the repair its home's rotation state calls for (missingKeyRepair);
 // the home is classified only when the key is not there.
 export async function loadPrivateKey(path: string, { extractable = false }: { extractable?: boolean } = {}): Promise<CryptoKey> {
-  return importPkcs8(readKeyText(path, existsSync(path) ? null : await missingKeyRepair(dirname(path))), extractable);
+  return importPkcs8(readKeyText(path, existsSync(path) ? null : await missingKeyRepair(path)), extractable);
 }
 
 // --- admin key files and their rotation states (B5, CTO F1, F3a) ------------------------
@@ -638,15 +638,20 @@ const inFlight = (k: Record<Role, KeyClass>) => ROLES.some((r) => hasOld(k[r])) 
 // key never counts (toPromote and promoted exclude it by construction).
 const awaitingPromote = (k: Record<Role, KeyClass>) => ROLES.every((r) => toPromote(k[r]) && k[r].verifies) || halfPromoted(k);
 // The repair a missing admin key names (K5), from its home's classification, never from
-// which files exist: a rotation in flight names --promote; anything else, or a home
-// classifyKey cannot read (readKeyText then refuses that home itself), the lost-key repair.
+// which files exist: a rotation in flight names --promote; a matching .new pair not yet
+// deployed names deploy first (RV10's wording); anything else, or a home classifyKey cannot
+// read (readKeyText then refuses that home itself), the password-manager entry, then the
+// lost-key repair.
 const LOST_KEY_REPAIR = "if the key is lost, run rotate-admin-keys; if it is elsewhere, set KEYWARD_HOME to the directory that holds it";
-async function missingKeyRepair(home: string): Promise<string> {
+const missingRepair = (path: string) => `restore it from the password manager (keyward/${basename(path)}); ${LOST_KEY_REPAIR}`;
+async function missingKeyRepair(path: string): Promise<string> {
   try {
+    const home = dirname(path);
     const k = { full: await classifyKey(home, "full"), lock: await classifyKey(home, "lock") };
-    if (inFlight(k) || awaitingPromote(k)) return `a rotation is in flight: run ${PROMOTE_CMD}`;
+    if (inFlight(k)) return `a rotation is in flight: run ${PROMOTE_CMD}`;
+    if (awaitingPromote(k)) return `a rotation is waiting: run deploy (it applies and promotes); if a rotation deploy already applied, ${PROMOTE_CMD} finishes it`;
   } catch {}
-  return LOST_KEY_REPAIR;
+  return missingRepair(path);
 }
 // A lone .new that is not half-promoted (CTO RV8): a matching one is half of a merged
 // rotation (its partner is in the password manager); any other may be stale or unused.
@@ -1747,7 +1752,7 @@ export async function rotationMode(home: string): Promise<KeyMode> {
       throw refuse(
         k.full.hasCur
           ? `${k.full.cur} does not match the committed ADMIN_KEYS.full (update this checkout to origin/main, or restore the key from the password manager)`
-          : `missing: ${k.full.cur} (${LOST_KEY_REPAIR})`,
+          : `missing: ${k.full.cur} (${missingRepair(k.full.cur)})`,
       );
     if (k.lock.hasCur && !k.lock.verifies) throw refuse(`${k.lock.cur} does not match the committed ADMIN_KEYS.lock (restore it from the password manager)`);
     return "normal";
