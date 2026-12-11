@@ -1367,3 +1367,18 @@ by an operator (`workflow_dispatch`, actor a user, created 2026-12-04T06:38:56Z)
 (HTTP 403, `verdict=unverifiable`) stands. And "sets the Sentry check-in to `error`" needs a qualifier: the
 check-in's monitor slug is shared by the sibling drift legs, so a sibling leg's `ok` can resolve this leg's
 `error`; the CLA issue and the ops email are the durable channels (per-leg liveness is #13538).
+
+## Addendum 2026-12-11 (#13851): Guard-2 pins `grouping_strategy=ALLGREEN` for `parked-hold` and `kb-archive`
+
+The 2026-11-08 amendment (#12396, `ASSUMPTION to re-check (ADR-270 per-position build)`) relied on prose to prevent
+flipping `merge_queue.grouping_strategy` to `HEADGREEN` while `scripts/ci-parked-hold.sh` stays single-PR on
+`merge_group`; the `#13851` audit likewise established that `scripts/ci-kb-archive-gate.sh` (added in the 2026-11-29
+addendum, whose Residual 4 flagged `max_entries_to_build > 1` as unverified) checks `kb-archive-exempt` on `MG_HEAD_REF`
+only. Under `#13851` (CTO + CLO rulings, full evidence in
+[ADR-270](./ADR-270-merge-queue-with-advisory-codeql-and-post-merge-alert-gate.md) Addendum 2026-12-11), `HEADGREEN`
+was evaluated and declined, and Guard-2 (`_mq_guard2` in `tests/scripts/test-audit-ruleset-bypass.sh`, mutation rows
+`T-mq-1.m16`/`m16b`/`m17`) now CI-enforces `grouping_strategy == "ALLGREEN"` across the Terraform root, DR skeleton,
+and README table. Changing `grouping_strategy` requires editing Guard-2 deliberately after both
+`scripts/ci-parked-hold.sh` and `scripts/ci-kb-archive-gate.sh` enumerate all group members (`position <= anchor_pos`,
+with per-member exemption scoping for `kb-archive`) and fresh CTO + CLO sign-off per ADR-270 Addendum 2026-12-11.
+Dated bodies above are left as written.
