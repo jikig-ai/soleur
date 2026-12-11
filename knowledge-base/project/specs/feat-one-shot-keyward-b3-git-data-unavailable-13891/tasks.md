@@ -13,44 +13,43 @@ Lane: `cross-domain` (default; no `spec.md` carries a lane for this branch). App
 
 - [ ] 0.1 Load `soleur:typescript-node`, `soleur:nextjs-react`, `soleur:ai-elements`; read the `.pen` screenshots.
 
-## Phase 1: Data safety (CPO C1, CTO U1) — first, separately reviewable
+## Phase 1: Data safety (CPO C1, C10; CTO V1, V2, V3; CLO L1) — `fix(data-safety):` commits, SHA range in PR body
 
-- [ ] 1.1 RED: `apps/web-platform/test/git-data-replication-overlay-check.test.ts` (real git, `file://` store: ahead, diverged, fast-forward; marker + failed fetch skips main push; crash after marker write; pre-outage tip still referenced).
-- [ ] 1.2 GREEN: overlay marker (write before `fetchFromGitData`, clear on clean outcomes) in `server/ensure-workspace-repo.ts`; pre-push check, `overlay_check_failed` outcome, backup marker in `server/git-data-replication.ts`.
-- [ ] 1.3 Guard 3 mutation matrix rows 1–7 verified.
+- [ ] 1.1 RED: `test/git-data-replication-prepush-check.test.ts` (real git, SHALLOW `file://` store: ahead, diverged, fast-forward no rescue, moved tag, fetch landing nothing throws, concurrent calls serialized, pre-outage tip still referenced); `test/git-data-markers.test.ts` (path, deny-root, orphan sweep, reap, erasure incl. retained workspace, member removal).
+- [ ] 1.2 GREEN: `server/git-data-rescue.ts` (leaf: `createRescueBranch`, `preserveStoreTip`, `isFirstSessionStoreMiss`); `server/git-data-markers.ts`; unconditional check + keyed serialization + `GitDataPrePushCheckError` in `server/git-data-replication.ts`; overlay marker in `server/ensure-workspace-repo.ts`; `reapWorkspace`, `deleteAccount`, `removeWorkspaceMember` clean-up.
+- [ ] 1.3 Guard 3 mutation matrix rows 1-8 verified.
 
-## Phase 2: Classifier, record, variants
+## Phase 2: Classifier and paging function (V4, V6)
 
-- [ ] 2.1 RED: `test/git-data-availability.test.ts`, `test/git-data-availability-real-git.test.ts`.
-- [ ] 2.2 GREEN: `server/git-data-availability.ts` (classifier, markers, record with spell id, `resolveStorageNoticeVariant`, message-path emit with `user_id_hash`).
-- [ ] 2.3 Guard 1 mutation matrix verified.
+- [ ] 2.1 RED: `test/git-data-availability.test.ts` (per-`via` table, line anchoring, forged packed-refs → null, census over both scripts, one emit per marker write, pin faults emit nothing), `test/git-data-availability-real-git.test.ts` (hermetic).
+- [ ] 2.2 GREEN: `server/git-data-availability.ts` (`classifyGitDataUnavailable(err, via)`, `reportGitDataUnavailable`, rescue event, variant resolver, two directive constants). Guard 1 matrix.
 
-## Phase 3: Paging
+## Phase 3: Rule and lookup (V10)
 
-- [ ] 3.1 RED: `test/sentry-git-data-unavailable-alert-op-contract.test.ts`.
-- [ ] 3.2 GREEN: `sentry_alert.git_data_unavailable` in `infra/sentry/issue-alerts.tf` (description links the template); regenerate `alert-reference.json` via `REGEN_CMD`; README line.
-- [ ] 3.3 Guard 2 mutation matrix verified.
+- [ ] 3.1 RED: op-contract test; `--sentry-tag` and `--tag-values` tests.
+- [ ] 3.2 GREEN: `sentry_alert.git_data_unavailable` (both ops, 180, `value = 0`); `alert-reference.json` via the projection jq; README line; `apps/web-platform/scripts/hash-user-id.ts --sentry-tag`; `scripts/sentry-issue.sh --tag-values`. Guard 2 matrix.
 
-## Phase 4: Wire frame and client
+## Phase 4: Wire frame and client (V7, CPO C9)
 
-- [ ] 4.1 RED: zod and exhaustiveness tests; `test/chat-surface-workspace-storage-notice.test.tsx` (exact strings, banned words, `role="status"`, `streamState` unchanged mid-stream, conversation filter, no duplicates).
-- [ ] 4.2 GREEN: `lib/types.ts`, `lib/ws-zod-schemas.ts`, `lib/ws-client.ts` (own arm, conversation filter), `lib/chat-state-machine.ts`, `components/chat/chat-surface.tsx`, `components/chat/chat-copy.ts` (copy verbatim from `approved-copy.md`).
+- [ ] 4.1 RED: zod and exhaustiveness tests; `test/chat-surface-workspace-storage-notice.test.tsx`.
+- [ ] 4.2 GREEN: `lib/types.ts` (two variants, nullable), `lib/ws-zod-schemas.ts`, `lib/ws-client.ts` (arm, conversation filter, `ChatAction`), `lib/chat-state-machine.ts`, `components/chat/chat-surface.tsx` (card, reconnect-strip wording), `components/chat/chat-copy.ts` (verbatim from `approved-copy.md`, two rows).
 
-## Phase 5: Server wiring and agent directive
+## Phase 5: Server wiring and directive
 
-- [ ] 5.1 RED: `test/workspace-storage-notice-dispatch.test.ts` (variants, re-send, live session end with open socket, one per spell, closed socket then next session, flag off, success, excluded classes, directive, erasure and reap, census).
-- [ ] 5.2 GREEN: `server/cc-dispatcher.ts`, `server/agent-runner.ts`, `server/ws-handler.ts`; union-widening sweep (three patterns).
+- [ ] 5.1 RED: `test/workspace-storage-notice-dispatch.test.ts` (ordering after `session_started`, state incl. `null`, live `backup_failed`, census allowlist, section-scoped directive asserts).
+- [ ] 5.2 GREEN: `server/cc-dispatcher.ts`, `server/agent-runner.ts`, `server/ws-handler.ts`; union-widening sweep.
 
 ## Phase 6: Support and docs
 
-- [ ] 6.1 `knowledge-base/support/templates/git-data-unavailable-tester-message.md` verbatim from `approved-copy.md`; confirm what "end one session the usual way" means for the cc runner.
-- [ ] 6.2 Runbooks: `alpha-tester-onboarding.md` link; `git-data-luks-cutover-5274.md` link, corrected "## What users see", redeploy hold.
-- [ ] 6.3 ADR-025 one-line Decision edit.
-- [ ] 6.4 Comment on #11716 and #13890; file the non-chat-surfaces follow-up issue with re-evaluation criteria.
+- [ ] 6.1 Template verbatim from `approved-copy.md` (3a: in-chat recovery line, V5); confirm "end one session the usual way" for the cc runner.
+- [ ] 6.2 Runbooks: onboarding link; cutover runbook link, corrected "What users see", outage flow, redeploy hold.
+- [ ] 6.3 New ADR via `soleur:architecture create`; ADR-025 Related line.
+- [ ] 6.4 Art. 30 register check for the marker identifier (L1).
+- [ ] 6.5 Comments on #11716 and #13890; follow-up issue for non-chat surfaces.
 
 ## Phase 7: Verify
 
-- [ ] 7.1 `npx next typegen && npx tsc --noEmit` in `apps/web-platform`; targeted vitest files plus `test/ws-protocol.test.ts`, `test/chat-surface-context-reset.test.tsx`, existing `test/git-data-replication*.test.ts`; `bash plugins/soleur/test/c4-count-parity.test.sh`. No full battery on the shared host.
+- [ ] 7.1 `npx next typegen && npx tsc --noEmit`; targeted vitest files plus `test/ws-protocol.test.ts`, `test/chat-surface-context-reset.test.tsx`, existing `test/git-data-replication*.test.ts` and `test/ensure-workspace-repo*.test.ts`; `bash plugins/soleur/test/c4-count-parity.test.sh`; `bash scripts/sentry-alert-reference-gate.sh`. No full battery.
 - [ ] 7.2 Review includes `soleur:engineering:review:user-impact-reviewer` naming the overwrite-on-recovery path.
 
 ## Post-merge
