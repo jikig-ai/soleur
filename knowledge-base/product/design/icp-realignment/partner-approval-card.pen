@@ -1,1 +1,2543 @@
-{"version":"2.18","variables":{"bg":{"type":"color","value":"#0A0A0A"},"surface":{"type":"color","value":"#141414"},"surface-2":{"type":"color","value":"#1C1C1C"},"border":{"type":"color","value":"#2A2A2A"},"gold":{"type":"color","value":"#C9A962"},"gold-start":{"type":"color","value":"#D4B36A"},"gold-end":{"type":"color","value":"#B8923E"},"text-primary":{"type":"color","value":"#FFFFFF"},"text-secondary":{"type":"color","value":"#A3A3A3"},"text-tertiary":{"type":"color","value":"#848484"},"on-gold":{"type":"color","value":"#1A1612"},"ok":{"type":"color","value":"#4ADE80"},"warn":{"type":"color","value":"#F5A524"},"bad":{"type":"color","value":"#F87171"},"info":{"type":"color","value":"#8AB4F8"}},"children":[]}
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "NowcS",
+      "x": 0,
+      "y": 0,
+      "name": "Approval - Fix Plan - Mobile 390",
+      "width": 390,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "jrBqV",
+          "name": "Top Bar",
+          "width": "fill_container",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "padding": [
+            14,
+            20
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "kd84z",
+              "name": "Back",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "TvGVT",
+                  "name": "Back Icon",
+                  "width": 20,
+                  "height": 20,
+                  "icon": "arrow-left",
+                  "library": "lucide",
+                  "fill": "$text-primary"
+                },
+                {
+                  "type": "text",
+                  "id": "zrsju",
+                  "name": "Back Label",
+                  "fill": "$text-primary",
+                  "content": "To approve",
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "QpXFh",
+              "name": "Counter",
+              "fill": "$text-secondary",
+              "content": "1 of 3",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "k5MCi",
+          "name": "Body (scrolls)",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 20,
+          "padding": [
+            20,
+            20,
+            24,
+            20
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "IBt1x",
+              "name": "Type Label",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "PSK2M",
+                  "name": "Type Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "wrench",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "T1Aqb",
+                  "name": "Type Text",
+                  "fill": "$gold",
+                  "content": "BUG FIX PLAN",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "600",
+                  "letterSpacing": 2
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "BMPnf",
+              "name": "Heading",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "LXqrV",
+                  "name": "Title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Fix: password reset emails are not sent",
+                  "lineHeight": 1.25,
+                  "fontFamily": "Inter",
+                  "fontSize": 24,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "wVSQT",
+                  "name": "Freshness",
+                  "fill": "$text-tertiary",
+                  "content": "Proposed by your CTO · 12 min ago",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "IDNNH",
+              "name": "If You Approve",
+              "width": "fill_container",
+              "fill": "#C9A96214",
+              "cornerRadius": 12,
+              "stroke": "#C9A96255",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 6,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "nyrZD",
+                  "name": "IfA Label",
+                  "fill": "$gold",
+                  "content": "IF YOU APPROVE",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 2
+                },
+                {
+                  "type": "text",
+                  "id": "kc0qn",
+                  "name": "IfA Body",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Your CTO fixes the email setting, tests it on a copy of your app, then puts it live. Customers can reset their password again by tonight.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "K43QN",
+              "name": "Facts Row 1",
+              "width": "fill_container",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "oArtF",
+                  "name": "Fact - COST ESTIMATE",
+                  "width": "fill_container",
+                  "fill": "$surface-2",
+                  "cornerRadius": 12,
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "kLk5a",
+                      "name": "Fact Head",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "HuOiG",
+                          "name": "Fact Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "coins",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "XMueb",
+                          "name": "Fact Label",
+                          "fill": "$text-secondary",
+                          "content": "COST ESTIMATE",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "WNbSA",
+                      "name": "Fact Value",
+                      "fill": "$text-primary",
+                      "content": "~$4",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 24,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "uZAHK",
+                      "name": "Fact Sub",
+                      "fill": "$text-tertiary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "From your $400 budget",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "F3XPy",
+                  "name": "Fact - TIME ESTIMATE",
+                  "width": "fill_container",
+                  "fill": "$surface-2",
+                  "cornerRadius": 12,
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "VoTtP",
+                      "name": "Fact Head",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "C8KQ5",
+                          "name": "Fact Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "timer",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DahAb",
+                          "name": "Fact Label",
+                          "fill": "$text-secondary",
+                          "content": "TIME ESTIMATE",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "F0Ywi",
+                      "name": "Fact Value",
+                      "fill": "$text-primary",
+                      "content": "~2 h",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 24,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Jpf8l",
+                      "name": "Fact Sub",
+                      "fill": "$text-tertiary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Live by today 6 pm",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Nb8gO",
+              "name": "Risk Row",
+              "width": "fill_container",
+              "fill": "$surface-2",
+              "cornerRadius": 12,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 14,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "H7BWmc",
+                  "name": "Risk Head",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "pXEi2",
+                      "name": "Risk Title",
+                      "fill": "$text-secondary",
+                      "content": "RISK",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "600",
+                      "letterSpacing": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "nU43S",
+                      "name": "Risk Pill",
+                      "fill": "#4ADE8022",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "Y40oM",
+                          "name": "Risk Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "shield-check",
+                          "library": "lucide",
+                          "fill": "#4ADE80"
+                        },
+                        {
+                          "type": "text",
+                          "id": "tNbO0",
+                          "name": "Risk Label",
+                          "fill": "#4ADE80",
+                          "content": "Low risk",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "iBzIe",
+                  "name": "Risk Body",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Only changes how emails are sent. Nothing else in your app is touched. Undo takes one click.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "uAmU8",
+              "name": "Why",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 6,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "PeBt6",
+                  "name": "Why Title",
+                  "fill": "$text-primary",
+                  "content": "Why now",
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "HIz85",
+                  "name": "Why Body",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "3 customers could not log in this week. This blocks your launch on 14 Feb.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ohTsT",
+              "name": "What Changes",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "QbtV8",
+                  "name": "What Title",
+                  "fill": "$text-primary",
+                  "content": "What changes",
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "b2w8i8",
+                  "name": "Change 1",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "bixKw",
+                      "name": "Dot",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "check",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "vyGV5",
+                      "name": "Change Text",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Email sender settings are corrected",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "a4Xpqe",
+                  "name": "Change 2",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "LYN8E",
+                      "name": "Dot",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "check",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "s9DAY",
+                      "name": "Change Text",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "A test email is sent to you first",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "W5tf1k",
+                  "name": "Change 3",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "AMptC",
+                      "name": "Dot",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "check",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "offeJ",
+                      "name": "Change Text",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "An alert tells your CTO if emails fail again",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "u1BTyY",
+              "name": "If You Decline",
+              "width": "fill_container",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 6,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "eWuYo",
+                  "name": "IfD Label",
+                  "fill": "$text-secondary",
+                  "content": "IF YOU DECLINE",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 2
+                },
+                {
+                  "type": "text",
+                  "id": "SwA7D",
+                  "name": "IfD Body",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Nothing is spent. Password reset stays broken. Your CTO will suggest another option.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Y7cdB",
+              "name": "Beta Review Note",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 10,
+              "gap": 10,
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "z7jpgc",
+                  "name": "Beta Icon",
+                  "width": 16,
+                  "height": 16,
+                  "icon": "user-round-check",
+                  "library": "lucide",
+                  "fill": "$info"
+                },
+                {
+                  "type": "text",
+                  "id": "KN7In",
+                  "name": "Beta Text",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Beta: the Soleur team checked this plan",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "xiPvK",
+          "name": "Action Bar (fixed to bottom)",
+          "width": "fill_container",
+          "fill": "$surface",
+          "stroke": "$border",
+          "strokeWidth": {
+            "top": 1
+          },
+          "layout": "vertical",
+          "gap": 10,
+          "padding": [
+            14,
+            20,
+            28,
+            20
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "QujrJ",
+              "name": "Approve Button",
+              "width": "fill_container",
+              "height": 52,
+              "fill": {
+                "type": "gradient",
+                "gradientType": "linear",
+                "enabled": true,
+                "rotation": 90,
+                "size": {
+                  "height": 1
+                },
+                "colors": [
+                  {
+                    "color": "$gold-start",
+                    "position": 0
+                  },
+                  {
+                    "color": "$gold-end",
+                    "position": 1
+                  }
+                ]
+              },
+              "cornerRadius": 12,
+              "gap": 8,
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "iuO5O",
+                  "name": "Approve Icon",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "check",
+                  "library": "lucide",
+                  "fill": "$on-gold"
+                },
+                {
+                  "type": "text",
+                  "id": "daFt8",
+                  "name": "Approve Label",
+                  "fill": "$on-gold",
+                  "content": "Approve · ~$4",
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "oS02o",
+              "name": "Secondary Actions",
+              "width": "fill_container",
+              "gap": 10,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "p2KBf",
+                  "name": "Decline Button",
+                  "width": "fill_container",
+                  "height": 48,
+                  "cornerRadius": 12,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "gap": 8,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "zSqiG",
+                      "name": "Decline Icon",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "x",
+                      "library": "lucide",
+                      "fill": "$text-primary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "NB7rb",
+                      "name": "Decline Label",
+                      "fill": "$text-primary",
+                      "content": "Decline",
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Gk3n2",
+                  "name": "Ask a question Button",
+                  "width": "fill_container",
+                  "height": 48,
+                  "cornerRadius": 12,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "gap": 8,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "VOrRN",
+                      "name": "Ask a question Icon",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "message-circle",
+                      "library": "lucide",
+                      "fill": "$text-primary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "L53CY",
+                      "name": "Ask a question Label",
+                      "fill": "$text-primary",
+                      "content": "Ask a question",
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "nVD9N",
+              "name": "Bar Note",
+              "fill": "$text-tertiary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Nothing is spent until you approve.",
+              "textAlign": "center",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "n4acVE",
+      "x": 470,
+      "y": 0,
+      "name": "Approval - Fix Plan - Desktop Card 760",
+      "width": 760,
+      "fill": "$surface",
+      "cornerRadius": 16,
+      "stroke": "$border",
+      "strokeWidth": 1,
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 28,
+      "children": [
+        {
+          "type": "frame",
+          "id": "Xkugd",
+          "name": "Card Head",
+          "width": "fill_container",
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "IUXue",
+              "name": "Type Label",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "dhEPx",
+                  "name": "Type Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "wrench",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "TjKrm",
+                  "name": "Type Text",
+                  "fill": "$gold",
+                  "content": "BUG FIX PLAN",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "600",
+                  "letterSpacing": 2
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "NWvP1",
+              "name": "Freshness",
+              "fill": "$text-tertiary",
+              "content": "Proposed by your CTO · 12 min ago",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "C0J1ym",
+          "name": "Title",
+          "fill": "$text-primary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Fix: password reset emails are not sent",
+          "fontFamily": "Inter",
+          "fontSize": 26,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "ev3Z7",
+          "name": "Columns",
+          "width": "fill_container",
+          "gap": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "LRg3A",
+              "name": "Left",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "kMwxy",
+                  "name": "If You Approve",
+                  "width": "fill_container",
+                  "fill": "#C9A96214",
+                  "cornerRadius": 12,
+                  "stroke": "#C9A96255",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 6,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tzPGJ",
+                      "name": "IfA Label",
+                      "fill": "$gold",
+                      "content": "IF YOU APPROVE",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "text",
+                      "id": "Tt24S",
+                      "name": "IfA Body",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Your CTO fixes the email setting, tests it on a copy of your app, then puts it live. Customers can reset their password again by tonight.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "iyN0Z",
+                  "name": "Why",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Why now: 3 customers could not log in this week. This blocks your launch on 14 Feb.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "AIQJi",
+                  "name": "If Decline",
+                  "fill": "$text-tertiary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "If you decline: nothing is spent, password reset stays broken, your CTO suggests another option.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "luxb0",
+              "name": "Right Facts",
+              "width": 240,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "swqpg",
+                  "name": "Fact - COST ESTIMATE",
+                  "width": "fill_container",
+                  "fill": "$surface-2",
+                  "cornerRadius": 12,
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "u2HIqL",
+                      "name": "Fact Head",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "c5fwI",
+                          "name": "Fact Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "coins",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "fQk8I",
+                          "name": "Fact Label",
+                          "fill": "$text-secondary",
+                          "content": "COST ESTIMATE",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "euy1i",
+                      "name": "Fact Value",
+                      "fill": "$text-primary",
+                      "content": "~$4",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 24,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "dAt5e",
+                      "name": "Fact Sub",
+                      "fill": "$text-tertiary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "From your $400 budget",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "blr2S",
+                  "name": "Fact - TIME ESTIMATE",
+                  "width": "fill_container",
+                  "fill": "$surface-2",
+                  "cornerRadius": 12,
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "AEHER",
+                      "name": "Fact Head",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "cTonj",
+                          "name": "Fact Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "timer",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "GgN5J",
+                          "name": "Fact Label",
+                          "fill": "$text-secondary",
+                          "content": "TIME ESTIMATE",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "JnbN2",
+                      "name": "Fact Value",
+                      "fill": "$text-primary",
+                      "content": "~2 h",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 24,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "ToOiz",
+                      "name": "Fact Sub",
+                      "fill": "$text-tertiary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Live by today 6 pm",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "jFREP",
+                  "name": "Risk",
+                  "width": "fill_container",
+                  "fill": "$surface-2",
+                  "cornerRadius": 12,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "cyCF2",
+                      "name": "Risk Title",
+                      "fill": "$text-secondary",
+                      "content": "RISK",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "600",
+                      "letterSpacing": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "LxpHr",
+                      "name": "Risk Pill",
+                      "fill": "#4ADE8022",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "J4FQO",
+                          "name": "Risk Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "shield-check",
+                          "library": "lucide",
+                          "fill": "#4ADE80"
+                        },
+                        {
+                          "type": "text",
+                          "id": "oO2FN",
+                          "name": "Risk Label",
+                          "fill": "#4ADE80",
+                          "content": "Low risk",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "o0Kpc",
+                      "name": "Risk Body",
+                      "fill": "$text-tertiary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Only email sending is touched.",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "b3xUl",
+          "name": "Card Footer",
+          "width": "fill_container",
+          "stroke": "$border",
+          "strokeWidth": {
+            "top": 1
+          },
+          "padding": [
+            16,
+            0,
+            0,
+            0
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "hYx0m",
+              "name": "Beta Note",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "FAiks",
+                  "name": "Beta Icon",
+                  "width": 15,
+                  "height": 15,
+                  "icon": "user-round-check",
+                  "library": "lucide",
+                  "fill": "$info"
+                },
+                {
+                  "type": "text",
+                  "id": "CcwUT",
+                  "name": "Beta Text",
+                  "fill": "$text-secondary",
+                  "content": "Beta: checked by the Soleur team",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "hWzcF",
+              "name": "Actions",
+              "gap": 10,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "YvYLg",
+                  "name": "Ask Button",
+                  "height": 44,
+                  "cornerRadius": 10,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "Aw8N7",
+                      "name": "Ask Icon",
+                      "width": 15,
+                      "height": 15,
+                      "icon": "message-circle",
+                      "library": "lucide",
+                      "fill": "$text-primary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "KwveN",
+                      "name": "Ask Label",
+                      "fill": "$text-primary",
+                      "content": "Ask",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "a6l0v",
+                  "name": "Decline Button",
+                  "height": 44,
+                  "cornerRadius": 10,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "pYmyP",
+                      "name": "Decline Icon",
+                      "width": 15,
+                      "height": 15,
+                      "icon": "x",
+                      "library": "lucide",
+                      "fill": "$text-primary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "FrlG7",
+                      "name": "Decline Label",
+                      "fill": "$text-primary",
+                      "content": "Decline",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Dui6p",
+                  "name": "Approve Button",
+                  "height": 44,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 90,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$gold-start",
+                        "position": 0
+                      },
+                      {
+                        "color": "$gold-end",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 10,
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    20
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "bf46D",
+                      "name": "Approve Icon",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "check",
+                      "library": "lucide",
+                      "fill": "$on-gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "uSd3A",
+                      "name": "Approve Label",
+                      "fill": "$on-gold",
+                      "content": "Approve · ~$4",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "Vl54V",
+      "x": 470,
+      "y": 720,
+      "name": "Approval Types - 4 Headers",
+      "width": 760,
+      "fill": "$bg",
+      "cornerRadius": 16,
+      "stroke": "$border",
+      "strokeWidth": 1,
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 28,
+      "children": [
+        {
+          "type": "text",
+          "id": "nIffz",
+          "name": "Sheet Label",
+          "fill": "$gold",
+          "content": "THE 4 APPROVAL TYPES (same card, different header and facts)",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600",
+          "letterSpacing": 2
+        },
+        {
+          "type": "frame",
+          "id": "er2Mz",
+          "name": "Row A",
+          "width": "fill_container",
+          "gap": 16,
+          "children": [
+            {
+              "type": "frame",
+              "id": "Cb0E0",
+              "name": "Type - INITIAL ASSESSMENT SCOPE",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 18,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "q24O7E",
+                  "name": "Type Label",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "qXTGp",
+                      "name": "Type Icon",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "clipboard-list",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "JPow4",
+                      "name": "Type Text",
+                      "fill": "$gold",
+                      "content": "INITIAL ASSESSMENT SCOPE",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "C6FJEF",
+                  "name": "Type Title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Read-only review of your code, cloud and accounts",
+                  "lineHeight": 1.3,
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "H4cJcj",
+                  "name": "Chips",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "j9frx8",
+                      "name": "Chip Row",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "cb1Gg",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "NuaU8",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "gpa5Z",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "Included in beta",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "zFlsu",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "HhXvV",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "Mu8Ah",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "~3 days",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "r313H",
+                      "name": "Risk Pill",
+                      "fill": "#8AB4F822",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "ypibf",
+                          "name": "Risk Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "eye",
+                          "library": "lucide",
+                          "fill": "#8AB4F8"
+                        },
+                        {
+                          "type": "text",
+                          "id": "XBU0f",
+                          "name": "Risk Label",
+                          "fill": "#8AB4F8",
+                          "content": "No risk · read-only",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "UQsM0",
+                  "name": "Type Note",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Your CTO looks, never changes. You get a written launch plan.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ugBxH",
+              "name": "Type - BUG FIX PLAN",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 18,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Ubpn2",
+                  "name": "Type Label",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "tTEGa",
+                      "name": "Type Icon",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "wrench",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "b1zuCQ",
+                      "name": "Type Text",
+                      "fill": "$gold",
+                      "content": "BUG FIX PLAN",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "UBK8x",
+                  "name": "Type Title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Fix: password reset emails are not sent",
+                  "lineHeight": 1.3,
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "u4Rle",
+                  "name": "Chips",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Rbfs4",
+                      "name": "Chip Row",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "H7eHSV",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "knq0f",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "spzU2",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "~$4",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "N1XNGQ",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "R3wMB",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "YoeAS",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "~2 h",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TlOTw",
+                      "name": "Risk Pill",
+                      "fill": "#4ADE8022",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "ULy3e",
+                          "name": "Risk Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "shield-check",
+                          "library": "lucide",
+                          "fill": "#4ADE80"
+                        },
+                        {
+                          "type": "text",
+                          "id": "Qmo1y",
+                          "name": "Risk Label",
+                          "fill": "#4ADE80",
+                          "content": "Low risk",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "pVNcP",
+                  "name": "Type Note",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Same pattern for feature plans: label reads FEATURE PLAN.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "MdVtG",
+          "name": "Row B",
+          "width": "fill_container",
+          "gap": 16,
+          "children": [
+            {
+              "type": "frame",
+              "id": "TayYG",
+              "name": "Type - EXTRA SPEND OR DELAY",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 18,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "MCVp4",
+                  "name": "Type Label",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "dKXdS",
+                      "name": "Type Icon",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "triangle-alert",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "CDX7a",
+                      "name": "Type Text",
+                      "fill": "$gold",
+                      "content": "EXTRA SPEND OR DELAY",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "R3CC60",
+                  "name": "Type Title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Payments took longer than planned",
+                  "lineHeight": 1.3,
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "efMAM",
+                  "name": "Chips",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "mRaqZ",
+                      "name": "Chip Row",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "SvlUS",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "oU3xA",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "Xgfim",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "+$38 over estimate",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "uylIZ",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "Rz39N",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "calendar",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "Bju57",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "Launch 14 Feb → 17 Feb",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "SezYU",
+                      "name": "Risk Pill",
+                      "fill": "#F5A52422",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "BvB6F",
+                          "name": "Risk Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "triangle-alert",
+                          "library": "lucide",
+                          "fill": "#F5A524"
+                        },
+                        {
+                          "type": "text",
+                          "id": "lECbz",
+                          "name": "Risk Label",
+                          "fill": "#F5A524",
+                          "content": "Medium risk",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "kB1un",
+                  "name": "Type Note",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Shows the original estimate next to the new one. Declining pauses the work.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "bEmjA",
+              "name": "Type - INFRASTRUCTURE OR NEW ACCOUNT",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 18,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "EmpIv",
+                  "name": "Type Label",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "sefGq",
+                      "name": "Type Icon",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "server",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "AdCKg",
+                      "name": "Type Text",
+                      "fill": "$gold",
+                      "content": "INFRASTRUCTURE OR NEW ACCOUNT",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "jJPAb",
+                  "name": "Type Title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Create a Postmark email account in your name",
+                  "lineHeight": 1.3,
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "u6p6v",
+                  "name": "Chips",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "UpTdB",
+                      "name": "Chip Row",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "nO9Bw",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "ClyIL",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "JovBV",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "$15 / month",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Ufhb4",
+                          "name": "Chip",
+                          "fill": "$surface-2",
+                          "cornerRadius": 8,
+                          "gap": 6,
+                          "padding": [
+                            5,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "HF5A7",
+                              "name": "Chip Icon",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "jRqaa",
+                              "name": "Chip Text",
+                              "fill": "$text-primary",
+                              "content": "~20 min",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "N1GmG",
+                      "name": "Risk Pill",
+                      "fill": "#F5A52422",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "hCHXF",
+                          "name": "Risk Icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "triangle-alert",
+                          "library": "lucide",
+                          "fill": "#F5A524"
+                        },
+                        {
+                          "type": "text",
+                          "id": "PazTg",
+                          "name": "Risk Label",
+                          "fill": "#F5A524",
+                          "content": "Medium risk",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "NQyEL",
+                  "name": "Type Note",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "The account is yours: your name, your card, your login. Soleur only gets limited access.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "zHUgJ",
+      "x": 1280,
+      "y": 0,
+      "name": "Approval - Approved Receipt - Mobile 390",
+      "width": 390,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 16,
+      "padding": [
+        24,
+        20,
+        28,
+        20
+      ],
+      "children": [
+        {
+          "type": "frame",
+          "id": "OFkqV",
+          "name": "Receipt Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 14,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 12,
+          "padding": 18,
+          "children": [
+            {
+              "type": "frame",
+              "id": "E42jEa",
+              "name": "Status Pill",
+              "fill": "#4ADE8022",
+              "cornerRadius": 999,
+              "gap": 6,
+              "padding": [
+                5,
+                10
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "o884O",
+                  "name": "Status Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "circle-check",
+                  "library": "lucide",
+                  "fill": "#4ADE80"
+                },
+                {
+                  "type": "text",
+                  "id": "mC2Au",
+                  "name": "Status Text",
+                  "fill": "#4ADE80",
+                  "content": "Approved by you · 2 min ago",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "UC6lz",
+              "name": "Receipt Title",
+              "fill": "$text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Fix: password reset emails are not sent",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "600"
+            },
+            {
+              "type": "frame",
+              "id": "hZ2Nw",
+              "name": "Progress",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "AmN1g",
+                  "name": "Progress Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "loader",
+                  "library": "lucide",
+                  "fill": "$warn"
+                },
+                {
+                  "type": "text",
+                  "id": "D10lY",
+                  "name": "Progress Text",
+                  "fill": "$text-secondary",
+                  "content": "In progress · step 1 of 3 · updated 1 min ago",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "x2hpsW",
+              "name": "Spend Line",
+              "fill": "$text-tertiary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Spent so far: $0.60 of ~$4. If it will cost more, your CTO stops and asks you first.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "yU3mf",
+              "name": "Undo Link",
+              "gap": 6,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "dHX2X",
+                  "name": "Undo Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "undo-2",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "xHuGi",
+                  "name": "Undo Text",
+                  "fill": "$gold",
+                  "content": "Changed your mind? Stop this work",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "Yhjqj",
+          "name": "Next Approval",
+          "width": "fill_container",
+          "fill": "$surface-2",
+          "cornerRadius": 12,
+          "gap": 10,
+          "padding": 16,
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "FkDPY",
+              "name": "Next Text",
+              "fill": "$text-primary",
+              "content": "2 more waiting for you",
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "600"
+            },
+            {
+              "type": "icon",
+              "id": "fVXLb",
+              "name": "Next Icon",
+              "width": 18,
+              "height": 18,
+              "icon": "arrow-right",
+              "library": "lucide",
+              "fill": "$gold"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "V8W7xt",
+      "x": 1280,
+      "y": 420,
+      "name": "Designer Notes - Approval Card",
+      "width": 390,
+      "fill": "#1E1A10",
+      "cornerRadius": 12,
+      "stroke": "$gold",
+      "strokeWidth": 1,
+      "layout": "vertical",
+      "gap": 10,
+      "padding": 24,
+      "children": [
+        {
+          "type": "text",
+          "id": "uHuyJ",
+          "name": "Notes Label",
+          "fill": "$gold",
+          "content": "DESIGNER NOTES (not UI)",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600",
+          "letterSpacing": 2
+        },
+        {
+          "type": "text",
+          "id": "Kv1il",
+          "name": "Note 1",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Consequence first: 'If you approve' sits above the numbers, 'If you decline' sits below them. Both in plain words.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "YRVH2",
+          "name": "Note 2",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Always 3 facts: cost estimate, time estimate, risk (color + icon + label, never color alone).",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "LkDPY",
+          "name": "Note 3",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Mobile: Approve is full-width gold, Decline and Ask share the second row. The bar is fixed to the bottom, the body scrolls.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "edTnb",
+          "name": "Note 4",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Approve label repeats the cost ('Approve · ~$4') so the tap itself states what it spends.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "hDqee",
+          "name": "Note 5",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Ask opens a thread with the CTO tied to this card; the card stays in To approve until a decision.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "qQnVE",
+          "name": "Note 6",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Reuses approvals/*.pen anatomy (type label, title, facts, action row); copy simplified for non-technical founders.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "bg": {
+      "type": "color",
+      "value": "#0A0A0A"
+    },
+    "surface": {
+      "type": "color",
+      "value": "#141414"
+    },
+    "surface-2": {
+      "type": "color",
+      "value": "#1C1C1C"
+    },
+    "border": {
+      "type": "color",
+      "value": "#2A2A2A"
+    },
+    "gold": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "gold-start": {
+      "type": "color",
+      "value": "#D4B36A"
+    },
+    "gold-end": {
+      "type": "color",
+      "value": "#B8923E"
+    },
+    "text-primary": {
+      "type": "color",
+      "value": "#FFFFFF"
+    },
+    "text-secondary": {
+      "type": "color",
+      "value": "#A3A3A3"
+    },
+    "text-tertiary": {
+      "type": "color",
+      "value": "#848484"
+    },
+    "on-gold": {
+      "type": "color",
+      "value": "#1A1612"
+    },
+    "ok": {
+      "type": "color",
+      "value": "#4ADE80"
+    },
+    "warn": {
+      "type": "color",
+      "value": "#F5A524"
+    },
+    "bad": {
+      "type": "color",
+      "value": "#F87171"
+    },
+    "info": {
+      "type": "color",
+      "value": "#8AB4F8"
+    }
+  }
+}
