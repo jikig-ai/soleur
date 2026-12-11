@@ -160,6 +160,11 @@ assert "both Reviewed-By-Soleur and Reviewed-Coverage parse as trailers" \
 # committed would be strictly worse than accepting the value.
 for bad in "--agents-ran abc --agents-expected 5" \
            "--agents-ran 5 --agents-expected 2" \
+           "--agents-ran 08 --agents-expected 5" \
+           "--agents-ran 007 --agents-expected 9" \
+           "--agents-ran 1 --agents-expected 12345678901234567890" \
+           "--agents-ran 18446744073709551621 --agents-expected 5" \
+           "--agents-ran 1 --agents-expected 1234567" \
            "--mode enthusiastic"; do
   d="$(new_repo "bad$(echo "$bad" | tr -cd 'a-z0-9')")"
   : "${d:?fixture dir is empty; git -C <empty> would retarget this write}"
@@ -172,6 +177,30 @@ for bad in "--agents-ran abc --agents-expected 5" \
   assert "refuses '$bad' with no commit" '[[ "$rc" -eq 2 && "$before" == "$after" ]]' \
     "rc=$rc committed=$([[ "$before" != "$after" ]] && echo yes || echo no) out=$out"
 done
+
+# The accepted edge of the same predicate (PR-E1): a 4 to 6 digit count passes, so narrowing the
+# `{0,5}` cap reds here (the refusal rows above red a widened cap).
+for _row in "1234 1234|full 1234/1234 agents" "100000 999999|degraded 100000/999999 agents"; do
+  _args="${_row%%|*}"; _want="${_row#*|}"
+  d="$(new_repo "edge$(echo "$_args" | tr -cd '0-9')")"
+  assert_fixture_dir "$d"
+  # shellcheck disable=SC2086
+  set -- $_args
+  out="$(cd "$d" && bash "$SUT" --findings 0 --agents-ran "$1" --agents-expected "$2" 2>&1)"; rc=$?
+  cov="$(coverage_of "$d")"
+  assert "emit accepts the 4-6 digit count '$_args' as '$_want'" \
+    '[[ "$rc" -eq 0 && "$cov" == "$_want" ]]' "rc=$rc cov='$cov' out=$out"
+done
+# The refusal message never echoes the raw value (pattern E4): control characters and quotes are stripped.
+d="$(new_repo sanitize)"
+assert_fixture_dir "$d"
+out="$(cd "$d" && bash "$SUT" --agents-ran $'7\x1b[31m;"x' --agents-expected 9 2>&1)"; rc=$?
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+raw_esc=$([[ "$out" == *$'\x1b'* ]] && echo yes || echo no)
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+want_got="(got '731mx')"
+assert "the count refusal prints a sanitized value, never the raw escape or quote" \
+  '[[ "$rc" -eq 2 && "$raw_esc" == no && "$out" == *"$want_got"* ]]' "rc=$rc out=$out"
 
 # ── ARM 9: sequential-fallback SURVIVES the count derivation ────────────────────
 #
@@ -440,8 +469,10 @@ fi
 # A floor, not equality: developer-incremented, so `-eq` would redden the suite on every added
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
-# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows.
-TRAILER_MIN_ASSERTIONS=42
+# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows + 5 count-class
+# refusals (08, 007, 20 digits, 2^64+5, 7 digits) + 2 accepted 4-6 digit counts + 1 sanitized
+# refusal message = 50.
+TRAILER_MIN_ASSERTIONS=50
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

@@ -213,10 +213,10 @@ echo "-- consumption census (derived site set, not a member list) --"
 #     matches `rtk git …` / `rtk rm …` via the space.
 #   guardrails.sh:705 — [^A-Za-z0-9_-] word-boundary class, space before `gh`
 #     already satisfies it.
-#   lib/incidents.sh:305-321 (detect_bypass: --no-verify / -c core.hooksPath= /
+#   lib/incidents.sh:315-331 (detect_bypass: --no-verify / -c core.hooksPath= /
 #     -c commit.gpgsign=false / --no-gpg-sign) — same bare-[[:space:]] boundary
 #     class; `rtk git --no-verify` already matches via the space, pre-fragment.
-#   incidents.test.sh:228/234/240 — test-internal assertion literals inside
+#   incidents.test.sh:252/258/264 — test-internal assertion literals inside
 #     strip_command_bodies cases (fixture text, not a gate pattern).
 #   pre-closing-technical-fork-gate.test.sh:869 — a stderr-line regex
 #     `(^|: )line [0-9]+:`; `rm ` inside `arm ` trips candidacy — not a
@@ -245,14 +245,14 @@ EXEMPTIONS=(
   ".claude/hooks/guardrails.sh:231"
   ".claude/hooks/guardrails.sh:705"
   ".claude/hooks/ship-operator-step-gate.sh:470"
-  ".claude/hooks/lib/incidents.sh:305"
-  ".claude/hooks/lib/incidents.sh:311"
-  ".claude/hooks/lib/incidents.sh:316"
+  ".claude/hooks/lib/incidents.sh:315"
   ".claude/hooks/lib/incidents.sh:321"
-  ".claude/hooks/incidents.test.sh:228"
+  ".claude/hooks/lib/incidents.sh:326"
+  ".claude/hooks/lib/incidents.sh:331"
+  ".claude/hooks/incidents.test.sh:252"
   ".claude/hooks/pre-closing-technical-fork-gate.test.sh:869"
-  ".claude/hooks/incidents.test.sh:234"
-  ".claude/hooks/incidents.test.sh:240"
+  ".claude/hooks/incidents.test.sh:258"
+  ".claude/hooks/incidents.test.sh:264"
   "plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh:719"
   "plugins/soleur/scripts/delegation-verify.sh:249"
   "plugins/soleur/scripts/delegation-verify.sh:250"

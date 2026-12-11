@@ -4,6 +4,8 @@
  */
 import { VEND_RPC_CODES } from "./vend-audit-keys";
 
+type RpcCode = (typeof VEND_RPC_CODES)[number];
+
 /** An approval RPC that did not answer within its deadline (AC-A9). */
 export class VendDeadlineError extends Error {
   constructor() {
@@ -28,6 +30,7 @@ export async function within<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 const RPC_CODES = new Set<string>(VEND_RPC_CODES);
-/** `list-failed` / `rpc_error`, with the fault code when it is one of the closed set (never database text). */
-export const withCode = (token: string, code: unknown): string =>
-  typeof code === "string" && RPC_CODES.has(code) ? `${token}:${code}` : token;
+const isRpcCode = (v: unknown): v is RpcCode => typeof v === "string" && RPC_CODES.has(v);
+/** `list-failed` / `rpc_error`, with the fault code when it is one of the closed set (never database text). Typed closed. */
+export const withCode = <T extends "list-failed" | "rpc_error">(token: T, code: unknown): T | `${T}:${RpcCode}` =>
+  isRpcCode(code) ? `${token}:${code}` : token;

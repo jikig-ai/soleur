@@ -185,12 +185,18 @@ _emit_drop_sentinel() {
 #
 # kind (slot 6) — additive-optional discriminator added 2026-05-15 for F2
 # prod-write-defer-gate.sh (would_defer, defer_requested, bypass,
-# hook_self_fault). Defaults to "rule_event" so existing 3-5-arg callers
+# hook_self_fault, and for a subagent caller deny_subagent with
+# event_type=deny / would_deny_subagent with event_type=applied — ja-wf-02).
+# Defaults to "rule_event" so existing 3-5-arg callers
 # stay shape-compatible. NOT a SCHEMA_VERSION bump — v1 readers ignore
 # unknown fields; aggregators using `(.kind // "rule_event")` see legacy
 # rows correctly. The Python sibling
 # (security_reminder_hook.py) emits no kind field; consumers must treat
 # null-kind as "rule_event".
+# agent_id / agent_type (slots 7-8) — additive-optional, sent only by the
+# deny_subagent row (AN-01) so the lead can tie a deny to a seat. The caller
+# charset-checks both. Empty slot 7 = no fields added: every other row is
+# byte-shaped as before.
 # event_type ∈ {deny, bypass, applied, warn}
 #   deny    — PreToolUse hook blocked an operation (prevents a violation).
 #   bypass  — user bypassed the rule with a known escape hatch (LEFTHOOK=0, etc.).
@@ -220,6 +226,7 @@ _emit_drop_sentinel() {
 #         AGENTS.md is ever rebased with new ids).
 emit_incident() {
   local rule_id="${1:-}" event="${2:-}" prefix="${3:-}" cmd="${4:-}" hook_event="${5:-PreToolUse}" kind="${6:-rule_event}"
+  local agent_id="${7:-}" agent_type="${8:-}"
   [[ -z "$rule_id" || -z "$event" ]] && return 0
 
   # Cap cmd length so a single JSONL line stays well under a 4KB kernel
@@ -256,8 +263,11 @@ emit_incident() {
     --arg p "$prefix" \
     --arg c "$cmd" \
     --arg k "$kind" \
+    --arg aid "$agent_id" \
+    --arg aty "$agent_type" \
     --argjson s "$SCHEMA_VERSION" \
-    '{schema:$s, timestamp:$ts, rule_id:$r, event_type:$e, rule_text_prefix:$p, command_snippet:$c, kind:$k}' \
+    '{schema:$s, timestamp:$ts, rule_id:$r, event_type:$e, rule_text_prefix:$p, command_snippet:$c, kind:$k}
+     + (if $aid == "" then {} else {agent_id:$aid, agent_type:$aty} end)' \
     2>/dev/null) || {
       _emit_drop_sentinel "$file" "$hook_event" "jq_fail"
       return 0

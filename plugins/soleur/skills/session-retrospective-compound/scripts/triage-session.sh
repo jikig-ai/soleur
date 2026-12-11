@@ -9,6 +9,8 @@
 # Output contract (stdout):
 #   WARRANTS_DEEP_ANALYSIS: true|false
 #   SIGNALS_MATCHED: <comma-separated signal names or none>
+#     (run_health_resumed_after_seal: a sealed ledger whose last resumes[] entry has no
+#      resealed_at; a closed last entry only adds `resealed=<n>` to RATIONALE)
 #   RATIONALE: <one-line calibrated summary>
 #   TRANSCRIPT_FORMAT: unrecognized   (only when --transcript is non-empty and the file is
 #                                      not Claude Code JSONL; never a signal)
@@ -241,6 +243,20 @@ if isinstance(rh, dict):
         # Ledger values are untrusted: keep RATIONALE one line.
         shown = ",".join(sorted(re.sub(r"[^A-Za-z0-9._-]", "?", i)[:32] for i in phase_ids))
         details.append(f"sealed={json.dumps(rh.get('sealed'))[:32]}, phases={shown or 'none'}")
+
+    # Work resumed after the seal (run-health-schema.md: resumes[]). The ledger stores
+    # no seal state, so it is computed here: a last entry without resealed_at means the
+    # ledger ends before the run did; a closed last entry is a detail only. --live-run
+    # cannot tell an in-flight resume from an abandoned one, so it stays silent there.
+    resumes = rh.get("resumes") if isinstance(rh.get("resumes"), list) else []
+    if rh.get("sealed") is True and resumes:
+        last = resumes[-1] if isinstance(resumes[-1], dict) else {}
+        if "resealed_at" not in last:
+            if not live_run:
+                signals.append("run_health_resumed_after_seal")
+                details.append(f"resumes={len(resumes)}, last open")
+        else:
+            details.append(f"resealed={len(resumes)}")
 
     started_dt = parse_iso(rh.get("started_at", ""))
     completed_dt = parse_iso(rh.get("completed_at", ""))
@@ -700,6 +716,9 @@ else:
         if count_note
         else "Clean session below all calibrated triage thresholds; deep forensic analysis not warranted."
     )
+    # A detail with no signal (resealed=<n>) still reaches the one-line rationale.
+    if details:
+        rationale = f"{rationale} Ledger: {'; '.join(details)}."
 
 print(f"WARRANTS_DEEP_ANALYSIS: {'true' if warrants else 'false'}")
 print(f"SIGNALS_MATCHED: {sig_str}")
