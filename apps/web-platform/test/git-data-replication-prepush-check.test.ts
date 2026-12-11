@@ -1,14 +1,16 @@
-// The unconditional pre-push store check of replicateToGitData (#13891, CTO V2/V3, CPO C1/C10; Guard 3).
+// The unconditional pre-push store check of replicateToGitData (#13891, CTO V2/V3, CPO C1/C10; Guard 3) and its
+// compare-and-swap push (review D2/D3/D5/D6).
 //
-// Property: the main `--force` push never runs unless every store head and tag in the user's namespace
-// that has a same-name local ref is an ancestor of (or equal to) the local ref, or is held by a
-// `soleur-store-tip-<sha12>` rescue head pushed in step 1. Whether or not any marker exists.
+// Property: no store head or tag in the user's namespace is replaced unless it is an ancestor of (or equal to) what
+// replaces it, or is held by a `soleur-store-tip-<hex>` rescue head pushed in step 1. Whether or not any marker exists,
+// and even when the store ref moves after the check listed it (the per-ref lease rejects the push).
 //
 // Real git on real SHALLOW repositories: the store accepts shallow updates (receive.shallowUpdate) and the
 // workspace is a `--depth 1` clone, like production. Only the authenticated transport is replaced: every
 // `gitWithPrivateKeyAuth` call (ls-remote, fetch, push) runs the production argv through real git against
 // a local bare store (test/helpers/git-data-local-transport.ts; pushes go through the draining
-// receive-pack that keeps the pipe open the way ssh does). The provision dial and the membership RPC are
+// receive-pack that keeps the pipe open the way ssh does). The check's local git runs through the production
+// `runWorkspaceLocalGit`, wrapped only so a row can inject a failure. The provision dial and the membership RPC are
 // stubbed. Assertions read the bare store with `git for-each-ref`, never the fake.
 //
 // Fixtures are synthesized (cq-test-fixtures-synthesized-only).
@@ -19,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 import { runGitDataLocal } from "./helpers/git-data-local-transport";
+import { buildOriginAndStore, realGit } from "./helpers/git-data-real-git-fixture";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
 const H = vi.hoisted(() => ({
@@ -27,6 +30,7 @@ const H = vi.hoisted(() => ({
   report: vi.fn(),
   rpc: vi.fn(),
   execFileSync: vi.fn(),
+  localGit: vi.fn(),
 }));
 
 vi.mock("../server/git-auth", () => ({
@@ -45,8 +49,15 @@ vi.mock("child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("child_process")>()),
   execFileSync: (...a: unknown[]) => H.execFileSync(...a),
 }));
+vi.mock("../server/workspace-local-git", () => ({
+  runWorkspaceLocalGit: (...a: unknown[]) => H.localGit(...a),
+}));
 
-import { GitDataPrePushCheckError, gitDataPushRefspecs, replicateToGitData } from "../server/git-data-replication";
+import {
+  GIT_DATA_MAX_DIFFERING_REFS,
+  GitDataPrePushCheckError,
+  replicateToGitData,
+} from "../server/git-data-replication";
 import { hasGitDataMarker, writeGitDataMarker } from "../server/git-data-markers";
 
 const WS = "11111111-1111-4111-8111-111111111111";
@@ -59,45 +70,34 @@ let origin = "";
 let store = "";
 let ws = "";
 let realExec: typeof import("node:child_process").execFileSync;
-/** Every transport call, in order: the verb and the refspecs/patterns it carried. */
+let realLocalGit: typeof import("../server/workspace-local-git").runWorkspaceLocalGit;
+/** Every transport call, in order: the verb and the refspecs/patterns it carried (push options dropped). */
 let calls: string[][] = [];
 
-const git = (cwd: string, args: string[]): string =>
-  realExec("git", args, { cwd, env: gitFixtureEnv(root), encoding: "utf8", stdio: "pipe" }).trim();
+const fx = realGit({ exec: (file, args, options) => realExec(file, args, options), gitFixtureEnv, root: () => root });
+const { git, commit } = fx;
 const storeHead = (b: string) => `refs/soleur/worktrees/${WT}/heads/${b}`;
 const storeTag = (t: string) => `refs/soleur/worktrees/${WT}/tags/${t}`;
 const rescueName = (sha: string) => `soleur-store-tip-${sha.slice(0, 12)}`;
-
-function commit(dir: string, file: string, body: string): string {
-  fs.writeFileSync(path.join(dir, file), body);
-  git(dir, ["add", "--", file]);
-  git(dir, ["commit", "-q", "-m", `add ${file}`]);
-  return git(dir, ["rev-parse", "HEAD"]);
-}
+const localRescues = () => git(ws, ["branch", "--list", "soleur-store-tip-*", "--format=%(refname:short)"]);
 
 /** origin main: C0 <- C1; an empty shallow-accepting bare store; the workspace is a depth-1 clone at C1. */
 function build(): string {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "prepush-check-"));
   origin = path.join(root, "origin");
-  fs.mkdirSync(origin);
   fs.mkdirSync(path.join(root, "stores"));
   store = path.join(root, "stores", `${WS}.git`);
   ws = path.join(root, "ws");
-  git(origin, ["init", "-q", "-b", "main"]);
-  commit(origin, "a.txt", "a0\n");
-  const c1 = commit(origin, "a.txt", "a1\n");
-  git(root, ["init", "-q", "--bare", store]);
-  git(store, ["config", "receive.shallowUpdate", "true"]);
-  git(store, ["config", "receive.advertisePushOptions", "true"]);
+  const c1 = buildOriginAndStore(fx, { root, origin, store, advertisePushOptions: true });
   git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, ws]);
   return c1;
 }
 
 /** Another session (a different host's clone) put `refspec` into the store. One ref per push (see S4 of the ancestry suite). */
-function otherSessionPushes(build: (dir: string) => void, refspecs: string[]): void {
+function otherSessionPushes(prepare: (dir: string) => void, refspecs: string[]): void {
   const other = path.join(root, `other-${Math.random().toString(36).slice(2)}`);
   git(root, ["clone", "-q", "--depth", "1", `file://${origin}`, other]);
-  build(other);
+  prepare(other);
   for (const r of refspecs) git(other, ["push", "-q", "--force", `file://${store}`, r]);
 }
 
@@ -105,11 +105,17 @@ const run = () =>
   replicateToGitData({ workspacePath: ws, workspaceId: WS, worktreeId: WT, leaseGeneration: 1, userId: USER });
 
 const pushCalls = () => calls.filter((c) => c[0] === "push");
+const fetchCalls = () => calls.filter((c) => c[0] === "fetch");
 const storeRefs = () => git(store, ["for-each-ref", "--format=%(refname) %(objectname)"]);
 const containing = (sha: string) => git(store, ["for-each-ref", "--contains", sha, "--format=%(refname)"]).split("\n").filter(Boolean);
+const prepushReports = () =>
+  H.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "git_data_prepush_check_failed");
 
 beforeEach(async () => {
-  realExec = (await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFileSync;
+  const cp = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  realExec = cp.execFileSync;
+  realLocalGit = (await vi.importActual<typeof import("../server/workspace-local-git")>("../server/workspace-local-git"))
+    .runWorkspaceLocalGit;
   calls = [];
   H.report.mockReset();
   H.rpc.mockReset().mockResolvedValue({ data: true, error: null });
@@ -118,9 +124,13 @@ beforeEach(async () => {
   vi.stubEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY", "transport-key");
   vi.stubEnv("GIT_PROVISION_SSH_PRIVATE_KEY", "provision-key");
   vi.stubEnv("GIT_DATA_SSH_HOST_KEY", PIN);
-  // local git of production (remote config, the check's local verbs, the rescue listing) runs for real
+  // local git of production outside the check (remote config, the url guard) runs for real
   H.execFileSync.mockReset().mockImplementation((...a: unknown[]) =>
     realExec(a[0] as string, a[1] as string[], { ...(a[2] as object), env: gitFixtureEnv(root) }),
+  );
+  // the check's local git: the production runner, unchanged unless a row injects a failure
+  H.localGit.mockReset().mockImplementation((...a: unknown[]) =>
+    realLocalGit(...(a as Parameters<typeof realLocalGit>)),
   );
   // the authenticated transport: the production argv, run by real git against the local store
   H.transport.mockReset().mockImplementation(async (...a: unknown[]) => {
@@ -153,18 +163,42 @@ const pages = () =>
     .filter((o) => o.feature === "git-data-availability")
     .map((o) => [o.op, o.tags, o.extra] as const);
 
+/** A local-git failure the way `execFile` reports one, injected for the first local git call whose argv matches. */
+function failLocalGit(match: (args: string[]) => boolean, err: object): void {
+  H.localGit.mockImplementation((...a: unknown[]) => {
+    const [args] = a as Parameters<typeof realLocalGit>;
+    if (match(args)) return Promise.reject(Object.assign(new Error("Command failed: git"), err));
+    return realLocalGit(...(a as Parameters<typeof realLocalGit>));
+  });
+}
+
 describe("pre-push store check on real shallow repositories (Guard 3)", () => {
-  it("must-PASS: a clean store (nothing to check) pushes main and creates no rescue head", async () => {
+  it("must-PASS: a clean store (nothing to check) pushes main under an 'absent' lease, no --force, no rescue head", async () => {
     build();
     await expect(run()).resolves.toEqual({ status: "replicated" });
     expect(calls[0][0]).toBe("ls-remote"); // the check ran first ...
-    expect(pushCalls()).toHaveLength(1); // ... and one main push followed
-    expect(git(store, ["rev-parse", storeHead("main")])).toBe(git(ws, ["rev-parse", "main"]));
+    expect(pushCalls()).toHaveLength(1); // ... and one push followed
+    const push = pushCalls()[0];
+    const main = git(ws, ["rev-parse", "main"]);
+    // (D2) explicit sha, per-ref lease, never --force and never a '+' refspec
+    expect(push).toContain(`--force-with-lease=${storeHead("main")}:`);
+    expect(push).toContain(`${main}:${storeHead("main")}`);
+    expect(push).not.toContain("--force");
+    expect(push.some((a) => a.startsWith("+"))).toBe(false);
+    expect(git(store, ["rev-parse", storeHead("main")])).toBe(main);
     expect(storeRefs()).not.toContain("soleur-store-tip-");
     expect(pages()).toEqual([]); // nothing rescued, nothing failed: no page
   });
 
-  it("store AHEAD and the tip is missing locally (the overlay-failed slice): fetched, rescued, rescue head pushed BEFORE main", async () => {
+  it("a second save with nothing changed pushes nothing (only refs that differ are pushed)", async () => {
+    build();
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    calls = [];
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(calls.map((c) => c[0])).toEqual(["ls-remote"]);
+  });
+
+  it("store AHEAD and the tip is missing locally (the overlay-failed slice): ONE fetch, rescued, rescue head pushed non-force BEFORE main, local rescue branch KEPT", async () => {
     const c1 = build();
     let u = "";
     otherSessionPushes((d) => {
@@ -176,26 +210,28 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
 
     await expect(run()).resolves.toEqual({ status: "replicated" });
 
-    // the pre-outage tip is still referenced, by the rescue head, after main was forced
+    // the pre-outage tip is still referenced, by the rescue head, after main was replaced
     expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
     expect(containing(u)).toEqual([storeHead(rescueName(u))]);
     expect(git(store, ["rev-parse", storeHead("main")])).toBe(git(ws, ["rev-parse", "main"]));
-    // every push of the sequence: the rescue alone first (atomic), then the main heads+tags
+    // every push of the sequence: the rescue alone first (atomic, NON-force), then the leased heads+tags
     const pushes = pushCalls();
     expect(pushes).toHaveLength(2);
-    expect(pushes[0]).toContain(gitDataPushRefspecs(WT).rescue);
+    expect(pushes[0]).toContain(`${u}:${storeHead(rescueName(u))}`);
     expect(pushes[0]).toContain("--atomic");
-    expect(pushes[1]).toContain(gitDataPushRefspecs(WT).heads);
-    expect(pushes[1]).not.toContain(gitDataPushRefspecs(WT).rescue);
-    // the check fetched with --no-tags into its own namespace, and cleaned it up
-    const fetch = calls.find((c) => c[0] === "fetch")!;
-    expect(fetch).toContain("--no-tags");
-    expect(fetch).toContain(`+${storeHead("main")}:refs/soleur-check/${WT}/heads/main`);
+    expect(pushes[0].some((a) => a.startsWith("--force"))).toBe(false);
+    expect(pushes[1]).toContain(`--force-with-lease=${storeHead("main")}:${u}`);
+    expect(pushes[1].some((a) => a.includes("soleur-store-tip-"))).toBe(false);
+    // ONE fetch (A5) for both missing refs, --no-tags, into the check's own namespace, cleaned up after
+    expect(fetchCalls()).toHaveLength(1);
+    expect(fetchCalls()[0]).toContain("--no-tags");
+    expect(fetchCalls()[0]).toContain(`+${storeHead("main")}:refs/soleur-check/${WT}/heads/main`);
+    expect(fetchCalls()[0]).toContain(`+${storeTag("v1")}:refs/soleur-check/${WT}/tags/v1`);
     expect(git(ws, ["for-each-ref", `refs/soleur-check/`])).toBe("");
     // the live local tag was never overwritten by the check's fetch (fetchFromGitData's tags refspec would)
     expect(git(ws, ["rev-parse", "refs/tags/v1"])).toBe(c1);
-    // the local rescue branch was deleted after its confirmed push (F21)
-    expect(git(ws, ["for-each-ref", "refs/heads/soleur-store-tip-*"])).toBe("");
+    // (D3) the local rescue branch survives the session end, so the next session's agent can still see it
+    expect(localRescues()).toBe(rescueName(u));
     // (U6) exactly one rescue page: the count only, never a sha
     const p = pages();
     expect(p.map(([op]) => op)).toEqual(["git-data-store-tip-rescued"]);
@@ -203,6 +239,12 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(p[0][1]!.user_id_hash).toMatch(/^([0-9a-f]{16}|pepper_unset)$/);
     expect(p[0][2]).toEqual({ count: 2 }); // the main tip and the moved tag v1 (both at u)
     expect(JSON.stringify(p)).not.toContain(u);
+
+    // the NEXT session: the rescue branch is still there, already in the store, so nothing is pushed again
+    calls = [];
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(localRescues()).toBe(rescueName(u));
+    expect(pushCalls()).toEqual([]);
   });
 
   it("DIVERGED with the store tip present locally (merge-base behind local HEAD): rescued, not reset", async () => {
@@ -216,7 +258,23 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(git(ws, ["rev-parse", "main"])).toBe(v); // never reset
     expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
     expect(git(store, ["rev-parse", storeHead("main")])).toBe(v);
-    expect(calls.some((c) => c[0] === "fetch")).toBe(false); // present locally: no fetch
+    expect(fetchCalls()).toEqual([]); // present locally: no fetch
+  });
+
+  it("MIXED refs, the clean one sorting FIRST: the equal ref is skipped and the stale one after it is still rescued", async () => {
+    build();
+    git(ws, ["branch", "aaa"]); // sorts before main; equal in the store below
+    git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/heads/aaa:${storeHead("aaa")}`]);
+    const u = commit(ws, "u.txt", "work replicated earlier\n");
+    git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/heads/main:${storeHead("main")}`]);
+    git(ws, ["reset", "-q", "--hard", "HEAD~1"]);
+    const v = commit(ws, "v.txt", "a different line\n");
+
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
+    expect(git(store, ["rev-parse", storeHead("main")])).toBe(v);
+    // and the clean ref was not pushed at all
+    expect(pushCalls().flat().some((a) => a.includes(storeHead("aaa")))).toBe(false);
   });
 
   it("a SECOND diverged branch is checked too, not only the primary", async () => {
@@ -258,6 +316,55 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
     // the live local tag is untouched (the check never fetches into refs/tags/, unlike fetchFromGitData)
     expect(git(ws, ["rev-parse", "v1^{commit}"])).toBe(v);
+    expect(git(store, ["rev-parse", `${storeTag("v1")}^{commit}`])).toBe(v);
+  });
+
+  it("(A6) a store tag on a BLOB is not rescued and does not wedge: the push replaces it under its lease", async () => {
+    build();
+    let blob = "";
+    otherSessionPushes((d) => {
+      fs.writeFileSync(path.join(d, "blob.txt"), "a tagged blob\n");
+      blob = git(d, ["hash-object", "-w", "blob.txt"]);
+      git(d, ["tag", "blobtag", blob]);
+    }, [`+refs/tags/blobtag:${storeTag("blobtag")}`]);
+    git(ws, ["tag", "blobtag"]); // a same-name local tag on a commit
+
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(storeRefs()).not.toContain("soleur-store-tip-");
+    expect(git(store, ["rev-parse", storeTag("blobtag")])).toBe(git(ws, ["rev-parse", "main"]));
+    expect(pushCalls()[0]).toContain(`--force-with-lease=${storeTag("blobtag")}:${blob}`);
+  });
+
+  it("(A6) a LOCAL tag on a blob over a store tag on a commit: the store commit is rescued", async () => {
+    build();
+    let u = "";
+    otherSessionPushes((d) => {
+      u = commit(d, "u.txt", "tagged elsewhere\n");
+      git(d, ["tag", "t2"]);
+    }, [`+refs/tags/t2:${storeTag("t2")}`]);
+    fs.writeFileSync(path.join(ws, "b.txt"), "a local blob\n");
+    git(ws, ["tag", "t2", git(ws, ["hash-object", "-w", "b.txt"])]);
+
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
+  });
+
+  it("(A6) a rescue name HELD by a moved local branch: the tip gets a fresh, longer name; the moved branch stays local and unpushed", async () => {
+    build();
+    const u = commit(ws, "u.txt", "work replicated earlier\n");
+    git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/heads/main:${storeHead("main")}`]);
+    git(ws, ["reset", "-q", "--hard", "HEAD~1"]);
+    const v = commit(ws, "v.txt", "a different line\n");
+    // the session-start rescue branch for u, which the agent then committed on (it now holds another commit)
+    git(ws, ["branch", rescueName(u), v]);
+
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    const fresh = `soleur-store-tip-${u.slice(0, 16)}`;
+    expect(git(store, ["rev-parse", storeHead(fresh)])).toBe(u);
+    expect(git(ws, ["rev-parse", `refs/heads/${rescueName(u)}`])).toBe(v); // left alone ...
+    // ... and never pushed (its name disagrees with its tip)
+    expect(storeRefs().split("\n").map((l) => l.split(" ")[0])).not.toContain(storeHead(rescueName(u)));
+    expect(git(store, ["rev-parse", storeHead("main")])).toBe(v);
   });
 
   it("a store ref with no same-name local ref, and an earlier rescue head, are skipped", async () => {
@@ -271,7 +378,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
       `+refs/heads/soleur-store-tip-aaaaaaaaaaaa:${storeHead("soleur-store-tip-aaaaaaaaaaaa")}`,
     ]);
     await expect(run()).resolves.toEqual({ status: "replicated" });
-    expect(calls.some((c) => c[0] === "fetch")).toBe(false);
+    expect(fetchCalls()).toEqual([]);
     expect(pushCalls()).toHaveLength(1);
   });
 
@@ -281,16 +388,35 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/heads/main:${storeHead("main")}`]);
     commit(ws, "v.txt", "more\n"); // a genuine fast-forward ...
     // ... whose ancestry answer is indeterminate (a shallow boundary / missing object exits 128)
-    H.execFileSync.mockImplementation((...a: unknown[]) => {
-      const args = a[1] as string[];
-      if (args.includes("merge-base")) throw Object.assign(new Error("fatal: shallow"), { status: 128 });
-      return realExec(a[0] as string, args, { ...(a[2] as object), env: gitFixtureEnv(root) });
-    });
+    failLocalGit((args) => args.includes("merge-base"), { code: 128 });
     await expect(run()).resolves.toEqual({ status: "replicated" });
     expect(git(store, ["rev-parse", storeHead(rescueName(u))])).toBe(u);
   });
 
-  it("a fetch that lands nothing THROWS GitDataPrePushCheckError: no push at all, backup marker written, op git_data_prepush_check_failed", async () => {
+  it("(A1) a rev-parse that TIMES OUT fails closed: GitDataPrePushCheckError local_git_failed, nothing pushed, store unchanged", async () => {
+    build();
+    useMarkerRoot();
+    commit(ws, "u.txt", "work replicated earlier\n");
+    git(ws, ["push", "-q", "--force", `file://${store}`, `+refs/heads/main:${storeHead("main")}`]);
+    git(ws, ["reset", "-q", "--hard", "HEAD~1"]);
+    commit(ws, "v.txt", "a different line\n");
+    const before = storeRefs();
+    // what execFile reports when the bound kills git: no exit status, a signal
+    failLocalGit((args) => args.includes("rev-parse"), { code: null, killed: true, signal: "SIGKILL" });
+
+    const err = await run().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+    expect((err as GitDataPrePushCheckError).reason).toBe("local_git_failed");
+    expect(pushCalls()).toEqual([]);
+    expect(storeRefs()).toBe(before);
+    expect(hasGitDataMarker("backup-pending", WS, WT)).toBe(true);
+    // (A7) the op report is on the message path, with the reason and a path-free cause in extra
+    const [rep] = prepushReports();
+    expect(rep[0]).toBeNull();
+    expect(rep[1]).toMatchObject({ extra: { reason: "local_git_failed", signal: "SIGKILL" } });
+  });
+
+  it("a fetch that lands nothing THROWS GitDataPrePushCheckError fetch_mismatch: no push at all, backup marker written, op git_data_prepush_check_failed", async () => {
     build();
     useMarkerRoot();
     otherSessionPushes((d) => {
@@ -309,6 +435,7 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
 
     const err = await run().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+    expect((err as GitDataPrePushCheckError).reason).toBe("fetch_mismatch");
     expect(pushCalls()).toHaveLength(0);
     expect(storeRefs()).toBe(storeBefore); // the store is byte-identical
     expect(hasGitDataMarker("backup-pending", WS, WT)).toBe(true);
@@ -319,6 +446,48 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(pages().map(([op, tags]) => [op, tags?.reason, tags?.phase])).toEqual([
       ["git-data-unavailable", "other", "session_end"],
     ]);
+  });
+
+  it("(D2) CAS race: the store ref moves AFTER the listing and BEFORE the push → push rejected, store tip intact, store_moved, backup-pending", async () => {
+    build();
+    useMarkerRoot();
+    commit(ws, "v.txt", "this session's work\n");
+    let late = "";
+    const real = H.transport.getMockImplementation()!;
+    H.transport.mockImplementation(async (...a: unknown[]) => {
+      const args = a[0] as string[];
+      if (args[0] === "push" && late === "") {
+        // a previous lease holder's late push lands between our ls-remote and our push
+        otherSessionPushes((d) => {
+          late = commit(d, "late.txt", "a late push from another host\n");
+        }, [`+refs/heads/main:${storeHead("main")}`]);
+      }
+      return real(...a);
+    });
+
+    const err = await run().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+    expect((err as GitDataPrePushCheckError).reason).toBe("store_moved");
+    expect(git(store, ["rev-parse", storeHead("main")])).toBe(late); // NOT overwritten
+    expect(hasGitDataMarker("backup-pending", WS, WT)).toBe(true);
+    expect(pages().map(([op]) => op)).toEqual(["git-data-unavailable"]);
+    expect(prepushReports()[0][1]).toMatchObject({ extra: { reason: "store_moved", exitStatus: 1 } });
+  });
+
+  it(`(D6) more than ${GIT_DATA_MAX_DIFFERING_REFS} differing refs: too_many_refs, nothing pushed, backup-pending`, async () => {
+    build();
+    useMarkerRoot();
+    const head = git(ws, ["rev-parse", "HEAD"]);
+    const stdin = Array.from({ length: GIT_DATA_MAX_DIFFERING_REFS }, (_, i) => `create refs/heads/b${i} ${head}\n`).join("");
+    realExec("git", ["update-ref", "--stdin"], { cwd: ws, env: gitFixtureEnv(root), input: stdin, stdio: "pipe" });
+    // main + 256 branches = 257 differing refs against an empty store
+
+    const err = await run().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GitDataPrePushCheckError);
+    expect((err as GitDataPrePushCheckError).reason).toBe("too_many_refs");
+    expect(pushCalls()).toEqual([]);
+    expect(storeRefs()).toBe("");
+    expect(hasGitDataMarker("backup-pending", WS, WT)).toBe(true);
   });
 
   it("markers: success clears backup-pending; overlay-pending is cleared only when the check made ZERO rescues", async () => {
@@ -338,17 +507,74 @@ describe("pre-push store check on real shallow repositories (Guard 3)", () => {
     expect(hasGitDataMarker("overlay-pending", WS, WT)).toBe(false);
   });
 
-  it("two concurrent calls on one worktree are serialized: the second call's check starts after the first call's last push", async () => {
+  it("(D5) overlay-pending with a store-only head: it is fetched into refs/remotes/git-data/<b> at its sha, then the marker clears", async () => {
+    build();
+    useMarkerRoot();
+    writeGitDataMarker("overlay-pending", WS, WT);
+    let f = "";
+    otherSessionPushes((d) => {
+      f = commit(d, "f.txt", "a branch only the store has\n");
+      git(d, ["branch", "feature"]);
+    }, [`+refs/heads/feature:${storeHead("feature")}`]);
+
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(git(ws, ["rev-parse", "refs/remotes/git-data/feature"])).toBe(f);
+    const fetch = fetchCalls().at(-1)!;
+    expect(fetch).toContain("--no-tags");
+    expect(fetch).toContain(`+${storeHead("feature")}:refs/remotes/git-data/feature`);
+    expect(hasGitDataMarker("overlay-pending", WS, WT)).toBe(false);
+  });
+
+  it("(D5) overlay-pending and the store-only fetch FAILS: the save still succeeds, the marker stays", async () => {
+    build();
+    useMarkerRoot();
+    writeGitDataMarker("overlay-pending", WS, WT);
+    otherSessionPushes((d) => {
+      commit(d, "f.txt", "a branch only the store has\n");
+      git(d, ["branch", "feature"]);
+    }, [`+refs/heads/feature:${storeHead("feature")}`]);
+    const real = H.transport.getMockImplementation()!;
+    H.transport.mockImplementation(async (...a: unknown[]) => {
+      if ((a[0] as string[])[0] === "fetch") throw Object.assign(new Error("Command failed: git fetch"), { code: 128 });
+      return real(...a);
+    });
+
+    await expect(run()).resolves.toEqual({ status: "replicated" });
+    expect(git(store, ["rev-parse", storeHead("main")])).toBe(git(ws, ["rev-parse", "main"]));
+    expect(hasGitDataMarker("overlay-pending", WS, WT)).toBe(true);
+    const ops = H.report.mock.calls.map((c) => (c[1] as { op?: string }).op);
+    expect(ops).toContain("git_data_store_heads_fetch");
+  });
+
+  it("two concurrent calls on one worktree are serialized: while the first call's push is held, the second has not started its check", async () => {
     build();
     commit(ws, "u.txt", "saved\n");
-    // a provision dial that yields, so unserialized calls would interleave
-    H.provision.mockImplementation(async () => {
-      await new Promise((r) => setTimeout(r, 10));
-      return Buffer.from("");
+    let releasePush: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      releasePush = r;
     });
-    const [a, b] = await Promise.all([run(), run()]);
-    expect(a).toEqual({ status: "replicated" });
-    expect(b).toEqual({ status: "replicated" });
-    expect(calls.map((c) => c[0])).toEqual(["ls-remote", "push", "ls-remote", "push"]);
+    const real = H.transport.getMockImplementation()!;
+    let held = 0;
+    H.transport.mockImplementation(async (...a: unknown[]) => {
+      if ((a[0] as string[])[0] === "push") {
+        held += 1;
+        await gate;
+      }
+      return real(...a);
+    });
+
+    const first = run();
+    await vi.waitFor(() => expect(held).toBe(1)); // the first call is held inside its push
+    const second = run();
+    await vi.waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(2)); // the second call passed authorization ...
+    await new Promise((r) => setTimeout(r, 50)); // ... and had ample time to reach its provision dial and check
+    expect(H.provision).toHaveBeenCalledTimes(1); // it is waiting in the chain, not running
+    expect(calls.filter((c) => c[0] === "ls-remote")).toHaveLength(1);
+
+    releasePush();
+    await expect(first).resolves.toEqual({ status: "replicated" });
+    await expect(second).resolves.toEqual({ status: "replicated" });
+    // the second check saw the first push: nothing left to push
+    expect(calls.map((c) => c[0])).toEqual(["ls-remote", "push", "ls-remote"]);
   });
 });
