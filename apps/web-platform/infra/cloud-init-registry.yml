@@ -2474,7 +2474,7 @@ runcmd:
       # other TYPE FATALs (a plaintext volume must be RECUT, not wiped — ADR-096 footgun).
       TYPE=$(blkid -o value -s TYPE "$DEV" 2>/dev/null || true)
       case "$TYPE" in
-        "")          printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --key-file - "$DEV" ;;
+        "")          printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" ;;
         crypto_LUKS) : ;; # already LUKS — skip format (idempotent re-provision), luksOpen below
         *)           echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=refusing-non-luks-device dev=$DEV TYPE=$TYPE — expected empty (fresh raw) or crypto_LUKS; a plaintext volume must be recut, not wiped (ADR-096)" >&2; exit 1 ;;
       esac

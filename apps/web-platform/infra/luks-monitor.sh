@@ -89,15 +89,17 @@ log() {
 WL_DEVICE_TYPE=unknown WL_MOUNT_SOURCE=unknown WL_MAPPER_PRESENT=unknown
 WL_LUKS_OPEN_RESULT=unknown WL_HEADER_UUID_MATCH=unknown WL_CRYPTSETUP_UNIT_RESULT=unknown
 WL_DOPPLER_REACHABLE=unknown WL_MOUNTPOINT_OK=unknown
+WL_CIPHER=unknown WL_KEYSIZE=unknown
 export WL_DEVICE_TYPE WL_MOUNT_SOURCE WL_MAPPER_PRESENT WL_LUKS_OPEN_RESULT WL_HEADER_UUID_MATCH \
-  WL_CRYPTSETUP_UNIT_RESULT WL_DOPPLER_REACHABLE WL_MOUNTPOINT_OK
+  WL_CRYPTSETUP_UNIT_RESULT WL_DOPPLER_REACHABLE WL_MOUNTPOINT_OK WL_CIPHER WL_KEYSIZE
 
 emit_and_die() {
   WL_REASON="$1"
   export WL_DEVICE_TYPE WL_MOUNT_SOURCE WL_MAPPER_PRESENT WL_LUKS_OPEN_RESULT WL_HEADER_UUID_MATCH \
     WL_CRYPTSETUP_UNIT_RESULT WL_DOPPLER_REACHABLE WL_MOUNTPOINT_OK \
-    WL_FSTAB_MNT_DATA_LINES WL_FSTAB_MAPPER_LINE WL_COVERED_INODE_IMMUTABLE WL_REASON
-  log "FAIL ($WL_REASON): device_type=$WL_DEVICE_TYPE mount_source=$WL_MOUNT_SOURCE mapper_present=$WL_MAPPER_PRESENT luks_open_result=$WL_LUKS_OPEN_RESULT header_uuid_match=$WL_HEADER_UUID_MATCH cryptsetup_unit_result=$WL_CRYPTSETUP_UNIT_RESULT doppler_reachable=$WL_DOPPLER_REACHABLE mountpoint_ok=$WL_MOUNTPOINT_OK fstab_mnt_data_lines=${WL_FSTAB_MNT_DATA_LINES:-unknown} fstab_mapper_line=${WL_FSTAB_MAPPER_LINE:-unknown} covered_inode_immutable=${WL_COVERED_INODE_IMMUTABLE:-unknown}"
+    WL_FSTAB_MNT_DATA_LINES WL_FSTAB_MAPPER_LINE WL_COVERED_INODE_IMMUTABLE \
+    WL_CIPHER WL_KEYSIZE WL_REASON
+  log "FAIL ($WL_REASON): device_type=$WL_DEVICE_TYPE mount_source=$WL_MOUNT_SOURCE mapper_present=$WL_MAPPER_PRESENT luks_open_result=$WL_LUKS_OPEN_RESULT header_uuid_match=$WL_HEADER_UUID_MATCH cryptsetup_unit_result=$WL_CRYPTSETUP_UNIT_RESULT doppler_reachable=$WL_DOPPLER_REACHABLE mountpoint_ok=$WL_MOUNTPOINT_OK fstab_mnt_data_lines=${WL_FSTAB_MNT_DATA_LINES:-unknown} fstab_mapper_line=${WL_FSTAB_MAPPER_LINE:-unknown} covered_inode_immutable=${WL_COVERED_INODE_IMMUTABLE:-unknown} cipher=${WL_CIPHER:-unknown} keysize=${WL_KEYSIZE:-unknown}"
   if command -v workspaces_luks_emit >/dev/null 2>&1; then
     WL_LEVEL=fatal workspaces_luks_emit
   else
@@ -175,14 +177,32 @@ if mountpoint -q "$MOUNT"; then WL_MOUNTPOINT_OK=true; else WL_MOUNTPOINT_OK=fal
 
 # 2. The mapper must exist and cryptsetup status must show the mapper -> device link.
 if [ -e "$MAPPER" ]; then WL_MAPPER_PRESENT=true; else WL_MAPPER_PRESENT=false; emit_and_die mapper_absent; fi
-if cryptsetup status "$MAPPER_NAME" >/dev/null 2>&1; then
+if status_out="$(cryptsetup status "$MAPPER_NAME" 2>/dev/null)"; then
   WL_CRYPTSETUP_UNIT_RESULT=active
 else
   WL_CRYPTSETUP_UNIT_RESULT=inactive; emit_and_die cryptsetup_status_missing
 fi
 # The backing device (the mapper -> device link cryptsetup status reports).
-real_dev="$(cryptsetup status "$MAPPER_NAME" 2>/dev/null | sed -n 's/^[[:space:]]*device:[[:space:]]*//p' | head -1)"
+# EOF-draining awk (no early exit, no | head -1) prevents SIGPIPE under pipefail.
+real_dev="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*device:[[:space:]]*/ && !f { sub(/^[[:space:]]*device:[[:space:]]*/, ""); print; f=1 }')"
 [ -n "$real_dev" ] || emit_and_die mapper_device_link_missing
+
+# Active cipher and keysize extraction (#13772, ADR-343): cryptsetup 2.x prints
+# `cipher:  aes-xts-plain64` and `keysize: 512 bits` or `keysize: 512 [bits]`.
+# Validate unscrubbed values fail-closed and defer the fault to Step 6b so P1 never masks P0.
+_raw_cipher="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*cipher:[[:space:]]*/ && !f { if (NF == 2) print $2; f=1 }')"
+_raw_keysize="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*keysize:[[:space:]]*/ && !f { if (NF == 2 || (NF == 3 && ($3 == "bits" || $3 == "[bits]"))) print $2; f=1 }')"
+WL_CIPHER="$(printf '%s' "$_raw_cipher" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 64)"
+WL_KEYSIZE="$(printf '%s' "$_raw_keysize" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 64)"
+[ -n "$WL_CIPHER" ] || WL_CIPHER=unknown
+[ -n "$WL_KEYSIZE" ] || WL_KEYSIZE=unknown
+export WL_CIPHER WL_KEYSIZE
+_cipher_fault=""
+if [ -z "$_raw_cipher" ] || [[ ! "$_raw_keysize" =~ ^[0-9]+$ ]]; then
+  _cipher_fault=cipher_unreadable
+elif [ "$_raw_cipher" != "aes-xts-plain64" ] || [ "$_raw_keysize" != "512" ]; then
+  _cipher_fault=cipher_weak
+fi
 
 # 3. The backing device must be a real LUKS container (never plaintext ext4).
 dev_type="$(blkid -s TYPE -o value "$real_dev" 2>/dev/null || true)"
@@ -418,6 +438,15 @@ if [ "${LUKS_MONITOR_ASSERT_READYZ:-0}" = "1" ]; then
   log "SOLEUR_WORKSPACES_READYZ ready=true writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} workspace_count=${WL_WORKSPACE_COUNT} expected=${WL_WORKSPACE_COUNT_EXPECTED} capacity=${WL_READYZ_CAPACITY} worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown}"
 fi
 
+# 6b. Deferred active-cipher posture verdict (#13772, ADR-343): runs AFTER P0 at-rest drift
+# (Steps 3-5b) and readiness/inventory (Step 6) so a P1 cipher posture fault or parse fault
+# never masks a P0 at-rest drift or sole-copy data-loss event, while still blocking the
+# Better Stack heartbeat push below.
+case "$_cipher_fault" in
+  cipher_unreadable) emit_and_die cipher_unreadable ;;
+  cipher_weak)       emit_and_die cipher_weak ;;
+esac
+
 # All asserts passed — push the heartbeat so a dead probe FAILS it (P1-4).
 #
 # #6808 AC3 — BOTH arms below are FATAL, not WARN. Until the 2026-08-04 apply, an absent URL logged
@@ -480,5 +509,5 @@ done
 [ "$hb_pushed" = true ] || emit_readiness_and_die heartbeat_push_failed
 fi
 
-log "OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=$MAPPER escrow=ok header=readable boot_id=$BOOT_ID)"
+log "OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=$MAPPER escrow=ok header=readable cipher=$WL_CIPHER keysize=$WL_KEYSIZE boot_id=$BOOT_ID)"
 exit 0

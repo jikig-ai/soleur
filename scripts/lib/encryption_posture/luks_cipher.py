@@ -445,10 +445,12 @@ def _join_shell_continuations(raw_text: str) -> list[str]:
 
 
 def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
-    """Extract multi-line YAML flow arrays (`- [\\n ...\\n]`) and folded/literal
-    scalar items (`- >-\\n ...` / `- |\\n ...`) that mention `cryptsetup` and
-    `luksFormat` into single-line forms for `_extract_luksformat_invocations`."""
-    extra: list[str] = []
+    """Normalize multi-line YAML flow arrays (`- [\\n ...\\n]`) and folded/literal
+    scalar items (`- >-\\n ...` / `content: >-\\n ...` / `- |\\n ...`) into
+    logical lines for `_extract_luksformat_invocations`. Folded (`>`) blocks
+    replace their raw indented lines so split compliant invocations are not
+    double-scanned or false-flagged."""
+    out: list[str] = []
     i, n = 0, len(lines)
     while i < n:
         ln = lines[i]
@@ -472,34 +474,43 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
                 j += 1
             merged = " ".join(buf)
             if "cryptsetup" in merged and "luksFormat" in merged:
-                extra.append(merged)
+                out.append(merged)
             i = j + 1
             continue
-        if re.match(r"^-\s+[>|][+-]?\s*(?:#.*)?$", s):
+        m_block = re.match(
+            r"^(?:-\s+([>|])|[A-Za-z0-9_.-]+:\s+(>))(?:[1-9]?[+-]?|[+-]?[1-9]?)\s*(?:#.*)?$",
+            s,
+        )
+        if m_block:
+            indicator = m_block.group(1) or m_block.group(2)
             base_indent = len(ln) - len(ln.lstrip(" "))
-            buf = []
+            raw_block: list[str] = []
             j = i + 1
             while j < n:
                 nxt = lines[j]
                 if nxt.strip() and (len(nxt) - len(nxt.lstrip(" "))) <= base_indent:
                     break
-                buf.append(nxt.strip())
+                raw_block.append(nxt)
                 j += 1
-            merged = " ".join(b for b in buf if b)
-            if "cryptsetup" in merged and "luksFormat" in merged:
-                extra.append(merged)
+            if indicator == ">":
+                merged = " ".join(b.strip() for b in raw_block if b.strip())
+                if "cryptsetup" in merged and "luksFormat" in merged:
+                    out.append(merged)
+            else:
+                out.extend(raw_block)
             i = j
             continue
+        out.append(ln)
         i += 1
-    return extra
+    return out
 
 
 def _is_luksformat_argv(cmd: list[str]) -> bool:
     if not cmd or posixpath.basename(cmd[0]) != "cryptsetup":
         return False
-    for tok in cmd[1:]:
+    for idx, tok in enumerate(cmd[1:], start=1):
         if tok == "--":
-            return False
+            return idx + 1 < len(cmd) and cmd[idx + 1] == "luksFormat"
         if tok == "luksFormat":
             return True
     return False
@@ -551,7 +562,7 @@ def _extract_luksformat_invocations(
             return [], []
     lines = _join_shell_continuations(raw_text)
     if is_yaml:
-        lines = lines + _collect_yaml_multiline_commands(lines)
+        lines = _collect_yaml_multiline_commands(lines)
     invocations: list[list[str]] = []
     parse_errors: list[str] = []
 
@@ -633,8 +644,18 @@ def _parse_cryptsetup_cipher_flags(
     key_sizes: list[str] = []
     errors: list[str] = []
     long_targets = {"--cipher": ciphers, "--key-size": key_sizes}
-    # Other cryptsetup short options that take a required argument
+    # Other cryptsetup short/long options that take a required argument
     short_arg_opts = frozenset({"d", "h", "i", "l", "o", "S", "t", "T", "M", "p", "b"})
+    long_arg_opts = frozenset(
+        {
+            "--type", "--label", "--subsystem", "--uuid", "--key-file", "--header",
+            "--hash", "--pbkdf", "--iter-time", "--pbkdf-memory", "--pbkdf-parallel",
+            "--pbkdf-force-iterations", "--sector-size", "--key-slot", "--keyfile-offset",
+            "--keyfile-size", "--offset", "--skip", "--align-payload", "--integrity",
+            "--master-key-file", "--luks2-metadata-size", "--luks2-keyslots-size",
+            "--timeout", "--tries", "--device-size",
+        }
+    )
     i = 1
     n = len(argv)
     while i < n:
@@ -643,6 +664,9 @@ def _parse_cryptsetup_cipher_flags(
             break
         if tok == "luksFormat":
             i += 1
+            continue
+        if tok in long_arg_opts:
+            i += 2
             continue
         if tok in long_targets:
             if i + 1 >= n:
@@ -748,5 +772,17 @@ def check_luks_cipher_flags(
                         f"FAIL: {label} ({rel}) cryptsetup luksFormat passes weak key-size "
                         f"'{ks}' (expected '512' for 256-bit effective XTS) -> pin --key-size 512"
                     )
+            # MUTATION-TARGET: MB-P7b start (mandatory explicit --cipher and --key-size pinning on every luksFormat)
+            if not ciphers and not any(k in e for e in f_errs for k in ("--cipher", "-c")):
+                fails.append(
+                    f"FAIL: {label} ({rel}) cryptsetup luksFormat omits explicit --cipher "
+                    "(expected 'aes-xts-plain64') -> pin --cipher aes-xts-plain64"
+                )
+            if not key_sizes and not any(k in e for e in f_errs for k in ("--key-size", "-s")):
+                fails.append(
+                    f"FAIL: {label} ({rel}) cryptsetup luksFormat omits explicit --key-size "
+                    "(expected '512' for 256-bit effective XTS) -> pin --key-size 512"
+                )
+            # MUTATION-TARGET: MB-P7b end
     # MUTATION-TARGET: MB-P7 end
 

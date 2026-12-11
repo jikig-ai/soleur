@@ -135,7 +135,7 @@ runcmd:
     set -euo pipefail
     DEV="/dev/disk/by-id/scsi-0HC_Volume_x"
     if ! cryptsetup isLuks "$DEV"; then
-      printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --key-file - "$DEV"
+      printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"
     fi
     if [ ! -e /dev/mapper/git-data ]; then
       printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" git-data
@@ -221,7 +221,7 @@ EOF
 MAPPER_NAME="${WORKSPACES_MAPPER_NAME:-workspaces}"
 read_key() { doppler secrets get WORKSPACES_LUKS_KEY --plain --config prd_workspaces_luks; }
 KEY="$(read_key)"
-printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --key-file - "$FRESH_DEV"
+printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$FRESH_DEV"
 printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$FRESH_DEV" "$MAPPER_NAME"
 EOF
   write_file "$d/apps/web-platform/infra/soleur-host-bootstrap.sh" <<'EOF'
@@ -569,7 +569,7 @@ MAPPER="/dev/mapper/${MAPPER_NAME}"
 
 prepare_luks_target() {
   KEY="$(read_key)"
-  [ "$DRY_RUN" = "1" ] || printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --key-file - "$FRESH_DEV" \
+  [ "$DRY_RUN" = "1" ] || printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$FRESH_DEV" \
     || die "luksFormat failed"
   printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$FRESH_DEV" "$MAPPER_NAME" \
     || die "luksOpen failed"
@@ -1366,7 +1366,7 @@ EOF
 MAPPER_NAME="${WORKSPACES_MAPPER_NAME:-workspaces}"
 read_key() { doppler secrets get WORKSPACES_LUKS_KEY --plain --config prd_workspaces_luks; }
 KEY="$(read_key)"
-printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --key-file - "$FRESH_DEV"
+printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$FRESH_DEV"
 printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$FRESH_DEV" "$MAPPER_NAME"
 EOF
   write_file "$i/soleur-host-bootstrap.sh" <<'EOF'
@@ -1380,7 +1380,7 @@ EOF
 MAPPER_NAME=workspaces
 MAPPER="/dev/mapper/$MAPPER_NAME"
 FSTAB_LINE='/dev/mapper/workspaces /mnt/data ext4 defaults,nofail 0 2'
-printf '%s' "$KEY" | cryptsetup luksFormat --batch-mode --type luks2 --key-file - "$DEV" >/dev/null 2>"$ERRF"
+printf '%s' "$KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" >/dev/null 2>"$ERRF"
 printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$DEV" "$MAPPER_NAME" >/dev/null 2>"$ERRF"
 EOF
   write_file "$i/cloud-init.yml" <<'EOF'
@@ -3589,63 +3589,84 @@ def mk_luks_repo(sub, prov_rel, prov_body, extra_files=()):
 
 LUKS_OPEN_TAIL = '\ncryptsetup luksOpen --key-file - "$DEV" demo-map\necho "/dev/mapper/demo-map /mnt/demo ext4 defaults 0 2" >> /etc/fstab\n'
 mk_luks_repo("g4-weak-ks", "prov.sh", 'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 256 "$DEV"' + LUKS_OPEN_TAIL)
-mk_luks_repo("g4-flag-before", "prov.sh", 'cryptsetup --cipher aes-cbc-essiv:sha256 luksFormat "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-flag-before", "prov.sh", 'cryptsetup --cipher aes-cbc-essiv:sha256 --key-size 512 luksFormat "$DEV"' + LUKS_OPEN_TAIL)
 mk_luks_repo("g4-tricky-weak", "prov.sh",
     'cryptsetup luksFormat -caes-cbc -qs256 "$DEV"\n'
-    'sudo /sbin/cryptsetup luksFormat --cipher\n'
-    'echo "foo # bar" && cryptsetup luksFormat --key-size 256 "$DEV"\n'
-    'cryptsetup luksFormat --key-size 512 --key-size 256 "$DEV"' + LUKS_OPEN_TAIL,
+    'sudo /sbin/cryptsetup luksFormat --key-size 512 --cipher\n'
+    'echo "foo # bar" && cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 256 "$DEV"\n'
+    'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 512 --key-size 256 "$DEV"' + LUKS_OPEN_TAIL,
     extra_files=[
-        ("cloud.yml", 'runcmd:\n  - "cryptsetup luksFormat --cipher des $DEV"\n  - [cryptsetup, luksFormat, --key-size, "256", "$DEV"]\n'),
+        ("cloud.yml", 'runcmd:\n  - "cryptsetup luksFormat --cipher des --key-size 512 $DEV"\n  - [cryptsetup, luksFormat, --cipher, aes-xts-plain64, --key-size, "256", "$DEV"]\n'),
     ],
 )
 mk_luks_repo("g4-shell-yaml-hardened", "prov.sh",
     '# comment ending in \\\n'
-    'cryptsetup luksFormat --cipher des "$DEV"\n'
-    'if ! cryptsetup luksFormat --key-size 256 "$DEV"; then exit 1; fi\n'
-    '{ cryptsetup luksFormat --cipher des "$DEV"; }\n'
-    '2>>"$LOG" cryptsetup luksFormat --cipher des "$DEV"\n'
-    'doppler run -- cryptsetup luksFormat --key-size 256 "$DEV"\n'
-    "sh -c 'cryptsetup luksFormat --cipher des \"$DEV\"'\n"
-    'timeout 30 >/dev/null cryptsetup luksFormat --cipher des "$DEV"\n'
-    'sudo -uroot cryptsetup luksFormat --cipher des "$DEV"\n'
-    'bash -euo pipefail -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'bash -co pipefail "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'bash -c -o pipefail -- "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'bash -O extglob -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'sh -c - "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'bash -oO pipefail extglob -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'bash --rcfile /dev/null -c "cryptsetup luksFormat --cipher des /dev/sdb"' + LUKS_OPEN_TAIL,
+    'cryptsetup luksFormat --cipher des --key-size 512 "$DEV"\n'
+    'if ! cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 256 "$DEV"; then exit 1; fi\n'
+    '{ cryptsetup luksFormat --cipher des --key-size 512 "$DEV"; }\n'
+    '2>>"$LOG" cryptsetup luksFormat --cipher des --key-size 512 "$DEV"\n'
+    'doppler run -- cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 256 "$DEV"\n'
+    "sh -c 'cryptsetup luksFormat --cipher des --key-size 512 \"$DEV\"'\n"
+    'timeout 30 >/dev/null cryptsetup luksFormat --cipher des --key-size 512 "$DEV"\n'
+    'sudo -uroot cryptsetup luksFormat --cipher des --key-size 512 "$DEV"\n'
+    'bash -euo pipefail -c "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'
+    'bash -co pipefail "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'
+    'bash -c -o pipefail -- "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'
+    'bash -O extglob -c "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'
+    'sh -c - "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'
+    'bash -oO pipefail extglob -c "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'
+    'bash --rcfile /dev/null -c "cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"' + LUKS_OPEN_TAIL,
     extra_files=[
         # Standalone file with ZERO literal "cryptsetup" so the prefilter
         # `crypt\\\nsetup` branch is genuinely discriminated (no fixture bleed).
-        ("split.sh", 'crypt\\\nsetup luks\\\nFormat --cipher des "$DEV"\n'),
+        ("split.sh", 'crypt\\\nsetup luks\\\nFormat --cipher des --key-size 512 "$DEV"\n'),
         ("cloud.yml",
          'runcmd:\n'
-         '  - cryptsetup luksFormat --cipher des "$DEV"\n'
-         '  - [ -b "$DEV" ] && cryptsetup luksFormat --cipher des "$DEV" && [ -e "$DEV" ]\n'
-         '  - [sh, -c, "echo \\"[ok]\\" && cryptsetup luksFormat --cipher des /dev/sdb"]\n'
-         "  - [sh, -c, 'echo ''[ok]'' && cryptsetup luksFormat --cipher des /dev/sdb']\n"
+         '  - cryptsetup luksFormat --cipher des --key-size 512 "$DEV"\n'
+         '  - [ -b "$DEV" ] && cryptsetup luksFormat --cipher des --key-size 512 "$DEV" && [ -e "$DEV" ]\n'
+         '  - [sh, -c, "echo \\"[ok]\\" && cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"]\n'
+         "  - [sh, -c, 'echo ''[ok]'' && cryptsetup luksFormat --cipher des --key-size 512 /dev/sdb']\n"
          '  -\n'
          '    [\n'
          '      cryptsetup,\n'
          '      luksFormat,\n'
-         '      --cipher, des,\n'
+         '      --cipher, des, --key-size, "512",\n'
          '      /dev/sdb\n'
          '    ]\n'
          '  - [ # init luks\n'
          '      cryptsetup,\n'
          '      luksFormat,\n'
-         '      --cipher, des,\n'
+         '      --cipher, des, --key-size, "512",\n'
          '      /dev/sdb\n'
          '    ]\n'
          '  -  [\n'
          '      cryptsetup,\n'
          '      luksFormat,\n'
-         '      --cipher, des,\n'
+         '      --cipher, des, --key-size, "512",\n'
          '      /dev/sdb\n'
          '    ]\n'
-         '  - "true\\ncryptsetup luksFormat --cipher des /dev/sdb"\n'),
+         '  - "true\\ncryptsetup luksFormat --cipher des --key-size 512 /dev/sdb"\n'),
+    ],
+)
+mk_luks_repo("g4-omit-cipher", "prov.sh", 'cryptsetup luksFormat --type luks2 --key-size 512 "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-omit-ks", "prov.sh", 'cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-second-unpinned", "prov.sh",
+    'cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"\n'
+    'cryptsetup luksFormat --type luks2 --key-file - "$DEV"' + LUKS_OPEN_TAIL,
+)
+mk_luks_repo("g4-bypass-dashdash", "prov.sh", 'cryptsetup -- luksFormat "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-bypass-longopt", "prov.sh", 'cryptsetup luksFormat --label --cipher=aes-xts-plain64 --subsystem --key-size=512 "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-bypass-yaml-folded", "prov.sh",
+    'cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 "$DEV"' + LUKS_OPEN_TAIL,
+    extra_files=[
+        ("cloud.yml",
+         'write_files:\n'
+         '  - path: /usr/local/bin/fmt.sh\n'
+         '    content: >-\n'
+         '      cryptsetup\n'
+         '      luksFormat\n'
+         '      --type luks2\n'
+         '      "$DEV"\n'),
     ],
 )
 mk_luks_repo("g4-test-excluded-ok", "prov.sh",
@@ -3805,6 +3826,12 @@ run_inproc("PQC-G4-3 short clusters, dangling flag, quoted #, conflicting --key-
 run_inproc("PQC-G4-3b unquoted YAML, shell [], escaped-quote/comment/double-space/dashless flow arrays, JSON \\n, standalone crypt\\nsetup, comment \\, if !, brace, 2>>, timeout 30 >/dev/null, sudo -uroot, doppler, sh/bash -c/-co/-oO/-O/--/- --rcfile -> FAIL 24", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 24, all_match=True)
 run_inproc("PQC-G4-4a multiline compliant luksFormat + echo prose + sibling *.test.sh negative fixture -> PASS", "g4-test-excluded-ok", "g4-luks.json", 0, "encryption-posture:", 0)
 run_inproc("PQC-G4-4b LUKS apparatus containing only *.test.sh -> FAIL closed", "g4-test-only", "g4-luks.json", 1, "contains only test files", 1)
+run_inproc("PQC-G4-6 MB-P7b omits explicit --cipher -> FAIL", "g4-omit-cipher", "g4-luks.json", 1, "omits explicit --cipher", 1)
+run_inproc("PQC-G4-7 MB-P7b omits explicit --key-size -> FAIL", "g4-omit-ks", "g4-luks.json", 1, "omits explicit --key-size", 1)
+run_inproc("PQC-G4-8 MB-P7b second unpinned luksFormat after compliant first -> FAIL 2", "g4-second-unpinned", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
+run_inproc("PQC-G4-9 MB-P7b bypass cryptsetup -- luksFormat -> FAIL 2", "g4-bypass-dashdash", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
+run_inproc("PQC-G4-10 MB-P7b bypass value-taking --label/--subsystem masking flags -> FAIL 2", "g4-bypass-longopt", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
+run_inproc("PQC-G4-11 MB-P7b bypass YAML mapping-key folded block content: >- -> FAIL 2", "g4-bypass-yaml-folded", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
 
 # Schema error multi-row sweep (exact count 11)
 run_inproc("PQC-SCHEMA 11 distinct schema rules (dup prim/prov, bool bits, null retrieved_on, non-str enforced_at, extra exception/store/conn keys, invalid enums) -> FAIL 11", "g3-ok", "pqc-schema-errs.json", 1, "schema invalid (11 error(s))", 11)
@@ -4002,6 +4029,8 @@ run_mutation "MB-P6/commented" "MB-P6" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-env
 run_mutation "MB-P6/self-cert" "MB-P6" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-env-selfcert.json"
 run_mutation "MB-P7/weak-ks" "MB-P7" "$PQC_FIXTURE/g4-weak-ks" "$PQC_FIXTURE/g4-luks.json"
 run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIXTURE/g4-luks.json"
+run_mutation "MB-P7b/omit-cipher" "MB-P7b" "$PQC_FIXTURE/g4-omit-cipher" "$PQC_FIXTURE/g4-luks.json"
+run_mutation "MB-P7b/omit-ks" "MB-P7b" "$PQC_FIXTURE/g4-omit-ks" "$PQC_FIXTURE/g4-luks.json"
 run_mutation "MB-P8/kex-mismatch" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-kex-mismatch.json"
 run_mutation "MB-P8/proc-mismatch" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-proc-mismatch.json"
 run_mutation "MB-P8/blocked-paid" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-blocked-paid.json"
@@ -4031,7 +4060,7 @@ fi
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=385  # measured TOTAL (372 + 9 PQC-W1-10..18 + 4 MB-P8/10); raise with every added case (slack is attack budget)
+MIN_CASES=393  # measured TOTAL (385 + 6 PQC-G4-6..11 + 2 MB-P7b); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

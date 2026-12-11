@@ -186,9 +186,13 @@ def classify_probe($host; $ident; $unit):
       | if $f == null then {kind: "junk", age: $age} else {kind: "ok", age: $age, f: $f} end
     elif ($m | test("^FAIL \\([a-z_]+\\): ")) then {kind: "fail", age: $age}
     else {kind: "junk", age: $age} end;
+def cipher_ok:
+  (((.f | has("cipher")) | not) and ((.f | has("keysize")) | not))
+  or ((.f.cipher // "") == "aes-xts-plain64" and (.f.keysize // "") == "512");
 def row_green:
   .kind == "ok" and (.f.device_type // "") == "crypto_LUKS"
-  and (.f.mount_source // "") == "/dev/mapper/workspaces" and (.f.escrow // "") == "ok";
+  and (.f.mount_source // "") == "/dev/mapper/workspaces" and (.f.escrow // "") == "ok"
+  and cipher_ok;
 def classify_ready:
   str(.message) as $m
   | age as $age
@@ -222,6 +226,7 @@ w2l_probe_verdict() {
         elif ($r.f.device_type // "") != "crypto_LUKS" then "RED reason=probe_not_luks"
         elif ($r.f.mount_source // "") != "/dev/mapper/workspaces" then "RED reason=probe_mount_source"
         elif ($r.f.escrow // "") != "ok" then "RED reason=probe_escrow"
+        elif ($r | cipher_ok | not) then "RED reason=probe_cipher_weak"
         else "GREEN boot_id=\($r | bid) age_s=\($r.age)" end
       end' "$f" 2>/dev/null)" || out=""
   [[ -n "$out" ]] || out="RED reason=probe_judge_error"
