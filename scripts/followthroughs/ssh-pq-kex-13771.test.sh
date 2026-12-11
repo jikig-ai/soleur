@@ -75,8 +75,8 @@ out_file=""
 
 case "$path_only" in
   repos/*/actions/workflows/web-platform-release.yml/runs)
-    [[ "$query" == *"branch=main"* && "$query" == *"status=completed"* && "$query" == *"created=%3E%3D"* && "$query" == *"per_page=100"* ]] \
-      || refuse "release runs missing required query selectors: $query"
+    [[ "$query" == *"branch=main"* && "$query" == *"status=completed"* && "$query" == *"created=%3E%3D"* && "$query" == *"per_page=100"* && "$query" != *"event=push"* ]] \
+      || refuse "release runs missing required query selectors (or queried event=push): $query"
     out_file="$FAKE_GH_FIXDIR/release-runs.json" ;;
   repos/*/actions/workflows/apply-web-platform-infra.yml/runs)
     [[ "$query" == *"event=workflow_dispatch"* && "$query" == *"branch=main"* && "$query" == *"status=completed"* && "$query" == *"created=%3E%3D"* && "$query" == *"per_page=100"* ]] \

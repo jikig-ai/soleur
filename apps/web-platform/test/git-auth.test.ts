@@ -944,7 +944,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     }
   }
 
-  test.each(["git", "ssh"] as const)(
+  test.each(["ssh", "git"] as const)(
     "%s helper: OpenSSH 10.0p2 places mlkem768x25519-sha256 first without fallback alert",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
@@ -977,7 +977,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     },
   );
 
-  test.each(["git", "ssh"] as const)(
+  test.each(["ssh", "git"] as const)(
     "%s helper: OpenSSH 9.6p1 places sntrup761x25519-sha512@openssh.com first and omits mlkem768x25519-sha256",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
@@ -995,7 +995,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     },
   );
 
-  test.each(["git", "ssh"] as const)(
+  test.each(["ssh", "git"] as const)(
     "%s helper: execFileSync throwing falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports probe_threw as plain object",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
@@ -1034,7 +1034,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     },
   );
 
-  test.each(["git", "ssh"] as const)(
+  test.each(["ssh", "git"] as const)(
     "%s helper: classical-only ssh -Q kex degrades to supported classical Curve25519 KEX and reports no_hybrid_pq",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
@@ -1061,7 +1061,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     },
   );
 
-  test.each(["git", "ssh"] as const)(
+  test.each(["ssh", "git"] as const)(
     "%s helper: zero-overlap ssh -Q kex falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports no_hybrid_pq",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
