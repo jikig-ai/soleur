@@ -153,6 +153,8 @@ describe("chatReducer — workspace_storage_notice", () => {
     const s1 = chatReducer(base, { type: "workspace_storage_notice", conversationId: "c1", variant: "backup_failed" });
     const s2 = chatReducer(s1, { type: "workspace_storage_notice", conversationId: "c1", variant: null });
     expect(s2.storageNotice ?? null).toBeNull();
+    // null on an empty slot is a no-op (same state object)
+    expect(chatReducer(s2, { type: "workspace_storage_notice", conversationId: "c1", variant: null })).toBe(s2);
   });
 
   it("a mid-stream frame leaves streamState, activeStreams, messages and live narration untouched", async () => {
@@ -269,6 +271,27 @@ describe("useWebSocket — workspace_storage_notice arm", () => {
     expect(result.result.current.storageNotice).toBeNull();
   });
 
+  // C1 (review B16): the ws arm's conversation filter is the ONLY guard against another conversation's frame touching
+  // this one's card (the reducer's null branch no longer compares ids). Dropping the filter turns this row red.
+  it("a frame bound to another conversation never replaces or clears this conversation's card", async () => {
+    const result = await connectAndResume("conv-a");
+    serverSend({ type: "workspace_storage_notice", variant: "stale_workspace", conversationId: "conv-a" });
+    await waitFor(() => expect(result.result.current.storageNotice?.variant).toBe("stale_workspace"));
+    serverSend({ type: "workspace_storage_notice", variant: "backup_failed", conversationId: "conv-b" });
+    serverSend({ type: "workspace_storage_notice", variant: null, conversationId: "conv-b" });
+    await act(async () => {});
+    expect(result.result.current.storageNotice).toEqual({ conversationId: "conv-a", variant: "stale_workspace", anchorId: null });
+  });
+
+  // C2 (review B16): the exposure filter hides a slot recorded for the conversation the hook was bound to BEFORE.
+  it("a card recorded for the previous conversation is not exposed once the hook binds another", async () => {
+    const result = await connectAndResume("conv-a");
+    serverSend({ type: "workspace_storage_notice", variant: "stale_workspace", conversationId: "conv-a" });
+    await waitFor(() => expect(result.result.current.storageNotice?.variant).toBe("stale_workspace"));
+    serverSend({ type: "session_started", conversationId: "conv-b" });
+    await waitFor(() => expect(result.result.current.storageNotice).toBeNull());
+  });
+
   it("drops the cut store_unavailable variant at the zod boundary without throwing", async () => {
     const result = await connectAndResume("conv-a");
     serverSend({ type: "workspace_storage_notice", variant: "store_unavailable", conversationId: "conv-a" });
@@ -306,11 +329,15 @@ vi.mock("next/navigation", () => ({
 }));
 
 describe("ChatSurface — workspace storage card render", () => {
+  let savedInnerWidth = 0;
   beforeEach(() => {
     useRealHook = false;
+    savedInnerWidth = window.innerWidth;
   });
   afterEach(() => {
     useRealHook = true;
+    window.innerWidth = savedInnerWidth;
+    vi.restoreAllMocks();
   });
 
   async function renderWith(overrides: Parameters<typeof createWebSocketMock>[0]) {
@@ -322,6 +349,9 @@ describe("ChatSurface — workspace storage card render", () => {
   function card(container: HTMLElement): HTMLElement | null {
     return container.querySelector('[data-message-type="workspace_storage_notice"]');
   }
+  function region(container: HTMLElement): HTMLElement | null {
+    return container.querySelector('[data-testid="workspace-storage-notice-region"]');
+  }
 
   it.each(["stale_workspace", "backup_failed"] as const)("renders %s as a quiet status card", async (variant) => {
     const { container } = await renderWith({
@@ -330,8 +360,11 @@ describe("ChatSurface — workspace storage card render", () => {
     });
     const node = card(container);
     expect(node).not.toBeNull();
-    expect(node!.getAttribute("role")).toBe("status");
-    expect(node!.getAttribute("aria-live")).toBe("polite");
+    // The live region is the card's container (always mounted, see below); the card itself is not a second region.
+    const live = node!.closest('[role="status"]');
+    expect(live).toBe(region(container));
+    expect(live!.getAttribute("aria-live")).toBe("polite");
+    expect(node!.querySelector('[role="status"],[aria-live]')).toBeNull();
     const ps = node!.querySelectorAll("p");
     expect(ps).toHaveLength(2);
     expect(ps[0]!.textContent).toBe(APPROVED[variant].title);
@@ -351,13 +384,52 @@ describe("ChatSurface — workspace storage card render", () => {
     const node = card(container)!;
     const classes = [node, ...Array.from(node.querySelectorAll("*"))].map((el) => el.getAttribute("class") ?? "").join(" ");
     expect(classes).not.toMatch(/\b(?:truncate|whitespace-nowrap|line-clamp-\d+|w-\[\d+px\]|min-w-\[\d+px\]|overflow-x-auto)\b/);
-    // happy-dom has no layout engine; this guards the measurable half (no element wider than its box).
-    expect(node.scrollWidth).toBeLessThanOrEqual(Math.max(node.clientWidth, 375));
   });
 
   it("renders nothing when the hook exposes no slot (mismatched conversation is dropped upstream)", async () => {
     const { container } = await renderWith({ messages: [textMsg("m1", "user")], storageNotice: null });
     expect(card(container)).toBeNull();
+  });
+
+  // A role="status" region inserted already populated is not reliably announced (NVDA / VoiceOver): the region is
+  // mounted, empty and visually hidden, before any card, and the SAME node receives the card.
+  it("the live region is always mounted: empty without a card, and the same node once the card arrives", async () => {
+    const messages = [textMsg("m1", "user")];
+    const { container, rerender } = await renderWith({ messages, storageNotice: null });
+    const empty = region(container);
+    expect(empty).not.toBeNull();
+    expect(empty!.getAttribute("role")).toBe("status");
+    expect(empty!.getAttribute("aria-live")).toBe("polite");
+    expect(empty!.textContent).toBe("");
+    expect(empty!.className).toContain("sr-only");
+    wsReturn = createWebSocketMock({
+      realConversationId: "test-id",
+      messages,
+      storageNotice: { conversationId: "test-id", variant: "backup_failed", anchorId: "m1" },
+    });
+    const { ChatSurface } = await import("@/components/chat/chat-surface");
+    rerender(<ChatSurface variant="full" conversationId="test-id" />);
+    expect(region(container)).toBe(empty);
+    expect(empty!.textContent).toContain(APPROVED.backup_failed.title);
+    expect(empty!.className).not.toContain("sr-only");
+  });
+
+  // B13: the card is not a message, so a card that lands while idle (session-end backup_failed after the reply
+  // settled) must still follow the user to the bottom when they are there.
+  it("a card that arrives with no new message still scrolls a near-bottom user to the latest", async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, writable: true, value: scrollIntoView });
+    const messages = [textMsg("m1", "user"), textMsg("m2", "assistant")];
+    const { rerender } = await renderWith({ messages, storageNotice: null });
+    scrollIntoView.mockClear();
+    wsReturn = createWebSocketMock({
+      realConversationId: "test-id",
+      messages,
+      storageNotice: { conversationId: "test-id", variant: "backup_failed", anchorId: "m2" },
+    });
+    const { ChatSurface } = await import("@/components/chat/chat-surface");
+    rerender(<ChatSurface variant="full" conversationId="test-id" />);
+    expect(scrollIntoView).toHaveBeenCalled();
   });
 
   it("places the card after its anchor and above the in-flight reply", async () => {
@@ -393,13 +465,15 @@ describe("ChatSurface — workspace storage card render", () => {
 
   describe("reconnect strip (CPO C9)", () => {
     it("says only \"Continuing…\" while stale_workspace shows", async () => {
+      const { RECONNECT_STRIP_STALE_WORKSPACE_COPY } = await import("@/components/chat/chat-copy");
+      expect(RECONNECT_STRIP_STALE_WORKSPACE_COPY).toBe("Continuing…");
       const { getByTestId } = await renderWith({
         messages: [textMsg("m1", "user")],
         connection: { phase: "live", resumedAt: Date.UTC(2026, 11, 11, 9, 14) },
         storageNotice: { conversationId: "test-id", variant: "stale_workspace", anchorId: "m1" },
       });
       const strip = getByTestId("connection-resumed");
-      expect(strip.textContent).toBe("Continuing…");
+      expect(strip.textContent).toBe(RECONNECT_STRIP_STALE_WORKSPACE_COPY);
       expect(within(strip).queryByText(/restored/)).toBeNull();
     });
 

@@ -38,3 +38,9 @@ export const WORKSPACE_STORAGE_NOTICE_COPY: Record<WorkspaceStorageNoticeVariant
     body: "Recent changes in this project aren't backed up on our side yet. You can keep working. We've been alerted.",
   },
 };
+
+/**
+ * #13891 (CPO C9) — the reconnect strip's whole text while the `stale_workspace` card shows: never "workspace restored"
+ * next to a card saying the latest version was not loaded. Moved here from the render site (no wording change).
+ */
+export const RECONNECT_STRIP_STALE_WORKSPACE_COPY = "Continuing…";

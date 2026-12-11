@@ -2462,7 +2462,8 @@ export function storageNoticeAnchorIndex(messages: readonly ChatMessage[]): numb
 
 /**
  * Applies one `workspace_storage_notice` frame to the slot. Returns the SAME slot object for an identical re-send so
- * callers can keep state identity (the card does not jump on reattach). `null` removes the slot for its conversation.
+ * callers can keep state identity (the card does not jump on reattach). `null` removes the slot: the ws arm has already
+ * dropped a frame bound to another conversation, so no id compare is needed here.
  */
 export function applyWorkspaceStorageNotice(
   slot: WorkspaceStorageNoticeSlot | null,
@@ -2470,9 +2471,7 @@ export function applyWorkspaceStorageNotice(
   conversationId: string,
   variant: WorkspaceStorageNoticeVariant | null,
 ): WorkspaceStorageNoticeSlot | null {
-  if (variant === null) {
-    return slot && slot.conversationId === conversationId ? null : slot;
-  }
+  if (variant === null) return null;
   if (slot && slot.conversationId === conversationId && slot.variant === variant) return slot;
   const idx = storageNoticeAnchorIndex(messages);
   return { conversationId, variant, anchorId: idx >= 0 ? (messages[idx]?.id ?? null) : null };

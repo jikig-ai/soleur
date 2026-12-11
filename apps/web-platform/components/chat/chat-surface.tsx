@@ -45,13 +45,18 @@ import { isAuthModeErrorCode } from "@/lib/types";
 import type {
   InteractivePromptResponsePayload,
   InteractivePromptPayload,
+  WorkspaceStorageNoticeVariant,
 } from "@/lib/types";
 import type {
   ChatInteractivePromptMessage,
   ChatDebugEventMessage,
 } from "@/lib/chat-state-machine";
 import { deriveReconnectView, resolveStorageNoticeIndex } from "@/lib/chat-state-machine";
-import { CONTEXT_RESET_COPY, WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
+import {
+  CONTEXT_RESET_COPY,
+  RECONNECT_STRIP_STALE_WORKSPACE_COPY,
+  WORKSPACE_STORAGE_NOTICE_COPY,
+} from "@/components/chat/chat-copy";
 import { workflowEndedCopy } from "@/lib/workflow-ended-copy";
 import { Button } from "@/components/ui/button";
 
@@ -62,16 +67,15 @@ export type ChatSurfaceVariant = "full" | "sidebar";
 const RESUMED_NOTICE_MS = 4000;
 
 /**
- * #13891 (keyward B-3) — the quiet in-chat workspace storage card. A status, not an error: `role="status"` and
- * `aria-live="polite"`, never `role="alert"`; no icon, no control, no warning colour; the title is a `<p>`, not a
- * heading. Classes are the `context_reset` card's plus `flex flex-col gap-1` (implementation brief section 2).
+ * #13891 (keyward B-3) — the quiet in-chat workspace storage card. A status, not an error: it renders inside the
+ * always-mounted `role="status"` / `aria-live="polite"` region (never `role="alert"`); no icon, no control, no warning
+ * colour; the title is a `<p>`, not a heading. Classes are the `context_reset` card's plus `flex flex-col gap-1`
+ * (implementation brief section 2).
  */
-function WorkspaceStorageNoticeCard({ variant }: { variant: keyof typeof WORKSPACE_STORAGE_NOTICE_COPY }) {
+function WorkspaceStorageNoticeCard({ variant }: { variant: WorkspaceStorageNoticeVariant }) {
   const copy = WORKSPACE_STORAGE_NOTICE_COPY[variant];
   return (
     <div
-      role="status"
-      aria-live="polite"
       data-message-type="workspace_storage_notice"
       className="flex flex-col gap-1 rounded-xl border border-soleur-border-default bg-soleur-bg-surface-1/40 px-4 py-3"
     >
@@ -544,7 +548,8 @@ export function ChatSurface({
     // source, and its intermediate positions flash the Jump-to-latest pill.
     if (!nearBottomRef.current) return;
     scrollToLatest("auto");
-  }, [messages, scrollToLatest]);
+    // #13891 — the storage card is not a message: a card that lands while idle must follow the user down too.
+  }, [messages, storageNotice, scrollToLatest]);
 
   // Recompute the near-bottom gate on viewport changes that emit no onScroll:
   // the iOS keyboard opening (visualViewport shrinks) and any container resize.
@@ -1123,7 +1128,7 @@ export function ChatSurface({
             {/* #13891 CPO C9 — never say "workspace restored" next to a card saying the latest version was not
                 loaded: while `stale_workspace` shows, the strip says only "Continuing…". */}
             {storageNotice?.variant === "stale_workspace"
-              ? "Continuing…"
+              ? RECONNECT_STRIP_STALE_WORKSPACE_COPY
               : connection.resumedAt
                 ? `— Continuing from ${new Date(connection.resumedAt).toLocaleString()} · workspace restored —`
                 : "— Continuing… · workspace restored —"}
@@ -1436,16 +1441,23 @@ export function ChatSurface({
               );
             });
             // #13891 (CTO V7) — one storage card slot, not a message: it sits after the last settled message and
-            // above any in-flight reply (brief section 5), so a streaming bubble never ends up above it.
-            if (storageNotice) {
-              rendered.splice(
-                resolveStorageNoticeIndex(storageNotice, messages) + 1,
-                0,
-                <div key="workspace-storage-notice" className="min-w-0">
-                  <WorkspaceStorageNoticeCard variant={storageNotice.variant} />
-                </div>,
-              );
-            }
+            // above any in-flight reply (brief section 5), so a streaming bubble never ends up above it. Its live
+            // region is ALWAYS mounted (empty and visually hidden at the end of the list when there is no card): a
+            // `role="status"` region inserted already populated is not reliably announced, so the same keyed node
+            // receives the card when it arrives.
+            rendered.splice(
+              storageNotice ? resolveStorageNoticeIndex(storageNotice, messages) + 1 : rendered.length,
+              0,
+              <div
+                key="workspace-storage-notice"
+                role="status"
+                aria-live="polite"
+                data-testid="workspace-storage-notice-region"
+                className={storageNotice ? "min-w-0" : "sr-only"}
+              >
+                {storageNotice && <WorkspaceStorageNoticeCard variant={storageNotice.variant} />}
+              </div>,
+            );
             return rendered;
           })()}
 
