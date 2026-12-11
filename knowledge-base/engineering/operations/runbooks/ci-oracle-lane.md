@@ -31,7 +31,7 @@ batch that mixes a code PR in, a malformed diff — yields the full battery.
 |---|---|---|
 | **dark** | `CI_ORACLE_LANE` unset or empty | the `oracle-selection` job is SKIPPED — no runner, no checkout, zero cost; every leg runs; `oracle-index-check` prints `not-oracle-only` and exits 0 inside a minute |
 | **locked-telemetry** | `CI_ORACLE_LANE=on` AND `ORACLE_LANE_LOCKED=1` in env (the driver's `O-LOCK-READ` re-lock — the committed `readonly` literal was removed by #12300; no `ci.yml` env wires it today, so reaching it is an excluded-path edit) | the job runs and classifies; `active` is NEVER `true`; each oracle-classified run emits a `SOLEUR_ORACLE_LANE … would_skip=<leg list>` notice instead of skipping — five legs normally, four when the diff touched `knowledge-base/engineering/architecture/diagrams/*` (`test-webplat` is retained: diagrams feed its surface) — this stream was the blocking pre-activation audit evidence (satisfied on #10865); post-unlock it is the re-lock/rollback telemetry stream |
-| **active** | `CI_ORACLE_LANE=on` AND the lock literal removed by a separate authorized PR (#12300, merged 2026-11-08) | the five legs in `skip_legs` skip on `pull_request`/`merge_group`, tolerated by the `test` aggregator's `ORACLE-ONLY-SKIP` arm; `shard-totality-mutations` skips; `oracle-index-check` runs the manifest |
+| **active** | `CI_ORACLE_LANE=on` AND the lock literal removed by a separate authorized PR (#12300, merged 2026-11-08) | the five legs in `skip_legs` skip on `pull_request`/`merge_group`, tolerated by the `test` aggregator's `ORACLE-ONLY-SKIP` arm; `shard-totality-mutations` skips; `oracle-index-check` skips checkout/manifest as a sub-minute no-op on plain-docs diffs (`docs_only=true`, #13850) and runs the manifest on index/diagram/delete/exec-mode oracle diffs (`docs_only=false`) |
 
 A non-empty value that is not exactly `on` (`off`, `ON`, `on ` with whitespace) is NONE of these: the job runs <!-- markdownlint-disable-line MD038 -->
 but the driver stops at `reason=switch_off` with `switch=invalid` — telemetry for a mistyped value, never an off
@@ -50,6 +50,7 @@ One `::notice title=ci-oracle-lane::` line per executed job, also in the step su
 | `files` | changed-path count in the diff listing — set before the per-path loop, so a mid-loop `malformed_diff` abort still reports the total count (0 on pre-listing exits) |
 | `reason` | the verdict token — enum below |
 | `oracle_only` | `true` iff every changed path is in the surface |
+| `docs_only` | `true` iff `oracle_only=true` and every changed entry is plain `(A, 000000->100644)` or `(M, 100644->100644)` under `knowledge-base/**/*.md` (excluding `diagrams/*`) or root `*.md` with zero `test-affected-paths.sh` or oracle-data edits (#13850); `false` on deletions `D`, mode `100755`, diagrams, index edits, or fallback |
 | `would_skip` | `none`, or the leg list on any oracle-classified run — emitted while locked AND when `active=true` — five legs, or four when a diagrams path was in the diff (the audit datum) |
 | `active` | `true` only when oracle_only AND `on` AND unlocked — never while locked |
 
@@ -95,7 +96,11 @@ One `::notice title=ci-oracle-lane::` line per executed job, also in the step su
 
 The job runs the manifest across K=5 parallel matrix legs (`oracle-index-check (k/5)`): each leg executes only
 the `scripts/ci-oracle-lane-suites.txt` members its `scripts/ci-oracle-lane-legs.tsv` row assigns to `ORACLE_LEG`,
-serially, and propagates the first non-zero exit. Leg assignment is committed data (ADR-240 shape);
+serially, and propagates the first non-zero exit. Since #13850 (2026-12-11), the checkout uses `fetch-depth: 1`
+(after retiring the `#12262` `SANDBOX_DIFF_NAMES` depth-0 debt and the `#12274` `Fetch origin/main` step) and is
+gated on `oracle_only == 'true' && docs_only != 'true'`: pure plain-docs diffs (`docs_only=true`) skip checkout
+and exit `0` after `ORACLE_LEG` validation with `oracle-index-check: docs-only`, while index edits, deletions `D`,
+mode `100755`, diagrams, and transition runs where `docs_only` is unset/empty still run the full manifest. Leg assignment is committed data (ADR-240 shape);
 `check_legs()` in the sentinel pins legs ≡ manifest parity bi-directionally — a member added to the manifest
 without a legs row reds the sentinel, and fails the leg closed at runtime. On a PR or queue entry a leg failure
 rolls up into the required `test` aggregator and blocks merge.
@@ -169,6 +174,7 @@ gh variable delete CI_ORACLE_LANE --repo jikig-ai/soleur
 ```
 
 New runs skip the `oracle-selection` job at zero runner cost and every leg runs — fail closed by construction.
+Note (rollback asymmetry, #13850 / ADR-276 Amendment 2026-12-11): deleting `CI_ORACLE_LANE` reverts `oracle-selection` and `docs_only` only; it does NOT disable `e2e`'s in-job `pull_request`/`merge_group` docs-only skip, which rolls back independently via a git revert of `scripts/ci-e2e-classify.sh` or `.github/workflows/ci.yml`.
 A softer revert path is the `ORACLE_LANE_LOCKED=1` env re-lock (`O-LOCK-READ`): it restores locked-telemetry
 without deleting the variable, but no `ci.yml` env wires it today so it requires an excluded-path edit.
 A run whose `oracle-selection` already completed keeps its cached outputs; "Re-run all jobs" re-executes the

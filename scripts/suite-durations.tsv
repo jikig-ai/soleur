@@ -501,6 +501,7 @@ scripts/followthroughs/pr-battery-gate-saving-9323	160471	measured
 scripts/followthroughs/registry-clientip-alert-7530	34158	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1459	measured
 scripts/followthroughs/soleur-repo-owner-13473	94	measured
+scripts/followthroughs/ssh-pq-kex-13771	1658	floor
 scripts/followthroughs/t5-skip-persistence-bound-7510	38613	measured
 scripts/followthroughs/tty-ack-migration-9387	3096	measured
 scripts/followthroughs/web-platform-node24-pqc-13769	1658	floor

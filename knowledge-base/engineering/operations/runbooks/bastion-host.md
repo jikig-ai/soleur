@@ -348,7 +348,7 @@ passed at `ssh_hostkey`, then unmasks and starts sshd. Every start and reload of
 the loopback, established, DHCP and connector rows, nothing else), and the proof. The drop-in pins the started daemon to
 `/usr/sbin/sshd -D` (no `SSHD_OPTS`), so the daemon proved is the daemon served. A refusal writes one word to
 `/run/soleur/ssh-gate.verdict`: `not_armed`, `chain_absent`, `gate_env_invalid`, `chain_not_closed`, or a proof word
-(`hostkey_count`, `hostkey_mismatch`, `sshd_t_failed`, `ssh_keygen_absent`). A refused start retries every 10 s with no
+(`hostkey_count`, `hostkey_mismatch`, `kex_not_pq`, `sshd_t_failed`, `ssh_keygen_absent`). A refused start retries every 10 s with no
 start limit, so a refusal that clears (an nftables restart in progress) recovers by itself. `ssh.service`
 `Requires=nftables.service`, so it stops when the ruleset cannot load. The only login is `soleur-jump`
 (key-only, from the connector holder's private address, port forwarding to tcp/22 on the web hosts and git-data, no shell).
@@ -356,8 +356,8 @@ start limit, so a refusal that clears (an nftables restart in progress) recovers
 **Not-ready first boot.** Two stages are new; both end in the "Not-ready birth" handling above (power-off, issue,
 recovery line):
 
-- `fresh_boot_not_ready_ssh_hostkey`: the host does not serve exactly the Terraform-minted key. `detail` is the proof's
-  word (`hostkey_mismatch`, `hostkey_count`, `sshd_t_failed`, `ssh_keygen_absent`). The template or the key input is wrong; fix it in a PR, then the replace.
+- `fresh_boot_not_ready_ssh_hostkey`: the host does not serve exactly the Terraform-minted key or lacks hybrid-PQ-first `KexAlgorithms`. `detail` is the proof's
+  word (`hostkey_mismatch`, `hostkey_count`, `kex_not_pq`, `sshd_t_failed`, `ssh_keygen_absent`). The template or the key input is wrong; fix it in a PR, then the replace.
 - `fresh_boot_not_ready_ssh_listen`: sshd did not come up listening behind the gate. `detail` is
   `result=<unit Result> verdict=<gate word, invalid, or empty>`. A verdict names the gate's refusal (for example
   `chain_not_closed`: the loaded input chain is not the rendered closed chain); an empty verdict means sshd itself,
@@ -386,7 +386,7 @@ reason carries its variable part in the token itself (`ssh_gate_<word>`, `ssh_do
   readable from the page. Read 3 cannot help on a later boot (no event), so the only reading is the monitor's state;
   treat it as `ssh_down_unknown` below.
 
-Before a replace for `ssh_gate_sshd_t_failed`, `ssh_gate_hostkey_count` or `ssh_gate_hostkey_mismatch` on a later boot,
+Before a replace for `ssh_gate_sshd_t_failed`, `ssh_gate_hostkey_count`, `ssh_gate_hostkey_mismatch` or `ssh_gate_kex_not_pq` on a later boot,
 read the rehearsal's RB and HK rows on `main` (`bastion-runcmd-rehearsal.test.sh` in the latest `infra-validation` run):
 these words can follow an openssh upgrade, and a red row there means the new host would fail the same way at
 `ssh_hostkey`; land a template PR first. `ssh_gate_chain_not_closed` after an unattended apt run can be an nftables
@@ -428,7 +428,7 @@ typed go.
   and every live `ssh.` rule is exactly that host's `ssh://<ip>:22`. It reads `CF_API_TOKEN` from Doppler
   `prd_terraform` and the tunnel ids from `terraform output` of an initialised `apps/web-platform/infra`. A failed read
   is `live-unreadable`, never `clear`.
-- In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`.
+- In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h> kex=<alg|unknown>`.
   Done is `reason=ok holder=web-1`. `jump_hostkey_mismatch` means `ssh.` lands on a host other than the holder: stop,
   do not re-dispatch, and read `jump_holder_verdict`.
 
@@ -534,14 +534,16 @@ the bridge or the holder until the probe prints `verdict=PASS`.
 gh workflow run jump-dial-probe.yml --ref main
 gh run list --workflow jump-dial-probe.yml --event workflow_dispatch -L1 --json databaseId,url
 gh run watch <id> --exit-status
-gh run view <id> --log | grep -m1 'SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict='
+gh run view <id> --log | grep 'SOLEUR_JUMP_DIAL v=1 '
 ```
 
 Done is `SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3` (`targets` counts `jump` too). One line per
-host comes before it: `target=jump banner=n/a hostkey=ok`, then `target=<t> banner=ok hostkey=ok`.
+host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skipped>`, then `target=<t> banner=ok hostkey=ok kex=<alg|unknown|skipped>`.
 
-- **No `SOLEUR_JUMP_DIAL` line at all.** The probe runs behind the bridge, and the bridge's own jump up-check failed
-  first. Read the bridge step's `::error::` line: `jump_hostkey_mismatch` (`ssh.` lands on a host other than the
+- **No `SOLEUR_JUMP_DIAL` line at all.** The probe runs behind the bridge, and the bridge's own setup or jump up-check failed
+  first. Read the bridge step's `::error::` line: `verdict=ssh_config_refused reason=kex_pq_unavailable` (the runner's
+  local `ssh -Q kex` offered no hybrid-PQ KEX algorithm; `write-ssh-config.sh` refused before writing a config — fix the
+  runner image or OpenSSH package, do not dispatch again until fixed), `jump_hostkey_mismatch` (`ssh.` lands on a host other than the
   holder: stop, breach triage per ADR-237), `jump_unreachable` or `jump_kex_closed` with `cause=cf_access_token_<v>`,
   and, for a dead token, `ci_ssh_access_denied` with its remedy (runbooks/ci-ssh-token-replace.md). With
   `cause=cf_access_token_live` (or `unverifiable`, `unavailable`) the token is not the fault: the jump itself did not

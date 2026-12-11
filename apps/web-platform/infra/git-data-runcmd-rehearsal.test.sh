@@ -392,7 +392,7 @@ fi
 # (`[[:space:]]*#.*$`) destroys all four because it is zero-width AND unbounded.
 _R3_TAIL_STRIP='[ \t]+#([ \t].*)?$'
 
-R3_TAIL_STRIP="$_R3_TAIL_STRIP" python3 - "$TMP/rendered.yml" "$TMP" <<'PY'
+R3_TAIL_STRIP="$_R3_TAIL_STRIP" python3 - "$TMP/rendered.yml" "$TMP" "$DIR/cloud-init.yml" <<'PY'
 import sys, yaml, re
 import os
 d = yaml.safe_load(open(sys.argv[1])); out = sys.argv[2]
@@ -403,6 +403,52 @@ for wf in d["write_files"]:
     # directives rather than against a stock sshd_config that would exercise nothing.
     if wf["path"] == "/etc/ssh/sshd_config.d/01-hardening.conf":
         open(f"{out}/01-hardening.conf", "w").write(wf["content"])
+# (#13771, S1) Extract cloud-init.yml's 01-hardening.conf line-by-line (cloud-init.yml is an
+# unrendered Terraform template containing %{ if ... } directives that break raw yaml.safe_load).
+_web_lines = open(sys.argv[3]).read().splitlines()
+_in_wf = _in_h = _col = False
+_ek_ind = _ck_ind = _blk_ind = -1
+_entry_count = 0
+_web_h = []
+for _l in _web_lines:
+    if not _in_wf:
+        if re.match(r"^write_files:\s*(?:#.*)?$", _l):
+            _in_wf = True
+        continue
+    if re.match(r"^[A-Za-z0-9_]+:", _l):
+        break
+    if _col:
+        if not _l.strip():
+            _web_h.append("")
+            continue
+        _ind = len(_l) - len(_l.lstrip(" \t"))
+        if _ind <= _ck_ind:
+            _col = False
+            _in_h = False
+            _blk_ind = -1
+        else:
+            if _blk_ind == -1:
+                _blk_ind = _ind
+            _web_h.append(_l[min(_blk_ind, _ind):])
+            continue
+    _pm = re.match(r"^(\s*)-\s+path:\s*['\"]?/etc/ssh/sshd_config\.d/01-hardening\.conf['\"]?\s*(?:#.*)?$", _l)
+    if _pm:
+        _entry_count += 1
+        _in_h = True
+        _ek_ind = len(_pm.group(1))
+        continue
+    if _in_h:
+        _ind = len(_l) - len(_l.lstrip(" \t"))
+        if _l.strip() and not _l.lstrip().startswith("#") and _ind <= _ek_ind:
+            _in_h = False
+            continue
+        _cm = re.match(r"^(\s*)content:\s*\|[-+]?\s*(?:#.*)?$", _l)
+        if _cm:
+            _ck_ind = len(_cm.group(1))
+            _blk_ind = -1
+            _col = True
+if _entry_count == 1 and _web_h:
+    open(f"{out}/web-01-hardening.conf", "w").write("\n".join(_web_h).rstrip("\n") + "\n")
 # (#7226, ADR-237) The Terraform-minted SSH HOST key pair, as cc_ssh would install it from the
 # render's `ssh_keys:` block. S1 installs it in the pinned image so the sshd stage's host-key
 # proof runs against the key the render actually pins; Guard 6 below reads the pin. The budget
@@ -1118,7 +1164,7 @@ run_case() {
 # not a counterweight and not `arm_skip` (nobody-owns-it is false for an essential package).
 # Hoisting it up there also keeps this arm out of the skip ceiling: it never becomes
 # skip-eligible. (An earlier revision of this line asserted "keeps the skip ceiling at 2".
-# The ceiling is _SKIP_CEILING=10, itemised in its own stanza below; the 2 was stale. #7570,
+# The ceiling is _SKIP_CEILING=12, itemised in its own stanza below; the 2 was stale. #7570,
 # raised 7 -> 8 by #7535 Phase 2 for the T17-mutation arm.)
 if dash -n "$TMP/git-data-emit" 2>/dev/null; then pass; else fail "D1: emitter is not valid dash"; fi
 # A 3-arg call is what the usage line invites. Under a bare `shift 4` dash exits 2 having
@@ -1771,7 +1817,7 @@ _s1_classify() {
 # re-deriving it from the whole suite. Taken BEFORE the arm, and read by an assertion placed
 # after it, so the check does not perturb its own input.
 _S1_P0=$passes; _S1_F0=$fails; _S1_S0=$SKIPPED_ASSERTIONS
-if [ -s "$TMP/sshd-stage.sh" ] && [ -s "$TMP/01-hardening.conf" ]; then
+if [ -s "$TMP/sshd-stage.sh" ] && [ -s "$TMP/01-hardening.conf" ] && [ -s "$TMP/web-01-hardening.conf" ]; then
   cat > "$TMP/sshd-drive.sh" <<'S1DRV'
 set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -1871,10 +1917,19 @@ set +e
 echo "S1_DRIVER_REACHED_STAGE"
 sh /work/sshd-stage.sh
 echo "STAGE_RC=$?"
+if [ "${S1_CHECK_KEX:-0}" = "1" ]; then
+  /usr/sbin/sshd -T > /out/git-data-sshd-T.txt 2> /out/git-data-sshd-T.err
+  echo "GITDATA_SSHD_T_RC=$?"
+  cp /work/web-01-hardening.conf /etc/ssh/sshd_config.d/01-hardening.conf
+  /usr/sbin/sshd -t > /out/web-sshd-t.err 2>&1
+  echo "WEB_SSHD_t_RC=$?"
+  /usr/sbin/sshd -T > /out/web-sshd-T.txt 2> /out/web-sshd-T.err
+  echo "WEB_SSHD_T_RC=$?"
+fi
 S1DRV
 
   _s1_run() { # $1 = stage script to mount; $2 = drop-in to mount (default: the rendered one);
-              # env S1_RESTART_MODE / SSHD_T_MODE are forwarded to the driver (default: real)
+              # env S1_RESTART_MODE / SSHD_T_MODE / S1_CHECK_KEX are forwarded to the driver (default: real / 0)
     local _dropin="${2:-$TMP/01-hardening.conf}"
     rm -rf "$TMP/s1out"; mkdir -p "$TMP/s1out"; : > "$TMP/s1out/sshd-capture.log"
     # MOUNT-SOURCE EXISTENCE GUARD (#7613 review), ported from T5. Without it S1 reopened
@@ -1887,17 +1942,18 @@ S1DRV
     # and therefore genuinely intercepts that case. A positive marker cannot, so the
     # interception has to happen here instead, before the ladder ever runs.
     local _m
-    for _m in "$1" "$_dropin" "$TMP/sshd-drive.sh" "$TMP/s1out" "$TMP/hostkey" "$TMP/hostkey.pub" "$APT_LIB"; do
+    for _m in "$1" "$_dropin" "$TMP/web-01-hardening.conf" "$TMP/sshd-drive.sh" "$TMP/s1out" "$TMP/hostkey" "$TMP/hostkey.pub" "$APT_LIB"; do
       [ -e "$_m" ] || { echo "FIXTURE-FAIL: S1 mount source is absent: $_m" >&2; exit 2; }
     done
     gd_apt_state_arm "$TMP/aptstate" "$APT_BUDGET_S" || { echo "FIXTURE-FAIL: the shared apt budget could not be armed" >&2; exit 2; }
     docker run --rm \
       -v "$GD_APT_STATE:/work/apt" \
       -e "S1_RESTART_MODE=${S1_RESTART_MODE:-ok}" -e "SSHD_T_MODE=${SSHD_T_MODE:-real}" \
-      -e "S1_HOSTKEY_MODE=${S1_HOSTKEY_MODE:-rendered}" \
+      -e "S1_HOSTKEY_MODE=${S1_HOSTKEY_MODE:-rendered}" -e "S1_CHECK_KEX=${S1_CHECK_KEX:-0}" \
       -v "$TMP/hostkey:/work/hostkey:ro" -v "$TMP/hostkey.pub:/work/hostkey.pub:ro" \
       -v "$1:/work/sshd-stage.sh:ro" \
       -v "$_dropin:/work/01-hardening.conf:ro" \
+      -v "$TMP/web-01-hardening.conf:/work/web-01-hardening.conf:ro" \
       -v "$TMP/sshd-drive.sh:/work/sshd-drive.sh:ro" \
       -v "$TMP/s1out:/out" \
       "$UBUNTU_BASE" bash /work/sshd-drive.sh >"$TMP/s1out/stdout" 2>&1
@@ -2011,27 +2067,35 @@ S1DRV
     fail "S1 CLASSIFIER rung 4: rc inside _S1_ENV_RCS with no marker must be 'did-not-run', got '$(_s1c 100 no no no)'" \
          "This is the only rung ADR-188 justifies a skip on; if it does not fire, the accepted decline reds instead."; fi
 
-  _s1_run "$TMP/sshd-stage.sh"
-  # THE HEALTHY RUN'S TWO ASSERTIONS ARE BOTH CONTAINER-DEPENDENT, so they are made together,
+  S1_CHECK_KEX=1 _s1_run "$TMP/sshd-stage.sh"
+  # THE HEALTHY RUN'S FOUR ASSERTIONS ARE ALL CONTAINER-DEPENDENT, so they are made together,
   # declared-skipped together, or reported not-demonstrated together -- never a mix. A route
   # contributing a different number is indistinguishable at the floor from an arm that partly
   # vanished. (The errexit-ordering assertion above is container-INDEPENDENT and stays
   # unconditional; so does the mutation-landed check below.)
   case "$S1_STATE" in
     did-not-run)
-      # 2: the stage's own exit status, and the emptiness of its capture.
-      arm_skip "S1 healthy run did not run: ${S1_APT}; the container never reached the stage, so this arm demonstrated neither that the sshd_config stage survives a fresh 24.04 nor that a healthy stage emits nothing. ${S1_NOTE}" 2
+      # 4: stage exit status, empty capture, git-data sshd -T KexAlgorithms, and web cloud-init.yml 01-hardening.conf sshd -t/-T (#13771).
+      arm_skip "S1 healthy run did not run: ${S1_APT}; the container never reached the stage, so this arm demonstrated neither that the sshd_config stage survives a fresh 24.04 nor that a healthy stage emits nothing nor the hybrid-PQ KexAlgorithms checks. ${S1_NOTE}" 4
       ;;
     harness-defect)
       fail "S1: docker exited ${S1_DOCKER_RC} with no execution marker and an rc outside _S1_ENV_RCS — harness defect, not an environment skip; the fresh-boot survival premise is undemonstrated" \
            "${S1_NOTE}"
       fail "S1: the same harness defect leaves the healthy-stage-emits-nothing property undemonstrated" \
            "${S1_NOTE}"
+      fail "S1: the same harness defect leaves the git-data sshd -T hybrid-PQ KexAlgorithms property undemonstrated" \
+           "${S1_NOTE}"
+      fail "S1: the same harness defect leaves the web cloud-init.yml 01-hardening.conf sshd -t/-T property undemonstrated" \
+           "${S1_NOTE}"
       ;;
     fixture-defect)
       fail "S1: the fixture marker printed but the stage was never reached — a deterministic defect in this file, not an environment decline" \
            "${S1_NOTE}"
       fail "S1: the same fixture defect leaves the healthy-stage-emits-nothing property undemonstrated" \
+           "${S1_NOTE}"
+      fail "S1: the same fixture defect leaves the git-data sshd -T hybrid-PQ KexAlgorithms property undemonstrated" \
+           "${S1_NOTE}"
+      fail "S1: the same fixture defect leaves the web cloud-init.yml 01-hardening.conf sshd -t/-T property undemonstrated" \
            "${S1_NOTE}"
       ;;
     *)
@@ -2048,6 +2112,17 @@ S1DRV
         fail "S1: a healthy sshd stage emitted $(wc -l < "$S1_CAP") event(s) — a warn here means sshd -t did not actually run (126/127 branch), so the privsep fix was never exercised" \
              "$(head -3 "$S1_CAP" 2>/dev/null)"
       else pass; fi
+      # (#13771) Verify hybrid-PQ KexAlgorithms in real 24.04 sshd -T for both git-data and web 01-hardening.conf.
+      _s1_gd_kex_rc="$(sed -n 's/^GITDATA_SSHD_T_RC=//p' "$TMP/s1out/stdout" | tail -1)"
+      _s1_web_t_rc="$(sed -n 's/^WEB_SSHD_t_RC=//p' "$TMP/s1out/stdout" | tail -1)"
+      _s1_web_T_rc="$(sed -n 's/^WEB_SSHD_T_RC=//p' "$TMP/s1out/stdout" | tail -1)"
+      _s1_want_kex='kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521'
+      if [ "${_s1_gd_kex_rc:-none}" = "0" ] && grep -qxF "$_s1_want_kex" "$TMP/s1out/git-data-sshd-T.txt" 2>/dev/null; then pass; else
+        fail "S1: git-data sshd -T did not report the pinned hybrid-PQ KexAlgorithms line (rc=${_s1_gd_kex_rc:-<unset>})" \
+             "$(grep '^kexalgorithms ' "$TMP/s1out/git-data-sshd-T.txt" 2>/dev/null; head -3 "$TMP/s1out/git-data-sshd-T.err" 2>/dev/null)"; fi
+      if [ "${_s1_web_t_rc:-none}" = "0" ] && [ "${_s1_web_T_rc:-none}" = "0" ] && grep -qxF "$_s1_want_kex" "$TMP/s1out/web-sshd-T.txt" 2>/dev/null; then pass; else
+        fail "S1: web cloud-init.yml 01-hardening.conf failed 24.04 sshd -t/-T or did not report the pinned hybrid-PQ KexAlgorithms line (t_rc=${_s1_web_t_rc:-<unset>}, T_rc=${_s1_web_T_rc:-<unset>})" \
+             "$(head -3 "$TMP/s1out/web-sshd-t.err" 2>/dev/null; grep '^kexalgorithms ' "$TMP/s1out/web-sshd-T.txt" 2>/dev/null; head -3 "$TMP/s1out/web-sshd-T.err" 2>/dev/null)"; fi
       ;;
   esac
 
@@ -2162,9 +2237,11 @@ else
   # it contributed 13 against the invariant's 15) and the verdict-in-detail row + its mutation (2).
   fail "S1: skipped (extraction failed)"; fail "S1: skipped (extraction failed)"
   fail "S1: skipped (extraction failed)"; fail "S1: skipped (extraction failed)"
+  # +2 (#13771): git-data sshd -T KexAlgorithms and web cloud-init.yml 01-hardening.conf sshd -t/-T.
+  fail "S1: skipped (extraction failed)"; fail "S1: skipped (extraction failed)"
 fi
 
-# S1's OWN INVARIANT, not the suite's. Twelve assertions are made, declared-skipped, or
+# S1's OWN INVARIANT, not the suite's. Nineteen assertions are made, declared-skipped, or
 # reported not-demonstrated on EVERY route through the arm -- healthy, mutation-did-not-land,
 # each defect rung, and extraction-failed. A route contributing a different number is
 # indistinguishable at the suite floor from an arm that partly vanished, which is exactly the
@@ -2173,8 +2250,9 @@ fi
 _S1_TOTAL=$(( (passes - _S1_P0) + (fails - _S1_F0) + (SKIPPED_ASSERTIONS - _S1_S0) ))
 # 13 -> 15 (#7226): the G6 host-key container row (stage rc 1 + the named sshd_config fatal).
 # 15 -> 17 (#7226 review): the verdict appended to $GIT_DATA_RUNCMD_DETAIL, and its mutation.
-if [ "$_S1_TOTAL" -eq 17 ]; then pass; else
-  fail "S1: the arm contributed ${_S1_TOTAL} assertion(s), expected exactly 17 on every route" \
+# 17 -> 19 (#13771): git-data sshd -T KexAlgorithms and web cloud-init.yml 01-hardening.conf sshd -t/-T.
+if [ "$_S1_TOTAL" -eq 19 ]; then pass; else
+  fail "S1: the arm contributed ${_S1_TOTAL} assertion(s), expected exactly 19 on every route" \
        "A route contributing a different number is indistinguishable at the floor from an arm that partly vanished."; fi
 
 # ── S2 (#8043 F11, Guard 2) — the drop-in is MEASURABLY in effect, and the stage cannot go dark
@@ -2233,12 +2311,12 @@ if [ -s "$TMP/sshd-stage.sh" ]; then
   # (h)(i)(j) CONTRARY drop-in + FAILING action + torn-down /run/sshd, in ONE run. Contrary
   # VALUES, not deleted lines: the 24.04 default PermitRootLogin prohibit-password renders
   # identically to the hardened value, so a deleted line produces a green dump. Expected:
-  # stage still exits 0 (the action is tolerated), the directive row names BOTH directives
+  # stage still exits 0 (the action is tolerated), the directive row names ALL THREE directives
   # (so the probe ran BEFORE the action tore /run/sshd down), and the restart-failed row is
   # also present.
   # (#7226) The HostKey line rides along so the contrary run isolates the DIRECTIVE check: without
   # it sshd -T lists the default three host keys and the host-key proof (correctly) aborts first.
-  printf 'PasswordAuthentication yes\nPermitRootLogin yes\nHostKey /etc/ssh/ssh_host_ed25519_key\n' > "$TMP/01-contrary.conf"
+  printf 'PasswordAuthentication yes\nPermitRootLogin yes\nKexAlgorithms curve25519-sha256\nHostKey /etc/ssh/ssh_host_ed25519_key\n' > "$TMP/01-contrary.conf"
   S1_RESTART_MODE=fail _s1_run "$TMP/sshd-stage.sh" "$TMP/01-contrary.conf"
   case "$S1_STATE" in
     did-not-run) arm_skip "S2(h-j) did not run: the container never reached the stage. ${S1_NOTE}" 3 ;;
@@ -2249,8 +2327,8 @@ if [ -s "$TMP/sshd-stage.sh" ]; then
     *)
       if [ "${S1_RC:-none}" = "0" ]; then pass; else fail "S2(h): with a contrary drop-in and a failing action the stage exited ${S1_RC:-<no marker>}, expected 0 (tolerated)" "$(gd_apt_out_tail "$TMP/s1out/stdout" 5)"; fi
       if grep -q 'hardening directive absent' "$S1_CAP" 2>/dev/null \
-         && grep -qi 'passwordauthentication' "$S1_CAP" && grep -qi 'permitrootlogin' "$S1_CAP"; then pass; else
-        fail "S2(i): the directive row is missing or does not name BOTH contrary directives" "$(cat "$S1_CAP" 2>/dev/null | head -8)"; fi
+         && grep -qi 'passwordauthentication' "$S1_CAP" && grep -qi 'permitrootlogin' "$S1_CAP" && grep -qi 'kexalgorithms' "$S1_CAP"; then pass; else
+        fail "S2(i): the directive row is missing or does not name ALL THREE contrary directives" "$(cat "$S1_CAP" 2>/dev/null | head -8)"; fi
       if grep -q 'restart failed' "$S1_CAP" 2>/dev/null; then pass; else
         fail "S2(j): the failing action's own warn row is absent — the tolerate arm did not report" "$(cat "$S1_CAP" 2>/dev/null | head -8)"; fi ;;
   esac
@@ -2301,8 +2379,9 @@ if [ "$_S2_TOTAL" -eq 14 ]; then pass; else
 # once -- and anything above it means a route is declaring cost it does not have.
 _S1_SKIPPED=$(( SKIPPED_ASSERTIONS - _S1_S0 ))
 # 5 -> 7 (#7226): + the G6 host-key container row's 2.
-if [ "$_S1_SKIPPED" -le 7 ]; then pass; else
-  fail "S1: declared ${_S1_SKIPPED} skipped assertion(s), S1's own ceiling is 7 (2 healthy + 3 mutation + 2 G6 host-key)" \
+# 7 -> 9 (#13771): +2 S1 healthy hybrid-PQ KexAlgorithms assertions (git-data sshd -T + web cloud-init.yml sshd -t/-T).
+if [ "$_S1_SKIPPED" -le 9 ]; then pass; else
+  fail "S1: declared ${_S1_SKIPPED} skipped assertion(s), S1's own ceiling is 9 (4 healthy + 3 mutation + 2 G6 host-key)" \
        "A single arm cannot exceed the cost of its own container-dependent groups."; fi
 
 # ══ #7204 — R1 / R3 / R4: the birth filesystem, and the diagnostic that named it ══
@@ -3567,7 +3646,7 @@ fi
 # reversing. It stays absolute; each raise gets its own stanza.
 #
 #   T5 mutation   2   (pre-existing)
-#   S1 healthy    2   (#7572: both container-dependent assertions in the healthy run)
+#   S1 healthy    4   (#7572: 2 container-dependent assertions + #13771: 2 hybrid-PQ KexAlgorithms assertions)
 #   S1 mutation   3   (#7572: the mutant's rc, its fatal, and the privsep reproduction)
 #   T17 mutation  1   (#7535 Phase 2: the arm's single vacuity assertion. It became
 #                      skip-eligible when the `|| true` that discarded the container rc was
@@ -3576,7 +3655,7 @@ fi
 #   S1 G6 host-key 2  (#7226: the foreign-key run's stage rc and its named fatal; same image,
 #                      same '100 125' allowlist, so it declines in the same condition)
 #   ------------------
-#   total        10   -- RAISED 8 -> 10 (#7226), ITEMISED. RAISED 7 -> 8 (#7535 Phase 2), ITEMISED. The T17 row is genuinely
+#   total        12   -- RAISED 10 -> 12 (#13771), ITEMISED (+2 S1 healthy KexAlgorithms assertions). RAISED 8 -> 10 (#7226), ITEMISED. RAISED 7 -> 8 (#7535 Phase 2), ITEMISED. The T17 row is genuinely
 #                        reachable in the SAME environmental condition as the other three:
 #                        _T17M_ENV_RCS is the same '100 125' allowlist as _T5M_ENV_RCS and
 #                        _S1_ENV_RCS, and all four arms pull the same image, so one unpullable
@@ -3594,7 +3673,8 @@ fi
 #                        SECOND, spurious failure blaming the arms for declaring cost they
 #                        genuinely have -- a false FAIL inside the mechanism ADR-188 built to
 #                        remove false FAILs.
-_SKIP_CEILING=10
+# RAISED 10 -> 12 (#13771): +2 S1 healthy KexAlgorithms assertions (git-data sshd -T + web cloud-init.yml sshd -t/-T).
+_SKIP_CEILING=12
 
 # THE STANZA'S DECLARED LIST MUST MATCH THE CODE. A ceiling itemised in a comment is a claim
 # about arm_skip call sites, and comments do not fail. Count the real call sites and assert
@@ -3908,8 +3988,9 @@ total=$((passes + fails + SKIPPED_ASSERTIONS))
 # and then UNWINDS both counters. Letting the canary count would inflate this floor by one and
 # mask exactly the arm-deletion it exists to catch.
 # RAISED 77 -> 92 (#8043 F11): the S2 arm — 14 rows on every route plus its own invariant.
-if [ "$total" -lt 92 ]; then
-  echo "FAIL: ran only ${total} assertions (floor 92) — harness did not execute fully" >&2
+# RAISED 92 -> 94 (#13771): +2 S1 healthy hybrid-PQ KexAlgorithms assertions (git-data sshd -T + web cloud-init.yml sshd -t/-T).
+if [ "$total" -lt 94 ]; then
+  echo "FAIL: ran only ${total} assertions (floor 94) — harness did not execute fully" >&2
   exit 1
 fi
 # LEDGER RECONCILIATION (#7481 review, V2). FAILURES is append-only and the verdict reads it,

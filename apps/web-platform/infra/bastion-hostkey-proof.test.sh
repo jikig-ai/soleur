@@ -190,16 +190,107 @@ bastion_gate "$@"; _rc=$?
 printf '%s\n' "$_rc"
 RUN
 
+# ── KEX (Guard 2: bastion_kex_proof) ─────────────────────────────────────────────────────
+KEX_FN="$W/kex-fn.sh"
+awk '/^bastion_kex_proof\(\) \{$/{f=1} f{print} f&&/^}$/{exit}' "$SUT" > "$KEX_FN" 2>/dev/null || true
+cases=$((cases + 1))
+if [ -s "$KEX_FN" ] && grep -q 'kex_not_pq' "$KEX_FN" && [ "$(tail -1 "$KEX_FN")" = "}" ]; then
+  pass "extraction: bastion_kex_proof lifted from the script at column 0"
+else
+  fail "extraction: could not lift bastion_kex_proof from $SUT" \
+       "bastion_kex_proof is absent, renamed, or lost its closing brace at column 0"
+fi
+
+cat > "$W/kex-run.sh" <<'RUN'
+. "$1"
+_out=$(bastion_kex_proof "$(cat "$2")"); _rc=$?
+printf '%s %s\n' "$_rc" "$_out"
+RUN
+kex_case() {  # <name> <want> <dump-printf>
+  printf '%b' "$3" > "$W/kex-dump"
+  expect "KEX $1" "$2" "$("$DASH" "$W/kex-run.sh" "$KEX_FN" "$W/kex-dump" 2>&1 | tail -1)"
+}
+kex_case "must-PASS: sntrup761x25519-sha512 first" "0 ok" \
+  "port 22\nkexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256\n"
+kex_case "must-PASS: sntrup761x25519-sha512@openssh.com first" "0 ok" \
+  "kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256\n"
+kex_case "must-PASS: non-canonical mixed-case mlkem768x25519-sha256" "0 ok" \
+  "KexAlgorithms MLKEM768x25519-SHA256\n"
+kex_case "must-PASS: leading spaces, tabs, and CRLF" "0 ok" \
+  "  KexAlgorithms\t\tsntrup761x25519-sha512,curve25519-sha256\r\n"
+kex_case "must-PASS: single hybrid-PQ token" "0 ok" \
+  "kexalgorithms sntrup761x25519-sha512\n"
+kex_case "row 1a: missing kexalgorithms line" "1 kex_not_pq" \
+  "port 22\nhostkey $W/a\n"
+kex_case "row 1b: classical-first curve25519-sha256" "1 kex_not_pq" \
+  "kexalgorithms curve25519-sha256,sntrup761x25519-sha512\n"
+kex_case "row 2a: duplicate kexalgorithms (compliant first, classical second)" "1 kex_not_pq" \
+  "kexalgorithms sntrup761x25519-sha512\nkexalgorithms curve25519-sha256\n"
+kex_case "row 2b: duplicate kexalgorithms (both compliant)" "1 kex_not_pq" \
+  "kexalgorithms sntrup761x25519-sha512\nkexalgorithms sntrup761x25519-sha512@openssh.com\n"
+kex_case "row 3a: prefix-spoofed token" "1 kex_not_pq" \
+  "kexalgorithms sntrup761x25519-sha512-fake,curve25519-sha256\n"
+kex_case "row 3b: trailing garbage (NF != 2)" "1 kex_not_pq" \
+  "kexalgorithms sntrup761x25519-sha512 extra\n"
+kex_case "row 3c: empty kexalgorithms value (NF == 1)" "1 kex_not_pq" \
+  "kexalgorithms   \n"
+
 # ── WRAP (bastion_proof) ──────────────────────────────────────────────────────────────────
-printf 'port 22\nhostkey %s\n' "$W/a" > "$W/dump-good"
-wrap_case() {  # <name> <want> <sshd-rc> <pin>
-  expect "WRAP $1" "$2" "$(STUB_SSHD_DUMP="$W/dump-good" STUB_SSHD_RC="$3" "$DASH" "$W/wrap-run.sh" "$SUT" "$W/stub-sshd" "$4" 2>&1 | tail -1)"
+printf 'port 22\nhostkey %s\nkexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256\n' "$W/a" > "$W/dump-good"
+wrap_case() {  # <name> <want> <sshd-rc> <pin> [dump]
+  expect "WRAP $1" "$2" "$(STUB_SSHD_DUMP="${5:-$W/dump-good}" STUB_SSHD_RC="$3" "$DASH" "$W/wrap-run.sh" "$SUT" "$W/stub-sshd" "$4" 2>&1 | tail -1)"
 }
 wrap_case "must-PASS: stub sshd -T + matching pin" "0 ok" 0 "$W/a.pub"
 { cat "$W/a.pub"; printf '\n\n'; } > "$W/a-trailing.pub"
 wrap_case "must-PASS: pin with trailing blank lines" "0 ok" 0 "$W/a-trailing.pub"
 wrap_case "sshd -T exits 1" "2 sshd_t_failed" 1 "$W/a.pub"
 wrap_case "pin file absent" "1 hostkey_mismatch" 0 "$W/no-such-pin"
+
+# Single-word stdout contract + KEX integration in bastion_proof
+cat > "$W/wrap-raw.sh" <<'RUN'
+_sut=$1; shift
+_load() { . "$_sut"; }
+_load lib
+bastion_proof "$@"
+RUN
+_bp_lines="$(STUB_SSHD_DUMP="$W/dump-good" STUB_SSHD_RC=0 "$DASH" "$W/wrap-raw.sh" "$SUT" "$W/stub-sshd" "$W/a.pub" 2>/dev/null)"
+expect "WRAP must-PASS: bastion_proof emits single-word ok (no duplicate line)" "1:ok" "$(printf '%s\n' "$_bp_lines" | wc -l | tr -d ' '):$_bp_lines"
+
+printf 'port 22\nhostkey %s\nKexAlgorithms mlkem768x25519-sha256\n' "$W/a" > "$W/dump-mlkem"
+wrap_case "must-PASS: non-canonical mixed-case mlkem768x25519-sha256" "0 ok" 0 "$W/a.pub" "$W/dump-mlkem"
+
+printf 'port 22\nhostkey %s\nkexalgorithms curve25519-sha256,sntrup761x25519-sha512\n' "$W/a" > "$W/dump-classical"
+_bp_kex="$(STUB_SSHD_DUMP="$W/dump-classical" STUB_SSHD_RC=0 "$DASH" "$W/wrap-raw.sh" "$SUT" "$W/stub-sshd" "$W/a.pub" 2>/dev/null)"; _bp_kex_rc=$?
+expect "WRAP kex_not_pq: valid hostkey + classical-first kexalgorithms emits single-word kex_not_pq" \
+  "1:1:kex_not_pq" "$_bp_kex_rc:$(printf '%s\n' "$_bp_kex" | wc -l | tr -d ' '):$_bp_kex"
+
+printf 'port 22\nhostkey %s\n' "$W/a" > "$W/dump-nokex"
+wrap_case "kex_not_pq: valid hostkey + missing kexalgorithms" "1 kex_not_pq" 0 "$W/a.pub" "$W/dump-nokex"
+wrap_case "precedence: wrong pin + classical kex fails with hostkey_mismatch first" "1 hostkey_mismatch" 0 "$W/b.pub" "$W/dump-classical"
+
+for _b in install awk; do
+  if command -v "$_b" >/dev/null 2>&1; then ln -sf "$(command -v "$_b")" "$W/nokg/$_b"; fi
+done
+cat > "$W/wrap-nokg.sh" <<'RUN'
+_sut=$1; _nokg=$2; shift 2
+_load() { . "$_sut"; }
+_load lib
+PATH="$_nokg"
+export PATH
+_out=$(bastion_proof "$@"); _rc=$?
+printf '%s %s\n' "$_rc" "$_out"
+RUN
+expect "WRAP precedence: ssh-keygen absent preserves rc=2 even with classical kex" "2 ssh_keygen_absent" \
+  "$(STUB_SSHD_DUMP="$W/dump-classical" STUB_SSHD_RC=0 "$DASH" "$W/wrap-nokg.sh" "$SUT" "$W/nokg" "$W/stub-sshd" "$W/a.pub" 2>&1 | tail -1)"
+
+sed 's/bastion_kex_proof "\$_bp_dump"/echo ok/' "$SUT" > "$W/proof-nokex-call.sh"
+cases=$((cases + 1))
+_mkx="$(STUB_SSHD_DUMP="$W/dump-classical" STUB_SSHD_RC=0 "$DASH" "$W/wrap-run.sh" "$W/proof-nokex-call.sh" "$W/stub-sshd" "$W/a.pub" 2>&1 | tail -1)"
+if ! cmp -s "$SUT" "$W/proof-nokex-call.sh" && [ "$_mkx" = "0 ok" ]; then
+  pass "WRAP dispatch mutation: bypassing bastion_kex_proof lets classical-first dump pass"
+else
+  fail "WRAP dispatch mutation: bypassing bastion_kex_proof did not flip classical-first dump" "got [$_mkx]; mutation landed: $(cmp -s "$SUT" "$W/proof-nokex-call.sh" && echo no || echo yes)"
+fi
 
 # ── GATE ──────────────────────────────────────────────────────────────────────────────────
 : > "$W/armed"
@@ -289,6 +380,10 @@ printf 'hostkey %s\nhostkey %s\n' "$W/a" "$W/b" > "$W/dump-two"
 gate_case "proof: two host keys" 1 hostkey_count "$FIX" 0 "" "" "$W/dump-two"
 expect "GATE: the refusal names the verdict on stderr for the journal" "yes" \
   "$(grep -q 'hostkey_count' "$W/gate.err" && echo yes || echo no)"
+gate_case "proof: classical-first kexalgorithms refused and written to verdict" 1 kex_not_pq "$FIX" 0 "" "" "$W/dump-classical"
+gate_case "proof: missing kexalgorithms refused and written to verdict" 1 kex_not_pq "$FIX" 0 "" "" "$W/dump-nokex"
+printf 'kex_not_pq\n' > "$VERD"
+gate_case "must-PASS: stale kex_not_pq verdict removed on subsequent passing gate (mixed-case mlkem768x25519-sha256)" 0 ABSENT "$FIX" 0 "" "" "$W/dump-mlkem"
 
 # Vacuity: with the check body neutered to `return 0`, the not_armed input is let through.
 awk '{print} /^_bastion_gate_check\(\) \{/{print "  return 0"}' "$SUT" > "$W/gate-neutered.sh"
@@ -306,11 +401,11 @@ cat > "$W/load-only.sh" <<'RUN'
 _sut=$1
 _load() { . "$_sut"; }
 _load lib
-command -v bastion_gate >/dev/null && command -v bastion_proof >/dev/null && printf 'defined %s\n' "$PATH"
+command -v bastion_gate >/dev/null && command -v bastion_proof >/dev/null && printf 'defined %s %s %s\n' "$PATH" "${LC_ALL-UNSET}" "${GREP_OPTIONS-UNSET}"
 RUN
-expect "DISPATCH: sourcing with lib runs nothing and defines the functions; PATH is fixed" \
-  "defined /usr/sbin:/usr/bin:/sbin:/bin" \
-  "$(PATH="$W/nokg:/usr/bin:/bin" "$DASH" "$W/load-only.sh" "$SUT" 2>&1)"
+expect "DISPATCH: sourcing with lib runs nothing and defines the functions; PATH, LC_ALL=C, and unset GREP_OPTIONS are fixed" \
+  "defined /usr/sbin:/usr/bin:/sbin:/bin C UNSET" \
+  "$(PATH="$W/nokg:/usr/bin:/bin" LC_ALL=en_US.UTF-8 GREP_OPTIONS=--color=always "$DASH" "$W/load-only.sh" "$SUT" 2>&1)"
 "$DASH" "$SUT" gaet > "$W/disp.out" 2>&1; _drc=$?
 expect "DISPATCH: an unknown mode exits 64 (an ExecStartPre typo fails closed)" 64 "$_drc"
 "$DASH" "$SUT" > "$W/disp0.out" 2>&1; _drc=$?
@@ -349,8 +444,8 @@ _dout=$(STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" proof 2>/dev/null); _drc=$?
 expect "DISPATCH: proof arm with the pin absent refuses" "1 hostkey_mismatch" "$_drc $_dout"
 
 # Floor and conservation — printf + exit, never through fail(). Threshold is the literal below.
-if [ "$cases" -lt 75 ]; then
-  printf 'FLOOR: only %s assertions ran (expected at least 75) — rows were lost\n' "$cases"; exit 1
+if [ "$cases" -lt 98 ]; then
+  printf 'FLOOR: only %s assertions ran (expected at least 98) — rows were lost\n' "$cases"; exit 1
 fi
 if [ $((passes + fails)) -ne "$cases" ]; then
   printf 'CONSERVATION: passes(%s) + fails(%s) != cases(%s) — a verdict was discarded\n' "$passes" "$fails" "$cases"; exit 1

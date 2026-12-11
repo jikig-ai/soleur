@@ -3278,7 +3278,7 @@ cpx() {
 cpx_word() { grep -qxF "[git-data-cutover] STORE probe=container-probe verdict=$1" "$OUT"; }
 case_cpx_ok() {
   cpx ok && [ "$RC" = 0 ] && cpx_word ok && grep -qxF 'inner-creds ok' "$CP_LOGF" && grep -qxF 'inner-stdin devnull' "$CP_LOGF" \
-    && grep -qE "^inner -F /dev/null -i $CP/tmp/[A-Za-z0-9.]+/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CP/tmp/[A-Za-z0-9.]+/kh -o BatchMode=yes -o ConnectTimeout=5 git@10\.0\.1\.20 git-upload-pack '/mnt/git-data/repositories/cutover-container-probe-absent\.git'\$" "$CP_LOGF" \
+    && grep -qE "^inner -F /dev/null -i $CP/tmp/[A-Za-z0-9.]+/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CP/tmp/[A-Za-z0-9.]+/kh -o KexAlgorithms=sntrup761x25519-sha512@openssh\.com,curve25519-sha256,curve25519-sha256@libssh\.org -o BatchMode=yes -o ConnectTimeout=5 git@10\.0\.1\.20 git-upload-pack '/mnt/git-data/repositories/cutover-container-probe-absent\.git'\$" "$CP_LOGF" \
     && [ -z "$(ls -A "$CP/tmp")" ] && [ -z "$(ls -A "$CP/wt")" ] \
     && ! grep -rqF -- "$CP_CANARY_LINE" "$OUT" "$TLF" "$CP_LOGF"
 }

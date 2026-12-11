@@ -8,7 +8,7 @@
 # Output: a single line, `true` (run the heavy e2e steps) or `false` (skip them).
 #
 # CONTRACT — fail-closed allowlist, not a denylist:
-#   * `pull_request` emits `false` ONLY when the changed-file list is non-empty
+#   * `pull_request` and `merge_group` emit `false` ONLY when the changed-file list is non-empty
 #     and EVERY row is a well-formed `git diff --raw` row
 #     (`:OLDMODE NEWMODE OLDSHA NEWSHA STATUS<TAB>path`, lower-case hex) that
 #     passes the mode gate below AND names an allowlisted path:
@@ -37,9 +37,9 @@
 #     not match the raw-row grammar (legacy `--name-status`, a bare path, a
 #     rename's second path, upper-case hex) also emits `true`: the legacy
 #     "bare path is modified" rule is gone.
-#   * Any event other than `pull_request` (push, merge_group,
-#     workflow_dispatch, …) emits `true` unconditionally — only a PR diff has
-#     a trustworthy base.
+#   * Any event other than `pull_request` or `merge_group` (push,
+#     workflow_dispatch, …) emits `true` unconditionally — only a PR or validated
+#     merge_group batch diff has a trustworthy base.
 #   * `--enum-failed` is the verdict the calling step uses when `git diff`
 #     itself failed: emits `true`, exit 0.
 #   * Empty input emits `true`.
@@ -61,8 +61,8 @@ event="${1:-}"
 
 case "$event" in
   --enum-failed) emit true ;;
-  pull_request) ;;
-  push|merge_group|workflow_dispatch|workflow_run|schedule|release|workflow_call)
+  pull_request|merge_group) ;;
+  push|workflow_dispatch|workflow_run|schedule|release|workflow_call)
     emit true ;;
   *)
     echo "ci-e2e-classify: unknown event '$event' — refusing to guess" >&2
