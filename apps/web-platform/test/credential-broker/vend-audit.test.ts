@@ -149,6 +149,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "hash-divergence", "stand-in",
     // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart.
     "too-many-updates", "push-option", "receive-pack",
+    // #11637 PR-3b2 (#13871, CTO G1): a request naming no repository, told apart from outside-allowlist.
+    "no-repository",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {

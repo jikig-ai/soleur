@@ -16,6 +16,11 @@
  * on every retry); one `graphql-refused` text covers reads and writes; `invalid-action` / `too-many-updates` has its own push
  * text; every text is printable ASCII (git's GET leg sends no charset). `{owner}/{repo}` in the GraphQL text is literal: gh
  * fills it in from the current repository.
+ *
+ * CPO P-a, P-b, P-c (#11637 PR-3b2, #13871; 2026-12-10, revised 2026-12-11; CTO G1-G3): reads that work with the broker off
+ * and are refused with it on get a text naming the cause. `invalid-action` / `method-override` and `unclassified` pick a read
+ * or a write text by `read` (method exactly GET or HEAD); `not-allowlisted` / `no-repository` has one text. Text only: every
+ * refusal stays as it was (CLO L1). The read `unclassified` text's two route sentences stay only if their Phase 10 CI rows pass.
  */
 import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
 
@@ -32,6 +37,11 @@ export interface VendAgentTextContext {
   afterUsedApproval?: boolean;
   /** `cap`: which pending cap was hit (AP429 conversation, AP430 workspace). Defaults to the workspace cap. */
   capScope?: "conversation" | "workspace";
+  /**
+   * The request's method is exactly `GET` or `HEAD` (CTO G3, #13871): picks the read text of `method-override` and
+   * `unclassified` (CPO P-a, P-c). Unset reads as a write.
+   */
+  read?: boolean;
 }
 
 type Text = (c: VendAgentTextContext, what: "push" | "request") => string;
@@ -54,6 +64,9 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     if (c.subreason === "outside-allowlist") {
       return `This conversation can use the Owner's GitHub access only for its own repositories, and this ${what} is not for one of them. This includes public repositories and GitHub dependencies such as \`npm install github:...\`. ${NOT_USED(what)} Do not retry it with another URL, tool or command for the same repository: each is refused the same way. Tell the user which repository you needed and that it can't be reached from this conversation.`;
     }
+    if (c.subreason === "no-repository") {
+      return `This request does not name one of this conversation's repositories (for example a \`/search\`, \`/user\`, \`/rate_limit\` or \`/repositories/<id>\` address), and the Owner's GitHub access can be used only for those repositories. ${NOT_USED(what)} Do not retry it unchanged, and do not retry it as a search limited with \`repo:\`: that is refused the same way. If it is about one of this conversation's repositories, name the repository in the address instead, for example \`gh api repos/{owner}/{repo}/issues\`, search the checked-out repository with Grep or Read, or use a platform tool such as \`github_read_issue\` or \`github_list_pull_requests\`. If you need something outside this conversation's repositories, such as creating a repository or a gist, tell the user it can't be done from here.`;
+    }
     if (c.subreason === "host-spelling") {
       return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as \`github.com\`, \`api.github.com\` or \`uploads.github.com\`, with nothing added, and retry once. If it is refused again, tell the user.`;
     }
@@ -63,12 +76,21 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `GitHub's GraphQL API can't be used with the Owner's GitHub access in this conversation, for reads or for writes, so commands such as \`gh pr create\`, \`gh pr view\` and \`gh pr list\` are refused here. ${NOT_USED(what)} Do not retry through GraphQL. To read, use the REST API instead, for example \`gh api repos/{owner}/{repo}/pulls\`. To open a pull request, use the \`create_pull_request\` platform tool.`,
   "read-not-supported": (_c, what) =>
     `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a platform tool to read from GitHub.`,
-  unclassified: (_c, what) =>
-    `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change.`,
-  "invalid-action": (c, what) =>
-    c.subreason === "too-many-updates"
-      ? "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin <branch>` or `git push origin <tag1> <tag2>`, and tell the user each push needs its own approval."
-      : `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`,
+  unclassified: (c, what) =>
+    c.read === true
+      ? `Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. For a source archive, use \`gh api repos/{owner}/{repo}/tarball/<ref>\` instead of an \`/archive/\` URL. For a release file, use \`gh release download\` instead of a \`releases/download\` URL. Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need them. For anything else, read the checked-out repository with Grep or Read, or use a platform tool such as \`github_read_pr\`.`
+      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. Git LFS can't be used with the Owner's GitHub access yet, for downloads or uploads; if this was a Git LFS request, tell the user. For a push, use the \`github_push_branch\` platform tool; to open a pull request, use the \`create_pull_request\` platform tool. Otherwise tell the user this change can't be made from here.`,
+  "invalid-action": (c, what) => {
+    if (c.subreason === "too-many-updates") {
+      return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin <branch>` or `git push origin <tag1> <tag2>`, and tell the user each push needs its own approval.";
+    }
+    if (c.subreason === "method-override") {
+      return c.read === true
+        ? `This read has \`_method\` in its query, or a method-override header, and Soleur refuses both because they can turn a read into a write. \`_method\` counts anywhere in the query, including inside a value such as a search term, a branch name or a file path. ${NOT_USED(what)} Do not retry it unchanged: it is refused the same way. Rephrase the query so it does not contain \`_method\`, or read from the checked-out repository with Grep or Read instead, for example after \`git fetch\`.`
+        : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. To open a pull request, use the \`create_pull_request\` platform tool; for a push, use the \`github_push_branch\` platform tool. Otherwise tell the user this change can't be made from here.`;
+    }
+    return `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`;
+  },
   "approval-unavailable": (c, what) => {
     if (c.subreason === "web-read-failed") return SETTINGS_READ_FAILED(what);
     if (c.subreason === "hash-divergence") {

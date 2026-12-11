@@ -320,8 +320,10 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
   let webSeenOn = false;
   const ffCache = new Map<string, ServerFastForward>();
 
+  // #13871 (CTO G3): `read` is the method exactly GET or HEAD, on every reply, so a refused read's text names its cause.
   const textCtx = (st: RequestState, extra: VendAgentTextContext = {}): VendAgentTextContext => ({
     kind: st.cls === "git-push" || st.cls === "push-discovery" || (st.cls === "unknown" && st.pushRoute) ? "git-push" : "rest",
+    read: st.method === "GET" || st.method === "HEAD",
     ...extra,
   });
 

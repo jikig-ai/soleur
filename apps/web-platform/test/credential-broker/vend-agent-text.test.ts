@@ -169,6 +169,30 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
     // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
     ["chain-dead (CPO P-d, 2026-12-10)", "chain-dead", {}, ["push", "request"]],
+    // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): `read` is method exactly GET or HEAD.
+    ["invalid-action, method-override, read (CPO P-a, 2026-12-10; copywriter sign-off owed, C4)", "invalid-action", { subreason: "method-override", read: true }, ["push", "request"]],
+    ["invalid-action, method-override, write (CPO P-a, 2026-12-10; copywriter sign-off owed, C4)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
+    ["invalid-action, method-override, write (CPO P-a, 2026-12-10; copywriter sign-off owed, C4)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
+    ["not-allowlisted, no-repository (CPO P-b, 2026-12-10, write wording 2026-12-11; copywriter sign-off owed, C4)", "not-allowlisted", { subreason: "no-repository" }, ["push", "request"]],
+    ["not-allowlisted, no-repository (CPO P-b, 2026-12-10, write wording 2026-12-11; copywriter sign-off owed, C4)", "not-allowlisted", { subreason: "no-repository", read: true }, ["push", "request"]],
+    [
+      "unclassified, read (CPO P-c, 2026-12-10; route sentences conditional on Phase 10 CI rows; copywriter sign-off owed, C4)",
+      "unclassified",
+      { read: true },
+      ["push", "request"],
+    ],
+    [
+      "unclassified, write (CPO P-c, 2026-12-10, LFS sentence 2026-12-11; replaces the code-only text; copywriter sign-off owed, C4)",
+      "unclassified",
+      { read: false },
+      ["push", "request"],
+    ],
+    [
+      "unclassified, write (CPO P-c, 2026-12-10, LFS sentence 2026-12-11; replaces the code-only text; copywriter sign-off owed, C4)",
+      "unclassified",
+      {},
+      ["push", "request"],
+    ],
   ];
   /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
   const NOT_PRODUCED = [
@@ -229,9 +253,13 @@ describe("every agent text is printable ASCII (CPO P7)", () => {
     "too-many-updates",
     "push-option",
     "receive-pack",
+    "method-override",
+    "no-repository",
   ];
   const CONTEXTS: VendAgentTextContext[] = [
     {},
+    { read: true },
+    { read: false },
     { webAccessSeenOn: false },
     { webAccessSeenOn: true },
     { afterUsedApproval: true },
@@ -283,6 +311,71 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     const generic = vendAgentText("invalid-action", { kind: "git-push" });
     for (const subreason of ["push-option", "receive-pack", "encoding", "framing"]) {
       expect(vendAgentText("invalid-action", { kind: "git-push", subreason })).toBe(generic);
+    }
+  });
+});
+
+// #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): the cause of a refused read is named. Text only: the
+// verdicts are frozen (conformance/verdict-freeze.test.ts). No text interpolates a request byte.
+describe("#13871 texts (CPO P-a, P-b, P-c)", () => {
+  const READ_ROUTES = [
+    "For a source archive, use `gh api repos/{owner}/{repo}/tarball/<ref>` instead of an `/archive/` URL.",
+    "For a release file, use `gh release download` instead of a `releases/download` URL.",
+  ];
+
+  it("method-override: the read text names `_method` anywhere in the query; the write text names the override", () => {
+    const read = vendAgentText("invalid-action", { kind: "rest", subreason: "method-override", read: true });
+    expect(read).toMatch(/^This read has `_method` in its query, or a method-override header,/);
+    expect(read).toContain("including inside a value such as a search term, a branch name or a file path");
+    expect(read).toContain("Do not retry it unchanged: it is refused the same way.");
+    const write = vendAgentText("invalid-action", { kind: "rest", subreason: "method-override", read: false });
+    expect(write).toMatch(/^This request asks GitHub to treat it as a different method/);
+    expect(vendAgentText("invalid-action", { kind: "rest", subreason: "method-override" })).toBe(write);
+  });
+
+  it("read picks a text only for method-override and unclassified; every other invalid-action keeps the generic text", () => {
+    const generic = vendAgentText("invalid-action", { kind: "rest" });
+    for (const subreason of ["framing", "request-target", "content-type", "encoding", "host-mismatch", "placeholder-position"]) {
+      for (const read of [true, false, undefined]) expect(vendAgentText("invalid-action", { kind: "rest", subreason, read })).toBe(generic);
+    }
+    for (const reason of VEND_REASONS.filter((r) => r !== "unclassified" && r !== "invalid-action")) {
+      expect(vendAgentText(reason, { kind: "rest", read: true }), reason).toBe(vendAgentText(reason, { kind: "rest", read: false }));
+    }
+  });
+
+  it("no-repository: one text for reads and writes, naming the repo-less addresses and the `repo:` search trap", () => {
+    const t = vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository" });
+    expect(vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: true })).toBe(t);
+    expect(t).toMatch(/^This request does not name one of this conversation's repositories/);
+    expect(t).toContain("do not retry it as a search limited with `repo:`");
+    expect(t).toContain("such as creating a repository or a gist");
+    expect(t).not.toBe(vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist" }));
+  });
+
+  it("unclassified: the read text holds each route sentence by its own anchor (CPO P-c; Phase 10 removes a failing one)", () => {
+    const read = vendAgentText("unclassified", { kind: "rest", read: true });
+    expect(read).toMatch(/^Soleur has no rule for this kind of GitHub read/);
+    for (const s of READ_ROUTES) expect(read).toContain(s);
+    expect(read).toContain("Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need them.");
+    const write = vendAgentText("unclassified", { kind: "rest", read: false });
+    expect(write).toMatch(/^Soleur could not tell what this GitHub request would change/);
+    for (const s of READ_ROUTES) expect(write).not.toContain(s);
+    // CPO G (2026-12-11): an LFS batch is a POST, so the write text names LFS before the push route.
+    expect(write.indexOf("Git LFS can't be used with the Owner's GitHub access yet")).toBeGreaterThan(-1);
+    expect(write.indexOf("Git LFS")).toBeLessThan(write.indexOf("`github_push_branch`"));
+  });
+
+  it("no #13871 text depends on anything but the reason, subreason, read and kind (no request byte)", () => {
+    const NOISE: VendAgentTextContext = { liftsAt: "10:42 UTC", webAccessSeenOn: false, afterUsedApproval: true, capScope: "conversation" };
+    const CASES: Array<[VendReason, VendAgentTextContext]> = [
+      ["invalid-action", { subreason: "method-override", read: true }],
+      ["invalid-action", { subreason: "method-override", read: false }],
+      ["not-allowlisted", { subreason: "no-repository" }],
+      ["unclassified", { read: true }],
+      ["unclassified", { read: false }],
+    ];
+    for (const [reason, ctx] of CASES) {
+      for (const kind of ["git-push", "rest"] as const) expect(vendAgentText(reason, { ...ctx, kind, ...NOISE })).toBe(vendAgentText(reason, { ...ctx, kind }));
     }
   });
 });

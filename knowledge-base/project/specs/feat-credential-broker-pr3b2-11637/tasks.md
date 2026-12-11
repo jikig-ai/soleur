@@ -127,9 +127,9 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 9: #13871 text folds
 
-- [ ] 9.1 Tests: `vend-agent-text.test.ts`, `intercept.test.ts` `textCtx.read`, conformance rows through both harnesses
+- [x] 9.1 Tests: `vend-agent-text.test.ts`, `intercept.test.ts` `textCtx.read`, conformance rows through both harnesses
   with the verdict columns byte-equal to 87db69acd1.
-- [ ] 9.2 Code: `vend-agent-text.ts`, `intercept.ts`, `classify.ts` (`no-repository`), copy deck.
+- [x] 9.2 Code: `vend-agent-text.ts`, `intercept.ts`, `classify.ts` (`no-repository`), copy deck.
 
 ## Phase 10: CI measurement, end to end
 
@@ -138,6 +138,9 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
   real-chain row (CTO Q2), the G8 row expecting the injector's 400 (CTO Q5, AC-B23), the CLO L20 `tunnel_listen`
   rejection rows and positive control.
 - [ ] 10.2 FR-S2 in a gated `pull_request` job, or move it to #13946.
+- [ ] 10.3 (merge-blocking, CPO 2026-12-11 Phase 9 ruling A) A P-c route row that fails (tarball via `gh api`, `gh release
+  download`, each through its redirect hop) removes its sentence from the read `unclassified` text, the deck row and the
+  anchor in `vend-agent-text.test.ts` before merge.
 
 ## Phase 11: ADR, C4, memo, legal record, ready
 

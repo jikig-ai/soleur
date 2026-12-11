@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import type { LiveApproval } from "@/server/approval/service";
@@ -26,6 +26,12 @@ import { coreHarness } from "./conformance/harness-core";
 import { approvalId, STAND_IN, type RequestSpec } from "./conformance/world";
 import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT, gitShows } from "./git-client-decode";
 import { buildPack, chain, commit, DEFAULT_CAPS, receivePackBody } from "./git-pack-fixture";
+
+// #13871 (CTO G3): every reply's text context is observed. A pass-through spy: every text is the real one.
+vi.mock("@/server/credential-broker/vend-agent-text", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/credential-broker/vend-agent-text")>();
+  return { ...actual, vendAgentText: vi.fn(actual.vendAgentText) };
+});
 
 const OLD = "0123456789abcdef0123456789abcdef01234567";
 const PUSHED = commit([OLD], { message: "intercept.test: synthesized push" });
@@ -428,5 +434,72 @@ describe("single-sourced predicates (review #13848 pattern F-p1, F-p7; design-si
       .filter((f) => f.endsWith(".ts"))
       .filter((f) => /\btype AuditClass\s*=/.test(code(f)));
     expect(declared).toEqual(["classify.ts"]);
+  });
+});
+
+// #13871 (CTO G3, CPO P-a, P-c): every refusal's text context carries `read`, true exactly when the method is `GET` or `HEAD`
+// (byte for byte), so the method-override and unclassified texts name the cause of a read. The verdict is unchanged.
+describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", () => {
+  const spy = vi.mocked(vendAgentText);
+  // Braces: a function returned from beforeEach is run as its teardown, and mockClear returns the spy.
+  beforeEach(() => {
+    spy.mockClear();
+  });
+
+  const spec = (method: string, host: string, requestTarget: string, headers: Array<[string, string]> = []): RequestSpec => ({
+    method,
+    host,
+    connectTarget: null,
+    sni: null,
+    requestTarget,
+    headers: [["Host", host], ...headers],
+    body: new Uint8Array(0),
+    complete: true,
+  });
+  /** Each refusal site: steps 1-2 (host spelling), 3 (override query and header), 4 (the flag gate), 5 (classify). */
+  const SITES: ReadonlyArray<[string, string, string, Array<[string, string]>, "flag-off" | null, string, string | undefined]> = [
+    ["host-spelling", "api.github.com:8443", "/repos/acme/widgets/issues", [], null, "not-allowlisted", "host-spelling"],
+    ["a _method query", "api.github.com", "/search/code?q=payment_method", [], null, "invalid-action", "method-override"],
+    ["an override header", "api.github.com", "/repos/acme/widgets/issues", [["X-HTTP-Method-Override", "DELETE"]], null, "invalid-action", "method-override"],
+    ["the flag gate", "api.github.com", "/repos/acme/widgets/issues", [], "flag-off", "flag-off", "off"],
+    ["no repository", "api.github.com", "/user", [], null, "not-allowlisted", "no-repository"],
+    ["off the allowlist", "api.github.com", "/repos/other/repo/issues", [], null, "not-allowlisted", "outside-allowlist"],
+    ["no rule", "github.com", "/acme/widgets/archive/main.tar.gz", [], null, "unclassified", undefined],
+  ];
+  const METHODS: ReadonlyArray<[string, boolean]> = [["GET", true], ["HEAD", true], ["get", false], ["OPTIONS", false], ["PUT", false]];
+
+  it.each(SITES.flatMap(([n, ...rest]) => METHODS.map(([m, read]) => [`${n}, ${m}: read=${read}`, ...rest, m, read] as const)))(
+    "%s",
+    async (_n, host, target, headers, gate, reason, subreason, method, read) => {
+      const { d } = writeDeps();
+      const deps: InterceptDeps = gate === "flag-off" ? { ...d, readFlag: async () => ({ on: false as const, subreason: "off" as const }) } : d;
+      const v = await createInterceptor(deps, SESSION, CAPS).decide(asRequest(spec(method, host, target, headers)));
+      expect(v).toMatchObject({ outcome: "deny", reason, ...(subreason ? { subreason } : {}) });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][1]).toMatchObject({ read });
+      // The reply carries exactly the text of the context the core built.
+      expect(JSON.stringify(v)).toContain(JSON.stringify(vendAgentText(reason as never, spy.mock.calls[0][1])).slice(1, -1));
+    },
+  );
+
+  it("a pending reply's context carries read too (a POST write: false)", async () => {
+    const { d } = writeDeps();
+    const body = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+    const v = await createInterceptor(d, SESSION, CAPS).decide(
+      asRequest({ ...spec("POST", "api.github.com", "/repos/acme/widgets/pulls", [["Content-Type", "application/json"], ["Content-Length", String(body.length)]]), body }),
+    );
+    expect(v).toMatchObject({ outcome: "pending", reason: "no-approval" });
+    expect(spy.mock.calls.at(-1)?.[1]).toMatchObject({ read: false });
+  });
+
+  it("the read and write texts differ where the cause is named (control: the context reaches the text)", async () => {
+    const texts = async (method: string) => {
+      const { d } = writeDeps();
+      const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec(method, "api.github.com", "/search/code?q=payment_method")));
+      return (v as { reply: { body: string } }).reply.body;
+    };
+    const get = await texts("GET");
+    expect(get).toContain("This read has `_method` in its query");
+    expect(await texts("PUT")).not.toBe(get);
   });
 });

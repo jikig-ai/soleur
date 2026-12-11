@@ -267,7 +267,7 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
 /**
  * The policy's answer for one request on an inject host (method byte-exact, target from `parseRequestTarget`):
  * - `graphql`: the API host's `/graphql`, any method, query, case or trailing slash. Checked first: no repository needed.
- * - `unresolved`: no `{owner}/{repo}` in the exact bytes (deny `not-allowlisted` / `outside-allowlist`, L-j).
+ * - `unresolved`: no `{owner}/{repo}` in the exact bytes (deny `not-allowlisted` / `no-repository`, L-j, #13871).
  * - a `PolicyRoute`, `unmatched` (deny `unclassified`) or `cross-repository` (a compare naming another repository: deny
  *   `not-allowlisted` / `outside-allowlist`), with the resolved lowercase repository. The caller checks the session
  *   allowlist; this function never sees it.
