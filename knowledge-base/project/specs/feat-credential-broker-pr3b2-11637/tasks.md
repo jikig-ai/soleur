@@ -113,8 +113,8 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 7: Sentry rules and runbook
 
-- [ ] 7.1 Tests: three op-contract tests; Guard 3 rows including the lifecycle-only trigger mutant.
-- [ ] 7.2 Code: `issue-alerts.tf` resources 49, 50 and 51 with `trigger_conditions = []`; the header count by grep;
+- [x] 7.1 Tests: three op-contract tests; Guard 3 rows including the lifecycle-only trigger mutant.
+- [x] 7.2 Code: `issue-alerts.tf` resources 49, 50 and 51 with `trigger_conditions = []`; the header count by grep;
   `alert-reference.json`; `fingerprintBy`; runbook `credential-broker-alerts.md`.
 
 ## Phase 8: AC-B16 (flag-off approve)

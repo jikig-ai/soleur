@@ -68,9 +68,11 @@ describe("the allowlist", () => {
     expect(h.captureMessage).toHaveBeenCalledTimes(1);
     const [m, ctx] = h.captureMessage.mock.calls[0] as unknown as [string, Record<string, unknown>];
     expect(m).toBe(VEND_REFUSED_MESSAGE);
-    expect(Object.keys(ctx).sort()).toEqual(["extra", "level", "tags"]);
+    expect(Object.keys(ctx).sort()).toEqual(["extra", "fingerprint", "level", "tags"]);
     expect(ctx.level).toBe("warning");
     expect(ctx.tags).toEqual({ reason, subreason: "expired" });
+    // CTO G9: one Sentry issue per (reason, subreason), so the credential-vend-refused rule throttles each pair on its own.
+    expect(ctx.fingerprint).toEqual(["credential-vend-refused", reason, "expired"]);
     expect(Object.keys(ctx.tags as object).sort()).toEqual([...VEND_AUDIT_TAGS].sort());
     expect(Object.keys(ctx.extra as object).sort()).toEqual([...VEND_AUDIT_KEYS].sort());
     expect(emitted()).not.toContain("canary");
@@ -245,6 +247,17 @@ describe("the Sentry capture", () => {
     at("flag-off", "off");
     expect(h.captureMessage).toHaveBeenCalledTimes(4);
     expect(h.warn).toHaveBeenCalledTimes(6);
+  });
+
+  it("fingerprints per (reason, subreason) from the validated values; no subreason reads `none`, an unknown one `unknown` (CTO G9)", () => {
+    const fp = () => (h.captureMessage.mock.calls.at(-1)?.[1] as { fingerprint?: unknown }).fingerprint;
+    reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:57014" });
+    expect(fp()).toEqual(["credential-vend-refused", "consume-failed", "rpc_error:57014"]);
+    reportVendRefusal({ reason: "internal" });
+    expect(fp()).toEqual(["credential-vend-refused", "internal", "none"]);
+    reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:/repos/canary" });
+    expect(fp()).toEqual(["credential-vend-refused", "consume-failed", "unknown"]);
+    expect(emitted()).not.toContain("canary");
   });
 });
 

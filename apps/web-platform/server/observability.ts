@@ -165,8 +165,9 @@ export interface SilentFallbackOptions {
   tags?: Record<string, string>;
   /**
    * The Sentry event fingerprint (#11637 PR-3b2): groups events into one issue per value, for an issue alert that must fire
-   * per discriminator (e.g. `["egress-chain-dead", stage]`). Closed-set tokens only, never an id, a path or error text: it
-   * is an issue key, visible in the issue list. Unset keeps Sentry's default grouping.
+   * per discriminator (e.g. `["egress-chain-dead", stage]`). Closed-set tokens only, never a path or error text: it is an
+   * issue key, visible in the issue list. The one id allowed is an approval row UUID (`ApprovalOp.fingerprintBy`, CLO L6),
+   * already a tag of the same event. Unset keeps Sentry's default grouping.
    */
   fingerprint?: string[];
 }

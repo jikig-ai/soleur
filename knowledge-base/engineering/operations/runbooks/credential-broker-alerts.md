@@ -1,0 +1,171 @@
+---
+category: operations
+tags: [sentry, better-stack, credential-broker, egress-chain, approval-queue, issue-11637]
+date: 2026-12-11
+---
+
+# Credential broker alerts (#11637)
+
+Three Sentry issue alerts cover the credential broker. This runbook has one section for each, plus a section for the
+`egress-chain` Sentry issues that have no alert rule. All three rules are in
+`apps/web-platform/infra/sentry/issue-alerts.tf` and `alert-reference.json`. The push to `main` applies them
+(`apply-sentry-infra.yml`).
+
+| Alert | Fires on | Observability layer | Emitter |
+|---|---|---|---|
+| `credential-vend-refused` | a vend refusal for an alerted reason | Sentry (issue alert) + Better Stack (the `credential-vend refused` warn line) | `reportVendRefusal`, `server/credential-broker/vend-audit.ts` |
+| `approval-vend-unshown` | an Owner's approve refused with AP409 (the card did not show the current request) | Sentry (issue alert) + Better Stack (the op's warn line) | `APPROVAL_OPS.vendUnshown`, `server/approval/ops.ts` |
+| `egress-chain-dead` | a live credential chain stopped | Sentry (issue alert) + Better Stack (`SOLEUR_EGRESS_CHAIN_DEAD`) | `markChainDead`, `server/egress-chain.ts` |
+
+Each rule has an empty trigger group, so every matching event sends an email. The throttle is `frequency_minutes` per
+Sentry issue (49, 50 and 51). Every emitter sets a fingerprint, so each discriminator gets its own issue:
+(reason, subreason), the approval row, or the chain stage. **Resolve an issue after triage. Never archive it:** an
+archived issue stops paging.
+
+The broker ships dark: `FLAG_CREDENTIAL_BROKER` is off in dev and prd, so none of these alerts can fire until the flag is
+turned on for a workspace. A flag flip takes effect at each conversation's NEXT session. A running session keeps the
+environment it started with. One exception: a warm re-resolve that reads the flag as off disposes a live chain (cause
+`flag-off`). That disposal sends one notice to the agent and no `egress-chain-dead`.
+
+Every step below reads data. None needs a host shell.
+
+## Reading the data
+
+**Sentry layer.** The alert email links to the issue. Read its latest event:
+
+```bash
+doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+```
+
+`scripts/sentry-issue.sh` takes an issue id, not a query. To list the events behind a tag, use the org events endpoint
+with the same read-only token (runbook `sentry-issue-read.md`):
+
+```bash
+doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=op:egress-chain-dead&field=id&field=timestamp&field=stage&statsPeriod=24h"'
+```
+
+**Better Stack layer.** Only pino lines at warn or above reach Better Stack (`app_container_warn_filter` in
+`apps/web-platform/infra/vector.toml`). An info line stays on the host and cannot be read without a host shell. Each
+section below says which of its lines ship.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep '<marker or session id>'
+```
+
+## credential-vend-refused
+
+**Layer:** Sentry, the warning event `credential-vend refused`. It has two tags, `reason` and `subreason`, and no
+feature or op tag (CLO B-4). Its `extra` holds only the B-4 keys: `session` (the conversation id), `request_id`,
+`source` (`decision` or `intercept`), `host`, `method`, `class`, `outcome`, `approval_id` and `action_sha256` (12 hex).
+**Better Stack:** the same fields in the warn line `credential-vend refused`, written on EVERY refusal. The Sentry
+event is debounced to one per (reason, subreason) per 10 minutes per process, so count refusals in Better Stack, not
+in Sentry:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --grep 'credential-vend refused'
+```
+
+The rule has four disjoint groups. Every other refusal is the broker working as designed and pages nobody (AC-A28).
+That covers no-approval, pending, cap, denied-recently, a consume rejection such as expired, and flag `off`.
+
+| Group | reason / subreason | Meaning | Action |
+|---|---|---|---|
+| (a) | `approval-unavailable` / `key-unavailable` | The approval hash key (`SENTRY_USERID_PEPPER`) is unset or empty in the container. Every gated action is denied. | Same cause as the `approval-key-unavailable` alert. Restore the secret in Doppler `prd` and redeploy the image. A host is never edited in place. |
+| (a) | `approval-unavailable` / `list-failed[:code]`, `list-timeout`, `consume-timeout`, `create-timeout`, `rpc_error[:code]`, `bad_payload` | The approval store (Supabase RPC) failed, timed out or answered in a shape the broker could not parse. The request was refused before any approval was spent, except `consume-timeout`, where it may have been spent. | Read the code with the table below. Check the approval-queue Sentry issues from the same window (`feature:approval-queue`) and Supabase's status. |
+| (a) | `approval-unavailable` / `create-mismatch`, `hash-divergence` | The vend create answered a row bound to another action, or an APPROVED row whose hash the hook's key does not reproduce (CTO R4). Both mean the hook and the dispatcher disagree on the key or the action builder. | A deploy skew or a pepper rotation in progress. Compare the deployed release with the previous one. If it repeats across sessions, turn the flag off for the workspace (`soleur:flag-set-role`) and open an issue with the `request_id`. |
+| (a) | `approval-unavailable` / `web-read-failed` | The session's web-access setting could not be read. The request was denied and the session was not latched (F85). | Transient read failure. Check the Supabase status. It is a repeat only if many sessions show it. |
+| (a) | `internal` / `body-shape`, `pending-no-id`, `create-outcome`, `exception`, `stand-in`, `none`, `unknown` | A defect in the broker core or the carrier: a body in the wrong shape, a pending row with no id, a create outcome no create produces, an exception inside the core, or a credential stand-in the byte scan cannot vouch for. | Not an operator fault. Open an issue with the subreason, `request_id`, `source` and `class`. Many events from one release mean a regression: turn the flag off for the affected workspaces with `soleur:flag-set-role`. |
+| (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
+| (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
+| (c) | `flag-off` / `read-failed` | The Flagsmith read of the `credential-broker` flag threw. The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. `fell-back` (answered from the env mirror) is not paged. |
+
+RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
+
+| Code | Meaning |
+|---|---|
+| `57014` | statement timeout |
+| `57P01`, `57P03`, `08006` | the database shut the connection, cannot accept connections now, or the connection failed |
+| `53300` | too many connections |
+| `40001`, `40P01`, `55P03` | serialization failure, deadlock, lock not available (contention, usually transient) |
+| `42501` | permission denied: a grant is missing (a migration or role change) |
+| `42883`, `PGRST202` | the function does not exist in the database or in PostgREST's schema cache (a migration not applied, or a cache not reloaded) |
+| `PGRST000`-`PGRST003` | PostgREST could not reach the database or its connection pool timed out |
+| `PGRST301`, `PGRST303` | the JWT PostgREST received was rejected |
+| `bad_payload` | the RPC answered a body the broker could not parse |
+
+## approval-vend-unshown
+
+**Layer:** Sentry, the warning event with `feature:approval-queue`, `op:approval-vend-unshown`, the tag `approval_id`
+and the fingerprint `["approval-vend-unshown", <approval id>]`, so each approval row is its own issue. `extra` holds
+`conversationId` and `userIdHash`. **Better Stack:** the warn line
+`Approval gate: a credential vend approve was refused because the approver was not shown the current request`.
+
+**Meaning.** An Owner pressed Approve on a credential vend card or landing page that did not show the current request:
+a stale tab, or an old client that sends no request hash. Nothing was recorded. The row is still pending, and the card
+shows its out-of-date state.
+
+**Action.** One event is a user reloading a stale page and needs nothing. Many rows in a short window, or the same row
+again and again, mean the client and server disagree on the request hash. Causes: a client bundle older than the server
+after a deploy, or an action builder that drifted. List the rows:
+
+```bash
+doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=op:approval-vend-unshown&field=approval_id&field=timestamp&statsPeriod=24h"'
+```
+
+Then compare the first timestamp with the latest web-platform release (`gh run list --workflow web-platform-release.yml -L 5`).
+
+## egress-chain-dead
+
+**Layer:** Sentry, the error event with `feature:egress-chain`, `op:egress-chain-dead`, the tag `stage` and the
+fingerprint `["egress-chain-dead", <stage>]`. `extra` holds `conversationId`, `last_ok_ms` (time since the last
+answered probe), `pid_alive`, `exit_code`, `signal`, `uptime_ms` and `rss_kb_last`. **Better Stack:** the warn line
+`SOLEUR_EGRESS_CHAIN_DEAD session=<conversationId> reason=<stage>`, and the chain's scrubbed child lines at warn or
+above (`egress chain child line`, keyed on `session`, `generation` and `stream`, with only `level`, the inject host or
+`other`, `status` and `method`; never a path or a body):
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'SOLEUR_EGRESS_CHAIN_DEAD'
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
+```
+
+**Meaning.** A chain that was live stopped. It fires only from the watchdog or an exit handler that finds the chain still
+live (F3): a disposal (web access off, flag off, session end, the token's expiry) never fires it. The chain is then
+disposed. Its process group is killed, its token revoked and its directory removed. The session loses broker GitHub
+access: the agent gets a 503 with the chain-dead text on its next GitHub request and a one-time notice. A new
+conversation gets a new chain.
+
+| Stage | What stopped | Read first |
+|---|---|---|
+| `probe-timeout` | The hook stopped answering: 3 probes missed, 5 s apart | `rss_kb_last` against the hook's 128 MiB heap cap; `pid_alive` |
+| `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory) |
+| `injector-exit` | The injector (the iron-proxy binary in the image) exited, exit code 0 included | the session's child lines just before the event |
+| `forwarder-exit` | The session's egress forwarder exited | `exit_code`, `signal` |
+
+**Action.** One event is one session. Nothing needs a restart, because the next session spawns a new chain. The same
+stage across several conversations after a release is a regression in the image: compare the first event's time with
+the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
+dispose, a separate `token-revoke-failed` issue appears. The token still expires within its one hour.
+
+## Egress-chain Sentry issues with no alert rule
+
+These events reach Sentry under `feature:egress-chain` but page nobody. Read them with the events endpoint above
+(`query=feature:egress-chain op:<op>`).
+
+- **`chain-refused`** (tag `stage`). The flag is on but the session got no chain and took the mint-failed posture (no
+  GitHub egress, platform tools unaffected). `b1-refused`: expected while the B-1 seam refuses every chain, which it
+  does until PR-3c. `mint-failed`: the scoped installation token could not be minted (GitHub App). `spawn-failed`: the
+  chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line, which is info level and does
+  NOT reach Better Stack. `scope-empty` is an info line only and does not reach Sentry or Better Stack. The rule for
+  `mint-failed` and `spawn-failed` lands with PR-3c (#13946).
+- **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
+  `connect-refused`, `injector-spawn`, `injector-exit`, `server-bind`, `channel`). A fault notice from the hook. It
+  carries no message and no stack by design. Read the session's child lines in Better Stack around the event.
+- **`token-revoke-failed`.** The token could not be revoked at dispose or reap. It expires within one hour.
+- **`group-kill`, `dispose`, `dir-cleanup`, `reap-kill`, `reap-scan`, `reap-dirs`.** Cleanup steps that failed. Each
+  is best effort and the reaper retries on its next pass.
+
+**Token expiry is not a fault.** A chain's installation token lasts one hour. The chain is disposed quietly 60 s before
+expiry (cause `token-expiry`), and that sends the agent its own notice, with no Sentry event and no alert. The line
+recording it is info level and does not reach Better Stack.

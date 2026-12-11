@@ -123,6 +123,17 @@ export type VendAuditFields = Partial<Record<VendAuditKey, string>>;
 /** The only Sentry tags of a refusal. */
 export const VEND_AUDIT_TAGS = Object.freeze(["reason", "subreason"] as const);
 
+/**
+ * The Sentry fingerprint of a refusal (#11637 PR-3b2, CTO G9): one issue per (reason, subreason), so the
+ * `credential-vend-refused` alert (issue-alerts.tf) throttles each pair on its own and one noisy pair cannot use up the
+ * window of another. Built from already-validated values only (closed-set tokens, never an id); the emitter and the
+ * `beforeSend` rebuild (sentry-scrub.ts) both call it, so the two cannot disagree. No reason, no fingerprint.
+ */
+export function vendRefusalFingerprint(safe: Pick<VendAuditFields, "reason" | "subreason">): string[] | undefined {
+  if (!safe.reason) return undefined;
+  return ["credential-vend-refused", safe.reason, safe.subreason ?? "none"];
+}
+
 const REASONS = new Set<string>(VEND_REASONS);
 /** The decision's and the create's own subreasons (the flag, consume, interceptor and RPC-code ones are listed above). */
 const VEND_OTHER_SUBREASONS = [

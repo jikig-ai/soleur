@@ -1,13 +1,22 @@
 # Sentry alerting for the web-platform project.
 #
-# ADOPTED: 28 of the 30 rules are managed as `sentry_alert`, the non-deprecated
-# resource. TWO remain on the deprecated `sentry_issue_alert`, and they are
+# THE COUNT, read from this file and never restated from memory (#11637 PR-3b2):
+# 62 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 62
+#   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
+# The root holds 63 (cron-monitor-alerts.tf has one more); README.md's opening
+# rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
+# pins it. The rest of this header is the history of the "28 + 2" count it
+# used to state, kept as a dated record and superseded by the two greps above.
+#
+# ADOPTED (history, 2026-09): 28 of the 30 rules were managed as `sentry_alert`, the non-deprecated
+# resource. TWO remained on the deprecated `sentry_issue_alert`, and they were
 # blocked for ONE shared reason:
 #   - `auth-per-user-loop` and `sandbox-startup-failure` both use
 #     `event_unique_user_frequency_count`, which v0.15.7's `trigger_conditions`
 #     does not offer (verified against the provider schema at the pinned tag,
 #     not a changelog — upstream jianyuan/terraform-provider-sentry issue 950).
-# The count is 28 + 2.
+# The count was then 28 + 2.
 #
 # HISTORY OF THIS COUNT, because it has been wrong twice and both times the
 # wrongness outlived the edit that caused it. Phase 2 (2026-09-04) took it to
@@ -3459,6 +3468,146 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
       conditions = [
         { tagged_event = { key = "component", match = "eq", value = "keyward" } },
         { tagged_event = { key = "event", match = "in", value = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── credential broker (#11637 PR-3b2, CTO G9) ───────────────────────────────
+# Three rules beside their emitters, each with the EMPTY trigger group (#13559; the keyward shape): every matching event
+# pages, throttled per issue by `frequency_minutes`. A lifecycle-only trigger group would let an open issue swallow every
+# later event, and every emitter below fingerprints its events so each discriminator is its own issue. Resolve, never
+# archive. Distinct `frequency_minutes` 49, 50 and 51 (free root-wide; taken: 5-7,10-48,60-63,120,240,360,720,1440-1442)
+# avoid Sentry POST-time exact-duplicate dedup. Triage: knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md.
+# The flag (FLAG_CREDENTIAL_BROKER) ships off, so none of the three can fire until it is turned on.
+#
+# credential-vend-refused: `reportVendRefusal` (server/credential-broker/vend-audit.ts), the warning event
+# "credential-vend refused". By CLO B-4 it carries exactly two tags, `reason` and `subreason`, and no feature/op, so
+# the groups filter on those two alone (the op-contract test censuses the server tree for another emitter tagging an
+# alerted reason literal). Fingerprint ["credential-vend-refused", reason, subreason or "none"]. Four disjoint groups:
+#   (a)  reason in approval-unavailable,internal
+#   (b1) consume-failed with subreason in the `rpc_error` list GENERATED from VEND_RPC_CODES (bare `rpc_error` plus
+#        `rpc_error:<code>` per code; the op-contract test derives it from the code and fails on any difference)
+#   (b2) consume-failed with subreason unknown
+#   (c)  flag-off with subreason read-failed (the flag read failed and was treated as off)
+# Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired) is the system
+# working and pages nobody (AC-A28). The emitter also debounces one event per (reason, subreason) per 10 minutes per
+# process, under this rule's 49-minute per-issue throttle. Contract: test/sentry-credential-vend-refused-alert-op-contract.test.ts.
+resource "sentry_alert" "credential_vend_refused" {
+  organization      = var.sentry_org
+  name              = "credential-vend-refused"
+  enabled           = true
+  frequency_minutes = 49
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "in", value = "approval-unavailable,internal" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "consume-failed" } },
+        { tagged_event = { key = "subreason", match = "in", value = "rpc_error,rpc_error:57014,rpc_error:57P01,rpc_error:57P03,rpc_error:08006,rpc_error:42501,rpc_error:42883,rpc_error:40001,rpc_error:40P01,rpc_error:53300,rpc_error:55P03,rpc_error:PGRST000,rpc_error:PGRST001,rpc_error:PGRST002,rpc_error:PGRST003,rpc_error:PGRST202,rpc_error:PGRST301,rpc_error:PGRST303,rpc_error:bad_payload" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "consume-failed" } },
+        { tagged_event = { key = "subreason", match = "eq", value = "unknown" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "flag-off" } },
+        { tagged_event = { key = "subreason", match = "eq", value = "read-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# approval-vend-unshown: APPROVAL_OPS.vendUnshown (server/approval/ops.ts), warn level, sent when an Owner's approve of a
+# credential vend request was refused (AP409) because the card or landing page did not show the current request. The op
+# sets `fingerprintBy: "approvalId"`, so the event's fingerprint is ["approval-vend-unshown", approvalId]: one issue per
+# row, and each new row pages (counted per row). Filter: the approval-queue feature plus the op.
+# Contract: test/sentry-approval-vend-unshown-alert-op-contract.test.ts.
+resource "sentry_alert" "approval_vend_unshown" {
+  organization      = var.sentry_org
+  name              = "approval-vend-unshown"
+  enabled           = true
+  frequency_minutes = 50
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-vend-unshown" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# egress-chain-dead: `markChainDead` (server/egress-chain.ts), error level, sent when a LIVE credential chain stopped
+# (F3: never for a chain being disposed). Tag `stage` is which process ended or stopped answering (probe-timeout,
+# hook-exit, injector-exit, forwarder-exit); fingerprint ["egress-chain-dead", stage], one issue per stage. The filter
+# is feature + op, never stage, so a new stage cannot go dark. A token reaching its one-hour expiry is a normal end
+# (cause token-expiry), not this event. Contract: test/sentry-egress-chain-dead-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_chain_dead" {
+  organization      = var.sentry_org
+  name              = "egress-chain-dead"
+  enabled           = true
+  frequency_minutes = 51
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
+        { tagged_event = { key = "op", match = "eq", value = "egress-chain-dead" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
