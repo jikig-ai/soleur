@@ -50,6 +50,7 @@ One `::notice title=ci-oracle-lane::` line per executed job, also in the step su
 | `files` | changed-path count in the diff listing — set before the per-path loop, so a mid-loop `malformed_diff` abort still reports the total count (0 on pre-listing exits) |
 | `reason` | the verdict token — enum below |
 | `oracle_only` | `true` iff every changed path is in the surface |
+| `docs_only` | `true` iff `oracle_only=true` and every changed entry is plain `(A, 000000->100644)` or `(M, 100644->100644)` under `knowledge-base/**/*.md` (excluding `diagrams/*`) or root `*.md` with zero `test-affected-paths.sh` or oracle-data edits (#13850); `false` on deletions `D`, mode `100755`, diagrams, index edits, or fallback |
 | `would_skip` | `none`, or the leg list on any oracle-classified run — emitted while locked AND when `active=true` — five legs, or four when a diagrams path was in the diff (the audit datum) |
 | `active` | `true` only when oracle_only AND `on` AND unlocked — never while locked |
 
@@ -95,7 +96,11 @@ One `::notice title=ci-oracle-lane::` line per executed job, also in the step su
 
 The job runs the manifest across K=5 parallel matrix legs (`oracle-index-check (k/5)`): each leg executes only
 the `scripts/ci-oracle-lane-suites.txt` members its `scripts/ci-oracle-lane-legs.tsv` row assigns to `ORACLE_LEG`,
-serially, and propagates the first non-zero exit. Leg assignment is committed data (ADR-240 shape);
+serially, and propagates the first non-zero exit. Since #13850 (2026-12-11), the checkout uses `fetch-depth: 1`
+(after retiring the `#12262` `SANDBOX_DIFF_NAMES` depth-0 debt and the `#12274` `Fetch origin/main` step) and is
+gated on `oracle_only == 'true' && docs_only != 'true'`: pure plain-docs diffs (`docs_only=true`) skip checkout
+and exit `0` after `ORACLE_LEG` validation with `oracle-index-check: docs-only`, while index edits, deletions `D`,
+mode `100755`, diagrams, and transition runs where `docs_only` is unset/empty still run the full manifest. Leg assignment is committed data (ADR-240 shape);
 `check_legs()` in the sentinel pins legs ≡ manifest parity bi-directionally — a member added to the manifest
 without a legs row reds the sentinel, and fails the leg closed at runtime. On a PR or queue entry a leg failure
 rolls up into the required `test` aggregator and blocks merge.

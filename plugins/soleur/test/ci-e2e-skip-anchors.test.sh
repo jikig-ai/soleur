@@ -162,9 +162,23 @@ expect_verdict "plain 100644 kb .md added+modified skips" false pull_request "$(
 expect_verdict "path with spaces still skips"           false pull_request "$(arow 'knowledge-base/with space/a b.md')"
 expect_verdict "40-hex (--no-abbrev) raw row skips"     false pull_request "$(printf ':100644 100644 %040d %040d M\tknowledge-base/a.md\n' 1 2)"
 
-echo "── Guard 1: non-PR events always run"
+echo "── Guard 1: decision matrix (merge_group, #13850)"
+expect_verdict "merge_group pure kb + root-md diff skips"       false merge_group "$(mrow knowledge-base/project/specs/x.md; mrow README.md)"
+expect_verdict "merge_group added allowlisted file skips"       false merge_group "$(arow knowledge-base/a.md)"
+expect_verdict "merge_group app-affecting path runs"            true  merge_group "$(mrow apps/web-platform/x.ts)"
+expect_verdict "merge_group docs/legal is NOT safe"             true  merge_group "$(mrow docs/legal/foo.md)"
+expect_verdict "merge_group mixed allowlist + app path runs"    true  merge_group "$(mrow knowledge-base/a.md; mrow apps/web-platform/x.ts)"
+expect_verdict "merge_group deleted-file-only diff runs"        true  merge_group "$(raw_row D 100644 000000 knowledge-base/a.md)"
+expect_verdict "merge_group renamed file runs"                  true  merge_group "$(raw_row R100 100644 100644 $'knowledge-base/a.md\tknowledge-base/b.md')"
+expect_verdict "merge_group copy status runs"                   true  merge_group "$(raw_row C100 100644 100644 $'knowledge-base/a.md\tknowledge-base/b.md')"
+expect_verdict "merge_group typechange runs"                    true  merge_group "$(raw_row T 100644 120000 knowledge-base/a.md)"
+expect_verdict "merge_group unmerged status runs"               true  merge_group "$(raw_row U 000000 000000 knowledge-base/a.md)"
+expect_verdict "merge_group added executable .md runs"          true  merge_group "$(raw_row A 000000 100755 knowledge-base/x.md)"
+expect_verdict "merge_group added symlinked .md runs"           true  merge_group "$(raw_row A 000000 120000 knowledge-base/x.md)"
+expect_verdict "merge_group empty changeset runs"               true  merge_group ''
+
+echo "── Guard 1: non-PR/non-merge_group events always run"
 expect_verdict "push event runs"                        true  push          "$(mrow knowledge-base/a.md)"
-expect_verdict "merge_group event runs"                 true  merge_group   "$(mrow knowledge-base/a.md)"
 expect_verdict "workflow_dispatch runs"                 true  workflow_dispatch "$(mrow knowledge-base/a.md)"
 
 echo "── Guard 1: failure polarity"
@@ -224,9 +238,15 @@ anchor_in_e2e "classifier invoked from workflow"        "scripts/ci-e2e-classify
 # re-opens the self-evaluation hole (a PR shipping `emit false` for itself).
 anchor_in_e2e "base-ref classifier judged, not the PR's" 'git show "origin/${GITHUB_BASE_REF}:scripts/ci-e2e-classify.sh"'
 # The `0` is a quoted STRING: `A && 0 || 1` evaluates to 1 in an Actions expression (0 is falsy), which made this
-# checkout depth-1 on every PR and sent every PR down the enum-failed fallback (#9729). The unquoted spelling this
-# row used to pin certified the bug; plugins/soleur/test/ci-shard-totality-skip.test.sh sweeps every workflow for it.
-anchor_in_e2e "full-history checkout for PR diff"       "github.event_name == 'pull_request' && '0' || '1'"
+# checkout depth-1 on every PR and sent every PR down the enum-failed fallback (#9729). Widened to merge_group (#13850);
+# plugins/soleur/test/ci-shard-totality-skip.test.sh sweeps every workflow for falsy-zero ternaries.
+anchor_in_e2e "full-history checkout for PR and merge_group diff" "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && '0' || '1'"
+anchor_in_e2e "container-local SAFE_GITCONFIG for #10287"         'export GIT_CONFIG_GLOBAL="$SAFE_GITCONFIG"'
+anchor_in_e2e "safe.directory uses physical pwd -P"               'safe.directory "$_repo_phys"'
+anchor_in_e2e "merge_group base-ref classifier judged"            'git show "${MERGE_GROUP_BASE_SHA}:scripts/ci-e2e-classify.sh"'
+anchor_in_e2e "merge_group two-dot batch diff"                    '"${MERGE_GROUP_BASE_SHA}..${MERGE_GROUP_HEAD_SHA}"'
+anchor_in_e2e "merge_group validates commit objects via cat-file" 'git cat-file -t "$MERGE_GROUP_BASE_SHA"'
+anchor_in_e2e "merge_group validates ancestry via is-ancestor"    'git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA"'
 anchor_absent "no falsy-zero checkout ternary (&& 0 ||)" "&& 0 || 1 }}"
 # git's stderr is kept so a fallback names its cause; a line that sends it to /dev/null re-opens the invisible-cause hole.
 if grep -qE '2> *(/dev/null|&-)|&>' < <(grep -E 'git (diff|show)' <<<"$e2e_section"); then
@@ -282,13 +302,29 @@ else
   FAIL=$((FAIL + 1)); echo "FAIL classify step is conditional or not found (empty verdict green-skips the job)"
 fi
 
-# Every heavy step carries the gate — count, not presence: dropping the `if:`
-# from a subset of steps (e.g. leaving `Run E2E tests` ungated) must red.
-gate_count="$(printf '%s\n' "$e2e_section" | grep -c "steps.detect.outputs.applicable == 'true'")"
+# Every heavy step carries the fail-closed `!= 'false'` gate (#13850, #12717) — count, not presence:
+# dropping the `if:` from a subset of steps or regressing to `== 'true'` must red.
+gate_count="$(printf '%s\n' "$e2e_section" | grep -c "steps.detect.outputs.applicable != 'false'")"
 if [ "$gate_count" -eq 4 ]; then
-  PASS=$((PASS + 1)); echo "ok   all 4 heavy/upload steps gated on applicable"
+  PASS=$((PASS + 1)); echo "ok   all 4 heavy/upload steps fail-closed gated on applicable != 'false'"
 else
-  FAIL=$((FAIL + 1)); echo "FAIL applicable gate count is $gate_count, want 4"
+  FAIL=$((FAIL + 1)); echo "FAIL applicable != 'false' gate count is $gate_count, want 4"
+fi
+old_gate_count="$(printf '%s\n' "$e2e_section" | grep -c "steps.detect.outputs.applicable == 'true'")"
+if [ "$old_gate_count" -eq 0 ]; then
+  PASS=$((PASS + 1)); echo "ok   zero legacy applicable == 'true' step gates remain"
+else
+  FAIL=$((FAIL + 1)); echo "FAIL legacy applicable == 'true' gate count is $old_gate_count, want 0"
+fi
+# Static disjointness pin (#13850, ADR-276 amendment): apps/web-platform/e2e/ and playwright.config.ts
+# must not perform live repo-filesystem reads of knowledge-base/ or root *.md (otherwise skipping e2e on
+# docs-only merge_group under CI_PUSH_DEDUPE=on would have no consumer proof).
+fs_hits="$(grep -rnE 'readFile|readdir|createReadStream|statSync|existsSync|openSync|\.\./\.\./knowledge-base|README\.md|AGENTS\.md|CLAUDE\.md' \
+  "$REPO_ROOT/apps/web-platform/e2e" "$REPO_ROOT/apps/web-platform/playwright.config.ts" 2>/dev/null || true)"
+if [ -z "$fs_hits" ]; then
+  PASS=$((PASS + 1)); echo "ok   e2e specs and playwright.config.ts have zero live repo-fs reads of KB/root-md"
+else
+  FAIL=$((FAIL + 1)); echo "FAIL e2e live repo-fs read detected: $fs_hits"
 fi
 # Complement: a heavy step added WITHOUT an `if:` keeps gate_count at 4 while
 # running on every PR. Exactly one `run:` step may carry no `if:` at all — the
@@ -321,8 +357,8 @@ fi
 # (ADR-193): a floor routed through fail()/FAIL++ is disarmed by the same
 # neutered machinery it exists to catch.
 total=$((PASS + FAIL))
-if [ "$total" -lt 70 ]; then
-  echo "[FATAL] assertion floor: only $total assertions ran, want >=70" >&2
+if [ "$total" -lt 90 ]; then
+  echo "[FATAL] assertion floor: only $total assertions ran, want >=90" >&2
   exit 1
 fi
 

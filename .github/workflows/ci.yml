@@ -405,6 +405,7 @@ jobs:
       skip_legs: ${{ steps.select.outputs.skip_legs }}
       head_sha: ${{ steps.select.outputs.head_sha }}
       base_sha: ${{ steps.select.outputs.base_sha }}
+      docs_only: ${{ steps.select.outputs.docs_only }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -444,10 +445,10 @@ jobs:
           if [ -n "$base" ] && git show "${base}:scripts/ci-oracle-lane.sh" > "$drv" 2>/dev/null && [ -s "$drv" ]; then
             bash "$drv"
           else
-            printf 'oracle_only=false\nactive=false\nskip_legs=\nhead_sha=\nbase_sha=\n' >> "$GITHUB_OUTPUT"
-            printf '::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE event=%s switch=unreadable locked=na attempt=%s files=0 reason=no_base_driver oracle_only=false would_skip=none active=false\n' \
+            printf 'oracle_only=false\nactive=false\nskip_legs=\nhead_sha=\nbase_sha=\ndocs_only=false\n' >> "$GITHUB_OUTPUT"
+            printf '::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE event=%s switch=unreadable locked=na attempt=%s files=0 reason=no_base_driver oracle_only=false docs_only=false would_skip=none active=false\n' \
               "${EVENT_NAME:-unknown}" "${RUN_ATTEMPT:-0}"
-            printf 'oracle-lane: switch=unreadable locked=na reason=no_base_driver files=0 oracle_only=false would_skip=none active=false\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'oracle-lane: switch=unreadable locked=na reason=no_base_driver files=0 oracle_only=false docs_only=false would_skip=none active=false\n' >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06, amended 2026-12-04): the bound
@@ -2403,34 +2404,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        # The manifest step self-gates on oracle_only, so the checkout does too: on every non-oracle run this job
-        # collapses to the manifest step's not-oracle-only no-op instead of paying a full clone.
-        if: needs.oracle-selection.outputs.oracle_only == 'true'
+        # The manifest step self-gates on oracle_only && docs_only != 'true', so the checkout does too:
+        # on non-oracle and pure plain-docs runs this job collapses to a sub-minute no-op instead of cloning.
+        # Uses depth 1 since #13850 retired the #12262 SANDBOX_DIFF_NAMES ambient origin/main dependency.
+        if: needs.oracle-selection.outputs.oracle_only == 'true' && needs.oracle-selection.outputs.docs_only != 'true'
         with:
-          # fetch-depth: 0 is LOAD-BEARING, not hygiene: at the default depth 1 `origin/main` is not a ref, so the
-          # real `git diff --name-only origin/main...HEAD` that scripts/test-all.sh runs fails and the runner
-          # degrades to `MODE=full (degraded: undecidable-diff)`. The manifest's test-all-affected rows f, k, k2, k3
-          # and k3b inject only the diff NAMES, not that detection flag, so they go red (first seen on PR #12245,
-          # the first oracle-only run). Same checkout depth as oracle-selection and the test-scripts legs.
-          # SOLEUR-DEBT: those rows still read ambient git state, so this depth is their only guard; default
-          # SANDBOX_DETECT_OK and SANDBOX_HEAD_OK to 1 whenever SANDBOX_DIFF_NAMES is set (rows h and i keep their
-          # explicit 0) once the oracle checkout depth changes or a row flakes on the detection flag (CTO ruling, #12262).
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
-
-      - name: Fetch origin/main for the manifest's diff reads
-        # Deliberately a STEP, not a line in the manifest run block: the
-        # ci-oracle-lane guard suite replays that block verbatim in a bare
-        # sandbox where `git fetch` exits 128. Same oracle_only gate, so
-        # non-oracle runs stay a no-op. Public repo — persist-credentials:false
-        # does not break the fetch (#12274).
-        if: needs.oracle-selection.outputs.oracle_only == 'true'
-        run: git fetch --no-tags --quiet origin main
 
       - name: Run the oracle-validation manifest
         shell: bash
         env:
           ORACLE_ONLY: ${{ needs.oracle-selection.outputs.oracle_only }}
+          DOCS_ONLY: ${{ needs.oracle-selection.outputs.docs_only }}
           ORACLE_LEG: ${{ matrix.leg }}
           # Same shape as the test-scripts legs: several manifest suites read PR/run metadata via gh when it is present.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -2441,10 +2427,9 @@ jobs:
             exit 0
           fi
           # ORACLE_LEG=k/K is fail-closed, checked after the not-oracle-only exit and before
-          # the legs-file read: the checkout step is itself oracle-gated, so the legs file does
-          # not exist on a non-oracle runner, and unset/malformed can only mean matrix env
-          # wiring drifted — a leg that cannot name itself reds rather than silently running
-          # all or no members (the SCRIPTS_SHARD malformed-validator doctrine).
+          # the docs-only skip or legs-file read: the checkout step is itself oracle/docs-gated,
+          # so the legs file does not exist on a non-oracle or plain-docs runner, and unset/malformed
+          # can only mean matrix env wiring drifted (#12717: shape validation never sits in a skippable branch).
           _leg_bad=""
           case "${ORACLE_LEG:-}" in
             */*) _leg_k="${ORACLE_LEG%/*}"; _leg_n="${ORACLE_LEG#*/}" ;;
@@ -2459,6 +2444,10 @@ jobs:
           if [ -n "$_leg_bad" ]; then
             printf '::error title=oracle-index-check::ORACLE_LEG unset or malformed (%s) — matrix env wiring drifted\n' "${ORACLE_LEG:-empty}"
             exit 1
+          fi
+          if [ "${DOCS_ONLY:-}" = "true" ]; then
+            printf 'oracle-index-check: docs-only (oracle_only=true, docs_only=true, leg=%s) — no oracle/index/script surface touched; validation manifest skipped\n' "$ORACLE_LEG"
+            exit 0
           fi
           legs="scripts/ci-oracle-lane-legs.tsv"
           if [ ! -f "$legs" ]; then
@@ -2801,18 +2790,15 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          # Full history on pull_request so the classifier's
-          # `origin/${GITHUB_BASE_REF}...HEAD` diff can resolve; a shallow
-          # clone would make every PR look unresolvable (which fails closed to
-          # applicable=true anyway). Other events never diff — depth 1.
-          # The 0 is a QUOTED STRING on purpose (#9729): an Actions expression treats the number 0 as falsy, so
-          # `A && 0 || 1` evaluates to 1 on every event. That made this checkout depth-1 on every PR and sent every
-          # PR (including all 14 of the last 14 knowledge-base-only ones) down the enum-failed fallback below.
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          # Full history on pull_request and merge_group so the classifier's
+          # diff (`origin/${GITHUB_BASE_REF}...HEAD` on PR; `base_sha..head_sha`
+          # on merge_group) can resolve; a shallow clone fails closed to
+          # applicable=true anyway. Other events never diff — depth 1.
+          # The '0' is a QUOTED STRING on purpose (#9729): numeric 0 is falsy in Actions expressions.
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && '0' || '1' }}
 
-      # (#8450) In-job applicability classifier; the heavy steps below are
-      # gated on it. (An earlier revision of this comment claimed the verdict was "observed correct on this PR's own
-      # diff". That cannot have been observed: the checkout was depth 1, so the diff never resolved, see fetch-depth above.) Deliberately NOT a detect-changes output + `needs:` edge:
+      # (#8450, #13850, closes #10287) In-job applicability classifier; the heavy steps below are
+      # gated on it (`!= 'false'`). Deliberately NOT a detect-changes output + `needs:` edge:
       # a failed upstream job would needs-skip `e2e`, and a skipped required
       # check posts GREEN — the fail-open shape this file warns about. A
       # classify-step failure reds the job instead. (The ONE job-level
@@ -2823,35 +2809,91 @@ jobs:
         id: detect
         env:
           EVENT_NAME: ${{ github.event_name }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            # Judge the diff by the BASE ref's classifier, not the PR's own
-            # copy — a PR must not be able to weaken the gate it is judged by
-            # (e.g. shipping a classifier that emits false for its own paths).
-            # A PR that legitimately widens the allowlist is judged by the old
-            # rules — conservative by construction. fetch-depth: 0 guarantees
-            # the base object exists; a base without the classifier (pre-merge
-            # main) or an unresolvable diff falls back to enum-failed = true.
-            # git's stderr is KEPT, not discarded: with it thrown away the cause of every fallback was invisible
-            # for the whole life of this gate (#9729). The warning below prints only observed values.
-            GIT_ERR="$RUNNER_TEMP/e2e-git.err"
-            : > "$GIT_ERR"
-            # Raw rows, not --name-status (#10416): the classifier gates on the file MODES a raw row carries, so an added
-            # symlink or an exec-bit `.md` runs the job. A base-ref classifier that predates this feed fails closed (true).
-            if CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...HEAD" 2>>"$GIT_ERR")" \
-              && git show "origin/${GITHUB_BASE_REF}:scripts/ci-e2e-classify.sh" > "$RUNNER_TEMP/ci-e2e-classify.sh" 2>>"$GIT_ERR"; then
-              # A here-string, not `printf | bash`: the classifier exits at the first non-allowlisted row without reading the
-              # rest, so on a raw-row listing over the 64 KB pipe buffer the printf takes SIGPIPE and pipefail reds the step.
-              APPLICABLE="$(bash "$RUNNER_TEMP/ci-e2e-classify.sh" pull_request <<<"$CHANGED")"
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+            # Container-local scratch dir under /tmp (never host-mounted $RUNNER_TEMP = /__w/_temp, so uid=0
+            # leaves zero root-owned files on the host bind mount). Registers exact physical $(pwd -P) as
+            # safe.directory in GIT_CONFIG_GLOBAL because actions/checkout writes safe.directory to a transient
+            # HOME that vanishes before this step, causing Git 2.34.1 in the Playwright container (uid=0 on
+            # uid=1001 bind mount) to fail with `fatal: detected dubious ownership` (#10287).
+            _e2e_tmp=""
+            GIT_ERR=""
+            trap '[ -z "${_e2e_tmp:-}" ] || rm -rf "$_e2e_tmp"' EXIT
+            _safe_ok=0
+            if _e2e_tmp="$(mktemp -d /tmp/e2e-classify.XXXXXX 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/e2e-classify.XXXXXX" 2>/dev/null)"; then
+              GIT_ERR="$_e2e_tmp/git.err"
+              SAFE_GITCONFIG="$_e2e_tmp/safe.gitconfig"
+              : > "$GIT_ERR"
+              if _repo_phys="$(pwd -P 2>>"$GIT_ERR")" \
+                && git config --file "$SAFE_GITCONFIG" --add safe.directory "$_repo_phys" 2>>"$GIT_ERR" \
+                && git config --file "$SAFE_GITCONFIG" core.quotePath true 2>>"$GIT_ERR"; then
+                export GIT_CONFIG_GLOBAL="$SAFE_GITCONFIG"
+                _safe_ok=1
+              fi
+            fi
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              # Judge the diff by the BASE ref's classifier, not the PR's own copy — raw rows (#10416).
+              if [ "$_safe_ok" -eq 1 ] && [ -n "${GITHUB_BASE_REF:-}" ] \
+                && CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...HEAD" 2>>"$GIT_ERR")" \
+                && git show "origin/${GITHUB_BASE_REF}:scripts/ci-e2e-classify.sh" > "$_e2e_tmp/ci-e2e-classify.sh" 2>>"$GIT_ERR" \
+                && [ -s "$_e2e_tmp/ci-e2e-classify.sh" ]; then
+                # A here-string, not `printf | bash`: avoids SIGPIPE on >64 KB listings.
+                APPLICABLE="$(bash "$_e2e_tmp/ci-e2e-classify.sh" pull_request <<<"$CHANGED")"
+              else
+                _git_err="mktemp-failed"
+                if [ -n "$GIT_ERR" ] && [ -r "$GIT_ERR" ]; then
+                  _git_err="$(head -c 300 "$GIT_ERR" 2>/dev/null | tr '\r\n' '  ' || true)"
+                fi
+                _base_res=no
+                if [ -n "${GITHUB_BASE_REF:-}" ] && git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1; then _base_res=yes; fi
+                _shallow="$(git rev-parse --is-shallow-repository 2>&1 | head -1 || true)"
+                _short_head="$(git rev-parse --short HEAD 2>&1 | head -1 || true)"
+                echo "::warning::e2e classification fell back to enum-failed; git stderr: [${_git_err}] safe_ok=${_safe_ok} shallow=${_shallow} base_ref_resolves=${_base_res} head=${_short_head} uid=$(id -u)"
+                # A LITERAL, never the PR's own copy of the classifier.
+                APPLICABLE=true
+              fi
             else
-              echo "::warning::e2e classification fell back to enum-failed; git stderr: [$(tr '\n' ' ' < "$GIT_ERR" | cut -c1-300)] shallow=$(git rev-parse --is-shallow-repository 2>&1 | head -1) base_ref_resolves=$(git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1 && echo yes || echo no) head=$(git rev-parse --short HEAD 2>&1 | head -1) uid=$(id -u)"
-              # A LITERAL, never the PR's own copy of the classifier: the base-ref rule above is only worth anything if the
-              # fallback cannot be turned into `false` by editing the checked-out script.
-              APPLICABLE=true
+              # merge_group (#13850): validate 40-hex commit SHAs, HEAD == MERGE_GROUP_HEAD_SHA, and ancestry
+              # (handles 1-PR and N-PR queue batches without assuming HEAD^1 == base_sha), then judge two-dot
+              # batch diff with the BASE commit's classifier.
+              if [ "$_safe_ok" -eq 1 ] \
+                && [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                && [[ "${MERGE_GROUP_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                && [ "$(git cat-file -t "$MERGE_GROUP_BASE_SHA" 2>>"$GIT_ERR")" = "commit" ] \
+                && [ "$(git cat-file -t "$MERGE_GROUP_HEAD_SHA" 2>>"$GIT_ERR")" = "commit" ] \
+                && _head_sha="$(git rev-parse HEAD 2>>"$GIT_ERR")" \
+                && [ "$_head_sha" = "$MERGE_GROUP_HEAD_SHA" ] \
+                && git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" 2>>"$GIT_ERR" \
+                && CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "${MERGE_GROUP_BASE_SHA}..${MERGE_GROUP_HEAD_SHA}" -- 2>>"$GIT_ERR")" \
+                && git show "${MERGE_GROUP_BASE_SHA}:scripts/ci-e2e-classify.sh" > "$_e2e_tmp/ci-e2e-classify.sh" 2>>"$GIT_ERR" \
+                && [ -s "$_e2e_tmp/ci-e2e-classify.sh" ]; then
+                APPLICABLE="$(bash "$_e2e_tmp/ci-e2e-classify.sh" merge_group <<<"$CHANGED")"
+              else
+                _git_err="mktemp-failed"
+                if [ -n "$GIT_ERR" ] && [ -r "$GIT_ERR" ]; then
+                  _git_err="$(head -c 300 "$GIT_ERR" 2>/dev/null | tr '\r\n' '  ' || true)"
+                fi
+                _mg_base_ok=no
+                if [[ "${MERGE_GROUP_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git cat-file -t "$MERGE_GROUP_BASE_SHA" 2>/dev/null || true)" = "commit" ]; then _mg_base_ok=yes; fi
+                _mg_head_ok=no
+                if [[ "${MERGE_GROUP_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git cat-file -t "$MERGE_GROUP_HEAD_SHA" 2>/dev/null || true)" = "commit" ]; then _mg_head_ok=yes; fi
+                _head_match=no
+                _cur_head="$(git rev-parse HEAD 2>/dev/null || true)"
+                if [ -n "$_cur_head" ] && [ "$_cur_head" = "${MERGE_GROUP_HEAD_SHA:-}" ]; then _head_match=yes; fi
+                _is_anc=no
+                if [ "$_mg_base_ok" = yes ] && [ "$_mg_head_ok" = yes ] && git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" 2>/dev/null; then _is_anc=yes; fi
+                _shallow="$(git rev-parse --is-shallow-repository 2>&1 | head -1 || true)"
+                echo "::warning::e2e classification fell back to enum-failed; git stderr: [${_git_err}] safe_ok=${_safe_ok} mg_base_ok=${_mg_base_ok} mg_head_ok=${_mg_head_ok} head_match=${_head_match} is_ancestor=${_is_anc} shallow=${_shallow} uid=$(id -u)"
+                APPLICABLE=true
+              fi
             fi
           else
-            APPLICABLE="$(bash scripts/ci-e2e-classify.sh "$EVENT_NAME" </dev/null)"
+            # Non-PR/non-merge_group events (push, workflow_dispatch, etc.): literal true without executing
+            # candidate-controlled classifier code (#12717 hardening).
+            APPLICABLE=true
           fi
           # Empty/unknown verdict must red the job, not silently skip both the
           # heavy steps AND the skip-verdict step.
@@ -2874,21 +2916,21 @@ jobs:
       # bun usage was the two installs below. The image ships Node 24, so no
       # actions/setup-node either — that is deliberate and unchanged.
       - name: Install dependencies
-        if: steps.detect.outputs.applicable == 'true'
+        if: steps.detect.outputs.applicable != 'false'
         run: npm ci --ignore-scripts
 
       - name: Install web-platform dependencies
-        if: steps.detect.outputs.applicable == 'true'
+        if: steps.detect.outputs.applicable != 'false'
         run: npm ci --ignore-scripts
         working-directory: apps/web-platform
 
       - name: Run E2E tests
-        if: steps.detect.outputs.applicable == 'true'
+        if: steps.detect.outputs.applicable != 'false'
         run: npx playwright test
         working-directory: apps/web-platform
 
       - name: Upload test results on failure
-        if: failure() && steps.detect.outputs.applicable == 'true'
+        if: failure() && steps.detect.outputs.applicable != 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report

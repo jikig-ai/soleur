@@ -259,7 +259,7 @@ KB_B="knowledge-base/project/specs/zzleak-pipe/zzleak-y.md"
 ORACLE_SIX="test-webplat,test-webplat-mutations,test-bun,test-scripts,test-scripts-heavy,web-platform-build"
 ORACLE_FOUR="test-bun,test-scripts,test-scripts-heavy,web-platform-build"
 SIX_RE='^(test-webplat|test-webplat-mutations|test-bun|test-scripts|test-scripts-heavy|web-platform-build)(,(test-webplat|test-webplat-mutations|test-bun|test-scripts|test-scripts-heavy|web-platform-build))*$'
-DEFAULTS=$'oracle_only=false\nactive=false\nskip_legs=\nhead_sha=\nbase_sha='
+DEFAULTS=$'oracle_only=false\nactive=false\nskip_legs=\nhead_sha=\nbase_sha=\ndocs_only=false'
 
 # The load-bearing exclusion list, one path per member (Guard 1 row 2).
 EXCLUSIONS=(
@@ -444,6 +444,11 @@ fx_case diagx; fx_op diagx A "knowledge-base/engineering/architecture/diagrams/z
 # a mode flip on an oracle path stays oracle (both modes allowed)
 fx_case mflip; fx_op mflip X "$ACCEPT"; fx_done mflip
 fx_case mflipdoc; fx_op mflipdoc X "$KB_A"; fx_done mflipdoc
+# docs_only second-member mixed diffs: compliant first doc + non-plain-doc second member
+fx_case doc_then_del; fx_op doc_then_del M "$ACCEPT"; fx_op doc_then_del D "$KB_A"; fx_done doc_then_del
+fx_case doc_then_exec; fx_op doc_then_exec M "$ACCEPT"; fx_op doc_then_exec X "$KB_A"; fx_done doc_then_exec
+fx_case doc_then_tap; fx_op doc_then_tap M "$ACCEPT"; fx_tap doc_then_tap ins_member; fx_done doc_then_tap
+fx_case odata; fx_op odata M "scripts/foo.sh"; fx_done odata
 
 # OUT-OF-EXTENT hunks in test-affected-paths.sh (Guard 1 row 3): each MUST classify false even
 # though the file is a surface member.
@@ -631,7 +636,7 @@ drive() {  # $1=fixture $2=driver-file; remaining args: KEY=VALUE overrides (lat
   O="$o"
   # outputs: last value per key wins (the GITHUB_OUTPUT rule); the line count tells defaults-only
   # from defaults+final.
-  O_OO=""; O_ACTIVE=""; O_SKIP=""; O_HEAD=""; O_BASE=""; O_NLINES=0; O_TEXT=""
+  O_OO=""; O_ACTIVE=""; O_SKIP=""; O_HEAD=""; O_BASE=""; O_DO=""; O_NLINES=0; O_TEXT=""
   local badlines=0
   while IFS= read -r line; do
     O_NLINES=$((O_NLINES + 1))
@@ -642,6 +647,7 @@ drive() {  # $1=fixture $2=driver-file; remaining args: KEY=VALUE overrides (lat
       skip_legs=*) O_SKIP="${line#skip_legs=}" ;;
       head_sha=*) O_HEAD="${line#head_sha=}" ;;
       base_sha=*) O_BASE="${line#base_sha=}" ;;
+      docs_only=*) O_DO="${line#docs_only=}" ;;
       *) badlines=$((badlines + 1)) ;;
     esac
   done < "$o/gh.out"
@@ -652,7 +658,7 @@ drive() {  # $1=fixture $2=driver-file; remaining args: KEY=VALUE overrides (lat
     case "$line" in '::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE '*) NOTICE_N=$((NOTICE_N + 1)); NOTICE="$line" ;; esac
   done < "$o/stdout"
   # notice fields: key=value tokens after the prefix (the field SET is what's pinned, not order)
-  N_OO=""; N_ACTIVE=""; N_LOCKED=""; N_WOULD=""; N_REASON=""; N_ATTEMPT=""; N_FILES=""
+  N_OO=""; N_ACTIVE=""; N_LOCKED=""; N_WOULD=""; N_REASON=""; N_ATTEMPT=""; N_FILES=""; N_DO=""
   if [ -n "$NOTICE" ]; then
     local rest="${NOTICE#::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE }" tok
     for tok in $rest; do
@@ -664,6 +670,7 @@ drive() {  # $1=fixture $2=driver-file; remaining args: KEY=VALUE overrides (lat
         reason=*) N_REASON="${tok#reason=}" ;;
         attempt=*) N_ATTEMPT="${tok#attempt=}" ;;
         files=*) N_FILES="${tok#files=}" ;;
+        docs_only=*) N_DO="${tok#docs_only=}" ;;
       esac
     done
     NOTICE_OK=1
@@ -679,16 +686,21 @@ drive() {  # $1=fixture $2=driver-file; remaining args: KEY=VALUE overrides (lat
   else
     check_eq "run$RUN_N($name) the driver exits 0" "$RC" "0"
     check_eq "run$RUN_N($name) output lines are all grammar-shaped" "$badlines" "0"
-    check_true "run$RUN_N($name) defaults then one final block (10 lines) or defaults only on a crash" \
-      "$([ "$O_NLINES" = 10 ] || [ "$O_NLINES" = 5 ]; echo $?)"
+    check_true "run$RUN_N($name) defaults then one final block (12 lines) or defaults only on a crash" \
+      "$([ "$O_NLINES" = 12 ] || [ "$O_NLINES" = 6 ]; echo $?)"
     check_eq "run$RUN_N($name) exactly one SOLEUR_ORACLE_LANE notice" "$NOTICE_N" "1"
-    check_eq "run$RUN_N($name) the notice carries oracle_only/active/locked/would_skip" \
-      "$([ -n "$N_OO" ] && [ -n "$N_ACTIVE" ] && [ -n "$N_LOCKED" ] && [ -n "$N_WOULD" ]; echo $?)" "0"
+    check_eq "run$RUN_N($name) the notice carries oracle_only/active/locked/would_skip/docs_only" \
+      "$([ -n "$N_OO" ] && [ -n "$N_ACTIVE" ] && [ -n "$N_LOCKED" ] && [ -n "$N_WOULD" ] && [ -n "$N_DO" ]; echo $?)" "0"
     check_eq "run$RUN_N($name) the notice oracle_only equals the output-file oracle_only" "$N_OO" "$O_OO"
     check_eq "run$RUN_N($name) the notice active equals the output-file active" "$N_ACTIVE" "$O_ACTIVE"
+    check_eq "run$RUN_N($name) the notice docs_only equals the output-file docs_only" "$N_DO" "$O_DO"
   fi
   check_match "run$RUN_N($name) oracle_only grammar" "$O_OO" '^(true|false)?$'
   check_match "run$RUN_N($name) active grammar" "$O_ACTIVE" '^(true|false)?$'
+  check_match "run$RUN_N($name) docs_only grammar" "$O_DO" '^(true|false)?$'
+  if [ "$O_OO" != true ]; then
+    check_true "run$RUN_N($name) docs_only is never true when oracle_only!=true" "$([ "$O_DO" != true ]; echo $?)"
+  fi
   check_match "run$RUN_N($name) head_sha grammar" "$O_HEAD" '^([0-9a-f]{40})?$'
   check_match "run$RUN_N($name) base_sha grammar" "$O_BASE" '^([0-9a-f]{40})?$'
   check_match "run$RUN_N($name) skip_legs grammar" "$O_SKIP" '^([a-z-]+(,[a-z-]+)*)?$'
@@ -1075,6 +1087,37 @@ row_defaults_first() {  # a step killed anywhere leaves exactly the defaults (ad
   drive accept "$d" "SWITCH=on" "PATH=$BIN_GITKILL"
   EXPECT_KILLED=0
 }
+row_docs_only() {  # #13850: docs_only=true iff oracle_only=true and every changed entry is plain A/M 100644 doc outside diagrams/
+  local d="$1" f
+  for f in accept kbdoc kbspec rootmd rootnew; do
+    drive "$f" "$d"
+    check_eq "O-DOCS-ONLY PR pure doc '$f': oracle_only" "$O_OO" "true"
+    check_eq "O-DOCS-ONLY PR pure doc '$f': docs_only" "$O_DO" "true"
+    drive "$f" "$d" "EVENT_NAME=merge_group"
+    check_eq "O-DOCS-ONLY MG pure doc '$f': oracle_only" "$O_OO" "true"
+    check_eq "O-DOCS-ONLY MG pure doc '$f': docs_only" "$O_DO" "true"
+  done
+  # Deletions, 100755 mode flips, diagrams/*, index edits, and mixed second-member diffs MUST stay docs_only=false
+  for f in kbdel kbrn mflip mflipdoc diag tap_ins_member tap_new_array mustpass6 doc_then_del doc_then_exec doc_then_tap; do
+    drive "$f" "$d"
+    check_eq "O-DOCS-ONLY PR non-plain-doc '$f': oracle_only" "$O_OO" "true"
+    check_eq "O-DOCS-ONLY PR non-plain-doc '$f': docs_only" "$O_DO" "false"
+    drive "$f" "$d" "EVENT_NAME=merge_group"
+    check_eq "O-DOCS-ONLY MG non-plain-doc '$f': oracle_only" "$O_OO" "true"
+    check_eq "O-DOCS-ONLY MG non-plain-doc '$f': docs_only" "$O_DO" "false"
+  done
+  # Simulated future oracle-data path: is_oracle_data_path match must keep docs_only=false
+  local d_odata="$SANDBOX/drv.odata.sh"
+  sed 's|    _never_a_member_) return 0 ;;|    scripts/foo.sh) return 0 ;;|' "$d" > "$d_odata"
+  drive odata "$d_odata"
+  check_eq "O-DOCS-ONLY oracle-data path: oracle_only" "$O_OO" "true"
+  check_eq "O-DOCS-ONLY oracle-data path: docs_only" "$O_DO" "false"
+  # Non-oracle diffs and off-switch never emit docs_only=true
+  drive ex_code "$d"
+  check_eq "O-DOCS-ONLY code diff: docs_only" "$O_DO" "false"
+  drive accept "$d" "UNSET:SWITCH"
+  check_eq "O-DOCS-ONLY switch unset: docs_only" "$O_DO" "false"
+}
 row_leak() {  # the raw switch value, the repo name and the shas reach no output but gh.out's audit shas
   local d="$1"
   drive accept "$d" "SWITCH=zzleak-raw-switch-value"
@@ -1155,6 +1198,7 @@ row_diff_error "$PRISTINE"
 row_event_out "$PRISTINE"
 row_mg "$PRISTINE"
 row_lock "$PRISTINE"
+row_docs_only "$PRISTINE"
 row_leak "$PRISTINE"
 row_defaults_first "$PRISTINE"
 row_property "$PRISTINE"
@@ -1580,25 +1624,51 @@ PYX
     check_eq "G4 legs the failing-member leg ran only up to the failure" "$(grep -c '── oracle-index-check:' "$_oic/fail.out")" "1"
     check_contains "G4 legs leg 1/2 names the member it ran" "$(cat "$_oic/pass.out")" "scripts/fake-also-pass"
     check_eq "G4 legs leg 1/2 never saw the leg-2 failing member" "$(grep -c 'fake-fail' "$_oic/pass.out")" "0"
+    # #13850: DOCS_ONLY=true with valid ORACLE_LEG exits 0 without reading legs file (bare dir, no checkout).
+    _oic_do="$_oic-docsonly"
+    assert_fixture_dir "$_oic_do"
+    mkdir -p "$_oic_do"
+    ( cd "$_oic_do" && env -i PATH=/usr/bin:/bin ORACLE_ONLY=true DOCS_ONLY=true ORACLE_LEG=1/2 GITHUB_OUTPUT="$_oic_do/gh.out" bash --noprofile --norc -eo pipefail "$OIC_BODY" ) > "$_oic_do/do.out" 2>&1
+    _rc_do=$?
+    check_eq "G4 docs_only=true exits 0 in bare dir without checkout" "$_rc_do" "0"
+    check_contains "G4 docs_only=true emits docs-only notice" "$(cat "$_oic_do/do.out")" "docs-only"
+    check_eq "G4 docs_only=true runs zero manifest members" "$(grep -c '── oracle-index-check:' "$_oic_do/do.out")" "0"
+    # #12717 invariant: ORACLE_LEG validation precedes DOCS_ONLY skip (malformed/unset ORACLE_LEG still fails closed)
+    ( cd "$_oic_do" && env -i PATH=/usr/bin:/bin ORACLE_ONLY=true DOCS_ONLY=true GITHUB_OUTPUT="$_oic_do/gh.out" bash --noprofile --norc -eo pipefail "$OIC_BODY" ) > "$_oic_do/do-noleg.out" 2>&1
+    _rc_do_noleg=$?
+    check_true "G4 docs_only=true with unset ORACLE_LEG still fails closed" "$(rc_of test "$_rc_do_noleg" -ne 0)"
+    check_contains "G4 docs_only=true with unset ORACLE_LEG names malformed-leg arm" "$(cat "$_oic_do/do-noleg.out")" "unset or malformed"
+    ( cd "$_oic_do" && env -i PATH=/usr/bin:/bin ORACLE_ONLY=true DOCS_ONLY=true ORACLE_LEG=bogus GITHUB_OUTPUT="$_oic_do/gh.out" bash --noprofile --norc -eo pipefail "$OIC_BODY" ) > "$_oic_do/do-badleg.out" 2>&1
+    _rc_do_badleg=$?
+    check_true "G4 docs_only=true with bogus ORACLE_LEG still fails closed" "$(rc_of test "$_rc_do_badleg" -ne 0)"
+    check_contains "G4 docs_only=true with bogus ORACLE_LEG names malformed-leg arm" "$(cat "$_oic_do/do-badleg.out")" "unset or malformed"
+    # Fail-closed transition & invalid DOCS_ONLY values still run the leg's manifest members
+    for _do_val in "false" "" "bogus"; do
+      ( cd "$_oic" && env -i PATH=/usr/bin:/bin ORACLE_ONLY=true DOCS_ONLY="$_do_val" ORACLE_LEG=1/2 GITHUB_OUTPUT="$_oic/gh.out" bash --noprofile --norc -eo pipefail "$OIC_BODY" ) > "$_oic/do-run.out" 2>&1
+      _rc_do_run=$?
+      check_eq "G4 DOCS_ONLY='$_do_val' runs leg 1/2 to green" "$_rc_do_run" "0"
+      check_eq "G4 DOCS_ONLY='$_do_val' executes both leg-1 members" "$(grep -c '── oracle-index-check:' "$_oic/do-run.out")" "2"
+    done
+    unset _do_val _rc_do _rc_do_noleg _rc_do_badleg _rc_do_run
   else
     fail "G4 row4 the oracle-index-check manifest step could not be extracted from ci.yml ($(head -c 120 "$SANDBOX/oic.err"))"
   fi
-  # Guard 4 row 4b: the leg's checkout carries full history AND runs on oracle-only runs. At the default depth 1
-  # `origin/main` is not a ref, so the manifest's test-all-affected rows degrade to `undecidable-diff` and go red on the
-  # first oracle-only run (PR #12245); a checkout whose `if:` is flipped never runs there at all. Pins the config, not the
-  # behaviour: the behaviour is only observable on a real oracle-only run.
+  # Guard 4 row 4b (#13850): oracle-index-check uses depth-1 checkout (after #12262 SANDBOX_DIFF_NAMES fix),
+  # gates checkout on oracle_only && docs_only != 'true', and carries no redundant Fetch origin/main step.
   _oic_depth="$(python3 - "$CI_YML" 2>/dev/null <<'PYX' || echo "parse-failed"
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 job = (doc.get("jobs") or {}).get("oracle-index-check") or {}
-co = [s for s in (job.get("steps") or []) if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/checkout@")]
+steps = job.get("steps") or []
+co = [s for s in steps if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/checkout@")]
+fetch_steps = [s for s in steps if isinstance(s, dict) and "git fetch" in str(s.get("run", ""))]
 if len(co) == 1:
-    print(len(co), (co[0].get("with") or {}).get("fetch-depth", "unset"), co[0].get("if", "unset"), "first" if (job.get("steps") or [None])[0] is co[0] else "late")
+    print(len(co), (co[0].get("with") or {}).get("fetch-depth", "unset"), co[0].get("if", "unset"), "first" if steps[0] is co[0] else "late", f"fetch={len(fetch_steps)}")
 else:
     print(len(co), "n/a")
 PYX
 )"
-  check_eq "G4 row4b the oracle-index-check leg has exactly one checkout: first step, fetch-depth 0, gated on oracle_only" "$_oic_depth" "1 0 needs.oracle-selection.outputs.oracle_only == 'true' first"
+  check_eq "G4 row4b the oracle-index-check leg has exactly one checkout: first step, fetch-depth 1, gated on oracle_only && docs_only != 'true', no git fetch step" "$_oic_depth" "1 1 needs.oracle-selection.outputs.oracle_only == 'true' && needs.oracle-selection.outputs.docs_only != 'true' first fetch=0"
 fi
 
 # Self-registration: this sentinel is a registered suite with its own edge array (Phase 4 wiring).
@@ -1688,6 +1758,8 @@ mutate "O-LOCK the lock-read is loosened to non-empty"          "$PRISTINE"  's|
 mutate "O-DEFAULTS the defaults are not written first"          "$PRISTINE"  "$(kill_guard O-DEFAULTS)"      row_defaults_first
 mutate "O-EXIT the always-exit-0 trap is removed"               "$PRISTINE"  "$(kill_guard ALWAYS-EXIT-0)"   row_diff_error
 mutate "O-DIAGRAMS the diagrams carve-out flag is removed"      "$PRISTINE"  "$(kill_guard O-DIAGRAMS-FLAG)" row_oracle_surface
+mutate "O-DOCS-ONLY the docs_only gate is removed"              "$PRISTINE"  "$(kill_guard O-DOCS-ONLY)"     row_docs_only
+mutate "O-DOCS-ONLY docs_only fires unconditionally on oracle_only" "$PRISTINE" 's|^.*# GUARD:O-DOCS-ONLY$|  docs_only=true # MUTATED|' row_docs_only
 # dead block, not an orphan: `if ! true; then` + a comment swallowing the rest of the line leaves a well-formed
 # never-executing reset, so the emitted skip_legs survives to the final write (line-count and grammar rows both see it).
 _e1='s/^if \[ "$active" != true/if ! true; then : # MUTATED-IF /'
@@ -1707,13 +1779,13 @@ fi
 # ASSERTION FLOOR, reported with printf + exit rather than through the helpers it backstops
 # (ADR-193). DERIVED FROM A MEASURED GREEN RUN, not guessed: re-derive after adding a row —
 #   bash scripts/ci-oracle-lane.test.sh | tail -1
-MIN_ROWS=5043
+MIN_ROWS=6656
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'FAIL: assertion floor: %d rows executed, at least %d required. Rows were removed or a loop stopped early.\n' \
     "$TOTAL" "$MIN_ROWS" >&2
   exit 1
 fi
-MIN_MUTANTS=20
+MIN_MUTANTS=38
 if [ "$MUT_TOTAL" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: mutation floor: %d mutants executed, at least %d required.\n' "$MUT_TOTAL" "$MIN_MUTANTS" >&2
   exit 1
