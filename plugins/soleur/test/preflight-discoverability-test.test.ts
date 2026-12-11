@@ -2964,7 +2964,7 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // not the stored stream or the engine. Genuine.
   // #7521 (2026-10-16): +1 (68 -> 69) for `2026-10-16-feat-standing-registry-fill-rate-alarm-plan.md`.
   // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
-  // TRUTH: the command (`doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-7341.sh`)
+  // TRUTH: the command (`doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-probe.sh`)
   // reads Better Stack through the ClickHouse HTTP connection credential (BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD},
   // Doppler soleur/prd_terraform) and grades the stored SOLEUR_ZOT_DISK fill series. NO SUBSTITUTE: the warehouse has no
   // unauthenticated read path and the registry host is no-SSH; the offline suites verify the code and the verdict
@@ -3130,7 +3130,99 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // TRUTH: the command (`bash scripts/followthroughs/egress-gw-probe-silent-12180.sh`) reads the Better Stack incidents API and the
   // Telemetry alert listing with BETTERSTACK_API_TOKEN plus the three BETTERSTACK_QUERY_* secrets (Doppler soleur/prd_terraform).
   // NO SUBSTITUTE: neither the incident list nor the alert listing has an unauthenticated read surface. Genuine.
-  const BASELINE_DECLARED_PROBES = 95;
+  // 95 -> 96 on 2026-11-09 (#12289, PR #12462 signed relay hello): the plan's `## Observability` block declares the Better Stack read
+  // credentials (Doppler prd_terraform) its relay_hello_window / peer-deny discoverability probe needs. PLACEMENT: a child of the
+  // `discoverability_test:` sub-block. TRUTH: the probe is a Better Stack log query with no unauthenticated read surface. NO SUBSTITUTE:
+  // a deployed host's log row is reachable only through that query. Genuine.
+  // 96 -> 97 on 2026-11-10 (#8211, PR #12536 relay hello key slot): measured by this test before the bump (Received 97, the new
+  // entry is `2026-11-09-feat-relay-hello-key-rotation-ghcr-push-diagnostics-plan.md`). PLACEMENT: a child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/betterstack-query.sh --since 30d --grep
+  // relay_hello_key_fp`) is a Better Stack log query that needs BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} (Doppler prd_terraform).
+  // NO SUBSTITUTE: a host container's warn line is reachable only through that query, which has no unauthenticated reader. Genuine.
+  // 97 -> 98 on 2026-11-17 (#6606, PR #12844 Sentry uptime dedupe): the new entry is
+  // `2026-11-17-feat-sentry-uptime-dedupe-observability-cost-cut-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/sentry-alert-live-fidelity.sh`,
+  // expecting `uptime_verdict=clean`) reads the org's uptime detectors through the authenticated Sentry organization API with
+  // SENTRY_IAC_AUTH_TOKEN (Doppler soleur/prd_terraform), host and org pinned to jikigai-eu.sentry.io / jikigai-eu.
+  // NO SUBSTITUTE: the live uptime detector set (and each detector's mode) has no unauthenticated read surface. Genuine.
+  // 98 -> 99 on 2026-11-19 (#12585, PR #12897 SandboxNetworkAccess arm; re-derived at the merge with main, where #12844 took 98): the new
+  // entry is `archive/20261118-150540-2026-11-18-fix-sandbox-network-access-canusetool-arm-plan.md`). PLACEMENT: a child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe is a Sentry events count query for op:sandbox-network-denied
+  // that needs SENTRY_ISSUE_RO_TOKEN (Doppler soleur/prd). NO SUBSTITUTE: Sentry event counts have no unauthenticated read path. Genuine.
+  // 99 -> 100 on 2026-11-19 (#12849, merged with main where #12897 took 99; first measured 98 -> 99 on 2026-11-18, PR #12934 serve gate soak floor + per-instance grader): measured by this test before the
+  // bump (Received 99, the new entry is `2026-11-18-fix-serve-gate-soak-floor-and-per-instance-grader-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/serve-soak-evidence-last.sh`, expecting `SOLEUR_SOAK_EVIDENCE`) reads cf-lb-overlay.yml run logs through
+  // `gh run list` / `gh run view --log` with the operator's GitHub repository read (gh auth). NO SUBSTITUTE: Actions run logs
+  // are served only to an authenticated reader; there is no unauthenticated endpoint for them. Genuine.
+  // 101 -> 102 on 2026-11-28 (#13122, PR #13124 machinery-drain actor-gate verification): the new entry is
+  // `2026-11-28-chore-machinery-drain-verification-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/machinery-drain-actor-gate-13122.sh`) reads GitHub Actions per-step logs through
+  // `gh api` with GH_TOKEN actions:read. NO SUBSTITUTE: the step-log endpoint returned HTTP 403 unauthenticated in
+  // live validation, so no unauthenticated probe verifies the same property. Genuine.
+  // 102 -> 103 on 2026-12-01 (#12911 billing re-read follow-through): measured by this test before the bump
+  // (Received 103, the new entry is `2026-12-01-chore-sentry-billing-reread-followthrough-12911-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/sentry-uptime-billing-12911.sh`) reads GET /api/0/customers/jikigai-eu/ with
+  // SENTRY_ACTIONS_RO_TOKEN (Sentry org:read). NO SUBSTITUTE: Sentry serves billing usage only behind an authenticated
+  // org-scoped token; no unauthenticated endpoint exposes it. Genuine.
+  // 103 -> 104 on 2026-12-02 (#13113, PR #13154 bastion heartbeat; merged with main where #12911's re-read took 103): the new entry is
+  // `2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
+  // 104 -> 105 on 2026-12-02 (#12742, op=archive-stale-apps; re-derived from origin/main, where #13154 took 104): the new entry is
+  // `2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/betterstack-query.sh --since 24h
+  // --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`) reads the Better Stack warehouse with BETTERSTACK_QUERY_* (Doppler
+  // soleur/prd_terraform, read-only). NO SUBSTITUTE: the marker is a journald row shipped off the web host by Vector; no
+  // unauthenticated read reaches it. Genuine.
+  // 105 -> 106 on 2026-12-03 (#13157, merged over #12742's 105, template PR A, the bastion kernel marker): the new entry is
+  // `2026-12-02-feat-bastion-host-kernel-marker-own-logs-source-plan.md` (archived under plans/archive/20261203-110740-). PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`host-state.sh`) reads the bastion's own
+  // Logs table through the Better Stack SQL API under the Doppler prd_terraform read credentials. NO SUBSTITUTE: the
+  // marker rows sit in an authenticated Logs table and no unauthenticated endpoint exposes them. Genuine.
+  // 106 -> 107 on 2026-12-04 (#13364, PR #13387 cross-host workspace-tree erasure; merged with main where #13157 took 106): measured
+  // by this test before the bump (Received 107, the new entry is `2026-12-02-fix-web2-followups-erasure-export-ship-guards-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash apps/web-platform/scripts/workspace-tree-erasure-status.sh`) wraps `scripts/betterstack-query.sh`, which reads the
+  // Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}. NO SUBSTITUTE: per-host reconciler
+  // liveness exists only as container log lines in Better Stack, and an unauthenticated endpoint would publish erasure-ledger state. Genuine.
+  // 107 -> 108 on 2026-12-04 (#12867, PR #13540 bastion heartbeat grace 480; merged with main at 8301f2a57f, where #13387 took 107):
+  // the new entry is `2026-12-04-infra-bastion-heartbeat-grace-480-plan.md` (archived under plans/archive/20261204-133309-). PLACEMENT: a correctly-indented child of
+  // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads the live grace through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live grace has no unauthenticated read. Genuine.
+  // 108 -> 109 on 2026-12-05 (#12867, host-edit PR B; merged with main at 5caba973cf, where #13364 took 107 and PR #13540 took 108): the new entry is
+  // `2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
+  // 109 -> 110 on 2026-12-06 (#12990/#13587, PR #13619; rebased onto main after #13428 took 109): measured by the main-health-monitor
+  // dry run 47674232826 before the bump (Expected 108, received 109 at that base; the new entry is `2026-12-06-fix-health-bun-kb-semantic-parity-and-deploy-channel-names-only-check-plan.md`).
+  // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/check-deploy-channel-absent-prd-terraform.sh`) lists the soleur/prd_terraform config's secret NAMES with a
+  // Doppler read token (DOPPLER_TOKEN). NO SUBSTITUTE: a Doppler config's name set has no unauthenticated read. Genuine.
+  // 110 -> 111 on 2026-12-07 (#10462/#10463/#10464, PR #13658): the new entry is
+  // `2026-12-07-chore-zot-registry-arc-10205-residuals-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/zot-fill-rate-probe.sh`)
+  // reads the SOLEUR_ZOT_DISK stream through Better Stack's authenticated query API. NO SUBSTITUTE: the store's fill
+  // level is emitted only into that telemetry, which has no unauthenticated read. Genuine.
+  // 111 -> 112 on 2026-12-08 (#13706, PR #13738; measured at merge base 672a4fcef4: Expected 111, Received 112): the new
+  // entry is `2026-12-08-fix-live-verify-runner-ubuntu-2604-playwright-plan.md`. PLACEMENT: a correctly-indented child of
+  // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/live-verify-runner-pin-13706.sh`) reads the live-verify job's harness-step log through
+  // the authenticated Actions job-log endpoint with GH_TOKEN. NO SUBSTITUTE: the `RESULT:` line exists only inside that
+  // log, and the job-log endpoint requires authentication even on this public repository. Genuine.
+  // 112 -> 113 on 2026-12-09 (#13388/#13351, PR #13821; measured at merge base 65d3caa867: Expected 112, Received 113):
+  // the new entry is `2026-12-09-feat-web2-serve-prep-orphan-sweep-reap-predispatch-audit-plan.md` (archived). PLACEMENT:
+  // a correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/orphan-sweep-reap-13388.sh`) queries the Better Stack ClickHouse warehouse with
+  // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for `workspace_tree_orphan_sweep` stdout rows from `soleur-web-platform`.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and per-host orphan-sweep reap telemetry is
+  // emitted only to container stdout shipped there. Genuine.
+  const BASELINE_DECLARED_PROBES = 113;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

@@ -15,6 +15,8 @@ Terraform state, and replaces the server so a raw volume is created and formatte
 the owner's explicit go-ahead for that specific dispatch; the environment approval and the typed confirm are guards, not
 the authorization. Do not dispatch from a menu answer or a "continue".
 
+> **Superseded 2026-12-02 (#13173), as to "web-2 holds no user data and takes no traffic" and "holding no workspace data":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`). Before any web-2 weight>0 dispatch, see "Legal condition for every web-2 weight>0 dispatch (#13173)" in `cf-lb-a-record-gaplessness-verify.md`.
+
 ## Before the first dispatch
 
 1. The **retirement change** is merged: it deletes `apply-web-escrow-create.yml` and flips the rotation HALT's `create`

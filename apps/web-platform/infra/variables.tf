@@ -93,10 +93,22 @@ variable "web_hosts" {
   description = "Web-host cluster (multi-host /workspaces, ADR-068 Phase 3). web-1 = pre-existing host; keys immutable post-migration; EU-location-pinned (CLO T-1)."
   # (The former `monitored` per-host flag was removed with the #5933 per-host uptime
   # probe/monitor — uptime is now monitored at app.soleur.ai, see uptime-alerts.tf.)
+  # Keyed role fields (#9421 Part 2a, ADR-327): every role a host holds is a field here, never a
+  # `key == "web-N"` predicate, so a new host is one map entry. lb_weight is the host's declared GA
+  # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries each of
+  # luks_monitor_profile = "primary" and tunnel_connector (ADR-114 I1). The ssh. ingress target is not a field here:
+  # it is local.jump_holder in tunnel.tf (#12867 J-a), which names a web_hosts key or "bastion", so no key may be "bastion".
+  # luks_monitor_profile is not yet wired into a host: cloud-init.yml writes LUKS_MONITOR_PROFILE=standby
+  # for every birth, and web-1, the primary, is never re-born. The PR that first births a primary wires it
+  # into the render. Today one thing reads it: the GA pool's ungated-host precondition (cloudflare-lb.tf),
+  # which lets only the primary serve outside the drain gate.
   type = map(object({
-    location    = string
-    private_ip  = string
-    server_type = optional(string, "cx33")
+    location             = string
+    private_ip           = string
+    server_type          = optional(string, "cx33")
+    lb_weight            = optional(number, 0)
+    luks_monitor_profile = optional(string, "standby")
+    tunnel_connector     = optional(bool, false)
   }))
   # web-2 RE-ADDED 2026-07-24 as a FRESH cattle out-of-band standby (ADR-143, #6459) — a
   # different host from the fsn1/10.0.1.11 warm standby RETIRED 2026-07-17 (#6538, which cost
@@ -178,15 +190,16 @@ variable "web_hosts" {
   #
   # Resize to a serving shape at the GA flip only if web-2's OWN metrics warrant (a
   # server_type change is a reboot-forcing in-place update — reboot_updates guard). It reuses
-  # the freed 10.0.1.11 address. web-2 was OUT-OF-BAND (serving-weight 0, ADR-143 D2) until the
-  # 2026-11-08 serve flip (#12167): it now serves from the GA LB pool at weight 1 (web2_lb_weight
-  # below, default 1 = live). The dns.tf app record stays web-1-only and the single tunnel connector
-  # stays web-1-gated (the flip changed the pool weight, nothing else). A request to web-2
+  # the freed 10.0.1.11 address. web-2 was a weight-0 pool member by 2026-11-01 (ADR-263 2026-12-02 marker; ADR-068 addendum 2026-11-01), served
+  # intermittently from the 2026-11-08 serve flip (#12167) until the 2026-11-18T14:08:06Z drain (run 44320672915; windows: ADR-143 2026-12-02 marker), then left the pool when the pool left the configuration (#12931): a
+  # Soleur-account GA LB pool holds it at weight 0 since 2026-12-02 (#12983; lb_weight = 1 below is capped by
+  # var.web2_lb_weight, default 0 as of 2026-12-02). The dns.tf app record stays web-1-only, and the single tunnel connector is
+  # web-2's (tunnel_connector = true below: management-plane ingress only, no app.soleur.ai weight). A request to web-2
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
   default = {
-    "web-1" = { location = "hel1", private_ip = "10.0.1.10" }
-    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22" }
+    "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary" }
+    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
   }
   validation {
     condition     = alltrue([for h in values(var.web_hosts) : contains(["nbg1", "fsn1", "hel1"], h.location)])
@@ -195,6 +208,46 @@ variable "web_hosts" {
   validation {
     condition     = alltrue([for h in values(var.web_hosts) : can(regex("^10\\.0\\.1\\.[0-9]{1,3}$", h.private_ip))])
     error_message = "web_hosts private_ip must be a host address in the 10.0.1.0/24 private subnet (network.tf)."
+  }
+  validation {
+    condition     = alltrue([for h in values(var.web_hosts) : tonumber(split(".", h.private_ip)[3]) >= 2 && tonumber(split(".", h.private_ip)[3]) <= 254])
+    error_message = "web_hosts private_ip last octet must be 2-254 (.0 is the network, .1 the Hetzner gateway, .255 broadcast)."
+  }
+  validation {
+    condition     = length(distinct([for h in values(var.web_hosts) : h.private_ip])) == length(var.web_hosts)
+    error_message = "web_hosts private_ip values must be unique."
+  }
+  # The next two use == rather than contains(): test-eu-location-allowset-parity.sh reads every
+  # contains() allow-set in this file as an EU location set.
+  validation {
+    condition     = alltrue([for h in values(var.web_hosts) : h.lb_weight == 0 || h.lb_weight == 1])
+    error_message = "web_hosts lb_weight must be 0 (drained member) or 1 (serving)."
+  }
+  validation {
+    condition     = alltrue([for h in values(var.web_hosts) : h.luks_monitor_profile == "primary" || h.luks_monitor_profile == "standby"]) && length([for h in values(var.web_hosts) : h if h.luks_monitor_profile == "primary"]) == 1
+    error_message = "web_hosts luks_monitor_profile must be primary or standby, with exactly one primary host."
+  }
+  validation {
+    condition     = !contains(keys(var.web_hosts), "bastion")
+    error_message = "web_hosts may not hold a key named bastion: local.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
+  }
+  validation {
+    condition     = length([for h in values(var.web_hosts) : h if h.tunnel_connector]) == 1
+    error_message = "web_hosts must mark exactly one host tunnel_connector = true (ADR-114 I1: one connector)."
+  }
+}
+
+# (#12867 J-a, F5) The committed bastion host-key pin the hcloud_server.bastion precondition compares with the Terraform
+# key, relative to this module. A variable only so the tftests can point it at synthesized pins under tests/fixtures/;
+# the validation keeps it inside the module. A planted TF_VAR_bastion_pin_path gains nothing: the precondition still
+# requires the file to equal the Terraform key, and the bridge reads the committed path, never this variable.
+variable "bastion_pin_path" {
+  description = "Module-relative path of the bastion SSH host-key pin (default the committed bastion-ssh-host-key.pub)."
+  type        = string
+  default     = "bastion-ssh-host-key.pub"
+  validation {
+    condition     = can(regex("^(tests/fixtures/)?[a-z0-9-]+\\.pub$", var.bastion_pin_path))
+    error_message = "bastion_pin_path must be a .pub file in this module, or in its tests/fixtures/."
   }
 }
 
@@ -350,7 +403,7 @@ variable "kb_drift_operator_founder_id" {
 }
 
 variable "cf_api_token_zone_settings" {
-  description = "Cloudflare API token narrowed to Zone Settings:Edit on soleur.ai (HSTS / security_header)"
+  description = "Cloudflare API token narrowed to Zone Settings:Edit on soleur.ai (HSTS / security_header, always_use_https, min_tls_version, tls_1_3, zero_rtt)"
   type        = string
   sensitive   = true
 }
@@ -361,84 +414,65 @@ variable "cf_api_token_rulesets" {
   sensitive   = true
 }
 
-# Gates the `import` block in seo-config-rules.tf. Production default is `true`.
-#
-# It exists solely because `mock_provider` does NOT mock `import` blocks —
-# Terraform performs the import read against the REAL provider even under
-# `terraform test`, so the credential-free leg in infra-validation.yml dies with
-# `Authentication error (10000)` before any of its own assertions run.
-# tests/web-hosts-eu-pin.tftest.hcl sets this `false` for that reason alone.
-#
-# At `false` the import block disappears and Terraform plans a CREATE against a
-# live, populated entrypoint. Because seo-config-rules.tf reproduces the adopted
-# rule verbatim, that create converges on the same two-rule end state rather
-# than dropping a rule — so this is a DRIFT-OVERWRITE hazard (any dashboard edit
-# diverging from the reproduction is silently overwritten), not the outage the
-# single-rule version of this resource would have caused. It is still wrong, and
-# it is invisible: the destroy-guard cannot see it either, because on a create
-# `change.before` is null so its `before.rules - after.rules` count goes
-# negative and is filtered out.
-#
-# Two things hold the line, neither of them this default alone:
-#   - test/seo-config-rules.test.ts pins the default AND pins that the import
-#     block's `for_each` actually consumes this variable (pinning only the
-#     default was insufficient: `for_each = toset([])` left the whole suite
-#     green while silently disabling the import);
-#   - the adopted rule is reproduced in config and pinned by two tests, which is
-#     what downgrades a flip from rule-loss to drift-overwrite.
-#
-# Not covered: `-var`, `*.auto.tfvars`, or `TF_VAR_adopt_seo_config_entrypoint`
-# — and the apply runs under `doppler run --name-transformer tf-var`, so a
-# Doppler secret named ADOPT_SEO_CONFIG_ENTRYPOINT would override this silently.
-# No such secret exists; recorded because it is the fail-open shape, not a live
-# misconfiguration.
-variable "adopt_seo_config_entrypoint" {
-  type    = bool
-  default = true
-}
-
-# ADR-321 / #10479: the origin-TLS CANARY RULE switch (seo-config-rules.tf). The rule is ALWAYS present in the ruleset; this
-# variable only sets its `enabled` flag, so turning the canary off is an in-place update with the rule count constant (a
-# removed rule would trip the destroy guard, which cannot be acked on a workflow_dispatch). Default FALSE: disabled. It is
-# enabled only while a Doppler prd_terraform secret ENABLE_ORIGIN_TLS_CANARY_RULE=true is present when an apply runs
-# (`doppler run --name-transformer tf-var` turns it into TF_VAR_enable_origin_tls_canary_rule). Only a lowercase
-# `true`/`false` converts to bool: any other value aborts the whole root's plan. The default is the safe state, so an
-# unprovisioned secret does not fail the merge-triggered apply (the no-default-variable hazard above).
-variable "enable_origin_tls_canary_rule" {
-  description = "Enable the header-scoped strict-SSL canary rule for /health on app.soleur.ai (ADR-321). The rule is always present and disabled unless the owner sets ENABLE_ORIGIN_TLS_CANARY_RULE=true (lowercase) in Doppler prd_terraform."
-  type        = bool
-  default     = false
-}
-
-# ADR-321 / #10479: the host-wide STRICT FLIP switch (seo-config-rules.tf). The rule is ALWAYS present (disabled by default)
-# and this variable only sets its `enabled` flag, so merging the code adds one inert rule and changes no edge behaviour, and
-# the rollback is an in-place update the destroy guard accepts on a dispatch (a removed rule is refused unless a PUSH commit
-# message carries [ack-destroy]). It is enabled only while a Doppler prd_terraform secret ENABLE_ORIGIN_TLS_STRICT=true is
-# present when an apply runs (TF_VAR_enable_origin_tls_strict via `--name-transformer tf-var`). The ORDER is the whole point:
-# ORIGIN_TLS_REQUIRED=1 must be in Doppler prd and BOTH hosts restarted on it before this is set, because after it a bad
-# certificate-material deploy that slips past the canary is a 525/526 for every user. See runbooks/origin-tls-strict-flip.md.
-# Only a lowercase `true`/`false` is valid; anything else aborts the whole root's plan.
-variable "enable_origin_tls_strict" {
-  description = "Enable the host-wide strict-SSL rule for app.soleur.ai (the ADR-321 flip). The rule is always present and disabled unless the owner sets ENABLE_ORIGIN_TLS_STRICT=true (lowercase) in Doppler prd_terraform, after ORIGIN_TLS_REQUIRED=1 is live on both hosts."
-  type        = bool
-  default     = false
-}
-
 variable "cf_api_token_bot_management" {
   description = "Cloudflare API token narrowed to Bot Management:Edit on soleur.ai (cloudflare_bot_management resource; see bot-management.tf)"
   type        = string
   sensitive   = true
 }
 
-# No default: an unprovisioned no-default var fails the WHOLE merge-triggered apply (Terraform
-# resolves all root vars before -target pruning), so CF_API_TOKEN_R2 MUST be provisioned into
-# Doppler prd_terraform BEFORE this merges (ADR-065 sequencing). Scope: Workers R2 Storage:Edit
-# only (no API Tokens:Edit — no cloudflare_api_token resource is minted; the S3 creds are a
-# separately-minted R2 API Token written to prd_workspaces_luks). See workspaces-luks-header.tf.
+# No default: Terraform resolves all root vars before -target pruning, so a job that plans this
+# root with neither the real value nor the stand-in fails the WHOLE apply. The infra-credentials
+# loader reads CF_API_TOKEN_R2 from Doppler soleur-r2-account-tokens/prd, with the read token
+# DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (#13623-B); only jobs that set `r2-account-tokens: true` receive
+# the real value, and every other loader job gets an inert stand-in (#13199 P3). Until R2-O4 a
+# broad copy also sits in soleur-infra-privileged/prd; the loader never exports it. Scope:
+# Workers R2 Storage:Edit only (no API Tokens:Edit — no cloudflare_api_token resource is minted;
+# the S3 creds are a separately-minted R2 API Token written to prd_workspaces_luks). See
+# workspaces-luks-header.tf.
 variable "cf_api_token_r2" {
-  description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604"
+  description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604. Tier B: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2 (#13623)."
   type        = string
   sensitive   = true
+}
+
+# SCOPE LEDGER (#13199 P2) — read this before rotating, widening, or reusing this token.
+#
+# PERMISSION: one policy, Workers R2 Storage Write on the Soleur account 66d4f93f… only. In
+#   practice that is read, write and delete on EVERY R2 bucket and object of that account: a
+#   Cloudflare token carrying an R2 permission can be turned into S3 credentials, so it is not
+#   bucket-scoped. After each group's cutover that reach covers the privileged state and the
+#   LUKS header escrow. Narrowing to bucket-scoped credentials remains open: the P3 withhold
+#   narrowed which jobs receive the token, not what the token can do.
+# DELIVERY: like CF_API_TOKEN_R2, the real value reaches only the three jobs that set
+#   `r2-account-tokens: true` on the Tier-B loader (.github/actions/infra-credentials):
+#   apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the
+#   apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check. Every other loader
+#   job gets an inert stand-in, and the PR plan gets a placeholder. Census row G8a pins that set.
+#   Since #13623-B the loader reads it from Doppler soleur-r2-account-tokens/prd, with the read
+#   token DOPPLER_TOKEN_R2_ACCOUNT_TOKENS that only those three jobs name (census row G8e).
+# OWNER / EXPIRY: user-owned; expires 2027-03-02. The expiry is watched by
+#   scripts/followthroughs/r2-soleur-token-expiry-13505.sh (scheduled-followthrough-sweeper.yml);
+#   the drift scanner does not cover it (it reads project soleur unless DOPPLER_PROJECT overrides
+#   it, and no workflow points it at soleur-infra-privileged), tracked in #13505. After the token expires,
+#   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
+#   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
+#   birth dispatches exclude these addresses from -target and keep working).
+# REACH: delivered to three jobs via census G8e; every other reader (and every other route) is
+#   stated once, in ADR-241's amendment "2026-12-08 (#13623-B, #13626)".
+# ONE VALUE, TWO NAMES: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR ->
+#   TF_VAR_cf_api_token_r2_soleur.
+# NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
+#   before -target pruning, so a missing value fails the whole merge-triggered apply. Minted
+#   into Tier B on 2026-12-02 (#13199 comment 7358108628), before this merges (ADR-065).
+variable "cf_api_token_r2_soleur" {
+  description = "Cloudflare API token for R2 on the Soleur account only (provider alias cloudflare.r2_soleur; r2-soleur-account.tf) — #13199 P2. Tier B: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR (#13623). No default (hr-tf-variable-no-operator-mint-default)."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{40,}$", var.cf_api_token_r2_soleur))
+    error_message = "cf_api_token_r2_soleur must be 40 or more characters from [A-Za-z0-9_-]. Its value comes from Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR (#13199, #13623)."
+  }
 }
 
 # SCOPE LEDGER — read this before rotating, widening, or reusing this token.
@@ -498,9 +532,24 @@ variable "cf_api_token_dns_edit" {
   sensitive   = true
 }
 
+# The OLD ids are refused (#12931, ADR-329). The soleur.ai registration moved to the
+# Soleur account on 2026-11-18 and the old zone is in Cloudflare's "moved" state: any plan
+# against it would try to write a zone that no longer serves. The shape check comes first
+# (32 lowercase hex): a padded or upper-case paste is refused as malformed instead of reaching
+# the provider, and the old-id comparison then needs no lower().
 variable "cf_zone_id" {
-  description = "Cloudflare zone ID for soleur.ai"
+  description = "Cloudflare zone ID for soleur.ai (the Soleur-account zone since #12931)"
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{32}$", var.cf_zone_id))
+    error_message = "cf_zone_id must be a 32-character lowercase hex Cloudflare zone id (no padding, no upper case)."
+  }
+
+  validation {
+    condition     = var.cf_zone_id != "5af02a2f394e9ba6e0ea23c381a26b67"
+    error_message = "cf_zone_id is the OLD soleur.ai zone (moved 2026-11-18). Set Doppler prd_terraform CF_ZONE_ID to the Soleur-account zone; see #12931 and knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md."
+  }
 }
 
 variable "app_domain" {
@@ -510,14 +559,101 @@ variable "app_domain" {
 }
 
 variable "cf_account_id" {
-  description = "Cloudflare account ID (required for Zero Trust tunnel resources)"
+  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id, the state backends through literal legacy endpoints, and the apps/cla-evidence root (its own backend and variables)."
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{32}$", var.cf_account_id))
+    error_message = "cf_account_id must be a 32-character lowercase hex Cloudflare account id (no padding, no upper case)."
+  }
+
+  validation {
+    condition     = var.cf_account_id != "4d5ba6f096b2686fbdd404167dd4e125"
+    error_message = "cf_account_id is the LEGACY account, which now homes only R2. Set Doppler prd_terraform CF_ACCOUNT_ID to the Soleur account and keep the legacy id in CF_R2_ACCOUNT_ID; see #12931 and knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md."
+  }
+}
+
+# The LIVE R2 data stays on the legacy account until each group's cutover (ADR-329 as amended
+# 2026-12-01, #13199): the Terraform state buckets, the LUKS header escrow buckets and the
+# privileged state bucket live there today. The empty target buckets of #13199 P2 are on the
+# Soleur account (r2-soleur-account.tf, var.cf_account_id), not on this variable.
+# No default (ADR-065 sequencing): Doppler prd_terraform CF_R2_ACCOUNT_ID must exist before
+# this lands, or every plan of this root fails at variable resolution.
+# PINNED to the legacy account (CTO ruling D8): this id also builds the LUKS header escrow
+# endpoint (workspaces-luks-header*.tf), so a copy-paste of the Soleur account id here would
+# re-point header escrow at an account with no such bucket. Moving R2 is a reviewed PR that
+# edits this literal.
+variable "cf_r2_account_id" {
+  description = "Cloudflare account that homes R2 (legacy account, ADR-329). Value from Doppler prd_terraform CF_R2_ACCOUNT_ID."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{32}$", var.cf_r2_account_id))
+    error_message = "cf_r2_account_id must be a 32-character lowercase hex Cloudflare account id."
+  }
+
+  validation {
+    condition     = lower(var.cf_r2_account_id) == "4d5ba6f096b2686fbdd404167dd4e125"
+    error_message = "cf_r2_account_id must be the legacy account 4d5ba6f096b2686fbdd404167dd4e125, where R2 stays (ADR-329). Set Doppler prd_terraform CF_R2_ACCOUNT_ID to it; see #12931."
+  }
+}
+
+# Plan-tier gates (#12931). The new zone runs on the Free plan; that and the other plan-tier choices
+# are operator money decisions recorded in
+# knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/decision-challenges.md.
+# Load Balancing was bought on 2026-11-29 (#12983, ADR-329 addendum), so its gate below is on.
+#
+# STILL LOCKED OFF (CTO ruling D9): cf_zone_plan_pro and cf_zone_dnssec_enabled. Every root job runs `doppler run --name-transformer tf-var`, so a
+# stray Doppler key (CF_LOAD_BALANCING_ENABLED=true, ...) would otherwise override the committed
+# default on the next routine apply with no reviewed change. Those two each carry a validation that
+# refuses `true`: turning one on is a reviewed PR that deletes its validation. The Load Balancing gate
+# carries none (CTO F4, #12983): no unattended path applies an LB address, so an override that planned
+# it away would be refused at the dispatch graders. Never revert it to false while an LB address is in
+# state: every cf-lb-overlay.yml arm, drain included, refuses while it is off.
+variable "cf_load_balancing_enabled" {
+  description = "Create the app.soleur.ai load balancer, pool, monitor and health notification (cloudflare-lb.tf). Needs a Load Balancing subscription on cf_account_id (bought 2026-11-29, 2 endpoints, #12983). Applied only by cf-lb-overlay.yml dispatches; until ga-overlay has run, app.soleur.ai serves from the proxied A record."
+  type        = bool
+  default     = true
+}
+
+variable "cf_zone_plan_pro" {
+  description = "The soleur.ai zone is on the Pro plan. Gates the Pro-only Super Bot Fight Mode fields in bot-management.tf. False since #12931 (new zone on Free)."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = var.cf_zone_plan_pro == false
+    error_message = "cf_zone_plan_pro is locked off (#12931: the zone is on the Free plan). Turning it on is a reviewed PR that deletes this validation; a Doppler TF_VAR cannot."
+  }
+}
+
+variable "cf_zone_dnssec_enabled" {
+  description = "Manage DNSSEC on soleur.ai (dns.tf). Off during the #12931 cutover: enabling it mid-migration adds a whole-domain failure mode. Re-enable tracked in #12982."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = var.cf_zone_dnssec_enabled == false
+    error_message = "cf_zone_dnssec_enabled is locked off (#12931, re-enable tracked in #12982). Turning it on is a reviewed PR that deletes this validation; a Doppler TF_VAR cannot."
+  }
 }
 
 variable "webhook_deploy_secret" {
   description = "HMAC shared secret for webhook deploy authentication"
   type        = string
   sensitive   = true
+}
+
+variable "webhook_deploy_secret_next" {
+  description = "Optional next HMAC shared secret accepted during webhook deploy credential rotation; empty outside rotation"
+  type        = string
+  sensitive   = true
+  default     = ""
+  # No validation block: variable validation echoes the value even when sensitive
+  # (see server.tf's doppler_token_shape_ok note). Empty means single-secret mode;
+  # non-empty values are shape-gated in server.tf to 32..128 shell-safe characters.
+  # No workflow binding is needed: infra-credentials downloads the whole Tier-B
+  # project and exports every name in both plain and TF_VAR_ form.
 }
 
 variable "cf_access_client_id" {
@@ -552,26 +688,23 @@ variable "terraform_version" {
   default     = ""
 }
 
-# web-2's serving weight in the GA LB pool (cloudflare-lb.tf, ADR-068 §(c)). DEFAULT 1 = the live
-# serving shape since the 2026-11-08 serve flip (#12167, #12363): every plan that does not name this
-# variable (routine apply, scheduled drift plan, laptop plan) plans web-2 at weight 1, which equals
-# live, so those plans are clean. A drain is an explicit act: cf-lb-overlay `ga-pool-update mode=drain`
-# passes `-var=web2_lb_weight=0`, and `ga-overlay` passes the same 0 so a FRESH GA3 create stays the
-# drained shape (its grader is create-only, so it cannot drain a live pool). The gated 0-to-1 act is
-# `ga-pool-update mode=serve` (1 solely there, after its fail-closed §(c) gate-chain step passed).
-# lb-weight-gate.test.sh C.4 pins the feeder census, the ordering and the default. The structural
-# "only the serve arm can set weight 1" guarantee that held while the default was 0 is vacuous while
-# live is 1 and is gone at the first drain: after an intentional drain, any later full-root plan or
-# apply that omits the variable restores weight 1 outside the gate chain (as does a pool re-create), so
-# a drain is not durable until this default is changed back.
+# web-2's serving weight in the GA LB pool (cloudflare-lb.tf, ADR-068 §(c)). DEFAULT 0 = drained, by the
+# rule "the Terraform default follows live" (ADR-068 addendum 2026-11-29, #12983): the pool on the Soleur
+# account is created drained, so a plan that does not name this variable (scheduled drift plan, laptop
+# plan, pool re-create) holds web-2 at weight 0 and cannot put it in service. Both dispatch feeders still
+# pass an explicit value: `ga-overlay` and `ga-pool-update mode=drain` pass `-var=web2_lb_weight=0`, and
+# the gated 0-to-1 act is `ga-pool-update mode=serve` (1 solely there, after its fail-closed §(c)
+# gate-chain step passed). lb-weight-gate.test.sh C.4 pins the feeder census, the ordering and the default.
+# A serve ENDS with a PR that sets this default to 1. Until that PR lands, the drift plan proposes 1 -> 0,
+# which fails safe (it drains). After it lands, a drain is durable only once the default is back to 0, and
+# an untargeted apply that CREATES or REPLACES hcloud_server.web["web-2"] (or the pool) must pass
+# `-var=web2_lb_weight=0`: at default 1 an empty replacement host would enter the pool serving.
 # Never set this in Doppler / tfvars: a TF_VAR_ route would bypass the gate chain. Only 0 and 1 are
-# admitted. An untargeted apply that CREATES or REPLACES hcloud_server.web["web-2"] (or the pool) MUST
-# pass `-var=web2_lb_weight=0`: at the default an empty replacement host would enter the pool at weight 1
-# before the serve gate chain runs.
+# admitted.
 variable "web2_lb_weight" {
-  description = "web-2 origin weight in the GA LB pool (0 = drained, 1 = serving). Default 1 = the live serving shape after the #12167 serve flip; drain is explicit via cf-lb-overlay ga-pool-update mode=drain (passes 0); ga-overlay passes 0 for a fresh create only. Do not set via Doppler or tfvars."
+  description = "web-2 origin weight in the GA LB pool (0 = drained, 1 = serving). Default 0 = drained, the shape a fresh create lands (#12983); serving is cf-lb-overlay ga-pool-update mode=serve only, and ends with a PR that sets this default to 1. Do not set via Doppler or tfvars."
   type        = number
-  default     = 1
+  default     = 0
 
   validation {
     condition     = var.web2_lb_weight == 0 || var.web2_lb_weight == 1
@@ -641,7 +774,7 @@ variable "github_app_runtime_token_delivered" {
 }
 
 variable "sentry_dsn" {
-  description = "Sentry DSN baked into cloud-init so the fresh-boot fatal emit fires WITHOUT depending on doppler (which may itself be the broken stage). Semi-public (already in the client bundle). Injected via TF_VAR_sentry_dsn from Doppler prd_terraform SENTRY_DSN; empty default keeps bare `terraform validate` working. NOTE: the doppler fallback only applies AFTER doppler is installed — the pre-extraction fresh-boot stages (pkg_audit/doppler_dl, #6090) depend SOLELY on this baked value, so an empty DSN there silently reverts to a zero-emit abort. ENFORCED as of #6730 (ADR-145): the web-host-create dispatch asserts this non-empty in Doppler prd_terraform BEFORE any create, and fails closed on an unreadable secret as well as an empty one (ADR-128 R1). The web-host-replace dispatch (#6969, ADR-148) carries the same assertion, where it matters MORE: a replace destroys the existing host first, so an empty DSN means the replacement boots dark with nothing to fall back to. Between #6575 (which deleted the web-2-recreate job that used to assert it) and #6730 nothing enforced it; the operator pinned-image chain in the host_creates HALT still carries the check for the break-glass path, where nothing else does."
+  description = "Sentry DSN baked into cloud-init so the fresh-boot fatal emit fires WITHOUT depending on doppler, which may itself be the broken stage. Semi-public (already in the client bundle). Injected via TF_VAR_sentry_dsn from Doppler prd_terraform SENTRY_DSN; empty default keeps bare `terraform validate` working. NOTE: the doppler fallback only applies AFTER the doppler CLI is installed — the pre-extraction fresh-boot stages (pkg_audit/doppler_dl, #6090) depend SOLELY on this baked value, so an empty DSN there silently reverts to a zero-emit abort. ENFORCED as of #6730 (ADR-145): the web-host-create dispatch asserts this non-empty in Doppler prd_terraform BEFORE any create, and fails closed on an unreadable secret as well as an empty one (ADR-128 R1). The web-host-replace dispatch (#6969, ADR-148) carries the same assertion, where it matters MORE: a replace destroys the existing host first, so an empty DSN means the replacement boots dark with nothing to fall back to. Between #6575 (which deleted the web-2-recreate job that used to assert it) and #6730 nothing enforced it; the operator pinned-image chain in the host_creates HALT still carries the check for the break-glass path, where nothing else does."
   type        = string
   default     = ""
   sensitive   = true
@@ -687,7 +820,7 @@ variable "anthropic_api_key_ci" {
 # CTO two-alias intent met via resource naming + explicit `config = "..."`.
 
 variable "doppler_token_tf" {
-  description = "Doppler workplace-scope personal token used by the doppler provider to write to both `prd` and `dev` configs. Operator-minted at dashboard.doppler.com/workplace/<ID>/tokens/personal."
+  description = "Doppler workplace-scope personal token used by the doppler provider to write to both `prd` and `dev` configs. Operator-minted at dashboard.doppler.com/workplace/<ID>/tokens/personal. The infra-credentials loader delivers the real value only to jobs that set `doppler-token-tf: true`; every other loader job gets an inert stand-in (#13626, ADR-241 amendment 2026-12-08)."
   type        = string
   sensitive   = true
 }
@@ -711,13 +844,19 @@ variable "betterstack_logs_token" {
 }
 
 variable "git_data_betterstack_logs_token" {
-  description = "Write-only Better Stack Logs ingest token for git-data's OWN source (2734275, soleur-git-data-prd, platform http, eu-central-1a, 90d retention) — NOT the shared 2457081 credential its four siblings use. Split out by #7772 item 1: the shared token fans out to the Inngest bake, the zot registry's Doppler secret and the web host's Vector sink, so a git-data metadata leak forced a rotation that darkened two other shippers and cost two host replaces. A dedicated source shrinks forged-row blast radius to git-data's own stream and satisfies leg (3) of ADR-198's capability test, which was the open residual. Published to Doppler soleur/prd_terraform as TF_VAR_git_data_betterstack_logs_token (--name-transformer tf-var). NO default (hr-tf-variable-no-operator-mint-default). Minted 2026-09-03 via POST /api/v2/sources — the `betterstackhq/better-uptime` provider still exposes no Logs-source resource (inngest.tf's IaC gap), so this is the same out-of-band provision that source 2457081 took, recorded rather than claimed; the ADR-198 amendment carries the rotation procedure."
+  description = "Write-only Better Stack Logs ingest token for git-data's OWN source (2734275, soleur-git-data-prd, platform http, eu-central-1a, 90d retention) — NOT the shared 2457081 credential its four siblings use. Split out by #7772 item 1: the shared token fans out to the Inngest bake, the zot registry's Doppler secret and the web host's Vector sink, so a git-data metadata leak forced a rotation that darkened two other shippers and cost two host replaces. A dedicated source shrinks forged-row blast radius to git-data's own stream and satisfies leg (3) of ADR-198's capability test, which was the open residual. Published to Doppler soleur/prd_terraform as TF_VAR_git_data_betterstack_logs_token (--name-transformer tf-var). NO default (hr-tf-variable-no-operator-mint-default). Minted 2026-09-03 via POST /api/v2/sources — not Terraform-managed (inngest.tf's IaC gap; ADR-198 addendum 2026-12-02), so this is the same out-of-band provision that source 2457081 took, recorded rather than claimed; ADR-198's 2026-09-03 addendum carries the rotation procedure."
+  type        = string
+  sensitive   = true
+}
+
+variable "bastion_betterstack_logs_token" {
+  description = "Write-only Better Stack Logs ingest token for the bastion's OWN source (soleur-bastion-logs-prd, platform http, eu-central-1a, 90d retention; #13157) — NOT the shared 2457081 credential and NOT git-data's 2734275. The bastion ships no Vector, so its SOLEUR_HOST_KERNEL marker is POSTed directly by bastion-kernel-marker.sh; a dedicated source keeps a forged-row blast radius to the bastion's own stream (ADR-198's capability test, leg 3). Baked into the bastion's user_data as a 0600 env file (bastion.tf), so it reaches the host only through a bastion-host-create or -replace run. Published to Doppler soleur/prd_terraform as TF_VAR_bastion_betterstack_logs_token by the mint stage of the #13157 bootstrap.sh (found by git ls-files '*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh', archived under knowledge-base/project/specs/archive/ at merge; --stage mint). NO default (hr-tf-variable-no-operator-mint-default). Not Terraform-managed (the same out-of-band provision sources 2457081 and 2734275 took; ADR-198 addendum)."
   type        = string
   sensitive   = true
 }
 
 variable "host_proxy_tls_enabled" {
-  description = "Instantiate the host-to-host session-proxy TLS material in proxy-tls.tf (tls_private_key.proxy_server, tls_self_signed_cert.proxy_server, doppler_secret.proxy_tls_key, doppler_secret.proxy_tls_cert) and the relay hello-signing key pair in proxy-hello-hmac.tf (random_bytes.proxy_hello_hmac, doppler_secret.proxy_hello_hmac_key). Default true since the multi-host flip (#12167, 31c8a232fe / #12203; the count gate itself is the ADR-118 amendment of 2026-09-27): the per-merge saved plan in apply-web-platform-infra.yml targets all six addresses, key and cert together (a cert in prd without its key is unusable), and the SANs derive from every var.web_hosts private IP. SOLEUR_PROXY_BIND is NOT a Doppler prd value: ci-deploy.sh resolve_proxy_bind resolves each host's own private IP at deploy time, and SOLEUR_PROXY_PEER_ALLOWLIST / SOLEUR_HOST_ROSTER are operator-class prd writes; a host with PROXY_TLS_* but no bind fails closed and reports createProxyServer.no-bind. There is deliberately no TF_VAR or workflow-input route to this variable. Set false to retire the material: the six resources then plan as destroys, which needs [ack-destroy], and setting it true again mints a DIFFERENT hello-signing key."
+  description = "Instantiate the host-to-host session-proxy TLS material in proxy-tls.tf (tls_private_key.proxy_server, tls_self_signed_cert.proxy_server, doppler_secret.proxy_tls_key, doppler_secret.proxy_tls_cert) and the relay hello-signing key pair in proxy-hello-hmac.tf (random_bytes.proxy_hello_hmac, doppler_secret.proxy_hello_hmac_key). Default true since the multi-host flip (#12167, 31c8a232fe / #12203; the count gate itself is the ADR-118 amendment of 2026-09-27): the per-merge saved plan in apply-web-platform-infra.yml targets all six addresses, key and cert together (a cert in prd without its key is unusable), and the SANs derive from every var.web_hosts private IP. SOLEUR_PROXY_BIND is NOT a Doppler prd value: ci-deploy.sh resolve_proxy_bind resolves each host's own private IP at deploy time, and SOLEUR_PROXY_PEER_ALLOWLIST / SOLEUR_HOST_ROSTER are operator-class prd writes; a host with PROXY_TLS_* but no bind fails closed and reports createProxyServer.no-bind. There is deliberately no TF_VAR or workflow-input route to this variable. Set false to retire the material: the four TLS resources then plan as destroys under [ack-destroy], but the hello-key pair's destroys are refused by the non-ackable relay_hello_key_changes HALT on the per-merge path (ADR-118 amendment 2026-11-09), so retiring the relay needs a separately reviewed route (and the PROXY_HELLO_HMAC_KEY entry removed from verify-required-secrets.sh in the same change); setting it true again mints a DIFFERENT hello-signing key."
   type        = bool
   default     = true
 }

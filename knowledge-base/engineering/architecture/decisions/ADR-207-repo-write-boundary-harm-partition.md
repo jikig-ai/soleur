@@ -231,7 +231,9 @@ call site learns why, and this ledger shows the cumulative position — the same
 an ORPHAN and reddens; the check is a bijection in both directions, because a one-directional check
 is where offenders go to be forgotten.
 
-**Ceiling governance, and its single home.** The exemption ledger's ceiling is **14** (raised 13 →
+**Ceiling governance, and its single home.** The exemption ledger's ceiling is **16** (raised 14 → 16 at #13231 for two
+branch-named tags `ship-local-merge-no-remote.test.sh` creates inside its own mktemp fixture repos;
+earlier 13 →
 14 at #10921 for `corrupt_dead_tag`'s forged-`refs/tags/` write inside the caller's mktemp fixture
 repo — same sandbox class as the boundary suite's entries, carrying a re-review trigger). That number
 is the one AUTHORITY; the guard asserts its own constant equals this line, so the two cannot drift.

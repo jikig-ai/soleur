@@ -14,7 +14,8 @@ import { describe, expect, test, vi } from "vitest";
 vi.mock("@/server/logger", () => ({ createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }), default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock("@/server/observability", () => ({ warnSilentFallback: vi.fn(), reportSilentFallback: vi.fn() }));
 
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { runApprovalGate } from "@/server/approval/gate-flow";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
 import { ExecutionGrants } from "@/server/approval/grants";

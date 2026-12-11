@@ -63,6 +63,23 @@ watches.
    (the #10918 title-confusion class). An incident leaving the open set gets a
    resolved comment; only mirror-filed issues are ever closed. Read failures
    are fail-loud (error Sentry check-in + `::error::`).
+
+   > **Amended 2026-11-30 (#12878).** A run that finds an incident already
+   > mirrored writes nothing to its issue; it counts it (`unchanged=`). The
+   > same holds for the paged-list (degraded) issue. The open issue carries the
+   > state. The Sentry check-in of Decision 2 records that the mirror is alive;
+   > it is unrouted, so a miss emails nobody until it is routed (#10390). On a
+   > paged run nothing is resolved, so an issue can stay open after its
+   > incident has closed. A lost issue-write scope shows only at the next filing
+   > or close. An issue matches while it carries `ci/betterstack-incident`, so
+   > relabelling a real incident leaves it silent.
+   > The dedupe marker must be a whole line of the issue body (the last one
+   > wins): a quoted marker no longer suppresses a filing. A pagination field
+   > that is not an object with an explicit null `next` is read as paged, and a filing
+   > pass that did not cover the list stops the run before anything is closed.
+   > Before this, every 15-minute run posted a "Still open" comment: 1,165 of
+   > them on one issue (counted 2026-11-30), which no reader could use. A matched
+   > issue still enters the touched ledger, or the resolve pass would close it.
 2. **Self-watched per convention.** `sentry_cron_monitor.scheduled_betterstack_incident_mirror`
    receives the workflow's terminal `sentry-heartbeat` check-in, so a dead
    mirror pages (the 2026-06-12 detector-cron learning). Unrouted at first
@@ -78,6 +95,11 @@ watches.
    `betteruptime_policy` arm requires the Responder seat ($29–34/mo) the
    operator declined at ADR-260. It is named, not built; the trigger remains
    ADR-260's revisit condition.
+
+   > **2026-11-16 (covers this item and the Alternatives row "Paid-tier escalation policy"):** a
+   > Responder seat is now billed (see `expenses.md` "Better Stack Responder"), so the premise
+   > "the seat the operator declined at ADR-260" no longer holds. The `betteruptime_policy` arm
+   > stays deferred as a scope decision (#12817).
 5. **The post-merge read lands in `postmerge` + a generic soak verifier.**
    `soleur:postmerge` Phase 3.9 is an advisory point read of the alert
    channels after the deploy verdict (report, never block);

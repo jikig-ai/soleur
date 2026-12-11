@@ -2,10 +2,10 @@
 # the 2026-05-18 cert outage post-mortem (PR-β). The fix half landed in PR
 # #3974 (initial codification of the ACME-aware HTTPS upgrade) and PR #3986
 # (inline of the carve-out into the seo_page_redirects ruleset). Issue #3976
-# was the operator runbook for cert recovery. The Sentry half of the alerting
-# stack lives at apps/web-platform/infra/sentry/uptime-monitors.tf — these two
-# resources are the second-source (BetterStack — independent vendor for
-# vendor-isolation) and the page-level error-rate alert (Cloudflare native).
+# was the operator runbook for cert recovery. Since ADR-328 Better Stack owns
+# ALL marketing-site uptime (soleur.ai); Sentry's one included uptime slot
+# watches the production app (apps/web-platform/infra/sentry/uptime-monitors.tf),
+# second-sourcing betteruptime_monitor.app / app_health below.
 #
 # Plan: knowledge-base/project/plans/2026-05-18-feat-soleur-ai-uptime-alerting-plan.md
 #
@@ -18,19 +18,23 @@
 
 # ── BetterStack: multi-region apex uptime monitor ───────────────────────────
 #
-# Second-source apex check — independent vendor from Sentry. If Sentry itself
-# is degraded (status.sentry.io or our specific org subdomain), this monitor
-# still pages. Same logic as the inngest heartbeat (inngest.tf:108-138) and
-# the inngest policy (inngest.tf:140-156) — paid-tier features gated on
-# var.betterstack_paid_tier (defaults false → email-only on free tier).
+# Better Stack owns marketing-site uptime (ADR-328): the apex (soleur_apex), the
+# www 301 (soleur_www_redirect), the /changelog/ deep path (soleur_changelog_deep),
+# the legal terms page (soleur_legal_terms) and the 3 sampled redirect probes
+# (seo_redirect_*). Sentry watches no marketing
+# URL; its one included uptime slot watches the production app. Paid-tier
+# features are gated on var.betterstack_paid_tier (defaults false → email-only on
+# free tier), same as the inngest heartbeat and policy (inngest.tf).
 #
-# Why apex only (not www / not the deep path / not the ACME probe):
-#   - The 4 Sentry monitors give us per-URL coverage already. BetterStack is
-#     here for VENDOR ISOLATION, not URL coverage. One probe is enough to
-#     prove "soleur.ai is reachable" when Sentry is the one that's broken.
-#   - Free-tier BetterStack object quota is finite and its cap semantics are
-#     unresolved; headroom matters. Measure it from the
-#     SOLEUR_HEARTBEAT_RECONCILE_INVENTORY marker (see the quota note below).
+# HISTORY (superseded by ADR-328): this section used to read "Why apex only ...
+# The 4 Sentry monitors give us per-URL coverage already", with Better Stack here
+# for vendor isolation, not URL coverage. ADR-328 removed those 4 Sentry
+# monitors (a second Sentry slot bills; the ACME probe was vacuous, #7799), so
+# per-URL marketing coverage is now Better Stack's alone.
+#
+# Free-tier BetterStack object quota is finite and its cap semantics are
+# unresolved; headroom matters. Measure it from the
+# SOLEUR_HEARTBEAT_RECONCILE_INVENTORY marker (see the quota note below).
 #
 # AMENDED at #7798 (ADR-204), narrowly and deliberately. "Vendor isolation, not
 # URL coverage" still governs everything above; it no longer governs a property
@@ -50,12 +54,13 @@
 # post-apply edge failure on each class pages somebody. Source completeness of
 # the full redirect set remains the guards' job, not runtime monitoring's.
 #
-# Consequence a future reader must not get wrong: redirect-health is now a
-# SINGLE-VENDOR property. Apex reachability is watched by Sentry AND Better
-# Stack, so a Sentry outage is survivable; the www 301 is watched only here. That
-# is a gain (the property went from zero working alarms to one, not from two to
-# one), but do not infer second-sourcing from the apex pattern. ADR-204 says so
-# explicitly. Runbook: knowledge-base/engineering/operations/runbooks/www-redirect-alarm.md
+# Consequence a future reader must not get wrong: redirect-health is a
+# SINGLE-VENDOR property, and since ADR-328 so is every marketing-site URL. Only
+# the production app (app.soleur.ai) is second-sourced across Sentry and Better
+# Stack (Better Stack pages; Sentry detects). For the redirect that was a gain
+# (zero working alarms to one); do not infer second-sourcing for soleur.ai from
+# the app pattern. ADR-204 and ADR-328 say so explicitly.
+# Runbook: knowledge-base/engineering/operations/runbooks/www-redirect-alarm.md
 #
 # Quota note: the free-tier cap is unresolved; read the
 # SOLEUR_HEARTBEAT_RECONCILE_INVENTORY line before adding an object (ADR-222).
@@ -64,19 +69,19 @@
 #           re-evaluate if a Cloudflare-side change ever reaches prod un-applied.
 #   #7884 — app.soleur.ai/health adopted as betteruptime_monitor.app_health (ADR-222).
 #
-# Why check_frequency = 180 (3 min) vs Sentry's 300s (5 min): denser probe
-# trades a tiny BetterStack-bill bump (free-tier sub-minute checks are paid;
-# 3-minute is free-tier-allowed per BetterStack pricing snapshot 2026-05) for
-# faster mean-time-to-detect during a real outage. Sentry stays at 5min
-# because four probes at 5min == one probe at 75s mean across the four; the
-# combined cadence is already dense.
+# Why check_frequency = 180 (3 min): denser probe trades a tiny BetterStack-bill
+# bump (free-tier sub-minute checks are paid; 3-minute is free-tier-allowed per
+# BetterStack pricing snapshot 2026-05) for faster mean-time-to-detect during a
+# real outage. (This used to justify Sentry's 5 min marketing cadence by the four
+# Sentry probes' combined density; those probes are gone since ADR-328, so the
+# 180 s here is the marketing site's only cadence.)
 #
 # follow_redirects = true. NOTE the direction, which this comment had backwards
 # until #7749: the APEX is canonical and serves 200; WWW 301s to the apex. Measured
 # 2026-09-02 — `curl -o /dev/null -w '%{http_code} %{redirect_url}'` gives
 # `200` for https://soleur.ai/ and `301 https://soleur.ai/` for www. The
 # www→apex direction is the one seo-bulk-redirects.tf implements and the one
-# sentry/uptime-monitors.tf asserts. (It has been inverted here since #4577.)
+# soleur_www_redirect below asserts. (It had been inverted here since #4577.)
 #
 # follow_redirects still earns its keep: it means this monitor succeeds only on a
 # terminal 200, so it cannot be satisfied by a redirect into a broken target.
@@ -127,6 +132,66 @@ resource "betteruptime_monitor" "soleur_apex" {
   # Literal name of the only team in the workplace — see inngest.tf:120-129
   # for the case-sensitivity quirk and the rationale for hardcoding vs
   # promoting to a variable.
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+
+  verify_ssl = true
+  paused     = false
+}
+
+# ── Deep-path monitor: https://soleur.ai/changelog/ (ADR-328) ───────────────
+#
+# MOVED FROM SENTRY at ADR-328 (it was a Sentry uptime monitor on the same URL at a
+# 600 s interval). Guards "root 200 but deep pages 404": an Eleventy half-build, or a
+# Pages deploy that publishes the index and loses the rest, leaves soleur_apex green
+# while every page below the root 404s. Same keys and order as soleur_apex, so the
+# 180 s cadence is now denser than the Sentry original.
+resource "betteruptime_monitor" "soleur_changelog_deep" {
+  monitor_type       = "status"
+  url                = "https://soleur.ai/changelog/"
+  pronounceable_name = "soleur dot ai changelog deep path"
+
+  check_frequency     = 180
+  request_timeout     = 10
+  confirmation_period = 60
+  recovery_period     = 60
+  follow_redirects    = true
+
+  email = true
+  call  = false
+  sms   = false
+  push  = false
+
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+
+  verify_ssl = true
+  paused     = false
+}
+
+# ── Legal-page monitor: https://soleur.ai/legal/terms-and-conditions/ (#12844) ─
+#
+# The signup and accept-terms screens link to /pages/legal/terms-and-conditions.html,
+# which 301s here. seo_redirect_bulk_item watches only that 301 (follow_redirects =
+# false), so before this block no monitor on either vendor checked that the page a
+# user signs actually serves 200: a build that dropped the legal pages while the apex
+# and the changelog stayed up went unnoticed. Same keys and order as soleur_apex.
+resource "betteruptime_monitor" "soleur_legal_terms" {
+  monitor_type       = "status"
+  url                = "https://soleur.ai/legal/terms-and-conditions/"
+  pronounceable_name = "soleur dot ai legal terms page"
+
+  check_frequency     = 180
+  request_timeout     = 10
+  confirmation_period = 60
+  recovery_period     = 60
+  follow_redirects    = true
+
+  email = true
+  call  = false
+  sms   = false
+  push  = false
+
   team_name = "Your team"
   policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
 
@@ -235,6 +300,38 @@ resource "betteruptime_monitor" "app_health" {
   paused     = false
 }
 
+# ── keyward /health (#13620, ADR-341) ───────────────────────────────────────
+# keyward answers {"status":"ok"} or {"status":"degraded"}: degraded when its control object is unreachable or a
+# Sentry send failed in the last hour, so this monitor is also the page for "keyward's own Sentry went quiet". It is
+# applied with the rest of this root on merge, before the attended act-1 deploy: until then it pages "down", which is
+# true. /health reveals one field and nothing else. keyward runs on its dedicated Cloudflare account (#13799) and is
+# reached only at its workers.dev ORIGIN; a parity test holds this URL to ORIGIN in apps/keyward/worker/src/config.js.
+resource "betteruptime_monitor" "keyward_health" {
+  monitor_type       = "keyword"
+  url                = "https://keyward.soleur-keyward.workers.dev/health"
+  pronounceable_name = "keyward key release health"
+
+  # Compact JSON, exactly as apps/keyward/worker/src/index.js serializes it.
+  required_keyword = "\"status\":\"ok\""
+
+  check_frequency     = 180
+  request_timeout     = 10
+  confirmation_period = 180
+  recovery_period     = 180
+  follow_redirects    = false
+
+  email = true
+  call  = false
+  sms   = false
+  push  = false
+
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+
+  verify_ssl = true
+  paused     = false
+}
+
 # ── The www→apex 301 redirect alarm (#7798, ADR-204) ───────────────────────
 #
 # This monitor exists because the one that was supposed to hold this role never
@@ -243,13 +340,14 @@ resource "betteruptime_monitor" "app_health" {
 # 3xx and evaluates assertions against the final response, so it compared
 # `equals 301` against the apex's 200. Measured 2026-09-07 — 10/10 checks
 # failing, every row httpStatusCode 301, assertionFailureData naming that
-# assertion. That monitor is now retargeted to 2xx REACHABILITY and renamed
-# sentry_uptime_monitor.soleur_www_reachability; the redirect-health half lives
+# assertion. #7798 retargeted that Sentry monitor to 2xx reachability, and ADR-328
+# removed it (Sentry watches no marketing URL). The redirect-health property lives
 # here, on the only vendor that can express it.
 #
-# Two alarms now watch www and they mean different things. In an inbox:
-#   "soleur dot ai www redirect 301"  → www stopped 301-ing to the apex
-#   "soleur-ai-www-reachability"      → www is unreachable / 5xx
+# ONE alarm watches www. "soleur dot ai www redirect 301" pages when www stops
+# 301-ing to the apex, and it ALSO fails on DNS, TLS and 5xx (any response that is
+# not the 301 fails `expected_status_codes = [301]`), so www reachability pages
+# through it too.
 #
 # Runbook: knowledge-base/engineering/operations/runbooks/www-redirect-alarm.md
 # The redirect itself is declared in seo-bulk-redirects.tf
@@ -448,25 +546,6 @@ resource "betteruptime_policy" "uptime" {
   }
 }
 
-# ── Better Stack managed alert recipient: ops@jikigai.com ──────────────────
-#
-# ops@jikigai.com as a managed Better Stack team member so free-tier heartbeat/
-# monitor email alerts reach ops@ (not just the account owner, jean.deruelle@).
-# Root cause of the unacknowledged soleur-registry-disk-prd incident: recipients
-# were not managed in Terraform at all, so only the account owner was emailed.
-#
-# No new no-default var — the betteruptime provider authenticates via the existing
-# var.betterstack_api_token (main.tf:66-68). ops@ is the operator's own contact
-# address, not a secret. role = "responder" is the provider default and free-tier
-# valid (Phase 0.1: schema — email required, role optional, team_name optional).
-# team_name = "Your team" mirrors every other team-scoped betteruptime resource in
-# this root (the global token routes to the named team — see soleur_apex above,
-# inngest.tf:120-129 for the case-sensitivity rationale).
-#
-# INERT until ops@ accepts the one-time invite (ops@'s own inbox — analogous to
-# OAuth consent). A pending (un-accepted) member receives no alerts; free-tier
-# non-owner routing is best-effort. Documented fallback if it proves owner-only:
-# betteruptime_outgoing_webhook forward or a Responder-tier upgrade (expense-gated).
 # #6604 — the DAILY /workspaces LUKS at-rest probe heartbeat (DP-10: the steady-state dead-probe
 # switch, distinct from the soak's log-line query). luks-monitor.sh pushes it once a day on a
 # fully-green escrow+header re-test, so a MISSED push (period 86400 + 1h grace) pages — a dead probe
@@ -659,10 +738,29 @@ resource "betteruptime_heartbeat" "inngest_luks_key_probe_deadman" {
   }
 }
 
-resource "betteruptime_team_member" "ops" {
-  email     = "ops@jikigai.com"
-  role      = "responder"
-  team_name = "Your team"
+# ── Better Stack alert recipient ops@jikigai.com (vendor-managed) ─────────────
+#
+# FORGOTTEN, NOT DESTROYED (2026-11-16). ops@jikigai.com is now the org's sole Admin, set
+# through the Better Stack web app; the account owner was moved to Billing admin, so only one
+# Responder seat is used. ops@ forwards to the Soleur inbox. BetterStackHQ/better-uptime
+# manages NON-ADMIN members only, and its Delete calls DELETE /api/v2/team-members?email=… —
+# deleting the resource block WITHOUT this removed block would delete the org's only Admin.
+# ops@'s Admin membership is drift outside IaC, recorded only by the vendor. No Terraform root
+# in this repo may declare a betteruptime_team_member again (FIX B (a) in
+# terraform-target-parity.test.ts pins that across every tracked .tf/.tf.json).
+# DO NOT `git revert` this change: a revert also deletes that test, and once the forget has
+# applied the restored `role = "responder"` resource would plan a CREATE against the Admin's
+# email. To manage a member again, start from an `import` block and a fresh review.
+#
+# Under -target a removed block is planned only when its address is targeted, so keep
+# `-target=betteruptime_team_member.ops` in the apply job's saved plan. Once the forget has
+# applied, both are inert tombstones (the inngest-host.tf #8754 precedent keeps them).
+removed {
+  from = betteruptime_team_member.ops
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 # ── Cloudflare zone-level origin-5xx notification policy: NOT shipped ──────
@@ -682,13 +780,11 @@ resource "betteruptime_team_member" "ops" {
 #   GET /accounts/{cf_account_id}/alerting/v3/available_alerts
 #
 # The post-mortem scenario this policy was meant to alert on — 526 origin
-# cert validation failures — is already covered by:
-#   - `sentry_uptime_monitor.soleur_apex` (5-min interval, 3-fail trip)
-#   - `sentry_uptime_monitor.soleur_www_reachability` (renamed at #7798; it was
-#     `soleur_www` and asserted `equals 301`, which it could never satisfy -- so
-#     read this row as covering 526 only since the 2xx retarget)
-#   - `sentry_uptime_monitor.soleur_acme_probe` (ACME-carve-out regression alarm)
-#   - `betteruptime_monitor.soleur_apex` (3-min multi-region, vendor-isolated)
+# cert validation failures — is already covered by (Better Stack only since
+# ADR-328 removed the Sentry marketing monitors):
+#   - `betteruptime_monitor.soleur_apex` (3-min multi-region)
+#   - `betteruptime_monitor.soleur_www_redirect` (a 526 is not the expected 301)
+#   - `betteruptime_monitor.soleur_changelog_deep` (3-min, deep path)
 # A 526 either fails the TLS handshake or returns a 5xx — both fire the
 # uptime monitors. The CF-native policy was belt-and-suspenders, not load-bearing.
 #
@@ -696,3 +792,138 @@ resource "betteruptime_team_member" "ops" {
 # http_alert_origin_error, re-introduce this resource with the v4 syntax
 #   filters { zones = [var.cf_zone_id]; slo = ["99.9"] }
 # documented in PR #4018 before deletion.
+
+# #12007 - per-host dead-man heartbeats for the periodic SOLEUR_HOST_KERNEL marker (web-1, web-2, inngest, registry).
+# ROUTING: arming re-routes these 4 to per-host Sentry cron monitors; decision and must-dos on #12386.
+# Each is fed hourly by scripts/deadman-heartbeat-feeder.sh (targets host-kernel-<role>) ONLY while that host's own
+# valid marker row exists inside a literal 36 h window (129600 s, hot UNION archive); with none the beat is withheld, so
+# the heartbeat times out and pages. Worst case from a dead emitter to a page is about 40 h (36 h + the hourly feeder +
+# period 3600 + grace 7200), inside the 48 h bound after which host-state.sh stops calling a kernel `observed`. A native
+# logs alert cannot do this: newly created alerts with a query_period above 900 s have been refused with a 422 (the repo
+# sentinel logs-alert-query-period-ceiling.test.sh enforces 900 s), so one is blind to rows this sparse (incident 1023423999).
+#
+# paused = true until the owner arms them (#12386): the emitter is delivered to running hosts only by held steps, and the
+# four names are not in the feeder workflow loop yet, so an unpaused heartbeat would page falsely. ignore_changes =
+# [paused] so a later apply never reverts the owner's unpause. No doppler_secret: the feeder resolves the ping URL
+# through the read-only API by exact name. policy_id is gated on var.betterstack_paid_tier exactly as the luks sibling.
+#
+# REGISTRY: this PR ships NO registry emitter. The host_kernel_registry heartbeat below stays PAUSED, and the registry emitter is a separate owner-approved
+# follow-up PR (#12386): merging a change to cloud-init-registry.yml auto-fires registry-host-replace-dispatch.yml, which REPLACES the production registry host,
+# so that PR is the owner's decision, not a side effect of this one. Arming (unpausing) host-kernel-registry before that PR has shipped and the replaced host
+# has emitted would page falsely, because no registry row can exist until then.
+resource "betteruptime_heartbeat" "host_kernel_web_1" {
+  name      = "soleur-host-kernel-web-1-prd"
+  period    = 3600
+  grace     = 7200
+  call      = false
+  sms       = false
+  email     = true
+  push      = true
+  team_wait = 0
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+  paused    = true
+
+  lifecycle {
+    # Armed out-of-band by the owner after observed qualifying rows (#12386); a later apply
+    # MUST NOT revert the unpause (mirrors every sibling heartbeat).
+    ignore_changes = [paused]
+  }
+}
+
+resource "betteruptime_heartbeat" "host_kernel_web_2" {
+  name      = "soleur-host-kernel-web-2-prd"
+  period    = 3600
+  grace     = 7200
+  call      = false
+  sms       = false
+  email     = true
+  push      = true
+  team_wait = 0
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+  paused    = true
+
+  lifecycle {
+    # Armed out-of-band by the owner after observed qualifying rows (#12386); a later apply
+    # MUST NOT revert the unpause (mirrors every sibling heartbeat).
+    ignore_changes = [paused]
+  }
+}
+
+resource "betteruptime_heartbeat" "host_kernel_inngest" {
+  name      = "soleur-host-kernel-inngest-prd"
+  period    = 3600
+  grace     = 7200
+  call      = false
+  sms       = false
+  email     = true
+  push      = true
+  team_wait = 0
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+  paused    = true
+
+  lifecycle {
+    # Armed out-of-band by the owner after observed qualifying rows (#12386); a later apply
+    # MUST NOT revert the unpause (mirrors every sibling heartbeat).
+    ignore_changes = [paused]
+  }
+}
+
+# PAUSED, and it must stay paused until the registry emitter ships: that emitter is a separate owner-approved follow-up PR (#12386) because its merge triggers
+# the registry host replace (registry-host-replace-dispatch.yml). No registry row exists before it, so unpausing this earlier would page falsely.
+resource "betteruptime_heartbeat" "host_kernel_registry" {
+  name      = "soleur-host-kernel-registry-prd"
+  period    = 3600
+  grace     = 7200
+  call      = false
+  sms       = false
+  email     = true
+  push      = true
+  team_wait = 0
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+  paused    = true
+
+  lifecycle {
+    # Armed out-of-band by the owner after observed qualifying rows (#12386); a later apply
+    # MUST NOT revert the unpause (mirrors every sibling heartbeat).
+    ignore_changes = [paused]
+  }
+}
+
+# #13113 (ADR-327): the dedicated bastion's own liveness beat. bastion-heartbeat.timer on the host pings
+# it every 60 s, and sends <url>/fail with a reason when the egress allowlist refresh is stale. Declared
+# here and not in bastion.tf, which must hold exactly tests/scripts/lib/bastion-resources.txt.
+#
+# Created paused by the per-merge apply, before any bastion replace bakes its URL into user_data. It is
+# NOT on the per-merge arm list (arm-heartbeats.sh): the feeder reaches the host only through the
+# owner-authorized bastion-host-replace, so an arm line would wait, roll back and fail every merge until
+# then. Armed 2026-12-02 (heartbeat-manifest.ts, the bastion row).
+#
+# grace 480 (#12867) covers one 5-minute egress refresh plus the timer's default 60 s slack (360 s), in
+# which the vendor's address can leave the allow set; silence pages about 9 minutes (60 + 480 s) after the
+# last beat. Boot-verify, not this page, decides a replace; replace run 47296484060 on the #13157 template
+# took 187 s from apply start to READY. It was 1200 while the refresh ran every 15 minutes: a template whose
+# refresh + 60 s is not below grace needs grace raised first (bastion-host.md, "Rolling the template back").
+resource "betteruptime_heartbeat" "bastion" {
+  name      = "soleur-bastion-prd"
+  period    = 60
+  grace     = 480
+  call      = false
+  sms       = false
+  email     = true
+  push      = false
+  team_wait = 0
+  # Literal name of the only team in this Better Stack workplace (case-sensitive provider lookup).
+  team_name  = "Your team"
+  policy_id  = var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null
+  paused     = true
+  sort_index = 0
+
+  lifecycle {
+    # The owner's live unpause MUST NOT be reverted by subsequent applies.
+    ignore_changes = [paused]
+  }
+}

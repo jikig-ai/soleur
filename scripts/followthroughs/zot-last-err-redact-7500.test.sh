@@ -421,7 +421,7 @@ fi
 # floor block together with its THRESHOLD BINDINGS; a floor whose threshold is a bare literal
 # is unconstructible, so the suite silently leaves that meta-guard's covered population — it is
 # reported as a construction failure, not as a fired floor. Both siblings that pass it bind the
-# threshold first (markdown-lint.test.sh, zot-fill-rate-7341.test.sh). The VALUE stays a
+# threshold first (markdown-lint.test.sh, zot-fill-rate-probe.test.sh). The VALUE stays a
 # literal: binding it to a variable expansion re-creates the same unconstructible shape.
 MIN_CASES=39
 if (( cases < MIN_CASES )); then

@@ -1,0 +1,9 @@
+table inet soleur_bastion {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iif "lo" accept comment "soleur-egress: nftables.service"
+		ct state established,related accept comment "soleur-egress: nftables.service"
+		udp sport 67 udp dport 68 accept comment "soleur-egress: systemd-networkd"
+		ip saddr 10.0.1.12 ip daddr 10.0.1.70 tcp dport 22 accept comment "soleur-egress: ssh.service"
+	}
+}

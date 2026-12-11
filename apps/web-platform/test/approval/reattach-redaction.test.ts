@@ -15,7 +15,8 @@ vi.mock("@/server/approval/ops", async (orig) => ({
   reportApprovalOp: (...a: unknown[]) => h.report(...a),
 }));
 
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { reemitLiveApprovals, type ReemitArgs } from "@/server/approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "@/server/approval/requester-label";
 import type { ApprovalRpcClient } from "@/server/approval/service";

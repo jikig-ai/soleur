@@ -102,6 +102,7 @@ jobs:
         timeout-minutes: 3
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-tf: true
 
       - name: Mint (or plan) the Origin CA certificate
         id: mint

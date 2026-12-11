@@ -148,6 +148,110 @@ export const APPROVAL_LANDING_COPY = {
   unverifiable: "This request cannot be shown right now. Nothing was approved. Ask your agent again.",
 } as const;
 
+/** What a vend approval covers, as one word in the copy: a git push or a REST request. */
+export type VendWhat = "push" | "request";
+
+/**
+ * Credential vend card copy (#11637 PR-3a, AC-A6, AC-A19, AC-A21). Source of truth:
+ * knowledge-base/product/design/approvals/credential-vend-copy-deck.md; every string here is a row of that deck, verbatim
+ * apart from the `{placeholders}`. A title or warning that carries a branch, a path or a repository is assembled by
+ * server/approval/render.ts from these fragments, so the value renders in a code font as its own text node and never
+ * becomes part of a sentence the card parses. First mention on a surface: "the GitHub access you connected to Soleur";
+ * later mentions: "your GitHub access". Same outcome-word rules as the deck above (test/approval/copy-deck.test.ts).
+ */
+export const VEND_CARD_COPY = {
+  subLine: "Your agent is asking to use the GitHub access you connected to Soleur once, for exactly what is shown below.",
+  title: {
+    pushTo: "Push to",
+    createBranch: "Create branch",
+    deleteBranch: "Delete branch",
+    pushSeveral: (n: number) => `Push changes to ${n} branches`,
+    in: "in",
+    /** POST only: the REST allowlist (CTO F52) admits no other method. */
+    restVerb: { POST: "Create" },
+  },
+  label: {
+    repository: "Repository",
+    host: "Host",
+    branchChanges: (n: number) => `Branch changes (${n})`,
+    capabilities: "Capabilities",
+    pushOptions: "Push options",
+    request: "Request",
+    query: "Query",
+    body: "Body",
+  },
+  helper: {
+    repository: "The project on GitHub this change goes into.",
+    host: "The GitHub address your access is used at.",
+    branchChanges:
+      "A branch is a named line of work. Each change moves a branch from one saved version (old) to another (new). The long codes are version IDs, shown in full because your approval covers exactly these.",
+    capabilities: "Technical settings git attaches to every push. Your approval covers them too.",
+    pushOptions: "Extra instructions attached to this push, shown in full.",
+    request: "The action (method chip) and the GitHub address it changes, exactly as your agent will send them.",
+    method: "POST creates something new: a pull request or a comment.",
+    query: "Extra details added to the address.",
+    body: "Not shown. Your approval covers only a body with this fingerprint:",
+    bodyFootnote: "A different body needs a new approval.",
+  },
+  chip: { updates: "UPDATES BRANCH", creates: "CREATES BRANCH", deletes: "DELETES BRANCH", forcePush: "FORCE-PUSH" },
+  none: "none",
+  zeroSha: "(none)",
+  old: "old",
+  new: "new",
+  showMore: (n: number) => `Show ${n} more lines`,
+  warning: {
+    forcePushTitle: "Overwrites the history of",
+    forcePushBody:
+      "This is a force-push. Instead of adding to the branch, it replaces what is on GitHub now. Work on this branch that your agent's version does not include will no longer be on the branch.",
+    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. Copywriter sign-off owed before flag-on (C4). */
+    forcePushUnconfirmed: "Soleur could not confirm this keeps the branch history, so it is shown as a force-push.",
+    branchDeleteTitle: "Deletes the branch",
+    branchDeleteBody: (repository: string) =>
+      `This removes the branch from ${repository}. Work that exists only on this branch will no longer appear in the repository.`,
+  },
+  info: {
+    push: "If you approve, your GitHub access can be used once, for these exact branch changes, in this conversation only.",
+    request: "If you approve, your GitHub access can be used once, for this exact request, in this conversation only.",
+  },
+  singleUse: { push: "One-time · these exact branch changes", request: "One-time · this exact request" },
+  stale: {
+    title: "Your approval was not recorded",
+    body: (what: VendWhat) =>
+      `This card is out of date: the request changed after you saw it, or this page is running an older version of Soleur. Your GitHub access was not used for this ${what}. Reload to see the current request, then decide again.`,
+    reload: "Reload request",
+    footer: "Approve returns after a reload",
+  },
+  badge: { approved: "Approved · one use", used: "Used once" },
+  approvedTitle: (what: VendWhat) => `Approved. This ${what} can use your GitHub access once.`,
+  approvedLine: (what: VendWhat) =>
+    `Your GitHub access can be used once, for this exact ${what}, when your agent retries it. This card does not report whether GitHub accepted it.`,
+  approvedLateNeutral: (what: VendWhat) =>
+    `Approved. If your agent is still waiting it will continue; if not, ask it to try the same ${what} again in this conversation.`,
+  revokeHint: (what: VendWhat) =>
+    `Changed your mind? Revoking stops your GitHub access from being used for this ${what}, if it has not been used yet. The same ${what} is then refused in this conversation for 1 hour.`,
+  usedLine: (what: VendWhat) => `Your GitHub access was used once for this ${what}. This card does not report whether GitHub accepted it.`,
+  revokeTooLate: (what: VendWhat) => `Your revoke came too late: your GitHub access was already used once for this ${what}.`,
+  deniedLine: (what: VendWhat) =>
+    `Your GitHub access was not used for this ${what}. The same ${what} is refused in this conversation for 1 hour; after that your agent can ask again.`,
+  revokedLine: (what: VendWhat) =>
+    `Your GitHub access can't be used for this ${what}. The same ${what} is refused in this conversation for 1 hour; after that your agent can ask again.`,
+  expiredLine: (what: VendWhat) =>
+    `This request expired. Your GitHub access was not used for this ${what}. Ask your agent again if you still want this ${what}.`,
+  /** Inbox row titles (copy deck "Inbox" rows). Plain text: the inbox renders a text node, so no code font. */
+  inbox: {
+    pushWhat: (n: number, repository: string) => `push to ${n} ${n === 1 ? "branch" : "branches"} in ${repository}`,
+    restWhat: (verb: string, path: string, repository: string) => `${verb.toLowerCase()} ${path} in ${repository}`,
+    pending: (what: string) => `Approval needed: ${what} with the GitHub access you connected to Soleur`,
+    approved: (what: string) => `You approved: ${what}`,
+    rejected: (what: string) => `You denied: ${what}`,
+    revoked: (what: string) => `You revoked: ${what}`,
+    consumed: (what: string) => `Your GitHub access was used once: ${what}`,
+    expired: (what: string, kind: VendWhat) => `Approval expired: ${what}. Your GitHub access was not used for this ${kind}.`,
+    expiredAfterApproval: (what: string, kind: VendWhat) =>
+      `You approved this, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
+  },
+} as const;
+
 /**
  * PROVISIONAL (needs CPO and CLO sign-off before `approval-queue` is ON for anyone but a Jikigai canary).
  *

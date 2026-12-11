@@ -129,3 +129,11 @@ can fire on a healthy slow build. A run that prints "No changes to commit" is no
 a human pushed. If the runs are still held although the push, the PR and the auto-merge all ran as the App, this record's
 premise is wrong and it is reopened rather than patched. Recovery on a same-day re-run: the composite stops with the delete
 command for the leftover branch; otherwise the next scheduled run takes a new date-suffixed branch.
+
+- 2026-11-08 — second `WM_COMPOSITE_PIN` re-pin (Ref #10479): the gitleaks download `curl` gained `--fail --retry 5
+  --retry-all-errors` (the pinned installs elsewhere got the same flags; `sha256sum -c` unchanged). Pin moved
+  `5f736544…40fe` → `5f6a943e…71c1`; the change is logged in the composite CHANGELOG. CI refused the drifted composite
+  until the re-pin landed in the same PR, as designed.
+- 2026-11-10 — third `WM_COMPOSITE_PIN` re-pin (PR #12561, #12348): the run body gained a
+  `python3 -I scripts/lint-cve-safe-status.py --paths` earned-green block over the staged paths (ADR-322). Pin moved
+  `5f6a943e…71c1` → `8d799113…3758`; the change is logged in the composite CHANGELOG.

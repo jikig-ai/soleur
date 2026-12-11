@@ -123,6 +123,7 @@ may have moved during the wait. A per-session in-process side channel, `Executio
   handler, and the gate itself denies the other five approval-required tools with the static "approval unavailable" text instead of falling back to the legacy requester-answerable card, for the rest of that turn (the
   `ExecutionGrants` lifetime). The grants object is created per user message (cc dispatcher excepted, see the Addendum), so the next user message starts with a fresh, non-enforcing grants object and evaluates the flag again. This is accepted. When `grants` is never `enforcing` (the flag was never on in the turn), handler behaviour is byte-identical to before.
   Two accepted consequences of that lifetime, both bounded to the dark/cohort phase. (1) A flag read error on the FIRST gated call of a turn takes the same path as flag off: the legacy card runs (the cc dispatcher excepted: it denies, see the Addendum). "Unreadable means off" is the accepted contract while the flag is dark or limited to the Jikigai canary; the flip checklist asks for a decision on hardening it before the flag goes wider. (2) A legacy card opened before enforcement began in the turn and approved afterwards lets the five tools without a handler grant check run on that legacy approval; the window is the card wait and is accepted.
+  *(Forward pointer, 2026-11-11, #12597, PR #12646; fires on the merge of the pull request that carries it: after #12597, flag off, fleet-wide or for one workspace (a per-workspace override), refuses every member of a multi-member workspace all eight approval-required tools, and adds one `is_workspace_owner` role read of up to 5 s per gated call, plus one per Approve; the log query `decision=platform-gate-push-owner-required role=member`, excluding `stage=on-answer`, measures it. An app-only rollback to a pre-merge image is what reopens #12597. See the 2026-11-11 addendum below.)*
   `grants` is a REQUIRED argument of the three builders, so a forgotten wiring is a compile error. Every grant refusal is reported as the warn op `approval-grant-refused` (`extra.reason`, `extra.tool`).
 - **Hotfix boundary untouched.** The grant is written inside the existing `canUseTool` allow path; `allowedTools` and ADR-305 are unchanged.
 
@@ -225,7 +226,7 @@ The same list is copied verbatim into `knowledge-base/project/specs/archive/2026
 6. **CLO attestation and sign-offs** (compliance-posture row, items (b), (h), (i)): (b) the full CLO attestation is discharged in `knowledge-base/legal/audits/` (a Jikigai-owned canary needs only its (b-canary) verification step);
    (h) the autonomous-mode card copy is non-provisional with both the CPO and CLO reviewer fields filled; (i) as item 5. Evidence gates #9776 and #10111 are closed. The PA-38 (c)/(d) sentence and the LIA extension named by the CLO ruling of 2026-11-07 (Ref #9601 PR #12336) are owed before the flag leaves the Jikigai canary.
 7. **First-call flag-error posture**: decide whether to harden a flag read error on the first gated call of a turn to deny before enabling beyond the Jikigai canary (today it takes the flag-off path, a legacy card, except in the cc dispatcher, which denies; see "Fail closed, sticky for the rest of the turn" and the Addendum).
-8. **Copy and compliance for the cc push tool** (Ref #11636, see the 2026-11-05 #11636 addendum): before the flag is on for anyone, (a) reword the web-egress toggle copy first: it says agents "can't push to git remotes", which stops being accurate once `github_push_branch` is registered in the Concierge (sweep `git grep -n "push to git remotes" -- apps/web-platform`; today that finds the two strings in `components/settings/web-egress-toggle.tsx` and one in the scope-grants settings page); the accurate claim is that sandboxed commands cannot push while the egress forwarder is live (item 12), while an agent can propose a push of the approved commit that runs only after an Owner approves it; (b) the CLO check and a compliance-posture addendum for the new action type, including the PA-38 `canonical_action` wording check (item 10 cross-references this); (c) confirm the approval card and the notification name the commit, repository and branch (the card rows are `REPOSITORY`, `BRANCH`, `COMMIT` and `FORCE PUSH` in `server/approval/render.ts`; push and email stay content-free). That holds today, so as a bare "names it" check it is weak: the card shows an opaque commit sha, while the push publishes the commit's whole unpushed ancestry (every ancestor not yet on the remote, workflow-file edits under `.github/workflows` included, and anything a prompt-injected agent committed), none of which the Owner sees. The stricter test is item 11. No code in this PR changes the card; (d) the public-document qualifier "not switched on for any workspace that Jikigai does not own" stays until items 8 through 12 are discharged.
+8. **Copy and compliance for the cc push tool** (Ref #11636, see the 2026-11-05 #11636 addendum): before the flag is on for anyone, (a) reword the web-egress toggle copy first: it says agents "can't push to git remotes", which stops being accurate once `github_push_branch` is registered in the Concierge (sweep `git grep -n "push to git remotes" -- apps/web-platform`; today that finds the two strings in `components/settings/web-egress-toggle.tsx` and one in the scope-grants settings page); the accurate claim is that sandboxed commands cannot push while the egress forwarder is live (item 12), while an agent can propose a push of the approved commit that runs only after an Owner approves it; (b) the CLO check and a compliance-posture addendum for the new action type, including the PA-38 `canonical_action` wording check (item 10 cross-references this); (c) confirm the approval card and the notification name the commit, repository and branch (the card rows are `REPOSITORY`, `BRANCH`, `COMMIT` and `FORCE PUSH` in `server/approval/render.ts`; push and email stay content-free). That holds today, so as a bare "names it" check it is weak: the card shows an opaque commit sha, while the push publishes the commit's whole unpushed ancestry (every ancestor not yet on the remote, workflow-file edits under `.github/workflows` included, and anything a prompt-injected agent committed), none of which the Owner sees. The stricter test is item 11. No code in this PR changes the card; (d) the public-document qualifier "not switched on for any workspace that Jikigai does not own" stays until items 8 through 12 are discharged. **[Discharged as to its text 2026-11-10 (#12197, PR #12567; fires on the merge of the pull request that carries it), as to (a):** the toggle's ON block, its enable dialog and the Scope Grants page render `PUSH_DISCLOSURE` from `apps/web-platform/lib/web-egress-disclosure.ts`, which limits the no-push claim to a session whose web access is running and says what a session whose web access fails to start can do (item 12's both-states requirement, as to the text). Its last sentence says a push an agent asks for through Soleur runs only if the workspace owner approves it, which from that merge the code enforces in every approval-queue state for a push the agent asks for with `github_push_branch` (the post-session sync push is a separate path, #12600). The sweep in (a) now finds that constant and its test, because the scoped sentence keeps the words "push to git remotes"; the retired absolute phrasings are pinned out by `test/web-egress-toggle.test.tsx`. (a) was due before the flag went on for anyone and the flag was already on, so this is a late discharge that permits nothing; (b) to (d) and items 9 to 12 are otherwise unchanged. A v1 CLO-agent position, human review owed.]**
 9. **`.git` hook, config and environment exposure on the approved push** (Ref #11636). The approved push runs `git` in the agent-writable workspace, in the dispatch process, outside the sandbox, and git trusts what that directory contains: `.git/hooks/*`, `.git/config` (`core.hooksPath`, `core.sshCommand`, `url.*.insteadOf`, `http.*`), replace refs and `objects/info/alternates`. The legacy path hands that child the FULL server environment (`{ ...process.env, ... }` in `gitWithInstallationAuth`), and a push failure's stderr (path-stripped) is relayed to the model in the tool result. A hook or config entry the agent wrote therefore runs on an Owner-approved push that looks benign (the card shows repository, branch and commit, not hooks), with every secret in the server environment in reach and a channel back to the model, not only the one-hour installation token. This is pre-existing (the legacy runner has it with the flag off, see ADR-309, section "Residual risk: sentinel discipline"); whether the cc sandbox can write `<workspace>/.git` has not been measured by a live probe. **It gates any enablement, the Jikigai canary included, until 9a is merged.** *Superseded in part, 2026-11-06: for the cc form the approved push no longer runs git in the workspace `.git`; see 9b below and the 2026-11-06 addendum.*
    - **9a, in this PR's code (cc form only, opt-in `hardened` field; the legacy push is byte-identical), closed for hook execution, config-driven command execution and server-environment exposure; NOT for token diversion (that is 9b):** reuse of the existing `_git-hardening` leaf (`--no-replace-objects`, `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.attributesFile=/dev/null`), the unscoped `http.proxy` / `http.extraHeader` and `https://github.com/`-scoped proxy resets (these do not out-rank a more specific `http.<url>.*` key the agent writes), `push.followTags=false`, `GIT_ALLOW_PROTOCOL=https`, a child environment built from an allowlist instead of `process.env`, pins for `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`, and a pre-flight `.git` check (real directory, no symlinked or redirecting entries such as `commondir` or `objects/info/alternates`). See the addendum, item 7, for the exact list and the tests. *Superseded in part, 2026-11-06: the pins on `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` that point at the workspace and the `.git` pre-flight listed here are removed by the 9b closure below. Measured, the `GIT_COMMON_DIR` pin did not stop a planted `commondir` from redirecting ref resolution, and the pre-flight was not atomic. The other 9a clamps (the `-c` resets, `GIT_ALLOW_PROTOCOL=https`, the allowlisted environment) stay as defence in depth on top of a configuration the child no longer reads.*
    - **9b, code limb closed by the change recorded in the 2026-11-06 addendum (branch `feat-one-shot-9601-adr309-9b-push-hardening`, Ref #9601); item 9 stays a flip precondition beyond the Jikigai canary until that change merges, and the sandbox-write limb stays UNVERIFIED:** the cc form of the approved push no longer runs git against the agent-writable `<workspace>/.git`. The server creates a fresh bare git directory under a `0700` `.soleur-push` directory below the server `HOME` (the creator refuses a `HOME` that is under the workspace, `TMPDIR`, which the sandbox CLI receives, the CLI session tmp root `/tmp/.cs`, the workspaces root or the worktree root, and never falls back to the temp directory; it does not read the sandbox `allowWrite` list), writes its `HEAD`, its `config` and, for a shallow workspace, a validated copy of `shallow` with `fs` and not with git, exposes the workspace object store to it only through `GIT_ALTERNATE_OBJECT_DIRECTORIES`, pushes `<approved sha>:refs/heads/<branch>` to the literal URL from there, and removes the directory in a `finally`. The child therefore has no workspace configuration file to read, so the vectors this bullet used to list as open (`url.<base>.insteadOf` and `pushInsteadOf`, URL-scoped `http.<url>.proxy` and `http.<url>.extraHeader`, `http.<url>.sslVerify` and `sslCAInfo`, `http.curloptResolve`) have nothing to arrive through, and the non-atomic `.git` pre-flight for config, `HEAD`, refs and `commondir` is deleted because nothing reads those files any more. The approval gate's own read of the workspace HEAD (`gitHeadSha` in `server/approval/gate.ts`) is now a wrapper over `readWorkspaceHeadSha` (`server/approval/workspace-head.ts`), a reader that executes no git and consults no environment variable and no git config. A refused workspace (a `.git` or object store that is not plain, an unsafe alternate path, an invalid `shallow`), a bad sha and an absent commit reach the model as the static `commit_unavailable` refusal; an unusable `HOME`, a `PATH`, `SSL_CERT_FILE` or `SSL_CERT_DIR` entry under an agent-writable root, an object store above the walk cap, or a commit check that timed out or could not run (`setup_failed`, `env_path_unsafe`, `object_store_too_large`, `commit_check_timeout`, `commit_check_failed`: the server's state, not the agent's tampering) is the plain static error `Push could not be prepared (server-side setup problem)`, not `commit_unavailable`. Falsifier for "the isolated form reads no workspace config": `git config --list --show-origin` run in the exact child environment lists only the server-written file and `command line` entries; `test/push-branch-isolated-real-git.test.ts` runs it, and shows each vector effective under the 9a form and inert under the isolated one. **Still open:** (a) object-store read redirection after the check (the object-store walk is a non-atomic pre-flight, so a sandbox process that outlives the tool call can swap the store; the effect is limited to object bytes for a sha the agent already knows); (b) whether the cc sandbox can write `<workspace>/.git` at all, and whether workspace paths are unguessable: both UNVERIFIED, and the live probe remains the flip evidence for the first. Behaviour change: a symlinked or planted `.git/config`, `HEAD`, `hooks`, `index`, `refs`, `packed-refs`, `commondir`, `config.worktree` or `info/grafts` is no longer refused by the push, it is ignored (`test/push-branch-hardened.test.ts`, table-driven). The gate's HEAD reader still refuses a symlinked `HEAD`, a symlinked loose ref or `refs/heads` directory and a `.git` that is not a plain directory, so no card is raised for such a workspace. Closer of the 9b code limb: that change (Ref #9601). Nothing in it discharges any flip item; the addendum has the design, the measurements and the residual list. `remote.*.pushurl` is NOT a vector for this push: `pushBranch` pushes to a literal URL and `pushurl` applies only to a named remote (git documentation; not probed here), and the isolated config has no remotes at all.
@@ -252,6 +253,8 @@ Turning the flag off is also safe mid-session, with one stated effect: for the r
 and the other five approval-required tools are denied by the gate with the static unavailable text (they never fall back to the legacy requester-answerable card); the next user message starts with a fresh, non-enforcing grants object. Live `pending` and `approved` rows are
 not touched and expire by themselves. **Rotating `SENTRY_USERID_PEPPER` is a rollback hazard of its own**: it invalidates every live approval (pending and approved rows fail closed as `hash_mismatch`; ADR-029 pseudonyms change with it), so
 do it only with the flag off and no live rows.
+
+*(Forward pointer, 2026-11-11, #12597, PR #12646; fires on the merge of the pull request that carries it: after #12597, flag off, fleet-wide or for one workspace (a per-workspace override), refuses every member of a multi-member workspace all eight approval-required tools, and adds one `is_workspace_owner` role read of up to 5 s per gated call, plus one per Approve; the log query `decision=platform-gate-push-owner-required role=member`, excluding `stage=on-answer`, measures it. An app-only rollback to a pre-merge image is what reopens #12597. See the 2026-11-11 addendum below.)*
 
 An app-only rollback (redeploy the previous image) is safe: old code never references the new objects, the table stays empty while the flag is off, and the Sentry monitor goes `missed` after its margin.
 
@@ -311,7 +314,7 @@ The cc dispatcher (`cc-dispatcher.ts`, the Concierge and web-egress path) previo
 - **Fail closed (deliberate per-runner divergence).** The cc dispatcher sets `approvalFailClosed` on its `canUseTool` deps. With it set, an approval-required tool that the flow gave no verdict for (the dependency is
   absent, the flag is off, or the flag read failed) is denied with the static unavailable text and is never answered from the in-memory review card. The legacy runner is unchanged and still falls back to that card with
   the flag off. A missing dependency with the switch set is a wiring defect and is reported to Sentry on each denied call (not debounced) under the existing `approval-gate-failed` op with `extra.stage = wiring-absent`; flag off or unreadable is a
-  normal dormant state and only logs (a read failure is mirrored by the flag seam, debounced per process by its report TTL; in production the flag client usually falls back to its env mirror rather than throwing). The switch covers only the no-verdict cases: with the flag on and the dependency wired, a required tool that cc later registered would get the full gate flow and a written grant that no cc builder reads, which is why the allowlist throw and the derived sweep stay in place. *(Forward pointer, Ref #11636: for `github_push_branch` a cc builder now reads the grant, through the gated registrar; the allowlist throw and the derived sweep stay in place, and the sweep expects exactly that one name; see the 2026-11-05 #11636 addendum, items 5 and 6.)*
+  normal dormant state and only logs (a read failure is mirrored by the flag seam, debounced per process by its report TTL; in production the flag client usually falls back to its env mirror rather than throwing). The switch covers only the no-verdict cases: with the flag on and the dependency wired, a required tool that cc later registered would get the full gate flow and a written grant that no cc builder reads, which is why the allowlist throw and the derived sweep stay in place. *(Forward pointer, Ref #11636: for `github_push_branch` a cc builder now reads the grant, through the gated registrar; the allowlist throw and the derived sweep stay in place, and the sweep expects exactly that one name; see the 2026-11-05 #11636 addendum, items 5 and 6.)* *(Addendum 2026-11-10, #12197, PR #12567, CTO ruling D1; fires on the merge of the pull request that carries it: "The legacy runner is unchanged" now holds for every approval-required tool except `github_push_branch`. For that tool, when the flow gives no verdict (flag off or unreadable, or no dependency), `createCanUseTool` reads the session user's role through the existing `approval.viewerRole()` (RPC `is_workspace_owner`) and shows the in-memory card only to the workspace Owner; a member, a failed role read (reported as `approval-viewer-role-failed`, tag `stage = legacy-push-owner-check`) or a missing dependency gets the static unavailable text, with no card, status write or offline notification. Owners keep pushing with the queue off. Passing `approvalFailClosed` on the legacy runner was rejected: with the queue off it would also refuse the other seven tools for solo Owners. The role read is bounded (5 s deadline; an abort during it is a denied, expired gate) and is made when the card is issued, not again when it is answered: an Owner demoted while the card waits can still approve that one push (accepted; the queue-on path re-checks at decision time). This covers a push the agent asks for; the post-session sync push (`syncPush`) is a separate path, #12600. Pinned by `test/approval/legacy-push-owner-fallback.test.ts`. The other seven tools still fall back to a card the requesting member can answer when the queue is off (the residual this bullet accepts; #12597).)* *(Forward pointer, 2026-11-11, #12597, PR #12646; fires on the merge of the pull request that carries it: that residual is closed; see the 2026-11-11 addendum below.)*
 - **Backstop and pins.** `readCcMcpAllowlist` still throws for every approval-required name. *(Forward pointer, Ref #11636: still true after #11636, the throw was not relaxed; the derived sweep now allows exactly the registrar's one grant-wired name; see the 2026-11-05 #11636 addendum, items 5 and 6.)* A derived sweep over the cc registry function (`test/approval/tools-census.test.ts`) fails naming any approval-required tool
   that cc starts to register, and `test/approval/runner-census.test.ts` plus the real-factory capture in `test/cc-dispatcher-real-factory.test.ts` pin the wiring.
 - **What the switch cannot see.** It acts on a required tool that reaches the gated platform branch of `canUseTool` (a `platformToolNames` member in the gated tier). Routes that never reach that branch are held by other pins, or are unpinned where stated, and are listed so they are not over-read as covered: `allowedTools` (the pre-approval assert in `agent-runner-query-options.ts` plus the real-factory check), a re-tier of a required tool to `auto-approve` (only the tier test in `cc-approval-fail-closed.test.ts` and `tools-census.test.ts`), the UX allow set and `SAFE_TOOLS`, both checked before the platform branch (pinned for required names in `cc-approval-fail-closed.test.ts`; the other exact-name allows there, `Agent`, the file tools and `Bash`, match no MCP name by construction and are not pinned), and a skill's `allowed-tools` frontmatter or a hook returning allow (nothing pins these; a hook allow is measured to resolve ahead of `canUseTool` for Bash, and the sandbox hook's matcher excludes MCP tools, but whether any other allow source is honoured for an MCP tool is UNVERIFIED).
@@ -456,6 +459,10 @@ Scope: two changes to what the approval card shows, and the invariants and limit
 
 **C4.** Only the `webapp -> approvalStore` edge description in `model.c4` gains clauses (card frames to a non-Owner non-requester member carry no action text; the requester label is read at render time from the auth record (`auth.admin`) and `workspace_members` with the service role, membership-scoped, and not persisted). The `engine -> approvalStore` edge gets no requester-label clause: the gated branch in the agent process performs no label read, because the first send looks nothing up. No element, relationship or view changes.
 
+## Addendum — 2026-11-09 (Ref #12365, PR #12438): the flag is ON in production; the flip preconditions are undischarged
+
+Appended; no earlier text is edited. Several earlier sections describe the `approval-queue` flag as off, dark or dormant and put preconditions on turning it on "beyond the canary" or "for anyone": the Decision line ("default off"), the lifetime consequence ("bounded to the dark/cohort phase"), "Flag-off posture" ("the state at merge"; "dormant by construction"), flip checklist items 8, 10 and 11, the dead-sweep remark ("the flag is off, so nothing depends on the sweep"), the app-only rollback line ("the table stays empty while the flag is off"), the dormancy query ("Dormancy while the flag is off"), the status line ("`adopting` until the flag is flipped for a canary") and the open item that the PA-38 sentence stays owed "before the flag leaves the canary". As of the flag listing of 2026-11-08/09 (read-only, outside this repository) the listing shows the approval queue ON for every production workspace. Those statements therefore no longer describe production, and the table is no longer expected to be empty. The flip preconditions are UNDISCHARGED: this addendum does not restate them as gates and does not claim any is met; `knowledge-base/legal/compliance-posture.md` (the approval-queue row, FINDING 2026-11-09) records which items are measured and which are not, and the decision to leave the flag on or turn it off is the operator's. The published Privacy Policy, GDPR Policy and Data Protection Disclosure carry the correction (a dated statement that the queue is on, replacing the sentence that it was not switched on for any workspace that Jikigai does not own).
+
 ## Ordinal history
 
 This record was drafted as ADR-307 and renumbered to ADR-309 at ship time, after the Inngest key-rotation record claimed ADR-307 on main (ADR-308 was claimed by a third record in the same window). Every reference in the branch was swept. One citation is deliberately left under the old number: the header comment of `apps/web-platform/supabase/migrations/180_approval_request.sql` still reads "ADR-307", because the DEV ledger pins that file's content hash and editing it would force a DEV reset for a comment. Read that citation as this record.
@@ -472,6 +479,264 @@ None. No NFR register row changes tier.
 
 - AP-020 (Untrusted input at the agent boundary): Aligned. The tool call is model-controlled; the approval binds to a hash of the full canonical input and is consumed once. The in-process decide path is the stated residual risk, mitigated by a sentinel, not eliminated.
 - AP-021 (Diagnostic honesty): Aligned. The card says "released to your agent", not "sent"; no outcome is claimed, and nothing here asserts a measured control.
+
+## Addendum — 2026-11-09 (Ref #9601): the legacy push is no longer byte-identical
+
+Items 7 and 9a above say the legacy (non-`hardened`) push keeps a byte-identical argv and environment. That held when written and is superseded: the legacy arm of `gitWithInstallationAuth` now goes through the shared host-side git invocation (`server/host-git.ts`: hardening arguments before the credential-helper reset, a scrubbed environment, `GIT_ALLOW_PROTOCOL=https`, `GIT_WORK_TREE=<cwd>`). The `hardened` arm's argv and environment are unchanged. The legacy arm still reads the workspace `.git`; what that closes and does not close is recorded in the ADR-050 2026-11-09 follow-on addendum. Nothing in the flip items changes.
+
+## Addendum — 2026-11-11 (Ref #12597, epic Ref #12197): the legacy no-verdict card is Owner-only for every approval-required tool
+
+Appended; no earlier text is edited. Ruled by CTO agent, 2026-11-11 (extends the 2026-11-10 #12197 D1 ruling from one tool to the
+whole set; CPO sign-off and the CLO review are in the #12597 decision record). It supersedes the 2026-11-10 inline addendum's residual ("the other
+seven tools still fall back to a card the requesting member can answer") on the merge of PR #12646.
+
+- **What changed.** On the legacy runner, when the approval flow gives no verdict for a tool in `APPROVAL_REQUIRED_TOOLS` (the flag is
+  off or its read fails, or the `approval` dependency is absent), `createCanUseTool` now applies the Owner check that #12197 D1 applied to
+  `github_push_branch` alone to all eight tools (`isApprovalRequiredTool(toolName)`). The in-memory card is shown only to a session user
+  whose bounded role read (`approval.viewerRole()`, RPC `is_workspace_owner`) returned `owner`.
+- **Fail closed.** A member, a failed role read, a timed-out role read or a missing dependency gets the static `APPROVAL_UNAVAILABLE_DENY`
+  text, with no card, no `waiting_for_user` write and no offline notification. A failed or timed-out read is reported as
+  `approval-viewer-role-failed`; the timeout carries `code: "role_read_timeout"`, which tells it from a failed read. A missing dependency
+  is reported as `approval-gate-failed` with `extra.stage = wiring-absent`. Stop, or the session ending, during the role read is the
+  existing expired-gate deny (`platform-gate-aborted`, `stage = owner-role-read`), never the unavailable text, and is not reported.
+- **Bound.** The role read ends at `OWNER_ROLE_READ_DEADLINE_MS` (5 s; renamed from the push-only `PUSH_ROLE_READ_DEADLINE_MS`) or on an
+  abort.
+- **Answer-time re-read.** An Approve on the legacy card is honoured only if a second bounded role read, made after the answer, still
+  returns `owner`; otherwise the call gets the unavailable text (`stage = on-answer` on the member log line, `extra.outcome =
+  denied-on-answer` on a failed or timed-out read; Stop during it is the expired-gate deny with `stage = owner-role-answer`). A Reject
+  performs nothing and skips it. This REPLACES the push-only demotion-while-waiting residual
+  the 2026-11-10 inline addendum accepted ("an Owner demoted while the card waits can still approve that one push"): that residual is
+  closed, not carried over to the other seven tools. Cost: one bounded RPC per approved call.
+- **Pending-card cap.** The flag read (inside the approval flow) and the role read are awaits between the first pending-card check and
+  the card, so the cap is checked again after the role deny (order: role read, abort, role deny, cap re-check, card), with the same too-many-pending deny
+  (`stage = after-role-read` on its log line). Nothing is awaited between that re-check and the counter increment. The same
+  check-then-await gap on the queue-on path predates this change and is tracked in #12657.
+- **Query handles keep their push-era names.** The pino decision key `platform-gate-push-owner-required` and the Sentry tag
+  `stage = legacy-push-owner-check` are unchanged and now cover every approval-required tool; `tool` on the log line and `toolName` on the
+  report name the tool. A new warn, `platform-gate-legacy-card-issued`, is the production trace of each legacy card issued.
+- **Unchanged.** Gated tools listed in `APPROVAL_EXEMPT_TOOLS` keep the in-memory card for any user, with no role read. The cc dispatcher
+  (`approvalFailClosed`) returns before this check. The Owner-only rule covers the eight listed approval-required tools, not repository or
+  GitHub writes in general: the exempt list's reasons were not re-reviewed for this property (#12663).
+- **Triggers.** With the flag ON in production (the 2026-11-09 addendum), the fallback runs when the flag read fails, when the flag is
+  turned off fleet-wide (rollback), when it is turned off for one workspace (the flag is read per workspace, so a per-workspace override is
+  a fourth trigger, and it refuses that workspace's members for as long as it stands), or when the dependency is absent.
+- **Effect on rollback.** Turning the flag off now refuses every member of a multi-member workspace all eight tools and adds one
+  `is_workspace_owner` read of up to 5 s per gated call, plus one per Approve. Redeploying a pre-merge image is what reopens #12597.
+- **Accepted cost, open.** A solo Owner whose flag read AND role read both fail (most likely one shared database outage) is refused. The
+  "refused until a later conversation" effect comes from the deny copy ("Do not retry in this conversation"), not from the mechanism: the
+  role is read on every call, so a retry would work once the database recovers. The CPO kept `APPROVAL_UNAVAILABLE_DENY` unchanged.
+- **Second residual (open).** The role is read for the workspace the session started in, while `kb_share_create` and
+  `workspace_set_autonomous` re-resolve the active workspace when they run, and the `legacy` grant kind binds no workspace. *(Narrowed in the same PR, #12646 review: on the legacy card those two tools now refuse a workspace other than the
+  session's; see "One workspace for the check and the action" below. The `legacy` grant kind still binds none.)* It gives no
+  capability beyond the UI today (the autonomy RPC checks the Owner on the workspace it resolves; any member can already create a share in
+  their active workspace); tracked in #12661.
+- **One workspace for the check and the action.** `startAgentSession` now passes its one membership-verified `activeWorkspaceId` to
+  `resolveInstallationId` and `getCurrentRepoUrl` (the GitHub tools' installation and repo), the same id the Owner check reads the role
+  in. Before, both re-read `current_workspace_id`, so a workspace switch during session start could bind the GitHub tools to a team
+  workspace while the role was read in the member's solo workspace. The two approval-required tools that re-resolve the workspace when
+  they run, `kb_share_create` and `workspace_set_autonomous`, get the same id as `sessionWorkspaceId`: on the legacy card (no grant) a
+  call refuses as `workspace_changed` when the current workspace is another one, and the autonomy write names that workspace. Pinned by
+  `test/agent-runner-leader-active-workspace-parity.test.ts`, `test/kb-share-tools.test.ts` and
+  `test/workspace-settings-tools.test.ts`. The post-session sync (`session-sync.ts`) still re-reads the workspace; it is #12600's path.
+- **Email tools (fourth residual, open).** `email_send` and `email_suppress` are not workspace actions: they are registered for every
+  user and send from the platform sender keyed on the user, while the check reads the role in the active workspace. A member refused in a
+  team workspace passes in their own solo workspace, so for those two tools the check excludes nobody (`email_reply` is restricted by
+  its row rules). Tracked in #12669.
+- **Third residual (open, cc only).** On the cc runner a Bash `git push`, `gh pr create` or `gh workflow run` with the minted GitHub
+  token reaches the in-memory Bash card (or, in autonomous mode, no card); the destroy-ask lane matches only destructive pushes. This
+  check does not cover that lane; tracked in #12668.
+- **Pins.** `test/approval/legacy-push-owner-fallback.test.ts` (every case driven from `APPROVAL_REQUIRED_TOOLS` and
+  `APPROVAL_EXEMPT_TOOLS`), the gate-flow dormancy cases in `test/approval/gate-flow.test.ts`, and battery rows `G1-LO1`..`G1-LO15` in
+  `test/approval-guard1-mutation.test.sh`.
+
+## Addendum — 2026-11-13 (#12600): the post-session sync push publishes only Soleur-built knowledge-base commits
+
+Appended; no earlier text is edited. Ruled by CTO agent (rulings A-R20, review round 1 D5-D13 and review fix-round 1
+D14-D21) and by the review lead (fix-round 2, D22-D24), in the #12600 decision record, `knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/decision-challenges.md`).
+
+- **What changed.** `syncPush` (`server/session-sync.ts`, push half in `server/kb-sync-publish.ts`) no longer runs a bare
+  `git push` of the checked-out branch. Each turn it reads the default branch `D` and its tip `T` from one hardened
+  `ls-remote --symref` against the literal `https://github.com/<owner>/<repo>.git` (never `remote.origin.url`, never
+  `@{u}` or `refs/remotes/*`). It hash-verifies `T`'s commit and root tree and HEAD's commit and root tree by recomputing
+  their ids, then builds `S`: parent `T`, root tree = `T`'s root with only the `knowledge-base` entry taken from HEAD,
+  message "Soleur: sync knowledge-base", author and committer "Soleur Agent" / `agent@soleur.ai`. Guard 1
+  (`assertRootDiffersOnlyInKb`) runs once on the exact sha and yields a module-private token that
+  `pushVerifiedKbOnly` (the only push argv of the flow, not exported) requires; that push sends `<S>:refs/heads/<D>` non-force from the server-created isolated GIT_DIR. Every decision and build runs
+  token-free in that directory (`server/git-isolated-local.ts`); the workspace receives only `unpack-objects -q` of
+  the server-built objects (an explicit object list, D10) and `update-ref --no-deref` in two shapes: a CAS of
+  `refs/heads/<branch>` with a mandatory old value, and the advisory tracking ref `refs/remotes/origin/<D>`. These are
+  the two guarded verbs added to `runConnectedRepoGit`.
+- **Effect.** An agent-authored commit object, message or author never reaches the remote through the sync, whatever
+  the agent did in the workspace (`push.default`, a second branch, `remote.origin.url`, forged tracking refs, forged
+  object bytes). Agent code commits on the default branch stay local ("held"); publishing them is `github_push_branch`
+  and its Owner approval. The local branch moves to `S` (KB-only turn) or to a merge `M` of HEAD and `S` (code held)
+  before the push, so the clone stays fast-forwardable. A turn is KB-only only when `S`'s tree equals HEAD's AND no
+  present, hash-verified side tip is an ancestor of HEAD (D14(3)); otherwise it takes the `M` arm, so the local branch
+  never drops side-branch lineage before the push. After a successful push to `D` on the `M` arm with `S`'s tree equal
+  to HEAD's (a present side tip in HEAD's history, nothing held), the local branch moves back from `M` to `S` by a
+  best-effort CAS (D22(a)). This is lossless: the trees are equal, and `S` carries HEAD's knowledge base, a superset of
+  the side tip's. So when an Owner lifts branch protection, local ends at `S` = remote, not at an unpushed merge that
+  would make the self-heal hold every later KB UI write as `held_commits`.
+- **Refusals** (op `kb-sync.push-held`, tags `reason` + `outcome`): `merge_in_progress`, `detached_head`,
+  `non_default_branch`, `remote_branch_absent`, `hash_mismatch`, `kb_not_tree`, `kb_absent`, `guard_failed`, `head_moved`,
+  `ref_update_failed`, `unpack_failed`, `side_ahead` and `side_pr_unknown` (D23) warn (debounced per workspace and
+  reason); `remote_ahead`, `remote_unknown_tip`, `held_foreign`, `synthetic_pushed`, `side_pending` (D5b),
+  `side_declined` (D17) and `side_pr_created` (D23) log only. A `pr_failed` turn writes an info outcome line too; its error-level page is unchanged. A failed M-to-S relink after a lifted protection (D22(a)) is one debounced `kb-sync.relink` warning and the turn stays pushed.
+- **Protected default branch.** A rejection is `protected_branch` when its stderr has GitHub's `remote: error: GH006:`
+  line or a `remote:` line whose message STARTS with "Changes must be made through a pull request" (after an optional
+  `error:` and a `-` followed by a space), the #5426 require-PR text that a `GH013` ruleset requiring a PR also prints (D9, amended by D18;
+  stderr only). The classifier is per line: CR is normalised (`\r\n?` to `\n`, so CRLF and a lone CR both end a line),
+  the text is split on `\n`, and each line is tested with NON-multiline regexes using `[ \t]`, never `\s`. So a
+  `remote:   path: ...` echo of an agent-authored KB path cannot match, the text on a bare line after `remote:` cannot
+  match, and U+2028 / U+2029 inside a path never form a line. Trailing text after the require-PR phrase stays tolerated
+  (the live `GH013` layout is `unverified`). Residual: a KB path holding a raw newline or a raw CR that GitHub echoes
+  unescaped could still forge a line (git's sideband demux ends a line at either, and the classifier turns a CR into a
+  newline) (`unverified`); the effect is a misroute to an Owner-reviewed PR, no privilege. A `GH013`
+  without that text (secret push protection) stays `other`. On `protected_branch` the side commit on `soleur/kb-sync` is built
+  the same way on `T` (parents `T`, the side tip `P` when it already descends from `T`, or `(P, T)`), in the isolated
+  directory: no workspace checkout, commit or `reset --hard`. A turn whose side tip `P` is present and already carries
+  HEAD's `knowledge-base` entry returns `side_pending` before any push to `D` (D5b). On a `side_pending` turn one GET
+  (`pulls?head=<owner>:soleur/kb-sync&base=<D>&state=all`) re-checks the side PR (D17, amending D5b): an open PR (or a
+  merged one on `P`) stays `side_pending`; no PR whose head is `P` creates it (the `pr_failed` retry), and the turn
+  reports the info-only `side_pr_created`, with no `kb-sync.push-protected-fallback` mirror and no history or
+  last-synced write, because no push ran (D23); a create failure is `fallback_failed pr_failed`; a closed, unmerged PR
+  whose head is `P` means the Owner declined this exact content, so it is never reopened and the turn is the info-only
+  `side_declined` (the next KB edit opens a new PR); a failed GET, of any cause, is the warning `side_pr_unknown`
+  (debounced, registered) and creates nothing (fail toward no duplicate PR, D23). The link target is built BEFORE
+  the side push (D14(1): `M'` = HEAD's tree with parents `(headSha, side)`, or the side commit itself when HEAD's tree
+  equals the side tree), so nothing that can throw a non-held error runs after a delivery. The objects (`side` and its
+  tree, plus `M'` when built) are handed over to the workspace BEFORE the side push too (D22(b), amending D14(2)):
+  they are inert until the CAS, so a failed hand-over is a pre-delivery exit, and after any later crash or failed CAS
+  the side tip is already present in the workspace. Immediately after the side push succeeds, and BEFORE the PR is
+  ensured, the local branch moves onto the link target by a `--no-deref` CAS (D5c, D14(2)). There are three shapes:
+  - a KB-only turn with no side lineage moves from `S` to the side commit;
+  - a KB-only turn whose present side tip is already in HEAD's history moves from `M` to the side commit (D14(3)
+    sends it to the `M` arm; the trees are equal). This `M -> side` CAS is the steady state of a protected repo from
+    its second KB-only turn on;
+  - a held-code turn moves from `M` to `M'`.
+
+  So the local link is in place even when the PR call then fails (`pr_failed` keeps the link; the next `side_pending`
+  turn retries the PR, D17). A failed CAS is a held reason, not a fallback failure; a held error thrown after a
+  successful side push still ensures the PR, best effort, before it rethrows (D22(b)). Every exit of the fallback
+  before the link completes (`side_ahead`, `side_hash_mismatch`, `side_guard_failed`, a side push failure, a failed
+  `M'` build, a failed hand-over, which now precedes the side push and delivers nothing) CASes the local branch back
+  from `S` / `M` to `headSha`, best effort; a failed rollback CAS is swallowed after one debounced warning (op
+  `kb-sync.rollback`) and never changes the turn's result (D14(4)). A non-protected `D` push error (`push_transient`,
+  `other`, `persistent_other`) is NOT rolled back: the remote state is then unknown, and `S` / `M` are both
+  descendants of what the push would have set, so they are the crash-safe value. Exactly one `kb-sync.push-held`
+  outcome line is written per turn: `synthetic_pushed` / `side_pushed` only after the link AND the PR succeed
+  (D14(5)). Residual: the agent committing between the side push and the link CAS (`head_moved` on the link) leaves
+  the side tip present in the workspace but not in HEAD's history. The next no-edit turn reaches the D17 re-check and
+  creates the PR. An editing turn is held `side_ahead` (`P` is not an ancestor of HEAD) until Phase 9 (#12718) adopts
+  the side tip; a KB-equal link is follow-up D24(9). A crash between the side push and the CAS takes the same path.
+  The tracking ref `refs/remotes/origin/<D>` is set to `T`, the `ls-remote` value, never to the side
+  commit, so `git status` never says the knowledge base is on `D` while GitHub's `D` is still `T` (D11, amending R17).
+  The push path does not fetch the side branch (D5d): a side tip the workspace lacks cannot be an ancestor of HEAD in
+  the same turn, so it returns `side_ahead`. The ops `kb-sync.protected-fallback-failed` (with a closed
+  `fallback_reason` tag) and `kb-sync.push-protected-fallback` keep their names. The failure op is emitted with a null
+  error and its cause in tags, so its tags survive the Error-path dedup (#8629, D8). It is also debounced per
+  workspace and fallback reason.
+- **Side-tip adoption moves to the pull side** (D5e; Phase 9 of #12718, the X1 module). When `ls-remote` reports a side
+  tip `P` that is not an ancestor of HEAD and whose `knowledge-base` differs from `T`'s, `syncPull` fetches
+  `refs/heads/soleur/kb-sync` with no depth, after it writes server-owned have refs (`T`, `headSha`) in the isolated
+  directory. It refuses exactly as X1 does (tip mismatch, `shallow_changed`, walk cap), then hands the objects over and
+  writes `refs/remotes/origin/soleur/kb-sync`. It merges `P` only while an open `soleur/kb-sync -> D` PR exists. With
+  no open PR, `P` is abandoned: the push path finds `P` present, skips the `side_ahead` throw, builds parents `(P, T)`,
+  and a new PR is opened. This closes the re-clone, other-host and legacy-open-PR freezes. Until that phase lands, a
+  side tip the workspace lacks stays `side_ahead`, which warns once per workspace per debounce window.
+- **Self-heal** (`selfHealNonFastForward`, `server/workspace-sync.ts`; D6, D7, D15, D16 and D20, superseding R18's gate
+  placement and its knowledge-base exemption). Held commits are now the steady state, so the reconcile webhook's reset
+  would otherwise run over member work on every upstream push. The reset is now `reset --keep`, the only destructive
+  verb left in the sync path, and it runs only when it loses no tracked, committed, untracked or ignored file. That
+  guarantee covers the reset only. The legacy `pull --ff-only` in `syncWorkspace`, which runs before the self-heal, can
+  still overwrite an ignored file at a path upstream added; this predates #12600 (git treats ignored files as
+  expendable), and `--no-overwrite-ignore` is follow-up D24(6). The reset's gate:
+  - Every ref the gate reads is the full `refs/remotes/origin/<D>`: the local-commit count is
+    `rev-list --count refs/remotes/origin/<D>..HEAD`, never `@{u}` (resolved from the agent-writable `branch.<D>.*`,
+    D15(b)), and the rev-list, both content diffs, the precheck and the reset never use a bare `origin/<D>` (DWIM
+    resolves `refs/heads/origin/<D>` and tags first, D15(c)). The default branch itself is parsed from the FULL
+    `symbolic-ref refs/remotes/origin/HEAD` target, so an agent-made `refs/heads/origin/<D>` cannot make it ambiguous.
+  - The HEAD branch and the tracked status are read once, before the zero/non-zero commit split, so both arms are
+    gated. A clone off the default branch (tag `head=non_default`), with an un-countable local-commit count (tag
+    `head=uncountable`, its own message) or with a detached HEAD aborts on both arms, the phantom arm included. These
+    aborts stay at error level (op `self-heal-aborted-dirty`, a misnomer kept for continuity, or
+    `self-heal-aborted-detached-head`), debounced per workspace through `mirrorWithDebounce` (D15(e)).
+  - Any tracked change refuses, `knowledge-base/` included. The op is `self-heal-aborted-dirty-tracked`.
+  - With local commits, the branch-aside plus reset runs only when
+    `diff --quiet refs/remotes/origin/<D>...HEAD -- . ':(exclude)knowledge-base/'` is clean and HEAD's `knowledge-base`
+    tree equals the remote-tracking ref's. This is the squash-merged side-PR case. Otherwise it refuses with op
+    `self-heal-aborted-held-commits` (tags `held_kind` = `nonkb` | `kb`, and `reason`; debounce class
+    `<op>:<held_kind>`, D20). The Phase 9 hardened pull-merge will be called at that seam. Until then the refusal is the
+    final state, and the next session-start `pull --no-rebase --autostash` resolves it.
+  - Untracked collision (D15(a)), on both arms and before the branch-aside: the paths
+    `diff --name-status -z --no-renames --diff-filter=AD HEAD refs/remotes/origin/<D>` reports are checked on disk,
+    and the reset refuses (op `self-heal-aborted-untracked-collision`, tag `arm` = `phantom` | `diverged`, no paths in
+    tags or extra) when anything HEAD does not track is in the way: an existing entry (`lstat`, no symlink follow) at an
+    added path; an existing non-directory at a leading directory of an added path that is not itself a deleted tracked
+    path; or an untracked or ignored entry under a tracked directory that an added path turns into a file
+    (`ls-files -z --others -- :(literal)<p>/`, no `--exclude-standard`). `reset --keep` is the structural backstop: at
+    git 2.56 it refuses an untracked file at an added path or where the target needs a directory, keeps unrelated
+    untracked files, and on a clean tracked tree changes nothing else versus `--hard`; but it overwrites an IGNORED file
+    at an added path, which is why the precheck, not `--keep`, is the guard. A `--keep` refusal that reaches the catch is
+    `self-heal-failed` and means the precheck missed a shape. This closes the D6 residual (the data-integrity seat's
+    measured overwrite of an untracked KB file by the phantom-arm reset).
+  - The three refusals are designed holds. They warn through `mirrorWarnWithDebounce`, keyed on the workspace, and
+    set `SyncWorkspaceResult.held` (`held_commits`, `dirty_tracked`, `untracked_collision`; D16); the aborts and
+    `self-heal-failed` leave it unset. A KB write route that sees `held` answers its normal success body plus
+    `workspace_sync: "pending"`, and the c4 writer `workspaceSync: "pending"`, because the write already landed on
+    GitHub. `self-heal-failed` stays at error and carries `extra.errName` plus `extra.frame`, the first `server/`,
+    `app/` or `lib/` stack frame as a repo-relative `file:line`, never the message (D20). Every self-heal emit passes a
+    null error and carries its details in tags and extra (D8).
+  - Every local verb (`symbolic-ref`, `rev-parse`, `status`, `rev-list`, `diff`, `ls-files`, `branch`, `reset`) runs
+    token-free through `server/workspace-local-git.ts` (D15(d), amending D6(d)); the session-start overlay of
+    `server/ensure-workspace-repo.ts` uses the same runner, with SIGKILL on timeout (D21). Only `pull --ff-only` and
+    `fetch origin` keep the installation token (X3). A planted `filter.*` helper in the workspace `.git` still runs
+    during `status` and `reset`, but it no longer receives a token.
+- **Discharges** the three places this ADR names the sync as a separate path (located by text, left as written):
+  decision item 8 ("the post-session sync push is a separate path, #12600"), the 2026-11-05 #11635 addendum ("the
+  post-session sync push (`syncPush`) is a separate path, #12600") and the 2026-11-11 addendum ("The post-session sync
+  (`session-sync.ts`) still re-reads the workspace; it is #12600's path"). The sync still re-reads the workspace for
+  HEAD and its knowledge-base tree, but it can publish only that tree.
+- **Pins.** `test/session-sync-kb-only-push-real-git.test.ts` (real git against a `file://` bare remote with a real
+  `pre-receive` GH006 hook: harness rows H1-H7, the Guard 1 mutation matrix and the push-argv census),
+  `test/server/classify-push-error.test.ts`, `test/server/workspace-sync-self-heal-gate.test.ts` and
+  `test/workspace-sync-self-heal-real-git.test.ts` (real git: the dirty-tree, held-commit, squash-merged, feature-branch,
+  untracked and ignored collision, `branch.<D>.remote=.` decoy, `refs/heads/origin/<D>` shadow and planted-filter rows),
+  and the KB route, c4 and client rows for `workspace_sync: "pending"` (D16).
+- **Open.** The sync-push disclosure copy (#12713) and the held-files signal (#12714) are separate.
+
+## Addendum — 2026-11-19 (Closes #11635, Ref #11637): the credential vend name; fires on the merge of PR #12967
+
+Appended; no earlier text is edited. Ruled by CTO agent (2026-11-19 comment on #11637, rulings Q1-Q12 and F1-F3), recorded in `knowledge-base/project/specs/archive/20261129-152754-feat-one-shot-credential-broker-core-pr1/decision-challenges.md`.
+
+- **A ninth approval name that is not a tool.** `mcp__soleur_platform__credential_vend` (`CREDENTIAL_VEND_TOOL` in `server/approval/tools.ts`) joins `APPROVAL_REQUIRED_TOOLS`. The eight tool-call names are now `APPROVAL_TOOL_CALL_TOOLS`; `SPECS`, `PHRASES` and `CanonicalAction.tool` stay typed over the eight (`isToolCallApprovalTool`), and `isApprovalRequiredTool` covers all nine.
+- **It is the one `blocked`-tier member.** It is never registered as a platform tool, so a model call naming it is refused (the SDK knows no such tool, and our default deny answers if it asks); `TOOL_TIER_MAP` marks it `blocked` as the backstop, which denies before any approval or card code on both runners. The `CC_MCP_ALLOWLIST` throw in `server/cc-dispatcher.ts` and the runner census refuse it like the other eight. The census reads "gated except the vend, which is blocked".
+- **Its only consumer is a non-tool caller.** `server/credential-broker/vend-decision.ts` finds the approved row through `list_live_approvals` and spends it with the atomic `consume_approval`, binding tool, hash, workspace and requester. PR-1 ships no caller and no proposal path: with no matching row the vend is refused and nothing is written, and `createApprovalRequest` refuses any name outside the eight. Option E (server-side execution of an approved tool payload) stays deferred for tool payloads.
+- **Its canonical action is built separately.** `canonicalizeVendAction` holds the per-class git-push and REST fields with `body_sha256` and no body; `canonicalizeAction` and `handlerArgsKey` refuse the vend name, and `computeActionHash` hashes a vend only in that exact shape. The REST path must lie under the action's own repository, each kind is bound to the hosts it writes to, and the sizes are capped. A vend row is `unverifiable` to `readStoredApproval` and is skipped by `reemitLiveApprovals`, so it never blocks another card's re-send. Its action text is shown in no reader; the static inbox row and the expiry nudge of such a row would still be (PR-3 owns their wording).
+- **Checklist exception (§ Adding a gated tool).** The vend name follows step 4 (listed in `APPROVAL_REQUIRED_TOOLS`) and step 5 (migration `189_approval_request_credential_vend` widens the CHECK), but not steps 1-3: its fields live in `canonicalizeVendAction`, not `SPECS`, and it has no card or copy-deck phrase yet. A later tool-call name still follows all six steps. Step 6 was run on 2026-11-29 (`NODE_ENV=test`, ci config only): `PROVENANCE sdk=0.3.321 cli=2.1.321 node=v26.3.0 bun=1.4.5 doppler-config=ci`, `RESULT: PASS (sdk=0.3.321 cli=2.1.321, cases-run=10)`. The vend is blocked and unregistered, so the probe has no vend case; the run re-confirms the eight after the tier-map edit.
+- **Migration 189 (CTO F17-F20, 2026-11-29).** The up file is frozen at the blob dev applied: it is atomic under `run-migrations.sh` only and is never hand-run, and its header's "the deploy is retried" means a person re-runs the deploy. Rollback order after a production down: keep 189 and its ledger row, merge the PR that removes verify/189 and reverts the code, then run the down.
+- **Deferred hardening (#11534) triggers evaluated (2026-11-29).** (a) "the next PR that touches `server/approval/*`": FIRED; the duplicates this change added are removed, the adapters stay deferred until the first change that adds a vend arm to the decide, card or inbox path (PR-3 of #11637) or 2027-01-31, whichever is first. (b) "next migration touching `approval_request`": FIRED; migration 189 carries only its own `lock_timeout`, and the migration 180 items wait for the next migration that changes an `approval_request` function, column or index (a pure `tool_name` CHECK widening does not count), and are due before any `credential-broker` flip. (c) "any security finding on the approval surface" (`.max()` caps): FIRED for the vend schema only, where they are added; the eight keep 2027-01-31. (d) "the next real-SDK probe re-run": FIRED by step 6; the probe-checker tightening waits for the next edit of `dev-probe-approval-gate.ts`. All other rows: not fired.
+
+## Addendum — 2026-12-07 (Ref #11637, PR-3a): the vend card, its create RPC and the shown hash
+
+Appended; no earlier text is edited. Ruled by the CTO agent (rulings F1-F51 in `knowledge-base/project/specs/archive/20261207-201555-feat-credential-broker-pr3-11637/decision-challenges.md`). Migration 198 (`198_approval_request_vend_surfaces.sql`) is applied to production when PR-3a merges. The per-class caps and the notification window below apply to tool-call rows at merge; the vend paths stay unreachable until PR-3b creates vend rows behind the `credential-broker` flag. This addendum supersedes the 2026-11-19 sentence that the vend action text "is shown in no reader".
+
+- **The vend name now has a card.** The § "Adding a gated tool" checklist exception of 2026-11-19 narrows: steps 1-3 now have vend counterparts (`renderApprovalView` builds a `VendView` from `canonicalizeVendAction`'s fields, the copy lives in `VEND_CARD_COPY` from `credential-vend-copy-deck.md`), still outside `SPECS` and `PHRASES`, which stay typed over the eight tool-call names. A vend row is shown only when its stored `canonical_action` re-hashes to its `action_sha256`.
+- **One creator of vend rows.** `create_approval_request` refuses the vend name; the service-role-only `create_vend_approval_request` (`SECURITY DEFINER`, `search_path` pinned, no TTL argument, 3600 s expiry) is the only creator. Its one TypeScript caller is `server/credential-broker/vend-create.ts`, which builds the action and hash with the same functions `decideVend` looks the row up with (CTO F11).
+- **Per-class caps.** The pending caps (5 per conversation, 20 per workspace, AP429/AP430) and the notification coalescing are counted per class, vend vs tool-call, so one class cannot starve the other (CTO F7). A denied or revoked vend action cannot be asked again in the same conversation for 3600 s (AP431, `denied-recently`); there is no Owner override (CTO F17, F33).
+- **The notification window (supersedes § 9's coalescing rule).** A new pending request notifies unless a request of the same class in the workspace was notified in the last 10 minutes, measured from the write-once `notify_sent_at`, not from `created_at` (CTO F19, F25). Rows pending before migration 198 have no `notify_sent_at`, so the first request per workspace after the migration notifies.
+- **The shown hash.** `shown_action_sha256` is written once, by the three-argument `decide_approval`, on a vend approve only, and must equal `action_sha256`; a CHECK enforces it on every approved or consumed vend row (the `IS NOT NULL` conjunct is load-bearing). The card and the approvals landing page echo the hash they showed; a mismatch or a missing hash is AP409, answered as 409 / `stale` with "Reload to see the current request, then decide again", and reported as `approval-vend-unshown`. Deny and revoke need no hash, and a tool-call card never sends one (CTO F6).
+- **Fast-forward is part of the action (CTO F51).** Each git-push update whose old and new shas are both non-zero carries `fast_forward: "yes" | "no" | "unknown"`, in the hash; the card treats "no" and "unknown" as a force-push. PR-3b must compute it on the server and refuse an agent-supplied value; in PR-3a `canonicalizeVendAction` accepts whatever its server-side caller passes. `CANONICAL_VERSION` stays 1.
+- **Deferred hardening (#11534), trigger (a) moved.** The 2026-11-19 addendum held the adapters until "the first change that adds a vend arm to the decide, card or inbox path (PR-3 of #11637)". PR-3a is that change, and it moves the trigger to the follow-up housekeeping PR, which merges before any `credential-broker` flip (CTO F25). PR-3a adds no new `as unknown as ApprovalRpcClient` cast.
+
+## Addendum — 2026-12-09 (Ref #11637, Ref #11534): rollback order, migration 199, the approval RPC adapter
+
+Appended; no earlier text is edited. Ruled by the CTO agent (H1-H8, H10, H13, H14) and the CLO agent (H9, H12), recorded in `knowledge-base/project/specs/archive/20261209-125358-feat-one-shot-credential-broker-housekeeping-11637/decision-challenges.md`. Migration 199 (`199_approval_request_anonymise_count.sql`) is applied to production when this change merges.
+
+- **(a) Rollback order.** This supersedes the whole schema-down list (a)-(e) of § "Rollback and post-deploy verification" (deploy the previous image first, delete the `_schema_migrations` row, revert the verify edits after the down) and its "revert PR that removes migration" alternative: both conflict with the migration-immutability gate (a migration on `main` cannot be removed, and a deleted ledger row re-applies it on the next release). The order, the run recipe, the verify files the revert PR deletes, the per-migration table and the data-snapshot handling now live in one place: `apps/web-platform/docs/migration-rollback.md`, section "Approval-request migrations (180, 189, 198, 199)". The DEV reset sentence stays, DEV only. Flag off is still the production rollback.
+- **(b) `lock_timeout`.** 180's applied up file stays without one (it is frozen); the hand-run 180 down and both 199 files now set their own (transaction shape: the doc section above).
+- **(c) Trigger (a) of the 2026-11-19 and 2026-12-07 addenda is discharged.** The five `as unknown as ApprovalRpcClient` casts are replaced by `toApprovalRpcClient` in `server/approval/rpc-client.ts`, a wrapper with no cast and no default client, which is the run-time narrowing. `test/approval/rpc-client-single-narrowing.test.ts` (Guard 1) fails on any cast to `ApprovalRpcClient` (or an alias of it) in non-test source under `apps/web-platform/`. Limit: `ApprovalRpcClient` is structural, so a bare Supabase client passed straight to a service function still type-checks without the adapter; that gap is tracked by #13817.
+- **(d) "Inbox settle fyi on decided rows" moves to the Gate C-5 legal PR** (CLO H9, CTO H10). What that PR must ship is owned by the 2026-12-09 entry on the "Approval queue: public wording and enabling gate" row of `knowledge-base/legal/compliance-posture.md`.
 
 ## Diagram
 

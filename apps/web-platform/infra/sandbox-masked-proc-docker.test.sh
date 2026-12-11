@@ -479,8 +479,8 @@ docker rm "$CTR-build" >/dev/null 2>&1 || true
 
 BWRAP_VER="$(docker run --rm "$IMG" bwrap --version 2>&1 | head -1)"
 case "$BWRAP_VER" in
-  "bubblewrap 0.8."*) pass "image carries the production bubblewrap line ($BWRAP_VER)" ;;
-  *) die "IMAGE_DRIFT: image bubblewrap is '$BWRAP_VER', production pins 0.8.x via the node:22-slim base" ;;
+  "bubblewrap 0.12."*) pass "image carries the production bubblewrap line ($BWRAP_VER)" ;;
+  *) die "IMAGE_DRIFT: image bubblewrap is '$BWRAP_VER', production pins 0.12.x via the node:24-trixie-slim base" ;;
 esac
 
 # The suite mounts the repo shim; production installs it through ONE Dockerfile line. Pin that wire so retargeting

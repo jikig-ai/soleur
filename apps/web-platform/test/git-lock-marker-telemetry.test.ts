@@ -446,6 +446,11 @@ describe("drift guard: every sentinel the shell script emits is mirrored", () =>
       "SOLEUR_LAUNCH_CHECK_RUN",
       "SOLEUR_LAUNCH_CHECK_WRITE",
       "SOLEUR_LAUNCH_CHECK_REPORT_OK",
+      // cleanup-merged (#13384): one line per run-health ledger moved to the shared root before a
+      // worktree is removed. Success path, read by the operator's terminal; it carries from= and
+      // to= filesystem paths, which must not reach Better Stack, so it is not mirrored. A ledger
+      // that cannot be moved keeps its worktree and prints a plain refusal instead.
+      "SOLEUR_RUN_LEDGER_RELOCATED",
     ]);
     for (const name of unique) {
       if (SUCCESS_PATH_CONTROL_SIGNALS.has(name)) continue;

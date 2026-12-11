@@ -26,7 +26,7 @@ You verify that every new surface is debuggable from a keyboard without SSH or `
 
 ### Step 1: Diff inventory
 
-Run `git diff origin/main...HEAD --name-only` and partition into:
+Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" origin/main...HEAD` and partition its list into (non-zero exit = inventory unknown: treat every category below as in scope, never as an empty diff):
 
 - **Inngest functions**: any file under `apps/web-platform/server/inngest/functions/cron-*.ts` or `*-on-*.ts`
 - **Server routes / handlers**: `app/api/**/route.ts`, `server/**/*.ts`
@@ -42,9 +42,9 @@ Run `git diff origin/main...HEAD --name-only` and partition into:
   the file lives, so a `plugins/` producer needs BOTH answers: what reaches the
   operator on the CLI, and whether the hosted path is covered by layers 1–6.
 
-### Step 1.5: Pull live signal yourself (you can read Better Stack + Sentry)
+### Step 1.5: Use live signal from the brief (Better Stack + Sentry)
 
-You are not limited to reasoning about the producer side. When a diff's failure mode or a plan's claim is checkable against **live** production telemetry, read it yourself inline (no SSH, `hr-no-dashboard-eyeball-pull-data-yourself`):
+You are not limited to reasoning about the producer side. When a diff's failure mode or a plan's claim is checkable against **live** production telemetry, use the query output your spawn prompt carries (no SSH, `hr-no-dashboard-eyeball-pull-data-yourself`). A review seat runs without Doppler or GitHub logins and the review-seat guard (ADR-339) denies `doppler`, so do not run these yourself: name the exact command below in your report for the orchestrator to run, and when the brief does not carry its output write "live signal: not provided" rather than retrying. The read paths:
 
 - **Better Stack logs** (host/app pino over a time window): `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep <symptom>` (runbook `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`).
 - **Sentry issue/event by id**: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh <id>` / `--latest-event <id>` (runbook `knowledge-base/engineering/operations/runbooks/sentry-issue-read.md`).
@@ -133,6 +133,8 @@ Preflight Check 10 **executes** this command inside a sandbox behind a deny-by-d
 Two further shapes are **P1** on a block this PR authors or amends (#8412; a non-placeholder `credentials_required` short-circuits both, since Check 10 row 4 `SKIP-DECLARED` precedes rows 9 and 11). First, a `command` that cannot finish inside Check 10's **15-second cap** — a whole test suite or full build is killed at `rc=124` and reported as a FAILED probe, indistinguishable from the endpoint being down; wrapping it in a repo-relative script satisfies the verb allowlist and not the cap. Second, an `expected_output` that is PROSE (or absent) rather than the literal string(s) the command prints: Check 10 asks whether any token of `expected_output` is a substring of stdout, so a sentence cannot be relied on to match and the probe FAILs on a healthy system. Canonical statement: `plugins/soleur/skills/plan/SKILL.md` Phase 2.9 **Reject conditions**.
 
 Treat `credentials_required` as a **verification waiver**, and review it as one. It is the cheapest path to a non-FAIL for any probe, for any reason, and in `soleur:one-shot` the same agent authors the declaration and runs the gate. Accept it only where the property genuinely has no unauthenticated substitute; where an unauthenticated probe would verify the same property, a declaration that swaps live verification for prose is a **P1 finding**. Canonical gate: `plugins/soleur/skills/preflight/SKILL.md` §Check 10 Step 10.4 (ADR-175).
+
+**A log line a plan or runbook names as a read path must reach the sink, not just be emitted.** Vector's `app_container_warn_filter` drops a line that parses as JSON with a pino `level` below 40 and keeps every non-JSON line (check: `grep -n -A14 'transforms.app_container_warn_filter' apps/web-platform/infra/vector.toml`). So a `logger.info(...)` or `logger.debug(...)` on `server/logger.ts` or any module-level pino logger, named as the Better Stack signal, never arrives: emit it at WARN (the `cert-reissue-marker.ts` shape) and pin the emitted level in a test. A JSON pino line below level 40 cited as an operator's read path = **P1 finding**. An Inngest ctx-logger line is console text, not JSON (the client passes no `logger:`; check `grep -n 'logger:' apps/web-platform/server/inngest/client.ts`), so the filter keeps it: do not flag it as dropped, though a module pino line at WARN is still preferable for a read path because a test can pin one structured row. **Why:** `knowledge-base/project/learnings/workflow-patterns/2026-08-06-an-observability-plan-can-name-a-sink-the-code-cannot-reach.md`, `knowledge-base/project/learnings/2026-10-30-the-plan-said-the-audit-line-reaches-better-stack-and-the-shipper-drops-info.md`, `knowledge-base/project/learnings/2026-10-31-a-log-level-that-never-ships-and-a-guard-keyed-on-the-narrower-predicate.md`; `knowledge-base/project/learnings/security-issues/2026-12-09-two-correct-rulings-composed-into-a-laundering-path.md` records a first wording of this check that wrongly named the ctx logger.
 
 ### Step 7: Report
 

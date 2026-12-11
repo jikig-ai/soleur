@@ -791,7 +791,7 @@ export const CANARY_BRIDGE_SPAWN_PLACEHOLDER = "${CANARY_BRIDGE_SPAWN}";
 // proxy credential printed by `env` can land in a transcript). Derived from the CLI
 // config dir (default `$HOME/.claude`), so without a placeholder the host_path census throws.
 export const CANARY_TRANSCRIPTS_PLACEHOLDER = "${CANARY_TRANSCRIPTS}";
-// #12026: claude-code 2.1.311 / SDK 0.3.311 covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
+// #12026: claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
 // uploads, "managed by Claude Code") with a `--tmpfs` in its captured per-command argv. Like the transcripts dir above, and unlike
 // bridge-spawn (HOME-only), the bundle derives it from the CLI config dir (default `$HOME/.claude`; `CLAUDE_CONFIG_DIR` would move it;
 // the app's sessions and the canary never set it, only the runtime probe sets it for its own scratch child), so without a placeholder the host_path census throws.
@@ -1522,11 +1522,12 @@ async function runOuterSmoke(appRoot) {
       };
     } else if (res.status === 0) {
       verdict = { verdict: "smoke_ok", reason: "ok" };
-    } else if (/operation not permitted|no permissions to create new namespace/i.test(`${res.stderr ?? ""}`)) {
-      // In-image envs that forbid unprivileged userns land here (bwrap's
-      // denial text is "No permissions to create new namespace" — NOT the
-      // EPERM phrase; both shapes must classify) — infra, not a mount-table
-      // defect (the deploy replay is the EPERM signal).
+    } else if (/operation not permitted|no permissions to create (?:a )?new namespace/i.test(`${res.stderr ?? ""}`)) {
+      // In-image envs that forbid unprivileged userns land here (Debian 12 bwrap 0.8
+      // emits "No permissions to create new namespace", Debian 13 Trixie bwrap 0.12
+      // emits "No permissions to create a new namespace" — NOT the EPERM phrase; all
+      // shapes must classify) — infra, not a mount-table defect (the deploy replay is
+      // the EPERM signal).
       verdict = { verdict: "canary_infra_error", reason: "bwrap_operation_not_permitted" };
     } else {
       // The CLI started and failed INSIDE the wrap — the case this smoke

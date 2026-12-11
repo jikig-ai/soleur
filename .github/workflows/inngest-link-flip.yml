@@ -22,6 +22,10 @@
 # typo-guard or the idle guard writes nothing and reverts nothing; a failed `off` run is not reverted (re-run it: `off` is
 # idempotent, an already-absent flag is a green apply and the redeploy still follows).
 #
+# LEGAL DUTY (#12742, PR #13531). `off`, and a `revert` whose off apply landed, clear the flag; the legal duty that follows
+# is owned by Art 30 PA-13 (g)(14) and knowledge-base/legal/audits/2026-12-counsel-review-12742.md. The script's verdict
+# line, the step summary and the `legal_duty=1` step output point there (scripts/inngest-link-flip.sh FLIP_LEGAL_DUTY).
+#
 # TIMEOUTS come from ONE table, the BUDGET TABLE in scripts/inngest-link-flip.sh, and inngest-link-flip-workflow.test.sh
 # (A40-A42) pins them: the revert step is sized for an off apply plus a redeploy bounded by the pipeline's 4800 s ceiling,
 # the job for a flip that fails at its last stage plus that revert. A CANCELLED run is different: GitHub force-terminates a
@@ -36,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "flip = pending lease, canary-then-prod redeploy, verify, then flag 1. off = remove the flag and redeploy on http (rollback)."
+        description: "flip = pending lease, canary-then-prod redeploy, verify, then flag 1. off = remove the flag and redeploy on http (rollback); plain HTTP then becomes the normal state of the web-to-scheduler link, so Privacy Policy s11, DPD 8.1(c), the DPA template and the Art 30 PA-13 markers are corrected the same day (knowledge-base/legal/audits/2026-12-counsel-review-12742.md)."
         required: true
         type: choice
         options:
@@ -72,10 +76,21 @@ jobs:
     # FLIP_JOB_BUDGET_S / 60 rounded up (BUDGET TABLE): the flip step's budget, then the revert step's own budget, plus
     # 15 minutes of slack so this ceiling never fires before the step timeouts do.
     timeout-minutes: 283
+    # #9294 PR-B: the trio rides the main-only deploy-channel environment; the
+    # narrow loader exports WEBHOOK_DEPLOY_SECRET / CF_ACCESS_CLIENT_{ID,SECRET}
+    # to job env below — no `secrets.<trio>` bind remains.
+    environment: deploy-channel
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        timeout-minutes: 3
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
 
       - name: Typo-guard
         env:
@@ -100,21 +115,16 @@ jobs:
           # Compared as data inside scripts/inngest-link-flip.sh (flip_guard_after_rotation); never interpolated into the run: body.
           CONFIRM_OFF_AFTER_ROTATION: ${{ inputs.confirm_off_after_rotation }}
           GH_TOKEN: ${{ github.token }}
-          WEBHOOK_DEPLOY_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: bash scripts/inngest-link-flip.sh "$ACTION"
 
       # Best effort, and only after a failed or cancelled FLIP that got as far as its first flag write (the script
       # appends started=true to $GITHUB_OUTPUT immediately before it). Applies the flag-absent baseline and redeploys.
       - name: Revert to http (best effort)
+        id: revert
         if: (failure() || cancelled()) && inputs.action == 'flip' && steps.flip.outputs.started == 'true'
         # FLIP_REVERT_BUDGET_S / 60 (BUDGET TABLE): off apply (<=35 min) + redeploy (<=80 min). Not the bound on a cancel
         # (GitHub ends a cancelled() step 5 minutes after the request): action=off is the rollback then.
         timeout-minutes: 115
         env:
           GH_TOKEN: ${{ github.token }}
-          WEBHOOK_DEPLOY_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: bash scripts/inngest-link-flip.sh revert

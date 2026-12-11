@@ -27,7 +27,7 @@ import { APPROVAL_OPS } from "@/server/approval/ops";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters } from "@/server/approval/waiters";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_REQUIRED_TOOLS, APPROVAL_TOOL_CALL_TOOLS, CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { TOOL_TIER_MAP } from "@/server/tool-tiers";
 import { CONVERSATION_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
@@ -60,6 +60,11 @@ interface SetupOptions {
   reviewAnswer?: "Approve" | "Reject";
   /** A review gate that never answers (to fill the pending-gate cap). */
   hangReview?: boolean;
+  /**
+   * The Guard 1 backstop arm (#11637): put the credential vend name into `platformToolNames`, which no real runner does
+   * (the vend is never registered), so the tier lookup is reached and must answer `blocked`.
+   */
+  injectVend?: boolean;
 }
 
 function setup(opts: SetupOptions = {}) {
@@ -87,6 +92,7 @@ function setup(opts: SetupOptions = {}) {
           consume: vi.fn(),
           viewerRole: vi.fn(async () => "owner" as const),
         } as unknown as ApprovalGateDeps);
+  const rpc = approval as unknown as { submit: ReturnType<typeof vi.fn>; readStatus: ReturnType<typeof vi.fn>; consume: ReturnType<typeof vi.fn> } | undefined;
   const abortableReviewGate = vi.fn(() =>
     opts.hangReview ? new Promise<string>(() => {}) : Promise.resolve(opts.reviewAnswer ?? "Approve"),
   );
@@ -96,7 +102,8 @@ function setup(opts: SetupOptions = {}) {
     conversationId: CONVERSATION_ID,
     leaderId: "cto",
     workspacePath: "/tmp/ws",
-    platformToolNames: [...APPROVAL_REQUIRED_TOOLS, ...CRM_WRITES],
+    // The real registrations: the tool-call names only (the vend name is never registered by any runner).
+    platformToolNames: [...APPROVAL_TOOL_CALL_TOOLS, ...CRM_WRITES, ...(opts.injectVend ? [CREDENTIAL_VEND_TOOL] : [])],
     pluginMcpServerNames: [],
     repoOwner: "example-org",
     repoName: "example-repo",
@@ -117,7 +124,7 @@ function setup(opts: SetupOptions = {}) {
   const canUseTool = createCanUseTool(ctx);
   const call = (tool: string, input: Record<string, unknown>, signal: AbortSignal = new AbortController().signal) =>
     canUseTool(tool, input, { signal, toolUseID: "t", requestId: "r" } as never) as Promise<{ behavior: string; message?: string }>;
-  return { call, isEnabled, resolveServerDerived, abortableReviewGate, sendToClient, grants };
+  return { call, isEnabled, resolveServerDerived, abortableReviewGate, sendToClient, grants, rpc };
 }
 
 const reviewCards = (h: { sendToClient: ReturnType<typeof vi.fn> }) =>
@@ -130,9 +137,11 @@ const wiringAbsentEvents = () =>
   );
 
 describe("non-vacuity: the sweep is over the live approval-required set", () => {
-  test("there are at least eight approval-required tools and every one is in the gated tier (the fail-closed branch lives inside it)", () => {
-    expect(APPROVAL_REQUIRED_TOOLS.length).toBeGreaterThanOrEqual(8);
-    for (const tool of APPROVAL_REQUIRED_TOOLS) expect(TOOL_TIER_MAP[tool]).toBe("gated");
+  test("there are at least eight tool-call approval tools, nine approval-required names, and every one is gated except the vend, blocked (the fail-closed branch lives inside gated)", () => {
+    expect(APPROVAL_TOOL_CALL_TOOLS.length).toBeGreaterThanOrEqual(8);
+    expect(APPROVAL_REQUIRED_TOOLS.length).toBeGreaterThanOrEqual(9);
+    for (const tool of APPROVAL_TOOL_CALL_TOOLS) expect(TOOL_TIER_MAP[tool], tool).toBe("gated");
+    expect(TOOL_TIER_MAP[CREDENTIAL_VEND_TOOL]).toBe("blocked");
   });
 });
 
@@ -149,7 +158,7 @@ describe("pre-gate allow sets", () => {
 });
 
 describe("approvalFailClosed set, approval wiring ABSENT", () => {
-  test.each([...APPROVAL_REQUIRED_TOOLS])("%s is denied with the static text, no card, one wiring-absent Sentry error", async (tool) => {
+  test.each([...APPROVAL_TOOL_CALL_TOOLS])("%s is denied with the static text, no card, one wiring-absent Sentry error", async (tool) => {
     const h = setup({ failClosed: true, approval: "absent" });
     const res = await h.call(tool, inputFor(tool));
     expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
@@ -175,7 +184,7 @@ describe("approvalFailClosed set, approval wiring ABSENT", () => {
 });
 
 describe("approvalFailClosed set, approval wired, the flow gives no verdict", () => {
-  test.each([...APPROVAL_REQUIRED_TOOLS])("%s: flag cleanly OFF is denied with no card, the flag read once, and no Sentry error", async (tool) => {
+  test.each([...APPROVAL_TOOL_CALL_TOOLS])("%s: flag cleanly OFF is denied with no card, the flag read once, and no Sentry error", async (tool) => {
     const h = setup({ failClosed: true, approval: "off" });
     const res = await h.call(tool, inputFor(tool));
     expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
@@ -240,17 +249,20 @@ describe("approvalFailClosed set, approval wired, the flow gives no verdict", ()
   });
 });
 
-describe("approvalFailClosed UNSET: the branch is byte-identical to before", () => {
-  test("approval absent: a required tool still reaches the in-memory review card", async () => {
+// The legacy runner is NOT byte-identical to before any more (#12597): with no verdict, its in-memory card for every
+// approval-required tool needs the workspace Owner, so a missing dependency (no role to read) is the unavailable deny.
+describe("approvalFailClosed UNSET (the legacy runner): the in-memory card needs the workspace Owner", () => {
+  test("approval absent: a required tool gets the unavailable deny, no card, and one wiring-absent event", async () => {
     const h = setup({ approval: "absent" });
     const res = await h.call(TOOLS.emailSend, inputFor(TOOLS.emailSend));
-    expect(h.abortableReviewGate).toHaveBeenCalledTimes(1);
-    expect(reviewCards(h)).toHaveLength(1);
-    expect(res.behavior).toBe("allow");
-    expect(wiringAbsentEvents()).toHaveLength(0);
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    expect(h.abortableReviewGate).not.toHaveBeenCalled();
+    expect(reviewCards(h)).toHaveLength(0);
+    expect(wiringAbsentEvents()).toHaveLength(1);
   });
 
-  test("flag off: a required tool still reaches the in-memory review card", async () => {
+  test("flag off, the user is the Owner: a required tool still reaches the in-memory review card", async () => {
+    // setup's viewer role is the Owner.
     const h = setup({ approval: "off" });
     const res = await h.call(TOOLS.emailSend, inputFor(TOOLS.emailSend));
     expect(h.abortableReviewGate).toHaveBeenCalledTimes(1);
@@ -330,5 +342,69 @@ describe("gated tools that are NOT approval-required stay on the human review ca
     expect(reviewCards(h)).toHaveLength(1);
     expect(res.behavior).toBe("allow");
     expect(wiringAbsentEvents()).toHaveLength(0);
+  });
+});
+
+/**
+ * Guard 1 (#11637): the credential vend name is not a tool. A model call naming it is denied on BOTH runners (cc: the
+ * fail-closed switch set; legacy: unset), with the approval queue ON and OFF, before any approval or card code runs.
+ *   (a) the real setup: the vend is absent from `platformToolNames` (never registered), so the default deny answers;
+ *   (b) the backstop: the vend injected into `platformToolNames` reaches the tier lookup, which answers `blocked`.
+ * Both arms: zero submit / consume / readStatus calls, `sendToClient` and `abortableReviewGate` never called, no card.
+ */
+describe("the vend name as an MCP tool call", () => {
+  const RUNNERS = [
+    { runner: "legacy", failClosed: false },
+    { runner: "cc", failClosed: true },
+  ] as const;
+  const QUEUE = ["on", "off"] as const;
+  const exercised = new Set<string>();
+  const CASES = RUNNERS.flatMap((r) => QUEUE.map((queue) => ({ ...r, queue })));
+  const VEND_INPUT = { kind: "git-push", host: "github.com", repository: "example-org/example-repo" };
+
+  function expectNothingRan(h: ReturnType<typeof setup>) {
+    expect(h.rpc, "the approval dependency is wired in this case").toBeDefined();
+    expect(h.rpc!.submit).toHaveBeenCalledTimes(0);
+    expect(h.rpc!.consume).toHaveBeenCalledTimes(0);
+    expect(h.rpc!.readStatus).toHaveBeenCalledTimes(0);
+    expect(h.sendToClient).not.toHaveBeenCalled();
+    expect(h.abortableReviewGate).not.toHaveBeenCalled();
+    expect(h.resolveServerDerived).not.toHaveBeenCalled();
+    expect(reviewCards(h)).toHaveLength(0);
+  }
+
+  test.each(CASES)("(a) $runner runner, approval-queue $queue, vend not registered: the default deny", async ({ runner, failClosed, queue }) => {
+    const h = setup({ failClosed, approval: queue });
+    const res = await h.call(CREDENTIAL_VEND_TOOL, VEND_INPUT);
+    expect(res).toEqual({ behavior: "deny", message: "Tool not permitted in this environment" });
+    expect(logDecision).toHaveBeenCalledWith("canUseTool-deny-default", CREDENTIAL_VEND_TOOL, "deny", "unrecognized tool");
+    expectNothingRan(h);
+    exercised.add(`a:${runner}:${queue}`);
+  });
+
+  test.each(CASES)("(b) $runner runner, approval-queue $queue, vend injected into platformToolNames: denied as blocked", async ({ runner, failClosed, queue }) => {
+    const h = setup({ failClosed, approval: queue, injectVend: true });
+    const res = await h.call(CREDENTIAL_VEND_TOOL, VEND_INPUT);
+    expect(res).toEqual({ behavior: "deny", message: "This action is not allowed from cloud agents" });
+    expect(logDecision).toHaveBeenCalledWith("canUseTool-platform-blocked", CREDENTIAL_VEND_TOOL, "deny", "blocked tier");
+    expect(logDecision).not.toHaveBeenCalledWith("canUseTool-platform-gated", expect.anything(), expect.anything(), expect.anything());
+    expect(h.isEnabled).not.toHaveBeenCalled();
+    expectNothingRan(h);
+    exercised.add(`b:${runner}:${queue}`);
+  });
+
+  test("must-pass in the same harness: a gated tool-call tool (email_send) with the queue on still reaches the gate flow", async () => {
+    const h = setup({ failClosed: true, approval: "on", injectVend: true });
+    const res = await h.call(TOOLS.emailSend, inputFor(TOOLS.emailSend));
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    expect(h.isEnabled).toHaveBeenCalledTimes(1);
+    expect(h.resolveServerDerived).toHaveBeenCalled();
+  });
+
+  test("floor: both runners, both queue states and both arms were exercised", () => {
+    expect(CASES.map((c) => c.runner).sort()).toEqual(["cc", "cc", "legacy", "legacy"]);
+    expect([...exercised].sort()).toEqual(
+      ["a:cc:off", "a:cc:on", "a:legacy:off", "a:legacy:on", "b:cc:off", "b:cc:on", "b:legacy:off", "b:legacy:on"],
+    );
   });
 });

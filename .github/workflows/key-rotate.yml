@@ -1,4 +1,5 @@
-# Rotate ONE non-tunnel secret per dispatch by a targeted Terraform -replace, then redeploy the web fleet canary-then-prod
+# Rotate ONE non-tunnel secret per dispatch by a targeted Terraform -replace, then redeploy the web fleet canary-then-prod - except
+# the keys of the script's committed KK_NO_REDEPLOY_KEYS column, which skip the redeploy (#11927; why: that column's comment)
 # (#11294, ADR-317; runbook knowledge-base/engineering/operations/runbooks/key-rotation.md). The body is scripts/key-rotate.sh, which
 # sources scripts/inngest-key-rotate.sh (ADR-307, untouched) and overrides what differs.
 #
@@ -11,6 +12,11 @@
 # approval_environment_unprotected). The guard also refuses a ref other than main, a bot actor and any actor outside the
 # committed owner allowlist. A personal access token of the owner can still dispatch, but the reviewer's click remains a
 # distinct human act (residual, bounded by the gate).
+# RULING (2026-11-08, CTO): an agent may dispatch mode=rotate ONLY under a fresh, per-command, in-session owner go
+# naming the exact full command; the reviewer click on key-rotate-approval is NEVER delegated. Tap the approval inside a
+# measured release-quiet stretch: the apply path re-checks in-flight runs itself, so a run parked at approve CAN still
+# refuse post-approval. Environment split: rotate parks at key-rotate-approval (required reviewer deruelle); mode=plan
+# and apply/clear bind infra-privileged (branch policy, zero reviewers, no park); guard/redeploy/notify bind none.
 # `mode=plan` is the read-only rehearsal (it reads Doppler value-silently and plans, it writes nothing). There is no converge mode and
 # no redeploy-only mode: recovery is a fresh `rotate` of the same key under a fresh typed confirm. A GitHub "re-run" is refused by
 # every write job (a re-run reuses the first attempt's guard outputs and would bypass the go).
@@ -27,13 +33,16 @@
 #   approve   environment key-rotate-approval, no secret values: mode=rotate only; the run waits here for the reviewer
 #             click and stamps approval_epoch (authorization_stale measures from it, not the guard's go).
 #   apply     environment infra-privileged: re-checks, value-silent pre-state, plan, projection, exact gate, apply, post-state.
-#             Egress apply-A also feeds the old CURRENT into the PREVIOUS variable (env only, never argv).
+#             Egress apply-A also feeds the old CURRENT into the PREVIOUS variable (env only, never argv). A soleur/dev key
+#             (KK_NO_REDEPLOY_KEYS) ends green here with rotate_ok_no_redeploy: the guard set run_redeploy=false, so the
+#             redeploy and clear jobs are skipped and notify closes the key's earlier issues (#11927).
 #   redeploy  no environment, no Doppler credential: re-checks, then track.sh (canary then prod) with the deploy trio in THAT step's
 #             env only, then the vector-restart fan-out (egress only, the same trio), then the verdict. The only job that
 #             names the trio (the census is text-level; #9294).
 #   clear     egress only, environment infra-privileged: plan+apply -replace of PREVIOUS with the var default "", then a
 #             value-silent verify that EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS reads empty or absent.
-#   notify    the ONLY job with issues:write: files the one action-required issue after a write that did not end green.
+#   notify    the ONLY job with issues:write: files the one action-required issue after a write that did not end green,
+#             and ends red when that issue is job_cancelled with no failed or cancelled upstream job.
 #
 # LOCKS. Workflow group inngest-key-rotate (never cancelled; the literal shared with the sibling route gives whole-run mutual
 # exclusion in both directions without editing it; the registering push run gets its own group), terraform-apply-web-platform-host on
@@ -201,6 +210,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # KK_APPLY_STEP_S / 60. The Terraform streams stay in a private file; only verdicts, booleans and states are printed. This job
       # never names the deploy trio and holds no write-scoped token (GH_TOKEN is the job token under actions:read).
@@ -233,6 +243,10 @@ jobs:
       actions: read
     outputs:
       verdict: ${{ steps.final.outputs.verdict }}
+    # #9294 PR-B: the trio rides the main-only deploy-channel environment; the
+    # narrow loader exports WEBHOOK_DEPLOY_SECRET / CF_ACCESS_CLIENT_{ID,SECRET}
+    # to job env below — no `secrets.<trio>` bind remains.
+    environment: deploy-channel
     env:
       # The fan-out roster for the redeploy (track.sh `peers`). Pinned to var.web_hosts by
       # apps/web-platform/infra/web-hosts-fanout-parity.test.sh; an empty value would redeploy web-1 alone.
@@ -242,6 +256,13 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        timeout-minutes: 3
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
 
       # Step 1: the facts that age (an approval or a queue can take hours): attempt, related runs, an earlier run of this workflow, the
       # kb_drift walker. After a landed write this step never refuses on staleness, the kb window or quiet_window: it polls the
@@ -255,15 +276,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/key-rotate.sh redeploy recheck
 
-      # Step 2: the ONLY step that names the deploy trio, and it holds no GH_TOKEN and no Doppler token. KR_REDEPLOY_STEP_S / 60.
+      # Step 2: the ONLY step that consumes the deploy trio (ambient from the
+      # deploy-channel loader), and it holds no GH_TOKEN and no Doppler token.
+      # KR_REDEPLOY_STEP_S / 60.
       - name: Fleet redeploy (canary then prod)
         id: track
         if: ${{ steps.recheck.outcome == 'success' }}
         timeout-minutes: 85
-        env:
-          WEBHOOK_DEPLOY_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: bash scripts/key-rotate.sh redeploy track
 
       # Step 3 (egress only, #11920): the vector restart fan-out. Runs AFTER the fleet redeploy — Vector restarted first
@@ -277,9 +296,6 @@ jobs:
         env:
           EFF_MODE: ${{ needs.guard.outputs.mode }}
           EFF_KEY: ${{ needs.guard.outputs.key }}
-          WEBHOOK_DEPLOY_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: bash scripts/key-rotate.sh redeploy vector
 
       # Step 4: exports a verdict on EVERY path (rotate_ok, vector_restarted, rotated_redeploy_failed, owner_step_pending).
@@ -333,6 +349,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # KK_CLEAR_STEP_S / 60. Plan+apply -replace of PREVIOUS with the var default "", then a value-silent verify.
       - name: Clear EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS
@@ -347,7 +364,8 @@ jobs:
 
   # The last job: the ONLY job with issues:write. A job that is cancelled or killed after the first write leaves no verdict, no stop
   # sentence and no issue; this files the one action-required issue when a write happened (or may have), and closes the key's earlier
-  # open key-rotate issues on rotate_ok. No concurrency group (it must never be the replaced one).
+  # open key-rotate issues on rotate_ok, or on the apply's rotate_ok_no_redeploy for a soleur/dev key whose redeploy was skipped
+  # (#11927). No concurrency group (it must never be the replaced one).
   notify:
     needs: [guard, apply, redeploy, clear]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.guard.outputs.go == 'true' && needs.guard.outputs.mode == 'rotate' }}

@@ -36,6 +36,8 @@ const {
   mockResolveWebEgressStrict,
   mockSpawnEgressForwarder,
   mockTeardownEgressForwarder,
+  fakeForwarders,
+  fakeRevoked,
   mockResolveAutonomousAck,
   mockResolveIsWorkspaceOwner,
   mockWriteAskpassScriptTo,
@@ -43,6 +45,7 @@ const {
   mockResolveActiveWorkspacePath,
   mockResolveActiveWorkspace,
   mockGetCurrentRepoUrl,
+  mockMirrorWarnWithDebounce,
   mockReadCurrentRepoUrlResult,
   mockGetCurrentRepoStatus,
   mockGetInstallationAccount,
@@ -57,8 +60,16 @@ const {
   mockGithubApiGet,
   mockHeadSha,
   registrarOverride,
+  readRegistrarOverride,
   conversationWriteOverride,
+  gitShapeOverride,
 } = vi.hoisted(() => ({
+  // #12910: per-test git-shape seam (null = the fixed dir-valid / "ready" defaults below). `probe` answers
+  // each probeGitWorktreeShape call in order (the last answer repeats); `realEvaluate` runs the REAL
+  // evaluateAgentReadiness (which probes the real fixture path, where no `.git` exists).
+  gitShapeOverride: { probe: null as null | unknown[], realEvaluate: false },
+  // #12469: the same for the READ registrar (null = the real one).
+  readRegistrarOverride: { fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>) },
   conversationWriteOverride: { fn: null as null | (() => Promise<unknown>) },
   // #11636: a per-test replacement for the registrar (null = the REAL one). Lets a test hand the dispatcher a result the real
   // registrar can never produce (a foreign name), to prove the dispatcher's own runtime assertion rejects it.
@@ -67,7 +78,7 @@ const {
   // per-test switch (default OFF = the dark path); the default-branch lookup and the workspace HEAD are canned.
   mockPushBranch: vi.fn(async (_o: Record<string, unknown>) => ({ branch: "feat-x", pushed: true })),
   mockApprovalFlag: vi.fn(async (): Promise<unknown> => false),
-  mockGithubApiGet: vi.fn(async (): Promise<unknown> => ({ default_branch: "trunk" })),
+  mockGithubApiGet: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ default_branch: "trunk" })),
   mockHeadSha: vi.fn(async () => "d".repeat(40)),
   mockResolveSandboxUnixDeny: vi.fn(async () => false),
   mockResolveC4FlagEnabled: vi.fn(async () => false),
@@ -90,6 +101,10 @@ const {
   mockResolveWebEgressStrict: vi.fn(),
   mockSpawnEgressForwarder: vi.fn(),
   mockTeardownEgressForwarder: vi.fn(),
+  // #12585 — a fake forwarder registry (conversationId -> {token, workspaceId}) the egress-forwarder mock reads, so the
+  // SandboxNetworkAccess liveness probe and the warm re-resolve see a spawn/teardown like the real module's.
+  fakeForwarders: new Map<string, { token: string; workspaceId: string }>(),
+  fakeRevoked: new Set<string>(),
   mockResolveAutonomousAck: vi.fn(),
   mockResolveIsWorkspaceOwner: vi.fn(),
   mockWriteAskpassScriptTo: vi.fn(),
@@ -97,6 +112,7 @@ const {
   mockResolveActiveWorkspacePath: vi.fn(),
   mockResolveActiveWorkspace: vi.fn(),
   mockGetCurrentRepoUrl: vi.fn(),
+  mockMirrorWarnWithDebounce: vi.fn(),
   mockReadCurrentRepoUrlResult: vi.fn(),
   mockGetCurrentRepoStatus: vi.fn(),
   mockGetInstallationAccount: vi.fn(),
@@ -105,8 +121,8 @@ const {
   // installation-id the clone receives is inspectable — the load-bearing
   // assertion for the clone-consumes-self-healed-install fix.
   mockEnsureWorkspaceRepoCloned: vi.fn(async () => undefined),
-  // #9538 — named so a test can override the default `[]`: since the cc
-  // caller now passes `dropResumeOnEmptyHistory: true`, `[]` drops the
+  // #9538 / #13389 — named so a test can override the default `[]`: since the cc
+  // caller passes `emptyHistoryMode: "caller-rebuild"`, `[]` drops the
   // resume id, so a test that wants resume to survive supplies a live
   // user-terminated history instead.
   mockGetSessionMessages: vi.fn().mockResolvedValue([]),
@@ -116,8 +132,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: mockQuery,
   // Drift-guard for #3250: `realSdkQueryFactory` calls `getSessionMessages`
   // when `args.resumeSessionId` is set. `[]` exercises the guard's
-  // empty-history branch — which, since #9538 added the cc caller's
-  // `dropResumeOnEmptyHistory: true`, now DROPS the resume id; tests that
+  // empty-history branch — which, since #9538 / #13389 set the cc caller's
+  // `emptyHistoryMode: "caller-rebuild"`, now DROPS the resume id; tests that
   // need resume to survive override with a user-terminated history.
   getSessionMessages: mockGetSessionMessages,
   // Return inspectable shapes so the soleur_platform always-build assertion
@@ -220,11 +236,16 @@ vi.mock("@/server/resolve-web-egress", () => ({
 // feat-open-web-egress (#9534) — never spawn a real forwarder in
 // unit tests; the module lifecycle is covered by web-egress.test.ts.
 vi.mock("@/server/egress-forwarder", () => ({
+  markEgressRevoked: (c: string) => void fakeRevoked.add(c),
+  EgressRevokedError: class extends Error {},
+  egressRevocationEpoch: () => 0,
+  isEgressRevoked: (c: string) => fakeRevoked.has(c),
   spawnEgressForwarder: mockSpawnEgressForwarder,
   teardownEgressForwarder: mockTeardownEgressForwarder,
   reapOrphanEgressForwarders: vi.fn(),
   hasEgressForwarder: vi.fn(() => false),
-  egressForwarderWorkspaceId: vi.fn(() => undefined),
+  egressForwarderWorkspaceId: (c: string) => fakeForwarders.get(c)?.workspaceId,
+  isEgressForwarderLive: (c: string, t: string) => fakeForwarders.get(c)?.token === t,
 }));
 
 // feat-bash-autonomous-default-on — first-run consent soft-gate inputs. Default
@@ -276,10 +297,17 @@ vi.mock("@/server/git-worktree-validity", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    probeGitWorktreeShape: () => ({ kind: "dir-valid" }),
+    probeGitWorktreeShape: () => {
+      const q = gitShapeOverride.probe;
+      if (!q) return { kind: "dir-valid" };
+      return q.length > 1 ? q.shift() : q[0];
+    },
     isReadyGitWorkTree: () => true,
     isValidGitWorkTree: () => true,
-    evaluateAgentReadiness: async () => "ready",
+    evaluateAgentReadiness: async (...a: unknown[]) =>
+      gitShapeOverride.realEvaluate
+        ? (actual.evaluateAgentReadiness as (...x: unknown[]) => Promise<string>)(...a)
+        : "ready",
   };
 });
 
@@ -299,6 +327,8 @@ vi.mock("@/server/observability", () => ({
   // These dispatcher tests do not exercise the debounce TTL, so
   // the stub forwards every call straight through to the spy.
   mirrorWithDebounce: mockReportSilentFallback,
+  // #12469: the read registrar's warning for an entitled session without a repo.
+  mirrorWarnWithDebounce: mockMirrorWarnWithDebounce,
   __resetMirrorDebounceForTests: vi.fn(),
   MIRROR_DEBOUNCE_MS: 5 * 60 * 1000,
 }));
@@ -312,7 +342,12 @@ vi.mock("@supabase/supabase-js", () => ({
 // test does not pull `mintFounderJwt` or the lease's `fetchAndDecrypt`
 // chain.
 vi.mock("@/lib/supabase/tenant", () => ({
-  getFreshTenantClient: vi.fn(async () => ({ from: mockSupabaseFrom })),
+  // #12704: the stored held-count RPC answers zero rows (the non-member shape: no line, no warning), so a test that counts
+  // warnings counts only its own.
+  getFreshTenantClient: vi.fn(async () => ({
+    from: mockSupabaseFrom,
+    rpc: async (fn: string) => (fn === "get_workspace_kb_sync_held" ? { data: [], error: null } : { data: null, error: null }),
+  })),
   mintFounderJwt: vi.fn(),
   RuntimeAuthError: class RuntimeAuthError extends Error {},
 }));
@@ -432,10 +467,26 @@ vi.mock("@/server/cc-github-push", async (importOriginal) => {
   };
 });
 
+// #12469: the read registrar, delegating to the REAL one unless a test installs `readRegistrarOverride.fn`.
+vi.mock("@/server/cc-github-read", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/cc-github-read")>();
+  return {
+    ...actual,
+    resolveCcGithubReadRegistration: (a: Parameters<typeof actual.resolveCcGithubReadRegistration>[0]) =>
+      readRegistrarOverride.fn ? readRegistrarOverride.fn(a as unknown as Record<string, unknown>) : actual.resolveCcGithubReadRegistration(a),
+  };
+});
+
 // #11636: the approval-queue flag read, shared by the registrar and the gate's default seam. A per-test switch.
+// #12704 D40(1): the registrar reads the detailed shape; it wraps the same switch.
 vi.mock("@/server/approval/flag", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/approval/flag")>()),
   isApprovalQueueEnabled: mockApprovalFlag,
+  // A rejection propagates: the registrar's own catch reports it under cc-push-flag-resolve (the throwing-seam path).
+  readApprovalQueueFlagDetailed: async (identity: unknown) => ({
+    value: (await (mockApprovalFlag as (...a: unknown[]) => Promise<unknown>)(identity)) === true,
+    fellBack: false,
+  }),
 }));
 
 // #11636: the default-branch lookup. The file-wide github-app mock exposes only three exports, so the REAL github-api is kept
@@ -466,12 +517,16 @@ import {
   dispatchSoleurGo,
   __setCcRunnerForTests,
   getCcRegisteredApprovalTools,
+  getCcRegisteredReadTools,
   realSdkQueryFactory,
+  reResolveWarmWebEgress,
 } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
+import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { recordSandboxPosture } from "@/server/agent-sandbox-seccomp";
 import { __resetAgentAuthDedupeForTests } from "@/server/agent-auth-failure";
+import { _resetResolverDivergenceDedupeForTests } from "@/server/repo-resolver-divergence";
 import { createCanUseTool } from "@/server/permission-callback";
 import { ExecutionGrants, putGrant } from "@/server/approval/grants";
 import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
@@ -502,6 +557,15 @@ function makeFakeQuery() {
  */
 
 const WORKSPACE_PATH = "/tmp/cc-test-workspace";
+// #12598: the heading of the line a session gets when its workspace grant is on but its forwarder failed to start.
+const START_FAILED_HEAD = "## Web access unavailable in this session";
+// #12598: asserts the line appears exactly once and returns its body (the text after its heading), so content asserts
+// cannot match another prompt section.
+const startFailedBody = (p: string): string => {
+  const parts = p.split(START_FAILED_HEAD);
+  expect(parts).toHaveLength(2);
+  return parts[1];
+};
 
 function setupSupabaseMockReturning(
   workspacePath: string | null = WORKSPACE_PATH,
@@ -561,8 +625,11 @@ function makeArgs(overrides: Partial<Parameters<typeof realSdkQueryFactory>[0]> 
 describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // #12598: clearAllMocks keeps implementations; reset the logger so a row that makes it throw cannot leak.
+    mockLogInfo.mockReset();
     // #11636: the push registration's seams default to the dark path (flag OFF) so every pre-existing case is unaffected.
     registrarOverride.fn = null;
+    readRegistrarOverride.fn = null;
     conversationWriteOverride.fn = null;
     mockApprovalFlag.mockReset().mockResolvedValue(false);
     mockGithubApiGet.mockReset().mockResolvedValue({ default_branch: "trunk" });
@@ -570,7 +637,16 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     mockPushBranch.mockReset().mockResolvedValue({ branch: "feat-x", pushed: true });
     mockGetUserApiKey.mockResolvedValue("sk-test");
     mockGetUserServiceTokens.mockResolvedValue({});
-    mockBuildAgentEnv.mockReturnValue({ ANTHROPIC_API_KEY: "sk-test" });
+    // #11764: mirror the real contract — a threaded claudeTmpDir exports
+    // CLAUDE_CODE_TMPDIR and routes TMPDIR at the same per-tenant `.cs` base,
+    // so the T9/T18 env-shape arm can assert TMPDIR reaches the wire (the
+    // factory hands the CLI exactly what buildAgentEnv built).
+    mockBuildAgentEnv.mockImplementation((credential, _tokens, opts) => ({
+      ANTHROPIC_API_KEY: "sk-test",
+      ...(opts?.claudeTmpDir
+        ? { CLAUDE_CODE_TMPDIR: opts.claudeTmpDir, TMPDIR: opts.claudeTmpDir }
+        : {}),
+    }));
     mockBuildAgentSandboxConfig.mockReturnValue({
       enabled: true,
       failIfUnavailable: true,
@@ -973,6 +1049,11 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     const PUSH_FQN = "mcp__soleur_platform__github_push_branch";
     const HEAD = "d".repeat(40);
     const REPO_URL = "https://github.com/acme/kb-repo";
+    // #12469: the read registrar's repository-visibility lookup goes through the same mocked `githubApiGet` (it is the only caller
+    // passing `redirect: "manual"`). The push assertions below count the DEFAULT-BRANCH lookup only, so they filter it out; the
+    // mock's answer has no `private` field, which the read registrar treats as private, so no read tool registers in these cases.
+    const pushLookupCalls = () =>
+      mockGithubApiGet.mock.calls.filter((c) => (c as unknown[])[2] === undefined || ((c as unknown[])[2] as { redirect?: string }).redirect !== "manual");
     // The default branch the mocked lookup answers with (see the hoisted `mockGithubApiGet` default).
     const ADDENDUM = ccPushPromptAddendum("trunk");
 
@@ -1027,7 +1108,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       eligible({ flag: false });
       await realSdkQueryFactory(makeArgs());
       expectDarkPath();
-      expect(mockGithubApiGet).not.toHaveBeenCalled();
+      expect(pushLookupCalls()).toHaveLength(0);
       expect(prompt().startsWith("system\n\n## GitHub `gh` errors")).toBe(true);
       const deps = ccCtx().deps;
       expect(deps.approval.grants).toBeInstanceOf(ExecutionGrants);
@@ -1042,7 +1123,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
       expectDarkPath();
       expect(mockReportSilentFallback.mock.calls.some(([, o]) => o?.op === "cc-push-flag-resolve")).toBe(true);
-      expect(mockGithubApiGet).not.toHaveBeenCalled();
+      expect(pushLookupCalls()).toHaveLength(0);
     });
 
     it.each([
@@ -1054,7 +1135,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       row.set();
       await realSdkQueryFactory(makeArgs());
       expectDarkPath();
-      expect(mockGithubApiGet).not.toHaveBeenCalled();
+      expect(pushLookupCalls()).toHaveLength(0);
     });
 
     it("a registrar that THROWS never breaks Query construction: the Query is built on the dark path and the failure is reported", async () => {
@@ -1121,7 +1202,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       eligible();
       await realSdkQueryFactory(makeArgs({ persona: "support" }));
       expectDarkPath();
-      expect(mockGithubApiGet).not.toHaveBeenCalled();
+      expect(pushLookupCalls()).toHaveLength(0);
     });
 
     it("default-branch lookup fails: not registered (fail closed, never a 'main' fallback), reported under cc-push-default-branch-resolve", async () => {
@@ -1147,7 +1228,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(getCcRegisteredApprovalTools("user-1", "conv-1")).toEqual([PUSH_FQN]);
       // ADR-305: a gated tool never enters allowedTools (canUseTool, i.e. the gate, is its only allow source).
       expect(mockQuery.mock.calls.at(-1)![0].options.allowedTools).not.toContain(PUSH_FQN);
-      expect(mockGithubApiGet).toHaveBeenCalledTimes(1);
+      expect(pushLookupCalls()).toHaveLength(1);
       expect(registrationEvents()[0][1]).toMatchObject({ tags: { reason: "registered" } });
     });
 
@@ -1161,9 +1242,9 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(toolNames().map((n) => `mcp__soleur_platform__${n}`)).toEqual([...CC_REGISTERED_PLATFORM_TOOL_NAMES, C4_FQN, PUSH_FQN, ...crm]);
       expect(ccCtx().platformToolNames).toEqual([C4_FQN, PUSH_FQN, ...crm]);
       expect(Object.keys(mockQuery.mock.calls.at(-1)![0].options.mcpServers)).toEqual(["soleur_platform"]);
-      // ADR-305: not one of the 8 approval-required tools (the push tool included) is pre-allowed.
+      // ADR-305: not one of the 9 approval-required names (the push tool and the credential vend name included) is pre-allowed.
       const allowed = mockQuery.mock.calls.at(-1)![0].options.allowedTools as string[];
-      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(8);
+      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(9);
       for (const tool of APPROVAL_REQUIRED_TOOLS) expect(allowed, tool).not.toContain(tool);
       expect(prompt()).toContain(ADDENDUM);
     });
@@ -1277,8 +1358,8 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(mockApprovalFlag.mock.calls[0]).toEqual([{ userId: "user-1", workspaceId: TEAM }]);
       expect(ccCtx().deps.approval.workspaceId).toBe(TEAM);
       // The default-branch lookup: the effective installation id, owner/repo in order, and an abort signal.
-      expect(mockGithubApiGet).toHaveBeenCalledTimes(1);
-      expect(mockGithubApiGet).toHaveBeenCalledWith(987654, "/repos/acme/kb-repo", { signal: expect.any(AbortSignal) });
+      expect(pushLookupCalls()).toHaveLength(1);
+      expect(pushLookupCalls()[0]).toEqual([987654, "/repos/acme/kb-repo", { signal: expect.any(AbortSignal) }]);
       // The handler pushes with that same installation.
       const deps = ccCtx().deps;
       deps.approval.grants.enforcing = true;
@@ -1453,6 +1534,17 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     expect(opts.env.BYOK_ENCRYPTION_KEY).toBeUndefined();
   });
 
+  it("T18b (#11764): the per-tenant .cs TMPDIR reaches the spawned CLI env", async () => {
+    await realSdkQueryFactory(makeArgs());
+    const opts = mockQuery.mock.calls[0][0].options;
+    const csDir = /^\/tmp\/\.cs\/[0-9a-f]{16}$/;
+    // The threaded claudeTmpDir exports BOTH names — descendant mktemp reads
+    // TMPDIR; the CLI's own session scratch reads CLAUDE_CODE_TMPDIR.
+    expect(opts.env.TMPDIR).toMatch(csDir);
+    expect(opts.env.CLAUDE_CODE_TMPDIR).toMatch(csDir);
+    expect(opts.env.TMPDIR).toBe(opts.env.CLAUDE_CODE_TMPDIR);
+  });
+
   // -------------------------------------------------------------------------
   // Issue A — Concierge gh-auth: mint + inject GH_TOKEN (AC1/AC4)
   // -------------------------------------------------------------------------
@@ -1485,6 +1577,408 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         claudeTmpDir: expect.stringMatching(/^\/tmp\/\.cs\/[0-9a-f]{16}$/), sandboxUnixDeny: false,
       },
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // #12469: the six read-only GitHub tools are registered ONLY for a web-egress-entitled, non-support session whose connected
+  // repository is verified PUBLIC. Every other state is byte-identical to a build without them.
+  // -------------------------------------------------------------------------
+  describe("github read tools registration (#12469)", () => {
+    const READ_FQNS = [
+      "mcp__soleur_platform__github_list_pull_requests",
+      "mcp__soleur_platform__github_read_pr",
+      "mcp__soleur_platform__github_read_issue",
+      "mcp__soleur_platform__github_read_issue_comments",
+      "mcp__soleur_platform__github_list_pr_comments",
+      "mcp__soleur_platform__github_read_ci_status",
+    ];
+    const READ_SHORT = READ_FQNS.map((n) => n.replace("mcp__soleur_platform__", ""));
+    const REPO_URL = "https://github.com/acme/kb-repo";
+
+    /** A GitHub that answers the visibility lookup (the only `redirect: "manual"` caller) and anything else harmlessly. */
+    function github(visibility: unknown) {
+      mockGithubApiGet.mockImplementation(async (...a: unknown[]) => {
+        const [, path, opts] = a as [number, string, { redirect?: string } | undefined];
+        if (opts?.redirect === "manual" && path === "/repos/acme/kb-repo") return { private: visibility };
+        return { default_branch: "trunk" };
+      });
+    }
+    function entitled(over: { entitled?: boolean; repo?: boolean; forwarder?: boolean } = {}) {
+      mockApprovalFlag.mockResolvedValue(false); // the push tool stays out of these cases
+      mockResolveWebEgress.mockResolvedValue(over.entitled ?? true);
+      if (over.repo !== false) {
+        mockGetCurrentRepoUrl.mockResolvedValue(REPO_URL);
+        mockResolveInstallationId.mockResolvedValue(987654);
+      } else {
+        mockGetCurrentRepoUrl.mockResolvedValue(null);
+        mockResolveInstallationId.mockResolvedValue(null);
+      }
+      if ((over.entitled ?? true) && over.forwarder !== false) {
+        mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
+      } else {
+        mockSpawnEgressForwarder.mockRejectedValue(new Error("bind boom"));
+      }
+    }
+
+    const ccCtx = () => {
+      const mock = createCanUseTool as unknown as { mock: { calls: unknown[][] } };
+      return mock.mock.calls.at(-1)![0] as { platformToolNames: string[] };
+    };
+    const tools = () =>
+      mockQuery.mock.calls.at(-1)![0].options.mcpServers.soleur_platform.tools as Array<{ name: string; handler: (a: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> }>;
+    const toolNames = () => tools().map((t) => t.name);
+    const prompt = () => mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
+    const outcome = () => mockInfoSilentFallback.mock.calls.filter(([, o]) => o?.feature === "cc-github-read-registration");
+    const ADDENDUM_HEAD = "## GitHub access while Agent web access is on";
+
+    beforeEach(() => {
+      __resetDispatcherForTests();
+      (createCanUseTool as unknown as { mockClear(): void }).mockClear();
+    });
+
+    function expectNoReadTools() {
+      expect(toolNames()).toEqual(["narrate", "summarize"]);
+      expect(ccCtx().platformToolNames).toEqual([]);
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toEqual([]);
+      expect(prompt()).not.toContain(ADDENDUM_HEAD);
+      const allowed = mockQuery.mock.calls.at(-1)![0].options.allowedTools as string[];
+      for (const n of READ_FQNS) expect(allowed).not.toContain(n);
+    }
+
+    it("entitled + public repo + live forwarder: the six tools are built, in canUseTool's list, in the published cell, NOT in allowedTools, and the addendum is in the prompt", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).toEqual(["narrate", "summarize", ...READ_SHORT]);
+      expect(ccCtx().platformToolNames).toEqual(READ_FQNS);
+      expect([...getCcRegisteredReadTools("user-1", "conv-1")]).toEqual(READ_FQNS);
+      const allowed = mockQuery.mock.calls.at(-1)![0].options.allowedTools as string[];
+      for (const n of READ_FQNS) expect(allowed).not.toContain(n);
+      expect(prompt()).toContain(ADDENDUM_HEAD);
+      expect(prompt()).toContain("`github_list_pull_requests`");
+      // ordered AFTER the web-egress addendum, and the web-egress addendum is unchanged
+      expect(prompt().indexOf("## Web access enabled for this session")).toBeLessThan(prompt().indexOf(ADDENDUM_HEAD));
+    });
+
+    it("the base registered-platform-tool constant is NEVER seeded with the read names (seeding it would silence the genuine unregistered-tool mirror)", () => {
+      for (const n of READ_FQNS) expect(CC_REGISTERED_PLATFORM_TOOL_NAMES).not.toContain(n);
+    });
+
+    it("exactly ONE outcome event per cold dispatch, with every discriminating field", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      const events = outcome();
+      expect(events).toHaveLength(1);
+      const [, ctx] = events[0];
+      expect(ctx.message).toBe("cc github read tools outcome");
+      expect(ctx.tags).toEqual({ reason: "registered", entitled: "true", persona: "command_center", toolCount: "6", forwarderLive: "true", repoPrivate: "false" });
+      expect(JSON.stringify(ctx)).not.toMatch(/acme|kb-repo/);
+    });
+
+    it("entitled + DEGRADED forwarder: the tools are present (the grant holds) but the addendum is absent, because gh still works; the event says forwarderLive=false", async () => {
+      entitled({ forwarder: false });
+      mockResolveWebEgress.mockResolvedValue(true);
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).toEqual(["narrate", "summarize", ...READ_SHORT]);
+      expect(prompt()).not.toContain(ADDENDUM_HEAD);
+      expect(prompt()).not.toContain("GitHub tools are unavailable");
+      expect(outcome()[0][1].tags.forwarderLive).toBe("false");
+      // #12598: a public repo is connected and the spawn failed, so the failed-to-start line appears exactly once, and it
+      // says the registered GitHub read tools still work (they run server-side, not through the forwarder).
+      expect(startFailedBody(prompt())).toContain("read-only GitHub tools");
+      // AC4 (with a repo connected): a failed spawn never also carries the enabled section.
+      expect(prompt()).not.toContain("## Web access enabled for this session");
+    });
+
+    it("entitled + NO connected repo: no tools, the connect-a-repository line, a debounced warning with its OWN literal, no info event", async () => {
+      entitled({ repo: false });
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expectNoReadTools();
+      expect(prompt()).toContain("GitHub tools are unavailable in this session: connect or reconnect the repository in Workspace settings.");
+      expect(outcome()).toHaveLength(0);
+      expect(mockMirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      expect(mockMirrorWarnWithDebounce.mock.calls[0][1].message).toBe("cc github read tools unavailable");
+    });
+
+    it("entitled + PRIVATE repo: no tools, the public-only line, an info event with repoPrivate=true", async () => {
+      entitled();
+      github(true);
+      await realSdkQueryFactory(makeArgs());
+      expectNoReadTools();
+      expect(prompt()).toContain("GitHub reads are limited to public repositories while Agent web access is on");
+      expect(outcome()).toHaveLength(1);
+      expect(outcome()[0][1].tags).toMatchObject({ reason: "repo-private", repoPrivate: "true", toolCount: "0" });
+    });
+
+    it.each([
+      ["the lookup errors", () => mockGithubApiGet.mockRejectedValue(new Error("boom"))],
+      ["the answer has no `private` field", () => github(undefined)],
+    ])("entitled + %s: fail closed => no tools, reason visibility-unknown (NOT claimed private), own prompt line", async (_n, arrange) => {
+      entitled();
+      arrange();
+      await realSdkQueryFactory(makeArgs());
+      expectNoReadTools();
+      // A degraded state: a debounced WARNING with its own literal (an odd-typed answer has no error event of its own), not an info event.
+      expect(outcome()).toHaveLength(0);
+      const warn = mockMirrorWarnWithDebounce.mock.calls.find(([, o]) => o?.message === "cc github read tools: repository visibility unknown");
+      expect(warn![1].tags).toMatchObject({ reason: "visibility-unknown", repoPrivate: "null" });
+      expect(prompt()).toContain("it could not be confirmed that the repository is public");
+      expect(prompt()).not.toContain("limited to public repositories");
+    });
+
+    it("NOT entitled: the tool list, canUseTool list and prompt are today's literals, and no event is emitted", async () => {
+      entitled({ entitled: false });
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expectNoReadTools();
+      expect(prompt()).not.toContain("GitHub tools are unavailable");
+      expect(prompt()).not.toContain("limited to public repositories");
+      expect(outcome()).toHaveLength(0);
+      expect(mockMirrorWarnWithDebounce).not.toHaveBeenCalled();
+    });
+
+    it("entitled + support persona: unchanged, no event (support never gets GitHub tools)", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs({ persona: "support" }));
+      expectNoReadTools();
+      expect(outcome()).toHaveLength(0);
+    });
+
+    it("a registrar that REJECTS never breaks Query construction: the Query builds dark, the fault is reported under its own op, and the model still gets a truthful 'unavailable' line", async () => {
+      entitled();
+      github(false);
+      readRegistrarOverride.fn = async () => {
+        throw new Error("registrar boom for acme/kb-repo");
+      };
+      mockQuery.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+      expectNoReadTools();
+      const call = mockReportSilentFallback.mock.calls.find(([, o]) => o?.op === "cc-github-read-registration-failed")!;
+      expect(call[0]).toBeNull();
+      expect(JSON.stringify(call[1])).not.toMatch(/acme|kb-repo|boom/);
+      expect(prompt()).toContain("GitHub tools are unavailable in this session because of a platform fault");
+      expect(prompt()).toContain("Never ask the user for a token");
+    });
+
+    it("an emit that THROWS (telemetry fault) never breaks the dispatch either", async () => {
+      entitled();
+      github(false);
+      mockInfoSilentFallback.mockImplementation((_e: unknown, o: { feature?: string }) => {
+        if (o?.feature === "cc-github-read-registration") throw new Error("emit boom");
+      });
+      try {
+        mockQuery.mockClear();
+        await realSdkQueryFactory(makeArgs());
+      } finally {
+        mockInfoSilentFallback.mockReset();
+      }
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+      expect(toolNames()).toEqual(["narrate", "summarize", ...READ_SHORT]);
+    });
+
+    it("a registrar result with reason registration-failed gets the platform-fault line and emits NO outcome event", async () => {
+      entitled();
+      github(false);
+      readRegistrarOverride.fn = async () => ({ registered: false, reason: "registration-failed", tools: [], toolNames: [], repoPrivate: false });
+      await realSdkQueryFactory(makeArgs());
+      expectNoReadTools();
+      expect(prompt()).toContain("platform fault");
+      expect(outcome()).toHaveLength(0);
+    });
+
+    it("a startup throw AFTER registration drains the read cell (no stale published set)", async () => {
+      entitled();
+      github(false);
+      mockQuery.mockImplementationOnce(() => {
+        throw new Error("sdk construction boom");
+      });
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toThrow(/sdk construction boom/);
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toEqual([]);
+    });
+
+    it("the cell is drained by the factory-entry reset, the conversation cleanup and the test reset (the same sites as the approval cell)", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toHaveLength(6);
+      cleanupCcBashGatesForConversation("user-1", "conv-1");
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toEqual([]);
+      await realSdkQueryFactory(makeArgs());
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toHaveLength(6);
+      __resetDispatcherForTests();
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toEqual([]);
+    });
+
+    it("a cold rebuild with the entitlement gone forgets the previously published set (no stale advertise)", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toHaveLength(6);
+      entitled({ entitled: false });
+      await realSdkQueryFactory(makeArgs());
+      expect(getCcRegisteredReadTools("user-1", "conv-1")).toEqual([]);
+    });
+
+    // The production `revalidate` closure (not a seam): driven through a registered tool's handler.
+    async function callReadIssue() {
+      return tools().find((t) => t.name === "github_read_issue")!.handler({ issue_number: 1 });
+    }
+    const githubCalls = () => mockGithubApiGet.mock.calls.length;
+
+    it("revalidate POSITIVE CONTROL: with the repo and installation unchanged the read goes through (a constant-false closure fails here)", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      const before = githubCalls();
+      await callReadIssue().catch(() => undefined);
+      expect(githubCalls()).toBeGreaterThan(before); // it reached GitHub (the mocked answer shape is irrelevant)
+    });
+
+    it.each([
+      ["a different OWNER, same repo name", () => mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/other-org/kb-repo")],
+      ["the same owner, a different repo", () => mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/another-repo")],
+      ["the same repo, a different installation", () => mockResolveInstallationId.mockResolvedValue(111222)],
+      [
+        "a DISCONNECT (no url, not degraded) whose installation also reads null: a real change, not a blip",
+        () => {
+          mockReadCurrentRepoUrlResult.mockResolvedValue({ url: null, degraded: false });
+          mockResolveInstallationId.mockResolvedValue(null);
+        },
+      ],
+    ])("revalidate refuses a REAL switch (%s): fixed text, no GitHub request, RepoChanged", async (_n, change) => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      change();
+      const before = githubCalls();
+      const res = await callReadIssue();
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toContain("the connected repository changed; start a new conversation");
+      expect(githubCalls()).toBe(before);
+    });
+
+    it.each([
+      ["a degraded repo read WITH a matching url (the url alone would pass)", () => mockReadCurrentRepoUrlResult.mockResolvedValue({ url: REPO_URL, degraded: true })],
+      ["the installation lookup returns null while the repo still matches", () => mockResolveInstallationId.mockResolvedValue(null)],
+      ["the installation lookup THROWS", () => mockResolveInstallationId.mockRejectedValue(new TypeError("rpc down for secret-org"))],
+      ["the repo read THROWS", () => mockReadCurrentRepoUrlResult.mockRejectedValue(new RangeError("db down"))],
+    ])("revalidate answers UNVERIFIABLE (not 'changed') for %s: its own text, no GitHub request", async (_n, blip) => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      blip();
+      const before = githubCalls();
+      const res = await callReadIssue();
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toContain("could not confirm the connected repository right now");
+      expect(res.content[0].text).not.toContain("changed; start a new conversation");
+      expect(githubCalls()).toBe(before);
+    });
+
+    it("an identity mismatch is answered from the repo read alone: the installation is not read at all (and a thrown read names its class in the fault, never its message)", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/other-org/kb-repo");
+      mockResolveInstallationId.mockClear();
+      const res = await callReadIssue();
+      expect(res.content[0].text).toContain("changed; start a new conversation");
+      expect(mockResolveInstallationId).not.toHaveBeenCalled();
+
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO_URL);
+      mockResolveInstallationId.mockRejectedValue(new TypeError("rpc down for secret-org"));
+      mockReportSilentFallback.mockClear();
+      await callReadIssue();
+      const fault = mockReportSilentFallback.mock.calls.find(([, o]) => o?.op === "cc-github-read-tool")!;
+      expect(fault[1].extra).toMatchObject({ errName: "RevalidateUnverifiable", cause: "TypeError" });
+      expect(JSON.stringify(fault)).not.toContain("secret-org");
+    });
+
+    it("a HUNG revalidation read settles as unverifiable at the deadline, and the next call is not stuck behind it", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      mockReadCurrentRepoUrlResult.mockReturnValueOnce(new Promise(() => {})); // never settles
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const hung = callReadIssue();
+        await vi.advanceTimersByTimeAsync(RESOLVE_TIMEOUT_MS + 1);
+        const res = await hung;
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toContain("could not confirm the connected repository right now");
+      } finally {
+        vi.useRealTimers();
+      }
+      const before = githubCalls();
+      await callReadIssue().catch(() => undefined);
+      expect(githubCalls()).toBeGreaterThan(before); // a fresh check ran and the read went through
+    });
+
+    it("the in-flight revalidation is PER QUERY: a second Query never answers with the first Query's pending verdict", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs()); // Query A: acme/kb-repo
+      const toolsA = tools();
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/other-org/kb-repo");
+      mockGithubApiGet.mockImplementation(async (...a: unknown[]) => {
+        const [, , opts] = a as [number, string, { redirect?: string } | undefined];
+        return opts?.redirect === "manual" ? { private: false } : { default_branch: "trunk" };
+      });
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-2" })); // Query B: other-org/kb-repo
+      const toolsB = tools();
+      expect(toolsB).not.toBe(toolsA);
+
+      // A's check is held pending; meanwhile B (built for other-org) sees the workspace now pointing at acme.
+      let release!: (v: { url: string | null; degraded: boolean }) => void;
+      mockReadCurrentRepoUrlResult.mockReset();
+      mockReadCurrentRepoUrlResult.mockImplementationOnce(() => new Promise((r) => { release = r; }));
+      const aCall = toolsA.find((t) => t.name === "github_read_issue")!.handler({ issue_number: 1 });
+      await Promise.resolve();
+      mockReadCurrentRepoUrlResult.mockResolvedValue({ url: REPO_URL, degraded: false });
+      const bRes = await toolsB.find((t) => t.name === "github_read_issue")!.handler({ issue_number: 1 });
+      expect(bRes.content[0].text).toContain("changed; start a new conversation"); // B got its OWN verdict
+      release({ url: REPO_URL, degraded: false });
+      await aCall.catch(() => undefined);
+    });
+
+    it("a registrar that REJECTS for a persona it never admits is NOT reported to the model as a platform fault", async () => {
+      entitled();
+      github(false);
+      readRegistrarOverride.fn = async () => {
+        throw new Error("registrar boom");
+      };
+      await realSdkQueryFactory(makeArgs({ persona: "support" }));
+      expectNoReadTools();
+      expect(prompt()).not.toContain("platform fault");
+    });
+
+    it("concurrent tool calls of one turn share ONE in-flight revalidation (no parallel tenant mints)", async () => {
+      entitled();
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      mockReadCurrentRepoUrlResult.mockClear();
+      mockResolveInstallationId.mockClear();
+      await Promise.all([callReadIssue().catch(() => 0), callReadIssue().catch(() => 0), callReadIssue().catch(() => 0)]);
+      expect(mockReadCurrentRepoUrlResult).toHaveBeenCalledTimes(1);
+      expect(mockResolveInstallationId).toHaveBeenCalledTimes(1);
+      // and the next call re-checks (the check is not cached beyond the in-flight window)
+      await callReadIssue().catch(() => 0);
+      expect(mockReadCurrentRepoUrlResult).toHaveBeenCalledTimes(2);
+    });
+
+    it("push registration and read registration compose: narrate, summarize, push, then the six reads", async () => {
+      entitled();
+      mockApprovalFlag.mockResolvedValue(true);
+      github(false);
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).toEqual(["narrate", "summarize", "github_push_branch", ...READ_SHORT]);
+      expect(ccCtx().platformToolNames).toEqual(["mcp__soleur_platform__github_push_branch", ...READ_FQNS]);
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -2294,7 +2788,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
   // Resume key: when resumeSessionId provided, options.resume is set.
   // -------------------------------------------------------------------------
   it("threads resumeSessionId into options.resume when present", async () => {
-    // #9538 — the cc call site now passes `dropResumeOnEmptyHistory: true`,
+    // #9538 / #13389 — the cc call site passes `emptyHistoryMode: "caller-rebuild"`,
     // so the default `[]` probe would drop the resume id. Give the guard a
     // live user-terminated session so `resume:` survives.
     mockGetSessionMessages.mockResolvedValueOnce([
@@ -2495,9 +2989,12 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
   // feat-open-web-egress (#9534) — workspace "Agent web access" grant.
   // -------------------------------------------------------------------------
   describe("web egress entitlement (#9534)", () => {
+    const prompt = () => mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
+
     it("unentitled (default) → no forwarder spawn, no webEgress handle", async () => {
       await realSdkQueryFactory(makeArgs());
       expect(mockSpawnEgressForwarder).not.toHaveBeenCalled();
+      expect(prompt()).not.toContain(START_FAILED_HEAD);
       const opts = mockQuery.mock.calls[0][0].options;
       // WebFetch stays disallowed; WebSearch too.
       expect(opts.disallowedTools).toContain("WebFetch");
@@ -2525,6 +3022,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(mockSpawnEgressForwarder).toHaveBeenCalledWith(
         "conv-1",
         expect.any(String),
+        expect.any(Number), // the toggle-off epoch read before the grant (CTO R4, fix round)
       );
       const opts = mockQuery.mock.calls[0][0].options;
       // WebFetch re-enabled; WebSearch stays disallowed (Phase A).
@@ -2548,6 +3046,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         expect.anything(),
         expect.objectContaining({ allowWebEgress: true }),
       );
+      expect(prompt()).not.toContain(START_FAILED_HEAD);
     });
 
     it("entitled + spawn failure → degrade to zero-egress, mirrored, Query still built", async () => {
@@ -2561,6 +3060,138 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         ([, o]) => o?.op === "web-egress-forwarder-spawn",
       );
       expect(calls).toHaveLength(1);
+      // #12598: the agent is told its web access failed to start (no repo connected here: top-level beforeEach). Content
+      // asserts read the line's BODY: the base prompt already contains "sandbox failed to start".
+      const p = prompt();
+      expect(p).not.toContain("## Web access enabled for this session");
+      const body = startFailedBody(p);
+      expect(body).toContain("failed to start");
+      expect(body).toContain("`WebFetch` is unavailable");
+      expect(body).toMatch(/do not retry/i);
+      expect(body).toMatch(/shell commands/);
+      expect(body).toMatch(/new conversation/);
+      expect(body).not.toMatch(/WebFetch`? (is|are) (still )?available/);
+      // No GitHub read tools are registered without a repo, so no GitHub clause.
+      expect(body).not.toContain("read-only GitHub tools");
+    });
+
+    it("entitled + spawn OK but the bound log line throws → the session keeps its live forwarder and gets no failed-to-start line", async () => {
+      mockResolveWebEgress.mockResolvedValue(true);
+      mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
+      mockLogInfo.mockImplementation((_o: unknown, msg?: unknown) => {
+        if (msg === "cc-dispatcher: web egress forwarder bound") throw new Error("log boom");
+      });
+      try {
+        await realSdkQueryFactory(makeArgs());
+        const p = prompt();
+        expect(p).toContain("## Web access enabled for this session");
+        expect(p).not.toContain(START_FAILED_HEAD);
+      } finally {
+        mockLogInfo.mockImplementation(() => {});
+      }
+    });
+
+    // #12585 AC17 (CTO T10) / AC18 (CTO T18): the SandboxNetworkAccess arm keys entitlement on the live forwarder handle.
+    describe("SandboxNetworkAccess wiring (#12585)", () => {
+      const ctxArg = () =>
+        (createCanUseTool as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as {
+          sandboxNetworkEgress?: { isLive: () => boolean };
+          webEgressGranted?: boolean;
+        };
+      beforeEach(() => {
+        fakeForwarders.clear();
+        fakeRevoked.clear();
+        mockSpawnEgressForwarder.mockImplementation(async (conversationId: string, workspaceId: string) => {
+          fakeForwarders.set(conversationId, { token: "tok-abc", workspaceId });
+          return { port: 28711, token: "tok-abc", pid: 4242 };
+        });
+        mockTeardownEgressForwarder.mockImplementation((conversationId: string) => fakeForwarders.delete(conversationId));
+      });
+      afterEach(() => {
+        fakeForwarders.clear();
+        fakeRevoked.clear();
+        mockSpawnEgressForwarder.mockReset();
+        mockTeardownEgressForwarder.mockReset();
+      });
+
+      it("AC17: grant on + spawn ok → sandboxNetworkEgress reaches createCanUseTool; isLive true, false after teardown", async () => {
+        mockResolveWebEgress.mockResolvedValue(true);
+        await realSdkQueryFactory(makeArgs());
+        const ctx = ctxArg();
+        expect(ctx.webEgressGranted).toBe(true);
+        expect(ctx.sandboxNetworkEgress).toBeDefined();
+        expect(ctx.sandboxNetworkEgress!.isLive()).toBe(true);
+        mockTeardownEgressForwarder("conv-1");
+        expect(ctx.sandboxNetworkEgress!.isLive()).toBe(false);
+      });
+
+      it("grant on but spawn failed → no handle (not-entitled), granted still true for the degraded signal", async () => {
+        mockResolveWebEgress.mockResolvedValue(true);
+        mockSpawnEgressForwarder.mockRejectedValue(new Error("bind boom"));
+        await realSdkQueryFactory(makeArgs());
+        expect(ctxArg().sandboxNetworkEgress).toBeUndefined();
+        expect(ctxArg().webEgressGranted).toBe(true);
+      });
+
+      it("fix round: the support persona never spawns a forwarder, so it is never tagged granted (no false page)", async () => {
+        mockResolveWebEgress.mockResolvedValue(true);
+        await realSdkQueryFactory(makeArgs({ persona: "support" }));
+        expect(mockSpawnEgressForwarder).not.toHaveBeenCalled();
+        expect(ctxArg().sandboxNetworkEgress).toBeUndefined();
+        expect(ctxArg().webEgressGranted).toBe(false);
+      });
+
+      it("fix round: a spawn lost to a toggle-off is the owner's choice: pino info, no spawn-failed Sentry", async () => {
+        const { EgressRevokedError } = await import("@/server/egress-forwarder");
+        mockResolveWebEgress.mockResolvedValue(true);
+        mockSpawnEgressForwarder.mockRejectedValue(new EgressRevokedError());
+        await realSdkQueryFactory(makeArgs());
+        expect(ctxArg().sandboxNetworkEgress).toBeUndefined();
+        expect(
+          mockReportSilentFallback.mock.calls.some((c: unknown[]) => (c[1] as { op?: string }).op === "web-egress-forwarder-spawn"),
+        ).toBe(false);
+      });
+
+      it("grant off → no handle, granted false", async () => {
+        mockResolveWebEgress.mockResolvedValue(false);
+        await realSdkQueryFactory(makeArgs());
+        expect(ctxArg().sandboxNetworkEgress).toBeUndefined();
+        expect(ctxArg().webEgressGranted).toBe(false);
+      });
+
+      it("AC18: a warm re-resolve that returns a definitive false tears down; the next request is egress-not-running", async () => {
+        const actual = await vi.importActual<typeof import("@/server/permission-callback")>("@/server/permission-callback");
+        (createCanUseTool as unknown as { mockImplementationOnce(f: unknown): void }).mockImplementationOnce(
+          actual.createCanUseTool,
+        );
+        mockResolveWebEgress.mockResolvedValue(true);
+        await realSdkQueryFactory(makeArgs());
+        const canUseTool = mockQuery.mock.calls[0][0].options.canUseTool as (
+          n: string,
+          i: Record<string, unknown>,
+          o: unknown,
+        ) => Promise<{ behavior: string; message?: string }>;
+        const opts = { signal: new AbortController().signal, toolUseID: "tu-1", requestId: "req-1" };
+        const before = await canUseTool("SandboxNetworkAccess", { host: "example.com" }, opts);
+        expect(before.message).toMatch(/`WebFetch` tool/); // live: gateway-unverified
+
+        mockResolveWebEgressStrict.mockResolvedValue(false);
+        await reResolveWarmWebEgress("user-1", "conv-1");
+        expect(mockResolveWebEgressStrict).toHaveBeenCalledWith("user-1", expect.any(String));
+        expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-1");
+        const after = await canUseTool("SandboxNetworkAccess", { host: "example.com" }, opts);
+        // Fix round (R1): the re-resolve marks the conversation revoked, so the deny says web access was turned off and
+        // reports granted=false (the degraded alert does not page for the owner's own choice).
+        expect(after.message).toMatch(/^Web access was turned off for this workspace/);
+      });
+
+      it("a re-resolve READ FAULT leaves the forwarder live (mirrored, no teardown)", async () => {
+        fakeForwarders.set("conv-1", { token: "tok-abc", workspaceId: "ws-1" });
+        mockResolveWebEgressStrict.mockRejectedValue(new Error("supabase blip"));
+        await reResolveWarmWebEgress("user-1", "conv-1");
+        expect(mockTeardownEgressForwarder).not.toHaveBeenCalled();
+        expect(fakeForwarders.has("conv-1")).toBe(true);
+      });
     });
 
     it("entitled but support persona → no forwarder (repo lifecycle is off)", async () => {
@@ -2572,6 +3203,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       });
       await realSdkQueryFactory(makeArgs({ persona: "support" }));
       expect(mockSpawnEgressForwarder).not.toHaveBeenCalled();
+      expect(prompt()).not.toContain(START_FAILED_HEAD);
     });
   });
 
@@ -2707,6 +3339,128 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(src).toMatch(/return tapAgentAuthFailure\(\s*sdkQuery\(\{/);
       // The construction-failure fallback is visible, not silent.
       expect(src).toMatch(/\} catch \{[^}]*warnAgentAuthProbeUnavailable\(\);/);
+    });
+  });
+
+  // #12910 — the cold-dispatch self-stop fires only for a strand the post-heal gate cannot see. The
+  // pre-heal emit used to fire for ANY not-ready shape (an absent `.git` the heal then cloned included),
+  // a false `agent-readiness-self-stop gitKind=absent source=host-pre-heal` on a turn that ran, and its
+  // fingerprint masked the post-heal emit for a REAL absent strand in the same process.
+  describe("realSdkQueryFactory — #12910 self-stop after the heal (T8, T8a)", () => {
+    const selfStops = () =>
+      mockReportSilentFallback.mock.calls.filter(
+        (c) => (c[1] as { feature?: string } | undefined)?.feature === "agent-readiness-self-stop",
+      );
+    beforeEach(() => {
+      gitShapeOverride.probe = null;
+      gitShapeOverride.realEvaluate = false;
+      _resetResolverDivergenceDedupeForTests();
+      // A CONNECTED repo (the parent default is none, which skips the whole readiness path).
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/jikig-ai/soleur");
+      // ...with a stored install that already owns it (no entitlement promotion, no access refusal).
+      mockResolveInstallationId.mockResolvedValue(122213433);
+      mockGetInstallationAccount.mockResolvedValue({ login: "jikig-ai", id: 122213433, type: "Organization" });
+    });
+    afterEach(() => {
+      gitShapeOverride.probe = null;
+      gitShapeOverride.realEvaluate = false;
+    });
+
+    it("(a) an absent `.git` the heal fixes emits NO self-stop and reaches the SDK query; (b) a later post-heal absent strand then emits once WITH gitRevParseValid=false (not dedupe-masked)", async () => {
+      gitShapeOverride.probe = [{ kind: "absent" }, { kind: "dir-valid" }];
+      mockReportSilentFallback.mockClear();
+      mockQuery.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(selfStops()).toHaveLength(0);
+      expect(mockQuery).toHaveBeenCalledOnce();
+
+      // (b), in the same process (same dedupe set): the fingerprint (a) would have spent pre-#12910.
+      gitShapeOverride.probe = [{ kind: "absent" }];
+      gitShapeOverride.realEvaluate = true;
+      mockReportSilentFallback.mockClear();
+      mockQuery.mockClear();
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toThrow();
+      const calls = selfStops();
+      expect(calls).toHaveLength(1);
+      const opts = calls[0][1] as { tags: Record<string, string> };
+      expect(opts.tags).toMatchObject({ gitKind: "absent", gitRevParseValid: "false" });
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
+    it("(d) an ESCAPING pointer the heal repairs emits NO self-stop (the emit reads the POST-heal re-probe, not the pre-heal shape)", async () => {
+      gitShapeOverride.probe = [{ kind: "file-pointer", gitdirEscapesWorkspace: true }, { kind: "dir-valid" }];
+      mockReportSilentFallback.mockClear();
+      mockQuery.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(selfStops()).toHaveLength(0);
+      expect(mockQuery).toHaveBeenCalledOnce();
+    });
+
+    it("(e) a post-heal `.git` of kind other (symlink / EACCES) emits once with gitKind=other (T8a)", async () => {
+      gitShapeOverride.probe = [{ kind: "other" }];
+      mockReportSilentFallback.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      const calls = selfStops();
+      expect(calls).toHaveLength(1);
+      expect((calls[0][1] as { tags: Record<string, string> }).tags).toMatchObject({
+        gitKind: "other",
+        source: "host-pre-heal",
+      });
+    });
+
+    it("(f) a post-heal UNREADABLE pointer (gitdirEscapesWorkspace undefined) emits once (T8a)", async () => {
+      gitShapeOverride.probe = [{ kind: "file-pointer" }];
+      mockReportSilentFallback.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      const calls = selfStops();
+      expect(calls).toHaveLength(1);
+      expect((calls[0][1] as { tags: Record<string, string> }).tags).toMatchObject({ gitKind: "file-pointer" });
+    });
+
+    it("(g) a post-heal CONTAINED pointer (gitdirEscapesWorkspace=false, a ready shape) emits NO self-stop", async () => {
+      gitShapeOverride.probe = [{ kind: "file-pointer", gitdirEscapesWorkspace: false }];
+      mockReportSilentFallback.mockClear();
+      mockQuery.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(selfStops()).toHaveLength(0);
+      expect(mockQuery).toHaveBeenCalledOnce();
+    });
+
+    // CTO ruling Q5 — a transient open() errno (EMFILE...) is a process blip, not a strand.
+    it("(h) other+EMFILE emits NO self-stop; a later other+ELOOP for the same user/workspace then emits (the blip spent no dedupe slot)", async () => {
+      gitShapeOverride.probe = [{ kind: "other", errno: "EMFILE" }];
+      mockReportSilentFallback.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(selfStops()).toHaveLength(0);
+
+      // Same process, same dedupe set, same makeArgs() user/workspace, same gitKind.
+      gitShapeOverride.probe = [{ kind: "other", errno: "ELOOP" }];
+      mockReportSilentFallback.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      const calls = selfStops();
+      expect(calls).toHaveLength(1);
+      expect((calls[0][1] as { tags: Record<string, string> }).tags).toMatchObject({ gitKind: "other" });
+    });
+
+    it("(i) other+EACCES (a structural permission strand, not transient) emits once", async () => {
+      gitShapeOverride.probe = [{ kind: "other", errno: "EACCES" }];
+      mockReportSilentFallback.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      const calls = selfStops();
+      expect(calls).toHaveLength(1);
+      expect((calls[0][1] as { tags: Record<string, string> }).tags).toMatchObject({ gitKind: "other" });
+    });
+
+    it("(c) a post-heal ESCAPING file-pointer emits exactly once with gitKind=file-pointer, gitdirEscapesWorkspace=true", async () => {
+      const ptr = { kind: "file-pointer", gitdirEscapesWorkspace: true };
+      gitShapeOverride.probe = [ptr];
+      mockReportSilentFallback.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      const calls = selfStops();
+      expect(calls).toHaveLength(1);
+      const opts = calls[0][1] as { tags: Record<string, string>; extra: Record<string, unknown> };
+      expect(opts.tags).toMatchObject({ gitKind: "file-pointer", source: "host-pre-heal" });
+      expect(opts.extra).toMatchObject({ gitdirEscapesWorkspace: true });
     });
   });
 });

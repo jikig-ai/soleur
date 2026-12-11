@@ -26,8 +26,8 @@
 # into sha256sum (kr_hash); only booleans leave that function.
 #
 # FAILURE SEMANTICS (plan table "Failure semantics"). A refusal before any write prints one fixed verdict token and writes
-# nothing. A failure after a write prints ONE stop sentence with the exact `converge` command (it needs the owner's own
-# per-command go; no agent runs it), files one action-required issue, and exits non-zero. There is no automatic retry, no
+# nothing. A failure after a write prints ONE stop sentence with the exact `converge` command (it needs a fresh,
+# per-command, in-session owner go - an agent may dispatch it under that go; the key-rotate-approval reviewer click is never delegated), files one action-required issue, and exits non-zero. There is no automatic retry, no
 # hard reset and no second reboot POST. `converge` never mints a key.
 #
 # Environment (supplied by the workflow; nothing is echoed):
@@ -388,14 +388,26 @@ kr_bs_classify() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# The infra-credentials loader hands a job that did not opt in to doppler-token-tf this inert stand-in for DOPPLER_TOKEN_TF and
+# TF_VAR_doppler_token_tf (#13626). It has the dp.pt. shape on purpose, so a presence or shape check accepts it and the job would
+# die on an opaque Doppler 401; every reader of the provider token refuses it BY NAME first. scripts/key-rotate.sh (which sources
+# this file and reads the token through kr_tf_prepare and its own copy reads) type-checks these symbols and pins the literal.
+KR_DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+KR_DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
+kr_dtf_standin() { [[ "${DOPPLER_TOKEN_TF:-}" == "$KR_DTF_STANDIN" || "${TF_VAR_doppler_token_tf:-}" == "$KR_DTF_STANDIN" ]]; }
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # Value-silent compare. The key exists only on the pipe into sha256sum; only a hash (never printed) or a boolean leaves.
 # kr_hash <host|app> <signing|event>: prints the sha256 hex or returns 1 (unreadable or empty). Used by the apply jobs, which
-# hold the provider token (DOPPLER_TOKEN_TF) that can read both projects.
+# hold the provider token (DOPPLER_TOKEN_TF) that can read both projects. It (and kr_name_state) refuses the stand-in without a
+# read; every caller's failure branch then checks kr_dtf_standin and reports credential_absent with the stand-in verdict, never
+# copy_unreadable (a read failure that was not measured). Today every caller has already refused the stand-in upstream.
 kr_hash() {
   local proj name h
   case "$1" in host) proj="$KR_HOST_PROJECT" ;; app) proj="$KR_APP_PROJECT" ;; *) return 2 ;; esac
   name="$(kr_secret_name "$2")" || return 2
-  h="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" doppler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | sha256sum | cut -c1-64)" || return 1
+  kr_dtf_standin && return 1
+  h="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" bash "$KR_ROOT/scripts/lib/doppler-read.sh" hash "$proj" "$KR_COPY_CONFIG" "$name" 2>/dev/null)" || return 1
   [[ "$h" =~ ^[0-9a-f]{64}$ && "$h" != "$KR_EMPTY_SHA" ]] || return 1
   printf '%s' "$h"
 }
@@ -406,6 +418,7 @@ kr_name_state() {
   local proj name names
   case "$1" in host) proj="$KR_HOST_PROJECT" ;; app) proj="$KR_APP_PROJECT" ;; *) return 2 ;; esac
   name="$(kr_secret_name "$2")" || return 2
+  kr_dtf_standin && return 2
   names="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" doppler secrets --only-names -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null)" || return 2
   [[ -n "$names" ]] || return 2
   if grep -Eq "(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|\$)" <<<"$names"; then return 0; fi
@@ -436,8 +449,8 @@ kr_tf() {
   shift
   ( cd "$KR_INFRA_DIR" && env -u TF_LOG -u TF_LOG_PATH -u TF_LOG_CORE -u TF_LOG_PROVIDER TF_IN_AUTOMATION=1 \
       timeout --kill-after=30 "${KR_TF_T:-$KR_TF_PLAN_S}" \
-      doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-      terraform "$@" > "$KR_TMP/tf-${name}.out" 2> "$KR_TMP/tf-${name}.err" ) || rc=$?
+      bash "$KR_ROOT/scripts/lib/doppler-read.sh" tf \
+      "$@" > "$KR_TMP/tf-${name}.out" 2> "$KR_TMP/tf-${name}.err" ) || rc=$?
   return "$rc"
 }
 
@@ -530,6 +543,7 @@ kr_tf_prepare() { # init + the throwaway public key var.ssh_key_path must parse
   local rc=0
   [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${DOPPLER_TOKEN:-}" && -n "${DOPPLER_TOKEN_TF:-}" ]] \
     || { kr_refuse credential_absent "the Terraform backend pair, DOPPLER_TOKEN or DOPPLER_TOKEN_TF is not set (loader or secret missing)"; return 1; }
+  if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT} Nothing was run."; return 1; fi
   ssh-keygen -t ed25519 -f "$KR_TMP/ci_ssh_key" -N "" -q >/dev/null 2>&1 || { kr_refuse internal_error "ssh-keygen failed"; return 1; }
   KR_TF_T="$KR_TF_INIT_S" kr_tf init init -input=false -lockfile=readonly || rc=$?
   if [[ "$rc" != 0 ]]; then kr_refuse terraform_failed "the init step exited ${rc}; its output stays on the runner"; return 1; fi
@@ -554,11 +568,11 @@ kr_converge_cmd() {
 # (it refuses converge_source_missing), so the recovery is a fresh rotate under a fresh go.
 kr_stop_sentence() {
   if [[ "${2:-converge}" == rotate ]]; then
-    printf 'STOP: do not retry the failed jobs and do not run converge. %s Re-dispatch rotate with a fresh go; do not run converge. Until then an unrelated host restart loads the new dedicated key while the app holds the old. A rotate needs the owner'"'"'s own per-command go (no agent runs it). Read the verdict: %s' \
+    printf 'STOP: do not retry the failed jobs and do not run converge. %s Re-dispatch rotate with a fresh go; do not run converge. Until then an unrelated host restart loads the new dedicated key while the app holds the old. A rotate needs a fresh, per-command, in-session owner go (an agent may dispatch it under that go; the key-rotate-approval reviewer click is never delegated). Read the verdict: %s' \
       "$1" "$(kr_verdict_recipe)"
     return 0
   fi
-  printf 'STOP: do not retry and do not dispatch another rotate (a second rotate is a new rotation). %s The recovery is the converge mode; it needs the owner'"'"'s own per-command go naming this exact command (no agent runs it; replace YYYY-MM-DD in the confirm with the UTC date of that dispatch, today is %s UTC): %s Read the verdict: %s' \
+  printf 'STOP: do not retry and do not dispatch another rotate (a second rotate is a new rotation). %s The recovery is the converge mode; it needs a fresh, per-command, in-session owner go naming this exact command (an agent may dispatch it under that go; the key-rotate-approval reviewer click is never delegated; replace YYYY-MM-DD in the confirm with the UTC date of that dispatch, today is %s UTC): %s Read the verdict: %s' \
     "$1" "$(date -u +%F)" "$(kr_converge_cmd)" "$(kr_verdict_recipe)"
 }
 
@@ -856,7 +870,9 @@ kr_cmd_apply1() {
   kr_tf_prepare || return 1
   if [[ "$mode" == rotate ]]; then
     for k in $klist; do
-      prior[$k]="$(kr_hash host "$k")" || { kr_refuse copy_unreadable "cannot read the dedicated ${k} key copy (value-silent hash)"; return 1; }
+      prior[$k]="$(kr_hash host "$k")" || {
+        if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT} Nothing was run."; return 1; fi
+        kr_refuse copy_unreadable "cannot read the dedicated ${k} key copy (value-silent hash)"; return 1; }
     done
   fi
   kr_gate_plan A "$klist" a || return 1
@@ -884,7 +900,9 @@ kr_cmd_apply1() {
   fi
   for k in $klist; do
     local now_h
-    now_h="$(kr_hash host "$k")" || { kr_post_write_failure copy_unreadable "cannot read the dedicated ${k} copy after the apply" "Phase 1 applied but could not be verified." rotate; return 1; }
+    now_h="$(kr_hash host "$k")" || {
+      if kr_dtf_standin; then kr_post_write_failure credential_absent "$KR_DTF_STANDIN_VERDICT" "Phase 1 applied but could not be verified." rotate; return 1; fi
+      kr_post_write_failure copy_unreadable "cannot read the dedicated ${k} copy after the apply" "Phase 1 applied but could not be verified." rotate; return 1; }
     if [[ "$now_h" == "${prior[$k]}" ]]; then
       kr_post_write_failure value_unchanged "the dedicated ${k} copy did not change (new_differs_from_prior=false)" "Phase 1 reported success but the dedicated ${k} key did not change." rotate
       return 1
@@ -1080,12 +1098,19 @@ kr_cmd_apply2() {
   [[ "$mode" == rotate || "$mode" == converge ]] || { kr_refuse internal_error "apply2 runs for rotate and converge only"; return 1; }
   kr_init || return 1
   kr_require_first_attempt post || return 1
+  # The copy compare below reads with the provider token BEFORE kr_tf_prepare, so the stand-in is refused here first.
+  if kr_dtf_standin; then
+    kr_post_write_failure credential_absent "$KR_DTF_STANDIN_VERDICT" "Phase 2 could not start: the dedicated copy is new and verified, the app copy is old or missing."
+    return 1
+  fi
   klist="$(kr_keys_list "$keys")"
   kr_require_no_inflight_post || return 1
   for k in $klist; do
     eqst=0; kr_copies_equal "$k" || eqst=$?
     case "$eqst" in
-      2) kr_post_write_failure copy_unreadable "cannot compare the ${k} copies (value-silent hash)" "Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable."; return 1 ;;
+      2)
+        if kr_dtf_standin; then kr_post_write_failure credential_absent "$KR_DTF_STANDIN_VERDICT" "Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable."; return 1; fi
+        kr_post_write_failure copy_unreadable "cannot compare the ${k} copies (value-silent hash)" "Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable."; return 1 ;;
       1) bkeys="${bkeys:+$bkeys }$k" ;;
       0)
         # rotate: phase 1 just made the copies differ, so equal here means phase 1 did not land. converge: equal means done.

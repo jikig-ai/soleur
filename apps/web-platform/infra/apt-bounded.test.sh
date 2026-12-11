@@ -5,7 +5,8 @@
 # htpasswd-stdin, cloud-init-inngest-provision-unit and sandbox-masked-proc-docker), with expiry routed to the declared
 # environment decline (FIXTURE_APT_FAILED + exit 100) and every non-timeout failure keeping its own rc.
 #
-# Host-only: a stub `apt-get` on PATH and the real coreutils `timeout`; no docker, no network.
+# Host-only: a stub `apt-get` (and a stub `dpkg` for the retry-time repair) on PATH and the real
+# coreutils `timeout`; no docker, no network.
 # Behaviour rows drive the helper in a fresh `bash` (set -u, the shell the container drivers give it).
 # The assembly row is DERIVED from the six consumer suites and binds each docker site to its arm, its mount,
 # its source line and its rc handling; it reads the suites' text, so it pins what the text says, and the
@@ -17,6 +18,8 @@
 # shellcheck disable=SC1090  # the lib path is computed from this file's location
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
+# Scrub ambient env vars that would otherwise alter unit-row behavior across host environments.
+unset APT_CONFIG GD_APT_HOST_MIRRORS_FILE GD_APT_ATTEMPT_CAP GD_APT_STATE_DIR GD_APT_BACKOFFS GD_APT_OS_RELEASE GD_APT_ARCH
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="${DIR}/lib/apt-bounded.sh"
@@ -26,6 +29,7 @@ CUT="${DIR}/git-data-cutover-access.test.sh"
 PUS="${DIR}/cloud-init-inngest-provision-unit.test.sh"
 SMP="${DIR}/sandbox-masked-proc-docker.test.sh"
 HTP="${DIR}/htpasswd-stdin.test.sh"
+BRH="${DIR}/bastion-runcmd-rehearsal.test.sh"
 
 passes=0; fails=0
 FAILURES=()
@@ -43,31 +47,36 @@ fi
 W="$(mktemp -d "${TMPDIR}/aptb.XXXXXX")"
 trap 'chmod -R u+rwX "$W" 2>/dev/null; rm -rf "$W"' EXIT
 STUB="$W/bin"; mkdir -p "$STUB"
+printf 'ID=ubuntu\nVERSION_CODENAME=noble\n' > "$W/os-release"
 # Stub apt-get. Mode comes from GD_STUB_MODE; every invocation appends one line to GD_STUB_CALLS.
 cat > "$STUB/apt-get" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "$*" >> "${GD_STUB_CALLS:?}"
 n=$(wc -l < "${GD_STUB_CALLS}")
-# CACHE SIMULATION (Guard 4, #10781). Modes cache, cache-stall-once, cache-perms and cache-perms-fail model apt's use of
-# `-o Dir::State::lists=` / `-o Dir::Cache::archives=`: a network cost is recorded in GD_STUB_NET ONLY when the lists are
-# empty (FETCH-INDEX) or the package is neither in the archives dir (FETCH-PKG) nor resumable from archives/partial
-# (RESUME-PKG); a populated lists dir costs one REVALIDATE (the conditional GET, not a download). A missing partial/ dir
-# is fatal exactly as in real apt (rc 100); `install` needs the lists. Without a -o the call uses a fresh, private
-# default dir of its own, so every call pays the network (what a per-container private cache looks like). The stub is
-# EXACT-ARGV: any `-o` key it does not model (only Dir::State::lists, Dir::Cache::archives, Acquire::Retries) and any flag
-# beyond -qq/-y/--no-install-recommends exits 64, so an option the lib quietly gains cannot ride along green.
+# CACHE SIMULATION (Guard 4, #10781, #12549). Modes cache, cache-stall-once, cache-perms, cache-perms-fail and
+# fail-install-once model apt's use of `-o Dir::State::lists=` / `-o Dir::Cache::archives=` / `-o Dir::Etc::sourcelist=`:
+# a network cost is recorded in GD_STUB_NET ONLY when the lists are empty (FETCH-INDEX) or the package is neither in
+# the archives dir (FETCH-PKG) nor resumable from archives/partial (RESUME-PKG); a populated lists dir costs one
+# REVALIDATE (the conditional GET, not a download). A missing partial/ dir is fatal exactly as in real apt (rc 100);
+# `install` needs the lists. Without a -o the call uses a fresh, private default dir of its own, so every call pays
+# the network. The stub is EXACT-ARGV: any `-o` key it does not model (only Dir::Etc::sourcelist,
+# Dir::Etc::sourceparts, Dir::State::lists, Dir::Cache::archives, Acquire::http::Timeout, Acquire::https::Timeout,
+# Acquire::Retries) and any flag beyond -qq/-y/--no-install-recommends exits 64, so an option the lib quietly gains
+# cannot ride along green.
 _opt() { local k="$1" a prev=""; shift; for a in "$@"; do if [ "$prev" = -o ]; then case "$a" in "$k"=*) printf '%s' "${a#*=}"; return ;; esac; fi; prev="$a"; done; }
 _cache_apt() {
-  local verb="$1" lists archives p prev="" a; shift
+  local verb="$1" lists archives sourcelist p prev="" a; shift
   local -a pkgs=()
-  lists="$(_opt Dir::State::lists "$@")"; archives="$(_opt Dir::Cache::archives "$@")"
+  lists="$(_opt Dir::State::lists "$@")"; archives="$(_opt Dir::Cache::archives "$@")"; sourcelist="$(_opt Dir::Etc::sourcelist "$@")"
   for a in "$@"; do
     if [ "$prev" = -o ]; then
-      case "${a%%=*}" in Dir::State::lists|Dir::Cache::archives|Acquire::Retries) ;; *) echo "stub: unmodeled -o key '${a%%=*}'" >&2; return 64 ;; esac
+      case "$a" in *=*) ;; *) echo "stub: malformed -o '$a'" >&2; return 64 ;; esac
+      case "${a%%=*}" in Dir::Etc::sourcelist|Dir::Etc::sourceparts|Dir::State::lists|Dir::Cache::archives|Acquire::http::Timeout|Acquire::https::Timeout|Acquire::Retries) ;; *) echo "stub: unmodeled -o key '${a%%=*}'" >&2; return 64 ;; esac
       prev=""; continue
     fi
     case "$a" in -o) prev=-o ;; -qq|-y|--no-install-recommends) ;; -*) echo "stub: unmodeled flag '$a'" >&2; return 64 ;; *) pkgs+=("$a") ;; esac
   done
+  if [ -n "$sourcelist" ] && [ ! -r "$sourcelist" ]; then echo "E: Unable to read $sourcelist" >&2; return 100; fi
   case "${GD_STUB_MODE}" in cache-perms*) [ -z "$lists" ] || chmod -R u+rwX "$lists" 2>/dev/null; [ -z "$archives" ] || chmod -R u+rwX "$archives" 2>/dev/null ;; esac
   case "$verb" in
     update)
@@ -103,6 +112,7 @@ _cache_apt() {
 case "${GD_STUB_MODE:?}" in
   cache|cache-stall-once|cache-perms) _cache_apt "$@"; exit $? ;;
   cache-perms-fail) case "$1" in update) _cache_apt "$@"; exit $? ;; *) _cache_apt "$@" || exit $?; echo "E: install failed" >&2; exit 100 ;; esac ;;
+  fail-install-once) case "$1" in install) if [ ! -e "${GD_STUB_INSTALL_FAILED:?}" ]; then : > "$GD_STUB_INSTALL_FAILED"; echo "E: stale index 404" >&2; exit 100; fi; _cache_apt "$@"; exit $? ;; *) _cache_apt "$@"; exit $? ;; esac ;;
   ok)   exit 0 ;;
   fail) echo "E: Failed to fetch http://alice:s3cr3t@proxy.invalid:3128/ubuntu/dists/noble/InRelease  Unable to connect" >&2
         echo "E: Failed to fetch http://bob:p@ss/w0rd@proxy2.invalid:3128/x  Unable to connect" >&2
@@ -116,32 +126,48 @@ case "${GD_STUB_MODE:?}" in
   hang-once) if [ "$n" -eq 1 ]; then sleep 300 & echo "$!" > "${GD_STUB_CHILD:?}"; wait; fi; exit 0 ;;
   slow) sleep "${GD_STUB_SLEEP:-1}"; exit 0 ;;
   fail-then-ok) [ "$n" -eq 1 ] && { echo "E: transient" >&2; exit 100; }; exit 0 ;;
+  # a mid-configure cap-kill leaves dpkg poisoned: every apt-get exits 100 on "dpkg was interrupted"
+  # until a repair runs. The poison arm fires on the FIRST call only (a real kill lands mid-attempt),
+  # so a fix that repairs before retrying must recover inside the same attempt count.
+  dpkg-poisoned) [ "$n" -eq 1 ] && { echo "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem." >&2; exit 100; }; exit 0 ;;
   oom)  exit 137 ;;
 esac
 exit 99
 STUBEOF
 chmod +x "$STUB/apt-get"
 
+# Stub dpkg for the retry-time `dpkg --configure -a` repair: the suite executes on the host, so an
+# unstubbed repair would run the REAL host dpkg on every retrying row. It logs to its OWN calls file —
+# never GD_STUB_CALLS, whose line count pins the apt-call assertions.
+cat > "$STUB/dpkg" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "$*" >> "${GD_STUB_DPKG_CALLS:?}"
+exit "${GD_STUB_DPKG_RC:-0}"
+STUBEOF
+chmod +x "$STUB/dpkg"
+
 # run_helper <mode> <budget|unset> [pkg...] — sets RC OUT ERR CALLS ELAPSED. The state dir is rebuilt
 # per call unless KEEP_STATE=1 (rows that chain calls to prove the budget is SHARED); PRE_SPENT seeds it.
 run_helper() {
   local mode="$1" budget="$2"; shift 2
-  OUT="$W/out"; ERR="$W/err"; CALLS="$W/calls"; NET="$W/net"; : > "$CALLS"; : > "$NET"; : > "$OUT"; : > "$ERR"
+  OUT="$W/out"; ERR="$W/err"; CALLS="$W/calls"; NET="$W/net"; : > "$CALLS"; : > "$NET"; : > "$OUT"; : > "$ERR"; : > "$W/dpkg-calls"
   rm -f "$W/child"
   if [ "${KEEP_STATE:-0}" != 1 ]; then
-    chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"; rm -f "$W/stalled"
-    if [ "$budget" != unset ]; then mkdir -p "$W/state"; printf '%s\n' "$budget" > "$W/state/budget"; printf '%s\n' "${PRE_SPENT:-}" | sed '/^$/d' > "$W/state/spent"; fi
+    chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"; rm -f "$W/stalled" "$W/install-failed"
+    if [ "$budget" != unset ]; then mkdir -p "$W/state"; printf '%s\n' "$budget" > "$W/state/budget"; printf '%s\n' "${PRE_SPENT:-}" | sed '/^$/d' > "$W/state/spent"; : > "$W/state/ubuntu.sources"; : > "$W/state/mirrors.txt"; : > "$W/state/updated"; fi
   fi
   local t0; t0=$(date +%s)
   RC=0
   # shellcheck disable=SC2016  # single-quoted on purpose: expands inside the fresh bash
-  env PATH="$STUB:$PATH" GD_STUB_MODE="$mode" GD_STUB_CALLS="$CALLS" GD_STUB_NET="$NET" GD_STUB_STALLED="$W/stalled" GD_STUB_CHILD="$W/child" \
+  env PATH="$STUB:$PATH" GD_STUB_MODE="$mode" GD_STUB_CALLS="$CALLS" GD_STUB_NET="$NET" GD_STUB_STALLED="$W/stalled" GD_STUB_INSTALL_FAILED="$W/install-failed" GD_STUB_CHILD="$W/child" GD_STUB_DPKG_CALLS="$W/dpkg-calls" \
     GD_APT_LOG="$W/apt.log" GD_APT_BACKOFFS="${GD_APT_BACKOFFS:-0 0}" GD_APT_STATE_DIR="${GD_APT_STATE_DIR:-$W/state}" \
-    bash --noprofile --norc -c 'set -u; . "$1" || exit 97; shift; gd_apt_install_bounded "$@"' _ "$LIB" "${@:-curl}" \
+    GD_APT_OS_RELEASE="${GD_APT_OS_RELEASE:-$W/os-release}" GD_APT_ARCH="${GD_APT_ARCH:-x86_64}" \
+    bash --noprofile --norc -c 'set -eu; . "$1" || exit 97; shift; gd_apt_install_bounded "$@"' _ "$LIB" "${@:-curl}" \
     >"$OUT" 2>"$ERR" || RC=$?
   ELAPSED=$(( $(date +%s) - t0 ))
 }
 calls() { wc -l < "$CALLS" | tr -d ' '; }
+dpkg_calls() { wc -l < "$W/dpkg-calls" | tr -d ' '; }
 last_err_line() { tail -n 1 "$ERR"; }
 spent_total() { awk '{s += $1} END {print s + 0}' "$W/state/spent"; }
 reap_child() { local c; c="$(cat "$W/child" 2>/dev/null || true)"; [ -n "$c" ] && kill "$c" 2>/dev/null || true; }
@@ -151,8 +177,8 @@ row() { checked=$((checked + 1)); }
 
 # ── Behaviour rows ───────────────────────────────────────────────────────────────────────
 row; run_helper ok 60 curl python3
-if [ "$RC" -eq 0 ] && [ "$(calls)" -eq 2 ] && grep -q '^update ' "$CALLS" && grep -qE '^install .*Acquire::Retries=5.* curl python3$' "$CALLS" && ! grep -q . "$ERR"; then
-  pass "A1: healthy archive — rc 0, update then install once each, nothing on stderr"
+if [ "$RC" -eq 0 ] && [ "$(calls)" -eq 2 ] && grep -q '^update ' "$CALLS" && grep -qE '^install .*-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 curl python3$' "$CALLS" && ! grep -q . "$ERR"; then
+  pass "A1: healthy archive — rc 0, update then install once each with 15s Acquire timeouts and Retries=1, nothing on stderr"
 else fail "A1: healthy archive" "rc=$RC calls=$(calls) calls-file=[$(tr '\n' '|' < "$CALLS")] stderr=[$(head -c 200 "$ERR")]"; fi
 
 row; run_helper hang 3 curl
@@ -203,11 +229,24 @@ else fail "A7: exhausted apt errors" "rc=$RC calls=$(calls) leaked=[$_leak] last
 
 row; run_helper ok unset curl
 _rc_unarmed=$RC; _calls_unarmed=$(calls); _marker_unarmed=no; grep -qx FIXTURE_APT_FAILED "$ERR" && _marker_unarmed=yes
-rm -rf "$W/state"; mkdir -p "$W/state"; printf '9\n' > "$W/state/budget"   # half-armed: budget without spent
+rm -rf "$W/state"; mkdir -p "$W/state"; printf '9\n' > "$W/state/budget"; : > "$W/state/ubuntu.sources"; : > "$W/state/mirrors.txt"   # half-armed: budget without spent
 KEEP_STATE=1 run_helper ok 9 curl
-if [ "$_rc_unarmed" -eq 98 ] && [ "$_calls_unarmed" -eq 0 ] && [ "$_marker_unarmed" = no ] && [ "$RC" -eq 98 ] && [ "$(calls)" -eq 0 ]; then
-  pass "A8: an UNARMED or half-armed state (mount forgotten / spent missing) is a loud harness defect (rc 98), never a silent fallback or the decline"
-else fail "A8: unarmed state" "unarmed rc=$_rc_unarmed calls=$_calls_unarmed marker=$_marker_unarmed; half-armed rc=$RC calls=$(calls)"; fi
+_rc_nospent=$RC; _calls_nospent=$(calls); _err_nospent="$(cat "$ERR")"
+rm -rf "$W/state"; mkdir -p "$W/state"; printf '9\n' > "$W/state/budget"; : > "$W/state/spent"; : > "$W/state/mirrors.txt"             # half-armed: ubuntu.sources missing
+KEEP_STATE=1 run_helper ok 9 curl
+_rc_nosrc=$RC; _calls_nosrc=$(calls); _err_nosrc="$(cat "$ERR")"; _marker_nosrc=no; grep -qx FIXTURE_APT_FAILED "$ERR" && _marker_nosrc=yes
+rm -rf "$W/state"; mkdir -p "$W/state"; printf '9\n' > "$W/state/budget"; : > "$W/state/spent"; : > "$W/state/ubuntu.sources"          # half-armed: mirrors.txt missing
+KEEP_STATE=1 run_helper ok 9 curl
+_rc_nomir=$RC; _calls_nomir=$(calls); _err_nomir="$(cat "$ERR")"; _marker_nomir=no; grep -qx FIXTURE_APT_FAILED "$ERR" && _marker_nomir=yes
+rm -f "$W/state/ubuntu.sources"
+APT_CONFIG=/recipe/apt-https.conf KEEP_STATE=1 run_helper ok 9 curl                                                                     # APT_CONFIG set: ubuntu.sources & mirrors.txt not required
+if [ "$_rc_unarmed" -eq 98 ] && [ "$_calls_unarmed" -eq 0 ] && [ "$_marker_unarmed" = no ] \
+   && [ "$_rc_nospent" -eq 98 ] && [ "$_calls_nospent" -eq 0 ] && grep -q 'spent is missing' <<<"$_err_nospent" \
+   && [ "$_rc_nosrc" -eq 98 ] && [ "$_calls_nosrc" -eq 0 ] && [ "$_marker_nosrc" = no ] && grep -q 'ubuntu.sources is missing' <<<"$_err_nosrc" \
+   && [ "$_rc_nomir" -eq 98 ] && [ "$_calls_nomir" -eq 0 ] && [ "$_marker_nomir" = no ] && grep -q 'mirrors.txt is missing' <<<"$_err_nomir" \
+   && [ "$RC" -eq 0 ] && [ "$(calls)" -eq 2 ]; then
+  pass "A8: an UNARMED or half-armed state (mount forgotten / spent / ubuntu.sources / mirrors.txt missing with APT_CONFIG unset) is a loud harness defect (rc 98), while APT_CONFIG callers succeed without them"
+else fail "A8: unarmed state" "unarmed rc=$_rc_unarmed calls=$_calls_unarmed marker=$_marker_unarmed; no-spent rc=$_rc_nospent err=[$_err_nospent]; no-src rc=$_rc_nosrc err=[$_err_nosrc]; no-mir rc=$_rc_nomir err=[$_err_nomir]; apt-cfg rc=$RC calls=$(calls)"; fi
 
 # A11 — the budget is SHARED: a second container inherits what the first spent. Two calls, one state.
 row
@@ -289,11 +328,22 @@ _badrc=0; ( . "$LIB"; gd_apt_state_arm "$W/armbad" abc ) >/dev/null 2>&1 || _bad
 _ia=0
 # shellcheck disable=SC2016  # single-quoted on purpose: expands inside the fresh bash
 env PATH="$STUB:$PATH" GD_STUB_MODE=ok GD_STUB_CALLS="$W/calls2" GD_APT_STATE_DIR="$_ad" GD_APT_LOG="$W/apt2.log" \
+  GD_APT_OS_RELEASE="$W/os-release" GD_APT_ARCH=x86_64 \
   bash --noprofile --norc -c 'set -u; . "$1/apt-bounded.sh" || exit 97; gd_apt_install_bounded curl' _ "$_ad" >/dev/null 2>&1 || _ia=$?
 if printf '%s\n' "$_ao" | grep -cx >/dev/null 'rc2=0 budget=7 spent=3' && printf '%s\n' "$_ao" | grep -cx >/dev/null 'GD_APT: spent=3s of budget=7s across 1 apt attempt(s)' \
    && cmp -s "$LIB" "$_ad/apt-bounded.sh" && [ "$_oct" = 8 ] && [ "$_badrc" -eq 2 ] && [ "$_ia" -eq 0 ]; then
   pass "A19: arm is idempotent on disk and keeps spent, copies the lib, normalises 08, rejects abc; the summary reports; the armed dir drives the helper"
 else fail "A19: host arm/summary" "arm-out=[$(printf '%s' "$_ao" | tr '\n' '|')] oct=[$_oct] bad-rc=$_badrc helper-rc=$_ia"; fi
+
+# A20 — a mid-configure cap-kill poisons dpkg: apt exits 100 on "dpkg was interrupted" and EVERY retry
+# re-pays the poison. The cycle must run a `dpkg --configure -a` repair before each retry, inside the
+# same attempt timeout (proved by GD_APT_STAGE=repair in the attempt log), and then recover. Without
+# the repair this row ends rc 100 with 3 poisoned attempts and zero dpkg calls.
+row; run_helper dpkg-poisoned 60 curl
+if [ "$RC" -eq 0 ] && [ "$(calls)" -eq 3 ] && [ "$(dpkg_calls)" -eq 1 ] && grep -qx 'GD_APT_STAGE=repair' "$W/apt.log" \
+   && grep -q '^--configure -a$' "$W/dpkg-calls" && [ "$(last_err_line)" != "FIXTURE_APT_FAILED" ]; then
+  pass "A20: poisoned dpkg — the retry repairs first (stage=repair, dpkg --configure -a once, inside the attempt), apt then succeeds (rc 0, 3 apt calls)"
+else fail "A20: dpkg repair before retry" "rc=$RC calls=$(calls) dpkg_calls=$(dpkg_calls) dpkg-log=[$(tr '\n' '|' < "$W/dpkg-calls")] apt-log=[$(grep -a 'GD_APT_STAGE' "$W/apt.log" | tr '\n' '|')] last=[$(last_err_line)]"; fi
 
 # ── Guard 4: the shared apt cache (#10781) ───────────────────────────────────────────────
 # A cache-simulating stub (modes cache*, above) records a network cost only when the lists are empty or the package is
@@ -309,10 +359,11 @@ assert_fixture_dir() {
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
 }
-arm_state() { local d="${2:-$W/state}"; assert_fixture_dir "$d"; chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d" "$W/stalled"; ( . "$LIB"; gd_apt_state_arm "$d" "$1" ) >/dev/null 2>&1; }
+arm_state() { local d="${2:-$W/state}"; assert_fixture_dir "$d"; chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d" "$W/stalled" "$W/install-failed"; ( . "$LIB"; gd_apt_state_arm "$d" "$1" ) >/dev/null 2>&1; }
+PROTECTED_FILES=(apt-bounded.sh mirrors.txt ubuntu.sources updated budget spent)
 n_net() { grep -c "^$1" "$NET" || true; }
 
-# G4-1 — cold then warm on the SAME state dir: the second container makes ZERO downloads (one REVALIDATE only).
+# G4-1 — cold then warm on the SAME state dir: the second container skips `update` on try 1 (warm marker matches) and makes ZERO downloads and ZERO revalidations.
 row
 arm_state 60
 KEEP_STATE=1 run_helper cache 60 curl python3
@@ -320,20 +371,20 @@ _c_rc=$RC; _c_calls=$(calls); _c_fetch=$(n_net FETCH); _c_net="$(tr '\n' '|' < "
 KEEP_STATE=1 run_helper cache 60 curl python3
 _w_rc=$RC; _w_calls=$(calls); _w_fetch=$(n_net FETCH); _w_reval=$(n_net REVALIDATE)
 if [ "$_c_rc" -eq 0 ] && [ "$_c_calls" -eq 2 ] && [ "$_c_fetch" -eq 3 ] \
-   && [ "$_w_rc" -eq 0 ] && [ "$_w_calls" -eq 2 ] && [ "$_w_fetch" -eq 0 ] && [ "$_w_reval" -eq 1 ]; then
-  pass "G4-1: cold container downloads the index and both packages (3 fetches); the warm second container makes 0 downloads (1 revalidation)"
+   && [ "$_w_rc" -eq 0 ] && [ "$_w_calls" -eq 1 ] && [ "$_w_fetch" -eq 0 ] && [ "$_w_reval" -eq 0 ]; then
+  pass "G4-1: cold container downloads the index and both packages (3 fetches, 2 calls); the warm second container skips update and makes 0 downloads (1 install call, 0 revalidations)"
 else fail "G4-1: shared cache cold/warm" "cold rc=$_c_rc calls=$_c_calls fetches=$_c_fetch net=[$_c_net] stderr=[$(head -c 200 "$ERR")]; warm rc=$_w_rc calls=$_w_calls fetches=$_w_fetch revalidations=$_w_reval net=[$(tr '\n' '|' < "$NET")]"; fi
 
-# G4-2 — BOTH apt calls carry the same -o Dir::State::lists / Dir::Cache::archives, derived from the state dir
-# (an alternate dir proves no second literal), placed before Acquire::Retries. The WHOLE argv of each call is pinned,
-# not a substring: an extra `-o` (AllowInsecureRepositories, Check-Valid-Until, Dir::State::status) or flag is a finding.
+# G4-2 — BOTH apt calls carry the exact mirrorlist, shared cache, and Acquire options derived from GD_APT_STATE_DIR.
+# The WHOLE argv of each call is pinned, not a substring: an extra `-o` (AllowInsecureRepositories, Check-Valid-Until,
+# Dir::State::status) or flag is a finding.
 row
 _alt="$W/alt"; arm_state 60 "$_alt"
 GD_APT_STATE_DIR="$_alt" KEEP_STATE=1 run_helper cache 60 curl python3
 _u="$(grep '^update ' "$CALLS" || true)"; _i="$(grep '^install ' "$CALLS" || true)"
-_exp_o="-o Dir::State::lists=${_alt}/lists -o Dir::Cache::archives=${_alt}/archives -o Acquire::Retries=5"
+_exp_o="-o Dir::Etc::sourcelist=${_alt}/ubuntu.sources -o Dir::Etc::sourceparts=- -o Dir::State::lists=${_alt}/lists -o Dir::Cache::archives=${_alt}/archives -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1"
 if [ "$RC" -eq 0 ] && [ "$_u" = "update -qq ${_exp_o}" ] && [ "$_i" = "install -y -qq ${_exp_o} curl python3" ] && [ "$(calls)" -eq 2 ]; then
-  pass "G4-2: update AND install pass EXACTLY -qq/-y, -o Dir::State::lists=<state>/lists -o Dir::Cache::archives=<state>/archives (derived from GD_APT_STATE_DIR) -o Acquire::Retries=5, nothing else; the A1 shape still holds"
+  pass "G4-2: update AND install pass EXACTLY -qq/-y, sourcelist/sourceparts, lists/archives (derived from GD_APT_STATE_DIR), Acquire::http(s)::Timeout=15 and Acquire::Retries=1, nothing else"
 else fail "G4-2: shared -o options on both calls" "rc=$RC update=[$_u] install=[$_i] stderr=[$(head -c 200 "$ERR")]"; fi
 rm -rf "$_alt"
 
@@ -359,20 +410,42 @@ if [ "$RC" -eq 0 ] && [ "$ELAPSED" -le 10 ] && [ "$(calls)" -eq 4 ] && [ "$(n_ne
   pass "G4-4: a stalled download is cut at the cap and the retry resumes from archives/partial (rc 0 after ${ELAPSED}s, 4 apt calls, 1 fetch + 1 resume, charged $(spent_total)s)"
 else fail "G4-4: capped then resumed" "rc=$RC elapsed=${ELAPSED}s calls=$(calls) net=[$(tr '\n' '|' < "$NET")] spent=$(spent_total)"; fi
 
-# G4-5 — the host can REMOVE the state dir after a run on EVERY exit path. The stub leaves what a root apt leaves
-# (download-user dirs mode 0500 or 0700, files 0600); the helper's container-side chmod must open them, on success, on
-# exhausted apt errors, with the budget already spent (no apt run at all) and on a timeout. "Open" means files rw for
-# others AND directories rwx for others (a directory without x cannot be entered, so the host rm -rf would fail on a
-# different uid), except the sourced script, which is deliberately 0644 (below); and the script the NEXT container sources as root is NOT left group/other-writable (G4-7).
+# G4-5 — the host can REMOVE the state dir after a run on EVERY exit path, while protected files and cached
+# lists/archives files stay world-readable + non-go-writable inside sticky 1777 dirs, and scratch partial/ subdirs
+# are left open (a+rwX) so the host removes `_apt`-owned 0500/0700 partial dirs cleanly.
 row
 _g5=""
-_g5_check() { # <label>: nothing left non-rw for others (and no directory without x for others), the sourced script not g/o-writable, and the host removes the tree
-  local bad badx lax rmrc=0
-  bad="$(find "$W/state" \( -type d -o -type f \) ! -perm -006 ! -path "$W/state/apt-bounded.sh" 2>/dev/null | head -3 | tr '\n' ' ')"
-  badx="$(find "$W/state" -type d ! -perm -007 2>/dev/null | head -3 | tr '\n' ' ')"
-  lax="$(find "$W/state/apt-bounded.sh" -perm /022 2>/dev/null | head -1)"
+_g5_check() { # <label>: sticky 1777 dirs, 6 protected files + direct lists/archives files a+r & go-w, partial/ open, host removes tree
+  local bad badx lax unreadable badst rmrc=0 _pf _d _f
+  bad=""; badx=""; lax=""; unreadable=""; badst=""
+  for _d in "$W/state" "$W/state/lists" "$W/state/archives"; do
+    [ -d "$_d" ] || continue
+    [ "$(stat -c %a "$_d" 2>/dev/null)" = 1777 ] || badst="${badst} ${_d##*/}:$(stat -c %a "$_d" 2>/dev/null)"
+  done
+  for _d in "$W/state/lists/partial" "$W/state/archives/partial"; do
+    [ -d "$_d" ] || continue
+    _f="$(find "$_d" \( -type d -o -type f \) ! -perm -006 2>/dev/null | head -3 | tr '\n' ' ')"
+    [ -n "$_f" ] && bad="${bad} $_f"
+    _f="$(find "$_d" -type d ! -perm -007 2>/dev/null | head -3 | tr '\n' ' ')"
+    [ -n "$_f" ] && badx="${badx} $_f"
+  done
+  for _pf in "${PROTECTED_FILES[@]}"; do
+    [ -e "$W/state/$_pf" ] || { unreadable="${unreadable} missing:$_pf"; continue; }
+    [ -n "$(find "$W/state/$_pf" -perm /022 2>/dev/null)" ] && lax="${lax} $_pf"
+    [ -n "$(find "$W/state/$_pf" ! -perm -004 2>/dev/null)" ] && unreadable="${unreadable} $_pf"
+  done
+  for _d in "$W/state/lists" "$W/state/archives"; do
+    [ -d "$_d" ] || continue
+    for _f in "$_d"/*; do
+      [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+      [ -n "$(find "$_f" -perm /022 2>/dev/null)" ] && lax="${lax} ${_d##*/}/${_f##*/}"
+      [ -n "$(find "$_f" ! -perm -004 2>/dev/null)" ] && unreadable="${unreadable} ${_d##*/}/${_f##*/}"
+    done
+  done
   rm -rf "$W/state" 2>/dev/null || rmrc=$?
-  if [ -n "$bad" ] || [ -n "$badx" ] || [ -n "$lax" ] || [ "$rmrc" -ne 0 ] || [ -e "$W/state" ]; then _g5="${_g5} $1:[non-open=${bad:-none} dirs-without-o-x=${badx:-none} script-g/o-writable=${lax:-no} rm-rc=$rmrc still-there=$( [ -e "$W/state" ] && echo yes || echo no )]"; fi
+  if [ -n "$bad" ] || [ -n "$badx" ] || [ -n "$lax" ] || [ -n "$unreadable" ] || [ -n "$badst" ] || [ "$rmrc" -ne 0 ] || [ -e "$W/state" ]; then
+    _g5="${_g5} $1:[non-open-partial=${bad:-none} dirs-without-o-x=${badx:-none} protected-g/o-writable=${lax:-no} protected-unreadable=${unreadable:-no} bad-sticky=${badst:-no} rm-rc=$rmrc still-there=$( [ -e "$W/state" ] && echo yes || echo no )]"
+  fi
   chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
 }
 _seed_perms() { # a 0500 download-user dir (the stub's shape) and a 0700 one holding a 0600 file, as a root apt leaves them
@@ -387,8 +460,8 @@ arm_state 60; _seed_perms; printf '99\n' >> "$W/state/spent"; KEEP_STATE=1 run_h
 arm_state 3; _seed_perms; GD_APT_ATTEMPT_CAP=1 KEEP_STATE=1 run_helper hang 3 curl; reap_child
 [ "$RC" -eq 100 ] || _g5="${_g5} timeout:[rc=$RC]";                                                                                                               _g5_check timeout
 if [ -z "$_g5" ]; then
-  pass "G4-5: after success, exhausted apt errors, a spent budget and a timeout every file is rw and every directory rwx for others, the sourced script is not g/o-writable, and the host can remove the state dir"
-else fail "G4-5: state dir not removable by the host" "$_g5"; fi
+  pass "G4-5: after success, exhausted apt errors, a spent budget and a timeout partial/ dirs are open, state/lists/archives are sticky 1777, all 6 protected files and cached lists/archives files are a+r and go-w, and the host removes the dir"
+else fail "G4-5: state dir permissions/removability" "$_g5"; fi
 
 # G4-6 — a --no-install-recommends call site (sandbox-masked-proc-docker, cloud-init-inngest-provision-unit) keeps its
 # argument order: the flag stays the first package-side argument, after the shared options.
@@ -396,24 +469,39 @@ row
 arm_state 60
 KEEP_STATE=1 run_helper cache 60 --no-install-recommends bubblewrap procps
 _i="$(grep '^install ' "$CALLS" || true)"
-if [ "$RC" -eq 0 ] && grep -qE '^install -y -qq -o Dir::State::lists=[^ ]+ -o Dir::Cache::archives=[^ ]+ -o Acquire::Retries=5 --no-install-recommends bubblewrap procps$' <<<"$_i" && [ "$(n_net FETCH-PKG)" -eq 2 ]; then
+if [ "$RC" -eq 0 ] && grep -qE '^install -y -qq -o Dir::Etc::sourcelist=[^ ]+ -o Dir::Etc::sourceparts=- -o Dir::State::lists=[^ ]+ -o Dir::Cache::archives=[^ ]+ -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 --no-install-recommends bubblewrap procps$' <<<"$_i" && [ "$(n_net FETCH-PKG)" -eq 2 ]; then
   pass "G4-6: --no-install-recommends keeps its position (after the shared options and Acquire::Retries, before the packages)"
 else fail "G4-6: --no-install-recommends order" "rc=$RC install=[$_i] net=[$(tr '\n' '|' < "$NET")]"; fi
 
-# G4-7 — the script the NEXT container sources AS ROOT (<state>/apt-bounded.sh) must not be group/other-writable: the
-# open-everything chmod the host rm -rf needs (directory permissions) must not make the code root executes writable by any
-# other uid. Checked right after the HOST arm and again after a run (the container-side wrapper re-opens the tree), and
-# the host must still be able to remove the dir with the script's go-w cleared.
+# G4-7 — all 6 protected files (<state>/{apt-bounded.sh,mirrors.txt,ubuntu.sources,updated,budget,spent}) plus
+# cached files directly in lists/ and archives/ must exist, be world-readable, and not group/other-writable right
+# after the HOST arm and again after a run (even if a symlink-to-state-dir is planted inside lists/), and host rm -rf removes the dir.
 row
 arm_state 60
-_lax_arm="$(find "$W/state/apt-bounded.sh" -perm /022 2>/dev/null | head -1)"
-_ro_arm=no; [ -r "$W/state/apt-bounded.sh" ] && _ro_arm=yes
+_lax_arm=""; _ro_arm=yes
+for _pf in "${PROTECTED_FILES[@]}"; do
+  [ -e "$W/state/$_pf" ] || { _ro_arm="missing:$_pf"; continue; }
+  [ -n "$(find "$W/state/$_pf" ! -perm -004 2>/dev/null)" ] && _ro_arm="unreadable:$_pf"
+  [ -n "$(find "$W/state/$_pf" -perm /022 2>/dev/null)" ] && _lax_arm="${_lax_arm} $_pf"
+done
+# Symlink-escape regression: a symlink in sticky 1777 lists/ pointing back to state dir must NOT be traversed by _gd_apt_open_state.
+ln -s "$W/state" "$W/state/lists/symlink-escape"
 KEEP_STATE=1 run_helper cache-perms 60 curl
-_lax_run="$(find "$W/state/apt-bounded.sh" -perm /022 2>/dev/null | head -1)"
+_lax_run=""; _ro_run=yes
+for _pf in "${PROTECTED_FILES[@]}"; do
+  [ -e "$W/state/$_pf" ] || { _ro_run="missing:$_pf"; continue; }
+  [ -n "$(find "$W/state/$_pf" ! -perm -004 2>/dev/null)" ] && _ro_run="unreadable:$_pf"
+  [ -n "$(find "$W/state/$_pf" -perm /022 2>/dev/null)" ] && _lax_run="${_lax_run} $_pf"
+done
+for _cf in "$W/state/lists/InRelease" "$W/state/archives/curl.deb"; do
+  [ -e "$_cf" ] || { _ro_run="missing:${_cf##*/}"; continue; }
+  [ -n "$(find "$_cf" ! -perm -004 2>/dev/null)" ] && _ro_run="unreadable:${_cf##*/}"
+  [ -n "$(find "$_cf" -perm /022 2>/dev/null)" ] && _lax_run="${_lax_run} ${_cf##*/}"
+done
 _rmrc=0; rm -rf "$W/state" 2>/dev/null || _rmrc=$?
-if [ -z "$_lax_arm" ] && [ "$_ro_arm" = yes ] && [ "$RC" -eq 0 ] && [ -z "$_lax_run" ] && [ "$_rmrc" -eq 0 ] && [ ! -e "$W/state" ]; then
-  pass "G4-7: the sourced <state>/apt-bounded.sh is readable and not group/other-writable right after the arm and after a run, and the host still removes the dir"
-else fail "G4-7: sourced script left writable" "after-arm=[${_lax_arm:-ok}] readable=$_ro_arm run-rc=$RC after-run=[${_lax_run:-ok}] rm-rc=$_rmrc"; fi
+if [ -z "$_lax_arm" ] && [ "$_ro_arm" = yes ] && [ "$RC" -eq 0 ] && [ -z "$_lax_run" ] && [ "$_ro_run" = yes ] && [ "$_rmrc" -eq 0 ] && [ ! -e "$W/state" ]; then
+  pass "G4-7: all 6 protected files plus cached lists/InRelease and archives/curl.deb exist, are world-readable and not g/o-writable right after arm and after a run (even with a lists/ symlink-escape), and the host removes the dir"
+else fail "G4-7: protected state or cache file left writable/unreadable/missing" "after-arm=[${_lax_arm:-ok}] ro-arm=$_ro_arm run-rc=$RC after-run=[${_lax_run:-ok}] ro-run=$_ro_run rm-rc=$_rmrc"; fi
 chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
 
 # G4-8 — the sticky bit. G4-7 clears go-w on the script, but the state dir is a+rwX (0777) so that the host user can remove a
@@ -435,32 +523,190 @@ if [ "$_st_arm" = yes ] && [ "$_st_mode" = 1777 ] && [ "$_st_run" = yes ] && [ "
 else fail "G4-8: state dir not sticky" "after-arm=$_st_arm mode=$_st_mode after-run=$_st_run run-rc=$_st_rc rm-rc=$_st_rm"; fi
 chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
 
-# G4-9 — the REAL attempt: as a uid that owns neither the dir nor the script, inside a container, create a file in the state dir
-# (must still work: apt writes its own files there), then try to rename it over <state>/apt-bounded.sh and to remove the script
-# (both must be refused and the script must be byte-identical afterwards), then the host removes the tree. Docker-gated: with no
-# daemon or no local bash:3.2 the row says so out loud (a SKIP (loud) line) and G4-8 carries the host-side proof.
+# G4-9 — the REAL attempt: as a uid that owns neither the dir nor the protected/cached files, inside a container, create a file
+# in the state dir (must still work), then try to rename over, remove, and append to all 6 protected files plus cached
+# lists/Packages and archives/pkg.deb — all must be refused and byte-identical afterwards, and host rm -rf still succeeds.
 row
 if docker info >/dev/null 2>&1 && docker image inspect bash:3.2 >/dev/null 2>&1; then
   arm_state 60
+  printf 'Package: curl\n' > "$W/state/lists/Packages"
+  printf 'fake-deb\n' > "$W/state/archives/pkg.deb"
+  KEEP_STATE=1 run_helper cache 60 curl >/dev/null 2>&1 || true
+  mkdir -p "$W/g9-orig"
+  for _pf in "${PROTECTED_FILES[@]}"; do cp "$W/state/$_pf" "$W/g9-orig/$_pf"; done
+  cp "$W/state/lists/Packages" "$W/g9-orig/Packages"
+  cp "$W/state/archives/pkg.deb" "$W/g9-orig/pkg.deb"
   _other_uid=1234; [ "$(id -u)" = "$_other_uid" ] && _other_uid=1235
   # shellcheck disable=SC2016  # the script expands inside the container
   _g9="$(docker run --rm --user "$_other_uid" -v "$W/state:/w" bash:3.2 bash -c '
     : > /w/replacement && echo CREATED
-    mv -f /w/replacement /w/apt-bounded.sh 2>/dev/null && echo RENAMED_OVER
-    rm -f /w/apt-bounded.sh 2>/dev/null
-    [ -e /w/apt-bounded.sh ] || echo REMOVED
+    for f in apt-bounded.sh mirrors.txt ubuntu.sources updated budget spent lists/Packages archives/pkg.deb; do
+      mv -f /w/replacement "/w/$f" 2>/dev/null && echo "RENAMED_OVER:$f"
+      rm -f "/w/$f" 2>/dev/null
+      [ -e "/w/$f" ] || echo "REMOVED:$f"
+      { echo tamper >> "/w/$f"; } 2>/dev/null && echo "WROTE:$f"
+    done
     echo END' 2>&1)"
-  _g9_same=no; cmp -s "$LIB" "$W/state/apt-bounded.sh" && _g9_same=yes
-  _g9_rm=0; chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state" 2>/dev/null || _g9_rm=$?
-  if grep -qx CREATED <<<"$_g9" && grep -qx END <<<"$_g9" && ! grep -qxE 'RENAMED_OVER|REMOVED' <<<"$_g9" \
+  _g9_same=yes
+  for _pf in "${PROTECTED_FILES[@]}"; do
+    cmp -s "$W/g9-orig/$_pf" "$W/state/$_pf" || _g9_same="no-$_pf"
+  done
+  cmp -s "$W/g9-orig/Packages" "$W/state/lists/Packages" || _g9_same=no-Packages
+  cmp -s "$W/g9-orig/pkg.deb" "$W/state/archives/pkg.deb" || _g9_same=no-pkg.deb
+  _g9_rm=0; rm -rf "$W/state" 2>/dev/null || _g9_rm=$?
+  if grep -qx CREATED <<<"$_g9" && grep -qx END <<<"$_g9" && ! grep -qE '^(RENAMED_OVER|REMOVED|WROTE):' <<<"$_g9" \
      && [ "$_g9_same" = yes ] && [ "$_g9_rm" -eq 0 ] && [ ! -e "$W/state" ]; then
-    pass "G4-9: as uid ${_other_uid} in a container the state dir accepts new files but refuses a rename over, and a removal of, the sourced script (still byte-identical); the host removes the tree"
-  else fail "G4-9: another uid could replace or remove the sourced script" "container-out=[$(printf '%s' "$_g9" | tr '\n' '|' | head -c 300)] script-identical=$_g9_same host-rm-rc=$_g9_rm"; fi
-  chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
+    pass "G4-9: as uid ${_other_uid} in a container the state dir accepts new files but refuses rename/remove/write on all 6 protected files plus cached lists/Packages and archives/pkg.deb (still byte-identical); host removes the tree"
+  else fail "G4-9: another uid could replace, remove, or write a protected/cached state file" "container-out=[$(printf '%s' "$_g9" | tr '\n' '|' | head -c 300)] same=$_g9_same host-rm-rc=$_g9_rm"; fi
+  chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state" "$W/g9-orig"
 else
   echo "SKIP (loud): G4-9 needs a reachable docker daemon and a local bash:3.2 image; the host-side sticky bit is asserted by G4-8" >&2
   pass "G4-9: SKIPPED (no docker daemon or no local bash:3.2) — loud skip printed; G4-8 asserts the sticky bit on the host"
 fi
+
+# G4-10 — APT_CONFIG passthrough (#12549 Fork 1/4): callers setting APT_CONFIG (e.g. bastion-runcmd-rehearsal.test.sh
+# with /recipe/apt-https.conf) must NOT receive Dir::Etc::sourcelist or Dir::Etc::sourceparts, must still receive
+# lists/archives/Acquire::http(s)::Timeout=15/Acquire::Retries=1, and must succeed even when ubuntu.sources is absent.
+row
+arm_state 60
+rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
+APT_CONFIG=/recipe/apt-https.conf KEEP_STATE=1 run_helper cache 60 curl
+_g10_u="$(grep '^update ' "$CALLS" || true)"; _g10_i="$(grep '^install ' "$CALLS" || true)"
+_g10_exp="-o Dir::State::lists=${W}/state/lists -o Dir::Cache::archives=${W}/state/archives -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1"
+if [ "$RC" -eq 0 ] && [ "$(calls)" -eq 2 ] && [ "$_g10_u" = "update -qq ${_g10_exp}" ] && [ "$_g10_i" = "install -y -qq ${_g10_exp} curl" ] \
+   && ! grep -q 'Dir::Etc::source' "$CALLS"; then
+  pass "G4-10: APT_CONFIG passthrough omits Dir::Etc::sourcelist/sourceparts, keeps lists/archives/15s-timeouts/Retries=1, and succeeds without ubuntu.sources/mirrors.txt"
+else fail "G4-10: APT_CONFIG passthrough" "rc=$RC calls=$(calls) u=[$_g10_u] i=[$_g10_i] stderr=[$(head -c 200 "$ERR")]"; fi
+
+# G4-11 — warm-lists failure truncates $d/updated (preserving its inode) so BOTH try=2 AND the NEXT container run
+# update before install (non-vacuous: deleting `: > "$dir/updated"` leaves the next container warm and drives this row RED);
+# a failed install after a successful update NEVER poisons $d/updated; a mismatched cfg_key never skips update.
+row
+arm_state 60
+KEEP_STATE=1 run_helper cache 60 curl
+_g11_cold_rc=$RC; _g11_mk1="$(cat "$W/state/updated" 2>/dev/null || true)"; _g11_ino1="$(stat -c %i "$W/state/updated")"
+# Sub-case 1: warm marker present, install fails once -> try=1 skips update (1 call), try=2 runs update+install (3 total), rewrites updated.
+KEEP_STATE=1 run_helper fail-install-once 60 python3
+_g11_rec_rc=$RC; _g11_rec_calls=$(calls); _g11_rec_seq="$(awk '{print $1}' "$CALLS" | tr '\n' ',')"; _g11_mk2="$(cat "$W/state/updated" 2>/dev/null || true)"
+# Sub-case 2 (NON-VACUOUS truncation pin): on the STILL-WARM state dir (no arm_state!), run a permanently failing call (`oom`),
+# assert updated still exists with the SAME inode and is now EMPTY, and prove the NEXT serial container runs `update,install` (2 calls).
+KEEP_STATE=1 run_helper oom 60 curl
+_g11_oom_rc=$RC; _g11_ino2="$(stat -c %i "$W/state/updated" 2>/dev/null || true)"
+_g11_oom_empty=no; [ -f "$W/state/updated" ] && [ ! -s "$W/state/updated" ] && _g11_oom_empty=yes
+KEEP_STATE=1 run_helper cache 60 curl
+_g11_next_rc=$RC; _g11_next_calls=$(calls); _g11_next_seq="$(awk '{print $1}' "$CALLS" | tr '\n' ',')"
+# Sub-case 3: mismatched cfg_key (APT_CONFIG set) does NOT skip update even with warm marker on disk.
+APT_CONFIG=/recipe/apt-https.conf KEEP_STATE=1 run_helper cache 60 curl
+_g11_cfg_rc=$RC; _g11_cfg_calls=$(calls); _g11_cfg_seq="$(awk '{print $1}' "$CALLS" | tr '\n' ',')"
+# Sub-case 4: cold update succeeds and install fails across all attempts -> $d/updated MUST remain empty (never poisoned).
+arm_state 60
+KEEP_STATE=1 run_helper fail-install 60 curl
+_g11_fi_rc=$RC; _g11_fi_empty=no; [ -f "$W/state/updated" ] && [ ! -s "$W/state/updated" ] && _g11_fi_empty=yes
+if [ "$_g11_cold_rc" -eq 0 ] && [ "$_g11_mk1" = "__default__:ubuntu:noble:x86_64" ] \
+   && [ "$_g11_rec_rc" -eq 0 ] && [ "$_g11_rec_calls" -eq 3 ] && [ "$_g11_rec_seq" = "install,update,install," ] && [ "$_g11_mk2" = "__default__:ubuntu:noble:x86_64" ] \
+   && [ "$_g11_oom_rc" -eq 137 ] && [ "$_g11_ino1" = "$_g11_ino2" ] && [ "$_g11_oom_empty" = yes ] \
+   && [ "$_g11_next_rc" -eq 0 ] && [ "$_g11_next_calls" -eq 2 ] && [ "$_g11_next_seq" = "update,install," ] \
+   && [ "$_g11_cfg_rc" -eq 0 ] && [ "$_g11_cfg_calls" -eq 2 ] && [ "$_g11_cfg_seq" = "update,install," ] \
+   && [ "$_g11_fi_rc" -eq 100 ] && [ "$_g11_fi_empty" = yes ]; then
+  pass "G4-11: warm failure truncates updated in-place (same inode) so try=2 and the next container refresh (update,install); mismatched cfg_key runs update; failed install never poisons updated"
+else fail "G4-11: warm-lists invalidation & key isolation" "cold=$_g11_cold_rc mk1=[$_g11_mk1] rec=$_g11_rec_rc seq=[$_g11_rec_seq] oom=$_g11_oom_rc ino=$_g11_ino1/$_g11_ino2 empty=$_g11_oom_empty next=$_g11_next_rc/$_g11_next_calls/[$_g11_next_seq] cfg=$_g11_cfg_rc/[$_g11_cfg_seq] fi=$_g11_fi_rc/$_g11_fi_empty"; fi
+
+# G4-12 — host mirrorlist parsing, http://-only sanitization, CRLF vs embedded CR, no-trailing-newline preservation,
+# dedup before max_prio, explicit priority:<n> ordering, caller IFS immunity, zero Trusted:, and default priority:1..3.
+row
+_hm="$W/host-mirrors.txt"
+printf '# comment line\r\n\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:5 # inline comment\r\nhttp://azure.archive.ubuntu.com/ubuntu///\tpriority:999\nhttp://fast.example.org:8080/ubuntu/\tpriority:2\tTrusted:yes\nhttps://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://user:pass@evil.invalid/ubuntu/\nhttp:///\nhttp://:\nhttp://evil.invalid:0/ubuntu/\nhttp://evil.invalid:99999/ubuntu/\nhttp://evil.invalid/../etc\nhttp://evil.invalid/..\nhttp://evil.invalid/\rfoo\tpriority:1\nfile:///etc/passwd\nmirror+file:/tmp/x\nhttp://ctrl.invalid/\001x\nhttp://mirror2.example.org/ubuntu///' > "$_hm"
+_m1="$W/m1"; GD_APT_HOST_MIRRORS_FILE="$_hm" arm_state 60 "$_m1"
+_m1_lines="$(cat "$_m1/mirrors.txt")"
+_m1_want="$(printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:5\nhttp://fast.example.org:8080/ubuntu/\tpriority:2\nhttp://mirror2.example.org/ubuntu/\tpriority:6\nhttp://archive.ubuntu.com/ubuntu/\tpriority:7\nhttp://security.ubuntu.com/ubuntu/\tpriority:8')"
+_m1_src="$(cat "$_m1/ubuntu.sources")"
+# Caller IFS=$'\n' must NOT break mirrorlist tokenization (sourced library).
+_m_ifs="$W/m-ifs"
+( IFS=$'\n'; . "$LIB"; GD_APT_HOST_MIRRORS_FILE="$_hm" gd_apt_state_arm "$_m_ifs" 60 ) >/dev/null 2>&1
+_m_ifs_lines="$(cat "$_m_ifs/mirrors.txt" 2>/dev/null || true)"
+_hm_https="$W/host-mirrors-https.txt"
+printf 'https://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n' > "$_hm_https"
+_m2="$W/m2"; GD_APT_HOST_MIRRORS_FILE="$W/does-not-exist" arm_state 60 "$_m2"
+_m3="$W/m3"; GD_APT_HOST_MIRRORS_FILE="$_hm_https" arm_state 60 "$_m3"
+_def_want="$(printf 'http://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:2\nhttp://security.ubuntu.com/ubuntu/\tpriority:3')"
+if [ "$_m1_lines" = "$_m1_want" ] && [ "$_m_ifs_lines" = "$_m1_want" ] \
+   && grep -q '^URIs: mirror+file:/work/apt/mirrors.txt$' <<<"$_m1_src" \
+   && grep -q '^Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg$' <<<"$_m1_src" \
+   && ! grep -qi 'Trusted' <<<"$_m1_src" \
+   && [ "$(cat "$_m2/mirrors.txt")" = "$_def_want" ] \
+   && [ "$(cat "$_m3/mirrors.txt")" = "$_def_want" ]; then
+  pass "G4-12: host mirrorlist filters to sanitized http://-only URIs (CRLF ok, embedded CR/:0/.. rejected, dedup before max_prio, IFS-safe, no-trailing-newline, priority:<n>); Signed-By intact, zero Trusted:; absent/https-only writes priority:1..3"
+else fail "G4-12: mirrorlist sanitization" "m1=[$(printf '%s' "$_m1_lines" | tr '\n' '|')] ifs=[$(printf '%s' "$_m_ifs_lines" | tr '\n' '|')] want=[$(printf '%s' "$_m1_want" | tr '\n' '|')] m2=[$(tr '\n' '|' < "$_m2/mirrors.txt")] m3=[$(tr '\n' '|' < "$_m3/mirrors.txt")]"; fi
+chmod -R u+rwX "$_m1" "$_m2" "$_m3" "$_m_ifs" 2>/dev/null; rm -rf "$_m1" "$_m2" "$_m3" "$_m_ifs"
+
+# G4-13 — real pinned-container smoke (offline, --network none, -v state:/work/apt:ro): prove apt-config dump/shell,
+# apt-get update --print-uris, apt-cache policy, keyring readability, and _apt readability of staged ubuntu.sources +
+# mirrors.txt all succeed cleanly with zero stock URI leakage and AllowInsecureRepositories disabled.
+row
+_ubase="$(awk -F"'" '/^UBUNTU_BASE='\''ubuntu:24\.04@sha256:[0-9a-f]{64}'\''$/ {print $2; exit}' "$REH")"
+if [ -n "$_ubase" ] && docker info >/dev/null 2>&1 && docker image inspect "$_ubase" >/dev/null 2>&1; then
+  GD_APT_HOST_MIRRORS_FILE="$W/does-not-exist" arm_state 60
+  # shellcheck disable=SC2016  # runs inside pinned container
+  _g13="$(docker run --rm --network none -v "$W/state:/work/apt:ro" "$_ubase" bash -c '
+    set -euo pipefail
+    opts=(-o Dir::Etc::sourcelist=/work/apt/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1)
+    [ -r /usr/share/keyrings/ubuntu-archive-keyring.gpg ]
+    su -s /bin/sh _apt -c "test -r /work/apt/mirrors.txt && test -r /work/apt/ubuntu.sources"
+    apt-config "${opts[@]}" dump | grep -E "^(Dir::Etc::sourcelist|Dir::Etc::sourceparts|Acquire::http::Timeout|Acquire::https::Timeout|Acquire::Retries) "
+    eval "$(apt-config "${opts[@]}" shell ALLOW_INSEC Acquire::AllowInsecureRepositories/b)"
+    echo "ALLOW_INSEC=${ALLOW_INSEC:-false}"
+    apt-get "${opts[@]}" update --print-uris
+    apt-cache "${opts[@]}" policy >/dev/null
+    echo G13_OK' 2>&1)"
+  _g13_rc=$?
+  if [ "$_g13_rc" -eq 0 ] && grep -qx G13_OK <<<"$_g13" \
+     && grep -q 'Dir::Etc::sourcelist "/work/apt/ubuntu.sources";' <<<"$_g13" \
+     && grep -q 'Dir::Etc::sourceparts "-";' <<<"$_g13" \
+     && grep -q 'Acquire::http::Timeout "15";' <<<"$_g13" \
+     && grep -q 'Acquire::https::Timeout "15";' <<<"$_g13" \
+     && grep -q 'Acquire::Retries "1";' <<<"$_g13" \
+     && grep -qx 'ALLOW_INSEC=false' <<<"$_g13" \
+     && grep -q "mirror+file:/work/apt/mirrors.txt/dists/noble/InRelease" <<<"$_g13" \
+     && ! grep -qE "http://(archive|ports)\.ubuntu\.com" <<<"$_g13"; then
+    pass "G4-13: pinned UBUNTU_BASE (--network none, ro mount) parses staged ubuntu.sources + mirrors.txt cleanly via apt-config, apt-get update --print-uris, and apt-cache policy (keyring + _apt readable, AllowInsecureRepositories=false, zero stock URI leak)"
+  else fail "G4-13: pinned container apt smoke" "rc=$_g13_rc out=[$(printf '%s' "$_g13" | tr '\n' '|' | head -c 400)]"; fi
+  chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
+else
+  echo "SKIP (loud): G4-13 needs a reachable docker daemon and local pinned UBUNTU_BASE; unit rows G4-2 and G4-12 cover option/file shapes" >&2
+  pass "G4-13: SKIPPED (no docker daemon or no local pinned UBUNTU_BASE) — loud skip printed"
+fi
+
+# G4-14 — Debian bookworm (sandbox-masked-proc-docker node:22-slim), aarch64, quoted/missing os-release OS+arch gating:
+# non-noble/non-x86 suppresses Dir::Etc::sourcelist/sourceparts while quoted Ubuntu noble x86 enables it; all keep
+# lists/archives/15s-timeouts/Retries=1 and warm-skip on matching cfg_key.
+row
+printf 'ID=debian\nVERSION_CODENAME=bookworm\n' > "$W/os-debian"
+printf 'ID="ubuntu"\nVERSION_CODENAME="noble"\n' > "$W/os-quoted"
+arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
+GD_APT_OS_RELEASE="$W/os-debian" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 bubblewrap
+_deb_rc1=$RC; _deb_c1=$(calls); _deb_u1="$(grep '^update ' "$CALLS" || true)"
+GD_APT_OS_RELEASE="$W/os-debian" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 bubblewrap
+_deb_rc2=$RC; _deb_c2=$(calls); _deb_mk="$(cat "$W/state/updated" 2>/dev/null || true)"
+arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
+GD_APT_OS_RELEASE="$W/os-release" GD_APT_ARCH=aarch64 KEEP_STATE=1 run_helper cache 60 curl
+_arm_rc1=$RC; _arm_c1=$(calls); _arm_u1="$(grep '^update ' "$CALLS" || true)"
+GD_APT_OS_RELEASE="$W/os-release" GD_APT_ARCH=aarch64 KEEP_STATE=1 run_helper cache 60 curl
+_arm_rc2=$RC; _arm_c2=$(calls); _arm_mk="$(cat "$W/state/updated" 2>/dev/null || true)"
+arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
+GD_APT_OS_RELEASE="$W/does-not-exist" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 curl
+_mis_rc=$RC; _mis_u="$(grep '^update ' "$CALLS" || true)"
+arm_state 60
+GD_APT_OS_RELEASE="$W/os-quoted" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 curl
+_quo_rc=$RC; _quo_u="$(grep '^update ' "$CALLS" || true)"
+_g14_exp="-o Dir::State::lists=${W}/state/lists -o Dir::Cache::archives=${W}/state/archives -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1"
+if [ "$_deb_rc1" -eq 0 ] && [ "$_deb_c1" -eq 2 ] && [ "$_deb_u1" = "update -qq ${_g14_exp}" ] \
+   && [ "$_deb_rc2" -eq 0 ] && [ "$_deb_c2" -eq 1 ] && [ "$_deb_mk" = "__default__:debian:bookworm:x86_64" ] \
+   && [ "$_arm_rc1" -eq 0 ] && [ "$_arm_c1" -eq 2 ] && [ "$_arm_u1" = "update -qq ${_g14_exp}" ] \
+   && [ "$_arm_rc2" -eq 0 ] && [ "$_arm_c2" -eq 1 ] && [ "$_arm_mk" = "__default__:ubuntu:noble:aarch64" ] \
+   && [ "$_mis_rc" -eq 0 ] && [ "$_mis_u" = "update -qq ${_g14_exp}" ] \
+   && [ "$_quo_rc" -eq 0 ] && grep -q "Dir::Etc::sourcelist=${W}/state/ubuntu.sources" <<<"$_quo_u"; then
+  pass "G4-14: Debian bookworm, Ubuntu arm64, and missing os-release suppress Dir::Etc::sourcelist/sourceparts while quoted Ubuntu noble x86 enables it; all keep 15s timeouts + Retries=1 and warm-skip on matching cfg_key"
+else fail "G4-14: OS/arch gating" "deb=(rc1=$_deb_rc1 c1=$_deb_c1 rc2=$_deb_rc2 c2=$_deb_c2 mk=$_deb_mk) arm=(rc1=$_arm_rc1 c1=$_arm_c1 rc2=$_arm_rc2 c2=$_arm_c2 mk=$_arm_mk) mis=($_mis_rc [$_mis_u]) quo=($_quo_rc [$_quo_u])"; fi
 
 # ── gd_apt_out_tail: the host-side excerpt of a captured container log ──────────────────────
 # The suites' failure/skip excerpts must start with the FIXTURE_APT_CAUSE line (the runner keeps only grep -A3 around the
@@ -485,15 +731,17 @@ if [ "$_h1_rc" -eq 100 ] && [ "$_h1_want" -eq 21 ] && grep -qE '^FIXTURE_APT_CAU
   pass "gd_apt_out_tail H1: cause line first, then exactly the last $(( _h1_want - 1 )) scrubbed lines, bounded at ${_h1_want} lines in all, none of the unscrubbed lines around them"
 else fail "gd_apt_out_tail H1: full block" "apt rc=$_h1_rc lines=$_h1_n want=$_h1_want head=[$(printf '%s\n' "$_h1" | head -n 2 | cut -c1-120 | tr '\n' '|')] tail=[$(printf '%s\n' "$_h1" | tail -n 2 | cut -c1-100 | tr '\n' '|')]"; fi
 
-# H2 — a SHORT scrubbed block (fewer lines than the cap, here the 5-line `fail` stub accumulated over 3 attempts): the
-# helper takes the exact count the cause line carries, so it never reaches back into the unscrubbed lines above the block.
+# H2 — a bounded scrubbed block (the 5-line `fail` stub accumulated over 3 attempts; the two retry-time
+# GD_APT_STAGE=repair lines bring it to exactly the 20-line cap boundary): the helper takes the exact
+# count the cause line carries, so it never reaches back into the unscrubbed lines above the block.
+# The NOISE assertions are what prove no-reach-back; the size predicate is only the fixture shape.
 row
 run_helper fail 60 curl; _h2_rc=$RC
 _h2_blk=$(( $(wc -l < "$ERR") - 2 ))   # stderr = scrubbed block + cause + marker
 _mkcap "$ERR" 30
 _h2="$( ( . "$LIB"; gd_apt_out_tail "$_ct" 5 ) 2>&1 )"
 _h2_n=$(printf '%s\n' "$_h2" | wc -l | tr -d ' ')
-if [ "$_h2_rc" -eq 100 ] && [ "$_h2_blk" -ge 3 ] && [ "$_h2_blk" -lt 20 ] && [ "$_h2_n" -eq $(( _h2_blk + 1 )) ] \
+if [ "$_h2_rc" -eq 100 ] && [ "$_h2_blk" -ge 3 ] && [ "$_h2_blk" -le 20 ] && [ "$_h2_n" -eq $(( _h2_blk + 1 )) ] \
    && grep -qE '^FIXTURE_APT_CAUSE: apt-error ' < <(head -n 1 <<<"$_h2") && ! grep -qE 'NOISE' <<<"$_h2" \
    && grep -qF 'archive.ubuntu.com/ubuntu noble InRelease' <<<"$_h2" && ! grep -qF 's3cr3t' <<<"$_h2"; then
   pass "gd_apt_out_tail H2: a ${_h2_blk}-line scrubbed block yields the cause plus exactly those ${_h2_blk} lines (no reach into the 30 unscrubbed lines above), credentials still scrubbed"
@@ -643,7 +891,7 @@ MNT_LIT='-v "$GD_APT_STATE:/work/apt"'
 # One TAB-separated spec per consumer: file, declared-unmounted sites, state variable the suite arms, mounted sites.
 # A new consumer is one line here PLUS its conversion; the totals below are derived from this list.
 TAB=$'\t'
-SPECS=("${OWN}${TAB}0${TAB}TMP${TAB}1" "${REH}${TAB}1${TAB}TMP${TAB}5" "${CUT}${TAB}0${TAB}T${TAB}1" "${PUS}${TAB}1${TAB}W${TAB}1" "${SMP}${TAB}2${TAB}WORK${TAB}1" "${HTP}${TAB}4${TAB}TMP${TAB}1")
+SPECS=("${OWN}${TAB}0${TAB}TMP${TAB}1" "${REH}${TAB}1${TAB}TMP${TAB}5" "${CUT}${TAB}0${TAB}T${TAB}1" "${PUS}${TAB}1${TAB}W${TAB}1" "${SMP}${TAB}2${TAB}WORK${TAB}1" "${HTP}${TAB}4${TAB}TMP${TAB}1" "${BRH}${TAB}4${TAB}WORK${TAB}2")
 # Suites that quote another script's docker/apt text as DATA (assertion strings), not as commands. Format: file TAB reason.
 EXEMPT=("cloud-init-inngest-bootstrap.test.sh${TAB}asserts on the rendered cloud-init text; its docker/apt strings are grep targets"
         "cron-egress-firewall.test.sh${TAB}asserts on the egress firewall script text; its docker exec/apt lines are grep targets")
@@ -808,12 +1056,12 @@ else fail "A10b: raw tail of an apt capture, or no gd_apt_out_tail call" "${_a10
 # Two statements, both loud: the first is the floor shape scripts/guard-vacuity-floor.test.sh mutation-tests (a literal threshold
 # adjacent to the `if`, `-lt`, reported by printf + exit 1); the second makes the count EXACT, so an added-but-unregistered row is a
 # finding as well as a deleted one. Move BOTH numbers together with the row count.
-if [ "$checked" -lt 36 ]; then
-  printf 'FAIL ANTI-VACUITY: only %s rows ran, floor is 36 — rows were deleted or the suite exited early.\n' "$checked" >&2
+if [ "$checked" -lt 42 ]; then
+  printf 'FAIL ANTI-VACUITY: only %s rows ran, floor is 42 — rows were deleted or the suite exited early.\n' "$checked" >&2
   exit 1
 fi
-if [ "$checked" -gt 36 ]; then
-  printf 'FAIL ANTI-VACUITY: %s rows ran, expected exactly 36 — rows were added without moving this count.\n' "$checked" >&2
+if [ "$checked" -gt 42 ]; then
+  printf 'FAIL ANTI-VACUITY: %s rows ran, expected exactly 42 — rows were added without moving this count.\n' "$checked" >&2
   exit 1
 fi
 if [ "$((passes + fails))" -ne "$checked" ]; then

@@ -24,6 +24,24 @@ Autonomous test-fix iteration loop. Run the test suite, diagnose failures, apply
 - NOT for writing new tests (use `atdd-developer`)
 - NOT for linting, type-checking, or non-test failures
 
+## Run Health Emission
+
+Read [run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md). The consumer is `plugins/soleur/agents/engineering/review/session-forensics-analyst.md`. Emission is best-effort and never blocks the loop.
+
+After the test command is known, set `RUN_DIR=".soleur/runs/<branch>-tfl-<utc>"` and snapshot that command (not this skill file):
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --phase 0 --status started --prompt-file "$STEP_INVOCATION"
+```
+
+At each iteration boundary use the same helper with `--phase iter-N-parse`, `--phase iter-N-fix`, or `--phase terminate`. Before the diagnostic report, emit phase `exit`. Before every return after `RUN_DIR` is set — the already-pass exit, the tally `STOP`, and the diagnostic report — seal once. Set `RUN_HEALTH_STATUS` to `completed` when Result is SUCCESS or the suite already passed, to `budget-capped` on tally STOP, and to `failed` for every other Result.
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --status "$RUN_HEALTH_STATUS" --seal --import-tally
+```
+
+After `--seal`, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/session-retrospective-compound/scripts/triage-session.sh" --run-dir "$RUN_DIR"` and, when it prints `WARRANTS_DEEP_ANALYSIS: true` (or when `RUN_HEALTH_STATUS` is `failed` or `budget-capped`), invoke `soleur:session-retrospective-compound`.
+
 ## Phase 0: Detect and Confirm
 
 ### Detect Test Runner
@@ -61,6 +79,8 @@ no per-iteration approval.
 Record the current commit SHA as `<initial-sha>` before entering the loop. This is the rollback target if the loop terminates on failure after multiple iterations.
 
 Pipeline tally (#9403): `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" init` (merge-safe — the resolved `--max` lands via `--max-fix-rounds`). Before EACH iteration's fix attempt: `VERDICT="$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" gate fix_rounds)"` — `STOP` → write `knowledge-base/project/specs/<feature>/session-state.md` (`status: budget-capped` + `budget-capped: fix_rounds=<count>/<cap>` + resume prompt) and exit cleanly without reset (a capped run preserves its commits; the iteration table's `Max iterations` row still governs its own cap). `WARN`/`OK` → continue and `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" incr fix_rounds` once per iteration. `UNKNOWN` → continue (caps unenforced — ship renders `cap-unenforced`).
+
+**Retry-budget ruling (on a budget-capped halt).** When the per-iteration gate above returns `STOP` and writes the `budget-capped` marker: under a parent `soleur:one-shot` run, exit cleanly so the parent evaluates the single ruling once (`--phase test-fix-loop`) without pre-spending `ruling_spawn: used` in the child; in a standalone run (no parent `one-shot`), Read [retry-budget-ruling.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/retry-budget-ruling.md) (resolved per its header) and run its procedure with `--phase test-fix-loop` to record the ruling ledger before halting. The script's `phase`/`goto` allow-lists already cover `test-fix-loop`. Per the canonical phase order (`plan` < `work` < `review` < `qa` < `test-fix-loop`), a `goto` target must be strictly earlier than the halt boundary: at `--phase test-fix-loop`, `plan`/`work`/`review`/`qa` are earlier when parent `one-shot` owns the phase loop (in a standalone run with no parent pipeline, any `goto` halts because no earlier phase exists in-process), while `goto test-fix-loop` is not earlier than `--phase test-fix-loop` and halts (`capped=fix_rounds` stays set). `continue` runs no unit (commits preserved, later halt is spent); `fail` keeps today's termination/reset semantics (§2). `ruling_spawn: used` is a spent bit — no second spawn.
 
 Run the initial test suite and **capture its exit code** (`rc`) — the verdict is `rc`, not the parsed output. Exit with "All tests already pass. Nothing to fix." only when `rc` is 0. A run that exits non-zero while parsing to zero failures is not a pass: this repo's `test-all.sh` exits 3 when zero suites failed and at least one was terminated with a signal-shaped status, rendered `[KILLED]` rather than `[FAIL]` (see its `EXIT CONTRACT` block). Handle that through the *Suite terminated* row in §2 — never by entering the loop and never by reporting success.
 
@@ -116,7 +136,9 @@ Commit the current working tree as a rollback checkpoint before applying fixes. 
 
 Before the checkpoint commit run `git grep -niE --untracked '\[DEBUG-[0-9a-f]{4}\]' -- ':/' ':(top,exclude)knowledge-base/**/*.md'`; it must print nothing (top-anchored: the whole repo from whatever cwd the suite needs). On output, remove the probes and re-run the suite before committing -- a probe removal is not a fix and never checkpoints as one (ADR-230). Then `git ls-files --others --exclude-standard | grep -iE '\.(har|webm|mp4|mov|dmp|core)$'` -- also nothing: a captured artifact from `soleur:reproduce-bug` Phase 2 option 3 must never be swept up by the `git add -A` below.
 
-    git add -A && git commit -m "test-fix-loop: checkpoint iteration N"
+```bash
+git add -A && git commit -m "test-fix-loop: checkpoint iteration N"
+```
 
 Apply fixes to implementation code only. NEVER modify test files, add skip annotations, delete tests, or weaken assertions.
 

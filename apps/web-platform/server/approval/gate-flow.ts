@@ -15,7 +15,8 @@
  *   approved: consume(id, hash, conversation) -> execution grant -> allow(snapshot).
  *
  * Returns `null` ONLY when the flag is off (or unreadable): the caller then runs the in-memory review gate exactly as
- * it did before this module existed.
+ * it did before this module existed, except that for every approval-required tool only the workspace Owner may answer that
+ * card (#12597, extends #12197 D1).
  */
 
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
@@ -25,16 +26,18 @@ import { REQUESTER_SELF } from "@/lib/approval-copy";
 import {
   ApprovalCanonicalError,
   canonicalizeAction,
-  computeActionHash,
   type CanonicalAction,
   type CanonicalValue,
 } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { isVerifiedRequester } from "./card-visibility";
 import type { ApprovalGateDeps } from "./gate-types";
 import { putGrant } from "./grants";
 import { logApprovalMarker, reportApprovalOp, type ApprovalOpContext } from "./ops";
 import { renderApprovalView } from "./render";
+import { approvalRequestFrame } from "./card-frame";
 import { registerWaiter, unregisterWaiter, waitForDecision, type WaitStatus } from "./waiters";
+import { isObj } from "./is-obj";
 
 // Static deny texts: no tool input, no database text. The agent reads these.
 export const APPROVAL_PENDING_DENY =
@@ -141,8 +144,6 @@ async function boundedByAbort(fn: () => Promise<void>, signal: AbortSignal, dead
   }
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
 /**
  * Every DEFINED value in the snapshot must appear, equal, in the canonical fields: an argument the canonical object
  * does not carry is an argument the Owner was never shown and the hash does not bind. (Zod strips unknown keys when
@@ -187,7 +188,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     enabled = false;
   }
   if (!enabled) {
-    // A session that already ran the approval flow never falls back to the legacy requester-answerable card for the other
+    // A session that already ran the approval flow never falls back to the legacy (Owner-only, #12597) card for the other
     // tools after a mid-session flag-off or flag read error: only the grant-checked tools are protected by the sticky
     // `enforcing`, so every approval-required tool denies for the rest of the session (ADR-309 rollback).
     if (a.approval.grants.enforcing) {
@@ -398,19 +399,22 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
       // a label for someone else is the reattach and landing surfaces' job, behind their Owner proof.
       const isSelf = isVerifiedRequester(a.userId, submitted.approval.requested_by_user_id);
       try {
-        a.sendToClient(a.userId, {
-          type: "approval_request",
-          approvalId,
-          conversationId: a.conversationId,
-          toolName: a.toolName,
-          view: renderApprovalView(action),
-          status: "pending",
-          expiresAt: submitted.approval.expires_at,
-          requestCount: submitted.requestCount,
-          viewerRole,
-          agentWaiting: true,
-          ...(isSelf ? { requester: REQUESTER_SELF } : {}),
-        });
+        a.sendToClient(
+          a.userId,
+          approvalRequestFrame({
+            approvalId,
+            conversationId: a.conversationId,
+            toolName: a.toolName,
+            actionSha256: submitted.approval.action_sha256,
+            view: renderApprovalView(action),
+            status: "pending",
+            expiresAt: submitted.approval.expires_at,
+            requestCount: submitted.requestCount,
+            viewerRole,
+            agentWaiting: true,
+            ...(isSelf ? { requester: REQUESTER_SELF } : {}),
+          }),
+        );
       } catch (err) {
         reportApprovalOp("notifyFailed", err, { ...ctx, extra: { channel: "ws-card" } });
       }

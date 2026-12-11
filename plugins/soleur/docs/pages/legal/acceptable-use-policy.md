@@ -1,6 +1,6 @@
 ---
 title: "Acceptable Use Policy"
-description: "Permitted and prohibited uses of the Soleur platform."
+description: "Soleur's Acceptable Use Policy: the permitted and prohibited uses of the Soleur platform, its AI agents, and the documentation site."
 layout: base.njk
 permalink: legal/acceptable-use-policy/
 ---

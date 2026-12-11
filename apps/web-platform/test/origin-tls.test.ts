@@ -7,6 +7,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { Agent as HttpsAgent, createServer, request as httpsRequest } from "node:https";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -72,6 +73,11 @@ import {
   type OriginTlsEnv,
   type OriginTlsListener,
 } from "@/server/origin-tls";
+import {
+  CLOUDFLARE_ORIGIN_CA_ROOTS,
+  __resetOriginTlsKexCapabilityForTests,
+  getOriginTlsKexCapability,
+} from "@/server/origin-tls-kex-state";
 
 let dir: string;
 const b64 = (s: string) => Buffer.from(s).toString("base64");
@@ -119,6 +125,7 @@ afterEach(() => {
   reportSilentFallback.mockClear();
   warnSilentFallback.mockClear();
   logged.length = 0;
+  __resetOriginTlsKexCapabilityForTests();
 });
 
 const envOf = (m: { key: string; cert: string }) => ({
@@ -449,17 +456,20 @@ describe("startOriginTlsListener", () => {
     expect(tls!.server.keepAliveTimeout).toBeGreaterThan(900_000);
   });
 
-  // headersTimeout is deliberately NOT set on the :443 server (ADR-321, ruling R-A of 2026-11-08): the plain server's assignment is
-  // bounded by Node's requestTimeout (300 s), so mirroring it would loosen the :443 slow-header cutoff from Node's 60 s default to
-  // 300 s for no demonstrated need (an idle keep-alive socket stays open at 75 s with the default, measured on Node 22.23.4 and 26).
+  // headersTimeout is deliberately NOT set on the :443 server (ADR-321, ruling R-A of 2026-11-08): the earlier 910 s assignment on
+  // the plain server was bounded by Node's requestTimeout (300 s), so mirroring it would have loosened the :443 slow-header cutoff
+  // from Node's 60 s default to 300 s for no demonstrated need (an idle keep-alive socket stays open at 75 s with the default,
+  // measured on Node 22.23.4 and 26). The plain :80 server now states 60 s / 300 s explicitly (server/http-timeouts.ts, item 12).
   test("the HTTPS server keeps Node's 60 s headersTimeout (the slow-header cutoff is not loosened)", async () => {
     await boot(envOf(good));
-    expect(tls!.server.headersTimeout).toBeLessThanOrEqual(60_000);
+    // Node's documented defaults, pinned with equality: a bound that merely stays <= is satisfied by 0 (disabled).
+    expect(tls!.server.headersTimeout).toBe(60_000);
+    expect(tls!.server.requestTimeout).toBe(300_000);
   });
   test("origin-tls.ts never assigns headersTimeout (a loosening needs a demonstrated need and an explicit requestTimeout)", () => {
     const src = readFileSync(join(__dirname, "..", "server/origin-tls.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    expect(src).not.toMatch(/headersTimeout\s*=/);
-    expect(src).not.toMatch(/requestTimeout\s*=/);
+    expect(src).not.toMatch(/headersTimeout\s*[:=]/);
+    expect(src).not.toMatch(/requestTimeout\s*[:=]/);
   });
 
   // The once-per-start line is the per-host proof; `required` makes "REQUIRED is live on this host" a direct read.
@@ -754,10 +764,26 @@ describe("wiring and contract pins", () => {
     expect(src).toContain("originTls?.closeAllConnections()");
   });
 
-  test("the plain :80 server uses the same keep-alive constant, with headersTimeout above it (unchanged from main)", () => {
+  test("the plain :80 server uses the same keep-alive constant and states its header bound through applyPlainHttpTimeouts (ADR-321 item 12)", () => {
     const src = stripComments(read("server/index.ts"));
     expect(src).toMatch(/^\s*server\.keepAliveTimeout = ORIGIN_TLS_KEEPALIVE_TIMEOUT_MS;$/m);
-    expect(src).toMatch(/^\s*server\.headersTimeout = ORIGIN_TLS_KEEPALIVE_TIMEOUT_MS \+ 5_000;$/m);
+    expect(src).toMatch(/^\s*applyPlainHttpTimeouts\(server\);$/m);
+    // The inert 910 s assignment is gone; the behaviour is covered in http-timeouts.test.ts.
+    expect(src).not.toMatch(/server\.headersTimeout\s*=/);
+  });
+
+  test("server/index.ts skips the rest of boot on a REQUIRED start whose listener is null, after the reaper and before the ready log", () => {
+    const src = stripComments(read("server/index.ts"));
+    const guard = src.match(/if \(originTls === null && process\.env\[ORIGIN_TLS_REQUIRED_ENV\] === "1"\) return;/g);
+    expect(guard).toHaveLength(1);
+    const guardAt = src.indexOf(guard![0]);
+    const startAt = src.indexOf("originTls = startOriginTlsListener({ httpServer: server })");
+    const reaperAt = src.indexOf("reapOrphanEgressForwarders();");
+    const readyAt = src.indexOf('"Server ready"');
+    expect(startAt).toBeGreaterThan(-1);
+    expect(reaperAt).toBeGreaterThan(startAt);
+    expect(guardAt).toBeGreaterThan(reaperAt);
+    expect(readyAt).toBeGreaterThan(guardAt);
   });
 
   test("the default container port equals the port the run sites publish as host :443", () => {
@@ -778,5 +804,241 @@ describe("wiring and contract pins", () => {
 
   test("the handshake timeout is bounded well below Node's 120 s default", () => {
     expect(ORIGIN_TLS_HANDSHAKE_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
+  });
+});
+
+describe("loopback TLS 1.3 KEX capability self-probe (#13769, CTO T2)", () => {
+  function mintCaSignedLeaf(): { key: string; leafCert: string; rootCert: string } {
+    const caKey = join(dir, "kex-ca.key");
+    const caCrt = join(dir, "kex-ca.crt");
+    const leafKey = join(dir, "kex-leaf.key");
+    const leafCsr = join(dir, "kex-leaf.csr");
+    const leafCrt = join(dir, "kex-leaf.crt");
+    const extPath = join(dir, "kex-leaf.ext");
+    const { writeFileSync } = require("node:fs") as typeof import("node:fs");
+    writeFileSync(extPath, "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:app.soleur.ai\n");
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", caKey, "-out", caCrt, "-days", "30", "-subj", "/CN=Synthetic Origin Test CA",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+      ],
+      { stdio: "pipe" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", leafKey, "-out", leafCsr, "-subj", "/CN=app.soleur.ai",
+      ],
+      { stdio: "pipe" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "x509", "-req", "-in", leafCsr, "-CA", caCrt, "-CAkey", caKey, "-CAcreateserial",
+        "-out", leafCrt, "-days", "30", "-extfile", extPath,
+      ],
+      { stdio: "pipe" },
+    );
+    return {
+      key: readFileSync(leafKey, "utf8"),
+      leafCert: readFileSync(leafCrt, "utf8"),
+      rootCert: readFileSync(caCrt, "utf8"),
+    };
+  }
+
+  test("bundled CLOUDFLARE_ORIGIN_CA_ROOTS parse as valid CA X509Certificates", () => {
+    expect(CLOUDFLARE_ORIGIN_CA_ROOTS).toHaveLength(2);
+    for (const pem of CLOUDFLARE_ORIGIN_CA_ROOTS) {
+      const cert = new X509Certificate(pem);
+      expect(cert.ca).toBe(true);
+      expect(cert.subject).toContain("CloudFlare Origin SSL");
+    }
+  });
+
+  test("self-signed leaf cert probes loopback TLS 1.3 X25519MLKEM768, logs separately, preserves tlsClientError window, and leaks zero key material", async () => {
+    const http = createHttpServer((_req, res) => res.end("ok"));
+    let listener: OriginTlsListener | null = null;
+    try {
+      let resolveProbe!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const probePromise = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolveProbe = r;
+      });
+      listener = startOriginTlsListener({
+        httpServer: http,
+        env: envOf(good),
+        port: 0,
+        onKexProbeDone: resolveProbe,
+      });
+      const probeResult = await probePromise;
+      expect(probeResult).toEqual({ tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" });
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+
+      const probeLog = logged.find((a) => a[1] === "origin-tls: loopback KEX capability probe");
+      expect(probeLog).toBeDefined();
+      expect(probeLog![0]).toEqual({
+        port: (listener!.server.address() as { port: number }).port,
+        tlsProtocol: "TLSv1.3",
+        kexGroup: "X25519MLKEM768",
+        openssl: process.versions.openssl,
+      });
+
+      // Clean socket.end() must not trigger a tlsClientError warning on the server.
+      const clientErrLog = logged.find((a) => String(a[1] ?? "").includes("failed the TLS handshake"));
+      expect(clientErrLog).toBeUndefined();
+      // Zero key or PEM leakage in logs.
+      const serialized = JSON.stringify(logged);
+      expect(serialized).not.toContain("BEGIN PRIVATE KEY");
+      expect(serialized).not.toContain("BEGIN CERTIFICATE");
+      expect(reportSilentFallback).not.toHaveBeenCalled();
+    } finally {
+      listener?.closeAllConnections();
+      listener?.close();
+      http.close();
+    }
+  });
+
+  test("CA-signed leaf with multi-cert PEM chain passes; negative control without issuing CA reports probe_error non-fatally under ORIGIN_TLS_REQUIRED=1", async () => {
+    const chain = mintCaSignedLeaf();
+    const http1 = createHttpServer((_req, res) => res.end("ok"));
+    let listener1: OriginTlsListener | null = null;
+    try {
+      let resolveOk!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const okPromise = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolveOk = r;
+      });
+      listener1 = startOriginTlsListener({
+        httpServer: http1,
+        env: {
+          [ORIGIN_TLS_KEY_ENV]: b64(chain.key),
+          [ORIGIN_TLS_CERT_ENV]: b64(`${chain.leafCert}\n${chain.rootCert}`),
+        },
+        port: 0,
+        onKexProbeDone: resolveOk,
+      });
+      const okRes = await okPromise;
+      expect(okRes).toEqual({ tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" });
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+    } finally {
+      listener1?.closeAllConnections();
+      listener1?.close();
+      http1.close();
+    }
+
+    // Negative control: leaf-only CA-signed cert (neither self-signed nor issued by Cloudflare Origin CA)
+    // must fail verify with probe_error, stay non-fatal even under ORIGIN_TLS_REQUIRED=1, and never call exit.
+    const http2 = createHttpServer((_req, res) => res.end("ok"));
+    const exitSpy = vi.fn();
+    let listener2: OriginTlsListener | null = null;
+    try {
+      let resolveErr!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const errPromise = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolveErr = r;
+      });
+      listener2 = startOriginTlsListener({
+        httpServer: http2,
+        env: {
+          [ORIGIN_TLS_KEY_ENV]: b64(chain.key),
+          [ORIGIN_TLS_CERT_ENV]: b64(chain.leafCert),
+          [ORIGIN_TLS_REQUIRED_ENV]: "1",
+        },
+        port: 0,
+        exit: exitSpy,
+        onKexProbeDone: resolveErr,
+      });
+      const errRes = await errPromise;
+      expect(errRes).toEqual({ tlsProtocol: "unknown", kexGroup: "probe_error" });
+      expect(getOriginTlsKexCapability()).toBe("probe_error");
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(listener2!.server.listening).toBe(true);
+      expect(reportSilentFallback).not.toHaveBeenCalled();
+    } finally {
+      listener2?.closeAllConnections();
+      listener2?.close();
+      http2.close();
+    }
+  });
+
+  test("fast close(), direct server.close(), and closeAllConnections() cancel an in-flight loopback probe and reset state to inactive", async () => {
+    const scenarios: Array<(l: OriginTlsListener) => void> = [
+      (l) => l.close(),
+      (l) => l.server.close(),
+      (l) => {
+        l.closeAllConnections();
+        l.close();
+      },
+    ];
+    for (const shutdown of scenarios) {
+      logged.length = 0;
+      const http = createHttpServer((_req, res) => res.end("ok"));
+      const onKexProbeDone = vi.fn();
+      let listener: OriginTlsListener | null = null;
+      let stateBeforeListening: string | null = null;
+      await new Promise<void>((resolve) => {
+        listener = startOriginTlsListener({
+          httpServer: http,
+          env: envOf(good),
+          port: 0,
+          onKexProbeStart: () => {
+            // Probe socket is now live and in-flight — shutdown must invoke cancelProbe().
+            listener!.server.once("close", () => resolve());
+            shutdown(listener!);
+          },
+          onKexProbeDone,
+        });
+        // Immediately after startOriginTlsListener() returns (before listen callback),
+        // capability must already be "pending" so /internal/metrics polls retry.
+        stateBeforeListening = getOriginTlsKexCapability();
+      });
+      http.close();
+      expect(stateBeforeListening).toBe("pending");
+      expect(getOriginTlsKexCapability()).toBe("inactive");
+      const probeLogs = logged.filter((a) => a[1] === "origin-tls: loopback KEX capability probe");
+      expect(probeLogs).toEqual([]);
+      expect(onKexProbeDone).not.toHaveBeenCalled();
+    }
+  });
+
+  test("overlapping startOriginTlsListener generations prevent a stale listener from clobbering a newer listener's capability state", async () => {
+    const http1 = createHttpServer((_req, res) => res.end("ok"));
+    const http2 = createHttpServer((_req, res) => res.end("ok"));
+    let listener1: OriginTlsListener | null = null;
+    let listener2: OriginTlsListener | null = null;
+    try {
+      let resolve2!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const done2 = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolve2 = r;
+      });
+      listener1 = startOriginTlsListener({
+        httpServer: http1,
+        env: envOf(good),
+        port: 0,
+      });
+      listener2 = startOriginTlsListener({
+        httpServer: http2,
+        env: envOf(good),
+        port: 0,
+        onKexProbeDone: resolve2,
+      });
+      await done2;
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+      // Closing the older listener1 must NOT clear listener2's active state.
+      listener1?.closeAllConnections();
+      listener1?.close();
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+      // Closing the active listener2 resets state to "inactive".
+      listener2?.closeAllConnections();
+      listener2?.close();
+      expect(getOriginTlsKexCapability()).toBe("inactive");
+    } finally {
+      listener1?.closeAllConnections();
+      listener1?.close();
+      listener2?.closeAllConnections();
+      listener2?.close();
+      http1.close();
+      http2.close();
+    }
   });
 });

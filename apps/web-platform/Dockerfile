@@ -1,6 +1,6 @@
 # Stage 1: Install all dependencies (cached when package files unchanged)
-# node:22-slim @ Node 22.23.4 (CVE-2026-111497 fix); digest rotation tracked in #7288
-FROM node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS deps
+# node:24-trixie-slim @ Node 24.23.0 LTS (OpenSSL 3.5.9, Debian 13 Trixie OpenSSH_10.0p2, #13769); digest rotation tracked in #7288
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -43,7 +43,7 @@ RUN ./node_modules/.bin/esbuild next.config.ts --bundle --format=esm --platform=
 # production uses (the Flagsmith identity read, never the env mirror: when Flagsmith does not answer the CLI prints `unresolved` and the
 # synthetic skips the run). node_modules stays external (all prod deps), so the bundle is ~26 kB of app code. An image that predates
 # it is `no_ping reason=probe_absent`, never a `fail`. test/resolve-sandbox-selector.test.ts builds it with THIS line and runs it.
-RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node22 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
+RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
 
 # Stage 3: Global CLI tools (the three `npm install -g` layers the runner needs).
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs
@@ -52,7 +52,7 @@ RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle 
 # that also needs apt, the rolling cli.github.com repo and the Playwright CDN. `runner` is
 # FROM this stage, so the move alone changes no layer; editing an install line re-keys that layer and
 # everything after it once. Tested for structure in test/c4-likec4-version-pin.test.ts.
-FROM node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS cli-tools
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS cli-tools
 
 # Install Claude Code CLI (needed by Agent SDK)
 # KEEP IN SYNC with the `@anthropic-ai/claude-code` pin in package.json: the
@@ -66,7 +66,7 @@ FROM node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fd
 # pins agree and that the installed bundle knows every tier model id.
 # No `--before` on this line: the tree is the package plus its exact-pinned platform
 # packages and nothing floating, asserted offline in claude-cli-pin-knows-models.test.ts.
-RUN npm install -g @anthropic-ai/claude-code@2.1.311
+RUN npm install -g @anthropic-ai/claude-code@2.1.321
 
 # LikeC4 CLI for runtime diagram re-render after a Code-tab Save (#4964).
 # Global install (NOT a package.json dep) — same pattern as the line above —
@@ -120,7 +120,7 @@ FROM cli-tools AS runner
 # `npm ci --omit=dev`, which sits below BUILD_SHA, is tracked as #5055.)
 
 # Install git (workspace provisioning) + bubblewrap/socat (Agent SDK sandbox)
-# ca-certificates: required for git HTTPS clone — node:22-slim omits it (#1645)
+# ca-certificates: required for git HTTPS clone — node:24-trixie-slim omits it (#1645)
 #
 # IMPORTANT: `socat` is load-bearing for the Agent SDK sandbox — not just for
 # networking. The SDK's bwrap argv unconditionally includes socat-backed
@@ -144,6 +144,36 @@ FROM cli-tools AS runner
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git bubblewrap socat qpdf jq openssh-client libcap2-bin \
     && rm -rf /var/lib/apt/lists/*
+
+# #9600 build-time floor: `safe.bareRepository=explicit` (the agent-env config-carrier pin,
+# server/agent-env.ts GIT_CARRIER_ENV_PIN) needs git 2.38 or later and is silently INERT below it, so
+# a base-image change that lowers git would reopen the committed-bare-repository carrier with every
+# test green. Fail the build instead. The awk END rule fails closed when `git --version` printed nothing
+# (a pipeline's status is awk's, and awk exits 0 on empty input). Guarded by
+# test/dockerfile-git-version-floor.test.ts.
+RUN git --version | awk '{ split($3, v, "."); exit !(v[1] + 0 > 2 || (v[1] + 0 == 2 && v[2] + 0 >= 38)) } END { if (NR == 0) exit 1 }' \
+    || { echo "$(git --version 2>&1): git older than 2.38 or unreadable, the safe.bareRepository pin would be inert (#9600)" >&2; exit 1; }
+
+# #13769 build-time PQC runtime floor (ADR-343): require Node >= 24 (client
+# TLSSocket.getEphemeralKeyInfo() ML-KEM group reporting), OpenSSL >= 3.5
+# (X25519MLKEM768), and Debian Trixie openssh-client advertising
+# mlkem768x25519-sha256. Guarded by test/dockerfile-pqc-runtime-floor.test.ts.
+RUN set -e; \
+    node -p 'process.versions.node + " " + process.versions.openssl' \
+      | awk '{ split($1, n, "."); sub(/^v/, "", n[1]); split($2, o, "."); sub(/[^0-9].*/, "", o[2]); ok = (n[1]+0 >= 24 && (o[1]+0 > 3 || (o[1]+0 == 3 && o[2]+0 >= 5))); exit !ok } END { if (NR == 0) exit 1 }' \
+      || { echo "PQC runtime floor failed: need node>=24 and openssl>=3.5 (#13769)" >&2; exit 1; }; \
+    ssh -Q kex | grep -qx 'mlkem768x25519-sha256' \
+      || { echo "PQC runtime floor failed: ssh -Q kex lacks mlkem768x25519-sha256 (#13769)" >&2; exit 1; }
+
+# #9600 agent session identity. The agent env pins GIT_CONFIG_GLOBAL (server/agent-env.ts) so HOME's
+# writable ~/.gitconfig is never read; this root-owned, read-only (bound under /usr) identity-only file
+# is what it points at, restoring the fallback commit identity the HOME global used to supply. Local
+# workspace identity still wins. Identity ONLY: no safe.directory, credential.*, core.*, include, url.*
+# or filter.* may ever be added here. The last step proves git derives THIS identity from the file (not an auto-detected host identity).
+RUN mkdir -p /usr/local/share/soleur \
+    && printf '[user]\n\tname = github-actions[bot]\n\temail = 41898282+github-actions[bot]@users.noreply.github.com\n' > /usr/local/share/soleur/agent.gitconfig \
+    && chmod 0644 /usr/local/share/soleur/agent.gitconfig \
+    && [ "$(cd / && GIT_CONFIG_GLOBAL=/usr/local/share/soleur/agent.gitconfig GIT_CONFIG_NOSYSTEM=1 git var GIT_AUTHOR_IDENT | sed 's/ <.*//')" = "github-actions[bot]" ]
 
 # #5863 arm F — the mountns-only outer session wrap deliberately carries ZERO
 # --unshare-* flags: the vendored inner sandbox unconditionally unshares
@@ -205,6 +235,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 # test/playwright-mcp-version-pin.test.ts.
 RUN npx playwright@1.61.0-alpha-1778188671000 install --with-deps chromium
 
+# Stage 3 KB semantic weights (#13311, ADR-337): fetch SHA256-verified
+# Xenova/all-MiniLM-L6-v2 (~22.59 MiB, Apache-2.0) at image-build time and bake
+# read-only under /usr/local/share/soleur/models/ (inside agent-outer-wrap's
+# /usr ro-bind). Kept ABOVE WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per
+# CACHE-ORDERING INVARIANT so the model layer stays cached across releases and
+# runner installs run in parallel with the builder stage.
+COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs
+COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
+RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -236,7 +276,7 @@ RUN npm ci --omit=dev
 # Next.js — if Next ever drops it, this assertion fires loudly instead of breaking
 # kb-share image previews silently.
 # See #3422 / Ref #3410.
-RUN node -e "require.resolve('pdfjs-dist/legacy/build/pdf.mjs'); require.resolve('sharp')"
+RUN node -e "require.resolve('pdfjs-dist/legacy/build/pdf.mjs'); require.resolve('sharp'); require.resolve('@huggingface/transformers')"
 
 # Next.js build output + public assets (icons, service worker)
 COPY --from=builder /app/public ./public
@@ -261,6 +301,11 @@ COPY --from=builder /app/scripts/sandbox-canary.mjs ./scripts/sandbox-canary.mjs
 # GitHub App key acceptance probe (#8609): ci-deploy.sh `docker exec`s it in the canary before the
 # swap and the boot path in the booted container. Standalone node:crypto + fetch, like the canary.
 COPY --from=builder /app/scripts/github-app-key-probe.mjs ./scripts/github-app-key-probe.mjs
+# Stage 3 KB semantic (#13311, ADR-337): 4-file offline-core mirror (loaded via
+# native Node ESM import(pathToFileURL) so dist/server and .next/server share
+# one vectorMatrixLru) plus weight-free canary probe. Never copy bake-kb-semantic-weights.mjs.
+COPY --from=builder /app/lib/kb-semantic ./lib/kb-semantic
+COPY --from=builder /app/scripts/kb-semantic-canary-probe.mjs ./scripts/kb-semantic-canary-probe.mjs
 COPY --from=builder /app/infra/sandbox-canary-argv.json ./infra/sandbox-canary-argv.json
 
 # Per-dispatch egress forwarder (#9534, fix #9952): spawnEgressForwarder()
@@ -378,6 +423,7 @@ COPY --from=builder \
   /app/infra/journald-soleur.conf \
   /app/infra/soleur-host-bootstrap.sh \
   /app/infra/cosign-trusted-root.json \
+  /app/infra/soleur-doppler-fetch.sh \
   /app/infra/vector.toml \
   /app/infra/seccomp-bwrap.json \
   /app/infra/apparmor-soleur-bwrap.profile \
@@ -393,6 +439,9 @@ COPY --from=builder \
   /app/infra/web-bash-synthetic.service \
   /app/infra/web-bash-synthetic.timer \
   /app/infra/sdk-bash-verdict.sh \
+  /app/infra/host-kernel-marker.sh \
+  /app/infra/host-kernel-marker.service \
+  /app/infra/host-kernel-marker.timer \
   /app/infra/web-zot-consumer-probe.sh \
   /app/infra/web-zot-consumer-probe.service \
   /app/infra/web-zot-consumer-probe.timer \
@@ -428,17 +477,26 @@ RUN set -e; \
     all="$(getcap -r /)"; \
     [ -z "$all" ] || { echo "FATAL: unexpected file-cap binaries: $all" >&2; exit 1; }
 
-# Non-root user (UID 1001 avoids collision with node:22-slim's built-in node user at UID 1000)
+# Non-root user (UID 1001 avoids collision with node:24-trixie-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
-# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). The image must own that directory for
-# uid 1001: nothing is mounted there (the tree sits in the container's writable layer and is discarded at
-# redeploy), so without it every session fails EACCES at mkdir. Only the leaf is chowned: /var/lib/soleur stays
-# root-owned, because the egress-token mount lands under it. git-data-flag-precheck.sh gates the flip on this line.
+# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365,
+# R-PR3-CLAUDE-MOUNT), /var/lib/soleur/worktrees and /home/soleur/.claude are bind-mounted from disjoint
+# sibling directories on the host LUKS volume (/mnt/data/worktrees/<gen>/worktrees and
+# /mnt/data/worktrees/<gen>/claude). Pre-creating, chowning to 1001:1001, and chmod 0700 on
+# /home/soleur/.claude and /home/soleur/.claude/projects ensures local/dev runs stay writable and private
+# while keeping /var/lib/soleur root-owned (egress-token mount). git-data-flag-precheck.sh gates the flip
+# on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
 RUN useradd --no-log-init --uid 1001 -m soleur \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
-    && chown 1001:1001 /var/lib/soleur/worktrees
+    && chown 1001:1001 /var/lib/soleur/worktrees \
+    && mkdir -p /home/soleur/.claude/projects \
+    && chown -R 1001:1001 /home/soleur/.claude \
+    && chmod 0700 /home/soleur/.claude /home/soleur/.claude/projects
 USER soleur
+# Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
+# /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global
+# identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).
 RUN git config --global user.name "github-actions[bot]" \
     && git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 

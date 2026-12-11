@@ -647,6 +647,28 @@ rather than left implicit in a passing gate.
 > mechanism by decision: ADR-172's amendment of 2026-09-28 records `push-config` as realized by it,
 > and `restart` / `reclaim` as not built. No in-place lever sits beside it.
 
+> **Note 2026-12-09 (#11488):** the push arm no longer delivers on a watermark commit it cannot
+> use. (An unmeasurable watermark RENDER still delivers, as the #7582 note above records.) A
+> missing watermark, an unreadable run list, and a watermark that is not an ancestor of the head
+> each used to fall to `deliver=true`, which authorized destroying the sole pull path with the
+> render inputs byte-identical. Each now proves the answer another way or refuses with
+> `unproven=<reason>`, one of four: `cap` (#10650), `ancestry`, `watermark-unreadable`,
+> `no-watermark`. A `behind` watermark is `deliver=false` only when this run was created before the
+> watermark run AND a second compare shows the watermark still in `main`'s history: it then
+> contains the head, so delivering would roll the host back, and the creation-time order keeps a
+> skip from moving the watermark back to an older head. Every other `behind`, a `diverged`
+> watermark, and any other compare status refuse with `ancestry`, with no blob compare; only the
+> cap arm reads blobs. `no-watermark`, `watermark-unreadable` and `ancestry` concern the watermark
+> or the run history, not the push's diff, so later pushes inherit them (only a force-push that
+> rewinds `main` causes its own `ancestry`) and the PR comment alone can miss them: their verdicts
+> also go to the (deduplicated) owner issue. `no-watermark`, `diverged` and a watermark off `main`
+> recur until a re-fire; a transient case adds one comment to the open owner issue, or opens one
+> when none is open. `cap` goes to the PR only. The
+> manual re-fire arm is unchanged. It is the only route forward from `no-watermark`, from
+> `diverged`, and from a watermark missing from `main`. This narrows the authorization above; it
+> adds none. Operator detail: `registry-host-replace-dispatch.md` § Reading a verdict (the
+> `gate-unproven` row).
+
 ## Amendment 2026-09-28 — the boot-image asset is a replace precondition (P6, #8714 step 5.3b-iii)
 
 The registry host no longer pulls zot from ghcr.io at boot. It downloads a release asset of this

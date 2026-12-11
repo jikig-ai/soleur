@@ -1,0 +1,797 @@
+#!/usr/bin/env bash
+# Mutation matrix for tests/scripts/lib/bastion-host-replace-gate.sh (Guard 1, #12879; ADR-327 step 2b).
+# The workflow's wiring (step order, if: strings, the plan chain, the -replace branch) is pinned by
+# executing its steps in tests/scripts/test-bastion-host-replace-workflow.sh (Q-R4), not by grep here.
+#
+# PROPERTY. A bastion-host-replace apply runs only on a plan that matches one of two arms:
+#   replace   the plan destroys exactly the one live soleur-bastion whose id the dispatch pin, the
+#             Hetzner API and the plan's before.id agree on (compared as strings), recreates it,
+#             recreates its NIC at 10.0.1.70 and re-binds its zero-rule firewall attachment by id;
+#   recovery  (pin `none`) the plan creates the server only when neither state nor the API holds any
+#             soleur-bastion.
+# On both arms the firewall's LIVE binding (hcloud_firewall.bastion's after.apply_to, which the provider's
+# Read fills) is what an attachment update can unbind (Q-R1/Q-R2 as amended 2026-11-28 on measurement): the
+# pinned server alone or nothing (replace), nothing at all (recovery). before.server_ids never shrinks on
+# refresh, so its values do not gate; it must be readable, label-free and of this firewall.
+# In both arms the host key and the firewall are exactly no-op and nothing outside
+# bastion-resources.txt changes. That includes betteruptime_heartbeat.bastion (Guard 2, #13113): the server's
+# user_data references it, so every canonical plan carries it first, exactly no-op.
+#
+# Fixtures are synthesized (ADR-322) with the real types and shapes: a STRING before.id in the plan, a
+# NUMERIC id in the Hetzner document, and the firewall and attachment exactly as provider hcloud 1.63.0 (the
+# locked version) plans them against a fake API: a healthy bound firewall is no-op with apply_to
+# [{"label_selector":"","server":<id>}], the attachment's before.label_selectors is [], and its
+# after.server_ids is wholly unknown (row 1b holds the other accepted rendering, [null] with [true]). Every
+# RED row names the ABORT substring it expects; the substring is matched against ABORT lines only.
+#
+# ANTI-VACUITY. `cases` moves at every assertion; H1 re-runs every RED row against a gate replaced by
+# `return 0` and requires each to flip; every helper that owns a verdict (row, irow, nrow, scratch_row,
+# gmrow, gprow, the H1 predicate) is driven once with a must-fail input and must report the failure
+# (CONTROLS, below); the floors and passes+fails==cases are reported by printf + exit 1, never through
+# fail() (ADR-193).
+#
+# Run: bash tests/scripts/test-bastion-host-replace-gate.sh
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "${DIR}/../.." && pwd)"
+GATE="${ROOT}/tests/scripts/lib/bastion-host-replace-gate.sh"
+COMMON="${ROOT}/tests/scripts/lib/bastion-gate-common.sh"
+
+cases=0
+passes=0
+fails=0
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() { fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; [[ -z "${2:-}" ]] || printf '       %s\n' "$(head -c 900 <<<"$2")"; }
+
+# INSTRUMENT SELF-TEST (ADR-193): both helpers must move their own counter and only it.
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail)" >/dev/null
+if [[ "$passes" -ne 1 || "$fails" -ne 1 ]]; then
+  printf 'FATAL: INSTRUMENT BROKEN (passes=%d fails=%d after one call each)\n' "$passes" "$fails" >&2
+  exit 2
+fi
+passes=0
+fails=0
+
+harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || harness "jq is required"
+command -v python3 >/dev/null 2>&1 || harness "python3 is required"
+WORK="$(mktemp -d "${TMPDIR}/bhrg.XXXXXXXX")" || harness "mktemp failed"
+case "$WORK" in /*/bhrg.*) : ;; *) harness "mktemp returned '$WORK'" ;; esac
+trap 'rm -rf "${WORK:?}"' EXIT
+# Every gate output any row captures is appended here, for the key-marker row at the end.
+ALL_OUT="$WORK/all-gate-output.txt"; : > "$ALL_OUT"
+
+GATE_PRESENT=0
+if [[ -f "$GATE" ]]; then
+  # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
+  source "$GATE"
+  declare -F bastion_host_replace_gate >/dev/null && declare -F bastion_replace_identity >/dev/null && GATE_PRESENT=1
+fi
+# RED until the gate exists: every row then fails on the missing function, never skips.
+if [[ "$GATE_PRESENT" != 1 ]]; then
+  bastion_host_replace_gate() { echo "bastion_host_replace_gate: NOT IMPLEMENTED"; return 99; }
+  bastion_replace_identity() { echo "bastion_replace_identity: NOT IMPLEMENTED"; return 99; }
+  bastion_replace_next_dispatch() { echo "bastion_replace_next_dispatch: NOT IMPLEMENTED"; return 99; }
+fi
+# DR-1 (#12867 J-a): RED until it exists.
+declare -F bastion_replace_jump_refusal >/dev/null || bastion_replace_jump_refusal() { echo "bastion_replace_jump_refusal: NOT IMPLEMENTED"; return 99; }
+GATE_FN=bastion_host_replace_gate
+
+PIN=61234567
+OTHER=70000000
+MARK=SYNTHETIC-KEY-MARKER
+# ── The canonical replace plan (string before.id, numeric NIC/attachment ids, every key field marked) ──
+cat > "$WORK/replace.json" <<JSON
+{
+  "format_version": "1.2",
+  "prior_state": {"values": {"root_module": {"resources": [
+    {"address": "tls_private_key.bastion_host_ssh", "type": "tls_private_key",
+     "values": {"algorithm": "ED25519", "private_key_openssh": "${MARK}-openssh", "private_key_pem": "${MARK}-pem",
+                "private_key_pem_pkcs8": "${MARK}-pkcs8", "public_key_openssh": "ssh-ed25519 AAAA"}},
+    {"address": "hcloud_server.bastion", "type": "hcloud_server",
+     "values": {"id": "${PIN}", "name": "soleur-bastion", "server_type": "cpx12"}}
+  ]}}},
+  "resource_changes": [
+    {"address": "tls_private_key.bastion_host_ssh", "type": "tls_private_key",
+     "change": {"actions": ["no-op"],
+                "before": {"algorithm": "ED25519", "private_key_openssh": "${MARK}-openssh", "private_key_pem": "${MARK}-pem", "private_key_pem_pkcs8": "${MARK}-pkcs8"},
+                "after": {"algorithm": "ED25519", "private_key_openssh": "${MARK}-openssh", "private_key_pem": "${MARK}-pem", "private_key_pem_pkcs8": "${MARK}-pkcs8"},
+                "after_unknown": {}}},
+    {"address": "hcloud_firewall.bastion", "type": "hcloud_firewall",
+     "change": {"actions": ["no-op"],
+                "before": {"id": "9001", "name": "soleur-bastion", "rule": [], "apply_to": [{"label_selector": "", "server": ${PIN}}], "labels": {"app": "soleur-web-platform", "role": "bastion"}},
+                "after": {"id": "9001", "name": "soleur-bastion", "rule": [], "apply_to": [{"label_selector": "", "server": ${PIN}}], "labels": {"app": "soleur-web-platform", "role": "bastion"}},
+                "after_unknown": {}}},
+    {"address": "hcloud_server.bastion", "type": "hcloud_server",
+     "change": {"actions": ["delete", "create"],
+                "before": {"id": "${PIN}", "name": "soleur-bastion", "server_type": "cpx12", "labels": {"app": "soleur-web-platform", "role": "bastion"}, "firewall_ids": []},
+                "after": {"name": "soleur-bastion", "server_type": "cpx12", "labels": {"app": "soleur-web-platform", "role": "bastion"}, "firewall_ids": null},
+                "after_unknown": {"id": true, "ipv4_address": true}}},
+    {"address": "hcloud_server_network.bastion", "type": "hcloud_server_network",
+     "change": {"actions": ["delete", "create"],
+                "before": {"id": "${PIN}-5001", "server_id": ${PIN}, "ip": "10.0.1.70", "subnet_id": "5001-10.0.1.0/24"},
+                "after": {"ip": "10.0.1.70", "subnet_id": "5001-10.0.1.0/24"},
+                "after_unknown": {"id": true, "server_id": true}}},
+    {"address": "hcloud_firewall_attachment.bastion", "type": "hcloud_firewall_attachment",
+     "change": {"actions": ["update"],
+                "before": {"id": "9001", "firewall_id": 9001, "server_ids": [${PIN}], "label_selectors": []},
+                "after": {"id": "9001", "firewall_id": 9001, "label_selectors": []},
+                "after_unknown": {"label_selectors": [], "server_ids": true}}}
+  ],
+  "configuration": {"root_module": {"resources": [
+    {"address": "hcloud_server.bastion", "expressions": {"name": {"constant_value": "soleur-bastion"}}},
+    {"address": "hcloud_firewall.bastion", "expressions": {
+      "labels": {"constant_value": {"app": "soleur-web-platform", "role": "bastion"}}, "name": {"constant_value": "soleur-bastion"}}},
+    {"address": "hcloud_firewall_attachment.bastion", "expressions": {
+      "firewall_id": {"references": ["hcloud_firewall.bastion.id", "hcloud_firewall.bastion"]},
+      "server_ids": {"references": ["hcloud_server.bastion.id", "hcloud_server.bastion"]}}}
+  ]}}
+}
+JSON
+jq -e '.resource_changes | length == 5' "$WORK/replace.json" >/dev/null || harness "replace fixture is not valid JSON"
+# ── The heartbeat the server's user_data references (#13113, Guard 2) ───────────────────────────
+# betteruptime_heartbeat.bastion is created by the per-merge apply and is NOT in bastion-resources.txt: it is
+# upstream of hcloud_server.bastion (its URL is rendered into user_data), so a scoped bastion plan carries it
+# and it must be exactly no-op. Every entry below is the resource_changes entry provider better-uptime 0.20.17
+# (the locked version) and terraform 1.10.5 (the workflows' version) planned on 2026-11-29 against a fake local
+# API, with only the id and the URL token synthetic: `noop` (born paused), `live` (the monitor unpaused at
+# the API, `paused` ignored), `create` (absent from state) and `update` (grace drifted at the API).
+cat > "$WORK/hb-base.json" <<'JSON'
+{"noop": {"call": false, "created_at": "2026-11-29T00:00:00.000Z", "critical_alert": false, "email": true, "grace": 1200,
+          "heartbeat_group_id": 0, "id": "77001", "maintenance_days": [], "maintenance_from": "", "maintenance_timezone": "UTC",
+          "maintenance_to": "", "name": "soleur-bastion-prd", "paused": true, "paused_at": "2026-11-29T00:00:00.000Z",
+          "period": 60, "policy_id": "", "push": false, "sms": false, "sort_index": 0, "status": "paused",
+          "team_name": "Your team", "team_wait": 0, "updated_at": "2026-11-29T00:00:00.000Z",
+          "url": "https://uptime.betterstack.com/api/v1/heartbeat/@BEAT@"},
+ "create": {"call": false, "email": true, "grace": 1200, "name": "soleur-bastion-prd", "paused": true, "period": 60,
+            "policy_id": null, "push": false, "sms": false, "team_name": "Your team", "team_wait": 0},
+ "create_unknown": {"created_at": true, "critical_alert": true, "heartbeat_group_id": true, "id": true, "maintenance_days": true,
+                    "maintenance_from": true, "maintenance_timezone": true, "maintenance_to": true, "paused_at": true,
+                    "sort_index": true, "status": true, "updated_at": true, "url": true}}
+JSON
+jq --arg beat "${MARK}-beat" '
+  def entry($actions; $before; $after; $unknown; $bs): {address: "betteruptime_heartbeat.bastion", mode: "managed",
+    type: "betteruptime_heartbeat", name: "bastion", provider_name: "registry.terraform.io/betterstackhq/better-uptime",
+    change: {actions: $actions, before: $before, after: $after, after_unknown: $unknown,
+             before_sensitive: $bs, after_sensitive: {maintenance_days: []}}};
+  (.noop | .url |= sub("@BEAT@"; $beat)) as $n
+  | ($n + {paused: false, paused_at: "", status: "up", updated_at: "2026-11-29T01:00:00.000Z"}) as $l
+  | {noop: entry(["no-op"]; $n; $n; {}; {maintenance_days: []}),
+     live: entry(["no-op"]; $l; $l; {}; {maintenance_days: []}),
+     create: entry(["create"]; null; .create; .create_unknown; false),
+     update: entry(["update"]; $l + {grace: 300}; $l; {}; {maintenance_days: []})}' "$WORK/hb-base.json" > "$WORK/hb.json" \
+  || harness "heartbeat fixture edit failed"
+# Every canonical plan (the recovery plan is derived from this one) carries it first; its URL carries the marker,
+# so the key-marker row at the end also proves that no gate output prints it.
+jq --slurpfile h "$WORK/hb.json" '.resource_changes = [$h[0].noop] + .resource_changes' "$WORK/replace.json" > "$WORK/replace-hb.json" \
+  && mv "$WORK/replace-hb.json" "$WORK/replace.json" || harness "heartbeat fixture did not land in the replace plan"
+# ── The canonical recovery plan (the destroy landed, the create did not, as the provider plans it): no
+# server in state, a bare create, the firewall bound to nothing, the attachment's before still the dead id ──
+jq '.prior_state.values.root_module.resources |= map(select(.address != "hcloud_server.bastion"))
+  | .resource_changes |= map(
+      if .address == "hcloud_server.bastion" then .change.actions = ["create"] | .change.before = null
+      elif .address == "hcloud_server_network.bastion" then .change.actions = ["create"] | .change.before = null
+      elif .address == "hcloud_firewall.bastion" then .change.before.apply_to = [] | .change.after.apply_to = []
+      else . end)' "$WORK/replace.json" > "$WORK/recovery.json" || harness "recovery fixture edit failed"
+# ── The Hetzner documents ──
+printf '{"servers":[{"id":%s,"name":"soleur-bastion","status":"running","labels":{"app":"soleur-web-platform","role":"bastion"}}],"meta":{"pagination":{"total_entries":1}}}\n' "$PIN" > "$WORK/api1.json"
+printf '{"servers":[],"meta":{"pagination":{"total_entries":0}}}\n' > "$WORK/api0.json"
+
+# FIXTURE TYPE SELF-CHECK: the real types, or the tostring rows prove nothing.
+cases=$((cases + 1))
+if jq -e '(.prior_state.values.root_module.resources[] | select(.address == "hcloud_server.bastion") | .values.id | type) == "string"
+   and ([.resource_changes[] | select(.address == "hcloud_server.bastion") | .change.before.id | type] == ["string"])
+   and ([.resource_changes[] | select(.address == "hcloud_firewall_attachment.bastion") | .change.before.server_ids | map(type)] == [["number"]])
+   and ([.resource_changes[] | select(.address == "hcloud_firewall_attachment.bastion") | .change | (.after | has("server_ids")), .after_unknown.server_ids, .before.label_selectors] == [false, true, []])
+   and ([.resource_changes[] | select(.address == "hcloud_firewall.bastion") | .change | .before.apply_to, .after.apply_to] == [[{label_selector: "", server: '"$PIN"'}], [{label_selector: "", server: '"$PIN"'}]])
+   and ([.configuration.root_module.resources[] | select(.address == "hcloud_firewall.bastion") | .expressions | has("apply_to")] == [false])' "$WORK/replace.json" >/dev/null \
+   && jq -e '(.servers[0].id | type) == "number"' "$WORK/api1.json" >/dev/null; then
+  pass "fixture types: string before.id and prior_state id, numeric API id, [<number>] before.server_ids, wholly unknown after, live apply_to [{"", <number>}]"
+else
+  fail "fixture types: string before.id and prior_state id, numeric API id, [<number>] before.server_ids, wholly unknown after, live apply_to [{"", <number>}]"
+fi
+
+# mk runs inside $(...), so a shell counter would never persist: every fixture gets its own mktemp name,
+# or a stored path (a row reused by a mutation row below) would be overwritten by the next mk.
+mk() { # <base-file> <jq-edit> -> path of the mutated document
+  local f
+  f="$(mktemp "$WORK/f.XXXXXXXX")" || harness "mktemp failed"
+  jq "$2" "$1" > "$f" || harness "fixture edit failed: $2"
+  printf '%s' "$f"
+}
+# hb <base-plan> <noop|live|create|update>: the plan with the heartbeat's entry (the FIRST one) swapped for that shape.
+hb() {
+  local f
+  f="$(mktemp "$WORK/f.XXXXXXXX")" || harness "mktemp failed"
+  jq --arg s "$2" --slurpfile h "$WORK/hb.json" '.resource_changes |= map(if .address == "betteruptime_heartbeat.bastion" then $h[0][$s] else . end)' "$1" > "$f" \
+    && jq -e --arg s "$2" --slurpfile h "$WORK/hb.json" '[.resource_changes[] | select(.address == "betteruptime_heartbeat.bastion")] == [$h[0][$s]]' "$f" >/dev/null \
+    || harness "heartbeat shape $2 did not land"
+  printf '%s' "$f"
+}
+R="$WORK/replace.json"; V="$WORK/recovery.json"; A1="$WORK/api1.json"; A0="$WORK/api0.json"
+SET='def set($a; f): .resource_changes |= map(if .address == $a then f else . end);'
+DROP='def drop($a): .resource_changes |= map(select(.address != $a));'
+ADD='def add(r): .resource_changes += [r];'
+
+RED_ROWS=()
+# row <label> <PASS|RED> <plan-file> <pin> <api-file> [message-substring]
+row() {
+  local label="$1" want="$2" plan="$3" pin="$4" api="$5" msg="${6:-}" out rc abort
+  cases=$((cases + 1))
+  out="$("$GATE_FN" "$plan" "$pin" "$api" 2>&1)"; rc=$?
+  printf '%s\n' "$out" >> "$ALL_OUT"
+  abort="$(awk '/ABORT/' <<<"$out")"
+  [[ "$want" == RED ]] && RED_ROWS+=("$label|$plan|$pin|$api|$msg")
+  if [[ "$want" == PASS ]]; then
+    if [[ "$rc" -eq 0 && "$out" == *"PASS"* ]]; then pass "$label"; else fail "$label (want PASS, rc=$rc)" "$out"; fi
+  else
+    if [[ "$rc" -eq 1 && -n "$abort" && ( -z "$msg" || "$abort" == *"$msg"* ) ]]; then pass "$label"; else fail "$label (want RED rc=1${msg:+ with an ABORT line naming '$msg'}, rc=$rc)" "$out"; fi
+  fi
+}
+
+ATT_UNBOUND="hcloud_firewall_attachment.bastion does not end this plan binding"
+echo "Guard 1 matrix"
+row "1: the canonical replace (a healthy bound firewall, API id = pin = before.id) passes" PASS "$R" "$PIN" "$A1"
+row "1b: the attachment's server_ids [null] with after_unknown [true] passes" PASS \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.after.server_ids = [null] | .change.after_unknown.server_ids = [true])')" "$PIN" "$A1"
+row "1c: [true] with after.server_ids omitted (an inconsistent shape)" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.after_unknown.server_ids = [true])')" "$PIN" "$A1" "$ATT_UNBOUND"
+row "2: the canonical recovery (pin none, API 0, no server in state, a stale before.server_ids) passes" PASS "$V" none "$A0"
+row "2b: recovery with the attachment created rather than updated passes" PASS \
+  "$(mk "$V" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.actions = ["create"] | .change.before = null)')" none "$A0"
+row "3: the replace plan with resource_changes reversed passes" PASS "$(mk "$R" '.resource_changes |= reverse')" "$PIN" "$A1"
+row "3a: the partial-replace re-dispatch (NIC a bare create at 10.0.1.70) passes" PASS \
+  "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.actions = ["create"] | .change.before = null)')" "$PIN" "$A1"
+row "3c: data-source reads and an unrelated no-op beside the replace pass" PASS \
+  "$(mk "$R" '.resource_changes += [{address: "data.hcloud_server_type.bastion", type: "hcloud_server_type", change: {actions: ["read"], before: null, after: {}, after_unknown: {}}}, {address: "hcloud_network.main", type: "hcloud_network", change: {actions: ["no-op"], before: {}, after: {}, after_unknown: {}}}]')" "$PIN" "$A1"
+row "3b: the attachment no-op (still bound to the deleted id)" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.actions = ["no-op"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_firewall_attachment.bastion"
+row "4: pin != API id (API = before.id)" RED "$R" 11111111 "$A1" "IDENTITY MISMATCH"
+row "5: pin = API id != before.id" RED \
+  "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.before.id = "'"$OTHER"'")')" "$PIN" "$A1" "IDENTITY MISMATCH"
+row "5b: pin = before.id, API id differs from both" RED "$R" "$PIN" "$(mk "$A1" ".servers[0].id = $OTHER")" "IDENTITY MISMATCH"
+row "6: the API holds two soleur-bastion servers" RED "$R" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" "refusing to guess"
+row "7: the API server's role label is not bastion" RED "$R" "$PIN" "$(mk "$A1" '.servers[0].labels.role = "web"')" "API ROLE MISMATCH"
+row "7b: the API server's name is not exactly soleur-bastion" RED "$R" "$PIN" "$(mk "$A1" '.servers[0].name = "soleur-bastion-old"')" "API NAME MISMATCH"
+row "7c: the API server's id is not numeric" RED "$R" "$PIN" "$(mk "$A1" '.servers[0].id = "61234567x"')" "API ID NOT NUMERIC"
+row "8: the API document has no .servers key" RED "$R" "$PIN" "$(mk "$A1" 'del(.servers)')" "HETZNER DOCUMENT UNREADABLE"
+row "8b: the API document's .servers is not an array" RED "$R" "$PIN" "$(mk "$A1" '.servers = {}')" "HETZNER DOCUMENT UNREADABLE"
+printf 'not json' > "$WORK/api-garbage.json"
+row "8c: the API document is unparseable" RED "$R" "$PIN" "$WORK/api-garbage.json" "HETZNER DOCUMENT UNREADABLE"
+row "8d: the API document is missing" RED "$R" "$PIN" "$WORK/api-nope.json" "HETZNER DOCUMENT UNREADABLE"
+row "8e: on the recovery arm, a missing .servers is not zero servers" RED "$V" none "$(mk "$A0" 'del(.servers)')" "HETZNER DOCUMENT UNREADABLE"
+row "9: pin none while the API still holds a soleur-bastion (lost state, #13117)" RED "$V" none "$A1" "#13117"
+RECOVERY_PRIOR="$(mk "$V" '.prior_state.values.root_module.resources += [{address: "hcloud_server.bastion", type: "hcloud_server", values: {id: "'"$PIN"'"}}]')"
+row "10: pin none while prior_state still holds hcloud_server.bastion" RED "$RECOVERY_PRIOR" none "$A0" "RECOVERY REFUSED"
+row "10b: pin none while the plan's server carries a before (state holds it)" RED "$(mk "$V" "$SET"' set("hcloud_server.bastion"; .change.actions = ["delete","create"] | .change.before = {id: "'"$PIN"'"})')" none "$A0" "RECOVERY REFUSED"
+row "11: pin = id but the server is a bare create (before null)" RED \
+  "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.actions = ["create"] | .change.before = null)')" "$PIN" "$A1" "IDENTITY MISMATCH"
+row "12: the host key is updated (#13116)" RED "$(mk "$R" "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["update"])')" "$PIN" "$A1" "#13116"
+row "12b: the host key is replaced (#13116)" RED "$(mk "$R" "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["delete","create"])')" "$PIN" "$A1" "#13116"
+row "12c: the host key is created (a key regenerated after lost state, #13116)" RED \
+  "$(mk "$R" "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["create"] | .change.before = null)')" "$PIN" "$A1" "#13116"
+row "13: the firewall is updated in place (a rule added)" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall.bastion"; .change.actions = ["update"] | .change.after.rule = [{direction: "in", protocol: "tcp", port: "22", source_ips: ["0.0.0.0/0"]}])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_firewall.bastion"
+row "14: the NIC is planned at another private IP" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.after.ip = "10.0.1.71")')" "$PIN" "$A1" "does not pin the private IP 10.0.1.70 (planned: 10.0.1.71)"
+row "14b: the NIC's IP is unknown at plan time" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.after.ip = null | .change.after_unknown.ip = true)')" "$PIN" "$A1" "does not pin the private IP 10.0.1.70"
+row "15: the attachment binding references another server" RED \
+  "$(mk "$R" '.configuration.root_module.resources |= map(if .address == "hcloud_firewall_attachment.bastion" then .expressions.server_ids.references = ["hcloud_server.git_data.id","hcloud_server.git_data"] else . end)')" "$PIN" "$A1" "$ATT_UNBOUND"
+row "16: the attachment sets label_selectors" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.after.label_selectors = ["role=web"])')" "$PIN" "$A1" "LABEL BINDING: hcloud_firewall_attachment.bastion sets label_selectors"
+row "16b: the firewall is bound by a label selector" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall.bastion"; .change.after.apply_to = [{label_selector: "role=web", server: null}])')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "17: hcloud_server.web[\"web-1\"] delete-and-create added" RED \
+  "$(mk "$R" "$ADD add({address: \"hcloud_server.web[\\\"web-1\\\"]\", type: \"hcloud_server\", change: {actions: [\"delete\",\"create\"], before: {id: \"111\"}, after: {}, after_unknown: {}}})")" "$PIN" "$A1" "out-of-scope"
+HB_THEN_FOREIGN="$(mk "$R" "$ADD add({address: \"hcloud_network.main\", type: \"hcloud_network\", change: {actions: [\"no-op\"], before: {}, after: {}, after_unknown: {}}}) | add({address: \"hcloud_firewall.web\", type: \"hcloud_firewall\", change: {actions: [\"update\"], before: {}, after: {rule: []}, after_unknown: {}}})")"
+row "18 (G2-4): the heartbeat no-op first and a compliant extra no-op, then a second foreign address updated, refuses naming the second" RED "$HB_THEN_FOREIGN" "$PIN" "$A1" "1 out-of-scope change(s): hcloud_firewall.web [\"update\"]"
+row "19: a forget of an out-of-list address" RED \
+  "$(mk "$R" "$ADD add({address: \"hcloud_server.git_data\", type: \"hcloud_server\", change: {actions: [\"forget\"], before: {}, after: null, after_unknown: {}}})")" "$PIN" "$A1" "out-of-scope"
+row "19b: a forget of a listed address (the NIC)" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.actions = ["forget"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_server_network.bastion"
+row "21: the replacement's after.server_type is not cpx12" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.server_type"
+row "21b: the replacement's after.name is not soleur-bastion" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.name = "soleur-bastion-2")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.name"
+row "21c: the replacement's after.labels.role is not bastion" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.labels.role = "web")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.labels.role"
+row "21d: on the recovery arm, the server's after.server_type is not cpx12" RED "$(mk "$V" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" none "$A0" "REPLACEMENT SHAPE: after.server_type"
+row "22: inline firewall_ids on the server" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.firewall_ids = [1])')" "$PIN" "$A1" "firewall_ids inline"
+row "23: pin argument 0" RED "$R" 0 "$A1" "pin argument malformed"
+row "23b: pin argument 12a" RED "$R" 12a "$A1" "pin argument malformed"
+row "23c: pin argument empty" RED "$R" "" "$A1" "pin argument malformed"
+row "23d: pin argument with a jq injection" RED "$R" '1) or true or (1' "$A1" "pin argument malformed"
+row "24: a plan with no resource_changes (preamble)" RED "$(mk "$R" 'del(.resource_changes)')" "$PIN" "$A1" "no resource_changes array"
+row "24b: an unclassifiable entry (empty actions)" RED \
+  "$(mk "$R" "$ADD add({address: \"hcloud_server.web[\\\"web-1\\\"]\", type: \"hcloud_server\", change: {actions: [], before: {}, after: null}})")" "$PIN" "$A1" "unclassifiable"
+printf 'not json' > "$WORK/garbage.json"
+row "24c: an unparseable plan" RED "$WORK/garbage.json" "$PIN" "$A1"
+echo "Deepen additions"
+row "an attachment update whose known after.server_ids is still the old id" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.after.server_ids = ['"$PIN"'] | .change.after_unknown.server_ids = [false])')" "$PIN" "$A1" "ATTACHMENT NOT RE-BOUND"
+row "the server deleted with no create" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.actions = ["delete"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_server.bastion"
+row "the NIC deleted with no create" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.actions = ["delete"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_server_network.bastion"
+row "the server create-before-destroy (no create_before_destroy is declared)" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.actions = ["create","delete"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_server.bastion"
+row "the NIC's before.server_id is another server (web-1's NIC mapped onto the bastion address)" RED \
+  "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.before.server_id = '"$OTHER"')')" "$PIN" "$A1" "NIC BEFORE PIN"
+row "the NIC's before.ip is not 10.0.1.70" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.before.ip = "10.0.1.99")')" "$PIN" "$A1" "NIC BEFORE PIN"
+echo "Guard 2 (#13113): betteruptime_heartbeat.bastion, when present, is exactly no-op"
+# FIXTURE SELF-CHECK: the rows prove nothing unless both canonical plans carry it, first, as a no-op.
+cases=$((cases + 1))
+if jq -es 'all(.[]; (.resource_changes[0] | [.address, .change.actions, (.change.before == .change.after), (.change.after.id | type), .change.after.paused])
+      == ["betteruptime_heartbeat.bastion", ["no-op"], true, "string", true] and (.resource_changes | length) == 6)' "$R" "$V" >/dev/null; then
+  pass "G2 fixture: the replace and recovery plans carry the heartbeat first, exactly no-op, beside the five listed addresses"
+else
+  fail "G2 fixture: the replace and recovery plans carry the heartbeat first, exactly no-op, beside the five listed addresses"
+fi
+PARTIAL="$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.actions = ["create"] | .change.before = null)')"
+row "G2-1: replace arm, the monitor unpaused at the API (no-op, paused ignored) passes" PASS "$(hb "$R" live)" "$PIN" "$A1"
+row "G2-1: the partial-replace re-dispatch beside a live, unpaused heartbeat (no-op) passes" PASS "$(hb "$PARTIAL" live)" "$PIN" "$A1"
+row "G2-1: recovery arm, the monitor unpaused at the API (no-op, paused ignored) passes" PASS "$(hb "$V" live)" none "$A0"
+HB_CREATE="$(hb "$R" create)"
+row "G2-2: replace arm, the heartbeat planned as a create refuses, naming it" RED "$HB_CREATE" "$PIN" "$A1" '1 out-of-scope change(s): betteruptime_heartbeat.bastion ["create"]'
+HB_REC_CREATE="$(hb "$V" create)"
+row "G2-2: recovery arm, the heartbeat planned as a create refuses, naming it" RED "$HB_REC_CREATE" none "$A0" '1 out-of-scope change(s): betteruptime_heartbeat.bastion ["create"]'
+HB_UPDATE="$(hb "$R" update)"
+row "G2-3: replace arm, the heartbeat planned as an update refuses, naming it" RED "$HB_UPDATE" "$PIN" "$A1" '1 out-of-scope change(s): betteruptime_heartbeat.bastion ["update"]'
+HB_REC_UPDATE="$(hb "$V" update)"
+row "G2-3: recovery arm, the heartbeat planned as an update refuses, naming it" RED "$HB_REC_UPDATE" none "$A0" '1 out-of-scope change(s): betteruptime_heartbeat.bastion ["update"]'
+row "G2 harness: replace arm, the heartbeat absent from the plan (the pre-merge shape) passes" PASS "$(mk "$R" "$DROP"' drop("betteruptime_heartbeat.bastion")')" "$PIN" "$A1"
+row "G2 harness: recovery arm, the heartbeat absent from the plan (the pre-merge shape) passes" PASS "$(mk "$V" "$DROP"' drop("betteruptime_heartbeat.bastion")')" none "$A0"
+echo "Q-R1 / Q-R2: the live binding (apply_to) and the attachment's before, on both arms"
+ATT='"hcloud_firewall_attachment.bastion"'; FW='"hcloud_firewall.bastion"'
+# live <base> <apply_to-jq>: the firewall's live binding in a no-op plan (before and after agree).
+live() { mk "$1" "$SET"' set('"$FW"'; .change.before.apply_to = '"$2"' | .change.after.apply_to = '"$2"')'; }
+row "live: replace arm, nothing bound (a partial replace never re-bound it) passes" PASS "$(live "$R" '[]')" "$PIN" "$A1"
+row "live: replace arm, the pin with label_selector null passes" PASS "$(live "$R" '[{label_selector: null, server: '"$PIN"'}]')" "$PIN" "$A1"
+row "live (j6): replace arm, nothing bound and before.server_ids a dead old id passes" PASS \
+  "$(mk "$(live "$R" '[]')" "$SET"' set('"$ATT"'; .change.before.server_ids = [50000000])')" "$PIN" "$A1"
+row "live: replace arm, before.server_ids state U live (a dead id and the pin) passes" PASS \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = [50000000, '"$PIN"'])')" "$PIN" "$A1"
+LIVE_OTHER="$(mk "$(live "$R" '[{label_selector: "", server: '"$OTHER"'}]')" "$SET"' set('"$ATT"'; .change.before.server_ids = ['"$OTHER"'])')"
+row "live: replace arm, bound to another server refuses" RED "$LIVE_OTHER" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_TWO="$(live "$R" '[{label_selector: "", server: '"$PIN"'}, {label_selector: "", server: '"$OTHER"'}]')"
+row "live: replace arm, bound to the pin AND another server refuses" RED "$LIVE_TWO" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, the pin second of two refuses" RED \
+  "$(live "$R" '[{label_selector: "", server: '"$OTHER"'}, {label_selector: "", server: '"$PIN"'}]')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, bound by a label selector (server 0) refuses" RED "$(live "$R" '[{label_selector: "role=web", server: 0}]')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_PIN_LABEL="$(live "$R" '[{label_selector: "role=web", server: '"$PIN"'}]')"
+row "live: replace arm, the pin WITH a label selector refuses" RED "$LIVE_PIN_LABEL" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_STRING="$(live "$R" '[{label_selector: "", server: "'"$PIN"'"}]')"
+row "live: replace arm, a server id that is a string is malformed and refuses" RED "$LIVE_STRING" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_NO_LABEL="$(live "$R" '[{server: '"$PIN"'}]')"
+row "live: replace arm, an entry with no label_selector key is malformed and refuses" RED "$LIVE_NO_LABEL" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, an entry with a third key is malformed and refuses" RED \
+  "$(live "$R" '[{label_selector: "", server: '"$PIN"', applied_to_resources: []}]')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, an entry that is not an object refuses" RED "$(live "$R" '['"$PIN"']')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, an object instead of an array refuses" RED "$(live "$R" '{label_selector: "", server: '"$PIN"'}')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_UNKNOWN="$(mk "$R" "$SET"' set('"$FW"'; .change.after_unknown.apply_to = true)')"
+row "live: replace arm, apply_to unknown at plan time refuses" RED "$LIVE_UNKNOWN" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, one unknown leaf under apply_to refuses" RED \
+  "$(mk "$R" "$SET"' set('"$FW"'; .change.after_unknown.apply_to = [{server: true}])')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: replace arm, a missing apply_to key refuses" RED "$(mk "$R" "$SET"' set('"$FW"'; .change.after |= del(.apply_to))')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_NULL="$(live "$R" 'null')"
+row "live: replace arm, apply_to null refuses" RED "$LIVE_NULL" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+CFG='def cfg($a; f): .configuration.root_module.resources |= map(if .address == $a then f else . end);'
+LIVE_CFG="$(mk "$R" "$CFG"' cfg('"$FW"'; .expressions.apply_to = [{server: {references: ["hcloud_server.bastion.id", "hcloud_server.bastion"]}}])')"
+row "live: the firewall's configuration sets apply_to" RED "$LIVE_CFG" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_NO_CFG="$(mk "$R" '.configuration.root_module.resources |= map(select(.address != '"$FW"'))')"
+row "live: the firewall has no configuration entry (unreadable)" RED "$LIVE_NO_CFG" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: recovery arm, the firewall's configuration sets apply_to" RED \
+  "$(mk "$V" "$CFG"' cfg('"$FW"'; .expressions.apply_to = [{server: {constant_value: '"$PIN"'}}])')" none "$A0" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_REC_OLD="$(live "$V" '[{label_selector: "", server: '"$PIN"'}]')"
+row "live: recovery arm, still bound to a server refuses (nothing may be bound)" RED "$LIVE_REC_OLD" none "$A0" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_REC_OTHER="$(live "$V" '[{label_selector: "", server: '"$OTHER"'}]')"
+row "live: recovery arm, bound to another server refuses (it would lose the deny-all)" RED "$LIVE_REC_OTHER" none "$A0" "LIVE BINDING: hcloud_firewall.bastion"
+LIVE_REC_NONE="$(live "$V" '[{label_selector: "", server: "none"}]')"
+row "live: recovery arm, a server equal to the pin literal none refuses" RED "$LIVE_REC_NONE" none "$A0" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: recovery arm, bound by a label selector refuses" RED "$(live "$V" '[{label_selector: "role=web", server: 0}]')" none "$A0" "LIVE BINDING: hcloud_firewall.bastion"
+row "live: recovery arm, apply_to missing refuses" RED "$(mk "$V" "$SET"' set('"$FW"'; .change.after |= del(.apply_to))')" none "$A0" "LIVE BINDING: hcloud_firewall.bastion"
+row "before: replace arm, the values of before.server_ids do not gate (another server's id, live binding the pin) passes" PASS \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = ['"$OTHER"'])')" "$PIN" "$A1"
+row "Q-R2: replace arm, before.server_ids [] passes" PASS "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = [])')" "$PIN" "$A1"
+row "Q-R2: replace arm, before.server_ids null passes" PASS "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = null)')" "$PIN" "$A1"
+row "Q-R2: replace arm, the attachment is a bare create (before null)" PASS \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.actions = ["create"] | .change.before = null)')" "$PIN" "$A1"
+row "Q-R1: replace arm, before.label_selectors null passes (empty, like [])" PASS \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.label_selectors = null)')" "$PIN" "$A1"
+row "Q-R1: recovery arm, before.server_ids [] passes" PASS "$(mk "$V" "$SET"' set('"$ATT"'; .change.before.server_ids = [])')" none "$A0"
+row "Q-R1: recovery arm, before.server_ids null passes" PASS "$(mk "$V" "$SET"' set('"$ATT"'; .change.before.server_ids = null)')" none "$A0"
+ATT_REC_NONE="$(mk "$V" "$SET"' set('"$ATT"'; .change.before.server_ids = ["none"])')"
+row "before: recovery arm, before.server_ids [\"none\"] is not a canonical id" RED "$ATT_REC_NONE" none "$A0" "ATTACHMENT BEFORE UNREADABLE"
+ATT_STR_ID="$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = ["'"$PIN"'"])')"
+row "before: replace arm, a string id in before.server_ids is unreadable" RED "$ATT_STR_ID" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+row "before: replace arm, a null id in before.server_ids is unreadable" RED \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = [null])')" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+row "before: replace arm, a fractional id second in before.server_ids is unreadable" RED \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = ['"$PIN"', 1.5])')" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+ATT_NEG_ID="$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = [-1])')"
+row "before: replace arm, a negative id in before.server_ids is unreadable" RED "$ATT_NEG_ID" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+ATT_REP_LABELS="$(mk "$R" "$SET"' set('"$ATT"'; .change.before.label_selectors = [{selector: "role=web"}])')"
+row "Q-R1: replace arm, before.label_selectors non-empty refuses" RED "$ATT_REP_LABELS" "$PIN" "$A1" "ATTACHMENT BEFORE LABEL BINDING"
+ATT_REC_LABELS="$(mk "$V" "$SET"' set('"$ATT"'; .change.before.label_selectors = [{selector: "role=web"}])')"
+row "Q-R1: recovery arm, before.label_selectors non-empty refuses" RED "$ATT_REC_LABELS" none "$A0" "ATTACHMENT BEFORE LABEL BINDING"
+ATT_NO_SIDS="$(mk "$R" "$SET"' set('"$ATT"'; .change.before |= del(.server_ids))')"
+row "Q-R1: replace arm, before lacks server_ids (unreadable, never empty)" RED "$ATT_NO_SIDS" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+row "Q-R1: recovery arm, before lacks label_selectors" RED \
+  "$(mk "$V" "$SET"' set('"$ATT"'; .change.before |= del(.label_selectors))')" none "$A0" "ATTACHMENT BEFORE UNREADABLE"
+row "Q-R1: replace arm, an update with no before object" RED \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before = null)')" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+row "Q-R1: recovery arm, an update with no before object" RED \
+  "$(mk "$V" "$SET"' set('"$ATT"'; .change.before = null)')" none "$A0" "ATTACHMENT BEFORE UNREADABLE"
+row "Q-R1: replace arm, before.server_ids a string" RED \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.server_ids = "'"$PIN"'")')" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+row "Q-R1: recovery arm, before.label_selectors an object" RED \
+  "$(mk "$V" "$SET"' set('"$ATT"'; .change.before.label_selectors = {})')" none "$A0" "ATTACHMENT BEFORE UNREADABLE"
+ATT_CREATE_BEFORE="$(mk "$R" "$SET"' set('"$ATT"'; .change.actions = ["create"])')"
+row "Q-R2: replace arm, an attachment create that carries a before" RED "$ATT_CREATE_BEFORE" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+# The attachment's before.firewall_id, when present, is hcloud_firewall.bastion's id (string-compared).
+row "Q-R1: replace arm, before.firewall_id the firewall's id as a string passes" PASS \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before.firewall_id = "9001")')" "$PIN" "$A1"
+row "Q-R1: replace arm, an update whose before has no firewall_id passes" PASS \
+  "$(mk "$R" "$SET"' set('"$ATT"'; .change.before |= del(.firewall_id))')" "$PIN" "$A1"
+row "Q-R1: recovery arm, before.firewall_id the firewall's id passes" PASS "$V" none "$A0"
+ATT_REP_FW="$(mk "$R" "$SET"' set('"$ATT"'; .change.before.firewall_id = 12345)')"
+row "Q-R1: replace arm, before.firewall_id another firewall refuses" RED "$ATT_REP_FW" "$PIN" "$A1" "ATTACHMENT BEFORE FIREWALL"
+row "Q-R1: recovery arm, before.firewall_id another firewall refuses" RED \
+  "$(mk "$V" "$SET"' set('"$ATT"'; .change.before.firewall_id = 12345)')" none "$A0" "ATTACHMENT BEFORE FIREWALL"
+row "Q-R1: replace arm, before.firewall_id present but the firewall's id unknown refuses" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall.bastion"; .change.after |= del(.id))')" "$PIN" "$A1" "ATTACHMENT BEFORE FIREWALL"
+echo "B5 / B6: arms the first battery did not pin"
+KEY_TWICE="$(mk "$R" "$ADD add({address: \"tls_private_key.bastion_host_ssh\", type: \"tls_private_key\", deposed: \"00000001\", change: {actions: [\"delete\",\"create\"], before: {algorithm: \"ED25519\"}, after: {algorithm: \"ED25519\"}, after_unknown: {}}})")"
+row "B5: a second host-key entry (deposed-shaped delete-and-create) refuses: listed exactly once" RED "$KEY_TWICE" "$PIN" "$A1" "is not in the plan exactly once"
+ATT_KNOWN_OLD="$(mk "$R" "$SET"' set('"$ATT"'; .change.after.server_ids = ['"$PIN"'] | .change.after_unknown.server_ids = [true])')"
+row "B6: after.server_ids [old id] with after_unknown [true] is not re-bound" RED "$ATT_KNOWN_OLD" "$PIN" "$A1" "ATTACHMENT NOT RE-BOUND"
+row "B6: a 13-digit pin is malformed (the id is at most 12 digits)" RED "$R" 1234567890123 "$A1" "pin argument malformed"
+API_ID_STRING="$(mk "$A1" '.servers[0].id = "'"$PIN"'"')"
+row "B6: the API id is a numeric STRING, not a number" RED "$R" "$PIN" "$API_ID_STRING" "API ID NOT NUMERIC"
+BEFORE_ID_JUNK="$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.before.id = "RAW-ID-MARK\n'"$PIN"'")')"
+row "a before.id that is not digits refuses and is printed as <non-numeric>" RED "$BEFORE_ID_JUNK" "$PIN" "$A1" "before.id=<non-numeric>"
+row "an API id that is not digits is printed as <non-numeric>" RED "$R" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = "RAW-ID-MARK"]')" "<non-numeric>"
+cases=$((cases + 1))
+if [[ -s "$ALL_OUT" ]] && ! grep -qF RAW-ID-MARK "$ALL_OUT"; then pass "no raw before.id or API id appears in any gate output so far"; else fail "a raw before.id or API id appears in gate output (or nothing was captured)"; fi
+row "a listed address absent from the plan (the host key)" RED "$(mk "$R" "$DROP"' drop("tls_private_key.bastion_host_ssh")')" "$PIN" "$A1" "is not in the plan"
+row "the recovery arm with the NIC delete-and-create" RED "$(mk "$V" "$SET"' set("hcloud_server_network.bastion"; .change.actions = ["delete","create"] | .change.before = {server_id: 1, ip: "10.0.1.70"})')" none "$A0" "ACTION NOT ALLOWED: hcloud_server_network.bastion"
+echo "R3b behaviour rows (one per shared check, each RED with the common message)"
+row "shared: an existing (no-op) firewall that carries a rule" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall.bastion"; .change.after.rule = [{direction: "in", protocol: "icmp", source_ips: ["0.0.0.0/0"]}])')" "$PIN" "$A1" "FIREWALL CONTENT:"
+row "shared: the firewall's rule set is unreadable (no rule key)" RED "$(mk "$R" "$SET"' set("hcloud_firewall.bastion"; .change.after |= del(.rule))')" "$PIN" "$A1" "FIREWALL CONTENT UNREADABLE"
+row "shared: the server's firewall_ids set only in configuration" RED \
+  "$(mk "$R" '.configuration.root_module.resources |= map(if .address == "hcloud_server.bastion" then .expressions.firewall_ids = {references: ["hcloud_firewall.bastion.id", "hcloud_firewall.bastion"]} else . end)')" "$PIN" "$A1" "firewall_ids inline"
+row "shared: the attachment's label_selectors unknown at plan time" RED \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.after_unknown.label_selectors = true)')" "$PIN" "$A1" "LABEL BINDING: hcloud_firewall_attachment.bastion"
+row "shared: the plan has no configuration block (live binding unreadable)" RED "$(mk "$R" 'del(.configuration)')" "$PIN" "$A1" "LIVE BINDING: hcloud_firewall.bastion"
+row "shared: the attachment has no configuration entry (binding unreadable)" RED \
+  "$(mk "$R" '.configuration.root_module.resources |= map(select(.address != '"$ATT"'))')" "$PIN" "$A1" "$ATT_UNBOUND"
+
+# The allow-set (one list, shared with the -target parity test). The gate takes no override, so a bad
+# or wider list is tested through a copy of the gate sourced from a scratch directory.
+# scratch_gate <dir> [gate-file] [common-file]: the gate, the shared checks, and the preamble.
+scratch_gate() {
+  mkdir -p "$1"
+  cp "${2:-$GATE}" "$1/bastion-host-replace-gate.sh"
+  cp "${3:-$COMMON}" "$1/bastion-gate-common.sh"
+  cp "$ROOT/tests/scripts/lib/plan-gate-preamble.sh" "$1/"
+}
+# scratch_run <dir> <plan> <pin> <api>: sources <dir>'s gate in a subshell and runs it -> out, rc
+scratch_run() { out="$(source "$1/bastion-host-replace-gate.sh" && bastion_host_replace_gate "$2" "$3" "$4" 2>&1)"; rc=$?; printf '%s\n' "$out" >> "$ALL_OUT"; }
+scratch_row() { # <label> <want-rc> <substring> <dir> <plan> <pin> <api>
+  cases=$((cases + 1))
+  if [[ "$GATE_PRESENT" != 1 ]]; then fail "$1 (gate absent)"; return; fi
+  scratch_run "$4" "$5" "$6" "$7"
+  if [[ "$rc" -eq "$2" && "$out" == *"$3"* ]]; then pass "$1"; else fail "$1 (rc=$rc)" "$out"; fi
+}
+echo "Allow-set rows"
+[[ "$GATE_PRESENT" == 1 ]] && scratch_gate "$WORK/nolist"
+scratch_row "20b: a missing bastion-resources list aborts" 1 "(bastion-resources) is missing or empty" "$WORK/nolist" "$R" "$PIN" "$A1"
+if [[ "$GATE_PRESENT" == 1 ]]; then
+  scratch_gate "$WORK/shortlist"
+  awk '$0 != "hcloud_server_network.bastion"' "$ROOT/tests/scripts/lib/bastion-resources.txt" > "$WORK/shortlist/bastion-resources.txt"
+fi
+scratch_row "20: a list missing an address the gate grades aborts" 1 "does not list hcloud_server_network.bastion" "$WORK/shortlist" "$R" "$PIN" "$A1"
+if [[ "$GATE_PRESENT" == 1 ]]; then
+  scratch_gate "$WORK/widelist"
+  { cat "$ROOT/tests/scripts/lib/bastion-resources.txt"; echo "hcloud_rdns.bastion"; } > "$WORK/widelist/bastion-resources.txt"
+fi
+NEW_MEMBER_UPDATE="$(mk "$R" "$ADD add({address: \"hcloud_rdns.bastion\", type: \"hcloud_rdns\", change: {actions: [\"update\"], before: {}, after: {}, after_unknown: {}}})")"
+NEW_MEMBER_NOOP="$(mk "$R" "$ADD add({address: \"hcloud_rdns.bastion\", type: \"hcloud_rdns\", change: {actions: [\"no-op\"], before: {}, after: {}, after_unknown: {}}})")"
+scratch_row "a NEW list member planned update is RED (no-op-only by default)" 1 "ACTION NOT ALLOWED: hcloud_rdns.bastion" "$WORK/widelist" "$NEW_MEMBER_UPDATE" "$PIN" "$A1"
+scratch_row "a NEW list member planned no-op passes (control)" 0 "PASS" "$WORK/widelist" "$NEW_MEMBER_NOOP" "$PIN" "$A1"
+cases=$((cases + 1))
+if [[ "$GATE_PRESENT" == 1 && "$(BASTION_RESOURCES_FILE="$WORK/shortlist/bastion-resources.txt" "$GATE_FN" "$R" "$PIN" "$A1" >/dev/null 2>&1; echo $?)" -eq 0 ]]; then
+  pass "BASTION_RESOURCES_FILE in the environment does not redirect the gate"
+else
+  fail "BASTION_RESOURCES_FILE in the environment does not redirect the gate"
+fi
+
+# ── The identity function the gate runs on the saved read (the TOCTOU step does not call it) ──
+echo "identity (bastion_replace_identity <pin> <doc> <before-id>)"
+irow() { # <label> <want-rc> <substring> <pin> <doc> <before>
+  local o r=0
+  cases=$((cases + 1))
+  o="$(bastion_replace_identity "$4" "$5" "$6" 2>&1)" || r=$?
+  printf '%s\n' "$o" >> "$ALL_OUT"
+  if [[ "$r" -eq "$2" && "$o" == *"$3"* ]]; then pass "$1"; else fail "$1 (rc=$r)" "$o"; fi
+}
+irow "identity holds: one soleur-bastion, role bastion, id = pin = before.id" 0 "" "$PIN" "$A1" "$PIN"
+irow "identity holds on the recovery arm: none, zero servers, no before" 0 "" none "$A0" none
+irow "a re-read whose id changed refuses" 1 "IDENTITY MISMATCH" "$PIN" "$(mk "$A1" ".servers[0].id = $OTHER")" "$PIN"
+irow "a re-read whose server is now gone refuses" 1 "IDENTITY MISMATCH" "$PIN" "$A0" "$PIN"
+irow "a re-read with a second server refuses" 1 "refusing to guess" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" "$PIN"
+irow "a re-read whose role changed refuses" 1 "API ROLE MISMATCH" "$PIN" "$(mk "$A1" '.servers[0].labels.role = "x"')" "$PIN"
+irow "a re-read that is unreadable refuses (never zero)" 1 "HETZNER DOCUMENT UNREADABLE" none "$WORK/api-garbage.json" none
+irow "a recovery re-read that now shows a server refuses" 1 "#13117" none "$A1" none
+
+# ── The next-dispatch line the always-run summary prints ──────────────────────────────────────
+echo "next dispatch (bastion_replace_next_dispatch <pre-ids> <doc|-> <state-server: 0|1|unread>)"
+nrow() { # <label> <substring> <pre> <doc> <state> [forbidden-substring]
+  local o r=0
+  cases=$((cases + 1))
+  o="$(bastion_replace_next_dispatch "$3" "$4" "$5" 2>&1)" || r=$?
+  if [[ "$r" -eq 0 && "$o" == *"$2"* && ( -z "${6:-}" || "$o" != *"$6"* ) ]]; then pass "$1"; else fail "$1 (rc=$r)" "$o"; fi
+}
+nrow "no server anywhere: the line pins none" "expected_bastion_server_id=none" "$PIN" "$A0" 0
+nrow "only a new id exists: the line pins the new id" "expected_bastion_server_id=${OTHER}" "$PIN" "$(mk "$A1" ".servers[0].id = $OTHER")" 1
+nrow "only the pre-apply id exists: the line keeps the same pin" "expected_bastion_server_id=${PIN}" "$PIN" "$A1" 1
+nrow "the API read failed: unread, no line to copy" "next dispatch: unread (API read failed); no line to copy" "$PIN" - 1 "gh workflow run"
+nrow "two servers: no line to copy" "no line to copy" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" 1 "gh workflow run"
+nrow "the API shows none but state holds the server: no line to copy" "no line to copy" "$PIN" "$A0" 1 "gh workflow run"
+nrow "the API shows a server but state holds none: no line to copy (#13117)" "#13117" "$PIN" "$A1" 0 "gh workflow run"
+nrow "the same for a new id: no line to copy" "no line to copy" "$PIN" "$(mk "$A1" ".servers[0].id = $OTHER")" 0 "gh workflow run"
+nrow "the state read failed: no next dispatch" "post-failure state read FAILED; no next dispatch" "$PIN" "$A1" unread "gh workflow run"
+nrow "the line names the route and its confirm token" "-f apply_target=bastion-host-replace -f confirm=REPLACE-bastion" "$PIN" "$A1" 1
+nrow "a non-numeric API id is never printed into a line" "no line to copy" "$PIN" "$(mk "$A1" '.servers[0].id = "1;rm"')" 1 "gh workflow run"
+
+# ── R10 (#12867 J-a): a replace never mints a host key, recovery included ───────────────────────────────────────
+echo "R10: the host key is never deleted or created on this route"
+# Enforced by the per-address table's host-key row (exactly no-op on both arms; CTO 2026-12-08, D1).
+R10_MSG="The host key is exactly no-op on this route"
+KEY_SET="$SET"' set("tls_private_key.bastion_host_ssh"; '
+R10_REC_CREATE="$(mk "$V" "$KEY_SET"'.change.actions = ["create"] | .change.before = null)')"
+row "R10-1: recovery (pin none) whose plan creates the host key refuses" RED "$R10_REC_CREATE" none "$A0" "$R10_MSG"
+row "R10-2: recovery whose plan replaces the host key refuses" RED "$(mk "$V" "$KEY_SET"'.change.actions = ["delete","create"])')" none "$A0" "$R10_MSG"
+row "R10-3: replace arm, the host key create-before-destroy refuses" RED "$(mk "$R" "$KEY_SET"'.change.actions = ["create","delete"])')" "$PIN" "$A1" "$R10_MSG"
+row "R10-5: replace arm, the host key deleted refuses" RED "$(mk "$R" "$KEY_SET"'.change.actions = ["delete"])')" "$PIN" "$A1" "$R10_MSG"
+
+# ── DR-1 (#12867 J-a): bastion_replace_jump_refusal on the verdict (the verdict itself: test-jump-holder-gate.sh) ──
+echo "DR-1: the replace refuses while the bastion holds the jump"
+DR1_CALLS="$WORK/dr1-verdict-calls"
+# drow <label> <want-rc> <substring> <pin> <stubbed verdict word, or EMPTY> <want verdict calls>
+drow() {
+  local out rc n
+  cases=$((cases + 1))
+  : > "$DR1_CALLS"
+  out="$(jump_holder_verdict() { echo call >> "$DR1_CALLS"; [[ "$V_WORD" == EMPTY ]] || echo "$V_WORD"; }
+         V_WORD="$5" bastion_replace_jump_refusal "$4" "$WORK" 2>&1)"; rc=$?
+  n="$(grep -c . "$DR1_CALLS")"
+  if [[ "$rc" -eq "$2" && "$out" == *"$3"* && "$n" == "$6" ]]; then pass "$1"; else fail "$1 (want rc=$2 naming '$3' with $6 verdict call(s); rc=$rc calls=$n)" "$out"; fi
+}
+drow "DR1-1: a pinned replace passes on the verdict clear" 0 "PASS" "$PIN" clear 1
+drow "DR1-2: a pinned replace refuses on bastion-committed" 1 "ABORT — bastion-committed" "$PIN" bastion-committed 1
+drow "DR1-3: a pinned replace refuses on bastion-live" 1 "ABORT — bastion-live" "$PIN" bastion-live 1
+drow "DR1-4: a pinned replace refuses on live-unreadable" 1 "ABORT — live-unreadable" "$PIN" live-unreadable 1
+drow "DR1-5: a pinned replace refuses on an empty verdict" 1 "ABORT — <empty verdict>" "$PIN" EMPTY 1
+drow "DR1-6: recovery (pin none) passes WITHOUT consulting the verdict, even when it would be bastion-live" 0 "no live read" none bastion-live 0
+drow "DR1-7: a malformed pin refuses without consulting the verdict" 1 "pin argument malformed" "12a" clear 0
+drow "DR1-8: a DR-1 refusal ends NOTHING HAS BEEN DESTROYED" 1 "NOTHING HAS BEEN DESTROYED" "$PIN" bastion-live 1
+
+# ── Gate mutations: one exact replacement in the gate or the common file, sourced from a scratch copy ──
+# gmrow <label> <from> <to> <plan> <pin> <api> <msg>: the mutant must make that RED row FAIL through
+# row() itself, while the mutant still passes the canonical replace (so the edit weakened one arm).
+# gprow <label> <from> <to> <plan> <pin> <api>: the mutant must make a must-PASS row FAIL (an arm whose
+# removal over-refuses, e.g. a dropped tostring comparing a number with a string).
+gmut_target() {
+  python3 - "$GATE" "$COMMON" "$1" <<'PY'
+import sys
+g, c, a = sys.argv[1:]
+n = [open(f).read().count(a) for f in (g, c)]
+if n == [1, 0]: print(g)
+elif n == [0, 1]: print(c)
+PY
+}
+gmut_apply() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+s, d, a, b = sys.argv[1:]
+t = open(s).read()
+if t.count(a) != 1: sys.exit(1)
+open(d, "w").write(t.replace(a, b))
+PY
+}
+GMUT=0
+gmut_fn() { (source "$GMUT_DIR/bastion-host-replace-gate.sh" && bastion_host_replace_gate "$@"); }
+gmut_build() { # <from> <to> -> sets GMUT_D (scratch dir) or returns 1 (did not land)
+  local from="$1" to="$2" target
+  GMUT=$((GMUT + 1)); GMUT_D="$WORK/gmut$GMUT"
+  target=""
+  [[ "$GATE_PRESENT" == 1 ]] && target="$(gmut_target "$from")"
+  [[ -n "$target" ]] || return 1
+  gmut_apply "$target" "$WORK/gmut$GMUT.sh" "$from" "$to" || return 1
+  cmp -s "$target" "$WORK/gmut$GMUT.sh" && return 1   # the mutant must differ from its source
+  if [[ "$target" == "$GATE" ]]; then scratch_gate "$GMUT_D" "$WORK/gmut$GMUT.sh"; else scratch_gate "$GMUT_D" "$GATE" "$WORK/gmut$GMUT.sh"; fi
+  cp "$ROOT/tests/scripts/lib/bastion-resources.txt" "$GMUT_D/"
+}
+gmrow() {
+  local label="$1" from="$2" to="$3" plan="$4" pin="$5" api="$6" msg="$7" r
+  cases=$((cases + 1))
+  if ! gmut_build "$from" "$to"; then fail "gate mutation did not land: $label"; return; fi
+  r="$(GATE_FN=gmut_fn; GMUT_DIR="$GMUT_D"; passes=0; fails=0; row "$label" RED "$plan" "$pin" "$api" "$msg" >/dev/null; printf '%s %s' "$passes" "$fails")"
+  scratch_run "$GMUT_D" "$R" "$PIN" "$A1"
+  if [[ "$r" == "0 1" && "$rc" -eq 0 ]]; then pass "gate mutation caught: $label"; else fail "gate mutation SURVIVED: $label (row passes/fails=$r, mutant baseline rc=$rc)" "$out"; fi
+}
+gprow() {
+  local label="$1" from="$2" to="$3" plan="$4" pin="$5" api="$6" r
+  cases=$((cases + 1))
+  if ! gmut_build "$from" "$to"; then fail "gate mutation did not land: $label"; return; fi
+  r="$(GATE_FN=gmut_fn; GMUT_DIR="$GMUT_D"; passes=0; fails=0; row "$label" PASS "$plan" "$pin" "$api" >/dev/null; printf '%s %s' "$passes" "$fails")"
+  if [[ "$r" == "0 1" ]]; then pass "gate mutation caught (over-refusal): $label"; else fail "gate mutation SURVIVED: $label (PASS row passes/fails=$r)"; fi
+}
+echo "Gate mutations"
+gprow "M01 tostring dropped from the API-id comparison (a number never equals the string pin)" \
+  '(.servers[0].id | tostring) == $pin' '.servers[0].id == $pin' "$R" "$PIN" "$A1"
+gmrow "M02 the API count check dropped" 'if [[ "$n" -gt 1 ]]; then' 'if false; then' \
+  "$R" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" "refusing to guess"
+gmrow "M03 the role check dropped" '.servers[0].labels.role == $r' 'true' \
+  "$R" "$PIN" "$(mk "$A1" '.servers[0].labels.role = "web"')" "API ROLE MISMATCH"
+gmrow "M04 the recovery arm's prior_state check dropped" 'if [[ "$prior_has" -ne 0 ]]; then' 'if false; then' \
+  "$RECOVERY_PRIOR" none "$A0" "RECOVERY REFUSED"
+gmrow "M05 the attachment re-binding check dropped" 'if [[ "$att_rebound" -ne 1 ]]; then' 'if false; then' \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.after.server_ids = ['"$PIN"'] | .change.after_unknown.server_ids = [false])')" "$PIN" "$A1" "ATTACHMENT NOT RE-BOUND"
+gmrow "M06 the attachment's update/create entry widened to no-op" 'elif $a == $t then [["update"],["create"]]' \
+  'elif $a == $t then [["update"],["create"],["no-op"]]' \
+  "$(mk "$R" "$SET"' set("hcloud_firewall_attachment.bastion"; .change.actions = ["no-op"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_firewall_attachment.bastion"
+gmrow "M07 the after.server_type check dropped" 'if [[ "$shape_type" -ne 1 ]]; then' 'if false; then' \
+  "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.server_type"
+gmrow "M08 the after.name check dropped" 'if [[ "$shape_name" -ne 1 ]]; then' 'if false; then' \
+  "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.name = "soleur-bastion-2")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.name"
+gmrow "M09 the after.labels.role check dropped" 'if [[ "$shape_role" -ne 1 ]]; then' 'if false; then' \
+  "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.labels.role = "web")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.labels.role"
+gmrow "M10 the NIC before pin dropped" 'if [[ "$nic_before_ok" -ne 1 ]]; then' 'if false; then' \
+  "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.before.server_id = '"$OTHER"')')" "$PIN" "$A1" "NIC BEFORE PIN"
+gmrow "M11 the attachment before arm dropped" 'if [[ "$BGC_ATT_BEFORE_BAD" -ne 0 ]]; then' 'if false; then' \
+  "$ATT_REP_LABELS" "$PIN" "$A1" "ATTACHMENT BEFORE LABEL BINDING"
+gmrow "M12 the call into bastion-gate-common.sh deleted (R3b call-site row)" \
+  '  bastion_gate_create_side_judge "$g" "$plan_json" || { _bhrg_abort "$g" "a shared create-side check refused (the line above)."; return 1; }' '  :' \
+  "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.after.ip = "10.0.1.71")')" "$PIN" "$A1" "does not pin the private IP"
+gmrow "M13 the out-of-scope arm dropped" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$(mk "$R" "$ADD add({address: \"hcloud_server.web[\\\"web-1\\\"]\", type: \"hcloud_server\", change: {actions: [\"delete\",\"create\"], before: {id: \"111\"}, after: {}, after_unknown: {}}})")" "$PIN" "$A1" "out-of-scope"
+gmrow "M14 the pin = before.id leg of the identity dropped" ' and $pin == $b' '' \
+  "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.before.id = "'"$OTHER"'")')" "$PIN" "$A1" "IDENTITY MISMATCH"
+gprow "M15 the pin not passed to the shared measure (the birth rule refuses every healthy bastion)" \
+  'bastion_gate_create_side_measure "$g" "$plan_json" "$pin" ||' 'bastion_gate_create_side_measure "$g" "$plan_json" ||' "$R" "$PIN" "$A1"
+gmrow "M16 the before.label_selectors leg dropped (Q-R1)" '              and (.change.before.label_selectors | . == null or . == [])
+' '' "$ATT_REP_LABELS" "$PIN" "$A1" "ATTACHMENT BEFORE LABEL BINDING"
+gmrow "M17 the both-keys-present leg dropped (Q-R1)" '              and (.change.before | has("server_ids") and has("label_selectors"))
+' '' "$ATT_NO_SIDS" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+gmrow "M18 the canonical-ids leg dropped from the verdict" '              and (.change.before.server_ids | canonical_ids))) | not)]' '              )) | not)]' \
+  "$ATT_STR_ID" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+gmrow "M28 canonical ids: the number type dropped" 'type == "number" and (tostring | test("\\A[1-9]' '(tostring | test("\\A[1-9]' \
+  "$ATT_STR_ID" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+gmrow "M29 canonical ids: the digit shape dropped" 'type == "number" and (tostring | test("\\A[1-9][0-9]{0,11}\\z"))' 'type == "number"' \
+  "$ATT_NEG_ID" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+gmrow "M30 the live binding arm dropped" 'if [[ "$fw_apply_to" -ne 0 && -n "$BGC_LIVE_PIN" ]]; then' 'if [[ -n "$BGC_LIVE_PIN" ]]; then fw_apply_to=0; fi; if false; then' \
+  "$LIVE_OTHER" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M31 the live server compare dropped" '                          and (.server | tostring) == $pin' '' "$LIVE_OTHER" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M32 the live cardinality relaxed to at-least-one" '                     and length == 1' '                     and length >= 1' "$LIVE_TWO" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M33 the live label-selector check dropped" '                          and (.label_selector == "" or .label_selector == null)
+' '' "$LIVE_PIN_LABEL" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M34 the live server number type dropped (replace)" '                          and (.server | type) == "number"
+' '' "$LIVE_STRING" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M35 the live server number type dropped (recovery: the string none equals the pin)" '                          and (.server | type) == "number"
+' '' "$LIVE_REC_NONE" none "$A0" "LIVE BINDING"
+gmrow "M36 the live entry's key set dropped" ' and keys == ["label_selector", "server"]' '' "$LIVE_NO_LABEL" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M37 the unknown apply_to leg dropped" '                and ((.change.after_unknown.apply_to // false) | has_unknown | not)
+' '' "$LIVE_UNKNOWN" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M38 the configuration apply_to leg dropped" '                and ($cfg | all(has("apply_to") | not))
+' '' "$LIVE_CFG" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M39 a missing firewall configuration read as none set" '($cfg | length) == 1' '($cfg | length) <= 1' "$LIVE_NO_CFG" "$PIN" "$A1" "LIVE BINDING"
+gmrow "M40 a null apply_to read as unbound" '(.change.after.apply_to | . == [] or' '(.change.after.apply_to | . == [] or . == null or' "$LIVE_NULL" "$PIN" "$A1" "LIVE BINDING"
+gprow "M41 the empty live binding refused (every recovery)" '(.change.after.apply_to | . == [] or (type' '(.change.after.apply_to | (type' "$V" none "$A0"
+gprow "M42 an empty label_selector refused (every healthy bastion)" '(.label_selector == "" or .label_selector == null)' '(.label_selector == null)' "$R" "$PIN" "$A1"
+gmrow "M43 before.id printed raw" ' | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end][0] // "none"' '][0] // "none"' \
+  "$BEFORE_ID_JUNK" "$PIN" "$A1" "before.id=<non-numeric>"
+gmrow "M19 the create's before==null leg dropped (Q-R2)" '(.change.actions == ["create"] and .change.before == null)' '(.change.actions == ["create"])' \
+  "$ATT_CREATE_BEFORE" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+gmrow "M26 the before.firewall_id leg dropped (security P3)" ' and (.change.before.firewall_id as $b | $b == null or ($fw != null and ($b | tostring) == $fw))' '' \
+  "$ATT_REP_FW" "$PIN" "$A1" "ATTACHMENT BEFORE FIREWALL"
+gmrow "M27 the FIREWALL message folded into the generic one" '    elif [[ "$BGC_ATT_BEFORE_FW" -ne 0 ]]; then' '    elif false; then' \
+  "$ATT_REP_FW" "$PIN" "$A1" "ATTACHMENT BEFORE FIREWALL"
+gmrow "M20 the UNREADABLE message folded into the generic one" '    if [[ "$BGC_ATT_BEFORE_UNREADABLE" -ne 0 ]]; then' '    if false; then' \
+  "$ATT_NO_SIDS" "$PIN" "$A1" "ATTACHMENT BEFORE UNREADABLE"
+gmrow "M21 the LABEL BINDING message folded into the generic one" '    elif [[ "$BGC_ATT_BEFORE_LABELS" -ne 0 ]]; then' '    elif false; then' \
+  "$ATT_REP_LABELS" "$PIN" "$A1" "ATTACHMENT BEFORE LABEL BINDING"
+gmrow "M22 'listed exactly once' relaxed to 'listed at least once' (B5)" '| select(.address == $a)] | length) != 1) | $a ]' '| select(.address == $a)] | length) == 0) | $a ]' \
+  "$KEY_TWICE" "$PIN" "$A1" "is not in the plan exactly once"
+gmrow "M23 the [null] leg of the re-bind check dropped (B6)" ' and ((.change.after.server_ids? // null) == [null])' '' \
+  "$ATT_KNOWN_OLD" "$PIN" "$A1" "ATTACHMENT NOT RE-BOUND"
+gmrow "M24 the pin regex unbounded (B6)" '[0-9]{0,11}|none)$ ]]' '[0-9]*|none)$ ]]' "$R" 1234567890123 "$A1" "pin argument malformed"
+gmrow "M25 the API id number-type check dropped (B6)" '(.servers[0].id | type) == "number" and ' '' "$R" "$PIN" "$API_ID_STRING" "API ID NOT NUMERIC"
+
+gmrow "M44 the out-of-scope arm dropped (G2-2, heartbeat create, replace)" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$HB_CREATE" "$PIN" "$A1" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "M45 the out-of-scope arm dropped (G2-3, heartbeat update, replace)" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$HB_UPDATE" "$PIN" "$A1" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "M46 the out-of-scope arm dropped (G2-2, heartbeat create, recovery)" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$HB_REC_CREATE" none "$A0" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "M47 the out-of-scope arm dropped (G2-3, heartbeat update, recovery)" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$HB_REC_UPDATE" none "$A0" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "M48 the heartbeat exempted from the out-of-scope count" '    | select(IN(.address; $allow[]) | not)] | length' \
+  '    | select(IN(.address; $allow[]) | not) | select(.address != "betteruptime_heartbeat.bastion")] | length' \
+  "$HB_UPDATE" "$PIN" "$A1" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "M49 the out-of-scope count stops at the first entry (G2-4)" 'out_of_scope=$(jq --argjson allow "$allow_json" '"'"'[.resource_changes[]' \
+  'out_of_scope=$(jq --argjson allow "$allow_json" '"'"'[.resource_changes[0:1][]' "$HB_THEN_FOREIGN" "$PIN" "$A1" "out-of-scope change(s): hcloud_firewall.web"
+
+# ── The key marker: no gate output any row captured carries a private_key_* value ──────────────
+cases=$((cases + 1))
+if [[ -s "$ALL_OUT" ]] && ! grep -qF "$MARK" "$ALL_OUT"; then pass "SYNTHETIC-KEY-MARKER (in private_key_openssh, _pem and _pem_pkcs8, and the heartbeat URL) appears in no captured gate output ($(wc -l < "$ALL_OUT") lines)"; else fail "SYNTHETIC-KEY-MARKER appears in captured gate output (or nothing was captured)"; fi
+cases=$((cases + 1))
+if jq -e '[.. | objects | to_entries[] | select(.key | startswith("private_key_")) | .value | strings | select(contains("'"$MARK"'"))] | length == 9' "$R" >/dev/null 2>&1 \
+   && jq -e '[.prior_state | .. | objects | to_entries[] | select(.key | startswith("private_key_")) | .value | strings] | length == 3' "$R" >/dev/null 2>&1; then
+  pass "the marker fixture holds all three private_key_* fields in change.before, change.after and prior_state (the masking jq finds them)"
+else
+  fail "the marker fixture holds all three private_key_* fields (the masking jq finds them)"
+fi
+
+# ── H1: the suite goes RED when the gate is replaced by `return 0` ──────────────────────────
+echo "H1 (neutered gate)"
+neutered() { echo "neutered: PASS"; return 0; }
+# h1_replay <gate-fn>: every recorded RED row re-run against <gate-fn> -> "passes fails"
+h1_replay() {
+  ( GATE_FN="$1"; passes=0; fails=0
+    for r in "${RED_ROWS[@]}"; do IFS='|' read -r l p pn a m <<<"$r"; row "$l" RED "$p" "$pn" "$a" "$m" >/dev/null; done
+    printf '%s %s' "$passes" "$fails" )
+}
+# h1_ok <passes-fails>: the H1 verdict, every RED row failed and the floor is met.
+h1_ok() { [[ "${#RED_ROWS[@]}" -ge "$MIN_RED" && "$1" == "0 ${#RED_ROWS[@]}" ]]; }
+h1="$(h1_replay neutered)"
+MIN_RED=110  # measured 2026-12-08 (#12867 J-a review D1: 112 -> 110, R10-4/R10-6 deleted with the host-key function); 2026-12-07 (#12867 J-a: 106 -> 112, the R10 rows; 2026-11-29 #13113: 102 -> 106, the Guard 2 heartbeat rows; 2026-11-28 round 3: 102, the live-binding rule; review: 58 -> 73, Q-R1/Q-R2/B5/B6; round 2: 76, the before.firewall_id rows): the literal RED-row count (H3), never derived from the table
+cases=$((cases + 1))
+if h1_ok "$h1"; then
+  pass "H1: all ${#RED_ROWS[@]} RED rows fail against a neutered gate"
+else
+  fail "H1: RED rows=${#RED_ROWS[@]} (floor ${MIN_RED}), neutered-gate passes/fails=${h1}"
+fi
+
+# ── CONTROLS: every helper that owns a verdict must still be able to REJECT ─────────────────────
+# Each is driven once with a must-fail input in a subshell (its counters unwind with it) and must report
+# exactly one fail and no pass. A helper neutered to `pass` (or a message check reduced to rc) fails
+# here. Reported by printf + exit 1, never through pass()/fail() (ADR-193).
+control() { # <label> <helper> <args...>
+  local label="$1" r; shift
+  r="$( passes=0; fails=0; cases=0; "$@" >/dev/null 2>&1; printf '%s %s' "$passes" "$fails" )"
+  if [[ "$r" != "0 1" ]]; then
+    printf 'test-bastion-host-replace-gate: FAIL (CONTROL %s: the helper did not reject a must-fail input; passes/fails=%s)\n' "$label" "$r" >&2
+    exit 1
+  fi
+}
+control "row: an ABORT naming another message is not that row's ABORT" row "ctl" RED "$R" 0 "$A1" "IDENTITY MISMATCH"
+control "row: RED wanted, the gate passed" row "ctl" RED "$R" "$PIN" "$A1"
+control "row: PASS wanted, the gate refused" row "ctl" PASS "$R" 11111111 "$A1"
+control "irow: wrong rc" irow "ctl" 0 "" "$PIN" "$A0" "$PIN"
+control "irow: right rc, wrong message" irow "ctl" 1 "API ROLE MISMATCH" "$PIN" "$A0" "$PIN"
+control "nrow: the wanted substring is absent" nrow "ctl" "expected_bastion_server_id=none" "$PIN" "$A1" 1
+control "nrow: the forbidden substring is present" nrow "ctl" "next dispatch" "$PIN" "$A1" 1 "gh workflow run"
+control "scratch_row: wrong rc" scratch_row "ctl" 1 "PASS" "$WORK/widelist" "$NEW_MEMBER_NOOP" "$PIN" "$A1"
+control "scratch_row: right rc, wrong substring" scratch_row "ctl" 0 "NO-SUCH-SUBSTRING" "$WORK/widelist" "$NEW_MEMBER_NOOP" "$PIN" "$A1"
+control "gmrow: a behaviour-identical mutant SURVIVES" gmrow "ctl" 'if [[ "$n" -gt 1 ]]; then' 'if [[ "$n" -gt 1 ]] ; then' \
+  "$R" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" "refusing to guess"
+control "gmrow: a mutation that does not land" gmrow "ctl" 'NO SUCH GATE TEXT' 'x' "$R" "$PIN" "$A1" "IDENTITY MISMATCH"
+control "gprow: a behaviour-identical mutant SURVIVES" gprow "ctl" '(.servers[0].id | tostring) == $pin' '(.servers[0].id | tostring) == ($pin)' "$R" "$PIN" "$A1"
+if h1_ok "$(h1_replay "$GATE_FN")"; then
+  printf 'test-bastion-host-replace-gate: FAIL (CONTROL H1: the predicate accepted a replay against the REAL gate, which keeps every RED row passing)\n' >&2
+  exit 1
+fi
+
+echo
+MIN_CASES=223  # measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+if [[ "$cases" -lt "$MIN_CASES" ]]; then
+  printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
+  exit 1
+fi
+if [[ $((passes + fails)) -ne "$cases" ]]; then
+  printf 'test-bastion-host-replace-gate: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2
+  exit 1
+fi
+if [[ "$fails" -gt 0 ]]; then
+  printf 'test-bastion-host-replace-gate: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2
+  exit 1
+fi
+printf 'test-bastion-host-replace-gate: PASS (%d assertions, 0 failed)\n' "$cases"

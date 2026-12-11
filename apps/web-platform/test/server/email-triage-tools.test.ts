@@ -169,7 +169,7 @@ vi.mock("@/server/domain-leaders", () => {
 });
 vi.mock("@/server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("@/server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("@/server/github-api", () => ({
@@ -309,6 +309,15 @@ describe("buildEmailTriageTools", () => {
     for (const name of names) {
       expect(name).not.toMatch(/set_status|acknowledge|archive|triage_update/);
     }
+  });
+
+  test("email_send / email_reply descriptions name the workspace Owner as the approver (#12597, CTO F11)", async () => {
+    // Each description is one joined string (email_send's text spans two literals in the source).
+    const send = (await getTool("email_send")).description;
+    const reply = (await getTool("email_reply")).description;
+    expect(send).toContain("the workspace Owner approves the exact recipient + body before it sends");
+    expect(reply).toContain("the workspace Owner approves before it sends");
+    for (const d of [send, reply]) expect(d).not.toContain("operator approves");
   });
 
   test("email_send / email_reply cap the body at 4000 and the subject at 200 (the review card shows the whole send)", async () => {

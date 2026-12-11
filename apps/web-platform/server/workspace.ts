@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -18,7 +19,9 @@ import {
 } from "./git-auth";
 import { generateInstallationToken, checkRepoAccess } from "./github-app";
 import { getPluginPath } from "./plugin-path";
-import { hashUserId, reportSilentFallback } from "./observability";
+import { reportSilentFallback } from "./observability";
+import { idHashPrefix } from "./workspace-tree-erasure-ledger";
+import { ALLOW_PROTOCOL_NONE, assertWorkspaceGitShape, HostGitRefusedError, hostGitInvocation } from "./host-git";
 import { seedWorktreeConfig } from "./worktree-config-seed";
 import { atomicGitConfig } from "./git-config-atomic";
 import {
@@ -34,9 +37,13 @@ import { assertWorkspaceNotBeingReaped, beginReapChild, runExclusiveReap } from 
 export { WorkspaceReapError, WorkspaceReapInProgressError };
 export type { ReapFailure, ReapFailureKind, ReapFailureRoot };
 import {
+  canonicalizeRoot,
   workspaceReapRoots,
   type ReapRootLabel,
 } from "./workspace-resolver";
+import { claudeProjectSlug } from "./agent-outer-wrap";
+import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
+import { DSAR_EXPORT_TEMP_PREFIX } from "./dsar-workspace-source";
 
 // Minimal structural type for the Storage remove path — avoids dragging the
 // full SupabaseClient generic into this FS/git-focused module.
@@ -143,14 +150,28 @@ export async function provisionWorkspace(workspaceId: string): Promise<string> {
 
   // 5. Initialize git repo (execFileSync avoids shell injection)
   try {
-    execFileSync("git", ["init"], { cwd: workspacePath, stdio: "pipe" });
-    execFileSync("git", ["add", "."], { cwd: workspacePath, stdio: "pipe" });
-    execFileSync("git", ["commit", "-m", "Initial workspace"], {
-      cwd: workspacePath,
-      stdio: "pipe",
-    });
+    // Reachable on an EXISTING workspace (any login whose workspace_status is not ready), so a `.git` an agent session
+    // authored can be present: the shared host-git invocation (hardening arguments, scrubbed environment, `.git`
+    // shape check). `init` takes no cwd/GIT_DIR (there is nothing to pin yet); `add`/`commit` pin the workspace's own.
+    const runGit = (args: string[], pin: boolean): void => {
+      const h = hostGitInvocation(args, { ...(pin ? { cwd: workspacePath } : {}), allowProtocol: ALLOW_PROTOCOL_NONE });
+      execFileSync("git", h.args, { cwd: workspacePath, stdio: "pipe", env: h.env });
+    };
+    assertWorkspaceGitShape(workspacePath); // `init` re-initialises whatever a gitfile or symlink names: refuse first
+    runGit(["init"], false);
+    runGit(["add", "."], true);
+    runGit(["commit", "-m", "Initial workspace"], true);
   } catch (err) {
     log.warn({ err, workspaceId }, "Git init failed");
+    // A refused `.git` (gitfile, symlink, commondir, redirecting entry) leaves a workspace that session-sync will also
+    // refuse; the warn above is a breadcrumb only, so raise it (reason only: no path, no id).
+    if (err instanceof HostGitRefusedError) {
+      reportSilentFallback(new Error(`provisionWorkspace refused: ${err.reason}`), {
+        feature: "workspace-provision",
+        op: "git-refused",
+        message: "Host git refused the workspace .git shape during provisioning",
+      });
+    }
   }
 
   // Heal worktree git config HOST-SIDE (#4826): remove any extensions.worktreeConfig
@@ -216,7 +237,19 @@ export async function provisionWorkspaceWithRepo(
     parsed
       ? checkRepoAccess(installationId, parsed.owner, parsed.repo)
       : Promise.resolve("degraded" as const),
-    Promise.resolve().then(() => removeWorkspaceDir(workspacePath)),
+    (async () => {
+      if ((globalThis as Record<symbol, unknown>)[Symbol.for("soleur.kbSemantic.hostedRuntime")]) {
+        try {
+          const { abortAndEvictWorkspaceSemanticIndex } = await import("@/server/kb-semantic-service");
+          await abortAndEvictWorkspaceSemanticIndex(workspaceId.toLowerCase(), [getWorkspacesRoot()]);
+        } catch {
+          // best-effort abort before repo re-provision
+        }
+        // Re-check reap barrier after async abort/evict wait before touching workspacePath.
+        assertWorkspaceNotBeingReaped(workspaceId);
+      }
+      removeWorkspaceDir(workspacePath);
+    })(),
   ]);
 
   if (access === "not_found") {
@@ -334,14 +367,87 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
   // ONE reap per id at a time, registered synchronously (before the first await) so a provision
   // that arrives a tick later already sees it. A concurrent delete for the same id joins this
   // promise instead of racing its move-aside; the registration is released in `finally`.
-  return runExclusiveReap(id, () => reapWorkspace(id));
+  return runExclusiveReap(id, () => reapWorkspace(id, { tenantArtifacts: false }));
+}
+
+/**
+ * The Art. 17 host-local reap of EVERYTHING this host keeps for a deleted workspace id (#13364,
+ * CTO T1, CLO L7(c)). Called by account-delete (step 3) and by the per-host reconciler
+ * (server/workspace-tree-erasure-reconciler.ts, only through its `reapIfOwnerGone` chokepoint), so
+ * the local path and the cross-host path cannot diverge. It removes, with the same failure
+ * accounting, guards and {@link WorkspaceReapError} as {@link deleteWorkspace}:
+ *   - `<root>/<id>` and its `<id>.orphaned-<ts>` siblings under every raw reap root;
+ *   - for each `sessionTranscriptDirs()` entry `T` and each reap root `R` (raw and canonical), the
+ *     transcript entry `T/<claudeProjectSlug(R/<id>)>`, every `T/<that slug>-*` sibling and every
+ *     `T/<that slug>.orphaned-<digits>` sibling. Each is a
+ *     DIRECT child of `T` whose name contains the id; a symlink there is unlinked, never followed;
+ *   - every `<root>/.dsar-export-<id>-<uuid>` export temp dir (CTO B-4: the name exists the moment
+ *     `mkdir` succeeds).
+ * A missing entry counts as success; any failure throws (the caller keeps the request open).
+ *
+ * `deleteWorkspace` (tree only) is NOT this function on purpose: repo/disconnect calls it for a LIVE
+ * user, whose transcripts and in-flight export temp dir must survive.
+ */
+export async function reapWorkspaceTenantArtifacts(workspaceId: string): Promise<void> {
+  if (!UUID_RE.test(workspaceId)) {
+    throw new Error("Invalid workspaceId format");
+  }
+  const id = workspaceId.toLowerCase();
+  return runExclusiveReap(id, () => reapWorkspace(id, { tenantArtifacts: true }));
+}
+
+/** Strictly `.dsar-export-<id>-<uuid>` (CTO B-4) for the exact (validated, lowercased) id. */
+function isDsarExportTempOf(id: string, name: string): boolean {
+  // The writer's own naming (dsarExportTempDirName = `${DSAR_EXPORT_TEMP_PREFIX}${id}-${uuid}`), never a copy.
+  const prefix = `${DSAR_EXPORT_TEMP_PREFIX}${id}-`;
+  return name.startsWith(prefix) && UUID_RE.test(name.slice(prefix.length));
+}
+
+/**
+ * Transcript entries for `id` directly under transcripts dir `t`: the CLI's project slug of each reap
+ * root's `<root>/<id>` (raw and canonical spellings), exact, followed by `-` (a session cwd below
+ * the tree), or followed by `.orphaned-<digits>` (a moved-aside entry or tree). Returns the allowed root to guard removal with (the real path of `t`) and the targets.
+ */
+function transcriptTargets(
+  id: string,
+  t: string,
+  roots: readonly string[],
+): { allowed: string; paths: string[] } | null {
+  const st = lstatOrNull(t);
+  if (!st) return null; // ENOENT: nothing kept here
+  const allowed = st.isSymbolicLink() ? realpathSync(t) : t;
+  if (!lstatSync(allowed).isDirectory()) return null;
+  const slugs = new Set<string>();
+  for (const r of roots) {
+    slugs.add(claudeProjectSlug(join(r, id)));
+    try {
+      const canon = canonicalizeRoot(r);
+      if (canon) slugs.add(claudeProjectSlug(join(canon, id)));
+    } catch {
+      // the raw spelling is still covered
+    }
+  }
+  const paths: string[] = [];
+  for (const name of readdirSync(allowed)) {
+    if (!name.includes(id)) continue;
+    for (const slug of slugs) {
+      // `<slug>.orphaned-<ms>` (E6): a transcript entry a failed earlier reap moved aside, or a session cwd
+      // under a moved-aside tree; matched strictly like isOrphanOf (digits only after `.orphaned-`).
+      if (name === slug || name.startsWith(`${slug}-`) || isOrphanOf(slug, name)) {
+        paths.push(join(allowed, name));
+        break;
+      }
+    }
+  }
+  return { allowed, paths };
 }
 
 /** Overall budget for one deleteWorkspace, across all roots and orphans. */
 export const REAP_DEADLINE_MS = 5 * 60_000;
 
-async function reapWorkspace(id: string): Promise<void> {
-  const idHash = hashUserId(id);
+async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Promise<void> {
+  // The 8-hex HMAC prefix, never the full HMAC (Art. 30 PA-39 (c): erasure monitoring carries a shortened code).
+  const idHash = idHashPrefix(id);
   const deadline = Date.now() + REAP_DEADLINE_MS;
 
   const failures: ReapFailure[] = [];
@@ -386,20 +492,57 @@ async function reapWorkspace(id: string): Promise<void> {
     fail("resolver", "error", err);
   }
 
+  // Abort any in-flight KB semantic background indexing and evict cached
+  // Float32 vector matrices across both module bundles before rm -rf (#13311, CTO T2-r/T5).
+  // Fast-path: skip cold dynamic import when hosted semantic runtime has never initialized in this process.
+  if (roots.length > 0 && (globalThis as Record<symbol, unknown>)[Symbol.for("soleur.kbSemantic.hostedRuntime")]) {
+    try {
+      const { abortAndEvictWorkspaceSemanticIndex } = await import("./kb-semantic-service");
+      await abortAndEvictWorkspaceSemanticIndex(
+        id,
+        roots.map((r) => r.root),
+      );
+    } catch {
+      // Best-effort abort/eviction; reap must continue.
+    }
+  }
+
   // Each unit is one path to erase: the tree itself, plus any `<id>.orphaned-<ts>` sibling a
   // PROVISION-time move-aside left behind (that caller ignores the outcome, and nothing sweeps
   // a WORKTREE_ROOT orphan). Orphans are listed BEFORE the tree is touched, so the orphan this
   // very call may create stays a reported failure rather than being retried silently.
-  const units: { label: ReapRootLabel; root: string; path: string }[] = [];
+  const units: { label: ReapFailureRoot; root: string; path: string }[] = [];
   for (const { label, root } of roots) {
     try {
       for (const name of readdirSync(root)) {
         if (isOrphanOf(id, name)) units.push({ label, root, path: join(root, name) });
+        else if (opts.tenantArtifacts && isDsarExportTempOf(id, name)) {
+          units.push({ label: "dsar-export", root, path: join(root, name) });
+        }
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") fail(label, "error", err);
     }
     units.push({ label, root, path: join(root, id) });
+  }
+
+  // Session transcripts (CTO T1): direct children of each transcripts dir, keyed by the CLI's
+  // project slug of `<root>/<id>`. A dir that is absent holds nothing (missing entry = success).
+  if (opts.tenantArtifacts) {
+    let transcriptDirs: string[] = [];
+    try {
+      transcriptDirs = sessionTranscriptDirs();
+    } catch (err) {
+      fail("transcripts", "error", err);
+    }
+    for (const t of transcriptDirs) {
+      try {
+        const found = transcriptTargets(id, t, roots.map((r) => r.root));
+        for (const p of found?.paths ?? []) units.push({ label: "transcripts", root: found!.allowed, path: p });
+      } catch (err) {
+        fail("transcripts", "error", err);
+      }
+    }
   }
 
   // Each reap child holds the id until its callback fires, past the hard stop and past this reap
@@ -480,7 +623,7 @@ function lstatOrNull(path: string): ReturnType<typeof lstatSync> | null {
  * raw path never travels, only the hashed leaf.
  */
 function pathFields(workspacePath: string): { workspaceIdHash: string } {
-  return { workspaceIdHash: hashUserId(basename(workspacePath)) };
+  return { workspaceIdHash: idHashPrefix(basename(workspacePath)) };
 }
 
 /** What {@link removeWorkspaceDir} did to the path. */

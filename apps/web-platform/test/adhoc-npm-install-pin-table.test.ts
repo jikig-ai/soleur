@@ -84,7 +84,7 @@ type BareNpxBinding = string | "same-file-install";
 
 const PIN_TABLE: PinRow[] = [
   // ---- apps/web-platform/Dockerfile (cli-tools stage globals) ----
-  { kind: "literal", file: "apps/web-platform/Dockerfile", pkg: "@anthropic-ai/claude-code", expect: "2.1.311" },
+  { kind: "literal", file: "apps/web-platform/Dockerfile", pkg: "@anthropic-ai/claude-code", expect: "2.1.321" },
   { kind: "literal", file: "apps/web-platform/Dockerfile", pkg: "likec4", expect: "1.60.0" },
   { kind: "literal", file: "apps/web-platform/Dockerfile", pkg: "vitest", expect: "4.1.12" },
   { kind: "literal", file: "apps/web-platform/Dockerfile", pkg: "playwright", expect: "1.61.0-alpha-1778188671000" },
@@ -145,6 +145,11 @@ const MANIFEST_CARVEOUTS: { manifest: string; deps: Record<string, string>; why:
     manifest: "plugins/soleur/docs/package.json",
     deps: {},
     why: "scripts-only manifest; its `cd ../../../` npx scripts resolve through the root lockfile",
+  },
+  {
+    manifest: "apps/keyward/worker/package.json",
+    deps: {},
+    why: "keyward Worker (ADR-341): no dependencies by design; `bun test` runs on bun's built-ins and terraform uploads worker/src as-is",
   },
   {
     manifest: "plugins/soleur/skills/code-to-prd/test/fixture/package.json",
@@ -543,6 +548,7 @@ const LOCKFILES = [
   "apps/web-platform/package-lock.json",
   "plugins/soleur/skills/pencil-setup/scripts/package-lock.json",
   "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json",
+  "plugins/soleur/lib/kb-semantic/package-lock.json",
   "spike/package-lock.json",
 ];
 
