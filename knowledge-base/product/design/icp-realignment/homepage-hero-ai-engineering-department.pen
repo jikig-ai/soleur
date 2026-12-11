@@ -147,8 +147,8 @@
                   "name": "Sub-line",
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
-                  "width": 640,
-                  "content": "Launch, fix and run your SaaS without hiring engineers. You approve every feature before it ships. You keep everything you own.",
+                  "width": 900,
+                  "content": "The technical co-founder you never had to hire: an AI CTO that ships, secures and runs your SaaS. You approve what ships and keep everything you own.",
                   "lineHeight": 1.5,
                   "textAlign": "center",
                   "fontFamily": "Inter",
@@ -206,7 +206,7 @@
                     {
                       "type": "frame",
                       "id": "WUvLQ",
-                      "name": "Secondary CTA",
+                      "name": "Secondary CTA (scrolls to How It Works)",
                       "cornerRadius": 10,
                       "stroke": "$border",
                       "strokeWidth": 1,
@@ -493,6 +493,247 @@
         },
         {
           "type": "frame",
+          "id": "vkOMY",
+          "name": "How It Works (#how-it-works)",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 40,
+          "padding": [
+            88,
+            80
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "EzaSm",
+              "name": "Section Label",
+              "fill": "$gold",
+              "content": "HOW IT WORKS",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "letterSpacing": 3
+            },
+            {
+              "type": "text",
+              "id": "rxB93",
+              "name": "Section Heading",
+              "fill": "$text-primary",
+              "content": "We operate the agentic software factory for you",
+              "textAlign": "center",
+              "fontFamily": "Cormorant Garamond",
+              "fontSize": 48,
+              "fontWeight": "500"
+            },
+            {
+              "type": "frame",
+              "id": "Ir6vI",
+              "name": "Steps",
+              "width": "fill_container",
+              "gap": 24,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "dsBeD",
+                  "name": "Step 1",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 28,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "NaLeu",
+                      "name": "Step Number",
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 999,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "v7yJ3",
+                          "name": "Num",
+                          "fill": "$gold",
+                          "content": "1",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "Ou8Ty",
+                      "name": "Step Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Your AI CTO assesses your product and plans the work",
+                      "lineHeight": 1.3,
+                      "fontFamily": "Inter",
+                      "fontSize": 19,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "DY04A",
+                      "name": "Step Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "It reads your code and setup without changing anything, then shows you what to fix first and what it will cost.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "e0zoP",
+                  "name": "Step 2",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 28,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "ZN4OS",
+                      "name": "Step Number",
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 999,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "vbDxz",
+                          "name": "Num",
+                          "fill": "$gold",
+                          "content": "2",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "a0LYAg",
+                      "name": "Step Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Specialist agents build and test each change",
+                      "lineHeight": 1.3,
+                      "fontFamily": "Inter",
+                      "fontSize": 19,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Ws74d",
+                      "name": "Step Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Every fix or feature is built on a copy of your app and tested before you see it.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "VGX12",
+                  "name": "Step 3",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 28,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "p5pLjq",
+                      "name": "Step Number",
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 999,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "X0r2C",
+                          "name": "Num",
+                          "fill": "$gold",
+                          "content": "3",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "FpfJ2",
+                      "name": "Step Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "You approve, it ships, and we keep it running",
+                      "lineHeight": 1.3,
+                      "fontFamily": "Inter",
+                      "fontSize": 19,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "dtDmC",
+                      "name": "Step Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Nothing goes live without your yes. After launch your AI CTO keeps watch, and during beta the Soleur team reviews too.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
           "id": "SyqkA",
           "name": "Footer (excerpt)",
           "width": "fill_container",
@@ -630,7 +871,7 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Launch, fix and run your SaaS without hiring engineers. You approve every feature before it ships. You keep everything you own.",
+              "content": "The technical co-founder you never had to hire: an AI CTO that ships, secures and runs your SaaS. You approve what ships and keep everything you own.",
               "lineHeight": 1.5,
               "fontFamily": "Inter",
               "fontSize": 17,
@@ -682,7 +923,7 @@
             {
               "type": "frame",
               "id": "tVcgl",
-              "name": "Secondary CTA",
+              "name": "Secondary CTA (scrolls to How It Works)",
               "width": "fill_container",
               "cornerRadius": 10,
               "stroke": "$border",
@@ -867,6 +1108,249 @@
                   "fontFamily": "Inter",
                   "fontSize": 15,
                   "fontWeight": "500"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "kgwaA",
+          "name": "How It Works (#how-it-works)",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 24,
+          "padding": [
+            48,
+            20
+          ],
+          "children": [
+            {
+              "type": "text",
+              "id": "NZ4qb",
+              "name": "Section Label",
+              "fill": "$gold",
+              "content": "HOW IT WORKS",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "letterSpacing": 3
+            },
+            {
+              "type": "text",
+              "id": "V1FtSC",
+              "name": "Section Heading",
+              "fill": "$text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "We operate the agentic software factory for you",
+              "lineHeight": 1.15,
+              "fontFamily": "Cormorant Garamond",
+              "fontSize": 34,
+              "fontWeight": "500"
+            },
+            {
+              "type": "frame",
+              "id": "Xjyjj",
+              "name": "Steps",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 14,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "FkDZ9",
+                  "name": "Step 1",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "YjC57",
+                      "name": "Step Number",
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 999,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "MqRIe",
+                          "name": "Num",
+                          "fill": "$gold",
+                          "content": "1",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "Blrxv",
+                      "name": "Step Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Your AI CTO assesses your product and plans the work",
+                      "lineHeight": 1.3,
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "q4bRvb",
+                      "name": "Step Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "It reads your code and setup without changing anything, then shows you what to fix first and what it will cost.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "RMjpO",
+                  "name": "Step 2",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "IkfPk",
+                      "name": "Step Number",
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 999,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "KnxYN",
+                          "name": "Num",
+                          "fill": "$gold",
+                          "content": "2",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "TL4Sy",
+                      "name": "Step Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Specialist agents build and test each change",
+                      "lineHeight": 1.3,
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "SImae",
+                      "name": "Step Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Every fix or feature is built on a copy of your app and tested before you see it.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "kNvjd",
+                  "name": "Step 3",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "tucbt",
+                      "name": "Step Number",
+                      "width": 32,
+                      "height": 32,
+                      "cornerRadius": 999,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "FSv8C",
+                          "name": "Num",
+                          "fill": "$gold",
+                          "content": "3",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "LNrNG",
+                      "name": "Step Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "You approve, it ships, and we keep it running",
+                      "lineHeight": 1.3,
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "xHai7",
+                      "name": "Step Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Nothing goes live without your yes. After launch your AI CTO keeps watch, and during beta the Soleur team reviews too.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
                 }
               ]
             }
