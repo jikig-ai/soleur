@@ -641,8 +641,8 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
   // because (1) each binds 127.0.0.1 here, not the injector's every-interface default, and (2) the carrier declares `connect`,
   // so the core requires the CONNECT tunnel target on every request (classify.ts bindHost): a request naming an inject host that
   // reaches the injector other than through the gated tunnel_listen CONNECT carries none and is refused host-mismatch. This
-  // row pins (1); (2) is pinned in the adapter's own test (test/egress-adapters/iron-proxy/handler.test.ts
-  // "IRON_PROXY_CAPABILITIES"), since only the admitted adapter tests may import the adapter (transport-boundary scan 3).
+  // row pins (1); (2) is pinned in the adapter's own handler test (its capabilities row), since only the admitted
+  // adapter tests may import the adapter (transport-boundary scan 3).
   it("the always-on listeners bind 127.0.0.1 (S-F5)", async () => {
     const cfg = load((await live()).dir);
     expect({ http: cfg.proxy.http_listen, https: cfg.proxy.https_listen, metrics: cfg.metrics.listen }).toEqual({

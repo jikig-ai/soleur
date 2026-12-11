@@ -196,7 +196,7 @@ is unchanged and no session is affected. There is no fallback, and none may be a
 binary must not ship it.
 
 ```bash
-gh run list --workflow web-platform-release.yml -L 5
+gh run list --workflow web-platform-release.yml --event push -L 5   # the build arm runs the fetch; the workflow_run arm deploys
 gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 ```
 
