@@ -10,10 +10,11 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { WSMessage } from "@/lib/types";
 import { writeGitDataMarker, clearGitDataMarker } from "@/server/git-data-markers";
-import { WORKSPACE_STORAGE_PROMPT_DIRECTIVES } from "@/server/git-data-availability";
 import {
+  resolveWorkspaceStorageNoticeVariant,
   sendWorkspaceStorageNotice,
   replicateWithWorkspaceStorageNotice,
+  WORKSPACE_STORAGE_PROMPT_DIRECTIVES,
   workspaceStoragePromptDirective,
 } from "@/server/workspace-storage-notice";
 
@@ -40,6 +41,16 @@ function recorder(open = true): { send: (u: string, m: WSMessage) => boolean; se
   const sent: Sent = [];
   return { sent, send: (u, m) => (sent.push([u, m]), open) };
 }
+
+describe("resolveWorkspaceStorageNoticeVariant — the strongest marker (V7)", () => {
+  it("stale_workspace wins over backup_failed; neither marker → null", () => {
+    expect(resolveWorkspaceStorageNoticeVariant(WS, USER)).toBeNull();
+    writeGitDataMarker("backup-pending", WS, USER);
+    expect(resolveWorkspaceStorageNoticeVariant(WS, USER)).toBe("backup_failed");
+    writeGitDataMarker("overlay-pending", WS, USER);
+    expect(resolveWorkspaceStorageNoticeVariant(WS, USER)).toBe("stale_workspace");
+  });
+});
 
 describe("sendWorkspaceStorageNotice — state snapshot on session start / reattach", () => {
   it("sends null when no marker exists (the explicit no-card state)", () => {

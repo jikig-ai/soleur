@@ -72,9 +72,9 @@ vi.mock("@/server/worktree-config-seed", () => ({ seedWorktreeConfig: vi.fn() })
 
 import {
   ensureWorkspaceRepoCloned,
-  isFirstSessionStoreMiss,
   __setGraftForTests,
 } from "@/server/ensure-workspace-repo";
+import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
 import { gitWithPrivateKeyAuth } from "@/server/git-auth";
 import { hasGitDataMarker } from "@/server/git-data-markers";
 import { GitDataAuthorizationError } from "@/server/git-data-client";

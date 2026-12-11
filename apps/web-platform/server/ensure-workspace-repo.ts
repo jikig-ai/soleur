@@ -60,9 +60,7 @@ export function __setLocalGitForTests(fn: LocalGitFn): void {
 }
 
 // #11704 / #13891 (CTO V2 (9)) — the rescue helpers and the first-session-miss classifier live in the
-// leaf module git-data-rescue.ts, shared with the session-end pre-push check. Re-exported here so the
-// existing importers keep their path.
-export { isFirstSessionStoreMiss };
+// leaf module git-data-rescue.ts, shared with the session-end pre-push check.
 
 const preserveStoreTip = (workspacePath: string, dataRef: string): Promise<void> =>
   preserveStoreTipWith(localGitFn, workspacePath, dataRef);

@@ -52,21 +52,48 @@ import {
   GIT_DATA_PROVISION_REJECT_REASONS,
   GIT_DATA_TRANSPORT_REJECT_REASONS,
   GIT_DATA_UNAVAILABLE_FEATURE,
-  GIT_DATA_UNCLASSIFIED_REJECTS,
   rejectTemplateMatches,
   reportGitDataStoreTipRescued,
   reportGitDataUnavailable,
-  resolveWorkspaceStorageNoticeVariant,
-  WORKSPACE_STORAGE_PROMPT_DIRECTIVES,
 } from "../server/git-data-availability";
 import { hashUserIdForSentryTag } from "../server/observability";
 import { GitDataHostKeyPinError } from "../server/git-data-pin-fault";
-import { writeGitDataMarker } from "../server/git-data-markers";
 
 const HOST = "10.0.1.20";
 const USER = "77777777-7777-4777-8777-777777777777";
 const WRAPPER = resolve(__dirname, "..", "infra", "git-data-transport-wrapper.sh");
 const PROVISION = resolve(__dirname, "..", "infra", "git-data-provision.sh");
+
+/**
+ * Refusals deliberately left unclassified (`reason=other` when they reach a marker write): input validation and
+ * path-safety refusals (a bug or an attack, not an outage), the first-session miss (an excluded class, not a fault),
+ * and the repo-root checks (a host misconfiguration the provisioning alerts own).
+ */
+const GIT_DATA_UNCLASSIFIED_REJECTS: readonly string[] = [
+  // transport wrapper
+  "interactive shell / empty command denied (transport is git-upload-pack/git-receive-pack only)",
+  "command not allowed: only git-upload-pack / git-receive-pack permitted, got '*'",
+  "empty repo path",
+  "repo path contains dot-dot traversal: '*'",
+  "repo path contains a stray quote (multi-arg / injection): '*'",
+  "repo path contains shell metacharacters: '*'",
+  "repo path does not resolve: '*'",
+  "repo does not exist (provision it first): '*'",
+  "resolved path escapes the bare-repo root or is not a <id>.git repo: '*'",
+  "repo path is not a direct child of the root (nested): '*'",
+  // provision
+  "missing workspace_id (fail-closed)",
+  "workspace_id is a dot path: '*'",
+  "workspace_id contains a slash: '*'",
+  "workspace_id has unsafe characters: '*'",
+  "resolved path escapes the repo root",
+  "lock path is a symlink: '*' (fail-closed)",
+  "could not acquire init lock for '*'",
+  "git init --bare failed for '*'",
+  // both
+  "repo root * is not present",
+  "repo root * is not on the store mounted at * (fail-closed)",
+];
 
 const gitErr = (stderr: string | Buffer, code = 128) =>
   Object.assign(new Error("Command failed: git fetch"), { code, stderr });
@@ -252,36 +279,5 @@ describe("reportGitDataUnavailable / reportGitDataStoreTipRescued (V4, U6; Guard
       throw new Error("no hub");
     });
     expect(() => reportGitDataUnavailable({ reason: "other", phase: "session_end", userId: USER })).not.toThrow();
-  });
-});
-
-describe("variant resolver and directive", () => {
-  it("stale_workspace wins over backup_failed; neither marker → null", async () => {
-    const { mkdtempSync, rmSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const root = mkdtempSync(`${tmpdir()}/availability-variant-`);
-    vi.stubEnv("WORKTREE_ROOT", root);
-    const WS = "11111111-1111-4111-8111-111111111111";
-    try {
-      expect(resolveWorkspaceStorageNoticeVariant(WS, USER)).toBeNull();
-      writeGitDataMarker("backup-pending", WS, USER);
-      expect(resolveWorkspaceStorageNoticeVariant(WS, USER)).toBe("backup_failed");
-      writeGitDataMarker("overlay-pending", WS, USER);
-      expect(resolveWorkspaceStorageNoticeVariant(WS, USER)).toBe("stale_workspace");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("both directives forbid claiming the work is saved and name the cause only as temporarily unavailable on our side", () => {
-    for (const d of Object.values(WORKSPACE_STORAGE_PROMPT_DIRECTIVES)) {
-      expect(d.startsWith("## Project history notice\n")).toBe(true);
-      expect(d).toMatch(/Do not tell the user that their work is saved or backed up/);
-      expect(d).toContain("temporarily unavailable on our side");
-    }
-    expect(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace).toMatch(/do not recreate or restore them without asking/i);
-    expect(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace).toContain("soleur-store-tip-");
-    expect(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.stale_workspace).toMatch(/merge only after the user agrees/);
-    expect(WORKSPACE_STORAGE_PROMPT_DIRECTIVES.backup_failed).not.toContain("soleur-store-tip-");
   });
 });

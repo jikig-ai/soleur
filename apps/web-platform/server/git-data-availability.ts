@@ -1,4 +1,5 @@
-// The git-data availability classifier, paging function, card variant and agent directive (#13891).
+// The git-data availability classifier and paging functions (#13891). The card variant and the agent directive live in
+// workspace-storage-notice.ts, their only consumer.
 //
 //  - `classifyGitDataUnavailable(err, via)` (CTO V6) names WHY the store could not be reached, for the Sentry `reason`
 //    tag only. It never decides whether to page: every marker write pages (V4), so the card's "We've been alerted" is
@@ -6,7 +7,7 @@
 //    own connect line for the configured git-data host, so text git echoes from the tenant's repo cannot forge it.
 //  - The phrase tables below are the ONLY matcher inputs; `test/git-data-availability.test.ts` (Guard 1) iterates them
 //    against the REAL `infra/git-data-transport-wrapper.sh` and `infra/git-data-provision.sh`, so a new or reworded
-//    refusal turns CI red instead of going untagged.
+//    refusal turns CI red instead of going untagged. The refusals deliberately left unclassified are listed there.
 //  - `reportGitDataUnavailable` / `reportGitDataStoreTipRescued` (V4, U6) emit on the MESSAGE path inside a forked
 //    isolation scope with breadcrumbs cleared, mirroring `reportGitDataPinFault` (#8629): tags `{reason, phase,
 //    user_id_hash}`, never a raw id, stderr or `err.message`. `sentry_alert.git_data_unavailable` matches the two ops.
@@ -16,8 +17,6 @@ import logger from "@/server/logger";
 import { hashUserIdForSentryTag, reportSilentFallback } from "@/server/observability";
 import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
-import { hasGitDataMarker } from "@/server/git-data-markers";
-import type { WorkspaceStorageNoticeVariant } from "@/lib/types";
 
 export const GIT_DATA_UNAVAILABLE_FEATURE = "git-data-availability";
 /** The rule's `op in` list, in this order (`sentry-git-data-unavailable-alert-op-contract.test.ts`). */
@@ -63,37 +62,6 @@ export const GIT_DATA_PROVISION_REJECT_REASONS: readonly RejectMapping[] = [
     reason: "store_offline",
   },
   ...STORE_FAULT_TEMPLATES,
-];
-
-/**
- * Refusals deliberately left unclassified (`reason=other` when they reach a marker write): input validation and
- * path-safety refusals (a bug or an attack, not an outage), the first-session miss (an excluded class, not a fault),
- * and the repo-root checks (a host misconfiguration the provisioning alerts own).
- */
-export const GIT_DATA_UNCLASSIFIED_REJECTS: readonly string[] = [
-  // transport wrapper
-  "interactive shell / empty command denied (transport is git-upload-pack/git-receive-pack only)",
-  "command not allowed: only git-upload-pack / git-receive-pack permitted, got '*'",
-  "empty repo path",
-  "repo path contains dot-dot traversal: '*'",
-  "repo path contains a stray quote (multi-arg / injection): '*'",
-  "repo path contains shell metacharacters: '*'",
-  "repo path does not resolve: '*'",
-  "repo does not exist (provision it first): '*'",
-  "resolved path escapes the bare-repo root or is not a <id>.git repo: '*'",
-  "repo path is not a direct child of the root (nested): '*'",
-  // provision
-  "missing workspace_id (fail-closed)",
-  "workspace_id is a dot path: '*'",
-  "workspace_id contains a slash: '*'",
-  "workspace_id has unsafe characters: '*'",
-  "resolved path escapes the repo root",
-  "lock path is a symlink: '*' (fail-closed)",
-  "could not acquire init lock for '*'",
-  "git init --bare failed for '*'",
-  // both
-  "repo root * is not present",
-  "repo root * is not on the store mounted at * (fail-closed)",
 ];
 
 function templateRegExp(template: string): RegExp {
@@ -247,42 +215,3 @@ export function reportGitDataStoreTipRescued(args: { phase: GitDataAvailabilityP
     { count: args.count },
   );
 }
-
-/** The card for this user's worktree: the strongest marker present (V7), else null. Never throws. */
-export function resolveWorkspaceStorageNoticeVariant(
-  workspaceId: string,
-  worktreeId: string,
-): WorkspaceStorageNoticeVariant | null {
-  try {
-    if (hasGitDataMarker("overlay-pending", workspaceId, worktreeId)) return "stale_workspace";
-    if (hasGitDataMarker("backup-pending", workspaceId, worktreeId)) return "backup_failed";
-    return null;
-  } catch {
-    // review: swallowed — an unreadable marker root shows no card; data safety rests on the pre-push check (V2).
-    return null;
-  }
-}
-
-const DIRECTIVE_HEADING = "## Project history notice\n";
-const DIRECTIVE_COMMON =
-  "Do not tell the user that their work is saved or backed up. If you mention the cause, describe it only as " +
-  "project history storage being temporarily unavailable on our side; do not speculate about it or suggest fixes.";
-
-/**
- * Appended to the system prompt on every prompt built while the variant's marker holds, in both runners (U4, V5, V8).
- * Fixed text: no reason code, id or dynamic value.
- */
-export const WORKSPACE_STORAGE_PROMPT_DIRECTIVES: Readonly<Record<WorkspaceStorageNoticeVariant, string>> = {
-  stale_workspace:
-    DIRECTIVE_HEADING +
-    "This session started without the user's latest saved project history. Files the user saved recently may be " +
-    "missing from the workspace; do not recreate or restore them without asking the user first. Branches named " +
-    "`soleur-store-tip-*` hold work saved earlier: if the user asks about missing work, show the difference between " +
-    "that branch and the current one, and merge only after the user agrees. " +
-    DIRECTIVE_COMMON,
-  backup_failed:
-    DIRECTIVE_HEADING +
-    "The last save of this workspace to the user's project history did not complete; the files on disk are intact " +
-    "and the save is retried when the session ends. " +
-    DIRECTIVE_COMMON,
-};

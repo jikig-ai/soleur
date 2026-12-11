@@ -3063,8 +3063,9 @@ export const realSdkQueryFactory: QueryFactory = async (
     }
     // #13891 (CTO V7) — the workspace storage state AFTER the clone/overlay above: a fresh graft whose overlay fetch
     // could not reach the git-data store has just written the overlay marker. `session_started` has necessarily gone out
-    // before a turn dispatches, so the client keeps the frame. Support never runs the repo lifecycle and has no WS card.
-    if (mode.runRepoLifecycle && args.persona !== "support") {
+    // before a turn dispatches, so the client keeps the frame. Support never runs the repo lifecycle (its mode pins
+    // `runRepoLifecycle: false`, workspace-mode.ts), so this gate also keeps the WS card off the SSE-only support path.
+    if (mode.runRepoLifecycle) {
       sendWorkspaceStorageNotice(defaultSendToClient, {
         userId: args.userId,
         conversationId: args.conversationId,

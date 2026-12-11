@@ -105,8 +105,8 @@ import {
   ensureWorkspaceRepoCloned,
   __setGraftForTests,
   __setLocalGitForTests,
-  isFirstSessionStoreMiss,
 } from "@/server/ensure-workspace-repo";
+import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
 
 const REPO = "https://github.com/acme/widget";
 const WS = "/workspaces/ws-uuid";
