@@ -164,7 +164,7 @@ type RunState = {
 
 1. **Orthogonal `stage` vs. `status` & monotonic recovery:** Every state transition MUST advance `stateVersion` atomically and verify `waitingFor` / `terminalReason` invariants (`waitingFor !== null` iff `status` is a waiting/paused state; `terminalReason !== null` iff `status` is terminal). Duplicate or out-of-order callbacks carrying a stale `stateVersion` or mismatched `headSha` MUST be ignored idempotently.
 2. **Reset execution context, never engineering context:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Execution context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`), while **every** stage receives both a fresh scoped, versioned `projectContextRef` (from the Persistent AI CTO's canonical KB) and the compact task-specific `artifactManifest` (never raw prior transcripts).
-3. **One unified RW runner + one stripped-down RO Review harness:** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, no shell/writes, fixed budget, changed-lines severity verdict — aligned with `ADR-339`).
+3. **One unified RW runner + one stripped-down RO Review harness enforced outside the LLM (§2.1):** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` with filesystem, credential, network, tool-invocation, and cross-tenant boundaries enforced at the **Trusted Execution Boundary outside the LLM** (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, zero shell/writes, credential-stripped per `ADR-339`, fixed budget, changed-lines severity verdict).
 4. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
 5. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL (`deadlineAtIso`) breaker transitions cleanly to `status: "escalated"`: opens `action-required`, notifies the Persistent AI CTO, and commits a **Knowledge-only diff** (`knowledgeDiffSha`, never broken code).
 6. **Typed approval & selective invalidation enforced by the trusted execution layer (§1.7):** Every `Review PASS` pins `reviewPassedSha = headSha` (cleared on any push/rebase). Founder approvals (`ADR-309`, authenticated web session only) are **typed** (`spec`, `implementation`, `deployment`, `spend_cap`) and bound to `(tenantId, projectId, runId, artifactDigest, headSha?, policyVersion, approvedBy, expiresAt, revokedAt)`. The **trusted execution layer** enforces them programmatically — never an agent. Code pushes invalidate SHA-bound `implementation`/`deployment` approvals, **not** unchanged `spec` or `spend_cap` approvals, avoiding approval fatigue for non-technical founders.
@@ -293,7 +293,7 @@ Whenever Soleur depends on an infrastructure or execution concept with swappable
 | Factory Interface | Responsibility | Current / Day-1 Backend | Planned / Candidate Backends |
 |---|---|---|---|
 | **`OrchestratorFactory`** | Outer loop durability, `dispatchStage`, `waitForEvent`, `acquireRepoShipLock`, `setMainHealth`, `recordStageTelemetry` | **Self-hosted Inngest v4** (build thin `OrchestratorFactory` adapter *now* even for Inngest so switching later is low-risk for customers) | **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** *(primary Post-Pilot candidate)*; **Restate** (3-node Hetzner EU Raft cluster — self-hosted fallback); Temporal |
-| **`RuntimeFactory`** | Isolated sandbox compute lifecycle, volume/workspace mount, egress proxy & pre-LLM redaction boundary | **Host `bwrap` / Task VM** (`ADR-075`, `ADR-325`) | **Cloudflare Sandbox**, **Kubernetes Agentic Cluster**, Daytona, E2B, Modal |
+| **`RuntimeFactory`** | Compute/sandbox lifecycle & scoped workspace mount only (declares verified `RuntimeCapabilities`; **does NOT own Soleur security policy — see §2.1**) | **Host `bwrap` / Task VM** (`ADR-075`, `ADR-325`) | **Kubernetes**, **Cloudflare Sandbox**, Daytona, E2B |
 | **`AgentHarnessFactory`** | Coding-agent runtime dispatch & streaming (`agent-engine-adapter-factory.ts` + `agent-engine-contract.ts`) | **Claude Code (`claude-code-v1`)** | Codex, Grok Build, Devin, OpenCode, Antigravity |
 
 **Substrate sequencing under `OrchestratorFactory`:**
@@ -302,6 +302,48 @@ Whenever Soleur depends on an infrastructure or execution concept with swappable
 - **Post-Pilot #1–3 Substrate Selection Gate (required before Partner #6+ or 24/7 SLA):** Do **not** build multi-node HA on SSPL-1.0 self-hosted Inngest without first running a 1–2 day `OrchestratorFactory` spike comparing:
   1. **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`) — Primary Candidate:** Managed HA/failover (eliminates singleton VM + Redis SPOF), zero new sub-processor (`Cloudflare Inc` is already in `article-30-register.md` under DPF + SCCs + CBPR), zero SSPL copyleft risk, `$0` CPU while waiting on `waitForEvent`, and native single-threaded `MainGuardDO` per-repo ship locks + Andon Cord. Must verify mTLS/Cloudflare Tunnel (`ADR-331`) dispatch to sandbox runtimes, per-step limits, and Art. 30 activity registration + `soleur:gdpr-gate`.
   2. **Restate (`restatedev/restate`, 3-node Hetzner EU Raft cluster) — Self-Hosted Fallback:** Built-in Raft HA in a single Rust binary (no Redis SPOF), Virtual Objects matching `MainGuard`, BSL 1.1 with explicit SaaS/DSL carve-out, zero US-importer transfer if kept strictly on Hetzner EU.
+
+### 2.1 Soleur-Owned Security Policy, Trusted Execution Boundary & Runtime Capability Admission
+
+**Replacing a runtime provider MUST NOT implicitly replace Soleur's security model.** `bwrap` (shared kernel namespace), hardened containers (gVisor/Kata), dedicated Task VMs/microVMs, and managed sandboxes (`Cloudflare Sandbox`, `Daytona`, `E2B`) provide materially different isolation guarantees and **cannot be treated as interchangeable from a security perspective**.
+
+Security enforcement is strictly separated into three layers:
+
+1. **Soleur-Owned Security Policy (immutable across provider swaps):** Owns tenant authorization, credential policy (hop-level egress injection per `ADR-325`, zero customer prod creds inside sandboxes), pre-LLM secret & PII redaction, network egress allowlists, off-hot-path WORM audit logging, and real-time spending limits.
+2. **Trusted Execution Boundary (enforces policy independently of both the LLM and the runtime provider):** Sits *outside* every agent session and runtime adapter. Enforces authentication, authorization, redaction, egress proxying, credit-cap checks, and WORM audit capture uniformly regardless of which `RuntimeProvider` executes the workload.
+3. **`RuntimeFactory` / `RuntimeProvider` Capability Admission (fail-closed):** Every runtime provider MUST declare a verifiable `RuntimeCapabilities` contract, and Soleur MUST **reject (fail-closed)** any provider that cannot satisfy a project's `ProjectSecurityProfile`:
+
+```ts
+type IsolationTier =
+  | "namespace_bwrap"             // shared kernel namespace (Partners 1-5 only w/ ADR-075 cross-tenant canary)
+  | "hardened_container_gvisor"   // user-space kernel / Kata isolation (required at >=5 concurrent tenants)
+  | "microvm_dedicated"           // hardware/hypervisor per-task Task VM isolation
+  | "managed_sandbox";            // third-party managed isolate/container (e.g. CF Sandbox, Daytona, E2B)
+
+type RuntimeCapabilities = {
+  providerId: string;
+  isolationTier: IsolationTier;
+  egressProxyEnforceable: boolean;      // all outbound traffic forced through Soleur egress/redaction hop
+  zeroHostCredentialMount: boolean;     // no host/prod/other-tenant creds mounted in runtime env
+  ephemeralPerTask: boolean;            // fresh disposable filesystem destroyed on task exit
+  readOnlyMountSupported: boolean;      // OS/RPC-level read-only enforcement for RO Review harness
+  crossTenantCanaryVerified: boolean;   // verified against ADR-075 cross-tenant read canary
+  dataResidencyRegion: "eu" | "us" | "global";
+  dpaApprovedSubprocessor: boolean;     // true only when Art. 30 / DPA / ZDR posture is cleared
+};
+```
+
+**Minimum security contract (all runtime providers):** Every admitted provider MUST satisfy `egressProxyEnforceable === true`, `zeroHostCredentialMount === true`, `crossTenantCanaryVerified === true`, and `dpaApprovedSubprocessor === true`, PLUS `isolationTier >= project.requiredIsolationTier` and `dataResidencyRegion` compliance. Any mismatch rejects the provider at dispatch time before a sandbox is leased.
+
+**Read-Only Review Harness — Enforced Outside the LLM:** The `mode: "ro"` Review harness MUST enforce all five restrictions at the **Trusted Execution Boundary** (OS/RPC/network layer), never relying on prompt compliance:
+
+| Control Plane Surface | Non-LLM Enforcement Requirement |
+|---|---|
+| **Filesystem access** | Read-only filesystem mount or read-only code-read RPC (write syscalls and file-mutation endpoints absent) |
+| **Credentials** | Credential-stripped execution environment (`ADR-339`) — zero Git push tokens, zero deploy/cloud/DB keys |
+| **Network access** | Deny-all egress except the trusted code-read endpoint and Soleur's redacted LLM gateway |
+| **Tool invocation** | Hard runtime tool allowlist (`Read`, `Grep`, `Diff`, `LoadSkill`, `SubmitFindings` only — shell/exec/write tools unregistered) |
+| **Cross-tenant artifact isolation** | Hard scoping to `(tenantId, projectId, runId, headSha)` at the boundary; other tenants' repos, KBs, artifacts, and secrets are structurally unreachable |
 
 ### 3. Explicit Day-1 Non-Goals & Unlock Triggers
 
