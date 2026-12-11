@@ -119,7 +119,7 @@ type RunState = {
   tenantId: string;
   repoId: string;
   stateVersion: number;           // monotonic optimistic-concurrency guard against stale replays
-  idempotencyKey: string;         // deduplicates retried dispatches for (runId, stage, attempt)
+  idempotencyKey: string;         // canonical logical key: `${tenantId}:${runId}:${stage}:${attempt}:${operationId}`
   stage: Stage;                   // WHAT the workflow is doing (or where it paused/terminated)
   status: RunStatus;              // EXECUTION STATUS of the durable run
   headSha: string | null;         // current PR branch head SHA (null prior to first push)
@@ -170,6 +170,34 @@ type RunState = {
 6. **Strict SHA-pinning for `reviewPassedSha` and `approvedSha`:** Every `Review PASS` sets `reviewPassedSha = headSha` and every release approval card (`ADR-309`, authenticated web session only) sets `approvedSha = headSha`. **Any push or rebase that changes `headSha` MUST immediately clear both `reviewPassedSha` and `approvedSha` to `null`**, preventing stale approvals or reviews from ever merging unreviewed code.
 7. **Loop 5 — Automated `Main Guard` Andon Cord:** Serialize `ship:${repoId}` (`limit: 1` for Partners 1–5; Merge Queue `ALLGREEN` on multi-PR repos) behind `repoState.mainHealth === "green"`. On red `main`, queued `ship` runs transition to `status: "paused_andon"` (leaving non-ship `Plan/Implement/Review` runs active) while **1 priority `main_repair` run** reuses the exact same CI Classifier + Fixer Workflow (hotfix or auto-revert + `enqueue(jump: true)`, escalating `ci/main-broken` if still red after 1 attempt).
 8. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, `projectContextRef`, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
+
+### 1.5 Idempotency, Crash-Recovery & Effectively-Once Side-Effect Guarantees
+
+Durable orchestration provides **at-least-once** step execution, **not** exactly-once external side effects. Without explicit idempotency and reconciliation, a crash between an external action (e.g., agent pushes a commit, triggers a deploy, deducts credits, or merges a PR) and recording completion in `RunState` causes retries that duplicate commits, double-charge credits, or spam customer notifications.
+
+**Objective:** Achieve **effectively-once business outcomes** over at-least-once infrastructure. **These guarantees MUST hold independently of the chosen `OrchestratorFactory` provider** (Inngest v4, Cloudflare Workflows + Durable Objects, Restate, or Temporal).
+
+**Six mandatory engineering guarantees:**
+
+1. **Stable hierarchical idempotency keys:** Every logical external operation MUST derive a deterministic, stable key:
+   - Per-attempt stage/tool operations: `${tenantId}:${runId}:${stage}:${attempt}:${operationId}`
+   - Per-SHA / per-run non-repeatable business effects (credit settlement, approval card creation, PR merge, deploy dispatch): `${tenantId}:${runId}:${operationId}:${headSha}` so cross-attempt retries collapse onto the same business key.
+2. **Atomic state transitions with Optimistic Concurrency Control (OCC):** Every `RunState` mutation MUST execute as an atomic Compare-And-Swap (`WHERE run_id = $1 AND state_version = $2`, or single-threaded Durable Object / Virtual Object transaction) advancing `stateVersion = stateVersion + 1`. Conflicting concurrent writers MUST fail closed and re-read before acting.
+3. **Durable event inbox deduplication:** Every inbound asynchronous callback (GitHub check-suite webhooks, `ADR-309` approval decisions, `main.green` signals, stage-completion callbacks) MUST record `(tenantId, providerEventId | idempotencyKey)` in a durable deduplication inbox before mutating `RunState`; replayed deliveries no-op cleanly.
+4. **Transactional outbox (or provider-equivalent atomic step journal):** Outbound notifications, WORM audit records, and downstream side-effect dispatches MUST be persisted atomically with the `RunState` transition (transactional outbox / durable step journal) and relayed idempotently by `idempotencyKey` — never fire-and-forget before state commit.
+5. **Reconcile-before-retry against external systems:** Whenever crash/timeout recovery wakes an ambiguous in-flight stage (`status: "running"` or interrupted dispatch), the Orchestrator MUST run a read-only **external reconciliation probe** before re-executing the operation. If the external effect already landed, adopt its result and advance `RunState` rather than re-running.
+6. **Explicit compensation for partially completed operations:** Every side-effect class MUST define a bounded rollback, release, or cleanup action for partial failures so crashes never leak compute, hold locked credits, or leave broken commits on a customer branch.
+
+**External side-effect reconciliation & compensation matrix:**
+
+| Side-Effect Class | Idempotency Key Scope | Reconcile-Before-Retry Probe | Compensation Strategy |
+|---|---|---|---|
+| **Git push & Draft PR (`implement` / `compound`)** | `${tenantId}:${runId}:${stage}:${attempt}:git-push` (embedded as commit trailer `Soleur-Op-Key`) | Inspect remote task branch tip & PR commits for matching `Soleur-Op-Key`. If already pushed, adopt `headSha` and advance directly to `(ci_gate, waiting_ci)` without re-running agent | If crashed attempt left unfinalized/corrupt commits on disposable task branch, reset branch to recorded `baseSha` before retry; on breaker trip commit clean Knowledge-only diff |
+| **Credit / spend ledger (`credit_ledger`)** | `${tenantId}:${runId}:${stage}:${attempt}:credit-settle` (`UNIQUE (tenant_id, idempotency_key)`) | Check ledger for existing row; `INSERT ... ON CONFLICT DO NOTHING` returns existing settlement (zero double-deduction) | `reserve -> settle -> release` protocol: reserve `maxCents` pre-dispatch; settle actual `spentCents` & release delta on completion; release unused hold on crash/cancel |
+| **GitHub merge / queue (`ship`)** | `${tenantId}:${runId}:merge:${headSha}` + GraphQL `expectedHeadOid: headSha` | Query PR merge/queue state & `headSha`; if already merged/queued for `headSha`, advance without re-enqueueing | On post-merge red `main`, compensate via Loop 5 `Main Guard` (bounded hotfix or automated revert PR + `enqueue(jump: true)`) |
+| **Tenant GHA deploy (`ADR-030` A)** | `${tenantId}:${runId}:deploy:${headSha}` (passed in `workflow_dispatch` inputs) | Query recent GHA runs on target workflow for matching `headSha` + `runId`; if running/succeeded, attach & await instead of re-dispatching | Feature flags + fix-forward (`ADR-030` A); never double-trigger non-idempotent migrations |
+| **Approval cards (`ADR-309`) & customer notifications** | `${tenantId}:${runId}:${stage}:notify:${headSha}` | Lookup existing active card/notification by `idempotencyKey`; reuse existing `approvalId` instead of creating duplicates | Supersede stale cards automatically when `headSha` changes (never leave orphaned approvable cards) |
+| **Sandbox compute lease (`RuntimeFactory`)** | `${tenantId}:${runId}:${stage}:${attempt}:lease` | Query active lease by `idempotencyKey` before provisioning new sandbox | Hard lease TTL + background reaper tied to `runId`/`attempt` prevents orphaned paid compute |
 
 ### 2. Swappable-Provider Factory Principle (`OrchestratorFactory`, `RuntimeFactory`, `AgentHarnessFactory`)
 
