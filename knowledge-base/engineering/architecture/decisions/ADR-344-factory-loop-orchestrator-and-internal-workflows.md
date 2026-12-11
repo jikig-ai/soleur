@@ -15,7 +15,7 @@ brand_survival_threshold: single-user incident
 Brainstorm: `knowledge-base/project/brainstorms/2026-12-11-factory-loop-orchestrator-and-workflows-brainstorm.md` (`Ref #13980`).
 Excalidraw Architecture & Sequence Diagrams:
 
-- Technical Architecture: <https://app.excalidraw.com/s/GsZKtODg2s/7wc0J72drpj>
+- Logical Architecture Stack (5-Layer Authority Model): <https://app.excalidraw.com/s/GsZKtODg2s/7wc0J72drpj>
 - Feature / Bug Fix Full Loop: <https://app.excalidraw.com/s/GsZKtODg2s/9d5K4eRgUbh>
 - Parallel Agents & Red-Main Andon Cord: <https://app.excalidraw.com/s/GsZKtODg2s/1qryOP1EPiJ>
 
@@ -37,28 +37,44 @@ External benchmarks reviewed on 2026-12-11:
 
 ## Decision
 
-### 0. Factory Leadership Layer vs. Deterministic Control Plane (Separation of Concerns)
+### 0. Logical Architecture Layers & Persistent AI CTO Invariants
 
-The **Factory Leader (AI CTO)** and **`OrchestratorFactory`** are **explicitly separate architectural layers**, never collapsed into one component:
+Soleur's foundational product principle is a **Persistent AI CTO** that accompanies the customer's product throughout its lifetime, independently of individual sessions, models, orchestrator backends, and agent harnesses. **Resetting execution context between stages is desirable. Resetting engineering context is not.**
 
-| Layer | Nature | Responsibilities |
+The logical architecture is explicitly separated into **five distinct layers** — provider factories are **abstraction boundaries, not independent sources of engineering authority**:
+
+| Layer | Component | Responsibility |
 |---|---|---|
-| **Factory Leader — AI CTO** *(Phase 2+: Department Leaders — CMO, CFO, CLO)* | **Non-deterministic, persistent, strategic** (owns **WHY** and **WHAT**) | Engineering strategy, prioritization, roadmap ownership, technical decisions & constraints, persistent founder/customer relationship (plain-English updates, framing approvals), and curating **canonical project knowledge & memory** (architecture, history, roadmap, constraints, operational knowledge via Soleur KB + `ADR-337`). |
-| **`OrchestratorFactory`** *(Inngest v4 \| CF Workflows \| Restate)* | **Deterministic, engine-swappable mechanical control plane** (owns **HOW**) | Reliable stage transitions, bounded backward loops, `waitForEvent` approval pauses, real-time spend-cap enforcement, `ci_gate` classification, and `Main Guard` Andon Cord. Holds **zero** LLM reasoning, **zero** customer relationship, and **zero** domain memory. |
+| **1. Founder** | Founder (`app.soleur.ai`) | Business objectives · requirements · approvals (4 authenticated SHA-pinned cards) |
+| **2. Persistent AI CTO** *(Phase 2+: Dept Leaders)* | **Persistent AI CTO** owning **Canonical project knowledge & memory** | Engineering strategy · prioritization · technical decisions · customer relationship. Holds and curates **Canonical project knowledge & memory** (*Architecture · history · roadmap · constraints · operational knowledge* via Soleur KB + `ADR-337`). |
+| **3. Factory Loop Orchestrator** | **Factory Loop Orchestrator** backed by **`OrchestratorFactory`** | Deterministic state machine · transitions · scheduling · recovery · budgets · approvals (`Inngest v4 \| CF Workflows \| Restate`). Holds zero engineering authority, zero customer relationship, and zero domain memory. |
+| **4. Workflows & Stage Execution** | **Workflow definitions** (`Stages, policies and transitions`) + **Stage executor** (`Bounded execution and verification`) | Declarative internal stage graphs (`Brainstorm \| Plan \| Implement \| Review(RO) \| Compound \| Ship`) and bounded stage execution/verification (`ci_gate`, `Main Guard` Andon Cord). |
+| **5. Provider Factories** | **`AgentHarnessFactory`** + **`RuntimeFactory`** | Swappable agent harnesses (`Claude Code \| Codex \| Grok \| Devin \| OpenCode`) and isolated compute runtimes (`Task VM \| bwrap \| Kubernetes \| managed sandboxes / CF Sandbox`). |
 
-Keeping these layers separate guarantees the deterministic state machine never hallucinates or compacts away workflow state, the AI CTO never burns context polling CI or managing retry counters, and Phase 2+ CaaS can plug additional Department Leaders above the exact same `OrchestratorFactory` and internal Workflows.
+**Explicit Architectural Invariants (load-bearing):**
+
+1. **Orchestrator replaceability without identity/memory loss:** The Factory Loop Orchestrator (`OrchestratorFactory`) MUST be replaceable (e.g., Inngest v4 → Cloudflare Workflows + Durable Objects or Restate) without changing the identity, canonical knowledge, or engineering objectives of the Persistent AI CTO.
+2. **Scoped, versioned project context on every stage dispatch:** Every short-lived stage execution MUST receive a **scoped, versioned project context projection (`projectContextRef`)** derived from the Persistent AI CTO's canonical project knowledge & memory **in addition to** the task-specific `artifactManifest`. Fresh execution sessions clear conversational noise while preserving engineering continuity — preventing short-lived sessions from reintroducing the exact context loss the Persistent AI CTO exists to eliminate.
+3. **Provider factories hold zero engineering authority:** `OrchestratorFactory`, `AgentHarnessFactory`, and `RuntimeFactory` are pure swap/isolation seams; all engineering strategy, architectural constraints, and prioritization originate solely from the Persistent AI CTO (bounded by Founder approvals).
 
 ### 1. Outer Loop State Machine & Internal Workflows Contract
 
-Extract deterministic workflow routing out of LLM prose into an outer **Loop Orchestrator** executing **internal-only** declarative **Workflows** (`plugins/soleur/workflows/*.yaml` referencing modular `stages/*.md` shared with CLI `SKILL.md` wrappers):
+Extract deterministic workflow routing out of LLM prose into the **Factory Loop Orchestrator** executing **internal-only** declarative **Workflow definitions** (`plugins/soleur/workflows/*.yaml` referencing modular `stages/*.md` shared with CLI `SKILL.md` wrappers) via the **Stage executor**:
 
 ```ts
 type Stage = "brainstorm" | "plan" | "implement" | "ci_gate" | "review" | "compound" | "ship";
+
+type ProjectContextRef = {
+  kbSha: string;                  // exact canonical KB commit SHA curated by Persistent AI CTO
+  sliceIds: string[];             // stage-scoped arch, history, roadmap, constraints & ops slices
+  constraintsDigest: string;      // hash of active ADRs / non-negotiable engineering constraints
+};
 
 type WorkflowStageSpec = {
   stage: Stage;
   mode: "ro" | "rw";              // review = "ro" (no shell, no writes, fixed turn/time cap)
   skills: string[];               // modular stages/*.md loaded into unified runner
+  contextSlices: string[];        // required canonical KB slices injected from Persistent AI CTO
   modelTier: "fast" | "balanced" | "frontier";
   maxTurns: number;
   maxCents: number;
@@ -71,6 +87,7 @@ type RunState = {
   stage: Stage;
   headSha: string;                // pins reviewPassedSha & approvedSha
   reviewPassedSha: string | null;
+  projectContextRef: ProjectContextRef; // REQUIRED: versioned engineering context preserved across resets
   counters: { implRetries: number; replanCount: number; ciRetries: number };
   spentCents: number;             // synced to real-time credit/cap ledger
   artifactManifest: { planPath?: string; findingsPath?: string; failureClass?: string };
@@ -79,7 +96,7 @@ type RunState = {
 
 **Core invariants:**
 
-1. **Warm inner loops, fresh outer loop boundaries:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`) passing only a shared static prefix + compact `artifactManifest` (never raw prior transcripts).
+1. **Reset execution context, never engineering context:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Execution context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`), while **every** stage receives both a fresh scoped, versioned `projectContextRef` (from the Persistent AI CTO's canonical KB) and the compact task-specific `artifactManifest` (never raw prior transcripts).
 2. **One unified RW runner + one stripped-down RO Review harness:** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, no shell/writes, fixed budget, changed-lines severity verdict — aligned with `ADR-339`).
 3. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
 4. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL breaker exits cleanly to `ESCALATED`: opens `action-required` and commits a **Knowledge-only diff** (findings/learnings, never broken code).
