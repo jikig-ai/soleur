@@ -143,7 +143,7 @@ m="$(mode_of hk "$alias")"
 pj="$(res "$alias" proxyjump)"
 hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$alias" hostname)"; lb="$(label "$alias")"
 {
-  [[ -n "$pj" && "$m" != jumprefused && "$m" != pqjump_fail ]] && jump_ok_lines
+  [[ -n "$pj" && "$m" != jumprefused && "$m" != pqjump_fail && "$m" != jump_banner_spoof ]] && jump_ok_lines
   case "$m" in
     ok)
       if [[ -n "$pj" ]]; then
@@ -172,6 +172,16 @@ hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$ali
       printf "debug1: kex: algorithm: curve25519-sha256\n"
       printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
       printf "debug1: kex: algorithm: mlkem768x25519-sha256\n"
+      printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
+      printf '%s@%s: Permission denied (publickey).\n' "$user" "$hn" ;;
+    jump_banner_spoof)
+      printf "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222.\n"
+      printf "debug1: kex: algorithm: sntrup761x25519-sha512@openssh.com\n"
+      printf "debug1: Host '%s' is known and matches the %s host key.\n" "$(res jump hostkeyalias)" "$(label jump)"
+      printf "debug1: kex: algorithm: mlkem768x25519-sha256\n"
+      printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
+      printf 'Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".\n'
+      printf "debug1: kex: algorithm: curve25519-sha256\n"
       printf "debug1: Host '%s' is known and matches the %s host key.\n" "$hka" "$lb"
       printf '%s@%s: Permission denied (publickey).\n' "$user" "$hn" ;;
     unreachable)
@@ -295,6 +305,11 @@ check "M8 jump banner-replay spoof reports true pre-anchor kex=curve25519-sha256
 check "M8 target banner-replay spoof reports true pre-anchor kex=curve25519-sha256" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=curve25519-sha256"
 check "M8 PASS targets=3 ok=3, exit 0" test "$RC:$(last)" = "0:$P holder=web-1 verdict=PASS targets=3 ok=3"
 
+# ── M9: jump-host banner replay BEFORE Authenticated to is ignored; target's real KEX is reported ─
+run_probe m9 "$CFG_W1" "hk web-2 jump_banner_spoof"
+check "M9 ProxyJump jump-banner spoof before Authenticated to reports target kex=curve25519-sha256" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=curve25519-sha256"
+check "M9 PASS targets=3 ok=3, exit 0" test "$RC:$(last)" = "0:$P holder=web-1 verdict=PASS targets=3 ok=3"
+
 # ── E*: the jump's other failure words ────────────────────────────────────────────────────────────
 run_probe e1 "$CFG_W1" "hk jump unreachable"
 check "E1 jump unreachable: hostkey=unreachable kex=unknown, FAIL ok=0" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown|1"
@@ -320,6 +335,7 @@ check "C5 the probe sources the shared jump-dial.sh (one check for the bridge an
 # shellcheck disable=SC2016
 check "C6 the bridge up-check sources the same jump-dial.sh" grep -qF 'source "$GITHUB_WORKSPACE/scripts/lib/jump-dial.sh"' "$BRIDGE_DIR/action.yml"
 check "C7 the verdict prefix is the v=1 contract the runbook and the plan cite" grep -qxF 'PREFIX="SOLEUR_JUMP_DIAL v=1"' "$PROBE"
+check "C8 jump-dial.sh matches the debug1: kex: algorithm: prefix the stub prints" grep -qF 'debug1: kex: algorithm: ' "$DIAL_LIB"
 
 # ── W*: the workflow's shape (F6) ─────────────────────────────────────────────────────────────────
 if [[ -r "$WF" ]]; then
@@ -371,7 +387,7 @@ else
 fi
 
 # ── Floor: an assertion block that stops running must not read green ──────────────────────────────
-FLOOR=67  # measured 2026-12-08: 61; #13771: M1 git-data skipped (+1), M7 (+2), M8 (+3) = 67
+FLOOR=70  # measured 2026-12-08: 61; #13771: M1 git-data skipped (+1), M7 (+2), M8 (+3), M9 (+2), C8 (+1) = 70
 total=$((pass + fail))
 if (( total < FLOOR )); then _report "floor: $total assertions ran, floor $FLOOR" bad; fi
 

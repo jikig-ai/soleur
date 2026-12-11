@@ -213,8 +213,9 @@ function sshSites(raw: string): Site[] {
     return def ? expand(code, def) : null;
   };
   for (const m of code.matchAll(/\b\w*(?:execFile|spawn|exec|execa)\w*\s*\(\s*["'`]ssh["'`]\s*,\s*/g)) {
-    const set = resolve(m.index! + m[0].length);
-    if (set !== null && /^\[\s*(["'`])-Q\1\s*,\s*(["'`])kex\2\s*,?\s*\]$/.test(set)) continue;
+    const argStart = m.index! + m[0].length;
+    if (/^\[\s*(["'`])-Q\1\s*,\s*(["'`])kex\2\s*,?\s*\](?:\s+as\s+const)?\s*[,)]/.test(code.slice(argStart))) continue;
+    const set = resolve(argStart);
     sites.push({ form: "spawn of ssh", set });
   }
   for (const m of code.matchAll(/\bGIT_SSH_COMMAND\s*[:=]\s*/g)) {
@@ -286,6 +287,8 @@ describe("every ssh option set under server/ carries the connect bound (#8211, c
     ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex", "host"]);', "spawn of ssh"],
     ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "cipher"]);', "spawn of ssh"],
     ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex", ...extra]);', "spawn of ssh"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex"].concat(extra));', "spawn of ssh"],
+    ["server/zz-extra.ts", 'const a = ["-Q", "kex"]; a.push("host"); execFileSync("ssh", a);', "spawn of ssh"],
   ])("planted in %s: %s is RED (%s)", (file, line, form) => {
     const v = violations(file, line);
     expect(v.length).toBeGreaterThan(0);

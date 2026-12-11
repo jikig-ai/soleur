@@ -16,6 +16,7 @@ import {
   closeSync,
 } from "fs";
 import { randomUUID } from "crypto";
+import { join } from "path";
 // Real child_process, bound before any vi.doMock (doMock is not hoisted) — the ssh probe.
 import { execFileSync as realExecFileSync } from "child_process";
 import { BAD_PIN_SHAPES, makeEd25519Pin, TOFU_OPT } from "./helpers/ssh-host-key-fixture";
@@ -81,10 +82,9 @@ function mockExecFile(
  * warn entirely. Returns the shared warn spy so a test can assert on (or
  * assert the absence of) the format-mismatch warn.
  */
-function mockLogger() {
-  const warnSpy = vi.fn();
+function mockLoggerSpies() {
   const child = {
-    warn: warnSpy,
+    warn: vi.fn(),
     info: vi.fn(),
     error: vi.fn(),
     debug: vi.fn(),
@@ -93,7 +93,11 @@ function mockLogger() {
     default: child,
     createChildLogger: () => child,
   }));
-  return warnSpy;
+  return child;
+}
+
+function mockLogger() {
+  return mockLoggerSpies().warn;
 }
 
 function mockObservability() {
@@ -893,7 +897,9 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
   const KEY =
     "-----BEGIN OPENSSH PRIVATE KEY-----\nc3ludGhldGljLWtleC10ZXN0\n-----END OPENSSH PRIVATE KEY-----";
   const FALLBACK_KEX =
-    "sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org";
+    "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org";
+  const OPENSSH_10_EXPECTED_KEX =
+    "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org";
   const OPENSSH_10_Q_KEX = [
     "sntrup761x25519-sha512",
     "sntrup761x25519-sha512@openssh.com",
@@ -903,7 +909,6 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     "ecdh-sha2-nistp256",
   ].join("\n");
   const OPENSSH_9_6_Q_KEX = [
-    "sntrup761x25519-sha512",
     "sntrup761x25519-sha512@openssh.com",
     "curve25519-sha256",
     "curve25519-sha256@libssh.org",
@@ -914,6 +919,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     "curve25519-sha256@libssh.org",
     "ecdh-sha2-nistp256",
   ].join("\n");
+  const ZERO_OVERLAP_Q_KEX = ["diffie-hellman-group14-sha256"].join("\n");
 
   function extractKexOption(which: "git" | "ssh", call: ExecFileMockArgs): string | undefined {
     const tokens =
@@ -944,6 +950,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
       const capturedCalls: ExecFileMockArgs[] = [];
       const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_10_Q_KEX}\n`);
       const reportSpy = mockObservability();
+      const logSpies = mockLoggerSpies();
       mockExecFile(capturedCalls, "success", execFileSyncMock);
 
       const mod = await import("../server/git-auth");
@@ -954,19 +961,24 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
         ["-Q", "kex"],
         expect.objectContaining({
           encoding: "utf8",
-          timeout: 5_000,
+          timeout: 1_500,
           stdio: ["ignore", "pipe", "ignore"],
         }),
       );
       expect(extractKexOption(which, capturedCalls[0])).toBe(
-        `mlkem768x25519-sha256,${FALLBACK_KEX}`,
+        OPENSSH_10_EXPECTED_KEX,
       );
       expect(reportSpy).not.toHaveBeenCalled();
+      expect(logSpies.info).toHaveBeenCalledTimes(1);
+      expect(logSpies.info).toHaveBeenCalledWith(
+        { kexAlgorithms: OPENSSH_10_EXPECTED_KEX },
+        "Resolved git-data SSH KexAlgorithms",
+      );
     },
   );
 
   test.each(["git", "ssh"] as const)(
-    "%s helper: OpenSSH 9.6p1 places sntrup761x25519-sha512 first and omits mlkem768x25519-sha256",
+    "%s helper: OpenSSH 9.6p1 places sntrup761x25519-sha512@openssh.com first and omits mlkem768x25519-sha256",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
       const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_9_6_Q_KEX}\r\n`);
@@ -984,14 +996,17 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
   );
 
   test.each(["git", "ssh"] as const)(
-    "%s helper: execFileSync throwing falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports probe_threw",
+    "%s helper: execFileSync throwing falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports probe_threw as plain object",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
-      const probeErr = new Error("spawnSync ssh ENOENT");
+      const probeErr = Object.assign(new Error("spawnSync ssh ENOENT"), {
+        code: "ENOENT",
+      });
       const execFileSyncMock = vi.fn().mockImplementation(() => {
         throw probeErr;
       });
       const reportSpy = mockObservability();
+      const logSpies = mockLoggerSpies();
       mockExecFile(capturedCalls, "success", execFileSyncMock);
 
       const mod = await import("../server/git-auth");
@@ -999,22 +1014,58 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
 
       expect(extractKexOption(which, capturedCalls[0])).toBe(FALLBACK_KEX);
       expect(reportSpy).toHaveBeenCalledTimes(1);
+      const firstArg = reportSpy.mock.calls[0]?.[0];
+      expect(firstArg).not.toBeInstanceOf(Error);
+      expect(firstArg).toMatchObject({
+        name: "Error",
+        message: "spawnSync ssh ENOENT",
+        code: "ENOENT",
+      });
       expect(reportSpy).toHaveBeenCalledWith(
-        probeErr,
+        firstArg,
         expect.objectContaining({
           feature: "git-auth",
           op: "ssh_kex_capability_probe",
-          extra: expect.objectContaining({ reason: "probe_threw" }),
+          tags: { reason: "probe_threw" },
+          extra: { reason: "probe_threw" },
+        }),
+      );
+      expect(logSpies.error).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(["git", "ssh"] as const)(
+    "%s helper: classical-only ssh -Q kex degrades to supported classical Curve25519 KEX and reports no_hybrid_pq",
+    async (which) => {
+      const capturedCalls: ExecFileMockArgs[] = [];
+      const execFileSyncMock = vi.fn().mockReturnValue(`${CLASSICAL_ONLY_Q_KEX}\n`);
+      const reportSpy = mockObservability();
+      mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+      const mod = await import("../server/git-auth");
+      await dialHelper(which, mod, makeEd25519Pin());
+
+      expect(extractKexOption(which, capturedCalls[0])).toBe(
+        "curve25519-sha256,curve25519-sha256@libssh.org",
+      );
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "git-auth",
+          op: "ssh_kex_capability_probe",
+          tags: { reason: "no_hybrid_pq" },
+          extra: { reason: "no_hybrid_pq" },
         }),
       );
     },
   );
 
   test.each(["git", "ssh"] as const)(
-    "%s helper: classical-only ssh -Q kex falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports no_hybrid_pq",
+    "%s helper: zero-overlap ssh -Q kex falls back to FALLBACK_SSH_KEX_ALGORITHMS and reports no_hybrid_pq",
     async (which) => {
       const capturedCalls: ExecFileMockArgs[] = [];
-      const execFileSyncMock = vi.fn().mockReturnValue(`${CLASSICAL_ONLY_Q_KEX}\n`);
+      const execFileSyncMock = vi.fn().mockReturnValue(`${ZERO_OVERLAP_Q_KEX}\n`);
       const reportSpy = mockObservability();
       mockExecFile(capturedCalls, "success", execFileSyncMock);
 
@@ -1028,7 +1079,8 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
         expect.objectContaining({
           feature: "git-auth",
           op: "ssh_kex_capability_probe",
-          extra: expect.objectContaining({ reason: "no_hybrid_pq" }),
+          tags: { reason: "no_hybrid_pq" },
+          extra: { reason: "no_hybrid_pq" },
         }),
       );
     },
@@ -1057,7 +1109,8 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
         expect.objectContaining({
           feature: "git-auth",
           op: "ssh_kex_capability_probe",
-          extra: expect.objectContaining({ reason: "empty_output" }),
+          tags: { reason: "empty_output" },
+          extra: { reason: "empty_output" },
         }),
       );
     },
@@ -1067,6 +1120,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     const capturedCalls: ExecFileMockArgs[] = [];
     const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_10_Q_KEX}\n`);
     const reportSpy = mockObservability();
+    const logSpies = mockLoggerSpies();
     mockExecFile(capturedCalls, "success", execFileSyncMock);
 
     const mod = await import("../server/git-auth");
@@ -1075,9 +1129,10 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     await dialHelper("git", mod, pin);
 
     expect(execFileSyncMock).toHaveBeenCalledTimes(1);
-    expect(extractKexOption("ssh", capturedCalls[0])).toBe(`mlkem768x25519-sha256,${FALLBACK_KEX}`);
-    expect(extractKexOption("git", capturedCalls[1])).toBe(`mlkem768x25519-sha256,${FALLBACK_KEX}`);
+    expect(extractKexOption("ssh", capturedCalls[0])).toBe(OPENSSH_10_EXPECTED_KEX);
+    expect(extractKexOption("git", capturedCalls[1])).toBe(OPENSSH_10_EXPECTED_KEX);
     expect(reportSpy).not.toHaveBeenCalled();
+    expect(logSpies.info).toHaveBeenCalledTimes(1);
   });
 
   test("caches fallback result across consecutive dials so probe errors do not storm Sentry", async () => {
@@ -1114,6 +1169,26 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     );
     expect(execFileSyncMock).not.toHaveBeenCalled();
     expect(capturedCalls).toHaveLength(0);
+  });
+
+  test("cross-file parity: infra/git-data-container-probe.sh KexAlgorithms matches FALLBACK_KEX and OpenSSH 9.6p1 resolved value", async () => {
+    const probeSrc = readFileSync(
+      join(__dirname, "..", "infra", "git-data-container-probe.sh"),
+      "utf8",
+    );
+    const matches = [...probeSrc.matchAll(/-o\s+KexAlgorithms=([^\s\\]+)/g)];
+    expect(matches).toHaveLength(1);
+    const probeKex = matches[0]?.[1];
+    expect(probeKex).toBe(FALLBACK_KEX);
+
+    const capturedCalls: ExecFileMockArgs[] = [];
+    const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_9_6_Q_KEX}\n`);
+    mockObservability();
+    mockExecFile(capturedCalls, "success", execFileSyncMock);
+
+    const mod = await import("../server/git-auth");
+    await dialHelper("ssh", mod, makeEd25519Pin());
+    expect(extractKexOption("ssh", capturedCalls[0])).toBe(probeKex);
   });
 });
 

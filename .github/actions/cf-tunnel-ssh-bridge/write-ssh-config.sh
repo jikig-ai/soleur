@@ -165,7 +165,7 @@ resolve_kex_algorithms() {
       esac
     fi
   done
-  if [[ "$has_pq" -ne 1 || -z "$kex_list" ]]; then
+  if [[ "$has_pq" -ne 1 ]]; then
     die kex_pq_unavailable "local ssh supports no hybrid PQ KEX algorithm"
   fi
   KEX_ALGORITHMS="$kex_list"

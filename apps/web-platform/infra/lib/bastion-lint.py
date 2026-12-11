@@ -377,7 +377,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 HARDENING_TEXT = ("PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nMaxAuthTries 3\n"
                   "LoginGraceTime 30\nHostKey /etc/ssh/ssh_host_ed25519_key\nAllowAgentForwarding no\n"
                   "AllowStreamLocalForwarding no\nX11Forwarding no\nPermitTunnel no\nGatewayPorts no\n"
-                  "KexAlgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521\n"
+                  "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521\n"
                   "PermitUserEnvironment no\n")
 BOOT_RECORD = 'test -e /var/lib/soleur/ssh-at-first-bootcmd || { mkdir -p /var/lib/soleur && printf \'socket=%s/%s service=%s/%s\' "$(systemctl is-active ssh.socket 2>/dev/null)" "$(systemctl is-enabled ssh.socket 2>/dev/null)" "$(systemctl is-active ssh.service 2>/dev/null)" "$(systemctl is-enabled ssh.service 2>/dev/null)" > /var/lib/soleur/ssh-at-first-bootcmd; } || true'
 BOOT_SOCKET = "systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true"

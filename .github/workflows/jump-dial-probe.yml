@@ -11,7 +11,7 @@
 #   * every other target in the generated config (holder web-1: web-2, git-data): an SSH-2.0- banner
 #     through the jump, and the target's own pinned key, with NO key offered to it.
 # The result lines (also in the step summary):
-#   SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok        (first)
+#   SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok kex=<alg|unknown|skipped> (first)
 #   SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3              (last)
 # A FAIL line or a red run names the host and the reason word; bastion-host.md's probe subsection maps them.
 #

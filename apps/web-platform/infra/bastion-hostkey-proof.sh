@@ -1,9 +1,10 @@
 #!/bin/sh
-# soleur-bastion: the host-key proof and the ssh.service start gate (#12867 PR B, #12880 ruling).
+# soleur-bastion: the host-key + hybrid-PQ KEX proof and the ssh.service start gate (#12867 PR B, #12880, #13771).
 #
 # Installed by bastion-cloud-init.yml write_files to /usr/local/sbin/bastion-hostkey-proof.sh
 # (root:root 0700). POSIX sh (dash), no `set -e`. Two callers:
-#   proof  runcmd stage ssh_hostkey: prints one word; rc 0 ok | 1 FATAL | 2 could-not-measure.
+#   proof  runcmd stage ssh_hostkey: runs bastion_hostkey_proof then bastion_kex_proof; prints one word
+#          (ok | hostkey_* | kex_not_pq | sshd_t_failed | ssh_keygen_absent); rc 0 ok | 1 FATAL | 2 could-not-measure.
 #   gate   ssh.service ExecStartPre and ExecReload: refuses (exit 1, verdict written) unless the
 #          armed marker exists, the printed input chain is exactly the closed chain (policy drop
 #          header first, then the four accept rows, the connector row last), and the proof passes.

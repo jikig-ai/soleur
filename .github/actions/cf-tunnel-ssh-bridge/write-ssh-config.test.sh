@@ -342,7 +342,7 @@ else _report "K4: an unlisted host resolves strict checking, batch mode, no prox
 KEX_STUBS="$SANDBOX/kex-stubs"; mkdir -p "$KEX_STUBS"
 cat > "$KEX_STUBS/ssh-10.0p2" <<'STUB'
 #!/usr/bin/env bash
-if [[ "${1:-}" == -Q && "${2:-}" == kex ]]; then
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
   printf 'diffie-hellman-group14-sha256\r\necdh-sha2-nistp256\r\ncurve25519-sha256\r\ncurve25519-sha256@libssh.org\r\nsntrup761x25519-sha512\r\nsntrup761x25519-sha512@openssh.com\r\nmlkem768x25519-sha256\r\n'
   exit 0
 fi
@@ -350,7 +350,7 @@ exit 2
 STUB
 cat > "$KEX_STUBS/ssh-9.6p1" <<'STUB'
 #!/usr/bin/env bash
-if [[ "${1:-}" == -Q && "${2:-}" == kex ]]; then
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
   printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\nsntrup761x25519-sha512\nsntrup761x25519-sha512@openssh.com\n'
   exit 0
 fi
@@ -358,7 +358,7 @@ exit 2
 STUB
 cat > "$KEX_STUBS/ssh-classical" <<'STUB'
 #!/usr/bin/env bash
-if [[ "${1:-}" == -Q && "${2:-}" == kex ]]; then
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
   printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\n'
   exit 0
 fi

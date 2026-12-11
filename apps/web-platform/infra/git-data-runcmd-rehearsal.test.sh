@@ -408,6 +408,7 @@ for wf in d["write_files"]:
 _web_lines = open(sys.argv[3]).read().splitlines()
 _in_wf = _in_h = _col = False
 _ek_ind = _ck_ind = _blk_ind = -1
+_entry_count = 0
 _web_h = []
 for _l in _web_lines:
     if not _in_wf:
@@ -420,28 +421,33 @@ for _l in _web_lines:
         if not _l.strip():
             _web_h.append("")
             continue
-        _ind = len(_l) - len(_l.lstrip(" "))
+        _ind = len(_l) - len(_l.lstrip(" \t"))
         if _ind <= _ck_ind:
-            break
-        if _blk_ind == -1:
-            _blk_ind = _ind
-        _web_h.append(_l[min(_blk_ind, _ind):])
-        continue
+            _col = False
+            _in_h = False
+            _blk_ind = -1
+        else:
+            if _blk_ind == -1:
+                _blk_ind = _ind
+            _web_h.append(_l[min(_blk_ind, _ind):])
+            continue
     _pm = re.match(r"^(\s*)-\s+path:\s*['\"]?/etc/ssh/sshd_config\.d/01-hardening\.conf['\"]?\s*(?:#.*)?$", _l)
     if _pm:
+        _entry_count += 1
         _in_h = True
         _ek_ind = len(_pm.group(1))
         continue
     if _in_h:
-        _ind = len(_l) - len(_l.lstrip(" "))
+        _ind = len(_l) - len(_l.lstrip(" \t"))
         if _l.strip() and not _l.lstrip().startswith("#") and _ind <= _ek_ind:
             _in_h = False
             continue
         _cm = re.match(r"^(\s*)content:\s*\|[-+]?\s*(?:#.*)?$", _l)
         if _cm:
             _ck_ind = len(_cm.group(1))
+            _blk_ind = -1
             _col = True
-if _web_h:
+if _entry_count == 1 and _web_h:
     open(f"{out}/web-01-hardening.conf", "w").write("\n".join(_web_h).rstrip("\n") + "\n")
 # (#7226, ADR-237) The Terraform-minted SSH HOST key pair, as cc_ssh would install it from the
 # render's `ssh_keys:` block. S1 installs it in the pinned image so the sshd stage's host-key
@@ -1158,8 +1164,7 @@ run_case() {
 # not a counterweight and not `arm_skip` (nobody-owns-it is false for an essential package).
 # Hoisting it up there also keeps this arm out of the skip ceiling: it never becomes
 # skip-eligible. (An earlier revision of this line asserted "keeps the skip ceiling at 2".
-# The ceiling is # RAISED 10 -> 12 (#13771): +2 S1 healthy KexAlgorithms assertions (git-data sshd -T + web cloud-init.yml sshd -t/-T).
-_SKIP_CEILING=12, itemised in its own stanza below; the 2 was stale. #7570,
+# The ceiling is _SKIP_CEILING=12, itemised in its own stanza below; the 2 was stale. #7570,
 # raised 7 -> 8 by #7535 Phase 2 for the T17-mutation arm.)
 if dash -n "$TMP/git-data-emit" 2>/dev/null; then pass; else fail "D1: emitter is not valid dash"; fi
 # A 3-arg call is what the usage line invites. Under a bare `shift 4` dash exits 2 having
@@ -2111,7 +2116,7 @@ S1DRV
       _s1_gd_kex_rc="$(sed -n 's/^GITDATA_SSHD_T_RC=//p' "$TMP/s1out/stdout" | tail -1)"
       _s1_web_t_rc="$(sed -n 's/^WEB_SSHD_t_RC=//p' "$TMP/s1out/stdout" | tail -1)"
       _s1_web_T_rc="$(sed -n 's/^WEB_SSHD_T_RC=//p' "$TMP/s1out/stdout" | tail -1)"
-      _s1_want_kex='kexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521'
+      _s1_want_kex='kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521'
       if [ "${_s1_gd_kex_rc:-none}" = "0" ] && grep -qxF "$_s1_want_kex" "$TMP/s1out/git-data-sshd-T.txt" 2>/dev/null; then pass; else
         fail "S1: git-data sshd -T did not report the pinned hybrid-PQ KexAlgorithms line (rc=${_s1_gd_kex_rc:-<unset>})" \
              "$(grep '^kexalgorithms ' "$TMP/s1out/git-data-sshd-T.txt" 2>/dev/null; head -3 "$TMP/s1out/git-data-sshd-T.err" 2>/dev/null)"; fi
@@ -2311,7 +2316,7 @@ if [ -s "$TMP/sshd-stage.sh" ]; then
   # also present.
   # (#7226) The HostKey line rides along so the contrary run isolates the DIRECTIVE check: without
   # it sshd -T lists the default three host keys and the host-key proof (correctly) aborts first.
-  printf 'PasswordAuthentication yes\nPermitRootLogin yes\nHostKey /etc/ssh/ssh_host_ed25519_key\n' > "$TMP/01-contrary.conf"
+  printf 'PasswordAuthentication yes\nPermitRootLogin yes\nKexAlgorithms curve25519-sha256\nHostKey /etc/ssh/ssh_host_ed25519_key\n' > "$TMP/01-contrary.conf"
   S1_RESTART_MODE=fail _s1_run "$TMP/sshd-stage.sh" "$TMP/01-contrary.conf"
   case "$S1_STATE" in
     did-not-run) arm_skip "S2(h-j) did not run: the container never reached the stage. ${S1_NOTE}" 3 ;;
@@ -2322,8 +2327,8 @@ if [ -s "$TMP/sshd-stage.sh" ]; then
     *)
       if [ "${S1_RC:-none}" = "0" ]; then pass; else fail "S2(h): with a contrary drop-in and a failing action the stage exited ${S1_RC:-<no marker>}, expected 0 (tolerated)" "$(gd_apt_out_tail "$TMP/s1out/stdout" 5)"; fi
       if grep -q 'hardening directive absent' "$S1_CAP" 2>/dev/null \
-         && grep -qi 'passwordauthentication' "$S1_CAP" && grep -qi 'permitrootlogin' "$S1_CAP"; then pass; else
-        fail "S2(i): the directive row is missing or does not name BOTH contrary directives" "$(cat "$S1_CAP" 2>/dev/null | head -8)"; fi
+         && grep -qi 'passwordauthentication' "$S1_CAP" && grep -qi 'permitrootlogin' "$S1_CAP" && grep -qi 'kexalgorithms' "$S1_CAP"; then pass; else
+        fail "S2(i): the directive row is missing or does not name ALL THREE contrary directives" "$(cat "$S1_CAP" 2>/dev/null | head -8)"; fi
       if grep -q 'restart failed' "$S1_CAP" 2>/dev/null; then pass; else
         fail "S2(j): the failing action's own warn row is absent — the tolerate arm did not report" "$(cat "$S1_CAP" 2>/dev/null | head -8)"; fi ;;
   esac
@@ -3641,7 +3646,7 @@ fi
 # reversing. It stays absolute; each raise gets its own stanza.
 #
 #   T5 mutation   2   (pre-existing)
-#   S1 healthy    2   (#7572: both container-dependent assertions in the healthy run)
+#   S1 healthy    4   (#7572: 2 container-dependent assertions + #13771: 2 hybrid-PQ KexAlgorithms assertions)
 #   S1 mutation   3   (#7572: the mutant's rc, its fatal, and the privsep reproduction)
 #   T17 mutation  1   (#7535 Phase 2: the arm's single vacuity assertion. It became
 #                      skip-eligible when the `|| true` that discarded the container rc was
@@ -3650,7 +3655,7 @@ fi
 #   S1 G6 host-key 2  (#7226: the foreign-key run's stage rc and its named fatal; same image,
 #                      same '100 125' allowlist, so it declines in the same condition)
 #   ------------------
-#   total        10   -- RAISED 8 -> 10 (#7226), ITEMISED. RAISED 7 -> 8 (#7535 Phase 2), ITEMISED. The T17 row is genuinely
+#   total        12   -- RAISED 10 -> 12 (#13771), ITEMISED (+2 S1 healthy KexAlgorithms assertions). RAISED 8 -> 10 (#7226), ITEMISED. RAISED 7 -> 8 (#7535 Phase 2), ITEMISED. The T17 row is genuinely
 #                        reachable in the SAME environmental condition as the other three:
 #                        _T17M_ENV_RCS is the same '100 125' allowlist as _T5M_ENV_RCS and
 #                        _S1_ENV_RCS, and all four arms pull the same image, so one unpullable

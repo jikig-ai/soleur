@@ -752,11 +752,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex; apps/web-platform/infra/cloud-init.yml pins 01-hardening.conf for cattle web hosts while web-1 stays on stock Ubuntu 24.04 OpenSSH_9.6p1 defaults per Scope #4; scripts/lib/jump-dial.sh and apps/web-platform/infra/scripts/jump-dial-probe.sh log negotiated kex=<alg>). Remains classical-exception per ADR-343 C1 awaiting post-merge cattle replaces and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex; apps/web-platform/infra/cloud-init.yml pins 01-hardening.conf for cattle web hosts while web-1 stays on stock Ubuntu 24.04 OpenSSH_9.6p1 defaults per Scope #4; scripts/lib/jump-dial.sh and apps/web-platform/infra/scripts/jump-dial-probe.sh log negotiated kex=<alg>). Remains classical-exception per ADR-343 C1 awaiting post-merge cattle replaces and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
     "pqc_exception": {
      "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms are committed in Wave 1.4 (#13771), awaiting post-merge cattle host replaces and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX on jump-dial-probe.yml post-replace (#13771) or expires_on is reached",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX on jump-dial-probe.yml post-replace (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -784,11 +784,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh ssh -Q kex filtering and apps/web-platform/infra/cloud-init-git-data.yml 01-hardening.conf pinning sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback). Remains classical-exception per ADR-343 C1 awaiting post-merge git-data-rung2-rehearsal.yml + git-data-host-replace and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup.",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh ssh -Q kex filtering and apps/web-platform/infra/cloud-init-git-data.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback). Remains classical-exception per ADR-343 C1 awaiting post-merge git-data-rung2-rehearsal.yml + git-data-host-replace and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup.",
     "pqc_exception": {
      "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms for direct-tcpip sessions to git-data are committed in Wave 1.4 (#13771), awaiting post-merge git-data-host-replace and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX to git-data post-replace (#13771) or expires_on is reached",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX to git-data post-replace (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -803,11 +803,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/server/git-auth.ts resolveSshKexAlgorithms lazily filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex with reportSilentFallback mirroring; apps/web-platform/infra/git-data-container-probe.sh passes static hybrid-PQ-first -o KexAlgorithms; apps/web-platform/infra/cloud-init-git-data.yml pins 01-hardening.conf). Remains classical-exception per ADR-343 C1 awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup (proof boundary per CTO ruling: release + git-auth client tests + live git-data KEX probe; mlkem768x25519-sha256 negotiates once git-data upgrades to Ubuntu 26.04 in W3.1 #13777).",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/server/git-auth.ts resolveSshKexAlgorithms lazily filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex with reportSilentFallback mirroring; apps/web-platform/infra/git-data-container-probe.sh passes static hybrid-PQ-first -o KexAlgorithms; apps/web-platform/infra/cloud-init-git-data.yml pins 01-hardening.conf). Remains classical-exception per ADR-343 C1 awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup (proof boundary per CTO ruling: release + git-auth client tests + live git-data KEX probe; mlkem768x25519-sha256 negotiates once git-data upgrades to Ubuntu 26.04 in W3.1 #13777).",
     "pqc_exception": {
      "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms on the web-host container to git-data private-network SSH link are committed in Wave 1.4 (#13771), awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming post-release and post-replace live git-data hybrid-PQ KEX (#13771) or expires_on is reached",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming post-release and post-replace live git-data hybrid-PQ KEX (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -835,11 +835,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback; apps/web-platform/infra/bastion-hostkey-proof.sh bastion_kex_proof fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception pre-merge AND after #13771 bastion-host-replace (where the follow-up PR records on-host bastion_kex_proof evidence and retargets tracking_issue to #12867) until J-b (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf and live jump-dial-probe.yml wire-verifies holder=bastion.",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback; apps/web-platform/infra/bastion-hostkey-proof.sh bastion_kex_proof fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception pre-merge AND after #13771 bastion-host-replace (tracked #13989, where the follow-up PR records on-host bastion_kex_proof evidence and retargets tracking_issue to #12867) until J-b (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf and live jump-dial-probe.yml wire-verifies holder=bastion.",
     "pqc_exception": {
      "justification": "Bastion sshd hybrid-PQ-first KexAlgorithms and bastion_kex_proof gate are committed in Wave 1.4 (#13771), but local.jump_holder remains web-1 in tunnel.tf so bastion has zero live client wire dials until J-b (#12867); remains classical-exception per ADR-343 C1 CTO ruling until live jump-dial-probe.yml wire-verifies holder=bastion.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "after #13771 post-merge bastion-host-replace records on-host bastion_kex_proof evidence (retargeting tracking_issue to #12867), J-b (#12867) flips local.jump_holder to bastion and live jump-dial-probe.yml wire-verifies holder=bastion, or expires_on is reached",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "after #13989 / #13771 post-merge bastion-host-replace records on-host bastion_kex_proof evidence (retargeting tracking_issue to #12867), J-b (#12867) flips local.jump_holder to bastion and live jump-dial-probe.yml wire-verifies holder=bastion, or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -854,11 +854,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Destination 01-hardening.conf hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 across apps/web-platform/infra/cloud-init.yml (cattle web hosts), apps/web-platform/infra/cloud-init-git-data.yml (git-data), and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh. Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception pre-merge AND after #13771 cattle replaces (where the follow-up PR records destination and bastion_kex_proof evidence and retargets tracking_issue to #12867) until J-b (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf and live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
+    "pqc_evidence": "Destination 01-hardening.conf hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 across apps/web-platform/infra/cloud-init.yml (cattle web hosts), apps/web-platform/infra/cloud-init-git-data.yml (git-data), and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh. Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception pre-merge AND after #13771 cattle replaces (tracked #13989, where the follow-up PR records destination and bastion_kex_proof evidence and retargets tracking_issue to #12867) until J-b (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf and live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
     "pqc_exception": {
      "justification": "Destination web-host and git-data sshd hybrid-PQ-first KexAlgorithms are committed in Wave 1.4 (#13771), but local.jump_holder remains web-1 in tunnel.tf so bastion forwarding has zero live client wire dials until J-b (#12867); remains classical-exception per ADR-343 C1 CTO ruling until live jump-dial-probe.yml wire-verifies holder=bastion.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "after #13771 post-merge cattle replaces record destination and bastion_kex_proof evidence (retargeting tracking_issue to #12867), J-b (#12867) flips local.jump_holder to bastion and live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion, or expires_on is reached",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "after #13989 / #13771 post-merge cattle replaces record destination and bastion_kex_proof evidence (retargeting tracking_issue to #12867), J-b (#12867) flips local.jump_holder to bastion and live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion, or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }

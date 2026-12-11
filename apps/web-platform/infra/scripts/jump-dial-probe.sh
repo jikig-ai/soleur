@@ -18,7 +18,7 @@
 #              must start SSH-2.0-), then jump_dial_check <target>: the target answers with ITS pin and
 #              refuses a keyless login. The jump hop's own ssh child does not inherit command-line -o, so it
 #              authenticates with the CI key as usual; no key is offered to the target.
-#   When the jump does not pass, no target is dialled: each prints banner=skipped hostkey=skipped.
+#   When the jump does not pass, no target is dialled: each prints banner=skipped hostkey=skipped kex=skipped.
 #
 # OUTPUT (stdout and the step summary; nothing remote-controlled is ever printed -- a banner is reduced to
 # ok|absent, and the dial's stderr stays in the 0600 file teardown.sh shreds):

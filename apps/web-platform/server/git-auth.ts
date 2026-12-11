@@ -419,37 +419,61 @@ const PINNED_HOST_KEY_OPTS: readonly string[] = [
 // local `ssh -Q kex` capability set so Debian 13 Trixie (OpenSSH 10.0p2) advertises
 // mlkem768x25519-sha256 first while Ubuntu 24.04 CI runners (OpenSSH 9.6p1) omit it
 // instead of failing `ssh -G` with `Bad SSH2 KexAlgorithms`.
-const PREFERRED_SSH_KEX_ALGORITHMS = [
+const HYBRID_PQ_SSH_KEX = [
   "mlkem768x25519-sha256",
   "sntrup761x25519-sha512",
   "sntrup761x25519-sha512@openssh.com",
+] as const;
+
+const CLASSICAL_SSH_KEX = [
   "curve25519-sha256",
   "curve25519-sha256@libssh.org",
 ] as const;
 
-const HYBRID_PQ_SSH_KEX_ALGORITHMS: ReadonlySet<string> = new Set([
-  "mlkem768x25519-sha256",
-  "sntrup761x25519-sha512",
-  "sntrup761x25519-sha512@openssh.com",
-]);
+const PREFERRED_SSH_KEX_ALGORITHMS = [
+  ...HYBRID_PQ_SSH_KEX,
+  ...CLASSICAL_SSH_KEX,
+] as const;
 
-const FALLBACK_SSH_KEX_ALGORITHMS =
-  "sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org";
+const HYBRID_PQ_SSH_KEX_ALGORITHMS: ReadonlySet<string> = new Set(
+  HYBRID_PQ_SSH_KEX,
+);
+
+const FALLBACK_SSH_KEX_ALGORITHMS = [
+  "sntrup761x25519-sha512@openssh.com",
+  ...CLASSICAL_SSH_KEX,
+].join(",");
 
 let cachedSshKexAlgorithms: string | null = null;
+
+function serializeProbeError(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  const serialized: { name: string; message: string; code?: string } = {
+    name: err.name,
+    message: err.message,
+  };
+  if ("code" in err && typeof err.code === "string") {
+    serialized.code = err.code;
+  }
+  return serialized;
+}
 
 function fallbackSshKexAlgorithms(
   err: unknown,
   reason: "probe_threw" | "empty_output" | "no_hybrid_pq",
   message: string,
+  kexAlgorithms: string = FALLBACK_SSH_KEX_ALGORITHMS,
 ): string {
-  reportSilentFallback(err, {
+  // Convert Error instances to plain objects so reportSilentFallback takes the
+  // captureMessage path without pino-mirror Sentry duplication (#8629).
+  reportSilentFallback(serializeProbeError(err), {
     feature: "git-auth",
     op: "ssh_kex_capability_probe",
     message,
+    tags: { reason },
     extra: { reason },
   });
-  cachedSshKexAlgorithms = FALLBACK_SSH_KEX_ALGORITHMS;
+  cachedSshKexAlgorithms = kexAlgorithms;
   return cachedSshKexAlgorithms;
 }
 
@@ -460,7 +484,7 @@ function resolveSshKexAlgorithms(): string {
   try {
     raw = execFileSync("ssh", ["-Q", "kex"], {
       encoding: "utf8",
-      timeout: 5_000,
+      timeout: 1_500,
       stdio: ["ignore", "pipe", "ignore"],
     });
   } catch (err) {
@@ -488,15 +512,29 @@ function resolveSshKexAlgorithms(): string {
   const filtered = PREFERRED_SSH_KEX_ALGORITHMS.filter((alg) =>
     supported.has(alg),
   );
-  if (filtered.length === 0 || !HYBRID_PQ_SSH_KEX_ALGORITHMS.has(filtered[0])) {
+  const head = filtered[0];
+  if (head === undefined) {
     return fallbackSshKexAlgorithms(
       null,
       "no_hybrid_pq",
-      "ssh -Q kex advertised no hybrid-PQ KEX algorithm; falling back to static list",
+      "ssh -Q kex advertised no preferred KEX algorithm; falling back to static hybrid-PQ list",
+      FALLBACK_SSH_KEX_ALGORITHMS,
+    );
+  }
+  if (!HYBRID_PQ_SSH_KEX_ALGORITHMS.has(head)) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "no_hybrid_pq",
+      "ssh -Q kex advertised no hybrid-PQ KEX algorithm; degrading to classical Curve25519 KEX list",
+      filtered.join(","),
     );
   }
 
   cachedSshKexAlgorithms = filtered.join(",");
+  log.info(
+    { kexAlgorithms: cachedSshKexAlgorithms },
+    "Resolved git-data SSH KexAlgorithms",
+  );
   return cachedSshKexAlgorithms;
 }
 

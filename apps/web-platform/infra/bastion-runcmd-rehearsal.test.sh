@@ -2299,7 +2299,7 @@ healthy_rk() { # the B1 check set, shared with B1-C (19 assertions)
   rk "sshd -T: permitrootlogin no and exactly one hostkey" \
     "$(grep -qx 'permitrootlogin no' "$RD/f/sshdT.out" && [ "$(grep -c '^hostkey ' "$RD/f/sshdT.out")" = 1 ]; echo $?)" "$(grep -E '^(permitrootlogin|hostkey) ' "$RD/f/sshdT.out" 2>/dev/null | tr '\n' ' ')"
   rk "sshd -T: hybrid-PQ-first KexAlgorithms with EC fallback (#13771)" \
-    "$(grep -qxF 'kexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521' "$RD/f/sshdT.out"; echo $?)" "$(grep '^kexalgorithms ' "$RD/f/sshdT.out" 2>/dev/null)"
+    "$(grep -qxF 'kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521' "$RD/f/sshdT.out"; echo $?)" "$(grep '^kexalgorithms ' "$RD/f/sshdT.out" 2>/dev/null)"
   rk "sshd -T -C user=soleur-jump: local forwarding to the rendered set only, no tty, nologin forced, its own key file; agent, streamlocal, X11, tunnel and gateway ports off" \
     "$(sshd_jump_ok "$RD/f/sshdJ.out"; echo $?)" "$(grep -E '^(allowtcpforwarding|permitopen|permittty|forcecommand|authorizedkeysfile|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|gatewayports) ' "$RD/f/sshdJ.out" 2>/dev/null | tr '\n' ' ')"
   rk "sshd -T -C user=root: allowtcpforwarding no" "$(grep -qx 'allowtcpforwarding no' "$RD/f/sshdR.out"; echo $?)" "$(grep '^allowtcpforwarding' "$RD/f/sshdR.out" 2>/dev/null)"

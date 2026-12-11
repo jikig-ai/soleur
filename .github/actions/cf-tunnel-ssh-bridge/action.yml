@@ -389,8 +389,10 @@ runs:
       # key and refuse a login offered no key. jump_dial_check is the same function the probe uses
       # (scripts/lib/jump-dial.sh). Up to 6 attempts, 10 s apart, every one logged with its reason and the
       # last stderr line reduced to a safe character set AFTER a fixed prefix (remote text cannot start a
-      # `::` workflow command); the raw -v output stays in a 0600 file teardown.sh shreds. On the final
-      # failure the liveness detector runs once so a dead CF Access token is named as the cause.
+      # `::` workflow command); the raw -v output stays in a 0600 file teardown.sh shreds. Because
+      # `jump_up_stderr=` consumes the rest of the line, any future parser must match `kex=` strictly before
+      # `jump_up_stderr=`. On the final failure the liveness detector runs once so a dead CF Access token is
+      # named as the cause.
       run: |
         set -euo pipefail
         # shellcheck source=/dev/null

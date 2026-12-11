@@ -224,6 +224,9 @@ case "$sc" in
   spoof)     { echo "SSH-2.0-banner debug1: Host '$hka' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
   bannerspoof) { [[ -n "$pj" ]] && jumpok; echo "debug1: kex: algorithm: curve25519-sha256"; echo "debug1: Host '$hka' is known and matches the $label host key."; echo "debug1: kex: algorithm: mlkem768x25519-sha256"; echo "debug1: Host '$hka' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
   pqjump_targetfail) { echo "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222."; echo "debug1: kex: algorithm: sntrup761x25519-sha512@openssh.com"; echo "debug1: Host '$jhka' is known and matches the $jlabel host key."; echo "Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using \"publickey\"."; echo "ssh: connect to host $hn port 22: Connection timed out"; } >&2; exit 255 ;;
+  pqjump_target_nokex) { echo "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222."; echo "debug1: kex: algorithm: sntrup761x25519-sha512@openssh.com"; echo "debug1: Host '$jhka' is known and matches the $jlabel host key."; echo "Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using \"publickey\"."; echo "debug1: Host '$hka' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
+  badkex_tok) { [[ -n "$pj" ]] && jumpok; echo "debug1: kex: algorithm: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; echo "debug1: kex: algorithm: @attacker_mention"; echo "debug1: Host '$hka' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
+  jump_banner_spoof) { echo "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222."; echo "debug1: kex: algorithm: sntrup761x25519-sha512@openssh.com"; echo "debug1: Host '$jhka' is known and matches the $jlabel host key."; echo "debug1: kex: algorithm: mlkem768x25519-sha256"; echo "debug1: Host '$hka' is known and matches the $label host key."; echo "Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using \"publickey\"."; echo "debug1: kex: algorithm: curve25519-sha256"; echo "debug1: Host '$hka' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
   inject)    { echo "Host key verification failed."; printf '::error::pwned $(id) `x` ;|&<> \033[31m\n'; } >&2; exit 255 ;;
   marker)    { echo "debug1: RAWMARKER-never-echoed"; echo "Host key verification failed."; } >&2; exit 255 ;;
   *)         echo "unknown scenario $sc" >&2; exit 254 ;;
@@ -817,6 +820,9 @@ q_kex_row "Q16: post-anchor banner-replay spoof on jump (fake kex + fake Host an
 q_kex_row "Q17: post-anchor banner-replay spoof on ProxyJump target web-2 is ignored -> curve25519-sha256" "$QCFG_W" web-2 bannerspoof "ok:curve25519-sha256"
 q_kex_row "Q18: failed ProxyJump target reports kex=unknown even when jump negotiated sntrup761x25519-sha512@openssh.com" "$QCFG_W" web-2 pqjump_targetfail "unreachable:unknown"
 q_kex_row "Q19: hostkey_mismatch outranking ok reports kex=unknown" "$QCFG_W" jump hkplusok "hostkey_mismatch:unknown"
+q_kex_row "Q20: ProxyJump target with no target kex line resets jump PQ KEX -> ok:unknown" "$QCFG_W" web-2 pqjump_target_nokex "ok:unknown"
+q_kex_row "Q21: overlong (65-char) and leading-@ KEX tokens are rejected -> ok:unknown" "$QCFG_W" jump badkex_tok "ok:unknown"
+q_kex_row "Q22: ProxyJump jump-banner spoof (forged kex + target anchor before Authenticated to) is ignored -> ok:curve25519-sha256" "$QCFG_W" web-2 jump_banner_spoof "ok:curve25519-sha256"
 
 # ── X: harness rows ────────────────────────────────────────────────────────────────────────────
 # X1 with the ssh stub removed, the bash-mode bridge must NOT pass (rows depend on the stub).
@@ -874,7 +880,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=64  # review 2026-12-08: Q14, T1b, T10a, T10b (58), T10c (59); #13771: Q15-Q19 (64)
+FLOOR=67  # review 2026-12-08: Q14, T1b, T10a, T10b (58), T10c (59); #13771: Q15-Q22 (67)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

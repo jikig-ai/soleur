@@ -136,7 +136,7 @@ timeout "${GDCP_TIMEOUT:-15}" "${GDCP_SSH:-ssh}" \
   -F /dev/null -i "$d/k" -o IdentitiesOnly=yes \
   -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 \
   -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$d/kh" \
-  -o KexAlgorithms=sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org \
+  -o KexAlgorithms=sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org \
   -o BatchMode=yes -o ConnectTimeout=5 \
   "git@$host" "git-upload-pack '$repo_root/cutover-container-probe-absent.git'" \
   </dev/null >/dev/null 2>"$d/err" &

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unit, mutation & security tests for scripts/followthroughs/ssh-pq-kex-13771.sh
-# (#13771 Guard 4, Epic #13780 Wave 1.4, ADR-343 C1).
+# (#13771 Guard 4, Epic #13780 Wave 1.4, ADR-343 C1, tracker #13989).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -160,27 +160,34 @@ write_green_baseline() {
   local kex_jump="${6:-sntrup761x25519-sha512@openssh.com}"
   local kex_web2="${7:-sntrup761x25519-sha512}"
   local kex_git="${8:-sntrup761x25519-sha512@openssh.com}"
+  local bastion_comp="${9:-2026-12-11T14:58:00Z}"
   assert_fixture_dir "$d"
 
   cat > "$d/release-runs.json" <<'EOF'
 {"total_count":1,"workflow_runs":[
-  {"id":1001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_run","run_started_at":"2026-12-11T14:30:00Z","created_at":"2026-12-11T14:30:00Z"}
+  {"id":1001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_run","run_started_at":"2026-12-11T14:30:00Z","created_at":"2026-12-11T14:30:00Z","head_commit":{"timestamp":"2026-12-11T14:25:00Z"}}
 ]}
 EOF
   cat > "$d/jobs-1001.json" <<'EOF'
-{"total_count":1,"jobs":[{"id":2001,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:40:00Z","steps":[]}]}
+{"total_count":2,"jobs":[
+  {"id":2001,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:40:00Z","steps":[
+    {"name":"Deploy via webhook","number":5,"conclusion":"success"},
+    {"name":"Verify deploy health and version","number":7,"conclusion":"success"}
+  ]},
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+]}
 EOF
 
   cat > "$d/infra-runs.json" <<'EOF'
 {"total_count":3,"workflow_runs":[
-  {"id":3003,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:12:00Z","created_at":"2026-12-11T15:12:00Z"},
-  {"id":3002,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:02:00Z","created_at":"2026-12-11T15:02:00Z"},
-  {"id":3001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T14:50:00Z","created_at":"2026-12-11T14:50:00Z"}
+  {"id":3003,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:12:00Z","created_at":"2026-12-11T15:12:00Z","head_commit":{"timestamp":"2026-12-11T14:25:00Z"}},
+  {"id":3002,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:02:00Z","created_at":"2026-12-11T15:02:00Z","head_commit":{"timestamp":"2026-12-11T14:25:00Z"}},
+  {"id":3001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T14:50:00Z","created_at":"2026-12-11T14:50:00Z","head_commit":{"timestamp":"2026-12-11T14:25:00Z"}}
 ]}
 EOF
 
   cat > "$d/jobs-3001.json" <<EOF
-{"total_count":1,"jobs":[{"id":4001,"name":"${bastion_job}","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:58:00Z","steps":[
+{"total_count":1,"jobs":[{"id":4001,"name":"${bastion_job}","status":"completed","conclusion":"success","completed_at":"${bastion_comp}","steps":[
   {"name":"Terraform apply (bastion replace)","number":10,"conclusion":"success"},
   {"name":"Verify the bastion boot (power off on anything but ready; never a pre-apply server)","number":11,"conclusion":"success"}
 ]}]}
@@ -221,13 +228,14 @@ EOF
 
 echo "=== ssh-pq-kex-13771.test.sh (#13771 Guard 4) ==="
 
-# Case 0: Executable bit, notify-only zero exit 0/1 paths, and #7797 xtrace prologue before trap
+# Case 0: Executable bit, notify-only zero exit 0/1 paths (including inline), and #7797 xtrace prologue before trap
 CASES=$((CASES + 1))
 xtrace_ln="$(grep -n 'case "\$-" in' "$PROBE" | head -n 1 | cut -d: -f1)"
 trap_ln="$(grep -n 'trap cleanup_and_guard EXIT' "$PROBE" | head -n 1 | cut -d: -f1)"
+non_comment_probe="$(grep -v '^[[:space:]]*#' "$PROBE")"
 if [[ -x "$PROBE" && -n "$xtrace_ln" && -n "$trap_ln" && "$xtrace_ln" -lt "$trap_ln" ]] \
-   && ! grep -Eq '^[[:space:]]*(exit[[:space:]]+[01]\b|sys\.exit\([01]\))' "$PROBE"; then
-  pass "Case 0: probe is executable (0755), has zero exit 0/1 paths, and places #7797 xtrace before EXIT trap"
+   && ! grep -Eq '(^|[[:space:];&|])(exit[[:space:]]+[01]\b|sys\.exit\([01]\))' <<<"$non_comment_probe"; then
+  pass "Case 0: probe is executable (0755), has zero exit 0/1 paths (standalone or inline), and places #7797 xtrace before EXIT trap"
 else
   fail "Case 0: probe failed static notify-only / prologue ordering invariants (xtrace=$xtrace_ln trap=$trap_ln)"
 fi
@@ -290,18 +298,22 @@ else
   fail "Case 4: expected exit 3 for both, got rc0=$rc4a rc1=$rc4b"
 fi
 
-# Case 5: Missing web-platform-release.yml deploy (or skipped deploy job) -> exit 2 NOT YET
+# Case 5: Missing web-platform-release.yml deploy (or skipped deploy job) -> exit 2 NOT YET with status vector
 f5="$(mk_fix c5)"
 write_green_baseline "$f5"
 cat > "$f5/jobs-1001.json" <<'EOF'
-{"total_count":1,"jobs":[{"id":2001,"name":"deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:40:00Z","steps":[]}]}
+{"total_count":2,"jobs":[
+  {"id":2001,"name":"deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:40:00Z","steps":[]},
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+]}
 EOF
 run_probe "$f5" "2026-12-11T14:00:00Z"
 CASES=$((CASES + 1))
-if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET: awaiting web-platform-release.yml"* ]]; then
-  pass "Case 5: skipped web-platform-release.yml deploy job -> exit 2 NOT YET"
+if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET: awaiting web-platform-release.yml"* \
+   && "$PROBE_OUT" == *"[release=pending bastion=ok web2=ok gitdata=ok probe=pending]"* ]]; then
+  pass "Case 5: skipped web-platform-release.yml deploy job -> exit 2 NOT YET with status vector"
 else
-  fail "Case 5: expected exit 2 awaiting release, got rc=$PROBE_RC out=$PROBE_OUT"
+  fail "Case 5: expected exit 2 awaiting release + status vector, got rc=$PROBE_RC out=$PROBE_OUT"
 fi
 
 # Case 6 (Guard 4 row 1a): bastion-host-replace plan_only=true (apply skipped) -> exit 2 NOT YET, never 5
@@ -315,7 +327,8 @@ cat > "$f6/jobs-3001.json" <<'EOF'
 EOF
 run_probe "$f6" "2026-12-11T14:00:00Z"
 CASES=$((CASES + 1))
-if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"bastion-host-replace"* ]]; then
+if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"bastion-host-replace"* \
+   && "$PROBE_OUT" == *"[release=ok bastion=pending web2=ok gitdata=ok probe=pending]"* ]]; then
   pass "Case 6: bastion-host-replace plan_only=true (skipped apply) -> exit 2 NOT YET"
 else
   fail "Case 6: expected exit 2 awaiting bastion-host-replace, got rc=$PROBE_RC out=$PROBE_OUT"
@@ -327,7 +340,8 @@ write_green_baseline "$f7"
 printf '\357\273\2772026-12-11T15:08:00Z \033[36;1mecho "replace applied: web-2."\033[0m\r\n2026-12-11T15:08:01Z replace applied: web-20. Other host.\r\n' > "$f7/step-log-4002-8.txt"
 run_probe "$f7" "2026-12-11T14:00:00Z"
 CASES=$((CASES + 1))
-if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"web-host-replace web-2"* ]]; then
+if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"web-host-replace web-2"* \
+   && "$PROBE_OUT" == *"[release=ok bastion=ok web2=pending gitdata=ok probe=pending]"* ]]; then
   pass "Case 7: web_host_replace ANSI decoy and web-20 do not match anchored 'replace applied: web-2.' -> exit 2"
 else
   fail "Case 7: expected exit 2 awaiting web-2, got rc=$PROBE_RC out=$PROBE_OUT"
@@ -345,13 +359,14 @@ cat > "$f8/jobs-3003.json" <<'EOF'
 EOF
 run_probe "$f8" "2026-12-11T14:00:00Z"
 CASES=$((CASES + 1))
-if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"git-data-host-replace"* ]]; then
+if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"git-data-host-replace"* \
+   && "$PROBE_OUT" == *"[release=ok bastion=ok web2=ok gitdata=pending probe=pending]"* ]]; then
   pass "Case 8: git_data_host_replace with skipped 'Load the rotated git-data pin' -> exit 2 NOT YET"
 else
   fail "Case 8: expected exit 2 awaiting git-data-host-replace, got rc=$PROBE_RC out=$PROBE_OUT"
 fi
 
-# Case 9 (Guard 4 row 2): jump-dial-probe.yml created_at <= max(web2_completed_at, gitdata_completed_at) -> exit 2
+# Case 9 (Guard 4 row 2): jump-dial-probe.yml created_at <= max(bastion, web2, gitdata) -> exit 2
 f9a="$(mk_fix c9a)"
 write_green_baseline "$f9a" "bastion_host_replace / bastion_host_replace" "2026-12-11T15:10:00Z" "2026-12-11T15:20:00Z" "2026-12-11T15:15:00Z"
 run_probe "$f9a" "2026-12-11T14:00:00Z"
@@ -393,19 +408,25 @@ else
 fi
 
 # Case 12 (Guard 4 row 6 — Non-canonical must-PASS): reusable bastion job name + later routine web-platform-release
-#         after jump-dial-probe + mlkem768x25519-sha256 on git-data + BOM/CRLF/ANSI decoy -> exit 5 VERIFIED_READY_FOR_LEDGER_FLIP
+#         (workflow_dispatch) after jump-dial-probe + mlkem768x25519-sha256 on git-data + BOM/CRLF/ANSI decoy -> exit 5
 f12="$(mk_fix c12)"
 write_green_baseline "$f12" "bastion_host_replace / bastion_host_replace" "2026-12-11T15:10:00Z" "2026-12-11T15:20:00Z" "2026-12-11T15:30:00Z" \
   "sntrup761x25519-sha512@openssh.com" "sntrup761x25519-sha512" "mlkem768x25519-sha256"
 # Add a LATER routine web-platform-release.yml run AFTER jump-dial-probe (16:00Z > 15:30Z) — must NOT wedge probe!
 cat > "$f12/release-runs.json" <<'EOF'
 {"total_count":2,"workflow_runs":[
-  {"id":1002,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"push","run_started_at":"2026-12-11T16:00:00Z","created_at":"2026-12-11T16:00:00Z"},
-  {"id":1001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_run","run_started_at":"2026-12-11T14:30:00Z","created_at":"2026-12-11T14:30:00Z"}
+  {"id":1002,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T16:00:00Z","created_at":"2026-12-11T16:00:00Z","head_commit":{"timestamp":"2026-12-11T15:55:00Z"}},
+  {"id":1001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_run","run_started_at":"2026-12-11T14:30:00Z","created_at":"2026-12-11T14:30:00Z","head_commit":{"timestamp":"2026-12-11T14:25:00Z"}}
 ]}
 EOF
 cat > "$f12/jobs-1002.json" <<'EOF'
-{"total_count":1,"jobs":[{"id":2002,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T16:10:00Z","steps":[]}]}
+{"total_count":2,"jobs":[
+  {"id":2011,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T16:10:00Z","steps":[
+    {"name":"Deploy via webhook","number":5,"conclusion":"success"},
+    {"name":"Verify deploy health and version","number":7,"conclusion":"success"}
+  ]},
+  {"id":2012,"name":"verify-peer-deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T16:12:00Z","steps":[]}
+]}
 EOF
 # Prepend BOM + CRLF + ANSI-prefixed decoy containing classical KEX before real lines
 {
@@ -420,15 +441,15 @@ run_probe "$f12" "2026-12-11T14:00:00Z"
 CASES=$((CASES + 1))
 if [[ "$PROBE_RC" -eq 5 && "$PROBE_OUT" == *"ACTION REQUIRED: VERIFIED_READY_FOR_LEDGER_FLIP"* \
    && "$PROBE_OUT" == *"git-data=mlkem768x25519-sha256"* \
-   && "$PROBE_OUT" == *"conn[9]/conn[11]/conn[12]"* \
-   && "$PROBE_OUT" == *"conn[14]/conn[15]"* \
+   && "$PROBE_OUT" == *"conn[9]/conn[11]/conn[12] eligible"* \
+   && "$PROBE_OUT" == *"conn[14]/conn[15] remain classical-exception"* \
    && "$PROBE_OUT" == *"#12867"* ]]; then
-  pass "Case 12: reusable bastion job + later routine release + mlkem768x25519-sha256 + BOM/CRLF/ANSI decoy -> exit 5 VERIFIED_READY_FOR_LEDGER_FLIP with CTO per-row boundaries"
+  pass "Case 12: reusable bastion job + later workflow_dispatch release + mlkem768x25519-sha256 + BOM/CRLF/ANSI decoy -> exit 5 VERIFIED_READY_FOR_LEDGER_FLIP with CTO per-row boundaries"
 else
   fail "Case 12: expected exit 5 VERIFIED_READY_FOR_LEDGER_FLIP, got rc=$PROBE_RC out=$PROBE_OUT"
 fi
 
-# Case 13: Plain job name `bastion_host_replace` + holder=bastion (4 targets including primary web host) -> exit 5
+# Case 13: Plain job name `bastion_host_replace` + holder=bastion (4 targets including primary web host) -> exit 5 with bastion guidance
 f13="$(mk_fix c13)"
 write_green_baseline "$f13" "bastion_host_replace"
 {
@@ -440,28 +461,59 @@ write_green_baseline "$f13" "bastion_host_replace"
 } > "$f13/step-log-6001-6.txt"
 run_probe "$f13" "2026-12-11T14:00:00Z"
 CASES=$((CASES + 1))
-if [[ "$PROBE_RC" -eq 5 && "$PROBE_OUT" == *"ACTION REQUIRED: VERIFIED_READY_FOR_LEDGER_FLIP"* && "$PROBE_OUT" == *"holder=bastion"* ]]; then
-  pass "Case 13: plain bastion_host_replace job name + holder=bastion 4-target probe -> exit 5 VERIFIED_READY_FOR_LEDGER_FLIP"
+if [[ "$PROBE_RC" -eq 5 && "$PROBE_OUT" == *"ACTION REQUIRED: VERIFIED_READY_FOR_LEDGER_FLIP"* \
+   && "$PROBE_OUT" == *"holder=bastion wire-verified"* \
+   && "$PROBE_OUT" == *"conn[14]/conn[15] are eligible"* ]]; then
+  pass "Case 13: plain bastion_host_replace job name + holder=bastion 4-target probe -> exit 5 with bastion wire-verified guidance"
 else
-  fail "Case 13: expected exit 5 holder=bastion, got rc=$PROBE_RC out=$PROBE_OUT"
+  fail "Case 13: expected exit 5 holder=bastion wire-verified, got rc=$PROBE_RC out=$PROBE_OUT"
 fi
 
-# Case 14 (Guard 4 row 4): Pagination truncation (.total_count > length) on runs AND on jobs -> exit 3
+# Case 14 (Guard 4 row 4): Page-1-sufficient truncation semantics:
+#   - release total_count > 100 WITH qualifying page-1 deploy -> exit 5 (no Day-3 brick!)
+#   - release total_count > 100 with ZERO qualifying page-1 deploys -> exit 3 (fail-closed!)
+#   - infra total_count > 100 missing a replace on page 1 -> exit 3 (fail-closed!)
+#   - jobs total_count > length -> exit 3 (fail-closed!)
 f14a="$(mk_fix c14a)"
 write_green_baseline "$f14a"
-sed -i 's/"total_count":3/"total_count":150/' "$f14a/infra-runs.json"
+sed -i 's/"total_count":1/"total_count":150/' "$f14a/release-runs.json"
 run_probe "$f14a" "2026-12-11T14:00:00Z"
 rc14a="$PROBE_RC"
+
 f14b="$(mk_fix c14b)"
 write_green_baseline "$f14b"
-sed -i 's/"total_count":1/"total_count":120/' "$f14b/jobs-5001.json"
+sed -i 's/"total_count":1/"total_count":150/' "$f14b/release-runs.json"
+cat > "$f14b/jobs-1001.json" <<'EOF'
+{"total_count":2,"jobs":[
+  {"id":2001,"name":"deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:40:00Z","steps":[]},
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+]}
+EOF
 run_probe "$f14b" "2026-12-11T14:00:00Z"
-rc14b="$PROBE_RC"
+rc14b="$PROBE_RC"; out14b="$PROBE_OUT"
+
+f14c="$(mk_fix c14c)"
+write_green_baseline "$f14c"
+cat > "$f14c/infra-runs.json" <<'EOF'
+{"total_count":150,"workflow_runs":[
+  {"id":3003,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:12:00Z","created_at":"2026-12-11T15:12:00Z"},
+  {"id":3002,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:02:00Z","created_at":"2026-12-11T15:02:00Z"}
+]}
+EOF
+run_probe "$f14c" "2026-12-11T14:00:00Z"
+rc14c="$PROBE_RC"
+
+f14d="$(mk_fix c14d)"
+write_green_baseline "$f14d"
+sed -i 's/"total_count":1/"total_count":120/' "$f14d/jobs-5001.json"
+run_probe "$f14d" "2026-12-11T14:00:00Z"
+rc14d="$PROBE_RC"
 CASES=$((CASES + 1))
-if [[ "$rc14a" -eq 3 && "$rc14b" -eq 3 ]]; then
-  pass "Case 14: pagination truncation (total_count > length) on runs and jobs -> exit 3 CANNOT ESTABLISH"
+if [[ "$rc14a" -eq 5 && "$rc14b" -eq 3 && "$out14b" == *"truncated without qualifying deploy on page 1"* \
+   && "$rc14c" -eq 3 && "$rc14d" -eq 3 ]]; then
+  pass "Case 14: page-1-sufficient release truncation succeeds (exit 5); unresolved release/infra/jobs truncation fails closed (exit 3)"
 else
-  fail "Case 14: expected exit 3/3, got rc=$rc14a/$rc14b"
+  fail "Case 14: expected rc=5/3/3/3, got rc=$rc14a/$rc14b/$rc14c/$rc14d out14b=$out14b"
 fi
 
 # Case 15 (Guard 4 row 4): Strict FAKE_GH argv-selector refusal mutations (drop branch=main; drop --allow-escape-sequences)
@@ -471,21 +523,23 @@ cp "$PROBE" "$f15/mut-no-branch.sh"
 sed -i 's/branch=main&//' "$f15/mut-no-branch.sh"
 ref15a="$f15/refuse-a.log"; : > "$ref15a"
 run_probe_script "$f15/mut-no-branch.sh" "$f15" "2026-12-11T14:00:00Z" "$ref15a"
-rc15a="$PROBE_RC"
+rc15a="$PROBE_RC"; out15a="$PROBE_OUT"
 
 cp "$PROBE" "$f15/mut-no-esc.sh"
 sed -i 's/ --allow-escape-sequences//' "$f15/mut-no-esc.sh"
 ref15b="$f15/refuse-b.log"; : > "$ref15b"
 run_probe_script "$f15/mut-no-esc.sh" "$f15" "2026-12-11T14:00:00Z" "$ref15b"
-rc15b="$PROBE_RC"
+rc15b="$PROBE_RC"; out15b="$PROBE_OUT"
 CASES=$((CASES + 1))
-if [[ "$rc15a" -eq 3 && -s "$ref15a" && "$rc15b" -eq 3 && -s "$ref15b" ]]; then
-  pass "Case 15: dropping branch=main or --allow-escape-sequences trips strict FAKE_GH exit 64 + non-empty refusal log -> probe exit 3"
+if [[ "$rc15a" -eq 3 && -s "$ref15a" && "$out15a" == *"(rc=64)"* \
+   && "$rc15b" -eq 3 && -s "$ref15b" && "$out15b" == *"(rc=64)"* ]]; then
+  pass "Case 15: dropping branch=main or --allow-escape-sequences trips strict FAKE_GH exit 64 + non-empty refusal log -> probe exit 3 with (rc=64)"
 else
-  fail "Case 15: argv-selector mutation test failed (rc15a=$rc15a refA=$(wc -c < "$ref15a") rc15b=$rc15b refB=$(wc -c < "$ref15b"))"
+  fail "Case 15: argv-selector mutation test failed (rc15a=$rc15a out15a=$out15a rc15b=$rc15b out15b=$out15b)"
 fi
 
-# Case 16: Fork-repo / non-main / wrong-event spoof ignored -> exit 2; untrusted log token rejected -> exit 3 without echo
+# Case 16: Fork/branch/event spoof ignored (exit 2); non-vacuous complete-log kex mutations (@mention, bad;id, 65-char) +
+#          jump banner != n/a + holder=bastion missing primary web host -> exit 3 with closed-enum reason & zero echo; missing created_at -> exit 3
 f16a="$(mk_fix c16a)"
 write_green_baseline "$f16a"
 cat > "$f16a/probe-runs.json" <<'EOF'
@@ -498,12 +552,29 @@ EOF
 run_probe "$f16a" "2026-12-11T14:00:00Z"
 rc16a="$PROBE_RC"
 
-f16b="$(mk_fix c16b)"
-write_green_baseline "$f16b"
-printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=%s target=jump banner=n/a hostkey=ok kex=@attacker_mention\n' "$PRIMARY_HOLDER" > "$f16b/step-log-6001-6.txt"
-run_probe "$f16b" "2026-12-11T14:00:00Z"
-rc16b="$PROBE_RC"; out16b="$PROBE_OUT"
+# Non-vacuous complete 4-line PASS log mutating ONLY jump kex= to @attacker_mention
+f16b1="$(mk_fix c16b1)"
+write_green_baseline "$f16b1" "bastion_host_replace / bastion_host_replace" "2026-12-11T15:10:00Z" "2026-12-11T15:20:00Z" "2026-12-11T15:30:00Z" \
+  "@attacker_mention" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com"
+run_probe "$f16b1" "2026-12-11T14:00:00Z"
+rc16b1="$PROBE_RC"; out16b1="$PROBE_OUT"
 
+# Non-vacuous complete 4-line PASS log mutating ONLY jump kex= to bad;id
+f16b2="$(mk_fix c16b2)"
+write_green_baseline "$f16b2" "bastion_host_replace / bastion_host_replace" "2026-12-11T15:10:00Z" "2026-12-11T15:20:00Z" "2026-12-11T15:30:00Z" \
+  "bad;id" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com"
+run_probe "$f16b2" "2026-12-11T14:00:00Z"
+rc16b2="$PROBE_RC"; out16b2="$PROBE_OUT"
+
+# Non-vacuous complete 4-line PASS log mutating ONLY jump kex= to 65-char token
+LONG_KEX="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+f16b3="$(mk_fix c16b3)"
+write_green_baseline "$f16b3" "bastion_host_replace / bastion_host_replace" "2026-12-11T15:10:00Z" "2026-12-11T15:20:00Z" "2026-12-11T15:30:00Z" \
+  "$LONG_KEX" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com"
+run_probe "$f16b3" "2026-12-11T14:00:00Z"
+rc16b3="$PROBE_RC"; out16b3="$PROBE_OUT"
+
+# Missing created_at on probe-runs.json -> exit 3
 f16c="$(mk_fix c16c)"
 write_green_baseline "$f16c"
 cat > "$f16c/probe-runs.json" <<'EOF'
@@ -513,17 +584,167 @@ cat > "$f16c/probe-runs.json" <<'EOF'
 EOF
 run_probe "$f16c" "2026-12-11T14:00:00Z"
 rc16c="$PROBE_RC"
+
+# jump banner != n/a -> exit 3 reason=jump_banner_not_na; holder=bastion missing primary web host -> exit 3 reason=missing_required_target
+f16d1="$(mk_fix c16d1)"
+write_green_baseline "$f16d1"
+sed -i 's/target=jump banner=n\/a/target=jump banner=ok/' "$f16d1/step-log-6001-6.txt"
+run_probe "$f16d1" "2026-12-11T14:00:00Z"
+rc16d1="$PROBE_RC"; out16d1="$PROBE_OUT"
+
+f16d2="$(mk_fix c16d2)"
+write_green_baseline "$f16d2"
+{
+  printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=bastion target=jump banner=n/a hostkey=ok kex=sntrup761x25519-sha512\n'
+  printf '2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=bastion target=web-2 banner=ok hostkey=ok kex=sntrup761x25519-sha512\n'
+  printf '2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=bastion target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512\n'
+  printf '2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=3 ok=3\n'
+} > "$f16d2/step-log-6001-6.txt"
+run_probe "$f16d2" "2026-12-11T14:00:00Z"
+rc16d2="$PROBE_RC"; out16d2="$PROBE_OUT"
+
 CASES=$((CASES + 1))
-if [[ "$rc16a" -eq 2 && "$rc16b" -eq 3 && "$out16b" != *"@attacker_mention"* && "$rc16c" -eq 3 ]]; then
-  pass "Case 16: fork/branch/event spoofs ignored (exit 2); off-grammar log token fails closed without echo (exit 3); missing created_at -> exit 3"
+if [[ "$rc16a" -eq 2 \
+   && "$rc16b1" -eq 3 && "$out16b1" == *"reason=malformed_marker_line"* && "$out16b1" != *"@attacker_mention"* \
+   && "$rc16b2" -eq 3 && "$out16b2" == *"reason=malformed_marker_line"* && "$out16b2" != *"bad;id"* \
+   && "$rc16b3" -eq 3 && "$out16b3" == *"reason=kex_too_long"* && "$out16b3" != *"$LONG_KEX"* \
+   && "$rc16c" -eq 3 \
+   && "$rc16d1" -eq 3 && "$out16d1" == *"reason=jump_banner_not_na"* \
+   && "$rc16d2" -eq 3 && "$out16d2" == *"reason=missing_required_target"* ]]; then
+  pass "Case 16: spoofs ignored; non-vacuous @mention/bad;id/65-char kex, jump banner!=n/a, and holder=bastion missing primary web host all fail closed with closed-enum reasons and 0 echo"
 else
-  fail "Case 16: spoof/containment/timestamp check failed (rc=$rc16a/$rc16b/$rc16c)"
+  fail "Case 16: failed (rc=$rc16a/$rc16b1/$rc16b2/$rc16b3/$rc16c/$rc16d1/$rc16d2 out16b1=$out16b1 out16b3=$out16b3 out16d1=$out16d1 out16d2=$out16d2)"
 fi
 
-# Case 17: Real workflow step-name parity + zero refusals across all unmutated probe invocations
+# Case 17: Superseded deploy (Verify deploy health and version == skipped) & failed verify-peer-deploy & push event -> exit 2 NOT YET
+f17a="$(mk_fix c17a)"
+write_green_baseline "$f17a"
+cat > "$f17a/jobs-1001.json" <<'EOF'
+{"total_count":2,"jobs":[
+  {"id":2001,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:40:00Z","steps":[
+    {"name":"Deploy via webhook","number":5,"conclusion":"skipped"},
+    {"name":"Verify deploy health and version","number":7,"conclusion":"skipped"}
+  ]},
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"skipped","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+]}
+EOF
+run_probe "$f17a" "2026-12-11T14:00:00Z"
+rc17a="$PROBE_RC"; out17a="$PROBE_OUT"
+
+f17b="$(mk_fix c17b)"
+write_green_baseline "$f17b"
+cat > "$f17b/jobs-1001.json" <<'EOF'
+{"total_count":2,"jobs":[
+  {"id":2001,"name":"deploy","status":"completed","conclusion":"success","completed_at":"2026-12-11T14:40:00Z","steps":[
+    {"name":"Deploy via webhook","number":5,"conclusion":"success"},
+    {"name":"Verify deploy health and version","number":7,"conclusion":"success"}
+  ]},
+  {"id":2002,"name":"verify-peer-deploy","status":"completed","conclusion":"failure","completed_at":"2026-12-11T14:42:00Z","steps":[]}
+]}
+EOF
+run_probe "$f17b" "2026-12-11T14:00:00Z"
+rc17b="$PROBE_RC"; out17b="$PROBE_OUT"
+
+f17c="$(mk_fix c17c)"
+write_green_baseline "$f17c"
+sed -i 's/"event":"workflow_run"/"event":"push"/' "$f17c/release-runs.json"
+run_probe "$f17c" "2026-12-11T14:00:00Z"
+rc17c="$PROBE_RC"; out17c="$PROBE_OUT"
+CASES=$((CASES + 1))
+if [[ "$rc17a" -eq 2 && "$out17a" == *"NOT YET"* && "$out17a" == *"release=pending"* \
+   && "$rc17b" -eq 2 && "$out17b" == *"NOT YET"* && "$out17b" == *"release=pending"* \
+   && "$rc17c" -eq 2 && "$out17c" == *"NOT YET"* && "$out17c" == *"release=pending"* ]]; then
+  pass "Case 17: superseded deploy (skipped health step), failed verify-peer-deploy, and push-event release all rejected -> exit 2 NOT YET"
+else
+  fail "Case 17: expected 2/2/2 release=pending, got rc=$rc17a/$rc17b/$rc17c"
+fi
+
+# Case 18: Same-day pre-merge created_at < EARLIEST <= run_started_at (Stage 1 & Stages 2-4) + lagging pre-merge workflow_run head_commit.timestamp < EARLIEST -> exit 2 NOT YET
+f18a="$(mk_fix c18a)"
+write_green_baseline "$f18a"
+cat > "$f18a/release-runs.json" <<'EOF'
+{"total_count":1,"workflow_runs":[
+  {"id":1001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T14:30:00Z","created_at":"2026-12-11T13:55:00Z","head_commit":{"timestamp":"2026-12-11T14:25:00Z"}}
+]}
+EOF
+run_probe "$f18a" "2026-12-11T14:00:00Z"
+rc18a="$PROBE_RC"; out18a="$PROBE_OUT"
+
+f18b="$(mk_fix c18b)"
+write_green_baseline "$f18b"
+cat > "$f18b/release-runs.json" <<'EOF'
+{"total_count":1,"workflow_runs":[
+  {"id":1001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_run","run_started_at":"2026-12-11T14:30:00Z","created_at":"2026-12-11T14:30:00Z","head_commit":{"timestamp":"2026-12-11T13:50:00Z"}}
+]}
+EOF
+run_probe "$f18b" "2026-12-11T14:00:00Z"
+rc18b="$PROBE_RC"; out18b="$PROBE_OUT"
+
+f18c="$(mk_fix c18c)"
+write_green_baseline "$f18c"
+sed -i 's/"id":3001,\(.*\)"created_at":"2026-12-11T14:50:00Z"/"id":3001,\1"created_at":"2026-12-11T13:55:00Z"/' "$f18c/infra-runs.json"
+run_probe "$f18c" "2026-12-11T14:00:00Z"
+rc18c="$PROBE_RC"; out18c="$PROBE_OUT"
+CASES=$((CASES + 1))
+if [[ "$rc18a" -eq 2 && "$out18a" == *"release=pending"* \
+   && "$rc18b" -eq 2 && "$out18b" == *"release=pending"* \
+   && "$rc18c" -eq 2 && "$out18c" == *"bastion=pending"* ]]; then
+  pass "Case 18: pre-merge created_at < EARLIEST <= run_started_at (Stage 1 & Stages 2-4) and lagging workflow_run head_commit.timestamp < EARLIEST rejected -> exit 2 NOT YET"
+else
+  fail "Case 18: expected 2/2/2, got rc=$rc18a/$rc18b/$rc18c outa=$out18a outb=$out18b outc=$out18c"
+fi
+
+# Case 19: 3-way MAX_REPLACE_EPOCH — bastion_completed_at > probe.created_at (even when web2 & gitdata completed earlier) -> exit 2 NOT YET
+f19="$(mk_fix c19)"
+write_green_baseline "$f19" "bastion_host_replace / bastion_host_replace" \
+  "2026-12-11T15:10:00Z" "2026-12-11T15:20:00Z" "2026-12-11T15:30:00Z" \
+  "sntrup761x25519-sha512@openssh.com" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com" \
+  "2026-12-11T15:35:00Z"
+run_probe "$f19" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET"* && "$PROBE_OUT" == *"created_at > 2026-12-11T15:35:00Z"* \
+   && "$PROBE_OUT" == *"[release=ok bastion=ok web2=ok gitdata=ok probe=pending]"* ]]; then
+  pass "Case 19: bastion_completed_at > probe.created_at enforces 3-way MAX_REPLACE_EPOCH -> exit 2 NOT YET"
+else
+  fail "Case 19: expected exit 2 awaiting probe after bastion 15:35:00Z, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 20: Newer failed jump-dial-probe.yml overrides older passing probe -> exit 2 NOT YET with last_failed_probe_run=
+f20="$(mk_fix c20)"
+write_green_baseline "$f20"
+cat > "$f20/probe-runs.json" <<'EOF'
+{"total_count":2,"workflow_runs":[
+  {"id":5002,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"failure","event":"workflow_dispatch","run_started_at":"2026-12-11T15:40:00Z","created_at":"2026-12-11T15:40:00Z"},
+  {"id":5001,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","run_started_at":"2026-12-11T15:30:00Z","created_at":"2026-12-11T15:30:00Z"}
+]}
+EOF
+cat > "$f20/jobs-5002.json" <<'EOF'
+{"total_count":1,"jobs":[{"id":6002,"name":"probe","status":"completed","conclusion":"failure","completed_at":"2026-12-11T15:41:00Z","steps":[
+  {"name":"Dial every hop through the generated config","number":6,"conclusion":"failure"}
+]}]}
+EOF
+run_probe "$f20" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 2 && "$PROBE_OUT" == *"NOT YET: newest post-replace jump-dial-probe.yml run 5002 did not succeed"* \
+   && "$PROBE_OUT" == *"last_failed_probe_run=5002"* \
+   && "$PROBE_OUT" == *"[release=ok bastion=ok web2=ok gitdata=ok probe=failed]"* ]]; then
+  pass "Case 20: newer failed jump-dial-probe.yml run 5002 overrides older green run 5001 -> exit 2 NOT YET with last_failed_probe_run=5002"
+else
+  fail "Case 20: expected exit 2 last_failed_probe_run=5002, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 21: Real workflow job-name and step-name parity across all 5 workflows + zero refusals across all unmutated probe invocations
 WF_DIR="$ROOT/.github/workflows"
 CASES=$((CASES + 1))
-if grep -qF 'name: Terraform apply (bastion replace)' "$WF_DIR/bastion-host-replace.yml" \
+if grep -Eq '^  deploy:$' "$WF_DIR/web-platform-release.yml" \
+   && grep -Eq '^  verify-peer-deploy:$' "$WF_DIR/web-platform-release.yml" \
+   && grep -qF 'name: Deploy via webhook' "$WF_DIR/web-platform-release.yml" \
+   && grep -qF 'name: Verify deploy health and version' "$WF_DIR/web-platform-release.yml" \
+   && grep -Eq '^  bastion_host_replace:$' "$WF_DIR/apply-web-platform-infra.yml" \
+   && grep -Eq '^  web_host_replace:$' "$WF_DIR/apply-web-platform-infra.yml" \
+   && grep -Eq '^  git_data_host_replace:$' "$WF_DIR/apply-web-platform-infra.yml" \
+   && grep -Eq '^  bastion_host_replace:$' "$WF_DIR/bastion-host-replace.yml" \
+   && grep -qF 'name: Terraform apply (bastion replace)' "$WF_DIR/bastion-host-replace.yml" \
    && grep -qF 'name: Verify the bastion boot (power off on anything but ready; never a pre-apply server)' "$WF_DIR/bastion-host-replace.yml" \
    && grep -qF 'name: Terraform apply (web-host replace)' "$WF_DIR/apply-web-platform-infra.yml" \
    && { # shellcheck disable=SC2016
@@ -531,16 +752,17 @@ if grep -qF 'name: Terraform apply (bastion replace)' "$WF_DIR/bastion-host-repl
    && grep -qF 'name: Terraform apply (git-data-host -replace) — post-apply backstop' "$WF_DIR/apply-web-platform-infra.yml" \
    && grep -qF 'name: Poll for the git-data boot-completion signal (replace)' "$WF_DIR/apply-web-platform-infra.yml" \
    && grep -qF 'name: Load the rotated git-data pin (same-version redeploy)' "$WF_DIR/apply-web-platform-infra.yml" \
+   && grep -Eq '^  probe:$' "$WF_DIR/jump-dial-probe.yml" \
    && grep -qF 'name: Dial every hop through the generated config' "$WF_DIR/jump-dial-probe.yml" \
    && [[ ! -s "$GLOBAL_REFUSE_LOG" ]]; then
-  pass "Case 17: all real workflow step names and anchored replace log string match probe constants with 0 strict FAKE_GH refusals"
+  pass "Case 21: all 5 workflow job names, step names, and anchored replace log string match real workflow YAMLs with 0 strict FAKE_GH refusals"
 else
-  fail "Case 17: workflow parity failed or FAKE_GH refused calls: $(cat "$GLOBAL_REFUSE_LOG")"
+  fail "Case 21: workflow parity failed or FAKE_GH refused calls: $(cat "$GLOBAL_REFUSE_LOG")"
 fi
 
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 
-MIN_CASES=18
+MIN_CASES=22
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1
