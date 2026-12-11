@@ -22,6 +22,8 @@ import { parse as parseYaml } from "yaml";
 // Guard 4: spike-measured digest equals the production pin (drift between two literals).
 // Guard 3 shells out to `git grep` over the tracked tree; nothing touches the network.
 
+/** Escape every RegExp metacharacter (backslash included) so a fixture value matches only itself. */
+const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
 const SPIKE_SIDECAR = path.join(
@@ -2318,7 +2320,7 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
     expect(r.calls.find((c) => c.startsWith("crane export"))).toMatch(new RegExp(`^crane export ghcr\\.io/jikig-ai/iron-proxy@${FIXTURE_CHILD} \\S+$`));
     const verify = r.calls.filter((c) => c.startsWith("cosign "));
     expect(verify.length).toBe(1);
-    expect(verify[0]).toMatch(new RegExp(`^cosign verify --offline --trusted-root=\\S+/apps/web-platform/infra/cosign-trusted-root\\.json --certificate-identity ${COSIGN_IDENTITIES[0].replace(/[.]/g, "\\.")} --certificate-oidc-issuer ${COSIGN_ISSUER.replace(/[.]/g, "\\.")} --certificate-github-workflow-repository ${COSIGN_WF_REPOS[0]} --certificate-github-workflow-ref refs/heads/main ghcr\\.io/jikig-ai/iron-proxy@sha256:[0-9a-f]{64}$`));
+    expect(verify[0]).toMatch(new RegExp(`^cosign verify --offline --trusted-root=\\S+/apps/web-platform/infra/cosign-trusted-root\\.json --certificate-identity ${reEscape(COSIGN_IDENTITIES[0])} --certificate-oidc-issuer ${reEscape(COSIGN_ISSUER)} --certificate-github-workflow-repository ${COSIGN_WF_REPOS[0]} --certificate-github-workflow-ref refs/heads/main ghcr\\.io/jikig-ai/iron-proxy@sha256:[0-9a-f]{64}$`));
     // Order: login, pull, verify, extract.
     const order = r.calls.map((c) => c.split(" ").slice(0, 2).join(" "));
     expect(order).toEqual(["crane auth", "crane manifest", "cosign verify", "crane export"]);
@@ -2406,7 +2408,7 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
     expect(r.rc).toBe(1);
     expect(r.stderr).toMatch(failLine("pull"));
     expect(r.calls.filter((c) => c.startsWith("crane manifest")).length).toBe(3);
-    for (const c of r.calls) expect(c).not.toMatch(/docker\.io/);
+    for (const c of r.calls) expect(c.includes("docker.io"), c).toBe(false);
   }, 60_000);
 
   it("a failed login, or no token, fails at login before any registry read", () => {
@@ -2559,7 +2561,7 @@ function releaseProblems(text: string): string[] {
   const ctx = (steps[build]?.with as Record<string, unknown> | undefined)?.["build-contexts"];
   if (typeof ctx !== "string" || ctx.trim() !== "egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}") problems.push("the build does not take the fetched directory as the egress-injector context");
   const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  if (/docker\.io/.test(code)) problems.push("the release workflow names docker.io");
+  if (code.includes("docker.io")) problems.push("the release workflow names docker.io");
   if (/--mode[ =]+test\b|mode test\b/.test(code)) problems.push("the release workflow can select test mode");
   const email = (steps.find((s) => s.name === "Email notification (release FAILED)")?.with as Record<string, string> | undefined)?.body ?? "";
   if (!email.includes("SOLEUR_IRON_PROXY_FETCH_FAILED") || !email.includes("steps.iron_proxy_fetch.outputs.fetch_failed_stage") || !/possible tamper/.test(email)) problems.push("the failure email does not name the fetch stage and the tamper label");

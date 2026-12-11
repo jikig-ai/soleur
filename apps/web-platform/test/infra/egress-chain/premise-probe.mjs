@@ -28,10 +28,10 @@
 // No real credential exists anywhere in this probe: the "credential" is a random decoy minted per run.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import net from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1209,6 +1209,11 @@ async function main() {
   const unknown = rows.filter((r) => !ROWS[r]);
   if (unknown.length) {
     console.error(`premise-probe: unknown rows: ${unknown.join(",")}; known: ${ORDER.join(",")}`);
+    return 64;
+  }
+  // The binary is executed (execFile, no shell): accept only an absolute path to a regular file.
+  if (!isAbsolute(args.binary) || !existsSync(args.binary) || !statSync(args.binary).isFile()) {
+    console.error("premise-probe: --binary must be an absolute path to a regular file");
     return 64;
   }
   S.work = args.work;
