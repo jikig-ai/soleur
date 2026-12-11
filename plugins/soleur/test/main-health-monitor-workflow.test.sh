@@ -227,42 +227,114 @@ else:
         repr(_lockstep) + " -- a partial reference set drops a leg's verdict")
 
 # ---- (6) ceiling arithmetic -------------------------------------------------
-# Each leg job's timeout-minutes must dominate its own suite-step ceiling plus
-# the margin the stage/upload/notice steps need to still run after a step kill:
-# a JOB cancel skips every remaining step regardless of if: and the leg reports
-# nothing -- the sharded shape of defect A. The run's envelope (what Sentry's
-# max_runtime/margin must cover) is the SLOWEST leg's job ceiling plus the
-# report job's.
-_jobs_blocks = {}
-for _m in re.finditer(r'^  ([A-Za-z0-9_-]+):\s*\n((?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', stripped + "\n", re.M):
-    _jobs_blocks[_m.group(1)] = _m.group(2)
-_ceil_p = []
-_leg_job_max = 0
-_report_job = None
-for _j in LEG_JOBS:
-    _b = _jobs_blocks.get(_j, "")
-    _jm = re.search(r'^    timeout-minutes:\s*(\d+)', _b, re.M)
-    _sm = re.search(r'^        timeout-minutes:\s*(\d+)', _b, re.M)
-    if not _jm or not _sm:
-        _ceil_p.append(f"{_j}: job timeout={bool(_jm)} step timeout={bool(_sm)}")
-        continue
-    _jv, _sv = int(_jm.group(1)), int(_sm.group(1))
-    _leg_job_max = max(_leg_job_max, _jv)
-    if _jv < _sv + 15:
-        _ceil_p.append(f"{_j}: job {_jv} < step {_sv}+15")
-    if _sv < 10:
-        _ceil_p.append(f"{_j}: step {_sv} < the 10-min leg floor")
-_rb = _jobs_blocks.get("report", "")
-_rm = re.search(r'^    timeout-minutes:\s*(\d+)', _rb, re.M)
-if not _rm:
-    _ceil_p.append("report: no job-level timeout-minutes")
-else:
-    _report_job = int(_rm.group(1))
+# Each leg job's timeout-minutes must dominate the SUM of every step ceiling in
+# that job plus the margin the stage/upload/notice steps need to still run after
+# a step kill: a JOB cancel skips every remaining step regardless of if: and the
+# leg reports nothing -- the sharded shape of defect A. Every timed step counts,
+# not the first one: a setup step with its own ceiling (keyward-host's Setup Go,
+# #13942 S1) spends job budget the suite then cannot use. The suite's own ceiling
+# is the one adjacent to `id: suite`, never the first in the job, and keeps the
+# 10-minute leg floor. The run's envelope (what Sentry's max_runtime/margin must
+# cover) is the SLOWEST leg's job ceiling plus the report job's.
+def _job_blocks(text):
+    out = {}
+    for _m in re.finditer(r'^  ([A-Za-z0-9_-]+):\s*\n((?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', text + "\n", re.M):
+        out[_m.group(1)] = _m.group(2)
+    return out
+
+def _job_ceiling(block):
+    m = re.search(r'^    timeout-minutes:\s*(\d+)', block, re.M)
+    return int(m.group(1)) if m else None
+
+def _step_sum(block):
+    return sum(int(x) for x in re.findall(r'^        timeout-minutes:\s*(\d+)', block, re.M))
+
+def ceiling_problems(text):
+    """Every check (6) problem in a comment-stripped workflow text; [] means clean."""
+    blocks = _job_blocks(text)
+    p = []
+    for j in LEG_JOBS:
+        b = blocks.get(j, "")
+        jv = _job_ceiling(b)
+        sm = re.search(r'^        id: suite\s*\n        timeout-minutes:\s*(\d+)', b, re.M)
+        if jv is None:
+            p.append(f"{j}: no job-level timeout-minutes")
+            continue
+        if not sm:
+            p.append(f"{j}: no id: suite step with a timeout")
+            continue
+        sv = int(sm.group(1))
+        total = _step_sum(b)
+        if jv < total + 15:
+            p.append(f"{j}: job {jv} < sum of step ceilings {total} + 15 = {total + 15}")
+        if sv < 10:
+            p.append(f"{j}: suite step {sv} < the 10-min leg floor")
+    if _job_ceiling(blocks.get("report", "")) is None:
+        p.append("report: no job-level timeout-minutes")
+    return p
+
+_jobs_blocks = _job_blocks(stripped)
+_ceil_p = ceiling_problems(stripped)
+_report_job = _job_ceiling(_jobs_blocks.get("report", ""))
+_leg_job_max = max([_job_ceiling(_jobs_blocks.get(_j, "")) or 0 for _j in LEG_JOBS] or [0])
+_ceil_sums = ", ".join(
+    f"{_j} {_job_ceiling(_jobs_blocks.get(_j, ''))}>={_step_sum(_jobs_blocks.get(_j, ''))}+15"
+    for _j in LEG_JOBS)
 if _ceil_p:
-    bad("(6) each leg's job ceiling dominates its step ceiling + 15, report ceiling declared",
+    bad("(6) each leg's job ceiling dominates the sum of its step ceilings + 15, suite floor 10, report ceiling declared",
         "; ".join(_ceil_p))
 else:
-    ok(f"(6) leg job ceilings dominate their step ceilings +15; report={_report_job}")
+    ok(f"(6) leg job ceilings dominate the sum of their step ceilings +15 ({_ceil_sums}); report={_report_job}")
+
+# (6) mutations: ceiling_problems runs on text, so the M-table harness below (YAML documents
+# through parity/perm checks) never reaches it. Its own rows edit a copy of `stripped` inside
+# test-bun and must turn it red; each first asserts the edit changed the text.
+def _in_job(job, fn):
+    def f(text):
+        m = re.search(r'^  ' + re.escape(job) + r':\s*\n(?P<b>(?:.*\n)*?)(?=^  [A-Za-z0-9_-]+:|\Z)', text + "\n", re.M)
+        if not m:
+            return text
+        return (text + "\n")[:m.start("b")] + fn(m.group("b")) + (text + "\n")[m.end("b"):]
+    return f
+
+def _c_step_ceiling(step_name, minutes):
+    """Set (or add) the step-level timeout-minutes of the named step."""
+    def f(b):
+        m = re.search(r'^      - name: ' + re.escape(step_name) + r'\s*\n(?P<s>(?:(?!      - |  \S).*\n)*)', b, re.M)
+        if not m:
+            return b
+        st = m.group("s")
+        if re.search(r'^        timeout-minutes:\s*\d+', st, re.M):
+            st = re.sub(r'^        timeout-minutes:\s*\d+', f"        timeout-minutes: {minutes}", st, count=1, flags=re.M)
+        else:
+            st = f"        timeout-minutes: {minutes}\n" + st
+        return b[:m.start("s")] + st + b[m.end("s"):]
+    return f
+
+_C_ROWS = [
+    ("C1", "test-bun's Setup Go ceiling raised to 10", _in_job("test-bun", _c_step_ceiling("Setup Go (keyward-host)", 10)),
+     ("test-bun: job 30 < sum of step ceilings 20 + 15 = 35",)),
+    ("C2", "test-bun's suite step loses `id: suite`", _in_job("test-bun", lambda b: re.sub(r'^        id: suite\s*\n', "", b, count=1, flags=re.M)),
+     ("test-bun: no id: suite step with a timeout",)),
+    ("C3", "a second test-bun setup step gains a 10-minute ceiling", _in_job("test-bun", _c_step_ceiling("Setup Node.js", 10)),
+     ("test-bun: job 30 < sum of step ceilings",)),
+    ("C4", "test-bun's suite ceiling lowered to 9", _in_job("test-bun", lambda b: re.sub(r'^(        id: suite\s*\n        timeout-minutes:\s*)\d+', r'\g<1>9', b, count=1, flags=re.M)),
+     ("test-bun: suite step 9 < the 10-min leg floor",)),
+]
+for _id, _what, _fn, _needles in _C_ROWS:
+    _row = f"(6-{_id}) {_what} -> red"
+    if _ceil_p:
+        bad(_row, "skipped: pristine check (6) is not clean, so no mutation row can discriminate")
+        continue
+    _mut = _fn(stripped)
+    if _mut.rstrip("\n") == stripped.rstrip("\n"):
+        bad(_row, "the edit did not change the text")
+        continue
+    _cp = ceiling_problems(_mut)
+    if all(any(n in q for q in _cp) for n in _needles):
+        ok(_row)
+    else:
+        bad(_row, f"mutant survived or named the wrong problem: {_cp}")
 ENVELOPE = _leg_job_max + (_report_job or 0)
 if _report_job and ENVELOPE < 360:
     ok(f"(6b) the run envelope ({ENVELOPE} = slowest leg {_leg_job_max} + report {_report_job}) is under the 360-min inter-fire gap")
@@ -955,9 +1027,11 @@ else:
 # jq (never `gh --jq`, which does not forward --arg — #9533), count `failure` and
 # `startup_failure` as red, and feed the filer, the closer, and the Sentry
 # check-in. An API failure must be ::error::-visible (fail-open), never a silent
-# green. And the step carries NO timeout-minutes: check (6) pins the job ceiling
-# at sum(step ceilings)+15, so a timed step silently breaks the derivation — the
-# bounded part is the `timeout`-wrapped gh call inside.
+# green. And the step carries NO timeout-minutes: a step-level kill skips its
+# `echo "verdict=..." >> $GITHUB_OUTPUT` line, the verdict is then empty, and the
+# closer's and the Sentry check-in's `verdict != 'red'` read empty as green, so a
+# red mint run would be reported green. (Check (6) sums only the leg jobs; this
+# step runs in `report`.) The bounded part is the `timeout`-wrapped gh call inside.
 _mw = _step_block("Read newest mint-inngest-bootstrap-tag run (slow-path)")
 _mw_p = []
 if not _mw:
@@ -968,7 +1042,7 @@ else:
     if "continue-on-error: true" not in _mw:
         _mw_p.append("no continue-on-error — an API blip could fail the job before the filer")
     if "timeout-minutes:" in _mw:
-        _mw_p.append("declares timeout-minutes — check (6) pins job >= sum(step ceilings)+15")
+        _mw_p.append("declares timeout-minutes — a step kill skips the verdict line, and the closer reads an empty verdict as green (`!= 'red'`)")
     for tok in ("gh run list", "--workflow=mint-inngest-bootstrap-tag.yml", "--branch main", "--json"):
         if tok not in _mw:
             _mw_p.append(f"missing `{tok}` — it must read the newest mint run on main as JSON")
@@ -995,9 +1069,10 @@ else:
 
 # ---- (APT) the bubblewrap/socat install steps (#13512) ----------------------
 # Both legs install through .github/scripts/apt-install-retry.sh, whose own caps bound the step
-# (690 s worst case). The step carries NO timeout-minutes: check (6) reads the FIRST step ceiling in
-# the job as the suite's ceiling, so a timed apt step ahead of the suite would shadow it.
-# The job ceiling's room for the 690 s is pinned by W5 in .github/scripts/test/test-apt-install-retry.sh.
+# (690 s worst case). The step carries NO timeout-minutes: check (6) sums every step ceiling into
+# the job budget, and the apt step is already bounded by apt-install-retry.sh (W5 in
+# .github/scripts/test/test-apt-install-retry.sh pins its 690 s), so a second ceiling there would only
+# spend job budget twice.
 _apt_name = "Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)"
 _apt_blocks = [m.group("b") for m in re.finditer(
     r'^      - name: ' + re.escape(_apt_name) + r'\s*$(?P<b>(?:.*\n)*?)(?=^      - (?:name|uses):|\Z)',
@@ -1011,7 +1086,7 @@ for _i, _ab in enumerate(_apt_blocks, 1):
     if "apt-get" in _ab:
         _apt_p.append(f"apt step {_i} calls apt-get directly")
     if "timeout-minutes:" in _ab:
-        _apt_p.append(f"apt step {_i} declares timeout-minutes — check (6) would read it as the suite's ceiling")
+        _apt_p.append(f"apt step {_i} declares timeout-minutes — check (6) sums every step ceiling into the job budget, and the apt step is already bounded by apt-install-retry.sh (W5 pins its 690 s)")
 if _apt_p:
     bad("(APT) both apt steps call the bounded helper and carry no step ceiling", "; ".join(_apt_p))
 else:
@@ -1153,7 +1228,7 @@ def _suite_idx(doc, job_name):
     return None
 
 def stale_paths(mon_doc, root):
-    """Monitor install directories / lockfiles / setup-node cache entries that do not exist."""
+    """Monitor install directories / lockfiles / setup-node and setup-go cache entries that do not exist."""
     out = []
     for j in LEG_JOBS:
         for key, (label, _i) in install_steps(mon_doc, j).items():
@@ -1169,13 +1244,14 @@ def stale_paths(mon_doc, root):
             if not isinstance(step, dict):
                 continue
             w = step.get("with")
-            if not (str(step.get("uses", "")).startswith("actions/setup-node@") and isinstance(w, dict)):
+            action = next((a for a in ("setup-node", "setup-go") if str(step.get("uses", "")).startswith(f"actions/{a}@")), None)
+            if not (action and isinstance(w, dict)):
                 continue
             cdp = w.get("cache-dependency-path")
             for entry in (cdp.splitlines() if isinstance(cdp, str) else []):
                 entry = entry.strip()
                 if entry and not glob.glob(os.path.join(root, entry)):
-                    out.append(("stale-cache", f"{_MON} {j}: setup-node cache-dependency-path entry {entry} does not exist; remove or fix it"))
+                    out.append(("stale-cache", f"{_MON} {j}: {action} cache-dependency-path entry {entry} does not exist; remove or fix it"))
     return out
 
 def parity_violations(mon_doc, ci_doc, root=repo_root):
@@ -1350,12 +1426,26 @@ def _m_kb_dir(path):
     def f(mon, ci):
         _kb(mon)["working-directory"] = path; _kb(ci)["working-directory"] = path; return True
     return f
+def _setup_step(mon, action, job="test-bun"):
+    """The job's actions/<action>@ step, selected by `uses` (the stale_paths predicate), never by position."""
+    for s in _steps(mon, job):
+        if isinstance(s, dict) and str(s.get("uses", "")).startswith(f"actions/{action}@"):
+            return s
+    return None
 def _m_stale_cache(mon, ci):
-    for s in _steps(mon, "test-bun"):
-        w = s.get("with") if isinstance(s, dict) else None
-        if isinstance(w, dict) and isinstance(w.get("cache-dependency-path"), str):
-            w["cache-dependency-path"] = w["cache-dependency-path"].replace("kb-semantic/", "kb-semantic-gone/"); return True
-    return False
+    s = _setup_step(mon, "setup-node")
+    w = s.get("with") if s else None
+    if not (isinstance(w, dict) and isinstance(w.get("cache-dependency-path"), str)):
+        return False
+    w["cache-dependency-path"] = w["cache-dependency-path"].replace("kb-semantic/", "kb-semantic-gone/"); return True
+def _m_stale_go_cache(mon, ci):
+    s = _setup_step(mon, "setup-go")
+    if s is None:
+        return False
+    w = s.setdefault("with", {})
+    if not isinstance(w, dict):
+        return False
+    w["cache-dependency-path"] = "apps/keyward/host/go.sum-gone"; return True
 def _m_after_suite(mon, ci):
     st = _steps(mon, "test-bun"); s = _kb(mon); st.remove(s); st.append(s); return True
 def _move_wd(level, job_level_too=None):
@@ -1411,6 +1501,7 @@ _ROWS = [
     ("M11", "the kb install directory is renamed in both files", _m_kb_dir("plugins/soleur/lib/kb-semantic-gone"), "stale-dir"),
     ("M11b", "the kb install points at a directory with no lockfile in both files", _m_kb_dir("plugins/soleur/lib"), "stale-lockfile"),
     ("M12", "the monitor's cache path names a removed lockfile", _m_stale_cache, "stale-cache"),
+    ("M12b", "the monitor's setup-go cache path names a missing go.sum", _m_stale_go_cache, "stale-cache"),
     ("M13", "the monitor's kb install moves after the suite step", _m_after_suite, "install-after-suite"),
     ("PERM-M1", "a leg gains permissions: write-all", _m_perm("test-bun", "write-all"), "perm"),
     ("PERM-M2", "a leg gains contents: write", _m_perm("test-bun", {"contents": "write"}), "perm"),
@@ -2511,7 +2602,9 @@ fi
 # 4 property rows, PAR-PERM, 19 mutation rows (M1-M12 with lettered variants), M6b, M8-job/M8-workflow, CTL, H2-H4.
 # Raised to 203 in the fix round: 5 property rows, PAR-PERM, PAR-DET, 28 mutation rows (M1-M13 with lettered variants,
 # PERM-M1..M3), 9 clean rows (M8-job, M8-workflow, M8c, CTL, H2-H6), M6b = 45 (PAR) rows; a dirty pristine still emits 45.
-MIN_ASSERTIONS=203
+# Raised to 209 for #13942 S1 (CTO G4): check (6)'s own mutation rows 6-C1..C4 and PAR-M12b (the setup-go
+# cache path); (PAR) is now 46 rows, and a dirty pristine (6) still emits all four C rows as red.
+MIN_ASSERTIONS=209
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
