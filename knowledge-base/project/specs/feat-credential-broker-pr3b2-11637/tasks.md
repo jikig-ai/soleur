@@ -26,12 +26,13 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
   derived (CLO L13).
 - [x] 1.4 Dependency-review addenda under obligations 2 (CLO L13 text), 9, 10 and 11.
 - [x] 1.5 Restore-refuses-unsigned test (AC-L8); spawn-path and no-`warn` tests (AC-L9).
-- [ ] 1.6 First slice of `egress-chain-measure.yml`: test-mode fetch, `docker build --target runner` with no push; ledger
+- [x] 1.6 First slice of `egress-chain-measure.yml`: test-mode fetch, `docker build --target runner` with no push; ledger
   row in `scripts/pr-fanout-ledger.txt`.
-- [ ] 1.7 AC-R17-preflight (CTO 2026-12-10): a same-repo `pull_request` job with `packages: read` runs
+- [x] 1.7 AC-R17-preflight (CTO 2026-12-10): a same-repo `pull_request` job with `packages: read` runs
   `fetch-iron-proxy-binary.sh` in release mode (private GHCR, `cosign verify --offline`, committed sha256) on the PR head;
   cite the run URL in the PR body. The FR-S2 job uses `pull_request`, never `pull_request_target`.
 
+  Evidence: egress-chain-measure run https://github.com/jikig-ai/soleur/actions/runs/48672340139 on 6a49158274 (runner-build success, release-fetch-preflight success).
 ## Phase 1.5: Premise probe (F6, R4)
 
 - [x] 1.5.1 Stub-hook rows: UNSPECIFIED/empty, INTERNAL, UNAVAILABLE, DEADLINE_EXCEEDED, mid-call reset, mTLS failure,
