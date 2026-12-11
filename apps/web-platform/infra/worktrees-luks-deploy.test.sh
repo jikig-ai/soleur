@@ -382,6 +382,111 @@ assert_ok "7d. reap_worktrees_generations refuses -u 0 docker run when LUKS is u
   ' _ "$reap_unm_rc" "$reap_unm_txt" "$reap_unm_dkr" "$d_c7/mnt/worktrees"
 
 # ---------------------------------------------------------------------------
+# 7e-7h. (#13975 D1) except-mode reap RETAINS a generation holding a backup-pending
+#    marker at <gen>/worktrees/.soleur-markers/<ws>/backup-pending-<hash> (the app
+#    container mounts <gen>/worktrees as WORKTREE_ROOT), retains on a probe error
+#    (fail closed), still reaps unmarked generations, logs retained_count, and emits
+#    generation_retained_backup_pending at warning (error at >= 3 retained).
+# ---------------------------------------------------------------------------
+REAPX_ACTIVE="prod-20261210T000000Z-5"
+# reap_except_fixture <dir> [KEY=VAL...]: runs except-mode reap against <dir>/mnt/worktrees.
+# Sets REAPX_RC, REAPX_LOG, REAPX_SENTRY, REAPX_ROOT.
+reap_except_fixture() {
+  local d="$1"; shift
+  REAPX_ROOT="$d/mnt/worktrees"
+  REAPX_RC=0
+  mkdir -p "$REAPX_ROOT/$REAPX_ACTIVE/worktrees"
+  (
+    MOCK_DIR="$(mktemp -d)"
+    trap 'rm -rf "$MOCK_DIR"' EXIT
+    create_base_mocks "$MOCK_DIR"
+    export PATH="$MOCK_DIR:$TEST_PATH_BASE"
+    export WORKTREE_HOST_ROOT="$REAPX_ROOT"
+    export WORKTREE_HOST_ROOT_ALLOW_UNSAFE=1
+    export WORKTREES_LUKS_EXPECTED_SOURCE="/dev/mapper/workspaces"
+    export FINDMNT_BIN="findmnt"
+    export MOCK_LOGGER_CAPTURE_FILE="$d/logger.txt"
+    export MOCK_SENTRY_CAPTURE_FILE="$d/sentry.txt"
+    export SENTRY_INGEST_DOMAIN="sentry.invalid" SENTRY_PROJECT_ID="1" SENTRY_PUBLIC_KEY="test-key"
+    export LOG_TAG="ci-deploy" HOST_ID="web-test"
+    export VERIFIED_REF="ghcr.io/jikig-ai/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    # shellcheck disable=SC2163
+    for kv in "$@"; do export "$kv"; done
+    eval "$(awk '/^validate_worktree_host_root\(\) \{/,/^\}/' "$DEPLOY_SCRIPT")"
+    eval "$(awk '/^worktrees_luks_emit\(\) \{/,/^\}/' "$DEPLOY_SCRIPT")"
+    eval "$(awk '/^reap_worktrees_generations\(\) \{/,/^\}/' "$DEPLOY_SCRIPT")"
+    reap_worktrees_generations except "$REAPX_ACTIVE"
+  ) || REAPX_RC=$?
+  REAPX_LOG="$(cat "$d/logger.txt" 2>/dev/null || true)"
+  REAPX_SENTRY="$(cat "$d/sentry.txt" 2>/dev/null || true)"
+}
+
+# Fixture: one marked generation, one carrying only an overlay-pending marker, one with no marker dir.
+d_c7e="$WT_WORK/reap-backup-pending"
+mkdir -p "$d_c7e/mnt/worktrees/prod-20261201T000000Z-1/worktrees/.soleur-markers/ws-a" \
+         "$d_c7e/mnt/worktrees/canary-20261201T000000Z-2/worktrees/.soleur-markers/ws-b" \
+         "$d_c7e/mnt/worktrees/first-boot/worktrees/ws-c"
+printf 'm\n' > "$d_c7e/mnt/worktrees/prod-20261201T000000Z-1/worktrees/.soleur-markers/ws-a/backup-pending-0a1b"
+printf 'm\n' > "$d_c7e/mnt/worktrees/canary-20261201T000000Z-2/worktrees/.soleur-markers/ws-b/overlay-pending-0c2d"
+reap_except_fixture "$d_c7e"
+assert_ok "7e. except-mode reap RETAINS a generation with <gen>/worktrees/.soleur-markers/<ws>/backup-pending-*, logs retained_count=1, emits generation_retained_backup_pending at warning" \
+  bash -c '
+    [[ "$1" -eq 0 ]] \
+    && [[ -f "$4/prod-20261201T000000Z-1/worktrees/.soleur-markers/ws-a/backup-pending-0a1b" ]] \
+    && [[ -d "$4/prod-20261210T000000Z-5" ]] \
+    && [[ "$2" == *"retained_count=1 retained=prod-20261201T000000Z-1:marked"* ]] \
+    && [[ "$2" == *"WORKTREES_LUKS: reason=generation_retained_backup_pending level=warning"* ]] \
+    && printf "%s\n" "$3" | jq -e "select(.tags.reason == \"generation_retained_backup_pending\") | .level == \"warning\" and .tags.op == \"workspaces-luks-drift\"" >/dev/null
+  ' _ "$REAPX_RC" "$REAPX_LOG" "$REAPX_SENTRY" "$REAPX_ROOT"
+
+assert_ok "7f. except-mode reap still deletes unmarked generations (no marker dir; overlay-pending only) and counts them: reaped_count=2 retained_count=1" \
+  bash -c '
+    [[ "$1" -eq 0 ]] \
+    && [[ ! -e "$3/canary-20261201T000000Z-2" && ! -e "$3/first-boot" ]] \
+    && [[ "$2" =~ WORKTREES_REAP:\ mode=except\ target=prod-20261210T000000Z-5\ reaped_count=2\ freed_bytes=[0-9]+\ retained_count=1 ]]
+  ' _ "$REAPX_RC" "$REAPX_LOG" "$REAPX_ROOT"
+
+# Probe failure: a `find` that errors (shadowed in the reap container's PATH) and a .soleur-markers
+# that is a regular file both fail closed; a generation with NO marker dir is still reaped (the probe
+# never runs there), so fail-closed is scoped to generations that carry markers.
+d_c7g="$WT_WORK/reap-probe-failure"
+mkdir -p "$d_c7g/mnt/worktrees/prod-20261202T000000Z-3/worktrees/.soleur-markers/ws-d" \
+         "$d_c7g/mnt/worktrees/canary-20261202T000000Z-4/worktrees" \
+         "$d_c7g/mnt/worktrees/first-boot/worktrees" \
+         "$d_c7g/failbin"
+printf 'not-a-dir\n' > "$d_c7g/mnt/worktrees/canary-20261202T000000Z-4/worktrees/.soleur-markers"
+printf '#!/bin/sh\necho "find: Input/output error (mock)" >&2\nexit 1\n' > "$d_c7g/failbin/find"
+chmod +x "$d_c7g/failbin/find"
+reap_except_fixture "$d_c7g" "MOCK_WORKTREES_REAP_PATH_PREPEND=$d_c7g/failbin"
+assert_ok "7g. a marker probe that errors (find fails; .soleur-markers not a directory) RETAINS the generation (fail closed) while an unmarked generation is still reaped" \
+  bash -c '
+    [[ "$1" -eq 0 ]] \
+    && [[ -d "$3/prod-20261202T000000Z-3/worktrees/.soleur-markers/ws-d" ]] \
+    && [[ -f "$3/canary-20261202T000000Z-4/worktrees/.soleur-markers" ]] \
+    && [[ ! -e "$3/first-boot" ]] \
+    && [[ "$2" == *"reaped_count=1 "* ]] \
+    && [[ "$2" == *"retained_count=2 "* ]] \
+    && [[ "$2" == *"canary-20261202T000000Z-4:probe_failed"* && "$2" == *"prod-20261202T000000Z-3:probe_failed"* ]] \
+    && [[ "$2" == *"WORKTREES_LUKS: reason=generation_retained_backup_pending level=warning"* ]]
+  ' _ "$REAPX_RC" "$REAPX_LOG" "$REAPX_ROOT"
+
+# Escalation: three retained generations raise the emit from warning to error.
+d_c7h="$WT_WORK/reap-retained-escalation"
+for _g in first-boot canary-20261203T000000Z-6 prod-20261203T000000Z-7; do
+  mkdir -p "$d_c7h/mnt/worktrees/$_g/worktrees/.soleur-markers/ws-e"
+  printf 'm\n' > "$d_c7h/mnt/worktrees/$_g/worktrees/.soleur-markers/ws-e/backup-pending-0e3f"
+done
+reap_except_fixture "$d_c7h"
+assert_ok "7h. >= 3 retained generations escalate generation_retained_backup_pending to level=error (journald + Sentry), all three kept" \
+  bash -c '
+    [[ "$1" -eq 0 ]] \
+    && [[ -d "$4/first-boot" && -d "$4/canary-20261203T000000Z-6" && -d "$4/prod-20261203T000000Z-7" ]] \
+    && [[ "$2" == *"reaped_count=0 freed_bytes=0 retained_count=3 "* ]] \
+    && [[ "$2" == *"WORKTREES_LUKS: reason=generation_retained_backup_pending level=error"* ]] \
+    && printf "%s\n" "$3" | jq -e "select(.tags.reason == \"generation_retained_backup_pending\") | .level == \"error\"" >/dev/null
+  ' _ "$REAPX_RC" "$REAPX_LOG" "$REAPX_SENTRY" "$REAPX_ROOT"
+
+# ---------------------------------------------------------------------------
 # 8. production_start_failed preserves earlier prod-* generation
 # ---------------------------------------------------------------------------
 d_c8="$WT_WORK/prod-start-fail"
@@ -454,7 +559,7 @@ if (( PASS + FAIL != TOTAL )); then
   printf '[FATAL] accounting identity violated: PASS(%d) + FAIL(%d) != TOTAL(%d)\n' "$PASS" "$FAIL" "$TOTAL" >&2
   exit 1
 fi
-MIN_PASS=32
+MIN_PASS=36
 if (( PASS < MIN_PASS )); then
   printf '[FATAL] anti-vacuity assertion floor violated: PASS(%d) < MIN_PASS(%d)\n' "$PASS" "$MIN_PASS" >&2
   exit 1

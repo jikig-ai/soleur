@@ -4298,9 +4298,16 @@ worktrees_luks_canary_check() {
 # WORKTREE_HOST_ROOT via one-shot single-line root helper container. No mktemp (see WHY NO mktemp).
 #   single <gen>: deletes ONLY <gen> (canary rollback / production_start_failed).
 #   except <prod_gen>: deletes every generation-shaped child (first-boot|canary-*|prod-*) except
-#     <prod_gen> (post-swap cleanup after prod confirmed running).
+#     <prod_gen> (post-swap cleanup after prod confirmed running), and except any generation still
+#     holding a backup-pending marker (#13975 D1). The app container mounts <gen>/worktrees as its
+#     WORKTREE_ROOT, so markers live at <gen>/worktrees/.soleur-markers/<ws>/backup-pending-<hash>.
+#     A marked generation is RETAINED (its tree was never backed up); so is one whose probe errors,
+#     or whose worktrees / .soleur-markers path is a symlink or not a directory (fail closed: never
+#     delete on a probe that could not read). Retained generations emit
+#     generation_retained_backup_pending (warning; error at >=3). Deleting one is Operator-reserved.
 reap_worktrees_generations() {
   local mode="$1" target_gen="$2" out="" rc=0 reaped_count="0" freed_bytes="0" src=""
+  local retained_count="0" retained="" retained_level="warning"
   if [[ "$mode" != "single" && "$mode" != "except" ]]; then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: invalid mode=${mode}" || true
     return 1
@@ -4345,7 +4352,7 @@ reap_worktrees_generations() {
       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
       -e "REAP_MODE=$mode" \
       -e "TARGET_GEN=$target_gen" \
-      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p"; c=1; fi; elif [ "$REAP_MODE" = except ]; then for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; rm -rf -- "$d"; c=$((c + 1)); done; else exit 3; fi; if [ "$c" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s\n" "$c" "$b"' 200>&-
+      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p"; c=1; fi; elif [ "$REAP_MODE" = except ]; then for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ ! -L "$d" ]; then why=""; pm="$d/worktrees/.soleur-markers"; if [ -L "$d/worktrees" ] || [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ]; then why=probe_failed; elif hits=$(find "$pm" -mindepth 2 -maxdepth 2 -name "backup-pending-*" 2>/dev/null); then [ -z "$hits" ] || why=marked; else why=probe_failed; fi; fi; if [ -n "$why" ]; then k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; continue; fi; fi; rm -rf -- "$d"; c=$((c + 1)); done; else exit 3; fi; if [ "$c" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s retained=%s\n" "$c" "$b" "$k" "$kept"' 200>&-
   )" || rc=$?
   if (( rc != 0 )); then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
@@ -4355,7 +4362,17 @@ reap_worktrees_generations() {
     reaped_count="${BASH_REMATCH[1]}"
     freed_bytes="${BASH_REMATCH[2]}"
   fi
-  logger -t "$LOG_TAG" "WORKTREES_REAP: mode=${mode} target=${target_gen} reaped_count=${reaped_count} freed_bytes=${freed_bytes}" || true
+  if [[ "$out" =~ retained_count=([0-9]+) ]]; then
+    retained_count="${BASH_REMATCH[1]}"
+  fi
+  if [[ "$out" =~ retained=([^[:space:]]*) ]]; then
+    retained="${BASH_REMATCH[1]//[^A-Za-z0-9._,:-]/_}"
+  fi
+  logger -t "$LOG_TAG" "WORKTREES_REAP: mode=${mode} target=${target_gen} reaped_count=${reaped_count} freed_bytes=${freed_bytes} retained_count=${retained_count}${retained:+ retained=${retained}}" || true
+  if (( retained_count > 0 )); then
+    if (( retained_count >= 3 )); then retained_level="error"; fi
+    worktrees_luks_emit "generation_retained_backup_pending" "$retained_level" "mode=${mode} target=${target_gen} retained_count=${retained_count} retained=${retained}"
+  fi
   return 0
 }
 

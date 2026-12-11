@@ -669,7 +669,9 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
     exit 64
   fi
   _wtr_rewritten="${_wtr_script//\/worktrees-root/$_wtr_root}"
-  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" PATH="/usr/local/bin:/usr/bin:/bin" /bin/sh -c "$_wtr_rewritten"
+  # MOCK_WORKTREES_REAP_PATH_PREPEND (#13975 D1): test-only seam to shadow an in-container tool (e.g. a failing
+  # `find`) so the backup-pending marker probe's fail-closed branch is exercised independent of the runner's uid.
+  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" PATH="${MOCK_WORKTREES_REAP_PATH_PREPEND:+${MOCK_WORKTREES_REAP_PATH_PREPEND}:}/usr/local/bin:/usr/bin:/bin" /bin/sh -c "$_wtr_rewritten"
   exit $?
 fi
 if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "${*: -1}" == "soleur-web-platform" ]]; then
