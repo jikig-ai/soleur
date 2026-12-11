@@ -134,13 +134,19 @@ function makeStubRunner() {
   return { runner, order, closeReasons, directiveAtDispatch };
 }
 
-function storageNotices(sendToClient: ReturnType<typeof vi.fn>): WSMessage[] {
-  return (sendToClient.mock.calls as [string, WSMessage][])
+type SendMock = ReturnType<typeof vi.fn<(userId: string, message: WSMessage) => boolean>>;
+
+function newSend(): SendMock {
+  return vi.fn<(userId: string, message: WSMessage) => boolean>().mockReturnValue(true);
+}
+
+function storageNotices(sendToClient: SendMock): WSMessage[] {
+  return sendToClient.mock.calls
     .map(([, msg]) => msg)
     .filter((msg) => msg?.type === "workspace_storage_notice");
 }
 
-async function dispatchWarm(sendToClient: ReturnType<typeof vi.fn>, conversationId: string): Promise<void> {
+async function dispatchWarm(sendToClient: SendMock, conversationId: string): Promise<void> {
   await dispatchSoleurGo({
     persona: "command_center",
     userId: USER,
@@ -184,7 +190,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     __setCcRunnerForTests(runner as never);
     recloneRan();
 
-    const sendToClient = vi.fn().mockReturnValue(true);
+    const sendToClient = newSend();
     await dispatchWarm(sendToClient, "conv-a");
 
     expect(runner.closeConversation).toHaveBeenCalledTimes(1);
@@ -205,7 +211,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     __setCcRunnerForTests(runner as never);
     recloneRan();
 
-    await dispatchWarm(vi.fn().mockReturnValue(true), "conv-a2");
+    await dispatchWarm(newSend(), "conv-a2");
 
     expect(order).toEqual(["close", "dispatch-cold"]);
   });
@@ -216,7 +222,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     __setCcRunnerForTests(runner as never);
     readyTree();
 
-    const sendToClient = vi.fn().mockReturnValue(true);
+    const sendToClient = newSend();
     await dispatchWarm(sendToClient, "conv-b");
 
     expect(runner.closeConversation).not.toHaveBeenCalled();
@@ -229,7 +235,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     __setCcRunnerForTests(runner as never);
     recloneRan();
 
-    const sendToClient = vi.fn().mockReturnValue(true);
+    const sendToClient = newSend();
     await dispatchWarm(sendToClient, "conv-c");
 
     expect(runner.closeConversation).not.toHaveBeenCalled();
@@ -244,7 +250,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     __setCcRunnerForTests(runner as never);
     recloneRan();
 
-    const sendToClient = vi.fn().mockReturnValue(true);
+    const sendToClient = newSend();
     await dispatchWarm(sendToClient, "conv-d");
 
     expect(runner.closeConversation).not.toHaveBeenCalled();
@@ -261,7 +267,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     __setCcRunnerForTests(runner as never);
     recloneRan();
 
-    const sendToClient = vi.fn().mockReturnValue(true);
+    const sendToClient = newSend();
     await dispatchWarm(sendToClient, "conv-e");
 
     expect(runner.closeConversation).not.toHaveBeenCalled();
