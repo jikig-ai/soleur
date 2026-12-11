@@ -630,7 +630,7 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
 
 **Phase C (retire).** Hosts accept only the new value.
 
-1. `Operator-authorizes:` delete `_NEXT`, only after the state block prints `_NEXT: old` and `dc` for both primaries (W=3 done) and the Phase B delivery check printed both hosts: `timeout 60 doppler secrets delete WEBHOOK_DEPLOY_SECRET_NEXT -p soleur-infra-privileged -c prd --yes >/dev/null 2>&1` (the bare command prints every remaining secret of the config).
+1. `Operator-authorizes:` delete `_NEXT`, only after the state block prints `_NEXT: old` and `dc` for both primaries (W=3 done) and the Phase B step-3 delivery check printed three lines; the one exception is the `retained: absent` row of the resume table, where the state block cannot print `old`: `timeout 60 doppler secrets delete WEBHOOK_DEPLOY_SECRET_NEXT -p soleur-infra-privileged -c prd --yes >/dev/null 2>&1` (the bare command prints every remaining secret of the config).
 2. **Agent-runnable (read-only):** confirm it is gone from both projects; expect `absent` for both.
 
 ```bash
@@ -652,7 +652,7 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
 | new 200, old 403 (`as expected`) | Pass, once the step-3 delivery check printed all three lines (web-2's only evidence) | `Operator-authorizes:` delete both retained files (local only, it destroys the only copy of the old value: `shred -u "$HOME/.local/state/soleur-rotation-9294/webhook-old" "$HOME/.local/state/soleur-rotation-9294/webhook-old.sha256"; rmdir "$HOME/.local/state/soleur-rotation-9294"`), lift the freeze, record the result on #9294 |
 | new 200, old 200 | Old key still accepted | Keep the files and the freeze. Re-run the delivery check, confirm `_NEXT` is absent, `Operator-authorizes:` re-dispatch; never lift the freeze. If it does not clear within one working day, post the state and a new deadline on #9294 |
 | new 403 (any old) | New key rejected | Treat as an outage: keep the files, check the Access pair first, then use the hand rollback above |
-| random key not 403, or the second new-key request not 200 | No verdict: the hook may not be enforcing the signature, or a request failed transiently | Keep the files and the freeze; re-run the probe; never proceed to W=1 or delete the files on it |
+| random key not 403, or the second new-key request not 200 | No verdict: the hook may not be enforcing the signature, or a request failed transiently | Keep the files and the freeze; re-run the probe; never read it as a pass (in Phase A it blocks W=1, in Phase C it keeps the files) |
 | `unsigned` or `curl-failed` | No verdict | Read the marker the probe printed, fix, re-run |
 | new 200, old 500 or any other code | A render lost the `or` arm (limit 3 below) | Keep the files and the freeze; read the rendered hook before anything else |
 
