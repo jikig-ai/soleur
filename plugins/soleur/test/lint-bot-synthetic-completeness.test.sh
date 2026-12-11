@@ -893,4 +893,57 @@ OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
 assert_eq "1" "$RC" "(zu10) -g in a flag VALUE does not disarm globbing fail-closed"
 rm -rf "$WF"
 
-print_results 141
+# Tests (zv1)-(zv7): round-5 security-seat regression pins — nested-shell option
+# arity, absolute gh api URL normalization, CI override refusal.
+echo "Test (zv): round-5 security-seat regression pins"
+WF=$(setup_wf_dir "zv1")
+write_wf "$WF/t.yml" 'bash -o posix -c '\''gh pr create --title x'\'''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zv1) bash -o posix cannot hide a -c payload"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zv2")
+write_wf "$WF/t.yml" 'bash --init-file /dev/null -c '\''gh pr create --title x'\'''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zv2) bash --init-file cannot hide a -c payload"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zv3")
+write_wf "$WF/t.yml" 'gh api https://api.github.com/graphql -f query='\''mutation { createCheckRun(input:{}) { clientMutationId } }'\'''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zv3) absolute graphql URL hits the same operation gate"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zv4")
+write_wf "$WF/t.yml" 'gh api https://api.github.com/repos/x/y/check-runs -f a=b'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zv4) absolute REST URL normalizes to the sensitive route"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zv5")
+write_wf "$WF/t.yml" 'bash -c '\''echo hello'\'''
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zv5) plain bash -c with benign payload stays green"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zv6")
+write_wf "$WF/t.yml" 'bash script.sh arg1'
+OUT=""
+RC=0
+OUT=$(WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "0" "$RC" "(zv6) bash script-file invocation stays green"
+rm -rf "$WF"
+WF=$(setup_wf_dir "zv7")
+write_wf "$WF/t.yml" 'echo hello'
+OUT=""
+RC=0
+OUT=$(GITHUB_ACTIONS=true EXEMPTIONS_OVERRIDE=xx WORKFLOW_DIR="$WF" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+assert_eq "1" "$RC" "(zv7) EXEMPTIONS_OVERRIDE refused in CI"
+rm -rf "$WF"
+
+print_results 148

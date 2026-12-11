@@ -885,6 +885,15 @@ PYDERIVE
 # golden regeneration cannot silently re-base them away. Prints the failing
 # invariant on stdout; returns 1 on any regression. Used by the (6s) pin and
 # the 6e25–6e27 regenerated-golden mutation pins.
+#
+# HONEST SCOPE (round-5 security finding 4): these are presence greps — an
+# adversarial edit can satisfy them in a comment while dead-coding the real
+# arm, and several such decoy mutants pass the suite. The claim is therefore
+# GOOD-FAITH DRIFT DETECTION, not adversarial certification: the adversarial
+# layer is bounded by CODEOWNERS review of the action + suite (the same PR
+# can edit both), exactly like the lint's own guardrail boundary. The
+# pre-push execution oracle (Test 11) is the stronger layer — it pins
+# invocation ordering and refusal behavior, not byte presence.
 check_semantic_invariants() {
   local f="$1" bad=0
   grep -q -- '-f conclusion=success' "$f" || { echo "  semantic-pin: posting loop no longer posts conclusion=success"; bad=1; }
@@ -896,6 +905,8 @@ check_semantic_invariants() {
   grep -q 'ahead_by' "$f" || { echo "  semantic-pin: ahead_by verification missing"; bad=1; }
   grep -q 'the git index is not empty before staging' "$f" || { echo "  semantic-pin: pre-staging index-empty containment check missing — pre-staged content rides the bot commit"; bad=1; }
   grep -q 'git checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"' "$f" || { echo "  semantic-pin: branch no longer cut from the verified pinned SHA — HEAD-movement TOCTOU regressed"; bad=1; }
+  grep -q 'core.hooksPath=/dev/null' "$f" || { echo "  semantic-pin: hooks-disable git wrapper missing — caller-planted hooks execute inside composite git operations"; bad=1; }
+  grep -q 'worktree-dirty path outside add-paths' "$f" || { echo "  semantic-pin: dirty-worktree containment check missing — validators execute caller-modified bytes"; bad=1; }
   [[ "$bad" -eq 0 ]]
 }
 
@@ -2061,6 +2072,13 @@ t11_stub() {  # t11_stub NAME DEST < body
   chmod +x "$2"
 }
 t11_stub git "$T11_BIN/git" <<'T11STUB'
+# Every production git invocation must carry the hooks-disable prefix — the
+# composite wraps git in a shell function prepending `-c core.hooksPath=/dev/null`
+# so caller-planted hooks cannot execute inside composite operations (round-5
+# security P1). The stub pins the prefix on EVERY call: strip-and-verify here,
+# and any invocation missing it misses.
+[[ "${1-}" == -c && "${2-}" == core.hooksPath=/dev/null ]] || t11_miss "$@"
+shift 2
 case "${1-}" in
   config)
     t11_added && t11_miss "$@"
@@ -2072,6 +2090,15 @@ case "${1-}" in
     : > "$st/added"; exit 0 ;;
   diff)
     [[ -e "$st/ls_remote" ]] && t11_miss "$@"
+    if [[ $# -eq 3 && "${2-}" == --name-only && "$3" == -z ]]; then
+      # Pre-staging worktree-containment probe — before `git add`, and the
+      # fixture worktree is clean outside the staged path, so empty output.
+      # The poisoned-worktree behavioral probe flips a dirty path into the
+      # output via the marker file — same -z NUL-terminated shape as real git.
+      t11_added && t11_miss "$@"
+      [[ -e "$T11_DIR/worktree_poisoned" ]] && { printf 'scripts/lint-cve-safe-status.py\0'; exit 0; }
+      exit 0
+    fi
     [[ "${2-}" == --cached ]] || t11_miss "$@"
     if [[ $# -eq 3 && "$3" == --quiet ]]; then
       # Two --quiet call sites, distinguished by ordering: the pre-staging
@@ -2288,6 +2315,11 @@ def verdict(src):
     if os.path.exists(os.path.join(st, "sentinel")) != (want_rc == 0):
         return "sentinel-reached" if want_rc else "sentinel-not-reached"
     calls = [r.split("\0")[:-1] for r in read("calls").split("\x1e") if r]
+    # The composite's git wrapper prepends `-c core.hooksPath=/dev/null` to every
+    # invocation (hooks-disable invariant — the git stub refuses any call missing
+    # it, so presence is pinned there). Normalize it away here so the argv
+    # assertions below read as the logical operation.
+    calls = [r[:1] + r[3:] if r[:3] == ["git", "-c", "core.hooksPath=/dev/null"] else r for r in calls]
     adds = [i for i, r in enumerate(calls) if r[:2] == ["git", "add"]]
     if len(adds) != 1 or calls[adds[0]][3:] != STAGED:
         return "staged:%d" % len(adds)
@@ -2326,6 +2358,15 @@ rm -f "$T11_DIR/ahead_by_nonzero"
 # outcome where the refusal does not fire lets the region run to the sentinel
 # and the verdict greens — so RED:rc:1 here is the pass, not a failure.
 assert_eq "RED:rc:1" "$t11_ahead_out" "(11e) base-poisoning refusal: non-zero ahead_by stops the step before branch cut, commit, or push"
+# (11f) dirty-worktree refusal (round-5 security review): with the name-only probe
+# reporting a validator path dirty outside add-paths, the step must stop before
+# staging, commit, and push — the composite executes validator worktree bytes, so
+# a dirty validator is caller-controlled code. Same verdict logic as 11e: RED:rc:1
+# is the pass.
+: > "$T11_DIR/worktree_poisoned"
+t11_dirty_out="$(t11_exec 0 "$ACTION_YML")"
+rm -f "$T11_DIR/worktree_poisoned"
+assert_eq "RED:rc:1" "$t11_dirty_out" "(11f) dirty-worktree refusal: a dirty tracked path outside add-paths stops the step before staging, commit, or push"
 # (11b) the mutants, each on a temp copy; a mutant that fails to land (or is not valid YAML) is itself a failure.
 t11_mutate() {  # t11_mutate KIND... : writes $T11_DIR/KIND.yml for each KIND that lands, prints why for each that does not
   python3 - "$ACTION_YML" "$T11_DIR" "$@" <<'T11PY'
@@ -3383,4 +3424,4 @@ assert_contains_sanitized "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bea
 
 echo ""
 
-print_results 311
+print_results 312

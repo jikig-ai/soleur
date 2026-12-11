@@ -127,6 +127,15 @@ read -r -d '' EMBEDDED_EXEMPTIONS <<'EXEMPTION_TABLE' || true
 e7637436da00ca5c146ed9fdafe1e83e96dbc9ab317f5af563a01869c33c3ad8  fix-constraints-stage-b.yml  # creates draft PRs as recovery artifacts for human pickup; human interaction re-triggers real CI. Audit: #14007
 52521799befcf3d2aeb6ae3571bd5f6fd6cbad43d3b5e9d999a755ec390e913c  merge-queue-cla-synthetics.yml  # re-posts VERIFIED cla-check/cla-evidence results onto merge-queue candidates (success or failure) — the merge_group event cannot re-run the PR-head verification, and the composite creates PRs rather than re-reporting on group shas. Audit: #5780, #9454
 EXEMPTION_TABLE
+# The override exists for test fixtures only. In CI it must be inert: a caller
+# controlling the workflow environment could otherwise replace the exemption
+# table wholesale and green any content (round-5 security finding 5). The CI
+# invocation does not scrub the environment, so refuse here — the embedded
+# table is the only table a GitHub Actions run may use.
+if [[ -n "${EXEMPTIONS_OVERRIDE:-}" && "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  echo "FAIL: EXEMPTIONS_OVERRIDE is set in a GitHub Actions run — the override is test-only; the embedded exemption table is authoritative in CI" >&2
+  exit 1
+fi
 EXEMPTIONS="${EXEMPTIONS_OVERRIDE:-$EMBEDDED_EXEMPTIONS}"
 # --- CI-log sanitization ---
 # CI-log output must not re-emit workflow-command introducers or terminal/
@@ -933,6 +942,16 @@ def scan_api_tail(rest):
             input_body = True
     post = explicit == "POST" or (explicit is None and (field or input_body))
     endpoint = strip_query(positionals[0]) if positionals else ""
+    # gh api accepts absolute URLs verbatim — https://api.github.com/graphql
+    # must normalize to the same route logic as the relative form, and any
+    # absolute URL whose host is not statically api.github.com is opaque
+    # (round-5 security P1: the exact-match graphql gate missed absolute forms).
+    if endpoint.lower().startswith("https://api.github.com/"):
+        endpoint = endpoint[len("https://api.github.com/"):]
+    elif endpoint.lower().startswith("http://") or endpoint.lower().startswith("https://"):
+        if post or endpoint:
+            violations.add("api-endpoint-opaque")
+        return
     if endpoint == WILD:
         # The endpoint position is a template wildcard — the target is not
         # statically knowable, so POST-shaped intent cannot be excluded.
@@ -1178,13 +1197,34 @@ def scan_text(text, depth=0):
         # shapes; deeper composition is the documented runtime residual.
         for i, w in enumerate(words):
             if shell_like(w):
-                for k in range(i + 1, len(words)):
-                    if words[k] == "-c" or C_CLUSTER.match(words[k]):
-                        if k + 1 < len(words):
-                            scan_text(words[k + 1], depth + 1)
+                # Bash/sh value-taking options consume the NEXT word: without the
+                # arity the scan stops at the value, and a later -c executes
+                # unscanned (`bash -o posix -c '...'`, round-5 security P1).
+                shell_value_opts = ("-o", "-O", "--init-file", "--rcfile")
+                k = i + 1
+                payload_idx = -1
+                opaque = False
+                while k < len(words):
+                    wk = words[k]
+                    if wk == "-c" or C_CLUSTER.match(wk):
+                        payload_idx = k + 1
                         break
-                    if not words[k].startswith("-"):
-                        break
+                    if wk in shell_value_opts or any(wk.startswith(o + "=") for o in ("--init-file", "--rcfile")):
+                        k += 1 if "=" in wk else 2
+                        continue
+                    if wk.startswith("-"):
+                        k += 1
+                        continue
+                    # A non-flag word before any -c: for bash this is a script
+                    # file argument — no -c payload follows on this invocation,
+                    # but if a -c appears LATER anyway the parse is ambiguous;
+                    # fail closed rather than guess (containment direction).
+                    opaque = any(x == "-c" or C_CLUSTER.match(x) for x in words[k + 1:])
+                    break
+                if opaque:
+                    violations.add("nested-shell-opaque")
+                elif 0 <= payload_idx < len(words):
+                    scan_text(words[payload_idx], depth + 1)
                 for _kind, body in bodies:
                     scan_text(body, depth + 1)
                 break
@@ -1302,6 +1342,8 @@ for file in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
         printf 'FAIL: %s POSTs through a curl URL containing glob bytes ([x-y]/{a,b} expand at runtime unless --globoff) — the route is not statically attributable, fails closed\n' "$(sanitize_log "$file")" ;;
       api-endpoint-opaque|curl-endpoint-opaque)
         printf 'FAIL: %s POST-shaped API access with a template-wildcarded endpoint — the target is not statically knowable, fails closed\n' "$(sanitize_log "$file")" ;;
+      nested-shell-opaque)
+        printf 'FAIL: %s invokes a nested shell whose -c payload position is ambiguous (non-flag word before -c) — fails closed rather than guessing reachability\n' "$(sanitize_log "$file")" ;;
       recursion-budget-exhausted)
         printf 'FAIL: %s nests shell execution deeper than the scan recursion budget — fails closed rather than skipping classification\n' "$(sanitize_log "$file")" ;;
       api-graphql-opaque)

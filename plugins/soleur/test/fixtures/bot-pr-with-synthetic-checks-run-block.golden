@@ -151,6 +151,16 @@ done
 # Commit identity is the soleur-infra App's, the same pair the pin-bump script pins
 # (bump-inngest-bootstrap-pin.sh BOT_NAME/BOT_EMAIL): the PR author, the pusher and the
 # commit author are then one identity (ADR-285). cla.yml allowlists soleur-infra[bot].
+# Hooks are caller-plantable code executing inside the composite's own git
+# operations: pre-commit can stage foreign content AFTER every scan and
+# check below, and pre-push inherits the App-token GIT_CONFIG_* environment
+# (round-5 security review P1). The composite never relies on hooks, so
+# every git invocation — including the ones inside git_remote — goes
+# through this wrapper with hooks disabled. Read-only plumbing is wrapped
+# too: uniformity beats reasoning about which plumbing respects hooks.
+git() {
+  command git -c core.hooksPath=/dev/null "$@"
+}
 git config user.name "soleur-infra[bot]"
 git config user.email "335404629+soleur-infra[bot]@users.noreply.github.com"
 # Each staged path must be a regular file: a symlink or directory at an allowlisted
@@ -169,6 +179,28 @@ done
 # HEAD before we stage anything; refuse loudly otherwise.
 if ! git diff --cached --quiet; then
   echo "::error::the git index is not empty before staging — pre-staged content would ride into the bot PR outside ALLOWED_PATHS. The composite must start from a clean index."
+  exit 1
+fi
+# Worktree containment: the validators this composite executes and the
+# check-name SSOT it reads (scripts/required-checks.txt, .gitleaks.toml,
+# the lint scripts) are worktree bytes. A caller can dirty them WITHOUT
+# staging — the mutation never enters the bot commit, but the composite
+# executes/reads the attacker-chosen bytes (round-5 security review P1).
+# ALLOWED_PATHS already excludes validator paths from what may be staged,
+# so the complete invariant is: unstaged modifications may exist ONLY in
+# the paths this step is about to stage.
+dirty_outside=0
+while IFS= read -r -d '' dirty_path; do
+  in_paths=false
+  for p in "${PATHS[@]}"; do
+    [[ "$dirty_path" == "$p" ]] && { in_paths=true; break; }
+  done
+  if [[ "$in_paths" != "true" ]]; then
+    echo "::error::worktree-dirty path outside add-paths: '$dirty_path' — the composite executes/reads worktree bytes for its validators and would run caller-modified content."
+    dirty_outside=1
+  fi
+done < <(git diff --name-only -z)
+if [[ "$dirty_outside" -ne 0 ]]; then
   exit 1
 fi
 git add -- "${PATHS[@]}"
