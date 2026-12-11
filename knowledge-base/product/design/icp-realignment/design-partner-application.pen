@@ -6,7 +6,7 @@
       "id": "Kgfto",
       "x": 0,
       "y": 0,
-      "name": "Design Partner Application - Desktop 1440",
+      "name": "Beta Tester Application - Desktop 1440",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -112,7 +112,7 @@
                       "id": "mVVgG",
                       "name": "Section Label",
                       "fill": "$gold",
-                      "content": "DESIGN PARTNER PROGRAM · BETA",
+                      "content": "BETA TESTER PROGRAM",
                       "fontFamily": "Inter",
                       "fontSize": 12,
                       "fontWeight": "600",
@@ -125,7 +125,7 @@
                       "fill": "$text-primary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Become a design partner",
+                      "content": "Apply as a Beta Tester",
                       "lineHeight": 1.05,
                       "fontFamily": "Cormorant Garamond",
                       "fontSize": 64,
@@ -138,7 +138,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "While Soleur is in beta, we take over engineering for a few B2B SaaS products. You get an AI engineering department, plus the Soleur team watching every step.",
+                      "content": "While Soleur is in beta, we take over engineering for a few SaaS products. As a Beta Tester you get an AI engineering department, plus the Soleur team watching every step.",
                       "lineHeight": 1.55,
                       "fontFamily": "Inter",
                       "fontSize": 18,
@@ -898,86 +898,6 @@
                         },
                         {
                           "type": "frame",
-                          "id": "aoD2J",
-                          "name": "Field - Is it a B2B SaaS?",
-                          "width": "fill_container",
-                          "layout": "vertical",
-                          "gap": 8,
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "zXms2",
-                              "name": "Label",
-                              "fill": "$text-primary",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Is it a B2B SaaS?",
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "500"
-                            },
-                            {
-                              "type": "frame",
-                              "id": "MTHdv",
-                              "name": "Options",
-                              "width": "fill_container",
-                              "gap": 8,
-                              "children": [
-                                {
-                                  "type": "frame",
-                                  "id": "g9FcP",
-                                  "name": "Option - Yes",
-                                  "width": "fill_container",
-                                  "height": 44,
-                                  "fill": "#C9A96222",
-                                  "cornerRadius": 8,
-                                  "stroke": "$gold",
-                                  "strokeWidth": 1,
-                                  "justifyContent": "center",
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "glh9Z",
-                                      "name": "Option Label",
-                                      "fill": "$gold",
-                                      "content": "Yes",
-                                      "fontFamily": "Inter",
-                                      "fontSize": 14,
-                                      "fontWeight": "600"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "Rtu66",
-                                  "name": "Option - No",
-                                  "width": "fill_container",
-                                  "height": 44,
-                                  "fill": "$surface-2",
-                                  "cornerRadius": 8,
-                                  "stroke": "$border",
-                                  "strokeWidth": 1,
-                                  "justifyContent": "center",
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "zrQ7c",
-                                      "name": "Option Label",
-                                      "fill": "$text-primary",
-                                      "content": "No",
-                                      "fontFamily": "Inter",
-                                      "fontSize": 14
-                                    }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
                           "id": "EcNSi",
                           "name": "Field - Stage",
                           "width": "fill_container",
@@ -1023,7 +943,8 @@
                                       "fill": "$text-primary",
                                       "content": "Pre-launch",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1055,7 +976,7 @@
                                 {
                                   "type": "frame",
                                   "id": "hRhhv",
-                                  "name": "Option - Early paying",
+                                  "name": "Option - Early paying customers",
                                   "width": "fill_container",
                                   "height": 44,
                                   "fill": "$surface-2",
@@ -1070,9 +991,10 @@
                                       "id": "TEZPG",
                                       "name": "Option Label",
                                       "fill": "$text-primary",
-                                      "content": "Early paying",
+                                      "content": "Early paying customers",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 }
@@ -1127,7 +1049,8 @@
                                       "fill": "$text-primary",
                                       "content": "$0",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1176,7 +1099,8 @@
                                       "fill": "$text-primary",
                                       "content": "Over $10K",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 }
@@ -1256,7 +1180,8 @@
                                       "fill": "$text-primary",
                                       "content": "2-3",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1280,7 +1205,8 @@
                                       "fill": "$text-primary",
                                       "content": "4-5",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1304,7 +1230,8 @@
                                       "fill": "$text-primary",
                                       "content": "6+",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 }
@@ -1386,7 +1313,7 @@
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Do you have a developer on your team today?",
+                              "content": "Do you have a developer on the team?",
                               "fontFamily": "Inter",
                               "fontSize": 14,
                               "fontWeight": "500"
@@ -1398,7 +1325,7 @@
                               "fill": "$text-secondary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Employee or regular freelancer.",
+                              "content": "That's fine either way. Some founders want an outside view to validate their developer's work.",
                               "lineHeight": 1.4,
                               "fontFamily": "Inter",
                               "fontSize": 13,
@@ -1431,7 +1358,8 @@
                                       "fill": "$text-primary",
                                       "content": "Yes",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1536,7 +1464,8 @@
                                       "fill": "$text-primary",
                                       "content": "No",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1560,7 +1489,8 @@
                                       "fill": "$text-primary",
                                       "content": "Not sure",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 }
@@ -1676,7 +1606,8 @@
                                       "fill": "$text-primary",
                                       "content": "Yes",
                                       "fontFamily": "Inter",
-                                      "fontSize": 14
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
                                     }
                                   ]
                                 },
@@ -1801,9 +1732,9 @@
                                   "id": "p4CVx",
                                   "name": "Radio - My freelancer or cofounder left",
                                   "width": "fill_container",
-                                  "fill": "#C9A96222",
+                                  "fill": "$surface-2",
                                   "cornerRadius": 8,
-                                  "stroke": "$gold",
+                                  "stroke": "$border",
                                   "strokeWidth": 1,
                                   "gap": 12,
                                   "padding": [
@@ -1818,9 +1749,9 @@
                                       "name": "Radio Icon",
                                       "width": 18,
                                       "height": 18,
-                                      "icon": "circle-dot",
+                                      "icon": "circle",
                                       "library": "lucide",
-                                      "fill": "$gold"
+                                      "fill": "$text-tertiary"
                                     },
                                     {
                                       "type": "text",
@@ -1953,9 +1884,9 @@
                                   "id": "OrsHy",
                                   "name": "Radio - Something else",
                                   "width": "fill_container",
-                                  "fill": "$surface-2",
+                                  "fill": "#C9A96222",
                                   "cornerRadius": 8,
-                                  "stroke": "$border",
+                                  "stroke": "$gold",
                                   "strokeWidth": 1,
                                   "gap": 12,
                                   "padding": [
@@ -1970,9 +1901,9 @@
                                       "name": "Radio Icon",
                                       "width": 18,
                                       "height": 18,
-                                      "icon": "circle",
+                                      "icon": "circle-dot",
                                       "library": "lucide",
-                                      "fill": "$text-tertiary"
+                                      "fill": "$gold"
                                     },
                                     {
                                       "type": "text",
@@ -1983,6 +1914,62 @@
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "n4di95",
+                                  "name": "Something else - Details (revealed when picked)",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": 6,
+                                  "padding": [
+                                    0,
+                                    0,
+                                    0,
+                                    30
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "tOlUy",
+                                      "name": "Details Label",
+                                      "fill": "$text-secondary",
+                                      "content": "Tell us more",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "JoiQx",
+                                      "name": "Textarea",
+                                      "width": "fill_container",
+                                      "height": 88,
+                                      "fill": "$surface-2",
+                                      "cornerRadius": 8,
+                                      "stroke": "$gold",
+                                      "strokeWidth": 1,
+                                      "padding": [
+                                        12,
+                                        14
+                                      ],
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "nctEY",
+                                          "name": "Placeholder",
+                                          "fill": "$text-tertiary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "e.g. My investor asked for a technical review before the next round.",
+                                          "lineHeight": 1.4,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 15,
+                                          "fontWeight": "normal"
+                                        }
+                                      ]
                                     }
                                   ]
                                 }
@@ -2210,7 +2197,7 @@
       "id": "sAVZ8",
       "x": 1540,
       "y": 0,
-      "name": "Design Partner Application - Mobile 390",
+      "name": "Beta Tester Application - Mobile 390",
       "clip": true,
       "width": 390,
       "fill": "$bg",
@@ -2282,7 +2269,7 @@
                   "id": "rgJaT",
                   "name": "Section Label",
                   "fill": "$gold",
-                  "content": "DESIGN PARTNER PROGRAM · BETA",
+                  "content": "BETA TESTER PROGRAM",
                   "fontFamily": "Inter",
                   "fontSize": 11,
                   "fontWeight": "600",
@@ -2295,7 +2282,7 @@
                   "fill": "$text-primary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Become a design partner",
+                  "content": "Apply as a Beta Tester",
                   "lineHeight": 1.05,
                   "fontFamily": "Cormorant Garamond",
                   "fontSize": 42,
@@ -2308,7 +2295,7 @@
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "While Soleur is in beta, we take over engineering for a few B2B SaaS products. You get an AI engineering department, plus the Soleur team watching every step.",
+                  "content": "While Soleur is in beta, we take over engineering for a few SaaS products. As a Beta Tester you get an AI engineering department, plus the Soleur team watching every step.",
                   "lineHeight": 1.55,
                   "fontFamily": "Inter",
                   "fontSize": 16,
@@ -3059,86 +3046,6 @@
                     },
                     {
                       "type": "frame",
-                      "id": "OcHMB",
-                      "name": "Field - Is it a B2B SaaS?",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "gap": 8,
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "yJxwa",
-                          "name": "Label",
-                          "fill": "$text-primary",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container",
-                          "content": "Is it a B2B SaaS?",
-                          "fontFamily": "Inter",
-                          "fontSize": 14,
-                          "fontWeight": "500"
-                        },
-                        {
-                          "type": "frame",
-                          "id": "LuaUP",
-                          "name": "Options",
-                          "width": "fill_container",
-                          "gap": 8,
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "XuLKw",
-                              "name": "Option - Yes",
-                              "width": "fill_container",
-                              "height": 44,
-                              "fill": "#C9A96222",
-                              "cornerRadius": 8,
-                              "stroke": "$gold",
-                              "strokeWidth": 1,
-                              "justifyContent": "center",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "EPvQd",
-                                  "name": "Option Label",
-                                  "fill": "$gold",
-                                  "content": "Yes",
-                                  "fontFamily": "Inter",
-                                  "fontSize": 14,
-                                  "fontWeight": "600"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "lpXwo",
-                              "name": "Option - No",
-                              "width": "fill_container",
-                              "height": 44,
-                              "fill": "$surface-2",
-                              "cornerRadius": 8,
-                              "stroke": "$border",
-                              "strokeWidth": 1,
-                              "justifyContent": "center",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "g68mp",
-                                  "name": "Option Label",
-                                  "fill": "$text-primary",
-                                  "content": "No",
-                                  "fontFamily": "Inter",
-                                  "fontSize": 14
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
                       "id": "nKJvh",
                       "name": "Field - Stage",
                       "width": "fill_container",
@@ -3162,6 +3069,7 @@
                           "id": "uKMo6",
                           "name": "Options",
                           "width": "fill_container",
+                          "layout": "vertical",
                           "gap": 8,
                           "children": [
                             {
@@ -3184,7 +3092,8 @@
                                   "fill": "$text-primary",
                                   "content": "Pre-launch",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3216,7 +3125,7 @@
                             {
                               "type": "frame",
                               "id": "Uq4Qe",
-                              "name": "Option - Early paying",
+                              "name": "Option - Early paying customers",
                               "width": "fill_container",
                               "height": 44,
                               "fill": "$surface-2",
@@ -3231,9 +3140,10 @@
                                   "id": "jUZwj",
                                   "name": "Option Label",
                                   "fill": "$text-primary",
-                                  "content": "Early paying",
+                                  "content": "Early paying customers",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             }
@@ -3288,7 +3198,8 @@
                                   "fill": "$text-primary",
                                   "content": "$0",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3337,7 +3248,8 @@
                                   "fill": "$text-primary",
                                   "content": "Over $10K",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             }
@@ -3417,7 +3329,8 @@
                                   "fill": "$text-primary",
                                   "content": "2-3",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3441,7 +3354,8 @@
                                   "fill": "$text-primary",
                                   "content": "4-5",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3465,7 +3379,8 @@
                                   "fill": "$text-primary",
                                   "content": "6+",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             }
@@ -3547,7 +3462,7 @@
                           "fill": "$text-primary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Do you have a developer on your team today?",
+                          "content": "Do you have a developer on the team?",
                           "fontFamily": "Inter",
                           "fontSize": 14,
                           "fontWeight": "500"
@@ -3559,7 +3474,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Employee or regular freelancer.",
+                          "content": "That's fine either way. Some founders want an outside view to validate their developer's work.",
                           "lineHeight": 1.4,
                           "fontFamily": "Inter",
                           "fontSize": 13,
@@ -3592,7 +3507,8 @@
                                   "fill": "$text-primary",
                                   "content": "Yes",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3697,7 +3613,8 @@
                                   "fill": "$text-primary",
                                   "content": "No",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3721,7 +3638,8 @@
                                   "fill": "$text-primary",
                                   "content": "Not sure",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             }
@@ -3837,7 +3755,8 @@
                                   "fill": "$text-primary",
                                   "content": "Yes",
                                   "fontFamily": "Inter",
-                                  "fontSize": 14
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
@@ -3962,9 +3881,9 @@
                               "id": "zKbgy",
                               "name": "Radio - My freelancer or cofounder left",
                               "width": "fill_container",
-                              "fill": "#C9A96222",
+                              "fill": "$surface-2",
                               "cornerRadius": 8,
-                              "stroke": "$gold",
+                              "stroke": "$border",
                               "strokeWidth": 1,
                               "gap": 12,
                               "padding": [
@@ -3979,9 +3898,9 @@
                                   "name": "Radio Icon",
                                   "width": 18,
                                   "height": 18,
-                                  "icon": "circle-dot",
+                                  "icon": "circle",
                                   "library": "lucide",
-                                  "fill": "$gold"
+                                  "fill": "$text-tertiary"
                                 },
                                 {
                                   "type": "text",
@@ -4114,9 +4033,9 @@
                               "id": "A3e1HZ",
                               "name": "Radio - Something else",
                               "width": "fill_container",
-                              "fill": "$surface-2",
+                              "fill": "#C9A96222",
                               "cornerRadius": 8,
-                              "stroke": "$border",
+                              "stroke": "$gold",
                               "strokeWidth": 1,
                               "gap": 12,
                               "padding": [
@@ -4131,9 +4050,9 @@
                                   "name": "Radio Icon",
                                   "width": 18,
                                   "height": 18,
-                                  "icon": "circle",
+                                  "icon": "circle-dot",
                                   "library": "lucide",
-                                  "fill": "$text-tertiary"
+                                  "fill": "$gold"
                                 },
                                 {
                                   "type": "text",
@@ -4144,6 +4063,62 @@
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
                                   "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "rMn5N",
+                              "name": "Something else - Details (revealed when picked)",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": 6,
+                              "padding": [
+                                0,
+                                0,
+                                0,
+                                30
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "c5j7VB",
+                                  "name": "Details Label",
+                                  "fill": "$text-secondary",
+                                  "content": "Tell us more",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 13,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "iHi9M",
+                                  "name": "Textarea",
+                                  "width": "fill_container",
+                                  "height": 88,
+                                  "fill": "$surface-2",
+                                  "cornerRadius": 8,
+                                  "stroke": "$gold",
+                                  "strokeWidth": 1,
+                                  "padding": [
+                                    12,
+                                    14
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "mqS8z",
+                                      "name": "Placeholder",
+                                      "fill": "$text-tertiary",
+                                      "textGrowth": "fixed-width",
+                                      "width": "fill_container",
+                                      "content": "e.g. My investor asked for a technical review before the next round.",
+                                      "lineHeight": 1.4,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 15,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
                                 }
                               ]
                             }
@@ -4510,7 +4485,7 @@
                   "fill": "$text-primary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "You already have a developer on your team. Soleur works best as your only engineering team, so two people never change the same code.",
+                  "content": "Your product handles regulated data (government, health, fintech or crypto). During the beta we can't yet do the extra compliance work this needs.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 15,
@@ -4547,7 +4522,7 @@
                   "fill": "$text-primary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Email me when Soleur can take on teams like mine",
+                  "content": "Email me when Soleur can take on regulated products",
                   "lineHeight": 1.4,
                   "fontFamily": "Inter",
                   "fontSize": 15,
@@ -4612,7 +4587,6 @@
               "width": "fill_container",
               "gap": 8,
               "justifyContent": "center",
-              "alignItems": "center",
               "children": [
                 {
                   "type": "icon",
@@ -4629,7 +4603,9 @@
                   "id": "dJUMK",
                   "name": "Dev Link",
                   "fill": "$text-secondary",
-                  "content": "Your developer can try the self-hosted plugin",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "If you have a developer, they can try the self-hosted plugin",
                   "fontFamily": "Inter",
                   "fontSize": 13,
                   "fontWeight": "normal"
@@ -5071,7 +5047,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• Hard disqualifiers (route to 'Not a fit yet'): in-house developer = Yes; regulated data = Yes; B2B SaaS = No.",
+          "content": "• Hard disqualifier (route to 'Not a fit yet'): regulated data = Yes. That is the only one.",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,
@@ -5084,7 +5060,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• Soft signals (Soleur team decides, never auto-reject): MRR over $10K, team 6+, code not on founder-owned GitHub, hosting 'other'.",
+          "content": "• Soft signals (Soleur team decides, never auto-reject): MRR over $10K, team 6+, code not on founder-owned GitHub, hosting 'other'. A developer on the team is informational only, never a reason to reject: some founders want an outside view to validate the work.",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,
@@ -5137,6 +5113,19 @@
           "textGrowth": "fixed-width",
           "width": "fill_container",
           "content": "• Form is single page with 3 numbered groups. Consider 3-step wizard on mobile (open question).",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "C74cd",
+          "name": "Note - Something else",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• 'Something else' in Why now reveals a free-text field (shown open in the mockups). The field is required only when that option is picked.",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,

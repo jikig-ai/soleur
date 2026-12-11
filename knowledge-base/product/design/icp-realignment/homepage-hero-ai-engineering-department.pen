@@ -93,7 +93,7 @@
                       "id": "Ic28b",
                       "name": "Nav CTA Label",
                       "fill": "$gold",
-                      "content": "Apply",
+                      "content": "Apply as a Beta Tester",
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "600"
@@ -125,18 +125,8 @@
               "width": "fill_container",
               "layout": "vertical",
               "gap": 28,
+              "alignItems": "center",
               "children": [
-                {
-                  "type": "text",
-                  "id": "MeJul",
-                  "name": "Section Label",
-                  "fill": "$gold",
-                  "content": "FOR NON-TECHNICAL B2B SAAS FOUNDERS",
-                  "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "600",
-                  "letterSpacing": 3
-                },
                 {
                   "type": "text",
                   "id": "UjU4E",
@@ -146,6 +136,7 @@
                   "width": "fill_container",
                   "content": "Your AI Engineering Department",
                   "lineHeight": 1,
+                  "textAlign": "center",
                   "fontFamily": "Cormorant Garamond",
                   "fontSize": 80,
                   "fontWeight": "500"
@@ -156,9 +147,10 @@
                   "name": "Sub-line",
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
-                  "width": 600,
-                  "content": "Launch, fix and run your SaaS without hiring engineers. You approve every change. You keep everything you own.",
+                  "width": 640,
+                  "content": "Launch, fix and run your SaaS without hiring engineers. You approve every feature before it ships. You keep everything you own.",
                   "lineHeight": 1.5,
+                  "textAlign": "center",
                   "fontFamily": "Inter",
                   "fontSize": 21,
                   "fontWeight": "normal"
@@ -204,7 +196,7 @@
                           "id": "usA0o",
                           "name": "Primary CTA Label",
                           "fill": "$on-gold",
-                          "content": "Apply as a design partner",
+                          "content": "Apply as a Beta Tester",
                           "fontFamily": "Inter",
                           "fontSize": 16,
                           "fontWeight": "600"
@@ -254,259 +246,11 @@
                   "id": "cVDgA",
                   "name": "CTA Microcopy",
                   "fill": "$text-tertiary",
-                  "content": "Beta: we are hand-picking 3 to 5 founders. B2B SaaS, pre-revenue to $10K MRR, EU or US.",
+                  "content": "Beta: we are hand-picking 3 to 5 founders. SaaS, pre-revenue to $10K MRR, EU or US.",
+                  "textAlign": "center",
                   "fontFamily": "Inter",
                   "fontSize": 14,
                   "fontWeight": "normal"
-                }
-              ]
-            },
-            {
-              "type": "frame",
-              "id": "lUKkc",
-              "name": "Hero Visual - Approval Preview",
-              "width": 440,
-              "fill": "$surface",
-              "cornerRadius": 16,
-              "stroke": "$border",
-              "strokeWidth": 1,
-              "layout": "vertical",
-              "gap": 20,
-              "padding": 28,
-              "children": [
-                {
-                  "type": "frame",
-                  "id": "X6Usj",
-                  "name": "Preview Header",
-                  "width": "fill_container",
-                  "justifyContent": "space_between",
-                  "alignItems": "center",
-                  "children": [
-                    {
-                      "type": "text",
-                      "id": "TmL9t",
-                      "name": "Preview Label",
-                      "fill": "$gold",
-                      "content": "WAITING FOR YOUR APPROVAL",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "600",
-                      "letterSpacing": 2
-                    },
-                    {
-                      "type": "frame",
-                      "id": "MnMGd",
-                      "name": "Risk Pill",
-                      "fill": "#4ADE8022",
-                      "cornerRadius": 999,
-                      "gap": 6,
-                      "padding": [
-                        4,
-                        10
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "IXW96",
-                          "name": "Risk Icon",
-                          "width": 14,
-                          "height": 14,
-                          "icon": "shield-check",
-                          "library": "lucide",
-                          "fill": "$ok"
-                        },
-                        {
-                          "type": "text",
-                          "id": "wBO67",
-                          "name": "Risk Text",
-                          "fill": "$ok",
-                          "content": "Low risk",
-                          "fontFamily": "Inter",
-                          "fontSize": 12,
-                          "fontWeight": "600"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "type": "text",
-                  "id": "S96Dn",
-                  "name": "Preview Title",
-                  "fill": "$text-primary",
-                  "textGrowth": "fixed-width",
-                  "width": "fill_container",
-                  "content": "Fix: password reset emails are not sent",
-                  "lineHeight": 1.3,
-                  "fontFamily": "Inter",
-                  "fontSize": 22,
-                  "fontWeight": "600"
-                },
-                {
-                  "type": "text",
-                  "id": "B9XXNx",
-                  "name": "Preview Why",
-                  "fill": "$text-secondary",
-                  "textGrowth": "fixed-width",
-                  "width": "fill_container",
-                  "content": "3 customers could not log in this week. Your AI CTO found the cause and has a fix ready.",
-                  "lineHeight": 1.5,
-                  "fontFamily": "Inter",
-                  "fontSize": 15,
-                  "fontWeight": "normal"
-                },
-                {
-                  "type": "frame",
-                  "id": "MwvzD",
-                  "name": "Preview Facts",
-                  "width": "fill_container",
-                  "gap": 12,
-                  "children": [
-                    {
-                      "type": "frame",
-                      "id": "o6eOU",
-                      "name": "Fact Cost",
-                      "width": "fill_container",
-                      "fill": "$surface-2",
-                      "cornerRadius": 10,
-                      "layout": "vertical",
-                      "gap": 4,
-                      "padding": 14,
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "fuXQk",
-                          "name": "Cost Label",
-                          "fill": "$text-secondary",
-                          "content": "Cost",
-                          "fontFamily": "Inter",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        },
-                        {
-                          "type": "text",
-                          "id": "NfBKC",
-                          "name": "Cost Value",
-                          "fill": "$text-primary",
-                          "content": "~ $4",
-                          "fontFamily": "Inter",
-                          "fontSize": 22,
-                          "fontWeight": "600"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "y0fNU",
-                      "name": "Fact Time",
-                      "width": "fill_container",
-                      "fill": "$surface-2",
-                      "cornerRadius": 10,
-                      "layout": "vertical",
-                      "gap": 4,
-                      "padding": 14,
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "RYsyH",
-                          "name": "Time Label",
-                          "fill": "$text-secondary",
-                          "content": "Time",
-                          "fontFamily": "Inter",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        },
-                        {
-                          "type": "text",
-                          "id": "YcGwd",
-                          "name": "Time Value",
-                          "fill": "$text-primary",
-                          "content": "~ 2 hours",
-                          "fontFamily": "Inter",
-                          "fontSize": 22,
-                          "fontWeight": "600"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "J2JJ0",
-                  "name": "Preview Buttons",
-                  "width": "fill_container",
-                  "gap": 10,
-                  "children": [
-                    {
-                      "type": "frame",
-                      "id": "zM13k",
-                      "name": "Approve",
-                      "width": "fill_container",
-                      "fill": {
-                        "type": "gradient",
-                        "gradientType": "linear",
-                        "enabled": true,
-                        "rotation": 90,
-                        "size": {
-                          "height": 1
-                        },
-                        "colors": [
-                          {
-                            "color": "$gold-start",
-                            "position": 0
-                          },
-                          {
-                            "color": "$gold-end",
-                            "position": 1
-                          }
-                        ]
-                      },
-                      "cornerRadius": 10,
-                      "padding": [
-                        14,
-                        0
-                      ],
-                      "justifyContent": "center",
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "aP8re",
-                          "name": "Approve Label",
-                          "fill": "$on-gold",
-                          "content": "Approve",
-                          "fontFamily": "Inter",
-                          "fontSize": 15,
-                          "fontWeight": "600"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "H1XUKO",
-                      "name": "Decline",
-                      "cornerRadius": 10,
-                      "stroke": "$border",
-                      "strokeWidth": 1,
-                      "padding": [
-                        14,
-                        20
-                      ],
-                      "justifyContent": "center",
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "G2XEi",
-                          "name": "Decline Label",
-                          "fill": "$text-primary",
-                          "content": "Decline",
-                          "fontFamily": "Inter",
-                          "fontSize": 15,
-                          "fontWeight": "500"
-                        }
-                      ]
-                    }
-                  ]
                 }
               ]
             }
@@ -532,7 +276,7 @@
             {
               "type": "frame",
               "id": "f8mRV",
-              "name": "Trust - You approve every change",
+              "name": "Trust - You approve every feature",
               "width": "fill_container",
               "gap": 14,
               "children": [
@@ -561,7 +305,7 @@
                       "fill": "$text-primary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "You approve every change",
+                      "content": "You approve every feature before it ships",
                       "fontFamily": "Inter",
                       "fontSize": 15,
                       "fontWeight": "600"
@@ -868,17 +612,6 @@
           "children": [
             {
               "type": "text",
-              "id": "L8NkD",
-              "name": "Section Label",
-              "fill": "$gold",
-              "content": "FOR NON-TECHNICAL B2B SAAS FOUNDERS",
-              "fontFamily": "Inter",
-              "fontSize": 11,
-              "fontWeight": "600",
-              "letterSpacing": 2
-            },
-            {
-              "type": "text",
               "id": "C6xfTo",
               "name": "H1",
               "fill": "$text-primary",
@@ -897,7 +630,7 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Launch, fix and run your SaaS without hiring engineers. You approve every change. You keep everything you own.",
+              "content": "Launch, fix and run your SaaS without hiring engineers. You approve every feature before it ships. You keep everything you own.",
               "lineHeight": 1.5,
               "fontFamily": "Inter",
               "fontSize": 17,
@@ -939,7 +672,7 @@
                   "id": "SEHcP",
                   "name": "Primary CTA Label",
                   "fill": "$on-gold",
-                  "content": "Apply as a design partner",
+                  "content": "Apply as a Beta Tester",
                   "fontFamily": "Inter",
                   "fontSize": 16,
                   "fontWeight": "600"
@@ -991,7 +724,7 @@
               "fill": "$text-tertiary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Beta: we are hand-picking 3 to 5 founders. B2B SaaS, pre-revenue to $10K MRR, EU or US.",
+              "content": "Beta: we are hand-picking 3 to 5 founders. SaaS, pre-revenue to $10K MRR, EU or US.",
               "lineHeight": 1.45,
               "fontFamily": "Inter",
               "fontSize": 13,
@@ -1020,7 +753,7 @@
             {
               "type": "frame",
               "id": "nX5Y1",
-              "name": "Trust - You approve every change",
+              "name": "Trust - You approve every feature",
               "width": "fill_container",
               "gap": 12,
               "alignItems": "center",
@@ -1040,7 +773,7 @@
                   "id": "pBHaU",
                   "name": "Heading",
                   "fill": "$text-primary",
-                  "content": "You approve every change",
+                  "content": "You approve every feature before it ships",
                   "fontFamily": "Inter",
                   "fontSize": 15,
                   "fontWeight": "500"
