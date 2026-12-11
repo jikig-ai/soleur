@@ -105,6 +105,7 @@ locals {
     "2026-11-12-map-that-only-records-what-the-agent-saw"           = "map-that-only-records-what-the-agent-saw"
     "2026-11-17-flaky-test-passed-on-retry-quarantine"              = "flaky-test-passed-on-retry-quarantine"
     "2026-11-19-first-we-made-green-mean-something"                 = "first-we-made-green-mean-something"
+    "2026-12-01-agent-platform-vs-ai-organization"                  = "agent-platform-vs-ai-organization"
     "2026-12-03-alarm-passed-every-rehearsal-never-rings"           = "alarm-passed-every-rehearsal-never-rings"
     "2026-12-07-company-notes-disappear-when-you-rephrase"          = "company-notes-disappear-when-you-rephrase"
     "2026-12-09-ai-team-remembers-company-decisions-by-meaning"     = "ai-team-remembers-company-decisions-by-meaning"
