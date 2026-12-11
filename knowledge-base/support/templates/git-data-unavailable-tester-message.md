@@ -8,8 +8,9 @@ owner: support
 
 For the alpha testers' private Slack channels (`#alpha-tester-<company>`, see
 `knowledge-base/engineering/operations/runbooks/alpha-tester-onboarding.md` § "Slack channel"). Copy approved by the
-copywriter and the CPO on 2026-12-11 for #13891. The file name is internal; none of the message text uses internal
-names.
+copywriter and the CPO on 2026-12-11 for #13891; the 3a operator note, pick-list R and the 3b action line were amended
+by CPO ruling on 2026-12-11 (see approved-copy.md, "Amendment 2026-12-11"). The file name is internal; none of the
+message text uses internal names.
 
 > **Scope: availability outages only.** If data loss or exposure is suspected, stop: open an incident (PIR) and involve CLO (GDPR Art. 33/34 timing). Do not send any variant below.
 >
@@ -32,10 +33,11 @@ names.
   - `doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag <tester-user-uuid>` (from
     `apps/web-platform`)
 - **Whose work was set aside.** Run the same lookup on the `git-data-store-tip-rescued` issue. A tester listed there
-  gets `{{history_check}}` R2 in variant 3a.
+  gets R2 in variant 3a; a tester the lookup ran for and did not list gets R1.
 - **All-clear.** Send 3a or 3b after storage has answered for about 15 minutes and at least one session has ended
   without a new page. Hold web redeploys until then (runbook `git-data-luks-cutover-5274.md`, "Hold web redeploys").
-- **Logging.** Record the send as `outage_notice_at` in the tester's private tracking, never as `nudged_at`.
+- **Logging.** Record each send as an `outage_notice_at` row in the "Outage notices log" of
+  `alpha-tester-onboarding.md` (below the Recruitment mix tally; not a tally column), never as `nudged_at`.
 - **"End one session" (3b), confirmed at build time.** A session's changes are backed up when its chat session ends:
   closing the browser tab ends it about 30 seconds later (`runDisconnectGraceAbort` then `handleCcCloseQuery` in the
   cc runner; the legacy runner backs up at the end of every reply). Opening a project without sending a message starts
@@ -73,10 +75,10 @@ names.
 - S1: `We're still working on it.`
 - S2: `We've found the cause and are working on a fix.`
 
-**Pick-list R: what the history check found (variant 3a).**
+**Pick-list R: what the set-aside lookup found (variant 3a).**
 
-- R1 (no earlier changes were set aside for this tester): `We've checked the saved history of your projects, and your recent changes are in it. There's nothing you need to do.`
-- R2 (the tester appears on the `git-data-store-tip-rescued` issue): `We've checked the saved history of your projects. Some changes saved before the issue were set aside so that nothing newer was overwritten. To get them back, ask Soleur in chat to bring back the work saved before the outage: it shows you the difference first and changes nothing until you agree.`
+- R1 (the lookup ran and this tester is not listed on the `git-data-store-tip-rescued` issue): `We've checked our records, and none of your changes were set aside during the issue. If you worked in a project during the issue, open it, send Soleur one message there, and close the tab once it has replied, so those changes get backed up.`
+- R2 (this tester is listed on the `git-data-store-tip-rescued` issue): `We've checked our records: some of your changes saved before the issue were set aside, so that newer work didn't overwrite them. To see them, open each project you worked on during the issue and ask Soleur in chat to show you the work set aside during the outage. You decide whether to bring any of it back. If Soleur can't find it, tell us here and we'll help.`
 
 ## Variant 0: planned maintenance pre-notice
 
@@ -118,8 +120,10 @@ Next update by {{expected_update_by}} (UTC).
 
 ## Variant 3a: all-clear, confirmed
 
-Send only after you have checked this tester's saved project history yourself, and picked `{{history_check}}` from
-pick-list R (R2 for a tester listed on the `git-data-store-tip-rescued` issue).
+Send only after you have run the set-aside lookup (outage flow step 4) for this tester. Pick `{{history_check}}` from
+pick-list R: R2 if the tester is listed on the `git-data-store-tip-rescued` issue, R1 if the lookup ran and they are not
+listed. If the lookup could not run, send 3b instead. About an hour after sending R1, run the lookup again; if the
+tester is now listed, send R2 as a follow-up.
 
 ```
 Hi {{tester_first_name}}, all clear: since {{resolved_at_utc}} (UTC), Soleur can reach the saved history of projects again.
@@ -131,7 +135,7 @@ If anything still looks off, tell us here before redoing it.
 
 ## Variant 3b: all-clear, unconfirmed
 
-Use when you have not checked this tester's history.
+Use when the set-aside lookup (outage flow step 4) could not run for this tester.
 
 ```
 Hi {{tester_first_name}}, all clear: since {{resolved_at_utc}} (UTC), Soleur can reach the saved history of projects again.

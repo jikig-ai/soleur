@@ -190,6 +190,8 @@ Next update by {{expected_update_by}} (UTC).
 
 ### Variant 3a: all-clear, confirmed
 
+> **Superseded by Amendment 2026-12-11** (CPO ruling, C-T; see the end of this file). Kept for the record.
+
 Send only after you have checked this tester's saved project history yourself.
 
 ```
@@ -201,6 +203,8 @@ If anything still looks off, tell us here before redoing it.
 ```
 
 ### Variant 3b: all-clear, unconfirmed
+
+> **Superseded by Amendment 2026-12-11** (CPO ruling, C-T; see the end of this file). Kept for the record.
 
 Use when you have not checked this tester's history.
 
@@ -228,3 +232,61 @@ Before first use, confirm what "end one session the usual way" means in the UI. 
 | "Your GitHub repository is not affected" | "Data loss", "breach", "locked", "error" | Alarming; and if loss or exposure is suspected, this template is the wrong tool (see the header) |
 | "If anything looks off, tell us here before redoing it" | "Come back and try it!", "Jump back in" | No nudges disguised as status updates |
 | "Nothing to do on your side" | "Please be patient" | State it plainly; don't manage feelings |
+
+---
+
+## Amendment 2026-12-11 (CPO ruling, C-T)
+
+Ruled by CPO agent, 2026-12-11: amend (taste). The original 3a and 3b blocks above are superseded, not deleted. 3a and
+pick-list R are not reverted to the original text, because it claims a history check that cannot run without SSH. The
+3b action line naming the tab-close control is kept. If the rescue-recoverability engineering fix slips, R2 must drop
+its "To see them..." sentence (merge gate).
+
+### Variant 3a operator note (replaces "Send only after you have checked...")
+
+Send only after you have run the set-aside lookup (outage flow step 4) for this tester. Pick `{{history_check}}` from
+pick-list R: R2 if the tester is listed on the `git-data-store-tip-rescued` issue, R1 if the lookup ran and they are not
+listed. If the lookup could not run, send 3b instead. About an hour after sending R1, run the lookup again; if the
+tester is now listed, send R2 as a follow-up.
+
+### Variant 3a message block (kept word for word from the template)
+
+```
+Hi {{tester_first_name}}, all clear: since {{resolved_at_utc}} (UTC), Soleur can reach the saved history of projects again.
+
+{{history_check}}
+
+If anything still looks off, tell us here before redoing it.
+```
+
+### Pick-list R
+
+R1 (the lookup ran and this tester is not listed on the `git-data-store-tip-rescued` issue):
+
+```
+We've checked our records, and none of your changes were set aside during the issue. If you worked in a project during the issue, open it, send Soleur one message there, and close the tab once it has replied, so those changes get backed up.
+```
+
+R2 (this tester is listed on the `git-data-store-tip-rescued` issue):
+
+```
+We've checked our records: some of your changes saved before the issue were set aside, so that newer work didn't overwrite them. To see them, open each project you worked on during the issue and ask Soleur in chat to show you the work set aside during the outage. You decide whether to bring any of it back. If Soleur can't find it, tell us here and we'll help.
+```
+
+### Variant 3b (ratified verbatim as in the template)
+
+```
+Hi {{tester_first_name}}, all clear: since {{resolved_at_utc}} (UTC), Soleur can reach the saved history of projects again.
+
+One step so earlier changes get backed up: open each project you worked on during the issue, send Soleur one message there, and close the tab once it has replied.
+
+If anything looks missing or off, tell us here before redoing it.
+```
+
+### Template header and operator notes
+
+- Header: "Copy approved by the copywriter and the CPO on 2026-12-11 for #13891; the 3a operator note, pick-list R and
+  the 3b action line were amended by CPO ruling on 2026-12-11 (see approved-copy.md, "Amendment 2026-12-11")."
+- "Whose work was set aside" bullet: a tester listed there "gets R2 in variant 3a; a tester the lookup ran for and did
+  not list gets R1".
+- Runbook outage-flow step 5: "send 3a (set-aside lookup ran) or 3b (it could not run)".
