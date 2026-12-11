@@ -14,6 +14,7 @@ names.
 > **Scope: availability outages only.** If data loss or exposure is suspected, stop: open an incident (PIR) and involve CLO (GDPR Art. 33/34 timing). Do not send any variant below.
 >
 > **Rules before sending:**
+>
 > - Placeholders only. Never commit a filled-in copy.
 > - All times are in UTC.
 > - Never guess a root cause.
@@ -56,20 +57,24 @@ names.
 | `{{history_check}}` | From pick-list R below (variant 3a only) |
 
 **Pick-list M: what is briefly unavailable (maintenance)**
+
 - M1: `starting new sessions in Soleur`
 - M2: `backups of project changes made in Soleur`
 - M3: `starting new sessions and backing up project changes in Soleur`
 
 **Pick-list W: what to do. Must match the in-app card the tester sees.**
+
 - **W1 (default; matches the "Latest version not loaded" card):** `Keep working. If recent work looks missing, wait for us before redoing it.`
 - **W2 (matches the "Not backed up yet" card, when nothing is known to be missing):** `Nothing to do on your side. You can keep working.`
 - **W3 (longer outages only, when the tester has done a lot of work since it started):** `Keep working. If you change something important, jot down what you changed so it's easy to check afterwards.`
 
 **Pick-list S: status line for updates.** Use S2 only if the cause is confirmed. Even then, don't name it.
+
 - S1: `We're still working on it.`
 - S2: `We've found the cause and are working on a fix.`
 
 **Pick-list R: what the history check found (variant 3a).**
+
 - R1 (no earlier changes were set aside for this tester): `We've checked the saved history of your projects, and your recent changes are in it. There's nothing you need to do.`
 - R2 (the tester appears on the `git-data-store-tip-rescued` issue): `We've checked the saved history of your projects. Some changes saved before the issue were set aside so that nothing newer was overwritten. To get them back, ask Soleur in chat to bring back the work saved before the outage: it shows you the difference first and changes nothing until you agree.`
 
