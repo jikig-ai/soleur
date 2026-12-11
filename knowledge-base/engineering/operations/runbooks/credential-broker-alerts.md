@@ -156,8 +156,8 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
 - **`chain-refused`** (tag `stage`). The flag is on but the session got no chain and took the mint-failed posture (no
   GitHub egress, platform tools unaffected). `b1-refused`: expected while the B-1 seam refuses every chain, which it
   does until PR-3c. `mint-failed`: the scoped installation token could not be minted (GitHub App). `spawn-failed`: the
-  chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line, which is info level and does
-  NOT reach Better Stack. `scope-empty` is an info line only and does not reach Sentry or Better Stack. The rule for
+  chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line (warn level, so it reaches Better
+  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set). `scope-empty` is an info line only and does not reach Sentry or Better Stack. The rule for
   `mint-failed` and `spawn-failed` lands with PR-3c (#13946).
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
   `connect-refused`, `injector-spawn`, `injector-exit`, `server-bind`, `channel`). A fault notice from the hook. It

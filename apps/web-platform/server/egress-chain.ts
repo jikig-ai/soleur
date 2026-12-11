@@ -1161,7 +1161,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       }
     rec.state = "ended";
     if (failure.stage === "spawn-failed") {
-      log.info({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: failure.step }, "egress chain spawn failed");
+      log.warn({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: failure.step }, "egress chain spawn failed");
     }
     reportEgressChainRefused(conversationId, failure.stage);
     return { ok: false, stage: failure.stage };

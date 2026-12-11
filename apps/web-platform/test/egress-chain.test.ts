@@ -627,7 +627,8 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
     expect(out).toEqual({ ok: false, stage: "spawn-failed" });
     assertNothingLeft({ revoked: true, hook: hookSpawned });
     expect(refusedEvents()).toEqual([expect.objectContaining({ tags: { stage: "spawn-failed" } })]);
-    expect(logged).toContainEqual(expect.objectContaining({ obj: expect.objectContaining({ op: "spawn-step-failed", step: expect.any(String) }) }));
+    // warn, so it ships to Better Stack (only warn and above leave the host: app_container_warn_filter).
+    expect(logged).toContainEqual(expect.objectContaining({ level: "warn", obj: expect.objectContaining({ op: "spawn-step-failed", step: expect.any(String) }) }));
   });
 
   it("the hook exits before readiness (code 0) -> spawn-failed, never chain-dead", async () => {
