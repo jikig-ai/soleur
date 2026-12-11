@@ -557,7 +557,7 @@ describe("findOpenContentGeneratorPrs — unit tests (#13981)", () => {
       expect("request" in clean).toBe(false);
     });
 
-    it("caps overlong error messages before appending (status N) so status is never truncated", async () => {
+    it("caps overlong error messages before appending (status N) so status fits inside ERROR_SUMMARY_MAX", async () => {
       const huge = "x".repeat(5000);
       const octokit = makeOctokit(async () => {
         throw Object.assign(new Error(huge), { status: 503 });
@@ -572,8 +572,52 @@ describe("findOpenContentGeneratorPrs — unit tests (#13981)", () => {
 
       expect(caught).toBeInstanceOf(Error);
       const clean = caught as Error;
-      expect(clean.message.length).toBeLessThanOrEqual(540);
+      expect(clean.message.length).toBeLessThanOrEqual(460);
       expect(clean.message.endsWith("(status 503)")).toBe(true);
+    });
+
+    it("aborts cleanly on pre-aborted or mid-flight AbortSignal without starting work or leaking unhandled rejections", async () => {
+      const controller = new AbortController();
+      const timeoutSpy = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockReturnValueOnce(controller.signal);
+
+      let rejectLate!: (err: Error) => void;
+      const lateRejectingProbe = new Promise<OpenPrListOctokit>((_res, rej) => {
+        rejectLate = rej;
+      });
+      createProbeOctokitSpy.mockReturnValueOnce(lateRejectingProbe);
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const pending = findOpenContentGeneratorPrs();
+        controller.abort(new Error("deadline exceeded"));
+        await expect(pending).rejects.toThrow(/deadline exceeded/);
+
+        // Simulate the losing probe rejecting after the race already aborted.
+        rejectLate(new Error("late socket failure"));
+        await new Promise((r) => setTimeout(r, 10));
+        expect(unhandled).toHaveLength(0);
+
+        // Pre-aborted signal between createProbeOctokit and fetchAllPages never calls octokit.request.
+        const preAborted = new AbortController();
+        timeoutSpy.mockReturnValueOnce(preAborted.signal);
+        const neverCalledReq = vi.fn();
+        createProbeOctokitSpy.mockImplementationOnce(async () => {
+          preAborted.abort(new Error("expired during mint"));
+          return { request: neverCalledReq };
+        });
+        await expect(findOpenContentGeneratorPrs()).rejects.toThrow(
+          /expired during mint/,
+        );
+        expect(neverCalledReq).not.toHaveBeenCalled();
+        expect(unhandled).toHaveLength(0);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        timeoutSpy.mockRestore();
+      }
     });
   });
 });

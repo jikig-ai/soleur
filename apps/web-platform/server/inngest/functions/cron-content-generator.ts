@@ -246,7 +246,7 @@ export interface OpenPrListOctokit {
 }
 
 const OPEN_PR_CHECK_TIMEOUT_MS = 30_000;
-const MAX_STEP_ERROR_MSG_CHARS = 512;
+const MAX_STEP_ERROR_MSG_CHARS = 440;
 const MAX_STEP_ERROR_NAME_CHARS = 128;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -260,21 +260,26 @@ function sanitizeStepErrorText(raw: string, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error("open-pr dedup check timed out");
+}
+
+async function raceWithAbort<T>(
+  fn: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
   if (signal.aborted) {
-    throw signal.reason instanceof Error
-      ? signal.reason
-      : new Error("open-pr dedup check timed out");
+    throw abortError(signal);
   }
+  const promise = fn();
+  // Absorb late rejections if the abort race settles first so Node never
+  // observes an unhandledRejection from the losing promise.
+  void promise.catch(() => {});
   let onAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
-    onAbort = () => {
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new Error("open-pr dedup check timed out"),
-      );
-    };
+    onAbort = () => reject(abortError(signal));
     signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
@@ -304,7 +309,7 @@ export async function findOpenContentGeneratorPrs(
   try {
     const signal = AbortSignal.timeout(OPEN_PR_CHECK_TIMEOUT_MS);
     const client: OpenPrListOctokit =
-      octokit ?? (await raceWithAbort(createProbeOctokit({ signal }), signal));
+      octokit ?? (await raceWithAbort(() => createProbeOctokit({ signal }), signal));
     const branchPrefix = deriveBranchPrefix("cron-content-generator");
     const expectedRepoFullName = `${REPO_OWNER}/${REPO_NAME}`.toLowerCase();
 
@@ -312,7 +317,8 @@ export async function findOpenContentGeneratorPrs(
     // peak heap stays bounded across up to 20 pages while preserving exact
     // `data.length === perPage` pagination stop and cap detection.
     const projected = await raceWithAbort(
-      fetchAllPages<number | null>(
+      () =>
+        fetchAllPages<number | null>(
         async (page) => {
           const res = await client.request("GET /repos/{owner}/{repo}/pulls", {
             owner: REPO_OWNER,
