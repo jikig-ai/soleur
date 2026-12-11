@@ -18,7 +18,7 @@ before `## Changelog` in BOTH body templates, per these rules (in order):
   fractions for each `cap_<dim>` set. `cap:escalations=N` is a cap-only token with no count
   on the `tally:` line, so it is never rendered as a fraction: run
   `bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-cap.sh"` and print
-  `review escalations: <n> of cap <c> (<source>); change with --max-escalations N` from its
+  `review escalations: <n> of cap <c> (<source>); raise with --max-escalations N` from its
   verdict line, or `review escalations: unknown (<reason>)` on rc 2 (#13922). Run it from the feature worktree: it counts from `HEAD` and reads the cwd's tally, so a detached close-out render omits this line. Then the machine line on its own line:
   `Pipeline-Tally: seats=N; ci_cycles=N; fix_rounds=N; agent_rounds=N; ci_wall_s=W` — it is the
   cross-PR aggregation surface (squash merge drops commit trailers, so counts live in

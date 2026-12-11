@@ -49,7 +49,7 @@ export function hclLine(line: string, st: ("s" | "t")[] = [], hclText = false): 
 }
 /** Key characters a memo cache may hold (#13917 Guard 6). Measured on a full parity-suite run: the largest per-cache peak
  *  under the old 400-entry cap was 11,795,040 key characters (STRIP_COMMENTS; HD_KEEP and HD_BLANK about 11.49M), and the
- *  budget is at least 1.25x that. Four caches never clear in a run; STRIP_COMMENTS (every mutant text) clears about 3
+ *  budget is at least 1.25x that. HCL_LEX, HD_KEEP, HD_BLANK and the parity suite's HCL_UNREADABLE never clear in a run; STRIP_COMMENTS (every mutant text) clears about 3
  *  times, which only re-runs `f`. See equivalence-sweep.md, slice 8. */
 const MEMO_BUDGET_CHARS = 15_000_000;
 /** Key characters each memo cache holds now, beside the cache (no wrapper type, so the Maps stay plain). */

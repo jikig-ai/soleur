@@ -19,9 +19,12 @@
 #  10 count trailer lines             -> "one commit, two escalated trailers -> 1"
 #  11 match body text                 -> "body paragraph quoting the key counts 0"
 #  12 count a seatless escalation     -> "bare / 0-seat escalated value counts 0"
-#  13 count any commit's trailers     -> "non-attestation, lowercase key, file-changing -> 0"
-#  14 drop the post-cap count         -> "two capped rounds -> post_cap=2"
-#  15 emitter and counter disagree    -> "an emit-review-trailer.sh escalation counts"
+#  13 count any commit's trailers     -> rows 13a (subject), 13b (lowercase key), 13c (file-changing)
+#  14 drop the post-cap count         -> "2 escalations + 1 seated capped round -> post_cap=1"
+#  15 emitter and counter disagree    -> "an emit-review-trailer.sh escalation counts", row 15b (capped)
+#  16 trust a parsed sha              -> "a forged record counts nothing", "creates no file"
+#  17 count a merge commit            -> "an -s ours merge carrying the Panel key -> 0"
+#  18 unbounded seated value          -> "ran > expected or trailing text -> counts 0"
 # Harness rows: H1 (applied by hand) — a builder that commits no trailers reddens every
 # capped row; H2 — must-pass inputs that are not the canonical; H3 — print_results ends
 # the suite with an exact floor, so a deleted row reds the run.
@@ -221,25 +224,35 @@ ecommit "review-fix-round: zero" "Reviewed-Fix-Round: escalated 0/9 agents"
 run_cap --cap 1
 assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "bare / 0-seat escalated value counts 0"
 
-echo "Row 13: only attestation commits count (mutation 13)"
-new_repo r13
-gx commit -q --allow-empty -m "fix(review): count the panel key" -m "Body." -m "Reviewed-Fix-Panel: escalated rounds now counted
+echo "Row 13a: a commit whose subject is not an attestation's never counts (mutation 13)"
+new_repo r13a
+gx commit -q --allow-empty -m "fix(review): count the panel key" -m "Body." -m "$ESC_PANEL
 Co-Authored-By: Fixture <f@example.invalid>"
-gx commit -q --allow-empty -m "docs: note" -m "Reviewed-Fix-Round: escalated 9/9 agents is the label the cap counts."
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "non-attestation subject with the exact Panel trailer -> 0"
+
+echo "Row 13b: a lowercase key is not the emitter's key (mutation 13)"
+new_repo r13b
 ecommit "review-fix-round: lowercase" "reviewed-fix-panel: escalated"
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "lowercase key -> 0"
+
+echo "Row 13c: an attestation-shaped commit that changes a file never counts (mutation 13)"
+new_repo r13c
 printf 'x\n' >"$R/changed.txt"; gx add changed.txt
 gx commit -q -m "review-fix-round: not empty" -m "Fixture body." -m "$ESC_PANEL"
 run_cap --cap 1
-assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "non-attestation, lowercase key, file-changing -> 0"
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "file-changing attestation -> 0"
 
-echo "Row 14: capped rounds are counted as post_cap (mutation 14)"
+echo "Row 14: capped rounds are counted as post_cap, apart from escalations (mutation 14)"
 new_repo r14; esc 1; esc 2
+S14="$(gx rev-parse --short HEAD),$(gx rev-parse --short HEAD~1)"   # newest first, as git lists them
 ecommit "review-fix-round: capped 1" "Reviewed-Fix-Round: capped 1/1 agents"
-ecommit "review-fix-round: capped 2" "Reviewed-Fix-Round: capped 1/1 agents"
 ecommit "review-fix-round: capped 0" "Reviewed-Fix-Round: capped"
 run_cap
-assert_contains "$OUT" "fix-round-cap: capped escalations=2" "post-cap rounds do not count as escalations"
-assert_contains "$OUT" " post_cap=2" "two seated capped rounds -> post_cap=2"
+assert_eq "fix-round-cap: capped escalations=2 cap=2 source=default shas=$S14 post_cap=1" "$OUT" "2 escalations + 1 seated capped round -> post_cap=1 (whole line)"
+run_cap --cap 3
+assert_eq "fix-round-cap: escalate escalations=2 cap=3 source=argv shas=$S14 post_cap=1" "$OUT" "the escalate arm carries post_cap too (whole line)"
 
 echo "Row 15: an escalation written by emit-review-trailer.sh counts (mutation 15)"
 new_repo r15
@@ -250,5 +263,44 @@ assert_eq "0" "$?" "the emitter wrote the escalation"
 run_cap --cap 1
 assert_contains "$OUT" "fix-round-cap: capped escalations=1" "an emit-review-trailer.sh escalation counts"
 
+echo "Row 15b: capped rounds written by emit-review-trailer.sh count as post_cap (mutation 15)"
+new_repo r15b; esc 1; esc 2
+for k in 1 2; do
+  B="$(gx rev-parse HEAD)"; ecommit "fix: capped fix $k"
+  (cd "$R" && bash "$EMIT" --fix-round --since "$B" --mode capped --agents-ran 1 --agents-expected 1 >/dev/null 2>&1)
+  assert_eq "0" "$?" "the emitter wrote capped round $k"
+done
+run_cap
+assert_contains "$OUT" "escalations=2 " "emitter capped rounds are not escalations"
+assert_contains "$OUT" " post_cap=2" "two emitter capped rounds -> post_cap=2"
+
+echo "Row 16: a subject carrying the record bytes cannot forge a count or reach git as an option (mutation 16)"
+new_repo r16
+ecommit "review-fix-round: the one real escalation" "$ESC_PANEL"
+A16="$(gx rev-parse --short HEAD)"
+printf 'a\n' >"$R/a.txt"; gx add a.txt
+gx commit -q -m "fix: ordinary"$'\x1e'"$A16"$'\t'"review-fix-round: x" -m "Fixture body." -m "$ESC_PANEL"
+P16="$TMP/r16-pwned"
+printf 'b\n' >"$R/b.txt"; gx add b.txt
+gx commit -q -m "fix: two"$'\x1e'"--output=$P16"$'\t'"review-fix-round: x" -m "Fixture body." -m "$ESC_PANEL"
+run_cap
+assert_eq "fix-round-cap: escalate escalations=1 cap=2 source=default shas=$A16 post_cap=0" "$OUT" "a forged record counts nothing"
+assert_eq "absent" "$([[ -e "$P16" || -e "$P16^1" ]] && echo present || echo absent)" "a forged --output= sha creates no file"
+
+echo "Row 17: a merge commit is never an attestation (mutation 17)"
+new_repo r17
+gx checkout -q -b side17; ecommit "side work"; gx checkout -q feat
+gx merge -q -s ours --no-edit -m "review-fix-round: merged" -m "$ESC_PANEL" side17
+run_cap --cap 1
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "an -s ours merge carrying the Panel key -> 0"
+
+echo "Row 18: a seated value must be ran <= expected with nothing after but (missing: ...) (mutation 18)"
+new_repo r18
+ecommit "review-fix-round: over" "Reviewed-Fix-Round: escalated 9/1 agents"
+ecommit "review-fix-round: tail" "Reviewed-Fix-Round: escalated 9/9 agents and more"
+ecommit "review-fix-round: capped over" "Reviewed-Fix-Round: capped 2/1 agents"
+run_cap --cap 1
+assert_eq "fix-round-cap: escalate escalations=0 cap=1 source=argv shas= post_cap=0" "$OUT" "ran > expected or trailing text -> counts 0"
+
 # H3: an exact floor — a deleted row reds the run.
-print_results 48
+print_results 58

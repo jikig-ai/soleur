@@ -364,40 +364,52 @@ describe("CI-red reduced round parity (D5)", () => {
     expect(sentence).toContain("fix-round-cap: capped");
   });
 
-  // Pin 7 (#13922 review): what the `capped` verdict makes the agent DO, pinned as a
-  // whole fragment, exactly once, at the start of its own clause (a negation or
-  // "informational only" rewrite of the arm reddens), at every routing site, plus the
-  // one-shot sites that pass the operator's cap and arm the default.
+  // Pin 7 (#13922 review): what the `capped` verdict makes the agent DO, pinned as WHOLE
+  // sentences (comment-stripped), each exactly once and anchored on the text before it, at
+  // every routing site plus the one-shot sites that pass the operator's cap and arm the
+  // default. An edit inside any pinned sentence, or a line inserted before the item-4 arm,
+  // reddens. Residual: a negation written as a SEPARATE sentence elsewhere in the same
+  // paragraph is not caught (a sentence pin cannot read meaning).
   test("pin 7: the capped arm prescribes ONE seat and --mode capped at every routing site", () => {
     const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
     const count = (hay: string, needle: string) => hay.split(needle).length - 1;
 
     const item = item4(strip(REF));
     const arm =
-      "\n   `fix-round-cap: capped …` with rc 0: the cap is reached, so the fix gets ONE verification seat " +
+      "\n\n   `fix-round-cap: capped …` with rc 0: the cap is reached, so the fix gets ONE verification seat " +
       "over the fix diff instead of another class panel, attested with `emit-review-trailer.sh --fix-round " +
-      "--since <base> --mode capped --agents-ran 1 --agents-expected 1`";
-    expect(count(item, arm), "item 4 states the capped arm once, opening its paragraph").toBe(1);
-    const clause = item.slice(item.indexOf(arm), item.indexOf("`fix-round-cap: escalate …`"));
-    expect(clause.length, "the escalate arm follows the capped arm").toBeGreaterThan(arm.length);
-    expect(clause, "the capped arm never attests escalated").not.toContain("--mode escalated");
+      "--since <base> --mode capped --agents-ran 1 --agents-expected 1` (`Reviewed-Fix-Round: capped 1/1 agents`, " +
+      "never branch coverage). ";
+    expect(count(item, arm), "item 4 states the capped arm once, as the first sentence of its paragraph").toBe(1);
+    const armAt = item.indexOf(arm);
+    const escAt = item.indexOf("`fix-round-cap: escalate …`");
+    expect(escAt, "the escalate arm follows the capped arm").toBeGreaterThan(armAt);
+    expect(item.slice(armAt, escAt), "the capped arm never attests escalated").not.toContain("--mode escalated");
 
     const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
     const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
-    const diagArm = "first: `fix-round-cap: capped` with rc 0 runs one verification seat and attests `--mode capped`;";
+    const diagArm =
+      "run its escalation cap check `fix-round-cap.sh` first: `fix-round-cap: capped` with rc 0 runs one " +
+      "verification seat and attests `--mode capped --agents-ran 1 --agents-expected 1`; otherwise ";
     expect(count(sentence, diagArm), "ci-run-diagnosis.md states the capped arm once").toBe(1);
 
     const oneShot = strip(read("skills/one-shot/SKILL.md"));
     expect(
-      count(oneShot, "After the verification pass, every further fix runs `fix-round-cap.sh` first"),
-      "one-shot Step 5 routes post-verification fixes through the cap",
+      count(
+        oneShot,
+        "never claim it covers the whole branch. After the verification pass, every further fix runs " +
+          "`fix-round-cap.sh` first (item 4 of `risk-tier-and-fix-rounds.md`), with `--cap N` when the operator " +
+          "typed `--max-escalations N` (argv beats the tally, so this also lowers it); quote its `fix-round-cap:` " +
+          "line word for word in each such round's summary.",
+      ),
+      "one-shot Step 5 routes post-verification fixes through the cap and passes the operator's lower cap",
     ).toBe(1);
     expect(
-      count(oneShot, "with `--cap N` when the operator typed `--max-escalations N`"),
-      "one-shot Step 5 passes the operator's lower cap",
-    ).toBe(1);
-    expect(
-      count(oneShot, "the `init` also passes `--max-escalations 2`"),
+      count(
+        oneShot,
+        "→ budget-capped exit. When the operator named no `--max-escalations`, the `init` also passes " +
+          "`--max-escalations 2` (the ratchet keeps a higher armed cap), so the cap is armed and shown.",
+      ),
       "one-shot Step 0d arms the default cap",
     ).toBe(1);
   });

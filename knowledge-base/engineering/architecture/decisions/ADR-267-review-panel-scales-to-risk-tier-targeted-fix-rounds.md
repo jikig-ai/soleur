@@ -77,7 +77,8 @@ empty the diff the bounds read.
   P1s by reading the whole cumulative range. Ruling RV4 therefore gives the escalation its own value,
   `emit-review-trailer.sh --fix-round --mode escalated` (`Reviewed-Fix-Round: escalated`; N/N keeps
   `escalated`, fewer seats derive `degraded`, none `inline-fallback`), so a targeted round's `full` can no
-  longer pass for it. `--mode` stays optional.
+  longer pass for it. `--mode` stays optional. (Since the 2026-12-10 addendum the escalation cap counts only a
+  seated escalation, so pass `--agents-ran`/`--agents-expected` with it.)
 - **A5:** any P1 or P2 from the reduced round brings back the full class panel over the cumulative fix diff.
 - **A6:** F carries `CI-Red-Fix: check=<check> test=<test-file> row=<row-id> token=<token> local-pass=<F^{tree}>`.
   `local-pass` names F's tree, not a commit sha, because a commit cannot name its own sha (a ruled deviation). The
@@ -133,8 +134,11 @@ escalation is now capped.
   `Reviewed-Coverage`, and `ci-red-reduced-eligible.sh` reads a `capped` commit as uncovered (fail-closed). An
   honest-edit P1 still blocks; P2/P3 after the cap are filed, not fixed in this PR (a P2 graded data loss or
   security exposure is a P1). The script also prints `post_cap=<m>`, the seated `capped` rounds counted from the
-  same commits, so the bound survives a resumed session. When `post_cap` is 2 or more and a round still finds a P1,
-  the run halts with the PR draft and `budget-capped: escalations=<n>/<cap> post_cap=<m>` plus a `resume:` line;
+  same commits, so the bound survives a resumed session. The verdict is read before the round attests, so a
+  `capped` line reading `post_cap=1` or more is the second post-cap round or later (ruling F6): when such a round
+  still finds a P1, the run halts with the PR draft and `budget-capped: escalations=<n>/<cap> post_cap=<m+1>`
+  plus one literal `resume:` line (raise the cap with `init --max-escalations <cap+1>`, delete the marker,
+  re-run the `--fix-round` call);
   the retry-budget ruling treats that marker as a terminal halt with no ruling spawn.
 - **Who moves it.** Only operator argv. `--max-escalations N` raises it for every reader (the tally ratchet keeps
   the higher value); a lower value reaches only the calls that pass `fix-round-cap.sh --cap N`, which are
@@ -142,7 +146,10 @@ escalation is now capped.
   reads `decision-challenges.md`, plans or `Ruled by` lines.
 - **Residuals.** An unreadable or absent tally falls back to the built-in default 2 (`source=default`), even when
   the operator had raised the cap on the ledger (ruling F3). The same identity that runs review could run `init`
-  itself or forge a `Reviewed-Fix-Panel:` trailer; that is inside this ADR's trusted single-operator model. A
+  itself or forge a `Reviewed-Fix-Panel:` trailer, or push an empty `review-fix-round:` commit shaped like an
+  attestation; that is inside this ADR's trusted single-operator model: the cap bounds an honest pipeline, not a
+  hostile committer. Commit ids are read only from `git rev-list`, never from log text, so a crafted subject
+  cannot forge a count or reach git as an option, and merge commits never count. A
   squash or rebase that drops trailers lowers the count, which runs more panels (the safe direction). Unsafe
   direction, accepted: a branch stacked on an unmerged branch also counts the parent's escalations (the range is
   based on `origin/main`). Outside the cap's reach: a lowered `--cap` does not reach ship's CI-red check or the

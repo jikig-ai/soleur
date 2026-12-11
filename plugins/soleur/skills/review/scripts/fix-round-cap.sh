@@ -27,7 +27,12 @@
 # %(trailers:key=...), exact key case (never body text). A bare `escalated` value is
 # what a round with unknown or zero seats writes, so it never counts. `reduced` and
 # `capped` rounds are not escalations; `post_cap=<m>` counts the `capped` rounds with
-# ran >= 1, the bound item 4's post-cap halt reads.
+# ran >= 1, the bound item 4's post-cap halt reads. A seated value needs ran <= expected
+# and nothing after `agents` but the emitter's `(missing: ...)`; merge commits never count.
+# Commit ids come only from `git rev-list`, never from parsed log text.
+# Residual: the check matches an attestation's SHAPE, so a committer who can push an
+# empty `review-fix-round:` commit can mint a count; the cap bounds an honest pipeline,
+# not a hostile committer (ADR-267 addendum, residuals).
 # Residual: the range is based on origin/main, so a branch stacked on an unmerged
 # branch also counts the parent's escalations (ADR-267 addendum, residuals).
 set -uo pipefail
@@ -73,25 +78,35 @@ if [[ -z "$CAP" ]]; then
   fi
 fi
 
-LOG="$(git log --first-parent --format='%x1e%h%x09%s%n%(trailers:key=Reviewed-Fix-Panel,key=Reviewed-Fix-Round,unfold)' "${MB}..HEAD" 2>/dev/null)" \
-  || unknown git-error
-# One "<class> <sha>" line per attestation-shaped commit: e = escalation, p = post-cap.
-CAND="$(printf '%s' "$LOG" | awk 'BEGIN { RS = "\036" }
-  NF { k = split($0, l, "\n"); split(l[1], h, "\t")
-       if (h[2] !~ /^review-fix-round: /) next
-       e = 0; p = 0
-       for (i = 2; i <= k; i++) {
-         if (l[i] ~ /^Reviewed-Fix-Panel: escalated$/) e = 1
-         if (l[i] ~ /^Reviewed-Fix-Round: escalated [1-9][0-9]*\/[0-9]+ agents/) e = 1
-         if (l[i] ~ /^Reviewed-Fix-Round: capped [1-9][0-9]*\/[0-9]+ agents/) p = 1 }
-       if (e) print "e " h[1]; else if (p) print "p " h[1] }')" || unknown git-error
+# Commit ids come from git, never from parsed text: a subject may hold the bytes a
+# record splitter cuts on (0x1E, tab), so a parsed "sha" is attacker-chosen (#13935
+# fix round 1, P1 — it forged counts and reached `git diff-tree` as an option).
+REVS="$(git rev-list --first-parent "${MB}..HEAD" 2>/dev/null)" || unknown git-error
+HEX40='^[0-9a-f]{40}$'
 N=0 M=0 SHAS=""
-while read -r cls sha; do
-  [[ -n "${sha:-}" ]] || continue
+while read -r sha; do
+  [[ "$sha" =~ $HEX40 ]] || continue
+  # A merge is never an attestation (`merge -s ours` changes no file against ^1).
+  git rev-parse --verify --quiet "${sha}^2" >/dev/null && continue
+  subj="$(git log -1 --format=%s "$sha" 2>/dev/null)" || unknown git-error
+  [[ "$subj" == "review-fix-round: "* ]] || continue
   # An attestation changes no file; a commit that does is not one, whatever it says.
   git diff-tree --quiet -r "${sha}^1" "$sha" >/dev/null 2>&1 || continue
-  if [[ "$cls" == e ]]; then N=$((N + 1)); SHAS="${SHAS:+$SHAS,}$sha"; else M=$((M + 1)); fi
-done <<<"$CAND"
+  tr="$(git log -1 --format='%(trailers:key=Reviewed-Fix-Panel,key=Reviewed-Fix-Round,unfold)' "$sha" 2>/dev/null)" \
+    || unknown git-error
+  # e = escalation, p = post-cap. A seated value is `<ran>/<expected> agents`, ran >= 1
+  # and ran <= expected, with only the emitter's `(missing: ...)` suffix after it.
+  cls="$(printf '%s\n' "$tr" | awk '
+    /^Reviewed-Fix-Panel: escalated$/ { e = 1 }
+    /^Reviewed-Fix-Round: (escalated|capped) [1-9][0-9]*\/[1-9][0-9]* agents( \(missing: [^)]*\))?$/ {
+      split($3, c, "/")
+      if (c[1] + 0 <= c[2] + 0) { if ($2 == "escalated") e = 1; else p = 1 } }
+    END { if (e) print "e"; else if (p) print "p" }')" || unknown git-error
+  case "$cls" in
+    e) N=$((N + 1)); SHAS="${SHAS:+$SHAS,}$(git rev-parse --short "$sha")" ;;
+    p) M=$((M + 1)) ;;
+  esac
+done <<<"$REVS"
 
 if (( N >= CAP )); then
   printf 'fix-round-cap: capped escalations=%s cap=%s source=%s shas=%s post_cap=%s\n' "$N" "$CAP" "$SOURCE" "$SHAS" "$M"
