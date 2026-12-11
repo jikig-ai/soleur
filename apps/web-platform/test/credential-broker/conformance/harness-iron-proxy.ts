@@ -12,8 +12,9 @@
  *      with `complete: false` is carried as a body cut at cap + 1, a longer body is cut there too.
  *   3. `handleTransformRequest` over the REAL `createInterceptor(world.deps, world.session, IRON_PROXY_CAPABILITIES)`, wrapped
  *      with `withDecideFault` (row 31). The response is encoded and decoded through the proto too.
- *   4. CONTINUE -> iron-proxy forwards `modified_request` when set, else its original request, through `fakeSecrets` (the
- *      secrets transform, only after CONTINUE) and `fakeUpstream`. REJECT -> the client gets the response: nothing forwarded.
+ *   4. CONTINUE -> iron-proxy forwards `modified_request` when set (with the ORIGINAL headers when its header map is empty,
+ *      as measured; CTO Q2), else its original request, through `fakeSecrets` (the secrets transform, only after CONTINUE)
+ *      and `fakeUpstream`. REJECT -> the client gets the response: nothing forwarded.
  *
  * The decoded message's `request.body` is a counting getter over the world's body source, whose second read returns the
  * row's `secondBody` (row 46): the adapter must read it once and forward exactly those bytes (F98).
@@ -141,9 +142,13 @@ function ironProxyCarrier(world: World): Carrier {
       const verdict = seen.verdict;
 
       if (res.action === TransformAction.TRANSFORM_ACTION_CONTINUE) {
-        // iron-proxy forwards `modified_request` when set, else the request it holds (the bytes it buffered and sent).
-        const forwarded = res.modified_request
-          ? forwardedOf(res.modified_request, res.modified_request.body ?? new Uint8Array(0))
+        // iron-proxy forwards `modified_request` when set, else the request it holds (the bytes it buffered and sent). A
+        // `modified_request` whose header map is EMPTY keeps the ORIGINAL headers (measured, Phase 1.5 row
+        // `modified-request-header-drop`; CTO 2026-12-11 Q2): modelled here so an adapter that sends one is seen forwarding
+        // the stripped header beside the credential.
+        const mod = res.modified_request;
+        const forwarded = mod
+          ? forwardedOf({ ...mod, headers: headerList(mod.headers).length === 0 ? msg.request?.headers : mod.headers }, mod.body ?? new Uint8Array(0))
           : forwardedOf(msg.request ?? {}, body);
         fakeUpstream(fakeSecrets(forwarded, { continued: true }));
         return {

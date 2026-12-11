@@ -53,7 +53,7 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 3: Channel protocol, hook entry, build script, closure scan
 
-- [ ] 3.1 Tests: `test/egress-chain/protocol.test.ts`, `hook-closure.test.ts` (path-keyed allowlist, Guard 10),
+- [x] 3.1 Tests: `test/egress-chain/protocol.test.ts`, `hook-closure.test.ts` (path-keyed allowlist, Guard 10),
   `handler.test.ts` F103 and no-UNSPECIFIED rows, `transport-boundary.test.ts` Guard 8 amendment, a hook bundle boot test;
   Phase 1.5 additions: the `main.ts` reply-serialization guard (only CONTINUE or REJECT, else REJECT `internalReply`;
   encoder rows forcing 0, 7, absent; CTO Q1); `withoutHeaders` REJECT when a strip leaves zero header values, and
@@ -61,7 +61,7 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
   (router-credential verifier in the handshake schema, constant-time, exactly one header, inject host :443, `url`, `sni`,
   no tunnel, no body, refuse-all before the verifier arrives; CTO Q3, CLO L20); TransformResponse answered CONTINUE
   locally (CTO Q7).
-- [ ] 3.2 Code: `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/main.ts` (process-group leader,
+- [x] 3.2 Code: `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/main.ts` (process-group leader,
   ppid watchdog, `fault{op:"uncaught"}`), `scripts/build-egress-bundles.mjs`, the Dockerfile builder call.
 
 ## Phase 4: Forwarder inject route (R1, R18, R19, R21)

@@ -28,7 +28,8 @@ const read = (p: string): string => readFileSync(p, "utf-8");
 // Collection-time census: every row below is registered through `row()`, and the exact count at the end
 // of the file fails if a refactor silently drops rows (a table that loses rows stays green otherwise).
 let registered = 0;
-const REGISTERED_ROWS = 16;
+// 17 since PR-3b2 (#11637): egress-chain-measure.yml is a third vendoring workflow, one leg-3 row per workflow.
+const REGISTERED_ROWS = 17;
 function row(name: string, fn: () => void): void {
   registered += 1;
   it(name, fn);
@@ -127,7 +128,7 @@ const mentionsVendoredDir = readdirSync(WORKFLOWS_DIR)
   .filter((f) => stripComments(read(join(WORKFLOWS_DIR, f))).includes("_plugin-vendored"));
 
 describe("leg 3: workflows vendoring the plugin delete .mcp.json", () => {
-  row("finds at least 2 vendoring workflows (ci.yml + reusable-release.yml today)", () => {
+  row("finds at least 2 vendoring workflows (ci.yml, reusable-release.yml, egress-chain-measure.yml today)", () => {
     expect(vendoringWorkflows.length).toBeGreaterThanOrEqual(2);
   });
   row("every workflow that names the vendored dir in code is one of the vendoring workflows found", () => {

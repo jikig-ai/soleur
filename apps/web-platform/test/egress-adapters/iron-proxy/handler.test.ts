@@ -164,7 +164,8 @@ describe("handleTransformRequest", () => {
         return inject();
       },
     };
-    const m = msg({ "Idempotency-Key": { values: ["k"] } });
+    // A second header keeps one value after the strip (a strip that leaves none is refused, CTO Q2; PR-3b2).
+    const m = msg({ "Idempotency-Key": { values: ["k"] }, "User-Agent": { values: ["gh"] } });
     let reads = 0;
     Object.defineProperty(m.request, "body", { enumerable: true, get: () => new Uint8Array([++reads]) });
     const res = await handleTransformRequest(f, m);
@@ -276,5 +277,76 @@ describe("handleTransformRequest", () => {
     odd.request = { ...odd.request, method: 7, url: { x: 1 }, host: null } as unknown as HttpRequest;
     const res = await handleTransformRequest(fake(() => Promise.reject(new Error("boom"))), odd);
     expect(res).toEqual(rejectOf(internalReply({})));
+  });
+});
+
+// #11637 PR-3b2: the fault notice (F103), the empty-header-map refusal (CTO 2026-12-11 Q2) and no UNSPECIFIED (R4).
+describe("handleTransformRequest, PR-3b2", () => {
+  it("F103: the catch sends fault{op: handler-catch} (no error text) and still REJECTs internal", async () => {
+    const faults: string[] = [];
+    const res = await handleTransformRequest(fake(() => Promise.reject(new Error("secret path /repos/x"))), msg(), (op) => faults.push(op));
+    expect(res).toEqual(rejectOf(INTERNAL));
+    expect(faults).toEqual(["handler-catch"]);
+  });
+
+  it("F103: a throwing fault sink changes no answer", async () => {
+    const res = await handleTransformRequest(fake(() => Promise.reject(new Error("boom"))), msg(), () => {
+      throw new Error("sink down");
+    });
+    expect(res).toEqual(rejectOf(INTERNAL));
+  });
+
+  it("no fault on a decided refusal or a normal inject", async () => {
+    const faults: string[] = [];
+    await handleTransformRequest(fake({ outcome: "deny", reason: "body-too-large", reply: textReply }), msg(), (op) => faults.push(op));
+    await handleTransformRequest(fake(inject()), msg({ Accept: { values: ["*/*"] }, "Idempotency-Key": { values: ["k"] } }), (op) => faults.push(op));
+    expect(faults).toEqual([]);
+  });
+
+  it("Q2: a strip that leaves ZERO header values -> REJECT internal and fault{op: header-strip-empty} (iron-proxy would keep the original map)", async () => {
+    for (const cls of ["rest", "git-push", "read"] as const) {
+      const maps: Array<Record<string, { values: string[] }>> = [
+        { "Idempotency-Key": { values: ["k"] } },
+        { "idempotency-key": { values: ["a", "b"] }, IDEMPOTENCY_KEY: { values: ["c"] } },
+        { "Idempotency-Key": { values: ["k"] }, Accept: { values: [] } },
+      ];
+      for (const headers of maps) {
+        const faults: string[] = [];
+        const res = await handleTransformRequest(fake(inject(["idempotency-key"], cls)), msg(headers), (op) => faults.push(op));
+        expect(res, `${cls} ${JSON.stringify(headers)}`).toEqual(rejectOf(INTERNAL));
+        expect(res.modified_request).toBeUndefined();
+        expect(faults).toEqual(["header-strip-empty"]);
+      }
+    }
+  });
+
+  it("Q2 must-PASS: one other header value left -> CONTINUE with it; nothing stripped and no headers -> CONTINUE (no strip happened)", async () => {
+    const left = await handleTransformRequest(fake(inject(["idempotency-key"])), msg({ "Idempotency-Key": { values: ["k"] }, "User-Agent": { values: ["gh"] } }));
+    expect(left.action).toBe(TransformAction.TRANSFORM_ACTION_CONTINUE);
+    expect(left.modified_request?.headers).toEqual({ "User-Agent": { values: ["gh"] } });
+    const none = await handleTransformRequest(fake(inject(["idempotency-key"])), msg({}));
+    expect(none.action).toBe(TransformAction.TRANSFORM_ACTION_CONTINUE);
+  });
+
+  it("R4: the adapter never emits UNSPECIFIED (0): every outcome, fault and malformed input is CONTINUE (1) or REJECT (2)", async () => {
+    const verdicts: Array<BrokerVerdict | (() => Promise<BrokerVerdict>)> = [
+      inject([]),
+      inject(["idempotency-key"], "read"),
+      inject(["idempotency-key"], "push-discovery"),
+      inject(["idempotency-key"], "git-push"),
+      { outcome: "passthrough" },
+      { outcome: "deny", reason: "body-too-large", reply: textReply },
+      { outcome: "pending", reason: "pending", approvalId: "a", reply: jsonReply },
+      { outcome: "allow" } as unknown as BrokerVerdict,
+      null as unknown as BrokerVerdict,
+      () => Promise.reject(new Error("boom")),
+    ];
+    const msgs: TransformRequestRequest[] = [msg(), msg({ "Idempotency-Key": { values: ["k"] } }), msg({}), { context: null, request: null }];
+    for (const v of verdicts) {
+      for (const m of msgs) {
+        const res = await handleTransformRequest(fake(v), m);
+        expect([TransformAction.TRANSFORM_ACTION_CONTINUE, TransformAction.TRANSFORM_ACTION_REJECT]).toContain(res.action);
+      }
+    }
   });
 });

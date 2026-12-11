@@ -2247,7 +2247,7 @@ function runFetch(opts: {
         STUB_SIGNER_ISSUER: COSIGN_ISSUER,
         STUB_SIGNER_REPO: COSIGN_WF_REPOS[0],
         ...(opts.env ?? {}),
-      },
+      } as unknown as NodeJS.ProcessEnv,
     });
     const outFiles = existsSync(out) ? spawnSync("ls", ["-A", out], { encoding: "utf8" }).stdout.split("\n").filter(Boolean) : [];
     const binPath = path.join(out, "iron-proxy");

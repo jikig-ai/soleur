@@ -44,6 +44,11 @@ RUN ./node_modules/.bin/esbuild next.config.ts --bundle --format=esm --platform=
 # synthetic skips the run). node_modules stays external (all prod deps), so the bundle is ~26 kB of app code. An image that predates
 # it is `no_ping reason=probe_absent`, never a `fail`. test/resolve-sandbox-selector.test.ts builds it with THIS line and runs it.
 RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
+# The egress chain's per-session hook (PR-3b2 of #11637; Guard 10, AC-L13b): ONE bundle, infra/egress-hook.mjs, built only by
+# this script from the options object it exports, which test/egress-adapters/iron-proxy/hook-closure.test.ts scans (its
+# metafile inputs must sit on a path-keyed allowlist: no Sentry, logger, service-role, Flagsmith or token module). Every
+# package is inlined, so the runner needs no devDependency to run it.
+RUN node scripts/build-egress-bundles.mjs
 
 # Egress credential injector bake (PR-3b2 of #11637, CTO R17, CLO L13; ADR-325). Two stages, then ONE COPY into
 # `runner` at the constant spawn path /app/bin/egress-injector (root-owned, 0755: the uid-1001 app cannot replace it).
@@ -334,6 +339,10 @@ COPY --from=builder /app/infra/sandbox-canary-argv.json ./infra/sandbox-canary-a
 # without this line an entitled session's spawn hits ENOENT and degrades to
 # zero egress (fail-closed, silent).
 COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
+
+# The egress chain hook bundle (PR-3b2 of #11637), built in the builder stage above; server/egress-chain.ts spawns it as
+# process.cwd()/infra/egress-hook.mjs only for a session whose chain the B-1 seam admits (none until PR-3c).
+COPY --from=builder /app/infra/egress-hook.mjs ./infra/egress-hook.mjs
 
 # The egress credential injector binary (PR-3b2 of #11637, CTO R17), sha256-checked twice (the fetch script before
 # the build, the egress-injector-verified stage inside it). The hook spawns it by this absolute constant only.

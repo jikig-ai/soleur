@@ -27,3 +27,6 @@ e2e/.auth/
 
 # sandbox argv capture (one-time probe, per sdk-probe-notes.md)
 scripts/capture-bwrap-argv.*
+
+# The egress chain hook bundle (PR-3b2 of #11637): built by scripts/build-egress-bundles.mjs in the image's builder stage.
+infra/egress-hook.mjs

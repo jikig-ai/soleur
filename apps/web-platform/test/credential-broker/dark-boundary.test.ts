@@ -53,6 +53,9 @@ const SANCTIONED: Record<string, string> = {
   "server/approval/canonical.ts": "@/server/credential-broker/inject-hosts",
   "server/sentry-scrub.ts": "./credential-broker/vend-audit-keys",
   "server/egress-adapters/iron-proxy/": "@/server/credential-broker/intercept",
+  // PR-3b2 (#11637, CTO R7): the egress chain's channel protocol, neither core nor adapter, takes TYPES only from the contract
+  // seam (protocol.test.ts pins that the import is `import type`), so it adds no core module to any closure.
+  "server/egress-chain/protocol.ts": "@/server/credential-broker/intercept-contract",
 };
 
 /** The SANCTIONED key that covers `file`: its exact key, else the directory-prefix key it sits under. */
@@ -109,7 +112,12 @@ describe("dark boundary", () => {
     expect(repeatedPairs(found)).toEqual(KNOWN_REPEATS);
     expect(found.length).toBe(new Set(found.map(pairKey)).size + KNOWN_REPEATS.reduce((n, [, , c]) => n + c - 1, 0));
     const adapter = found.filter(([f]) => f.startsWith("server/egress-adapters/iron-proxy/")).map(([f]) => f);
-    expect(new Set(adapter)).toEqual(new Set(["server/egress-adapters/iron-proxy/handler.ts", "server/egress-adapters/iron-proxy/route.ts", "server/egress-adapters/iron-proxy/translate.ts"]));
+    // PR-3b2 (#11637): the hook's CONNECT gate, channel client, service and entry point join, each through intercept only.
+    expect(new Set(adapter)).toEqual(
+      new Set(
+        ["channel-client.ts", "connect.ts", "handler.ts", "hook-service.ts", "main.ts", "route.ts", "translate.ts"].map((f) => `server/egress-adapters/iron-proxy/${f}`),
+      ),
+    );
   });
 
   it("the leaves import only import-free modules, so they cannot carry the decision module in (W3, F10)", () => {

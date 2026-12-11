@@ -98,6 +98,9 @@ export { normalizeHeaderName } from "./classify";
 export { normalizeHost } from "./egress-policy";
 export { isGithubInjectHost } from "./inject-hosts";
 export { VEND_BODY_CAP_BYTES } from "./vend-limits";
+// PR-3b2 (#11637, CTO G13): the hook's channel deps rethrow a dispatcher-side list failure as this error, with its code, so the
+// decision's `list-failed:<code>` subreason reads the same in the hook as in process. Already in this module's closure.
+export { ApprovalServiceError } from "@/server/approval/service";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Replies (AC-B10a)
