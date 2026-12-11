@@ -132,8 +132,8 @@ case "$_mode" in
     # rotation contract.
     while IFS= read -r _tfv; do unset "$_tfv"; done < <(compgen -v TF_VAR_)
     # The R2 layer's name set, before terraform runs. Under --preserve-env nesting a name
-    # ABSENT from soleur-r2-account-tokens/prd falls through to the broad
-    # soleur-infra-privileged copy, and any EXTRA name there shadows the same name in the
+    # ABSENT from soleur-r2-account-tokens/prd falls through to soleur-infra-privileged,
+    # where a re-added copy would win, and any EXTRA name there shadows the same name in the
     # inner layers — both silently. The CI loader refuses both (r2_account_tokens_absent,
     # r2_account_tokens_unexpected_keys); this operator lever mirrors it: the set, minus
     # the metadata names a listing returns, must be exactly the two R2 tokens. Those are
@@ -152,7 +152,7 @@ case "$_mode" in
       printf 'doppler-read.sh: tfapply refused (r2_names_unreadable): soleur-r2-account-tokens/prd names list is not a JSON object. Run `doppler secrets --only-names -p soleur-r2-account-tokens -c prd` to see Doppler'"'"'s reason.\n' >&2; exit 1; }
     _r2_names="$(printf '%s\n' "$_r2_names" | grep -v -x -e DOPPLER_PROJECT -e DOPPLER_CONFIG -e DOPPLER_ENVIRONMENT -e '' | tr -c 'A-Za-z0-9_\n' '?' | LC_ALL=C sort)"
     if [ "$_r2_names" != "$(printf 'CF_API_TOKEN_R2\nCF_API_TOKEN_R2_SOLEUR')" ]; then
-      printf 'doppler-read.sh: tfapply refused (r2_names_mismatch): soleur-r2-account-tokens/prd must hold exactly CF_API_TOKEN_R2 and CF_API_TOKEN_R2_SOLEUR (plus the DOPPLER_PROJECT, DOPPLER_CONFIG and DOPPLER_ENVIRONMENT metadata); it holds: %s. A missing name would fall through to the broad soleur-infra-privileged copy and an extra one (any other DOPPLER_* name included) would shadow the inner layers. Fix: copy the missing token(s) in (owner step R2-O3) or delete the extra name(s). No value was printed, stored or exported, and terraform did not run.\n' \
+      printf 'doppler-read.sh: tfapply refused (r2_names_mismatch): soleur-r2-account-tokens/prd must hold exactly CF_API_TOKEN_R2 and CF_API_TOKEN_R2_SOLEUR (plus the DOPPLER_PROJECT, DOPPLER_CONFIG and DOPPLER_ENVIRONMENT metadata); it holds: %s. A missing name would fall through to soleur-infra-privileged, where a re-added copy would win, and an extra one (any other DOPPLER_* name included) would shadow the inner layers. Fix: re-mint a missing token into that project (CF_API_TOKEN_R2: section "Rotation" row 2 of infra-credential-tiers-8209.md; CF_API_TOKEN_R2_SOLEUR: the RE-MINT block in scripts/followthroughs/r2-soleur-token-expiry-13505.sh) or delete the extra name(s). No value was printed, stored or exported, and terraform did not run.\n' \
         "$(printf '%s' "$_r2_names" | paste -sd, - | sed 's/^$/<none>/')" >&2
       exit 1
     fi
@@ -166,9 +166,10 @@ case "$_mode" in
     [ -n "$_aws_id" ] && [ -n "$_aws_secret" ] || {
       printf 'doppler-read.sh: AWS state pair read empty\n' >&2; exit 1; }
     # Layer order is load-bearing: under --preserve-env the FIRST layer to set a name wins,
-    # so the isolated R2 project is outermost and its TF_VAR_cf_api_token_r2* beat the
-    # broad copies still held in soleur-infra-privileged/prd until R2-O4 (#13623) deletes
-    # them. scripts/lib/doppler-read.test.sh reads this order off the exec line.
+    # so the isolated R2 project is outermost and its TF_VAR_cf_api_token_r2* beat any copy
+    # in soleur-infra-privileged/prd. R2-O4 (#13623) deleted the broad copies on 2026-12-10;
+    # the order still guards against a re-added one. scripts/lib/doppler-read.test.sh reads
+    # this order off the exec line.
     AWS_ACCESS_KEY_ID="$_aws_id" AWS_SECRET_ACCESS_KEY="$_aws_secret" \
       exec doppler run --preserve-env -p soleur-r2-account-tokens -c prd --name-transformer tf-var -- \
         doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \

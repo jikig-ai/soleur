@@ -263,7 +263,10 @@ ALWAYS_ON_SUITES=(
   # #8563's Tier-B credential census — a repo-global property census over every
   # workflow + Terraform tier declaration; no diff-scoped edge can reach it.
   "scripts/cron-artifact-age"
-  "scripts/rename-guard"
+  # scripts/rename-guard is NOT here: (#13849, CTO ruling 2026-12-10) the 5-run
+  # merge_group re-price put its measured median at 13,568 ms (>10s on 5/5 runs),
+  # over the fast-tier cap; demoted to edge-selection — see the
+  # withdrawn-to-edge-selection index below.
   "scripts/allowlist-diff"
   "scripts/assert-dependabot-drain-unit"
   "scripts/expenses-verify-by-check"
@@ -368,6 +371,7 @@ ALWAYS_ON_SUITES=(
   #   plugins/soleur/test/gitleaks-merge-commit.test.sh      -> AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_MERGE_COMMIT_TEST_SH_PATHS
   #   scripts/lint-gh-argv-arg-live                          -> AFFECTED_SCRIPTS_LINT_GH_ARGV_ARG_LIVE_PATHS
   #   scripts/image-cve-public-claim-guard                   -> AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS
+  #   scripts/rename-guard                                   -> AFFECTED_SCRIPTS_RENAME_GUARD_PATHS
   #
   # #11648 withdrew all eight: fresh 5-run merge_group medians (receipts/medians-11648.txt
   # under knowledge-base/project/specs/feat-one-shot-11648-fast-tier-demotion/) put each
@@ -386,6 +390,10 @@ ALWAYS_ON_SUITES=(
   # from the Lever-A re-price put it at 11,494 ms measured. Its edge set is the
   # guard's own SURFACES list, declared verbatim in
   # AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS.
+  #
+  # #13849 (CTO ruling 2026-12-10) added a tenth: scripts/rename-guard, re-priced
+  # to 13,568 ms measured (>10s on 5/5 runs). Its declared edge set lives in
+  # AFFECTED_SCRIPTS_RENAME_GUARD_PATHS.
 )
 
 # CONSUMED EDGE SETS. These labels already carry their edge declarations in
@@ -1246,6 +1254,10 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "scripts/tunnel-connector-census.test.sh"
   ".github/workflows/scheduled-inngest-health.yml"
   "scripts/lib/test-affected-paths.sh"
+  # (#12867 C-a) the suite reads the holders lock and variables.tf, and runs the census job's run: bodies.
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/variables.tf"
+  ".github/workflows/scheduled-inngest-health.yml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
@@ -1931,6 +1943,9 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   "tests/scripts/lib/bastion-resources.txt"
   "tests/scripts/lib/plan-gate-preamble.sh"
   "tests/scripts/test-bastion-host-replace-gate.sh"
+  # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
+  "scripts/tunnel-connector-census.sh"
+  ".github/workflows/apply-web-platform-infra.yml"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
@@ -5318,14 +5333,15 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "apps/web-platform/infra/variables.tf"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
-AFFECTED_SCRIPTS_FOLLOWTHROUGHS_CLOUDFLARED_PQ_TUNNEL_13770_PATHS=(
-  "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh"
-  "scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh"
-  "scripts/tunnel-connector-census.sh"
-  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
-  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
-  ".github/workflows/scheduled-inngest-health.yml"
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SSH_PQ_KEX_13771_PATHS=(
+  "scripts/followthroughs/ssh-pq-kex-13771.sh"
+  "scripts/followthroughs/ssh-pq-kex-13771.test.sh"
+  "apps/web-platform/infra/lib/apt-bounded.sh"
+  "apps/web-platform/infra/scripts/jump-dial-probe.sh"
+  ".github/workflows/web-platform-release.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/bastion-host-replace.yml"
+  ".github/workflows/jump-dial-probe.yml"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
@@ -5621,6 +5637,19 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/rename-guard (#13849 demotion, re-priced median 13,568 ms, >10s on 5/5 runs) —
+# live rename-laundering gate still runs unconditionally on every PR in secret-scan.yml;
+# locally this unit suite selects whenever the guard, parser, allowlist config, or test
+# fixture harness changes.
+AFFECTED_SCRIPTS_RENAME_GUARD_PATHS=(
+  "scripts/rename-guard.test.sh"
+  "apps/web-platform/scripts/rename-guard.sh"
+  "apps/web-platform/scripts/parse-gitleaks-allowlists.mjs"
+  ".gitleaks.toml"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 # scripts/lint-gh-dedupe-shape — the suite `cp -r`s the whole real .github tree into a scratch repo and
 # runs the linter over it (a planted-regression probe on each workflow), so EVERY .github file's state
 # feeds the verdict; dir entry, not a per-workflow name list.
@@ -5846,6 +5875,26 @@ AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
   "apps/web-platform/infra/uptime-alerts.tf"
   "apps/web-platform/infra/keyward-account.tf"
   "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/host (#13762) — test.sh runs go vet/test over the whole Go module, and the Go tests read the
+# keyward Worker as data: canonical parity against apps/keyward/worker/src/crypto.js and the
+# canonical.json fixture, the policy.js oracle through bun, ORIGIN from config.js, label-do.js's reasons; the bun oracle also reads the worker's package.json and bunfig.toml.
+AFFECTED_APPS_KEYWARD_HOST_PATHS=(
+  "apps/keyward/host/"
+  "apps/keyward/worker/src/"
+  "apps/keyward/worker/package.json"
+  "apps/keyward/worker/bunfig.toml"
+  "apps/keyward/worker/test/fixtures/canonical.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/host/build.test.sh (#13762) — copies the whole host module and builds it with build.sh, and
+# drives test.sh's tool gates, so any file under apps/keyward/host/ can move it (the stem edge reaches
+# build.sh alone).
+AFFECTED_APPS_KEYWARD_HOST_BUILD_TEST_SH_PATHS=(
+  "apps/keyward/host/"
   "scripts/lib/test-affected-paths.sh"
 )
 

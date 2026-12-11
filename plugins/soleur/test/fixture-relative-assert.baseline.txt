@@ -188,6 +188,8 @@
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
+3	apps/keyward/host/build.sh
+17	apps/keyward/host/build.test.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 3	apps/web-platform/infra/bastion-jump-log.sh

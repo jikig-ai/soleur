@@ -144,6 +144,34 @@ fi
 [[ ! -L "$out" ]] || die out_symlink "--out is a symlink"
 [[ ! -L "$out.known_hosts" ]] || die out_symlink "--out.known_hosts is a symlink"
 
+# Hybrid-PQ-first KexAlgorithms filtered against the local ssh binary (#13771, CTO Ruling T3).
+# Runs after argument/path validation and before creating scratch or writing any file; fails closed
+# if the local ssh supports none of the three hybrid-PQ algorithms.
+KEX_ALGORITHMS=""
+resolve_kex_algorithms() {
+  local ssh_bin="${WRITE_SSH_CONFIG_SSH:-ssh}" raw kex_list="" has_pq=0 alg
+  raw="$("$ssh_bin" -Q kex </dev/null 2>/dev/null || true)"
+  raw="$(tr -d '\r' <<<"$raw")"
+  for alg in \
+    mlkem768x25519-sha256 \
+    sntrup761x25519-sha512 \
+    sntrup761x25519-sha512@openssh.com \
+    curve25519-sha256 \
+    curve25519-sha256@libssh.org; do
+    if grep -qxF -- "$alg" <<<"$raw"; then
+      kex_list="${kex_list:+$kex_list,}$alg"
+      case "$alg" in
+        mlkem768x25519-sha256|sntrup761x25519-sha512|sntrup761x25519-sha512@openssh.com) has_pq=1 ;;
+      esac
+    fi
+  done
+  if [[ "$has_pq" -ne 1 ]]; then
+    die kex_pq_unavailable "local ssh supports no hybrid PQ KEX algorithm"
+  fi
+  KEX_ALGORITHMS="$kex_list"
+}
+resolve_kex_algorithms
+
 KH="$out.known_hosts"
 SCRATCH="$(mktemp -d "$out.d.XXXXXXXX")" || die write_failed "cannot create a scratch directory next to --out"
 assert_fixture_dir "$SCRATCH"
@@ -171,6 +199,7 @@ common() { # <user> <alias> <alg> <identity>
   printf '  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n  GlobalKnownHostsFile /dev/null\n' "$KH"
   printf '  %s\n' 'UpdateHostKeys no' 'KnownHostsCommand none'
   printf '  HostKeyAlias %s\n  HostKeyAlgorithms %s\n' "$2" "$3"
+  printf '  KexAlgorithms %s\n' "$KEX_ALGORITHMS"
   printf '  ForwardAgent no\n  PermitLocalCommand no\n  ControlMaster no\n  ControlPath none\n  CheckHostIP no\n'
   printf '  ServerAliveInterval 30\n  ServerAliveCountMax 6\n  ConnectTimeout 15\n'
 }
@@ -200,6 +229,7 @@ emit_config() {
   printf '  %s\n' 'StrictHostKeyChecking yes' 'BatchMode yes'
   printf '  UserKnownHostsFile %s\n' "$KH"
   printf '  %s\n' 'GlobalKnownHostsFile /dev/null'
+  printf '  KexAlgorithms %s\n' "$KEX_ALGORITHMS"
   printf '  UpdateHostKeys no\n  ForwardAgent no\n  PermitLocalCommand no\n  ControlPath none\n'
 }
 

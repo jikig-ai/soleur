@@ -3222,7 +3222,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for `workspace_tree_orphan_sweep` stdout rows from `soleur-web-platform`.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and per-host orphan-sweep reap telemetry is
   // emitted only to container stdout shipped there. Genuine.
-  const BASELINE_DECLARED_PROBES = 113;
+  // 113 -> 114 on 2026-12-11 (#13981, PR #13984; measured at merge base c6f86f6397: Expected 113, Received 114):
+  // the new entry is `2026-12-11-fix-content-generator-open-pr-dedupe-plan.md`. PLACEMENT: a correctly-indented child
+  // of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --grep SOLEUR_CRON_OPEN_PR_SKIP --since 7d`) queries the Better Stack
+  // ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for WARN-level `SOLEUR_CRON_OPEN_PR_SKIP`
+  // markers emitted by `cron-content-generator`. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
+  // surface, and `SOLEUR_CRON_OPEN_PR_SKIP` markers are emitted only to container stdout shipped there. Genuine.
+  const BASELINE_DECLARED_PROBES = 114;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

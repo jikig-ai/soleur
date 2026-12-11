@@ -76,6 +76,8 @@
   "sentry_alert",
   "sentry_cron_monitor",
   "sentry_issue_alert",
+  "sentry_key",
+  "sentry_project",
   "sentry_uptime_monitor",
   "supabase_project",
   "terraform_data",
@@ -731,26 +733,20 @@
   },
   {
    "connection": "web-2 cloudflared connector -> Cloudflare edge (soleur-web-platform tunnel)",
-   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.10.4 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
+   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.10.4 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
    "in_transit": {
-    "tls": "TLS 1.2+ pre-replace (QUIC UDP/7844 TLS 1.3 or HTTP/2 TCP/7844 fallback); transitions to TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback) once web-2 completes web_host_replace",
+    "tls": "TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback, over QUIC UDP/7844 or HTTP/2 TCP/7844)",
     "cert_verification": "on",
-    "does_not_defend": "Cloudflare terminating the tunnel at the edge (disclosed processor); final private-network hops beyond web-2 (webhook :9000 tracked #13782, zot :5000 accepted under #10136); a compromised web-2 host or leaked tunnel token; pre-replace classical fallback until web-2 web_host_replace completes and live census proves postquantum",
+    "does_not_defend": "Cloudflare terminating the tunnel at the edge (disclosed processor); final private-network hops beyond web-2 (webhook :9000 tracked #13782, zot :5000 accepted under #10136); a compromised web-2 host or leaked tunnel token",
     "disclosed_as": "not-publicly-claimed",
-    "min_tls_version": "1.2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "TUNNEL_POST_QUANTUM=true systemd drop-in committed in soleur-host-bootstrap.sh (#13770); awaiting post-merge web-platform release + web-2 web_host_replace and live /connections .features postquantum verification via scripts/followthroughs/cloudflared-pq-tunnel-13770.sh",
-    "pqc_exception": {
-     "justification": "PostQuantumStrict drop-in activates on web-2 only after immutable cattle replace (web_host_replace); held at min_tls_version 1.2 + classical-exception until live control-plane census verifies FeaturePostQuantum=postquantum per ADR-343 C1.",
-     "tracking_issue": "#13923",
-     "reevaluate_when": "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh emits VERIFIED_READY_FOR_LEDGER_FLIP after web-2 web_host_replace (verdict=ok count=1 version_verdict=versions_ok pqc_verdict=pq_strict) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "min_tls_version": "1.3",
+    "pqc_kex": "hybrid-mlkem",
+    "pqc_evidence": "Verified live post-replace on 2026-12-10: web_host_replace run 48632060209 (v0.433.5, hcloud_server.web[\"web-2\"] id=179983042) reached cloudflared_ready (19:53:20Z) and fresh_boot_ready (19:53:57Z); scheduled-inngest-health.yml run 48635143036 (20:03:12Z) emitted SOLEUR_ORIGIN_HOST_CHURN verdict=ok count=1 version_verdict=versions_ok pqc_verdict=pq_strict pq_connectors=1 non_pq_connectors=0 unreadable_pq_connectors=0 (connector 16a97b8e, 4 active conns across hel02/dme05), confirmed by cloudflared-pq-tunnel-13770.sh exit 5 VERIFIED_READY_FOR_LEDGER_FLIP (#13770 / #13923)."
    }
   },
   {
    "connection": "GitHub Actions runner -> web-1 sshd (bash callers of the CF tunnel SSH bridge, via cloudflared access tcp)",
-   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, the bridge's only ssh_config writer (#12867 J-a): its Host jump is the jump holder (web-1 today: tunnel.tf's local.jump_holder, read by scripts/lib/jump-holder.sh) with StrictHostKeyChecking yes and the holder's own HostKeyAlias, HostKeyAlgorithms (ECDSA P-256 for web-1) and pin, and web-1's private address is an alias of Host jump, so there is no self-hop; WEB_HOST_SSH is ssh -F <the generated config>, with no NAT in bash mode; the bridge's up-check (scripts/lib/jump-dial.sh jump_dial_check) proves the holder's pin before any caller dials; every pin goes through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; pin: apps/web-platform/infra/web-1-ssh-host-key.pub (ADR-237); .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit",
+   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, the bridge's only ssh_config writer (#12867 J-a): its Host jump is the jump holder (web-1 today: tunnel.tf's local.jump_holder, read by scripts/lib/jump-holder.sh) with StrictHostKeyChecking yes and the holder's own HostKeyAlias, HostKeyAlgorithms (ECDSA P-256 for web-1) and pin, and web-1's private address is an alias of Host jump, so there is no self-hop; WEB_HOST_SSH is ssh -F <the generated config>, with no NAT in bash mode; the bridge's up-check (scripts/lib/jump-dial.sh jump_dial_check) proves the holder's pin before any caller dials; every pin goes through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; pin: apps/web-platform/infra/web-1-ssh-host-key.pub (ADR-237); .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; hybrid-PQ-first KexAlgorithms in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (common() and Host *, filtered via ssh -Q kex, failing closed kex_pq_unavailable), scripts/lib/jump-dial.sh (jump_dial_check JUMP_DIAL_KEX), .github/actions/cf-tunnel-ssh-bridge/action.yml (Step 7 jump_up kex=<alg>), apps/web-platform/infra/scripts/jump-dial-probe.sh (SOLEUR_JUMP_DIAL kex=<alg>), and apps/web-platform/infra/cloud-init.yml (01-hardening.conf KexAlgorithms for cattle web hosts)",
    "in_transit": {
     "tls": "SSH-2 inside a Cloudflare-verified TLS tunnel (runner<->CF edge<->origin connector); web-1 authenticated by its committed ECDSA-P256 host key",
     "cert_verification": "on",
@@ -758,11 +754,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH KEXAlgorithms on CF tunnel SSH bridge not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex; apps/web-platform/infra/cloud-init.yml pins 01-hardening.conf for cattle web hosts while web-1 stays on stock Ubuntu 24.04 OpenSSH_9.6p1 defaults per Scope #4; scripts/lib/jump-dial.sh and apps/web-platform/infra/scripts/jump-dial-probe.sh log negotiated kex=<alg>). Remains classical-exception per ADR-343 C1 awaiting post-merge cattle replaces and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
     "pqc_exception": {
-     "justification": "OpenSSH client/server KEXAlgorithms on the CI SSH bridge have not yet been pinned and verified for hybrid PQC KEX in Wave 1.4 (#13771); classical fallback stays enabled for Terraform Go crypto/ssh.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "OpenSSH hybrid PQC KEX is pinned and verified live on the web-host SSH bridge (#13771) or expires_on is reached",
+     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms are committed in Wave 1.4 (#13771), awaiting post-merge cattle host replaces and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX on jump-dial-probe.yml post-replace (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -782,7 +778,7 @@
   },
   {
    "connection": "GitHub Actions runner -> git-data sshd (direct-tcpip through web-1, git-data-cutover.yml)",
-   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, fed by the bridge's git-data-key and git-data-pin inputs (#12867 J-a, R8): the git-data block has its own HostKeyAlias, ED25519 algorithm and pin and reaches git-data by ProxyJump through Host jump, which is the jump holder (web-1 today) under its own pin; GIT_DATA_SSH is ssh -F <the generated config>, the same file as WEB_HOST_SSH; pins go through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; apps/web-platform/infra/git-data-flag-precheck.sh (GIT_DATA_SSH_HOST_KEY read, fails closed when absent)",
+   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, fed by the bridge's git-data-key and git-data-pin inputs (#12867 J-a, R8): the git-data block has its own HostKeyAlias, ED25519 algorithm and pin and reaches git-data by ProxyJump through Host jump, which is the jump holder (web-1 today) under its own pin; GIT_DATA_SSH is ssh -F <the generated config>, the same file as WEB_HOST_SSH; pins go through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; apps/web-platform/infra/git-data-flag-precheck.sh (GIT_DATA_SSH_HOST_KEY read, fails closed when absent); hybrid-PQ-first KexAlgorithms in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (common() and Host *), apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf KexAlgorithms and _sshd_absent warning), scripts/lib/jump-dial.sh (jump_dial_check JUMP_DIAL_KEX), and apps/web-platform/infra/scripts/jump-dial-probe.sh (SOLEUR_JUMP_DIAL kex=<alg>)",
    "in_transit": {
     "tls": "SSH-2 end to end runner<->git-data (ED25519 host key, Terraform-minted and rotated on every replace), nested inside the pinned web-1 session",
     "cert_verification": "on",
@@ -790,18 +786,18 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH direct-tcpip hop to git-data sshd not yet pinned to hybrid PQC KEX; tracked #13771",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh ssh -Q kex filtering and apps/web-platform/infra/cloud-init-git-data.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback). Remains classical-exception per ADR-343 C1 awaiting post-merge git-data-rung2-rehearsal.yml + git-data-host-replace and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup.",
     "pqc_exception": {
-     "justification": "OpenSSH KEXAlgorithms for direct-tcpip sessions to git-data have not yet been pinned and verified for hybrid PQC KEX in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "git-data sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms for direct-tcpip sessions to git-data are committed in Wave 1.4 (#13771), awaiting post-merge git-data-host-replace and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX to git-data post-replace (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
   },
   {
    "connection": "web-1 app container -> git-data sshd (Hetzner private network, 10.0.1.20:22)",
-   "enforced_at": "apps/web-platform/server/git-auth.ts gitDataHostKeyTrust (gitWithPrivateKeyAuth / sshWithPrivateKeyAuth); apps/web-platform/server/git-data-replication.ts resolveGitDataHostKeyPin",
+   "enforced_at": "apps/web-platform/server/git-auth.ts (resolveSshKexAlgorithms, gitDataHostKeyTrust, gitWithPrivateKeyAuth, sshWithPrivateKeyAuth); apps/web-platform/infra/git-data-container-probe.sh (static -o KexAlgorithms hybrid-PQ-first option); apps/web-platform/server/git-data-replication.ts (resolveGitDataHostKeyPin); apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf KexAlgorithms)",
    "in_transit": {
     "tls": "SSH-2 over the Hetzner private network; git-data authenticated by its Terraform-minted ED25519 host key (GIT_DATA_SSH_HOST_KEY), pinned on every dial; an absent or malformed pin refuses. Unpinned fallback arm deleted by PR #9096, #5914; ADR-237 Addendum",
     "cert_verification": "on",
@@ -809,11 +805,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH client/sshd KEXAlgorithms between web hosts and git-data not yet pinned to hybrid PQC KEX; tracked #13771",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/server/git-auth.ts resolveSshKexAlgorithms lazily filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex with reportSilentFallback mirroring; apps/web-platform/infra/git-data-container-probe.sh passes static hybrid-PQ-first -o KexAlgorithms; apps/web-platform/infra/cloud-init-git-data.yml pins 01-hardening.conf). Remains classical-exception per ADR-343 C1 awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup (proof boundary per CTO ruling: release + git-auth client tests + live git-data KEX probe; mlkem768x25519-sha256 negotiates once git-data upgrades to Ubuntu 26.04 in W3.1 #13777).",
     "pqc_exception": {
-     "justification": "OpenSSH KEXAlgorithms on the web-host to git-data private-network SSH link have not yet been pinned and verified for hybrid PQC KEX in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "OpenSSH hybrid PQC KEX between web hosts and git-data is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms on the web-host container to git-data private-network SSH link are committed in Wave 1.4 (#13771), awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming post-release and post-replace live git-data hybrid-PQ KEX (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -833,7 +829,7 @@
   },
   {
    "connection": "jump client -> bastion sshd (tcp/22 from the connector holder's private address, #12867 PR B)",
-   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 01-hardening.conf (key-only, PermitRootLogin no) and 02-jump.conf (AllowUsers soleur-jump, PermitOpen), and the nft input row admitting only the connector holder's address",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 01-hardening.conf (key-only, PermitRootLogin no, hybrid-PQ-first KexAlgorithms with classical EC fallback) and 02-jump.conf (AllowUsers soleur-jump, PermitOpen), apps/web-platform/infra/bastion-hostkey-proof.sh (bastion_kex_proof fail-closed kex_not_pq inside bastion_proof), apps/web-platform/infra/lib/bastion-lint.py (HARDENING_TEXT), and the nft input row admitting only the connector holder's address",
    "in_transit": {
     "tls": "SSH (OpenSSH, public-key only)",
     "cert_verification": "on",
@@ -841,18 +837,18 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Bastion sshd KEXAlgorithms not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback; apps/web-platform/infra/bastion-hostkey-proof.sh bastion_kex_proof fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception pre-merge AND after #13771 bastion-host-replace (tracked #13989, where the follow-up PR records on-host bastion_kex_proof evidence and retargets tracking_issue to #12867) until J-b (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf and live jump-dial-probe.yml wire-verifies holder=bastion.",
     "pqc_exception": {
-     "justification": "Bastion sshd hardening config has not yet been updated to prioritize hybrid PQC KEXAlgorithms in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "Bastion sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Bastion sshd hybrid-PQ-first KexAlgorithms and bastion_kex_proof gate are committed in Wave 1.4 (#13771), but local.jump_holder remains web-1 in tunnel.tf so bastion has zero live client wire dials until J-b (#12867); remains classical-exception per ADR-343 C1 CTO ruling until live jump-dial-probe.yml wire-verifies holder=bastion.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "after #13989 / #13771 post-merge bastion-host-replace records on-host bastion_kex_proof evidence (retargeting tracking_issue to #12867), J-b (#12867) flips local.jump_holder to bastion and live jump-dial-probe.yml wire-verifies holder=bastion, or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
   },
   {
    "connection": "bastion soleur-jump forward -> web hosts and git-data tcp/22 (#12867 PR B)",
-   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf PermitOpen (the rendered jump set) and the nft output row bound to meta skuid soleur-jump",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf PermitOpen (the rendered jump set), apps/web-platform/infra/cloud-init.yml (01-hardening.conf KexAlgorithms), apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf KexAlgorithms), .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (KexAlgorithms), and the nft output row bound to meta skuid soleur-jump",
    "in_transit": {
     "tls": "SSH end to end between the client and the destination; the bastion relays ciphertext",
     "cert_verification": "on",
@@ -860,11 +856,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Forwarded end-to-end OpenSSH session KEXAlgorithms not yet pinned to hybrid PQC KEX; tracked #13771",
+    "pqc_evidence": "Destination 01-hardening.conf hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 across apps/web-platform/infra/cloud-init.yml (cattle web hosts), apps/web-platform/infra/cloud-init-git-data.yml (git-data), and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh. Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception pre-merge AND after #13771 cattle replaces (tracked #13989, where the follow-up PR records destination and bastion_kex_proof evidence and retargets tracking_issue to #12867) until J-b (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf and live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
     "pqc_exception": {
-     "justification": "Destination web-host and git-data sshd configs have not yet been pinned to hybrid PQC KEXAlgorithms in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "Destination sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Destination web-host and git-data sshd hybrid-PQ-first KexAlgorithms are committed in Wave 1.4 (#13771), but local.jump_holder remains web-1 in tunnel.tf so bastion forwarding has zero live client wire dials until J-b (#12867); remains classical-exception per ADR-343 C1 CTO ruling until live jump-dial-probe.yml wire-verifies holder=bastion.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "after #13989 / #13771 post-merge cattle replaces record destination and bastion_kex_proof evidence (retargeting tracking_issue to #12867), J-b (#12867) flips local.jump_holder to bastion and live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion, or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -1189,8 +1185,8 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "contract_renewal_date": "2028-02-16",
-   "tracking_issue": "#13923",
-   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel TUNNEL_POST_QUANTUM=true drop-in committed awaiting post-replace live verification (#13770 / #13923); soleur.ai 2-year domain renewal 2028-02-16."
+   "tracking_issue": "#13779",
+   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 complete (#13770 / #13923): cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel PostQuantumStrict (TUNNEL_POST_QUANTUM=true) live-verified (pqc_verdict=pq_strict, run 48635143036); soleur.ai 2-year domain renewal 2028-02-16."
   },
   {
    "provider": "Resend",

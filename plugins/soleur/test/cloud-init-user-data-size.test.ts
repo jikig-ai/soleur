@@ -203,7 +203,12 @@ const HETZNER_CAP = 32_768;
 // baked bootstrap is seeded, so it cannot ride that script. Comments trimmed first (the in-file comment is one
 // short line; the explanation lives in ADR-326). Measured 25,192 B local; CI ~= local + 32 -> ~25,224; 25,400
 // leaves ~176 B of headroom (the same margin the earlier raises used) and stays ~7.3 KB below HETZNER_CAP.
-const WEB_GZIP_BUDGET = 25_400;
+// #13771 (Epic #13780 Wave 1.4, ADR-343): +300 B modest re-baseline (25,400 -> 25,700). The single-line
+// hybrid-PQ-first `KexAlgorithms` directive in /etc/ssh/sshd_config.d/01-hardening.conf (zero extra prose
+// comments) must live inline in cloud-init write_files so sshd boots hardened before any post-Docker step.
+// Measured 25,468 B local; CI ~= local + 32 -> ~25,500; 25,700 leaves ~200 B of headroom (matching the
+// #12008/#12167 margin) and stays ~7.0 KB below HETZNER_CAP so a ~1.5 KB re-inlining still trips it.
+const WEB_GZIP_BUDGET = 25_700;
 const WEB_GZIP_FLOOR = 10_000;
 // git-data base64gzip'd budget (#5927). Measured base64gzip output ~21,929 B; the 28,000 B
 // budget leaves ~6 KB headroom over that — loose enough for Go(terraform)-vs-node(zlib) header/
@@ -249,6 +254,8 @@ const WEB_GZIP_FLOOR = 10_000;
 // ~9 KB real to ~30.7 KB real with no arm objecting. TEMPLATE_VAR_RE now expands the
 // indent() form, and the FLOOR is raised to 20,000 specifically so that a regression
 // re-blinding the embed (model would fall back to ~9 KB) reds instead of greens.
+// (#13771, 2026-12-11) Hybrid-PQ KexAlgorithms in 01-hardening.conf + sshd -T check: model reads
+// 30,120 B and git-data-userdata-budget.sh reads 31,068 B stored / 1,700 B headroom (fits inside 31,000).
 const GIT_DATA_BUDGET = 31_000;
 const GIT_DATA_FLOOR = 20_000;
 // (#7278) registry base64gzip'd budget. THE REGISTRY HAD NO ARM HERE AT ALL until #7278, and
@@ -325,6 +332,11 @@ const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // (#12867 J-log) The jump login log (bastion-jump-log.sh raw, its service and timer, the nft log row and the
 // jump_log_timer stage): bastion.test.sh's BUDGET line measured 31,528 B stored (terraform 1.17.2, fixture inputs,
 // 2026-12-07; 1,240 B under the cap), and this model reads 30,300 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+// (#12867 C-a) The connector blocks: the model now evaluates `%{ if [!]bastion_tunnel_connector ~}` (it measured both
+// arms' bodies before, 32,416 B). The off render reads 30,188 B in this model against bastion.test.sh's 31,412 B
+// stored (terraform), inside the bracket, so the bracket stands; the on render reads 25,820 B (27,256 B stored).
+// (#13771, 2026-12-11) Hybrid-PQ KexAlgorithms in 01-hardening.conf + bastion_kex_proof in bastion-hostkey-proof.sh
+// sit inside the same 31,800 B bracket.
 const BASTION_GZIP_BUDGET = 31_800;
 const BASTION_GZIP_FLOOR = 28_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
@@ -471,6 +483,23 @@ function evalTmplIfs(tmpl: string, strVals: Record<string, string>): string {
   });
   if (out.includes("%{")) throw new Error("template carries an unmodeled %{ directive");
   return out;
+}
+
+// (#12867 C-a) The bastion template's boolean blocks: `%{ if NAME ~}` / `%{ if !NAME ~}` ... `%{ endif ~}`, each
+// directive alone on a column-0 line (bastion.test.sh's no_directive pins that shape), unnested. `~}` eats the rest
+// of its own line, so a block renders as its body lines or as nothing. Anything else is refused, as evalTmplIfs does:
+// an unevaluated directive would leave its text (and both arms' bodies) in the render and mis-measure it.
+const TMPL_BOOL_RE = /^%\{ if (!?)([a-z0-9_]+) ~\}\n([\s\S]*?)^%\{ endif ~\}\n/gm;
+function evalTmplBools(tmpl: string, vals: Record<string, boolean>): { out: string; blocks: number } {
+  let blocks = 0;
+  const out = tmpl.replace(TMPL_BOOL_RE, (_w, neg: string, n: string, body: string) => {
+    if (!(n in vals)) throw new Error(`template directive references unmodeled bool ${n}`);
+    if (body.includes("%{")) throw new Error(`template nests a directive inside the ${n} block`);
+    blocks++;
+    return vals[n] !== (neg === "!") ? body : "";
+  });
+  if (out.includes("%{")) throw new Error("template carries an unmodeled %{ directive");
+  return { out, blocks };
 }
 
 function renderDopplerTokenEnv(githubAppToken: string = GITHUB_APP_TOKEN_FIXTURE): string {
@@ -1018,9 +1047,11 @@ function renderedGzipB64LenStripped(
   tfSrc: string,
   strip: RegExp | null,
   lengths: Record<string, number> = SECRET_LENGTHS,
+  bools: Record<string, boolean> | null = null,
 ): number {
   const map = parseVarMap(extractTemplatefileMap(tfSrc, cloudInitFile));
-  const src = readFileSync(join(INFRA, cloudInitFile), "utf8");
+  let src = readFileSync(join(INFRA, cloudInitFile), "utf8");
+  if (bools !== null) src = evalTmplBools(src, bools).out;
   const ESC = "__SOLEUR_ESC__";
   let s = src.split("$${").join(ESC);
   s = applyTemplateVars(cloudInitFile, s, (name) => {
@@ -1469,12 +1500,30 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
   });
 
   test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
-    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
+    // (#12867 C-a) The connector-off render, the one C-a ships and the revert/drain path after C-b.
+    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null, SECRET_LENGTHS, {
+      bastion_tunnel_connector: false,
+    });
     expect(size).toBeLessThan(HETZNER_CAP);
     const rebase =
       "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
     expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
     expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
+  });
+
+  // (#12867 C-a) The connector-on render (C-b's flip) against the cap, and the block evaluation's own floor: every
+  // `%{ if` line in the template is one evaluated block, so a directive shape the model skipped cannot shrink or
+  // inflate either render silently.
+  test("bastion connector-on render is under the Hetzner cap, and every connector block is evaluated (#12867)", () => {
+    const tmpl = readFileSync(join(INFRA, "bastion-cloud-init.yml"), "utf8");
+    const ifs = (tmpl.match(/^%\{ if /gm) ?? []).length;
+    expect(ifs).toBeGreaterThan(0);
+    expect(evalTmplBools(tmpl, { bastion_tunnel_connector: false }).blocks).toBe(ifs);
+    const on = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null, SECRET_LENGTHS, {
+      bastion_tunnel_connector: true,
+    });
+    expect(on).toBeLessThan(HETZNER_CAP);
+    expect(on).toBeGreaterThan(BASTION_GZIP_FLOOR - 6_000); // non-vacuity: the on render drops the prose blocks
   });
 
   // ---------------------------------------------------------------------------------------
@@ -2474,4 +2523,401 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
     },
     240_000,
   );
+});
+
+// -----------------------------------------------------------------------------------------------
+// Guard 1 (#13771, Epic #13780 Wave 1.4, ADR-343): All three in-scope Hetzner server cloud-init
+// templates (bastion-cloud-init.yml, cloud-init-git-data.yml, cloud-init.yml) must explicitly pin
+// hybrid-PQ-first KexAlgorithms in /etc/ssh/sshd_config.d/01-hardening.conf, omit Ubuntu 24.04-
+// unsupported mlkem768x25519-sha256, and retain classical elliptic-curve fallback (curve25519-sha256)
+// at the tail for Terraform 1.10.5 Go crypto/ssh compatibility.
+// -----------------------------------------------------------------------------------------------
+describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
+  const CANONICAL_SERVER_KEX =
+    "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
+  const ALLOWED_UBUNTU2404_PQ_HEAD = new Set(["sntrup761x25519-sha512@openssh.com"]);
+  const UNSUPPORTED_UBUNTU2404_KEX = new Set([
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+  ]);
+  const EXPLICITLY_EXCLUDED_TEMPLATES = new Set([
+    "cloud-init-inngest.yml",
+    "cloud-init-registry.yml",
+    "cloud-init-grok-dogfood.yml",
+  ]);
+  const IN_SCOPE_TEMPLATES = readdirSync(INFRA)
+    .filter((f) => f.includes("cloud-init") && f.endsWith(".yml"))
+    .sort()
+    .filter((f) => !EXPLICITLY_EXCLUDED_TEMPLATES.has(f));
+
+  interface HardeningKexExtract {
+    foundEntry: boolean;
+    entryCount: number;
+    shadowingDropIns: string[];
+    contentLines: string[];
+    kexLines: string[];
+  }
+
+  // Deterministic line-oriented extractor over cloud-init write_files: entries (never tripped by
+  // Terraform %{ if ... } directives that break raw YAML parsers, anchored to KexAlgorithms
+  // inside /etc/ssh/sshd_config.d/01-hardening.conf, counting duplicates, and flagging 00-*.conf).
+  function extractHardeningKex(templateText: string): HardeningKexExtract {
+    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
+    let inWriteFiles = false;
+    let entryIndent = -1;
+    let inHardeningEntry = false;
+    let contentKeyIndent = -1;
+    let blockIndent = -1;
+    let collectingContent = false;
+    let foundEntry = false;
+    let entryCount = 0;
+    const shadowingDropIns: string[] = [];
+    const contentLines: string[] = [];
+
+    for (const line of lines) {
+      if (!inWriteFiles) {
+        if (/^write_files:\s*(?:#.*)?$/.test(line)) {
+          inWriteFiles = true;
+        }
+        continue;
+      }
+      // Top-level key ends write_files:
+      if (/^[A-Za-z0-9_]+:/.test(line)) {
+        break;
+      }
+
+      if (collectingContent) {
+        if (line.trim() === "") {
+          contentLines.push("");
+          continue;
+        }
+        const indent = line.length - line.trimStart().length;
+        if (indent <= contentKeyIndent) {
+          collectingContent = false;
+          inHardeningEntry = false;
+          blockIndent = -1;
+          // Fall through so a subsequent `- path:` on this line is still scanned.
+        } else {
+          if (blockIndent === -1) blockIndent = indent;
+          contentLines.push(line.slice(Math.min(blockIndent, indent)));
+          continue;
+        }
+      }
+
+      const shadowMatch =
+        /^(\s*)-\s+path:\s*['"]?(\/etc\/ssh\/sshd_config\.d\/00-[^\s'"]+\.conf)['"]?\s*(?:#.*)?$/.exec(
+          line,
+        );
+      if (shadowMatch) {
+        shadowingDropIns.push(shadowMatch[2]);
+        inHardeningEntry = false;
+        continue;
+      }
+
+      const pathMatch =
+        /^(\s*)-\s+path:\s*['"]?(\/etc\/ssh\/sshd_config\.d\/01-hardening\.conf)['"]?\s*(?:#.*)?$/.exec(
+          line,
+        );
+      if (pathMatch) {
+        entryCount++;
+        foundEntry = true;
+        inHardeningEntry = true;
+        entryIndent = pathMatch[1].length;
+        continue;
+      }
+
+      if (inHardeningEntry) {
+        const indent = line.length - line.trimStart().length;
+        if (line.trim() !== "" && !line.trimStart().startsWith("#") && indent <= entryIndent) {
+          inHardeningEntry = false;
+          continue;
+        }
+        const contentMatch = /^(\s*)content:\s*\|[-+]?\s*(?:#.*)?$/.exec(line);
+        if (contentMatch) {
+          contentKeyIndent = contentMatch[1].length;
+          blockIndent = -1;
+          collectingContent = true;
+        }
+      }
+    }
+
+    const kexLines = contentLines.filter((l) =>
+      /^[ \t]*KexAlgorithms(?:[ \t]*=[ \t]*|[ \t]+)\S/i.test(l),
+    );
+    return { foundEntry, entryCount, shadowingDropIns, contentLines, kexLines };
+  }
+
+  function checkHardeningKexContract(
+    templates: ReadonlyArray<{ name: string; content: string }>,
+  ): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    if (templates.length !== 3) {
+      errors.push(`expected exactly 3 in-scope templates, got ${templates.length}`);
+      return { ok: false, errors };
+    }
+    for (const t of templates) {
+      const ex = extractHardeningKex(t.content);
+      if (ex.shadowingDropIns.length > 0) {
+        errors.push(
+          `${t.name}: shadowing sshd drop-in(s) ahead of 01-hardening.conf: ${ex.shadowingDropIns.join(", ")}`,
+        );
+      }
+      if (!ex.foundEntry || ex.entryCount === 0) {
+        errors.push(`${t.name}: missing /etc/ssh/sshd_config.d/01-hardening.conf write_files entry`);
+        continue;
+      }
+      if (ex.entryCount !== 1) {
+        errors.push(
+          `${t.name}: expected exactly 1 /etc/ssh/sshd_config.d/01-hardening.conf write_files entry, found ${ex.entryCount}`,
+        );
+        continue;
+      }
+      if (ex.kexLines.length !== 1) {
+        errors.push(`${t.name}: expected exactly 1 KexAlgorithms directive, found ${ex.kexLines.length}`);
+        continue;
+      }
+      const m = /^[ \t]*KexAlgorithms(?:[ \t]*=[ \t]*|[ \t]+)(.+)$/i.exec(ex.kexLines[0]);
+      const rawVal = m ? m[1].trim() : "";
+      if (!rawVal || /\s/.test(rawVal)) {
+        errors.push(`${t.name}: invalid KexAlgorithms value [${rawVal}]`);
+        continue;
+      }
+      const tokens = rawVal.split(",");
+      if (tokens.some((tok) => tok.length === 0)) {
+        errors.push(`${t.name}: empty token in KexAlgorithms [${rawVal}]`);
+        continue;
+      }
+      if (!ALLOWED_UBUNTU2404_PQ_HEAD.has(tokens[0])) {
+        errors.push(`${t.name}: first KexAlgorithms token [${tokens[0]}] is not Ubuntu 24.04 hybrid-PQ`);
+      }
+      for (const bad of UNSUPPORTED_UBUNTU2404_KEX) {
+        if (tokens.includes(bad)) {
+          errors.push(`${t.name}: ${bad} is unsupported on Ubuntu 24.04 OpenSSH 9.6p1`);
+        }
+      }
+      const classicalIdx = tokens.indexOf("curve25519-sha256");
+      if (classicalIdx === -1 || classicalIdx === 0) {
+        errors.push(`${t.name}: classical curve25519-sha256 fallback must appear after hybrid-PQ head`);
+      }
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  const realTemplates = IN_SCOPE_TEMPLATES.map((name) => ({
+    name,
+    content: readFileSync(join(INFRA, name), "utf8"),
+  }));
+
+  test("all three dynamically discovered in-scope server templates pin exact canonical hybrid-PQ-first KexAlgorithms", () => {
+    expect(IN_SCOPE_TEMPLATES).toEqual([
+      "bastion-cloud-init.yml",
+      "cloud-init-git-data.yml",
+      "cloud-init.yml",
+    ]);
+    const res = checkHardeningKexContract(realTemplates);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+    for (const t of realTemplates) {
+      const ex = extractHardeningKex(t.content);
+      expect(ex.entryCount).toBe(1);
+      expect(ex.shadowingDropIns).toEqual([]);
+      expect(ex.kexLines).toEqual([`KexAlgorithms ${CANONICAL_SERVER_KEX}`]);
+    }
+  });
+
+  test("mutation 1 (second-member check): removing or reordering KexAlgorithms in cloud-init.yml fails while bastion stays compliant", () => {
+    const removed = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? { ...t, content: t.content.replace(/^[ \t]*KexAlgorithms[ \t]+.*$/m, "") }
+        : t,
+    );
+    expect(removed[2].content).not.toBe(realTemplates[2].content);
+    expect(checkHardeningKexContract(removed).ok).toBe(false);
+
+    const classicalFirst = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1curve25519-sha256,sntrup761x25519-sha512@openssh.com",
+            ),
+          }
+        : t,
+    );
+    expect(classicalFirst[2].content).not.toBe(realTemplates[2].content);
+    expect(checkHardeningKexContract(classicalFirst).ok).toBe(false);
+  });
+
+  test("mutation 2: adding unsupported mlkem768x25519-sha256 to cloud-init-git-data.yml fails", () => {
+    const mutated = realTemplates.map((t) =>
+      t.name === "cloud-init-git-data.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256",
+            ),
+          }
+        : t,
+    );
+    const res = checkHardeningKexContract(mutated);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("mlkem768x25519-sha256");
+  });
+
+  test("mutation 3: stripping classical curve25519-sha256 fallback from cloud-init.yml fails", () => {
+    const mutated = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp256",
+            ),
+          }
+        : t,
+    );
+    const res = checkHardeningKexContract(mutated);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("curve25519-sha256");
+  });
+
+  test("mutation 4 (dispatch vacuity): empty template array fails with 0 checked", () => {
+    const res = checkHardeningKexContract([]);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("got 0");
+  });
+
+  test("mutation 5 (harness anchor): comment-only # KexAlgorithms line fails anchored extraction", () => {
+    const commentOnly = [
+      "write_files:",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      PasswordAuthentication no",
+      "      # KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+      "    owner: root:root",
+    ].join("\n");
+    const ex = extractHardeningKex(commentOnly);
+    expect(ex.foundEntry).toBe(true);
+    expect(ex.kexLines).toEqual([]);
+    // Prove an unanchored regex would have falsely matched the same content lines.
+    expect(ex.contentLines.some((l) => /KexAlgorithms[ \t]+\S/.test(l))).toBe(true);
+    const res = checkHardeningKexContract([
+      realTemplates[0],
+      realTemplates[1],
+      { name: "comment-only.yml", content: commentOnly },
+    ]);
+    expect(res.ok).toBe(false);
+  });
+
+  test("mutation 6 (non-canonical must-PASS): valid Ubuntu 24.04 hybrid-PQ-first + EC fallback passes", () => {
+    const nonCanonical = [
+      "write_files:",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      PasswordAuthentication no",
+      "      KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+      "    owner: root:root",
+    ].join("\n");
+    const res = checkHardeningKexContract([
+      { name: "t1.yml", content: nonCanonical },
+      { name: "t2.yml", content: nonCanonical },
+      { name: "t3.yml", content: nonCanonical },
+    ]);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+  });
+
+  test("mutation 7 (Ubuntu 24.04 OpenSSH 9.6p1): bare sntrup761x25519-sha512 fails as head or secondary token", () => {
+    const bareHead = realTemplates.map((t) =>
+      t.name === "bastion-cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+            ),
+          }
+        : t,
+    );
+    const resHead = checkHardeningKexContract(bareHead);
+    expect(resHead.ok).toBe(false);
+    expect(resHead.errors.join("\n")).toContain("sntrup761x25519-sha512");
+
+    const bareSecond = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1sntrup761x25519-sha512@openssh.com,sntrup761x25519-sha512,curve25519-sha256",
+            ),
+          }
+        : t,
+    );
+    const resSecond = checkHardeningKexContract(bareSecond);
+    expect(resSecond.ok).toBe(false);
+    expect(resSecond.errors.join("\n")).toContain("sntrup761x25519-sha512");
+  });
+
+  test("mutation 8 (case/equals shadowing): prepended lowercase kexalgorithms=curve25519-sha256 fails", () => {
+    const shadowed = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*)(KexAlgorithms[ \t]+.*)$/m,
+              "$1kexalgorithms=curve25519-sha256\n$1$2",
+            ),
+          }
+        : t,
+    );
+    expect(shadowed[2].content).not.toBe(realTemplates[2].content);
+    const res = checkHardeningKexContract(shadowed);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("found 2");
+  });
+
+  test("mutation 9 (duplicate write_files entry): second 01-hardening.conf entry later in write_files fails", () => {
+    const dupEntry = [
+      "write_files:",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
+      "    owner: root:root",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      KexAlgorithms curve25519-sha256",
+      "    owner: root:root",
+    ].join("\n");
+    const res = checkHardeningKexContract([
+      realTemplates[0],
+      realTemplates[1],
+      { name: "dup.yml", content: dupEntry },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("found 2");
+  });
+
+  test("mutation 10 (00-*.conf shadowing): /etc/ssh/sshd_config.d/00-kex.conf drop-in fails", () => {
+    const withShadow = [
+      "write_files:",
+      "  - path: /etc/ssh/sshd_config.d/00-kex.conf",
+      "    content: |",
+      "      KexAlgorithms curve25519-sha256",
+      "    owner: root:root",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
+      "    owner: root:root",
+    ].join("\n");
+    const res = checkHardeningKexContract([
+      realTemplates[0],
+      realTemplates[1],
+      { name: "shadow.yml", content: withShadow },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("/etc/ssh/sshd_config.d/00-kex.conf");
+  });
 });

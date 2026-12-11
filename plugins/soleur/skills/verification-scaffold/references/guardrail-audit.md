@@ -58,6 +58,7 @@ template rather than shipping the monolith.
 | `lib/monitor-sig.sh` | soleur-coupled | Monitor-ledger signature shared by the two monitor hooks. |
 | `lib/technical-fork-cues.sh` | soleur-coupled | Cue vocabulary for `hr-technical-fork-is-not-an-operator-question`. |
 | `lib/test-incident-sandbox.sh` | soleur-coupled | Test sandbox for `incidents.sh`. |
+| `lib/filing-dry-run.sh` | soleur-coupled | Asks the filing hooks what they would decide for a `gh issue create` without running gh (ja-nc-03); reads Soleur's `.claude/settings.json` hook wiring and incident ledger. A diagnostic, not a guard. |
 | `memory-backstop-mutation-battery.sh` | soleur-coupled | Mutation battery for `memory-backstop.sh`; needs a live systemd user bus. |
 | `memory-backstop-resolve.sh` | soleur-coupled | Shim resolving the newest `memory-backstop.sh` across checkouts. |
 | `memory-backstop.sh` | soleur-coupled | Soleur `~/.claude` memory protection. |

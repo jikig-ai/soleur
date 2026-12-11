@@ -4390,7 +4390,9 @@ _aff_runner_banner() {
 # #12494: +1 always-on (scripts/allowlist-diff, the .gitleaks.toml pathspec read; repo-global like its rename-guard sibling); count 120.
 # #11556: -1 always-on (image-cve-public-claim-guard withdrawn to edge-selection when the Lever-A
 # 5-run re-price put its measured median over the 10s fast-tier cap); count 119, floor re-pinned at 119-5.
-_MIN_ALWAYS_ON_DECLARED=114
+# #13849: -1 always-on (scripts/rename-guard re-priced to 13,568 ms, >10s on 5/5 runs, withdrawn
+# to edge-selection per CTO ruling 2026-12-10); count 118, floor re-pinned at 118-5.
+_MIN_ALWAYS_ON_DECLARED=113
 # An explicit non-`all` TEST_GROUP ask scopes the walk itself — every
 # registration that reaches the chokepoint is in the named group and the
 # classifier's `group` rung selects it unconditionally. The nested enumerate
@@ -7502,8 +7504,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
-  # #13770 / ADR-343: exit-code harness for notify-only cloudflared PostQuantumStrict post-replace probe ({2,3,5,78}; never 0/1).
-  run_suite "scripts/followthroughs/cloudflared-pq-tunnel-13770" bash scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh
+  # #13771 / ADR-343: exit-code harness for notify-only hybrid PQ SSH KEX post-replace probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/ssh-pq-kex-13771" bash scripts/followthroughs/ssh-pq-kex-13771.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
@@ -7518,6 +7520,12 @@ if want_bun; then
   # (no package lock), so the bun shard's toolchain is all it needs. Guard 3 (apps/keyward/infra/main.test.sh)
   # is registered in the scripts shard below as `--guard3-only`; its terraform half runs in infra-validation.yml.
   run_suite "apps/keyward/worker" bun test apps/keyward/worker/
+  # keyward-host (#13762, ADR-341 slice B): the git-data host's Go client. go vet, go mod verify and go test
+  # (canonical parity and the policy.js oracle need bun, hence this shard); build.test.sh (build.sh refusals,
+  # one --check build, test.sh's tool gates) is its own registration. Both fail closed under CI without go;
+  # ci.yml test-bun and main-health-monitor's bun leg run actions/setup-go.
+  run_suite "apps/keyward/host" bash apps/keyward/host/test.sh
+  run_suite "apps/keyward/host/build.test.sh" bash apps/keyward/host/build.test.sh
 fi
 
 # Vitest in apps/web-platform — webplat shard.
