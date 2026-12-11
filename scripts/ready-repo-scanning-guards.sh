@@ -15,9 +15,11 @@
 # then the terminal line, which names the tree it scanned:
 #   READY_REPO_GUARDS verdict=PASS|RED ran=<k> tree=<top>
 # Exit: 0 all passed · 1 a guard red · 2 not measured, with a `reason=` on the terminal line: no-top (the top could
-# not be resolved), cd-failed, argv-unsafe row=<name> (a row argv carrying ' " $ * ? or a backslash, which this
-# file's plain word split, the lane's `bash -c` and test-all would read differently; refused before any row runs)
-# or no-rows (vacuous: the table parsed to zero rows).
+# not be resolved), cd-failed, argv-unsafe row=<name> (a row argv outside the allowlist below: words of
+# [A-Za-z0-9_./:=+,@%-] joined by single spaces; anything else (quotes, $, globs, ; | & < > ( ) ` [ { ~ #, tabs,
+# newlines) this file's plain word split, the lane's `bash -c` and test-all could read differently; refused before
+# any row runs; remedy: rewrite the row to CI's registration in that form) or no-rows (vacuous: the table parsed to
+# zero rows).
 # The one SKIP: no plugins/soleur/test/ under the top (a repo without these suites) prints
 #   READY_REPO_GUARDS verdict=SKIP reason=absent tree=<top>   and exits 0.
 # `--print-rows` prints the table (name|argv) and runs nothing.
@@ -49,12 +51,13 @@ if [[ ! -d plugins/soleur/test ]]; then
   exit 0
 fi
 
-# Every row's argv must mean the same under a plain word split, `bash -c` and test-all: no quoting, expansion,
-# glob or escape characters. Checked for all rows before any runs.
+# Every row's argv must mean the same under a plain word split, `bash -c` and test-all, so it is an ALLOWLIST:
+# words of [A-Za-z0-9_./:=+,@%-] joined by single spaces. A denylist of shell metacharacters left `;`, `|`, `&&`,
+# backticks and redirections through (review fix round 1). Checked for all rows before any runs.
+ARGV_SAFE_RE='^[A-Za-z0-9_./:=+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*$'
 for row in ${READY_GUARDS[@]+"${READY_GUARDS[@]}"}; do
-  case "${row#*|}" in
-    *[\'\"\$\*\?\\]*) echo "READY_REPO_GUARDS verdict=RED ran=0 tree=$TOP reason=argv-unsafe row=${row%%|*}"; exit 2 ;;
-  esac
+  [[ "$row" == *"|"* ]] || continue
+  [[ "${row#*|}" =~ $ARGV_SAFE_RE ]] || { echo "READY_REPO_GUARDS verdict=RED ran=0 tree=$TOP reason=argv-unsafe row=${row%%|*}"; exit 2; }
 done
 
 ran=0; red=0
