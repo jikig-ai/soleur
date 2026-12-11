@@ -1,0 +1,11 @@
+# bastion-connector-origins.lock (#12867 C-a, F10, F15): the private origins the bastion's cloudflared may dial, as
+# bastion.tf derives them (local.bastion_connector_origins, `<ip>:<port>`, LC_ALL=C sorted, one per line): web-1's
+# ssh. drain target on tcp/22 and its deploy. webhook on tcp/9000 (both present only while web-1 is a var.web_hosts
+# key), and the registry. origin (local.registry_endpoint). Holder-free: no jump move changes it. The tftest rows in
+# tests/bastion-jump-locals.tftest.hcl hold it equal to the local for the committed jump holder, and
+# bastion-origins-holder-swap.test.sh holds it equal with the holder rewritten to bastion. lib/bastion-lint.py admits
+# exactly these uid-cloudflared rows, as a set. A PR that moves an origin updates this file and owns a "bastion
+# replace follows" hold while the bastion holds a connector.
+10.0.1.10:22
+10.0.1.10:9000
+10.0.1.30:5000

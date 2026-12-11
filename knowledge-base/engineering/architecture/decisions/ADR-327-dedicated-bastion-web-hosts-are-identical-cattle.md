@@ -695,3 +695,60 @@ This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" abov
   (`terraform "apply"`, `ap""ply`, `\apply`, `"terraform" apply`); an apply seen only after quote removal is a
   violation, and a command naming terraform that cannot be split into words is an unreadable apply. The full text is
   in the sweep's header in `tests/scripts/test-jump-holder-gate.sh`.
+
+## Addendum — 2026-12-07 (#12867 connector PR)
+
+**Status: adopting until C-b's activation replace passes its after-read.** The connector PR is two PRs. C-a adds
+`var.tunnel_connector_holders` (default `["web-2"]`), the census model, the replace guard and the bastion's connector
+code, rendered off: the bastion's off render is byte-identical, so C-a needs no replace and takes the "No re-read"
+clause. C-b flips the holders to `["web-2", "bastion"]`; nothing changes live until the bastion replace that follows it.
+Plan: `knowledge-base/project/plans/archive/20261210-221015-2026-12-07-feat-bastion-tunnel-connector-registry-dialer-pr-plan.md` (rulings F1-F17,
+R1-R14, Ruled by CTO agent, 2026-12-07; F15 re-ruled 2026-12-09; the #13894 review's rulings A-H and R10, Ruled by CTO
+agent, 2026-12-10). Acts are in `bastion-host.md`, "The tunnel connector".
+
+This addendum amends five things in the text above:
+
+- **Identity, not origin address.** The 2026-12-07 amendment's "Connector PR" bullet (in the 2026-12-01 addendum)
+  matched each connection's `origin_ip` to a holder's public IPv4. Cloudflare returns `origin_ip` null, so that check
+  cannot be asserted. The bastion instead reads its connector id from cloudflared's `/diag/tunnel` and sends it as
+  Sentry stage `tunnel_connector connector_id=<id>`, on every cloudflared start and once a day. It is matched against
+  the connections API's `conns[].client_id`. The web host's connector is identified by elimination.
+- **Where the two-connector read happens.** It moves from "at its merge" to the after-read that follows C-b's activation
+  replace: census `ok 2` with the bastion's sent id among the live ids, `paused=false status=up`, and dials of
+  `deploy.`, `ssh.` and `registry.`, 10 runs each.
+- **The jump account's `from=`.** While the bastion is a holder, the key `from=` gains 10.0.1.70, because a dial through
+  the bastion's own connector reaches sshd over loopback with that source. The nft input row is unchanged.
+- **Decision wording.** "Through the bastion's connector" (Decision, deploys and Inngest) reads "through the tunnel's
+  connectors": one tunnel has no traffic steering, so a request reaches whichever holder's connector Cloudflare picks.
+- **Replace gating.** The last two sentences of the 2026-12-07 amendment's "Connector PR" bullet ("After it merges, a
+  bastion replace and a replace of the other connector's holder start only when that read shows both connectors active.
+  A bastion recovery is exempt.") are replaced by the rule "No replace takes the last connector" below. The old rule
+  would forbid re-birthing a bastion whose connector is dead.
+
+Field note: the `tunnel_connector` role field named in "Roles are fields" and in "Derived inputs and their owner" does
+not exist. The holders are `var.tunnel_connector_holders`, a set, and the one-holder validation on it reads "exactly one
+`var.web_hosts` key plus an optional `bastion`".
+
+Rules that hold from C-a on:
+
+- **Sole path.** Holders are exactly one `var.web_hosts` key plus an optional `bastion`; the bastion is never the only
+  connector. The bastion is never the only committed holder; it can be the only live connector while the web host's is
+  down. A variable validation checks the shape; preconditions on the tunnel config and the bastion check membership.
+- **Holder-free origins.** The bastion connector's output rows come from `local.bastion_connector_origins`, which never
+  reads the jump holder, so a jump move never changes the bastion's rows. While the bastion is a connector holder, the
+  jump holder must be web-1 or the bastion (a precondition on both the tunnel config and the bastion, not a validation:
+  Terraform 1.10.5 skips a validation under a `-target` that does not reach it). `bastion-origins-holder-swap.test.sh`
+  proves it with the holder rewritten in a sandbox.
+- **No replace takes the last connector.** A guard in `tests/scripts/lib/bastion-host-replace-gate.sh`, called by the
+  bastion replace route and the web-host replace job, refuses a replace whose target holds the sole live connector.
+  Zero live passes; an unreadable census or Sentry read refuses; recovery is exempt. The same library's plan guard runs
+  on the saved plan before every CI apply in the web-platform root, and refuses a plan deleting two or more holder
+  candidates while any connector is live. The bastion's id goes to an infra-only Sentry project, `bastion-identity`.
+  Not covered: an operator-local apply (#13914) and the boot-verify poweroff (#13915).
+- **A new plan dependency.** `hcloud_server.bastion` references the tunnel's token, so a `-target` plan of the bastion
+  now pulls in the Cloudflare tunnel even with the connector off. A Cloudflare API failure fails a bastion birth or
+  replace plan; it fails safe.
+- **Census against the holders.** The census verdict is `ok` only when the live count equals the committed holders count
+  (`tunnel-connector-holders.lock`); `under_expected` pages.
+- **The drain is a revert.** There is no watchdog. Reversal is a revert of C-b plus a bastion replace.
+- **Step 7 (#12871).** Before web-1 is removed, both the `deploy.` origin and the jump drain target must move off it.

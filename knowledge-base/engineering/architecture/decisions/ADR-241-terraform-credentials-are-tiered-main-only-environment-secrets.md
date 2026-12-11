@@ -1655,3 +1655,14 @@ only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (r
   #13921. While no copy is re-added, the remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still
   delivered to 35 jobs, can read every project (#13790); a re-added copy is directly readable by every
   `DOPPLER_TOKEN_INFRA_PRIVILEGED` holder.
+
+### 2026-12-11 (#13102, #9294): the argv-bearer tier-a residual re-dated to 2027-01-31
+
+No status change. The three `tier-a` rows on `tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh` (one per
+deploy-channel name) would expire on 2026-12-15. At that date the deploy Access secret is mid-rotation, and the webhook
+HMAC rotation (Phases A to C) and the closure entry it needs here are still ahead. The rows still resolve through the
+focused #13102 de-shape PR, which edits about 170 byte-critical fixture sites and cannot land safely before then. They
+move to 2027-01-31, the same fuse as the four `cf-access-deploy-token-mint` rows (#13805). This defers only the fuse; it
+retires no row, and #13102 stays open.
+
+Re-date: 2027-01-31 the three argv-bearer tier-a rows (tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh) defer to the focused #13102 de-shape PR; this defers the fuse only and retires no row. Ruled by CTO agent, 2026-12-11.

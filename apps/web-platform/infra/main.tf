@@ -83,6 +83,26 @@ terraform {
   required_version = ">= 1.7"
 }
 
+# (#12867 C-a, F8, #13894 review ruling A) The Sentry root's state, read for the bastion connector-identity DSN;
+# bastion-identity.tf holds the why and the count rule. Same bucket and credentials as the backend above; a
+# different key. Kept in this file because it names the same legacy R2 endpoint (#13199 shrink list).
+data "terraform_remote_state" "sentry" {
+  count   = contains(var.tunnel_connector_holders, "bastion") ? 1 : 0
+  backend = "s3"
+  config = {
+    bucket                      = "soleur-terraform-state"
+    key                         = "web-platform/sentry/terraform.tfstate"
+    region                      = "auto"
+    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_region_validation      = true
+    skip_s3_checksum            = true
+    use_path_style              = true
+  }
+}
+
 provider "doppler" {
   doppler_token = var.doppler_token_tf
 }

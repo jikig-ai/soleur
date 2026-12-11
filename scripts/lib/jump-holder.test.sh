@@ -179,8 +179,10 @@ rc=1"
 # ── 2. Wire rows over the committed tree ────────────────────────────────────────────────────────────────────────
 ok "wire: tunnel.tf indexes the role map with local.jump_holder" \
   "$(grep -qE '^  jump_holder_private_ip[[:space:]]*=[[:space:]]*local\.jump_role_private_ips\[local\.jump_holder\][[:space:]]*$' "$TUN"; echo $?)"
-ok "wire: the ssh. ingress service is ssh://\${local.jump_holder_private_ip}:22" \
-  "$(grep -qF 'service = "ssh://${local.jump_holder_private_ip}:22"' "$TUN"; echo $?)"
+ok "wire: local.tunnel_origin_ssh is ssh://\${local.jump_holder_private_ip}:22 (#12867 C-a named the origin)" \
+  "$(grep -qE '^  tunnel_origin_ssh[[:space:]]*=[[:space:]]*"ssh://\$\{local\.jump_holder_private_ip\}:22"[[:space:]]*$' "$TUN"; echo $?)"
+ok "wire: the ssh. ingress service is local.tunnel_origin_ssh" \
+  "$(grep -qE '^[[:space:]]+service[[:space:]]*=[[:space:]]*local\.tunnel_origin_ssh[[:space:]]*$' "$TUN"; echo $?)"
 ok "wire: no variable \"jump_holder\" in the infra root (no TF_VAR_ override channel)" \
   "$(! grep -qE '^variable "jump_holder"' "$REPO_ROOT"/apps/web-platform/infra/*.tf; echo $?)"
 ok "wire: local.jump_holder is defined in tunnel.tf only (Terraform refuses a duplicate local; the reader reads tunnel.tf)" \
@@ -214,7 +216,7 @@ mut_lib m_word 's = s.replace("/^  jump_holder[ \\t]*=", "/^  jump_holder[a-z_]*
 mut_row "the name widened to jump_holder_*" m_word private_ip_only
 
 # ── Anti-vacuity floor ───────────────────────────────────────────────────────────────────────────────────────────
-MIN_CASES=26
+MIN_CASES=27
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-holder: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
