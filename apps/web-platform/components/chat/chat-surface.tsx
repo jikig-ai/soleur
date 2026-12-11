@@ -50,8 +50,8 @@ import type {
   ChatInteractivePromptMessage,
   ChatDebugEventMessage,
 } from "@/lib/chat-state-machine";
-import { deriveReconnectView } from "@/lib/chat-state-machine";
-import { CONTEXT_RESET_COPY } from "@/components/chat/chat-copy";
+import { deriveReconnectView, resolveStorageNoticeIndex } from "@/lib/chat-state-machine";
+import { CONTEXT_RESET_COPY, WORKSPACE_STORAGE_NOTICE_COPY } from "@/components/chat/chat-copy";
 import { workflowEndedCopy } from "@/lib/workflow-ended-copy";
 import { Button } from "@/components/ui/button";
 
@@ -60,6 +60,26 @@ export type ChatSurfaceVariant = "full" | "sidebar";
 /** #5282 — auto-dismiss window for the transient State-4 "workspace restored"
  *  notice. State 4 is a derived render affordance, not a reducer phase. */
 const RESUMED_NOTICE_MS = 4000;
+
+/**
+ * #13891 (keyward B-3) — the quiet in-chat workspace storage card. A status, not an error: `role="status"` and
+ * `aria-live="polite"`, never `role="alert"`; no icon, no control, no warning colour; the title is a `<p>`, not a
+ * heading. Classes are the `context_reset` card's plus `flex flex-col gap-1` (implementation brief section 2).
+ */
+function WorkspaceStorageNoticeCard({ variant }: { variant: keyof typeof WORKSPACE_STORAGE_NOTICE_COPY }) {
+  const copy = WORKSPACE_STORAGE_NOTICE_COPY[variant];
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-message-type="workspace_storage_notice"
+      className="flex flex-col gap-1 rounded-xl border border-soleur-border-default bg-soleur-bg-surface-1/40 px-4 py-3"
+    >
+      <p className="text-sm font-medium text-soleur-text-primary">{copy.title}</p>
+      <p className="text-sm text-soleur-text-secondary">{copy.body}</p>
+    </div>
+  );
+}
 
 /** Card title, the oauth-scheme action relabel, and the credential noun for a
  *  chat error. The oauth scheme names a "token"; everything else a "key". */
@@ -299,6 +319,7 @@ export function ChatSurface({
     abort,
     connection,
     resumeAfterUnrecoverable,
+    storageNotice,
   } = useWebSocket(conversationId);
 
   const { names: customNames, getDisplayName, getIconPath, loading: teamNamesLoading } = useTeamNames();
@@ -1099,9 +1120,13 @@ export function ChatSurface({
           className={`border-b border-emerald-900/50 bg-emerald-950/20 px-4 py-2 ${isFull ? "md:px-6" : ""}`}
         >
           <span className="text-xs text-emerald-300">
-            {connection.resumedAt
-              ? `— Continuing from ${new Date(connection.resumedAt).toLocaleString()} · workspace restored —`
-              : "— Continuing… · workspace restored —"}
+            {/* #13891 CPO C9 — never say "workspace restored" next to a card saying the latest version was not
+                loaded: while `stale_workspace` shows, the strip says only "Continuing…". */}
+            {storageNotice?.variant === "stale_workspace"
+              ? "Continuing…"
+              : connection.resumedAt
+                ? `— Continuing from ${new Date(connection.resumedAt).toLocaleString()} · workspace restored —`
+                : "— Continuing… · workspace restored —"}
           </span>
         </div>
       )}
@@ -1192,7 +1217,7 @@ export function ChatSurface({
         <div className={`min-w-0 space-y-4 ${widthWrapper}`}>
           {(() => {
             const seenSoFar = new Set<string>();
-            return messages.map((msg, idx) => {
+            const rendered = messages.map((msg, idx) => {
               const isFirst = msg.leaderId && !seenSoFar.has(msg.leaderId);
               if (msg.leaderId) seenSoFar.add(msg.leaderId);
 
@@ -1410,6 +1435,18 @@ export function ChatSurface({
                 </div>
               );
             });
+            // #13891 (CTO V7) — one storage card slot, not a message: it sits after the last settled message and
+            // above any in-flight reply (brief section 5), so a streaming bubble never ends up above it.
+            if (storageNotice) {
+              rendered.splice(
+                resolveStorageNoticeIndex(storageNotice, messages) + 1,
+                0,
+                <div key="workspace-storage-notice" className="min-w-0">
+                  <WorkspaceStorageNoticeCard variant={storageNotice.variant} />
+                </div>,
+              );
+            }
+            return rendered;
           })()}
 
           {isClassifying && (

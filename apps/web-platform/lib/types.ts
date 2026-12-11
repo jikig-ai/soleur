@@ -606,6 +606,15 @@ export type WSMessage =
       reason: ContextResetReason;
       conversationId: string;
     }
+  // #13891 (keyward B-3, CTO V7) — workspace storage STATE frame. Sent only after `session_started`/`session_resumed`
+  // for that conversation has gone out, on every session start and reattach (`null` included), and at session end
+  // (`backup_failed` on a failed save, `null` when a marker cleared). Live-only: no `seq`, never buffered, never in the
+  // `stream_event` fall-through, never resets a stream. Outside the ADR-025 family (re-sent, persists, no `reason`).
+  | {
+      type: "workspace_storage_notice";
+      variant: WorkspaceStorageNoticeVariant | null;
+      conversationId: string;
+    }
   | {
       type: "usage_update";
       conversationId: string;

@@ -2,7 +2,7 @@
 // Tests import these consts directly so render and assertion cannot drift
 // silently. New variants land here, not inline at the render site.
 
-import type { ContextResetReason } from "@/lib/types";
+import type { ContextResetReason, WorkspaceStorageNoticeVariant } from "@/lib/types";
 
 /**
  * #3269 — copy variants for the WS `context_reset` lifecycle notice.
@@ -19,4 +19,22 @@ export const CONTEXT_RESET_COPY: Record<ContextResetReason, string> = {
     "Context was lost. Re-state your request if it built on earlier turns.",
   "tool_use_orphan":
     "Context was lost before the last proposed action ran — name the action and re-state it to continue.",
+};
+
+/**
+ * #13891 (keyward B-3) — the in-chat workspace storage card, one entry per `WorkspaceStorageNoticeVariant`.
+ * Copywriter-approved 2026-12-11 (CPO sign-off C2/C4); verbatim, ASCII apostrophes, no prefix.
+ * "we won't overwrite newer saved work" is true only because the pre-push check in
+ * `server/git-data-replication.ts` ships with it (CPO C1/C10): never split the copy from that check.
+ * `test/chat-surface-workspace-storage-notice.test.tsx` pins these strings and the banned-word list.
+ */
+export const WORKSPACE_STORAGE_NOTICE_COPY: Record<WorkspaceStorageNoticeVariant, { title: string; body: string }> = {
+  stale_workspace: {
+    title: "Latest version not loaded",
+    body: "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+  },
+  backup_failed: {
+    title: "Not backed up yet",
+    body: "Recent changes in this project aren't backed up on our side yet. You can keep working. We've been alerted.",
+  },
 };
