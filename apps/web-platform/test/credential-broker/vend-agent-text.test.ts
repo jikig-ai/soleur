@@ -1,6 +1,7 @@
 /**
  * #11637 PR-3a task 4.4 (AC-A6, AC-A20, AC-A26, AC-A28): one reason -> agent-text map for every `VEND_REASONS` value, the
- * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired; PR-3b1 F79 adds session-restart-required: 17),
+ * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired; PR-3b1 F79 adds session-restart-required: 17;
+ * PR-3b2 adds chain-dead with its emitter: 18),
  * and the create-refusal mapping that keeps a cap or a deny block off the paging reasons.
  * Copy source: knowledge-base/product/design/approvals/credential-vend-copy-deck.md (Agent rows).
  */
@@ -11,22 +12,24 @@ import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@
 import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { stripComments } from "../approval/source-scan";
 
-// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome.
-const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )\bpushed\b|\bran\b(?! nothing\b)/i;
+// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome; "the pushed
+// branch" (CPO review P2's open-a-pull-request sentence) names a branch the user already pushed, not this request's outcome.
+const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )(?<!the )\bpushed\b|\bran\b(?! nothing\b)/i;
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
-  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required", () => {
+  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required; PR-3b2 only chain-dead", () => {
     for (const r of ["cap", "denied-recently", "body-too-large", "session-restart-required"]) expect(VEND_REASONS).toContain(r);
-    // chain-dead waits for its emitter in PR-3b2 (F34); push-not-vended is no reason (F79).
-    for (const r of ["denied", "expired", "chain-dead", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
-    expect(VEND_REASONS).toHaveLength(17);
+    // chain-dead joins with its emitter in PR-3b2 (F34: the forwarder's latched-route 503 body); push-not-vended is no reason (F79).
+    expect(VEND_REASONS).toContain("chain-dead");
+    for (const r of ["denied", "expired", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
+    expect(VEND_REASONS).toHaveLength(18);
     expect(new Set(VEND_REASONS).size).toBe(VEND_REASONS.length);
   });
 
   it("the audit validator keeps every reason, and an unknown one still falls back to internal", () => {
     for (const r of VEND_REASONS) expect(safeVendFields({ reason: r })).toEqual({ reason: r });
-    expect(safeVendFields({ reason: "chain-dead" })).toEqual({ reason: "internal" });
+    expect(safeVendFields({ reason: "push-not-vended" })).toEqual({ reason: "internal" });
   });
 
   it("AP431 is not a fault code (CTO F57: it is denied-recently); the closed RPC code set stays 18", () => {
@@ -81,8 +84,8 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
     expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/^The Owner's approval for this exact request was already used once\./);
     expect(vendAgentText("denied-recently", { kind: "git-push", liftsAt: "10:42 UTC" })).toContain("You can ask again after 10:42 UTC.");
     expect(vendAgentText("body-too-large", { kind: "rest" })).toContain("larger than 3 MiB");
-    expect(vendAgentText("graphql-refused", {})).toContain("`create_pull_request`");
-    expect(vendAgentText("flag-off", {})).toContain("`github_push_branch`");
+    expect(vendAgentText("graphql-refused", {})).toContain("To open a pull request, tell the user to open it on GitHub for the pushed branch.");
+    expect(vendAgentText("flag-off", {})).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list.");
   });
 
   it("session-restart-required equals the copy deck's Agent row exactly, for a push and a request (F79, CPO)", () => {
@@ -165,6 +168,32 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["body-too-large, push", "body-too-large", {}, ["push"]],
     ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
     ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
+    // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
+    ["chain-dead (CPO P-d, 2026-12-10)", "chain-dead", {}, ["push", "request"]],
+    // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): `read` is method exactly GET or HEAD.
+    ["invalid-action, method-override, read (CPO P-a, 2026-12-10; copywriter sign-off owed, C4)", "invalid-action", { subreason: "method-override", read: true }, ["push", "request"]],
+    ["invalid-action, method-override, write (CPO P-a, 2026-12-10; copywriter sign-off owed, C4)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
+    ["invalid-action, method-override, write (CPO P-a, 2026-12-10; copywriter sign-off owed, C4)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
+    ["not-allowlisted, no-repository (CPO P-b, 2026-12-10, write wording 2026-12-11; copywriter sign-off owed, C4)", "not-allowlisted", { subreason: "no-repository" }, ["push", "request"]],
+    ["not-allowlisted, no-repository (CPO P-b, 2026-12-10, write wording 2026-12-11; copywriter sign-off owed, C4)", "not-allowlisted", { subreason: "no-repository", read: true }, ["push", "request"]],
+    [
+      "unclassified, read (CPO P-c, 2026-12-10; route sentences conditional on Phase 10 CI rows; copywriter sign-off owed, C4)",
+      "unclassified",
+      { read: true },
+      ["push", "request"],
+    ],
+    [
+      "unclassified, write (CPO P-c, 2026-12-10, LFS sentence 2026-12-11; replaces the code-only text; copywriter sign-off owed, C4)",
+      "unclassified",
+      { read: false },
+      ["push", "request"],
+    ],
+    [
+      "unclassified, write (CPO P-c, 2026-12-10, LFS sentence 2026-12-11; replaces the code-only text; copywriter sign-off owed, C4)",
+      "unclassified",
+      {},
+      ["push", "request"],
+    ],
   ];
   /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
   const NOT_PRODUCED = [
@@ -189,6 +218,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   it("every Agent row of the deck is produced or named as having no producer", () => {
     expect([...agentRows.keys()].filter((l) => !NOT_PRODUCED.includes(l)).sort()).toEqual([...new Set(PRODUCED.map(([l]) => l))].sort());
     for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
+  });
+
+  it("the pre-P-d chain-dead row is marked superseded by the CPO P-d row", () => {
+    expect(agentRows.get("chain-dead")).toMatch(/ Superseded by CPO P-d \(2026-12-10\): see the next row\.$/);
   });
 
   it("the pre-P5 graphql-refused row is marked superseded by the CPO P5 row", () => {
@@ -221,9 +254,13 @@ describe("every agent text is printable ASCII (CPO P7)", () => {
     "too-many-updates",
     "push-option",
     "receive-pack",
+    "method-override",
+    "no-repository",
   ];
   const CONTEXTS: VendAgentTextContext[] = [
     {},
+    { read: true },
+    { read: false },
     { webAccessSeenOn: false },
     { webAccessSeenOn: true },
     { afterUsedApproval: true },
@@ -264,7 +301,9 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     const t = vendAgentText("graphql-refused", { kind: "rest" });
     expect(t).toContain("for reads or for writes");
     expect(t).toContain("`gh api repos/{owner}/{repo}/pulls`");
-    expect(t).toContain("`create_pull_request`");
+    // CPO review P2 (2026-12-11): no `create_pull_request` tool is named; the user opens the pull request on GitHub.
+    expect(t).toMatch(/To open a pull request, tell the user to open it on GitHub for the pushed branch\.$/);
+    expect(t).not.toContain("create_pull_request");
     expect(t).not.toContain("$");
   });
 
@@ -277,6 +316,135 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
       expect(vendAgentText("invalid-action", { kind: "git-push", subreason })).toBe(generic);
     }
   });
+});
+
+// #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): the cause of a refused read is named. Text only: the
+// verdicts are frozen (conformance/verdict-freeze.test.ts). No text interpolates a request byte.
+describe("#13871 texts (CPO P-a, P-b, P-c)", () => {
+  // CPO review P1 (2026-12-11): the release-download route is gone (the production sandbox denies the release-asset host);
+  // the tarball route stays because B1 (gh trusts the session CA) lands in this PR.
+  const READ_ROUTES = ["For a source archive, use `gh api repos/{owner}/{repo}/tarball/<ref>` instead of an `/archive/` URL."];
+
+  it("method-override: the read text names `_method` anywhere in the query; the write text names the override", () => {
+    const read = vendAgentText("invalid-action", { kind: "rest", subreason: "method-override", read: true });
+    expect(read).toMatch(/^This read has `_method` in its query, or a method-override header,/);
+    expect(read).toContain("including inside a value such as a search term, a branch name or a file path");
+    expect(read).toContain("Do not retry it unchanged: it is refused the same way.");
+    const write = vendAgentText("invalid-action", { kind: "rest", subreason: "method-override", read: false });
+    expect(write).toMatch(/^This request asks GitHub to treat it as a different method/);
+    expect(vendAgentText("invalid-action", { kind: "rest", subreason: "method-override" })).toBe(write);
+  });
+
+  it("read picks a text only for method-override and unclassified; every other invalid-action keeps the generic text", () => {
+    const generic = vendAgentText("invalid-action", { kind: "rest" });
+    for (const subreason of ["framing", "request-target", "content-type", "encoding", "host-mismatch", "placeholder-position"]) {
+      for (const read of [true, false, undefined]) expect(vendAgentText("invalid-action", { kind: "rest", subreason, read })).toBe(generic);
+    }
+    for (const reason of VEND_REASONS.filter((r) => r !== "unclassified" && r !== "invalid-action")) {
+      expect(vendAgentText(reason, { kind: "rest", read: true }), reason).toBe(vendAgentText(reason, { kind: "rest", read: false }));
+    }
+  });
+
+  it("no-repository: one text for reads and writes, naming the repo-less addresses and the `repo:` search trap", () => {
+    const t = vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository" });
+    expect(vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: true })).toBe(t);
+    expect(t).toMatch(/^This request does not name one of this conversation's repositories/);
+    expect(t).toContain("do not retry it as a search limited with `repo:`");
+    expect(t).toContain("such as creating a repository or a gist");
+    expect(t).not.toBe(vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist" }));
+  });
+
+  it("unclassified: the read text holds each route sentence by its own anchor (CPO P-c; Phase 10 removes a failing one)", () => {
+    const read = vendAgentText("unclassified", { kind: "rest", read: true });
+    expect(read).toMatch(/^Soleur has no rule for this kind of GitHub read/);
+    for (const s of READ_ROUTES) expect(read).toContain(s);
+    expect(read).toContain("Release files and Git LFS files can't be downloaded with the Owner's GitHub access yet; tell the user if you need one.");
+    expect(read).not.toMatch(/gh release download|releases\/download/);
+    expect(read).toMatch(/use a GitHub read tool such as `github_read_pr` if it is in your tool list\.$/);
+    const write = vendAgentText("unclassified", { kind: "rest", read: false });
+    expect(write).toMatch(/^Soleur could not tell what this GitHub request would change/);
+    for (const s of READ_ROUTES) expect(write).not.toContain(s);
+    // CPO G (2026-12-11): an LFS batch is a POST, so the write text names LFS before the push route.
+    expect(write.indexOf("Git LFS can't be used with the Owner's GitHub access yet")).toBeGreaterThan(-1);
+    expect(write.indexOf("Git LFS")).toBeLessThan(write.indexOf("`github_push_branch`"));
+  });
+
+  it("no #13871 text depends on anything but the reason, subreason, read and kind (no request byte)", () => {
+    const NOISE: VendAgentTextContext = { liftsAt: "10:42 UTC", webAccessSeenOn: false, afterUsedApproval: true, capScope: "conversation" };
+    const CASES: Array<[VendReason, VendAgentTextContext]> = [
+      ["invalid-action", { subreason: "method-override", read: true }],
+      ["invalid-action", { subreason: "method-override", read: false }],
+      ["not-allowlisted", { subreason: "no-repository" }],
+      ["unclassified", { read: true }],
+      ["unclassified", { read: false }],
+    ];
+    for (const [reason, ctx] of CASES) {
+      for (const kind of ["git-push", "rest"] as const) expect(vendAgentText(reason, { ...ctx, kind, ...NOISE })).toBe(vendAgentText(reason, { ...ctx, kind }));
+    }
+  });
+});
+
+// CPO review rulings P2, P8, P9, P10 (#11637 PR-3b2, 2026-12-11): a tool is named only "if it is in your tool list", no text
+// names `create_pull_request`, and an approval is said to carry over only when it was not used yet and in this conversation.
+describe("review rulings (CPO P2, P8, P9, P10)", () => {
+  const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
+  const OPEN_PR = "To open a pull request, tell the user to open it on GitHub for the pushed branch.";
+
+  it("P2: each push or pull-request way out is the fixed sentence", () => {
+    expect(vendAgentText("flag-off", { subreason: "off" })).toMatch(new RegExp(`${escape(PUSH)}$`));
+    expect(vendAgentText("not-allowlisted", {})).toMatch(/Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here\.$/);
+    expect(vendAgentText("not-allowlisted", { subreason: "no-repository" })).toContain("or use the `github_read_*` and `github_list_*` tools if they are in your tool list.");
+    expect(vendAgentText("read-not-supported", {})).toMatch(/Use a `github_read_\*` or `github_list_\*` tool if one is in your tool list; otherwise tell the user\.$/);
+    expect(vendAgentText("unclassified", { read: false })).toContain(`${PUSH} ${OPEN_PR}`);
+    expect(vendAgentText("invalid-action", { subreason: "method-override", read: false })).toContain(`${PUSH} ${OPEN_PR}`);
+    expect(vendAgentText("approval-unavailable", { subreason: "hash-divergence" })).toMatch(new RegExp(`${escape(PUSH)}$`));
+    for (const ctx of [{ subreason: "web-off", webAccessSeenOn: false }, { subreason: "flag-off" }]) {
+      expect(vendAgentText("session-restart-required", ctx)).toMatch(new RegExp(`${escape(PUSH)}$`));
+    }
+    expect(vendAgentText("body-too-large", { kind: "git-push" })).toContain("Or use the `github_push_branch` platform tool if it is in your tool list.");
+  });
+
+  it("P2: every text that names `github_push_branch` names it only if it is in the tool list", () => {
+    for (const reason of VEND_REASONS) {
+      for (const kind of ["git-push", "rest"] as const) {
+        for (const subreason of [undefined, "off", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates"]) {
+          for (const extra of [{}, { read: true }, { read: false }, { webAccessSeenOn: false }]) {
+            const t = vendAgentText(reason, { kind, subreason, ...extra });
+            if (t.includes("github_push_branch")) expect(t, `${reason} ${subreason}`).toMatch(/`github_push_branch` platform tool if it is in your tool list/);
+          }
+        }
+      }
+    }
+  });
+
+  it("P8: chain-dead says an approval still covers a retry only if it was not used yet", () => {
+    const t = vendAgentText("chain-dead", { kind: "git-push" });
+    expect(t).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list; after the push, the user opens the pull request for that branch on GitHub.");
+    expect(t).toContain("An approval the Owner gave that was not used yet still covers it until 1 hour after it was requested; otherwise the Owner must approve again.");
+    expect(t).not.toMatch(/already gave still covers/);
+  });
+
+  it("P9: host-spelling names codeload.github.com", () => {
+    expect(vendAgentText("not-allowlisted", { subreason: "host-spelling" })).toContain(
+      "Write the host exactly as `github.com`, `api.github.com`, `codeload.github.com` or `uploads.github.com`, with nothing added, and retry once.",
+    );
+  });
+
+  it("P10 (as amended by fix-round P5): settings changed says an approval does not carry over to the new conversation", () => {
+    expect(vendAgentText("session-restart-required", { kind: "git-push", subreason: "flag-off" })).toBe(
+      `GitHub access settings for this workspace changed during this conversation. The Owner's GitHub access was not used for this push. Ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over to the new conversation. ${PUSH}`,
+    );
+  });
+
+  it("fix-round P5: chain-dead's last resort promises no approval gate in the new conversation", () => {
+    expect(vendAgentText("chain-dead", { kind: "git-push" })).toMatch(
+      /If that retry is refused the same way, suggest starting a new conversation; an approval the Owner gave in this conversation does not carry over to it\.$/,
+    );
+  });
+
+  function escape(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
 });
 
 describe("create refusal mapping (AC-A28)", () => {

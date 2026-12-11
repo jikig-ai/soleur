@@ -16,15 +16,35 @@ const h = vi.hoisted(() => ({
   serviceClient: vi.fn(),
   report: vi.fn(),
   marker: vi.fn(),
+  /** #11637 PR-3b2 AC-B16: the RLS pre-read's answer and the broker flag. */
+  target: { value: { data: { tool_name: "mcp__soleur_platform__email_send", workspace_id: "00000000-0000-4000-8000-000000000001" }, error: null } as { data: unknown; error: unknown } },
+  from: vi.fn(),
+  brokerFlag: vi.fn(),
 }));
 
 vi.mock("@/server/request-auth", () => ({ verifiedUserId: async () => h.verified.value }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => {
     h.userClient();
-    return { rpc: (...a: unknown[]) => h.rpc(...a) };
+    return {
+      rpc: (...a: unknown[]) => h.rpc(...a),
+      from: (table: string) => {
+        h.from(table);
+        return {
+          select: (cols: string) => ({
+            eq: (k: string, v: string) => ({
+              maybeSingle: async () => {
+                h.from(table, cols, k, v);
+                return h.target.value;
+              },
+            }),
+          }),
+        };
+      },
+    };
   },
 }));
+vi.mock("@/server/credential-broker/flag", () => ({ resolveCredentialBrokerFlag: (...a: unknown[]) => h.brokerFlag(...a) }));
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: (...a: unknown[]) => {
     h.serviceClient(...a);
@@ -86,6 +106,10 @@ beforeEach(() => {
   h.report.mockReset();
   h.marker.mockReset();
   h.rpc.mockResolvedValue({ data: { outcome: "decided", approval: row() }, error: null });
+  h.from.mockReset();
+  h.brokerFlag.mockReset();
+  h.brokerFlag.mockResolvedValue({ on: true });
+  h.target.value = { data: { tool_name: "mcp__soleur_platform__email_send", workspace_id: WORKSPACE_ID }, error: null };
 });
 
 describe("POST /api/approvals/[id]/decide", () => {
@@ -195,6 +219,81 @@ describe("POST /api/approvals/[id]/decide", () => {
   it("logs the decision marker (lifecycle reconstructable from one grep)", async () => {
     await POST(req({ decision: "approve" }));
     expect(h.marker).toHaveBeenCalledWith("SOLEUR_APPROVAL_DECIDED", expect.objectContaining({ approval_id: APPROVAL_ID, decision: "approve", outcome: "decided", path: "http" }));
+  });
+});
+
+// #11637 PR-3b2 AC-B16 (CTO G10, R8, Phase 8 forks B and C): a vend approve while the broker is off for the row's workspace.
+describe("POST /api/approvals/[id]/decide: the broker gate (AC-B16)", () => {
+  const SHOWN = "b".repeat(64);
+  const vendTarget = () => ({ data: { tool_name: "mcp__soleur_platform__credential_vend", workspace_id: WORKSPACE_ID }, error: null });
+
+  it("a vend approve with the flag off is a 403 { outcome: broker_off } before the RPC: no marker, no op", async () => {
+    h.target.value = vendTarget();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    const res = await POST(req({ decision: "approve", shownActionSha256: SHOWN }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ outcome: "broker_off" });
+    expect(h.rpc).not.toHaveBeenCalled();
+    expect(h.marker).not.toHaveBeenCalled();
+    expect(h.report).not.toHaveBeenCalled();
+    expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+    // The pre-read is the user's RLS read of two scalar columns on the user client, never the service client.
+    expect(h.from).toHaveBeenCalledWith("approval_request", "tool_name, workspace_id", "id", APPROVAL_ID);
+    expect(h.serviceClient).not.toHaveBeenCalled();
+  });
+
+  it.each([[{ on: false, subreason: "read-failed" }], [{ on: false, subreason: "fell-back" }]])(
+    "a failed flag read (%j) is the same 403 plus vendFlagReadFailed",
+    async (flag) => {
+      h.target.value = vendTarget();
+      h.brokerFlag.mockResolvedValue(flag);
+      const res = await POST(req({ decision: "approve", shownActionSha256: SHOWN }));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ outcome: "broker_off" });
+      expect(h.report).toHaveBeenCalledWith("vendFlagReadFailed", null, expect.objectContaining({ approvalId: APPROVAL_ID, userId: USER_ID }));
+      expect(h.rpc).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a flag read that throws is the same 403 plus vendFlagReadFailed", async () => {
+    h.target.value = vendTarget();
+    h.brokerFlag.mockRejectedValue(new Error("flagsmith down"));
+    const res = await POST(req({ decision: "approve", shownActionSha256: SHOWN }));
+    expect(res.status).toBe(403);
+    expect(h.report).toHaveBeenCalledWith("vendFlagReadFailed", null, expect.objectContaining({ approvalId: APPROVAL_ID }));
+  });
+
+  it("flag on: the vend approve reaches the RPC", async () => {
+    h.target.value = vendTarget();
+    const res = await POST(req({ decision: "approve", shownActionSha256: SHOWN }));
+    expect(res.status).toBe(200);
+    expect(h.rpc).toHaveBeenCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: SHOWN });
+  });
+
+  it("a non-vend approve, a deny and a revoke are unaffected: no pre-read, no flag read", async () => {
+    h.target.value = vendTarget();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    expect((await POST(req({ decision: "approve" }))).status).toBe(200);
+    expect((await POST(req({ decision: "deny" }))).status).toBe(200);
+    expect((await POST(req({ decision: "deny", shownActionSha256: SHOWN }))).status).toBe(200);
+    expect(h.from).not.toHaveBeenCalled();
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+  });
+
+  it("not found keeps the 404: no visible row to pre-read, so the RPC answers as today", async () => {
+    h.target.value = { data: null, error: null };
+    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: not authorized", code: "42501" } });
+    const res = await POST(req({ decision: "approve", shownActionSha256: SHOWN }));
+    expect(res.status).toBe(404);
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+  });
+
+  it("a failed pre-read is the 500 decideFailed (fail closed), with no RPC", async () => {
+    h.target.value = { data: null, error: { message: "boom" } };
+    const res = await POST(req({ decision: "approve", shownActionSha256: SHOWN }));
+    expect(res.status).toBe(500);
+    expect(h.rpc).not.toHaveBeenCalled();
+    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID }));
   });
 });
 

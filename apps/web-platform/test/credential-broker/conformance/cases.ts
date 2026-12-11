@@ -21,7 +21,7 @@ import { gzipSync } from "node:zlib";
 import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/intercept";
 import { vendAgentText, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import type { VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import { VEND_CONSUME_DEADLINE_MS, VEND_CREATE_HOOK_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 
 import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT } from "../git-client-decode";
 import { buildPack, commit, DEFAULT_CAPS, FLUSH, pkt, receivePackBody } from "../git-pack-fixture";
@@ -93,6 +93,8 @@ interface ReqOpts {
   auth?: boolean;
   /** Default true when there is a body: a matching `Content-Length`. */
   contentLength?: boolean;
+  /** G8 row 12k: header keys the map-form wire carries with no values (world.ts `RequestSpec.emptyHeaderNames`). */
+  emptyHeaderNames?: readonly string[];
 }
 
 function req(o: ReqOpts): RequestSpec {
@@ -114,6 +116,7 @@ function req(o: ReqOpts): RequestSpec {
     body,
     complete: o.complete ?? true,
     ...(o.secondBody ? { secondBody: o.secondBody } : {}),
+    ...(o.emptyHeaderNames ? { emptyHeaderNames: o.emptyHeaderNames } : {}),
   };
 }
 
@@ -406,11 +409,14 @@ const ROWS: ConformanceRow[] = [
       ["10b", "discovery", req({ host: GH, target: "/other/repo.git/info/refs?service=git-receive-pack" }), GH, "git-push", undefined],
       ["10c", "REST write", restWrite({ target: "/repos/other/repo/pulls" }), API, "rest", undefined],
       ["10d", "receive-pack", pushReq(pushBody(), { target: "/other/repo.git/git-receive-pack" }), GH, "git-push", PUSH_UNPARSED],
-      ["10e", "a repository not resolvable from the bytes (GET /user)", apiRead({ target: "/user" }), API, "rest", undefined],
     ] as const
   ).map(([id, what, r, host, kind, git]) =>
     row(id, `outside the allowlist: ${what}`, [], one(r), [deny("not-allowlisted", "outside-allowlist", { host, kind, rpc: GATE, ...(git ? { git } : {}) })]),
   ),
+  // [#13871, CTO G1] No `{owner}/{repo}` in the bytes: the same refusal, subreason `no-repository` and its CPO P-b text.
+  row("10e", "outside the allowlist: a repository not resolvable from the bytes (GET /user)", [], one(apiRead({ target: "/user" })), [
+    deny("not-allowlisted", "no-repository", { rpc: GATE }),
+  ]),
   // [Review of #13848, security S3] A compare head naming another repository of the fork network reads that repository.
   row("10f", "outside the allowlist: a compare whose head names another repository", [], one(apiRead({ target: `/repos/${REPO}/compare/main...evil:other:main` })), [
     deny("not-allowlisted", "outside-allowlist", { rpc: GATE }),
@@ -444,6 +450,21 @@ const ROWS: ConformanceRow[] = [
   // [CTO R3] A tunnel to a non-inject CONNECT target whose Host and SNI name an inject host must reach the core and be denied.
   // A carrier that routes on the CONNECT target alone forwards it and never runs the core (iron-proxy's route.ts).
   row("12g", "a CONNECT to example.com:443 whose Host and SNI are api.github.com", ["connect", "sni", "connectRoutesBySni"], one(apiRead({ connectTarget: "example.com:443" })), [
+    deny("invalid-action", "host-mismatch", { bodyRead: 0 }),
+  ]),
+  // [G8, CTO 2026-12-10; Phase 1.5 Q5; CTO 2026-12-11 Fork E] iron-proxy never puts `Host` in its header map, so its adapter
+  // appends `["Host", request.host]` when the map has no `host` key in any case and `request.host` is non-empty. 12h is an
+  // adapter mapping (the core reference carrier keeps duplicateHeaders and refuses a Host-less request, the stricter
+  // baseline); 12i, 12j and 12k run through every harness.
+  {
+    ...row("12h", "no Host header: the adapter synthesizes it from request.host (G8)", [], one(apiRead({ hostHeader: null })), [ROW_1]),
+    adapterOnly: true,
+  },
+  row("12i", "a lower-case host header is kept as sent, never duplicated (G8)", [], one(apiRead({ hostHeader: null, headers: [["host", API]] })), [ROW_1]),
+  row("12j", "an empty request.host and no Host header: nothing synthesized (G8)", [], one(apiRead({ host: "", hostHeader: null, connectTarget: `${API}:443`, sni: API })), [
+    deny("invalid-action", "host-mismatch", { host: "", bodyRead: 0 }),
+  ]),
+  row("12k", "a host key with no values counts as present: nothing synthesized (G8)", [], one(apiRead({ hostHeader: null, emptyHeaderNames: ["Host"] })), [
     deny("invalid-action", "host-mismatch", { bodyRead: 0 }),
   ]),
 
@@ -652,6 +673,31 @@ const ROWS: ConformanceRow[] = [
     }),
     ROW_1,
   ]),
+  // [CTO 2026-12-11, Guard 7] The create never injects, so it is outside the revocation budget, but it has its own hook-side
+  // deadline: without it the hook's channel waited 30 s. Refused as the dispatcher's own create timeout is (F60).
+  row(
+    "29b",
+    "createVend never answers",
+    [],
+    {
+      world: { createVend: "hang", fakeTimers: true },
+      steps: [
+        { do: "start", id: "A", req: restWrite() },
+        { do: "await-hang", dep: "createVend" },
+        { do: "advance", ms: VEND_CREATE_HOOK_DEADLINE_MS - 1, unsettled: ["A"] },
+        { do: "advance", ms: 1, unsettled: [] },
+        { do: "finish", id: "A" },
+        { do: "send", req: apiRead() },
+      ],
+    },
+    [
+      deny("approval-unavailable", "create-timeout", {
+        rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+        audits: [auditOf("decision", "no-approval"), auditOf("intercept", "approval-unavailable", "create-timeout")],
+      }),
+      ROW_1,
+    ],
+  ),
   row("30", "actionHashKey throws", [], sends([restWrite(), apiRead()], { actionHashKey: "throw" }), [
     decisionDeny("approval-unavailable", "key-unavailable", { rpc: rpc({ flag: 2, web: 1 }) }),
     ROW_1,
@@ -1048,7 +1094,14 @@ const ROWS: ConformanceRow[] = [
   ).map(([id, what, r, reason, kind]) =>
     row(id, `negative discovery shape: ${what}`, [], one(r), [
       // 45f is a receive-pack POST with no ref update (`receive-pack`, obs N2): a git reply with nothing to echo (side-band 3).
-      deny(reason, id === "45f" ? "receive-pack" : null, { host: GH, kind: kind ?? "rest", rpc: GATE, ...(id === "45f" ? { git: PUSH_UNPARSED } : {}) }),
+      // 45a-45c and 45e are GETs: the unclassified read text (#13871, CPO P-c); the core cannot tell them from a read.
+      deny(reason, id === "45f" ? "receive-pack" : null, {
+        host: GH,
+        kind: kind ?? "rest",
+        rpc: GATE,
+        ...(id === "45f" ? { git: PUSH_UNPARSED } : {}),
+        ...(r.method === "GET" ? { ctx: { read: true } } : {}),
+      }),
     ]),
   ),
 
@@ -1080,6 +1133,39 @@ const ROWS: ConformanceRow[] = [
     consumedInject(1, restAction(), PR_BODY),
   ]),
   row("48b", "a REST write naming the repository in mixed case files the lowercase write's action", [], one(restWrite({ target: "/repos/Acme/Widgets/pulls" })), [createdPending(1, restAction())]),
+
+  // --- #13871: GitHub reads that work with the flag off (CTO G1-G3; CPO P-a..P-c; CLO L1) ----------------------------------
+  // Each is refused as at 87db69acd1 (the verdict columns are frozen, verdict-freeze.test.ts); only the text names the cause.
+  ...(
+    [
+      ["49a", "GET /search/issues", apiRead({ target: "/search/issues?q=is%3Aopen" })],
+      ["49b", "GET /rate_limit", apiRead({ target: "/rate_limit" })],
+      ["49c", "GET /repositories/<id>/contents", apiRead({ target: "/repositories/123456/contents/README.md" })],
+      ["49d", "a write with no repository (POST /user/repos)", restWrite({ target: "/user/repos", body: utf8('{"name":"synthesized"}') })],
+    ] as const
+  ).map(([id, what, r]) => row(id, `no repository in the bytes: ${what}`, [], one(r), [deny("not-allowlisted", "no-repository", { rpc: GATE })])),
+  // `_method` anywhere in the query, values included, is refused at step 3 as before (the decodePercentRunsLegacy floor, counsel
+  // C1); a GET or HEAD gets the P-a read text. The four reads #13871 lists, then a GET carrying an override header.
+  ...(
+    [
+      ["49e", "gh search code payment_method", apiRead({ target: "/search/code?q=payment_method" })],
+      ["49f", "a search for REQUEST_METHOD limited with repo:", apiRead({ target: `/search/code?q=REQUEST_METHOD+repo:${REPO}` })],
+      ["49g", "a contents read on a branch named fix/request_method", apiRead({ method: "HEAD", target: `/repos/${REPO}/contents/README.md?ref=fix/request_method` })],
+      ["49h", "a commits read with path app/models/payment_method.rb", apiRead({ target: `/repos/${REPO}/commits?path=app/models/payment_method.rb` })],
+      ["49i", "a GET carrying X-HTTP-Method-Override", apiRead({ headers: [["X-HTTP-Method-Override", "GET"]] })],
+    ] as const
+  ).map(([id, what, r]) => row(id, `method override on a read: ${what}`, [], one(r), [deny("invalid-action", "method-override", { ctx: { read: true } })])),
+  // An own repository's read that matches no read rule: `unclassified` with the P-c read text naming the allowed route (G2).
+  ...(
+    [
+      ["49j", "a source archive URL", req({ host: GH, target: `/${REPO}/archive/main.tar.gz` })],
+      ["49k", "a release asset URL", req({ host: GH, target: `/${REPO}/releases/download/v1.0.0/widgets.tgz` })],
+    ] as const
+  ).map(([id, what, r]) => row(id, `an own-repository read with no rule: ${what}`, [], one(r), [deny("unclassified", null, { host: GH, rpc: GATE, ctx: { read: true } })])),
+  // The Git LFS batch is a POST: `unclassified` with the P-c write text, which names LFS (CPO G, 2026-12-11).
+  row("49l", "the Git LFS download batch POST", [], one(req({ method: "POST", host: GH, target: `/${REPO}.git/info/lfs/objects/batch`, body: utf8('{"operation":"download","objects":[]}'), headers: [["Content-Type", "application/vnd.git-lfs+json"]] })), [
+    deny("unclassified", null, { host: GH, rpc: GATE }),
+  ]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);

@@ -6,14 +6,18 @@
  *      call, no credential stage, no `body()` (row 6). The router is the adapter's own `route.ts`; a missing CONNECT target routes to the injector (F105).
  *   2. `injector` -> a `TransformRequestRequest` built as iron-proxy's wire would carry it: the header map (one key per name as
  *      sent, every value in order), `request.host`, `request.url` (the request-target), `context.tunnel.target` (the CONNECT
- *      target; no tunnel when there is none), `context.sni` (`""` when none), the body bytes. It is encoded and decoded through
+ *      target; no tunnel when there is none), `context.sni` (`""` when none), the body bytes. A spec's `emptyHeaderNames` become
+ *      keys with no values (row 12k). The `Host` header stays in the map as the row sends it (iron-proxy itself never puts it
+ *      there, Phase 1.5 Q5; the adapter's G8 synthesis then fires only on the rows with no Host header), so no existing row's
+ *      verdict moves. It is encoded and decoded through
  *      the vendored `transform.proto` with the PR-3b2 server's proto-loader options, so the adapter sees what proto3 delivers.
  *      iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (F71), which is the only way its wire says "incomplete": a spec
  *      with `complete: false` is carried as a body cut at cap + 1, a longer body is cut there too.
  *   3. `handleTransformRequest` over the REAL `createInterceptor(world.deps, world.session, IRON_PROXY_CAPABILITIES)`, wrapped
  *      with `withDecideFault` (row 31). The response is encoded and decoded through the proto too.
- *   4. CONTINUE -> iron-proxy forwards `modified_request` when set, else its original request, through `fakeSecrets` (the
- *      secrets transform, only after CONTINUE) and `fakeUpstream`. REJECT -> the client gets the response: nothing forwarded.
+ *   4. CONTINUE -> iron-proxy forwards `modified_request` when set (with the ORIGINAL headers when its header map is empty,
+ *      as measured; CTO Q2), else its original request, through `fakeSecrets` (the secrets transform, only after CONTINUE)
+ *      and `fakeUpstream`. REJECT -> the client gets the response: nothing forwarded.
  *
  * The decoded message's `request.body` is a counting getter over the world's body source, whose second read returns the
  * row's `secondBody` (row 46): the adapter must read it once and forward exactly those bytes (F98).
@@ -95,9 +99,12 @@ function wireBytes(bytes: Uint8Array, complete: boolean): Uint8Array {
 }
 
 function encodeRequest(spec: RequestSpec, body: Uint8Array): TransformRequestRequest {
+  const headers = headerMap(spec.headers);
+  // G8 row 12k: a key the wire carries with no values (proto3 keeps an empty `HeaderValues`).
+  for (const name of spec.emptyHeaderNames ?? []) headers[name] ??= { values: [] };
   return {
     context: { sni: spec.sni ?? "", tunnel: spec.connectTarget === null ? null : { target: spec.connectTarget } },
-    request: { method: spec.method, url: spec.requestTarget, headers: headerMap(spec.headers), body, host: spec.host, remote_addr: "10.0.0.2:41000" },
+    request: { method: spec.method, url: spec.requestTarget, headers, body, host: spec.host, remote_addr: "10.0.0.2:41000" },
   };
 }
 
@@ -141,9 +148,13 @@ function ironProxyCarrier(world: World): Carrier {
       const verdict = seen.verdict;
 
       if (res.action === TransformAction.TRANSFORM_ACTION_CONTINUE) {
-        // iron-proxy forwards `modified_request` when set, else the request it holds (the bytes it buffered and sent).
-        const forwarded = res.modified_request
-          ? forwardedOf(res.modified_request, res.modified_request.body ?? new Uint8Array(0))
+        // iron-proxy forwards `modified_request` when set, else the request it holds (the bytes it buffered and sent). A
+        // `modified_request` whose header map is EMPTY keeps the ORIGINAL headers (measured, Phase 1.5 row
+        // `modified-request-header-drop`; CTO 2026-12-11 Q2): modelled here so an adapter that sends one is seen forwarding
+        // the stripped header beside the credential.
+        const mod = res.modified_request;
+        const forwarded = mod
+          ? forwardedOf({ ...mod, headers: headerList(mod.headers).length === 0 ? msg.request?.headers : mod.headers }, mod.body ?? new Uint8Array(0))
           : forwardedOf(msg.request ?? {}, body);
         fakeUpstream(fakeSecrets(forwarded, { continued: true }));
         return {

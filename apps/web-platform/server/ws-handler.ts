@@ -23,7 +23,8 @@ import { getCurrentRepoUrl } from "@/server/current-repo-url";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
-import { ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { decideTargetReader, resolveVendGate } from "./approval/vend-gate";
 import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
@@ -1835,6 +1836,8 @@ function reattachApprovals(
         if (typeof data !== "boolean") throw new Error("viewer role read failed");
         return data ? "owner" : "member";
       },
+      // AC-B16 (#11637 PR-3b2): a vend card is re-sent only while the credential broker is on for its workspace.
+      vendGate: resolveVendGate,
     });
   })().catch((err) => {
     // Only the workspace resolution can reject here (`reemitLiveApprovals` never throws): report it, never swallow it. The
@@ -2958,11 +2961,16 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
       try {
+        // AC-B16 (#11637 PR-3b2): the pre-read runs on the RAW tenant client (the socket user's RLS), never the narrowed one.
+        const decideGate = {
+          readTarget: decideTargetReader(tenantDecide),
+          vendGate: resolveVendGate,
+        };
         const result = await decideApproval(toApprovalRpcClient(tenantDecide), {
           id: msg.approvalId,
           decision: msg.decision,
           shownActionSha256: msg.shownActionSha256,
-        });
+        }, decideGate);
         const row = result.approval;
         logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
           approval_id: row.id,
@@ -2987,6 +2995,21 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           sendToClient(row.requested_by_user_id, statusFrame);
         }
       } catch (err) {
+        // AC-B16 (#11637 PR-3b2): the credential broker is off for the row's workspace. Refused before the RPC: nothing was
+        // recorded, the row is still pending, no marker, no waiter is woken. The card shows the broker alert with Deny only.
+        if (err instanceof ApprovalBrokerOffError) {
+          if (err.readFailed) {
+            reportApprovalOp("vendFlagReadFailed", null, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          }
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "broker_off",
+          });
+          break;
+        }
         // AP409 (#11637, mig 198): the card did not show the current credential vend request. Nothing was recorded and
         // the row is still pending: the card shows its out-of-date state ("stale") in place; no waiter is woken.
         if (err instanceof ApprovalVendUnshownError) {

@@ -27,13 +27,16 @@ export const VEND_REASONS = [
   "internal",
   // #11637 PR-3a (CTO F34, F57): the outcomes the vend create produces, each with agent text (vend-agent-text.ts). A cap or
   // a recent deny is never a paging reason (AC-A28). A denied or expired row is no producer's answer: the agent's retry
-  // reads no-approval, or denied-recently from the create. chain-dead joins with its emitter in PR-3b2 (F34).
+  // reads no-approval, or denied-recently from the create.
   "cap",
   "denied-recently",
   "body-too-large",
   // #11637 PR-3b1 (F79, F85): the interceptor's latch. Once a session observed the flag or web access off, every later
   // request is refused with this reason (subreason `flag-off` or `web-off`) until the session ends.
   "session-restart-required",
+  // #11637 PR-3b2 (F34, CTO G14/G15, CPO P-d): the chain is down. The core never decides it (it is out of BrokerDenyReason);
+  // its text is the forwarder's latched-route 503 body, armed by server/egress-chain.ts.
+  "chain-dead",
 ] as const;
 export type VendReason = (typeof VEND_REASONS)[number];
 
@@ -96,6 +99,9 @@ export const VEND_INTERCEPT_SUBREASONS = [
   "too-many-updates",
   "push-option",
   "receive-pack",
+  // #11637 PR-3b2 (#13871, CTO G1): `not-allowlisted` for a request that names no `{owner}/{repo}` at all (`/user`, `/search`,
+  // `/rate_limit`, `/repositories/<id>`), told apart from `outside-allowlist` for its own agent text (CPO P-b). Same refusal.
+  "no-repository",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
@@ -119,6 +125,17 @@ export type VendAuditFields = Partial<Record<VendAuditKey, string>>;
 
 /** The only Sentry tags of a refusal. */
 export const VEND_AUDIT_TAGS = Object.freeze(["reason", "subreason"] as const);
+
+/**
+ * The Sentry fingerprint of a refusal (#11637 PR-3b2, CTO G9): one issue per (reason, subreason), so the
+ * `credential-vend-refused` alert (issue-alerts.tf) throttles each pair on its own and one noisy pair cannot use up the
+ * window of another. Built from already-validated values only (closed-set tokens, never an id); the emitter and the
+ * `beforeSend` rebuild (sentry-scrub.ts) both call it, so the two cannot disagree. No reason, no fingerprint.
+ */
+export function vendRefusalFingerprint(safe: Pick<VendAuditFields, "reason" | "subreason">): string[] | undefined {
+  if (!safe.reason) return undefined;
+  return ["credential-vend-refused", safe.reason, safe.subreason ?? "none"];
+}
 
 const REASONS = new Set<string>(VEND_REASONS);
 /** The decision's and the create's own subreasons (the flag, consume, interceptor and RPC-code ones are listed above). */
@@ -151,14 +168,16 @@ export type VendSubreason =
   | `list-failed:${(typeof VEND_RPC_CODES)[number]}`
   | `rpc_error:${(typeof VEND_RPC_CODES)[number]}`;
 
-const SUBREASONS = new Set<string>([
+/** Every member of `VendSubreason`, listed (the egress chain protocol's `CHANNEL_SUBREASONS` is pinned equal to it). */
+export const VEND_SUBREASONS: readonly VendSubreason[] = Object.freeze([
   ...VEND_FLAG_SUBREASONS,
   ...VEND_CONSUME_SUBREASONS,
   ...VEND_OTHER_SUBREASONS,
-  ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}`),
+  ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}` as const),
   ...VEND_INTERCEPT_SUBREASONS,
-  ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
+  ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
 ]);
+const SUBREASONS = new Set<string>(VEND_SUBREASONS);
 // `push-discovery` (#11637 PR-3b1, AC-L7): the receive-pack ref advertisement and the `0000` flush, injected without an approval.
 const CLASSES = new Set(["git-push", "rest", "graphql", "read", "push-discovery", "unknown"]);
 /** Who wrote the line: the vend decision, or the interceptor's own refusals (PR-3b1, F92). */

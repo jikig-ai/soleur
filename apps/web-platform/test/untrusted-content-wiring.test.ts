@@ -49,6 +49,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 }));
 
 import { buildAgentQueryOptions } from "@/server/agent-runner-query-options";
+import { createEgressChainNoticeHook } from "@/server/egress-chain-notice-hook";
 import { resolveWorkspaceMode } from "@/server/workspace-mode";
 import { resolveUntrustedContentFlags, RESOLVE_TIMEOUT_MS } from "@/server/resolve-untrusted-content-flags";
 
@@ -243,6 +244,7 @@ describe("resolveUntrustedContentFlags", () => {
 
 const bashEntries = (opts: unknown) => postToolUse(opts).filter((e) => e.matcher === "Bash");
 const matchers = (opts: unknown) => postToolUse(opts).map((e) => e.matcher);
+const notice = createEgressChainNoticeHook({ conversationId: "00000000-0000-4000-8000-0000000000c1", generation: 1 });
 const ghInput = {
   hook_event_name: "PostToolUse",
   tool_name: "Bash",
@@ -363,6 +365,13 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       extra: { webEgress: egress, enableUntrustedContentClassify: true, enablePhaseSurfaceHint: true, enableContextQueries: true },
       expect: ["Bash", "Bash", "Skill", "Skill", "WebFetch"],
     },
+    // #11637 PR-3b2 (F1, R11; CTO fork 5): the chain notice, passed whenever the broker flag read on. Additive, never a rewriter.
+    { name: "egress + chain notice", extra: { webEgress: egress, egressChainNoticeHook: notice }, expect: ["Bash", "Bash"] },
+    {
+      name: "everything on + chain notice",
+      extra: { webEgress: egress, enableUntrustedContentClassify: true, enablePhaseSurfaceHint: true, enableContextQueries: true, egressChainNoticeHook: notice },
+      expect: ["Bash", "Bash", "Skill", "Skill", "WebFetch", "Bash"],
+    },
   ];
   let registered = 0;
   for (const row of CENSUS) {
@@ -371,12 +380,22 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       expect(matchers(buildAgentQueryOptions({ ...minArgs, ...row.extra }))).toEqual(row.expect);
     });
   }
-  it("registered every census row (a half-empty table must fail)", () => expect(registered).toBe(6));
+  it("registered every census row (a half-empty table must fail)", () => expect(registered).toBe(8));
+
+  it("the chain notice is the one failure-event hook, Bash only, the same instance as its post-tool entry; absent without it", () => {
+    const on = buildAgentQueryOptions({ ...minArgs, webEgress: egress, egressChainNoticeHook: notice }) as unknown as { hooks: Record<string, Matcher[]> };
+    expect(on.hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
+    expect(on.hooks.PostToolUseFailure[0].hooks).toEqual([notice]);
+    expect(postToolUse(on).at(-1)?.hooks).toEqual([notice]);
+    const off = buildAgentQueryOptions({ ...minArgs, webEgress: egress }) as unknown as { hooks: Record<string, unknown> };
+    expect(Object.hasOwn(off.hooks, "PostToolUseFailure")).toBe(false);
+  });
 
   it("exactly one hook in any configuration can emit updatedToolOutput, it is the WebFetch one, and none emits classifierContext", async () => {
     const configs = [
       { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true },
       { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true, enablePhaseSurfaceHint: true, enableContextQueries: true },
+      { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true, egressChainNoticeHook: notice },
     ];
     let driven = 0;
     for (const cfg of configs) {

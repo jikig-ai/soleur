@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TC_VERSION } from "@/lib/legal/tc-version";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import {
   APPROVAL_ID,
@@ -49,6 +49,10 @@ const h = vi.hoisted(() => ({
   failNextTenant: { value: false },
   tenantClient: { value: null as unknown },
   RuntimeAuthError: null as unknown as new (message: string, cause?: string) => Error,
+  /** #11637 PR-3b2 AC-B16: the decide pre-read's answer (the tenant client's RLS read) and the broker flag. */
+  decideTarget: { value: { data: null, error: null } as { data: unknown; error: unknown } },
+  targetReads: [] as string[],
+  brokerFlag: vi.fn(),
 }));
 
 vi.mock("@/server/current-repo-url", () => ({ getCurrentRepoUrl: vi.fn(async () => "https://github.com/acme/repo.git") }));
@@ -80,7 +84,19 @@ vi.mock("@/lib/supabase/tenant", () => {
       },
     });
   const tenantClient = {
-    from: () => chain(),
+    from: (table?: string) =>
+      table === "approval_request"
+        ? {
+            select: (cols: string) => ({
+              eq: () => ({
+                maybeSingle: async () => {
+                  h.targetReads.push(cols);
+                  return h.decideTarget.value;
+                },
+              }),
+            }),
+          }
+        : chain(),
     rpc: (...a: unknown[]) => h.tenantRpc(...a),
   };
   h.tenantClient.value = tenantClient;
@@ -117,6 +133,8 @@ vi.mock("@/server/approval/flag", () => ({
 }));
 
 // The resume paths' unrelated collaborators: engine binding guard and in-flight checkpoint restore.
+vi.mock("@/server/credential-broker/flag", () => ({ resolveCredentialBrokerFlag: (...a: unknown[]) => h.brokerFlag(...a) }));
+
 vi.mock("@/server/agent-engine-route-guard", () => ({
   assertLegacyConversationEngineBinding: vi.fn(async () => {}),
   assertLegacyEngineBinding: vi.fn(),
@@ -190,6 +208,9 @@ beforeEach(() => {
   h.flagWorkspace.value = null;
   h.flagCalls.length = 0;
   h.resolveWorkspaceError.value = null;
+  h.decideTarget.value = { data: { tool_name: TOOLS.emailSend, workspace_id: WORKSPACE_ID }, error: null };
+  h.targetReads.length = 0;
+  h.brokerFlag.mockResolvedValue({ on: true });
   h.tenantRpc.mockImplementation(async (fn: string) => {
     if (fn === "decide_approval") return { data: { outcome: "decided", approval: row() }, error: null };
     if (fn === "is_workspace_owner") return { data: true, error: null };
@@ -382,6 +403,65 @@ describe("approval_decide", () => {
   });
 });
 
+// #11637 PR-3b2 AC-B16 (CTO G10, R8, Phase 8 forks B and C).
+describe("approval_decide: the broker gate on a vend approve (AC-B16)", () => {
+  const SHOWN = "b".repeat(64);
+  const op = (c: unknown[]) => (c[1] as { op?: string }).op;
+  const vend = () => {
+    h.decideTarget.value = { data: { tool_name: "mcp__soleur_platform__credential_vend", workspace_id: WORKSPACE_ID }, error: null };
+  };
+
+  it("flag off: the deciding socket gets the pending card with outcome broker_off; no RPC, no waiter wake, no marker, no error frame", async () => {
+    vend();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    const reg = registerWaiter(APPROVAL_ID);
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: SHOWN }));
+    const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+    expect(woken).toBe("not woken");
+    expect(h.tenantRpc.mock.calls.some((c) => c[0] === "decide_approval")).toBe(false);
+    expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "broker_off" });
+    expect(frames(s).some((f) => f.type === "error")).toBe(false);
+    expect(h.logWarn.mock.calls.some((c) => String(c[1]).startsWith("SOLEUR_APPROVAL_DECIDED"))).toBe(false);
+    expect(h.targetReads).toEqual(["tool_name, workspace_id"]);
+    expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+    expect([...h.warn.mock.calls, ...h.report.mock.calls].map(op)).not.toContain("approval-vend-flag-read-failed");
+  });
+
+  it("a failed flag read: the same frame plus approval-vend-flag-read-failed (warn) carrying the id", async () => {
+    vend();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "read-failed" });
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: SHOWN }));
+    expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "broker_off" });
+    expect(h.warn.mock.calls.map(op)).toContain("approval-vend-flag-read-failed");
+    expect(JSON.stringify(h.warn.mock.calls.find((c) => op(c) === "approval-vend-flag-read-failed"))).toContain(APPROVAL_ID);
+    expect(h.report.mock.calls.map(op)).not.toContain("approval-decide-failed");
+  });
+
+  it("flag on: the vend approve reaches the RPC", async () => {
+    vend();
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: SHOWN }));
+    expect(h.tenantRpc).toHaveBeenCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: SHOWN });
+  });
+
+  it("deny and a non-vend approve are never gated: no pre-read, no flag read", async () => {
+    vend();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ decision: "deny" }));
+    await send(USER_ID, decideFrame());
+    expect(h.targetReads).toEqual([]);
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+    expect(h.tenantRpc.mock.calls.filter((c) => c[0] === "decide_approval")).toHaveLength(2);
+  });
+});
+
 describe("cross-kind resolution bypass: a review gate and an approval can never resolve each other", () => {
   it("review_gate_response carrying an approval's id does not wake the waiter, does not decide, and is refused", async () => {
     const reg = registerWaiter(APPROVAL_ID);
@@ -564,6 +644,45 @@ describe("reattach re-send", () => {
     const card = frames(s).find((f) => f.type === "approval_request") as Extract<WSMessage, { type: "approval_request" }>;
     expect(card).toMatchObject({ approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", requestCount: 2, viewerRole: "owner" });
     expect(card.view!.fields.map((f) => f.value).join("|")).toContain("Updated pricing");
+  });
+
+  // #11637 PR-3b2 AC-B16 (CTO G10, Phase 8 fork D): the handler wires the broker gate into reattach.
+  it("a live vend row is re-sent only while the broker is on for its workspace; a push row always is", async () => {
+    const vendAction = canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/example-repo",
+      updates: [{ ref: "refs/heads/feature-x", old: "0".repeat(40), new: "a".repeat(40) }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+    const VEND_ID = "3c1f8a2e-5b7d-4e9a-8c6f-1d2e3f4a5b6c";
+    const vendHash = computeActionHash({ toolName: "mcp__soleur_platform__credential_vend", workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: vendAction });
+    const vendRow = {
+      approval: row({ id: VEND_ID, tool_name: "mcp__soleur_platform__credential_vend", status: "pending", decided_at: null, decided_by: null, canonical_action: vendAction, action_sha256: vendHash }),
+      request_count: 1,
+    };
+    h.flagOn.value = true;
+    for (const [flag, ids] of [
+      [{ on: false, subreason: "off" }, [APPROVAL_ID]],
+      [{ on: true }, [VEND_ID, APPROVAL_ID]],
+    ] as const) {
+      h.brokerFlag.mockReset();
+      h.brokerFlag.mockResolvedValue(flag);
+      h.serviceRpc.mockResolvedValue({ data: [vendRow, liveRow()], error: null });
+      const s = makeSession(CONVERSATION_ID);
+      await resume(s);
+      await settle();
+      expect(frames(s).filter((f) => f.type === "approval_request").map((f) => (f as { approvalId: string }).approvalId)).toEqual(ids);
+      expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+      sessions.delete(USER_ID);
+    }
+  });
+
+  it("no live vend row: zero broker flag reads on attach", async () => {
+    h.flagOn.value = true;
+    h.serviceRpc.mockResolvedValue({ data: [liveRow()], error: null });
+    await resume(makeSession(CONVERSATION_ID));
+    await settle();
+    expect(h.brokerFlag).not.toHaveBeenCalled();
   });
 
   it("flag on: agentWaiting reflects whether THIS process still holds the agent's wait for the request", async () => {

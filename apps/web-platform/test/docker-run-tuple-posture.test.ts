@@ -157,6 +157,7 @@ describe("masked-/proc docker suite: static arms (no docker daemon needed)", () 
   const ROWS: Array<[string, string, (copy: string) => void]> = [
     ["cli-tools FROM another digest", "BASE_LINEAGE", (c) => edit(path.join(c, "Dockerfile"), (t) => t.replace(CLI_TOOLS_FROM, (_m, a: string, _d: string, b: string) => `${a}00000000${b}`))],
     ["runner FROM builder", "BASE_LINEAGE", (c) => edit(path.join(c, "Dockerfile"), (t) => t.replace("FROM cli-tools AS runner", "FROM builder AS runner"))],
+    ["a second FROM scratch stage", "BASE_LINEAGE", (c) => edit(path.join(c, "Dockerfile"), (t) => t.replace("FROM scratch AS egress-injector", "FROM scratch AS egress-injector\nFROM scratch AS extra"))],
     ["ENV PATH puts /usr/bin first", "PATH_ORDER", (c) => edit(path.join(c, "Dockerfile"), (t) => t.replace("ENV NODE_ENV=production", "ENV NODE_ENV=production\nENV PATH=/usr/bin:/usr/local/bin:$PATH"))],
     ["ENV PATH from an unresolved ARG", "PATH_ORDER", (c) => edit(path.join(c, "Dockerfile"), (t) => t.replace("ENV NODE_ENV=production", "ENV NODE_ENV=production\nENV PATH=$EXTRA_PATH"))],
     ["bwrap given a file capability", "ELEVATION", (c) => edit(path.join(c, "Dockerfile"), (t) => `${t}\nRUN setcap cap_sys_admin+ep /usr/bin/bwrap\n`)],

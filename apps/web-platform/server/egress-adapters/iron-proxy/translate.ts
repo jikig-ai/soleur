@@ -9,6 +9,11 @@
  * - `request.host` is `host`; `context.tunnel.target` is `connectTarget`; `context.sni` is `sni`. proto3 sends `""` for an
  *   unset string, which is read as "not supplied" (null).
  * - The header map becomes `[name, value]` pairs, one per value, names as iron-proxy sent them, map order then value order.
+ * - G8 (CTO 2026-12-10; Phase 1.5 Q5): iron-proxy never puts `Host` in the header map (Go moves it to `req.Host`, HTTP/1.1 and
+ *   HTTP/2, measured), so `["Host", request.host]` is appended when the map has no `host` key in any case (a key with no
+ *   values still counts as present) and `request.host` is non-empty. A key that is present is kept exactly as sent, never
+ *   replaced or duplicated; the core's `bindHost` still binds and normalizes the result, and the carrier keeps
+ *   `duplicateHeaders: true`. A tunnel whose inner `Host` differs from its SNI never reaches here: the injector answers 400.
  * - `body()` reads the wire body once, on first call, and resolves the same object on every later call (adapter obligation
  *   2, F98). iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (F71), so `complete` is `bytes.length <= cap` (obligation 1).
  *
@@ -25,11 +30,14 @@ function nonEmpty(v: unknown): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
-function headerPairs(map: Record<string, HeaderValues> | undefined): ReadonlyArray<readonly [string, string]> {
+function headerPairs(map: Record<string, HeaderValues> | undefined, host: string): ReadonlyArray<readonly [string, string]> {
   const pairs: Array<readonly [string, string]> = [];
+  let hostKey = false;
   for (const [name, hv] of Object.entries(map ?? {})) {
+    if (name.toLowerCase() === "host") hostKey = true;
     for (const value of hv?.values ?? []) pairs.push(Object.freeze([name, String(value)] as const));
   }
+  if (!hostKey && host !== "") pairs.push(Object.freeze(["Host", host] as const));
   return Object.freeze(pairs);
 }
 
@@ -37,13 +45,14 @@ export function fromTransformRequest(msg: TransformRequestRequest): InterceptedR
   const request = msg.request ?? {};
   const context = msg.context ?? {};
   let memo: Promise<InterceptedBody> | null = null;
+  const host = String(request.host ?? "");
   return {
     method: String(request.method ?? ""),
-    host: String(request.host ?? ""),
+    host,
     connectTarget: nonEmpty(context.tunnel?.target),
     sni: nonEmpty(context.sni),
     requestTarget: String(request.url ?? ""),
-    headers: headerPairs(request.headers),
+    headers: headerPairs(request.headers, host),
     body() {
       if (memo === null) {
         const bytes = request.body ?? EMPTY;

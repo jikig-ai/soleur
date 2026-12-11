@@ -237,6 +237,45 @@ export interface BuildAgentEnvOptions {
    * `seccompArtifactFor` in agent-sandbox-seccomp.ts, shared with `buildAgentSandboxConfig`.
    */
   sandboxUnixDeny?: boolean;
+  /**
+   * #11637 PR-3b2 Phase 6 (R6, F95, AC-B1): the flag-on row, present ONLY when the session's broker chain is live (armed and
+   * acknowledged by the forwarder). The real scoped token is held by the injector alone; the session gets the per-session
+   * stand-in `brokerPlaceholder` as `GH_TOKEN` and through the fixed-body askpass as `GIT_INSTALLATION_TOKEN`, the CA bundle
+   * (system roots + the session CA, a copy sandboxed clients can read; server/broker-session-files.ts) as every key of
+   * `BROKER_LIVE_TRUST_ENV`, and `noProxy` (the inject hosts removed;
+   * the same value the SandboxNetworkAccess arm reads) as `NO_PROXY`. `HTTP(S)_PROXY` stays the forwarder and
+   * `NODE_USE_ENV_PROXY` is never set. Requires `egressProxy` and `gitAskpassScriptPath`; never with `ghToken` or
+   * `gitInstallationToken` (a flag-on session never mints the unscoped token, F2, AC-L15).
+   */
+  brokerLive?: BrokerLiveEnv;
+}
+
+/** The flag-on env row's inputs (see `BuildAgentEnvOptions.brokerLive`). */
+export interface BrokerLiveEnv {
+  brokerPlaceholder: string;
+  /** The session's CA bundle: the system roots followed by the session CA (`prepareBrokerSessionFiles`). */
+  caBundlePath: string;
+  noProxy: string;
+}
+
+/**
+ * The trust keys of the brokerLive row, all set to the CA bundle (review B1, design-architecture P2-1): `SSL_CERT_FILE` for
+ * Go (`gh`) and OpenSSL clients, `GIT_SSL_CAINFO` for git (it REPLACES libcurl's roots, hence a bundle, not the CA alone), and
+ * `NODE_EXTRA_CA_CERTS` for Node. The CI session rows (test/infra/egress-chain/session-rows.ts) take these values from
+ * `buildAgentEnv`. The Claude Code CLI process inherits these keys too, not only its sandboxed tool children (CTO R7): the SDK
+ * session's env is the CLI's env, so the CLI's own model calls trust this bundle (server/broker-session-files.ts).
+ */
+export const BROKER_LIVE_TRUST_ENV = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"] as const;
+
+/** The stand-in's shape (CTO Phase 6 fork 8): printable, never a `gh*_` token prefix. */
+const BROKER_PLACEHOLDER_RE = /^soleur-stand-in-[0-9a-f]{32}$/;
+
+function assertBrokerLive(opts: BuildAgentEnvOptions, b: BrokerLiveEnv): void {
+  if (opts.ghToken || opts.gitInstallationToken) throw new Error("buildAgentEnv: brokerLive with an installation token");
+  if (!opts.egressProxy) throw new Error("buildAgentEnv: brokerLive without the egress forwarder");
+  if (!opts.gitAskpassScriptPath) throw new Error("buildAgentEnv: brokerLive without the askpass path");
+  if (!BROKER_PLACEHOLDER_RE.test(b.brokerPlaceholder)) throw new Error("buildAgentEnv: brokerLive stand-in is malformed");
+  if (!b.caBundlePath.startsWith("/") || b.noProxy.length === 0) throw new Error("buildAgentEnv: brokerLive CA path or NO_PROXY missing");
 }
 
 /**
@@ -294,6 +333,12 @@ export function buildAgentEnv(
   if (opts?.ghToken) {
     env.GH_TOKEN = opts.ghToken;
   }
+  // #11637 PR-3b2 (R6, F95): the flag-on row's stand-in, never the token (see BuildAgentEnvOptions.brokerLive).
+  const brokerLive = opts?.brokerLive;
+  if (brokerLive) {
+    assertBrokerLive(opts as BuildAgentEnvOptions, brokerLive);
+    env.GH_TOKEN = brokerLive.brokerPlaceholder;
+  }
 
   // In-sandbox raw-git credential path (plan item 1). `GH_TOKEN` authenticates
   // the `gh` CLI but NOT `git push`/`fetch`/`pull`. These six vars are the
@@ -318,6 +363,12 @@ export function buildAgentEnv(
     env.GIT_INSTALLATION_TOKEN = opts.gitInstallationToken;
     env.GIT_TERMINAL_PROMPT = "0";
     // GIT_CONFIG_NOSYSTEM / GIT_CONFIG_GLOBAL ride GIT_CARRIER_ENV_PIN for every session (#9600).
+  } else if (brokerLive && opts?.gitAskpassScriptPath) {
+    // The same fixed-body askpass set, carrying the stand-in: the injector replaces the Authorization header (F95).
+    env.GIT_ASKPASS = opts.gitAskpassScriptPath;
+    env.GIT_USERNAME = "x-access-token";
+    env.GIT_INSTALLATION_TOKEN = brokerLive.brokerPlaceholder;
+    env.GIT_TERMINAL_PROMPT = "0";
   }
 
   // feat-open-web-egress (#9534) — credentialed per-session proxy URL. Set
@@ -339,13 +390,17 @@ export function buildAgentEnv(
     const proxyUrl = `http://${opts.egressProxy.workspaceId}:${opts.egressProxy.token}@127.0.0.1:${opts.egressProxy.port}`;
     // Curl-class stacks DO honor this. One source with the SandboxNetworkAccess
     // arm (#12585, CTO T1): server/sandbox-network-access.ts.
-    const noProxy = WEB_EGRESS_NO_PROXY;
+    // #11637 PR-3b2 (R6, Guard 6 row 4): a brokerLive session's one per-session value, shared with the arm.
+    const noProxy = brokerLive ? brokerLive.noProxy : WEB_EGRESS_NO_PROXY;
     env.HTTP_PROXY = proxyUrl;
     env.HTTPS_PROXY = proxyUrl;
     env.http_proxy = proxyUrl;
     env.https_proxy = proxyUrl;
     env.NO_PROXY = noProxy;
     env.no_proxy = noProxy;
+  }
+  if (brokerLive) {
+    for (const key of BROKER_LIVE_TRUST_ENV) env[key] = brokerLive.caBundlePath;
   }
 
   // Deployed plugin root for the agent's `bash` shell-outs (Slice B / #6223).

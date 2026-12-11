@@ -76,6 +76,8 @@ data_rows() { [[ -f "$1" ]] || return 0; awk -F'\t' 'NR == 1 && $1 == "id" { nex
 #         (lefthook.yml, scripts/test-all.sh, scripts/hooks/pre-push).
 #   a2b, a6  arm-check-sites.test.sh: the canonical `grep -rlF` and TOMB_RE both sweep plugins/soleur/skills/.
 #   cpr   changed-path-readers.test.sh: CODE_ROOTS, the tracked workflows and PROSE_FILES (skills and one agent).
+#   ipp   iron-proxy-image-pin.test.ts Guard 3: `git grep -lIiE` over every tracked file (scope `.`, one probe per root).
+#   g8    workflow-run-deploy-invariants.test.sh G8: `git grep` over plugins/ scripts/ .github/ knowledge-base/.
 SCOPE_PROBES='w4-plugin-root	plugins/soleur/commands/go.md
 w4-plugin-root	plugins/soleur/skills/review/SKILL.md
 w4-plugin-root	plugins/soleur/skills/ship/references/ready-run-wait.md
@@ -99,7 +101,17 @@ cpr-name-only	.github/scripts/x.py
 cpr-name-only	plugins/soleur/skills/ship/scripts/x.mjs
 cpr-name-only	.github/workflows/x.yml
 cpr-name-only	plugins/soleur/skills/ship/SKILL.md
-cpr-name-only	plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md'
+cpr-name-only	plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md
+ipp-image-scope	apps/web-platform/server/x.ts
+ipp-image-scope	knowledge-base/x.md
+ipp-image-scope	.github/workflows/x.yml
+ipp-image-scope	plugins/soleur/x.md
+ipp-image-scope	scripts/x.sh
+ipp-image-scope	Dockerfile
+g8-release-arm	plugins/soleur/skills/ship/SKILL.md
+g8-release-arm	scripts/x.sh
+g8-release-arm	.github/workflows/x.yml
+g8-release-arm	knowledge-base/engineering/operations/runbooks/x.md'
 
 # code_lines <file>: the suite's lines minus whole-line comments in its own language, so an anchor that survives only
 # in a comment (the sweep deleted, its description kept) reads as absent (PAT-3).

@@ -22,6 +22,8 @@ import { parse as parseYaml } from "yaml";
 // Guard 4: spike-measured digest equals the production pin (drift between two literals).
 // Guard 3 shells out to `git grep` over the tracked tree; nothing touches the network.
 
+/** Escape every RegExp metacharacter (backslash included) so a fixture value matches only itself. */
+const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
 const SPIKE_SIDECAR = path.join(
@@ -204,12 +206,37 @@ type JobName = keyof typeof JOBS;
 // during the ADR-340 transfer), the way ci-deploy.sh verifies the app image on the host. Not the app
 // image's COSIGN_IDENTITY_REGEXP (defined in ci-deploy.sh): a signature by the release workflow must not
 // verify here, and does not (measured below).
-const WORKFLOW_FILE = path.basename(WORKFLOW);
-const COSIGN_WF_REPOS = ["jikig-ai/soleur", "soleur-ai/soleur"] as const;
-const COSIGN_IDENTITIES = COSIGN_WF_REPOS.map((r) => `https://github.com/${r}/.github/workflows/${WORKFLOW_FILE}@refs/heads/main`);
-const COSIGN_ISSUER = "https://token.actions.githubusercontent.com";
+//
+// PR-3b2 of #11637 (CTO R17, CLO L13): the identities, issuer and trusted root are read from the shared
+// constants file `apps/web-platform/infra/iron-proxy-cosign.env` (read by this test, by the release fetch
+// `apps/web-platform/infra/fetch-iron-proxy-binary.sh` and, under the CTO's 2026-12-10 AC-L8 ruling, the
+// injector's restore path, which is that fetch). The engine's pinned lines below are compared against them.
+const COSIGN_ENV = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-cosign.env");
+const COSIGN_ENV_KEYS = ["IRON_PROXY_COSIGN_IDENTITIES", "IRON_PROXY_COSIGN_ISSUER", "IRON_PROXY_TRUSTED_ROOT"] as const;
+// The test's OWN parser of the plain KEY=value file: comments and blank lines skipped; every other line is one
+// known key, exactly once, with a non-empty value and no quoting or expansion; anything else throws.
+function parseCosignEnv(text: string): Record<(typeof COSIGN_ENV_KEYS)[number], string> {
+  const out: Partial<Record<string, string>> = {};
+  for (const line of text.split("\n")) {
+    if (line.trim() === "" || /^\s*#/.test(line)) continue;
+    const m = /^([A-Z][A-Z0-9_]*)=([^\s"'`$\\][^"'`$\\]*[^\s"'`$\\]|[^\s"'`$\\])$/.exec(line);
+    if (!m) throw new Error(`cosign env: malformed line: ${line}`);
+    if (!(COSIGN_ENV_KEYS as readonly string[]).includes(m[1])) throw new Error(`cosign env: unknown key ${m[1]}`);
+    if (out[m[1]] !== undefined) throw new Error(`cosign env: duplicate key ${m[1]}`);
+    out[m[1]] = m[2];
+  }
+  for (const k of COSIGN_ENV_KEYS) if (out[k] === undefined) throw new Error(`cosign env: missing key ${k}`);
+  return out as Record<(typeof COSIGN_ENV_KEYS)[number], string>;
+}
+const COSIGN_ENV_VALUES = parseCosignEnv(read(COSIGN_ENV));
+const COSIGN_IDENTITIES = COSIGN_ENV_VALUES.IRON_PROXY_COSIGN_IDENTITIES.split(" ");
+// Each identity names its workflow repository and ref; the engine passes both as exact flags.
+const IDENTITY_SHAPE = /^https:\/\/github\.com\/([a-z0-9-]+\/[a-z0-9._-]+)\/\.github\/workflows\/iron-proxy-image-mirror\.yml@(refs\/heads\/main)$/;
+const COSIGN_WF_REPOS = COSIGN_IDENTITIES.map((i) => IDENTITY_SHAPE.exec(i)?.[1] ?? "unparseable");
+const COSIGN_ISSUER = COSIGN_ENV_VALUES.IRON_PROXY_COSIGN_ISSUER;
 const COSIGN_WF_REF = "refs/heads/main";
-const TRUSTED_ROOT = "apps/web-platform/infra/cosign-trusted-root.json";
+const TRUSTED_ROOT = COSIGN_ENV_VALUES.IRON_PROXY_TRUSTED_ROOT;
+const WORKFLOW_FILE = path.basename(WORKFLOW);
 // The same installer SHA and cosign version as reusable-release.yml (asserted below against that file).
 const COSIGN_INSTALLER = "sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6";
 const COSIGN_RELEASE = "v3.1.1";
@@ -1862,6 +1889,15 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
   });
 });
 
+// The production files PR-3b2 adds the reference to (AC-L16, obligation 6), by exact path.
+const PRODUCTION_REFERENCES = [
+  ".github/workflows/egress-chain-measure.yml",
+  ".github/workflows/reusable-release.yml",
+  "apps/web-platform/Dockerfile",
+  "apps/web-platform/infra/fetch-iron-proxy-binary.sh",
+  "apps/web-platform/infra/iron-proxy-cosign.env",
+] as const;
+
 describe("Guard 3 — A-5 scope: only reviewed files name the image or its digest", () => {
   // A closed set, not a list of roots: every tracked file that names the image (any spelling) or
   // the pin digest must be on this reviewed list. A new mention anywhere, production config
@@ -1879,6 +1915,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/server/egress-adapters/iron-proxy/translate.ts",
     "apps/web-platform/server/egress-adapters/iron-proxy/types.ts",
     "apps/web-platform/server/egress-adapters/iron-proxy/transform.proto",
+    // PR-3b2 phase 3: the hook process entry and its gRPC service (they name the injector in comments)
+    "apps/web-platform/server/egress-adapters/iron-proxy/hook-service.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/main.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/proto.ts",
   ];
   const ALLOWED_PREFIXES = [
     "knowledge-base/",
@@ -1897,6 +1937,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     // review of #13848 (CLO L1, by name): the table's CONNECT-routing row 12g and the real-git reply test name the adapter in comments
     "apps/web-platform/test/credential-broker/conformance/cases.ts",
     "apps/web-platform/test/credential-broker/git-reply-real-git.test.ts",
+    // PR-3b2 (#11637): the listener census admits the hook entry point by its adapter path (a test; names no image)
+    "apps/web-platform/test/http-timeouts.test.ts",
+    // PR-3b2 phase 3: the hook bundle build names the adapter's entry path (a build script; not shipped to any host)
+    "apps/web-platform/scripts/build-egress-bundles.mjs",
     ".github/workflows/iron-proxy-image-mirror.yml",
     // crane pin parity list (a test; not shipped to any host)
     "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
@@ -1909,27 +1953,57 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/egress-injector-policy.test.ts",
     "apps/web-platform/test/egress-injector-router.test.ts",
     "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    // PR-3b2 of #11637 (plan Phase 1.5, CTO F6/R4/G11): the premise probe runs the pinned injector binary against stubs and
+    // names it only through the fetch script's file name and the probe's prose; a test directory, not shipped to any host
+    "apps/web-platform/test/infra/egress-chain/measure.test.sh",
+    "apps/web-platform/test/infra/egress-chain/premise-probe.mjs",
     "apps/web-platform/test/repo-wide-suites.ts",
     "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
     "scripts/iron-proxy-image-mirror.sh",
+    // PR-3b2 of #11637: the release BLOCKED-notifier test pins the `iron_proxy_fetch` step wiring and the
+    // possible-tamper line naming iron-proxy-image-mirror.yml (a test; not shipped to any host)
+    "plugins/soleur/test/reusable-release-idempotency.test.sh",
     // the PR fan-out ledger's row for the mirror workflow: CI configuration read only by CI
     // (cancel-superseded-pr-runs), not host config; DPIA section 14 item 3 names it
     "scripts/pr-fanout-ledger.txt",
+    // the token-sweep registry row (and its contract test's scope probes) that names THIS suite by path, so the
+    // ship preflight selects Guard 3 when a diff names the image: dev tooling read only by preflight and CI, no image ref
+    "scripts/token-sweep-registry.tsv",
+    "plugins/soleur/test/token-sweep-registry.test.sh",
+    // PR-3b2 of #11637 (CTO R17, CLO L13; obligation 6, AC-L16): the first production reference, admitted by
+    // exact path. Only the fetch script names the digest; only it and the Dockerfile name the binary sha256
+    // (asserted below). The release workflow names the image only through the fetch script's file name and
+    // is checked for no docker.io reference and no test-mode selection; the measure workflow runs the same
+    // script and names neither pin.
+    ...PRODUCTION_REFERENCES,
   ];
   const PRODUCTION = /^apps\/web-platform\/(server|lib|supabase|app|infra)\/|^apps\/web-platform\/Dockerfile|^\.github\/(workflows|actions)\//;
 
-  it("no allowlisted path is production configuration, except the pin file, this workflow and tests", () => {
+  it("no allowlisted path is production configuration, except the pin file, this workflow, tests and the reviewed PR-3b2 references", () => {
     for (const f of [...ALLOWED_FILES, ...ALLOWED_PREFIXES]) {
       if (f === "apps/web-platform/infra/iron-proxy-image.provenance.md" || f === ".github/workflows/iron-proxy-image-mirror.yml") continue;
+      if ((PRODUCTION_REFERENCES as readonly string[]).includes(f)) continue;
       if (/\.test\.(sh|ts)$/.test(f)) continue;
       expect(PRODUCTION.test(f), f).toBe(false);
     }
   });
 
-  it("under server/, only the five iron-proxy adapter source files are admitted, by exact path", () => {
-    const ADAPTER_FILE = /^apps\/web-platform\/server\/egress-adapters\/iron-proxy\/(?:handler\.ts|route\.ts|translate\.ts|types\.ts|transform\.proto)$/;
-    expect(IRON_PROXY_ADAPTER_FILES.length).toBe(5);
-    expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(5);
+  it("among production files, only the fetch script names the digest, and only it and the Dockerfile name the binary sha256 (Guard 5)", () => {
+    const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
+    const prod = (needle: string) => {
+      const r = spawnSync("git", ["grep", "-lIF", needle], { encoding: "utf8", cwd: REPO_ROOT });
+      expect([0, 1]).toContain(r.status);
+      return r.stdout.split("\n").filter(Boolean).filter((f) => PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
+    };
+    expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
+    expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
+  }, 60_000);
+
+  it("under server/, only the eight iron-proxy adapter source files are admitted, by exact path", () => {
+    const ADAPTER_FILE = /^apps\/web-platform\/server\/egress-adapters\/iron-proxy\/(?:handler\.ts|route\.ts|translate\.ts|types\.ts|transform\.proto|hook-service\.ts|main\.ts|proto\.ts)$/;
+    // PR-3b2 phase 3 added the hook process entry, its gRPC service and the proto loader (5 -> 8); CLO L-i re-screens the widening.
+    expect(IRON_PROXY_ADAPTER_FILES.length).toBe(8);
+    expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(8);
     for (const f of IRON_PROXY_ADAPTER_FILES) expect(ADAPTER_FILE.test(f), f).toBe(true);
     // No prefix may reach into server/ (a prefix admits files nobody reviewed). CLO C1 (P3-7a): a prefix reaches into server/ if
     // it starts below server/ OR is itself a prefix of server/ (an ancestor admits all of it).
@@ -1983,7 +2057,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   it("every tracked file naming the image or the pin digest is on the reviewed list, and the list is not stale", () => {
     const pin = parsePin(read(SIDECAR));
     const hex = pin.digest.slice("sha256:".length);
-    const r = spawnSync("git", ["grep", "-lIiE", `iron[^a-z0-9]{0,3}proxy|${hex}`], { encoding: "utf8", cwd: REPO_ROOT });
+    // PR-3b2 (CLO L13): the binary's sha256 joins the closed list beside the image name and the digest.
+    const r = spawnSync("git", ["grep", "-lIiE", `iron[^a-z0-9]{0,3}proxy|${hex}|${binarySha()}`], { encoding: "utf8", cwd: REPO_ROOT });
     // git grep: 0 = matches, 1 = none (impossible here: this file matches), anything else = error.
     expect(r.status, r.stderr).toBe(0);
     const hits = r.stdout.split("\n").filter(Boolean);
@@ -2009,5 +2084,584 @@ describe("Guard 4 — spike-measured digest equals the production pin", () => {
     const pin = parsePin(read(SIDECAR));
     expect(m![1]).toBe(pin.upstream_repo);
     expect(m![2]).toBe(pin.digest);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// PR-3b2 of #11637: the bake (CTO R17, R22; CLO L4, L7, L13; plan Phase 1, AC-B22, AC-B32, AC-L8, AC-L9, AC-L16).
+//
+// The release workflow fetches the injector binary before `docker build`: `fetch-iron-proxy-binary.sh --mode
+// release` pulls the pinned index BY DIGEST from the private GHCR mirror, verifies its signature offline with the
+// identities in `iron-proxy-cosign.env`, extracts the linux/amd64 binary and checks its sha256 against a committed
+// constant; the Dockerfile checks the sha256 again. The measure workflow runs the same script in test mode
+// (docker.io, same digest, no cosign, same sha256). Under the CTO's 2026-12-10 AC-L8 ruling the injector's restore
+// path IS this release fetch, so "restore refuses an unsigned or wrongly signed index" is pinned on the script.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const FETCH = path.join(REPO_ROOT, "apps/web-platform/infra/fetch-iron-proxy-binary.sh");
+const DOCKERFILE = path.join(REPO_ROOT, "apps/web-platform/Dockerfile");
+const RELEASE_WF = path.join(REPO_ROOT, ".github/workflows/reusable-release.yml");
+const MEASURE_WF = path.join(REPO_ROOT, ".github/workflows/egress-chain-measure.yml");
+const FETCH_STAGES = ["setup", "login", "pull", "verify", "extract", "sha256"] as const;
+const BINARY_SHA_LINE = /^IRON_PROXY_BINARY_SHA256="([0-9a-f]{64})"$/;
+const DIGEST_LINE = /^IRON_PROXY_DIGEST="(sha256:[0-9a-f]{64})"$/;
+
+function fetchConst(re: RegExp): string {
+  const hits = read(FETCH).split("\n").map((l) => re.exec(l)).filter((m): m is RegExpExecArray => m !== null);
+  if (hits.length !== 1) throw new Error(`fetch script: expected exactly one line matching ${re}, found ${hits.length}`);
+  return hits[0][1];
+}
+const binarySha = () => fetchConst(BINARY_SHA_LINE);
+
+describe("R17 — the shared cosign constants file", () => {
+  it("names the mirror workflow on main under both orgs, the GitHub OIDC issuer and the repo's trusted root, with no regexp", () => {
+    expect(COSIGN_IDENTITIES).toEqual(
+      ["jikig-ai/soleur", "soleur-ai/soleur"].map((r) => `https://github.com/${r}/.github/workflows/${WORKFLOW_FILE}@refs/heads/main`),
+    );
+    expect(COSIGN_WF_REPOS).toEqual(["jikig-ai/soleur", "soleur-ai/soleur"]);
+    expect(COSIGN_ISSUER).toBe("https://token.actions.githubusercontent.com");
+    expect(TRUSTED_ROOT).toBe("apps/web-platform/infra/cosign-trusted-root.json");
+    expect(read(COSIGN_ENV).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n")).not.toMatch(/regexp|[*^$]/i);
+  });
+
+  it.each([
+    ["a quoted value", 'IRON_PROXY_COSIGN_ISSUER="https://x"'],
+    ["an expansion", "IRON_PROXY_COSIGN_ISSUER=$HOME"],
+    ["an unknown key", "IRON_PROXY_EXTRA=x"],
+    ["a duplicate key", "IRON_PROXY_COSIGN_ISSUER=https://x"],
+    ["an export", "export IRON_PROXY_COSIGN_ISSUER=https://x"],
+    ["a trailing space", "IRON_PROXY_COSIGN_ISSUER=https://x "],
+  ])("the parser refuses %s", (_label, line) => {
+    expect(() => parseCosignEnv(`${read(COSIGN_ENV)}\n${line}\n`)).toThrow();
+  });
+});
+
+// A copy of the fetch script in a throwaway repo tree, with stub crane and cosign on PATH. The copy's digest and
+// sha256 constants are replaced by the synthesized fixture's (the real script's lines are asserted to exist exactly
+// once first, so a mutant cannot pass by having none). Nothing here touches the network.
+type FetchRun = { rc: number | null; stdout: string; stderr: string; calls: string[]; stdin: string; out: string[]; output: string; binary: string | null; mode: number | null };
+const FIXTURE_BINARY = "synthesized iron-proxy fixture binary for the fetch-script test\n";
+const FIXTURE_CHILD = `sha256:${"a".repeat(64)}`;
+function fixtureIndex(platforms: [string, string][] = [["linux", "amd64"], ["linux", "arm64"]]): string {
+  const manifests = platforms.map(([os, arch], i) => ({
+    mediaType: "application/vnd.oci.image.manifest.v1+json",
+    digest: i === 0 ? FIXTURE_CHILD : `sha256:${String(i).repeat(64)}`,
+    size: 1,
+    platform: { architecture: arch, os },
+  }));
+  manifests.push({ mediaType: "application/vnd.oci.image.manifest.v1+json", digest: `sha256:${"c".repeat(64)}`, size: 1, platform: { architecture: "unknown", os: "unknown" } });
+  return JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests });
+}
+const sha256Of = (s: string) => {
+  const r = spawnSync("sha256sum", { input: s, encoding: "utf8" });
+  return r.stdout.slice(0, 64);
+};
+
+const STUB_CRANE = `#!/usr/bin/env bash
+printf 'crane %s\\n' "$*" >> "$STUB_CALLS"
+case "$1" in
+  auth) [[ "$2" == login ]] || exit 9; cat >> "$STUB_CALLS.stdin"; [[ "\${STUB_LOGIN:-ok}" == ok ]] || { echo "Error: login denied" >&2; exit 1; }; exit 0 ;;
+  manifest) [[ "\${STUB_PULL:-ok}" == ok ]] || { echo "MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1; }; cat "$STUB_INDEX"; exit 0 ;;
+  export) [[ "\${STUB_EXPORT:-ok}" == ok ]] || { echo "Error: export failed" >&2; exit 1; }; cp "$STUB_TAR" "$3"; exit 0 ;;
+  *) exit 9 ;;
+esac
+`;
+// Verifies only when every flag names the stub signer exactly, the way cosign matches a certificate.
+const STUB_COSIGN = `#!/usr/bin/env bash
+printf 'cosign %s\\n' "$*" >> "$STUB_CALLS"
+case "\${STUB_COSIGN:-signer}" in
+  unsigned) echo "Error: no signatures found" >&2; exit 10 ;;
+  infra) echo "Error: GET https://ghcr.io/v2/: connection reset by peer" >&2; exit 1 ;;
+esac
+[[ "$1" == verify ]] || exit 9; shift
+id="" iss="" repo="" ref="" offline=0 root=""
+while (( $# > 1 )); do
+  case "$1" in
+    --offline) offline=1; shift ;;
+    --trusted-root=*) root="\${1#--trusted-root=}"; shift ;;
+    --certificate-identity) id="$2"; shift 2 ;;
+    --certificate-oidc-issuer) iss="$2"; shift 2 ;;
+    --certificate-github-workflow-repository) repo="$2"; shift 2 ;;
+    --certificate-github-workflow-ref) ref="$2"; shift 2 ;;
+    *) echo "unexpected flag $1" >&2; exit 9 ;;
+  esac
+done
+if [[ $offline == 1 && "$root" == "$STUB_ROOT" && "$id" == "$STUB_SIGNER" && "$iss" == "$STUB_SIGNER_ISSUER" && "$repo" == "$STUB_SIGNER_REPO" && "$ref" == refs/heads/main ]]; then
+  echo '[{"critical":{}}]'; exit 0
+fi
+echo "Error: no matching attestations: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \\"$id\\", got \\"$STUB_SIGNER\\"" >&2
+exit 1
+`;
+
+function runFetch(opts: {
+  args?: string[];
+  env?: Record<string, string>;
+  index?: string;
+  binary?: string | { symlink: string };
+  envFile?: (text: string) => string;
+  script?: (text: string) => string;
+  outPreexisting?: boolean;
+} = {}): FetchRun {
+  const dir = mkdtempSync(path.join(tmpdir(), "iron-fetch-"));
+  try {
+    const infra = path.join(dir, "repo/apps/web-platform/infra");
+    mkdirSync(infra, { recursive: true });
+    const index = opts.index ?? fixtureIndex();
+    const binary = opts.binary ?? FIXTURE_BINARY;
+    let script = read(FETCH)
+      .split("\n")
+      .map((l) => (DIGEST_LINE.test(l) ? `IRON_PROXY_DIGEST="sha256:${sha256Of(index)}"` : l))
+      .map((l) => (BINARY_SHA_LINE.test(l) ? `IRON_PROXY_BINARY_SHA256="${sha256Of(FIXTURE_BINARY)}"` : l))
+      .join("\n");
+    if (opts.script) script = opts.script(script);
+    writeFileSync(path.join(infra, "fetch-iron-proxy-binary.sh"), script);
+    const envText = read(COSIGN_ENV);
+    writeFileSync(path.join(infra, "iron-proxy-cosign.env"), opts.envFile ? opts.envFile(envText) : envText);
+    writeFileSync(path.join(infra, "cosign-trusted-root.json"), "{}\n");
+    // The fixture image filesystem: only the binary path, as a file or a symlink.
+    const fs = path.join(dir, "fs/usr/local/bin");
+    mkdirSync(fs, { recursive: true });
+    if (typeof binary === "string") writeFileSync(path.join(fs, "iron-proxy"), binary);
+    else spawnSync("ln", ["-s", binary.symlink, path.join(fs, "iron-proxy")]);
+    const tarFile = path.join(dir, "fs.tar");
+    const t = spawnSync("tar", ["-cf", tarFile, "-C", path.join(dir, "fs"), "usr"], { encoding: "utf8" });
+    if (t.status !== 0) throw new Error(`fixture tar failed: ${t.stderr}`);
+    writeFileSync(path.join(dir, "index.json"), index);
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "crane"), STUB_CRANE);
+    writeFileSync(path.join(bin, "cosign"), STUB_COSIGN);
+    chmodSync(path.join(bin, "crane"), 0o755);
+    chmodSync(path.join(bin, "cosign"), 0o755);
+    const out = path.join(dir, "out");
+    if (opts.outPreexisting) {
+      mkdirSync(out);
+      writeFileSync(path.join(out, "stale"), "x");
+    }
+    const calls = path.join(dir, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(`${calls}.stdin`, "");
+    const ghOutput = path.join(dir, "gh-output");
+    writeFileSync(ghOutput, "");
+    const r = spawnSync("bash", [path.join(infra, "fetch-iron-proxy-binary.sh"), ...(opts.args ?? ["--mode", "release", "--out", out])], {
+      encoding: "utf8",
+      cwd: dir,
+      timeout: 50_000,
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        HOME: dir,
+        TMPDIR: dir,
+        GITHUB_TOKEN: "ghs_synthesizedFixtureTokenForTheFetchTest0000",
+        GITHUB_ACTOR: "fixture-actor",
+        GITHUB_OUTPUT: ghOutput,
+        STUB_CALLS: calls,
+        STUB_INDEX: path.join(dir, "index.json"),
+        STUB_TAR: tarFile,
+        STUB_ROOT: path.join(dir, "repo", TRUSTED_ROOT),
+        STUB_SIGNER: COSIGN_IDENTITIES[0],
+        STUB_SIGNER_ISSUER: COSIGN_ISSUER,
+        STUB_SIGNER_REPO: COSIGN_WF_REPOS[0],
+        ...(opts.env ?? {}),
+      } as unknown as NodeJS.ProcessEnv,
+    });
+    const outFiles = existsSync(out) ? spawnSync("ls", ["-A", out], { encoding: "utf8" }).stdout.split("\n").filter(Boolean) : [];
+    const binPath = path.join(out, "iron-proxy");
+    const st = existsSync(binPath) ? spawnSync("stat", ["-c", "%a", binPath], { encoding: "utf8" }).stdout.trim() : null;
+    return {
+      rc: r.status,
+      stdout: r.stdout,
+      stderr: r.stderr,
+      calls: readFileSync(calls, "utf8").split("\n").filter(Boolean),
+      stdin: readFileSync(`${calls}.stdin`, "utf8"),
+      out: outFiles,
+      output: readFileSync(ghOutput, "utf8"),
+      binary: existsSync(binPath) ? readFileSync(binPath, "utf8") : null,
+      mode: st === null ? null : Number.parseInt(st, 8),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const failLine = (stage: string) => new RegExp(`^::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=${stage} `, "m");
+
+describe("Guard 5 — the fetch script's pins (R17)", () => {
+  it("names the provenance digest once and a 64-hex binary sha256 once, both equal to the provenance record", () => {
+    const pin = parsePin(read(SIDECAR));
+    expect(fetchConst(DIGEST_LINE)).toBe(pin.digest);
+    expect(binarySha()).toMatch(/^[0-9a-f]{64}$/);
+    // The provenance records the sha256 and how it was derived (CLO L13).
+    const rows = read(SIDECAR).split("\n").filter((l) => /^\|\s*binary_sha256\s*\|/.test(l));
+    expect(rows.length, "provenance binary_sha256 rows").toBe(1);
+    expect(rows[0]).toContain(`\`${binarySha()}\``);
+  });
+
+  it("pulls the GHCR mirror in release mode and Docker Hub only in test mode, each repository named once and only by digest", () => {
+    const pin = parsePin(read(SIDECAR));
+    const lines = read(FETCH).split("\n");
+    expect(lines.filter((l) => l === `IRON_PROXY_GHCR_REPO="ghcr.io/${pin.mirror_repo}"`).length).toBe(1);
+    expect(lines.filter((l) => l === `IRON_PROXY_TEST_REPO="${pin.upstream_repo}"`).length).toBe(1);
+    const code = lines.filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(code.match(/docker\.io/g)?.length, "docker.io named once (the test-mode constant)").toBe(1);
+    expect(code.match(/ghcr\.io\/jikig-ai/g)?.length, "the GHCR mirror named once").toBe(1);
+    // Never a tag: every registry reference the script builds is <repo>@<digest>.
+    expect(code).not.toMatch(/iron-proxy:[A-Za-z0-9]|_REPO\}?:/);
+    expect(code).not.toMatch(/certificate-identity-regexp|certificate-oidc-issuer-regexp|insecure-ignore|--allow-insecure/);
+  });
+});
+
+describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane and cosign", () => {
+  it("fetches, verifies with the first identity pair and writes only the binary, 0755; the token rides stdin, never argv", () => {
+    const r = runFetch();
+    expect(r.stderr, r.stdout).toBe("");
+    expect(r.rc).toBe(0);
+    expect(r.out).toEqual(["iron-proxy"]);
+    expect(r.binary).toBe(FIXTURE_BINARY);
+    expect(r.mode).toBe(0o755);
+    expect(r.stdout).toMatch(new RegExp(`^IRON_PROXY_FETCH_OK mode=release source=ghcr\\.io/jikig-ai/iron-proxy@sha256:[0-9a-f]{64} platform=linux/amd64 sha256=${sha256Of(FIXTURE_BINARY)}$`, "m"));
+    expect(r.stdin).toBe("ghs_synthesizedFixtureTokenForTheFetchTest0000");
+    expect(r.calls.join("\n")).not.toContain("ghs_synthesized");
+    expect(r.calls[0]).toBe("crane auth login ghcr.io -u fixture-actor --password-stdin");
+    expect(r.calls.find((c) => c.startsWith("crane export"))).toMatch(new RegExp(`^crane export ghcr\\.io/jikig-ai/iron-proxy@${FIXTURE_CHILD} \\S+$`));
+    const verify = r.calls.filter((c) => c.startsWith("cosign "));
+    expect(verify.length).toBe(1);
+    expect(verify[0]).toMatch(new RegExp(`^cosign verify --offline --trusted-root=\\S+/apps/web-platform/infra/cosign-trusted-root\\.json --certificate-identity ${reEscape(COSIGN_IDENTITIES[0])} --certificate-oidc-issuer ${reEscape(COSIGN_ISSUER)} --certificate-github-workflow-repository ${COSIGN_WF_REPOS[0]} --certificate-github-workflow-ref refs/heads/main ghcr\\.io/jikig-ai/iron-proxy@sha256:[0-9a-f]{64}$`));
+    // Order: login, pull, verify, extract.
+    const order = r.calls.map((c) => c.split(" ").slice(0, 2).join(" "));
+    expect(order).toEqual(["crane auth", "crane manifest", "cosign verify", "crane export"]);
+    for (const c of r.calls) expect(c, "no Docker Hub, no tag").not.toMatch(/docker\.io|iron-proxy:/);
+    expect(r.output).toBe("");
+  });
+
+  it("a signature by the second org's identity verifies through the second pair (ADR-340 dual accept)", () => {
+    const r = runFetch({ env: { STUB_SIGNER: COSIGN_IDENTITIES[1], STUB_SIGNER_REPO: COSIGN_WF_REPOS[1] } });
+    expect(r.rc, r.stderr).toBe(0);
+    expect(r.calls.filter((c) => c.startsWith("cosign ")).length).toBe(2);
+  });
+
+  it("an unsigned index is refused at verify as a possible tamper, before any extraction, with no binary written", () => {
+    const r = runFetch({ env: { STUB_COSIGN: "unsigned" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("verify"));
+    expect(r.stderr).toMatch(/possible tamper/);
+    expect(r.stderr).toMatch(/reason=unsigned/);
+    expect(r.calls.some((c) => c.startsWith("crane export"))).toBe(false);
+    expect(r.out).toEqual([]);
+    expect(r.output).toBe("fetch_failed_stage=verify\n");
+  });
+
+  it("a signature by any other workflow (the app image's release workflow) is refused", () => {
+    const other = "https://github.com/jikig-ai/soleur/.github/workflows/reusable-release.yml@refs/heads/main";
+    const r = runFetch({ env: { STUB_SIGNER: other } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("verify"));
+    expect(r.stderr).toMatch(/reason=identity_mismatch/);
+    expect(r.out).toEqual([]);
+  });
+
+  it("the identities come from iron-proxy-cosign.env: a changed identity there refuses the real signer", () => {
+    const r = runFetch({ envFile: (t) => t.replaceAll("iron-proxy-image-mirror.yml@refs/heads/main", "iron-proxy-image-mirror.yml@refs/heads/other") });
+    expect(r.rc).toBe(1);
+    // The env file's identity no longer has the mirror workflow on main, so the script refuses it before cosign runs.
+    expect(r.stderr).toMatch(failLine("setup"));
+    const swapped = runFetch({ envFile: (t) => t.replace("jikig-ai/soleur/.github", "jikig-aj/soleur/.github").replace("soleur-ai/soleur/.github", "soleur-aj/soleur/.github") });
+    expect(swapped.rc).toBe(1);
+    expect(swapped.stderr).toMatch(failLine("verify"));
+    expect(swapped.calls.filter((c) => c.startsWith("cosign ")).every((c) => c.includes("jikig-aj/soleur") || c.includes("soleur-aj/soleur"))).toBe(true);
+  });
+
+  it("a transient cosign answer is retried, then refused at verify with reason=infra and no fallback", () => {
+    const r = runFetch({ env: { STUB_COSIGN: "infra" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("verify"));
+    expect(r.stderr).toMatch(/reason=infra/);
+    expect(r.calls.filter((c) => c.startsWith("cosign ")).length).toBe(6);
+  }, 60_000);
+
+  it("a binary whose sha256 differs from the committed constant is refused at sha256 with nothing written", () => {
+    const r = runFetch({ binary: "a different synthesized binary\n" });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("sha256"));
+    expect(r.out).toEqual([]);
+    expect(r.output).toBe("fetch_failed_stage=sha256\n");
+  });
+
+  it("an index whose bytes do not hash to the pinned digest is refused at pull", () => {
+    const r = runFetch({ script: (s) => s.replace(/^IRON_PROXY_DIGEST=.*$/m, `IRON_PROXY_DIGEST="sha256:${"d".repeat(64)}"`) });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("pull"));
+    expect(r.calls.some((c) => c.startsWith("cosign "))).toBe(false);
+  });
+
+  it("an index with no linux/amd64 child, or two, is refused at pull", () => {
+    for (const idx of [fixtureIndex([["linux", "arm64"]]), fixtureIndex([["linux", "amd64"], ["linux", "amd64"]])]) {
+      const r = runFetch({ index: idx });
+      expect(r.rc).toBe(1);
+      expect(r.stderr).toMatch(failLine("pull"));
+    }
+  });
+
+  it("a binary member that is a symlink is refused at extract", () => {
+    const r = runFetch({ binary: { symlink: "/etc/passwd" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("extract"));
+    expect(r.out).toEqual([]);
+  });
+
+  it("a failed GHCR pull fails at pull after its retries and never reaches Docker Hub (no fallback)", () => {
+    const r = runFetch({ env: { STUB_PULL: "fail" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("pull"));
+    expect(r.calls.filter((c) => c.startsWith("crane manifest")).length).toBe(3);
+    for (const c of r.calls) expect(c.includes("docker.io"), c).toBe(false);
+  }, 60_000);
+
+  it("a failed login, or no token, fails at login before any registry read", () => {
+    const r = runFetch({ env: { STUB_LOGIN: "fail" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("login"));
+    expect(r.calls.some((c) => c.startsWith("crane manifest"))).toBe(false);
+    const n = runFetch({ env: { GITHUB_TOKEN: "" } });
+    expect(n.rc).toBe(1);
+    expect(n.stderr).toMatch(failLine("login"));
+    expect(n.calls).toEqual([]);
+  });
+
+  it("a non-empty --out directory is refused at setup", () => {
+    const r = runFetch({ outPreexisting: true });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("setup"));
+    expect(r.calls).toEqual([]);
+  });
+
+  it.each(["COSIGN_REPOSITORY", "SIGSTORE_ID_TOKEN", "TUF_MIRROR"])("an inherited %s stops the run at setup", (name) => {
+    const r = runFetch({ env: { [name]: "x" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("setup"));
+    expect(r.calls).toEqual([]);
+  });
+
+  it.each(["crane", "cosign", "tar", "sha256sum", "timeout"])("an exported function named %s stops the run at setup", (tool) => {
+    const r = runFetch({ env: { [`BASH_FUNC_${tool}%%`]: "() { return 0; }" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("setup"));
+    expect(r.calls).toEqual([]);
+  });
+
+  it("refuses any argument shape other than --mode <release|test> --out <dir> with its usage exit, and refuses xtrace", () => {
+    for (const args of [[], ["--mode", "release"], ["--mode", "prod", "--out", "x"], ["--out", "x", "--mode", "release"], ["--mode", "release", "--out", "x", "extra"]]) {
+      expect(runFetch({ args }).rc, args.join(" ")).toBe(64);
+    }
+    const x = spawnSync("bash", ["-x", FETCH, "--mode", "release", "--out", "/nonexistent"], { encoding: "utf8" });
+    expect(x.status).toBe(78);
+  });
+
+  it("every failure line names one of the closed stages, and each stage is written to $GITHUB_OUTPUT", () => {
+    const code = read(FETCH).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    const stages = [...code.matchAll(/\bfail (\w+) /g)].map((m) => m[1]);
+    expect(new Set(stages)).toEqual(new Set(FETCH_STAGES));
+  });
+});
+
+describe("AC-B22 — the fetch script, test mode (the measure workflow's Docker Hub source)", () => {
+  it("pulls Docker Hub by the same digest anonymously, runs no cosign, and applies the same sha256 check", () => {
+    const r = runFetch({ args: ["--mode", "test", "--out", "OUT"], script: (s) => s, env: { GITHUB_TOKEN: "" } });
+    // --out is relative to the run's cwd here.
+    expect(r.rc, r.stderr).toBe(0);
+    expect(r.calls.some((c) => c.startsWith("cosign ") || c.startsWith("crane auth"))).toBe(false);
+    expect(r.calls.find((c) => c.startsWith("crane manifest"))).toMatch(/^crane manifest docker\.io\/ironsh\/iron-proxy@sha256:[0-9a-f]{64}$/);
+    expect(r.stdout).toMatch(/^IRON_PROXY_FETCH_OK mode=test source=docker\.io\/ironsh\/iron-proxy@sha256:/m);
+    const bad = runFetch({ args: ["--mode", "test", "--out", "OUT"], binary: "another synthesized binary\n" });
+    expect(bad.rc).toBe(1);
+    expect(bad.stderr).toMatch(failLine("sha256"));
+  });
+});
+
+// The Dockerfile's bake: a placeholder stage the named context replaces, a verify stage that re-checks the sha256,
+// and one COPY into the runner at the constant spawn path. Each problem the checker reports is a named mutant below.
+function dockerfileBakeProblems(text: string, sha: string): string[] {
+  const lines = text.split("\n").map((l) => l.trim());
+  const problems: string[] = [];
+  const nodeFrom = /^FROM (node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(lines.find((l) => / AS deps$/.test(l)) ?? "")?.[1];
+  const want = [
+    "FROM scratch AS egress-injector",
+    `FROM ${nodeFrom} AS egress-injector-verified`,
+    "COPY --from=egress-injector /iron-proxy /out/egress-injector",
+    `RUN echo "${sha}  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector`,
+    "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector",
+  ];
+  for (const w of want) if (lines.filter((l) => l === w).length !== 1) problems.push(`missing or repeated: ${w}`);
+  const at = want.map((w) => lines.indexOf(w));
+  const runnerAt = lines.findIndex((l) => /^FROM cli-tools AS runner$/.test(l));
+  if (!(at[0] < at[1] && at[1] < at[2] && at[2] < at[3] && at[3] < runnerAt && runnerAt < at[4])) problems.push("bake stages out of order");
+  if (lines.filter((l) => /--from=egress-injector\b/.test(l)).length !== 2) problems.push("another COPY reads the injector context or stage");
+  if (lines.filter((l) => /egress-injector-verified/.test(l) && /^COPY /.test(l)).length !== 1) problems.push("another COPY reads the verified stage");
+  if (lines.some((l) => /^(ARG|ENV)\b.*(egress[-_]injector|iron[-_]?proxy|\/app\/bin)/i.test(l))) problems.push("an ARG or ENV names the injector");
+  if (lines.some((l) => /docker\.io|ghcr\.io\/jikig-ai\/iron|iron-proxy@sha256/.test(l))) problems.push("the Dockerfile names an iron-proxy registry reference");
+  return problems;
+}
+
+describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", () => {
+  it("the real Dockerfile has the bake exactly, with the fetch script's sha256", () => {
+    expect(dockerfileBakeProblems(read(DOCKERFILE), binarySha())).toEqual([]);
+  });
+
+  it.each([
+    ["drop the sha256 re-check", (t: string) => t.replace(/^RUN echo ".*" \| sha256sum -c - && chmod 0755 \/out\/egress-injector\n/m, "")],
+    ["a second sha256", (t: string) => t.replace(/[0-9a-f]{64} {2}\/out\/egress-injector/, `${"0".repeat(64)}  /out/egress-injector`)],
+    ["copy the binary to a PATH directory", (t: string) => t.replace("/out/egress-injector /app/bin/egress-injector", "/out/egress-injector /usr/local/bin/egress-injector")],
+    ["an ENV override of the spawn path", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nENV EGRESS_INJECTOR_PATH=/tmp/x")],
+    ["a writable binary", (t: string) => t.replace("--chown=0:0 --chmod=0755 /out/egress-injector", "--chown=1001:1001 --chmod=0755 /out/egress-injector")],
+    ["the Alpine userland copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
+    ["a registry fallback for the context", (t: string) => t.replace(/^FROM scratch AS egress-injector$/m, "FROM docker.io/ironsh/iron-proxy@sha256:x AS egress-injector")],
+  ])("reds when the Dockerfile mutant does: %s", (_label, mutate) => {
+    const text = read(DOCKERFILE);
+    const mutant = mutate(text);
+    expect(mutant, "the mutation applied").not.toBe(text);
+    expect(dockerfileBakeProblems(mutant, binarySha()).length).toBeGreaterThan(0);
+  });
+
+  it("the checker parses something: an empty Dockerfile reds", () => {
+    expect(dockerfileBakeProblems("", binarySha()).length).toBeGreaterThan(0);
+  });
+
+  it("no tracked production configuration sets IMAGE_VERIFY_MODE to warn, and ci-deploy.sh defaults to enforce (CLO L7)", () => {
+    // A setting is a line that STARTS with the name (optionally exported or as a YAML key), not prose naming it.
+    const SETS_WARN = "^[[:space:]]*(export[[:space:]]+)?[\"']?IMAGE_VERIFY_MODE[\"']?[[:space:]]*[:=][[:space:]]*[\"']?warn";
+    for (const planted of ["IMAGE_VERIFY_MODE=warn", "export IMAGE_VERIFY_MODE=warn", '  IMAGE_VERIFY_MODE: "warn"', "IMAGE_VERIFY_MODE='warn'"]) {
+      expect(spawnSync("grep", ["-qE", SETS_WARN], { input: `${planted}\n` }).status, planted).toBe(0);
+    }
+    expect(spawnSync("grep", ["-qE", SETS_WARN], { input: "# under IMAGE_VERIFY_MODE=warn the deploy proceeds\n" }).status).toBe(1);
+    const r = spawnSync("git", ["grep", "-nIE", SETS_WARN, "--", "apps/web-platform/infra", "apps/web-platform/server", ".github", "scripts"], { encoding: "utf8", cwd: REPO_ROOT });
+    expect([0, 1]).toContain(r.status);
+    // Tests drive the warn arm on purpose; nothing else may.
+    const prod = r.stdout.split("\n").filter(Boolean).filter((l) => !/^[^:]*(\.test\.(sh|ts)|ci-deploy-test-[0-9]+-[a-z0-9-]+\.sh):/.test(l));
+    expect(prod).toEqual([]);
+    const deploy = read(path.join(REPO_ROOT, "apps/web-platform/infra/ci-deploy.sh")).split("\n");
+    expect(deploy.filter((l) => l.startsWith('IMAGE_VERIFY_MODE="${IMAGE_VERIFY_MODE:-enforce}"')).length).toBe(1);
+    expect(deploy).toContain('case "$IMAGE_VERIFY_MODE" in enforce|warn) ;; *) IMAGE_VERIFY_MODE=enforce ;; esac');
+  });
+});
+
+type WfStep = Step & { id?: string; "timeout-minutes"?: number };
+function releaseProblems(text: string): string[] {
+  const problems: string[] = [];
+  const steps = (parseYaml(text) as { jobs: { release: { steps: WfStep[] } } }).jobs.release.steps;
+  const gate = "steps.version.outputs.next != '' && inputs.docker_image != ''";
+  const fetch = steps.map((s, i) => [s, i] as const).filter(([s]) => /fetch-iron-proxy-binary\.sh/.test(s.run ?? ""));
+  if (fetch.length !== 1) return [`expected one fetch step, found ${fetch.length}`];
+  const [f, fi] = fetch[0];
+  const idx = (pred: (s: WfStep) => boolean) => steps.findIndex(pred);
+  const login = idx((s) => s.id === "docker_login");
+  const build = idx((s) => s.id === "docker_build");
+  const installers = steps.map((s, i) => [s, i] as const).filter(([s]) => (s.uses ?? "").startsWith("sigstore/cosign-installer@"));
+  if (f.id !== "iron_proxy_fetch") problems.push("fetch step id");
+  if (f.if !== gate) problems.push("fetch step gate");
+  if (!(login < fi && fi < build)) problems.push("fetch step not between the GHCR login and the build");
+  if (installers.length !== 1 || installers[0][0].if !== gate || installers[0][1] > fi) problems.push("cosign installer not once, before the fetch, on the build gate");
+  const runs = (f.run ?? "").split("\n").filter((l) => /fetch-iron-proxy-binary\.sh/.test(l));
+  if (runs.length !== 1 || !/fetch-iron-proxy-binary\.sh --mode release --out "\$RUNNER_TEMP\/egress-injector"/.test(runs[0])) problems.push("the fetch must run once, in release mode");
+  if (!/echo "\$\{CRANE_SHA256\} {2}[^"]*" \| sha256sum -c -/.test(f.run ?? "")) problems.push("crane is not installed sha256-checked in the step");
+  if (f.env?.CRANE_VERSION !== "v0.20.2" || f.env?.CRANE_SHA256 !== "c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b") problems.push("crane pin differs from the mirror workflow's");
+  const ctx = (steps[build]?.with as Record<string, unknown> | undefined)?.["build-contexts"];
+  if (typeof ctx !== "string" || ctx.trim() !== "egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}") problems.push("the build does not take the fetched directory as the egress-injector context");
+  const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  if (code.includes("docker.io")) problems.push("the release workflow names docker.io");
+  if (/--mode[ =]+test\b|mode test\b/.test(code)) problems.push("the release workflow can select test mode");
+  const email = (steps.find((s) => s.name === "Email notification (release FAILED)")?.with as Record<string, string> | undefined)?.body ?? "";
+  if (!email.includes("SOLEUR_IRON_PROXY_FETCH_FAILED") || !email.includes("steps.iron_proxy_fetch.outputs.fetch_failed_stage") || !/possible tamper/.test(email)) problems.push("the failure email does not name the fetch stage and the tamper label");
+  const slack = steps.find((s) => s.name === "Post to Slack (release BLOCKED)");
+  if (!/steps\.iron_proxy_fetch\.outputs\.fetch_failed_stage/.test(slack?.env?.FETCH_STAGE ?? "") || !/SOLEUR_IRON_PROXY_FETCH_FAILED/.test(slack?.run ?? "") || !/possible tamper/.test(slack?.run ?? "")) problems.push("the Slack BLOCKED message does not name the fetch stage and the tamper label");
+  return problems;
+}
+
+describe("AC-B22 / AC-B32 / Guard 5 — the release workflow fetch step (R17, R22)", () => {
+  it("runs the fetch once, in release mode, between the GHCR login and the build, and names no Docker Hub reference", () => {
+    expect(releaseProblems(read(RELEASE_WF))).toEqual([]);
+  });
+
+  it.each([
+    ["select the test mode", (t: string) => t.replace("--mode release --out", "--mode test --out")],
+    ["name docker.io", (t: string) => t.replace("--mode release --out", "--mode release --source docker.io --out")],
+    ["drop the build context", (t: string) => t.replace(/^ *build-contexts: \|\n *egress-injector=.*\n/m, "")],
+    ["leave the cosign installer after the build", (t: string) => t.replace("uses: sigstore/cosign-installer@", "uses: sigstore/cosign-installer-moved@")],
+  ])("reds when the release workflow mutant does: %s", (_label, mutate) => {
+    const text = read(RELEASE_WF);
+    const mutant = mutate(text);
+    expect(mutant, "the mutation applied").not.toBe(text);
+    expect(releaseProblems(mutant).length).toBeGreaterThan(0);
+  });
+});
+
+describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => {
+  const wf = () => parseYaml(read(MEASURE_WF)) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, { if?: string; permissions?: Record<string, string>; steps: WfStep[] }> };
+
+  it("triggers on pull_request (never pull_request_target) and dispatch, with read-only contents", () => {
+    const w = wf();
+    expect(Object.keys(w.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
+    expect(w.permissions).toEqual({ contents: "read" });
+    expect(read(MEASURE_WF).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n")).not.toMatch(/pull_request_target/);
+  });
+
+  it("builds the runner stage from the test-mode fetch with no push, and checks the baked binary against the fetched bytes", () => {
+    const steps = wf().jobs["runner-build"].steps;
+    const fetch = steps.filter((s) => /fetch-iron-proxy-binary\.sh/.test(s.run ?? ""));
+    expect(fetch.length).toBe(1);
+    expect(fetch[0].run).toMatch(/fetch-iron-proxy-binary\.sh --mode test --out "\$RUNNER_TEMP\/egress-injector"/);
+    const build = steps.filter((s) => (s.uses ?? "").startsWith("docker/build-push-action@"));
+    expect(build.length).toBe(1);
+    const w = build[0].with as Record<string, unknown>;
+    expect(w.target).toBe("runner");
+    expect(w.push).toBe(false);
+    expect(String(w["build-contexts"]).trim()).toBe("egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}");
+    expect(steps.some((s) => /\/app\/bin\/egress-injector/.test(s.run ?? ""))).toBe(true);
+  });
+
+  it("runs the release-mode fetch in a same-repo pull_request job with packages: read (AC-R17-preflight)", () => {
+    const job = wf().jobs["release-fetch-preflight"];
+    expect(job.permissions).toEqual({ contents: "read", packages: "read" });
+    expect(job.if).toBe("github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository");
+    const runs = job.steps.filter((s) => /fetch-iron-proxy-binary\.sh/.test(s.run ?? ""));
+    expect(runs.length).toBe(1);
+    expect(runs[0].run).toMatch(/fetch-iron-proxy-binary\.sh --mode release --out "\$RUNNER_TEMP\/egress-injector"/);
+    expect(job.steps.filter((s) => (s.uses ?? "").startsWith("sigstore/cosign-installer@")).map((s) => [s.uses, s.with?.["cosign-release"]])).toEqual([[COSIGN_INSTALLER, COSIGN_RELEASE]]);
+  });
+
+  it("runs the Phase 1.5 premise probe on the test-mode fetch, read-only, on every push that touches the probe (CTO F6, R4)", () => {
+    const w = wf();
+    const job = w.jobs["premise-probe"];
+    expect(job, "premise-probe job").toBeDefined();
+    expect(job.permissions ?? w.permissions).toEqual({ contents: "read" });
+    const fetch = job.steps.filter((s) => /fetch-iron-proxy-binary\.sh/.test(s.run ?? ""));
+    expect(fetch.length).toBe(1);
+    expect(fetch[0].run).toMatch(/fetch-iron-proxy-binary\.sh --mode test --out "\$RUNNER_TEMP\/egress-injector"/);
+    const probe = job.steps.filter((s) => /apps\/web-platform\/test\/infra\/egress-chain\/measure\.test\.sh/.test(s.run ?? ""));
+    expect(probe.length).toBe(1);
+    expect(probe[0].run).toMatch(/measure\.test\.sh --binary "\$RUNNER_TEMP\/egress-injector\/iron-proxy"/);
+    const paths = ((w.on.pull_request as { paths?: string[] } | null)?.paths ?? []);
+    expect(paths).toContain("apps/web-platform/test/infra/egress-chain/**");
+    expect(paths).toContain("plugins/soleur/test/lib/git-fixture-env.sh");
+    // CTO R9 ruling: an SDK bump rewrites the sandbox argv, and AC-L6 must re-run on it.
+    expect(paths).toContain("apps/web-platform/infra/sandbox-canary-argv.json");
+  });
+
+  it("names neither the digest nor the binary sha256: the measure workflow cannot drift from the fetch script's pins", () => {
+    const text = read(MEASURE_WF);
+    expect(text).not.toContain(parsePin(read(SIDECAR)).digest.slice("sha256:".length));
+    expect(text).not.toContain(binarySha());
+  });
+});
+
+describe("AC-L8 (CTO ruling 2026-12-10) — the injector's restore path is the release fetch", () => {
+  it("the binary is restored inside soleur-web-platform, which is in the restore pin set; the iron-proxy image is not, and no host pulls it", () => {
+    const health = read(path.join(REPO_ROOT, "scripts/registry-pull-path-health.sh"));
+    const pins = /readonly REQUIRED_PINS=\(\n([\s\S]*?)\n\)/.exec(health)?.[1] ?? "";
+    expect(pins).toMatch(/"jikig-ai\/soleur-web-platform\|latest"/);
+    expect(pins).not.toMatch(/iron/);
+    // Premise guard: if a host ever pulls the iron-proxy image itself, obligation 7 reopens as option (a) (the image
+    // joins REQUIRED_PINS and the restore engine checks its signature).
+    const r = spawnSync("git", ["ls-files", "apps/web-platform/infra"], { encoding: "utf8", cwd: REPO_ROOT });
+    const hostFiles = r.stdout.split("\n").filter((f) => /(^|\/)(ci-deploy\.sh|cloud-init[^/]*\.yml)$/.test(f));
+    expect(hostFiles.length).toBeGreaterThan(1);
+    for (const f of hostFiles) expect(read(path.join(REPO_ROOT, f)), `${f} names the iron-proxy image (obligation 7 option (a) reopens)`).not.toMatch(/iron[^a-z0-9]{0,3}proxy/i);
   });
 });

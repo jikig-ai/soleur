@@ -31,7 +31,7 @@
 import { SENSITIVE_LOWER, SENSITIVE_KEY_NAMES } from "./sensitive-keys";
 import { hashUserIdValue } from "./userid-pseudonymize";
 import { redactEmailAddresses } from "./pii-redact";
-import { safeVendFields, VEND_AUDIT_TAGS, VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE } from "./credential-broker/vend-audit-keys";
+import { safeVendFields, VEND_AUDIT_TAGS, VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE, vendRefusalFingerprint } from "./credential-broker/vend-audit-keys";
 
 // Canonical inventory of helper-migration sites bound to `Sentry.setUser` via
 // `Sentry.withIsolationScope`. Single source of truth for the Article 30
@@ -188,15 +188,19 @@ function pick(source: unknown, keys: readonly string[]): Record<string, unknown>
 /**
  * A credential-vend refusal (#11637, CLO B-4) is REBUILT from an allowlist, not scrubbed: the ambient scope (user, request,
  * contexts, breadcrumbs, other tags) of whatever turn the refusal happened in must not travel with it. Values pass the same
- * validator as the emitter's.
+ * validator as the emitter's. The fingerprint (CTO G9, one issue per (reason, subreason)) is recomputed from the rebuilt tags,
+ * never copied from the event, with the emitter's own builder.
  */
 function rebuildVendRefusal<T>(event: T): T {
   const e = event as { tags?: unknown; extra?: unknown };
+  const tags = pick(safeVendFields(e.tags), VEND_AUDIT_TAGS) as { reason?: string; subreason?: string };
+  const fingerprint = vendRefusalFingerprint(tags);
   return {
     ...pick(event, VEND_EVENT_KEYS),
     message: VEND_REFUSED_MESSAGE,
-    tags: pick(safeVendFields(e.tags), VEND_AUDIT_TAGS),
+    tags,
     extra: safeVendFields(e.extra),
+    ...(fingerprint ? { fingerprint } : {}),
   } as T;
 }
 

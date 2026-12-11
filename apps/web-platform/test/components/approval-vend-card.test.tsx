@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
-import { VEND_CARD_COPY } from "@/lib/approval-copy";
+import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
 
 const APPROVAL_ID = "00000000-0000-4000-8000-000000000006";
@@ -264,5 +264,95 @@ describe("newer-request targets (CTO F59)", () => {
   });
   it("a request's targets are the repository, the method and the path", () => {
     expect(rest().vend?.targets).toEqual(["example-org/site", "POST", "/repos/example-org/site/pulls"]);
+  });
+});
+
+describe("broker off (AC-B16, CPO P-e, frame 03C)", () => {
+  it("a broker_off answer shows the deck's alert (role=alert, title and body) with Deny only: no Approve, no Reload, no footer hint", () => {
+    render(<ApprovalRequestCard {...props({ decideOutcome: "broker_off" })} />);
+    const alert = screen.getByTestId("vend-broker-off");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain(VEND_CARD_COPY.brokerOff.title);
+    expect(alert.textContent).toContain(VEND_CARD_COPY.brokerOff.body("push"));
+    expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe("pending_owner");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByTestId("vend-reload")).toBeNull();
+    expect(screen.queryByTestId("vend-stale")).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    expect(text()).not.toContain(VEND_CARD_COPY.stale.footer);
+    expect(text()).not.toContain(VEND_CARD_COPY.singleUse.push);
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+    // CPO 2026-12-11: no info line beside the broker alert (it promises what Approve would do); the bound block stays.
+    expect(screen.queryByTestId("approval-info")).toBeNull();
+    expect(text()).not.toContain(VEND_CARD_COPY.info.push);
+    expect(text()).toContain("example-org/site");
+  });
+
+  it("control: the out-of-date (409) state keeps its info line, because Reload brings Approve back", () => {
+    render(<ApprovalRequestCard {...props({ decideOutcome: "stale" })} />);
+    expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.info.push);
+  });
+
+  it("the REST card names a request", () => {
+    render(<ApprovalRequestCard {...props({ view: rest(), decideOutcome: "broker_off" })} />);
+    expect(screen.getByTestId("vend-broker-off").textContent).toContain(VEND_CARD_COPY.brokerOff.body("request"));
+  });
+
+  it("an Approve the server refuses with broker_off moves focus to Deny; Deny then sends the plain deny", async () => {
+    const onDecide = vi.fn(() => true);
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
+    rerender(<ApprovalRequestCard {...props({ onDecide, decideOutcome: "broker_off" })} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(2));
+    expect(onDecide.mock.calls[1]).toEqual(["deny"]);
+  });
+
+  it("a tool-call card never shows the broker alert (the server sends broker_off for vend rows only)", () => {
+    const s = SAMPLES[TOOLS.emailSend];
+    render(<ApprovalRequestCard {...props({ decideOutcome: "broker_off", view: renderApprovalView(canonicalizeAction(TOOLS.emailSend, s.input, s.server)) })} />);
+    expect(screen.queryByTestId("vend-broker-off")).toBeNull();
+  });
+});
+
+describe("approving unavailable on the landing page (AC-B16, CPO P-e, frames 03D and 03E)", () => {
+  it("pending with canApprove false: Deny only, the pending note in the info slot (not an alert), no footer hint, the countdown kept", () => {
+    render(<ApprovalRequestCard {...props({ layout: "landing", canApprove: false })} />);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    const info = screen.getByTestId("approval-info");
+    expect(info.textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
+    expect(info.getAttribute("role")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(text()).not.toContain(VEND_CARD_COPY.singleUse.push);
+    expect(text()).not.toContain(VEND_CARD_COPY.info.push);
+    expect(screen.getByTestId("approval-expiry")).toBeTruthy();
+  });
+
+  it("approved with canApprove false: the approved-but-unavailable title and line with the expiry time, the badge and Revoke kept", () => {
+    render(<ApprovalRequestCard {...props({ layout: "landing", canApprove: false, status: "approved" })} />);
+    expect(screen.getByRole("heading").textContent).toBe(VEND_CARD_COPY.brokerOff.approvedTitle("push"));
+    expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.approvedLine("push", formatExpiryDateTimeTz("2026-10-28T10:54:00Z")));
+    expect(text()).not.toContain(VEND_CARD_COPY.approvedLine("push"));
+    expect(text()).not.toContain(VEND_CARD_COPY.approvedLateNeutral("push"));
+    expect(screen.getByTestId("approval-badge").textContent).toBe(VEND_CARD_COPY.badge.approved);
+    expect(screen.getByTestId("approval-revoke").textContent).toContain(VEND_CARD_COPY.revokeHint("push"));
+    expect(screen.queryByTestId("approval-expiry")).toBeNull();
+  });
+
+  it("canApprove false changes nothing for a decided, used or expired row", () => {
+    for (const status of ["rejected", "consumed", "expired"] as const) {
+      render(<ApprovalRequestCard {...props({ layout: "landing", canApprove: false, status })} />);
+      expect(text()).not.toContain(VEND_CARD_COPY.brokerOff.approvedTitle("push"));
+      cleanup();
+    }
+  });
+
+  it("canApprove false on a tool-call card changes nothing (the page passes it for vend rows only)", () => {
+    const s = SAMPLES[TOOLS.emailSend];
+    render(<ApprovalRequestCard {...props({ layout: "landing", canApprove: false, view: renderApprovalView(canonicalizeAction(TOOLS.emailSend, s.input, s.server)) })} />);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 });

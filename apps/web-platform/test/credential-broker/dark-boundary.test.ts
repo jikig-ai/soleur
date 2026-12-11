@@ -46,13 +46,36 @@ const outside = [...sources].filter(([f]) => !f.startsWith("server/credential-br
 
 /**
  * file -> the one specifier it may use. A key ending in `/` is a directory prefix (CTO F83): every file under it may use that
- * one specifier and no other. The iron-proxy adapter reaches the core only through `intercept.ts`, which re-exports the
+ * one specifier and no other. An array value (CTO 2026-12-11 Phase 5; each array-valued key needs its own CTO ruling) is an
+ * exact set: every listed specifier is found in the file and none other. The iron-proxy adapter reaches the core only through `intercept.ts`, which re-exports the
  * contract types, `normalizeHost`, `isGithubInjectHost` and `VEND_BODY_CAP_BYTES`.
  */
-const SANCTIONED: Record<string, string> = {
+const SANCTIONED: Record<string, string | readonly string[]> = {
   "server/approval/canonical.ts": "@/server/credential-broker/inject-hosts",
   "server/sentry-scrub.ts": "./credential-broker/vend-audit-keys",
   "server/egress-adapters/iron-proxy/": "@/server/credential-broker/intercept",
+  // PR-3b2 (#11637, CTO R7): the egress chain's channel protocol, neither core nor adapter, takes TYPES only from the contract
+  // seam (protocol.test.ts pins that the import is `import type`), so it adds no core module to any closure.
+  "server/egress-chain/protocol.ts": "@/server/credential-broker/intercept-contract",
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 4 fork A, Guard 6): the forwarder's chain-mode inject set and its arm line read the
+  // one tuple; inject-hosts.ts is import-free, so this edge carries no core module.
+  "server/egress-forwarder.ts": "./credential-broker/inject-hosts",
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 5): the chain renders the injector config (the inject-host sets and the CA's name
+  // constraints, Guard 6; the body cap plus one, F71) and arms the forwarder with the P-d text. Three pinned leaves, no core
+  // module (the leaves test below pins each one's imports).
+  "server/egress-chain.ts": ["./credential-broker/inject-hosts", "./credential-broker/vend-agent-text", "./credential-broker/vend-limits"],
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 6 fork 1): the dispatcher reaches the broker through the B-1 seam alone (the posture,
+  // the one gated chain spawn, the per-session NO_PROXY, the F5 re-read); the flag stays named only by flag.ts.
+  "server/cc-dispatcher.ts": "./credential-broker/b1-seam",
+  // PR-3b2 (#11637, CTO 2026-12-11 Phase 8 fork A, AC-B16): the human decide surfaces (the decide route, the WebSocket decide
+  // and reattach, the landing page) read the broker flag through this one module, one import statement, no type re-export.
+  // Nothing in intercept.ts's closure imports it (transport-boundary scans 2 and 4).
+  "server/approval/vend-gate.ts": "@/server/credential-broker/flag",
+};
+
+const permitted = (k: string): readonly string[] => {
+  const v = SANCTIONED[k];
+  return typeof v === "string" ? [v] : v;
 };
 
 /** The SANCTIONED key that covers `file`: its exact key, else the directory-prefix key it sits under. */
@@ -65,7 +88,7 @@ function sanctionKey(file: string): string | undefined {
 function unsanctioned(found: readonly (readonly [string, string])[]): [string, string][] {
   return found.filter(([f, s]) => {
     const k = sanctionKey(f);
-    return k === undefined || SANCTIONED[k] !== s;
+    return k === undefined || !permitted(k).includes(s);
   }).map(([f, s]) => [f, s]);
 }
 
@@ -104,12 +127,22 @@ describe("dark boundary", () => {
     expect(unsanctioned(found)).toEqual([]);
     // Every key is used: an exact key by its file, the directory key by at least one adapter file (no stale entry).
     for (const k of Object.keys(SANCTIONED)) expect(found.some(([f]) => sanctionKey(f) === k), k).toBe(true);
+    // An array value is an exact set: every listed specifier is used by its file (no stale entry hides behind the others).
+    for (const [k, v] of Object.entries(SANCTIONED)) {
+      if (typeof v === "string") continue;
+      expect(new Set(found.filter(([f]) => sanctionKey(f) === k).map(([, s]) => s)), k).toEqual(new Set(v));
+    }
     // Each edge counts: a second import of a sanctioned specifier is a new edge, not "the same" one (the subset check above
     // cannot see it). translate.ts splits its type and value imports of intercept, so that pair is pinned at 2.
     expect(repeatedPairs(found)).toEqual(KNOWN_REPEATS);
     expect(found.length).toBe(new Set(found.map(pairKey)).size + KNOWN_REPEATS.reduce((n, [, , c]) => n + c - 1, 0));
     const adapter = found.filter(([f]) => f.startsWith("server/egress-adapters/iron-proxy/")).map(([f]) => f);
-    expect(new Set(adapter)).toEqual(new Set(["server/egress-adapters/iron-proxy/handler.ts", "server/egress-adapters/iron-proxy/route.ts", "server/egress-adapters/iron-proxy/translate.ts"]));
+    // PR-3b2 (#11637): the hook's CONNECT gate, channel client, service and entry point join, each through intercept only.
+    expect(new Set(adapter)).toEqual(
+      new Set(
+        ["channel-client.ts", "connect.ts", "handler.ts", "hook-service.ts", "main.ts", "route.ts", "translate.ts"].map((f) => `server/egress-adapters/iron-proxy/${f}`),
+      ),
+    );
   });
 
   it("the leaves import only import-free modules, so they cannot carry the decision module in (W3, F10)", () => {
@@ -121,6 +154,9 @@ describe("dark boundary", () => {
     };
     expect(imports("server/credential-broker/vend-audit-keys.ts")).toEqual(["./inject-hosts", "@/lib/is-uuid"]);
     expect(imports("server/credential-broker/inject-hosts.ts")).toEqual([]);
+    // PR-3b2 (#11637, CTO 2026-12-11 Phase 5): the chain's two further leaves.
+    expect(imports("server/credential-broker/vend-limits.ts")).toEqual([]);
+    expect(imports("server/credential-broker/vend-agent-text.ts")).toEqual(["./vend-audit-keys"]);
     expect(imports("lib/is-uuid.ts")).toEqual([]);
   });
 
@@ -139,6 +175,8 @@ describe("dark boundary", () => {
       "lib/approval-wire.ts",
       "server/approval/canonical.ts",
       "server/approval/card-frame.ts",
+      // PR-3b2 (AC-B16): decide gates a vend approve on the broker flag before the RPC.
+      "server/approval/decide.ts",
       "server/approval/reattach.ts",
       "server/approval/render.ts",
       "server/approval/tools.ts",

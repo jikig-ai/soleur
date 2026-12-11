@@ -11,6 +11,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
 import {
   APPROVAL_ID,
   CONVERSATION_ID,
@@ -41,6 +42,8 @@ const h = vi.hoisted(() => ({
   serviceCalls: { value: 0 },
   flag: vi.fn(),
   report: vi.fn(),
+  /** #11637 PR-3b2 AC-B16: the broker flag (read through server/approval/vend-gate.ts). */
+  brokerFlag: vi.fn(),
 }));
 
 class NotFound extends Error {}
@@ -93,6 +96,8 @@ vi.mock("@/server/approval/flag", () => ({
   isApprovalQueueEnabled: (...a: unknown[]) => h.flag(...a),
 }));
 
+vi.mock("@/server/credential-broker/flag", () => ({ resolveCredentialBrokerFlag: (...a: unknown[]) => h.brokerFlag(...a) }));
+
 vi.mock("@/server/approval/ops", async (orig) => ({
   ...(await orig<typeof import("@/server/approval/ops")>()),
   reportApprovalOp: (...a: unknown[]) => h.report(...a),
@@ -138,6 +143,8 @@ beforeEach(() => {
   h.serviceCalls.value = 0;
   h.flag.mockReset();
   h.report.mockReset();
+  h.brokerFlag.mockReset();
+  h.brokerFlag.mockResolvedValue({ on: true });
 });
 afterEach(cleanup);
 
@@ -296,6 +303,98 @@ describe("rendering", () => {
       expect.anything(),
       expect.objectContaining({ approvalId: APPROVAL_ID, extra: { read: "row" } }),
     );
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #11637 PR-3b2 AC-B16 (CTO G10, Phase 8 fork E, CPO P-e): Approve is absent at render while the broker is off.
+// ---------------------------------------------------------------------------------------------------------------------
+describe("approving unavailable while the broker is off (AC-B16)", () => {
+  const vendAction = () =>
+    canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/example-repo",
+      updates: [{ ref: "refs/heads/feature-x", old: "b".repeat(40), new: "a".repeat(40), fast_forward: "yes" }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+  const vendRow = (over: Record<string, unknown> = {}) => {
+    const a = vendAction();
+    return stored({
+      tool_name: CREDENTIAL_VEND_TOOL,
+      canonical_action: a,
+      action_sha256: computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: a }),
+      ...over,
+    });
+  };
+
+  it("flag off, pending: no Approve, Deny present, the P-e pending note, no op", async () => {
+    h.row.value = vendRow();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    render(await run());
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
+    expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+    expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it("flag on, pending: Approve is drawn", async () => {
+    h.row.value = vendRow();
+    render(await run());
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  it.each([[{ on: false, subreason: "read-failed" }], [{ on: false, subreason: "fell-back" }]])(
+    "a failed flag read (%j): no Approve, the pending note, and vendFlagReadFailed with the id",
+    async (flag) => {
+      h.row.value = vendRow();
+      h.brokerFlag.mockResolvedValue(flag);
+      render(await run());
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
+      expect(h.report).toHaveBeenCalledWith("vendFlagReadFailed", null, expect.objectContaining({ approvalId: APPROVAL_ID, userId: USER_ID }));
+    },
+  );
+
+  it("a flag read that throws: no Approve and vendFlagReadFailed", async () => {
+    h.row.value = vendRow();
+    h.brokerFlag.mockRejectedValue(new Error("flagsmith down"));
+    render(await run());
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(h.report).toHaveBeenCalledWith("vendFlagReadFailed", null, expect.objectContaining({ approvalId: APPROVAL_ID }));
+  });
+
+  it("flag off, approved: the approved-but-unavailable title and line, with Revoke", async () => {
+    h.row.value = vendRow({ status: "approved", decided_at: "2026-10-28T10:05:00Z", decided_by: USER_ID, expires_at: "2099-01-01T00:00:00Z" });
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    render(await run());
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(VEND_CARD_COPY.brokerOff.approvedTitle("push"));
+    expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.approvedLine("push", formatExpiryDateTimeTz("2099-01-01T00:00:00Z")));
+    expect(screen.getByTestId("approval-revoke")).toBeTruthy();
+  });
+
+  it("a decided, used or expired vend row reads no flag", async () => {
+    for (const status of ["rejected", "consumed", "expired"]) {
+      h.row.value = vendRow({ status, decided_at: "2026-10-28T10:05:00Z" });
+      render(await run());
+      cleanup();
+    }
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+  });
+
+  it("a tool-call row reads no flag (pending or approved)", async () => {
+    render(await run());
+    cleanup();
+    h.row.value = stored({ status: "approved", decided_at: "2026-10-28T10:05:00Z" });
+    render(await run());
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+  });
+
+  it("an unverifiable vend row reads no flag (it renders no buttons anyway)", async () => {
+    h.row.value = vendRow({ action_sha256: "0".repeat(64) });
+    render(await run());
+    expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+    expect(h.brokerFlag).not.toHaveBeenCalled();
   });
 });
 

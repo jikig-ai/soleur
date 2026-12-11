@@ -88,8 +88,8 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<Variant<"deny">["subreason"]>().toEqualTypeOf<VendSubreason | undefined>();
   });
 
-  it("deny never carries pending or no-approval; pending carries only those (F92); pending has no notify", () => {
-    expectTypeOf<Variant<"deny">["reason"]>().toEqualTypeOf<Exclude<VendReason, "pending" | "no-approval">>();
+  it("deny never carries pending or no-approval (F92), nor chain-dead (PR-3b2: the core never decides it); pending carries only those; pending has no notify", () => {
+    expectTypeOf<Variant<"deny">["reason"]>().toEqualTypeOf<Exclude<VendReason, "pending" | "no-approval" | "chain-dead">>();
     expectTypeOf<Variant<"pending">["reason"]>().toEqualTypeOf<"no-approval" | "pending">();
     expectTypeOf<Variant<"pending">>().not.toHaveProperty("notify");
   });

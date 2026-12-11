@@ -274,6 +274,12 @@ const ORACLE_SCRIPTS_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("tes
 const ORACLE_MUT_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("test-webplat-mutations")} }}`);
 const ORACLE_BUILD_IF = PUSH_DEDUPE_IF.replace(" }}", `${ORACLE_LANE_TERM("web-platform-build")} }}`);
 const RUNNER_PM_ALLOWED = [/^RUN npm ci --omit=dev$/, /^RUN npx playwright@\S+ install --with-deps chromium$/];
+// PR-3b2 of #11637 (CTO R17): the injector bake adds two stages between `builder` and `cli-tools`: an empty
+// `egress-injector` placeholder (FROM scratch; the release and measure builds replace it with a named build context
+// holding only the fetched binary) and `egress-injector-verified` (the pinned node base, re-checking the sha256).
+// `runner` takes exactly one line from them. The bake's own content is pinned by the image-pin test under test/infra/.
+const STAGE_ORDER = "deps,builder,egress-injector,egress-injector-verified,cli-tools,runner";
+const RUNNER_INJECTOR_COPY = "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector";
 
 function checkImageStructure(dockerfile: string, ci: string): string[] {
   const violations: string[] = [];
@@ -283,11 +289,17 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   }
   const stages = splitStages(dockerfile);
   const names = stages.map((s) => s.name);
-  if (names.join(",") !== "deps,builder,cli-tools,runner") {
-    violations.push(`Dockerfile: expected stages deps,builder,cli-tools,runner in that order, found [${names.join(",")}]`);
+  if (names.join(",") !== STAGE_ORDER) {
+    violations.push(`Dockerfile: expected stages ${STAGE_ORDER} in that order, found [${names.join(",")}]`);
     return violations;
   }
-  const [, , cliTools, runner] = stages;
+  const [, , injector, verified, cliTools, runner] = stages;
+  if (injector.from !== "scratch" || injector.body.trim() !== "") {
+    violations.push(`Dockerfile: \`egress-injector\` must be an empty FROM scratch placeholder, found FROM ${injector.from}`);
+  }
+  if (verified.from !== stages[0].from) {
+    violations.push(`Dockerfile: \`egress-injector-verified\` must use the same pinned base as \`deps\`, found FROM ${verified.from}`);
+  }
   // `cli-tools` is built from the pinned base image, NOT from `builder`: the builder declares the
   // SENTRY_AUTH_TOKEN build ARGs, which a stage inheriting from it would carry.
   if (!NODE_DIGEST_FROM.test(cliTools.from)) {
@@ -310,8 +322,8 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
     if (PACKAGE_MANAGER.test(l) && !RUNNER_PM_ALLOWED.some((re) => re.test(l))) {
       violations.push(`Dockerfile: \`runner\` may use a package manager only in its two known lines (npm ci --omit=dev, the pinned playwright install), found: ${l}`);
     }
-    if (/^(?:COPY|ADD)\b.*--from=(?!builder(?:\s|$))/i.test(l)) {
-      violations.push(`Dockerfile: \`runner\` may COPY --from only the builder stage, found: ${l}`);
+    if (/^(?:COPY|ADD)\b.*--from=(?!builder(?:\s|$))/i.test(l) && l !== RUNNER_INJECTOR_COPY) {
+      violations.push(`Dockerfile: \`runner\` may COPY --from only the builder stage (plus the one exact injector line), found: ${l}`);
     }
   }
   // The stage-name check above fixes `runner` as the last stage, which is the release's default target.
@@ -871,6 +883,9 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "FROM deps AS builder",
       "ARG SENTRY_AUTH_TOKEN",
       "RUN npm run build",
+      "FROM scratch AS egress-injector",
+      `FROM ${DIGEST} AS egress-injector-verified`,
+      "COPY --from=egress-injector /bin-in /out/egress-injector",
       `FROM ${o.cliFrom ?? DIGEST} AS cli-tools`,
       o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}`,
       `FROM ${o.runnerFrom ?? "cli-tools"} AS runner`,
@@ -911,8 +926,15 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   });
 
   it("the stage slicer examines four stages; a missing or reordered one is refused", () => {
-    expect(splitStages(dockerfile()).map((s) => s.name)).toEqual(["deps", "builder", "cli-tools", "runner"]);
-    expect(run(dockerfile().replace("AS cli-tools", "AS tools"))).toMatch(/expected stages deps,builder,cli-tools,runner/);
+    expect(splitStages(dockerfile()).map((s) => s.name)).toEqual(["deps", "builder", "egress-injector", "egress-injector-verified", "cli-tools", "runner"]);
+    expect(run(dockerfile().replace("AS cli-tools", "AS tools"))).toMatch(/expected stages deps,builder,egress-injector,egress-injector-verified,cli-tools,runner/);
+    // PR-3b2 bake rows: the placeholder must stay empty FROM scratch (no registry fallback), the verify stage on the
+    // deps base, and runner may take only the one exact injector line.
+    expect(run(dockerfile().replace("FROM scratch AS egress-injector", `FROM ${DIGEST} AS egress-injector`))).toMatch(/empty FROM scratch placeholder/);
+    expect(run(dockerfile().replace(`FROM ${DIGEST} AS egress-injector-verified`, "FROM builder AS egress-injector-verified"))).toMatch(/`egress-injector-verified` must use the same pinned base/);
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector" }))).toBe("");
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector / /opt/iron" }))).toMatch(/COPY --from only the builder stage/);
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector-verified /out/egress-injector /usr/local/bin/egress-injector" }))).toMatch(/COPY --from only the builder stage/);
   });
 
   it("image row 1: the likec4 install moved into runner is refused", () => {

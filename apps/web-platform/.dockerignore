@@ -148,6 +148,9 @@ scripts/
 # #5863 outer-wrap canary shared payload — baked for the `--replay-outer`
 # arm (the probe content is piped into the realized mountns via `bash -s`).
 !scripts/tenant-isolation-inner-probe.sh
+# #11637 PR-3b2: the builder stage runs `node scripts/build-egress-bundles.mjs` to bundle the per-session
+# egress hook (infra/egress-hook.mjs); without this re-include the RUN step fails with MODULE_NOT_FOUND.
+!scripts/build-egress-bundles.mjs
 # Stage 3 KB semantic (#13311, ADR-337): build-time SHA256 weight baker (run
 # inside /tmp/kb-bake and deleted before runner finalizes) and weight-free
 # deploy-time canary probe (`COPY --from=builder` into /app/scripts/).

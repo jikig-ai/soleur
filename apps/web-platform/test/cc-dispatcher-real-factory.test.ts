@@ -13,6 +13,9 @@
 // lives in a sibling file (`cc-dispatcher-bash-gate.test.ts`).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
@@ -242,6 +245,8 @@ vi.mock("@/server/egress-forwarder", () => ({
   isEgressRevoked: (c: string) => fakeRevoked.has(c),
   spawnEgressForwarder: mockSpawnEgressForwarder,
   teardownEgressForwarder: mockTeardownEgressForwarder,
+  // #11637 PR-3b2: read when an admitted session starts its chain (the seam arms the chain-mode forwarder through it).
+  armEgressForwarder: vi.fn(),
   reapOrphanEgressForwarders: vi.fn(),
   hasEgressForwarder: vi.fn(() => false),
   egressForwarderWorkspaceId: (c: string) => fakeForwarders.get(c)?.workspaceId,
@@ -489,6 +494,46 @@ vi.mock("@/server/approval/flag", async (importOriginal) => ({
   }),
 }));
 
+// #11637 PR-3b2 review (CPO P4, P6): the broker posture and chain start, overridable per row; every other row keeps the real
+// seam (flag 0 in this suite). The session-file writer is replaced so a live row writes nothing to the host.
+const brokerRow = vi.hoisted(() => ({
+  posture: null as null | Record<string, unknown>,
+  /** CTO R8 rows: the real posture as if the seam admitted, i.e. the real scope check after it (records the real tombstone). */
+  scopeAfterSeam: false,
+  chain: null as null | Record<string, unknown>,
+  /** CPO fix-round P2: a stored kb-sync held count for the dispatch (null: the real read). */
+  held: null as null | { heldFiles: number | null; checkedAt: string | null; pullBlocked: null },
+  files: { askpassPath: "/tmp/cc-test-workspace/.soleur-askpass.sh", caBundlePath: `/tmp/cc-test-workspace/.soleur-session-ca-${"ef".repeat(16)}.pem` } as null | { askpassPath: string; caBundlePath: string },
+}));
+vi.mock("@/server/credential-broker/b1-seam", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/credential-broker/b1-seam")>();
+  return {
+    ...actual,
+    resolveBrokerPosture: ((...a: Parameters<typeof actual.resolveBrokerPosture>) => {
+      if (brokerRow.scopeAfterSeam) {
+        const scope = actual.__sessionScopeOrRefuseForTests(a[0]);
+        return "kind" in scope ? scope : { kind: "admitted", admission: {} };
+      }
+      return brokerRow.posture ?? actual.resolveBrokerPosture(...a);
+    }) as typeof actual.resolveBrokerPosture,
+    startBrokerChain: (async (...a: Parameters<typeof actual.startBrokerChain>) =>
+      brokerRow.chain ?? actual.startBrokerChain(...a)) as typeof actual.startBrokerChain,
+  };
+});
+vi.mock("@/server/broker-session-files", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/broker-session-files")>()),
+  prepareBrokerSessionFiles: () => brokerRow.files,
+  releaseBrokerSessionCa: vi.fn(),
+}));
+vi.mock("@/server/kb-sync-held-agent-line", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/kb-sync-held-agent-line")>();
+  return {
+    ...actual,
+    readStoredKbSyncHeld: ((...a: Parameters<typeof actual.readStoredKbSyncHeld>) =>
+      brokerRow.held ? Promise.resolve(brokerRow.held) : actual.readStoredKbSyncHeld(...a)) as typeof actual.readStoredKbSyncHeld,
+  };
+});
+
 // #11636: the default-branch lookup. The file-wide github-app mock exposes only three exports, so the REAL github-api is kept
 // (importOriginal) and only githubApiGet is replaced; GitHubApiError and the rest must survive.
 vi.mock("@/server/github-api", async (importOriginal) => ({
@@ -522,6 +567,9 @@ import {
   reResolveWarmWebEgress,
 } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
+import { EGRESS_CHAIN_NOTICES } from "@/server/egress-chain-notice-hook";
+import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
+import { releaseBrokerSessionCa } from "@/server/broker-session-files";
 import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { recordSandboxPosture } from "@/server/agent-sandbox-seccomp";
@@ -2152,6 +2200,68 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     );
   });
 
+  // Review S-N2 (security F-2): the askpass directory is chosen by `sessionFileDir` (lstat, never followed) on a REAL workspace:
+  // `.git` when it is a real directory, the workspace root without one, and a planted `.git` symlink refuses the write (no
+  // askpass, `askpass-write` reported with the workspace id, the errno name and the error class only) while the Query is still built.
+  describe("the askpass directory (review S-N2)", () => {
+    let root: string;
+    let ws: string;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "cc-askpass-dir-"));
+      ws = join(root, "ws");
+      mkdirSync(ws);
+      setupSupabaseMockReturning(ws);
+      mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGenerateInstallationToken.mockResolvedValueOnce("ghs_synthetic_minted");
+    });
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+      setupSupabaseMockReturning(WORKSPACE_PATH);
+    });
+    const askpassReports = () => mockReportSilentFallback.mock.calls.filter(([, o]) => o?.op === "askpass-write");
+
+    it("a real .git directory: the askpass goes in <workspace>/.git", async () => {
+      mkdirSync(join(ws, ".git"));
+      await realSdkQueryFactory(makeArgs());
+      expect(mockWriteAskpassScriptTo).toHaveBeenCalledWith(join(ws, ".git"), ".soleur-askpass.sh");
+      expect(askpassReports()).toEqual([]);
+    });
+
+    it("no .git: the askpass goes in the workspace root (the fallback branch)", async () => {
+      await realSdkQueryFactory(makeArgs());
+      expect(mockWriteAskpassScriptTo).toHaveBeenCalledWith(ws, ".soleur-askpass.sh");
+      expect(askpassReports()).toEqual([]);
+    });
+
+    it("a planted .git symlink: no askpass write, askpass-write reported with exactly the workspace id, the errno name and the error class, the Query still built", async () => {
+      const outside = join(root, "outside");
+      mkdirSync(outside);
+      symlinkSync(outside, join(ws, ".git"));
+      await realSdkQueryFactory(makeArgs());
+      expect(mockWriteAskpassScriptTo).not.toHaveBeenCalled();
+      expect(readdirSync(outside)).toEqual([]);
+      const reports = askpassReports();
+      expect(reports).toHaveLength(1);
+      expect(reports[0]![0]).toBeNull();
+      expect(reports[0]![1]).toMatchObject({ feature: "cc-dispatcher", op: "askpass-write" });
+      // Review fr2 TD F2 (CLO L30): the exact field set, so a free-text field (name, message) or a dropped class goes red.
+      expect(reports[0]![1].extra).toEqual({ workspaceId: "user-1", code: "ELOOP", error_class: "Error" });
+      expect(JSON.stringify(reports[0])).not.toContain(root);
+      expect(mockQuery).toHaveBeenCalledOnce();
+    });
+  });
+
+  // Review Q-N3 / B2f: a factory throw releases the session's CA bundle (the close hook never runs when the Query was not built).
+  it("a factory throw releases the session's CA bundle by (userId, conversationId)", async () => {
+    vi.mocked(releaseBrokerSessionCa).mockClear();
+    const boom = new Error("sdk construction boom");
+    mockQuery.mockImplementationOnce(() => {
+      throw boom;
+    });
+    await expect(realSdkQueryFactory(makeArgs())).rejects.toBe(boom);
+    expect(vi.mocked(releaseBrokerSessionCa).mock.calls).toEqual([["user-1", "conv-1"]]);
+  });
+
   it("AC1: no connected repo (null installation) → no mint, ghToken undefined, dispatch proceeds", async () => {
     mockResolveInstallationId.mockResolvedValueOnce(null);
 
@@ -2512,6 +2622,11 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(opts.systemPrompt).toContain(
         "GitHub access unavailable in this session",
       );
+      // The directions name the control that exists (CPO 2026-12-11, #11637 task 5.3): the settings
+      // project card's "Set Up Project", never a "Connect repository" control no page renders.
+      expect(opts.systemPrompt).toContain("selects Set Up Project in the Project section of Workspace settings");
+      expect(opts.systemPrompt).not.toContain("Connect repository");
+      expect(readFileSync(join(__dirname, "..", "components", "settings", "project-setup-card.tsx"), "utf8")).toMatch(/^\s*Set Up Project\s*$/m);
       // Posture log mirrors the closed state.
       const postureCalls = mockLogInfo.mock.calls.filter(
         ([, msg]) => msg === "Concierge sandbox GitHub egress posture",
@@ -2533,6 +2648,351 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(opts.systemPrompt).not.toContain(
         "GitHub access unavailable in this session",
       );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // #11637 PR-3b2 review (CPO P4, P6): which GitHub section a session's prompt carries, per posture. The Set Up Project
+  // text (GH_NO_NETWORK) reaches only a session whose repository read says "not connected" and was not degraded; every
+  // other session without a token gets GH_UNAVAILABLE; a live broker chain gets BROKER_LIVE as the last GitHub section.
+  // -------------------------------------------------------------------------
+  describe("GitHub prompt sections per posture (CPO P4, P6)", () => {
+    const REPO = "https://github.com/acme/widgets";
+    const NO_NETWORK =
+      "## GitHub access unavailable in this session\n" +
+      "No repository is connected to this workspace, so GitHub network access " +
+      "is disabled for this session. Do NOT run `gh` or git network commands " +
+      "(push/fetch/pull/ls-remote) — they will fail with a network error, and " +
+      "the platform will not retry them. If the user asks for GitHub " +
+      "operations, tell them to connect a repository first (the workspace owner " +
+      "selects Set Up Project in the Project section of Workspace settings, and " +
+      "then the user starts a new conversation).";
+    const UNAVAILABLE =
+      "## GitHub access unavailable in this session\n`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
+    const BROKER_LIVE =
+      "## GitHub access in this session\n`gh` and git commands work in this session for this conversation's GitHub repositories. This replaces any earlier statement in this prompt that `gh` and git network commands do not work here, fail at AUTH or carry no GitHub credentials, that GitHub reads are limited to public repositories, that you must not run `git push` or that pushing or publishing code changes is not available, or that the platform retries a refused `gh` command automatically.\n- Reads such as `git fetch`, `git clone` and `gh api repos/{owner}/{repo}/...` work without an approval.\n- Every push needs the workspace Owner's approval. To push, use the `github_push_branch` tool if it is in your tool list; otherwise use `git push origin <branch>`. Push to a feature branch only, and never force-push.\n- If a command is refused, follow the reason and next step in its output, if there is one. If it says an approval card is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view` and `gh pr list`, are refused. Read with `gh api repos/{owner}/{repo}/...` instead. To open a pull request, tell the user to open it on GitHub for the pushed branch.\n- Other repositories, release files, Git LFS files and workflow logs can't be reached this way.\n- This access lasts about 1 hour per session. When it ends, a Soleur notice tells you.\n- If a command fails with a certificate error, do not turn off certificate checks or change certificate settings; tell the user.";
+    const prompt = () => mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
+    const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+    const LIVE_CHAIN = {
+      kind: "live",
+      generation: 7,
+      caCertPem: "-----BEGIN CERTIFICATE-----\nQUFB\n-----END CERTIFICATE-----\n",
+      brokerPlaceholder: `soleur-stand-in-${"ab".repeat(16)}`,
+      noProxy: "localhost,127.0.0.1,::1",
+      injectHosts: ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"],
+      forwarder: { token: "fwd-token", port: 41000, pid: 4242 },
+    };
+
+    afterEach(() => {
+      brokerRow.posture = null;
+      brokerRow.scopeAfterSeam = false;
+      brokerRow.chain = null;
+      brokerRow.held = null;
+    });
+
+    // CTO R8 (CPO P4): the scope-empty notice and the prompt's no-token section come from the ONE dispatcher read
+    // (`repoNotConnected`), so they always agree. The posture here is the real scope check after an admitting seam (B-1 refuses
+    // every session until PR-3c), which records the real tombstone the session's notice hook reads.
+    const notice = async (): Promise<string | undefined> => {
+      const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ hooks: Array<(i: unknown) => Promise<Record<string, unknown>>> }>>;
+      const out = await hooks.PostToolUseFailure![0]!.hooks[0]!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" });
+      return (out.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext;
+    };
+    it("R8: a connected repository with no installation: scope-empty, the generic refused notice and GH_UNAVAILABLE", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(null);
+      brokerRow.scopeAfterSeam = true;
+      await realSdkQueryFactory(makeArgs());
+      expect(await notice()).toBe(EGRESS_CHAIN_NOTICES.refused);
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain(NO_NETWORK);
+    });
+    it("R8: a degraded repository read: scope-empty, the generic refused notice and GH_UNAVAILABLE", async () => {
+      mockReadCurrentRepoUrlResult.mockResolvedValue({ url: null, degraded: true });
+      brokerRow.scopeAfterSeam = true;
+      await realSdkQueryFactory(makeArgs());
+      expect(await notice()).toBe(EGRESS_CHAIN_NOTICES.refused);
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain(NO_NETWORK);
+    });
+    it("R8: no repository on a clean read: scope-empty, the no-repository notice and GH_NO_NETWORK", async () => {
+      brokerRow.scopeAfterSeam = true;
+      await realSdkQueryFactory(makeArgs());
+      expect(await notice()).toBe(EGRESS_CHAIN_NOTICES.refusedNoRepository);
+      expect(count(prompt(), NO_NETWORK)).toBe(1);
+      expect(prompt()).not.toContain(UNAVAILABLE);
+    });
+
+    // CPO fix-round P1: "turn Agent web access off ... restores `gh`" is offered only at posture `off` (flag 0); with the
+    // flag on, turning web access off gives the web-off refusal, so the sentence is dropped and nothing replaces it.
+    const PRIVATE = () => {
+      mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
+      mockGithubApiGet.mockImplementation(async (...a: unknown[]) => {
+        const [, path, opts] = a as [number, string, { redirect?: string } | undefined];
+        if (opts?.redirect === "manual" && path === "/repos/acme/widgets") return { private: true };
+        return { default_branch: "trunk" };
+      });
+    };
+    const RESTORES_LINE =
+      " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh`; it takes effect in a new conversation.";
+    it("P1: flag 0 (posture off), web on, private repository: the read line keeps the web-access-off remedy byte for byte", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PRIVATE();
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain("GitHub reads are limited to public repositories while Agent web access is on");
+      expect(count(prompt(), RESTORES_LINE)).toBe(1);
+    });
+    it("P1: flag 1 refused (web on, private repository): no web-access-off remedy", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PRIVATE();
+      brokerRow.posture = { kind: "refused", stage: "b1-refused", generation: 3 };
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain("GitHub reads are limited to public repositories while Agent web access is on");
+      expect(prompt()).not.toContain("restores `gh`");
+    });
+    it("P1: live: no web-access-off remedy", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PRIVATE();
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain("GitHub reads are limited to public repositories while Agent web access is on");
+      expect(count(prompt(), BROKER_LIVE)).toBe(1);
+      expect(prompt()).not.toContain("restores `gh`");
+    });
+
+    // Review fr2 AN2-1 / TD F1: the public-repository branch (read tools registered) takes the addendum, whose remedy also
+    // follows the posture the dispatcher passes in. The private rows above reach only the unavailable line.
+    const READ_ADDENDUM_HEAD = "## GitHub access while Agent web access is on";
+    const PUBLIC = () => {
+      mockApprovalFlag.mockResolvedValue(false); // the push tool stays out of these rows
+      mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
+      mockGithubApiGet.mockImplementation(async (...a: unknown[]) => {
+        const [, path, opts] = a as [number, string, { redirect?: string } | undefined];
+        if (opts?.redirect === "manual" && path === "/repos/acme/widgets") return { private: false };
+        return { default_branch: "trunk" };
+      });
+    };
+    it("P1: flag 0 (posture off), web on, public repository with the read tools: the addendum keeps the web-access-off remedy (control)", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PUBLIC();
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), READ_ADDENDUM_HEAD)).toBe(1);
+      expect(prompt()).toContain("which restores `gh` and removes web browsing");
+    });
+    it("P1: flag 1 refused, web on, public repository with the read tools: the addendum has no web-access-off remedy", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PUBLIC();
+      brokerRow.posture = { kind: "refused", stage: "b1-refused", generation: 3 };
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), READ_ADDENDUM_HEAD)).toBe(1);
+      expect(prompt()).not.toContain("restores `gh`");
+    });
+    it("P1: live, public repository with the read tools: the addendum has no web-access-off remedy, and BROKER_LIVE comes after it", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PUBLIC();
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      const p = prompt();
+      expect(count(p, READ_ADDENDUM_HEAD)).toBe(1);
+      expect(p).not.toContain("restores `gh`");
+      expect(count(p, BROKER_LIVE)).toBe(1);
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.indexOf(READ_ADDENDUM_HEAD));
+    });
+
+    // Review fr2 AN2-3: the chain notice hook (PostToolUse and PostToolUseFailure, matcher Bash, one shared instance) rides
+    // every session whose flag read on and that has a generation to key on: refused (the tombstone's), admitted-not-live and
+    // live (the chain start's). Flag 0 (posture off): no hook at all.
+    const noticeHooks = () => {
+      const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ matcher?: string; hooks: unknown[] }> | undefined>;
+      const failure = hooks.PostToolUseFailure;
+      const post = (hooks.PostToolUse ?? []).filter((e) => failure?.some((f) => f.hooks[0] === e.hooks[0]));
+      return { failure, post };
+    };
+    const expectNoticeHook = () => {
+      const { failure, post } = noticeHooks();
+      expect(failure).toHaveLength(1);
+      expect(failure![0]!.matcher).toBe("Bash");
+      expect(failure![0]!.hooks).toHaveLength(1);
+      expect(post).toHaveLength(1);
+      expect(post[0]!.matcher).toBe("Bash");
+    };
+    it("AN2-3: the notice hook is registered for a live chain", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      expectNoticeHook();
+    });
+    it("AN2-3: the notice hook is registered for an admitted session whose chain did not go live", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = { kind: "refused", stage: "spawn-failed", generation: 5 };
+      await realSdkQueryFactory(makeArgs());
+      expectNoticeHook();
+    });
+    it("AN2-3: the notice hook is registered for a refused session", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      brokerRow.posture = { kind: "refused", stage: "b1-refused", generation: 3 };
+      await realSdkQueryFactory(makeArgs());
+      expectNoticeHook();
+    });
+    it("AN2-3: flag 0 (posture off): no notice hook", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      await realSdkQueryFactory(makeArgs());
+      const { failure, post } = noticeHooks();
+      expect(failure).toBeUndefined();
+      expect(post).toEqual([]);
+    });
+
+    // CPO fix-round P2, P3: BROKER_LIVE comes after every earlier GitHub statement it overrides: the kb-sync held line's
+    // "never run `git push`" (not-registered route) and GH_403's automatic-retry promise.
+    it("P2: live with a kb-sync held line (not-registered route): BROKER_LIVE after the held line", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      mockApprovalFlag.mockResolvedValue(false);
+      const checkedAt = "2026-11-17T09:05:41+00:00";
+      brokerRow.held = { heldFiles: 2, checkedAt, pullBlocked: null };
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      const heldLine = buildKbSyncHeldAgentLine({ heldFiles: 2, checkedAt, route: "not-registered", runner: "cc", defaultBranch: null }) as string;
+      const p = prompt();
+      expect(count(p, heldLine)).toBe(1);
+      expect(count(p, BROKER_LIVE)).toBe(1);
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.indexOf(heldLine));
+    });
+    it("P3: live: BROKER_LIVE carries the retry clause and comes after GH_403's automatic-retry promise", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      const p = prompt();
+      expect(BROKER_LIVE).toContain("or that the platform retries a refused `gh` command automatically.");
+      expect(p.indexOf("## GitHub `gh` errors")).toBeGreaterThanOrEqual(0);
+      expect(p.indexOf("will retry with the correct installation automatically")).toBeGreaterThanOrEqual(0);
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.indexOf("will retry with the correct installation automatically"));
+    });
+
+    it("not connected (url null, not degraded): the Set Up Project text, and only it", async () => {
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), NO_NETWORK)).toBe(1);
+      expect(prompt()).not.toContain(UNAVAILABLE);
+      expect(prompt()).not.toContain(BROKER_LIVE);
+    });
+
+    it("connected repository with no token (flag 0, the mint failed): GH_UNAVAILABLE, never the Set Up Project text", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGenerateInstallationToken.mockRejectedValueOnce(new Error("mint boom"));
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain("Set Up Project");
+    });
+
+    it("degraded repository read: GH_UNAVAILABLE (no cause, no remedy), never the Set Up Project text", async () => {
+      mockReadCurrentRepoUrlResult.mockResolvedValue({ url: null, degraded: true });
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain("Set Up Project");
+    });
+
+    it("flag 1, refused (b1-refused) with a connected repository: GH_UNAVAILABLE, no mint, no BROKER_LIVE", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      brokerRow.posture = { kind: "refused", stage: "b1-refused", generation: 3 };
+      await realSdkQueryFactory(makeArgs());
+      expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain("Set Up Project");
+      expect(prompt()).not.toContain(BROKER_LIVE);
+    });
+
+    it("flag 1, refused scope-empty (connected repository, no installation): GH_UNAVAILABLE", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      brokerRow.posture = { kind: "refused", stage: "scope-empty", generation: 4 };
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain("Set Up Project");
+    });
+
+    it("off (flag 0, connected, token minted): no GitHub-unavailable section and no BROKER_LIVE", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).not.toContain("## GitHub access unavailable in this session");
+      expect(prompt()).not.toContain(BROKER_LIVE);
+    });
+
+    it("admitted but not live (the chain refused to start): GH_UNAVAILABLE exactly once, no BROKER_LIVE", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = { kind: "refused", stage: "spawn-failed", generation: 5 };
+      await realSdkQueryFactory(makeArgs());
+      expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain(BROKER_LIVE);
+    });
+
+    it("live: BROKER_LIVE exactly once, as the last GitHub section (after the web-access addendum), and no GitHub-unavailable section", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      await realSdkQueryFactory(makeArgs());
+      const p = prompt();
+      expect(count(p, BROKER_LIVE)).toBe(1);
+      expect(p).not.toContain("## GitHub access unavailable in this session");
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(p.indexOf("## Web access enabled for this session"));
+      // Review fr2 AN2-3: no read tools are registered here, so the read section present is the unavailable line; its anchor
+      // must be found (>= 0) for the ordering to mean anything. The registered-tools order is pinned by the public P1 live row.
+      const readLine = p.indexOf("do not work in this session by design");
+      expect(readLine).toBeGreaterThanOrEqual(0);
+      expect(p.indexOf(BROKER_LIVE)).toBeGreaterThan(readLine);
+      expect(mockBuildAgentEnv).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ brokerLive: expect.objectContaining({ caBundlePath: brokerRow.files!.caBundlePath }) }));
+    });
+
+    it("live chain whose session files could not be written: disposed, GH_UNAVAILABLE, no BROKER_LIVE", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = LIVE_CHAIN;
+      const files = brokerRow.files;
+      brokerRow.files = null;
+      try {
+        await realSdkQueryFactory(makeArgs());
+      } finally {
+        brokerRow.files = files;
+      }
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain(BROKER_LIVE);
     });
   });
 
@@ -3178,7 +3638,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         mockResolveWebEgressStrict.mockResolvedValue(false);
         await reResolveWarmWebEgress("user-1", "conv-1");
         expect(mockResolveWebEgressStrict).toHaveBeenCalledWith("user-1", expect.any(String));
-        expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-1");
+        expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-1", "web-off");
         const after = await canUseTool("SandboxNetworkAccess", { host: "example.com" }, opts);
         // Fix round (R1): the re-resolve marks the conversation revoked, so the deny says web access was turned off and
         // reports granted=false (the degraded alert does not page for the owner's own choice).

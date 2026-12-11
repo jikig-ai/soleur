@@ -285,6 +285,47 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "approval-vend-unshown": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "approval-queue"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "approval-vend-unshown"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 50,
+    "name": "approval-vend-unshown",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "art17-approval-anonymise-failed": {
     "actionFilters": [
       {
@@ -864,6 +905,126 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "credential-vend-refused": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "reason",
+              "match": "eq",
+              "value": "consume-failed"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "subreason",
+              "match": "eq",
+              "value": "unknown"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      },
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "reason",
+              "match": "eq",
+              "value": "consume-failed"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "subreason",
+              "match": "in",
+              "value": "rpc_error,rpc_error:57014,rpc_error:57P01,rpc_error:57P03,rpc_error:08006,rpc_error:42501,rpc_error:42883,rpc_error:40001,rpc_error:40P01,rpc_error:53300,rpc_error:55P03,rpc_error:PGRST000,rpc_error:PGRST001,rpc_error:PGRST002,rpc_error:PGRST003,rpc_error:PGRST202,rpc_error:PGRST301,rpc_error:PGRST303,rpc_error:bad_payload"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      },
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "reason",
+              "match": "eq",
+              "value": "flag-off"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "subreason",
+              "match": "eq",
+              "value": "read-failed"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      },
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "reason",
+              "match": "in",
+              "value": "approval-unavailable,internal"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 49,
+    "name": "credential-vend-refused",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "cron-egress-blocked": {
     "actionFilters": [
       {
@@ -1119,6 +1280,47 @@
       }
     ],
     "triggerLogicType": "any-short"
+  },
+  "egress-chain-dead": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "egress-chain"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "egress-chain-dead"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 51,
+    "name": "egress-chain-dead",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
   },
   "gh-pages-cert-reissue-failed": {
     "actionFilters": [

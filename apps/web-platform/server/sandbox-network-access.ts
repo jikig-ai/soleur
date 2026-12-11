@@ -40,6 +40,22 @@ export interface SandboxNetworkDecision {
   matchedEntry?: string;
 }
 
+/**
+ * #11637 PR-3b2 Phase 6 (AC-B2, AC-L4; CTO fork 3, G15): the one allow. A session whose broker chain is live may reach an inject
+ * host, matched exactly on the normalised host. Defence in depth only: the SDK caches a per-host allow for the CLI session, so
+ * the forwarder's dead-route latch and B-9 are what refuse after the chain dies.
+ */
+export interface SandboxNetworkAllow {
+  behavior: "allow";
+  reason: "broker-inject-host";
+}
+
+/** The broker half of the decision: `live` read per request, `injectHosts` the seam's `GITHUB_INJECT_HOSTS`. */
+export interface SandboxNetworkBroker {
+  live: boolean;
+  injectHosts: readonly string[];
+}
+
 // Characters a host may carry before any transformation: ASCII letters, digits, dot, hyphen, IPv6 brackets and colons.
 // Checked on the RAW value, before lowercasing ("\u212A".toLowerCase() === "k", the Kelvin sign); IDN must arrive as punycode.
 const RAW_HOST = /^[A-Za-z0-9.\-[\]:]+$/;
@@ -116,13 +132,15 @@ export function noProxyMatches(host: string, noProxy: string = WEB_EGRESS_NO_PRO
 /**
  * The whole decision order (CTO F10/T2): not-entitled, egress-not-running, malformed-host, loopback-literal,
  * no-proxy-match, then gateway-unverified (row 6': deny-all, see the header). `egress` is undefined when the session has
- * no live forwarder handle; the caller evaluates `isLive()` and passes the boolean.
+ * no live forwarder handle; the caller evaluates `isLive()` and passes the boolean. #11637 PR-3b2: with `broker` live, an
+ * exact inject host is allowed after the loopback deny, and `noProxy` is then the session's broker value (Guard 6 row 4).
  */
 export function decideSandboxNetworkAccess(
   input: unknown,
   egress: { live: boolean } | undefined,
   noProxy: string = WEB_EGRESS_NO_PROXY,
-): SandboxNetworkDecision {
+  broker?: SandboxNetworkBroker,
+): SandboxNetworkDecision | SandboxNetworkAllow {
   if (egress === undefined) return { behavior: "deny", reason: "not-entitled" };
   if (!egress.live) return { behavior: "deny", reason: "egress-not-running" };
   const isPlainObject =
@@ -137,6 +155,10 @@ export function decideSandboxNetworkAccess(
         ? ipv6IsLoopbackOrUnspecified(normalized.host)
         : false;
   if (loopback) return { behavior: "deny", reason: "loopback-literal" };
+  // AC-L4: after the four denies above, only an exact match of the normalised DNS name, and only on a live chain.
+  if (broker?.live === true && normalized.kind === "dns" && broker.injectHosts.includes(normalized.host)) {
+    return { behavior: "allow", reason: "broker-inject-host" };
+  }
   const matchedEntry = noProxyMatches(normalized.host, noProxy);
   if (matchedEntry !== undefined) return { behavior: "deny", reason: "no-proxy-match", matchedEntry };
   return { behavior: "deny", reason: "gateway-unverified" };

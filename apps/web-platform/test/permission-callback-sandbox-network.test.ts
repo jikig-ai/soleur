@@ -19,6 +19,7 @@ vi.mock("../server/observability", () => ({
 
 import { createCanUseTool, type CanUseToolContext } from "../server/permission-callback";
 import { scrubSentryEvent } from "../server/sentry-scrub";
+import { sandboxNetworkDenyMessage } from "../server/sandbox-network-access";
 
 const TOOL = "SandboxNetworkAccess";
 const NOT_AVAILABLE = "Network access from sandboxed commands is not available in this session.";
@@ -290,5 +291,36 @@ describe("AC12: the requested host reaches no sink (CLO ruling 3)", () => {
     expect(sinks).not.toContain(CANARY);
     expect(sinks).not.toContain("leak-canary");
     expect(sinks).not.toContain("user-1");
+  });
+});
+
+// #11637 PR-3b2 Phase 6 (AC-B2; CTO fork 3): the inject-host allow reaches the SDK only on the session's own live chain.
+describe("the broker inject-host allow through canUseTool", () => {
+  const HOSTS = ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"];
+  const NOPROXY = "localhost,127.0.0.1,::1,api.anthropic.com";
+  const withBroker = (live: () => boolean) =>
+    buildContext({ sandboxNetworkEgress: { isLive: () => true }, webEgressGranted: true, sandboxNetworkBroker: { isLive: live, injectHosts: HOSTS, noProxy: NOPROXY } });
+
+  test("live chain: an inject host is allowed, input unchanged; another host is denied as today", async () => {
+    const r = await ask(withBroker(() => true), { host: "api.github.com" });
+    expect(r).toEqual({ behavior: "allow", updatedInput: { host: "api.github.com" } });
+    expect((await ask(withBroker(() => true), { host: "example.com" })).behavior).toBe("deny");
+  });
+
+  // Guard 6 row 4 through canUseTool: the decision reads the broker's own NO_PROXY, not the default list (which names
+  // api.stripe.com, so the default would answer `no-proxy-match` and the host copy instead of `gateway-unverified`).
+  test("live chain: the decision reads the session's broker NO_PROXY, not the default list", async () => {
+    const r = await ask(withBroker(() => true), { host: "api.stripe.com" });
+    expect(r).toMatchObject({ behavior: "deny", message: sandboxNetworkDenyMessage("gateway-unverified", true) });
+  });
+
+  test("dead chain, or a throwing probe: denied", async () => {
+    expect((await ask(withBroker(() => false), { host: "api.github.com" })).behavior).toBe("deny");
+    expect((await ask(withBroker(() => { throw new Error("probe"); }), { host: "api.github.com" })).behavior).toBe("deny");
+  });
+
+  test("no broker input (flag off): an inject host is denied exactly as today", async () => {
+    expect(await ask(entitled(), { host: "api.github.com" })).toEqual(await ask(entitled(), { host: "api.github.com" }));
+    expect((await ask(entitled(), { host: "api.github.com" })).behavior).toBe("deny");
   });
 });

@@ -146,6 +146,21 @@ export interface AgentQueryOptionsArgs {
    * builder; an omitted value is OFF (today's posture).
    */
   sandboxUnixDeny?: boolean;
+  /**
+   * #11637 PR-3b2 Phase 6 (R6, AC-B1, AC-B2; CTO forks 3, 9, 10): present ONLY when the session's broker chain is live. The
+   * env gets the stand-in, the session CA copy and the per-session NO_PROXY (`buildAgentEnv` `brokerLive`); the sandbox
+   * allows exactly `injectHosts` and lets the five stand-in names through. Never with `ghToken`; requires `webEgress` and
+   * `gitAskpassScriptPath`. Absent (flag off, or no chain) the options are today's.
+   */
+  brokerLive?: { brokerPlaceholder: string; caBundlePath: string; noProxy: string; injectHosts: readonly string[] };
+  /** #11637 PR-3b2 (CTO fork 9, AC-L6): the egress-chain root, denied to sandboxed reads whenever the flag read on. */
+  brokerChainRoot?: string;
+  /**
+   * #11637 PR-3b2 (F1, R11; CTO fork 5): the chain notice hook (`createEgressChainNoticeHook`), passed whenever the flag
+   * read on. One shared instance registered for Bash under both the post-tool event and its failure twin; additive
+   * `additionalContext` only, never a rewrite (ADR-287 single rewriter). Absent: no entry is added.
+   */
+  egressChainNoticeHook?: HookCallback;
   systemPrompt: string;
   /** SDK chain step 5 — the canUseTool callback. Required. */
   // biome-ignore lint/suspicious/noExplicitAny: SDK CanUseTool is a typed callable; helper accepts the SDK's type
@@ -392,6 +407,10 @@ export function buildAgentQueryOptions(
     // Set only for the entitled+verified dispatch (see field doc); beats
     // the ambient allowlist copy inside buildAgentEnv.
     egressProxy: args.webEgress,
+    // #11637 PR-3b2: the flag-on row (stand-in, CA copy, per-session NO_PROXY); undefined => today's env.
+    ...(args.brokerLive
+      ? { brokerLive: { brokerPlaceholder: args.brokerLive.brokerPlaceholder, caBundlePath: args.brokerLive.caBundlePath, noProxy: args.brokerLive.noProxy } }
+      : {}),
     // #10445: per-tenant CLI temp base; the sandbox config denies its shared root.
     claudeTmpDir: agentSessionTmpDir(args.workspaceId ?? path.basename(args.workspacePath)),
     // #10455 (a): the resolved `agent-sandbox-unix-deny` flag (default OFF). The SAME value feeds the
@@ -453,6 +472,9 @@ export function buildAgentQueryOptions(
       // entitled session (envVars deny census + denyRead additions).
       // Derived from the live handle, never a separately-threaded flag.
       allowWebEgress: args.webEgress !== undefined,
+      // #11637 PR-3b2: set only when the flag read on / the chain is live; absent keys keep the config byte-identical.
+      ...(args.brokerChainRoot ? { brokerChainRoot: args.brokerChainRoot } : {}),
+      ...(args.brokerLive ? { brokerLiveHosts: args.brokerLive.injectHosts } : {}),
     }),
     // Loaded-gun guard: both factories source args.pluginPath from getPluginPath()
     // (an absolute /app/ platform path). assertTrustedPluginPath fails LOUDLY if a
@@ -568,7 +590,11 @@ export function buildAgentQueryOptions(
               },
             ]
           : []),
+        // #11637 PR-3b2 (F1, R11): the chain notice, once per generation and agent; additive only.
+        ...(args.egressChainNoticeHook ? [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] : []),
       ],
+      // #11637 PR-3b2 (F1): a git or gh that failed because the chain died still reaches the notice. Same shared instance.
+      ...(args.egressChainNoticeHook ? { PostToolUseFailure: [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] } : {}),
     },
     canUseTool: args.canUseTool,
   };

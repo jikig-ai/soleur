@@ -117,6 +117,12 @@ export interface RequestSpec {
   complete: boolean;
   /** Row 46 (F98): what a second read of the body source would return. A correct core reads it once. */
   secondBody?: Uint8Array;
+  /**
+   * G8 row 12k: header names a map-form wire carries as a key with NO values (the injector adapter's header map). They add no
+   * `[name, value]` pair, so a list-form carrier (the core harness) sees nothing; an adapter that counts the key as present
+   * must not synthesize a value for it.
+   */
+  emptyHeaderNames?: readonly string[];
 }
 
 /** `throw-on-read`: the read answers an object that throws when the core reads it (an exception inside the core, row 31b). */
@@ -161,9 +167,9 @@ export interface WorldSpec {
   /**
    * `throw`: the dep itself rejects (a broken socketpair), before any RPC (row 29). `mismatched-row`: the store answers the
    * create with a row bound to another action (CTO F54, row 32d). `garbage`: the dep answers an outcome no create produces,
-   * without an RPC (row 32e).
+   * without an RPC (row 32e). `hang`: the first call never settles (row 29b, the hook-side create deadline; CTO 2026-12-11).
    */
-  createVend?: "throw" | "mismatched-row" | "garbage";
+  createVend?: "throw" | "mismatched-row" | "garbage" | "hang";
   /** `divergent`: the create hashes with another key than the interceptor's (row 33b, CTO R4). */
   createKey?: "divergent";
   /** The first call of each named dep waits until the step `release-deferred` names it (the latch rows 41d, 41e). */
@@ -188,7 +194,7 @@ export type Step =
   /** The Owner approves the row the store created last (row 33). */
   | { do: "approve-created" }
   /** Wait until a hanging dep has been called. */
-  | { do: "await-hang"; dep: "listLive" | "consume" }
+  | { do: "await-hang"; dep: "listLive" | "consume" | "createVend" }
   /** Advance fake timers; every id in `unsettled` must still be unanswered afterwards (the deadline − 1 control). */
   | { do: "advance"; ms: number; unsettled: string[] }
   /** Wait until the deferred answer `name` has been asked for. */
@@ -445,7 +451,7 @@ class WorldImpl implements World {
   private webCalls = 0;
   private readonly depCalls = { listLive: 0, createVend: 0 };
   readonly deferreds = new Map<string, Deferred<BrokerFlag | boolean>>();
-  readonly hangs = { listLive: 0, consume: 0 };
+  readonly hangs = { listLive: 0, consume: 0, createVend: 0 };
   private barrierArrivals = 0;
   private barrierGate = deferred<void>();
   lastCreated: ApprovalRow | null = null;
@@ -520,6 +526,7 @@ class WorldImpl implements World {
         current().rpc.create++;
         if (spec.createVend === "throw") throw new Error("conformance: socketpair closed");
         if (spec.createVend === "garbage") return { ok: false, reason: "conformance-unknown" } as unknown as VendCreateOutcome;
+        if (spec.createVend === "hang" && this.hangs.createVend++ === 0) return never();
         await this.held("createVend");
         return createVendApprovalRequest(client, createBinding, p, spec.createKey === "divergent" ? divergentHashKey : testHashKey);
       },
