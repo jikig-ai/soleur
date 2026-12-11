@@ -432,6 +432,12 @@ cp "$TARGET" "$G3/fv/apps/web-platform/infra/scripts/v.sh"
 G3_DEPLOY_CODE=502 g3run "$G3/fv/apps/web-platform/infra/scripts/v.sh"
 g3row "T5: an unknown census verdict -> cause=connections-unreadable connections=unknown (never origin-not-serving)" \
   '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=connections-unreadable tunnel=${NEW_TUN} connections=unknown" "$G3/out"'
+# #12867 C-a (F7, J-8): under_expected means a connector IS live, so it joins the ok|multi_connector arm. The verifier
+# passes no expected value: a classifier called with a third argument answers a verdict the script does not know.
+printf 'classify_connector_census() { if (( $# == 2 )); then echo "under_expected 1"; else echo "passed_expected 1"; fi; }\n' >"$G3/fv/scripts/tunnel-connector-census.sh"
+G3_DEPLOY_CODE=502 g3run "$G3/fv/apps/web-platform/infra/scripts/v.sh"
+g3row "T6: under_expected (a live connector, fewer than the holders) -> cause=origin-not-serving connections=1, and no expected value is passed" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-not-serving tunnel=${NEW_TUN} connections=1" "$G3/out" && one_marker'
 
 # #13149 mutants: each asserts its own observable, never only a non-zero exit (rc 127 or a broken -chdir must not count).
 OLD_READ='s = s.replace("<<<\x27jsonencode([var.web_hosts[\"web-1\"].private_ip, local.registry_endpoint])\x27", "<<<$\x27var.web_hosts[\"web-1\"].private_ip\\nlocal.registry_endpoint\x27", 1)
@@ -566,7 +572,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 4 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=83  # #12867 J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=84  # #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 4))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

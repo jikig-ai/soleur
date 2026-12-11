@@ -624,6 +624,10 @@ def classify(u):
         return 'bastion-kernel-marker'  # reads from its 0600 env file; its script is mapped below too
     if '/usr/local/sbin/bastion-jump-log.sh' in e:  # #12867 J-log: journal reads and HTTP POSTs with the kernel
         return 'bastion-jump-log'       # marker's env-file token; its script is mapped below too
+    if e.startswith('/usr/bin/cloudflared ') and ' tunnel ' in e and any(
+            '/usr/local/sbin/bastion-connector.sh' in x for x in u['execs']):  # #12867 C-a: the bastion
+        return 'bastion-connector'      # tunnel connector reads its token from an EnvironmentFile and
+                                        # writes no credential to a home; its ExecStartPost helper is mapped
     return 'unknown'                    # fail-closed: new unit must be classified
 
 def map_scripts(u, root):
@@ -635,6 +639,8 @@ def map_scripts(u, root):
         return [os.path.join(root, 'bastion-kernel-marker.sh')]
     if classify(u) == 'bastion-jump-log':
         return [os.path.join(root, 'bastion-jump-log.sh')]
+    if classify(u) == 'bastion-connector':
+        return [os.path.join(root, 'bastion-connector.sh')]
     return []
 
 def main():
@@ -1103,6 +1109,9 @@ expect_red "M17b credential write appended to bastion-kernel-marker.sh (mapped s
 # M17c (#12867 J-log): the same for the jump login log unit and its emitter.
 m17c() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-jump-log.sh"; }
 expect_red "M17c credential write appended to bastion-jump-log.sh (mapped script is scanned)" "site=bastion-jump-log.sh family=docker" m17c
+# M17d (#12867 C-a): the same for the bastion tunnel connector unit and its ExecStartPost helper.
+m17d() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-connector.sh"; }
+expect_red "M17d credential write appended to bastion-connector.sh (mapped script is scanned)" "site=bastion-connector.sh family=docker" m17d
 
 # ---------------------------------------------------------------------------------------------
 # AC4 + GREEN pins — boot-immune sites and legitimate relocations must NOT be flagged.
@@ -1200,7 +1209,7 @@ fi
 # A FLOOR, not equality: the count is developer-incremented, so `-eq` would turn every legitimate
 # new assertion into a spurious failure. Bump it deliberately when adding assertions; NEVER lower
 # it to make a run pass — a drop means assertions stopped executing.
-MIN_ASSERTIONS=43
+MIN_ASSERTIONS=44
 [[ "$PASS" -ge "$MIN_ASSERTIONS" ]] || \
   fail "assertion count $PASS < floor $MIN_ASSERTIONS — the battery silently stopped running" \
     "an assertion was deleted or an early return skipped a block; this is not a count to lower"
