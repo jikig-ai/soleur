@@ -65,6 +65,198 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _CMD_SEPS = frozenset({";", ";;", "|", "||", "|&", "&&", "&", "(", ")", "{", "}"})
 _REDIR_OPS = frozenset({">", ">>", "<", "<<", "<<<", "<>", ">&", "<&", ">|", "&>", "&>>"})
 _SHELL_LEAD_KEYWORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "time", "builtin"})
+_PUNCT_CHARS = frozenset(";|&<>()")
+_TWO_CHAR_PUNCT = frozenset({"&&", "||", "|&", ";;", ">>", "<<", ">&", "<&", "<>", ">|", "&>"})
+_YAML_SEQ_BLOCK_RE = re.compile(
+    r"^-\s+([>|])(?:[1-9]?[+-]?|[+-]?[1-9]?)\s*(?:#.*)?$"
+)
+_YAML_MAP_BLOCK_RE = re.compile(
+    r"^(-\s+)?(?:[A-Za-z0-9_.-]+|\"[^\"]+\"|'[^']+')\s*:\s+([>|])(?:[1-9]?[+-]?|[+-]?[1-9]?)\s*(?:#.*)?$"
+)
+_YAML_MAP_KEY_RE = re.compile(
+    r"^(?:-\s+)?(?:[A-Za-z0-9_.-]+|\"[^\"]+\"|'[^']+')\s*:(?:\s|$)"
+)
+_DEQUOTE_TRANS = str.maketrans("", "", "\\\"'")
+
+# Exhaustive cryptsetup 2.x short/long options taking a required value (from
+# `cryptsetup --help`, excluding `-c`/`--cipher` and `-s`/`--key-size` which are
+# parsed as Guard 4 targets). Shared by `_is_luksformat_argv` and
+# `_parse_cryptsetup_cipher_flags` so option arguments (e.g., `--label --`,
+# `--volume-key-file --cipher=aes-xts-plain64`, `-I --cipher=aes-xts-plain64`)
+# can never spoof flags or hide `luksFormat`.
+_CRYPTSETUP_SHORT_ARG_OPTS = frozenset(
+    {"B", "I", "M", "S", "T", "b", "d", "h", "i", "l", "o", "p", "t"}
+)
+_CRYPTSETUP_ALL_SHORT_ARG_OPTS = _CRYPTSETUP_SHORT_ARG_OPTS | frozenset({"c", "s"})
+_CRYPTSETUP_LONG_ARG_OPTS = frozenset(
+    {
+        "--active-name", "--align-payload", "--block-size", "--device-size",
+        "--external-tokens-path", "--hash", "--header", "--header-backup-file",
+        "--hotzone-size", "--integrity", "--integrity-key-size", "--iter-time",
+        "--json-file", "--key-description", "--key-file", "--key-slot",
+        "--keyfile-offset", "--keyfile-size", "--keyslot-cipher", "--keyslot-key-size",
+        "--label", "--link-vk-to-keyring", "--luks2-keyslots-size",
+        "--luks2-metadata-size", "--master-key-file", "--new-key-description",
+        "--new-key-size", "--new-key-slot", "--new-keyfile", "--new-keyfile-offset",
+        "--new-keyfile-size", "--new-token-id", "--new-volume-key-file",
+        "--new-volume-key-keyring", "--offset", "--pbkdf", "--pbkdf-force-iterations",
+        "--pbkdf-memory", "--pbkdf-parallel", "--priority", "--progress-frequency",
+        "--reduce-device-size", "--resilience", "--resilience-hash", "--sector-size",
+        "--size", "--skip", "--subsystem", "--timeout", "--token-id", "--token-type",
+        "--tries", "--type", "--uuid", "--veracrypt-pim", "--volume-key-file",
+        "--volume-key-keyring",
+    }
+)
+_CRYPTSETUP_ALL_LONG_ARG_OPTS = _CRYPTSETUP_LONG_ARG_OPTS | frozenset({"--cipher", "--key-size"})
+
+
+def _maybe_has_cryptsetup(text: str) -> bool:
+    if "cryptsetup" in text:
+        return True
+    if "crypt" not in text:
+        return False
+    return "cryptsetup" in text.translate(_DEQUOTE_TRANS)
+
+
+def _maybe_has_cryptsetup_luksformat(text: str) -> bool:
+    if "cryptsetup" in text and "luksFormat" in text:
+        return True
+    if "crypt" not in text or "luks" not in text:
+        return False
+    deq = text.translate(_DEQUOTE_TRANS)
+    return "cryptsetup" in deq and "luksFormat" in deq
+
+
+def _split_punct_tokens(tokens: list[str]) -> list[str]:
+    """Split adjacent shell punctuation merged by shlex (e.g., `&&(`, `;(`, `|(`,
+    `)|(`, `<(`, `((`) into atomic operators and parens so subshells and process
+    substitutions segment cleanly."""
+    out: list[str] = []
+    for tok in tokens:
+        if (
+            len(tok) <= 1
+            or tok in _CMD_SEPS
+            or tok in _REDIR_OPS
+            or not all(ch in _PUNCT_CHARS for ch in tok)
+        ):
+            out.append(tok)
+            continue
+        i, n = 0, len(tok)
+        while i < n:
+            if tok[i] in "()":
+                out.append(tok[i])
+                i += 1
+            elif i + 3 <= n and tok[i : i + 3] in _REDIR_OPS:
+                out.append(tok[i : i + 3])
+                i += 3
+            elif i + 2 <= n and tok[i : i + 2] in _TWO_CHAR_PUNCT:
+                out.append(tok[i : i + 2])
+                i += 2
+            else:
+                out.append(tok[i])
+                i += 1
+    return out
+
+
+def _extract_cmd_substitutions(line: str) -> tuple[str, list[str]]:
+    """Extract `$(...)` and backtick command-substitution bodies outside single
+    quotes (including inside double-quoted strings like `out="$(cryptsetup ...)"`).
+    Any substitution whose body contains a candidate `cryptsetup ... luksFormat`
+    is returned for recursion and replaced with `""` in the outer line so
+    unquoted `out=$(cryptsetup ...)` is never double-counted."""
+    bodies: list[str] = []
+    out: list[str] = []
+    in_sq = False
+    in_dq = False
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if in_sq:
+            out.append(ch)
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(line[i : i + 2])
+            i += 2
+            continue
+        if not in_dq and ch == "'":
+            in_sq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = not in_dq
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and line[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            sub_sq = False
+            sub_dq = False
+            while j < n and depth > 0:
+                c = line[j]
+                if sub_sq:
+                    if c == "'":
+                        sub_sq = False
+                    j += 1
+                    continue
+                if c == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if sub_dq:
+                    if c == '"':
+                        sub_dq = False
+                    j += 1
+                    continue
+                if c == "'":
+                    sub_sq = True
+                elif c == '"':
+                    sub_dq = True
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if depth == 0:
+                body = line[i + 2 : j]
+                if body and _maybe_has_cryptsetup_luksformat(body):
+                    bodies.append(body)
+                    out.append('""' if not in_dq else "")
+                else:
+                    out.append(line[i : j + 1])
+                i = j + 1
+                continue
+        if ch == "`":
+            j = i + 1
+            buf: list[str] = []
+            while j < n:
+                c = line[j]
+                if c == "\\" and j + 1 < n:
+                    nxt = line[j + 1]
+                    buf.append(nxt if nxt in ("`", "$", "\\", '"') else "\\" + nxt)
+                    j += 2
+                    continue
+                if c == "`":
+                    break
+                buf.append(c)
+                j += 1
+            if j < n and line[j] == "`":
+                body = "".join(buf)
+                if body and _maybe_has_cryptsetup_luksformat(body):
+                    bodies.append(body)
+                    out.append('""' if not in_dq else "")
+                else:
+                    out.append(line[i : j + 1])
+                i = j + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out), bodies
 
 
 def _is_test_file(path: Path) -> bool:
@@ -297,7 +489,7 @@ _WRAPPER_ARG_OPTS = {
             "--role", "--type", "--command-timeout", "--other-user",
         }
     ),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "env": frozenset({"-u", "-C", "--unset", "--chdir"}),
     "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}),
@@ -306,15 +498,59 @@ _WRAPPER_ARG_OPTS = {
     "nohup": frozenset(),
     "setsid": frozenset(),
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}),
+    "chroot": frozenset({"--userspec", "--groups"}),
+    "xargs": frozenset(
+        {
+            "-a", "--arg-file", "-d", "--delimiter", "-E", "-e", "-I",
+            "-L", "--max-lines", "-n", "--max-args", "-P", "--max-procs",
+            "-s", "--max-chars", "--process-slot-var",
+        }
+    ),
+    "systemd-run": frozenset(
+        {
+            "-u", "--unit", "-p", "--property", "--description", "--slice",
+            "--uid", "--gid", "--working-directory", "-E", "--setenv",
+            "-M", "--machine", "-H", "--host",
+        }
+    ),
 }
+_DOPPLER_RUN_ARG_OPTS = frozenset(
+    {
+        "-p", "--project", "-c", "--config", "--token", "-f", "--fallback",
+        "--mount", "--mount-format", "--mount-max-reads", "--name-transformer",
+        "--preserve-env", "--silent",
+    }
+)
+
+
+def _extract_herestring_payload(tokens: list[str]) -> str | None:
+    """If `tokens` invokes `sh|bash|dash ... <<< <payload>`, return `<payload>`."""
+    base_tok = None
+    for idx, t in enumerate(tokens):
+        if t in _SHELL_LEAD_KEYWORDS or _ENV_ASSIGN_RE.match(t):
+            continue
+        base_tok = posixpath.basename(t)
+        break
+    if base_tok not in {"sh", "bash", "dash"}:
+        return None
+    for idx, t in enumerate(tokens):
+        if t == "<<<" and idx + 1 < len(tokens):
+            return tokens[idx + 1]
+        if t.startswith("<<<") and len(t) > 3:
+            return t[3:]
+    return None
 
 
 def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
     """Strip redirections (including fd-prefixed `2>>"$LOG"` / `&>` / `<<<`),
     leading POSIX shell control keywords (`if`, `!`, `{`, `then`, `do`, `time`),
-    `VAR=val` env assignments, `doppler run --`, and standard command wrappers
+    `VAR=val` env assignments, `doppler run [--]`, and standard command wrappers
     (`sudo`, `env`, `timeout`, `command`, `exec`, `nice`, `ionice`, `nohup`,
-    `setsid`, `stdbuf`) from one simple command."""
+    `setsid`, `stdbuf`, `flock`, `chroot`, `xargs`, `systemd-run`) from one
+    simple command. Stops before `env -S`/`--split-string`, `flock -c`,
+    `doppler run --command`, `su`/`runuser -c`, and `eval` so the caller can
+    extract and recurse into their string payloads."""
     cleaned: list[str] = []
     i, n = 0, len(tokens)
     while i < n:
@@ -337,11 +573,38 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
             continue
         base = posixpath.basename(cmd[0])
         if base == "doppler" and len(cmd) >= 3 and cmd[1] == "run":
+            if any(
+                t == "--command" or t.startswith("--command=")
+                for t in cmd[2 : (cmd.index("--", 2) if "--" in cmd[2:] else len(cmd))]
+            ):
+                break
             if "--" in cmd[2:]:
                 cmd = cmd[cmd.index("--", 2) + 1 :]
                 continue
+            j = 2
+            while j < len(cmd):
+                tok = cmd[j]
+                if tok in _DOPPLER_RUN_ARG_OPTS:
+                    j += 2
+                elif tok.startswith("-"):
+                    j += 1
+                else:
+                    break
+            if j < len(cmd):
+                cmd = cmd[j:]
+                continue
             break
         if base not in _WRAPPER_ARG_OPTS:
+            break
+        if base == "env" and any(
+            t in ("-S", "--split-string") or t.startswith(("-S", "--split-string="))
+            for t in cmd[1:]
+        ):
+            break
+        if base == "flock" and any(
+            t in ("-c", "--command") or t.startswith("--command=")
+            for t in cmd[1:]
+        ):
             break
         arg_opts = _WRAPPER_ARG_OPTS[base]
         j = 1
@@ -368,8 +631,8 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
                 j += 1
             else:
                 break
-        if base == "timeout" and j < len(cmd):
-            j += 1  # skip duration positional arg
+        if base in ("timeout", "flock", "chroot") and j < len(cmd):
+            j += 1  # skip duration / lockfile / NEWROOT positional arg
         cmd = cmd[j:]
     return cmd
 
@@ -444,46 +707,62 @@ def _join_shell_continuations(raw_text: str) -> list[str]:
     return out
 
 
+def _fold_yaml_block(raw_block: list[str], base_indent: int) -> list[str]:
+    """Fold a YAML `>`/`>-`/`>+` block scalar according to YAML 1.2 §8.1.3:
+    blank lines, more-indented lines, and full-line `#` comments preserve line
+    breaks instead of collapsing into adjacent commands."""
+    non_empty_indents = [len(b) - len(b.lstrip(" ")) for b in raw_block if b.strip()]
+    block_indent = min(non_empty_indents) if non_empty_indents else base_indent + 1
+    folded: list[str] = []
+    para: list[str] = []
+
+    def _flush() -> None:
+        if para:
+            folded.append(" ".join(para))
+            para.clear()
+
+    for b in raw_block:
+        bs = b.strip()
+        if not bs:
+            _flush()
+            continue
+        indent = len(b) - len(b.lstrip(" "))
+        if bs.startswith("#") or indent > block_indent:
+            _flush()
+            folded.append(b)
+            continue
+        para.append(bs)
+    _flush()
+    return folded
+
+
 def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
-    """Normalize multi-line YAML flow arrays (`- [\\n ...\\n]`) and folded/literal
-    scalar items (`- >-\\n ...` / `content: >-\\n ...` / `- |\\n ...`) into
-    logical lines for `_extract_luksformat_invocations`. Folded (`>`) blocks
-    replace their raw indented lines so split compliant invocations are not
-    double-scanned or false-flagged."""
+    """Normalize multi-line YAML flow arrays (`- [\\n ...\\n]`), block scalars
+    (`- >-`, `- |`, `content: >-`, `content: |`, `- content: >-`), and
+    multi-line sequence scalar items (`- cryptsetup\\n  luksFormat ...`) into
+    logical lines for `_extract_luksformat_invocations`. Literal (`|`) blocks
+    emit their raw lines verbatim without entering YAML flow-array scanning, and
+    folded (`>`) blocks preserve YAML 1.2 §8.1.3 paragraph/comment boundaries."""
     out: list[str] = []
     i, n = 0, len(lines)
     while i < n:
         ln = lines[i]
         s = ln.strip()
-        s_clean = _strip_shell_comment_quote_aware(s).strip()
-        item = (
-            s_clean[1:].strip()
-            if (s_clean.startswith("- ") or s_clean.startswith("-\t"))
-            else s_clean
-        )
-        if item.startswith("[") and not _has_unquoted_close_bracket(item, len(item)):
-            buf = [item]
-            j = i + 1
-            while j < n:
-                part = _strip_shell_comment_quote_aware(lines[j]).strip()
-                buf.append(part)
-                if part.endswith("]") and not _has_unquoted_close_bracket(
-                    part, len(part) - 1
-                ):
-                    break
-                j += 1
-            merged = " ".join(buf)
-            if "cryptsetup" in merged and "luksFormat" in merged:
-                out.append(merged)
-            i = j + 1
+        if not s:
+            out.append(ln)
+            i += 1
             continue
-        m_block = re.match(
-            r"^(?:-\s+([>|])|[A-Za-z0-9_.-]+:\s+(>))(?:[1-9]?[+-]?|[+-]?[1-9]?)\s*(?:#.*)?$",
-            s,
-        )
-        if m_block:
-            indicator = m_block.group(1) or m_block.group(2)
-            base_indent = len(ln) - len(ln.lstrip(" "))
+        m_seq = _YAML_SEQ_BLOCK_RE.match(s)
+        m_map = None if m_seq else _YAML_MAP_BLOCK_RE.match(s)
+        if m_seq or m_map:
+            if m_seq:
+                indicator = m_seq.group(1)
+                base_indent = len(ln) - len(ln.lstrip(" "))
+            else:
+                assert m_map is not None
+                indicator = m_map.group(2)
+                lead = len(ln) - len(ln.lstrip(" "))
+                base_indent = lead + (len(m_map.group(1)) if m_map.group(1) else 0)
             raw_block: list[str] = []
             j = i + 1
             while j < n:
@@ -493,13 +772,61 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
                 raw_block.append(nxt)
                 j += 1
             if indicator == ">":
-                merged = " ".join(b.strip() for b in raw_block if b.strip())
-                if "cryptsetup" in merged and "luksFormat" in merged:
-                    out.append(merged)
+                out.extend(_fold_yaml_block(raw_block, base_indent))
             else:
                 out.extend(raw_block)
             i = j
             continue
+        if s.startswith("[") or s.startswith("- ") or s.startswith("-\t"):
+            s_clean = _strip_shell_comment_quote_aware(s).strip()
+            item = (
+                s_clean[1:].strip()
+                if (s_clean.startswith("- ") or s_clean.startswith("-\t"))
+                else s_clean
+            )
+            if item.startswith("[") and not _has_unquoted_close_bracket(item, len(item)):
+                buf = [item]
+                j = i + 1
+                closed = False
+                while j < n:
+                    part = _strip_shell_comment_quote_aware(lines[j]).strip()
+                    buf.append(part)
+                    if part.endswith("]") and not _has_unquoted_close_bracket(
+                        part, len(part) - 1
+                    ):
+                        closed = True
+                        break
+                    j += 1
+                if closed:
+                    merged = " ".join(buf)
+                    if _unwrap_yaml_inline_array(merged) is not None:
+                        out.append(merged)
+                        i = j + 1
+                        continue
+            # Multi-line YAML plain/quoted scalar under a sequence item
+            # (e.g., `- cryptsetup\n  luksFormat ...` or `- "cryptsetup\n  luksFormat ..."`).
+            if (
+                (s.startswith("- ") or s.startswith("-\t"))
+                and not _YAML_MAP_KEY_RE.match(s)
+                and not item.startswith("[")
+            ):
+                base_indent = len(ln) - len(ln.lstrip(" "))
+                j = i + 1
+                cont: list[str] = []
+                while j < n:
+                    nxt = lines[j]
+                    ns = nxt.strip()
+                    if not ns:
+                        break
+                    n_indent = len(nxt) - len(nxt.lstrip(" "))
+                    if n_indent <= base_indent or ns.startswith(("- ", "-\t", "#")) or _YAML_MAP_KEY_RE.match(ns):
+                        break
+                    cont.append(ns)
+                    j += 1
+                if cont:
+                    out.append(ln + " " + " ".join(cont))
+                    i = j
+                    continue
         out.append(ln)
         i += 1
     return out
@@ -508,19 +835,105 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
 def _is_luksformat_argv(cmd: list[str]) -> bool:
     if not cmd or posixpath.basename(cmd[0]) != "cryptsetup":
         return False
-    for idx, tok in enumerate(cmd[1:], start=1):
+    i, n = 1, len(cmd)
+    while i < n:
+        tok = cmd[i]
         if tok == "--":
-            return idx + 1 < len(cmd) and cmd[idx + 1] == "luksFormat"
+            return i + 1 < n and cmd[i + 1] == "luksFormat"
         if tok == "luksFormat":
             return True
+        if tok in _CRYPTSETUP_ALL_LONG_ARG_OPTS:
+            i += 2
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            j = 1
+            while j < len(tok):
+                if tok[j] in _CRYPTSETUP_ALL_SHORT_ARG_OPTS:
+                    if j + 1 >= len(tok):
+                        i += 1
+                    break
+                j += 1
+            i += 1
+            continue
+        i += 1
     return False
 
 
 def _extract_shell_c_payload(cmd: list[str]) -> str | None:
-    """If `cmd` is `sh|bash|dash ... -c ... <payload>`, return the first
-    non-option positional operand `<payload>` (matching POSIX sh/bash where `-c`
-    is a boolean flag that may appear before `-o`/`-O`/`--`/`-` options)."""
-    if not cmd or posixpath.basename(cmd[0]) not in {"sh", "bash", "dash"}:
+    """If `cmd` is `sh|bash|dash ... -c ... <payload>`, `env -S`/`--split-string`,
+    `su|runuser -c <payload>`, `flock -c <payload>`, `doppler run --command <payload>`,
+    or `eval <args...>`, return its inner shell command string."""
+    if not cmd:
+        return None
+    base = posixpath.basename(cmd[0])
+    if base == "eval" and len(cmd) >= 2:
+        return " ".join(cmd[1:])
+    if base == "env":
+        j = 1
+        while j < len(cmd):
+            t = cmd[j]
+            if t == "--":
+                break
+            if t in ("-S", "--split-string"):
+                return cmd[j + 1] if j + 1 < len(cmd) else None
+            if t.startswith("--split-string="):
+                return t.split("=", 1)[1]
+            if t.startswith("-S") and len(t) > 2:
+                return t[2:]
+            if t in _WRAPPER_ARG_OPTS["env"]:
+                j += 2
+                continue
+            j += 1
+        return None
+    if base == "doppler" and len(cmd) >= 3 and cmd[1] == "run":
+        j = 2
+        while j < len(cmd):
+            t = cmd[j]
+            if t == "--":
+                break
+            if t == "--command":
+                return cmd[j + 1] if j + 1 < len(cmd) else None
+            if t.startswith("--command="):
+                return t.split("=", 1)[1]
+            if t in _DOPPLER_RUN_ARG_OPTS:
+                j += 2
+                continue
+            j += 1
+        return None
+    if base == "flock":
+        j = 1
+        while j < len(cmd):
+            t = cmd[j]
+            if t == "--":
+                break
+            if t in ("-c", "--command"):
+                return cmd[j + 1] if j + 1 < len(cmd) else None
+            if t.startswith("--command="):
+                return t.split("=", 1)[1]
+            if t in _WRAPPER_ARG_OPTS["flock"]:
+                j += 2
+                continue
+            j += 1
+        return None
+    if base in {"su", "runuser"}:
+        j = 1
+        while j < len(cmd):
+            t = cmd[j]
+            if t == "--":
+                break
+            if t in ("-c", "--command"):
+                return cmd[j + 1] if j + 1 < len(cmd) else None
+            if t.startswith("--command="):
+                return t.split("=", 1)[1]
+            if t in ("-s", "--shell", "-g", "--group", "-G", "--supp-group", "-u", "--user", "-w", "--whitelist-environment"):
+                j += 2
+                continue
+            j += 1
+        return None
+    if base not in {"sh", "bash", "dash"}:
         return None
     seen_c = False
     j = 1
@@ -551,13 +964,15 @@ def _extract_luksformat_invocations(
     """Shared quote-aware command extractor used by BOTH `apparatus_mappers()`
     (router) and `check_luks_cipher_flags()` (arm). Joins non-comment backslash
     continuations, unwraps YAML list-item strings/inline arrays/multiline blocks,
-    strips `#` comments outside quotes, splits simple commands on shell
-    separators, strips env/keyword/wrapper prefixes (and recurses into
-    `sh`/`bash -c`), and returns `(invocations, parse_errors)`."""
-    if "cryptsetup" not in raw_text:
+    strips `#` comments outside quotes, recurses into double-quoted/unquoted
+    `$(...)` and backtick command substitutions, splits simple commands on shell
+    separators (including adjacent-punctuation subshells), strips env/keyword/wrapper
+    prefixes (and recurses into `sh`/`bash -c`, `env -S`, `su`/`flock -c`, `eval`,
+    and `<<<` here-strings), and returns `(invocations, parse_errors)`."""
+    if not _maybe_has_cryptsetup(raw_text):
         if (
             ("\\\n" not in raw_text and "\\\r\n" not in raw_text)
-            or "cryptsetup" not in raw_text.replace("\\\r\n", "").replace("\\\n", "")
+            or not _maybe_has_cryptsetup(raw_text.replace("\\\r\n", "").replace("\\\n", ""))
         ):
             return [], []
     lines = _join_shell_continuations(raw_text)
@@ -566,21 +981,28 @@ def _extract_luksformat_invocations(
     invocations: list[list[str]] = []
     parse_errors: list[str] = []
 
+    def _recurse_payload(payload: str) -> None:
+        if payload and _depth < 5:
+            sub_inv, sub_err = _extract_luksformat_invocations(
+                payload, is_yaml=False, _depth=_depth + 1
+            )
+            invocations.extend(sub_inv)
+            parse_errors.extend(sub_err)
+
     def _dispatch(argv: list[str]) -> None:
+        hs = _extract_herestring_payload(argv)
+        if hs:
+            _recurse_payload(hs)
         cmd = _strip_cmd_wrappers(argv)
         if _is_luksformat_argv(cmd):
             invocations.append(cmd)
-        elif _depth < 2:
+        elif _depth < 5:
             payload = _extract_shell_c_payload(cmd)
             if payload:
-                sub_inv, sub_err = _extract_luksformat_invocations(
-                    payload, is_yaml=False, _depth=_depth + 1
-                )
-                invocations.extend(sub_inv)
-                parse_errors.extend(sub_err)
+                _recurse_payload(payload)
 
     for raw_line in lines:
-        if "cryptsetup" not in raw_line or "luksFormat" not in raw_line:
+        if not _maybe_has_cryptsetup_luksformat(raw_line):
             continue
         line_to_parse: str | None = raw_line
         if is_yaml:
@@ -592,22 +1014,24 @@ def _extract_luksformat_invocations(
                 _dispatch(execve_argv)
                 continue
             assert line_to_parse is not None
-            if "\n" in line_to_parse and _depth < 2:
-                sub_inv, sub_err = _extract_luksformat_invocations(
-                    line_to_parse, is_yaml=False, _depth=_depth + 1
-                )
-                invocations.extend(sub_inv)
-                parse_errors.extend(sub_err)
+            if "\n" in line_to_parse and _depth < 5:
+                _recurse_payload(line_to_parse)
                 continue
         assert line_to_parse is not None
         stripped = _strip_shell_comment_quote_aware(line_to_parse)
-        if "cryptsetup" not in stripped or "luksFormat" not in stripped:
+        if not _maybe_has_cryptsetup_luksformat(stripped):
+            continue
+        if _depth < 5:
+            stripped, substs = _extract_cmd_substitutions(stripped)
+            for subst in substs:
+                _recurse_payload(subst)
+        if not _maybe_has_cryptsetup_luksformat(stripped):
             continue
         stripped = _strip_shell_fd_prefixes(stripped)
         try:
             lex = shlex.shlex(stripped, posix=True, punctuation_chars=";|&<>()")
             lex.whitespace_split = True
-            tokens = list(lex)
+            tokens = _split_punct_tokens(list(lex))
         except ValueError as exc:
             parse_errors.append(str(exc))
             continue
@@ -644,18 +1068,8 @@ def _parse_cryptsetup_cipher_flags(
     key_sizes: list[str] = []
     errors: list[str] = []
     long_targets = {"--cipher": ciphers, "--key-size": key_sizes}
-    # Other cryptsetup short/long options that take a required argument
-    short_arg_opts = frozenset({"d", "h", "i", "l", "o", "S", "t", "T", "M", "p", "b"})
-    long_arg_opts = frozenset(
-        {
-            "--type", "--label", "--subsystem", "--uuid", "--key-file", "--header",
-            "--hash", "--pbkdf", "--iter-time", "--pbkdf-memory", "--pbkdf-parallel",
-            "--pbkdf-force-iterations", "--sector-size", "--key-slot", "--keyfile-offset",
-            "--keyfile-size", "--offset", "--skip", "--align-payload", "--integrity",
-            "--master-key-file", "--luks2-metadata-size", "--luks2-keyslots-size",
-            "--timeout", "--tries", "--device-size",
-        }
-    )
+    short_arg_opts = _CRYPTSETUP_SHORT_ARG_OPTS
+    long_arg_opts = _CRYPTSETUP_LONG_ARG_OPTS
     i = 1
     n = len(argv)
     while i < n:
@@ -726,9 +1140,10 @@ def check_luks_cipher_flags(
     require_non_empty: bool = False,
     checked_files: set[Path] | None = None,
 ) -> None:
-    """Guard 4 (#13767 / ADR-343): unconditionally reject any explicit weak
-    `--cipher`/`-c` (other than `aes-xts-plain64`) or `--key-size`/`-s` (other
-    than `512`) on non-test `cryptsetup ... luksFormat` invocations."""
+    """Guard 4 (#13767 / #13772 / ADR-343, MB-P7 / MB-P7b): unconditionally
+    reject any explicit weak `--cipher`/`-c` (other than `aes-xts-plain64`) or
+    `--key-size`/`-s` (other than `512`) AND require explicit `--cipher` +
+    `--key-size` pinning on every non-test `cryptsetup ... luksFormat` site."""
     prod_files = [f for f in files if not _is_test_file(f)]
     if require_non_empty and files and not prod_files:
         fails.append(

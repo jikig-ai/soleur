@@ -557,7 +557,7 @@ else
 fi
 
 # (y2) #13772 OK-line cipher/keysize anchor parity against workspaces-luks-verify.yml
-wf_cipher_anchor="$(grep -oE "grep -cE '\^\\\\\[luks-monitor\\\\\] OK: /mnt/data is LUKS-backed [^']+'" "$VERIFY_WF" | sed -n '1p' | sed -E "s/^grep -cE '//; s/'$//")"
+wf_cipher_anchor="$(grep -v '^[[:space:]]*#' "$VERIFY_WF" | grep -oE "grep -cE '\^\\\\\[luks-monitor\\\\\] OK: /mnt/data is LUKS-backed [^']+'" | sed -n '1p' | sed -E "s/^grep -cE '//; s/'$//")"
 if [ -n "$wf_cipher_anchor" ] && printf '%s\n' "$MON_OUT" | grep -cE "$wf_cipher_anchor" >/dev/null; then
   ok "#13772 verify workflow OK-line cipher/keysize anchor matches emitted OK line (producer/consumer pinned)"
 else
@@ -1321,10 +1321,46 @@ else
   no "#13772 workspaces_luks_emit unset cipher/keysize default wrong: $(cat "$_sbody_13772_unk" 2>/dev/null || echo '<absent>')"
 fi
 
+# (13772-k) Unscrubbed validation invariant: tainted cipher with trailing quote fails closed as cipher_weak while logging scrubbed value
+mon_prepare "$PROBE"
+mon_run 'MON_CIPHER=aes-xts-plain64"'
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-xts-plain64 keysize=512'; then
+  ok "#13772 tainted cipher value fails unscrubbed validation as cipher_weak while logging scrubbed cipher=aes-xts-plain64"
+else
+  no "#13772 tainted cipher validation broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-l) Step-6 precedence: P0 workspace_count_shortfall is never masked by Step-6b P1 cipher_weak
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 8
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 "MON_CIPHER=aes-cbc-essiv:sha256"
+if [ "$MON_RC" -eq 3 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (workspace_count_shortfall):' && ! monOut 'FAIL (cipher_weak):'; then
+  ok "#13772 Step-6 P0 workspace_count_shortfall is never masked by Step-6b P1 cipher_weak"
+else
+  no "#13772 Step-6 over Step-6b precedence broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-m) Provably weak cipher + unparseable keysize emits cipher_weak (never downgraded to cipher_unreadable)
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):'; then
+  ok "#13772 provably weak cipher with unparseable keysize emits cipher_weak (not downgraded to cipher_unreadable)"
+else
+  no "#13772 weak-over-unreadable precedence broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-n) cipher_unreadable logs scrubbed raw cryptsetup status cipher/keysize snippet (no-SSH diagnostic)
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && monOut 'cipher unreadable: raw=' && monOut 'keysize: 512 bytes'; then
+  ok "#13772 cipher_unreadable logs scrubbed raw cryptsetup status snippet before exiting"
+else
+  no "#13772 cipher_unreadable raw diagnostic snippet missing (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
 # Anti-vacuity: an EXACT assertion count (deleting a block of cases, e.g. (t5)/(t6), must not leave the suite
 # green; adding one means moving the number). A host with a readable /etc/default/luks-monitor reports the
 # three emit-skip cases as one skip line, hence the adjustment.
-EXPECTED_PASSES=181
+EXPECTED_PASSES=185
 [ -r /etc/default/luks-monitor ] && EXPECTED_PASSES=$((EXPECTED_PASSES - 2))
 if [ "$passes" -ne "$EXPECTED_PASSES" ]; then no "count: ${passes} assertions passed, expected exactly ${EXPECTED_PASSES} — a block of cases was deleted or added without moving the number"; fi
 
@@ -1335,7 +1371,7 @@ echo "=== luks-monitor.test.sh: ${passes} passed, ${fails} failed ==="
 # counting. It reports through printf + exit 1, never through no() (ADR-193), and its bound is the
 # literal on the line directly above the `if`, so guard-vacuity-floor can mutation-test it. Raise it
 # when adding rows.
-LUKS_MONITOR_MIN_PASS=179
+LUKS_MONITOR_MIN_PASS=183
 if [ "$passes" -lt "$LUKS_MONITOR_MIN_PASS" ]; then
   printf '[FATAL] luks-monitor.test.sh: only %s assertions passed (floor %s) — a case was dropped, stopped dispatching, or its verdict was discarded\n' "$passes" "$LUKS_MONITOR_MIN_PASS" >&2
   exit 1

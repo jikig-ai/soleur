@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createCipheriv, hkdfSync, randomBytes } from "node:crypto";
 import {
   BYOK_ENVELOPE_ALGORITHMS,
@@ -9,6 +9,7 @@ import {
   decryptKeyLegacy,
   encryptKey,
   inspectByokEnvelope,
+  zeroize,
 } from "../server/byok";
 
 const TEST_USER_A = "550e8400-e29b-41d4-a716-446655440000";
@@ -18,8 +19,27 @@ const DEV_MASTER_KEY = Buffer.from(
   "hex",
 );
 
-afterEach(() => {
+let origByokEnvelopeV1: string | undefined;
+let origByokEncryptionKey: string | undefined;
+
+beforeEach(() => {
+  origByokEnvelopeV1 = process.env.BYOK_ENVELOPE_V1;
+  origByokEncryptionKey = process.env.BYOK_ENCRYPTION_KEY;
   delete process.env.BYOK_ENVELOPE_V1;
+  delete process.env.BYOK_ENCRYPTION_KEY;
+});
+
+afterEach(() => {
+  if (origByokEnvelopeV1 === undefined) {
+    delete process.env.BYOK_ENVELOPE_V1;
+  } else {
+    process.env.BYOK_ENVELOPE_V1 = origByokEnvelopeV1;
+  }
+  if (origByokEncryptionKey === undefined) {
+    delete process.env.BYOK_ENCRYPTION_KEY;
+  } else {
+    process.env.BYOK_ENCRYPTION_KEY = origByokEncryptionKey;
+  }
 });
 
 describe("BYOK encryption round-trip", () => {
@@ -150,15 +170,21 @@ describe("BYOK versioned envelope (SBYK)", () => {
     expect(BYOK_ENVELOPE_ALGORITHMS[1]).toBe("aes-256-gcm-hkdf-sha256");
   });
 
-  test("expand-phase default (BYOK_ENVELOPE_V1 unset) emits unprefixed ciphertext", () => {
-    delete process.env.BYOK_ENVELOPE_V1;
-    const plaintext = "sk-ant-api03-default-expand-key";
-    const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
+  test("expand-phase default (BYOK_ENVELOPE_V1 unset, '0', or 'true') emits unprefixed ciphertext", () => {
+    for (const flagVal of [undefined, "0", "true"]) {
+      if (flagVal === undefined) {
+        delete process.env.BYOK_ENVELOPE_V1;
+      } else {
+        process.env.BYOK_ENVELOPE_V1 = flagVal;
+      }
+      const plaintext = "sk-ant-api03-default-expand-key";
+      const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
 
-    expect(inspectByokEnvelope(encrypted)).toBeNull();
-    expect(decryptKey(encrypted, iv, tag, TEST_USER_A).toString("utf8")).toBe(
-      plaintext,
-    );
+      expect(inspectByokEnvelope(encrypted)).toBeNull();
+      expect(decryptKey(encrypted, iv, tag, TEST_USER_A).toString("utf8")).toBe(
+        plaintext,
+      );
+    }
   });
 
   test("BYOK_ENVELOPE_V1=1 writes SBYK 8-byte header and decrypts unconditionally after flag is unset", () => {
@@ -231,6 +257,89 @@ describe("BYOK versioned envelope (SBYK)", () => {
     );
   });
 
+  test("SBYK base64 DB round-trip and zeroize isolation (non-empty and empty plaintext)", () => {
+    process.env.BYOK_ENVELOPE_V1 = "1";
+    for (const plaintext of ["sk-ant-api03-sbyk-b64-key", ""]) {
+      const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
+      const encoded = Buffer.from(encrypted.toString("base64"), "base64");
+      const snapshot = Buffer.from(encoded);
+      const decrypted = decryptKey(
+        encoded,
+        Buffer.from(iv.toString("base64"), "base64"),
+        Buffer.from(tag.toString("base64"), "base64"),
+        TEST_USER_A,
+      );
+      expect(decrypted.toString("utf8")).toBe(plaintext);
+      zeroize(decrypted);
+      expect(decrypted.every((b) => b === 0)).toBe(true);
+      expect(encoded.equals(snapshot)).toBe(true);
+    }
+  });
+
+  test("pins the full 8-byte AAD wire contract independently and rejects 16-byte IV / truncated tag / prepended header", () => {
+    const derivedKey = Buffer.from(
+      hkdfSync(
+        "sha256",
+        DEV_MASTER_KEY,
+        Buffer.alloc(0),
+        "soleur:byok:" + TEST_USER_A,
+        32,
+      ),
+    );
+    const header = Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x00, 0x00]);
+    const plaintext = "sk-ant-api03-wire-contract-secret";
+
+    // Independent 8-byte AAD encryption decrypts via decryptKey
+    const iv12 = randomBytes(12);
+    const c8 = createCipheriv("aes-256-gcm", derivedKey, iv12, {
+      authTagLength: 16,
+    });
+    c8.setAAD(header);
+    const ct8 = Buffer.concat([header, c8.update(plaintext, "utf8"), c8.final()]);
+    const tag8 = c8.getAuthTag();
+    expect(decryptKey(ct8, iv12, tag8, TEST_USER_A).toString("utf8")).toBe(
+      plaintext,
+    );
+
+    // 4-byte AAD ("SBYK" only) MUST fail verification (pins all 8 header bytes in AAD)
+    const c4 = createCipheriv("aes-256-gcm", derivedKey, iv12, {
+      authTagLength: 16,
+    });
+    c4.setAAD(Buffer.from("SBYK", "ascii"));
+    const ct4 = Buffer.concat([header, c4.update(plaintext, "utf8"), c4.final()]);
+    const tag4 = c4.getAuthTag();
+    expect(() => decryptKey(ct4, iv12, tag4, TEST_USER_A)).toThrow();
+
+    // Validly encrypted 16-byte-IV SBYK v1 payload MUST be refused by explicit IV-length guard
+    const badIv = randomBytes(16);
+    const cBadIv = createCipheriv("aes-256-gcm", derivedKey, badIv, {
+      authTagLength: 16,
+    });
+    cBadIv.setAAD(header);
+    const ctBadIv = Buffer.concat([
+      header,
+      cBadIv.update(plaintext, "utf8"),
+      cBadIv.final(),
+    ]);
+    const tagBadIv = cBadIv.getAuthTag();
+    expect(() => decryptKey(ctBadIv, badIv, tagBadIv, TEST_USER_A)).toThrow(
+      "Malformed BYOK envelope: invalid IV length",
+    );
+
+    // Truncated auth tag (<16 bytes) fails closed on SBYK v1
+    expect(() =>
+      decryptKey(ct8, iv12, tag8.subarray(0, 12), TEST_USER_A),
+    ).toThrow();
+
+    // Prepending SBYK v1 header onto an unprefixed v2 ciphertext fails GCM AAD verification
+    delete process.env.BYOK_ENVELOPE_V1;
+    const unprefixed = encryptKey(plaintext, TEST_USER_A);
+    const forged = Buffer.concat([header, unprefixed.encrypted]);
+    expect(() =>
+      decryptKey(forged, unprefixed.iv, unprefixed.tag, TEST_USER_A),
+    ).toThrow();
+  });
+
   test("header bytes are AAD-bound and stripping or tampering fails closed without silent fallback", () => {
     process.env.BYOK_ENVELOPE_V1 = "1";
     const plaintext = "sk-ant-api03-aad-bound-secret";
@@ -246,50 +355,70 @@ describe("BYOK versioned envelope (SBYK)", () => {
     // Stripping the 8-byte header must fail GCM verification (AAD mismatch, never decrypt as unprefixed)
     const stripped = encrypted.subarray(BYOK_ENVELOPE_HEADER_LENGTH);
     expect(() => decryptKey(stripped, iv, tag, TEST_USER_A)).toThrow();
-
-    // Non-12-byte IV on SBYK v1 fails closed
-    const badIv = randomBytes(16);
-    expect(() => decryptKey(encrypted, badIv, tag, TEST_USER_A)).toThrow();
   });
 
-  test("malformed or unknown SBYK headers throw static errors without leaking ciphertext or keys", () => {
+  test("malformed or unknown SBYK headers throw exact static errors without leaking ciphertext or keys", () => {
     const iv = randomBytes(12);
     const tag = randomBytes(16);
     const secretSentinel = "SECRET_SENTINEL_DO_NOT_LEAK";
     const secretTail = Buffer.from(secretSentinel, "utf8");
 
-    const malformedBuffers: readonly Buffer[] = [
+    const malformedCases: readonly (readonly [Buffer, string])[] = [
       // Truncated (4..7 bytes)
-      Buffer.from("SBYK", "ascii"),
-      Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01]),
-      Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x00]),
+      [
+        Buffer.from("SBYK", "ascii"),
+        "Malformed BYOK envelope: truncated header",
+      ],
+      [
+        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01]),
+        "Malformed BYOK envelope: truncated header",
+      ],
+      [
+        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x00]),
+        "Malformed BYOK envelope: truncated header",
+      ],
       // Unknown version (0x02)
-      Buffer.concat([
-        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x02, 0x01, 0x00, 0x00]),
-        secretTail,
-      ]),
+      [
+        Buffer.concat([
+          Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x02, 0x01, 0x00, 0x00]),
+          secretTail,
+        ]),
+        "Unsupported BYOK envelope version",
+      ],
       // Unknown algorithm ID (0x02)
-      Buffer.concat([
-        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x02, 0x00, 0x00]),
-        secretTail,
-      ]),
+      [
+        Buffer.concat([
+          Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x02, 0x00, 0x00]),
+          secretTail,
+        ]),
+        "Unsupported BYOK envelope algorithm",
+      ],
       // Prototype-key algorithm ID check (0x00)
-      Buffer.concat([
-        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x00, 0x00, 0x00]),
-        secretTail,
-      ]),
+      [
+        Buffer.concat([
+          Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x00, 0x00, 0x00]),
+          secretTail,
+        ]),
+        "Unsupported BYOK envelope algorithm",
+      ],
       // Non-zero reserved bytes (0x0001 and 0x0100)
-      Buffer.concat([
-        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x00, 0x01]),
-        secretTail,
-      ]),
-      Buffer.concat([
-        Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x01, 0x00]),
-        secretTail,
-      ]),
+      [
+        Buffer.concat([
+          Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x00, 0x01]),
+          secretTail,
+        ]),
+        "Malformed BYOK envelope: non-zero reserved bytes",
+      ],
+      [
+        Buffer.concat([
+          Buffer.from([0x53, 0x42, 0x59, 0x4b, 0x01, 0x01, 0x01, 0x00]),
+          secretTail,
+        ]),
+        "Malformed BYOK envelope: non-zero reserved bytes",
+      ],
     ];
 
-    for (const buf of malformedBuffers) {
+    for (const [buf, expectedMsg] of malformedCases) {
       let inspectErr: unknown;
       try {
         inspectByokEnvelope(buf);
@@ -298,10 +427,12 @@ describe("BYOK versioned envelope (SBYK)", () => {
       }
       expect(inspectErr).toBeInstanceOf(Error);
       expect(inspectErr).not.toBeInstanceOf(TypeError);
-      const inspectMsg = (inspectErr as Error).message;
-      expect(inspectMsg).toContain("BYOK envelope");
-      expect(inspectMsg).not.toContain(secretSentinel);
-      expect(inspectMsg).not.toContain("0123456789abcdef");
+      if (!(inspectErr instanceof Error)) {
+        throw new Error("Expected inspectByokEnvelope to throw an Error");
+      }
+      expect(inspectErr.message).toBe(expectedMsg);
+      expect(inspectErr.message).not.toContain(secretSentinel);
+      expect(inspectErr.message).not.toContain("0123456789abcdef");
 
       let decryptErr: unknown;
       try {
@@ -311,10 +442,12 @@ describe("BYOK versioned envelope (SBYK)", () => {
       }
       expect(decryptErr).toBeInstanceOf(Error);
       expect(decryptErr).not.toBeInstanceOf(TypeError);
-      const decryptMsg = (decryptErr as Error).message;
-      expect(decryptMsg).toContain("BYOK envelope");
-      expect(decryptMsg).not.toContain(secretSentinel);
-      expect(decryptMsg).not.toContain("0123456789abcdef");
+      if (!(decryptErr instanceof Error)) {
+        throw new Error("Expected decryptKey to throw an Error");
+      }
+      expect(decryptErr.message).toBe(expectedMsg);
+      expect(decryptErr.message).not.toContain(secretSentinel);
+      expect(decryptErr.message).not.toContain("0123456789abcdef");
     }
   });
 });

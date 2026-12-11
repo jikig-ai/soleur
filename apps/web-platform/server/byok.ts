@@ -27,9 +27,9 @@ export const BYOK_ENVELOPE_VERSION = 1;
 /**
  * Registered BYOK envelope algorithm identifiers.
  */
-export const BYOK_ENVELOPE_ALGORITHMS = {
+export const BYOK_ENVELOPE_ALGORITHMS = Object.freeze({
   1: "aes-256-gcm-hkdf-sha256",
-} as const;
+} as const);
 
 /**
  * Numeric algorithm identifier stored in byte 5 of a versioned BYOK header.
@@ -52,14 +52,13 @@ export interface ByokEnvelopeMetadata {
 }
 
 const BYOK_ENVELOPE_MAGIC_BYTES = Buffer.from(BYOK_ENVELOPE_MAGIC, "ascii");
+const BYOK_ENVELOPE_MAGIC_U32 = BYOK_ENVELOPE_MAGIC_BYTES.readUInt32BE(0);
 const BYOK_ENVELOPE_DEFAULT_ALG_ID: ByokEnvelopeAlgorithmId = 1;
 
 function hasByokEnvelopeMagic(encrypted: Buffer): boolean {
   return (
     encrypted.length >= BYOK_ENVELOPE_MAGIC_BYTES.length &&
-    encrypted
-      .subarray(0, BYOK_ENVELOPE_MAGIC_BYTES.length)
-      .equals(BYOK_ENVELOPE_MAGIC_BYTES)
+    encrypted.readUInt32BE(0) === BYOK_ENVELOPE_MAGIC_U32
   );
 }
 
@@ -67,6 +66,9 @@ function isByokEnvelopeAlgorithmId(id: number): id is ByokEnvelopeAlgorithmId {
   return Object.hasOwn(BYOK_ENVELOPE_ALGORITHMS, id);
 }
 
+// SOLEUR-DEBT(#14019): Remove this expand-phase env gate and emit SBYK envelopes by
+// default once #13772 has soaked through one release cycle (verify-peer-deploy green
+// on both web-1 and web-2).
 function isByokEnvelopeWriteEnabled(): boolean {
   return process.env.BYOK_ENVELOPE_V1 === "1";
 }
@@ -82,13 +84,17 @@ function buildByokEnvelopeHeader(
   return header;
 }
 
+const BYOK_ENVELOPE_V1_ALG1_HEADER = buildByokEnvelopeHeader(
+  BYOK_ENVELOPE_DEFAULT_ALG_ID,
+);
+
 /**
  * Inspect an encrypted BYOK payload for a versioned `"SBYK"` binary header.
  *
  * @param encrypted - Raw encrypted payload bytes as stored in `api_keys.encrypted_key`.
  * @returns Parsed {@link ByokEnvelopeMetadata} when a valid `"SBYK"` header is present,
  * or `null` for legacy unprefixed ciphertexts.
- * @throws {Error} When the payload begins with `"SBYK"` but is truncated, uses an
+ * @throws When the payload begins with `"SBYK"` but is truncated, uses an
  * unsupported version or algorithm ID, or has non-zero reserved bytes.
  * @remarks A legacy unprefixed ciphertext whose first 4 random AES-GCM bytes equal
  * `0x53 0x42 0x59 0x4b` (`"SBYK"`) occurs with probability `2^-32` (~2.3e-10 per row)
@@ -152,9 +158,13 @@ function getEncryptionKey(): Buffer {
 
 function deriveUserKey(masterKey: Buffer, userId: string): Buffer {
   // RFC 5869: salt empty (IKM is high-entropy), userId in info (domain separation)
-  return Buffer.from(
-    hkdfSync("sha256", masterKey, Buffer.alloc(0), "soleur:byok:" + userId, 32),
-  );
+  try {
+    return Buffer.from(
+      hkdfSync("sha256", masterKey, Buffer.alloc(0), "soleur:byok:" + userId, 32),
+    );
+  } finally {
+    zeroize(masterKey);
+  }
 }
 
 /**
@@ -167,6 +177,7 @@ function deriveUserKey(masterKey: Buffer, userId: string): Buffer {
  * @param plaintext - Secret API key string to encrypt.
  * @param userId - Owning user ID bound via HKDF domain separation.
  * @returns Ciphertext buffer (optionally prefixed with the 8-byte `"SBYK"` header), 12-byte IV, and 16-byte auth tag.
+ * @throws When `BYOK_ENCRYPTION_KEY` is missing in production or not a 64-character hex string.
  */
 export function encryptKey(
   plaintext: string,
@@ -177,30 +188,35 @@ export function encryptKey(
   tag: Buffer;
 } {
   const key = deriveUserKey(getEncryptionKey(), userId);
-  const iv = randomBytes(IV_LENGTH);
-  // CWE-310: pin authTagLength=16 (128-bit tag). Without it, an
-  // attacker who can substitute the auth tag could downgrade to a
-  // shorter tag (4..15 bytes) and cut forgery cost. Per #3244 review.
-  const cipher = createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
+  try {
+    const iv = randomBytes(IV_LENGTH);
+    // CWE-310: pin authTagLength=16 (128-bit tag). Without it, an
+    // attacker who can substitute the auth tag could downgrade to a
+    // shorter tag (4..15 bytes) and cut forgery cost. Per #3244 review.
+    const cipher = createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
 
-  if (isByokEnvelopeWriteEnabled()) {
-    const header = buildByokEnvelopeHeader(BYOK_ENVELOPE_DEFAULT_ALG_ID);
-    cipher.setAAD(header);
-    const ciphertext = Buffer.concat([
+    if (isByokEnvelopeWriteEnabled()) {
+      const header = BYOK_ENVELOPE_V1_ALG1_HEADER;
+      cipher.setAAD(header);
+      const encrypted = Buffer.concat([
+        header,
+        cipher.update(plaintext, "utf8"),
+        cipher.final(),
+      ]);
+      const tag = cipher.getAuthTag();
+      return { encrypted, iv, tag };
+    }
+
+    const encrypted = Buffer.concat([
       cipher.update(plaintext, "utf8"),
       cipher.final(),
     ]);
     const tag = cipher.getAuthTag();
-    return { encrypted: Buffer.concat([header, ciphertext]), iv, tag };
+
+    return { encrypted, iv, tag };
+  } finally {
+    zeroize(key);
   }
-
-  const encrypted = Buffer.concat([
-    cipher.update(plaintext, "utf8"),
-    cipher.final(),
-  ]);
-  const tag = cipher.getAuthTag();
-
-  return { encrypted, iv, tag };
 }
 
 /**
@@ -225,7 +241,7 @@ export function encryptKey(
  * @param tag - 16-byte AES-GCM authentication tag.
  * @param userId - Owning user ID bound via HKDF domain separation.
  * @returns Plaintext key bytes as a wipeable `Buffer`.
- * @throws {Error} On malformed/unsupported `"SBYK"` header, non-12-byte IV on `"SBYK"` v1, or GCM auth failure.
+ * @throws On malformed/unsupported `"SBYK"` header, non-12-byte IV on `"SBYK"` v1, invalid master key, or GCM auth failure.
  */
 export function decryptKey(
   encrypted: Buffer,
@@ -234,7 +250,6 @@ export function decryptKey(
   userId: string,
 ): Buffer {
   const metadata = inspectByokEnvelope(encrypted);
-  const key = deriveUserKey(getEncryptionKey(), userId);
 
   if (metadata !== null) {
     if (iv.length !== IV_LENGTH) {
@@ -243,15 +258,20 @@ export function decryptKey(
 
     switch (metadata.algorithmId) {
       case 1: {
-        const header = encrypted.subarray(0, BYOK_ENVELOPE_HEADER_LENGTH);
-        const ciphertext = encrypted.subarray(BYOK_ENVELOPE_HEADER_LENGTH);
-        // CWE-310: pin authTagLength=16 to enforce 128-bit tag at verify time.
-        const decipher = createDecipheriv(ALGORITHM, key, iv, {
-          authTagLength: 16,
-        });
-        decipher.setAAD(header);
-        decipher.setAuthTag(tag);
-        return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+        const key = deriveUserKey(getEncryptionKey(), userId);
+        try {
+          const header = encrypted.subarray(0, BYOK_ENVELOPE_HEADER_LENGTH);
+          const ciphertext = encrypted.subarray(BYOK_ENVELOPE_HEADER_LENGTH);
+          // CWE-310: pin authTagLength=16 to enforce 128-bit tag at verify time.
+          const decipher = createDecipheriv(ALGORITHM, key, iv, {
+            authTagLength: 16,
+          });
+          decipher.setAAD(header);
+          decipher.setAuthTag(tag);
+          return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+        } finally {
+          zeroize(key);
+        }
       }
       default: {
         const _exhaustive: never = metadata.algorithmId;
@@ -261,11 +281,16 @@ export function decryptKey(
     }
   }
 
-  // CWE-310: pin authTagLength=16 to enforce 128-bit tag at verify time.
-  const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
-  decipher.setAuthTag(tag);
+  const key = deriveUserKey(getEncryptionKey(), userId);
+  try {
+    // CWE-310: pin authTagLength=16 to enforce 128-bit tag at verify time.
+    const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
+    decipher.setAuthTag(tag);
 
-  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  } finally {
+    zeroize(key);
+  }
 }
 
 /**
@@ -277,7 +302,7 @@ export function decryptKey(
  * @param iv - AES-GCM initialization vector.
  * @param tag - 16-byte AES-GCM authentication tag.
  * @returns Plaintext key bytes as a wipeable `Buffer`.
- * @throws {Error} When passed a `"SBYK"`-versioned envelope or when GCM auth fails.
+ * @throws When passed a `"SBYK"`-versioned envelope, invalid master key, or when GCM auth fails.
  */
 export function decryptKeyLegacy(
   encrypted: Buffer,
@@ -290,11 +315,15 @@ export function decryptKeyLegacy(
     );
   }
   const key = getEncryptionKey();
-  // CWE-310: pin authTagLength=16 to enforce 128-bit tag at verify time.
-  const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
-  decipher.setAuthTag(tag);
+  try {
+    // CWE-310: pin authTagLength=16 to enforce 128-bit tag at verify time.
+    const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
+    decipher.setAuthTag(tag);
 
-  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  } finally {
+    zeroize(key);
+  }
 }
 
 /**

@@ -355,9 +355,10 @@ workspaces_luks_emit() {
     # failure modes; every value is scrubbed of JSON-structural bytes.
     # #6807 adds nine READINESS/PROBE fields after the original nine, #9123 three
     # DELIVERY-STATE fields after those (fstab_mnt_data_lines, fstab_mapper_line,
-    # covered_inode_immutable), and #13702 four WORKTREE/TRANSCRIPT LUKS readiness
+    # covered_inode_immutable), #13702 four WORKTREE/TRANSCRIPT LUKS readiness
     # fields (readyz_worktrees_on_luks, readyz_worktrees_writable,
-    # readyz_transcripts_on_luks, readyz_transcripts_writable). Additive and
+    # readyz_transcripts_on_luks, readyz_transcripts_writable), and #13772 two
+    # ACTIVE-CIPHER posture fields (cipher, keysize). Additive and
     # defaulted, so an existing caller that sets none of them emits `unknown` and
     # its envelope shape is unchanged.
     # The `op` is NOT parameterized: sentry_issue_alert.workspaces_luks_drift

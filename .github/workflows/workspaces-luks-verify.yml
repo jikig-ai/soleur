@@ -196,7 +196,7 @@ jobs:
           # to surface a rotated key at the top of an ordinary run instead of mid-incident on the
           # one run where the page matters. Warn loudly, record it, and keep verifying.
           degraded=""
-          [[ -n "$RESEND_API_KEY_CHECK" ]] || { echo "::warning::RESEND_API_KEY not configured — the drift/readiness ops page CANNOT be sent this run."; degraded="${degraded}ops-email "; }
+          [[ -n "$RESEND_API_KEY_CHECK" ]] || { echo "::warning::RESEND_API_KEY not configured — the drift/readiness/posture ops page CANNOT be sent this run."; degraded="${degraded}ops-email "; }
           # The Sentry triple feeds the Crons check-in — the ONLY layer that can see a run that
           # never happened. A rotated key here is worse than silence: the check-in stops, and the
           # monitor then pages "missed check-in", which reads as "the schedule is dark" while the
@@ -899,7 +899,7 @@ jobs:
               posture)
                 printf '### Internal symmetric-floor posture finding (volume remains LUKS-encrypted)\n\n'
                 printf 'The live `/mnt/data` volume IS mounted via `crypto_LUKS` (NOT plaintext at rest and NOT\n'
-                printf 'a counsel re-evaluation trigger (3) escalation of published encryption statements).\n'
+                printf 'a legal-falsification escalation of published encryption statements).\n'
                 printf 'However, `cryptsetup status` reported an active cipher or keysize below Soleur'\''s internal\n'
                 printf 'AES-256-XTS (512-bit) Grover-safe symmetric floor (ADR-343). Inspect the `cipher` and\n'
                 printf '`keysize` tags on the Sentry `workspaces-luks-drift` event and schedule an immutable\n'
@@ -972,6 +972,8 @@ jobs:
         env:
           ACTOR: ${{ github.actor }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_CLASS: ${{ steps.verify.outputs.outcome_class }}
+          OUTCOME_REASON: ${{ steps.verify.outputs.outcome_reason }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
@@ -979,9 +981,10 @@ jobs:
             echo ""
             echo "**Actor:** ${ACTOR}"
             echo "**Status:** ${JOB_STATUS}"
+            echo "**Outcome:** ${OUTCOME_CLASS:-unknown} (${OUTCOME_REASON:-unknown})"
             echo "**Run:** ${RUN_URL}"
             echo ""
-            echo "Re-assert of /mnt/data == LUKS mapper + escrow + /health + /internal/readyz + workspace inventory."
+            echo "Re-assert of /mnt/data == LUKS mapper + active AES-256-XTS (512-bit) cipher + escrow + /health + /internal/readyz + workspace inventory."
             echo "Non-destructive: no freeze, no flip, no wipe. The readyz check write+unlinks one random probe file."
           } >> "$GITHUB_STEP_SUMMARY"
 

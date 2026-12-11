@@ -364,7 +364,7 @@ if email:
                                      f"fired={fired} want={expected}")
         check("ops-email if: evaluated over outcome x class x event fires ONLY for drift/readiness/posture "
               "on a schedule or selftest run",
-              not wrong, "; ".join(wrong[:4]) or "72 cells correct")
+              not wrong, "; ".join(wrong[:4]) or f"{len(OUTCOMES)*len(CLASSES)*3} cells correct")
     except Exception as exc:  # noqa: BLE001
         check("ops-email if: is evaluable", False, repr(exc))
 
@@ -743,6 +743,12 @@ EOS
   expect_class "#13772: rc=1 cipher_unreadable classifies as unavailable" "unavailable" "$c_cunread"
   c_cabs=$(PRC=0 PLOG='[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8' HEALTH=200 drive)
   expect_class "#13772: rc=0 with READYZ line but missing OK cipher=aes-xts-plain64 keysize=512 fails closed as unavailable" "unavailable" "$c_cabs"
+  c_cpre=$(PRC=0 PLOG=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable boot_id=00000000-0000-0000-0000-000000000001)' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with pre-#13772 OK line omitting cipher/keysize fails closed as unavailable" "unavailable" "$c_cpre"
+  c_cweak_ok=$(PRC=0 PLOG=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable cipher=aes-cbc-essiv:sha256 keysize=512 boot_id=00000000-0000-0000-0000-000000000001)' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with OK line carrying weak cipher fails closed as unavailable" "unavailable" "$c_cweak_ok"
+  c_cks_ok=$(PRC=0 PLOG=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable cipher=aes-xts-plain64 keysize=256 boot_id=00000000-0000-0000-0000-000000000001)' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with OK line carrying weak keysize fails closed as unavailable" "unavailable" "$c_cks_ok"
 
   # --- (#8706) the informational unit-state line: present, AFTER the probe, and verdict-neutral ---
   us_calls="$SCRATCH/calls.unitstate"
@@ -1647,6 +1653,7 @@ else
   g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-cbc-essiv keysize=512" > "$FX/p_cipher_weak"
   g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-xts-plain64 keysize=256" > "$FX/p_keysize_weak"
   g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-xts-plain64" > "$FX/p_cipher_asym"
+  g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "keysize=512" > "$FX/p_keysize_asym"
   g3_probe 90000 $LUKS $MAP ok $G3_UUID_A "x_new_field=1" > "$FX/p_extra25h"
   g3_probe 97200 $LUKS $MAP ok $G3_UUID_A > "$FX/p_stale27h"
   g3_probe 3600 ext4 $MAP ok $G3_UUID_A > "$FX/p_ext4"
@@ -1915,8 +1922,9 @@ EOS
     scn S64-cipher-weak-is-RED        p_cipher_weak  r_ok "$P" 1 0 1 none red   probe_cipher_weak
     scn S65-keysize-weak-is-RED       p_keysize_weak r_ok "$P" 1 0 1 none red   probe_cipher_weak
     scn S66-cipher-asymmetric-is-RED  p_cipher_asym  r_ok "$P" 1 0 1 none red   probe_cipher_weak
+    scn S67-keysize-asymmetric-is-RED p_keysize_asym r_ok "$P" 1 0 1 none red   probe_cipher_weak
   }
-  G3_EXPECTED_IDS="S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23 S24 S25 S26 S27 S28 S29 S30 S31 S32 S33 S34 S35 S36 S37 S38 S39 S40 S41 S42 S43 S44 S45 S46 S47 S48 S49 S50 S51 S52 S53 S54 S55 S56 S57 S58 S59 S60 S61 S62 S63 S64 S65 S66"
+  G3_EXPECTED_IDS="S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23 S24 S25 S26 S27 S28 S29 S30 S31 S32 S33 S34 S35 S36 S37 S38 S39 S40 S41 S42 S43 S44 S45 S46 S47 S48 S49 S50 S51 S52 S53 S54 S55 S56 S57 S58 S59 S60 S61 S62 S63 S64 S65 S66 S67"
 
   # ---- PRISTINE: the battery must be clean on the code as shipped, and every scenario is its OWN assertion ----
   G3_SB="$(g3_sandbox pristine)"
@@ -1927,7 +1935,27 @@ EOS
   done
   g3_got_ids="$(printf '%s\n' "${G3_RAN[@]}" | cut -c1-3 | sort -u | tr '\n' ' ')"
   g3_want_ids="$(tr ' ' '\n' <<<"$G3_EXPECTED_IDS" | sort -u | tr '\n' ' ')"
-  if [[ "$g3_got_ids" == "$g3_want_ids" && "${#G3_RAN[@]}" -eq 66 ]]; then ok "G3 the registered scenario set ran exactly (66 ids, each once)"; else no "G3 the scenario set drifted: ran [$g3_got_ids] (${#G3_RAN[@]} runs), expected [$g3_want_ids]"; fi
+  if [[ "$g3_got_ids" == "$g3_want_ids" && "${#G3_RAN[@]}" -eq 67 ]]; then ok "G3 the registered scenario set ran exactly (67 ids, each once)"; else no "G3 the scenario set drifted: ran [$g3_got_ids] (${#G3_RAN[@]} runs), expected [$g3_want_ids]"; fi
+
+  # (#13772) w2l_soak_scan pins row_green's `and cipher_ok` directly (+ mutation proving removal flips green)
+  g3_soak_weak="$(bash -c 'source "$1"; w2l_soak_scan "$2" 259200' _ "$G3_SB/scripts/lib/web2-luks-rows.sh" "$FX/p_cipher_weak" 2>/dev/null || true)"
+  if [[ "$g3_soak_weak" == "0 2" ]]; then
+    ok "G3 w2l_soak_scan counts weak-cipher OK rows as not_green_rows (0 2)"
+  else
+    no "G3 w2l_soak_scan did not count weak-cipher OK rows as not_green_rows (got '${g3_soak_weak:-<empty>}')"
+  fi
+  g3_sb_soak="$(g3_sandbox m8d)"
+  if g3_sub "$g3_sb_soak/scripts/lib/web2-luks-rows.sh" $'  and cipher_ok;\n' $';\n'; then
+    g3_soak_mut="$(bash -c 'source "$1"; w2l_soak_scan "$2" 259200' _ "$g3_sb_soak/scripts/lib/web2-luks-rows.sh" "$FX/p_cipher_weak" 2>/dev/null || true)"
+    if [[ "$g3_soak_mut" != "0 2" ]]; then
+      ok "G3 mutation 8d (row_green drops cipher_ok) -> w2l_soak_scan diverges ($g3_soak_mut)"
+    else
+      no "G3 mutation 8d: dropping cipher_ok from row_green left w2l_soak_scan unchanged ($g3_soak_mut)"
+    fi
+  else
+    no "G3 mutation 8d: the edit did not land exactly once"
+  fi
+  rm -rf "$g3_sb_soak"
 
   # the green scenario's two reads: host-scoped, unit-pinned, archive arm present, server-side age, no LIKE wildcard
   g3_scn "$G3_SB" "$FX/p_ok" "$FX/r_ok" none
@@ -2121,7 +2149,7 @@ PY
   g3_mut "7a failed query falls through and deletes" "S19" marker.sh $'if [[ "$qfail" -ne 0 ]]; then' 'if false; then'
   g3_mut "7b failed query passes the run"            "S20" marker.sh $'emit query_failed query\n  exit 1' $'emit query_failed query\n  exit 0'
   g3_mut "8a probe escrow=ok requirement dropped"    "S08" $LIB $'        elif ($r.f.escrow // "") != "ok" then "RED reason=probe_escrow"\n' ''
-  g3_mut "8c probe cipher_ok requirement dropped"    "S64 S65 S66" $LIB $'        elif ($r | cipher_ok | not) then "RED reason=probe_cipher_weak"\n' ''
+  g3_mut "8c probe cipher_ok requirement dropped"    "S64 S65 S66 S67" $LIB $'        elif ($r | cipher_ok | not) then "RED reason=probe_cipher_weak"\n' ''
   g3_mut "8b readiness escrow=ok requirement dropped" "S09" $LIB $'        elif ($r.f.escrow // "") != "ok" then "RED reason=ready_escrow"\n' ''
   g3_mut "9a instance-level join dropped (a probe older than the readiness row certifies it)" "S29 S30 S33" $LIB \
     $'  if [[ "$ra" =~ ^[0-9]+$ ]] && (( pa > ra )); then printf \'RED reason=probe_predates_ready\\n\'; return 0; fi' ':'
@@ -2439,8 +2467,8 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 # `doppler run ... --` pipeline (+ mutation rows: pipeline broken, separator dropped) 352 -> 354 (measured green).
 # #12934 R4: the inner env must unset BASH_ENV/ENV (+ mutation row: the -u flags dropped) 354 -> 355 (measured green).
 # #13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields 355 -> 356 (measured green).
-# #13772: active LUKS cipher/keysize posture class, positive-control OK grep, disjointness, alarm posture prose, G3 S63..S66 + mut 8c 356 -> 369 (measured green).
-WF_MIN_ASSERTIONS=369
+# #13772: active LUKS cipher/keysize posture class, positive-control OK grep (+ pre-#13772/weak negs), disjointness, alarm posture prose, G3 S63..S67 + mut 8c/8d + soak_scan 356 -> 375 (measured green).
+WF_MIN_ASSERTIONS=375
 if [[ "$pass" -lt "$WF_MIN_ASSERTIONS" ]]; then
   echo "FAIL - only $pass assertions ran (floor $WF_MIN_ASSERTIONS) — fewer verdicts than expected; a green run here would be vacuous"
   exit 1

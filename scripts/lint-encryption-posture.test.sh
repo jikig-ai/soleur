@@ -3654,26 +3654,72 @@ mk_luks_repo("g4-second-unpinned", "prov.sh",
     'cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"\n'
     'cryptsetup luksFormat --type luks2 --key-file - "$DEV"' + LUKS_OPEN_TAIL,
 )
-mk_luks_repo("g4-bypass-dashdash", "prov.sh", 'cryptsetup -- luksFormat "$DEV"' + LUKS_OPEN_TAIL)
-mk_luks_repo("g4-bypass-longopt", "prov.sh", 'cryptsetup luksFormat --label --cipher=aes-xts-plain64 --subsystem --key-size=512 "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-bypass-dashdash", "prov.sh",
+    'cryptsetup -- luksFormat "$DEV"\n'
+    'cryptsetup --label -- --type luks2 luksFormat "$DEV"' + LUKS_OPEN_TAIL,
+)
+mk_luks_repo("g4-bypass-longopt", "prov.sh",
+    'cryptsetup luksFormat --label --cipher=aes-xts-plain64 --subsystem --key-size=512 "$DEV"\n'
+    'cryptsetup luksFormat --volume-key-file --cipher=aes-xts-plain64 --keyslot-cipher --key-size=512 "$DEV"\n'
+    'cryptsetup luksFormat -I --cipher=aes-xts-plain64 -B --key-size=512 "$DEV"' + LUKS_OPEN_TAIL,
+)
 mk_luks_repo("g4-bypass-yaml-folded", "prov.sh",
     'cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 "$DEV"' + LUKS_OPEN_TAIL,
     extra_files=[
         ("cloud.yml",
          'write_files:\n'
+         '  - path: /etc/foo.json\n'
+         '    content: |\n'
+         '      {\n'
+         '        "arr":\n'
+         '        [\n'
+         '          "a"\n'
+         '        ],\n'
+         '        "b": 1\n'
+         '      }\n'
          '  - path: /usr/local/bin/fmt.sh\n'
          '    content: >-\n'
+         '      #!/bin/bash\n'
+         '\n'
          '      cryptsetup\n'
          '      luksFormat\n'
          '      --type luks2\n'
-         '      "$DEV"\n'),
+         '      "$DEV"\n'
+         '  - content: >-\n'
+         '      set -euo pipefail\n'
+         '\n'
+         '      cryptsetup luksFormat --type luks2 "$DEV"\n'
+         '    path: /usr/local/bin/fmt2.sh\n'
+         'runcmd:\n'
+         '  - cryptsetup\n'
+         '    luksFormat --type luks2 "$DEV"\n'),
     ],
+)
+mk_luks_repo("g4-bypass-shell-subst", "prov.sh",
+    '_err="$(printf \'%s\' "$KEY" | cryptsetup luksFormat --type luks2 --key-file - "$DEV" 2>&1)"\n'
+    'out=`cryptsetup luksFormat --type luks2 "$DEV"`\n'
+    'true&&(cryptsetup luksFormat --type luks2 "$DEV")\n'
+    'env -S \'cryptsetup luksFormat --type luks2 /dev/sdb\'\n'
+    'flock /run/luks.lock cryptsetup luksFormat --type luks2 "$DEV"\n'
+    'bash <<<\'cryptsetup luksFormat --type luks2 "$DEV"\'\n'
+    'crypt\\setup "luks"Format --type luks2 "$DEV"' + LUKS_OPEN_TAIL,
 )
 mk_luks_repo("g4-test-excluded-ok", "prov.sh",
     'cryptsetup luksFormat \\\n  --batch-mode --type luks2 --cipher=aes-xts-plain64 --key-size=512 --key-file - "$DEV" 2>>"$LOG" || fatal "luks"\n'
     'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 512 >/dev/null "$DEV"\n'
     'echo "do not run cryptsetup luksFormat --cipher des"' + LUKS_OPEN_TAIL,
-    extra_files=[("neg.test.sh", 'cryptsetup luksFormat --cipher des --key-size 128 "$DEV"\n')],
+    extra_files=[
+        ("neg.test.sh", 'cryptsetup luksFormat --cipher des --key-size 128 "$DEV"\n'),
+        ("ok-folded.yml",
+         'write_files:\n'
+         '  - path: /usr/local/bin/ok.sh\n'
+         '    content: >-\n'
+         '      cryptsetup luksFormat\n'
+         '      --type luks2\n'
+         '      --cipher aes-xts-plain64\n'
+         '      --key-size 512\n'
+         '      "$DEV"\n'),
+    ],
 )
 mk_luks_repo("g4-test-only", "only.test.sh", 'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 512 "$DEV"' + LUKS_OPEN_TAIL)
 
@@ -3829,9 +3875,10 @@ run_inproc("PQC-G4-4b LUKS apparatus containing only *.test.sh -> FAIL closed", 
 run_inproc("PQC-G4-6 MB-P7b omits explicit --cipher -> FAIL", "g4-omit-cipher", "g4-luks.json", 1, "omits explicit --cipher", 1)
 run_inproc("PQC-G4-7 MB-P7b omits explicit --key-size -> FAIL", "g4-omit-ks", "g4-luks.json", 1, "omits explicit --key-size", 1)
 run_inproc("PQC-G4-8 MB-P7b second unpinned luksFormat after compliant first -> FAIL 2", "g4-second-unpinned", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
-run_inproc("PQC-G4-9 MB-P7b bypass cryptsetup -- luksFormat -> FAIL 2", "g4-bypass-dashdash", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
-run_inproc("PQC-G4-10 MB-P7b bypass value-taking --label/--subsystem masking flags -> FAIL 2", "g4-bypass-longopt", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
-run_inproc("PQC-G4-11 MB-P7b bypass YAML mapping-key folded block content: >- -> FAIL 2", "g4-bypass-yaml-folded", "g4-luks.json", 1, "omits explicit", 2, all_match=True)
+run_inproc("PQC-G4-9 MB-P7b bypass cryptsetup -- luksFormat & --label -- -> FAIL 4", "g4-bypass-dashdash", "g4-luks.json", 1, "omits explicit", 4, all_match=True)
+run_inproc("PQC-G4-10 MB-P7b bypass value-taking --label/--volume-key-file/-I/-B masking flags -> FAIL 6", "g4-bypass-longopt", "g4-luks.json", 1, "omits explicit", 6, all_match=True)
+run_inproc("PQC-G4-11 MB-P7b bypass YAML literal-bracket + folded comment/paragraph/list-key + multiline scalar -> FAIL 6", "g4-bypass-yaml-folded", "g4-luks.json", 1, "omits explicit", 6, all_match=True)
+run_inproc("PQC-G4-12 MB-P7b bypass double-quoted $(...), backticks, adj subshell, env -S, flock, <<<, escaped -> FAIL 14", "g4-bypass-shell-subst", "g4-luks.json", 1, "omits explicit", 14, all_match=True)
 
 # Schema error multi-row sweep (exact count 11)
 run_inproc("PQC-SCHEMA 11 distinct schema rules (dup prim/prov, bool bits, null retrieved_on, non-str enforced_at, extra exception/store/conn keys, invalid enums) -> FAIL 11", "g3-ok", "pqc-schema-errs.json", 1, "schema invalid (11 error(s))", 11)
@@ -4060,7 +4107,7 @@ fi
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=393  # measured TOTAL (385 + 6 PQC-G4-6..11 + 2 MB-P7b); raise with every added case (slack is attack budget)
+MIN_CASES=394  # measured TOTAL (385 + 7 PQC-G4-6..12 + 2 MB-P7b); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

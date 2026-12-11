@@ -189,19 +189,24 @@ real_dev="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*device:[[:space:]]*
 
 # Active cipher and keysize extraction (#13772, ADR-343): cryptsetup 2.x prints
 # `cipher:  aes-xts-plain64` and `keysize: 512 bits` or `keysize: 512 [bits]`.
-# Validate unscrubbed values fail-closed and defer the fault to Step 6b so P1 never masks P0.
+# Validate unscrubbed values fail-closed (provably weak beats unreadable so a
+# weak field + unparseable sibling still pages `posture`) and defer the fault to
+# Step 6b so P1 never masks P0 at-rest drift or Step 6 readiness/inventory.
 _raw_cipher="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*cipher:[[:space:]]*/ && !f { if (NF == 2) print $2; f=1 }')"
 _raw_keysize="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*keysize:[[:space:]]*/ && !f { if (NF == 2 || (NF == 3 && ($3 == "bits" || $3 == "[bits]"))) print $2; f=1 }')"
-WL_CIPHER="$(printf '%s' "$_raw_cipher" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 64)"
-WL_KEYSIZE="$(printf '%s' "$_raw_keysize" | LC_ALL=C tr -cd 'A-Za-z0-9._:-' | head -c 64)"
+WL_CIPHER="$(printf '%s' "$_raw_cipher" | LC_ALL=C tr -cd 'A-Za-z0-9._:-')"
+WL_CIPHER="${WL_CIPHER:0:64}"
+WL_KEYSIZE="$(printf '%s' "$_raw_keysize" | LC_ALL=C tr -cd 'A-Za-z0-9._:-')"
+WL_KEYSIZE="${WL_KEYSIZE:0:64}"
 [ -n "$WL_CIPHER" ] || WL_CIPHER=unknown
 [ -n "$WL_KEYSIZE" ] || WL_KEYSIZE=unknown
 export WL_CIPHER WL_KEYSIZE
 _cipher_fault=""
-if [ -z "$_raw_cipher" ] || [[ ! "$_raw_keysize" =~ ^[0-9]+$ ]]; then
-  _cipher_fault=cipher_unreadable
-elif [ "$_raw_cipher" != "aes-xts-plain64" ] || [ "$_raw_keysize" != "512" ]; then
+if { [ -n "$_raw_cipher" ] && [ "$_raw_cipher" != "aes-xts-plain64" ]; } \
+  || { [[ "$_raw_keysize" =~ ^[0-9]+$ ]] && [ "$_raw_keysize" != "512" ]; }; then
   _cipher_fault=cipher_weak
+elif [ -z "$_raw_cipher" ] || [[ ! "$_raw_keysize" =~ ^[0-9]+$ ]]; then
+  _cipher_fault=cipher_unreadable
 fi
 
 # 3. The backing device must be a real LUKS container (never plaintext ext4).
@@ -443,8 +448,14 @@ fi
 # never masks a P0 at-rest drift or sole-copy data-loss event, while still blocking the
 # Better Stack heartbeat push below.
 case "$_cipher_fault" in
-  cipher_unreadable) emit_and_die cipher_unreadable ;;
-  cipher_weak)       emit_and_die cipher_weak ;;
+  cipher_unreadable)
+    _raw_cipher_diag="$(printf '%s\n' "$status_out" | awk '/^[[:space:]]*(cipher|keysize):/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); printf "%s; ", $0 }' | LC_ALL=C tr -cd 'A-Za-z0-9._:= ;[]-')"
+    log "cipher unreadable: raw=${_raw_cipher_diag:0:160}"
+    emit_and_die cipher_unreadable
+    ;;
+  cipher_weak)
+    emit_and_die cipher_weak
+    ;;
 esac
 
 # All asserts passed — push the heartbeat so a dead probe FAILS it (P1-4).
