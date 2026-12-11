@@ -270,8 +270,9 @@ if (( EXTRACT_OK )); then
     echo "$LIVE" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"
     run_block launch; LAUNCH_OUT="$OUT"; run_block verdict; VERDICT="$OUT"; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
     grep -qx "RATCHET_READY state=refused:lane-running pid=$LIVE" <<<"$LAUNCH_OUT" && [[ ! -s "$R/calls" ]] \
-      && grep -qx "READY_LANE refuse: lane-running pid=$LIVE" <<<"$VERDICT" && ! ok_line
-    row "R22 a live prior lane pid -> the launcher refuses lane-running, starts nothing" $?; fi
+      && grep -qx "READY_LANE refuse: lane still running pid=$LIVE" <<<"$VERDICT" && ! ok_line \
+      && [[ "$(cat "$STATE_DIR/state")" == "launched head=$HEADSHA" ]]
+    row "R22 a live prior lane pid -> the launcher refuses lane-running, starts nothing, keeps the running run's state" $?; fi
   if want R23; then mk_row r23; mkdir -p "$STATE_DIR"; spawn_dead
     echo "$DEAD" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"
     run_block wait "$REPO" "$BIN" 5; WAIT_RC=$RC; run_block verdict; VERDICT="$OUT"
@@ -293,9 +294,9 @@ if (( EXTRACT_OK )); then
     ok_line && [[ "$(cat "$STATE_DIR/verdict" 2>/dev/null)" == "ok head=$HEADSHA" ]]
     row "G1 READY_LANE ok writes ok head=<HEAD> to the verdict receipt" $?; fi
   if want G5; then mk_row g5; mkdir -p "$STATE_DIR"; spawn_live
-    echo "$LIVE" > "$STATE_DIR/pid"; echo "ok head=$HEADSHA" > "$STATE_DIR/verdict"
+    echo "$LIVE" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"; echo "ok head=$HEADSHA" > "$STATE_DIR/verdict"
     run_block launch; LAUNCH_OUT="$OUT"; run_block verdict; VERDICT="$OUT"; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
-    grep -q '^READY_LANE refuse: lane-running' <<<"$VERDICT" && [[ ! -e "$STATE_DIR/verdict" ]]
+    grep -q '^READY_LANE refuse: lane still running' <<<"$VERDICT" && [[ ! -e "$STATE_DIR/verdict" ]]
     row "G5 a refusal clears an earlier ok verdict receipt" $?; fi
   if want G7; then mk_row g7
     [[ "$(grep -c '' "$BLK/gate.sh")" == 1 ]] \
@@ -443,6 +444,22 @@ if (( EXTRACT_OK )); then
     echo '130 success' > "$R/gh/runlist"
     full; ! ok_line && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" && ! grep -q 'unmeasured' <<<"$VERDICT"
     row "R34 a RED member whose tailed log holds an indented overloaded-TIMEOUT look-alike -> branch-red, not unmeasured" $?; fi
+  # ARCH-1: a launch refused beside a running lane keeps that run's state, so step 3 (after the run ends) reads its verdict.
+  if want R36; then mk_row r36; mkdir -p "$STATE_DIR"; spawn_live
+    echo "$LIVE" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"; echo 3600 > "$STATE_DIR/bounds"
+    run_block launch; LAUNCH_OUT="$OUT"; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+    echo 'RATCHET_LANE verdict=PASS members=1 red=0 seconds=1 merge=ok' > "$STATE_DIR/out"; echo 0 > "$STATE_DIR/rc"
+    run_block verdict; VERDICT="$OUT"
+    grep -qx "RATCHET_READY state=refused:lane-running pid=$LIVE" <<<"$LAUNCH_OUT" && [[ ! -s "$R/calls" ]] \
+      && [[ "$(cat "$STATE_DIR/bounds" 2>/dev/null)" == 3600 ]] && ok_line
+    row "R36 a launch refused beside a running retry keeps its state and bounds; after it ends, step 3 reads its PASS" $?; fi
+  # ARCH-2 / AN-FR1-1: a budget ABORT with a hard-RED member (no retry=load) names the member, like a RED run, no retry.
+  if want R37; then mk_row r37
+    lane_says $'RATCHET_LANE member=broken tier=fast verdict=RED seconds=2\nRATCHET_LANE verdict=ABORT members=1 red=1 seconds=1810 reason=budget-exceeded' 2
+    echo '131 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qx 'READY_LANE refuse: lane ABORT reason=budget-exceeded' <<<"$VERDICT" \
+      && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" && ! grep -q 'READY_LANE retry' <<<"$VERDICT"
+    row "R37 a budget ABORT with a RED member and no retry=load -> branch-red line for the member, no retry line" $?; fi
   # PAT-7: the retry line's three bounds are the ones the lane's UNMEASURED hint names (two copies, one value set).
   if want R35; then
     bset() { grep -oE 'PREPUSH_LANE_[A-Z_]+=[0-9]+' | sort | tr '\n' ' '; }
@@ -573,6 +590,24 @@ PY
     OUT="$(cd "$D" && bash "$G/scripts/ready-repo-scanning-guards.sh" 2>&1)"; RC=$?
     [[ "$RC" == 0 ]] && scanned_ok "$OUT" "$GP" && grep -qx "READY_REPO_GUARDS verdict=PASS ran=3 tree=$GP" <<<"$OUT"
     row "G-B5 the wrapper run by absolute path from another repo's cwd scans its own tree, not the caller's" $?; fi
+  # G-B6: an argv outside the allowlist is refused before ANY row runs. The offender is the SECOND row (a safe row
+  # first), in two spellings a metacharacter denylist let through (`;` and `||`), so a check that only reads the
+  # first row, or the old ' " $ * ? \ denylist, stays green on neither.
+  if want G-B6; then R="$WORK/row-gb6"; ok=1; k6=0
+    for form in 'bash plugins/soleur/test/fixture-env-adoption.test.sh; true' 'bash plugins/soleur/test/fixture-env-adoption.test.sh || true'; do
+      G="$R/scratch-$((++k6))"; mkdir -p "$R"; mk_guard_repo "$G" || { fail "G-B6 fixture build"; ok=0; break; }; GP="$(cd -P "$G" && pwd -P)"
+      python3 -I - "$G/scripts/ready-repo-scanning-guards.sh" "$form" <<'PY'
+import re, sys
+p, form = sys.argv[1:3]; s = open(p).read()
+t = re.sub(r"(# __READY_GUARDS_BEGIN__\n).*?(# __READY_GUARDS_END__)", lambda m: m.group(1) + 'READY_GUARDS=(\n  "fixture-relative-assert|bash plugins/soleur/test/fixture-relative-assert.test.sh"\n  "unsafe|' + form + '"\n)\n' + m.group(2), s, flags=re.S)
+if t == s: sys.exit(7)
+open(p, "w").write(t)
+PY
+      mrc=$?; OUT="$(cd "$G" && bash scripts/ready-repo-scanning-guards.sh 2>&1)"; RC=$?
+      [[ "$mrc" == 0 && "$RC" == 2 ]] && grep -qx "READY_REPO_GUARDS verdict=RED ran=0 tree=$GP reason=argv-unsafe row=unsafe" <<<"$OUT" \
+        && ! grep -q -e '^READY_REPO_GUARD ' -e 'SCANNED=' <<<"$OUT" || { ok=0; break; }
+    done
+    (( ok == 1 )); row "G-B6 a second row whose argv carries ; or || -> rc 2, reason=argv-unsafe row=unsafe, ran=0, nothing ran" $?; fi
 fi
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -626,7 +661,7 @@ PY
   mrow 20 R20 "match a member as a substring of main's log" 's.replace("grep -qwF -- \"$M\"", "grep -qF -- \"$M\"")'
   mrow 21 R19 "classify only RED members (drop TIMEOUT)" 's.replace("verdict=(RED|TIMEOUT)( .*)?$", "verdict=(RED)( .*)?$")'
   mrow 22 R21 "echo the lane's hint= unstripped" 's.replace("; V=\"${V%% hint=*}\"", "")'
-  mrow 23 R22 "launch beside a live prior lane" 's.replace("then echo \"refused:lane-running pid=$P\"", "then :; fi; if false; then :")'
+  mrow 23 R22 "launch beside a live prior lane" 's.replace("then REFUSED=\"refused:lane-running pid=$P\"", "then :; fi; if false; then :")'
   mrow 24 R23 "wait without the pid liveness exit" 's.replace(" || { [ -s \"$D/pid\" ] && ! alive \"$(cat \"$D/pid\")\"; }", "")'
   mrow 25 R24 "read a live lane with no rc file as killed" \
     's.replace("if [ -n \"$P\" ] && alive \"$P\"; then echo \"READY_LANE refuse: lane still running", "if false; then echo \"READY_LANE refuse: lane still running")'
@@ -701,6 +736,9 @@ PY
     'TOP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"' 'TOP="$(git rev-parse --show-toplevel)"'
   gmrow GM6 wrapper G-B1 red "empty the wrapper table" 'READY_GUARDS=(' 'READY_GUARDS=(); _UNUSED=('
   gmrow GM7 wrapper G-B4 red "drop the ran=0 vacuity exit" 'if (( ran == 0 )); then' 'if false; then'
+  ARE="ARGV_SAFE_RE='^[A-Za-z0-9_./:=+,@%-]+( [A-Za-z0-9_./:=+,@%-]+)*\$'"
+  gmrow GM8 wrapper G-B6 red "the argv allowlist accepts anything" "$ARE" "ARGV_SAFE_RE='.*'"
+  gmrow GM9 wrapper G-B6 red "the argv check reverts to the quote/expansion denylist" "$ARE" 'ARGV_SAFE_RE='"'"'^[^"$*?\\]*$'"'"
   gmrow GP1 doc G-A1 pass "a prefixed assignment before the wrapper line" "$WL" "  READY_X=1 bash \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\""
   gmrow GP2 doc G-A1 pass "extra whitespace and a trailing comment on the wrapper line" "$WL" "  bash   \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\"   # repo-scanning guards"
   gmrow GP3 doc G-B1 pass "a prefixed assignment before the wrapper line" "$WL" "  READY_X=1 bash \"\$(git rev-parse --show-toplevel)/scripts/ready-repo-scanning-guards.sh\""
@@ -713,15 +751,17 @@ PY
   gmrow GU6 doc R32 red "the launcher stops recording its bounds" 'echo "${PREPUSH_LANE_BUDGET:-default}" > "$D/bounds"' ':'
   gmrow GU7 doc R34 red "the overloaded-TIMEOUT lookup is not line-anchored" "'/^RATCHET_LANE member=/ && \$2 == m" "'\$1 == \"RATCHET_LANE\" && \$2 == m"
   gmrow GU8 doc R35 red "the retry line's budget drifts from the lane hint" 'PREPUSH_LANE_BUDGET=3600 in the same Bash call' 'PREPUSH_LANE_BUDGET=3601 in the same Bash call'
+  gmrow GU9 doc R36 red "the launcher's refusal overwrites the running run's state" 'then REFUSED="refused:lane-running pid=$P"' 'then REFUSED="refused:lane-running pid=$P"; echo "$REFUSED" > "$D/state"'
+  gmrow GU10 doc R37 red "an ABORT with red members prints no member lines" '*" red="[1-9]*) members ;;' '*" red="[1-9]*) : ;;'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 6 extraction rows + 65 behaviour rows (36 R incl. R26-R35, G1, G5, G7, T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B5) + 76
-# mutation rows (55 G4-*, 13 Guard 1 GM*/GP*, 8 Guard 3 GU*) = 147. A mutant run (RLF_ONLY)
+# 6 extraction rows + 68 behaviour rows (38 R incl. R26-R37, G1, G5, G7, T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B6) + 80
+# mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 10 Guard 3 GU*) = 154. A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=147
+FLOOR=154
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
