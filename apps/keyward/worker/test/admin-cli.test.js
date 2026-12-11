@@ -45,6 +45,7 @@ import {
   pqPostApply,
   pqPreflight,
   preflightCore,
+  promoteCore,
   r2StateStore,
   readPin,
   readResponse,
@@ -1081,6 +1082,266 @@ describe("keyward-admin rotate-admin-keys (B5, CTO F3b, G2)", () => {
     expect(parseArgs(["rotate-admin-keys"])).toEqual({ cmd: "rotate-admin-keys", flags: {} });
     expect(parseArgs(["rotate-admin-keys", "--promote"]).flags).toEqual({ promote: true });
     expect(() => parseArgs(["rotate-admin-keys", "--key-type", "ed25519"])).toThrow(UsageError);
+  });
+});
+
+describe("keyward-admin rotate-admin-keys --promote (B5, CTO F1, F3a, H1, H2)", () => {
+  // A home after rotate: old pairs as the current files, new pairs as .new; ADMIN_KEYS
+  // hold the new public keys (the config.js PR is merged). The in-memory Worker reads
+  // the same ADMIN_KEYS, so a status signed with a .new key is accepted.
+  async function promoteWorld({ lostKey = false, commit = "new" } = {}) {
+    const old = { full: await newKeyPair(), lock: await newKeyPair() };
+    const neu = { full: await newKeyPair(), lock: await newKeyPair() };
+    const home = keyHome();
+    for (const r of ["full", "lock"]) {
+      if (!lostKey) putKey(join(home, NAME[r]), old[r]);
+      putKey(join(home, `${NAME[r]}.new`), neu[r]);
+    }
+    const committed = commit === "new" ? neu : old;
+    ADMIN_KEYS.full = committed.full.pubB64;
+    ADMIN_KEYS.lock = committed.lock.pubB64;
+    const env = makeEnv();
+    const signedWith = [];
+    const sleeps = [];
+    const err = [];
+    const viaWorker = async (path) => {
+      signedWith.push(path);
+      const r = await call(env, await adminRequest("status", {}, await loadPrivateKey(path), { base: BASE }));
+      return readResponse("/v1/admin/status", new Response(JSON.stringify(r.json), { status: r.status }));
+    };
+    const ops = [];
+    const realFs = {
+      link: (a, b) => (ops.push(`link ${a.split("/").pop()} ${b.split("/").pop()}`), linkSync(a, b)),
+      rename: (a, b) => (ops.push(`rename ${a.split("/").pop()} ${b.split("/").pop()}`), renameSync(a, b)),
+      fsyncDir: () => ops.push("fsync"),
+    };
+    const deps = (over = {}) => ({ home, env: {}, signedStatus: viaWorker, sleep: async (ms) => sleeps.push(ms), err: (x) => err.push(x), fs: realFs, ...over });
+    return { home, old, neu, deps, signedWith, sleeps, err, ops, realFs };
+  }
+  // A seam that performs the n-th mutating step, then "crashes" (throws) right after it.
+  const crashAfter = (w, n) => {
+    let count = 0;
+    const step = (f) => (...a) => {
+      f(...a);
+      if (++count === n) throw new Error(`injected crash after step ${n}`);
+    };
+    return { link: step(w.realFs.link), rename: step(w.realFs.rename), fsyncDir: w.realFs.fsyncDir };
+  };
+  const promote = async (deps, opts) => {
+    try {
+      return { res: await promoteCore(deps, opts) };
+    } catch (e) {
+      return { e };
+    }
+  };
+  const content = (home, n) => (existsSync(join(home, n)) ? readFileSync(join(home, n), "utf8").trim() : null);
+  const isPromoted = async (w, { olds = true } = {}) => {
+    for (const r of ["full", "lock"]) {
+      expect(content(w.home, NAME[r])).toBe(w.neu[r].privB64);
+      expect(existsSync(join(w.home, `${NAME[r]}.new`))).toBe(false);
+      expect(content(w.home, `${NAME[r]}.old`)).toBe(olds ? w.old[r].privB64 : null);
+    }
+  };
+  const SIG401 = () => new AdminRefusal(401, "signature");
+
+  test("pending with current keys: one status signed with admin-full.key.new, then link .old, rename .new, fsync; full before lock", async () => {
+    const w = await promoteWorld();
+    const { res, e } = await promote(w.deps());
+    expect(e).toBeUndefined();
+    expect(res).toBe("promoted");
+    expect(w.signedWith).toEqual([join(w.home, "admin-full.key.new")]);
+    expect(w.ops).toEqual([
+      "link admin-full.key admin-full.key.old",
+      "rename admin-full.key.new admin-full.key",
+      "fsync",
+      "link admin-lock.key admin-lock.key.old",
+      "rename admin-lock.key.new admin-lock.key",
+      "fsync",
+    ]);
+    await isPromoted(w);
+    expect(w.err.join("")).toMatch(/^promoted: admin-full\.key and admin-lock\.key now hold the new keys/m);
+    expect(w.sleeps).toEqual([]);
+  });
+
+  test("lost keys (no current files): one rename per key, no .old (must-pass)", async () => {
+    const w = await promoteWorld({ lostKey: true });
+    const { e } = await promote(w.deps());
+    expect(e).toBeUndefined();
+    expect(w.ops).toEqual(["rename admin-full.key.new admin-full.key", "fsync", "rename admin-lock.key.new admin-lock.key", "fsync"]);
+    await isPromoted(w, { olds: false });
+  });
+
+  test("a crash right after the link resumes: current and .old are one file, the re-run renames", async () => {
+    const w = await promoteWorld();
+    const first = await promote(w.deps({ fs: crashAfter(w, 1) }));
+    expect(first.e?.message).toMatch(/injected crash after step 1/);
+    expect(statSync(join(w.home, "admin-full.key")).ino).toBe(statSync(join(w.home, "admin-full.key.old")).ino);
+    const again = await promote(w.deps());
+    expect(again.e).toBeUndefined();
+    await isPromoted(w);
+  });
+
+  test("a crash between the full and the lock key: the re-run signs with the promoted admin-full.key and promotes the lock key", async () => {
+    const w = await promoteWorld();
+    expect((await promote(w.deps({ fs: crashAfter(w, 3) }))).e?.message).toMatch(/after step 3/); // link lock done
+    w.signedWith.length = 0;
+    expect((await promote(w.deps())).e).toBeUndefined();
+    expect(w.signedWith).toEqual([join(w.home, "admin-full.key")]);
+    await isPromoted(w);
+  });
+
+  test("a lost-key crash after the rename leaves no shared inode: the re-run finishes", async () => {
+    const w = await promoteWorld({ lostKey: true });
+    expect((await promote(w.deps({ fs: crashAfter(w, 1) }))).e).toBeDefined();
+    expect(existsSync(join(w.home, "admin-full.key.new"))).toBe(false);
+    expect((await promote(w.deps())).e).toBeUndefined();
+    await isPromoted(w, { olds: false });
+  });
+
+  test("a second run after success is idempotent: the same line, nothing changed", async () => {
+    const w = await promoteWorld();
+    await promote(w.deps());
+    const before = readdirSync(w.home).sort().map((n) => [n, content(w.home, n)]);
+    w.ops.length = 0;
+    w.err.length = 0;
+    const { res, e } = await promote(w.deps());
+    expect(e).toBeUndefined();
+    expect(res).toBe("promoted");
+    expect(w.ops).toEqual([]);
+    expect(readdirSync(w.home).sort().map((n) => [n, content(w.home, n)])).toEqual(before);
+    expect(w.err.join("")).toMatch(/^promoted: /m);
+  });
+
+  test("nothing to promote (idle) exits 0 and sends nothing", async () => {
+    const pair = { full: await newKeyPair(), lock: await newKeyPair() };
+    const w = await promoteWorld();
+    for (const r of ["full", "lock"]) {
+      rmSync(join(w.home, `${NAME[r]}.new`));
+      putKey(join(w.home, NAME[r]), pair[r]);
+    }
+    const { res, e } = await promote(w.deps());
+    expect(e).toBeUndefined();
+    expect(res).toBe("idle");
+    expect(w.signedWith).toEqual([]);
+    expect(w.err.join("")).toMatch(/nothing to promote/);
+  });
+
+  test("a stale checkout (ADMIN_KEYS still the old keys): refused with zero requests and no rename", async () => {
+    const w = await promoteWorld({ commit: "old" });
+    const { e } = await promote(w.deps());
+    expect(e).toBeInstanceOf(AdminError);
+    expect(e.message).toMatch(/do not match ADMIN_KEYS .*merge it first.*restore them from the password manager/);
+    expect(w.signedWith).toEqual([]);
+    expect(w.ops).toEqual([]);
+  });
+
+  test("only the lock .new mismatches: refused, neither key renamed", async () => {
+    const w = await promoteWorld();
+    ADMIN_KEYS.lock = (await newKeyPair()).pubB64;
+    const { e } = await promote(w.deps());
+    expect(e?.message).toMatch(/admin-lock\.key\.new .*do not match ADMIN_KEYS/);
+    expect(w.signedWith).toEqual([]);
+    expect(content(w.home, "admin-full.key")).toBe(w.old.full.privB64);
+    expect(content(w.home, "admin-lock.key")).toBe(w.old.lock.privB64);
+  });
+
+  test("the deployed Worker refuses admin-full.key.new (401 signature): standalone tries once, exit 1, nothing renamed", async () => {
+    const w = await promoteWorld();
+    let tries = 0;
+    const { e } = await promote(w.deps({ signedStatus: async () => (tries++, Promise.reject(SIG401())) }));
+    expect(e).toBeInstanceOf(AdminError);
+    expect(e).not.toBeInstanceOf(AdminRefusal);
+    expect(exitCodeFor(e)).toBe(1);
+    expect(e.message).toMatch(/not deployed yet \(deploy first\), or deployed under a minute ago \(re-run in a minute\)/);
+    expect([tries, w.sleeps.length, w.ops.length]).toEqual([1, 0, 0]);
+  });
+
+  test("inside deploy a 401 signature is retried 6 times 10 s apart; exhausted is exit 1 and never says deploy first", async () => {
+    const w = await promoteWorld();
+    let tries = 0;
+    const { e } = await promote(w.deps({ signedStatus: async () => (tries++, Promise.reject(SIG401())) }), { retry: true });
+    expect(tries).toBe(7);
+    expect(w.sleeps).toEqual([10000, 10000, 10000, 10000, 10000, 10000]);
+    expect(e).toBeInstanceOf(AdminError);
+    expect(e).not.toBeInstanceOf(AdminRefusal);
+    expect(e.message).toMatch(/still refuses admin-full\.key\.new after 60 s/);
+    expect(e.message).not.toMatch(/deploy first/);
+    expect(w.ops).toEqual([]);
+  });
+
+  test("inside deploy the retry stops at the first 200", async () => {
+    const w = await promoteWorld();
+    let tries = 0;
+    const real = w.deps().signedStatus;
+    const { e } = await promote(w.deps({ signedStatus: async (p) => (++tries <= 2 ? Promise.reject(SIG401()) : real(p)) }), { retry: true });
+    expect(e).toBeUndefined();
+    expect([tries, w.sleeps]).toEqual([3, [10000, 10000]]);
+    await isPromoted(w);
+  });
+
+  test.each([
+    ["401 with another reason", () => new AdminRefusal(401, "nonce")],
+    ["403 key_role", () => new AdminRefusal(403, "key_role")],
+    ["a network error", () => new AdminError("unreachable: synthetic")],
+  ])("inside deploy, %s is not retried and renames nothing", async (_, mk) => {
+    const w = await promoteWorld();
+    let tries = 0;
+    const { e } = await promote(w.deps({ signedStatus: async () => (tries++, Promise.reject(mk())) }), { retry: true });
+    expect(e).toBeInstanceOf(AdminError);
+    expect(e).not.toBeInstanceOf(AdminRefusal);
+    expect([tries, w.sleeps.length, w.ops.length]).toEqual([1, 0, 0]);
+  });
+
+  test.each([
+    ["an unrelated .old", (w) => putKey(join(w.home, "admin-full.key.old"), w.old.lock), /not the previous/],
+    ["current and .new the same file", (w) => (rmSync(join(w.home, "admin-lock.key")), linkSync(join(w.home, "admin-lock.key.new"), join(w.home, "admin-lock.key"))), /are the same file/],
+    ["half a rotation (no admin-lock.key.new)", (w) => rmSync(join(w.home, "admin-lock.key.new")), /half a rotation/],
+  ])("%s refuses before anything is sent", async (_, edit, re) => {
+    const w = await promoteWorld();
+    edit(w);
+    const { e } = await promote(w.deps());
+    expect(e?.message).toMatch(re);
+    expect(w.signedWith).toEqual([]);
+    expect(w.ops).toEqual([]);
+  });
+
+  test("an interception variable or a foreign KEYWARD_URL refuses before anything is read or sent; no PQ check runs (H1)", async () => {
+    for (const env of [{ HTTPS_PROXY: "http://proxy.invalid:3128" }, { KEYWARD_URL: "https://example.invalid" }]) {
+      const w = await promoteWorld();
+      const { e } = await promote(w.deps({ env }));
+      expect(e).toBeInstanceOf(AdminError);
+      expect(w.signedWith).toEqual([]);
+    }
+  });
+
+  test("main wires rotate-admin-keys --promote to promoteCore on $KEYWARD_HOME (idle: exit 0, nothing sent)", async () => {
+    const home = keyHome();
+    const pair = { full: await newKeyPair(), lock: await newKeyPair() };
+    putKey(join(home, NAME.full), pair.full);
+    putKey(join(home, NAME.lock), pair.lock);
+    const umask = process.umask();
+    try {
+      const written = [];
+      const orig = process.stderr.write;
+      process.stderr.write = (x) => (written.push(String(x)), true);
+      let rc;
+      try {
+        rc = await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, () => main(["rotate-admin-keys", "--promote"]));
+      } finally {
+        process.stderr.write = orig;
+      }
+      expect(rc).toBe(0);
+      expect(written.join("")).toMatch(/nothing to promote/);
+    } finally {
+      process.umask(umask);
+    }
+  });
+
+  test("a 0755 home refuses before any key is loaded", async () => {
+    const w = await promoteWorld();
+    chmodSync(w.home, 0o755);
+    expect((await promote(w.deps())).e?.message).toMatch(/chmod 700/);
+    expect(w.signedWith).toEqual([]);
   });
 });
 

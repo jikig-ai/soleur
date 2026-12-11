@@ -182,7 +182,7 @@ const sameFile = (a: Stat, b: Stat) => a !== null && b !== null && a.dev === b.d
 // idle:    current only.  absent: no file at all.  invalid: anything else.
 // verifies: the candidate key (.new when present, else current) matches ADMIN_KEYS[role].
 export type KeyState = "pending" | "resume" | "done" | "idle" | "absent" | "invalid";
-export type KeyClass = { role: Role; state: KeyState; verifies: boolean; reason?: string; cur: string; neu: string; old: string };
+export type KeyClass = { role: Role; state: KeyState; verifies: boolean; reason?: string; cur: string; neu: string; old: string; hasCur: boolean };
 
 /** Classify one admin key's files in home per the F3a state machine (CTO PR4: shared by rotate, promote and deploy). */
 export async function classifyKey(home: string, role: Role, { keys = ADMIN_KEYS }: { keys?: { full: string | null; lock: string | null } } = {}): Promise<KeyClass> {
@@ -190,7 +190,7 @@ export async function classifyKey(home: string, role: Role, { keys = ADMIN_KEYS 
   const cur = join(home, ADMIN_KEY_FILES[role]);
   const neu = `${cur}.new`;
   const old = `${cur}.old`;
-  const base: KeyClass = { role, state: "invalid", verifies: false, cur, neu, old };
+  const base: KeyClass = { role, state: "invalid", verifies: false, cur, neu, old, hasCur: false };
   let c: Stat, n: Stat, o: Stat;
   try {
     c = keyStat(cur);
@@ -199,6 +199,7 @@ export async function classifyKey(home: string, role: Role, { keys = ADMIN_KEYS 
   } catch (e: any) {
     return { ...base, reason: e.message };
   }
+  base.hasCur = c !== null;
   const invalid = (reason: string): KeyClass => ({ ...base, reason });
   let state: KeyState;
   if (n) {
@@ -613,6 +614,95 @@ Then merge the PR and run deploy at once: it sees both .new keys match the commi
 runs in rotation mode and promotes them right after the apply (README, Rotating the admin keys).
 If deploy says "applied, but ... run rotate-admin-keys --promote", run exactly that, then smoke.`);
   return keys;
+}
+
+// --- promote (B5, CTO F1, F3a, G1, H1, H2) ------------------------------------------------
+export type PromoteFs = { link: (a: string, b: string) => void; rename: (a: string, b: string) => void; fsyncDir: (dir: string) => void };
+export type PromoteDeps = {
+  home: string;
+  env: Env;
+  signedStatus: (keyPath: string) => Promise<any>; // a status signed with the key at keyPath
+  sleep: (ms: number) => Promise<unknown>;
+  err: (s: string) => void;
+  fs?: PromoteFs; // a seam: tests inject crashes between the steps
+};
+const realPromoteFs: PromoteFs = { link: linkSync, rename: renameSync, fsyncDir };
+// Inside deploy the old Worker version can still answer for a few seconds after the
+// apply: a 401 signature refusal is retried this many times, this far apart (CTO H2).
+export const PROMOTE_RETRIES = 6;
+export const PROMOTE_RETRY_MS = 10000;
+// A key with a .new to promote, or one already promoted: "done" keeps an .old; a lost
+// key promoted by its single rename is "idle" and verifies against the committed key.
+const toPromote = (c: KeyClass) => c.state === "pending" || c.state === "resume";
+const promoted = (c: KeyClass) => c.state === "done" || (c.state === "idle" && c.verifies);
+
+/** Retry fn while keyward answers 401 signature (inside deploy only), PROMOTE_RETRIES times PROMOTE_RETRY_MS apart. */
+export async function retrySignature<T>(fn: () => Promise<T>, sleep: (ms: number) => Promise<unknown>, retry: boolean): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const sig401 = e instanceof AdminRefusal && e.status === 401 && e.reason === "signature";
+      if (!retry || !sig401 || i >= PROMOTE_RETRIES) throw e;
+      await sleep(PROMOTE_RETRY_MS);
+    }
+  }
+}
+
+const promotedLine =
+  "promoted: admin-full.key and admin-lock.key now hold the new keys; the old keys are in *.key.old; delete the .old files once the password manager holds the new keys (README, Rotating the admin keys)\n";
+
+/**
+ * Promote admin-*.key.new to admin-*.key: only when both .new keys verify against the
+ * committed ADMIN_KEYS and the deployed Worker accepts a status signed with the new full
+ * key. Never runs the PQ check (CTO H1). Returns "idle" when there is nothing to promote.
+ */
+export async function promoteCore(d: PromoteDeps, { retry = false }: { retry?: boolean } = {}): Promise<"idle" | "promoted"> {
+  refuseInterceptionEnv(d.env, []);
+  assertOriginPinned(d.env);
+  const fs = d.fs ?? realPromoteFs;
+  const k = { full: await classifyKey(d.home, "full"), lock: await classifyKey(d.home, "lock") };
+  for (const r of ROLES) if (k[r].state === "invalid") throw new AdminError(`cannot promote: ${k[r].reason}`);
+  if (!ROLES.some((r) => toPromote(k[r]) || k[r].state === "done")) {
+    d.err("nothing to promote: no admin-*.key.new and no admin-*.key.old\n");
+    return "idle";
+  }
+  const missing = ROLES.find((r) => !toPromote(k[r]) && !promoted(k[r]) && k[r].state !== "done");
+  if (missing) throw new AdminError(`half a rotation: ${k[missing].neu} does not exist and ${k[missing].cur} is not the committed key; restore ${k[missing].neu} from the password manager's .new entry`);
+  // F1, once for both keys, before anything is sent or renamed.
+  const stale = ROLES.filter((r) => !k[r].verifies).map((r) => (toPromote(k[r]) ? k[r].neu : k[r].cur));
+  if (stale.length)
+    throw new AdminError(
+      `${stale.join(" and ")} do not match ADMIN_KEYS in this checkout's config.js: if the rotation PR is not merged, merge it first and update this checkout to origin/main; if it is, these are not the keys in that PR: restore them from the password manager. Nothing sent`,
+    );
+  // B5: the deployed Worker must accept the new full key before anything is renamed.
+  const statusKey = toPromote(k.full) ? k.full.neu : k.full.cur;
+  const name = statusKey.split("/").pop();
+  try {
+    await retrySignature(() => d.signedStatus(statusKey), d.sleep, retry);
+  } catch (e: any) {
+    const sig401 = e instanceof AdminRefusal && e.status === 401 && e.reason === "signature";
+    if (sig401 && retry) throw new AdminError(`the Worker still refuses ${name} after 60 s (${PROMOTE_RETRIES + 1} tries ${PROMOTE_RETRY_MS / 1000} s apart); re-run rotate-admin-keys --promote in a minute; nothing renamed`);
+    if (sig401) throw new AdminError(`the Worker refuses ${name}: not deployed yet (deploy first), or deployed under a minute ago (re-run in a minute); nothing renamed`);
+    if (e instanceof AdminRefusal) throw new AdminError(`the Worker refused the status signed with ${name} (${e.json()}); nothing renamed`);
+    throw new AdminError(`the status signed with ${name} failed (${sanitizeRemote(e?.message ?? e)}); nothing renamed`);
+  }
+  // F3a, full key first. link() keeps the old key as .old (and makes a crash between the
+  // two steps resumable); rename() then replaces the current name in one step.
+  for (const r of ROLES) {
+    const c = await classifyKey(d.home, r); // the lock key moves only after the full key re-checks
+    if (promoted(c)) continue;
+    if (!c.verifies || !toPromote(c)) throw new AdminError(`cannot promote ${c.cur}: its state changed during the promote (${c.reason ?? c.state}); re-run rotate-admin-keys --promote`);
+    if (c.state === "pending" && c.hasCur) fs.link(c.cur, c.old);
+    fs.rename(c.neu, c.cur);
+    fs.fsyncDir(d.home);
+  }
+  for (const r of ROLES) {
+    const c = await classifyKey(d.home, r);
+    if (!promoted(c)) throw new AdminError(`promote did not finish for ${c.cur} (${c.reason ?? c.state}); re-run rotate-admin-keys --promote`);
+  }
+  d.err(promotedLine);
+  return "promoted";
 }
 
 export function windowBody(f: Record<string, string | true>, nowS = Math.floor(Date.now() / 1000)) {
@@ -1686,6 +1776,16 @@ export async function smokeCore(d: Pick<DeployDeps, "env" | "need" | "run" | "fe
   console.error(`== ok. Check the deploy watcher now instead of waiting for the hour: ${WATCH_TRIGGER}`);
 }
 
+export function realPromoteDeps(): PromoteDeps {
+  return {
+    home: keywardHome(),
+    env: process.env,
+    signedStatus: async (keyPath) => send(await adminRequest("status", {}, await loadPrivateKey(keyPath))),
+    sleep: (ms) => Bun.sleep(ms),
+    err: (s) => process.stderr.write(s),
+  };
+}
+
 export function realDeps(): DeployDeps {
   const d: DeployDeps = {
     env: process.env,
@@ -1796,6 +1896,11 @@ export async function main(argv: string[]): Promise<number> {
   switch (cmd) {
     case "keygen":
       await keygen();
+      break;
+    case "rotate-admin-keys":
+      process.umask(0o077);
+      if (flags.promote === true) await promoteCore(realPromoteDeps());
+      else await rotateCore({ home: keywardHome(), ask: (q) => ttyLine(q), out: (s) => console.log(s), err: (s) => process.stderr.write(s) });
       break;
     case "window":
       await windowCmd(flags);
