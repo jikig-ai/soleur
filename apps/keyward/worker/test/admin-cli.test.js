@@ -929,6 +929,10 @@ describe("keyward-admin key home and owner checks (CTO H9)", () => {
     chmodSync(home, 0o755);
     await expect(loadPrivateKey(join(home, NAME.full))).rejects.toThrow(/readable by group or others .*chmod 700/);
     await expect(classifyKey(home, "full")).rejects.toThrow(/chmod 700/);
+    // The classifier checks the home itself, even when no key file exists to load.
+    const empty = keyHome();
+    chmodSync(empty, 0o755);
+    await expect(classifyKey(empty, "lock")).rejects.toThrow(/chmod 700/);
   });
 
   test("readSecretFile refuses a file another user owns (uid injected: a test cannot chown)", () => {
