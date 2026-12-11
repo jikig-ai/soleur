@@ -1,8 +1,15 @@
 # #12867 PR B: the bastion's derived jump locals (bastion.tf). bastion_jump_targets is every var.web_hosts private_ip
-# plus git-data's, sorted; bastion_ssh_source_ip is the one tunnel_connector holder (the web_hosts validation holds
-# that to exactly one, which is what keeps one() from ever seeing two). The hcloud_server.bastion precondition
-# refuses a target equal to the bastion's own address. bastion-jump-inputs.lock records the default values;
-# bastion.test.sh JUMP holds the lock equal to what bastion-lint.py derives from variables.tf and git-data.tf.
+# plus git-data's, sorted; bastion_ssh_source_ip is the address of the one web-host member of
+# var.tunnel_connector_holders (#12867 C-a, F11: the variable's validation holds the set to exactly one element other
+# than "bastion", which is what keeps one() from ever seeing two). The hcloud_server.bastion precondition refuses a
+# target equal to the bastion's own address. bastion-jump-inputs.lock records the default values; bastion.test.sh
+# JUMP holds the lock equal to what bastion-lint.py derives from variables.tf and git-data.tf.
+#
+# (#12867 C-a, F11, F15) The holder set: the validation rows (reject_bastion_alone, reject_two_web_holders, ...) fail
+# on var.tunnel_connector_holders itself; the membership and holder rules are preconditions on BOTH the tunnel config
+# and hcloud_server.bastion (a validation does not fire under a -target that misses the variable, F15), so
+# reject_unknown_web_key expects both. local.bastion_connector_origins equals bastion-connector-origins.lock for the
+# committed jump holder here; bastion-origins-holder-swap.test.sh proves it with the holder rewritten to bastion.
 #
 # Run: terraform -chdir=apps/web-platform/infra test -filter=tests/bastion-jump-locals.tftest.hcl
 # (after `terraform init -backend=false`). infra-validation.yml runs every tests/*.tftest.hcl.
@@ -143,6 +150,18 @@ variables {
   # fixture (content is irrelevant — the hcloud provider is mocked). Path is
   # CWD-relative (terraform test runs from the infra dir in CI + locally).
   ssh_key_path = "tests/dummy-id_ed25519.pub"
+  # (#13894 ruling A) A synthesized web-platform DSN, so the bastion identity precondition has a project and an
+  # ingest host to compare against.
+  sentry_dsn = "https://fixturewebkey0@o1.ingest.de.sentry.io/111"
+}
+
+# (#13894 ruling A) The Sentry root's state, read by bastion-identity.tf only while bastion is a holder. Synthesized:
+# a separate project (222) on the web DSN's ingest host. Runs below override it to prove each refusal.
+override_data {
+  target = data.terraform_remote_state.sentry
+  values = {
+    outputs = { bastion_identity_dsn = "https://fixtureidkey0@o1.ingest.de.sentry.io/222" }
+  }
 }
 
 # The default run reads bastion-jump-inputs.lock rather than restating its addresses, so the lock stays the one
@@ -160,7 +179,35 @@ run "jump_locals_default" {
   }
   assert {
     condition     = local.bastion_ssh_source_ip == trimspace(regex("(?m)^ssh_source_ip (.+)$", file("bastion-jump-inputs.lock"))[0])
-    error_message = "The default ssh source must equal bastion-jump-inputs.lock's ssh_source_ip (the tunnel_connector holder)."
+    error_message = "The default ssh source must equal bastion-jump-inputs.lock's ssh_source_ip (the web-host connector holder)."
+  }
+  assert {
+    condition     = local.bastion_tunnel_connector == false
+    error_message = "The committed holder set must leave the bastion's connector off (C-a renders it off)."
+  }
+}
+
+# (F15) The origins for the committed jump holder equal the lock, line for line (comments and blanks dropped).
+run "connector_origins_equal_the_lock" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  assert {
+    condition     = jsonencode(local.bastion_connector_origins) == jsonencode([for l in split("\n", file("bastion-connector-origins.lock")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")])
+    error_message = "local.bastion_connector_origins must equal bastion-connector-origins.lock (sorted <ip>:<port> lines) for the committed jump holder."
+  }
+}
+
+# (F7) The census's expected count is the committed holder set's size.
+run "holders_count_equals_the_lock" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  assert {
+    condition     = tonumber(regex("(?m)^tunnel_connector_holders ([0-9]+)$", file("tunnel-connector-holders.lock"))[0]) == length(var.tunnel_connector_holders)
+    error_message = "tunnel-connector-holders.lock's tunnel_connector_holders <n> must equal length(var.tunnel_connector_holders)."
   }
 }
 
@@ -171,10 +218,11 @@ run "jump_locals_follow_a_third_web_host" {
   }
   variables {
     web_hosts = {
-      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
-      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
-      "web-c" = { location = "hel1", private_ip = "10.0.1.15", tunnel_connector = true }
+      "web-3" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
+      "web-4" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
+      "web-5" = { location = "hel1", private_ip = "10.0.1.15" }
     }
+    tunnel_connector_holders = ["web-5"]
   }
   assert {
     condition     = jsonencode(local.bastion_jump_targets) == jsonencode(["10.0.1.13", "10.0.1.14", "10.0.1.15", "10.0.1.20"])
@@ -182,30 +230,91 @@ run "jump_locals_follow_a_third_web_host" {
   }
   assert {
     condition     = local.bastion_ssh_source_ip == "10.0.1.15"
-    error_message = "The ssh source must follow the tunnel_connector flag."
+    error_message = "The ssh source must follow the holder set's web-host member."
+  }
+  assert {
+    condition     = length(local.bastion_connector_origins) == 1
+    error_message = "With no web-1 key, the two web-1 origin rows drop and only the registry row stays."
   }
 }
 
-run "reject_zero_connectors" {
+# (F11) The variable's own validation: every element bastion or web-N, and exactly one element other than bastion.
+run "reject_no_holder" {
   command = plan
   variables {
-    web_hosts = {
-      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
-      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
-    }
+    tunnel_connector_holders = []
   }
-  expect_failures = [var.web_hosts]
+  expect_failures = [var.tunnel_connector_holders]
 }
 
-run "reject_two_connectors" {
+run "reject_bastion_alone" {
   command = plan
   variables {
-    web_hosts = {
-      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary", tunnel_connector = true }
-      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
-    }
+    tunnel_connector_holders = ["bastion"]
   }
-  expect_failures = [var.web_hosts]
+  expect_failures = [var.tunnel_connector_holders]
+}
+
+run "reject_two_web_holders" {
+  command = plan
+  variables {
+    tunnel_connector_holders = ["web-2", "web-3"]
+  }
+  expect_failures = [var.tunnel_connector_holders]
+}
+
+run "reject_two_web_holders_and_bastion" {
+  command = plan
+  variables {
+    tunnel_connector_holders = ["web-2", "web-3", "bastion"]
+  }
+  expect_failures = [var.tunnel_connector_holders]
+}
+
+run "reject_bad_element" {
+  command = plan
+  variables {
+    tunnel_connector_holders = ["web-2", "git-data"]
+  }
+  expect_failures = [var.tunnel_connector_holders]
+}
+
+# (F11) A syntactically valid web key that is not a var.web_hosts key: the validation passes (it is self-contained),
+# and both preconditions refuse, on the tunnel config (what a jump move applies) and on the bastion (what a bastion
+# replace applies).
+run "reject_unknown_web_key" {
+  command = plan
+  plan_options {
+    target = [cloudflare_zero_trust_tunnel_cloudflared_config.web, hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-9"]
+  }
+  expect_failures = [cloudflare_zero_trust_tunnel_cloudflared_config.web, hcloud_server.bastion]
+}
+
+# (F11, F15) web-2 plus the bastion, with the committed jump holder (web-1): both preconditions pass, the flag is on,
+# the ssh source stays web-2's address, and the origins stay the lock's (holder-free).
+run "accept_web2_and_bastion" {
+  command = plan
+  plan_options {
+    target = [cloudflare_zero_trust_tunnel_cloudflared_config.web, hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  assert {
+    condition     = local.bastion_tunnel_connector == true
+    error_message = "A holder set naming bastion must turn the bastion's connector on."
+  }
+  assert {
+    condition     = local.bastion_ssh_source_ip == var.web_hosts["web-2"].private_ip
+    error_message = "The ssh source must stay the web-host holder's address when the bastion also holds a connector."
+  }
+  assert {
+    condition     = jsonencode(local.bastion_connector_origins) == jsonencode([for l in split("\n", file("bastion-connector-origins.lock")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")])
+    error_message = "local.bastion_connector_origins must equal bastion-connector-origins.lock with the bastion holding a connector."
+  }
 }
 
 # A target can only be a web host or git-data, so this also trips the older bastion_private_ip distinctness
@@ -217,10 +326,75 @@ run "reject_a_target_equal_to_the_bastion" {
   }
   variables {
     web_hosts = {
-      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
-      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
-      "web-c" = { location = "hel1", private_ip = "10.0.1.70" }
+      "web-3" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
+      "web-4" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
+      "web-5" = { location = "hel1", private_ip = "10.0.1.70" }
+    }
+    tunnel_connector_holders = ["web-4"]
+  }
+  expect_failures = [hcloud_server.bastion]
+}
+
+# (#12867 C-a, F8, #13894 review ruling A) With the bastion a holder, its id goes to the infra-only identity project:
+# the plan refuses an identity DSN that is absent, names web-platform's own project, or sits on another ingest host.
+run "reject_identity_dsn_absent" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  override_data {
+    target = data.terraform_remote_state.sentry
+    values = {
+      outputs = {}
     }
   }
   expect_failures = [hcloud_server.bastion]
+}
+
+run "reject_identity_dsn_is_web_platform" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  override_data {
+    target = data.terraform_remote_state.sentry
+    values = {
+      outputs = { bastion_identity_dsn = "https://fixtureidkey0@o1.ingest.de.sentry.io/111" }
+    }
+  }
+  expect_failures = [hcloud_server.bastion]
+}
+
+run "reject_identity_dsn_on_another_host" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  override_data {
+    target = data.terraform_remote_state.sentry
+    values = {
+      outputs = { bastion_identity_dsn = "https://fixtureidkey0@o2.ingest.us.sentry.io/222" }
+    }
+  }
+  expect_failures = [hcloud_server.bastion]
+}
+
+run "identity_dsn_not_read_while_off" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  assert {
+    condition     = length(data.terraform_remote_state.sentry) == 0 && local.bastion_identity_dsn == ""
+    error_message = "With the bastion not a holder, the Sentry root's state must not be read (count 0) and the identity DSN must be empty."
+  }
 }

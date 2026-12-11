@@ -66,7 +66,8 @@ fi
 # prose can satisfy or defeat any assertion; (2) walk ingress_rule blocks by brace
 # depth (depth-aware, so a nested origin_request {} cannot close the block early)
 # and emit one record per rule.
-rules_by_res="$(
+# strip_tf <file>: pass 1 below, on its own so the origin locals are read through the same comment stripping.
+strip_tf() {
   awk '
     # --- pass 1: strip comments, STRING-AWARE ---
     # The string tracking is load-bearing, not defensive polish: without it the `//`
@@ -103,7 +104,32 @@ rules_by_res="$(
       }
       print out
     }
-  ' "$TF" | awk '
+  ' "$1"
+}
+
+# (#12867 C-a, F10) The ingress services name three locals (tunnel_origin_deploy, _ssh, _registry). origin_locals
+# prints "<name>\t<expression>" for each quoted-string assignment of a tunnel_origin_* local, comments stripped;
+# extract_rules <file> prints the records with every `local.tunnel_origin_*` service RESOLVED to its expression, so
+# every assertion below reads the rendered service exactly as before the locals existed. A reference to a local that
+# is not defined exactly once stays unresolved, and AC6 reds it. The sentinel first line keeps the locals stream
+# non-empty: with an empty first file, awk's NR == FNR would swallow the records as map entries.
+origin_locals() {
+  strip_tf "$1" | sed -nE 's/^[[:space:]]*(tunnel_origin_[a-z_]+)[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\1\t\2/p'
+}
+extract_rules() {
+  local raw
+  raw="$(extract_rules_raw "$1")"
+  awk -F'\t' -v OFS='\t' '
+    NR == FNR { n[$1]++; v[$1] = $2; next }
+    {
+      i = index($2, "|"); host = substr($2, 1, i - 1); svc = substr($2, i + 1)
+      if (svc ~ /^local\.tunnel_origin_[a-z_]+$/ && n[substr(svc, 7)] == 1) svc = v[substr(svc, 7)]
+      $2 = host "|" svc; print
+    }
+  ' <(printf '__never_empty__\t\n'; origin_locals "$1") - <<<"$raw"
+}
+extract_rules_raw() {
+  strip_tf "$1" | awk '
     # --- pass 2: extract ingress_rule records ---
     /^resource "cloudflare_zero_trust_tunnel_cloudflared_config"/ { inres = 1; split($0, q, "\""); res = q[4] }
     inres && /ingress_rule[[:space:]]*\{/ {
@@ -133,7 +159,9 @@ rules_by_res="$(
       }
     }
   '
-)"
+}
+rules_by_res="$(extract_rules "$TF")"
+rules_by_res_raw="$(extract_rules_raw "$TF")"
 
 # Each record is "<config resource name>\t<hostname>|<service>\t<origin_request body>"; every assertion
 # below reads the rule field, and AC4 pins the registry rule's origin_request.
@@ -305,6 +333,49 @@ if [[ "$(tf_tunnel_name "$P_TMP/tunnel-mut2.tf")" == "soleur-web-platform-2" ]] 
   pass "AC5 mutation: a renamed tunnel is caught"
 else
   fail "AC5 name mutation did not land or was not caught"
+fi
+
+# --- AC6 (#12867 C-a, F10): the three origins are named locals and the rendered config is unchanged ----------------
+# Each route's service is exactly its local, each local is assigned exactly once, and its expression is byte-for-byte
+# the inline service it replaced, so the resolved records above (and so every AC) read the pre-C-a config.
+declare -A WANT_ORIGIN=(
+  [deploy]='http://${var.web_hosts["web-1"].private_ip}:9000'
+  [ssh]='ssh://${local.jump_holder_private_ip}:22'
+  [registry]='tcp://${local.registry_endpoint}'
+)
+OL="$(origin_locals "$TF")"
+for want in deploy ssh registry; do
+  raw_svc="$(cut -f2 <<<"$rules_by_res_raw" | awk -F'|' -v h="$want." 'index($1, h) == 1 { print $2 }')"
+  if [[ "$raw_svc" == "local.tunnel_origin_$want" ]]; then
+    pass "AC6: $want.'s service is local.tunnel_origin_$want"
+  else
+    fail "AC6: $want.'s service is [$raw_svc], not exactly local.tunnel_origin_$want (one rule, named local)"
+  fi
+  defs="$(awk -F'\t' -v n="tunnel_origin_$want" '$1 == n' <<<"$OL")"
+  if [[ "$(grep -c . <<<"$defs")" -eq 1 && "$(cut -f2 <<<"$defs")" == "${WANT_ORIGIN[$want]}" ]]; then
+    pass "AC6: local.tunnel_origin_$want is assigned once, to the unchanged ${WANT_ORIGIN[$want]}"
+  else
+    fail "AC6: local.tunnel_origin_$want must be assigned exactly once to ${WANT_ORIGIN[$want]} (found: ${defs:-none})"
+  fi
+done
+if ! grep -qE '^(local|var)\.' <<<"$(cut -f2 <<<"$rules_by_res" | cut -d'|' -f2-)"; then
+  pass "AC6: every service resolves to a string (no bare local./var. reference left for AC1 to miss)"
+else
+  fail "AC6: a service is a bare reference the resolver could not expand: $(cut -f2 <<<"$rules_by_res" | grep -E '\|(local|var)\.' | paste -sd' ' -)"
+fi
+# Mutation: the deploy. local turned connector-relative must still reach AC1 through the resolver.
+sed -E 's#^([[:space:]]*tunnel_origin_deploy[[:space:]]*=[[:space:]]*)".*"#\1"http://localhost:9000"#' "$TF" >"$P_TMP/tunnel-mut-local.tf"
+if ! cmp -s "$TF" "$P_TMP/tunnel-mut-local.tf" && grep -qxF 'deploy.${var.app_domain_base}|http://localhost:9000' <<<"$(cut -f2 <<<"$(extract_rules "$P_TMP/tunnel-mut-local.tf")")"; then
+  pass "AC6 mutation: a connector-relative tunnel_origin_deploy reaches AC1 through the resolver"
+else
+  fail "AC6 local mutation did not land or the resolver hid it from AC1"
+fi
+# Mutation: a second assignment of the ssh. local leaves its reference unresolved, and the bare-reference row reds.
+awk '{ print } /^[[:space:]]*tunnel_origin_ssh[[:space:]]*=/ { print "  tunnel_origin_ssh = \"ssh://localhost:22\"" }' "$TF" >"$P_TMP/tunnel-mut-dup.tf"
+if ! cmp -s "$TF" "$P_TMP/tunnel-mut-dup.tf" && grep -qxF 'ssh.${var.app_domain_base}|local.tunnel_origin_ssh' <<<"$(cut -f2 <<<"$(extract_rules "$P_TMP/tunnel-mut-dup.tf")")"; then
+  pass "AC6 mutation: a doubly assigned tunnel_origin_ssh stays unresolved (and so reds the bare-reference row)"
+else
+  fail "AC6 duplicate-local mutation did not land or was resolved anyway"
 fi
 
 # --- AC3: this guard is actually wired into CI --------------------------------------
