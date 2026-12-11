@@ -2649,13 +2649,15 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    `phase` are tags, so each op has ONE Sentry issue for the whole outage: read the reasons from the tag values, not
    from separate issues.
 
-   `reason=other` lumps a pre-push check failure, a replication queue shed and a refused replication together. Read
-   the companion line in Better Stack to tell them apart:
+   `reason=other` lumps a pre-push check failure, a replication queue shed, a refused replication and a fresh clone
+   that found more than 256 rescue heads (none fetched) together. Read the companion line in Better Stack to tell
+   them apart:
 
    ```bash
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'pre-push store check failed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'queue_shed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'replication refused'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads over cap'
    ```
 
 2. **Who is exposed.** List the hashed users on the issue, then hash each tester's user id and match:

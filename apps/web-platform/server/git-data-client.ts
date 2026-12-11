@@ -50,6 +50,9 @@ import {
   resolveGitDataHostKeyPin,
 } from "@/server/git-data-replication";
 import { assertSafeWorktreeId, resolveWorktreeId } from "@/server/worktree-write-lease";
+import { RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
+import { reportGitDataUnavailable } from "@/server/git-data-availability";
+import logger from "@/server/logger";
 
 /**
  * Thrown when a git-data access (fetch or push) is refused because the acting
@@ -197,6 +200,67 @@ export function gitDataFetchRefspecs(worktreeId: string): { heads: string; negat
 }
 
 /**
+ * (#13891 review, CTO D3(b)) The store's rescue heads land as LOCAL `soleur-store-tip-*` branches at a fresh clone, so
+ * work the pre-push check or an earlier overlay set aside stays visible to the user and the agent in every later session.
+ * Non-force (`+` absent): on a fresh clone no such local branch exists, and an existing one is never overwritten. A
+ * SEPARATE fetch from the overlay's, because a negative refspec applies to a whole fetch command.
+ */
+export function gitDataRescueFetchRefspec(worktreeId: string): string {
+  return `refs/soleur/worktrees/${worktreeId}/heads/${RESCUE_BRANCH_PREFIX}*:refs/heads/${RESCUE_BRANCH_PREFIX}*`;
+}
+
+/** Above this many rescue heads in the store, none is fetched and the operator is paged (CTO D3/D6, N = 256). */
+export const GIT_DATA_RESCUE_FETCH_MAX = 256;
+
+/**
+ * The second, best-effort fetch of {@link gitDataRescueFetchRefspec}. Never throws: a failure is reported and the clone
+ * stands (the heads stay in the store; the pre-push check never deletes a store head).
+ */
+async function fetchRescueHeads(args: {
+  userId: string;
+  worktreeId: string;
+  workspacePath: string;
+  remoteUrl: string;
+  transportKey: string;
+  hostKeyPin: string;
+}): Promise<void> {
+  const { userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin } = args;
+  const storePattern = `refs/soleur/worktrees/${worktreeId}/heads/${RESCUE_BRANCH_PREFIX}*`;
+  try {
+    const listing = String(
+      await gitWithPrivateKeyAuth(["ls-remote", remoteUrl, storePattern], transportKey, hostKeyPin, {
+        cwd: workspacePath,
+        timeout: 60_000,
+      }),
+    );
+    const count = listing.split("\n").filter((l) => l.includes(`\trefs/soleur/worktrees/${worktreeId}/heads/`)).length;
+    if (count === 0) return;
+    if (count > GIT_DATA_RESCUE_FETCH_MAX) {
+      // Counts only. The page's reason is `other`; this line names the cause for the runbook's companion query.
+      logger.warn(
+        { op: "git-data-rescue-heads-over-cap", count, max: GIT_DATA_RESCUE_FETCH_MAX },
+        "git-data rescue heads over cap: none fetched at the fresh clone",
+      );
+      reportGitDataUnavailable({ reason: "other", phase: "session_start", userId });
+      return;
+    }
+    await gitWithPrivateKeyAuth(
+      ["fetch", "--update-shallow", "--no-tags", remoteUrl, gitDataRescueFetchRefspec(worktreeId)],
+      transportKey,
+      hostKeyPin,
+      { cwd: workspacePath, timeout: 60_000 },
+    );
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "git-data-client",
+      op: "git-data-rescue-heads-fetch",
+      message: "git-data rescue heads fetch failed at the fresh clone; the clone stands",
+      extra: { userId },
+    });
+  }
+}
+
+/**
  * Authorized fetch of a workspace's per-user worktree namespace from the shared
  * git-data store into `destPath`'s local `refs/heads/*` (the reverse of the
  * git-data-replication.ts write refspec: the write pushes local `refs/heads/*` →
@@ -208,6 +272,10 @@ export function gitDataFetchRefspecs(worktreeId: string): { heads: string; negat
  * `destPath` must already be a git work tree with a configured `git-data` remote
  * (see `ensureGitDataRemote`). Retains `origin`→GitHub untouched — GitHub stays
  * the canonical rehydration source (ADR-068 §1; never orphan).
+ *
+ * Then a SEPARATE best-effort fetch brings the store's `soleur-store-tip-*` rescue heads back as LOCAL branches
+ * (review D3(b), {@link gitDataRescueFetchRefspec}); above {@link GIT_DATA_RESCUE_FETCH_MAX} none is fetched and the
+ * operator is paged. It never throws.
  *
  * PRECONDITION (3.D, CTO ruling): FRESH-GRAFT-ONLY — do NOT call on a live worktree.
  * The fetch lands worktree heads in remote-tracking `refs/remotes/git-data/*` (never
@@ -295,6 +363,7 @@ export async function fetchFromGitData(params: {
     hostKeyPin,
     { cwd: workspacePath, timeout: 60_000 },
   );
+  await fetchRescueHeads({ userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin });
 }
 
 /**

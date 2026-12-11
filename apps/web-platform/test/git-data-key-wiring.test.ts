@@ -68,8 +68,9 @@ describe("docker-format key env -> the transport helpers receive the multi-line 
 
   it("fetchFromGitData (git-data-client) passes the normalised TRANSPORT key", async () => {
     await fetchFromGitData({ userId: USER, workspaceId: WS, worktreeId: WT, workspacePath: "/tmp/ws" });
-    expect(gitTransport).toHaveBeenCalledTimes(1);
-    expect(gitTransport.mock.calls[0][1]).toBe(KEY);
+    // the overlay fetch, then the rescue-heads listing (review D3(b)); both carry the key
+    expect(gitTransport).toHaveBeenCalledTimes(2);
+    for (const c of gitTransport.mock.calls) expect(c[1]).toBe(KEY);
   });
 
   it("provisionGitDataRepo passes the normalised PROVISION key", async () => {

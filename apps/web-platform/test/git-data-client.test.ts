@@ -156,7 +156,9 @@ describe("fetchFromGitData — authorized read", () => {
   it("a confirmed member fetches its own worktree namespace into REMOTE-TRACKING refs (never local heads — 3.D data-loss guard)", async () => {
     rpcMock.mockResolvedValue({ data: true, error: null });
     await fetchFromGitData({ userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" });
-    expect(gitTransport).toHaveBeenCalledTimes(1);
+    // the overlay fetch, then the rescue-heads listing (review D3(b)); the empty listing fetches nothing more
+    expect(gitTransport).toHaveBeenCalledTimes(2);
+    expect((gitTransport.mock.calls[1][0] as string[]).slice(0, 1)).toEqual(["ls-remote"]);
     const argv = gitTransport.mock.calls[0][0] as string[];
     expect(argv).toContain("fetch");
     // CTO ruling (3.D): the fetch lands in refs/remotes/git-data/* — a remote-
@@ -182,6 +184,61 @@ describe("fetchFromGitData — authorized read", () => {
     // workspaceId — never a local remote NAME that could point at another tenant.
     expect(argv).toContain(`ssh://git@10.0.1.20/mnt/git-data/repositories/${WS_A}.git`);
     expect(argv).not.toContain("git-data");
+  });
+
+  // Review D3(b): the store's rescue heads come back as local branches at a fresh clone, capped at 256.
+  const rescueListing = (n: number): Buffer =>
+    Buffer.from(
+      Array.from({ length: n }, (_, i) => `${"b".repeat(40)}\trefs/soleur/worktrees/${WT}/heads/soleur-store-tip-${i.toString(16).padStart(12, "0")}`).join("\n") + "\n",
+    );
+  const lsRemoteAnswers = (listing: Buffer) =>
+    gitTransport.mockImplementation(async (argv: string[]) => (argv[0] === "ls-remote" ? listing : Buffer.from("")));
+
+  it("D3(b) rescue heads in the store: a second, non-force, no-tags fetch lands them as LOCAL branches", async () => {
+    rpcMock.mockResolvedValue({ data: true, error: null });
+    lsRemoteAnswers(rescueListing(2));
+    await fetchFromGitData({ userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" });
+    expect(gitTransport).toHaveBeenCalledTimes(3);
+    const ls = gitTransport.mock.calls[1][0] as string[];
+    expect(ls).toEqual(["ls-remote", `ssh://git@10.0.1.20/mnt/git-data/repositories/${WS_A}.git`, `refs/soleur/worktrees/${WT}/heads/soleur-store-tip-*`]);
+    const argv = gitTransport.mock.calls[2][0] as string[];
+    expect(argv).toEqual([
+      "fetch",
+      "--update-shallow",
+      "--no-tags",
+      `ssh://git@10.0.1.20/mnt/git-data/repositories/${WS_A}.git`,
+      `refs/soleur/worktrees/${WT}/heads/soleur-store-tip-*:refs/heads/soleur-store-tip-*`,
+    ]);
+    expect(argv.some((a) => a.startsWith("+"))).toBe(false);
+  });
+
+  it("D3(b) more than 256 rescue heads: none is fetched and the operator is paged", async () => {
+    rpcMock.mockResolvedValue({ data: true, error: null });
+    lsRemoteAnswers(rescueListing(257));
+    await fetchFromGitData({ userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" });
+    expect(gitTransport).toHaveBeenCalledTimes(2);
+    const pages = reportSpy.mock.calls.filter((c) => (c[1] as { op?: string }).op === "git-data-unavailable");
+    expect(pages).toHaveLength(1);
+    expect((pages[0][1] as { tags: Record<string, string> }).tags).toMatchObject({ reason: "other", phase: "session_start" });
+  });
+
+  it("D3(b) exactly 256 rescue heads are still fetched (the cap is inclusive)", async () => {
+    rpcMock.mockResolvedValue({ data: true, error: null });
+    lsRemoteAnswers(rescueListing(256));
+    await fetchFromGitData({ userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" });
+    expect(gitTransport).toHaveBeenCalledTimes(3);
+  });
+
+  it("D3(b) a failing rescue fetch never fails the overlay fetch; it is reported", async () => {
+    rpcMock.mockResolvedValue({ data: true, error: null });
+    gitTransport.mockImplementation(async (argv: string[]) => {
+      if (argv[0] === "ls-remote") throw new Error("boom");
+      return Buffer.from("");
+    });
+    await expect(
+      fetchFromGitData({ userId: USER_A, workspaceId: WS_A, worktreeId: WT, workspacePath: "/tmp/ws" }),
+    ).resolves.toBeUndefined();
+    expect(reportSpy.mock.calls.some((c) => (c[1] as { op?: string }).op === "git-data-rescue-heads-fetch")).toBe(true);
   });
 
   it("is a NO-OP at flag-off (no authz, no transport)", async () => {
