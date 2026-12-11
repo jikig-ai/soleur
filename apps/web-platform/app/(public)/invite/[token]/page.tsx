@@ -2,7 +2,11 @@ import Image from "next/image";
 import { NavLink } from "@/components/ui/nav-link";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
-import { hashToken, type LookupResult } from "@/server/workspace-invitations";
+import {
+  hashToken,
+  isIntendedInvitee,
+  type LookupResult,
+} from "@/server/workspace-invitations";
 import { InviteActions } from "./invite-actions";
 
 interface Props {
@@ -50,15 +54,17 @@ export default async function InvitePage({ params }: Props) {
     );
   }
 
-  // Compute the invitee match on the server. The lookup result carries only
-  // invitee_email (not invitee_user_id), so the client gate is email-based;
-  // the route + RPC retain the stronger user_id-OR-email check as the
-  // security floor. Lower-cased comparison mirrors accept-invite/route.ts.
+  // Compute the invitee match on the server with the same check accept-invite
+  // and decline-invite use. The lookup result carries only invitee_email (not
+  // invitee_user_id), so this gate is email-based. The routes keep the user-id
+  // leg and refuse before the RPC, whose own email check is NULL (not true)
+  // for an anonymised row (#13453), so it is not a floor for that case.
   const signedInEmail = user?.email ?? "";
-  const isIntendedInvitee =
-    !!user &&
-    !!result.invitee_email &&
-    result.invitee_email.toLowerCase() === signedInEmail.toLowerCase();
+  const intended = isIntendedInvitee(
+    { invitee_email: result.invitee_email },
+    user?.id ?? null,
+    user?.email,
+  );
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-soleur-bg-base p-4">
@@ -93,15 +99,19 @@ export default async function InvitePage({ params }: Props) {
           invitationId={result.invitation_id}
           token={token}
           isAuthenticated={!!user}
-          inviteeEmail={result.invitee_email ?? ""}
-          isIntendedInvitee={isIntendedInvitee}
+          inviteeEmail={result.invitee_email}
+          isIntendedInvitee={intended}
           signedInEmail={signedInEmail}
         />
 
-        <p className="mt-6 text-center text-xs text-soleur-text-muted">
-          This invitation expires on{" "}
-          {new Date(result.expires_at).toLocaleDateString()}
-        </p>
+        {/* No expiry date for an invitation whose email was removed: it can
+            no longer be accepted at any date (InviteActions explains why). */}
+        {result.invitee_email !== null ? (
+          <p className="mt-6 text-center text-xs text-soleur-text-muted">
+            This invitation expires on{" "}
+            {new Date(result.expires_at).toLocaleDateString()}
+          </p>
+        ) : null}
       </div>
     </div>
   );

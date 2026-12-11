@@ -1,22 +1,32 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=infra
-# generated-from-runs=40936377720,40883248903,40875701895,40836579393,40796005155,40944524196,40952456472,40964559289
+# generated-from-runs=durations:suite-durations.tsv
 # default-weight-ms=4000
-# generated-at=2026-10-30T07:32:44Z
+# generated-at=2026-12-05T20:08:01Z
 # generator=regenerate-shard-manifest.py v3
+# growth-acked=a9e728441a89f73acb96597548e71659f68fa791c144a812f3902f15fc40a68e
 apps/web-platform/infra/apex-single-node-replace-mutation.test.sh	15000	measured
 apps/web-platform/infra/apex-single-node-replace.test.sh	500	measured
 apps/web-platform/infra/apt-bounded.test.sh	38500	measured
 apps/web-platform/infra/arm-heartbeats.test.sh	127000	measured
 apps/web-platform/infra/audit-bwrap-uid.test.sh	500	measured
+apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	4000	floor
+apps/web-platform/infra/bastion-hostkey-proof.test.sh	4000	floor
+apps/web-platform/infra/bastion-jump-log.test.sh	4000	floor
+apps/web-platform/infra/bastion-kernel-marker.test.sh	4000	floor
+apps/web-platform/infra/bastion-ssh-host-key.test.sh	4000	floor
+apps/web-platform/infra/bastion.test.sh	77000	estimate
 apps/web-platform/infra/betterstack-alert-structure.test.sh	350000	measured
 apps/web-platform/infra/bwrap-userns-sysctl.test.sh	0	measured
 apps/web-platform/infra/canary-bundle-claim-check.test.sh	6000	measured
 apps/web-platform/infra/cat-deploy-state.test.sh	20500	measured
 apps/web-platform/infra/cat-infra-config-state.test.sh	0	measured
 apps/web-platform/infra/cat-inngest-verify-state.test.sh	0	measured
+apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	4000	floor
+apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	100000	estimate
+apps/web-platform/infra/ci-deploy-pqc-probes.test.sh	4500	floor
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	1000	measured
-apps/web-platform/infra/ci-deploy.test.sh	471500	measured
+apps/web-platform/infra/ci-deploy.test.sh	878000	measured
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	32000	measured
 apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh	5500	measured
 apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh	369500	measured
@@ -32,7 +42,7 @@ apps/web-platform/infra/cron-egress-enforce-probe.test.sh	9000	measured
 apps/web-platform/infra/cron-egress-firewall.test.sh	37500	measured
 apps/web-platform/infra/cron-egress-ghcr-probe.test.sh	5000	measured
 apps/web-platform/infra/cron-egress-metadata-endpoint.test.sh	1000	measured
-apps/web-platform/infra/cron-egress-nftables.test.sh	150500	measured
+apps/web-platform/infra/cron-egress-nftables.test.sh	483000	measured
 apps/web-platform/infra/cron-egress-self-heal.test.sh	11000	measured
 apps/web-platform/infra/cutover-inngest-workflow.test.sh	43500	measured
 apps/web-platform/infra/disk-monitor.test.sh	2000	measured
@@ -44,6 +54,7 @@ apps/web-platform/infra/egress-gw-image-staleness.test.sh	0	measured
 apps/web-platform/infra/firewall-9000-deny.test.sh	0	measured
 apps/web-platform/infra/fresh-boot-parity.test.sh	5000	measured
 apps/web-platform/infra/fresh-boot-ready.test.sh	11000	measured
+apps/web-platform/infra/fresh-host-boot-trail.test.sh	4000	floor
 apps/web-platform/infra/generate-apex-rollback-pr.test.sh	0	measured
 apps/web-platform/infra/git-data-bootstrap-store-verify.test.sh	46500	measured
 apps/web-platform/infra/git-data-cutover-access.test.sh	226500	measured
@@ -62,6 +73,7 @@ apps/web-platform/infra/git-data-render-strip-parity.test.sh	2000	measured
 apps/web-platform/infra/git-data-root-key.test.sh	63000	measured
 apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh	228500	measured
 apps/web-platform/infra/git-data-rung2-rehearsal.test.sh	4000	measured
+apps/web-platform/infra/git-data-stale-clone-push.test.sh	4000	floor
 apps/web-platform/infra/git-data-store-device-census.test.sh	1000	measured
 apps/web-platform/infra/git-data-template-strip.test.sh	1000	measured
 apps/web-platform/infra/git-data-transport-wrapper.test.sh	1000	measured
@@ -69,6 +81,8 @@ apps/web-platform/infra/git-data-wipe-access.test.sh	128500	measured
 apps/web-platform/infra/git-data-wipe-assert.test.sh	263000	measured
 apps/web-platform/infra/git-data-wipe.test.sh	46500	measured
 apps/web-platform/infra/git-lock-chardevice-sweep.test.sh	500	measured
+apps/web-platform/infra/host-kernel-marker-delivery.test.sh	6000	floor
+apps/web-platform/infra/host-kernel-marker.test.sh	6000	floor
 apps/web-platform/infra/htpasswd-stdin.test.sh	18000	measured
 apps/web-platform/infra/infra-config-apply.test.sh	40500	measured
 apps/web-platform/infra/infra-config-gate.test.sh	23000	measured
@@ -76,6 +90,7 @@ apps/web-platform/infra/infra-config-handler-bootstrap.test.sh	0	measured
 apps/web-platform/infra/infra-config-install.test.sh	2000	measured
 apps/web-platform/infra/infra-config-repush-mutation.test.sh	406000	measured
 apps/web-platform/infra/infra-config-verify.test.sh	14000	measured
+apps/web-platform/infra/inngest-archive-stale-apps.test.sh	4000	floor
 apps/web-platform/infra/inngest-boot-emitter.test.sh	3000	measured
 apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh	0	measured
 apps/web-platform/infra/inngest-carrier-vocabulary.test.sh	29000	measured
@@ -90,6 +105,10 @@ apps/web-platform/infra/inngest-cutover-latch.test.sh	4000	measured
 apps/web-platform/infra/inngest-dedicated-host-classify.test.sh	3000	measured
 apps/web-platform/infra/inngest-doublefire-probe.test.sh	4000	measured
 apps/web-platform/infra/inngest-enumerate-reminders.test.sh	1500	measured
+apps/web-platform/infra/inngest-flip-token.test.sh	10000	measured
+apps/web-platform/infra/inngest-gate-witness-classify.test.sh	1000	measured
+apps/web-platform/infra/inngest-host-replace-liveness-gate.test.sh	1500	measured
+apps/web-platform/infra/inngest-host-replace-preflight.test.sh	4000	floor
 apps/web-platform/infra/inngest-host-state-workflow-guard.test.sh	8000	measured
 apps/web-platform/infra/inngest-host.test.sh	7000	measured
 apps/web-platform/infra/inngest-inventory.test.sh	8000	measured
@@ -104,6 +123,7 @@ apps/web-platform/infra/inngest-rearm-reminders.test.sh	4500	measured
 apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh	87500	measured
 apps/web-platform/infra/inngest-redis-luks.test.sh	3000	measured
 apps/web-platform/infra/inngest-registry-probe.test.sh	3500	measured
+apps/web-platform/infra/inngest-replace-preflight.test.sh	4000	floor
 apps/web-platform/infra/inngest-rls/apply-inngest-rls-workflow.test.sh	1000	measured
 apps/web-platform/infra/inngest-rls/inngest-rls.test.sh	0	measured
 apps/web-platform/infra/inngest-server-flip-guard.test.sh	1000	measured
@@ -114,6 +134,8 @@ apps/web-platform/infra/inngest-vector-download.test.sh	1000	measured
 apps/web-platform/infra/inngest-wiped-volume-verify.test.sh	3500	measured
 apps/web-platform/infra/inngest.test.sh	9500	measured
 apps/web-platform/infra/journald-config.test.sh	1000	measured
+apps/web-platform/infra/kernel-currency.test.sh	4000	floor
+apps/web-platform/infra/key-rotate-workflow.test.sh	420000	estimate
 apps/web-platform/infra/lb-weight-gate-with-marker.test.sh	9000	measured
 apps/web-platform/infra/lb-weight-gate.test.sh	2000	measured
 apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh	29500	measured
@@ -123,10 +145,14 @@ apps/web-platform/infra/luks-monitor-install.test.sh	234000	measured
 apps/web-platform/infra/luks-monitor.test.sh	8500	measured
 apps/web-platform/infra/mu1-runbook-cleanup.test.sh	500	measured
 apps/web-platform/infra/nic-wait-gate.test.sh	1000	measured
+apps/web-platform/infra/nonlocal-bind-sysctl.test.sh	4000	floor
+apps/web-platform/infra/origin-tls-probe.test.sh	4000	floor
 apps/web-platform/infra/orphan-reaper.test.sh	0	measured
 apps/web-platform/infra/pages-build-identity-probe.test.sh	1000	measured
+apps/web-platform/infra/pr-plan-inert-tfvars.test.sh	4000	floor
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	0	measured
 apps/web-platform/infra/private-nic-guard.test.sh	4000	measured
+apps/web-platform/infra/r2-soleur-account.test.sh	4000	floor
 apps/web-platform/infra/registry-boot-guard.test.sh	1500	measured
 apps/web-platform/infra/registry-insecure-config.test.sh	0	measured
 apps/web-platform/infra/registry-luks-escrow.test.sh	1000	measured
@@ -143,7 +169,9 @@ apps/web-platform/infra/rule-audit-inngest-pin-workflow-guard.test.sh	6000	measu
 apps/web-platform/infra/run-registered-suites.test.sh	309000	measured
 apps/web-platform/infra/sandbox-canary-soak.test.sh	1000	measured
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	7500	measured
+apps/web-platform/infra/scripts/jump-dial-probe.test.sh	4000	floor
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	2500	measured
+apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	4000	floor
 apps/web-platform/infra/seo-redirect-monitors.test.sh	0	measured
 apps/web-platform/infra/server-tf-set-e.test.sh	0	measured
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	1000	measured
@@ -165,12 +193,14 @@ apps/web-platform/infra/web-git-data-probe.test.sh	1000	measured
 apps/web-platform/infra/web-host-provisioner-parity-mutation.test.sh	319000	measured
 apps/web-platform/infra/web-host-provisioner-parity.test.sh	3000	measured
 apps/web-platform/infra/web-hosts-fanout-parity.test.sh	2000	measured
+apps/web-platform/infra/web-hosts-generic.test.sh	4000	floor
 apps/web-platform/infra/web-platform-release-peer-gate.test.sh	1000	measured
 apps/web-platform/infra/web-private-nic-guard.test.sh	18000	measured
 apps/web-platform/infra/web-probes-token-rotation.test.sh	17000	measured
 apps/web-platform/infra/web-zot-consumer-probe.test.sh	13000	measured
 apps/web-platform/infra/webhook-doppler-token-reread.test.sh	1500	measured
-apps/web-platform/infra/workspaces-boot-unlock.test.sh	661500	measured
+apps/web-platform/infra/webhook-dual-secret-render.test.sh	4000	floor
+apps/web-platform/infra/workspaces-boot-unlock.test.sh	808000	measured
 apps/web-platform/infra/workspaces-luks-cutover-workflow.test.sh	1000	measured
 apps/web-platform/infra/workspaces-luks-freeze.test.sh	58500	measured
 apps/web-platform/infra/workspaces-luks-fresh-boot.test.sh	2000	measured
@@ -186,6 +216,7 @@ apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh	3000	measured
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh	81000	measured
 apps/web-platform/infra/workspaces-luks-verify.test.sh	0	measured
 apps/web-platform/infra/workspaces-luks.test.sh	5000	measured
+apps/web-platform/infra/worktrees-luks-deploy.test.sh	4000	floor
 apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh	9000	measured
 apps/web-platform/infra/www-apex-canonicalizer.test.sh	0	measured
 apps/web-platform/infra/zot-config-deadlines.test.sh	7000	measured

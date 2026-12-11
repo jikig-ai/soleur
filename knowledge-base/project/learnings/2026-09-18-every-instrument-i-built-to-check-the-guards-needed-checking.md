@@ -320,6 +320,8 @@ Three guards, plus two the review round added:
     guard names an artefact, reproduce it with the guard's OWN command before believing the
     attribution; a first-parent walk and an endpoint diff answer different questions.
 
+    > **Superseded 2026-12-07 (#13657):** do not use the trailer or the label for a sync-merge red. Prove each hit is main's own and rebase instead, per `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet).
+
 29. **A born-blocking guard that landed mid-flight (#8299's canonical-name census) caught two
     bare `/ship` references in the paragraph this branch added to `compound/SKILL.md`.** —
     Recovery: `soleur:ship`; 156/0, full bun set 3079/0. — **Prevention:** after every sync

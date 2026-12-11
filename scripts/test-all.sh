@@ -214,7 +214,7 @@ _EMIT_COMMANDS=0
 #              sharded full battery (the required `test` context), not any
 #              local run. A green affected run is not a full-coverage claim.
 # --full       The whole battery — what CI runs on push, merge_group and dispatch (a
-#              pull_request run declines five self-test mutation batteries whose subject
+#              pull_request run declines fifteen self-test mutation batteries whose subject
 #              the diff does not touch, ADR-262). Refused under SOLEUR_SUBAGENT=1
 #              or measured sibling contention unless SOLEUR_ALLOW_FULL_GATE=1.
 # --print-affected-set   Enumerate-shaped plumbing: walks every registration and
@@ -261,6 +261,13 @@ _AFF_SCOPE_REQ=0
 # flag wins over the env var, matching the flag-over-env convention the other
 # mode flags follow. Parallel scheduling applies to the RUN path only —
 # selection (--affected, --print-selection, --enumerate) is untouched.
+# SOLEUR_PJ_FIFO (#12013) — launch order of the parallel pool. Unset/0: conservative BACKFILL. A suite
+# blocked on a token no longer idles the free slots; a later suite launches iff it conflicts with no live
+# suite and with nothing still
+# queued ahead of it (so suites that share a token keep registration order). A `*` (drain-barrier) suite is
+# PARKED: it holds nothing back, and launches alone at the drain, after every other suite (#12231; the contract
+# is written once, in the _pj_fill comment). SOLEUR_PJ_FIFO=1 restores the previous strict FIFO — the A/B
+# control of the measurement, not a tuning knob. Tests: scripts/test-all-parallel-scheduler.test.sh.
 _JOBS_REQ=""
 # Wall-clock bound for the enumerate family (#8761). Overridable by
 # SOLEUR_ENUM_DEADLINE_S (digits only, else the default holds); the deadline is
@@ -398,7 +405,7 @@ Usage: bash scripts/test-all.sh [flags] [all|webplat|bun|scripts|infra]
    or: TEST_GROUP=<value> bash scripts/test-all.sh [flags]
 
 Modes (local default is --affected; CI runs the full battery, except that a pull_request run
-declines five self-test mutation batteries whose subject the diff does not touch — ADR-262):
+declines fifteen self-test mutation batteries whose subject the diff does not touch — ADR-262):
   --affected            run the suites this diff can move, plus every always-on
                         repo-global ratchet. Exempt from the full-gate refusals.
                         TEST_GROUP=affected is a deprecated compat alias of this
@@ -1445,6 +1452,38 @@ fi
 # inherited by a nested runner.
 unset SCRIPTS_SHARD SOLEUR_SHARD_MANIFEST SOLEUR_SHARD_MANIFEST_HEAVY
 
+# `TEST_GROUP` rides the same rule (#11939). Env beats the positional (`${TEST_GROUP:-${1:-all}}`),
+# so main-health-monitor.yml (step `env:`) and ci.yml (positional) reach this point by different
+# channels, and only the env channel left the variable exported: every suite the runner spawned
+# inherited `TEST_GROUP=scripts`, and a suite that itself ran a nested `--enumerate-commands` or
+# `--print-selection` got a narrowed or refused answer — red under the monitor, green under ci.yml
+# on the same SHA. So demote the export attribute: descendants then see the same environment
+# whichever channel selected the group. Only the attribute goes; the value stays, so no reader below
+# changes (every read is a shell-variable read, and the affected-walk child gets the group as an
+# explicit positional). The line sits beside the SCRIPTS_SHARD unset by convention; what is
+# load-bearing is that it precedes the first suite spawn. Pinned by
+# scripts/test-all-group-affected.test.sh Part C.
+export -n TEST_GROUP
+
+# #12013: the pool width is a carrier too. affected-tests.sh (and an operator) request it through
+# SOLEUR_TEST_JOBS; this runner reads it once in _pj_resolve_run_mode (a SHELL variable read, which
+# `export -n` does not disturb) and no suite it spawns has any use for it. Left exported, a suite
+# that runs a nested test-all.sh would inherit a pool request meant for its parent — the
+# #11939 class, for a different variable. Pinned by scripts/test-all-parallel-scheduler.test.sh A8.
+export -n SOLEUR_TEST_JOBS
+
+# #12013: the provisional-red sidecar path is a carrier of the same kind. affected-tests.sh hands it
+# to THIS runner; a suite that runs a nested sandboxed test-all.sh (its fixtures plant FAILs on
+# purpose) must never append those to the outer gate's sidecar. The shell variable stays readable
+# (`export -n` only demotes it from the environment of what we spawn). Pinned by
+# scripts/test-all-parallel-scheduler.test.sh (the demotion count and the nested-runner arm).
+export -n SOLEUR_PJ_PROVISIONAL_FILE
+
+# #12013: SOLEUR_PJ_FIFO is read once in _pj_resolve_run_mode (a shell read) and is the OUTER pool's A/B
+# control. Left exported, a suite that drives a nested/sandboxed runner (the scheduler suite's arms) would
+# inherit the control and run FIFO, turning its backfill arms red and mislabelling the control reading.
+export -n SOLEUR_PJ_FIFO
+
 # `_ENUMERATE == 0` is a genuine exemption, not a hole: this refusal exists because concurrent
 # full-gate runs inflate each other's timings, and an enumerate pass starts NO suite and takes
 # NO lock, so it can inflate nothing. Without the exemption the shard-totality guard could not
@@ -1573,6 +1612,19 @@ _suite_budget_ms() {
     # roughly two thirds of the way in, so it is a lower bound on the duration
     # and useless as a budget.
     tests/scripts/registry-gate-mutation-battery) printf '2500000\n' ;;
+    # #12626 — the three webplat mutation batteries, mirrored from each battery's own
+    # WARN-only WALL_BUDGET_S (a budget is a stated fact, never a verdict — the same
+    # contract as the batteries' own warn arms). Under VITEST_SHARD these decline via
+    # skip_suite and the entries are inert; unset (local full run) they restore the
+    # capacity-signal visibility the webplat legs used to carry.
+    apps/web-platform/test/approval-guard1-mutation) printf '3000000\n' ;;  # WALL_BUDGET_S=3000
+    apps/web-platform/test/destroy-ask-mutation) printf '900000\n' ;;       # WALL_BUDGET_S=900
+    # home-census-mutations declares no WALL_BUDGET_S of its own; the always-on arm is
+    # the baseline/vacuity/landing/instrument control (the 23-mutant table is reviewer-only
+    # behind HOME_CENSUS_MUTATIONS=1). 15 min is a generous bound for that arm.
+    apps/web-platform/test/home-census-mutations) printf '900000\n' ;;
+    # #12906 — serial, 232 s locally at 1217 assertions (1677 now); a later doubling should be a stated fact.
+    apps/web-platform/test/remeasure-sdk-sandbox-network-cache) printf '900000\n' ;;
     *) return 0 ;;
   esac
 }
@@ -1645,8 +1697,8 @@ _aff_edges=()
 # locale, and a hash fallback is collation-free.
 # SCOPE NOTE: this filter lives at the chokepoint, so it is GROUP-AGNOSTIC — with SCRIPTS_SHARD
 # set and TEST_GROUP=all it would partition the webplat/bun/infra registrations too. That is not
-# reachable today (the variable is bound only on ci.yml's test-scripts and test-scripts-heavy
-# jobs, and main-health-monitor.yml's TEST_GROUP=all run does not set it), and the name says
+# reachable today (the variable is bound only on the test-scripts and test-scripts-heavy jobs
+# of ci.yml and of main-health-monitor.yml, each alongside its own scripts group), and the name says
 # `SCRIPTS_` for that reason. Anyone binding it more widely must revisit this.
 _shard_ordinal=0
 _shard_assigned=0
@@ -1910,7 +1962,35 @@ run_suite() {
   else
     "$@" || rc=$?
   fi
+  (( _pj_mode == 0 )) && _provisional_append "$label" "$rc"
   _run_suite_verdict "$label" "$rc" "$start" "$tmp_before" "$_suite_log"
+}
+
+# #12013: when affected-tests.sh handed this runner a sidecar (SOLEUR_PJ_PROVISIONAL_FILE), record
+# each red the moment it is seen: one `label<TAB>rc<TAB>epoch` line, one short O_APPEND write (atomic).
+# The gate reads it only if its budget kills the run, so a red seen before the kill is not reported
+# as a deferral. Exactly two callers, one per run mode (_pj_fmt_done for the pool, the serial tail of
+# run_suite) so nothing is double-counted; _run_suite_verdict is NOT one (the pool reaches it at
+# drain too). `tee -a`, not `>>`: the sidecar path was already proven absolute, regular and writable by the
+# test below, and `tee` keeps the single append write; `>> "$f"` would add a site to the
+# fixture-relative-assert operand census for a path that census cannot see is already checked. A red that
+# finished but was not yet reaped when the budget killed the run is not recorded (lazy reap): that falls
+# back to the old deferral, the fail-safe direction. Only the runner's own `failed` class is recorded (a
+# named-signal status is unresolved, ADR-177, never a red). An interrupted run (_pj_sig) records nothing. Fail-open by design: a missing/unwritable sidecar changes nothing.
+_provisional_append() {  # _provisional_append <label> <rc>
+  local f="${SOLEUR_PJ_PROVISIONAL_FILE:-}" rc="${2:-}"
+  [[ "$f" == /* && -f "$f" && -w "$f" ]] || return 0
+  # An exit status: the bound makes "the writer records only what the reader accepts" hold by construction. It is
+  # unreachable today ($? and the worker's rc file are 0..255), so deleting it is an equivalent mutant: kept as
+  # defense in depth, not pinned by a row.
+  [[ "$rc" =~ ^[0-9]{1,3}$ ]] && (( 10#$rc >= 1 && 10#$rc <= 255 )) || return 0
+  # Exactly the runner's own `failed` class (suite_exit_class), so the sidecar and the drain verdict cannot
+  # disagree: 128, 193..255 and unnamed signals are reds the drain prints [FAIL] for; a named signal (the
+  # `killed` class, e.g. 130/137/143) is unresolved (ADR-177) and is never recorded. rc 0 is `ok`.
+  [[ "$(suite_exit_class "$rc")" == failed ]] || return 0
+  (( _pj_sig == 1 )) && return 0   # an interrupted run (INT/TERM) records nothing
+  printf '%s\t%s\t%s\n' "${1//[[:cntrl:]]/?}" "$(( 10#$rc ))" "${EPOCHSECONDS:-$(date +%s)}" | tee -a -- "$f" >/dev/null 2>&1 || true
+  return 0
 }
 
 # The post-exec half of run_suite, factored so the serial path and the parallel
@@ -2095,10 +2175,12 @@ _pj_submitted=0       # jobs the chokepoint handed the scheduler
 _pj_rendered=0        # jobs whose verdict was printed at drain
 _pj_unaccounted=0     # jobs submitted but never measured (UNACCOUNTED class)
 _pj_sig=0             # set by the INT/TERM trap armed with parallel mode
+_pj_fifo=0            # 1 = strict FIFO launch (SOLEUR_PJ_FIFO=1, the A/B control); 0 = conservative backfill
+_pj_draining=0        # set once by _pj_drain; until then a parked `*` suite is never released (#12231)
 _pj_cap=""            # per-run capture dir for <idx>.out/.err files
 _pj_queue=()          # FIFO of unlaunched job indices
 _pj_live_pids=()      # pids currently live (kept in sync with _pj_state)
-declare -a _pj_pid=() _pj_label=() _pj_tok=() _pj_argvs=() _pj_state=()
+declare -a _pj_pid=() _pj_label=() _pj_tok=() _pj_argvs=() _pj_state=() _pj_star=()
 declare -a _pj_rc=() _pj_start=() _pj_end=() _pj_solo=() _pj_tmp0=() _pj_tmpdelta=()
 # Width inputs, overridable for host classes the measured defaults misfit.
 _PJ_MEM_PER_SUITE_MB="${SOLEUR_TEST_SUITE_MEM_MB:-512}"
@@ -2119,12 +2201,15 @@ _PJ_HARD_CAP=$(( 10#${_PJ_HARD_CAP} ))
 # derived from the existing registration source by construction. What defers
 # under _pj_mode==1 is only `"$@"`: each registration becomes a job with an
 # index, a token set from scripts/lib/test-suite-lanes.sh, and a capture file
-# pair. A strict FIFO launches jobs while (a) the pool has a free slot and (b)
-# no token intersects a live job's set — `*` intersects everything and is the
-# drain barrier. `wait -n -p` reaps in completion order; every verdict prints
-# at drain in index order through _run_suite_verdict, so [ok]/[FAIL]/[KILLED]/
-# [TRIPWIRE]/[skip] lines, TEST_TIMING_LOG rows and the terminal marker are
-# produced by the same code as the serial path.
+# pair. The launcher (_pj_fill) walks the queue in registration order and starts a
+# job while (a) the pool has a free slot, (b) no token intersects a live job's set
+# and (c) none intersects a job still queued ahead of it (backfill; strict FIFO under
+# SOLEUR_PJ_FIFO=1) — `*` intersects everything, so a `*` job runs alone: the backfill pass parks it
+# and releases it at the drain (see _pj_fill).
+# `wait -n -p` reaps in completion order; every verdict prints at drain in index
+# order through _run_suite_verdict, so [ok]/[FAIL]/[KILLED]/[TRIPWIRE]/[skip] lines,
+# TEST_TIMING_LOG rows and the terminal marker are produced by the same code as
+# the serial path.
 
 _pj_say_serial() {  # _pj_say_serial <reason> — one announced fallback line.
   printf '[parallel] serial fallback — reason=%s. Rerun serial explicitly with SOLEUR_TEST_JOBS=1 or --jobs=1.\n' "$1" >&2
@@ -2132,10 +2217,15 @@ _pj_say_serial() {  # _pj_say_serial <reason> — one announced fallback line.
 
 _pj_resolve_run_mode() {
   _pj_mode=0
+  # SOLEUR_PJ_FIFO=1 restores the strict FIFO launch order this runner had before backfill (#12013). It is
+  # read once, here, and is the A/B control of the measurement; documented in this runner's header only.
+  _pj_fifo=0
+  [[ "${SOLEUR_PJ_FIFO:-}" == "1" ]] && _pj_fifo=1
   local want="${_JOBS_REQ:-${SOLEUR_TEST_JOBS:-}}"
   # THE DEFAULT. Unset resolves to serial — the explicit, measured choice:
-  # parallel ships opt-in while the #7376 interference diagnosis is open, and
-  # flipping the default is gated on it (see the plan + runbook). No banner:
+  # parallel ships opt-in (the #7376 interference diagnosis closed 2026-10-20; the
+  # default stays serial until flipping it is decided separately — see the runbook
+  # and the ADR-242 #12013 amendment). No banner:
   # a default must not read as a degraded arm.
   [[ -z "$want" ]] && return 0
   # Validation binds everywhere the knob is read — even enumerate/print paths —
@@ -2153,7 +2243,7 @@ _pj_resolve_run_mode() {
     _pj_say_serial "bash<5.1 (wait -n -p unavailable)"; return 0
   fi
   if [[ "$want" != "auto" ]] && (( 10#$want == 1 )); then return 0; fi  # explicit serial, silent
-  if ! declare -F lane_tokens_for >/dev/null 2>&1; then
+  if ! declare -F lane_tokens_for >/dev/null 2>&1 || ! declare -F lane_tokens_has_star >/dev/null 2>&1; then
     _pj_say_serial "lane-table-unavailable (scripts/lib/test-suite-lanes.sh)"; return 0
   fi
   if (( _pj_lock_held != 1 )); then
@@ -2201,7 +2291,30 @@ _pj_resolve_run_mode() {
   return 0
 }
 
-_pj_launchable() {  # _pj_launchable <idx> — free slot AND no token conflict vs the live set.
+_pj_fmt_done() {  # _pj_fmt_done <idx> — the live reap line (#12013), one writer for all three reap sites.
+  # The drain replays [ok]/[FAIL]/[KILLED] in registration order, so this stderr line is the only
+  # thing a poller sees while the pool runs. It carries the suite's wall time and, for a non-zero rc,
+  # a marker saying it is NOT the verdict: the drain's text is authoritative (ADR-177 — a 128+n rc is
+  # unresolved, and a real-git suite can go red only under load). The text is deliberately not
+  # `[FAIL]`/`[ok]`/`[KILLED]`: those prefixes are parsed by monitors and by battery-refusal-wait.sh.
+  local j="$1" rc="${_pj_rc[$1]:-}" ms="" note="" s="${_pj_start[$1]:-}" e="${_pj_end[$1]:-}"
+  # Same integer arithmetic as run_suite's elapsed_ms (10# defeats octal on a leading zero; the *.*
+  # guard skips bash<5, where EPOCHREALTIME is unset, rather than overflowing).
+  if [[ "$s" == *.* && "$e" == *.* ]]; then
+    ms=$(( ( (${e%.*} * 1000000 + 10#${e#*.}) - (${s%.*} * 1000000 + 10#${s#*.}) ) / 1000 ))
+  fi
+  # Same classifier the drain verdict and the provisional-red sidecar use, so the three can never disagree:
+  # only a NAMED signal exit (the `killed` class) is "unresolved"; 128 and 193..255 are plain failures.
+  if [[ "$rc" =~ ^[0-9]+$ ]] && [[ "$(suite_exit_class "$rc")" == killed ]]; then
+    note=" — signal-shaped, unresolved until drain"
+  elif [[ "$rc" != 0 ]]; then
+    note=" — provisional, verdict at drain"
+  fi
+  printf '[run] %s done (rc=%s%s)%s\n' "${_pj_label[j]//[[:cntrl:]]/?}" "$rc" "${ms:+, ${ms}ms}" "$note" >&2
+  _provisional_append "${_pj_label[j]}" "$rc"
+}
+
+_pj_launchable() {  # _pj_launchable <idx> — free slot AND no token conflict vs the live set. FIFO-only form (SOLEUR_PJ_FIFO=1): the backfill pass in _pj_fill carries this rule inline.
   local idx="$1"
   (( _pj_live_n >= _pj_jobs )) && return 1
   local j
@@ -2239,13 +2352,70 @@ _pj_launch() {
   printf '[run] %s started (pid=%s)\n' "${_pj_label[idx]}" "${_pj_pid[idx]}" >&2
 }
 
-_pj_fill() {  # launch every queue head that is launchable (strict registration order)
-  while (( ${#_pj_queue[@]} > 0 )); do
-    _pj_launchable "${_pj_queue[0]}" || return 0
-    local idx="${_pj_queue[0]}"
-    _pj_queue=("${_pj_queue[@]:1}")
-    _pj_launch "$idx"
+_pj_fill() {  # launch what may launch, in registration order (conservative backfill; strict FIFO under SOLEUR_PJ_FIFO=1)
+  if (( _pj_fifo == 1 )); then
+    while (( ${#_pj_queue[@]} > 0 )); do
+      _pj_launchable "${_pj_queue[0]}" || return 0
+      local idx="${_pj_queue[0]}"
+      _pj_queue=("${_pj_queue[@]:1}")
+      _pj_launch "$idx"
+    done
+    return 0
+  fi
+  # Backfill (#12013). One pass over the queue in registration order, so the head is always the first
+  # candidate and a token-ready head is never delayed by an independent stream. A candidate launches iff
+  #   (i)   a slot is free,
+  #   (ii)  its tokens conflict with no LIVE suite  (live_tok: the union of the live suites' token sets),
+  #   (iii) its tokens conflict with no suite still QUEUED ahead of it  (skip_tok: the union of the token
+  #         sets of earlier candidates that stayed queued), so order among conflicting suites is preserved.
+  # `*` conflicts with everything, so a `*` job must run alone. It is PARKED (#12231): a parked `*` is
+  # invisible to backfill until the drain (it joins neither live_tok nor skip_tok, and sets no any_q), so its
+  # registration position delays nothing, and it is released only when the pool is empty after the pass.
+  # "Is a star" is decided ONCE, at submit, by lane_tokens_has_star (the tokenizer lane_tokens_conflict uses), and
+  # read here from _pj_star[idx]. Ordering: suites that share a token keep registration order; a `*` is exclusive
+  # but ordered LAST, in registration order among the `*` jobs. The release is one step after the pass: with
+  # _pj_draining set (by _pj_drain), an empty pool and a non-empty rest, the head of rest launches. Invariant: if
+  # _pj_live_n is 0 after the pass, rest holds only parked `*` jobs (a parked star joins neither live_tok nor
+  # skip_tok, so on an empty pool the first non-`*` candidate always launches); launching the head of a pool-empty
+  # queue is legal in any case. One `*` is released per fill: the next reap's fill releases the next, and after a
+  # torn reap (which never fills) the drain loop's own fill does. A fill has no _pj_sig check, so a reap fill can
+  # still release a star after the interrupt flag is set; _pj_drain's signal branch then TERMs it, as for any suite
+  # (accepted edge, CTO ruling). A star is registered before the runtime ceiling may lapse but starts at the end of
+  # the run, so the ceiling (checked at registration only) does not hold it back. Registration, render order and
+  # verdicts are untouched (only launch timing moves). With any_q now set only by non-`*` candidates, `any_q == 0`
+  # is also what skips lane_tokens_conflict when nothing is queued ahead.
+  # lane_tokens_conflict stays the only comparison. A launch cannot unblock an earlier skipped candidate (it only
+  # adds to the live set), so one pass is complete; the work per call is linear in the queue, not quadratic.
+  (( ${#_pj_queue[@]} > 0 )) || return 0
+  local live_tok="" skip_tok="" any_q=0 j idx tok ok
+  local -a rest=()
+  for (( j = 0; j < _pj_next; j++ )); do
+    [[ "${_pj_state[j]:-}" == "live" ]] && live_tok+=" ${_pj_tok[j]}"
   done
+  for idx in "${_pj_queue[@]}"; do
+    if (( _pj_live_n >= _pj_jobs )); then rest+=("$idx"); continue; fi
+    tok="${_pj_tok[idx]}"; ok=1
+    if (( ${_pj_star[idx]:-1} == 1 )); then
+      rest+=("$idx"); continue   # parked until the drain (see the comment above)
+    fi
+    lane_tokens_conflict "$tok" "$live_tok" && ok=0
+    if (( ok == 1 && any_q == 1 )) && lane_tokens_conflict "$tok" "$skip_tok"; then ok=0; fi
+    if (( ok == 1 )); then
+      _pj_launch "$idx"
+      [[ " $live_tok " == *" $tok "* ]] || live_tok+=" $tok"
+    else
+      rest+=("$idx"); any_q=1
+      # Append-only union, de-duplicated by whole token SET (a set already present as a word-bounded run is not
+      # appended again), so repeated identical sets do not grow the string that lane_tokens_conflict re-splits on
+      # every call. A multi-token set is appended whole: dedupe never drops a word, so no decision changes.
+      [[ " $skip_tok " == *" $tok "* ]] || skip_tok+=" $tok"
+    fi
+  done
+  if (( _pj_draining == 1 && _pj_live_n == 0 && ${#rest[@]} > 0 )); then
+    _pj_launch "${rest[0]}"
+    rest=("${rest[@]:1}")
+  fi
+  if ((${#rest[@]})); then _pj_queue=("${rest[@]}"); else _pj_queue=(); fi
 }
 
 _pj_reap() {  # reap ONE completed worker; returns 1 when nothing live/observeable.
@@ -2270,7 +2440,7 @@ _pj_reap() {  # reap ONE completed worker; returns 1 when nothing live/observeab
       local _np=() _p
       for _p in "${_pj_live_pids[@]}"; do [[ "$_p" != "${_pj_pid[j]}" ]] && _np+=("$_p"); done
       if ((${#_np[@]})); then _pj_live_pids=("${_np[@]}"); else _pj_live_pids=(); fi
-      printf '[run] %s done (rc=%s)\n' "${_pj_label[j]}" "${_pj_rc[j]}" >&2
+      _pj_fmt_done "$j"
       found=1
     done
     (( found == 1 )) && return 0
@@ -2299,7 +2469,7 @@ _pj_reap() {  # reap ONE completed worker; returns 1 when nothing live/observeab
   local np=() p
   for p in "${_pj_live_pids[@]}"; do [[ "$p" != "$rp" ]] && np+=("$p"); done
   if ((${#np[@]})); then _pj_live_pids=("${np[@]}"); else _pj_live_pids=(); fi
-  printf '[run] %s done (rc=%s)\n' "${_pj_label[j]}" "$rc" >&2
+  _pj_fmt_done "$j"
   _pj_fill
   return 0
 }
@@ -2322,6 +2492,8 @@ _pj_submit() {  # _pj_submit <label> <argv...> — the run_suite dispatch under 
   _pj_label[idx]="$label"
   _pj_state[idx]=queued
   _pj_tok[idx]="$(lane_tokens_for "$label" "$@" 2>/dev/null || printf '*')"
+  # The predicate's presence is checked once, by _pj_resolve_run_mode (lane-table-unavailable falls back to serial).
+  if lane_tokens_has_star "${_pj_tok[idx]}"; then _pj_star[idx]=1; else _pj_star[idx]=0; fi
   local enc=""
   printf -v enc '%q ' "$@"
   _pj_argvs[idx]="$enc"
@@ -2357,8 +2529,20 @@ _pj_render() {  # _pj_render <idx> — print one suite's block in registration o
 
 _pj_drain() {
   (( _pj_mode == 1 )) || return 0
-  while (( _pj_live_n > 0 )) && (( _pj_sig == 0 )); do _pj_reap || break; done
-  (( _pj_sig == 0 )) && _pj_fill || true
+  _pj_draining=1   # from here _pj_fill releases the parked `*` jobs, one per empty pool (#12231); called once, never reset
+  # Fill until empty (#12013): the torn-reap branch of _pj_reap never calls _pj_fill, and under backfill one
+  # fill may leave a queued suite whose blocker has just been reaped. A launch from a single trailing fill
+  # would leave that suite live at render and mark it UNACCOUNTED, so reap and fill alternate until nothing
+  # is live or queued. The signature guard stops a pass that changed nothing (an unlaunchable queue).
+  local _dsig=""
+  while (( _pj_sig == 0 )); do
+    while (( _pj_live_n > 0 )) && (( _pj_sig == 0 )); do _pj_reap || break; done
+    (( _pj_sig == 0 && ${#_pj_queue[@]} > 0 )) || break
+    _pj_fill
+    [[ "${#_pj_queue[@]}:$_pj_live_n" == "$_dsig" ]] && break
+    _dsig="${#_pj_queue[@]}:$_pj_live_n"
+    (( _pj_live_n > 0 )) || break
+  done
   if (( _pj_sig == 1 )); then
     # Interrupted: TERM live workers explicitly — a signal targeted at the
     # runner (kill -TERM <runner-pid>) never reaches them the way a
@@ -2388,7 +2572,7 @@ _pj_drain() {
           _pj_tmpdelta[j]=unattributed
           _pj_state[j]=done
           _pj_live_n=$(( _pj_live_n - 1 ))
-          printf '[run] %s done (rc=%s)\n' "${_pj_label[j]}" "${_pj_rc[j]}" >&2
+          _pj_fmt_done "$j"
         fi
       done
     done
@@ -2527,14 +2711,14 @@ _diff_names=""
 # sweep — so a new lefthook env var is a re-check obligation, not a covered
 # case.
 if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then
-  if _diff_out="$(git -c core.quotePath=false diff --cached --name-only 2>/dev/null)"; then
+  if _diff_out="$(git -c core.quotePath=false diff --cached --name-only --ignore-submodules=none 2>/dev/null)"; then
     _diff_head_ok=1
     _diff_detect_ok=1
     _diff_names="${_diff_names}
 ${_diff_out}"
   fi
   _diff_names="${_diff_names}
-$(git -c core.quotePath=false diff --cached --name-status -M 2>/dev/null || true)"
+$(git -c core.quotePath=false diff --cached --name-status -M --ignore-submodules=none 2>/dev/null || true)"
   # The SANDBOX_STAGED_NAMES seam is INJECTED HERE by
   # test-all-affected.test.sh's build_sandbox — never shipped inline (#9197
   # security seat: an env-readable substitution in production is the first
@@ -2544,12 +2728,12 @@ $(git -c core.quotePath=false diff --cached --name-status -M 2>/dev/null || true
   # of the substituted set. The anchor is the `diff --cached --name-status`
   # line above — the injection asserts exactly one.
 fi
-if [[ "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_out="$(git -c core.quotePath=false diff --name-only HEAD 2>/dev/null)"; then
+if [[ "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_out="$(git -c core.quotePath=false diff --name-only HEAD --ignore-submodules=none 2>/dev/null)"; then
   _diff_head_ok=1
   _diff_names="${_diff_names}
 ${_diff_out}"
 fi
-if [[ "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_out="$(git -c core.quotePath=false diff --name-only origin/main...HEAD 2>/dev/null)"; then
+if [[ "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_out="$(git -c core.quotePath=false diff --name-only origin/main...HEAD --ignore-submodules=none 2>/dev/null)"; then
   _diff_detect_ok=1
   _diff_names="${_diff_names}
 ${_diff_out}"
@@ -2562,12 +2746,15 @@ fi
 # by an unanchored edge AND by an anchored one. (The narrow window this closes is a rename WITHOUT a matching
 # array update; `lint-orphan-test-suites.sh` already reds loudly in the same run for that case, so
 # it was never a silent green — this just stops the suite declining while that error prints.)
+# Every `git diff` read of this assembly ends in --ignore-submodules=none (#12332): a gitlink hidden by
+# `diff.ignoreSubmodules` or a committed `ignore=all` is still listed. The flag goes LAST in each read's argv, before the
+# redirect; the NUL form is deliberately not used (the matchers are unanchored or unwrap C-quotes themselves).
 # Skipped under staged scope: the staged branch above emits the --cached form
 # of this same rename-source pairing.
 if [[ "${_AFF_SCOPE:-branch}" != "staged" ]]; then
 _diff_names="${_diff_names}
-$(git -c core.quotePath=false diff --name-status -M HEAD 2>/dev/null || true)
-$(git -c core.quotePath=false diff --name-status -M origin/main...HEAD 2>/dev/null || true)"
+$(git -c core.quotePath=false diff --name-status -M HEAD --ignore-submodules=none 2>/dev/null || true)
+$(git -c core.quotePath=false diff --name-status -M origin/main...HEAD --ignore-submodules=none 2>/dev/null || true)"
 fi
 # WIDENED from `-- apps/web-platform/infra` to the union of every prefix the relevance
 # predicates declare. The narrow form was correct while the only consumer was the infra notice;
@@ -2580,7 +2767,7 @@ fi
 # this append's line — a wrapping conditional truncates that extraction
 # mid-statement, and naming the command here would end it a line early.
 _diff_names="${_diff_names}
-$(if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then :; else git ls-files --others --exclude-standard -- "${TEST_RELEVANCE_PREFIXES[@]}" 2>/dev/null || true; fi)"
+$(if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then :; else git -c core.quotePath=false ls-files --others --exclude-standard -- "${TEST_RELEVANCE_PREFIXES[@]}" 2>/dev/null || true; fi)"
 # Affected mode ALSO appends the UNSCOPED untracked list (#8322): any untracked
 # file can be an edge target — a brand-new suite file's own path is its
 # self-edge, and a new file under a declared prefix must select the suite
@@ -2605,7 +2792,7 @@ if (( _AFFECTED == 1 )); then
   # `if (( _AFFECTED == 1 )); then` opener to its first column-0 `fi`.
   if [[ "${_AFF_SCOPE:-branch}" != "staged" ]]; then
   _diff_names="${_diff_names}
-$(git ls-files --others --exclude-standard 2>/dev/null || true)"
+$(git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null || true)"
   fi
 fi
 # --paths (#9307): the caller named the paths, so they ARE the diff. Both detection
@@ -2662,9 +2849,9 @@ _diff_edge_hit() {
       # _affected_add_edge and _affected_add_declared_edge, this in-flight revalidation, the census arm in
       # scripts/lint-orphan-test-suites.sh, and materialise() in
       # scripts/lint-orphan-test-suites.test.sh); the covers() oracle in
-      # scripts/test-affected-kb-consumers.test.sh and edge_hit() in
-      # scripts/ci-pr-affected-replay.py are Python mirrors pinned by
-      # differential fixtures; GLOBENT (registration-only classifier) is a
+      # scripts/test-affected-kb-consumers.test.sh is the surviving Python
+      # mirror pinned by differential fixtures (the edge_hit() mirror retired
+      # with the S4 evidence layer, 2026-11-09); GLOBENT (registration-only classifier) is a
       # deliberate superset — admission can only widen, never narrow (see the
       # mint arm).
       # Every malformed shape returns MATCH here — a glob edge can only widen a
@@ -3138,6 +3325,10 @@ _diff_touches() {
   # only the range arm consulted, that failure is swallowed: the range looks clean, and the battery
   # declines on a working tree carrying exactly the edits it guards.
   if [[ "$_diff_detect_ok" == 0 || "$_diff_head_ok" == 0 ]]; then return 0; fi
+  # A call site whose edge array resolves to NOTHING is not a decline — an emptied/unset array
+  # would otherwise pass the loop zero times and return 1, skipping the suite on every
+  # pull_request diff. Fail toward run; the linter's non-empty/floor checks own the regression.
+  if (( $# == 0 )); then return 0; fi
   local p
   for p in "$@"; do
     case "$p" in
@@ -3197,7 +3388,8 @@ fi
 #   1. always_on — verdict is a property of the whole tree, never of a diff.
 #   2. consumed — the relevance arrays are the affected edge: the diff
 #      that makes the suite relevant is the diff that selects it.
-#   3. declared — AFFECTED_<LABEL>_PATHS in scripts/lib/test-affected-paths.sh.
+#   3. declared — AFFECTED_<LABEL>_PATHS, conventionally in scripts/lib/test-affected-paths.sh
+#      (an array shared with a --pr-gated suite lives in the relevance lib instead — #9340).
 #   4. derived — argv literals, `-c` payload paths, name-stem conventions, and
 #      the source/import closure of the suite file itself.
 #
@@ -3398,9 +3590,9 @@ _affected_add_edge() {
       # in-flight revalidation in _diff_edge_hit's glob:* arm, the census arm in
       # scripts/lint-orphan-test-suites.sh, and materialise() in
       # scripts/lint-orphan-test-suites.test.sh); the covers() oracle in
-      # scripts/test-affected-kb-consumers.test.sh and edge_hit() in
-      # scripts/ci-pr-affected-replay.py are Python mirrors pinned by
-      # differential fixtures. The GLOBENT line shape in the registration-only
+      # scripts/test-affected-kb-consumers.test.sh is the surviving Python
+      # mirror pinned by differential fixtures (the edge_hit() mirror retired
+      # with the S4 evidence layer, 2026-11-09). The GLOBENT line shape in the registration-only
       # classifier is a DELIBERATE SUPERSET (admits e.g. `../` heads): admission
       # only marks a diff registration-only, a malformed member still mints
       # always-match here, and the census REDs it — the superset can never narrow.
@@ -3488,13 +3680,22 @@ _affected_edge_token() {
   # would cut it to `$(dirname` — which is how these tokens arrive.
   _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
   _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  # `X="$(cmd)" || X=""` fallback assignments: the var map's greedy quoted capture carries the
+  # ` || X="` tail into the value, so a resolved operand arrives as `<val>" || <name>="<rest>`
+  # (the probe idiom `libdir="$(cd …)" || libdir=""` in the stem-minted SUT learning). Remove the
+  # residue before any arm runs — the quote-strip below would otherwise cut the token at that `"`
+  # and drop `<rest>` (widen-only: `" || <name>="` is never a path byte, and a token whose residue
+  # was already absent is untouched).
+  _p="${_p//\" || [A-Za-z_]*=\"/}"
   # `$(cd "<dir>[/..]" && pwd[ -P])` resolves to its cd TARGET, normalised (D1, #9307): the dirname
   # substitutions above have already turned `<dir>` into the file's own directory, so
   # `REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"` names the repo root two levels up.
   # The greedy replacements below collapse the whole substitution to `$_fdir` and LOSE the `/..`, which
   # put `$REPO_ROOT/lib/x.sh` one or two levels below the repo root and dropped the edge; they stay as the
-  # fallback for any spelling this pattern does not match.
-  if (( _ET_NOD1 == 0 )) && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
+  # fallback for any spelling this pattern does not match. A redirect between the target and `&& pwd`
+  # is tolerated — the probe idiom `source "$(cd "<dir>" 2>/dev/null && pwd)/x.sh"` carries `2>/dev/null`
+  # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
+  if (( _ET_NOD1 == 0 )) && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
     # variable) cannot be resolved here, and normpath would collapse its `$REPO_ROOT/..` to `.`, a path that
@@ -3870,6 +4071,10 @@ _affected_derive() {
       test-*.py|test_*.py)  _stem="${_base#test?}" ;;
       *)                    _stem="" ;;
     esac
+    # Minted-edge snapshot for the stem fan below: the closure frontier reuses this
+    # slice as its seed set, so only candidates that actually minted an edge are probed —
+    # the fan offers up to 31 spellings per suite, most nonexistent.
+    local _stem_pre=${#_AC_EDGES[@]}
     if [[ -n "$_stem" ]]; then
       # The SUT's extension does not have to match the test's — a .test.sh can
       # guard an .mjs/.ts/.py helper — so fan the bare stem across every SUT
@@ -3902,9 +4107,21 @@ _affected_derive() {
       done
       if (( _ns == 1 )); then _AC_SUITE_FILE="$_suite_file"; return 0; fi
     fi
-    # Closure, bounded: follow source/import edges one level at a time.
+    # Closure, bounded: follow source/import edges one level at a time. The frontier
+    # seeds with the suite file AND every file the stem fan minted an edge for (the
+    # `_stem_pre` slice): a SUT's edge is pre-minted by the naming convention, so it
+    # never appears in a walked file's newly-minted slice — an unseeded BFS never
+    # extracts the SUT, and its source/invocation/$VAR/path tokens mint nothing
+    # (learning 2026-11-02-stem-minted-suts-are-never-walked-by-the-derive).
     local -a _queue=("$_suite_file")
     local _sset=$'\n'"$_suite_file"$'\n' _snl=$'\n'
+    local _si _sf
+    for (( _si=_stem_pre; _si<${#_AC_EDGES[@]}; _si++ )); do
+      _sf="${_AC_EDGES[$_si]#^}"
+      if _affected_probe f "$_sf"; then
+        case "$_sset" in *"$_snl$_sf$_snl"*) ;; *) _sset+="$_sf$_snl"; _queue+=("$_sf") ;; esac
+      fi
+    done
     local _depth=0
     while (( ${#_queue[@]} > 0 && _depth < 8 )); do
       # Deleted-cwd re-check inside the one multi-iteration site of a single
@@ -4020,13 +4237,15 @@ _affected_declined=0
 _relevance_declined=0
 
 _infra_in_diff=0
-# Two prefixes, not one. The infra guards assert against
+# Three paths, not one. The infra guards assert against
 # `.github/workflows/apply-web-platform-infra.yml` as well as against the `.tf`
 # files -- `apex-single-node-replace.test.sh` reads its `-target=` allow-list --
 # so a PR editing ONLY that workflow could drop an allow-list entry while this
-# runner declined the whole infra suite as not-in-diff (#7640).
+# runner declined the whole infra suite as not-in-diff (#7640). The third is the
+# refusal script both apply steps source, which pr-plan-inert-tfvars.test.sh reads (#13826).
 if grep -qF 'apps/web-platform/infra/' <<<"$_diff_names" \
-  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names"; then
+  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names" \
+  || grep -qF 'tests/scripts/lib/apply-refusals.sh' <<<"$_diff_names"; then
   _infra_in_diff=1
 fi
 
@@ -4161,7 +4380,19 @@ _aff_runner_banner() {
 # #10664: +1 always-on (the hcloud-token read-only no-fallback scan); re-pinned at 119-5.
 # #10861: +1 always-on (the grep-q-pipe-guard whole-tree reader, PR4b row 6 verdict); re-pinned at 120-5.
 # #11662: +2 always-on (the anti-regrow guard pair: corpus-weight-budget + always-on-ledger); re-pinned at 122-5.
-_MIN_ALWAYS_ON_DECLARED=117
+# #11648: -8 always-on (the >10s drifted set: test-all-group-affected, lint-ratchet, check-deps-adapter-drift,
+# token-drift-workflow-causes, grep-q-pipe-guard, lint-encryption-posture, gitleaks-merge-commit,
+# lint-gh-argv-arg-live — all withdrawn to edge-selection); re-pinned at 114-5.
+# #9826: +2 always-on (the image-cve public-claim guard + verdict-consumers sweep, both repo-global); re-pinned at 116-5.
+# #10448: +1 always-on (boundary-prefix wholesale dir-glob sweep; measured-verdict install, 718 ms / selection over the 25% bar); re-pinned at 117-5.
+# #9659: +1 always-on (lint-gh-dedupe-shape, repo-global); re-pinned at 118-5.
+# #12348: +1 always-on (the -live tree scan; the unit suite is edge-selected, E5); re-pinned at 119-5.
+# #12494: +1 always-on (scripts/allowlist-diff, the .gitleaks.toml pathspec read; repo-global like its rename-guard sibling); count 120.
+# #11556: -1 always-on (image-cve-public-claim-guard withdrawn to edge-selection when the Lever-A
+# 5-run re-price put its measured median over the 10s fast-tier cap); count 119, floor re-pinned at 119-5.
+# #13849: -1 always-on (scripts/rename-guard re-priced to 13,568 ms, >10s on 5/5 runs, withdrawn
+# to edge-selection per CTO ruling 2026-12-10); count 118, floor re-pinned at 118-5.
+_MIN_ALWAYS_ON_DECLARED=113
 # An explicit non-`all` TEST_GROUP ask scopes the walk itself — every
 # registration that reaches the chokepoint is in the named group and the
 # classifier's `group` rung selects it unconditionally. The nested enumerate
@@ -5062,9 +5293,20 @@ if (( _ENUMERATE == 1 )); then SOLEUR_DISABLE_SESSION_STATE=1; fi
 # suite child inherits the lock fd (no CLOEXEC) so terminating the runner
 # alone releases nothing; killing children first is also what keeps the
 # suite's tee'd log writer from outliving the run. The child list is
-# snapshotted ONCE — after the runner dies the children reparent to init and
-# a second pgrep -P enumerates nothing. SOLEUR_TEST_ALL_WD_POLL_S pins the
-# poll interval for tests.
+# snapshotted ONLY on verified-healthy runner polls (never before runner
+# identity verification, so a recycled runner PID cannot poison `_wd_kids`)
+# with per-child `lstart` metadata — after the runner dies the children
+# reparent to init and a second pgrep -P enumerates nothing.
+#
+# Simultaneous runner+parent death (#9791): if the runner dies untrappably
+# (SIGKILL/OOM) and its synchronous caller exits immediately, the parent-
+# liveness leg can win the debounce race and `break` out of the poll loop
+# before runner-liveness reaches `_RUN_WD_FAILS_N`. Both the in-loop runner-
+# death threshold and the post-`break` guard check whether `_RUN_WD_TOP_PID`
+# is already dead or zombie (with `! kill -0` re-checks on empty `ps` reads
+# and before live-runner descendant clobber) and dispatch through the shared
+# `_wd_reap_retained_kids` chokepoint without signaling a dead/recycled
+# runner PID. SOLEUR_TEST_ALL_WD_POLL_S pins the poll interval for tests.
 _RUN_WD_POLL_S="${SOLEUR_TEST_ALL_WD_POLL_S:-1}"
 # 0 is not a valid floor — `sleep 0` busy-spins the poll into a CPU burn.
 [[ "$_RUN_WD_POLL_S" =~ ^[0-9]+$ ]] && (( 10#$_RUN_WD_POLL_S >= 1 )) || _RUN_WD_POLL_S=1
@@ -5119,31 +5361,69 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       _wd_self="$(ps -o ppid= -p "$_wd_probe" 2>/dev/null | tr -d '[:space:]' || true)"
       [[ -n "$_wd_self" ]] || _wd_self="$(bash -c 'echo "$PPID"' || true)"
     fi
-    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
+    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null || true; exit 0' TERM
     # SIGPIPE must not kill the watchdog mid-fire: the run's stderr reader is
     # often already gone on exactly the path that needs the kill.
     trap '' PIPE
+    # Reap retained direct-child snapshot + transitive descendants when the
+    # runner died untrappably (SIGKILL/OOM). Defined above `while :; do` so
+    # both the in-loop threshold arm and the post-break dead-runner guard share
+    # one chokepoint without signaling a dead/recycled runner pid (#8993/#9791).
+    _wd_reap_retained_kids() {
+      printf 'ERROR: runner died untrappably — reaping its in-flight suite children (#8993)\n' >&2 || true
+      # Verify each retained direct child's identity (lstart when captured)
+      # before walking descendants so a recycled child PID is never signaled;
+      # union verified direct children with their transitive descendants, then
+      # deduplicate and validate positive PIDs (>1, != self, != runner) so a
+      # self-TERM or malformed token never truncates the sweep (#9686/#9791).
+      local _wd_kp _wd_kls _wd_cur_ls _wd_desc _wd_cand _wd_kid
+      local -a _wd_verified_roots=() _wd_targets=()
+      if [[ -n "$_wd_kids_meta" ]]; then
+        while IFS=$'\t' read -r _wd_kp _wd_kls; do
+          if ! [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] || (( _wd_kp <= 1 )); then
+            continue
+          fi
+          [[ "$_wd_kp" != "$_wd_self" && "$_wd_kp" != "$_RUN_WD_TOP_PID" ]] || continue
+          _wd_cur_ls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
+          if [[ -z "$_wd_cur_ls" ]] && ! kill -0 "$_wd_kp" 2>/dev/null; then
+            continue
+          fi
+          if [[ -n "$_wd_kls" && -n "$_wd_cur_ls" && "$_wd_cur_ls" != "$_wd_kls" ]]; then
+            continue
+          fi
+          _wd_verified_roots+=("$_wd_kp")
+        done <<<"$_wd_kids_meta"
+      fi
+      if (( ${#_wd_verified_roots[@]} > 0 )); then
+        _wd_desc="$(_wd_descendants "$_wd_self" "${_wd_verified_roots[@]}" || true)"
+        while IFS= read -r _wd_cand; do
+          if ! [[ "$_wd_cand" =~ ^[1-9][0-9]*$ ]] || (( _wd_cand <= 1 )); then
+            continue
+          fi
+          [[ "$_wd_cand" != "$_wd_self" && "$_wd_cand" != "$_RUN_WD_TOP_PID" ]] || continue
+          _wd_targets+=("$_wd_cand")
+        done < <({ printf '%s\n' "${_wd_verified_roots[@]}"; printf '%s\n' "$_wd_desc" | tr ' \t' '\n'; } | grep -vxF "$_wd_self" | sort -u || true)
+      fi
+      if (( ${#_wd_targets[@]} > 0 )); then
+        for _wd_kid in "${_wd_targets[@]}"; do
+          kill -TERM -- "$_wd_kid" 2>/dev/null || true
+        done
+        sleep 2 & _wd_sleep=$!
+        wait "$_wd_sleep" 2>/dev/null || true
+        _wd_sleep=""
+        for _wd_kid in "${_wd_targets[@]}"; do
+          kill -KILL -- "$_wd_kid" 2>/dev/null || true
+        done
+      fi
+    }
     _wd_kids=""
+    _wd_kids_meta=""
     _wd_fails=0
     _wd_top_fails=0
     while :; do
-      # Refresh the direct-child snapshot every poll — it is the ONLY record
-      # of the runner's suite children once the runner is dead (they
-      # reparent to init and pgrep -P on a dead pid enumerates nothing).
-      # Keep the LAST NON-EMPTY snapshot: after the runner dies pgrep -P
-      # returns empty on every poll, and an unconditional overwrite would
-      # drain the record before the debounce's N-poll threshold can reap it.
-      # Bound, stated honestly: a child born <1 poll interval before an
-      # untrappable runner death is never sampled — its ppid rewrites to
-      # init before any enumeration can see it, and no post-mortem walk can
-      # recover it. Real suite children outlive the interval by orders of
-      # magnitude; the gap is the residual, not the contract (#9686).
-      # grep -vxF strips the watchdog itself: it is a direct child of the
-      # runner, so pgrep -P returns it on every live poll, and a reap list
-      # carrying it self-TERMs the watchdog mid-sweep (#9686).
-      _wd_kids_new="$(pgrep -P "$_RUN_WD_TOP_PID" 2>/dev/null | grep -vxF "$_wd_self" || true)"
-      [[ -n "$_wd_kids_new" ]] && _wd_kids="$_wd_kids_new"
-      # Runner liveness FIRST: a runner-side untrappable death (SIGKILL/OOM)
+      # Runner liveness FIRST (before refreshing the child snapshot, so a
+      # recycled runner PID can never overwrite _wd_kids with unrelated
+      # children — #9791): a runner-side untrappable death (SIGKILL/OOM)
       # while the parent lives leaves this subshell holding the inherited
       # stdout/stderr fds — a gone-but-held-pipe deadlock between a dead
       # run's watchdog and a live parent whose pipe reader never sees EOF.
@@ -5154,44 +5434,60 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       _wd_top_bad=""
       if ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
         _wd_top_bad=kill0
-      elif [[ -n "$_RUN_WD_TOP_LSTART" ]]; then
-        # Identity check (#9686): a recycled runner pid still answers
-        # kill -0 — only lstart tells "same pid, new process" apart. An
-        # unreadable lstart is inconclusive (empty), never a failure.
-        _wd_tlstart="$(ps -o lstart= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
-        [[ -n "$_wd_tlstart" && "$_wd_tlstart" != "$_RUN_WD_TOP_LSTART" ]] && _wd_top_bad=lstart
+      else
+        _wd_tstat="$(ps -o stat= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
+        if [[ "$_wd_tstat" == Z* ]]; then
+          _wd_top_bad=zombie
+        elif [[ -z "$_wd_tstat" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+          _wd_top_bad=kill0
+        elif [[ -n "$_RUN_WD_TOP_LSTART" ]]; then
+          # Identity check (#9686/#9791): a recycled runner pid still answers
+          # kill -0 — only lstart tells "same pid, new process" apart. An
+          # empty lstart on a LIVE runner is inconclusive, never a failure;
+          # re-checking kill -0 catches death inside the ps read.
+          _wd_tlstart="$(ps -o lstart= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
+          if [[ -n "$_wd_tlstart" && "$_wd_tlstart" != "$_RUN_WD_TOP_LSTART" ]]; then
+            _wd_top_bad=lstart
+          elif [[ -z "$_wd_tlstart" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+            _wd_top_bad=kill0
+          fi
+        fi
       fi
       if [[ -n "$_wd_top_bad" ]]; then
         _wd_top_fails=$(( _wd_top_fails + 1 ))
         printf 'WARN: runner-liveness poll failed (leg=%s, %s/%s consecutive) (#9686)\n' \
           "$_wd_top_bad" "$_wd_top_fails" "$_RUN_WD_FAILS_N" >&2 || true
         if (( _wd_top_fails >= _RUN_WD_FAILS_N )); then
-          # No deciding-poll re-verify here — kill -0 on a LIVE pid does not
-          # produce transient ESRCH the way a ps read produces transient
-          # answers, and each extra poll costs a _RUN_WD_POLL_S delay to a
-          # leg whose only job is fd release + child reap. Asymmetry with
-          # the parent leg is deliberate (#9686).
-          printf 'ERROR: runner died untrappably — reaping its in-flight suite children (#8993)\n' >&2 || true
-          # Union the retained direct-children snapshot with their
-          # descendants — _wd_descendants emits only the descendants, and
-          # the lock-fd holders are the direct children themselves. Then
-          # strip this watchdog's own pid: `for ... kill` hits list members
-          # in order and a self-TERM exits mid-sweep, leaving every later
-          # member alive (#9686).
-          _wd_kids="$_wd_kids $(_wd_descendants "$_wd_self" $_wd_kids || true)"
-          _wd_kids="$(printf '%s\n' $_wd_kids | grep -vxF "$_wd_self" || true)"
-          for _wd_kid in $_wd_kids; do
-            kill -TERM "$_wd_kid" 2>/dev/null || true
-          done
-          sleep 2 & _wd_sleep=$!
-          wait "$_wd_sleep" 2>/dev/null || true
-          for _wd_kid in $_wd_kids; do
-            kill -KILL "$_wd_kid" 2>/dev/null || true
-          done
+          # No deciding-poll re-verify here: runner-liveness is already
+          # debounced across _RUN_WD_FAILS_N consecutive polls, and each extra
+          # poll delays fd release + retained-snapshot child reap (#9686/#9791).
+          _wd_reap_retained_kids
           exit 0
         fi
       else
         _wd_top_fails=0
+        # Refresh the direct-child snapshot ONLY when the runner passed
+        # liveness + identity checks (#9791): keeps the last non-empty
+        # snapshot across transient empty pgrep reads while preventing a
+        # recycled runner PID's children from poisoning _wd_kids.
+        _wd_kids_new="$(pgrep -P "$_RUN_WD_TOP_PID" 2>/dev/null | grep -vxF "$_wd_self" || true)"
+        if [[ -n "$_wd_kids_new" ]]; then
+          _wd_kids_meta_new=""
+          while IFS= read -r _wd_kp; do
+            if ! [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] || (( _wd_kp <= 1 )); then
+              continue
+            fi
+            _wd_kls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
+            if [[ -z "$_wd_kls" ]] && ! kill -0 "$_wd_kp" 2>/dev/null; then
+              continue
+            fi
+            _wd_kids_meta_new="${_wd_kids_meta_new}${_wd_kp}"$'\t'"${_wd_kls}"$'\n'
+          done <<<"$_wd_kids_new"
+          if [[ -n "$_wd_kids_meta_new" ]]; then
+            _wd_kids="$_wd_kids_new"
+            _wd_kids_meta="$_wd_kids_meta_new"
+          fi
+        fi
       fi
       # Parent liveness verdict — ONE per poll (#9686): alive AND not-zombie
       # AND (when we captured a baseline) the SAME process — pid reuse after
@@ -5246,12 +5542,38 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       fi
       sleep "$_RUN_WD_POLL_S" & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
     done
-    # Parent is gone (or unverifiably recycled). Runner identity check before
-    # the kill — same pid-reuse discipline as the enumerate watchdog.
+    # Parent is gone (or unverifiably recycled). Simultaneous runner+parent
+    # death guard (#9791): if the runner itself already died untrappably
+    # (SIGKILL/OOM) and its synchronous parent exited before runner-liveness
+    # hit _RUN_WD_FAILS_N, _wd_descendants on the dead runner returns empty
+    # and would leave suite children holding the advisory lock. Route dead or
+    # zombie runners through _wd_reap_retained_kids without signaling the
+    # dead/recycled runner pid.
+    if ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null \
+        || [[ "$(ps -o stat= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)" == Z* ]]; then
+      _wd_reap_retained_kids
+      exit 0
+    fi
+    # Runner identity check before the kill — same pid-reuse discipline as the
+    # enumerate watchdog. Re-check kill -0 if lstart read empty to close the
+    # microsecond death gap between the guard above and ps (#9791).
     _wd_now="$(ps -o lstart= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
+    if [[ -z "$_wd_now" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+      _wd_reap_retained_kids
+      exit 0
+    fi
     if [[ -z "$_RUN_WD_TOP_LSTART" || -z "$_wd_now" \
         || "$_wd_now" == "$_RUN_WD_TOP_LSTART" ]]; then
+      # Snapshot live descendants BEFORE announcing parent-death so a runner
+      # that died mid-check does not clobber retained _wd_kids (#9791).
+      _wd_live_kids="$(_wd_descendants "$_wd_self" "$_RUN_WD_TOP_PID" || true)"
+      if [[ -z "$_wd_live_kids" ]] && { ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null \
+          || [[ "$(ps -o stat= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)" == Z* ]]; }; then
+        _wd_reap_retained_kids
+        exit 0
+      fi
       # Announce FIRST: the runner's own EXIT trap disarms this watchdog,
       # so a printf issued after the runner's TERM races our own teardown.
       printf 'ERROR: parent process gone — orphaned test-all run terminating itself and in-flight suite children (#8993)\n' >&2 || true
@@ -5263,19 +5585,26 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       # _wd_descendants excludes pids whose ancestor chain reaches
       # _wd_self — but defence in depth: strip the watchdog pid itself too,
       # since a self-TERM mid-loop truncates the rest of the reap (#9686).
-      _wd_kids="$(_wd_descendants "$_wd_self" "$_RUN_WD_TOP_PID" || true)"
-      _wd_kids="$(printf '%s\n' $_wd_kids | grep -vxF "$_wd_self" || true)"
+      _wd_kids="$(printf '%s\n' "$_wd_live_kids" | tr ' \t' '\n' | grep -vxF "$_wd_self" || true)"
       for _wd_kid in $_wd_kids; do
+        if ! [[ "$_wd_kid" =~ ^[1-9][0-9]*$ ]] || (( _wd_kid <= 1 )); then
+          continue
+        fi
         kill -TERM "$_wd_kid" 2>/dev/null || true
       done
       sleep 3 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
       for _wd_kid in $_wd_kids; do
+        if ! [[ "$_wd_kid" =~ ^[1-9][0-9]*$ ]] || (( _wd_kid <= 1 )); then
+          continue
+        fi
         kill -KILL "$_wd_kid" 2>/dev/null || true
       done
       kill -TERM "$_RUN_WD_TOP_PID" 2>/dev/null || true
       sleep 5 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
       kill -KILL "$_RUN_WD_TOP_PID" 2>/dev/null || true
     else
       # The runner pid was recycled between the Nth failure and now: the
@@ -5420,6 +5749,29 @@ fi
 
 # Pre-suite bash/python tests — scripts shard.
 if want_scripts; then
+  # START-FIRST (#12013): these arms are registered first on purpose. In the pooled
+  # local gate a suite starts as the registration stream reaches it, so an empty-token
+  # suite such as an arm starts as soon as a slot is free. (A `*` drain-barrier suite
+  # no longer holds later launches back: it is parked until the drain, #12231.)
+  # The arms include the longest suite of the gate (-a), so registered late
+  # they ended the run. The three move together: -b and -c are the next-longest
+  # suites after -a, so leaving them registered late would let them end the run
+  # instead. Applies to a pooled run only (the
+  # local --affected gate); serial runs and CI shard legs get the same order but no
+  # wall-time change. Pinned by scripts/lib/test-suite-lanes.test.sh section 7;
+  # numbers and rationale: ADR-242, decision 29.
+  #
+  # ROWS-SPLIT (#11562 / lint-orphan #8864 shape): as one ~25-min atomic suite this
+  # battery was the test-scripts shard's worst leg, so it registers THREE times —
+  # the -a/-b/-c arms that follow carrying complementary --rows ranges over its
+  # DECLARED_TOTAL gated sites. Unconditional (no relevance gate,
+  # so no skip_suite pairing — the suite is never declined). The boundary lives in
+  # the FLAG ARGUMENT, never the label; the union tiling 1..DECLARED_TOTAL is
+  # asserted by plugins/soleur/test/scripts-shard-totality.test.sh, and the ranges
+  # must pin to distinct legs in the committed manifests. A DECLARED_TOTAL bump in
+  # the battery must land in the same commit as a re-split of these ranges.
+  # Literal path in argv, never "$f": the totality checker resolves each arm's
+  # battery from the run_suite command token and dies on <unresolved>.
   run_suite "tests/hooks/incidents" bash tests/hooks/test_incidents.sh
   run_suite "tests/hooks/emissions" bash tests/hooks/test_hook_emissions.sh
   # Registered explicitly (#8322): tests/hooks/ has no auto-discovery glob, and the
@@ -5435,7 +5787,7 @@ if want_scripts; then
   run_suite "scripts/lint-rule-ids-live" python3 scripts/lint-rule-ids.py --retired-file scripts/retired-rule-ids.txt --index-file AGENTS.md AGENTS.md AGENTS.rules.md
   # Hard-rule body-weakening gate (#6103, ADR-091): hermetic fixtures + a live
   # calibration (base HEAD → zero findings on the committed corpus). The real
-  # merge-blocking gate is the standalone `rule-body-lint` ci.yml job with
+  # merge-blocking gate is the `rule-body-lint` member step of ci.yml's `guards-ruleset` umbrella with
   # --base <merge-base>; this live line is the calibration + orphan-suite guard.
   run_suite "tests/scripts/lint-rule-bodies" python3 -m unittest tests.scripts.test_lint_rule_bodies
   run_suite "scripts/lint-rule-bodies-live" python3 scripts/lint-rule-bodies.py --check --base HEAD
@@ -5462,6 +5814,13 @@ if want_scripts; then
   # Image CVE scan (W3, epic #9601): hermetic suite (stub Grype/curl, file:// /health); scripts/*.test.sh is
   # not in SUITE_GLOBS, so it is registered explicitly.
   run_suite "scripts/image-cve-scan" bash scripts/image-cve-scan.test.sh
+  # Slice 2a (#9826): triage (hermetic, stub query script), public-claim guard (state test over public
+  # surfaces); scripts/*.test.sh is not in SUITE_GLOBS, so each is registered explicitly.
+  run_suite "scripts/image-cve-db-pin" bash scripts/image-cve-db-pin.test.sh
+  run_suite "scripts/image-cve-verdict" bash scripts/image-cve-verdict.test.sh
+  run_suite "scripts/image-cve-verdict-consumers" bash scripts/image-cve-verdict-consumers.test.sh
+  run_suite "scripts/image-cve-triage" bash scripts/image-cve-triage.test.sh
+  run_suite "scripts/image-cve-public-claim-guard" bash scripts/image-cve-public-claim-guard.test.sh
   # Egress audit rollup retention/freshness probe (#9545, ADR-288): hermetic (curl PATH shim, stub gateway
   # query); scripts/*.test.sh is not in SUITE_GLOBS, so it is registered explicitly.
   run_suite "scripts/egress-audit-retention-check" bash scripts/egress-audit-retention-check.test.sh
@@ -5488,7 +5847,7 @@ if want_scripts; then
   # check reports green", which is precisely the defect class it exists to catch, and it
   # caught this. A registration here must be unconditional or absent.
   #
-  # It runs in the `markdown-lint` job of .github/workflows/pr-quality-guards.yml, which
+  # It runs in the `markdown-lint` member of the `quality-guards` umbrella in .github/workflows/pr-quality-guards.yml, which
   # does `npm ci --ignore-scripts` first. That is a runner lint-orphan-test-suites
   # recognises, and row W1e of the suite itself asserts the workflow still carries the
   # step, so deleting it reddens the suite rather than silently ending its coverage.
@@ -5538,6 +5897,13 @@ if want_scripts; then
   # tree.
   run_suite "scripts/lint-gh-argv-arg" bash scripts/lint-gh-argv-arg.test.sh
   run_suite "scripts/lint-gh-argv-arg-live" python3 scripts/lint-gh-argv-arg.py
+  # #9659. Same both-halves shape: a bare/silent `VAR=$(gh issue|pr list|search)` dedupe
+  # capture under `set -euo pipefail` aborts the step mid-alarm with no breadcrumb — the
+  # class #9612 normalized kept re-growing past its enumeration. The unit suite proves the
+  # classifier's buckets on fixtures (and carries the planted-defect verify-the-verifier);
+  # the live scan proves every census site is wrapped, ||-handled, or `# dedupe:`-marked.
+  run_suite "scripts/lint-gh-dedupe-shape" bash scripts/lint-gh-dedupe-shape.test.sh
+  run_suite "scripts/lint-gh-dedupe-shape-live" python3 scripts/lint-gh-dedupe-shape.py
   # #7695 review: actionlint flags unparseable run: bodies, but lint-workflows.sh treats its rc=1 as
   # accepted (census tracked in #7042), so the class was green in CI. This one exits non-zero.
   run_suite "scripts/lint-workflow-run-body-syntax" python3 scripts/lint-workflow-run-body-syntax.py
@@ -5622,6 +5988,8 @@ if want_scripts; then
   # `fail`, assert the floor still exits non-zero) rather than by inspection.
   # Registered explicitly: it lives under scripts/, which is not auto-globbed.
   run_suite "scripts/guard-vacuity-floor" bash scripts/guard-vacuity-floor.test.sh
+  # #13469 / ADR-340: read-only GitHub org/repo snapshot, fail-closed diff, and Art. 32 org-hardening gate.
+  run_suite "scripts/gh-org-transfer-snapshot" bash scripts/gh-org-transfer-snapshot.test.sh
   # Guard 4 (#7493): validates the manifest SOURCE that Terraform publishes, as opposed to the
   # sibling above which validates the PUBLISHED artifact. Neither subsumes the other — once the
   # drift workflow dispatches a reconcile, a bad SOURCE is republished daily while a
@@ -5632,6 +6000,13 @@ if want_scripts; then
   # fixtures. Its live mutations (flip enforcement, add a 4th bypass actor) cannot be performed
   # in CI, so fixtures are the only honest way to prove the probe reddens.
   run_suite "scripts/verify-marketplace-ruleset" bash scripts/verify-marketplace-ruleset.test.sh
+  # #13445: the pull_request_target Actions event policies — the workflow<->canonical static guard
+  # and the canonical<->live --check/--apply script, driven against a strict stubbed gh.
+  run_suite "scripts/actions-event-policy" bash scripts/actions-event-policy.test.sh
+  # #13457: the CLA pull_request_target startup_failure check run by the infra/github drift leg
+  # (replaced the live --check probe), driven against an exact-argv fake gh, plus the
+  # WATCHED-subset-of-canonical pin that fails the #13480 trigger migration until it updates this check.
+  run_suite "scripts/cla-startup-failure-check" bash scripts/cla-startup-failure-check.test.sh
   # ADR-140: Layer A encryption-posture detector (the mechanical resolver behind
   # the "encryption at rest + in transit" design-time gate). TS-1..8,15..17 +
   # the MB-1..MB-12 mutation battery (fixture-isolated, not suite-pass-count).
@@ -5663,6 +6038,8 @@ if want_scripts; then
   # rename-guard: allowlist->allowlist renames (the archive-kb shape) are exempt;
   # outside->allowlist still fails. TS-1..TS-6 + MB-1..MB-2.
   run_suite "scripts/rename-guard" bash scripts/rename-guard.test.sh
+  # allowlist-diff: the .gitleaks.toml pathspec read must fail closed (exit 2) on a git failure (D7 remainder, #12494).
+  run_suite "scripts/allowlist-diff" bash scripts/allowlist-diff.test.sh
   run_suite "scripts/extract-api-spend" bash scripts/extract-api-spend.test.sh
   run_suite "scripts/domain-model-drift" bash scripts/domain-model-drift.test.sh
   # #6602: exit-code harness for the expenses verify_by expiry gate. Registered
@@ -5698,10 +6075,22 @@ if want_scripts; then
   # that reported a clean bill of health for a family it never enumerated, and an
   # unregistered suite is the same failure one level up.
   run_suite "scripts/check-cloudflare-token-drift" bash scripts/check-cloudflare-token-drift.test.sh
+  # #13587: the names-only absence check of the deploy-channel names in soleur/prd_terraform (stub doppler; Guard 2).
+  # Registered explicitly (scripts/*.test.sh is NOT auto-globbed).
+  run_suite "scripts/check-deploy-channel-absent-prd-terraform" bash scripts/check-deploy-channel-absent-prd-terraform.test.sh
+  # #12666: the post-merge required-check bypass detector (merge-queue / direct-push
+  # escape that merged past a red required `test` check). Registered explicitly —
+  # scripts/*.test.sh is NOT auto-globbed (the #5417 orphan class), so this line is
+  # the suite's only registration. The detector script itself is
+  # scripts/merge-bypass-audit.sh; its scheduled workflow is
+  # .github/workflows/merge-bypass-audit.yml.
+  run_suite "scripts/merge-bypass-audit" bash scripts/merge-bypass-audit.test.sh
   # #9377: the web-host escrow-split contract (Guard 3 census: every web-class path selects
   # prd_workspaces_luks_web, web-1 keeps prd_workspaces_luks) plus its live-mode stub-doppler rows.
   # Registered explicitly: scripts/*.test.sh is NOT auto-globbed (the #5417 orphan class). The
-  # generated suite-shard-legs.tsv / suite-durations.tsv are NOT hand-edited.
+  # generated suite-shard-legs.tsv / suite-durations.tsv are regenerated, never hand-merged; the
+  # one hand edit sanctioned for an existing measured row is a one-row re-seat to its CI
+  # merge_group median that the drift gate accepts (the test-scripts sharding runbook, #12780).
   run_suite "scripts/check-web-host-escrow-config" bash scripts/check-web-host-escrow-config.test.sh
   # #9377: the fail-closed escrow preflight every web-host birth route runs (env token wins, one named fallback
   # read, empty token fails before the checker, no token bytes in output, xtrace refused). Registered explicitly
@@ -5712,7 +6101,15 @@ if want_scripts; then
   # runner itself now uses. Registered explicitly — scripts/*.test.sh is NOT in
   # the auto-glob below, so an unregistered suite is an ORPHAN that gates
   # nothing (the #5417 class). lint-orphan-test-suites.sh enforces this line.
-  run_suite "scripts/test-contention" bash scripts/test-contention.test.sh
+  # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — the verdict is a property
+  # of the closed TEST_CONTENTION_PATHS edge set; counted [skip] on the else arm.
+  if _diff_touches --pr-gated "${TEST_CONTENTION_PATHS[@]}"; then
+    run_suite "scripts/test-contention" bash scripts/test-contention.test.sh
+  else
+    _relevance_declined=$((_relevance_declined + 1))
+    skip_suite "scripts/test-contention" "relevance" \
+      "bash scripts/test-contention.test.sh"
+  fi
   # #9763: the fast-tier budget ratchet — pins always-on committed weight to
   # <=10s per suite and <=300s total so the local tier cannot silently regrow.
   run_suite "scripts/test-all-fast-tier-budget" bash scripts/test-all-fast-tier-budget.test.sh
@@ -5770,7 +6167,17 @@ if want_scripts; then
   # launch, and a suite whose verdict depended on what else happened to be
   # running is cq-ac-must-not-depend-on-concurrent-sessions reproduced inside
   # the gate.
-  run_suite "scripts/orphan-process-reaper-mutations" bash scripts/orphan-process-reaper-mutation.test.sh
+  # RELEVANCE-GATED (ADR-262, #9340), ~135 s: declines on pull_request runs when
+  # the diff misses its declared edge set — the already-declared
+  # AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS is consumed, never
+  # duplicated by a second array.
+  if _diff_touches --pr-gated "${AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS[@]}"; then
+    run_suite "scripts/orphan-process-reaper-mutations" bash scripts/orphan-process-reaper-mutation.test.sh
+  else
+    _relevance_declined=$((_relevance_declined + 1))
+    skip_suite "scripts/orphan-process-reaper-mutations" "relevance" \
+      "bash scripts/orphan-process-reaper-mutation.test.sh"
+  fi
   # The Incident-PIR hypothetical-paragraph strip's mutation battery (#7801). The
   # strip is a STATEFUL, ORDERED awk program, so a fixture suite alone cannot tell a
   # load-bearing rule from a decorative one — seven of its ten original fixtures pass on `main`.
@@ -5829,13 +6236,13 @@ if want_scripts; then
   # leaves every one of them ANCHOR MISSING (measured on #7718: 9/42 rows red).
   if _diff_touches --pr-gated "${LINT_ORPHAN_BATTERY_PATHS[@]}"; then
     run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18
-    run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-35
+    run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40
   else
     _relevance_declined=$((_relevance_declined + 2))
     skip_suite "scripts/lint-orphan-test-suites-mutations-a" "relevance" \
       "bash scripts/lint-orphan-test-suites.test.sh --rows 1-18"
     skip_suite "scripts/lint-orphan-test-suites-mutations-b" "relevance" \
-      "bash scripts/lint-orphan-test-suites.test.sh --rows 19-35"
+      "bash scripts/lint-orphan-test-suites.test.sh --rows 19-40"
   fi
   # #9855 env-gate dormancy sentinel. The LIVE line points the census at this
   # working tree; the battery builds synthetic fixture repos and proves each
@@ -5861,7 +6268,7 @@ if want_scripts; then
   # check-tc-document-sha.sh is deliberately NOT registered here, and an earlier revision of
   # this block that did register it was wrong twice over. (a) It reintroduces #5780: that
   # script's TC_VERSION-bump bypass needs the step-scoped GITHUB_BASE_REF /
-  # MERGE_GROUP_BASE_SHA that ci.yml gives the `tc-document-sha-guard` job and NOT this one
+  # MERGE_GROUP_BASE_SHA that ci.yml gives the `tc-document-sha-guard` member step of `guards-ruleset` and NOT this one
   # (`test-scripts` passes only GITHUB_TOKEN), so on the merge queue a legitimate stale-SHA +
   # TC_VERSION-bump PR would go green on its own required context and red here. (b) Its stated
   # rationale -- catching a normaliser weakening that "silently re-bases every drift
@@ -5979,6 +6386,36 @@ if want_scripts; then
   # gates (the #5417 class). The soak authorizes an irreversible PAT revoke, so its arms
   # returning the right codes is not optional coverage.
   run_suite "scripts/zot-soak-6122-arms" bash scripts/followthroughs/zot-soak-6122.test.sh
+  # #12229: exit-code harness for the arm-token revisit probe (notify-only; exits 2, 3 or 5, never 0 or 1).
+  # Registered explicitly (orphan-suite class above); a probe that stops at its first member would go quiet
+  # while the token is still in config.
+  run_suite "scripts/arm-token-revisit-12229" bash scripts/followthroughs/arm-token-revisit-12229.test.sh
+  # #12738: exit-code harness for the inngest write-token revisit probe (notify-only; exits 2, 3 or
+  # 5, never 0 or 1). Registered explicitly (orphan-suite class above); the arm-token probe watches
+  # only the arm token, so the D2-2 replacement needs its own coverage.
+  run_suite "scripts/inngest-write-token-revisit-12738" bash scripts/followthroughs/inngest-write-token-revisit-12738.test.sh
+  # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
+  # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
+  # #13505: exit-code and wording harness for the CF_API_TOKEN_R2_SOLEUR expiry warning (notify-only; exits 5,
+  # 78 under xtrace, never 0 or 1, no stderr). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/r2-soleur-token-expiry-13505" bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh
+  # #12911: exit-code harness for the Sentry uptime billing re-read (its exit 0 closes #12911, so every failed
+  # read must stay non-zero). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/sentry-uptime-billing-12911" bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh
+  # #13587: exit-code harness for the deploy-channel first-run log probe (0/2/3/5, 78 under xtrace; a fetch failure
+  # is 3, never 5; location-only output, no stderr). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/deploy-channel-first-run-log-13587" bash scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh
+  # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
+  # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
+  # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
+  # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
+  # tracker's all-clear into a false assurance about host patching.
+  run_suite "scripts/host-kernel-cadence-12008" bash scripts/followthroughs/host-kernel-cadence-12008.test.sh
+  # #12008: declared-design check of the non-web firewalls (no inbound rule, every mapped server bound). Registered
+  # explicitly (orphan-suite class above); it reads Terraform text only, so it never gates a host.
+  run_suite "scripts/host-tcp-exposure" bash scripts/host-tcp-exposure.test.sh
   # #6616: exit-code harness for the host_name-mislabel follow-through's decision tree (identity,
   # liveness, TRANSIENT-not-PASS). Registered explicitly (orphan-suite class above) — its exit code
   # gates whether the sweeper auto-closes #6616, so a vacuous PASS regression must redden CI.
@@ -5988,20 +6425,28 @@ if want_scripts; then
   # #6475, and the probe's whole purpose is to be the fail-loud alarm, so a vacuous PASS (or a
   # false FAIL that pages a green codebase) must redden CI here.
   run_suite "scripts/ci-deploy-sentry-post-fail-6475" bash scripts/followthroughs/ci-deploy-sentry-post-fail-6475.test.sh
+  # #12983: exit-code harness for the GA LB pool soak. Registered EXPLICITLY (scripts/followthroughs/*.test.sh
+  # is not in SUITE_GLOBS). Pins that the probe makes no call on another Cloudflare account, or for a window that
+  # opens before Load Balancing was bought or before the pool existed.
+  run_suite "scripts/ga-lb-pool-soak-6027" bash scripts/followthroughs/ga-lb-pool-soak-6027.test.sh
   # #8651: exit-code harness for the web fresh-boot zot close probe. Registered EXPLICITLY
   # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code decides whether the
   # sweeper closes issue 8651 as completed — the observed-evidence condition zot-soak-6122.sh's
   # WEB_BLOCKER arm requires — so every sweeper exit code is driven by a fixture.
   run_suite "scripts/web-fresh-boot-zot-8651" bash scripts/followthroughs/web-fresh-boot-zot-8651.test.sh
+  run_suite "scripts/inngest-luks-field-8525" bash scripts/followthroughs/inngest-luks-field-8525.test.sh
   # #10585: exit-code harness for the standing first-deploy watchdog probe. Registered EXPLICITLY
   # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code is the ONLY signal on
   # the standing tracker's boot→first-deploy obligation — a vacuous PASS, a reachable 0 (would
   # close the standing tracker), or a reachable 1 must redden CI.
   run_suite "scripts/web-first-deploy-10585" bash scripts/followthroughs/web-first-deploy-10585.test.sh
-  # #5150: exit-code harness for the Inngest trace-retention close probe. Registered EXPLICITLY
-  # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code decides whether the
-  # sweeper closes #5150, so a PASS on a webhook echo or on an empty read must redden CI.
-  run_suite "scripts/followthroughs/inngest-trace-retention-5150" bash scripts/followthroughs/inngest-trace-retention-5150.test.sh
+  # #11704: exit-code harness for the git-data replication-signal read (zero markers while sessions are live).
+  # Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code is the only
+  # signal on the soak's replication evidence, so a vacuous MARKERS_PRESENT must redden CI.
+  run_suite "scripts/git-data-replication-signal-11704" bash scripts/followthroughs/git-data-replication-signal.test.sh
+  # #12787: verdict matrix and mutants for the Inngest CLI live-version probe. Notify-only: a reachable exit 0 would
+  # close the live-flip tracker. Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS).
+  run_suite "scripts/followthroughs/inngest-cli-version-12787" bash scripts/followthroughs/inngest-cli-version-12787.test.sh
   # #10390 (WS3): exit-code harness for the generic post-deploy alert-channel soak — zero new
   # Better Stack incidents AND zero new ci/ issues in [deploy_ts, +Nh], TRANSIENT on read failure.
   # Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code
@@ -6093,6 +6538,12 @@ if want_scripts; then
   # SCOPED (an inngest-only source is channel_dark, never row_absent); incident matching is
   # anchored on the row's own dt; raw incident objects are projected before they reach stdout.
   run_suite "scripts/send-failed-alert-probe-8097" bash scripts/followthroughs/send-failed-alert-probe-8097.test.sh
+  # #12180: verdict harness for the egress-gw probe-silence soak follow-through. Registered explicitly
+  # (orphan-suite class above). Its exit code is the closure of the tracker (0 closes; 2 not yet; 3 =
+  # an unanswered read; 5 = a named cause; 1 is NEVER emitted). Load-bearing arms: the 4 h window
+  # boundary on non-collinear fixtures, a truncated incident list is unknown never pass, exact-name
+  # incident matching, the canary-still-declared exit 5, and no response body or credential in output.
+  run_suite "scripts/egress-gw-probe-silent-12180" bash scripts/followthroughs/egress-gw-probe-silent-12180.test.sh
   # #8076: fixture harness for the run-report-exit first-contact follow-through. Registered
   # explicitly (orphan-suite class above). Its load-bearing arm is ROW SHAPE: the live Better
   # Stack row nests the pino payload under `.message` of the decoded `raw`, and the probe's
@@ -6122,6 +6573,14 @@ if want_scripts; then
   # (marker text echoed inside a step's run: source) and the per-step exercised proof are driven
   # through a stub gh that exits 64 on any request it does not expect.
   run_suite "scripts/bearer-curl-s4-first-runs-9905" bash scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh
+  # #13122: actor-gate verification probe for the post-fix weekly machinery drain. Registered
+  # explicitly (orphan-suite class above). Its load-bearing arm is evidence shape: the Drain
+  # step is continue-on-error, so run/job conclusions are meaningless; the suite drives exact
+  # per-step logs through a strict gh stub and pins the emitted-vs-echoed actor-refusal line.
+  run_suite "scripts/machinery-drain-actor-gate-13122" bash scripts/followthroughs/machinery-drain-actor-gate-13122.test.sh
+  # #12878: retirement probe for the throwaway inngest cutover-flip canary. Registered explicitly (orphan-suite class
+  # above). Its load-bearing arm is "an absence read from an empty or moved file is not an absence".
+  run_suite "scripts/inngest-flip-canary-retired-12878" bash scripts/followthroughs/inngest-flip-canary-retired-12878.test.sh
   # #9995: the mu1 in-leg mint canary. Guard-1 matrix rows drive the real script against a
   # PATH-shim curl that records calls (argv NUL-delimited + the credential library's stdin
   # config) and answers from env — a 401/000/garbage-PEM arm must exit 1 with zero or named
@@ -6177,7 +6636,7 @@ if want_scripts; then
   # Registration is explicit in this file, so an unregistered harness runs only when someone
   # invokes it by hand — which for a probe that auto-closes a tracker means the anti-vacuity floor
   # is decoration.
-  run_suite "scripts/zot-fill-rate-7341" bash scripts/followthroughs/zot-fill-rate-7341.test.sh
+  run_suite "scripts/zot-fill-rate-probe" bash scripts/followthroughs/zot-fill-rate-probe.test.sh
   # #7556 upload-ceiling probe (tracker #7556). Explicit registration, because
   # scripts/followthroughs/*.test.sh is not in SUITE_GLOBS: an unregistered harness runs only when
   # someone invokes it by hand, and this probe's exit code auto-closes a P1 tracker. Its sample floor
@@ -6229,16 +6688,14 @@ if want_scripts; then
   # double-encoded like the warehouse `raw` column: a harness whose seam sits above the decode
   # reproduces #7674's own 0/40-vs-40/40 measurement and passes while testing nothing.
   run_suite "scripts/inngest-host-not-serving-7674" bash scripts/followthroughs/inngest-host-not-serving-7674.test.sh
-  # #6178 ADR-100 soak probe. The suite pins the never-0/never-1 invariant after every invocation
-  # (0 closes, 1 reopens a tracker whose close releases four snapshots), an argv-asserting curl stub
-  # that answers by requested id, the exact run-id pin on the explained groups, and a pinned clock.
-  run_suite "scripts/inngest-soak-6178" bash scripts/followthroughs/inngest-soak-6178.test.sh
+
   # #10136 Inngest link TLS soak probe (Guard 2). Drives the predicate over a 48 h synthetic `tls-health` series through a
   # fake gh (trusted-verdict lib) and an argv-asserting fake betterstack-query.sh: the seven Guard 2 mutation rows, the two
   # harness rows, the anchor trust rows, and per-check deletion mutants of the probe copy.
   run_suite "scripts/inngest-tls-soak-10136" bash scripts/followthroughs/inngest-tls-soak-10136.test.sh
   # #11218 owner-ask probe for A5/A6 of the Inngest TLS arc (#10136). Notify-only (never exits 0 or 1): drives the 7-row
-  # decision table through a gh shim and the REAL trusted-verdict lib (untrusted-author and fenced-anchor rows included).
+  # decision table through a gh shim and the REAL trusted-verdict and relayed-verdict libs (untrusted-author, fenced-anchor and
+  # RELAYED-record rows included; the relayed-verdict lib has no suite of its own, this one drives it).
   run_suite "scripts/inngest-a5-a6-owner-ask-10136" bash scripts/followthroughs/inngest-a5-a6-owner-ask-10136.test.sh
   # CPX22 invoice reconciliation (#7437). An operator-confirmed probe reads a production ledger
   # verdict out of free text a human typed, so the suite pins the two properties that decide
@@ -6327,6 +6784,8 @@ if want_scripts; then
   # apply-deploy-pipeline-fix.yml). Explicit run_suite — scripts/*.test.sh is not auto-globbed here.
   run_suite "scripts/seccomp-unenforced-alert" bash scripts/seccomp-unenforced-alert.test.sh
   run_suite "scripts/infra-config-red-alert" bash scripts/infra-config-red-alert.test.sh
+  # #13331: rule-audit.sh writes to the issue tracker only under --apply; --dry-run never calls gh.
+  run_suite "scripts/rule-audit" bash scripts/rule-audit.test.sh
   # Drift auto-close decision (called by apply-deploy-pipeline-fix.yml): an `infra-drift` issue
   # with a pending hcloud_server replacement, or an unreadable/incomplete plan, must stay open.
   run_suite "scripts/infra-drift-autoclose" bash scripts/infra-drift-autoclose.test.sh
@@ -6347,6 +6806,11 @@ if want_scripts; then
   # .github/actions/**/*.test.sh is not in SUITE_GLOBS, so without this line the suite
   # runs in zero runners (the #5417 class: green CI over no coverage).
   run_suite "scripts/infra-credentials-loader" bash .github/actions/infra-credentials/infra-credentials.test.sh
+  # #12867 J-a: the cf-tunnel-ssh-bridge generator, teardown and run-body suites. .github/actions/**
+  # is not in SUITE_GLOBS, so these lines are their only registration.
+  run_suite "actions/cf-tunnel-ssh-bridge/write-ssh-config" bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh
+  run_suite "actions/cf-tunnel-ssh-bridge/teardown" bash .github/actions/cf-tunnel-ssh-bridge/teardown.test.sh
+  run_suite "actions/cf-tunnel-ssh-bridge/bridge-run-bodies" bash .github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh
   # APP_DOMAIN_BASE derivation, consumed by both D10 arms of registry-luks-recut and by
   # cf-tunnel-registry-bridge. It replaced a Doppler read of a secret that exists in no config
   # of the soleur project. Explicit run_suite — scripts/*.test.sh is not auto-globbed here.
@@ -6365,6 +6829,9 @@ if want_scripts; then
   # #7966: the rotation script had never completed a run (TARGETS exported after the check that
   # reads it). End-to-end against stub doppler/curl/docker; explicit, scripts/*.test.sh is not globbed.
   run_suite "scripts/rotate-supabase-db-credential" bash scripts/rotate-supabase-db-credential.test.sh
+  # The Sentry token rotation chain (ro + iac profiles) runs by hand against a live credential;
+  # end-to-end against stub gh/curl/doppler/agent-browser. Explicit, scripts/*.test.sh is not globbed.
+  run_suite "scripts/rotate-sentry-actions-ro-token" bash scripts/rotate-sentry-actions-ro-token.test.sh
   # #7242: an alarm step that cannot run after an earlier failure cannot report the FIRE it
   # exists to report. Static gate over both alarm workflows — the condition is evaluated by
   # GitHub, so the YAML is the only artifact there is to test.
@@ -6429,7 +6896,27 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-host-birth-gate" bash tests/scripts/test-git-data-host-birth-gate.sh
   run_suite "tests/scripts/betterstack-read-classify" bash tests/scripts/test-betterstack-read-classify.sh
   run_suite "tests/scripts/git-data-boot-signal-poll" bash tests/scripts/test-git-data-boot-signal-poll.sh
-  run_suite "tests/scripts/git-data-birth-readiness-gate" bash tests/scripts/test-git-data-birth-readiness-gate.sh
+  # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
+  run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
+  # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same
+  # registration reason as the three above (tests/scripts/ is outside both auto-globs).
+  run_suite "tests/scripts/bastion-host-birth-gate" bash tests/scripts/test-bastion-host-birth-gate.sh
+  run_suite "tests/scripts/bastion-boot-verify" bash tests/scripts/test-bastion-boot-verify.sh
+  # #12879 (ADR-327 step 2b): the bastion replace gate (its identity check runs on the saved read) and the
+  # replace/create workflow wiring, executed step by step (CTO ruling Q-R4).
+  run_suite "tests/scripts/bastion-host-replace-gate" bash tests/scripts/test-bastion-host-replace-gate.sh
+  # #12867 J-a: DR-1, R10 and C2 (jump_holder_verdict, ci_key_rotation_gate) plus the repo apply-site sweeps.
+  run_suite "tests/scripts/jump-holder-gate" bash tests/scripts/test-jump-holder-gate.sh
+  run_suite "tests/scripts/bastion-host-replace-workflow" bash tests/scripts/test-bastion-host-replace-workflow.sh
+  # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — closed
+  # GIT_DATA_BIRTH_READINESS_GATE_PATHS edge set; counted [skip] on the else arm.
+  if _diff_touches --pr-gated "${GIT_DATA_BIRTH_READINESS_GATE_PATHS[@]}"; then
+    run_suite "tests/scripts/git-data-birth-readiness-gate" bash tests/scripts/test-git-data-birth-readiness-gate.sh
+  else
+    _relevance_declined=$((_relevance_declined + 1))
+    skip_suite "tests/scripts/git-data-birth-readiness-gate" "relevance" \
+      "bash tests/scripts/test-git-data-birth-readiness-gate.sh"
+  fi
   # (#7025) The rung-2 evidence-capture decision function. Registered HERE for the same
   # reason as every line around it: nothing auto-discovers tests/scripts/. This script is
   # what decides whether the file that RELEASES the birth interlock gets written, so an
@@ -6450,6 +6937,31 @@ if want_scripts; then
   # allow-sets fail closed). Registered HERE for the same reason as the rung2 and
   # inngest-provision entries above: nothing auto-discovers tests/scripts/.
   run_suite "tests/scripts/cf-lb-overlay-gate" bash tests/scripts/test-cf-lb-overlay-gate.sh
+  # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
+  # scripts/*.test.sh is not globbed, so this line is its only registration.
+  run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh
+  # (#12931, #9294) The deploy-channel narrow-load check (12) and the migration runbook's text
+  # contract (its Phase 5 corrections). Both suites outlived the migration machinery.
+  run_suite "tests/scripts/cf-account-migration-scope" bash tests/scripts/test-cf-account-migration-scope.sh
+  run_suite "tests/scripts/cf-account-migration-runbook" bash tests/scripts/test-cf-account-migration-runbook.sh
+  # (#13300 review, CTO ruling R1) The web-platform root declares no plan-time code: no data "http"/"external"
+  # in the root or modules/**, no .tf.json. Moved out of the scope suite's deleted A9-plan-time-data check.
+  run_suite "tests/scripts/web-platform-plan-time-data" bash tests/scripts/test-web-platform-plan-time-data.sh
+  # (#12931 Phase 5 token slice, CTO ruling F11) The old-login token re-mint bootstrap suite (stub doppler
+  # and curl, real approval hook; it finds bootstrap.sh in the spec directory by glob, before and after
+  # archive-kb). `--mutants` runs its mutation section alone; the default run includes it.
+  run_suite "tests/scripts/cf-old-login-token-remint-bootstrap" bash tests/scripts/test-cf-old-login-token-remint-bootstrap.sh
+  # (#12931 Phase 5 token slice, CTO ruling D1) The committed dashboard browser bodies beside that
+  # bootstrap (p5-mint.js, p5-revoke.js under a browser_run_code_unsafe emulation in stock node, and the
+  # one-shot 127.0.0.1 sink p5-sink.py) plus their p5-browser.sha256 pin; found by glob like its sibling.
+  run_suite "tests/scripts/cf-old-login-token-remint-browser" bash tests/scripts/test-cf-old-login-token-remint-browser.sh
+  # (#13799 Phase 3, Guard 5) The keyward dedicated-account mint/revoke bodies (apps/keyward/bin/keyward-mint.js,
+  # keyward-revoke.js, pinned by keyward-browser.sha256) under the same browser_run_code_unsafe emulation, plus the
+  # hand-off to the archived p5-sink.py run in place. `--mutants` runs its mutation section alone.
+  run_suite "tests/scripts/keyward-mint-browser" bash tests/scripts/test-keyward-mint-browser.sh
+  # (#13157) The bastion Logs-source bootstrap suite (stub curl, doppler and gh that record argv; the real
+  # approval hook and library): every stage, and no credential sentinel in any argv or output (hygiene S2).
+  run_suite "tests/scripts/bastion-logs-bootstrap" bash tests/scripts/test-bastion-logs-bootstrap.sh
   # (#7226 / #5914, ADR-237) SSH host-key pinning guards. Registered HERE for the same
   # reason as the lines above: nothing auto-discovers tests/scripts/. Guard 1 (no unpinned
   # host-key option anywhere in the tree), its mutation harness, and the track.sh
@@ -6478,7 +6990,16 @@ if want_scripts; then
   # greenly. Both are registered here in the same commit that adds them.
   run_suite "tests/scripts/betterstack-absence-classifier" bash tests/scripts/test-betterstack-absence-classifier.sh
   run_suite "tests/scripts/betterstack-ingest-probe" bash tests/scripts/test-betterstack-ingest-probe.sh
-  run_suite "tests/scripts/betterstack-roundtrip-latency" bash tests/scripts/test-betterstack-roundtrip-latency.sh
+  # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — this is the UNIT suite for
+  # the followthrough probe (stubbed, never live), so its verdict is a property of
+  # the closed BETTERSTACK_ROUNDTRIP_LATENCY_PATHS edge set; counted [skip] below.
+  if _diff_touches --pr-gated "${BETTERSTACK_ROUNDTRIP_LATENCY_PATHS[@]}"; then
+    run_suite "tests/scripts/betterstack-roundtrip-latency" bash tests/scripts/test-betterstack-roundtrip-latency.sh
+  else
+    _relevance_declined=$((_relevance_declined + 1))
+    skip_suite "tests/scripts/betterstack-roundtrip-latency" "relevance" \
+      "bash tests/scripts/test-betterstack-roundtrip-latency.sh"
+  fi
   run_suite "tests/scripts/rule-id-regex-parity" python3 -m unittest tests.scripts.test_rule_id_regex_parity
   run_suite "tests/scripts/rule-metrics-aggregate" bash tests/scripts/test-rule-metrics-aggregate.sh
   run_suite "scripts/rule-metrics-aggregate" bash scripts/rule-metrics-aggregate.test.sh
@@ -6488,7 +7009,7 @@ if want_scripts; then
   # directory, so they are registered here explicitly. This is the
   # ratchet SUITE's only registration: lint-orphan-test-suites.sh refuses double coverage,
   # so the ci.yml step that used to run it was removed. The ratchet LINT itself runs as a
-  # step in the required `rule-body-lint` job, which is the depth-0 base it needs.
+  # step in the `rule-body-lint` member block of the required `guards-ruleset` job, which is the depth-0 base it needs.
   run_suite "scripts/classify-workflow-transitions" bash scripts/classify-workflow-transitions.test.sh
   run_suite "scripts/measure-plan-sharp-edges-turns" bash scripts/measure-plan-sharp-edges-turns.test.sh
   # #8377 / ADR-235 — the regen-if-stale gate in front of the now-untracked KB index.
@@ -6521,6 +7042,8 @@ if want_scripts; then
   run_suite "scripts/capture-web-1-host-key" bash scripts/capture-web-1-host-key.test.sh
   # #9151: the web-2 twin (same hermetic stub harness; cattle-host re-key semantics).
   run_suite "scripts/capture-web-2-host-key" bash scripts/capture-web-2-host-key.test.sh
+  # #12867 J-a: the bastion pin capture (refuses under CI; console read stubbed; synthesized keys).
+  run_suite "scripts/capture-bastion-host-key" bash scripts/capture-bastion-host-key.test.sh
   # #9151: the no-SSH ci-deploy.sh parity read (fixture-driven; no network).
   run_suite "scripts/check-deploy-script-parity" bash scripts/check-deploy-script-parity.test.sh
   # #9239 Guard 1: the revision-bump gate's own fixture matrix (synthetic
@@ -6664,6 +7187,13 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-root-key-arm" bash tests/scripts/test-git-data-root-key-arm.sh
   run_suite "tests/scripts/git-data-root-token-census" bash tests/scripts/test-git-data-root-token-census.sh
   run_suite "tests/scripts/infra-privileged-tier-census" bash tests/scripts/test-infra-privileged-tier-census.sh
+  # #12158 (D2-2): text pins for the staged relay script — stdin delivery to the environment
+  # secret, xtrace refusal, generated-operator-script v2 contract.
+  run_suite "tests/scripts/relay-inngest-write-token-12158" bash tests/scripts/test-relay-inngest-write-token-12158.sh
+  # Sole-copy LUKS Guard 1 (#9927 item 10, ADR-282): registered HERE so a red Guard 1 blocks merge through the required `test` context
+  # (test-scripts). Also covered by the infra runner glob (deploy-script-tests), hence its DOUBLE_COVERED_ACK entry in
+  # scripts/lint-orphan-test-suites.sh; the G2f pin in plugins/soleur/test/terraform-target-parity.test.ts (test-bun leg) keeps this line from being dropped.
+  run_suite "apps/web-platform/infra/inngest-luks-sole-copy" bash apps/web-platform/infra/inngest-luks-sole-copy.test.sh
   # G1 (#9294): the deploy-channel trio census and its expiring (file, name) baseline.
   run_suite "tests/scripts/trio-baseline-census" bash tests/scripts/test-trio-baseline-census.sh
   # #11294: the random_* id redaction filter that keeps a random_id's key bytes out of every public terraform log, issue and comment.
@@ -6673,6 +7203,8 @@ if want_scripts; then
   # against synthetic fixtures and the real tree by this suite). Registered HERE because nothing
   # auto-discovers tests/scripts/.
   run_suite "tests/scripts/hcloud-token-readonly-no-fallback-scan" bash tests/scripts/test-hcloud-token-readonly-no-fallback-scan.sh
+  # G1 PR-2 (#9294): the deploy Access token is forgotten from state (removed block), never destroyed.
+  run_suite "tests/scripts/deploy-access-token-forget" bash tests/scripts/test-deploy-access-token-forget.sh
   # apply-github-infra.yml::apply soleur-infra token shape (#9360): the third consumer of the
   # mint composite gets the shape rows its two siblings carry. tests/scripts/ is not
   # auto-discovered, so this line IS the registration.
@@ -6728,6 +7260,14 @@ if want_scripts; then
   run_suite "tests/scripts/sentry-full-root-apply" bash tests/scripts/test-sentry-full-root-apply.sh
   run_suite "tests/scripts/sentry-destroy-gate-verdict" bash tests/scripts/test-sentry-destroy-gate-verdict.sh
   run_suite "tests/scripts/sentry-squash-ack-detect" bash tests/scripts/test-sentry-squash-ack-detect.sh
+  # #12971 — the rundevoo.run destroy-guard set: full-root delete/forget
+  # counting, the fail-closed aggregator verdict, the squash-body emulation,
+  # and the whole-list DNS set-equality probe (the only mechanism that sees
+  # out-of-band-added records; nothing under tests/scripts/ is auto-discovered).
+  run_suite "tests/scripts/destroy-guard-counter-rundevoo" bash tests/scripts/test-destroy-guard-counter-rundevoo.sh
+  run_suite "tests/scripts/rundevoo-destroy-gate-verdict" bash tests/scripts/test-rundevoo-destroy-gate-verdict.sh
+  run_suite "tests/scripts/rundevoo-squash-ack-detect" bash tests/scripts/test-rundevoo-squash-ack-detect.sh
+  run_suite "tests/scripts/rundevoo-dns-set-equality" bash tests/scripts/test-rundevoo-dns-set-equality.sh
   run_suite "tests/scripts/sentry-create-gate" bash tests/scripts/test-sentry-create-gate.sh
   # #7650 Phase 2 — Guard A (create protection, now wired into BOTH workflow jobs)
   # and Guard B (the forget<->import bijection) for the sentry_alert adoption.
@@ -6744,7 +7284,16 @@ if want_scripts; then
   # every happy-path test anyone writes. This suite is one row per DRIFT CLASS the
   # probe's header claims to detect, so the claim is checked rather than asserted.
   # Hermetic: the live GET is replaced by SENTRY_FIXTURE_RULES throughout.
-  run_suite "tests/scripts/sentry-alert-live-fidelity" bash tests/scripts/test-sentry-alert-live-fidelity.sh
+  # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — fixture-driven despite the
+  # "live" in its name, so its verdict is a property of the closed
+  # SENTRY_ALERT_LIVE_FIDELITY_PATHS edge set; counted [skip] below.
+  if _diff_touches --pr-gated "${SENTRY_ALERT_LIVE_FIDELITY_PATHS[@]}"; then
+    run_suite "tests/scripts/sentry-alert-live-fidelity" bash tests/scripts/test-sentry-alert-live-fidelity.sh
+  else
+    _relevance_declined=$((_relevance_declined + 1))
+    skip_suite "tests/scripts/sentry-alert-live-fidelity" "relevance" \
+      "bash tests/scripts/test-sentry-alert-live-fidelity.sh"
+  fi
   # (#7843) The argv-bearer sweep's CONVERSION BATTERY (Guard 2). Registered HERE for the
   # reason every line around it is: nothing auto-discovers tests/scripts/, and the orphan
   # linter's producer is `*.test.sh`. Hermetic: a PATH-shim curl, synthesized tokens, no
@@ -6824,7 +7373,7 @@ if want_scripts; then
   # #9323 soak probe's own contract suite (fake gh): exit-code semantics 0/1/2/3/78. EXPLICIT, because
   # scripts/followthroughs/ is covered by no glob here.
   run_suite "scripts/followthroughs/pr-battery-gate-saving-9323" bash scripts/followthroughs/pr-battery-gate-saving-9323.test.sh
-  # ADR-262 Guard 1: the pull_request gate over the five self-test mutation batteries. Explicit run_suite
+  # ADR-262 Guard 1: the pull_request gate over the fifteen self-test mutation batteries. Explicit run_suite
   # (scripts/*.test.sh is covered by no glob here), classified ALWAYS_ON (it is a runner-SUT property
   # suite), and registered at the end of the block for the positional-shard reason stated just above.
   run_suite "scripts/test-all-pr-battery-gate" bash scripts/test-all-pr-battery-gate.test.sh
@@ -6870,25 +7419,14 @@ if want_scripts; then
   # #9512: the push-dedupe soak probe's exit-code contract (a fake gh, an injected clock, and mutation rows over
   # copies of the probe). Same explicit-registration and LAST-in-block reasons as above.
   run_suite "scripts/followthroughs/ci-push-dedupe-soak-9512" bash scripts/followthroughs/ci-push-dedupe-soak-9512.test.sh
-  # #9728 (ADR-276 S3, entry gate 6): the draft-push census instrument (synthesized fixtures, the verdict table by
-  # integer cross-multiplication, the REFUSED mutation matrix and a gh-shim round trip; offline). Same
-  # explicit-registration and LAST-in-block reasons as above.
-  run_suite "scripts/ci-draft-push-census" bash scripts/ci-draft-push-census.test.sh
   # #9728 (ADR-276 S3): the draft-light proof. Extracts the draft-light step body, the four gated conditions and the
   # test aggregator's draft arm from ci.yml and EXECUTES them under the Actions shell; mutation rows over copies.
   # Same explicit-registration and LAST-in-block reasons as above.
   run_suite "scripts/ci-draft-light" bash scripts/ci-draft-light.test.sh
-  # #9728 (ADR-276 S3): the soak probe's exit-code contract (a fake gh, an injected clock, a stub resolver and mutation
-  # rows over copies of the probe). Same explicit-registration and LAST-in-block reasons as above.
-  run_suite "scripts/followthroughs/ci-draft-light-soak-9728" bash scripts/followthroughs/ci-draft-light-soak-9728.test.sh
   # (#9812) the derive cache lib and the runner's recording/dispatch instrumentation. Explicit
   # run_suite for the same no-`scripts/*.test.sh`-glob reason; appended LAST in the block so no
   # earlier registration's positional-shard ordinal moves. Declared edge set, not always-on.
   run_suite "scripts/test-affected-derive-cache" bash scripts/test-affected-derive-cache.test.sh
-  # #9729 (ADR-276 S4, PR B): the pr-selection driver EXECUTED (real merge-commit fixture repos, a stub test-all.sh replaying
-  # the measured record shapes, a restricted PATH, and a mutant per guard row). Same explicit-registration and LAST-in-block
-  # reasons as above. Declared edge set, not always-on.
-  run_suite "scripts/ci-pr-selection" bash scripts/ci-pr-selection.test.sh
   # #7530 (PR 10320): the clientIP-alert post-merge probe's exit-code contract (same stubs, plus the SQL the
   # probe sends compared against the committed betterstack-logs-alerts.tf text, and a no-address-in-output
   # assertion on every run). Same explicit-registration and LAST-in-block reasons as above.
@@ -6899,6 +7437,75 @@ if want_scripts; then
   run_suite "scripts/watch-lint-ratchet-reeval-10515" bash scripts/watch-lint-ratchet-reeval-10515.test.sh
   run_suite "scripts/watch-brand-hex-triggers-11177" bash scripts/watch-brand-hex-triggers-11177.test.sh
   run_suite "scripts/watch-shard-balance-11564" bash scripts/watch-shard-balance-11564.test.sh
+  run_suite "scripts/watch-wallclock-p90-11774" bash scripts/watch-wallclock-p90-11774.test.sh
+  # #12156 (ADR-276 amendment): the oracle-lane driver EXECUTED (fixture-diff battery over the real driver, the
+  # surface/exclusion/extent mutation rows, output-grammar pins, the lock and fail-closed defaults, and the
+  # manifest↔registration parity assertion). Same explicit-registration and LAST-in-block reasons as above.
+  # Declared edge set, not always-on.
+  run_suite "scripts/ci-oracle-lane" bash scripts/ci-oracle-lane.test.sh
+  # #12089 review: the umbrella-aggregate parity lint — for each umbrella job
+  # (guards-ruleset, guards-advisory in ci.yml; quality-guards, quality-advisory
+  # in pr-quality-guards.yml; secret-guards in secret-scan.yml) asserts every
+  # `- id:` member step appears in exactly one `member(...)` call in the
+  # aggregate run block, every member `if:` carries `!cancelled()`, and an
+  # `aggregate` step exists. Live lint (no .test.sh wrapper); appended LAST in
+  # the block so no earlier registration's positional-shard ordinal moves.
+  run_suite "scripts/lint-umbrella-aggregate" bash scripts/lint-umbrella-aggregate.sh
+  # #10859 (PR3b, ADR-276 ruling (a) of 2026-11-06): the oracle-review-required driver EXECUTED (stub gh/git
+  # battery over the real driver — bound-approval, author, stale-SHA, member-enumeration and fail-closed rows,
+  # a mutation battery on the binding/latest-run/missing axes, and the cla-verify enumeration parity pin).
+  # Same explicit-registration and LAST-in-block reasons as above. Declared edge set, not always-on.
+  run_suite "scripts/ci-oracle-review" bash scripts/ci-oracle-review.test.sh
+  # #12396: the parked-hold member step of secret-guards, EXECUTED under a stubbed gh (live label read, fail-closed rows,
+  # the workflow run: block under the runner shell, mutation rows). Declared edge set, not always-on.
+  run_suite "scripts/ci-parked-hold" bash scripts/ci-parked-hold.test.sh
+  # #13123: the kb-archive member step of guards-ruleset, EXECUTED over synthesized repositories and compared with the real
+  # hook (census parity, fail-closed and label arms, wiring pins, mutation rows). Declared edge set, not always-on.
+  run_suite "scripts/ci-kb-archive-gate" bash scripts/ci-kb-archive-gate.test.sh
+  # #12429: the credential-free pre-flag counts helper, EXECUTED against a stubbed fetch (key validation, jq -e parse,
+  # fail-closed rows, mutants). Declared edge set, not always-on.
+  run_suite "scripts/legal-acceptance-counts" bash scripts/legal-acceptance-counts.test.sh
+  # #12269 (lever E): exit-code harness for the merge-queue max_entries_to_build soak probe —
+  # both tf-value arms, the real 8-col wallclock tracker schema (seconds), the Report-refreshed
+  # postdate check, and the churn signal. Registered EXPLICITLY (scripts/followthroughs/*.test.sh
+  # is not in SUITE_GLOBS). Its exit code drives the sweeper's keep/revert verdict on #12269, so a
+  # vacuous PASS must redden CI.
+  run_suite "scripts/followthroughs/mq-lever-e-verdict-12269" bash scripts/followthroughs/mq-lever-e-verdict-12269.test.sh
+  # #12587: exit-code + contamination harness for the placement_decision split soak probe.
+  # Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit
+  # code decides whether the sweeper closes #12587, so the two reverted-field arms the suite
+  # mutation-proves — SYSLOG_IDENTIFIER isolation (the rotating container short ID under
+  # untagged docker journald) and .message extraction (quotation/deprecation text, never the
+  # pino payload) — must redden CI rather than reopen a never-firing verdict.
+  run_suite "scripts/followthroughs/placement-decision-forward-9137" bash scripts/followthroughs/placement-decision-forward-9137.test.sh
+  # #12348: the advisory-id/safe-status pairing lint (ADR-322). The unit suite (in-process matrix, CLI rows
+  # against temp repos, mutants graded by their named killer) and the -live scan of every knowledge-base/
+  # index entry. The -live row is always-on and the unit row is edge-selected on its read set
+  # (its edge array is in scripts/lib/test-affected-paths.sh); their shard legs are manifest rows
+  # in scripts/suite-shard-legs.tsv. The -live row runs under `python3 -I` like the CI member step.
+  run_suite "scripts/lint-cve-safe-status" bash scripts/lint-cve-safe-status.test.sh
+  # #12626: exit-code harness for the scheduled main-health-monitor mutation-leg confirmation probe
+  # (>=2 post-merge soleur-ai[bot] workflow_dispatch runs, each carrying all three
+  # test-webplat-mutations legs green). Registered EXPLICITLY
+  # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Seated near the block tail: the G2-anchor
+  # grammar admits no anchor after a `python3 -I` argv, so the -live line below must stay last.
+  # Its exit code decides whether the sweeper closes the #12626 follow-through tracker, so a
+  # vacuous PASS must redden CI.
+  run_suite "scripts/followthroughs/main-health-monitor-mutations-12626" bash scripts/followthroughs/main-health-monitor-mutations-12626.test.sh
+  # #9172: exit-code harness for the notify-only archive-kb-staged-rename-9136 probe (5 = ACTION
+  # REQUIRED, 2 = NOT YET, 3 = CANNOT ESTABLISH, 78 = xtrace; never 0 or 1, which would close the
+  # tracker or read as FAIL). Explicit because scripts/followthroughs/*.test.sh is not in SUITE_GLOBS;
+  # seated just above the -live line, which must stay last. Its manifest rows come from the shard
+  # regeneration.
+  run_suite "scripts/followthroughs/archive-kb-staged-rename-9136" bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh
+  # #13311 / ADR-337 Stage 3: 72h hosted KB semantic OOM soak grader (Better Stack + Sentry).
+  run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
+  # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
+  # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
+  run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
+  
 fi
 
 # Named bun-test entries — bun shard.
@@ -6907,6 +7514,16 @@ if want_bun; then
   run_suite "test/x-community" bun test test/x-community.test.ts
   run_suite "test/linkedin-community" bun test test/linkedin-community.test.ts
   run_suite "test/pre-merge-rebase" bun test test/pre-merge-rebase.test.ts
+  # keyward Worker + Durable Object (#13620, ADR-341): Guard 1 and the in-memory DO runtime. Dependency-free
+  # (no package lock), so the bun shard's toolchain is all it needs. Guard 3 (apps/keyward/infra/main.test.sh)
+  # is registered in the scripts shard below as `--guard3-only`; its terraform half runs in infra-validation.yml.
+  run_suite "apps/keyward/worker" bun test apps/keyward/worker/
+  # keyward-host (#13762, ADR-341 slice B): the git-data host's Go client. go vet, go mod verify and go test
+  # (canonical parity and the policy.js oracle need bun, hence this shard); build.test.sh (build.sh refusals,
+  # one --check build, test.sh's tool gates) is its own registration. Both fail closed under CI without go;
+  # ci.yml test-bun and main-health-monitor's bun leg run actions/setup-go.
+  run_suite "apps/keyward/host" bash apps/keyward/host/test.sh
+  run_suite "apps/keyward/host/build.test.sh" bash apps/keyward/host/build.test.sh
 fi
 
 # Vitest in apps/web-platform — webplat shard.
@@ -7027,7 +7644,10 @@ if want_webplat; then
   run_suite "apps/web-platform [repo-wide+component]" env VITEST_SHARD="${VITEST_SHARD:-}" \
     WEBPLAT_RELATED="${_webplat_related:-}" bash apps/web-platform/scripts/vitest-related.sh bundle
 
-  if _diff_touches "${WEBPLAT_APP_PATHS[@]}"; then
+  # #9340 / ADR-262 (2026-11-12 addendum): the `unit` arm is --pr-gated on
+  # WEBPLAT_APP_PATHS; `repo-wide+component` above stays ungated as the containment
+  # authority, and merge_group/scheduled runs still run the full battery.
+  if _diff_touches --pr-gated "${WEBPLAT_APP_PATHS[@]}"; then
     run_suite "apps/web-platform [unit]" env VITEST_SHARD="${VITEST_SHARD:-}" \
       WEBPLAT_RELATED="${_webplat_related:-}" bash apps/web-platform/scripts/vitest-related.sh unit
   else
@@ -7064,19 +7684,51 @@ if want_webplat; then
   run_suite "scripts/followthroughs/ccla-representative-icla-7922" bash scripts/followthroughs/ccla-representative-icla-7922.test.sh
   # #10455: the notify-only home-census reminder probe. EXPLICIT because scripts/followthroughs/ matches no SUITE_GLOBS entry.
   run_suite "scripts/followthroughs/home-census-run-10455" bash scripts/followthroughs/home-census-run-10455.test.sh
+  # #12626 — the three webplat mutation batteries move OFF the vitest-shard legs. VITEST_SHARD partitions vitest
+  # only, so an unconditional registration ran each battery IN FULL on EVERY shard — the duplicated serial cost
+  # that pushed the monitor and CI legs past their step ceilings (#12626). On a VITEST_SHARD leg each registration
+  # declines through skip_suite — a decline is a verdict (ADR-181), counted in the denominator — with a reason
+  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (three approval rows legs plus
+  # one leg for each unsplit battery in ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
   # #9776 / ADR-284: the hosted must-ask lane's mutation battery (90 anchor-asserted mutants, one targeted vitest file
   # each, on a COPY of the app tree). EXPLICIT, and in THIS shard: `apps/web-platform/test/*.test.sh` matches no
   # SUITE_GLOBS entry, and the battery needs apps/web-platform/node_modules/.bin/vitest, which the `test-scripts`
   # shard does not install. Its own control run reds the suite when the unedited copy is not green.
-  run_suite "apps/web-platform/test/destroy-ask-mutation" bash apps/web-platform/test/destroy-ask-mutation.test.sh
+  if [[ -n "${VITEST_SHARD:-}" ]]; then
+    skip_suite "apps/web-platform/test/destroy-ask-mutation" "test-webplat-mutations" \
+      "bash apps/web-platform/test/destroy-ask-mutation.test.sh"
+  else
+    run_suite "apps/web-platform/test/destroy-ask-mutation" bash apps/web-platform/test/destroy-ask-mutation.test.sh
+  fi
   # #4672 / ADR-309: the approval consume gate's Guard 1 mutation battery (anchor-asserted mutants of the SQL consume
   # predicate, the canonical hash, the gated flow, the wait loop, the flag read and the census, one targeted vitest file
   # each, on a COPY of the app tree). EXPLICIT, and in THIS shard, for the same reason as destroy-ask-mutation.
-  run_suite "apps/web-platform/test/approval-guard1-mutation" bash apps/web-platform/test/approval-guard1-mutation.test.sh
+  if [[ -n "${VITEST_SHARD:-}" ]]; then
+    skip_suite "apps/web-platform/test/approval-guard1-mutation" "test-webplat-mutations" \
+      "bash apps/web-platform/test/approval-guard1-mutation.test.sh"
+  else
+    run_suite "apps/web-platform/test/approval-guard1-mutation" bash apps/web-platform/test/approval-guard1-mutation.test.sh
+  fi
   # #10455: the home-census Guard 1/4 mutation battery (23 anchor-asserted mutants on a COPY of the app tree; the full
   # run is reviewer-only behind HOME_CENSUS_MUTATIONS=1, the always-on part is the baseline, vacuity, landing and
   # instrument control). EXPLICIT, and in THIS shard, for the same reason as destroy-ask-mutation.
-  run_suite "apps/web-platform/test/home-census-mutations" bash apps/web-platform/test/home-census-mutations.test.sh
+  if [[ -n "${VITEST_SHARD:-}" ]]; then
+    skip_suite "apps/web-platform/test/home-census-mutations" "test-webplat-mutations" \
+      "bash apps/web-platform/test/home-census-mutations.test.sh"
+  else
+    run_suite "apps/web-platform/test/home-census-mutations" bash apps/web-platform/test/home-census-mutations.test.sh
+  fi
+
+  # #12906 PR-1b: the offline and real-kernel suite of the Agent SDK allow-cache re-measure script. EXPLICIT, and in THIS
+  # shard, for the same reason as destroy-ask-mutation: it runs apps/web-platform/node_modules/.bin/tsx, which the
+  # `test-scripts` legs do not install. VITEST_SHARD partitions vitest only, so it runs on the FIRST shard of whatever
+  # matrix size is configured (`1/*`, never a literal `1/2`) and declines on the others.
+  if [[ -z "${VITEST_SHARD:-}" || "${VITEST_SHARD}" == 1/* ]]; then
+    run_suite "apps/web-platform/test/remeasure-sdk-sandbox-network-cache" bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
+  else
+    skip_suite "apps/web-platform/test/remeasure-sdk-sandbox-network-cache" "test-webplat-first-shard" \
+      "bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh"
+  fi
 
   # #9815: the wrapper + eligibility suite for the `related` narrowing. EXPLICIT,
   # in THIS arm for the same reason as destroy-ask-mutation — it drives the
@@ -7117,6 +7769,11 @@ fi
 # .claude/hooks/*.test.sh added 2026-05-15 (#3799 prereq to #3789); covers the
 # 8 hook tests that previously only the session-rules-loader entry pulled in.
 if want_scripts; then
+  # keyward custody audit (#13620): bash + jq over synthesized fixtures, no network.
+  run_suite "apps/keyward/bin/keyward-custody-audit.test.sh" bash apps/keyward/bin/keyward-custody-audit.test.sh
+  # keyward Guard 3 (#13620, ADR-341), scanner + mutation rows only (python3, no terraform): this is the run that
+  # sees a worker-only PR on every PR. fmt/validate need terraform and run in infra-validation.yml's validate matrix.
+  run_suite "apps/keyward/infra/main-guard3" bash apps/keyward/infra/main.test.sh --guard3-only
   # #7103 R3/R4/R5(b) + the R5(a) follow-up. These live in scripts/, which the glob below does
   # NOT cover (it reaches scripts/lib/*.test.sh, not scripts/*.test.sh), so each is registered
   # explicitly — an unregistered gate is the #3366 class, a suite whose whole claim is "this
@@ -7129,6 +7786,8 @@ if want_scripts; then
   # never documented to have. `test-scripts` is the job ci.yml describes as "bash + python3",
   # which is where the other 33 scripts/*.test.sh siblings already run.
   run_suite "scripts/betterstack-assert-absence" bash scripts/betterstack-assert-absence.test.sh
+  # #12867 J-log: the read-only jump login log reader (bash + jq, no network under BJR_TEST).
+  run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.
@@ -7264,29 +7923,32 @@ if want_scripts; then
     # `run_suite "$f" bash "$f"` below is left byte-for-byte unchanged, so the glob's discovery
     # surface is untouched and the suite is still registered exactly once, by the glob.
     if [[ "$f" == "plugins/soleur/test/c4-from-components.test.sh" ]]; then
-      if ! _diff_touches "${C4_PRODUCER_PATHS[@]}"; then
+      if ! _diff_touches --pr-gated "${C4_PRODUCER_PATHS[@]}"; then
         _relevance_declined=$((_relevance_declined + 1))
         skip_suite "plugins/soleur/test/c4-from-components.test.sh" "relevance" \
           "bash plugins/soleur/test/c4-from-components.test.sh"
         continue
       fi
     fi
-    # ROWS-SPLIT (#11562 / lint-orphan #8864 shape): as one ~25-min atomic suite this
-    # battery was the test-scripts shard's worst leg, so it registers THREE times —
-    # the -a/-b/-c arms below carrying complementary --rows ranges over its
-    # DECLARED_TOTAL gated sites. Unconditional like its siblings (no relevance gate,
-    # so no skip_suite pairing — the suite is never declined). The boundary lives in
-    # the FLAG ARGUMENT, never the label; the union tiling 1..DECLARED_TOTAL is
-    # asserted by plugins/soleur/test/scripts-shard-totality.test.sh, and the ranges
-    # must pin to distinct legs in the committed manifests. A DECLARED_TOTAL bump in
-    # the battery must land in the same commit as a re-split of these ranges.
-    if [[ "$f" == "plugins/soleur/test/ci-pr-affected-replay.test.sh" ]]; then
-      # Literal path in argv, never "$f": the totality checker resolves each
-      # arm's battery from the run_suite command token and dies on <unresolved>.
-      run_suite "plugins/soleur/test/ci-pr-affected-replay-a" bash plugins/soleur/test/ci-pr-affected-replay.test.sh --rows 1-193
-      run_suite "plugins/soleur/test/ci-pr-affected-replay-b" bash plugins/soleur/test/ci-pr-affected-replay.test.sh --rows 194-386
-      run_suite "plugins/soleur/test/ci-pr-affected-replay-c" bash plugins/soleur/test/ci-pr-affected-replay.test.sh --rows 387-578
-      continue
+    # #9340 / ADR-262 (2026-11-12 addendum): two more glob-registered admits, same
+    # shape as c4 above — one `if` block each, --pr-gated inside the block, the
+    # glob's `run_suite "$f" bash "$f"` line untouched so each suite is still
+    # registered exactly once and one-array-one-call-site holds.
+    if [[ "$f" == "plugins/soleur/test/monitor-pr-checks.test.sh" ]]; then
+      if ! _diff_touches --pr-gated "${MONITOR_PR_CHECKS_PATHS[@]}"; then
+        _relevance_declined=$((_relevance_declined + 1))
+        skip_suite "plugins/soleur/test/monitor-pr-checks.test.sh" "relevance" \
+          "bash plugins/soleur/test/monitor-pr-checks.test.sh"
+        continue
+      fi
+    fi
+    if [[ "$f" == "plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh" ]]; then
+      if ! _diff_touches --pr-gated "${PLAYWRIGHT_MCP_REDACT_PROXY_PATHS[@]}"; then
+        _relevance_declined=$((_relevance_declined + 1))
+        skip_suite "plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh" "relevance" \
+          "bash plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh"
+        continue
+      fi
     fi
     run_suite "$f" bash "$f"
   done
@@ -7411,11 +8073,14 @@ if want_scripts_heavy; then
   # the suite, the reason, and the exact re-run command. Reading the floor as coverage of a run
   # that never happened is the same green-that-is-not-evidence shape ADR-181 closes one level up.
   #
-  # RELEVANCE-GATED (ADR-181) — declined on 56% of recent commits. `run_suite … bash
-  # .github/scripts/test/run-all.sh` keeps its
+  # RELEVANCE-GATED (ADR-181) — declined on 56% of recent commits; #9340 admits it
+  # to --pr-gated (ADR-262 2026-11-12 addendum) — the required
+  # `guard-script-fixture-tests` home in pr-quality-guards.yml still runs this
+  # runner on every PR, so a decline here can never merge an escape. `run_suite …
+  # bash .github/scripts/test/run-all.sh` keeps its
   # command shape byte-for-byte because scripts/lint-orphan-test-suites.sh's REQUIRED_RUNNERS check
   # anchors on the COMMAND, not the label.
-  if _diff_touches "${GITHUB_SCRIPTS_SUITE_PATHS[@]}"; then
+  if _diff_touches --pr-gated "${GITHUB_SCRIPTS_SUITE_PATHS[@]}"; then
     run_suite ".github/scripts/test/run-all.sh" bash .github/scripts/test/run-all.sh
   else
     _relevance_declined=$((_relevance_declined + 1))

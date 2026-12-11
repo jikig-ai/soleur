@@ -43,7 +43,7 @@ const {
   mockGetCurrentRepoUrl: vi.fn(),
   mockGetCurrentRepoStatus: vi.fn(),
   mockResolveEffectiveInstallationId: vi.fn(),
-  mockSyncPull: vi.fn(),
+  mockSyncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   mockSendToClient: vi.fn(),
   mockCaptureException: vi.fn(),
   mockReportSilentFallback: vi.fn(),
@@ -125,6 +125,10 @@ vi.mock("@/server/resolve-web-egress", () => ({
   resolveWebEgressStrict: vi.fn(async () => false),
 }));
 vi.mock("@/server/egress-forwarder", () => ({
+  markEgressRevoked: vi.fn(),
+  EgressRevokedError: class extends Error {},
+  egressRevocationEpoch: () => 0,
+  isEgressRevoked: () => false,
   spawnEgressForwarder: vi.fn(),
   teardownEgressForwarder: vi.fn(),
   reapOrphanEgressForwarders: vi.fn(),
@@ -246,7 +250,11 @@ function setupSupabaseMock() {
         select: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            order: () => Promise.resolve({ data: [], error: null }),
+            neq: () => chain,
+            is: () => chain,
+            in: () => chain,
+            order: () => chain,
+            limit: () => Promise.resolve({ data: [], error: null }),
             then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
           };
           return chain;

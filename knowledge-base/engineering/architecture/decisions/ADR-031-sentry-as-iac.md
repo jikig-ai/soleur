@@ -1195,6 +1195,24 @@ crons, muted monitors, and surfaces covered by downstream Better Stack journald 
   re-accretes past ~60 (#6590's own revisit criterion), and prune again on any future
   `single-user incident` cost regression.
 
+**Amendment (2026-11-13, IaC token rotation tool) — the rotation path and its store set.**
+
+- The IaC token is rotated by `scripts/rotate-sentry-actions-ro-token.sh --profile iac`, whose
+  `iac` `EXPECTED_SCOPES` is the executable copy of §"Why a dedicated Internal Integration"'s
+  scope set; `scripts/rotate-sentry-actions-ro-token.test.sh` pins the two against each other.
+  Runbook: `knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md`
+  §IaC token rotation.
+- **Store set, named.** The GitHub repository secret, Doppler `soleur/prd` (the operator-run
+  mirror named in the 2026-09-11 amendment) and Doppler `soleur/prd_terraform` (read as
+  `SENTRY_IAC_AUTH_TOKEN` by the local Sentry-root workflow, `apps/web-platform/infra/sentry/README.md`).
+  A Doppler branch config either inherits the root's value or holds its own copy, so the tool
+  writes `prd_terraform` explicitly and classifies every other `prd_*` config that lists the key
+  by read-back digest; removal of the own-copy carriers is #12740.
+- **Permission form.** The `.auth.scopes` set above carries no `org:ci`, although the form above
+  lists `CI=checked`. If a rebuilt integration's token reads back with `org:ci` (or any other
+  extra), the tool's exact-equality gate refuses it before any store: uncheck the extra in-page
+  and re-read the scopes on the same token.
+
 ## Consequences
 
 ### Positive
@@ -1268,3 +1286,15 @@ operative reframe.
 
 See plan §"Open Questions" OQ4 for the full dissent text and re-evaluation
 criteria.
+
+## Addendum — 2026-12-05 (#13559)
+
+The provider-schema statement in the Decision section ("`trigger_conditions` offers ...
+`event_frequency_count`") stays true of provider `0.15.7`, but it no longer describes what
+Sentry accepts. Since getsentry/sentry PR #129225 (2026-11-19) every workflow create and update
+rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+`event_frequency_count` is an action-filter condition. Rules stored before that change keep
+firing. New or edited rules use only the four lifecycle triggers, or an empty group to page on
+every event; tripwire Guard 5 enforces it. Recipes and the legacy-rule migration:
+`apps/web-platform/infra/sentry/README.md` "Trigger conditions Sentry accepts (#13559)";
+tracking #13563.

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "plugin": "soleur",
-  "count": 67,
+  "count": 70,
   "agents": [
     {
       "id": "soleur:engineering:cto",
@@ -92,6 +92,13 @@
       "path": "agents/engineering/research/repo-research-analyst.md",
       "name": "repo-research-analyst",
       "description": "Use this agent when you need to research a repository's structure, documentation, and patterns -- architecture files, GitHub issues, contribution guidelines, and implementation patterns. Unlike soleur:engineering:research:git-history-analyzer (commit history), this agent examines repo structure, docs, issues, and templates.",
+      "model": "haiku"
+    },
+    {
+      "id": "soleur:engineering:research:session-retrospective-analyst",
+      "path": "agents/engineering/research/session-retrospective-analyst.md",
+      "name": "session-retrospective-analyst",
+      "description": "Fresh-context analyst that reads a session transcript and run-health ledger to produce improvement proposals. Use soleur:engineering:research:repo-research-analyst for repo structure research; use this agent for session forensics.",
       "model": "haiku"
     },
     {
@@ -196,7 +203,14 @@
       "id": "soleur:engineering:review:semgrep-sast",
       "path": "agents/engineering/review/semgrep-sast.md",
       "name": "semgrep-sast",
-      "description": "Use this agent when you need deterministic static analysis security scanning using semgrep. This agent complements soleur:engineering:review:security-sentinel by running rule-based pattern matching to catch known vulnerability signatures, hardcoded secrets, insecure function calls, and CWE patterns that LLM-based review may miss. The caller is expected to have bootstrapped semgrep via plugins/soleur/skills/review/scripts/ensure-semgrep.sh before spawning this agent.",
+      "description": "Use this agent to report the review scan receipt that soleur:engineering:review:security-sentinel reads. The orchestrator already ran the deterministic scan. This seat quotes that receipt and its finding lines. It does not run semgrep or shellcheck.",
+      "model": "inherit"
+    },
+    {
+      "id": "soleur:engineering:review:session-forensics-analyst",
+      "path": "agents/engineering/review/session-forensics-analyst.md",
+      "name": "session-forensics-analyst",
+      "description": "Use this agent when you need a fresh-context forensic analysis of a session transcript: it reads the raw transcript (and optional run-health ledger) and produces pending-operator-only improvement proposals (workflow/agent/skill changes, error-prevention rules, operator guidance, new-component proposals, learning captures, glossary entries, test additions). It must never auto-apply. Invoke from session-retrospective-compound and similar postmortem flows. Use soleur:engineering:review:code-quality-analyst for general code quality; use this agent for session-transcript forensics.",
       "model": "inherit"
     },
     {
@@ -204,6 +218,13 @@
       "path": "agents/engineering/review/test-design-reviewer.md",
       "name": "test-design-reviewer",
       "description": "Use this agent to score test quality (Farley's 8 properties) or check a diff's new tests against the test pyramid — layer classification, e2e justification markers, fast-feedback cost signals. Produces a weighted score, a separate Pyramid verdict block, and recommendations.",
+      "model": "inherit"
+    },
+    {
+      "id": "soleur:engineering:review:typescript-reviewer",
+      "path": "agents/engineering/review/typescript-reviewer.md",
+      "name": "typescript-reviewer",
+      "description": "Use this agent when you need to review TypeScript or Node.js changes against the typescript-node skill. Use soleur:engineering:review:code-quality-analyst for language-agnostic smells; use this agent for TypeScript-specific conventions.",
       "model": "inherit"
     },
     {

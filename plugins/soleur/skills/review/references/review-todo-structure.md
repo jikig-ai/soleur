@@ -16,9 +16,9 @@ gh label create code-review --description "Finding from code review" --color 0E8
 
 ## Issue Body Template
 
-The body is written to a temporary file and passed via `--body-file` to avoid `$()` command substitution permission prompts and handle arbitrary markdown safely.
+The body is written to the run-dir file named below and passed via `--body-file` to avoid `$()` command substitution permission prompts and handle arbitrary markdown safely.
 
-**Template content (write to `/tmp/review-finding-NNN.md`):**
+**Template content (write with the Write tool to `<worktree>/.soleur/runs/<run>/review-finding-NNN.md`, per item 1 of [issue-filing-checklist.md](issue-filing-checklist.md)):**
 
 ```markdown
 **Source:** PR #<pr_number> review | **Effort:** <Small|Medium|Large> | **Provenance:** <pr-introduced|pre-existing> | **Re-eval by:** <concrete trigger — see Field rules>
@@ -75,7 +75,7 @@ P1 findings get the current active milestone. P2/P3 findings get `Post-MVP / Lat
 Detect the active milestone:
 
 ```bash
-gh api repos/:owner/:repo/milestones --jq '[.[] | select(.state=="open") | select(.title | startswith("Phase"))] | sort_by(.due_on) | .[0].title // "Post-MVP / Later"'
+gh api --paginate repos/:owner/:repo/milestones --jq '[.[] | select(.state=="open") | select(.title | startswith("Phase"))] | sort_by(.due_on) | .[0].title // "Post-MVP / Later"'
 ```
 
 ## Duplicate Detection
@@ -95,12 +95,14 @@ If a match exists, skip creation and reference the existing issue in the summary
 
 ## Creation Command
 
+Filing rules and the gate's refusals (body path, literal absolute `--body-file`, own Bash call, milestone by title, the one filing exit, the dry-run) live in [issue-filing-checklist.md](issue-filing-checklist.md). Run it in order before this call.
+
 ```text
-# 1. Write body to temp file (using Write tool, not echo/cat)
-# 2. Create issue with --body-file
+# 1. Write body under the worktree (Write tool, not echo/cat)
+# 2. Create issue with a literal absolute --body-file, as its own Bash call
 gh issue create \
   --title "review: <description>" \
-  --body-file /tmp/review-finding-NNN.md \
+  --body-file <worktree>/.soleur/runs/<run>/review-finding-NNN.md \
   --label code-review \
   --label priority/p2-medium \
   --label domain/engineering \
@@ -122,7 +124,7 @@ For reviews with 15+ findings, create issues sequentially to avoid GitHub API ra
 3. Detect active milestone for P1 findings
 4. For each finding:
    - Run duplicate detection
-   - Write issue body to temp file
+   - Write issue body under the worktree ([issue-filing-checklist.md](issue-filing-checklist.md) item 1)
    - Create GitHub issue with appropriate labels and milestone
    - Record issue URL for summary
 5. Present summary with all created issue URLs
@@ -152,7 +154,7 @@ For reviews with 15+ findings, create issues sequentially to avoid GitHub API ra
 
 ## Sharp Edges
 
-- `gh issue create --milestone <value>` resolves against milestone **title**, not number. `--milestone 6` fails with `could not add to milestone '6': '6' not found` even when milestone 6 exists. Retrieve the title via `gh api /repos/<owner>/<repo>/milestones --jq '.[] | {number, title}'` and pass the title. The `number` field is REST-API-only. **Why:** filing #2272 retried with `--milestone "Post-MVP / Later"` to succeed.
+- Filing rules and gate refusals (milestone by title, body path, the `User-Impact:` taxonomy word): [issue-filing-checklist.md](issue-filing-checklist.md).
 
 ## Cost-of-Filing Gate Rationale (relocated from review/SKILL.md §5)
 
@@ -164,4 +166,4 @@ most real findings to the queue, and the queue does not drain. Raising to
 ≤100 lines AND ≤4 files moves the crossover to where the arithmetic actually
 sits.
 
-**Filing gate exit 2 wording (`.claude/hooks/guardrails.sh`).** The `User-Impact:` line must contain, as a WHOLE singular word, a term from `.claude/hooks/lib/user-surface-taxonomy.txt` (`route`, `endpoint`, `page`, `screen`, `component`, `button`, `form`, `dashboard`, `CLI`, `command`, `email`, `notification`, `document`, `report`, `invoice`, `digest`); "documents" or "routes" fails the word boundary. `Fix-Size:` appears exactly once as `<N> lines / <M> files`, measured, and a size inside the inline threshold (<=100 lines AND <=4 files) is refused outright. **Why:** #11715 review: two refused `gh issue create` calls cost a round for a plural.
+**Filing gate exit 2 wording:** the `User-Impact:` / `Fix-Size:` rules are item 5 of [issue-filing-checklist.md](issue-filing-checklist.md).

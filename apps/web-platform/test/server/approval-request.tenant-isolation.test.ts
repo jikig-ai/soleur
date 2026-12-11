@@ -685,12 +685,13 @@ describe.skipIf(!ENABLED)("migration 180 behaviour (rolled-back real rows)", () 
       expect(new Date(r1.expires_at).getTime()).toBe(new Date(r1.approval.expires_at).getTime());
       const r2 = await create(t, c, { hash: hashN(2) });
       expect(r2.created).toBe(true);
-      expect(r2.notify).toBe(false); // another pending request of the workspace was created in the last 10 minutes
+      expect(r2.notify).toBe(false); // a pending request of the workspace sent a notification in the last 10 minutes
       const reask = await create(t, c, { hash: hashN(1) });
       expect(reask.created).toBe(false);
       expect(reask.notify).toBe(false);
-      // Once the earlier requests are older than 10 minutes, the next new request notifies again.
-      await forge(t, r1.approval.id, "created_at = now() - interval '11 minutes'");
+      // Once the last SENT notification is older than 10 minutes, the next new request notifies again (mig 198 measures the
+      // window from notify_sent_at; r2 was coalesced, so it has none).
+      await forge(t, r1.approval.id, "created_at = now() - interval '11 minutes', notify_sent_at = now() - interval '11 minutes'");
       await forge(t, r2.approval.id, "created_at = now() - interval '11 minutes'");
       expect((await create(t, c, { hash: hashN(3) })).notify).toBe(true);
     });

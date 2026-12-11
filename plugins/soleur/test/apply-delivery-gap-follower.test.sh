@@ -43,11 +43,11 @@ RUNBOOK="${ADG_RUNBOOK:-$ROOT/$RUNBOOK_REL}"
 FIX="$SCRIPT_DIR/fixtures/apply-delivery-gap"
 SELF="$SCRIPT_DIR/apply-delivery-gap-follower.test.sh"
 
-MUTANT_FLOOR=24
+MUTANT_FLOOR=27
 # Per-group assertion floors, recorded from the first green full run (ADG_PRINT_COUNTS=1 prints the counts to re-derive
 # them). Enforced only on a full run: a group that silently stops asserting reds the suite.
 declare -A FLOOR=(
-  [H1]=2 [H3]=3 [H3b]=3 [H4]=5 [H5]=5 [M]=26 [R]=28 [REASONS]=1 [S1]=22 [S10]=7 [S11a]=2 [S11b]=2 [S11c]=2 [S11d]=3 [S11e]=9
+  [H1]=2 [H3]=3 [H3b]=3 [H4]=5 [H5]=5 [M]=29 [R]=28 [REASONS]=1 [S1]=22 [S10]=22 [S11a]=2 [S11b]=2 [S11c]=2 [S11d]=3 [S11e]=9
   [S11f]=2 [S12a]=4 [S12b]=5 [S13a]=9 [S13b]=2 [S13c]=2 [S14]=7 [S15]=14 [S16]=5 [S17]=3 [S18]=10 [S18b]=5 [S19]=10 [S1live]=1
   [S2]=15 [S2b-ahead]=4 [S2b-behind]=4 [S2b-diverged]=4 [S2b-identical]=4 [S3]=6 [S3c]=4 [S4]=11 [S4c]=3 [S4l]=2 [S4m]=3
   [S4n]=4 [S4o]=3 [S4x]=3 [S5]=13 [S6]=5 [S6d]=2 [S7]=6 [S7a]=55 [S7c]=1 [S7o]=4 [S8a]=9 [S8b]=9 [S8c]=9 [S8d]=9 [S8dg]=29
@@ -343,8 +343,12 @@ issue-list author=github-actions[bot] state=open limit=500 json=number,title,lab
   eq "S1 the recipe extracts the full 40-hex sha for the dedup" "$(printf '%s\n' "$log_row" | grep -E -- "$recipe_re" | grep -oE 'sha=[0-9a-f]{40}' | cut -d= -f2)" "$(sha 0x101)"
   tn "S1 the old ::row spelling does not match the rendered line (the defect this pattern replaces)" grep -q 'apply-delivery-gap::row' <<<"$log_row"
   cmdline="$(grep '^gh workflow run ' "$B")"
-  hasre "S1 printed command shape" <(printf '%s\n' "$cmdline") "^gh workflow run [a-z0-9.-]+\.yml --ref main( -f [a-z_]+=[a-z-]+)* -f reason='apply-delivery-gap [0-9a-f]{7}'$"
-  has "S1 printed command names the deploy-fix file and sha7" <(printf '%s\n' "$cmdline") "gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason='apply-delivery-gap 0000101'"
+  # S1's gap is fully eligible (evicted-before-start, nothing in flight, no later
+  # non-cancelled run): the arm dispatches automatically, so the body carries the
+  # do-not-redispatch note instead of a manual deploy-fix command — a printed manual
+  # command here invites a double-dispatch into the shared group's pending slot.
+  has "S1 body announces the auto-redrive" "$B" "auto-redrive in flight"
+  tn "S1 body prints no manual deploy-fix dispatch while armed" grep -qF "gh workflow run apply-deploy-pipeline-fix.yml" <<<"$cmdline"
   tn "S1 body has no closing keyword next to a number" grep -qiE '(close[sd]?|fix(e[sd])?|resolve[sd]?)[: ]+#?[0-9]' "$B"
   tn "S1 body references no issue number" grep -qE '(^|[^&/a-z0-9])#[0-9]+' "$B"
   has "S1 summary: mode fixture, workflows_read" <(summary) "mode=fixture workflows_read=2 candidates=1 rows=1"
@@ -429,6 +433,10 @@ if want S3; then
   has "S3 class" "$ST/all.txt" "class=cancelled-mid-run"
   has "S3 p0 label on create" "$ST/out/actions.log" "labels=apply-delivery-gap,action-required,priority/p1-high,priority/p0-critical"
   has "S3 body warns not to dispatch before reading the run" "$(body 1)" "do NOT dispatch before reading the run"
+  # a mid-run row suppresses the arm, so the manual deploy-fix command still prints (the ineligible path)
+  cmdline="$(grep '^gh workflow run ' "$(body 1)")"
+  hasre "S3 printed command shape" <(printf '%s\n' "$cmdline") "^gh workflow run [a-z0-9.-]+\.yml --ref main( -f [a-z_]+=[a-z-]+)* -f reason='apply-delivery-gap [0-9a-f]{7}'$"
+  has "S3 printed command names the deploy-fix file" <(printf '%s\n' "$cmdline") "gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason='apply-delivery-gap"
   has "S3 summary mid_run=1" <(summary) "mid_run=1"
   gend
 fi
@@ -936,6 +944,30 @@ if want S10; then
   run_sut
   eq "S10 infra candidate with a deploy-fix success at the same sha stays a row" "$(rows)" 1
   has "S10 the row is the infra one" "$ST/all.txt" "row workflow=infra sha=$(sha 0x1201) "
+  # #13166: an infra row is one full literal and an infra-only body names no dispatch, evicted or mid-run
+  infra_row() { printf -- '- apply-web-platform-infra.yml (%s): no command is printed, because a dispatch changes live servers unreviewed. Do not press any Re-run button. Follow Re-running in `knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md`, also after reading a cancelled-mid-run row%ss run.' "$1" "'"; }
+  eq "S10 evicted: the infra row is the full literal" "$(grep -F -- '- apply-web-platform-infra.yml (' "$(body 1)")" "$(infra_row 0001201)"
+  lacks "S10 evicted: the infra-only body names no dispatch" "$(body 1)" 'gh workflow run'
+  lacks "S10 evicted: the infra-only body never names manual-rerun" "$(body 1)" 'manual-rerun'
+  lacks "S10 evicted: the infra-only body has no command intro" "$(body 1)" 'Run the printed command(s)'
+  lacks "S10 evicted: the infra-only body has no fence" "$(body 1)" '```'
+  mk_case s10c
+  runs_file "$ST/runs.infra.json" "$(mkrun 1203 push main completed cancelled 0x1203 "$(ago 200)" "$(ago 199)")"
+  mkjobs 1203 2 preflight:success apply:cancelled
+  run_sut
+  has "S10 mid-run: the row is classed mid-run" "$ST/all.txt" "sha=$(sha 0x1203) class=cancelled-mid-run"
+  eq "S10 mid-run: the infra row is the full literal" "$(grep -F -- '- apply-web-platform-infra.yml (' "$(body 1)")" "$(infra_row 0001203)"
+  lacks "S10 mid-run: the infra-only body names no dispatch" "$(body 1)" 'gh workflow run'
+  lacks "S10 mid-run: the infra-only body has no command intro" "$(body 1)" 'Run the printed command(s)'
+  lacks "S10 mid-run: the infra-only body has no fence" "$(body 1)" '```'
+  mk_case s10d
+  runs_file "$ST/runs.infra.json" "$(mkrun 1204 push main completed cancelled 0x1204 "$(ago 200)" "$(ago 199)")"
+  runs_file "$ST/runs.deploy-fix.json" "$(mkrun 1205 push main completed cancelled 0x1205 "$(ago 198)" "$(ago 197)")"
+  mkjobs 1204 2 preflight:success apply:cancelled; mkjobs 1205 0
+  run_sut
+  eq "S10 mixed: the infra row is the full literal" "$(grep -F -- '- apply-web-platform-infra.yml (' "$(body 1)")" "$(infra_row 0001204)"
+  eq "S10 mixed: the dispatch sits directly under the opening fence" "$(grep -F -B1 'gh workflow run' "$(body 1)" | head -1)" '```'
+  eq "S10 mixed: the one dispatch is deploy-fix's" "$(grep -F 'gh workflow run' "$(body 1)")" "gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason='apply-delivery-gap 0001205'"
   gend
 fi
 
@@ -1233,7 +1265,11 @@ for nm, doc_ in (("deploy-fix", d), ("infra", i)):
     chk("watched %s is triggered only by push/workflow_dispatch (no fork-controlled trigger can fire the follower)" % nm, set(onk) <= {"push", "workflow_dispatch"})
 chk("permissions exactly {contents: read, actions: read, issues: write}", doc.get("permissions") == {"contents": "read", "actions": "read", "issues": "write"})
 jobs = doc.get("jobs", {})
-chk("no job-level permissions block", all("permissions" not in j for j in jobs.values()) and len(jobs) >= 1)
+follow = jobs.get("follow", {})
+redrive = jobs.get("redrive", {})
+chk("follow holds no job-level permissions (detection stays read-only)", "permissions" not in follow)
+chk("redrive permissions are exactly {actions: write} (the only write grant, scoped to actuation)", redrive.get("permissions") == {"actions": "write"})
+chk("no other job carries a permissions block", all("permissions" not in j for k, j in jobs.items() if k != "redrive"))
 def group(x): return (x.get("concurrency") or {}).get("group")
 conc = doc.get("concurrency") or {}
 chk("concurrency group differs from the apply group", conc.get("group") not in (None, group(d), group(i)))
@@ -1241,7 +1277,7 @@ chk("cancel-in-progress is false", conc.get("cancel-in-progress") is False)
 chk("every watched file exists and shares one group", group(d) == group(i) and group(d))
 for lit, who, t in (("(^|$'\\n')\\[skip-deploy-fix-apply\\]($|$'\\n')", "deploy-fix", dtext), ("(^|$'\\n')\\[skip-web-platform-apply\\]($|$'\\n')", "infra", itext)):
     chk("kill-switch literal for %s appears in the script and in the apply workflow's preflight" % who, lit in stext and lit in t)
-for word in ("secrets.", "environment:", "terraform", "workflow_dispatch", "gh workflow run", "/dispatches"):
+for word in ("secrets.", "environment:", "terraform", "workflow_dispatch", "/dispatches"):
     chk("raw text lacks '%s' (the follower is detection only; write it as 'the apply group', never by its literal)" % word, word not in text)
 ev = re.findall(r"github\.event\.[A-Za-z_.]+", text)
 chk("the only github.event.* text is the TRIGGER_RUN_ID env value", ev == ["github.event.workflow_run.id"])
@@ -1252,19 +1288,29 @@ chk("anti-vacuity: at least 2 parsed steps", len(steps) >= 2)
 chk("checkout has no ref:", all("ref" not in (s.get("with") or {}) for s in steps if "checkout" in str(s.get("uses", ""))))
 chk("checkout is sparse and credential-free", any((s.get("with") or {}).get("persist-credentials") is False and "apply-delivery-gap.sh" in str((s.get("with") or {}).get("sparse-checkout", "")) for s in steps))
 runs = [s.get("run") for s in steps if s.get("run")]
-chk("the run: line is exactly bash scripts/apply-delivery-gap.sh", runs == ["bash scripts/apply-delivery-gap.sh"])
+chk("run: lines are exactly the reconcile plus one redrive dispatch", runs == ["bash scripts/apply-delivery-gap.sh", 'gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason="apply-delivery-gap redrive follower-run ${{ github.run_id }}"'])
 chk("job timeout-minutes is set", all("timeout-minutes" in j for j in jobs.values()))
 chk("no step env reads a secret", "secrets" not in str([s.get("env") for s in steps]))
 # ---- exact shape of the parsed workflow (a new key anywhere is a new capability and must be a conscious edit) ----
 top = {("on" if k is True else k) for k in doc}
 chk("top-level keys are exactly name, on, concurrency, permissions, jobs (no workflow-level env, defaults or run-name)", top == {"name", "on", "concurrency", "permissions", "jobs"})
-chk("exactly one job", len(jobs) == 1)
-job = next(iter(jobs.values())) if jobs else {}
-chk("job keys are exactly runs-on, timeout-minutes, steps (no if, needs, environment, container, services, strategy, outputs, defaults, continue-on-error)", set(job) == {"runs-on", "timeout-minutes", "steps"})
-chk("runs-on is exactly ubuntu-24.04", job.get("runs-on") == "ubuntu-24.04")
-chk("timeout-minutes is exactly 10", job.get("timeout-minutes") == 10 and not isinstance(job.get("timeout-minutes"), bool))
-chk("exactly two steps (checkout, reconcile)", len(steps) == 2)
-chk("step key sets are exactly {name, uses, with} and {name, env, run}", [set(x) for x in steps] == [{"name", "uses", "with"}, {"name", "env", "run"}])
+chk("exactly two jobs (follow + redrive)", len(jobs) == 2 and set(jobs) == {"follow", "redrive"})
+chk("follow job keys are exactly runs-on, timeout-minutes, outputs, steps", set(follow) == {"runs-on", "timeout-minutes", "outputs", "steps"})
+chk("redrive job keys are exactly needs, if, runs-on, timeout-minutes, permissions, steps", set(redrive) == {"needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"})
+chk("follow runs-on is exactly ubuntu-24.04", follow.get("runs-on") == "ubuntu-24.04")
+chk("follow timeout-minutes is exactly 10", follow.get("timeout-minutes") == 10 and not isinstance(follow.get("timeout-minutes"), bool))
+chk("follow outputs is exactly the redrive_deploy_fix step output", follow.get("outputs") == {"redrive_deploy_fix": "${{ steps.reconcile.outputs.redrive_deploy_fix }}"})
+chk("redrive needs is exactly follow", redrive.get("needs") == "follow")
+chk("redrive if: is exactly the redrive_deploy_fix == 'true' gate (the single dispatch chokepoint)", redrive.get("if") == "needs.follow.outputs.redrive_deploy_fix == 'true'")
+chk("redrive runs-on is exactly ubuntu-24.04", redrive.get("runs-on") == "ubuntu-24.04")
+chk("redrive timeout-minutes is exactly 5", redrive.get("timeout-minutes") == 5 and not isinstance(redrive.get("timeout-minutes"), bool))
+fsteps = follow.get("steps", [])
+rsteps = redrive.get("steps", [])
+chk("exactly three steps (checkout, reconcile, dispatch)", len(steps) == 3)
+chk("step key sets are exactly {name, uses, with}, {name, id, env, run} and {name, env, run}", [set(x) for x in steps] == [{"name", "uses", "with"}, {"name", "id", "env", "run"}, {"name", "env", "run"}])
+chk("the reconcile step carries id: reconcile (the single output source)", fsteps[1].get("id") == "reconcile" if len(fsteps) > 1 else False)
+chk("the dispatch lives on the gated redrive job, never on follow", len(rsteps) == 1 and "gh workflow run" in str(rsteps[0].get("run", "")) and all("gh workflow" not in str(s.get("run", "")) for s in fsteps))
+chk("the dispatch step env is exactly GH_TOKEN and GH_REPO (no checkout, so gh needs the repo name)", len(rsteps) == 1 and rsteps[0].get("env") == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"})
 def keys_anywhere(o):
     if isinstance(o, dict):
         for k, v in o.items():
@@ -1273,8 +1319,8 @@ def keys_anywhere(o):
     elif isinstance(o, list):
         for v in o:
             yield from keys_anywhere(v)
-banned = {"if", "continue-on-error", "defaults", "environment", "container", "services", "strategy", "needs", "outputs", "secrets"}
-chk("no if:, continue-on-error, defaults, environment, container, services, strategy, needs, outputs or secrets key anywhere", not (banned & set(keys_anywhere(doc))))
+banned = {"continue-on-error", "defaults", "environment", "container", "services", "strategy", "secrets"}
+chk("no continue-on-error, defaults, environment, container, services, strategy or secrets key anywhere (if/needs/outputs are contract-pinned on the two jobs above)", not (banned & set(keys_anywhere(doc))))
 chk("checkout with: keys are exactly persist-credentials, sparse-checkout, sparse-checkout-cone-mode", [set(x.get("with") or {}) for x in steps[:1]] == [{"persist-credentials", "sparse-checkout", "sparse-checkout-cone-mode"}])
 run_env = steps[1].get("env") if len(steps) > 1 else None
 chk("the run step env is exactly the four expected names and values", run_env == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}", "GITHUB_RUN_ID": "${{ github.run_id }}", "TRIGGER_RUN_ID": "${{ github.event.workflow_run.id }}"})
@@ -1360,6 +1406,9 @@ mut M19 script degraded_upsert 'nums="$(issue_numbers "$DEGRADED_TITLE")"' 'nums
 mut M20 script issue_numbers ' and (.title == $t))' ')' 'S9:foreign-title'
 mut M21 script reconcile_workflow 'if [[ "$key" == "infra" ]]; then req="$INFRA_SSH_STEP"; fi' 'if false; then req="$INFRA_SSH_STEP"; fi' 'S11:ssh-step'
 mut M22 script - 'reject_input "TRIGGER_RUN_ID is required (digits) in live mode"' ':' 'S8:input'
+mut M25 script render_body 'notes+="- ${wf} (${sname}): no command is printed' 'cmds+="gh workflow run ${wf} --ref main -f reason=x"$'"'"'\n'"'"'; notes+="- ${wf} (${sname}): no command is printed' 'S10'
+mut M26 script render_body 'if [[ "$key" == "infra" ]]; then' 'if [[ "$key" == "infra" && "$N_MID" -eq 0 ]]; then' 'S10'
+mut M27 script render_body 'if [[ -n "$cmds" ]]; then' 'if true; then' 'S10'
 mut Y1 workflow - '    timeout-minutes: 10<NL>' '    timeout-minutes: 10<NL>    permissions:<NL>      contents: write<NL>' 'W'
 mut Y2 workflow - 'group: apply-delivery-gap-follower' 'group: terraform-apply-web-platform-host' 'W'
 

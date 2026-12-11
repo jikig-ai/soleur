@@ -167,28 +167,41 @@ describe("applyPrefillGuard", () => {
     );
   });
 
-  // #9538 — `dropResumeOnEmptyHistory` (cc-only opt-in): `[]` for a known
-  // id is the deleted/rotated-file shape, and passing `resume:` through
-  // dies mid-stream in the SDK iterator. The cc caller drops resume +
-  // takes the generic reset notice instead; the legacy caller keeps
-  // pass-through because its `.catch` replay restores `messages` history.
-  it("drops resume with the generic notice when dropResumeOnEmptyHistory is set", async () => {
+  // #13389 / #9544 — `emptyHistoryMode: "caller-rebuild"` (cc opt-in): `[]`
+  // for a known id hands off to the caller to rebuild prior context from
+  // Supabase `messages` without emitting a premature `prefill-guard-empty-history`
+  // warn or `contextResetNotice` / `reason`. Legacy `agent-runner` keeps default
+  // `"passthrough"`.
+  it("delegates empty history to caller without notice or warn when emptyHistoryMode is 'caller-rebuild'", async () => {
     mockGetSessionMessages.mockResolvedValueOnce([]);
 
     const result = await applyPrefillGuard({
       ...COMMON_ARGS,
       resumeSessionId: "s",
       feature: "cc-concierge",
-      dropResumeOnEmptyHistory: true,
+      emptyHistoryMode: "caller-rebuild",
     });
 
     expect(result).toEqual({
       safeResumeSessionId: undefined,
-      contextResetNotice: CONTEXT_RESET_NOTICE_GENERIC,
-      reason: "prefill-guard",
+      emptyHistory: true,
     });
-    // The empty-history warn still fires — same observability op as the
-    // pass-through arm so occurrence counting survives the flag.
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("preserves pass-through and emits prefill-guard-empty-history when emptyHistoryMode is explicitly 'passthrough'", async () => {
+    mockGetSessionMessages.mockResolvedValueOnce([]);
+
+    const result = await applyPrefillGuard({
+      ...COMMON_ARGS,
+      resumeSessionId: "s",
+      feature: "agent-runner",
+      emptyHistoryMode: "passthrough",
+    });
+
+    expect(result).toEqual({
+      safeResumeSessionId: "s",
+    });
     expect(mockWarnSilentFallback).toHaveBeenCalledOnce();
     expect(mockWarnSilentFallback.mock.calls[0][1].op).toBe(
       "prefill-guard-empty-history",

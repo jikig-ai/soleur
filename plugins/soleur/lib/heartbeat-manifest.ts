@@ -327,6 +327,23 @@ export const MANIFEST: ManifestEntry[] = [
     // from this file. `paused: true` above stays: it is the source `.tf` state (born paused).
   },
   {
+    name: "bastion",
+    // #13113 (ADR-327): the dedicated bastion's own beat. Armed by the host's cloud-init, so the feeder
+    // reaches it only on a fresh boot, through the owner-authorized bastion-host-replace. ARMED 2026-12-02 (D4: replace
+    // run 46976006201 READY on server 178730068, then `arm-one` outcome=armed, live `paused:false status:up`);
+    // `arming_pending` dropped. `paused: true` is SOURCE state only.
+    arming: "dedicated-host-boot",
+    paused: true,
+    feeder: {
+      kind: "timer",
+      evidence: {
+        file: "apps/web-platform/infra/bastion-cloud-init.yml",
+        pattern: "systemctl enable --now bastion-heartbeat.timer",
+      },
+    },
+    replace_target: { choice: "bastion-host-replace", server: "hcloud_server.bastion" },
+  },
+  {
     name: "registry_disk_prd",
     arming: "dedicated-host-boot",
     paused: false,
@@ -376,9 +393,11 @@ export const MANIFEST: ManifestEntry[] = [
     // (a once-a-day absence alarm that read `Current value: 0` through 33 healthy nights). The feeder
     // reads the Logs archive itself (remote() UNION s3Cluster) over the old 97200 s window and beats only
     // when web-1's luks-monitor.service recorded a passing row; with none it withholds and the heartbeat
-    // times out (period 3600 + grace 7200). FED but PAUSED: born paused, armed by the owner after two
+    // times out (period 3600 + grace 7200). Fed by the repo-side feeder, born paused, armed by the owner after two
     // consecutive `qualifying_row_heartbeat_paused` runs (runbook workspaces-luks-cutover-6604.md, section
-    // "Arming the dead-man heartbeats (#11631)"); a record PR then drops `arming_pending`.
+    // "Arming the dead-man heartbeats (#11631)"). ARMED 2026-10-31 (live `paused:false status:up`, two
+    // consecutive `verdict=beat` runs read back), so `arming_pending` is gone and a later pause is a real
+    // `fed-but-paused` finding. `paused: true` above is SOURCE state only.
     arming: "external-probe",
     paused: true,
     feeder: {
@@ -388,17 +407,42 @@ export const MANIFEST: ManifestEntry[] = [
         pattern: "bash scripts/deadman-heartbeat-feeder.sh",
       },
     },
-    arming_pending: { tracking_issue: 11631, expires: "2026-11-13" },
     exempt_reason:
       "archive-reading repo-side feeder (scheduled-deadman-heartbeat-feeder.yml, hourly, dispatched by the web-server watchdog clock): it queries the Better Stack Logs archive for web-1's passing luks-monitor row and beats only when one exists, so no host change and no host replace applies (a host-side ping would need a user_data change = a web-1 replace, which web-1 cannot take). Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
+  },
+  {
+    name: "inngest_luks_key_probe_deadman",
+    // #12230 (c1, CTO ruling 2026-11-07) — the LUKS key-continuity probe's dead-man. Heartbeat form
+    // chosen after the measured 422s killed every query_period rung; fed archive-side over the
+    // 93600 s measured-rows window, born paused, owner-armed after two consecutive
+    // qualifying_row_heartbeat_paused runs (same #11631 discipline).
+    arming: "external-probe",
+    paused: true,
+    feeder: {
+      kind: "cron",
+      evidence: {
+        file: ".github/workflows/scheduled-deadman-heartbeat-feeder.yml",
+        pattern: "bash scripts/deadman-heartbeat-feeder.sh",
+      },
+    },
+    // No `arming_pending` (record PR for #12230). This row carried `arming_pending: { tracking_issue: 12230 }` while the
+    // monitor was paused-yet-fed, and kept it after the unpause until this PR. Read 2026-12-01T07:17:06Z through the
+    // vendor API: heartbeat 527635 `status up`, `paused_at` null; feeder runs 46579874165, 46587259855 and 46595075776
+    // each printed `target=inngest-luks-key-probe verdict=beat`. The feeder verdicts date
+    // the arm between 2026-11-08T21:01Z and 22:01Z (#9927, comment of 2026-11-09). That is a dated record: the live state
+    // is read from Better Stack, not from this file. A later pause is a real `fed-but-paused` finding. `paused: true`
+    // above is SOURCE state only.
+    exempt_reason:
+      "archive-reading repo-side feeder over the probe's measured rows (verdict=ok|fail_ on either channel); no host change applies — the probe rows ship off the dedicated host already. Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
   },
   {
     name: "claude_cost_capture",
     // #11631 — the archive-fed dead-man that replaced logtail_exploration_alert.claude_cost_capture_dark.
     // Same feeder and workflow as luks_monitor_host_timer above, over the 86400 s window and the cost-marker
-    // predicate (a cron cost marker with a non-null cost_usd, or a credit-probe RED row). FED but PAUSED,
+    // predicate (a cron cost marker with a non-null cost_usd, or a credit-probe RED row). Fed by the repo-side feeder, born paused,
     // armed by the owner after two consecutive `qualifying_row_heartbeat_paused` runs (runbook
-    // workspaces-luks-cutover-6604.md, section "Arming the dead-man heartbeats (#11631)").
+    // workspaces-luks-cutover-6604.md, section "Arming the dead-man heartbeats (#11631)"). ARMED 2026-10-31
+    // (live `paused:false status:up`, two consecutive `verdict=beat` runs read back); `arming_pending` dropped. `paused: true` is SOURCE state only.
     arming: "external-probe",
     paused: true,
     feeder: {
@@ -408,8 +452,55 @@ export const MANIFEST: ManifestEntry[] = [
         pattern: "bash scripts/deadman-heartbeat-feeder.sh",
       },
     },
-    arming_pending: { tracking_issue: 11631, expires: "2026-11-13" },
     exempt_reason:
       "archive-reading repo-side feeder (scheduled-deadman-heartbeat-feeder.yml, hourly): it queries the Better Stack Logs archive for Inngest cron cost markers and beats only when one exists in the last 24 h, so the signal is independent of any single host and no host replace applies. Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
+  },
+  {
+    name: "host_kernel_web_1",
+    // #12007 - the per-host dead-man for the periodic SOLEUR_HOST_KERNEL marker (web-1). Fed by
+    // scripts/deadman-heartbeat-feeder.sh (target host-kernel-web-1, literal 36 h window) once the owner
+    // arms it; born paused. The feeder is NOT a workflow loop member yet (CTO ruling H1), so this row declares
+    // `none` and names the issue that owns the rollout and the arming change, which flips it to the cron form.
+    arming: "external-probe",
+    paused: true,
+    feeder: { kind: "none", url_secret: null, tracking_issue: 12386 },
+    exempt_reason:
+      "archive-reading repo-side feeder (scripts/deadman-heartbeat-feeder.sh target host-kernel-web-1): it queries the Better Stack Logs archive for this host's own SOLEUR_HOST_KERNEL row and beats only when one exists inside the 36 h window, so no host change and no host replace applies to the heartbeat itself (the emitter's delivery is a separate held step, #12386). Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
+  },
+  {
+    name: "host_kernel_web_2",
+    // #12007 - the per-host dead-man for the periodic SOLEUR_HOST_KERNEL marker (web-2). Fed by
+    // scripts/deadman-heartbeat-feeder.sh (target host-kernel-web-2, literal 36 h window) once the owner
+    // arms it; born paused. The feeder is NOT a workflow loop member yet (CTO ruling H1), so this row declares
+    // `none` and names the issue that owns the rollout and the arming change, which flips it to the cron form.
+    arming: "external-probe",
+    paused: true,
+    feeder: { kind: "none", url_secret: null, tracking_issue: 12386 },
+    exempt_reason:
+      "archive-reading repo-side feeder (scripts/deadman-heartbeat-feeder.sh target host-kernel-web-2): it queries the Better Stack Logs archive for this host's own SOLEUR_HOST_KERNEL row and beats only when one exists inside the 36 h window, so no host change and no host replace applies to the heartbeat itself (the emitter's delivery is a separate held step, #12386). Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
+  },
+  {
+    name: "host_kernel_inngest",
+    // #12007 - the per-host dead-man for the periodic SOLEUR_HOST_KERNEL marker (inngest). Fed by
+    // scripts/deadman-heartbeat-feeder.sh (target host-kernel-inngest, literal 36 h window) once the owner
+    // arms it; born paused. The feeder is NOT a workflow loop member yet (CTO ruling H1), so this row declares
+    // `none` and names the issue that owns the rollout and the arming change, which flips it to the cron form.
+    arming: "external-probe",
+    paused: true,
+    feeder: { kind: "none", url_secret: null, tracking_issue: 12386 },
+    exempt_reason:
+      "archive-reading repo-side feeder (scripts/deadman-heartbeat-feeder.sh target host-kernel-inngest): it queries the Better Stack Logs archive for this host's own SOLEUR_HOST_KERNEL row and beats only when one exists inside the 36 h window, so no host change and no host replace applies to the heartbeat itself (the emitter's delivery is a separate held step, #12386). Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
+  },
+  {
+    name: "host_kernel_registry",
+    // #12007 - the per-host dead-man for the periodic SOLEUR_HOST_KERNEL marker (registry). Fed by
+    // scripts/deadman-heartbeat-feeder.sh (target host-kernel-registry, literal 36 h window) once the owner
+    // arms it; born paused. The feeder is NOT a workflow loop member yet (CTO ruling H1), so this row declares
+    // `none` and names the issue that owns the rollout and the arming change, which flips it to the cron form.
+    arming: "external-probe",
+    paused: true,
+    feeder: { kind: "none", url_secret: null, tracking_issue: 12386 },
+    exempt_reason:
+      "archive-reading repo-side feeder (scripts/deadman-heartbeat-feeder.sh target host-kernel-registry): it queries the Better Stack Logs archive for this host's own SOLEUR_HOST_KERNEL row and beats only when one exists inside the 36 h window, so no host change and no host replace applies to the heartbeat itself (the emitter's delivery is a separate held step, #12386). Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
   },
 ];

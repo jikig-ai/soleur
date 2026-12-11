@@ -1,0 +1,33 @@
+# PR #13848 fix round 1 — second rulings batch (2026-12-10)
+
+Pinned HEAD e3521bb373. Fix-round seat reports: /var/tmp/review-13848-fr1-<seat>.md (security, quality, history, pattern, architecture, perf, data, agentnative, userimpact, simplicity, testdesign, sast, obs). Earlier rulings: /var/tmp/review-13848-{cto,clo,cpo}-ruling.md. Everything below is P3 unless noted. Everything NOT listed is fixed inline by default.
+
+## CTO
+
+T1 (security FR-S4). R8 sends `modified_request` with the memoized body only on rest/git-push injects ("reads unchanged"). The R6 decoded stand-in scan covers upload-pack POST read bodies too, but for those reads the forwarded bytes are still iron-proxy's own copy. If iron-proxy's copy differs and its secrets transform swaps the stand-in in bodies, a stand-in in a `want` line could reach GitHub as the real token. Options: (a) also send `modified_request` on reads that carry a body (1 line, ~3 MiB copy max per upload-pack POST); (b) add reads to the PR-3b2 measurement.
+
+T2 (agentnative P3-3, quality P3-2; DISSENTS R1's fallback). Measured with git 2.56.1: a push that asked for report-status but NOT side-band shows a bare 403 + "Everything up-to-date" under the ruled fallback, whereas a plain (non-side-band) report-status reply `unpack ok` + `ng <ref> <reason>` makes git print `! [remote rejected] … (<reason>)`. A push with side-band but no report-status cannot be made safe by any reply (git moves the tracking ref); document it. Proposal: replace the 403 fallback with a plain report-status reply when report-status is present without side-band; keep 403 only when neither is present; document the side-band-without-report-status case. Real git always asks for both, so this only matters for other clients.
+
+T3 (architecture P3-4, agentnative P3-2). `internalReply(host)` (the reply the adapter sends when `decide()` throws) hard-codes `gitLeg: null`, so a fault on a git POST shows the original P1 symptom. Proposal: `internalReply(host, method, requestTarget)` picks the git reply on the git POST legs. Adapter fault paths only.
+
+T4 (perf P2). `FF_MAX_PACK_OBJECTS` 50,000 still costs ~1.7 s CPU per push (35 µs/object) and is repeatable. Proposal: lower to 10,000 (~350 ms) + a deterministic bound test. Also: a refused >100-update push echoes one `ng` line per ref (1.6–2.7 MB reply, 9–30k lines in the agent's output); proposal: single-message (band 3) reply when updates > 100, and stop parsing at the 101st update. Also security FR-S6: lower `FF_MAX_INFLATED_BYTES` 64 MiB → 16 MiB.
+
+T5 (data P3-1, perf). ffCache still never evicts; accepted pushes that the create later refuses (`cap`) still fill it. Proposal: evict oldest when full (Map insertion order), 2 lines.
+
+T6 (simplicity S3 / quality P3-1 conflict). Simplicity says `if (flagSeenOn)` on the R7 path is always true (dead). Quality says `write()` does not re-check the latch when `decideVend` returns `pending`, contradicting the header "after every await". Proposal: re-check the latch after decideVend on every non-allow path (one line + row 41f), drop the dead condition.
+
+T7 (simplicity S1, P2). The fix added a second import-graph walker in `test/approval/source-scan.ts` (+ a third in transport-boundary `runtimeClosure`) while `test/helpers/ts-import-graph.ts` (#9134) already exists. Proposal: extend the existing `walk` with `followTypeEdges` and `stopAt` options and delete the copies (~-85 lines), as part of this PR's fix round 2. Agree, or keep and file?
+
+## CLO
+
+C1 (pattern P3-7b, quality P2). The L1 image-reference assertion (regex prescribed verbatim in L1) misses `ironsh/iron-proxy:0.56.0` (the real upstream tag; no `v`), `quay.io/ironsh/iron-proxy:0.4.2` and `ironsh/iron-proxy:latest`. So the DPIA marker's sentence "a guard assertion fails if one does" is false for those spellings. A widened pattern must not trip on `transform.proto`'s Go package paths (`github.com/ironsh/iron-proxy/...`). Proposal: match `<registry-or-namespace>/…iron-proxy` followed by `:<tag>` or `@sha256:`, or the pin hex, where a Go import path (no `:tag`/`@`) does not match; plus planted rows for each missed spelling. Approve the widened pattern (and confirm the Go package path is not a "registry path")? Also pattern P3-7a: a prefix like `"apps/web-platform/server"` (no trailing slash) passes the "no prefix starts below server/" check; proposal: refuse any prefix that is a prefix of `apps/web-platform/server/`.
+
+C2. The memo marker and AC-L7 rewording stay as ruled? (No change proposed; confirm nothing in fix round 1 reopened the 8.1 re-screen. The fix-round classification changes: >100 updates refused at step 3; push-option names containing "fastforward" refused; compare `:` → not-allowlisted; receive-pack limits from canonical; R5 lowercased REST paths; R6 post-gate decoded scan; R7 latch on decideVend's flag-off. All fail closed.)
+
+## CPO (agent-facing text)
+
+P4 (data P3-4, userimpact A2). `approval-unavailable/hash-divergence` falls through to "the approval check did not answer in time … retry in a minute", but a divergence always repeats while the Owner sees an approved card. Proposed text: "Soleur could not match this {push / request} to the Owner's approval. The Owner's GitHub access was not used for this {push / request}. Do not retry it: each retry is refused the same way. Tell the user the approval could not be used and that this needs a fix on Soleur's side."
+P5 (userimpact A). GraphQL reads (`gh pr view`, `gh pr list`) get the `gh pr create` refusal text pointing at a write tool. Proposal: a read variant ("GitHub's GraphQL API is not available with the Owner's GitHub access in this conversation, including for reads such as `gh pr view` or `gh pr list`. … Use the REST API instead, e.g. `gh api repos/{owner}/{repo}/pulls`"), or a plan line.
+P6 (userimpact B). A push of more than 100 refs (`git push --tags`/`--mirror`) is refused `invalid-action` with no batching guidance. Proposal: text "This push updates more than 100 refs at once, more than one approval can cover. … Push fewer refs at a time (at most 100), for example one branch or a few tags per push." (needs subreason `too-many-updates`, which obs N2 also asks for).
+P7 (agentnative P3-1). The outside-allowlist text contains `…` (U+2026), which git's GET leg shows as `â¦` (no charset). Proposal: replace with `...` in the text and the deck, and add an ASCII-only test over all agent texts. Approve?
+P8 (userimpact C). With the new bounds (50k objects / 100k edges), a large legitimate push gets fast_forward `unknown`, shown on the card as a force-push. Proposal: a User-Brand Impact line (rare, stable across retries, fails toward caution).

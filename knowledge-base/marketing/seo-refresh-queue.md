@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-01
+last_updated: 2026-12-01
 last_reviewed: 2026-09-15
 review_cadence: monthly
 owner: CMO
@@ -243,6 +243,32 @@ Flagged by the full six-tier competitive-intelligence scan (`competitive-intelli
 - **NanoCorp** — Phospho/YC autonomous CaaS. Trigger: ships ads (currently "Coming Soon"), adds engineering/legal/finance domains, or publishes verified ARR.
 
 _Flagged: 2026-06-08. Source: competitive-intelligence.md (2026-06-08, full six-tier scan)._
+
+---
+
+## Stale Comparison Pages Flagged for Regeneration (2026-12-01)
+
+Flagged by the scheduled Tier 0/3 competitive-intelligence scan (`competitive-intelligence.md`, 2026-12-01). **No external re-verification was possible** (cron sandbox blocked web tools), so every competitor figure on a comparison page is at least as old as the 2026-06-08 CI data (Tier 3 rows: 2026-05-30 to 2026-07-22). The one material change is on Soleur's side: Soleur now ships to seven harnesses (`claude`, `grok`, `codex`, `devin`, `cursor`, `opencode`, `antigravity`; `plugins/soleur/lib/harness.ts`). **Do not claim Cursor support publicly yet** -- `cursor` is partial (slice 1 does not detect it). Public copy may name Claude Code, Grok Build, Codex, Devin CLI and OpenCode only. Pages themselves were not edited.
+
+Staleness types: **H** = multi-harness framing (competitor framed purely as an alternative, or Soleur implied Claude-Code-only); **F** = stale competitor figures (not re-verified since 2026-06-08 or earlier).
+
+| Page | Type | Reason | Priority |
+|------|------|--------|----------|
+| **Soleur vs. Cursor** (`plugins/soleur/docs/pages/compare-soleur-vs-cursor.njk`, `/compare/soleur-vs-cursor/`; blog twin `blog/2026-03-19-soleur-vs-cursor.md`) | H + F | **F:** `:90` "as of June 2026" Cursor prices; AEO audit (2026-11-30) requires re-check **by 2026-12-31**; CI carries Composer 2.5 / six-tier pricing from 2026-06-08. **F (#7179):** "Cursor reached ~$1B ARR" stated as fact on this page and in the blog FAQ ($2B+ there, conflicting) -- attribute in-sentence or use funding/valuation. **H:** FAQ at `:121` and JSON-LD `:191` say "your own Claude API key" (use "your own model provider account", #9111); Cursor framed purely as an alternative while Cursor is now a partial Soleur harness. Add "use Soleur inside your agent" framing without claiming full Cursor support. | **P1** |
+| **Soleur vs. Devin** (`pages/compare-soleur-vs-devin.njk`; blog twin `blog/2026-04-21-soleur-vs-devin.md`) | H + F | **H:** comparison matrix row at `:74` reads "Partial (runs in your Claude Code environment)" -- contradicts the intro (`:38`) that already lists Devin CLI and the other harnesses, and implies Claude-Code-only. Devin/Cognition is now a host (Devin CLI harness) as well as a competitor; reframe as complementary. **F:** the $20/month Devin price anchor and Windsurf 2.0 / embedded-Devin claims date from 2026-06-08. | **P1** |
+| **Soleur vs. OpenAI Codex** (no page exists) | H | Codex is a Tier 0 "Critical" threat and now a Soleur harness (`$soleur:<skill>`, `spawn_agent`). The queue's earlier "Create" rows (2026-03-12, 2026-06-08) framed it purely as a competitor and "engineering-only". Create as a "run Soleur inside Codex vs. Codex alone" page, not a pure alternative page. Re-verify Codex plans/pricing first (Pro 5x/20x, token billing, Sites) -- all June-dated. | P2 |
+| **Soleur vs. Anthropic Cowork** (`blog/2026-03-16-soleur-vs-anthropic-cowork.md`, updated 2026-05-21) | H + F | **H:** the page predates multi-harness and 5 Claude Code/Cursor/Codex/Devin mentions need a check for Claude-Code-only implication; Cowork and Copilot are not hosts, so the contrast "same memory in whichever agent you use" now holds. **F:** Cowork connector list (Feb 24) and Copilot Cowork status unverified since 2026-06-08. | P2 |
+| **Soleur vs. Paperclip** (`blog/2026-03-31-soleur-vs-paperclip.md`, updated 2026-07-20) | H + F | **H:** Paperclip BYO-agents (Claude, Codex, Gemini, OpenClaw) vs. Soleur now on 7 harnesses -- 9 harness-name mentions need an audit for "Claude Code only" phrasing. **F:** "74,000+" stars soft floor is 4+ months old; re-check via the GitHub API. | P2 |
+| **Soleur vs. Notion Custom Agents** (`blog/2026-03-17-soleur-vs-notion-custom-agents.md`) | F (+H) | Notion paywall (Business/Enterprise-only, $10/1,000 credits) was an open update item from the 2026-06-08 block and the page is still not confirmed refreshed. Add the "git repo you take across supported harnesses" no-lock-in contrast (public copy names five: Claude Code, Grok Build, Codex, Devin CLI, OpenCode). Re-verify pricing. | P2 |
+| **Soleur vs. Polsia** (`blog/2026-03-26-soleur-vs-polsia.md`, updated 2026-07-20) | F | Last corrected 2026-07-20; $30M at $250M and $49 + 20% rev-share are 5+ months old. Keep ARR/customer counts attributed (contradictory, unverified). Add the harness-portability contrast (Polsia state lives on its platform). | P3 |
+| **Soleur vs. Tanka** (`blog/2026-05-05-soleur-vs-tanka.md`) | F | EverMemOS open-source and pricing (free <50, Plus $29, Pro $199) from 2026-06-08; open item from that block. | P3 |
+| **Soleur vs. CrewAI** (`blog/2026-05-07-soleur-vs-crewai.md`) | H + F | **H:** line 77 "Claude Code plugin" and "Claude API credits" imply Claude-Code-only; reword to the seven-harness reality (public names only) and "your model provider credits". **F:** 47.8k stars / $18M Series A figures dated April-June. | P3 |
+| **Soleur vs. NanoCorp** (no page exists) | F | Still a "Create" item from 2026-06-08. NanoCorp metrics are contradictory/unverified; do not create until figures can be re-verified. | P3 (blocked on verification) |
+| **Best Claude Code Plugins 2026** (blog) | H + F | Plugin counts (186 official, claude-skills 337) are June figures; alirezarezvani's "12+ tools" vs. Soleur's multi-harness support (public copy names five: Claude Code, Grok Build, Codex, Devin CLI, OpenCode) must be restated. Avoid framing Soleur as a Claude-Code-only plugin. | P3 |
+
+**Sequencing:** (1) Cursor and Devin pages now (both are in the AEO audit sample; the Cursor price re-check deadline is 2026-12-31). (2) Re-verify competitor figures before regenerating anything: the CI report warns not to use Tier 3 metrics in comparison pages until re-checked with web access. (3) H-type edits (harness framing) need no external data and can proceed immediately.
+
+_Flagged: 2026-12-01. Sources: competitive-intelligence.md (2026-12-01, Tier 0/3), audits/soleur-ai/2026-11-30-aeo-audit.md, audits/soleur-ai/2026-11-30-content-audit.md (#7179), plugins/soleur/lib/harness.ts._
 
 ---
 

@@ -17,6 +17,7 @@ convergence_risk: Critical
 > **[2026-11-01 Created via downstream-sync cascade]** This is a new battlecard. The CI index rates Cofounder **"Critical — closest product match"**, the highest overlap in Tier 3, and until now it had no card. **No new web facts went into it.** The 2026-11-01 scheduled scan could not do web research (the cron hook blocked the tools), so every competitor fact here comes from the 2026-06-14 targeted intake and the **2026-07-22 source-verification pass** recorded in the [Cofounder detail shard](../../product/competitive-intelligence/tier-3-cofounder.md). Facts are about 3.5 months old. **The shard's graded claims are authoritative.** Where the index row or `business-validation.md` state a claim flatly (for example "no revenue share" or "8 departments"), this card uses the shard's hedged grading instead.
 >
 > **Rep rules for this card:**
+>
 > 1. **"No revenue share" is INFERRED.** It is not quoted vendor policy. Say "their published pricing shows no revenue share", not "Cofounder has a no-rev-share policy."
 > 2. **Do not cite a department number.** The index and `business-validation.md` say "8 departments" and count legal. The cofounder.co landing page lists 11 functional areas and does not list legal. The two counts are not reconciled. Say "the full spread of company functions."
 > 3. **Team $50/mo was "coming soon" at intake.** Check before you say it is or is not available.
@@ -166,4 +167,4 @@ All facts are via the CI index and the [Cofounder detail shard](../../product/co
 
 ---
 
-_Created: 2026-11-01 (downstream-sync cascade; no new web facts). Source: competitive-intelligence.md (2026-11-01 index; Cofounder data as of 2026-06-14 intake, convergence claims source-verified 2026-07-22)._
+*Created: 2026-11-01 (downstream-sync cascade; no new web facts). Source: competitive-intelligence.md (2026-11-01 index; Cofounder data as of 2026-06-14 intake, convergence claims source-verified 2026-07-22).*

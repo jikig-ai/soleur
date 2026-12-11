@@ -47,8 +47,8 @@
 # single-tenant source (the BS_GIT_DATA_SOURCE_ID pattern) — named in the deferral issue.
 #
 # NO GitHub Actions QUERY, and this is a capability fact rather than a preference.
-# scheduled-followthrough-sweeper.yml declares `permissions: contents: read` + `issues: write`,
-# so an Actions-runs query 403s under the token this probe inherits. An earlier draft split the
+# scheduled-followthrough-sweeper.yml declared only `permissions: contents: read` + `issues: write` when this probe was
+# written (it has since gained actions/checks/pull-requests: read), so an Actions-runs query 403ed under the token this probe inherits. An earlier draft split the
 # undelivered verdict three ways on the dispatcher's run history; that arm is DELETED rather
 # than degraded, and V2's message carries the re-fire command and the apply-file byte count
 # instead. This probe's only external read is scripts/betterstack-query.sh.
@@ -296,11 +296,11 @@ if [[ -z "$RAWOUT" ]]; then
   exit 2
 fi
 
-# MIRRORS zot_envelope_anchor (scripts/lib/zot-telemetry-parse.sh). NOT sourced, for the
-# mechanical reason zot-fill-rate-7341.sh and zot-last-err-redact-7500.sh both record: the
-# library's `zot_trusted_region` cuts to END OF LINE, which on a JSONEachRow row also removes the
-# closing `"}` so the row no longer decodes. The invariants are mirrored post-decode below, each
-# labelled with the library function it mirrors.
+# MIRRORS zot_envelope_anchor (scripts/lib/zot-telemetry-parse.sh). NOT sourced: the library's
+# line-oriented `zot_trusted_region` cuts to END OF LINE, which on a JSONEachRow row also removes
+# the closing `"}` so the row no longer decodes, and its JSON-aware form `zot_samples_json`
+# (#10463) emits only `<epoch> <pcent>`, not the store_* fields this probe reads. The invariants
+# are mirrored post-decode below, each labelled with the library function it mirrors.
 #
 # WHY THE ANCHOR IS LOAD-BEARING. `--grep SOLEUR_ZOT_DISK` compiles to an UNANCHORED
 # `raw LIKE '%…%'` over a source every host multiplexes into, and the library's header records

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-01
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -12,7 +12,10 @@ convergence_risk: High
 
 # Battlecard: Paperclip
 
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-05-30 and must be re-checked before use in a live deal.
+
 > **[2026-11-01 Cascade sync, index alignment only, no new web facts]** Corrected this card where it contradicted the current CI index:
+>
 > 1. **Canonical repo resolved: `paperclipai/paperclip`.** `agencyenterprise/paperclip-ai` has 6 stars and is not the project.
 > 2. **Stars: 74,282, verified 2026-07-20 via the GitHub API.** The 30,000+ figure is superseded.
 > 3. **`convergence_risk` raised Medium to High** to match the index Tier 3 row. The index calls Paperclip "complementary at the product level, substitutable at the narrative level."
@@ -57,8 +60,8 @@ convergence_risk: High
 | **Workflow orchestration** | Heartbeat scheduling, ticket system, governance, approval gates. Task-oriented. | Brainstorm-plan-implement-review-compound lifecycle. Business-operation-oriented. | Different approaches. Paperclip: task execution. Soleur: business lifecycle. |
 | **Cross-domain coherence** | None. Agents are orchestrated but do not share knowledge or context. | All agents share institutional memory. Brand guide informs marketing. Competitive analysis shapes pricing. | Soleur |
 | **Pricing** | Free (MIT) | Free (Apache-2.0). Paid tier planned at $49/month. | Both free at core. |
-| **Self-hosted** | Yes (Node.js + Postgres) | Yes (Claude Code plugin, local-first) | Both self-hosted. |
-| **Agent flexibility** | Any agent runtime (Claude, Cursor, Codex, scripts, webhooks) | Claude Code native. Anthropic model dependency. | Paperclip (runtime-agnostic) |
+| **Self-hosted** | Yes (Node.js + Postgres) | Yes (multi-harness plugin, local-first) | Both self-hosted. |
+| **Agent flexibility** | Any agent runtime (Claude, Cursor, Codex, scripts, webhooks) | Claude Code native, and runs inside seven harnesses in code (public copy names five: Claude Code, Grok Build, Codex, Devin CLI, OpenCode; Cursor support partial, do not claim). | Paperclip (runtime-agnostic) |
 | **GitHub traction** | 74,282 stars (verified 2026-07-20) | Early stage. | Paperclip |
 | **Company templates** | Clipmart (upcoming): pre-built company templates with org structures and agent configs | 60+ agents ship as integrated organization. No assembly required. | Soleur (ready-made) vs. Paperclip (assembly from templates) |
 
@@ -80,7 +83,7 @@ convergence_risk: High
 
 | Objection | Response |
 |-----------|----------|
-| "Paperclip is agent-runtime-agnostic. Soleur is locked to Claude." | "Agent flexibility is a real advantage for Paperclip. Soleur's Claude Code integration is a deliberate trade-off: deep integration with one model enables the compounding knowledge base, cross-domain agent context, and workflow lifecycle that runtime-agnostic orchestration cannot provide. The question is whether you want to assemble agents from multiple runtimes or deploy an integrated organization." |
+| "Paperclip is runtime-agnostic; Soleur is Claude-Code-only. What if I switch tools?" | "Soleur is not Claude-Code-only. Your knowledge base is portable plain files in your own repo, and Soleur runs across five publicly supported harnesses — Claude Code, Grok Build, Codex, Devin CLI, and OpenCode. Paperclip focuses on general runtime orchestration, while Soleur gives you curated domain depth and a compounding cross-domain knowledge base out of the box." *(Rep note: 7 harnesses exist in code; Cursor support is partial — do not promise Cursor or Antigravity. Concede Paperclip's broader runtime/adapter story and lead with domain depth and compounding memory; supersedes the legacy "locked to Claude" talk track.)* |
 | "Paperclip has budgets and governance. Soleur doesn't." | "Paperclip's per-agent budgets and governance layers are strong infrastructure features. Soleur provides operational governance through its workflow lifecycle (brainstorm-plan-implement-review-compound) and human-in-the-loop design. Different approaches to the same need: ensuring AI actions are controlled and accountable." |
 | "I'll use Paperclip + Claude Code agents and skip Soleur." | "You can. Paperclip + Claude Code gives you orchestration + general-purpose AI. What you miss is the 60+ specialized agents with curated business domain expertise, the compounding knowledge base that connects decisions across domains, and the brainstorm-plan-implement-review-compound workflow lifecycle. The gap is domain intelligence and cross-domain coherence, not orchestration or raw AI capability." |
 | "Paperclip + `alirezarezvani/claude-skills` + my own API key is basically Soleur for the cost of tokens." *(added 2026-11-01 from index Tier 3 takeaway 3)* | "That's an honest comparison, and it's the stack we have to beat. You get orchestration and a large skill library for the cost of your API usage. What you don't get is the assembled product: an enforced brainstorm → plan → work → review → compound lifecycle where each stage hands off to the next, a git-tracked knowledge base that every agent reads and writes, and a hosted platform you don't have to wire together and maintain. If you enjoy assembling and maintaining the stack, it's a reasonable choice. If you want to run the company instead of the tooling, that's what Soleur is for." |
@@ -99,4 +102,4 @@ Review monthly. Paperclip is complementary today but could converge.
 
 ---
 
-_Updated: 2026-11-01 (downstream-sync cascade: stars/canonical repo/convergence risk aligned to index; no new web facts). Previously 2026-06-02. Source: competitive-intelligence.md (2026-11-01 index; Paperclip stars as of 2026-07-20)._
+*Updated: 2026-12-01 (staleness note, lock-in/harness answer). Prior: 2026-06-02. Source: competitive-intelligence.md (2026-05-30).*

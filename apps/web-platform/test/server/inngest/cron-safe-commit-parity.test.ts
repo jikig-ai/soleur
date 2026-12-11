@@ -77,13 +77,16 @@ const EXEMPT: Record<string, string> = {
 // safeCommitAndPr) nor exempt (exemption is for crons that DO self-commit).
 // `cron-anthropic-cost-report.ts` (ADR-107) is the same class — it reads the
 // Anthropic Admin cost_report API and emits a `SOLEUR_CLAUDE_COST_DAILY` marker,
-// holding no git and opening no PR. Both are covered by invariant 1's directory
+// holding no git and opening no PR. `cron-keyward-deploy-watch.ts` (#13620, ADR-341) is the
+// same class: GETs against the Cloudflare API with a Read-only token and the keyward source
+// at main, then Sentry. All three are covered by invariant 1's directory
 // walk (carry no blanket git-add) and need no MIGRATED/EXEMPT entry. Documented
 // here so the cron-tier2-parity sibling-set sweep sees this dependent
 // acknowledged when EXPECTED_CRON_FUNCTIONS grows with a new read-only probe.
 const READ_ONLY_PROBES = [
   "cron-anthropic-credit-probe.ts",
   "cron-anthropic-cost-report.ts",
+  "cron-keyward-deploy-watch.ts",
 ];
 
 // Dispatch-hybrid crons (#5872 acknowledgment) — a fourth implicit class beyond
@@ -105,14 +108,15 @@ const READ_ONLY_PROBES = [
 // safe-commit invariant does not apply and it needs no MIGRATED/EXEMPT entry
 // (covered by invariant 1's directory walk).
 //
-// `cron-machinery-drain` (ADR-216) is the same dispatch-hybrid class: it mints a
-// short-lived installation token and POSTs a `workflow_dispatch` to
-// scheduled-machinery-drain.yml, so the weekly issue-flow measurement and the
-// drain itself run in the ephemeral GHA executor while the Node dispatcher holds
-// no git and opens no PR. The safe-commit invariant does not apply, it needs no
-// MIGRATED/EXEMPT entry, and it is covered by invariant 1's directory walk.
-// Acknowledged here so the cron-tier2-parity sibling-set sweep sees this
-// dependent when EXPECTED_CRON_FUNCTIONS grows.
+// `cron-machinery-drain` (ADR-216) is the same dispatch-hybrid class: it mints
+// a short-lived installation token (narrowed to actions:write +
+// repositories:[soleur] — the production-proven sibling shape, #13096) and
+// POSTs a `workflow_dispatch` to scheduled-machinery-drain.yml, so the weekly
+// issue-flow measurement and the drain itself run in the ephemeral GHA executor
+// while the Node dispatcher holds no git and opens no PR. The safe-commit
+// invariant does not apply, it needs no MIGRATED/EXEMPT entry, and it is covered
+// by invariant 1's directory walk. Acknowledged here so the cron-tier2-parity
+// sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
 //
 // `cron-supabase-watchdog-dispatch` (#9168) is the same dispatch-hybrid class:
 // it mints a short-lived installation token (narrowed to actions:write +
@@ -142,6 +146,10 @@ const READ_ONLY_PROBES = [
 // service client plus generic notifications, holding no git and opening no PR — the safe-commit invariant does not
 // apply and it needs no MIGRATED/EXEMPT entry (covered by invariant 1's directory walk). Acknowledged here so the
 // cron-tier2-parity sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+// `cron-git-data-erasure-redrive` (#8211 PR-B2) is the `cron-approval-expiry` class: it claims rows from the pending-erasure
+// ledger through service-role RPCs and calls the git-data host removal, holding no git and opening no PR — the safe-commit
+// invariant does not apply and it needs no MIGRATED/EXEMPT entry (covered by invariant 1's directory walk). Acknowledged
+// here so the cron-tier2-parity sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
 
 // #6657: cron-gh-pages-cert-reissue is a fifth class — an EVENT-TRIGGERED
 // live-infra remediation. It flips CF DNS proxy state + re-orders the GitHub
@@ -385,6 +393,26 @@ describe("#5199 — restored cron-bug-fixer: parity (allowlisted AND not deferre
   });
 });
 
+// #13096 — cron-machinery-drain joins the narrowed dispatch-hybrid shape its
+// siblings already prove in production: the only call is the workflow_dispatch
+// POST, which needs actions:write and nothing else. toContain on the exact
+// object literal, not a looser match — a widened permission set is the defect
+// this pins against.
+describe("cron-machinery-drain: token mint narrowed to actions:write (dispatch-only)", () => {
+  it("cron-machinery-drain.ts mints actions:write scoped to [REPO_NAME]", () => {
+    const src = readFileSync(
+      join(FUNCTIONS_DIR, "cron-machinery-drain.ts"),
+      "utf-8",
+    );
+    // Anchored inside the mintInstallationToken call itself, fail-closed:
+    // either literal satisfied from a comment or unrelated text fails red.
+    const mintCall = src.match(/mintInstallationToken\(\{[\s\S]*?\n\s*\}\)/);
+    expect(mintCall).not.toBeNull();
+    expect(mintCall![0]).toContain('actions: "write"');
+    expect(mintCall![0]).toMatch(/repositories:\s*\[REPO_NAME\]/);
+  });
+});
+
 describe("#5199 — restored auto-crons: token mint narrowed to DEFAULT permissions", () => {
   it.each(RESTORED_AUTO_CRONS.map((c) => [c]))(
     "%s mints DEFAULT_CRON_TOKEN_PERMISSIONS scoped to [REPO_NAME] (not ISSUE_CREATOR)",
@@ -425,6 +453,24 @@ describe("#6602 — cron-expenses-verify-by is a non-git dispatch-hybrid cron", 
   it("has no CRON_BASH_ALLOWLISTS entry and is not Tier-2 deferred", () => {
     expect(CRON_BASH_ALLOWLISTS["cron-expenses-verify-by"]).toBeUndefined();
     expect(TIER2_DEFERRED_CRONS.has("cron-expenses-verify-by")).toBe(false);
+  });
+});
+
+describe("#8839 — cron-agent-spawn-stale-settle is a non-git DB-write cron", () => {
+  // The stale-"Working" backstop sweep settles action_sends rows via the shared
+  // agent-on-spawn-settle path and reports stale_working to spawn-dead-letter;
+  // it does NO git operations, so it neither calls safeCommitAndPr nor carries
+  // a CRON_BASH_ALLOWLISTS entry, and is not a deferred Tier-2 cron.
+  // Acknowledged here so the sibling-set sweep sees this dependent when
+  // EXPECTED_CRON_FUNCTIONS grows (cron-tier2-parity set).
+  it("has no CRON_BASH_ALLOWLISTS entry, is not Tier-2 deferred, and holds no safeCommitAndPr", () => {
+    expect(CRON_BASH_ALLOWLISTS["cron-agent-spawn-stale-settle"]).toBeUndefined();
+    expect(TIER2_DEFERRED_CRONS.has("cron-agent-spawn-stale-settle")).toBe(false);
+    const src = readFileSync(
+      join(FUNCTIONS_DIR, "cron-agent-spawn-stale-settle.ts"),
+      "utf-8",
+    );
+    expect(src).not.toMatch(/safeCommitAndPr\(\{/);
   });
 });
 

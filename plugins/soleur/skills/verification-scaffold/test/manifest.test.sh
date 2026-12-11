@@ -118,7 +118,11 @@ if command -v actionlint >/dev/null 2>&1; then
   # Render like the generator does: keep both job blocks, stamp continue-on-error.
   awk '{print}' "$SKILL/references/guards/verification-gates.yml.template" \
     | sed 's/@CI_CONTINUE_ON_ERROR@/true/g' > "$WF/verification-gates.yml"
-  if actionlint -oneline "$WF/verification-gates.yml" >"$WF/lint.log" 2>&1; then
+  AL_ARGS=(-oneline)
+  if type -P shellcheck >/dev/null 2>&1; then
+    AL_ARGS+=(-shellcheck="$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh")
+  fi
+  if actionlint "${AL_ARGS[@]}" "$WF/verification-gates.yml" >"$WF/lint.log" 2>&1; then
     pass "rendered verification-gates.yml is actionlint-clean"
   else
     fail "actionlint reds on rendered workflow: $(cat "$WF/lint.log" | head -5 | tr '\n' ';')"

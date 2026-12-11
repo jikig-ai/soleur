@@ -84,7 +84,10 @@ apps/web-platform/server/agent-runner.ts
 # PERMANENT — WS auth handshake (server/ws-handler.ts:1947
 # supabase.auth.getUser(token)) validates the operator-supplied token
 # BEFORE userId exists. Auth-domain bootstrap, structurally pre-tenant-
-# JWT. All 13 tenant data sites in this file migrated in PR-C §2.10.
+# JWT. The same service-role proxy also serves list_live_approvals (a
+# service-only RPC) on session attach and the approval requester labeler's
+# cross-tenant reads (workspace_members, auth.admin.getUserById; #9601).
+# All 13 tenant data sites in this file migrated in PR-C §2.10.
 apps/web-platform/server/ws-handler.ts
 
 # PERMANENT — HTTP Bearer-token validation (server/api-messages.ts:36
@@ -402,3 +405,47 @@ apps/web-platform/server/session-proxy.ts
 apps/web-platform/server/approval/gate.ts
 apps/web-platform/server/approval/notify.ts
 apps/web-platform/server/inngest/functions/cron-approval-expiry.ts
+
+# Requester label on the Owner's approval card (#9601, ADR-309 flip item 1): ONE membership read (workspace_members) that
+# proves the viewer is an Owner of the ROW's workspace and the requester is a member of it, then the requester's email from
+# the authoritative auth record (auth.admin.getUserById; public.users.email is member-writable and is never read). It reads
+# another member's address, so callers invoke it only for an Owner viewer and the Owner proof runs inside every uncached
+# lookup; it is bounded by a 2 second deadline, never logged and never stored. Who may import it is pinned by
+# test/approval/render-sink-scan.test.ts (ws-handler.ts and the Owner landing page only).
+apps/web-platform/server/approval/requester-label.ts
+
+# 2026-10-23 (#8211 PR-B2) — cron-git-data-erasure-redrive.ts re-drives the git-data pending-erasure
+# ledger. No user JWT is in scope (scheduled/manual), and the ledger tables have no client-reachable
+# grant: every access is a service_role-only SECURITY DEFINER RPC (migration 182), exactly five of them:
+# claim_git_data_erasure_pending, resolve_git_data_erasure_pending, record_git_data_erasure_pending,
+# git_data_erasure_owner_gone and git_data_erasure_pending_ages. Same posture as cron-approval-expiry
+# (service-only RPCs that write, no user in scope); it holds no per-tenant data beyond the workspace ids
+# the RPCs return, which it never logs.
+apps/web-platform/server/inngest/functions/cron-git-data-erasure-redrive.ts
+
+# #8839 — cron-agent-spawn-stale-settle.ts is the stale-"Working" spawn backstop
+# sweep: it enumerates `action_sends` spawn rows still on Working whose
+# current_turn_started_at is older than finish-timeout + margin — a
+# platform-wide sweep with no per-tenant key, running in a scheduled Inngest
+# function where no user JWT exists to mint a tenant client from. Same cron
+# posture as cron-workspace-sync-health / event-scheduled-reminder. Its writes
+# go through the shared agent-on-spawn-settle settle path (terminal
+# failure_reason) and the spawn-dead-letter reporter — no PII egress.
+apps/web-platform/server/inngest/functions/cron-agent-spawn-stale-settle.ts
+
+# PERMANENT — #12714 held-files count (rulings D39(a)/(b)/(f), D42, D43, D45(b)). The ONE compute-and-write path of the
+# display-only `workspaces.kb_sync_held_files` / `kb_sync_held_checked_at` / `kb_sync_pull_blocked` columns (migration
+# 187). Those columns have no UPDATE policy (RLS 053) and are outside the `authenticated` column grant, so the write
+# needs the service role; its callers (session-sync, the self-heal, the cc runner's after-turn refresh) are not service
+# importers and the frozen signatures carry no client. Two service uses, both keyed on a server-resolved workspace id:
+# the guarded held UPDATE (via writeKbSyncHeldCols: `repo_status = 'ready'`, newer checked_at only) and, for a system
+# caller with no userId (D43), the `repo_url` read on a `ready` row. No gate reads these columns (readers census).
+apps/web-platform/server/kb-sync-held-refresh.ts
+
+# 2026-12-02 (#13364, PR #13387) — the per-host Art. 17 workspace-tree erasure reconciler and its report-only
+# orphan sweep. PERMANENT: process-scoped infrastructure with no founder identity in scope. Both call only
+# the service-role-only SECURITY DEFINER RPCs of migration 195 (list/mark/finalize/owner_gone/open_ages);
+# the reconciler's live-member guard also counts workspace_members rows (head-only, no row read). Neither
+# logs an id: 8-hex hash prefixes only (CLO L1).
+apps/web-platform/server/workspace-tree-erasure-reconciler.ts
+apps/web-platform/server/workspace-tree-orphan-sweep.ts

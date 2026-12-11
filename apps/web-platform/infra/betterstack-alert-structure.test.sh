@@ -11,12 +11,12 @@
 #
 # WHAT IT ASSERTS, over every `resource "logtail_exploration"` and `resource "logtail_exploration_alert"`
 # in EVERY *.tf of the infra root (presence rows 1-24 below, each one verdict over the whole set):
-#   1-4   census: at least 17 alerts and 17 explorations, every enumerated header yields a block (a header
+#   1-4   census: at least 23 alerts and 23 explorations (CENSUS_FLOOR_*; the #12180 canary pair was retired by PR 12268 (Ref #12189) and the #12726 one left the config with PR 13218; #10538 added inngest_registry_empty; #12585 added sandbox_network_degraded), every enumerated header yields a block (a header
 #         `block_of` cannot extract would otherwise be invisible to every row after it; an UNQUOTED label
 #         is enumerated and then reds here, never skipped) AND no other code line of any root *.tf names a
 #         logtail_exploration except an enumerated header or a `logtail_exploration*.<n>.id` reference (a header
 #         the enumerator's sed cannot see, `resource"logtail_exploration_alert" "x" {`, reds as un-enumerated),
-#         and at least 15 alert guards under apps/web-platform/test/infra. Rows 1-4 are all `--census-only` runs.
+#         and at least 17 alert guards under apps/web-platform/test/infra. Rows 1-4 are all `--census-only` runs.
 #   5-7   closed attribute set: top-level keys of each alert equal REQUIRED_ATTRS + OPTIONAL_ATTRS, plus
 #         exactly one `escalation_target` block. No family-wide attribute VALUE pins: the per-alert guards
 #         own `push`, `call`, the windows and the SQL.
@@ -78,7 +78,7 @@
 # Usage: bash apps/web-platform/infra/betterstack-alert-structure.test.sh [--presence-only | --census-only]
 #   --presence-only skips the mutation battery (the inner runs use it).
 #   --census-only runs ONLY enumeration + the census floors (rows 1-4, a few seconds) and prints a final
-#   `N passed, 0 failed` line; it exits 1 when fewer than 17 alerts are enumerated. This is the cheap
+#   `N passed, 0 failed` line; it exits 1 when fewer than CENSUS_FLOOR_ALERTS alerts are enumerated. This is the cheap
 #   discoverability probe; --presence-only measured 12-19 s on a loaded host.
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -95,9 +95,13 @@ done
 # ── pins (same file, same diff as what they protect: tripwires, see the header) ────────────────────
 REQUIRED_ATTRS="alert_type call check_period confirmation_period critical_alert email exploration_id incident_cause metadata name on_missing_data operator paused push query_period recovery_period sms value"
 OPTIONAL_ATTRS=""
-CENSUS_FLOOR_ALERTS=17
-CENSUS_FLOOR_EXPLORATIONS=17
-GUARD_CENSUS_FLOOR=15
+# 23 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538) and
+# sandbox_network_degraded (#12585). Two throwaway canary pairs raised these floors by one while they lived:
+# egress_gw_probe_silent_canary (#12180, deleted by PR 12268, Ref #12189) and inngest_cutover_flip_silent_canary (#12726, deleted by
+# PR 13218). The floors are -ge, so the exact pins elsewhere carry growth.
+CENSUS_FLOOR_ALERTS=23
+CENSUS_FLOOR_EXPLORATIONS=23
+GUARD_CENSUS_FLOOR=19
 PROVIDER_LOCK_VERSION="11.2.0"
 PROVIDER_SOURCE="BetterStackHQ/logtail"
 JOB_IF_ALLOWED="needs.detect-changes.outputs.pr_duplicate != 'true'"
@@ -373,7 +377,7 @@ struct_env_hits() {
 # lines and trailing `# ...` comments are dropped, so a -target that is only TEXT cannot satisfy the parity rows.
 logtail_targets_of() {
   grep -vE '^[[:space:]]*(#|(-[[:space:]]+)?(run:[[:space:]]*)?(echo|printf)([[:space:]]|$))' "$1" | sed -E 's/[[:space:]]+#.*$//' \
-    | grep -oE -- '-target=logtail_[A-Za-z0-9_]+\.[A-Za-z0-9_-]+' | sed 's/^-target=//' | sort -u
+    | grep -oE -- '-target[= ]["'"'"']?logtail_[A-Za-z0-9_]+\.[A-Za-z0-9_-]+' | sed -E 's/^-target[= ]["'"'"']?//' | sort -u
 }
 
 # Declared-set helpers
@@ -583,13 +587,17 @@ _se=(); while IFS= read -r _s; do [ -z "$_s" ] || _se+=("$_s"); done < <(struct_
 _enum="$(for _k in "${!BLK[@]}"; do printf '%s.%s\n' "${_k%%|*}" "${_k#*|}"; done | sort -u)"
 _tgt="$(logtail_targets_of "$APPLY_WF")"
 _untg="$(comm -23 <(printf '%s\n' "$_enum" | sed '/^$/d') <(printf '%s\n' "$_tgt" | sed '/^$/d') | tr '\n' ' ')"
-# #11631: the two once-a-day dead-man alerts were retired (replaced by archive-fed heartbeats). The apply
-# workflow KEEPS their four bare -target= lines until the first verified apply, because a bare -target on
-# an address with no configuration plans its DELETE (the census lists them in INTENDED_DESTROYS). They are
-# the ONLY targets allowed to name no declared resource; a follow-up removes both the lines and this list.
+# #11631: the two once-a-day dead-man alerts were retired (replaced by archive-fed heartbeats). Their four bare
+# -target= lines were kept in the apply workflow until the first verified apply (a bare -target on an address with no
+# configuration plans its DELETE) and were removed with their census rows after it (#11672). The list below is
+# read from the census's INTENDED_DESTROYS. The two egress_gw_probe_silent_canary addresses (#12189) sat there for one
+# apply and left with their kept targets (#12270, the same end state as after #11672). The two
+# inngest_cutover_flip_silent_canary addresses (#12878) did the same: one destroying apply on 2026-12-02, then the
+# cleanup PR removed their kept targets and entries. The dict now holds no logtail_* entry: any bare -target=logtail_*
+# line naming no declared resource is a stray and fails the check, so a re-added retired line goes red here too.
 # ONE source of truth (#11631 review): the list is READ from the census's INTENDED_DESTROYS, never retyped here, so the
 # two cannot drift. Only the logtail_* addresses count (the other entries are not this suite's business). A missing or
-# unreadable census is fatal; an empty result is a legitimate end state (the follow-up removed the entries) and then the
+# unreadable census is fatal; an empty result is a legitimate end state (the state after #12878's cleanup, as after #12270 and #11672) and then the
 # stray check below turns red on any leftover bare -target line, so a broken extraction fails loud, never green.
 CENSUS_SH="$REPO/tests/scripts/test-infra-privileged-tier-census.sh"
 [ -r "$CENSUS_SH" ] || { printf 'FATAL: census %s unreadable (the retired-destroy-target list is read from it)\n' "$CENSUS_SH" >&2; exit 2; }

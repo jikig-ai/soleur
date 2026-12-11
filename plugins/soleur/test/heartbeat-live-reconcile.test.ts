@@ -251,7 +251,7 @@ describe("reconcileHeartbeats — arming_pending.expires (#11631: an unarmed dea
     }
   });
 
-  it("every committed MANIFEST arming_pending.expires is a real YYYY-MM-DD date, and the #11631 rows carry 2026-11-13", () => {
+  it("every committed MANIFEST arming_pending.expires is a real YYYY-MM-DD date, and the armed #11631 rows no longer carry one", () => {
     for (const r of MANIFEST) {
       const e = r.arming_pending?.expires;
       if (e === undefined) continue;
@@ -259,8 +259,23 @@ describe("reconcileHeartbeats — arming_pending.expires (#11631: an unarmed dea
       expect(new Date(`${e}T00:00:00Z`).toISOString().slice(0, 10)).toBe(e);
     }
     for (const n of ["luks_monitor_host_timer", "claude_cost_capture"]) {
-      expect(MANIFEST.find((r) => r.name === n)?.arming_pending).toEqual({ tracking_issue: 11631, expires: "2026-11-13" });
+      // Armed 2026-10-31 (live status up, two feeder beats read back): the exemption is gone, so a later pause is a finding.
+      // Exactly one row, so an absent row or a later duplicate carrying the exemption cannot mask the check.
+      const rows = MANIFEST.filter((r) => r.name === n);
+      expect(rows.length).toBe(1);
+      expect(rows[0].arming_pending).toBeUndefined();
     }
+  });
+
+  it("the committed inngest_luks_key_probe_deadman row is reported when paused live and silent when unpaused (record PR for #12230)", () => {
+    // Driven through the reconciler, so an exempting `arming_pending` and a row that stops being fed both fail here.
+    // Exactly one row, so an absent row or a duplicate cannot mask the check.
+    const rows = MANIFEST.filter((r) => r.name === "inngest_luks_key_probe_deadman");
+    expect(rows.length).toBe(1);
+    const verdicts = (paused: boolean) =>
+      reconcileHeartbeats(rows, [disc(rows[0].name, "n")], [live("n", paused)], () => 0).map((v) => [v.reason, v.detail]);
+    expect(verdicts(true)).toEqual([["fed-but-paused", undefined]]);
+    expect(verdicts(false)).toEqual([]);
   });
 });
 

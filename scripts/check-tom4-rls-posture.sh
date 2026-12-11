@@ -200,6 +200,11 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "tenant_deploy_audit", "denied_jti", "mint_rate_window", "runtime_mint_intent",
     "pending_checkout_sessions",  # user-keyed checkout claim marker (migration 144)
     "workspace_egress_audit_rollup",  # per-workspace egress audit rollup, dark until PR2 (migration 162, ADR-288)
+    "git_data_erasure_pending",  # workspace-id-keyed pending git-data erasure ledger (migration 182, #8211)
+    "legal_reauth_event",  # single-use email-code challenge keyed on a user uuid and web session id (migration 184, #12011)
+    "legal_acceptance_ack",  # pseudonymous personal data (acceptance id + time; no founder id, but joins to legal_acceptance.founder_id); zero-policy, service-role RPCs only (migration 185, #12011)
+    "workspace_tree_erasure_requests",  # workspace-id-keyed cross-host erasure request ledger (migration 195, #13364)
+    "workspace_tree_erasure_done",  # per-(workspace id, web host key) erasure confirmation rows (migration 195, #13364)
 }
 # Zero-policy tables that hold no Customer Data. Assertion 4 requires every
 # zero-policy table to sit in exactly one of these two lists, so a NEW
@@ -208,6 +213,9 @@ NOT_CUSTOMER_DATA = {
     "_schema_migrations", "flag_flip_audit", "probe_tokens",
     "processed_github_events", "processed_resend_events", "processed_stripe_events",
     "statutory_repin_send", "tool_attempts",
+    "git_data_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 182, #8211)
+    "workspace_tree_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 195, #13364)
+    "workspace_tree_erasure_hosts",  # web-host roster key -> last tick heartbeat time, no person identifier (migration 197, PR #13387 R2-2/R4-1)
     "email_inbox_routes",  # inbound address -> (workspace, owner) routing config (migration 155, ADR-269); no Customer Data
 }
 WORKSPACE_KEYED = {

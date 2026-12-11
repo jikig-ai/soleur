@@ -53,8 +53,13 @@ export const ATTACK_SQL: Record<string, (c: RpcCtx) => string> = {
   get_workspace_bash_autonomous: (c) => `select get_workspace_bash_autonomous('${c.wsA}')`,
   get_workspace_debug_mode: (c) => `select get_workspace_debug_mode('${c.wsA}')`,
   get_workspace_web_egress: (c) => `select get_workspace_web_egress('${c.wsA}')`,
+  // Member-checked held-files read (mig 187, three columns since mig 188, #12714): zero rows for tenant B, so the count is 0 = denied.
+  get_workspace_kb_sync_held: (c) => `select count(*) from get_workspace_kb_sync_held('${c.wsA}')`,
   // Member-only egress audit summary (mig 177, #9545 PR2): the in-body membership check raises 42501 for tenant B.
   get_egress_audit_summary: (c) => `select get_egress_audit_summary('${c.wsA}', 200, null)`,
+  // Windowed member read (mig 183, #11238): a distinct function name, not an overload, so AC7/AC8 stay overload-free.
+  // Same in-body membership check (42501 for tenant B); '30d' is a valid window so the denial is the membership one.
+  get_egress_audit_window_summary: (c) => `select get_egress_audit_window_summary('${c.wsA}', 200, null, '30d')`,
   resolve_workspace_installation_id: (c) => `select resolve_workspace_installation_id('${c.wsA}')`,
   claim_repo_clone_lock: (c) => `select claim_repo_clone_lock('${c.wsA}')`,
   is_workspace_member: (c) => `select is_workspace_member('${c.wsA}', auth.uid())`,
@@ -111,6 +116,7 @@ export const EXCLUDED: Record<string, string> = {
   revoke_template_authorization: "template auths are founder-scoped by auth.uid(); no A-addressable param",
   authorize_template: "founder_id = auth.uid() → the fn writes the CALLER's OWN template_authorization row (a generic 'non-null ⇒ leaked' classifier is wrong here — B writing B's own row is legal). NOT in the generic ATTACK loop; the security property (a founder cannot back an authorization with a grant they do not own via the p_grant_id cross-ref) is fuzzed by the dedicated bespoke test in rls-rpc.integration.test.ts (#6307 Item 2)",
   crm_contact_upsert: "founder_id = auth.uid(); p_id resolves within the caller's own founder scope (insert-if-not-owned)",
+  record_legal_acceptance: "founder_id = auth.uid(); the actor is the verified session, there is no tenancy or user parameter to forge; cross-user denial (another user's challenge cannot back a Yes) is asserted in legal-acceptance.tenant-isolation.test.ts (mig 184, #12011)",
   check_my_revocation: "self-only (p_jwt_iat is the caller's own token iat)",
   my_revocation_status: "self-only; reads auth.uid()'s revocation state, no params",
   is_jti_denied_from_jwt: "reads the caller's own request.jwt.claims jti; no tenancy param",

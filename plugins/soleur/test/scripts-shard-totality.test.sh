@@ -7,7 +7,7 @@
 # duplicates.
 #
 # WHY THIS IS THE HIGHEST-PRIORITY DELIVERABLE OF ITS PR. Sharding `test-scripts` makes the
-# required `test` check green off eight legs (Guard 1b below covers the three-leg
+# required `test` check green off the declared matrix legs (Guard 1b below covers the three-leg
 # `test-scripts-heavy` matrix under the identical contract). If the partition drops a
 # registration, that check reports green while running a strict subset — a regression
 # reaching production behind a green pipeline. That is strictly WORSE than the blocked
@@ -46,6 +46,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 RUNNER="$REPO_ROOT/scripts/test-all.sh"
 CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
+MONITOR_YML="$REPO_ROOT/.github/workflows/main-health-monitor.yml"
 
 PASS=0
 FAIL=0
@@ -75,7 +76,7 @@ FAIL=$_f0
 echo "  (instrument self-test OK — both counters move; counters reset)"
 
 # --- Preconditions --------------------------------------------------------------------------
-for f in "$RUNNER" "$CI_YML"; do
+for f in "$RUNNER" "$CI_YML" "$MONITOR_YML"; do
   if [[ ! -f "$f" ]]; then
     echo "FATAL: required file missing: $f" >&2
     exit 2
@@ -155,7 +156,7 @@ sort -u "$WORK/ref_glob" -o "$WORK/ref_glob"
 # Glob members the loop special-cases (`[[ "$f" == "…" ]]` inside the loop) register
 # as literal arm labels instead of `run_suite "$f"` — their coverage already lands
 # in ref_static, so keeping the file path here would double-count it as unassigned
-# (#11562's ci-pr-affected-replay split). Subtract them.
+# (the shape #11562's replay split used, retired with S4). Subtract them.
 grep -oE '"\$f" == "[^"]+"' "$RUNNER" | sed 's/.*== "//; s/"$//' | sort -u > "$WORK/glob_special"
 comm -23 "$WORK/ref_glob" "$WORK/glob_special" > "$WORK/ref_glob.f" && mv "$WORK/ref_glob.f" "$WORK/ref_glob"
 
@@ -174,7 +175,7 @@ fi
 # --- The matrix leg list, read from ci.yml ---------------------------------------------------
 #
 # Read as VALUES, not as a count. Mutation row 5 is a matrix listing one leg short of
-# ["1/8".."8/8"] — seven legs whose values still say /8 — where leg 8's suites run nowhere and
+# ["1/N".."N/N"] — eleven legs whose values still say /12 — where leg 12's suites run nowhere and
 # all surviving legs are green. A count-based read cannot see that; the value list can.
 awk '
   /^  test-scripts:$/ { inj=1; next }
@@ -237,7 +238,7 @@ if (( LEGS_N >= 1 )); then
 
   # --- The union ----------------------------------------------------------------------------
   # Fan out one child per declared leg (this batch is the matrix leg count itself —
-  # bounded by ci.yml, ~10 at most), then collect rc per-pid and evaluate in order.
+  # bounded by ci.yml, ~a dozen at most), then collect rc per-pid and evaluate in order.
   declare -a _leg_pids=()
   _leg_i=0
   while IFS= read -r spec; do
@@ -761,20 +762,132 @@ _rows_tile_check() {
 
 # --- The mutation battery's CI row ranges must TILE 1..DECLARED_TOTAL --------------------------
 #
-# The battery's own accounting is per-leg: every matrix leg asserts _row_seq reached
+# The battery's own accounting is per-leg: every matrix leg asserts _site_seq reached
 # DECLARED_TOTAL and EXECUTED == its in-range count. What per-leg accounting cannot see is a
 # GAP between the legs' ranges — a new mutation row plus a bumped DECLARED_TOTAL without a
 # matrix re-split executes in NO CI leg while every leg's own checks stay green (shrink
 # fails closed: B > DECLARED_TOTAL exits 2 in the flag validator; growth is silent).
 # Assert the disjoint contiguous tiling here, where the drift shows up.
 _decl_total="$(sed -nE "$_DECL_READ_RE" "$REPO_ROOT/plugins/soleur/test/scripts-shard-totality-mutations.sh" | head -1)"
+
 # Spelling-tolerant canonicalization: every `rows:`-shaped key — canonical
-# `rows:`, space-tolerant `rows :`, quoted `"rows":`/`'rows':`, column-0 — is
-# rewritten to the canonical key BEFORE the job-block awk extracts and the
-# singleton census counts. ONE regex feeds both readers, so a second key
-# spelled differently cannot satisfy one arm while evading the other (#9035).
-sed -E 's/^[[:space:]]*["'"'"']?rows["'"'"']?[[:space:]]*:/rows:/' "$CI_YML" > "$WORK/ci_rows_canon" \
+# `rows:`, space-tolerant `rows :`, quoted `"rows":`/`'rows':`, column-0, and
+# the include-item `- rows:` spelling — is rewritten to the canonical key
+# BEFORE the job-block awk extracts and the per-job registry census counts.
+# The leading whitespace/list-marker prefix is preserved so include entries
+# remain attributable to their item. ONE regex feeds both readers, so a
+# second key spelled differently cannot satisfy one arm while evading the
+# other (#9035).
+_canonicalize_rows_keys() {
+  sed -E 's/^([[:space:]]*(-[[:space:]]+)?)["'"'"']?rows["'"'"']?[[:space:]]*:/\1rows:/' "$1"
+}
+
+# Print <index>\t<battery>\t<has-rows>\t<rows> for each include entry in the
+# test-webplat-mutations job of a rows-canonicalized workflow. The parser is
+# deliberately structural rather than a file-wide rows grep: approval arms,
+# the two unsplit batteries, and their table order are all part of the
+# contract below.
+_extract_webplat_include_entries() {
+  awk '
+    function ind(s) { match(s,/^ */); return RLENGTH }
+    function clean(v) {
+      sub(/^[^:]*:[[:space:]]*/, "", v)
+      sub(/[[:space:]]*#.*/, "", v)
+      gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v)
+      return v
+    }
+    /^  test-webplat-mutations:[[:space:]]*$/ { inj=1; ininc=0; next }
+    inj && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { inj=0 }
+    inj && /^[[:space:]]+include:[[:space:]]*$/ { ininc=1; next }
+    inj && ininc && ind($0) <= 8 && $0 !~ /^[[:space:]]*($|#)/ { ininc=0 }
+    inj && ininc && /^[[:space:]]*-[[:space:]]+/ {
+      if (seen) print idx "\t" battery "\t" hasrows "\t" rows
+      idx++; seen=1; battery=""; rows=""; hasrows=0
+      item=$0; sub(/^[[:space:]]*-[[:space:]]+/, "", item)
+      if (item ~ /^battery:/) battery=clean(item)
+      if (item ~ /^rows:/) { rows=clean(item); hasrows=1 }
+      next
+    }
+    inj && ininc && seen && /^[[:space:]]+battery:/ { battery=clean($0); next }
+    inj && ininc && seen && /^[[:space:]]+rows:/ { rows=clean($0); hasrows=1; next }
+    END { if (seen) print idx "\t" battery "\t" hasrows "\t" rows }
+  ' "$1"
+}
+
+# Print one named job block. The boundary is the next two-space job key; the
+# caller validates counts, so a missing block naturally reads as zero matches.
+_extract_job_block() {
+  awk -v want="  $1:" '
+    $0 == want { inj=1; next }
+    inj && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit }
+    inj { print }
+  ' "$2"
+}
+
+# Print the `Run mutation battery` step from an already extracted job block.
+# The monitor carries MATRIX_ROWS in two steps (leg identity and invocation);
+# invocation wiring must be read from the invocation step rather than by a
+# whole-job count that would bake in that incidental duplication.
+_extract_run_mutation_step() {
+  awk '
+    function ind(s) { match(s,/^ */); return RLENGTH }
+    /^[[:space:]]*- name: Run mutation battery[[:space:]]*$/ { instep=1; next }
+    instep && ind($0) == 6 && /^[[:space:]]*-/ { exit }
+    instep { print }
+  ' "$1"
+}
+
+# Print one exact-named step from an already extracted job block. Used where a
+# whole-job grep would let a duplicated skippable-step check satisfy a guard
+# whose fail-closed copy must run before the skip classifier.
+_extract_named_step() {
+  awk -v step="$1" '
+    function ind(s) { match(s,/^ */); return RLENGTH }
+    $0 == "      - name: " step { instep=1; next }
+    instep && ind($0) == 6 && /^[[:space:]]*-/ { exit }
+    instep { print }
+  ' "$2"
+}
+
+_canonicalize_rows_keys "$CI_YML" > "$WORK/ci_rows_canon" \
   || { echo "FATAL: ci.yml rows-key canonicalization failed" >&2; exit 2; }
+_canonicalize_rows_keys "$MONITOR_YML" > "$WORK/monitor_rows_canon" \
+  || { echo "FATAL: main-health-monitor.yml rows-key canonicalization failed" >&2; exit 2; }
+
+# Per-job rows registry. In ci.yml, `shard-totality-mutations` owns exactly
+# one canonical rows key (its inline matrix list), and `test-webplat-mutations`
+# owns exactly three (the three approval include entries). The monitor owns
+# only the same three test-webplat rows keys. No other job in either workflow
+# may carry a rows key in any spelling: an unregistered split would arrive
+# outside the tiling property entirely.
+_extract_rows_key_jobs() {
+  awk '
+    /^jobs:[[:space:]]*$/ { injobs=1; next }
+    injobs && /^[^[:space:]]/ { injobs=0; job="" }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      job=$0; sub(/^  /, "", job); sub(/:[[:space:]]*$/, "", job); next
+    }
+    injobs && job != "" && /^[[:space:]]*(-[[:space:]]+)?rows:/ { print job }
+  ' "$1"
+}
+_extract_rows_key_jobs "$WORK/ci_rows_canon" > "$WORK/rows_key_jobs_ci"
+_extract_rows_key_jobs "$WORK/monitor_rows_canon" > "$WORK/rows_key_jobs_monitor"
+_shard_rows_keys_ci=$(grep -cFx 'shard-totality-mutations' "$WORK/rows_key_jobs_ci" || true)
+_approval_rows_keys_ci=$(grep -cFx 'test-webplat-mutations' "$WORK/rows_key_jobs_ci" || true)
+_outside_rows_keys_ci=$(awk '$1 != "shard-totality-mutations" && $1 != "test-webplat-mutations"' "$WORK/rows_key_jobs_ci" | sort -u | tr '\n' ' ')
+_shard_rows_keys_mon=$(grep -cFx 'shard-totality-mutations' "$WORK/rows_key_jobs_monitor" || true)
+_approval_rows_keys_mon=$(grep -cFx 'test-webplat-mutations' "$WORK/rows_key_jobs_monitor" || true)
+_outside_rows_keys_mon=$(awk '$1 != "shard-totality-mutations" && $1 != "test-webplat-mutations"' "$WORK/rows_key_jobs_monitor" | sort -u | tr '\n' ' ')
+if [[ "$_shard_rows_keys_ci" == "1" && "$_approval_rows_keys_ci" == "3" && -z "${_outside_rows_keys_ci//[[:space:]]/}" \
+  && "$_shard_rows_keys_mon" == "0" && "$_approval_rows_keys_mon" == "3" && -z "${_outside_rows_keys_mon//[[:space:]]/}" ]]; then
+  pass "ci.yml and main-health-monitor.yml rows: matrix keys match the per-job registry exactly (ci shard=1/webplat=3, monitor shard=0/webplat=3, outside=0)"
+else
+  fail "rows: matrix keys are outside the per-job registry (ci shard-totality-mutations=$_shard_rows_keys_ci/1, ci test-webplat-mutations=$_approval_rows_keys_ci/3, ci outside jobs: ${_outside_rows_keys_ci:-none}; monitor shard-totality-mutations=$_shard_rows_keys_mon/0, monitor test-webplat-mutations=$_approval_rows_keys_mon/3, monitor outside jobs: ${_outside_rows_keys_mon:-none}) — a rows split outside the registry is unclassified and unguarded"
+fi
+
+# shard-totality-mutations keeps the pre-registry contract unchanged: extract
+# the inline matrix list from its own job block, sort by lo-bound, and require
+# contiguous disjoint tiling of its battery's DECLARED_TOTAL.
 awk '
   /^  shard-totality-mutations:$/ { inj=1; next }
   inj && /^  [a-z0-9_-]+:$/ { inj=0 }
@@ -811,14 +924,153 @@ else
   fail "shard-totality-mutations job has ${_rows_wire} run-step lines pairing --rows with \${{ matrix.rows }} — a literal range on the run step would execute the same slice on every leg while the matrix stays declared"
 fi
 
-# Singleton census: this arm is anchored on the ONE ci.yml rows: matrix. A second rows: key
-# splitting another battery would arrive unguarded — its arrival must be loud here, not
-# silently outside the property.
-_rows_keys=$(grep -cE '^rows:' "$WORK/ci_rows_canon" || true)
-if (( _rows_keys == 1 )); then
-  pass "ci.yml carries exactly one rows: matrix key — the arm's singleton scope is current"
+# --- approval-guard1 rows arms inside test-webplat-mutations -----------------
+#
+# This job is an include-only matrix, not the inline-list shape used by
+# shard-totality-mutations. The rows-bearing battery is approval-guard1; the
+# other two include entries are deliberately unsplit. Order is semantic here:
+# the three approval rows values must be the table-order contiguous partition
+# of DECLARED_TOTAL, not merely a sortable set.
+_extract_webplat_include_entries "$WORK/ci_rows_canon" > "$WORK/webplat_entries_ci"
+_extract_webplat_include_entries "$WORK/monitor_rows_canon" > "$WORK/webplat_entries_monitor"
+
+# This file doubles as the run_suite-arm exemption roster below and feeds the
+# Direction-2 reachability census. It is derived from rows-carrying approval
+# entries rather than hardcoded as reachable, so a matrix that loses every
+# approval rows entry also loses the ci-matrix exemption.
+awk -F'\t' '$2 == "approval-guard1-mutation" && $3 == 1 { print "apps/web-platform/test/" $2 ".test.sh" }' \
+  "$WORK/webplat_entries_ci" | sort -u > "$WORK/ci_matrix_rows_tokens"
+
+_approval_battery_relpath="apps/web-platform/test/approval-guard1-mutation.test.sh"
+_approval_decl="$(sed -nE "$_DECL_READ_RE" "$REPO_ROOT/$_approval_battery_relpath" | head -1)"
+_approval_entries_n=$(awk -F'\t' '$2 == "approval-guard1-mutation"' "$WORK/webplat_entries_ci" | wc -l | tr -d ' ')
+_destroy_entries_n=$(awk -F'\t' '$2 == "destroy-ask-mutation"' "$WORK/webplat_entries_ci" | wc -l | tr -d ' ')
+_home_entries_n=$(awk -F'\t' '$2 == "home-census-mutations"' "$WORK/webplat_entries_ci" | wc -l | tr -d ' ')
+_approval_unflagged_n=$(awk -F'\t' '$2 == "approval-guard1-mutation" && $3 != 1' "$WORK/webplat_entries_ci" | wc -l | tr -d ' ')
+_approval_malformed=$(awk -F'\t' '$2 == "approval-guard1-mutation" && $3 == 1 && $4 !~ /^[0123456789]+-[0123456789]+$/ { print $4 }' "$WORK/webplat_entries_ci" | head -1)
+_unsplit_with_rows=$(awk -F'\t' '$2 != "approval-guard1-mutation" && $3 == 1 { print $2 }' "$WORK/webplat_entries_ci" | sort -u | tr '\n' ' ')
+
+if [[ "$_approval_entries_n" == "3" ]]; then
+  pass "test-webplat-mutations carries exactly three approval-guard1-mutation include entries"
 else
-  fail "ci.yml has ${_rows_keys} rows: matrix keys — this arm covers only shard-totality-mutations; the new job needs its own arm (or generalize this one)"
+  fail "test-webplat-mutations carries ${_approval_entries_n} approval-guard1-mutation include entries, expected exactly three — a collapsed include matrix or a missing approval arm silently removes authoritative rows coverage"
+fi
+
+if [[ "$_approval_unflagged_n" == "0" && -z "$_approval_malformed" ]]; then
+  pass "every approval include entry carries a syntactically valid rows range"
+else
+  fail "approval rows entry shape is invalid (unflagged approval children=$_approval_unflagged_n, malformed rows value='${_approval_malformed:-none}') — an approval child without rows runs the full battery, and a malformed range cannot prove its arm"
+fi
+
+if [[ "$_destroy_entries_n" == "1" && "$_home_entries_n" == "1" && -z "${_unsplit_with_rows//[[:space:]]/}" ]]; then
+  pass "destroy-ask-mutation and home-census-mutations each appear once and carry no rows"
+else
+  fail "unsplit mutation matrix entries are invalid (destroy=$_destroy_entries_n/1, home-census=$_home_entries_n/1, rows on: ${_unsplit_with_rows:-none}) — rows on an unsplit battery would execute partial coverage while its full-coverage contract says otherwise"
+fi
+
+awk -F'\t' '$2 == "approval-guard1-mutation" { print $4 }' "$WORK/webplat_entries_ci" | sort -t- -k1,1n > "$WORK/approval_ranges_ci"
+_approval_range_n=$(wc -l < "$WORK/approval_ranges_ci" | tr -d ' ')
+_approval_range_u=$(sort -u "$WORK/approval_ranges_ci" | wc -l | tr -d ' ')
+if (( _approval_range_n == 3 && _approval_range_u == 3 )); then
+  pass "the three approval rows ranges are distinct"
+else
+  fail "approval rows ranges are not distinct (${_approval_range_u} distinct across ${_approval_range_n} entries) — a duplicated arm cannot substitute for the missing range it displaced"
+fi
+
+if [[ -z "$_approval_decl" || ! "$_approval_decl" =~ ^[0123456789]+$ ]]; then
+  fail "could not read DECLARED_TOTAL from $_approval_battery_relpath — the approval rows tiling check is ungrounded"
+elif _rows_tile_check "$WORK/approval_ranges_ci" "$_approval_decl"; then
+  pass "approval rows entries tile 1..$_approval_decl contiguously after lo-sort ($(tr '\n' ' ' < "$WORK/approval_ranges_ci"))"
+else
+  fail "approval rows entries do not tile 1..$_approval_decl after lo-sort: $_tile_why — rows outside the union execute nowhere while every approval arm's own accounting can stay green"
+fi
+
+# The test aggregator's no-match-false jq cardinality is tied to the same
+# five-child shape counted above: three approval rows arms plus the two unsplit
+# batteries. Pin the exact expression so a future matrix re-split cannot leave
+# a stale literal or a jq-empty truthiness bug undetected.
+if grep -qF '(((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' "$CI_YML"; then
+  pass "test aggregator pins the five-child webplat-mutations cardinality with no-match-false jq"
+else
+  fail "test aggregator lost the exact five-child webplat-mutations cardinality expression — elision could silently disable or count a partial matrix"
+fi
+
+# Invocation wiring: matrix.rows must pass through MATRIX_ROWS, the shell must
+# append exactly one quoted argv pair, and the battery invocation must consume
+# the array. The fail-closed matrix-shape checks are pinned too: approval with
+# no rows must not degrade into an unflagged authoritative run, and rows on an
+# unsplit battery must refuse partial coverage.
+_extract_job_block test-webplat-mutations "$CI_YML" > "$WORK/webplat_mut_job_ci"
+_extract_run_mutation_step "$WORK/webplat_mut_job_ci" > "$WORK/webplat_mut_run_ci"
+_extract_named_step "Validate mutation matrix shape" "$WORK/webplat_mut_job_ci" > "$WORK/webplat_mut_validate_ci"
+_extract_job_block test-webplat-mutations "$MONITOR_YML" > "$WORK/webplat_mut_job_monitor"
+_extract_run_mutation_step "$WORK/webplat_mut_job_monitor" > "$WORK/webplat_mut_run_monitor"
+
+_matrix_rows_env_ci=$(grep -cE '^[[:space:]]*MATRIX_ROWS:[[:space:]]*\$\{\{[[:space:]]*matrix\.rows[[:space:]]*\}\}[[:space:]]*$' "$WORK/webplat_mut_run_ci" || true)
+_rows_append_ci=$(grep -cF 'args+=(--rows "$MATRIX_ROWS")' "$WORK/webplat_mut_run_ci" || true)
+_args_consumed_ci=$(grep -cF '"${args[@]}"' "$WORK/webplat_mut_run_ci" || true)
+_unquoted_battery_ci=$(grep -cE 'bash[[:space:]]+apps/web-platform/test/' "$WORK/webplat_mut_run_ci" || true)
+_matrix_rows_env_mon=$(grep -cE '^[[:space:]]*MATRIX_ROWS:[[:space:]]*\$\{\{[[:space:]]*matrix\.rows[[:space:]]*\}\}[[:space:]]*$' "$WORK/webplat_mut_run_monitor" || true)
+_rows_append_mon=$(grep -cF 'args+=(--rows "$MATRIX_ROWS")' "$WORK/webplat_mut_run_monitor" || true)
+_args_consumed_mon=$(grep -cF '"${args[@]}"' "$WORK/webplat_mut_run_monitor" || true)
+_unquoted_battery_mon=$(grep -cE 'bash[[:space:]]+apps/web-platform/test/' "$WORK/webplat_mut_run_monitor" || true)
+if [[ "$_matrix_rows_env_ci" == "1" && "$_rows_append_ci" == "1" && "$_args_consumed_ci" == "1" && "$_unquoted_battery_ci" == "0" \
+  && "$_matrix_rows_env_mon" == "1" && "$_rows_append_mon" == "1" && "$_args_consumed_mon" == "1" && "$_unquoted_battery_mon" == "0" ]]; then
+  pass "approval invocation wiring in ci.yml and main-health-monitor.yml passes \${{ matrix.rows }} through MATRIX_ROWS, appends the quoted rows pair, and consumes \"\${args[@]}\""
+else
+  fail "approval invocation wiring is invalid (ci: MATRIX_ROWS env=$_matrix_rows_env_ci/1, rows array append=$_rows_append_ci/1, args consumed=$_args_consumed_ci/1, unquoted direct battery invocations=$_unquoted_battery_ci/0; monitor: MATRIX_ROWS env=$_matrix_rows_env_mon/1, rows array append=$_rows_append_mon/1, args consumed=$_args_consumed_mon/1, unquoted direct battery invocations=$_unquoted_battery_mon/0) — a literal or dropped rows wire makes every approval arm run the same slice while the matrix stays declared"
+fi
+
+_validate_name_n=$(grep -cFx '      - name: Validate mutation matrix shape' "$WORK/webplat_mut_job_ci" || true)
+_validate_line=$(grep -nF '      - name: Validate mutation matrix shape' "$WORK/webplat_mut_job_ci" | head -1 | cut -d: -f1)
+_detect_line=$(grep -nF '      - name: Classify webplat-mutations applicability' "$WORK/webplat_mut_job_ci" | head -1 | cut -d: -f1)
+_validate_unconditional=0
+if [ -s "$WORK/webplat_mut_validate_ci" ] && ! grep -qE '^[[:space:]]+if:' "$WORK/webplat_mut_validate_ci"; then
+  _validate_unconditional=1
+fi
+_validate_checks=0
+grep -qF 'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'approval-guard1-mutation matrix child carries no --rows arm' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'refusing partial coverage' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_run_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_run_ci" \
+  && _validate_checks=1
+_validate_ordered=0
+if [ -n "$_validate_line" ] && [ -n "$_detect_line" ] && [ "$_validate_line" -lt "$_detect_line" ]; then
+  _validate_ordered=1
+fi
+if [ "$_validate_name_n" = 1 ] && [ "$_validate_unconditional" = 1 ] && [ "$_validate_checks" = 1 ] && [ "$_validate_ordered" = 1 ]; then
+  pass "pre-skip Validate mutation matrix shape step is unique, unconditional, ordered before detection, and fail-closed in both validation and run steps"
+else
+  fail "pre-skip Validate mutation matrix shape step is invalid (name-count=$_validate_name_n/1, unconditional=$_validate_unconditional/1, checks=$_validate_checks/1, ordered-before-detect=$_validate_ordered/1) — deleting or gating it would let a markdown-only PR skip a broken matrix green"
+fi
+
+_fc_approval_missing=0
+_fc_unsplit_rows=0
+grep -qF 'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_job_ci" \
+  && grep -qF 'approval-guard1-mutation matrix child carries no --rows arm' "$WORK/webplat_mut_job_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_job_monitor" \
+  && grep -qF 'approval-guard1-mutation matrix child carries no --rows arm' "$WORK/webplat_mut_job_monitor" \
+  && _fc_approval_missing=1
+grep -qF 'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_job_ci" \
+  && grep -qF 'refusing partial coverage' "$WORK/webplat_mut_job_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_job_monitor" \
+  && grep -qF 'refusing partial coverage' "$WORK/webplat_mut_job_monitor" \
+  && _fc_unsplit_rows=1
+if (( _fc_approval_missing == 1 && _fc_unsplit_rows == 1 )); then
+  pass "approval fail-closed shell logic in ci.yml and main-health-monitor.yml pins approval-missing-rows and unsplit-with-rows"
+else
+  fail "approval fail-closed shell logic is incomplete in ci.yml or main-health-monitor.yml (approval-missing-rows=$_fc_approval_missing/1, unsplit-with-rows=$_fc_unsplit_rows/1) — a matrix-shape regression must refuse the battery instead of silently changing coverage"
+fi
+
+awk -F'\t' '$2 == "approval-guard1-mutation" { print $2 "\t" $4 }' "$WORK/webplat_entries_ci" | sort > "$WORK/approval_rows_set_ci"
+awk -F'\t' '$2 == "approval-guard1-mutation" { print $2 "\t" $4 }' "$WORK/webplat_entries_monitor" | sort > "$WORK/approval_rows_set_monitor"
+if [[ -s "$WORK/approval_rows_set_ci" && -s "$WORK/approval_rows_set_monitor" ]] \
+  && diff -q "$WORK/approval_rows_set_ci" "$WORK/approval_rows_set_monitor" >/dev/null 2>&1; then
+  pass "ci.yml and main-health-monitor.yml approval rows-arm sets are equal"
+else
+  fail "ci.yml and main-health-monitor.yml approval rows-arm sets differ — the scheduled monitor would measure a different approval coverage partition than merge gating (ci: $(tr '\n' ' ' < "$WORK/approval_rows_set_ci"); monitor: $(tr '\n' ' ' < "$WORK/approval_rows_set_monitor"))"
 fi
 
 # --- run_suite-carried --rows ranges must TILE their battery's DECLARED_TOTAL -----------------
@@ -894,7 +1146,14 @@ while IFS= read -r _f; do _token_files+=("$_f"); done < "$WORK/rs_token_files"
 if (( ${#_token_files[@]} > 0 )); then
   grep -lE "$_DECL_COUNT_RE" "${_token_files[@]}" 2>/dev/null | sed -e "s|^${REPO_ROOT}/||" | sort -u > "$WORK/rs_decl_tokens" || true
 fi
-sort -u "$WORK/rs_flagged_tokens" "$WORK/rs_decl_tokens" > "$WORK/rs_interesting"
+# A DECLARED_TOTAL battery whose authoritative split is carried by a ci.yml
+# matrix rows contract is not required to repeat that split in run_suite argv.
+# Approval deliberately keeps an UNFLAGGED run_suite registration for local
+# full-battery runs; its authoritative CI arms are validated in the
+# test-webplat-mutations block above. Flagged run_suite registrations stay in
+# the population regardless — only the unflagged declaration is exempted.
+comm -23 "$WORK/rs_decl_tokens" "$WORK/ci_matrix_rows_tokens" > "$WORK/rs_decl_tokens_runsuite_scope"
+sort -u "$WORK/rs_flagged_tokens" "$WORK/rs_decl_tokens_runsuite_scope" > "$WORK/rs_interesting"
 
 while IFS= read -r _tok; do
   # Per-token state
@@ -1108,7 +1367,8 @@ else
     fi
   fi
 fi
-grep -oE 'bash[[:space:]]+[A-Za-z0-9._/-]+\.sh[[:space:]]+--rows[[:space:]]+"?\$\{\{[[:space:]]*matrix\.rows' "$CI_YML" | awk '{print $2}' | sort -u > "$WORK/ciyml_rows_files"
+grep -oE 'bash[[:space:]]+[A-Za-z0-9._/-]+\.sh[[:space:]]+--rows[[:space:]]+"?\$\{\{[[:space:]]*matrix\.rows' "$CI_YML" | awk '{print $2}' | sort -u > "$WORK/ciyml_rows_files.direct"
+cat "$WORK/ciyml_rows_files.direct" "$WORK/ci_matrix_rows_tokens" | sort -u > "$WORK/ciyml_rows_files"
 while IFS= read -r _df; do
   _rel="${_df#$REPO_ROOT/}"
   if awk -F'\t' -v t="$_rel" '$2==t {f=1} END{exit !f}' "$WORK/run_suite_rows"; then
@@ -1143,7 +1403,7 @@ fi
 #
 # Reported with printf + exit 1, NEVER through fail() — the helper this floor exists to
 # backstop is exactly the thing one edit disarms (ADR-193).
-MIN_ROWS=46
+MIN_ROWS=61
 TOTAL=$(( PASS + FAIL ))
 if (( TOTAL < MIN_ROWS )); then
   printf 'FAIL: assertion floor — %d rows executed, expected at least %d. The suite did not run to completion, so its verdict is not evidence.\n' "$TOTAL" "$MIN_ROWS" >&2

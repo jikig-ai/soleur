@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-01
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -12,7 +12,10 @@ convergence_risk: Medium
 
 # Battlecard: Tanka
 
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-03-12 (reviewed 2026-06-02) and must be re-checked before use in a live deal.
+
 > **[2026-11-01 Cascade sync, index alignment only, no new web facts]** Corrected this card where it contradicted the current CI index (Tanka data as of the 2026-06-08 scan):
+>
 > 1. **Pricing is Free (<50 members) / Plus $29 / Pro $199.** The "$299/month for teams 50+" figure is superseded, and the objection and talk tracks that relied on it were rewritten.
 > 2. **EverMemOS is now fully open source.** The index reads this as commoditizing the memory-engine layer. Soleur's edge is the git-tracked, founder-readable, lifecycle-tied KB, not memory technology.
 > 3. **The Fundraising Agent tracks founder interactions across Slack, Gmail and Notion** to build an institutional KB.
@@ -95,4 +98,4 @@ Review monthly. Tanka is the closest analog to Soleur's compounding knowledge th
 
 ---
 
-_Updated: 2026-11-01 (downstream-sync cascade: pricing, EverMemOS open-source, Fundraising Agent aligned to index; no new web facts). Previously 2026-03-12. Source: competitive-intelligence.md (2026-11-01 index; Tanka data as of 2026-06-08)._
+*Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Prior: 2026-03-12. Source: competitive-intelligence.md (2026-03-12).*

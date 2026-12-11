@@ -36,7 +36,9 @@
 #     and deny instead
 #   - SOLEUR_SKIP_KB_ARCHIVE_GATE=1 (named in every deny)
 #   - `gh pr merge --help`/`-h` merges nothing (every invocation carries
-#     --help → exit 0; a real merge alongside one still gates)
+#     --help → exit 0; a real merge alongside one still gates). Read from
+#     the flag-value-dropped residue: in `-t -h` / `--subject -h` / `-b -h`
+#     the `-h` is a value, gh merges, and the merge is censused
 #   - unresolvable merge-base (shallow clone) or a census diff that
 #     cannot run: git cannot compare. Both warn via headless_or_stderr —
 #     no fail-open path is silent.
@@ -54,15 +56,72 @@
 #     non-archive path under the three KB roots in
 #     merge-base...head.
 #
+# The documented arm form (CTO rulings F3/G1/G2, 2026-11-28; #12697,
+# #12963). Rule (i) admits one bare PR number beside one
+# `--match-head-commit` whose operand is a literal 40-hex (censused as that
+# sha) or one double-quoted simple expansion — "$H", "${H}", "${H:?msg}" —
+# as the invocation's last argument (the PR head censused by number). Rule
+# (ii) admits several invocations only as EXACTLY two byte-identical
+# numbered copies (raw residues, stripped residues and raw operands) whose
+# lead is empty or `bash "$SS_LIB" with_lock merge-main <N> --`, with
+# nothing between them but the if/else skeleton (an allowlist): the
+# locked/degrade-open if/else every skill documents. Residuals:
+#   - restrict-only argument: `--match-head-commit` can only RESTRICT a
+#     merge, so every merge the new form admits is one the already-admitted
+#     `gh pr merge <N> --squash --auto` admits too — the census reads the PR
+#     head at invoke time and `--auto` merges a later head either way;
+#   - quoted-operand catch: a merge nested inside the quoted operand
+#     (`"$(gh pr merge 999 …)"`) is caught because strip_command_bodies
+#     blanks double-quoted spans while `_cmd_args` keeps them, so the raw
+#     and stripped invocation sets disagree and the token comparison denies;
+#   - census-vs-H window (stated, not fixed): with a variable sha the
+#     census reads the PR head by number at hook time, BEFORE the command
+#     runs, and `H` is read later by the command itself. Anything that moves
+#     the PR head in between lands a head the census did not read — another
+#     session's push, or the command text itself: `git push -f origin
+#     <sha>:<pr-branch> && H=<sha> && gh pr merge 7 --squash
+#     --match-head-commit "$H"` is admitted while it merges a head the census
+#     never saw. It is the window `gh pr merge <N> --squash --auto` already
+#     has (and --auto merges a later head anyway); the `kb-archive` member
+#     step of the required `guards-ruleset` check judges the head that is
+#     actually queued (#13123). No deny is added for it;
+#   - admin hatch: settle-then-admin-merge.md's `gh pr merge <N> --squash
+#     --admin --match-head-commit "$SHA"` is admitted by rule (i). Its
+#     `--admin` reach is gated by admin-merge-ready.sh exiting 0 immediately
+#     before it; the KB census is orthogonal to that gate.
+#
 # Hook ordering: wired after ship-unpushed-commits-gate.sh in
 # .claude/settings.json (itself after pre-merge-rebase.sh so auto-sync
 # pushes land first). The hook mutates nothing — only fetches.
 
 set -eo pipefail
 # -u (nounset) omitted: hook failure paths must return JSON, not crash silently.
+# Partial clones lazily fetch missing objects from origin inside cat-file,
+# merge-base and diff, unbounded by the timeouts below; a hang there would
+# end in a harness kill that lets the merge through. Refuse lazy fetches.
+export GIT_NO_LAZY_FETCH=1
 
 # shellcheck source=lib/incidents.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/incidents.sh"
+# An out-of-date lib/incidents.sh lacks the command reader: the whole payload stands in (a
+# stand-down may then fire on a cwd that names merge; noisier, never silent).
+declare -F hook_payload_command >/dev/null 2>&1 || hook_payload_command() { printf '%s' "$1"; }
+
+# _stand_down <command> <problem> <remedy>: exit 0 with the guards off, said where someone looks
+# (#13387 R7-9, R8-4), as pre-merge-auto-close-scan.sh's _stand_down does. A <command> that names
+# no `merge` is not this gate's business and exits silently. lib/incidents.sh's hook_stand_down
+# prints a `systemMessage` naming the remedy and writes a `degraded` row with no command text
+# (stderr alone is discarded on exit 0); when that lib is out of date and lacks it, a fixed printf
+# `systemMessage` says so.
+_stand_down() {
+  [[ "$1" == *merge* ]] || exit 0
+  if declare -F hook_stand_down >/dev/null 2>&1; then
+    hook_stand_down ship-kb-archive-gate wg-kb-artifacts-archived-in-pr "$2" "$3"
+  else
+    printf '{"systemMessage":"[ship-kb-archive-gate] %s, and lib/incidents.sh lacks hook_stand_down (out of date) — guards did NOT run for this call"}\n' "$2"
+  fi
+  exit 0
+}
 
 # shellcheck source=lib/hook-input.sh
 # FAIL-HARD (no `|| true`): a fail-soft source leaves hook_parse_input
@@ -70,9 +129,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/incidents.sh"
 # non-zero, and the tool proceeds — defect 2 of #7164.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/hook-input.sh"
 
+# An out-of-date lib/hook-input.sh (present, no hook_parse_input): stand down, testing only the
+# payload's command for `merge` (hook_payload_command), never its cwd or transcript path.
 if ! declare -f hook_parse_input >/dev/null 2>&1; then
-  echo "[ship-kb-archive-gate] hook-input helper missing — guards did NOT run for this call" >&2
-  exit 0
+  _stand_down "$(hook_payload_command "$(cat)")" "lib/hook-input.sh helper missing" \
+    "Remedy: restore .claude/hooks/lib/hook-input.sh from main; do not merge until the hook runs."
 fi
 
 # Shared context-sanitize lib (#10395). When it is unreadable the same-name
@@ -118,36 +179,84 @@ SCAN=$(strip_command_bodies "$CMD")
 # merge`) — a form the merge-args census cannot see, handled by the
 # fail-closed global-flags arm below, never silently passed.
 # `gh pr merge` ONLY — the sibling's `ready` alternation is deliberately
-# not absorbed. Documented residuals, shared with every sibling: quoted
-# `bash -c '…'` payloads (blanked by strip_command_bodies), `eval`
-# indirection, `$GH` variable invocation, `gh api …/merge`, path-qualified
-# `gh` (/usr/bin/gh), `\gh` alias-skip, `case`-branch merges, tokens split
-# by line-continuation (`gh pr` + backslash-newline + `merge`), remote
-# executors (`ssh host gh pr merge`), launcher binaries beyond the
-# enumerated prefix list, partial-word quoting (`gh pr m"erge"` — a
-# whole-WORD quote after `gh`/`pr` denies via the miss-arm detect; a
-# mid-word quote slips), and function CALL SITES (`f() { gh pr merge; }`
-# — the body now fires and denies; only a definition's `f` invocation
-# slips, unprovable without executing the shell), UI merges, and the
-# Monitor matcher (the whole merge-gate family is unbound there) — none
-# fire; postmerge Phase 5.8 is the net. The census reads the head at
-# invoke time but `--auto` merges the queue-time head — a post-arm push
-# of live-path artifacts slips every gate in this family; Phase 5.8
-# catches the landed result. The census is always against
+# not absorbed. Documented residuals, by hook (#13387 R4-8 — the two
+# merge-text hooks share one anchor, lib/gh-merge-anchor.sh, and differ
+# only where named). BOTH this gate and pre-merge-auto-close-scan.sh miss:
+# a quoted `bash -c '…'` payload and a QUOTED `eval "…"` payload (blanked
+# by strip_command_bodies; an unquoted `eval gh pr merge` fires in both),
+# `$GH` variable invocation, `gh api …/merge`, a quoted, escaped or
+# path-qualified command word (`"gh"`, `\gh`, /usr/bin/gh), `command -p`
+# and `time -p`, `case`-branch merges, remote executors (`ssh host gh pr
+# merge`), launcher binaries beyond the enumerated prefix list,
+# partial-word quoting (`gh pr m"erge"`), a function definition's call
+# site (`f() { gh pr merge; }; f` — the body fires; only the `f`
+# invocation slips, unprovable without executing the shell), UI merges,
+# and the Monitor matcher (the whole merge-gate family is unbound there).
+# An unquoted `$(...)`/`$((...))` in a prefix word (`GH_TOKEN=$(gh auth
+# token) gh pr merge 5`, `timeout $((60)) gh pr merge 5`) is read through
+# the lib's substitution copy in BOTH hooks (#13387 R5-2); one whose body
+# holds a parenthesis or a backtick stays a shared miss, as does a
+# parameter expansion with a space in its pattern (`${X// /}`).
+# Both hooks read continuation-joined text (the lib's gh_merge_join,
+# #13387 R8-2), so `gh pr` + backslash-newline + `merge` is a merge in
+# both. The SCAN hook alone misses a whole-WORD
+# quote after `gh`/`pr` (`gh pr 'merge'`), which this gate denies via the
+# miss-arm detect below. None of the shared misses fire here; the
+# server-side control is the `kb-archive` member step of the
+# required `guards-ruleset` check (scripts/ci-kb-archive-gate.sh, #13123),
+# which reads the diff and not the command. SOLEUR_SKIP_KB_ARCHIVE_GATE=1
+# does NOT bypass that check; its only hatch is the live PR label
+# `kb-archive-exempt`. Residuals of both arms (a bypass actor's raw
+# `--admin`, a PR that edits the check itself, a label added after the
+# queue build and not bound to a sha, a raised `max_entries_to_build`, a
+# dispatch run that skips the member, this hook's missing
+# `--ignore-submodules=none` and its short `origin/main` ref) and the rest
+# of the list: ADR-032 addendum 2026-11-29. The census reads
+# the head at invoke time but `--auto` merges the queue-time head — a
+# post-arm push of live-path artifacts slips every gate in this family,
+# and the `merge_group` run judges it. The census is always against
 # `merge-base(origin/main, head)`: a `gh pr merge <N>` whose PR targets
 # a stacked feature branch rather than main inherits the parent branch's
 # live-path rows into the deny — fail-closed (the hatch covers), because
 # this repo's pipeline never ships a non-main base.
-_MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
-# #10248: the rtk atom joins the first group's per-word alternation — the
-# whole `rtk run …` chain consumes as ONE atom (its inner members span
-# words), keeping this file's own env-asn/keyword/arg-launcher superset
-# intact rather than narrowing it to the shared fragment. The
-# `:-RTK_UNPROVISIONED_10248` default is a never-matching literal for the
-# fail-soft arm, since the atom position cannot tolerate an empty
-# expansion (it would match the empty string at every word boundary).
-_MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]+|if|while|until|then|do|elif|else|!|time|command|builtin|exec|nohup|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
-_GH_GFLAGS='([[:space:]]+--?[A-Za-z0-9-]+(=[^[:space:]]+)?([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
+# _MERGE_BOUNDARY, _MERGE_PREFIX, _GH_GFLAGS, _MERGE_RE, gh_merge_count and gh_merge_subst_copy
+# live in lib/gh-merge-anchor.sh, shared with pre-merge-auto-close-scan.sh (#13387 R4-8, R5-2,
+# R6-7). Sourced after lib/incidents.sh, whose SOLEUR_RTK_RE the prefix reads (#10248).
+# gh_merge_anchor_ready (the lib's own check; undefined when the lib is missing) fails on a missing
+# lib or a wrong source order. Then, for a command that names `merge`, the gate stands down
+# (_stand_down above, #13387 R7-9). Any other command exits 0 silently, as it would with the lib
+# present. The `merge` test reads the RAW command (a commit message naming merge counts here); the
+# scan hook reads its quote-blanked text (README §"Merge-boundary auto-close guard").
+# shellcheck source=lib/gh-merge-anchor.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/gh-merge-anchor.sh" 2>/dev/null || true
+if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
+  _stand_down "$CMD" "gh-merge-anchor lib missing or sourced before lib/incidents.sh" \
+    "Remedy: restore .claude/hooks/lib/gh-merge-anchor.sh from main, or source it after lib/incidents.sh; do not merge until the hook runs."
+fi
+
+# From here the gate reads the command as bash does after it deletes each line continuation (the
+# lib's gh_merge_join, #13387 R8-2): the plain copy's merge flag and count, the substitution copy
+# and the census all come from this one joined text, so a merge a continuation hides from one
+# reading cannot cancel a hidden one in another. Only a command naming `merge` and holding a
+# backslash-newline is rewritten (no perl otherwise).
+if [[ "$CMD" == *merge* && "$CMD" == *$'\\\n'* ]]; then
+  CMD=$(gh_merge_join "$CMD")
+  SCAN=$(strip_command_bodies "$CMD")
+fi
+
+# The census readers' argument tails, appended to the lib's _MERGE_RE (#13387 R7-8): the gate
+# itself uses the lib's one terminator (gh_merge_has); these read the text after `merge`. Neither
+# tail is a terminator (`gh pr merge-x` matches both, with an empty tail): the readers run only
+# after gh_merge_has has matched a terminated merge, and they rely on that (#13387 R8-4).
+#   _MERGE_ARGS_TAIL     the argument residue up to a separator, `$`, a backtick or a parenthesis
+#                        (_merge_args, the raw-invocation reader _inv_hits);
+#   _MERGE_OPERAND_TAIL  the same up to a separator only, so a `$`-leading operand stays visible
+#                        (_operand_hits).
+_MERGE_ARGS_TAIL='([[:space:]][^;&|$`()]*)?'
+_MERGE_OPERAND_TAIL='([[:space:]][^;&|]*)?'
+
+# The multi-merge reason, read by the substitution-copy check below and by rule (ii).
+_MULTI_WHY="more than one gh pr merge invocation in one command; merge one PR per call"
 
 # _deny is defined BEFORE the trigger check below because the miss arm can
 # deny (quoted/IFS-split subcommand spellings the trigger cannot see).
@@ -165,7 +274,42 @@ _deny() {
   exit 0
 }
 
-if ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)" <<<"$SCAN"; then
+# The substitution copy (#13387 R5-2, R6-5). An unquoted `$(...)`/`$((...))` is one word to bash
+# and several to the anchor, so `GH_TOKEN=$(gh auth token) gh pr merge 5`, `env GH_TOKEN=$(…) gh pr
+# merge 5` and `timeout $((60)) gh pr merge 5` match nothing on $SCAN. gh_merge_subst_copy reads
+# each as one placeholder word and keeps every merge $SCAN has. Both read the continuation-joined
+# command (above), as bash deletes a continuation before it reads `$(` (#13387 R7-7:
+# `GH_TOKEN=$\<newline>(gh auth token) gh pr merge 5`; R8-2: `echo \<newline>gh pr merge 1` is an
+# echo argument in both). Judged in THIS process, so there is one census per invocation (the
+# network budget below holds):
+#   - $SCAN holds no merge and the copy holds one or more: the copy is what this gate judges (CMD
+#     and SCAN become the copy) — after the miss arm below has judged the raw command, so the copy
+#     cannot clear the plain copy's quoted-subcommand deny;
+#   - the copy holds MORE merges than a $SCAN that holds one or more: a merge sits behind the
+#     substitution, beside one the plain copy sees, and is not censused → the hidden-merge deny.
+# Otherwise the copy is ignored. Only a command naming `merge` whose joined text holds `$(` builds
+# it. _plain_merge is a flag (does $SCAN hold a merge); the counts are taken only when both copies
+# hold one.
+_plain_merge=0
+gh_merge_has "$SCAN" && _plain_merge=1
+_cmd_n=""
+# shellcheck disable=SC2016  # a literal `$(`, not an expansion
+if [[ "$CMD" == *merge* && "$CMD" == *'$('* ]]; then
+  _cmd_n=$(printf '%s' "$CMD" | gh_merge_subst_copy) || _cmd_n=""
+  _n_copy=0; _n_plain=0
+  if [[ -n "$_cmd_n" && "$_cmd_n" != "$CMD" ]]; then
+    _scan_n=$(strip_command_bodies "$_cmd_n")
+    _n_copy=$(gh_merge_count "$_scan_n")
+    (( _plain_merge == 0 )) || _n_plain=$(gh_merge_count "$SCAN")
+  fi
+  if (( _n_copy > _n_plain )); then
+    (( _plain_merge == 0 )) || _deny "BLOCKED (reason=hidden_merge): cannot prove which head this merge lands (${_MULTI_WHY}: one of them sits behind an unquoted \$(...) or \$((...)) prefix and would not be censused). Re-issue each merge as its own command with one bare PR number ('gh pr merge <N>'), the substitution hoisted into a variable on its own line first. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+  else
+    _cmd_n=""
+  fi
+fi
+
+if (( _plain_merge == 0 )); then
   # Quoted or IFS-joined subcommand spellings — `gh pr 'merge'`,
   # `gh 'pr' merge`, `gh${IFS}pr${IFS}merge`, `gh pr${IFS}merge` —
   # survive strip_command_bodies only as blanks, so the trigger can
@@ -176,9 +320,12 @@ if ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:s
   # subcommand tokens; both stay exempt. Partial-word quoting
   # (`gh pr m"erge"`) is a documented residual (see header).
   if grep -qE 'gh[[:space:]]*\$\{?IFS|gh[[:space:]]+pr[[:space:]]*\$|gh[[:space:]]+["'\''`][[:space:]]*pr|gh[[:space:]]+pr[[:space:]]+["'\''`]' <<<"$CMD"; then
-    _deny "unparseable gh pr merge spelling (quoted or \${IFS}-split subcommand tokens) — re-invoke unquoted so the KB-archive census can run. Escape hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 (audited)."
+    _deny "unparseable gh pr merge spelling (quoted or \${IFS}-split subcommand tokens) — re-invoke unquoted so the KB-archive census can run. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
   fi
-  exit 0
+  # A merge only the substitution copy sees: judge the copy from here on (see above).
+  [[ -n "$_cmd_n" ]] || exit 0
+  CMD="$_cmd_n"
+  SCAN="$_scan_n"
 fi
 
 # One line per REAL `gh pr merge` invocation, carrying its post-`merge`
@@ -195,24 +342,15 @@ fi
 # `2>&1`, `< file`) removed — none are merge operands.
 # `|| true`: a no-match grep exits 1 under pipefail and would abort the hook.
 _merge_args() {
-  grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|$\`()]*)?" <<<"$1" \
+  grep -oE "${_MERGE_RE}${_MERGE_ARGS_TAIL}" <<<"$1" \
     | awk '{ match($0, /pr[[:space:]]+merge/); print substr($0, RSTART+RLENGTH) }' \
     | sed -E 's/#.*//' \
     | tr -d ')}\`' \
     | sed -E 's/[[:space:]][0-9]*[<>]+(&[0-9-]+)?([[:space:]]*[^[:space:]&|;()]+)?//g' || true
 }
 _scan_args=$(_merge_args "$SCAN")
-
-# Help pass-through (#9454, verbatim semantics from pre-merge-rebase.sh):
-# `gh pr merge --help` / `-h` merges nothing, so when EVERY invocation in
-# the quote-stripped $SCAN carries an argument token exactly `--help` or
-# `-h`, exit 0 now. Quoted text is blanked in $SCAN, so `--body "--help"`
-# is not a help form; a single real merge anywhere keeps the hook running.
-# No invocation parsed → no skip. A trailing shell comment is cut first.
-if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
-  exit 0
-fi
+# The help pass-through (#9454) runs below, once the flag-value-dropped
+# census copy exists: it must never read a flag's VALUE as `-h`.
 
 # Validate WORK_DIR: absolute path AND existing directory. Defense against
 # argument injection — `git -C "-x"` would treat the arg as a flag (CWE-88).
@@ -225,6 +363,22 @@ fi
 if ! git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   exit 0
 fi
+
+# _sh_tok <mode> — pre-merge-rebase.sh's ONE gh-pr-merge/ready shell-word tokenizer
+# (lib/sh-tok.pl, Q1), which the copied `_repo_flag_operands` / `_strip_repo_flags`
+# call with perl present (modes `repos` / `strip`). `_sh_tok` and the `_SH_TOK_PL=` /
+# `_SH_PERL=` lines are pinned equal to the source by T43; only `_sh_tok_warn` is
+# unpinned (its label and sentence differ). Without perl the copies take their awk
+# reads; a non-zero exit WITH perl is reported, never silent, and the call sites
+# below record it in `_SH_TOK_FAILED`, which denies the merge.
+_SH_TOK_PL="$(cd "$(dirname "${BASH_SOURCE[0]}")/lib" 2>/dev/null && pwd -P)/sh-tok.pl" || _SH_TOK_PL=""
+_SH_PERL=0; command -v perl >/dev/null 2>&1 && _SH_PERL=1
+_sh_tok() {
+  perl "$_SH_TOK_PL" "$1" 2>/dev/null
+}
+_sh_tok_warn() {
+  headless_or_stderr warn "[ship-kb-archive-gate] the -R tokenizer failed (perl $_SH_TOK_PL $1 exited $2); the merge is refused."
+}
 
 # --- begin verbatim import -------------------------------------------------
 # The five helpers below are copied byte-for-byte from
@@ -262,14 +416,18 @@ _repo_url_parts() {
 }
 
 # _repo_flag_operands — one "R<tab><operand>" line per -R/--repo sighting in a
-# `_merge_args` residue, "F" for a flag form that names no operand. Only the
-# token shapes the deny arm's regex recognises are emitted; anything else is
-# left for the bare-number arm below.
-# The -R/--repo token grammar is enumerated in THREE places that must drift
-# together: the sighting regex (the `_REPO_PTR` grep below), this extractor,
-# and _strip_repo_flags. Drift fails closed (an unproven form is denied), but
-# keep them aligned.
+# `_merge_args` residue, "F" for a flag form that names no operand. With perl it is
+# the shared tokenizer's `repos` view (`_sh_tok`, Q1): the same word split and flag
+# grammar as pre-merge-rebase.sh's session-hold gate and `_strip_repo_flags`, so they
+# agree with perl; without perl the pre-tokenizer awk read below applies. Other
+# copies of the -R grammar: the sighting regex (the `_REPO_PTR` grep below) and the
+# awk reads here; drift there fails closed (an unproven form is denied). A tokenizer
+# failure prints nothing, and the `$(…; :)` gathers that call this discard its status
+# (an env operand alone can still prove same-repo), so the refusal is the caller's:
+# its `_strip_repo_flags` call site (and any `repos` probe beside it) denies on it.
 _repo_flag_operands() {
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok repos || { rc=$?; _sh_tok_warn repos "$rc"; return "$rc"; }; return 0; fi
   awk '{
     for (i = 1; i <= NF; i++) {
       t = $i
@@ -349,10 +507,13 @@ _repo_pointers_same_repo() {
 
 # _strip_repo_flags — drop every -R/--repo token(+operand) from a `_merge_args`
 # residue. Runs ONLY after _repo_pointers_same_repo proved every operand
-# same-repo; a residue it cannot clean must never reach the checks below.
-# Shape table mirrors _repo_flag_operands and the sighting regex — see the
-# cross-reference comment there.
+# same-repo; a residue it cannot clean must never reach the checks below. The
+# shared tokenizer's `strip` view (`_sh_tok`, Q1) with perl, else the pre-tokenizer
+# awk read. On a tokenizer failure the refusal is the call site's: it must never
+# hand the uncleaned residue to the checks below.
 _strip_repo_flags() {
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok strip || { rc=$?; _sh_tok_warn strip "$rc"; return "$rc"; }; return 0; fi
   awk '{
     out = ""
     for (i = 1; i <= NF; i++) {
@@ -368,7 +529,7 @@ _strip_repo_flags() {
 
 # _repo_pointers_all_parsed — 0 iff at least one repo-pointer operand was
 # sighted AND every sighted operand parses to a concrete (host, slug) pair.
-# SCAN-SIDE operands only ($_scan_args + $SCAN_NOCOMMENT + ambient env) —
+# SCAN-SIDE operands only ($_ptr_args + $_inv_prefixes + ambient env) —
 # a `-R`/`GH_REPO=` inside a comment or quoted span is text that never
 # executes, and admitting it as an operand turned the proven-foreign arm
 # into a silent false-pass (`gh pr merge 42 # -R other/repo` → exit 0).
@@ -378,12 +539,16 @@ _strip_repo_flags() {
 # 0, the merge is not ours).
 _repo_pointers_all_parsed() {
   local _ops _k _op _pp _ps _have=0
-  _ops=$({ _repo_flag_operands <<<"$_scan_args"
-          _repo_env_operands "$SCAN_NOCOMMENT"
+  _ops=$({ _repo_flag_operands <<<"$_ptr_args"
+          _repo_env_operands "$_inv_prefixes"
           [[ -n "${GH_REPO:-}" ]] && printf 'R\t%s\n' "$GH_REPO"
           [[ -n "${GH_HOST:-}" ]] && printf 'H\t%s\n' "$GH_HOST"; :; } ) || _ops=""
   [[ -n "$_ops" ]] || return 1
   while IFS=$'\t' read -r _k _op; do
+    # An operand holding `$` or a backtick names no host or repository here: the shell expands it
+    # at run time (`GH_HOST=$(…)`, `GH_REPO=x/$(…)`, `GH_HOST=$H`, and the substitution copy's
+    # `$SOLEUR_SUBST`), so it is not parsed and cannot prove the merge foreign (#13387 R6-6).
+    [[ "$_op" == *[\$\`]* ]] && return 1
     case "$_k" in
       F) return 1 ;;
       H) _have=1
@@ -401,28 +566,143 @@ _cmd_args=$(_merge_args "$CMD")
 # whole text, and `# GH_REPO=o/r` must never count as a sighted operand.
 SCAN_NOCOMMENT=$(sed 's/#.*//' <<<"$SCAN")
 
+# Pointer-sighting inputs (CTO ruling G1, 2026-11-28). Both only ever SHRINK
+# what can prove a merge foreign, so each turns an exit 0 into a census:
+#   (b) an env pointer counts only in an invocation's OWN prefix — the text
+#       between its command boundary and `gh` (`GH_REPO=o/r gh pr merge`,
+#       `env GH_HOST=h gh pr merge`). `; : GH_HOST=evil.example` or
+#       `&& echo GH_REPO=o/r` points gh nowhere and took the foreign exit.
+#       An `export GH_REPO=…;` earlier in the command is no longer a pointer
+#       either: the merge is then censused as this checkout's, which can
+#       only deny (gh acting on another repository is not this gate's object).
+#   (c) a `-R…` token that is the VALUE of a value-taking flag is text:
+#       `--body -Ro/r` read as a foreign pointer and exited 0. gh (pflag)
+#       hands a value-taking flag its value in four spellings, and each is
+#       dropped here: spaced (`-b V`, `--body V`), attached (`-bV`), a short
+#       bundle that ENDS in the flag (`-sb V`, `-db V`) or carries the value
+#       attached after it (`-sbV`), and `--body=V`. The value-taking flags
+#       are every one `gh pr merge --help` lists: -t/--subject, -b/--body,
+#       -F/--body-file, -A/--author-email, --match-head-commit. A bundle is
+#       walked left to right over the boolean shorthands (-d/-m/-r/-s/-h);
+#       it stops, keeping the token as a pointer, at `R`, and keeps it
+#       untouched at `=` or any other character.
+# _drop_flag_values strips those values from a residue copy used ONLY for
+# sighting and gathering; the residues themselves are untouched.
+_drop_flag_values() {
+  awk '{
+    out = ""
+    for (i = 1; i <= NF; i++) {
+      t = $i
+      if (t == "--subject" || t == "--body" || t == "--body-file" \
+          || t == "--author-email" || t == "--match-head-commit") { i++; continue }
+      if (t ~ /^--(subject|body|body-file|author-email|match-head-commit)=/) continue
+      if (t ~ /^-[^-]/) {
+        drop = 0
+        for (j = 2; j <= length(t); j++) {
+          c = substr(t, j, 1)
+          if (index("tbFA", c)) { drop = (j < length(t)) ? 1 : 2; break }
+          if (!index("dmrsh", c) || substr(t, j + 1, 1) == "=") break
+        }
+        if (drop == 2) i++
+        if (drop) continue
+      }
+      out = out (out == "" ? "" : " ") t
+    }
+    print out
+  }'
+}
+_ptr_args=$(_drop_flag_values <<<"$_scan_args")
+_inv_prefixes=$(grep -oE "${_MERGE_RE}" <<<"$SCAN_NOCOMMENT" \
+                | awk '{ match($0, /pr[[:space:]]+merge/); print substr($0, 1, RSTART - 1) }' || true)
+
 _REPO_PTR=0
 _REPO_SAME=0
+_SH_TOK_FAILED=""    # the tokenizer mode (repos | strip) that failed under perl; set in this shell only
+_SH_TOK_FAILED_RC=0
 # Sighting regex — third member of the -R grammar triple (see
 # _repo_flag_operands). SCAN-SIDE only: a `-R`/`GH_REPO=` inside quoted or
 # comment text is a mention, not a pointer (the proven-foreign arm's
 # exit-0 makes raw-text sightings false-PASSES, not just false-denies).
-if grep -qE '(^|[[:space:]])(--repo([[:space:]=]|$)|-[A-Za-z]*R)' <<<"$_scan_args" \
-   || grep -qE '(^|[^A-Za-z0-9_])GH_(REPO|HOST)=' <<<"$SCAN_NOCOMMENT"; then
+if grep -qE '(^|[[:space:]])(--repo([[:space:]=]|$)|-[A-Za-z]*R)' <<<"$_ptr_args" \
+   || grep -qE '(^|[^A-Za-z0-9_])GH_(REPO|HOST)=' <<<"$_inv_prefixes"; then
   _REPO_PTR=1
   # Subshell-rebind the ambient vars the pinned body gathers from —
-  # $CMD/$SCAN (env operands) AND $_cmd_args (raw-side flag operands,
-  # which carries quoted `-R` mentions: `gh pr merge -R jikig-ai/soleur 5
-  # --body "-R other/repo"` would otherwise read as a mixed pointer set
-  # and exit 0 on a same-repo merge). Its body stays byte-equal to
-  # pre-merge-rebase.sh's for the T43 parity pin; if the source helper
-  # ever gathers from a fourth ambient variable, the parity pin re-copies
-  # the body and this rebind MUST be extended to match.
-  ( CMD="$SCAN_NOCOMMENT"; SCAN="$SCAN_NOCOMMENT"; _cmd_args=""; _repo_pointers_same_repo ) && _REPO_SAME=1
+  # $CMD/$SCAN (env operands, here the invocations' own prefixes),
+  # $_scan_args (flag operands, here with message-flag values dropped) AND
+  # $_cmd_args (raw-side flag operands, which carries quoted `-R` mentions:
+  # `gh pr merge -R jikig-ai/soleur 5 --body "-R other/repo"` would
+  # otherwise read as a mixed pointer set and exit 0 on a same-repo merge).
+  # Its body stays byte-equal to pre-merge-rebase.sh's for the T43 parity
+  # pin; if the source helper ever gathers from a fifth ambient variable,
+  # the parity pin re-copies the body and this rebind MUST be extended.
+  ( CMD="$_inv_prefixes"; SCAN="$_inv_prefixes"; _scan_args="$_ptr_args"; _cmd_args=""; _repo_pointers_same_repo ) && _REPO_SAME=1
+  # The pinned gathers discard a `repos` failure (their `$(…; :)` swallows the
+  # status), so a GH_REPO/GH_HOST operand alone could prove same-repo — or prove
+  # the merge FOREIGN and take the exit-0 arm while the unread -R names this
+  # repository. Probe the same residue those gathers read, here in the parent.
+  if [[ "$_SH_PERL" == 1 ]]; then
+    _sh_tok repos <<<"$_ptr_args" >/dev/null || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="repos"; }
+  fi
 fi
+# A strip failure is recorded HERE, in the parent shell (a `$(…)` cannot set a
+# parent variable), and the MERGE_TARGET_WHY reset below turns `_SH_TOK_FAILED`
+# into a deny. The `-R` left in the residue guards nothing on its own: `_pos_scan`
+# skips `-` tokens, so the residue reads flag-only and would take the HEAD path
+# (exit 0 on main, detached or outside a work tree; the wrong head otherwise).
 if [[ "$_REPO_SAME" == "1" ]]; then
-  _scan_args=$(_strip_repo_flags <<<"$_scan_args")
-  _cmd_args=$(_strip_repo_flags <<<"$_cmd_args")
+  _scan_args=$(_strip_repo_flags <<<"$_scan_args") || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="strip"; _scan_args="-R"; }
+  _cmd_args=$(_strip_repo_flags <<<"$_cmd_args") || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="strip"; _cmd_args="-R"; }
+fi
+# Census chokepoint (#13373, Guard 1). Every positional census below — the
+# `_pos_scan` census and both --match-head-commit operand checks — reads
+# THIS copy, never the raw residue: a flag's VALUE is not a merge operand.
+# The documented ship arm's `--body-file <p> … --match-head-commit "$H"`
+# otherwise reads <p> as a second positional and denies, while the glued
+# spellings (`--body-file=<p>`, `-F<p>`) passed only because they start
+# with `-`. A literal `--match-head-commit <sha>` is dropped here too, so
+# the literal-sha census sees only the PR number.
+# The drop runs on a PLACEHOLDER residue, not the quote-blanked one: in
+# $SCAN a quoted value (`--body "x"`) is a blank, so its flag would consume
+# the NEXT token as its value (`--body "x" -F <p>` would leave <p> behind as
+# a positional). $_SCAN_Q is $SCAN with each quoted span replaced by one
+# \001 byte, so every shell word keeps a token. The placeholder residue is
+# trusted only when, \001 read as a blank, it equals the $SCAN residue
+# word-for-word; otherwise the census keeps the undropped residue (it can
+# then only over-count operands, i.e. deny).
+_census_args="$_scan_args"
+_census_dropped=0
+if [[ -n "${_incidents_heredoc_re:-}" ]]; then
+  # shellcheck disable=SC2016  # perl replacement text, not shell expansion
+  _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe \
+    "${_incidents_heredoc_re}"' s/"(?:[^"\\]|\\.)*"/\x01/gs; s/'\''(?:[^'\''\\]|\\.)*'\''/\x01/gs;' 2>/dev/null) || _SCAN_Q=""
+  _q_args=$(_merge_args "$_SCAN_Q")
+  if [[ "$_REPO_SAME" == "1" ]]; then
+    _q_args=$(_strip_repo_flags <<<"$_q_args") || { _SH_TOK_FAILED_RC=$?; _SH_TOK_FAILED="strip"; _q_args="-R"; }
+  fi
+  if [[ -n "$_SCAN_Q" ]] \
+     && [[ "$(tr '\001' ' ' <<<"$_q_args" | awk '{ $1 = $1 } 1')" == "$(awk '{ $1 = $1 } 1' <<<"$_scan_args")" ]]; then
+    _census_args=$(_drop_flag_values <<<"$_q_args" | tr '\001' ' ' | awk '{ $1 = $1 } 1')
+    _census_dropped=1
+  fi
+fi
+
+# Help pass-through (#9454): `gh pr merge --help` / `-h` merges nothing, so
+# when EVERY invocation carries an argument token exactly `--help` or `-h`,
+# exit 0 now. A single real merge anywhere keeps the hook running; no
+# invocation parsed → no skip. It reads the flag-value-DROPPED census copy,
+# never the raw residue (#13387 review): in `gh pr merge 5 -t -h --auto` the
+# `-h` is the subject, and gh merges. Quoted text is a placeholder there, so
+# `--body "--help"` is not a help form either. When the placeholder residue
+# was not trusted (_census_dropped != 1) there is NO help exit: the census
+# runs. The $SCAN residue cannot stand in, because $SCAN replaces a quoted
+# span with a blank, so an empty value vanishes and its flag eats the next
+# flag: in `gh pr merge 5 -b "" -t -h x\ y` (the escape makes the copies
+# disagree) `-b` would eat `-t` and leave `-h` reading as help, while gh
+# reads body "" and subject "-h" and merges. A real help form on that path
+# costs one census (gh merges nothing, so a deny there is harmless).
+if [[ "$_census_dropped" == 1 && -n "$_scan_args" ]] \
+   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_census_args"; then
+  exit 0
 fi
 
 # Which head is being merged. Every REAL `gh pr merge` invocation is parsed
@@ -436,6 +716,12 @@ MERGE_TARGET_WHY=""
 TARGET_KIND=""       # sha | pr | head
 PR_HEAD_NUMBER=""
 HEAD_OID=""
+# A tokenizer failure (recorded at the `repos` probe and the strip call sites
+# above) is a deny: the -R/--repo operand was neither read nor removed, so no
+# census below can name the head gh merges.
+if [[ -n "$_SH_TOK_FAILED" ]]; then
+  MERGE_TARGET_WHY="the -R tokenizer failed (perl $_SH_TOK_PL $_SH_TOK_FAILED exited $_SH_TOK_FAILED_RC), so the hook cannot read or remove the -R/--repo operand; a -R naming this checkout's origin is redundant — drop it and re-issue 'gh pr merge <N>'. Diagnose with: perl -c .claude/hooks/lib/sh-tok.pl"
+fi
 
 # Cobra global flags between `gh` and `pr` (`gh -R o/r pr merge`, `gh
 # --hostname ghe pr merge`, `gh --verbose pr merge`) are valid syntax the
@@ -463,23 +749,184 @@ fi
 # Leading-token only — a `>$f` redirect target or `--subject=$(date)`
 # inside a flag value does not trip it; `$(…)` still surfaces as its own
 # invocation via the `(` boundary. Checked on the RAW match text — the
-# residue class itself drops the `$`.
-_operand_hits=$(grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?" <<<"$SCAN_NOCOMMENT" || true)
+# residue class itself drops the `$`. Only the text AFTER `pr merge` is an
+# operand: a `$` in a launcher argument (`timeout $T gh pr merge 5`, or the
+# substitution copy's `timeout $SOLEUR_SUBST gh pr merge 5`, #13387 R5-2) is
+# not, and the census of PR 5 runs.
+_operand_hits=$( { grep -oE "${_MERGE_RE}${_MERGE_OPERAND_TAIL}" <<<"$SCAN_NOCOMMENT" || true; } \
+  | awk '{ match($0, /pr[[:space:]]+merge/); print substr($0, RSTART+RLENGTH) }')
 if [[ -z "$MERGE_TARGET_WHY" ]] \
    && grep -qE '[[:space:]][$~]' <<<"$_operand_hits"; then
   MERGE_TARGET_WHY="the merge operand is a variable or home path the hook cannot resolve; spell the PR number literally ('gh pr merge <N>')"
 fi
 
-# Multi-invocation deny: one census object per command. A second `gh pr
-# merge` under a single --match-head-commit (or any mix) leaves an
-# invocation uncensused — the mhc arm's precedence would swallow it. wc -l
-# (not grep -c .) counts empty residues: `gh pr merge && gh pr merge 5`
-# is two invocations, the flag-only one not arg-less noise.
-if [[ -z "$MERGE_TARGET_WHY" ]] && [[ "$(wc -l <<<"$_scan_args")" -gt 1 ]]; then
-  MERGE_TARGET_WHY="more than one gh pr merge invocation in one command; merge one PR per call"
+# Invocation counts, taken on the _merge_args PIPE rather than on the
+# captured residues: `$(…)` drops trailing newlines, so a trailing arg-less
+# invocation (`gh pr merge 5 && gh pr merge`) vanished from
+# `wc -l <<<"$_scan_args"` and the bare HEAD-path merge went uncensused.
+# Rule (ii) below denies whenever these disagree with the captured residues.
+_n_scan=$(_merge_args "$SCAN" | wc -l | tr -d ' ')
+_n_cmd=$(_merge_args "$CMD" | wc -l | tr -d ' ')
+
+# Raw-invocation reader (rules (i) and (ii), CTO ruling F3). The residues
+# stop at `$`, so for the documented arm (`--match-head-commit "${H:?…}"`)
+# both `_scan_args` and `_cmd_args` end `--match-head-commit "` and never
+# hold the operand. This reads it from the raw text, at EACH invocation's
+# own byte offset (an `echo --match-head-commit "$H"` decoy or a `#`
+# comment elsewhere cannot supply it), with the residue regex itself
+# locating the invocations. `$_inv_j` is $CMD, already continuation-joined
+# above (#13387 R8-2: every command reaching here names `merge`), so an
+# invocation continued from `with_lock … -- \` shows its real prefix. One
+# record per invocation, four lines each:
+#   lead     — the text on its (joined) line before `gh`
+#   operand  — `"<rest of the line>` when the residue ends at a
+#              `--match-head-commit "` followed by `$`, else `-`
+#   tail     — the rest of its (joined) line after the residue
+#   gap      — `ok`, or `!<first offending line>`: the RAW lines strictly
+#              between the previous invocation's line and this one's, judged
+#              against rule (ii)'s skeleton allowlist (`-` for the first).
+#              Read from $CMD at the same offsets (the join leaves a
+#              comment's trailing backslash and its newline in place, so a
+#              comment cannot swallow the line after it).
+# LC_ALL=C: grep -b counts bytes, so the awk must too.
+_inv_j=$CMD
+_inv_hits=$(grep -boE "${_MERGE_RE}${_MERGE_ARGS_TAIL}" <<<"$_inv_j" || true)
+_inv_spec=""
+while IFS= read -r _h; do
+  [[ -n "$_h" ]] || continue
+  _inv_spec+="${_h%%:*}:$(printf '%s' "${_h#*:}" | LC_ALL=C wc -c | tr -d ' ') "
+done <<<"$_inv_hits"
+# Rule (ii)'s skeleton allowlist — the only lines the documented
+# locked/degrade-open if/else (ship, merge-pr, product-roadmap) carries
+# between its two copies: blank, a `#` comment, `rc=$?`, `else`, `then`,
+# `fi`, and the degrade-open echo. The `if … flock …; then` opener sits
+# BEFORE the first copy in every documented block, so it is not admitted
+# here. Anything else — `cd`, `pushd`, `export GH_REPO=…`, `H=<sha>`,
+# `git push`, an alias or function — could steer the second copy.
+_inv_reads=$(printf '%s' "$_inv_j" | _INV_RAW="$CMD" LC_ALL=C awk -v hits="$_inv_spec" '
+  function gap(a, b,    g, L, q, x, v) {
+    if (b <= a) return "ok"
+    g = substr(ENVIRON["_INV_RAW"], a, b - a); v = "ok"
+    q = split(g, L, "\n")
+    for (x = 1; x <= q; x++) {
+      if (L[x] ~ /^[ \t]*(#.*|rc=\$\?|else|then|fi|echo "SOLEUR_SESSION_STATE_UNAVAILABLE path=\$SS_LIB reason=running-unlocked")?[ \t]*$/) continue
+      v = "!" substr(L[x], 1, 80); break
+    }
+    return v
+  }
+  { s = s $0 "\n" }
+  END {
+    n = split(hits, H, " "); pe = 0
+    for (k = 1; k <= n; k++) {
+      split(H[k], P, ":"); o = P[1] + 0; l = P[2] + 0
+      ls = o; while (ls > 0 && substr(s, ls, 1) != "\n") ls--
+      m = substr(s, o + 1, l); head = m
+      if (match(m, /pr[[:space:]]+merge/)) head = substr(m, 1, RSTART - 1)
+      sub(/gh[[:space:]]+$/, "", head)
+      r = substr(s, o + l + 1); e = index(r, "\n"); if (e) r = substr(r, 1, e - 1)
+      print substr(s, ls + 1, o - ls) head
+      print (m ~ /[[:space:]]--match-head-commit[[:space:]]+"$/ ? "\"" r : "-")
+      print r
+      print (k == 1 ? "-" : gap(pe + 1, ls))
+      pe = o + l + (e ? e : length(r) + 1)
+    }
+  }' || true)
+# The operand shapes rule (i) admits, anchored at both ends: exactly one
+# double-quoted simple expansion — "$NAME", "${NAME}" or "${NAME:?msg}" —
+# then the end of the shell word. NAME excludes every special parameter
+# (`$@`, `$*`, `$1`, `$!`, `$#`) and every indirect/array/length form
+# (`${!N}`, `${A[@]}`, `${#H}`); msg excludes `$`, backtick, `(`, `)`, `\`,
+# `"`, `}` (no substitution can hide in it); a default (`${H:-…}`) or a
+# second expansion (`"$H$G"`) does not match.
+_MHC_VAR_RE='^("\$[A-Za-z_][A-Za-z0-9_]*"|"\$\{[A-Za-z_][A-Za-z0-9_]*\}"|"\$\{[A-Za-z_][A-Za-z0-9_]*:\?[^$`()\\"}]*\}")([[:space:];&|)]|$)'
+_inv_leads=""
+_inv_ops=""
+_inv_tails=""   # per record: the line's text after the operand (or residue)
+_inv_gaps=""    # per record: the gap verdict (see the reader above)
+_inv_n=0
+while IFS= read -r _lead && IFS= read -r _op && IFS= read -r _tail && IFS= read -r _gap; do
+  _inv_n=$((_inv_n + 1))
+  _inv_leads+="${_lead}"$'\n'
+  _inv_gaps+="${_gap}"$'\n'
+  if [[ "$_op" == "-" ]]; then
+    _inv_ops+="-"$'\n'
+    _inv_tails+="${_tail}"$'\n'
+  elif [[ "$_op" =~ $_MHC_VAR_RE ]]; then
+    _inv_ops+="${BASH_REMATCH[1]}"$'\n'
+    _inv_tails+="${_op:${#BASH_REMATCH[1]}}"$'\n'
+  else
+    _inv_ops+="!${_op}"$'\n'   # a `$`-operand outside the admitted shapes
+    _inv_tails+="!"$'\n'
+  fi
+done <<<"$_inv_reads"
+# The reader must see exactly the invocations the residues see; a mismatch
+# (a continuation that joins or hides one) leaves every record unproven.
+[[ "$_inv_n" == "$_n_cmd" ]] || { _inv_ops="!"$'\n'; _inv_leads="!"$'\n'; _inv_tails="!"$'\n'; _inv_gaps="!"$'\n'; }
+
+# Rule (ii) — several invocations, in place of the old blanket
+# multi-invocation deny (one census object per command). More than one
+# `gh pr merge` is admitted only as the documented locked/degrade-open
+# if/else, censused as ONE object, when ALL of these hold:
+#   - no repository pointer that is not proven same-repo (G1 a: several
+#     invocations never reach the proven-foreign exit below, so a foreign
+#     `-R` on one cannot launder an uncensused other);
+#   - the raw and stripped residue counts agree, and every raw residue
+#     (quotes kept) and every stripped residue is byte-identical — a merge
+#     nested in a quoted operand surfaces on the raw side only;
+#   - each residue starts with a bare PR number: the HEAD path is mutable
+#     between two invocations (`git checkout x` between them), a number is not;
+#   - each invocation's lead is empty (it starts its line, e.g. after an
+#     `else` line) or exactly `bash "$SS_LIB" with_lock merge-main <N> --`:
+#     an env-assignment or launcher prefix (`GH_REPO=o/r`, `GIT_DIR=`,
+#     `env -C`) is invisible to the residues and could steer one copy;
+#   - every raw --match-head-commit operand is byte-identical (the residues
+#     are cut at `$` and cannot see it);
+#   - there are EXACTLY two invocations (the if/else has two arms), the
+#     first copy's line ends at its operand (or residue), and every raw line
+#     strictly between the two copies is on the skeleton allowlist (see the
+#     reader above). Byte-identical copies are not one object on their own:
+#     `cd /other-repo`, `export GH_REPO=…` or `H=<other-sha>` between them
+#     makes copy 2 merge something else.
+# Anything else keeps the deny (counts: see _n_scan above).
+_LOCK_LEAD_RE='^[[:space:]]*bash[[:space:]]+"\$SS_LIB"[[:space:]]+with_lock[[:space:]]+merge-main[[:space:]]+[0-9]+[[:space:]]+--[[:space:]]+$'
+# Triggered on the SCAN side, as the arm it replaces was: a raw-only extra
+# invocation (a merge inside quoted text) falls to the token deny below.
+if [[ -z "$MERGE_TARGET_WHY" ]] && [[ "$_n_scan" -gt 1 ]]; then
+  _several_why=""
+  _counts_ok=1
+  [[ "$_n_scan" == "$_n_cmd" ]] || _counts_ok=0
+  [[ "$_n_scan" == "$(wc -l <<<"$_scan_args" | tr -d ' ')" ]] || _counts_ok=0
+  [[ "$_n_cmd" == "$(wc -l <<<"$_cmd_args" | tr -d ' ')" ]] || _counts_ok=0
+  if [[ "$_REPO_PTR" == "1" && "$_REPO_SAME" != "1" ]]; then
+    _several_why="a repository pointer (-R/--repo, GH_REPO or GH_HOST) beside several gh pr merge invocations; merge one PR per call"
+  elif [[ "$_n_scan" -gt 2 || "$_n_cmd" -gt 2 ]]; then
+    _several_why="more than one gh pr merge invocation in one command, and more than the two copies the locked/degrade-open if/else carries; merge one PR per call"
+  elif [[ "$_counts_ok" != "1" ]] \
+       || [[ "$(sort -u <<<"$_cmd_args" | wc -l)" -ne 1 ]] \
+       || [[ "$(sort -u <<<"$_scan_args" | wc -l)" -ne 1 ]] \
+       || [[ ! "$(awk '{ print $1 }' <<<"$_scan_args" | sort -u)" =~ ^[0-9]{1,9}$ ]]; then
+    _several_why="$_MULTI_WHY"
+  else
+    while IFS= read -r _lead; do
+      [[ "$_lead" =~ ^[[:space:]]*$ || "$_lead" =~ $_LOCK_LEAD_RE ]] && continue
+      _several_why="$_MULTI_WHY"
+      break
+    done < <(printf '%s' "$_inv_leads")
+    if [[ -z "$_several_why" && "$(printf '%s' "$_inv_ops" | sort -u | wc -l)" -ne 1 ]]; then
+      _several_why="more than one gh pr merge invocation in one command and their --match-head-commit operands differ; merge one PR per call"
+    fi
+    _first_tail=$(head -n 1 <<<"$_inv_tails")
+    _last_gap=$(sed -n '2p' <<<"$_inv_gaps")
+    if [[ -z "$_several_why" && ! "$_first_tail" =~ ^[[:space:]]*$ ]]; then
+      _several_why="more than one gh pr merge invocation in one command, and the first copy's line continues past its operand ('${_first_tail:0:60}'); end that line at the operand, as the documented if/else does"
+    elif [[ -z "$_several_why" && "$_last_gap" != "ok" ]]; then
+      _several_why="more than one gh pr merge invocation in one command, and the text between the two copies is not the documented locked/degrade-open if/else skeleton (only blank, '#' comment, 'rc=\$?', 'then', 'else', 'fi' and the SOLEUR_SESSION_STATE_UNAVAILABLE echo may sit between them; found '${_last_gap#!}'); merge one PR per call"
+    fi
+  fi
+  [[ -z "$_several_why" ]] || MERGE_TARGET_WHY="$_several_why"
 fi
 
-# Proven-foreign exit — AFTER the multi-invocation arm above (a `-R
+# Proven-foreign exit — AFTER rule (ii) above (a `-R
 # other/repo` on invocation 1 must not launder an uncensused invocation
 # 2) but BEFORE the positional census (a foreign `-R`'s operand is a
 # non-numeric positional that would falsely deny an exit-0 merge).
@@ -500,26 +947,80 @@ _mhc_scan=$(grep -oE -- '--match-head-commit([[:space:]]+|=)[0-9a-f]{40}([^0-9a-
             | grep -oE '[0-9a-f]{40}' | sort -u || true)
 _mhc_cmd=$(grep -oE -- '--match-head-commit([[:space:]]+|=)[0-9a-f]{40}([^0-9a-f]|$)' <<<"$_cmd_args" \
             | grep -oE '[0-9a-f]{40}' | sort -u || true)
+# Rule (i) (CTO ruling F3): one literal bare PR number (`^[0-9]{1,9}$`, so
+# a 40-digit sha is never read as a number) as the FIRST token, beside
+# exactly one --match-head-commit:
+#   - a literal 40-hex operand → census that sha, as before;
+#   - one double-quoted simple expansion ($_MHC_VAR_RE, read raw by the
+#     invocation reader above) → census the PR head BY NUMBER. Nothing may
+#     follow the operand in the residue (the quote span is blanked in
+#     $SCAN, so the flag must be the residue's last token), the command's
+#     comment-free raw --match-head-commit count must equal its invocation
+#     count, and a nameref (`declare/local/typeset -n`) anywhere denies: it
+#     makes a plain "$H" evaluate its target's subscript, which can run a
+#     command substitution.
+# Several invocations reach this only as rule (ii)'s identical copies, so
+# the first residue and the first operand stand for all of them.
+_r1_first=$(awk 'NR == 1 { print $1 }' <<<"$_scan_args")
+_r1_rest=$(awk 'NR == 1 { for (i = 2; i <= NF; i++) print $i }' <<<"$_scan_args")
 if [[ -z "$MERGE_TARGET_WHY" ]]; then
   if [[ "$_mhc_scan" != "$_mhc_cmd" ]]; then
     MERGE_TARGET_WHY="the gh pr merge invocations differ once quoted text is removed"
   elif [[ -n "$_mhc_scan" ]] && [[ "$(grep -c . <<<"$_mhc_scan" || true)" != "1" ]]; then
     MERGE_TARGET_WHY="more than one --match-head-commit sha; merge one PR per command"
-  elif [[ -n "$_mhc_scan" ]] \
-       && [[ -n "$(printf '%s\n' "$_scan_args" \
-                  | sed -E 's/--match-head-commit([[:space:]]+|=)[0-9a-f]{40}/ /g' \
-                  | awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' || true)" ]]; then
-    MERGE_TARGET_WHY="extra operands alongside --match-head-commit"
   elif [[ -n "$_mhc_scan" ]]; then
-    TARGET_KIND="sha"; HEAD_OID="$_mhc_scan"
+    # The census copy already dropped `--match-head-commit <sha>` (and every
+    # message-flag value), so what is left that is not a flag is an operand.
+    _mhc_extra=$(awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' <<<"$_census_args" | sort -u || true)
+    if [[ -z "$_mhc_extra" ]]; then
+      TARGET_KIND="sha"; HEAD_OID="$_mhc_scan"
+    elif [[ "$_mhc_extra" == "$_r1_first" && "$_r1_first" =~ ^[0-9]{1,9}$ ]]; then
+      TARGET_KIND="sha"; HEAD_OID="$_mhc_scan"
+    elif [[ "$_mhc_extra" == "$_r1_first" ]]; then
+      MERGE_TARGET_WHY="the positional beside --match-head-commit is not a bare PR number"
+    else
+      MERGE_TARGET_WHY="extra operands alongside --match-head-commit"
+    fi
   elif grep -q -- '--match-head-commit' <<<"$_scan_args"; then
-    MERGE_TARGET_WHY="a --match-head-commit flag names no 40-hex sha"
+    _r1_op=$(head -n 1 <<<"$_inv_ops")
+    if [[ "$_r1_op" == "-" ]] && grep -qE -- '--match-head-commit=([[:space:]]|$)' <<<"$_scan_args"; then
+      MERGE_TARGET_WHY="a --match-head-commit=<variable> spelling names no 40-hex sha; a variable operand needs the space-separated spelling (--match-head-commit \"\$H\")"
+    elif [[ "$_r1_op" == "-" || "$_r1_op" == '!'* ]]; then
+      MERGE_TARGET_WHY="a --match-head-commit flag names no 40-hex sha and no single double-quoted simple variable (\"\$NAME\", \"\${NAME}\" or \"\${NAME:?msg}\")"
+    elif [[ ! "$_r1_first" =~ ^[0-9]{1,9}$ ]]; then
+      MERGE_TARGET_WHY="a --match-head-commit variable needs one bare PR number right after 'gh pr merge'"
+    elif [[ "$(grep -c -- '^--match-head-commit$' <<<"$_r1_rest" || true)" != "1" ]]; then
+      MERGE_TARGET_WHY="more than one --match-head-commit flag; merge one PR per command"
+    elif [[ "$(tail -n 1 <<<"$_r1_rest")" != "--match-head-commit" ]]; then
+      MERGE_TARGET_WHY="the --match-head-commit variable operand must be the invocation's LAST argument (nothing may follow it); move every flag before --match-head-commit"
+    elif awk 'NR == 1 { for (i = 2; i <= NF; i++) if ($i !~ /^-/) f = 1 } END { exit !f }' <<<"$_census_args"; then
+      MERGE_TARGET_WHY="a second positional beside the bare PR number; name one bare PR number right after 'gh pr merge'"
+    elif [[ "$(sed -E 's/(^|[[:space:]])#.*//' <<<"$CMD" | grep -o -- '--match-head-commit' | wc -l | tr -d ' ')" != "$_n_cmd" ]]; then
+      MERGE_TARGET_WHY="the command names --match-head-commit more times than it invokes gh pr merge"
+    # Nameref sighting on the command after QUOTE REMOVAL (quote and
+    # backslash characters deleted): `declare '-n' H=…`, `declare -\n H=…`
+    # and `"declare" -n H=…` all run `declare -n`, and the quoted spellings
+    # hid the option from a raw-text match. An option word that is itself an
+    # expansion (`declare $o H=…`, `declare $'-n' …`) cannot be proven
+    # nameref-free and denies the same way. Spellings that split or build the
+    # option word (`declare {-n,} H=…`, `declare\<newline>-n`,
+    # `declare${IFS}-n`, `declare -[n]`) are closed by the second test: on
+    # this path any unquoted declare/local/typeset word denies — no
+    # documented arm block uses one.
+    elif grep -qE '(^|[^A-Za-z0-9_])(declare|local|typeset)[[:space:]]+([^;&|]*[[:space:]])?(-[A-Za-z]*n|\$)' \
+           <<<"$(tr -d "\"'\\\\" <<<"$CMD")" \
+         || grep -qE '(^|[^A-Za-z0-9_])(declare|local|typeset)([^A-Za-z0-9_]|$)' <<<"$SCAN_NOCOMMENT"; then
+      MERGE_TARGET_WHY="the command declares a nameref (declare/local/typeset -n, or an option word the hook cannot read), which can make the --match-head-commit variable run code"
+    else
+      TARGET_KIND="pr"; PR_HEAD_NUMBER="$_r1_first"
+    fi
   fi
 fi
 
 if [[ -z "$MERGE_TARGET_WHY" && -z "$TARGET_KIND" ]]; then
   # Positional = any token not beginning with '-', across every residue.
-  _pos_scan=$(awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' <<<"$_scan_args" | sort -u || true)
+  # Census chokepoint: flag values are not positionals (see _census_args).
+  _pos_scan=$(awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' <<<"$_census_args" | sort -u || true)
   if [[ -z "$_pos_scan" ]]; then
     # Flag-only invocation (e.g. `gh pr merge --squash --auto`): no named
     # target, so the merge's object is the session's pushed branch — the
@@ -564,7 +1065,7 @@ fi
 # `` `cd x` `` and ` -- cd x` shapes reach the same enumeration.
 if [[ -z "$MERGE_TARGET_WHY" ]]; then
   _origin=$(git -C "$WORK_DIR" remote get-url origin 2>/dev/null || true)
-  _merge_off=$(grep -boE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge" <<<"$SCAN_NOCOMMENT" | head -1 | cut -d: -f1 || true)
+  _merge_off=$(grep -boE "${_MERGE_RE}" <<<"$SCAN_NOCOMMENT" | head -1 | cut -d: -f1 || true)
   _cd_acc="$WORK_DIR"
   _cd_bad=0
   while IFS=: read -r _off _seg; do
@@ -613,7 +1114,7 @@ if [[ -z "$MERGE_TARGET_WHY" ]]; then
 fi
 
 if [[ -n "$MERGE_TARGET_WHY" ]]; then
-  _deny "BLOCKED: cannot prove which head this merge lands (${MERGE_TARGET_WHY}). This gate censuses the exact head's diff for unarchived KB artifacts; a HEAD fallback would measure the wrong object. Re-issue with one bare PR number ('gh pr merge <N>') or a clean '--match-head-commit <40-hex>'. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+  _deny "BLOCKED: cannot prove which head this merge lands (${MERGE_TARGET_WHY}). This gate censuses the exact head's diff for unarchived KB artifacts; a HEAD fallback would measure the wrong object. Re-issue with one bare PR number ('gh pr merge <N>'), a clean '--match-head-commit <40-hex>', or the documented arm 'gh pr merge <N> … --match-head-commit \"\$H\"' (the quoted variable operand LAST; see plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check). Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
 fi
 
 # Toplevel-normalize: the census pathspecs are relative to git's cwd —
@@ -626,6 +1127,23 @@ _wt_top=$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null || true)
 [[ -n "$_wt_top" ]] && WORK_DIR="$_wt_top"
 
 # --- resolve the head object ---------------------------------------------
+
+# Network bound for the PR-number census reads (ls-remote, the
+# refs/pull/<N>/head fetch, the origin/main fetch): the documented arm
+# reaches them on every merge, and a hung origin would otherwise hold the
+# hook until the harness kills it — a non-blocking exit that lets the merge
+# through. Each consumer treats a timeout as a failure, which denies.
+# timeout, else gtimeout (stock macOS), else unbounded (pre-change posture)
+# — sibling pattern, pre-merge-rebase.sh. 15 s, not the sibling's 20 s: the
+# PR-number path chains up to three reads, and a timed-out one denies at once,
+# so the worst case is two slow successes plus one kill: 3 x 15 + 2 = 47 s,
+# inside a conservative 60 s budget where 20 s (62 s) is not. That is ONE
+# census per invocation: the hook never re-runs itself (a substitution copy
+# is judged in this process, #13387 R6-5). settings.json sets no timeout for
+# this hook; T93 pins the budget against both lines below.
+_NET_TO=()
+if command -v timeout >/dev/null 2>&1; then _NET_TO=(timeout -k 2 15)
+elif command -v gtimeout >/dev/null 2>&1; then _NET_TO=(gtimeout -k 2 15); fi
 
 CURRENT_BRANCH=$(git -C "$WORK_DIR" symbolic-ref --short -q HEAD 2>/dev/null || echo "")
 
@@ -650,7 +1168,7 @@ if [[ "$TARGET_KIND" == "head" ]]; then
   # stale refs/remotes/origin/<branch> behind — the census must read the
   # object the remote actually serves. A branch with no upstream has no
   # mergeable head — gh fails before this gate's subject exists.
-  if ! git -C "$WORK_DIR" fetch --no-tags --quiet origin "+refs/heads/${CURRENT_BRANCH}:refs/remotes/origin/${CURRENT_BRANCH}" >/dev/null 2>&1; then
+  if ! "${_NET_TO[@]}" git -C "$WORK_DIR" fetch --no-tags --quiet origin "+refs/heads/${CURRENT_BRANCH}:refs/remotes/origin/${CURRENT_BRANCH}" >/dev/null 2>&1; then
     if git -C "$WORK_DIR" rev-parse --verify -q "refs/remotes/origin/${CURRENT_BRANCH}" >/dev/null 2>&1; then
       _deny "BLOCKED: \`git fetch origin ${CURRENT_BRANCH}\` failed; cannot verify the pushed head for live-path KB artifacts. Run the fetch manually, then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
     fi
@@ -671,21 +1189,25 @@ elif [[ "$TARGET_KIND" == "pr" ]]; then
   # (the fetch is for objects only; nothing reads FETCH_HEAD after).
   # Fail-CLOSED on read/fetch failure (sibling T9 posture): an
   # unverifiable head is the silent-miss class this gate exists to end.
-  HEAD_OID=$(git -C "$WORK_DIR" ls-remote origin "refs/pull/${PR_HEAD_NUMBER}/head" 2>/dev/null | awk '{print $1; exit}')
+  # `|| HEAD_OID=""` (CTO ruling G2): under `set -eo pipefail` a failing
+  # ls-remote (unreachable origin) killed the hook silently — no JSON, a
+  # non-blocking exit, and the merge proceeded. Now it reaches the deny.
+  # `${_NET_TO[@]}`: a hung origin times out into that same deny.
+  HEAD_OID=$("${_NET_TO[@]}" git -C "$WORK_DIR" ls-remote origin "refs/pull/${PR_HEAD_NUMBER}/head" 2>/dev/null | awk '{print $1; exit}') || HEAD_OID=""
   if [[ ! "$HEAD_OID" =~ ^[0-9a-f]{40}$ ]]; then
-    _deny "BLOCKED: \`git ls-remote origin refs/pull/${PR_HEAD_NUMBER}/head\` returned no commit; cannot verify the merge head for live-path KB artifacts against an unfetched object. Check the PR number and network/origin, then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+    _deny "BLOCKED: \`git ls-remote origin refs/pull/${PR_HEAD_NUMBER}/head\` returned no commit (or timed out); cannot verify the merge head for live-path KB artifacts against an unfetched object. Check the PR number and network/origin, then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
   fi
   if ! git -C "$WORK_DIR" cat-file -e "${HEAD_OID}^{commit}" 2>/dev/null; then
-    if ! git -C "$WORK_DIR" fetch --no-tags --quiet origin "refs/pull/${PR_HEAD_NUMBER}/head" >/dev/null 2>&1 \
+    if ! "${_NET_TO[@]}" git -C "$WORK_DIR" fetch --no-tags --quiet origin "refs/pull/${PR_HEAD_NUMBER}/head" >/dev/null 2>&1 \
        || ! git -C "$WORK_DIR" cat-file -e "${HEAD_OID}^{commit}" 2>/dev/null; then
-      _deny "BLOCKED: \`git fetch origin refs/pull/${PR_HEAD_NUMBER}/head\` failed; cannot verify the merge head for live-path KB artifacts against an unfetched object. Retry the fetch manually (check network/origin), then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+      _deny "BLOCKED: \`git fetch origin refs/pull/${PR_HEAD_NUMBER}/head\` failed (or timed out); cannot verify the merge head for live-path KB artifacts against an unfetched object. Retry the fetch manually (check network/origin), then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
     fi
   fi
 else
   # --match-head-commit: the exact object GitHub will merge (the admin
   # hatch's pinned sha). Present locally, or fetch it; unreachable → deny.
   if ! git -C "$WORK_DIR" cat-file -e "${HEAD_OID}^{commit}" 2>/dev/null; then
-    if ! git -C "$WORK_DIR" fetch --no-tags --quiet origin "$HEAD_OID" >/dev/null 2>&1 \
+    if ! "${_NET_TO[@]}" git -C "$WORK_DIR" fetch --no-tags --quiet origin "$HEAD_OID" >/dev/null 2>&1 \
        || ! git -C "$WORK_DIR" cat-file -e "${HEAD_OID}^{commit}" 2>/dev/null; then
       _deny "BLOCKED: --match-head-commit ${HEAD_OID:0:12} is not fetchable from origin; cannot verify the merge head for live-path KB artifacts. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
     fi
@@ -696,8 +1218,9 @@ fi
 # progress to stderr; mixing with hook JSON corrupts the harness-side jq
 # parse). Fail-CLOSED: a fetch failure means the merge-base cannot be
 # trusted, and silent-miss is the exact class this gate exists to prevent.
-if ! git -C "$WORK_DIR" fetch --no-tags origin main >/dev/null 2>&1; then
-  _deny "BLOCKED: \`git fetch origin main\` failed; cannot census the merge head's KB artifacts against a stale origin/main. Run \`git fetch origin main\` manually, then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+# A timeout is a failure here too.
+if ! "${_NET_TO[@]}" git -C "$WORK_DIR" fetch --no-tags origin main >/dev/null 2>&1; then
+  _deny "BLOCKED: \`git fetch origin main\` failed (or timed out); cannot census the merge head's KB artifacts against a stale origin/main. Run \`git fetch origin main\` manually, then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
 fi
 
 BASE=$(git -C "$WORK_DIR" merge-base origin/main "$HEAD_OID" 2>/dev/null || true)

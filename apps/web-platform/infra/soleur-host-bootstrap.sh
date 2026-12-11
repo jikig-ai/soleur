@@ -49,8 +49,8 @@ _sentry_emit() {
     # shellcheck disable=SC2034  # no export on purpose (parity with the old `.`): the doppler child inherits it only when the caller already exported one
     [ -z "$_t" ] || DOPPLER_TOKEN=$_t
     DSN="${SOLEUR_SENTRY_DSN:-}"
-    [ -n "$DSN" ] || DSN=$(timeout 15 doppler secrets get SENTRY_DSN --plain --project soleur --config prd 2>/dev/null \
-          || timeout 15 doppler secrets get NEXT_PUBLIC_SENTRY_DSN --plain --project soleur --config prd 2>/dev/null \
+    [ -n "$DSN" ] || DSN=$(timeout 15 doppler secrets get SENTRY_DSN --plain --raw --project soleur --config prd 2>/dev/null \
+          || timeout 15 doppler secrets get NEXT_PUBLIC_SENTRY_DSN --plain --raw --project soleur --config prd 2>/dev/null \
           || true)
     # Transport stays BYTE-IDENTICAL to cron-egress-enforce-probe.sh (its
     # cron-egress-enforce-probe.test.sh "Sentry TRANSPORT parity" drift guard asserts these
@@ -68,6 +68,7 @@ _sentry_emit() {
 
 emit_fail() {
   trap - EXIT
+  [ -z "${CFPQ_TMP:-}" ] || rm -f "$CFPQ_TMP" 2>/dev/null || true
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap failed","level":"fatal","tags":{"stage":"%s","failed_file":"%s","host_id":"%s"}}' "$STAGE" "$FAILED_FILE" "$HOST_ID")"
   exit 1
 }
@@ -83,7 +84,7 @@ for f in ci-deploy.sh ci-deploy-wrapper.sh cat-deploy-state.sh canary-bundle-cla
          cron-egress-postapply-assert.sh cron-egress-enforce-probe.sh \
          orphan-reaper.sh \
          web-private-nic-guard.sh web-zot-consumer-probe.sh web-git-data-probe.sh \
-         web-bash-synthetic.sh \
+         web-bash-synthetic.sh host-kernel-marker.sh \
          inngest-consumer-probe.sh inngest-registry-probe.sh \
          web-probe-envwrite.sh \
          egress-gateway-bootstrap.sh egress-auth-helper.sh \
@@ -102,12 +103,18 @@ install -D -m 0755 -o root -g root "$SEED/luks-monitor.sh" /usr/local/bin/luks-m
 # ci-deploy.sh reference /usr/local/bin/infra-config-install).
 FAILED_FILE=infra-config-install
 install -D -m 0755 -o root -g root "$SEED/infra-config-install.sh" /usr/local/bin/infra-config-install
+# The whole-config prd env-file fetch runs as a baked helper (installed WITHOUT the .sh suffix,
+# soleur-doppler-download calls it) so the bulk download line lives outside the censused surface
+# (#9294 PR-B, D-2).
+FAILED_FILE=soleur-doppler-fetch
+install -D -m 0755 -o root -g root "$SEED/soleur-doppler-fetch.sh" /usr/local/bin/soleur-doppler-fetch
 for f in container-restart-monitor.service container-restart-monitor.timer \
          cron-egress-firewall.service cron-egress-resolve.service cron-egress-resolve.timer \
          cron-egress-alarm@.service \
          orphan-reaper.service orphan-reaper.timer bwrap-userns-sysctl.service \
          web-private-nic-guard.service web-private-nic-guard.timer \
          web-bash-synthetic.service web-bash-synthetic.timer \
+         host-kernel-marker.service host-kernel-marker.timer \
          web-zot-consumer-probe.service web-zot-consumer-probe.timer \
          web-git-data-probe.service web-git-data-probe.timer \
          inngest-consumer-probe.service inngest-consumer-probe.timer \
@@ -165,15 +172,42 @@ install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99
 STAGE=hooks
 FAILED_FILE=hooks.json
 install -D -m 0640 -o root -g deploy /dev/null /etc/webhook/hooks.json
-# NOTE: json.dumps defaults to ensure_ascii=True (\uXXXX-escapes non-ASCII), whereas the
-# running-host SSH path renders hooks.json via Terraform jsonencode() (raw UTF-8). For the
-# generated ASCII webhook_deploy_secret these produce byte-identical output; a non-ASCII
-# secret would diverge cosmetically (HMAC is unaffected — only the decoded secret matters).
+# The HMAC shape gate admits ASCII only, so json.dumps and Terraform jsonencode produce
+# byte-identical secret string literals here.
 python3 - "$SEED/hooks.json.tmpl" /etc/webhook/hooks.json <<'PYEOF'
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 secret = os.environ["WEBHOOK_DEPLOY_SECRET"]
-data = open(src).read().replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
+# Fresh-host creation is frozen for the rotation window, so this birth renderer
+# intentionally evaluates the template in its empty-next steady state only.
+active = False
+out = []
+in_cond = False
+suppress = False
+for line in open(src):
+    stripped = line.strip()
+    if stripped == '%{ if webhook_deploy_secret_next != "" }':
+        if in_cond:
+            raise SystemExit("nested webhook_deploy_secret_next conditional")
+        in_cond = True
+        suppress = not active
+        continue
+    if stripped == "%{ else }":
+        if not in_cond:
+            raise SystemExit("else outside webhook_deploy_secret_next conditional")
+        raise SystemExit("else is outside the supported webhook_deploy_secret_next conditional shape")
+    if stripped == "%{ endif }":
+        if not in_cond:
+            raise SystemExit("endif outside webhook_deploy_secret_next conditional")
+        in_cond = False
+        suppress = False
+        continue
+    if not suppress:
+        out.append(line)
+if in_cond:
+    raise SystemExit("unterminated webhook_deploy_secret_next conditional")
+data = "".join(out)
+data = data.replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
 json.loads(data)  # abort (non-zero) if the injected result is not valid JSON
 open(dst, "w").write(data)
 PYEOF
@@ -295,6 +329,10 @@ cat > /usr/local/bin/soleur-boot-emit <<'EMITEOF'
                   -e 's#github_pat_[A-Za-z0-9._~+/=-]\{20,\}#REDACTED_GH#g' \
                 -e 's#://[A-Za-z0-9._%+-]\{1,\}:[^@/[:space:]]\{1,\}@#://REDACTED@#g' \
                 -e 's/[Bb]earer[[:space:]]\{1,\}[A-Za-z0-9._~+/=-]\{8,\}/Bearer REDACTED/g' \
+                -e 's/--token\([[:space:]]\{1,\}\|=\)["'\'']*[^[:space:]"'\'']\{1,\}["'\'']*/--token REDACTED/g' \
+                -e 's/TUNNEL_TOKEN=["'\'']*[^[:space:]"'\'']\{1,\}["'\'']*/TUNNEL_TOKEN=REDACTED/g' \
+                -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                -e 's/eyJ[A-Za-z0-9._+/=-]\{20,\}/REDACTED_JWT/g' \
                 -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[PRIVATE KEY REDACTED]/' \
     | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
     | LC_ALL=C tr -d '"\\' \
@@ -329,7 +367,7 @@ fi
 # (#6969) the per-stage detail directory must exist before the terminal block's `docker run`
 # redirects its stderr into it. /run is tmpfs and this bootstrap runs in an earlier runcmd item
 # of the same boot, so the directory is guaranteed present by the time the terminal block runs.
-mkdir -p /run/soleur-stage-detail.d
+mkdir -m 700 -p /run/soleur-stage-detail.d
 # Bounded readiness poll (#6090, H4) — baked (0 user_data; only ~0.4 KB cap headroom, so the
 # poll body cannot live inline). systemd enable commands
 # return 0 the instant a unit launches, NOT when it connects/binds; this polls the real
@@ -345,7 +383,41 @@ while :; do
     service) systemctl is-active --quiet "$NAME" && break ;;
     port) { ss -ltn 2>/dev/null | grep -c ":$NAME" >/dev/null || curl -s -o /dev/null --max-time 3 "http://localhost:$NAME/" 2>/dev/null; } && break ;;
   esac
-  n=$((n+1)); [ "$n" -ge 30 ] && { soleur-boot-emit "$STAGE" fatal; exit 1; }; sleep 2
+  n=$((n+1))
+  if [ "$n" -ge 30 ]; then
+    if [ "$KIND" = "service" ]; then
+      # (#13770) Capture bounded, redacted recent journal lines + unit state before fatal emit
+      # so fresh-host-boot-trail.sh surfaces SSH-free startup diagnostics (never ExecStart or
+      # `systemctl status`, which carry --token <jwt>). Unit state is emitted LAST so
+      # soleur-boot-emit's `tail -c 180` always preserves ActiveState/SubState/Result/ExecMainStatus.
+      case "$STAGE" in
+        ''|*/*|*..*|*[!A-Za-z0-9_.-]*) ;;
+        *)
+          DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
+          if [ ! -L "$DDIR" ]; then
+            [ -d "$DDIR" ] || mkdir -m 700 -p "$DDIR" 2>/dev/null || true
+            chmod 700 "$DDIR" 2>/dev/null || true
+            if [ -d "$DDIR" ] && [ ! -L "$DDIR" ] && [ ! -L "$DDIR/$STAGE" ]; then
+              (
+                umask 077
+                {
+                  timeout 5 journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
+                  timeout 5 systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
+                } | LC_ALL=C sed -E \
+                  -e 's/--token([[:space:]]+|=)["'\'']*[^[:space:]"'\'']+["'\'']*/--token REDACTED/g' \
+                  -e 's/TUNNEL_TOKEN=["'\'']*[^[:space:]"'\'']+["'\'']*/TUNNEL_TOKEN=REDACTED/g' \
+                  -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                  -e 's/eyJ[A-Za-z0-9._+/=-]{20,}/REDACTED_JWT/g' \
+                  > "$DDIR/$STAGE"
+              ) 2>/dev/null || true
+            fi
+          fi
+          ;;
+      esac
+    fi
+    soleur-boot-emit "$STAGE" fatal; exit 1
+  fi
+  sleep 2
 done
 soleur-boot-emit "$STAGE" info
 WAITEOF
@@ -478,7 +550,14 @@ overlay_github_app_key() {
     return 0
   fi
   # Bounded retry, like the prd download's: a transient Doppler error must not cost the key.
-  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer.
+  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer. The fetch is
+  # the single needed name with --raw, not a bulk download of the isolated project: Doppler resolves
+  # secret references on computed reads, and the bulk shape injects every name the project carries.
+  # `--plain` prints one CLI terminator newline after the value. A plain command substitution would strip
+  # that terminator AND every newline belonging to the key, so the capture carries a control-byte sentinel
+  # plus the child status: PEM base64 cannot contain that byte, the exact stdout survives, and python3 (a
+  # cloud-init dependency already used by this boot script) removes exactly one terminator before encoding
+  # every remaining newline as docker-format literal `\n` separators.
   # The two knobs are test seams (digits only; anything else falls back to the default).
   _gak_max=${GITHUB_APP_KEY_FETCH_ATTEMPTS:-3}
   _gak_bo=${GITHUB_APP_KEY_FETCH_BACKOFF:-2}
@@ -487,11 +566,21 @@ overlay_github_app_key() {
   _gak_try=1
   while :; do
     _gak_rc=0
-    _gak_dl=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets download --no-file --format docker --project soleur-github-app --config prd 2>/dev/null) || _gak_rc=$?
+    _gak_sent=$(printf '\036')
+    _gak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets get GITHUB_APP_PRIVATE_KEY --plain --raw --project soleur-github-app --config prd 2>/dev/null; printf '%s%s' "$_gak_sent" "$?")
+    _gak_rc=${_gak_raw##*"$_gak_sent"}
+    _gak_raw=${_gak_raw%"$_gak_sent$_gak_rc"}
+    case $_gak_rc in '' | *[!0-9]*) _gak_rc=1 ;; esac
     if [ "$_gak_rc" -eq 0 ] || [ "$_gak_try" -ge "$_gak_max" ]; then break; fi
     sleep $((_gak_try * _gak_bo))
     _gak_try=$((_gak_try + 1))
   done
+  _gak_dl=
+  if [ "$_gak_rc" -eq 0 ] && [ -n "$_gak_raw" ]; then
+    _gak_line="GITHUB_APP_PRIVATE_KEY=$(printf '%s' "$_gak_raw" | python3 -c 'import sys; d=sys.stdin.buffer.read(); d=d[:-1] if d.endswith(b"\n") else d; sys.stdout.write(d.decode("ascii").replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n"))' 2>/dev/null)"
+    _gak_dl=$_gak_line
+  fi
+  unset _gak_raw
   _gak_n=$(printf '%s\n' "$_gak_dl" | grep -cE '^GITHUB_APP_PRIVATE_KEY=.') || _gak_n=0
   if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then
     GITHUB_APP_KEY_FETCH=failed
@@ -597,8 +686,7 @@ while :; do
   # -k 5: plain `timeout` sends SIGTERM and then waits FOREVER for a child that ignores it. The
   # Doppler CLI is Go and installs its own handlers, so without -k a TERM-ignoring hang is still
   # unbounded — the exact structural blindness this bound exists to remove.
-  NO_COLOR=1 timeout -k 5 "$TMO" doppler secrets download --no-file --format docker \
-    --project soleur --config prd > "$OUT" 2>"$ERRF" && rc=0 || rc=$?
+  NO_COLOR=1 timeout -k 5 "$TMO" soleur-doppler-fetch > "$OUT" 2>"$ERRF" && rc=0 || rc=$?
   # rc=0 is NOT sufficient. `doppler` can exit 0 having written nothing, and
   # `docker run --env-file <empty>` then STARTS the container: the host reaches
   # cloud_init_complete, the gate reports "booted clean", and it is serving with zero prd
@@ -717,6 +805,28 @@ exit 0
 GAKEOF
 chmod 0755 /usr/local/bin/soleur-github-app-key-check
 
+# (#13770, ADR-343 Wave 1.3) Strict hybrid post-quantum KEX on the cloudflared tunnel
+# connector (web-2). Written before `cloudflared service install` runs in cloud-init.yml
+# so systemd loads TUNNEL_POST_QUANTUM=true on first start with 0 user_data bytes.
+# Safe ungated on non-connector hosts (systemd ignores drop-ins for absent units; matches
+# the ungated cloudflared .deb install so promoted hosts inherit PQ automatically).
+STAGE=cloudflared_pq; FAILED_FILE=10-post-quantum.conf
+CFPQ_DIR=/etc/systemd/system/cloudflared.service.d
+CFPQ_FILE="$CFPQ_DIR/10-post-quantum.conf"
+[ ! -L "$CFPQ_DIR" ]
+install -d -o root -g root -m 0755 "$CFPQ_DIR"
+[ ! -L "$CFPQ_FILE" ]
+CFPQ_TMP=$(mktemp "$CFPQ_DIR/.10-post-quantum.conf.XXXXXX")
+cat > "$CFPQ_TMP" <<'CFPQEOF'
+[Service]
+Environment=TUNNEL_POST_QUANTUM=true
+TimeoutStartSec=60
+CFPQEOF
+chown root:root "$CFPQ_TMP"
+chmod 0644 "$CFPQ_TMP"
+mv -f "$CFPQ_TMP" "$CFPQ_FILE"
+CFPQ_TMP=""
+
 # (#6969) Existence assertions for the two HEREDOC-authored helpers. These MUST sit AFTER both
 # heredocs: the `test -x` loop far above covers only SEED-installed files, which are installed
 # before it runs, whereas these two are authored here. An earlier revision of this PR put these
@@ -732,8 +842,17 @@ FAILED_FILE=soleur-boot-emit
 test -x /usr/local/bin/soleur-boot-emit
 FAILED_FILE=soleur-doppler-download
 test -x /usr/local/bin/soleur-doppler-download
+FAILED_FILE=soleur-doppler-fetch
+test -x /usr/local/bin/soleur-doppler-fetch
 FAILED_FILE=soleur-github-app-key-check
 test -x /usr/local/bin/soleur-github-app-key-check
+FAILED_FILE=cloudflared-10-post-quantum.conf
+[ ! -L /etc/systemd/system/cloudflared.service.d ]
+[ ! -L /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf ]
+test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
+[ "$(stat -c %a /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = 644 ]
+[ "$(find /etc/systemd/system/cloudflared.service.d -maxdepth 1 -type f -name '*.conf' | wc -l)" -eq 1 ]
+[ "$(cat /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = "$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')" ]
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour
@@ -748,7 +867,8 @@ test -x /usr/local/bin/soleur-github-app-key-check
 #     restart, no operator action. Aborting here would destroy the recovery channel to
 #     prevent a condition that resolves itself.
 #
-# And aborting is not a small cost: runcmd is ONE /bin/sh and is once-per-instance, so an
+# And aborting is not a small cost: runcmd is ONE /bin/sh and does not re-run after this point (ADR-326's one
+# kernel-settle reboot happens earlier, before Doppler), so an
 # `exit 1` does not skip a step — it terminates cloudflared install, the webhook binary, the
 # :9000 readiness gate, the disk/resource monitors and the container egress firewall, for the
 # life of that instance (CF-5). A NIC that converges at minute 11 would then be irrelevant.
@@ -929,6 +1049,12 @@ cat > /usr/local/bin/soleur-vector-install <<'VINEOF'
 Description=Vector observability shipper (journald + host_metrics -> Better Stack Logs)
 After=network-online.target docker.service
 Wants=network-online.target
+# DELIBERATELY UNCONDITIONED (#10078, CTO ruling): no ConditionPathExists on
+# /etc/default/webhook-deploy — it is written unconditionally by cloud-init before
+# this unit's first start, so absence is a real fault, not benign ordering. A
+# skipped Type=simple shipper never re-evaluates the condition (no self-heal):
+# the RestartSec=10 crash-loop is the designed signal, and ingest-side darkness
+# stays the Better Stack detector either way.
 
 [Service]
 Type=simple
@@ -999,9 +1125,11 @@ export HOME
 # Absence-detection deadline (seconds). Derivation — worst-case bounded first-boot span:
 # soleur-wait-ready x2 (webhook :9000 + cloudflared) 120s + soleur-wait-nic <=120s + `timeout 180`
 # vector install 180s + image-pull budget (web+app+plugin-seed) ~300s + apt/docker install ~120s +
-# Hetzner create->runcmd overhead ~60s ~= 900s. The Phase-3 Better Stack absence alert
-# (web-probe.tf) uses this as its grace window — keep the emit and any alert period in lockstep.
-SOLEUR_FRESH_BOOT_WINDOW_SECONDS=900
+# Hetzner create->runcmd overhead ~60s ~= 900s, plus 240s for the one kernel-settle reboot
+# (#12008: kernel + initramfs install ~90s, reboot ~60s, the re-run apt update and runcmd head
+# ~90s) = 1140s. fresh-host-boot-trail.sh's DEADLINE is this plus 60s; kernel-currency.test.sh
+# pins the two together. Keep any absence-alert period in lockstep.
+SOLEUR_FRESH_BOOT_WINDOW_SECONDS=1140
 # Path seams (defaults = the real host paths; overridable so the unit test can drive each branch).
 WEBHOOK_ENV_FILE="${WEBHOOK_ENV_FILE:-/etc/default/webhook-deploy}"
 WORKSPACES_MOUNT="${WORKSPACES_MOUNT:-/mnt/data}"
@@ -1032,15 +1160,21 @@ HOST='@@SOLEUR_HOST_NAME@@'
 case "$HOST" in @@*) HOST="" ;; esac
 [ -n "$HOST" ] || HOST=$(hostname 2>/dev/null)
 HOST=$(printf '%s' "$HOST" | tr -cd 'A-Za-z0-9.-' | head -c 63); [ -n "$HOST" ] || HOST=unknown
+# kernel (#12008): the running kernel IS the one the installed linux-image-generic points to — what
+# cloud-init's kernel-settle reboot makes true at birth (ADR-326). GATED; an empty or unreadable
+# target is never a match.
+KT=$(dpkg-query -W -f='${Depends}' linux-image-generic 2>/dev/null | grep -o 'linux-image-[0-9][^ ,]*' | head -1 | cut -c13-)
+if [ -n "$KT" ] && [ "$KT" = "$(uname -r 2>/dev/null)" ]; then K=1; else K=0; fi
 READY=0; REASON=none
-if [ "$T" = 1 ] && [ "$V" = 1 ] && [ "$VOL" = 1 ] && [ "$LUKS" = 1 ]; then
+if [ "$T" = 1 ] && [ "$V" = 1 ] && [ "$VOL" = 1 ] && [ "$LUKS" = 1 ] && [ "$K" = 1 ]; then
   READY=1
 elif [ "$T" != 1 ]; then REASON=token
 elif [ "$V" != 1 ]; then REASON=vector
 elif [ "$VOL" != 1 ]; then REASON=volume
-else REASON=luks
+elif [ "$LUKS" != 1 ]; then REASON=luks
+else REASON=kernel
 fi
-LINE="SOLEUR_FRESH_BOOT_READY ready=$READY stage=cloud_init_complete token=$T vector=$V volume=$VOL luks=$LUKS luks_arm=$ARM escrow=$ESC boot_id=$BOOT_ID host=$HOST reason=$REASON boot_window_s=$SOLEUR_FRESH_BOOT_WINDOW_SECONDS"
+LINE="SOLEUR_FRESH_BOOT_READY ready=$READY stage=cloud_init_complete token=$T vector=$V volume=$VOL luks=$LUKS luks_arm=$ARM escrow=$ESC boot_id=$BOOT_ID host=$HOST reason=$REASON boot_window_s=$SOLEUR_FRESH_BOOT_WINDOW_SECONDS kernel=$K"
 # (3) local journald breadcrumb — free, no Better Stack quota (deliberately NOT in the Vector
 # SYSLOG_IDENTIFIER allowlist; Better Stack delivery is the direct curl below, not via Vector).
 logger -t SOLEUR_FRESH_BOOT_READY "$LINE" 2>/dev/null || true
@@ -1049,7 +1183,7 @@ logger -t SOLEUR_FRESH_BOOT_READY "$LINE" 2>/dev/null || true
 # Token: prefer an injected env var, else fetch from Doppler HERE (baked -> 0 user_data; mirrors the
 # soleur-boot-emit baked-DSN + doppler-fallback shape). `|| true` so a doppler hiccup never aborts.
 TOKEN="${BETTERSTACK_LOGS_TOKEN:-}"
-[ -n "$TOKEN" ] || TOKEN=$(doppler secrets get BETTERSTACK_LOGS_TOKEN --plain --project soleur --config prd 2>/dev/null || true)
+[ -n "$TOKEN" ] || TOKEN=$(doppler secrets get BETTERSTACK_LOGS_TOKEN --plain --raw --project soleur --config prd 2>/dev/null || true)
 INGEST_URL="${BETTERSTACK_INGEST_URL:-}"
 # (#7797) The bearer goes only to the one Better Stack source it belongs to (the same literal as
 # zot-registry.tf local.betterstack_logs_ingest_url). Any other value skips this channel and keeps
@@ -1091,10 +1225,10 @@ fi
 # (2) Sentry — always. ready -> info breadcrumb; not-ready -> fatal (the stage names the unmet field, the
 # detail carries the whole field set so the page needs no second lookup).
 if [ "$READY" = 1 ]; then
-  detail fresh_boot_ready "token=$T vector=$V volume=$VOL luks=$LUKS luks_arm=$ARM escrow=$ESC boot_id=$BOOT_ID"
+  detail fresh_boot_ready "token=$T vector=$V volume=$VOL luks=$LUKS luks_arm=$ARM escrow=$ESC boot_id=$BOOT_ID kernel=$K"
   soleur-boot-emit fresh_boot_ready info
 else
-  detail "fresh_boot_not_ready_$REASON" "token=$T vector=$V volume=$VOL luks=$LUKS luks_arm=$ARM escrow=$ESC boot_id=$BOOT_ID"
+  detail "fresh_boot_not_ready_$REASON" "token=$T vector=$V volume=$VOL luks=$LUKS luks_arm=$ARM escrow=$ESC boot_id=$BOOT_ID kernel=$K"
   soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal
 fi
 exit 0

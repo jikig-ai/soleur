@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-01
+last_updated: 2026-12-01
 last_reviewed: 2026-06-08
 review_cadence: quarterly
 owner: CPO
@@ -26,7 +26,7 @@ depends_on:
 
 5+ founder conversations confirmed the CaaS thesis but rejected CLI/plugin delivery. Founders expect a standalone web/mobile product. This changes the pricing strategy in three ways:
 
-1. **The open-core model inverts.** The current model assumes the free plugin is the distribution mechanism and the paid platform is the monetization layer. User research reveals that most target customers do not use the free plugin's host (Claude Code). The platform is the distribution mechanism AND the monetization layer. The plugin becomes an optional power-user interface, not the funnel. The "Open Source" free tier in the tier structure below may need redefinition -- it currently assumes terminal-first usage as the free experience.
+1. **The open-core model inverts.** The current model assumes the free plugin is the distribution mechanism and the paid platform is the monetization layer. User research reveals that most target customers do not use any of the free plugin's terminal hosts (originally Claude Code; as of 2026-12-01 the plugin runs in seven harnesses, see the multi-host note under Market Price Anchors). The platform is the distribution mechanism AND the monetization layer. The plugin becomes an optional power-user interface, not the funnel. The "Open Source" free tier in the tier structure below may need redefinition -- it currently assumes terminal-first usage as the free experience.
 
 2. **Cost structure escalates.** A platform-first product requires cloud infrastructure, API costs per user, frontend engineering, mobile development, and user authentication as table stakes. These costs were previously categorized as "hosted-platform infrastructure" -- optional, built after validation. Under the delivery pivot, they are pre-revenue requirements. The infrastructure cost gate (Gate 4) becomes more urgent: per-user costs must be modeled before beta, not after. (Cost model now lives in [finance/cost-model.md](../finance/cost-model.md).)
 
@@ -35,6 +35,8 @@ depends_on:
 ---
 
 ## Competitive Pricing Matrix
+
+> **[2026-12-01 STALENESS WARNING]** No external research was possible in the 2026-12-01 scan. All competitor figures in the matrices below were last verified **2026-06-08** (about 6 months old) and must be re-verified before any external use (pricing page, sales collateral, public comparison). Tier 0 vendors repriced repeatedly in the prior window, so drift is likely. The soleur.ai Cursor price line has a **2026-12-31 re-check deadline**. No competitor price was changed or added in this edit.
 
 ### Tier 0: Platform Threats
 
@@ -113,6 +115,8 @@ The competitive landscape establishes clear price anchors:
 | AI company orchestration (OSS) | Free (self-hosted) | Paperclip: MIT-licensed, no recurring cost. Infrastructure-only. |
 | Multi-domain AI platform (human-in-loop) | ~~No established anchor~~ **$20/mo, usage included (Cofounder Pro); $50/mo team ("coming soon")** | **[2026-11-01] Superseded.** Soleur is no longer first in this segment. Cofounder (CI intake 2026-06-14, pricing source-verified 2026-07-22) anchors it at $20 with model usage included, plus overage and no revenue cut (inferred). |
 | Agent-session control plane (eng teams, BYOK) | $0 (≤3 seats) to $100/user/mo | HumanLayer Pro $100/user/mo BYOK (CI intake 2026-10-24). Opposite ICP, but the closest precedent for a BYOK paid seat. |
+
+**Multi-host framing (added 2026-12-01, repo evidence: `plugins/soleur/lib/harness.ts`):** Soleur runs inside seven harnesses (`claude`, `grok`, `codex`, `devin`, `cursor` (partial), `opencode`, `antigravity`). The founder pays their own model provider, whichever host they use, so Soleur's cost sits on top of whichever metered host they already pay (Codex, Claude Code, Devin, etc.). Soleur is not Anthropic-locked, and the Tier 0 rows above are hosts Soleur can run inside as well as competitors. The wedge now reads "predictable + you own your memory + portable across hosts". Pricing implication: host/model spend is outside Soleur's price and varies by host, so avoid replacement-stack claims that imply Soleur includes model cost. Unverified: per-host cost, and whether founders value portability (test in WTP interviews).
 
 **Key insight (updated 2026-06-08):** **Two shifts reframe the pricing landscape.** First, the **20%-revenue-cut model is now a pattern, not an outlier**: both Polsia ($49 base + 20% share, freshly funded at $250M) and NanoCorp ($30/mo + 20% withdrawal fee) tax customer revenue. This sharpens — not weakens — Soleur's strongest pricing differentiator: **"$49 flat, you keep 100% of what you earn, and your institutional memory lives in your own git repo."** A founder earning $10k/mo pays $2k/mo to Polsia or NanoCorp; Soleur stays $49. Second, **the Tier 0 layer repriced to metered/credit billing in one window** (Copilot AI Credits with 10–50x bill spikes + backlash, Codex token-billing + promo expiry, Notion credits, Cursor dollar-buckets). The Copilot backlash is a gift: predictable, non-metered pricing is now a felt pain point. Soleur's framing should lean into **predictability + ownership**, not "cheaper" — Soleur's own hosted COGS lives in the same metered-compute reality (~$81/mo modeled). The justification for $49 still centers on what competitors lack: (1) cross-domain compounding knowledge the founder owns, (2) legal/finance/product-strategy domains, (3) founder-as-decision-maker orchestration — now plus (4) **predictable flat pricing in a market that just made agentic billing visibly painful.**
 
@@ -219,7 +223,7 @@ _Enterprise is custom-priced with negotiated concurrency, sliding revenue share 
 4. **Justified by replacement-stack math** -- $49 vs. $765-3,190 in separate tools and services
 5. **Sustainable for one founder** -- even 100 Pro subscribers at $49/month = $4,900 MRR, enough to cover infrastructure and sustain development
 
-> **[2026-11-01]** Point 1 now has a direct counter-anchor. The closest product match, Cofounder Pro, sits *inside* the coding-tool band at $20/mo **with model usage included**, while Soleur's $49 excludes usage (BYOK). "Above the coding-tool anchor signals a different category" is weaker when a same-category product prices at $20. The $49 justification now rests on points 4 and 5 plus the surviving moats (verbatim git KB, named-artifact lifecycle, free self-host). See [Differentiation Posture Reassessment](#differentiation-posture-reassessment-2026-11-01).
+> **[2026-11-01]** Point 1 now has a direct counter-anchor. The closest product match, Cofounder Pro, sits _inside_ the coding-tool band at $20/mo **with model usage included**, while Soleur's $49 excludes usage (BYOK). "Above the coding-tool anchor signals a different category" is weaker when a same-category product prices at $20. The $49 justification now rests on points 4 and 5 plus the surviving moats (verbatim git KB, named-artifact lifecycle, free self-host). See [Differentiation Posture Reassessment](#differentiation-posture-reassessment-2026-11-01).
 
 ### Why $149 / $499 (Startup / Scale)
 
@@ -316,6 +320,4 @@ When pricing launches, the page must frame the value correctly. Draft messaging:
 
 ---
 
-_Updated: 2026-11-01 (downstream sync, no new web facts; the 2026-11-01 CI scan had web tools blocked). Added Cofounder, Multica, HumanLayer, Sutra (internal-only), Viktor and Omnigent, plus a Tier 1/4/5 OSS-substitute table. Updated Paperclip stars to 74,282 (2026-07-20). Flagged Tier 0 data as dated 2026-06-08 and the Copilot promo credits as lapsed. Superseded the "no established anchor" row for human-in-the-loop multi-domain platforms. Added the Differentiation Posture Reassessment: the "you keep 100%" wedge is retired as the headline vs. Cofounder; lead with the verbatim git KB, the lifecycle and $0 self-host; WTP research plan added. Sources: competitive-intelligence.md (index 2026-11-01; shards tier-3-cofounder/multica/humanlayer/sutra/polsia/nanocorp, tier-4-omnigent), `plugins/soleur/docs/pages/pricing.njk` (BYOK FAQ, Enterprise revenue-share line), brand-guide.md (Voice/Identity)._
-
-_Prior update: 2026-06-08 (cascade from full six-tier CI scan: metered-billing shift across Tier 0, Polsia $30M/$250M funding reversal, NanoCorp added, Notion paywall, Tier 2 funding context). Prior: 2026-03-26 (added outcome-based pricing as 6th alternative). Sources: competitive-intelligence.md (2026-06-08), business-validation.md (2026-03-22), brand-guide.md (2026-06-01), synthetic-research-brief.md (2026-03-26)._
+_Updated: 2026-12-01 (staleness banner on pricing matrix, multi-host framing, removed Claude-Code-only assumption; no competitor prices changed; last_reviewed not bumped). Prior: 2026-06-08 (cascade from full six-tier CI scan: metered-billing shift across Tier 0, Polsia $30M/$250M funding reversal, NanoCorp added, Notion paywall, Tier 2 funding context). Prior: 2026-03-26 (added outcome-based pricing as 6th alternative). Sources: competitive-intelligence.md (2026-06-08), business-validation.md (2026-03-22), brand-guide.md (2026-06-01), synthetic-research-brief.md (2026-03-26)._

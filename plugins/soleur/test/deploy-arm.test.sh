@@ -25,10 +25,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SUT="${DEPLOY_ARM_SUT:-$REPO_ROOT/plugins/soleur/scripts/deploy-arm.sh}"
 POSTMERGE="$REPO_ROOT/plugins/soleur/skills/postmerge/SKILL.md"
+POSTMERGE_DEPLOY_WATCH="$REPO_ROOT/plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet.md"
 SHIP="$REPO_ROOT/plugins/soleur/skills/ship/SKILL.md"
 RELEASE_WF="$REPO_ROOT/.github/workflows/web-platform-release.yml"
 
 # shellcheck source=lib/git-fixture-env.sh
+# shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/git-fixture-env.sh"
 
 fails=0
@@ -449,6 +451,85 @@ if [[ "$(grep -c '^deploy-arm: waiting' "$LAST_ERR" || true)" == 1 ]]; then pass
 else fail "S31 progress lines: $(grep -c '^deploy-arm: waiting' "$LAST_ERR" || true)"; fi
 
 
+# K — exact + clean-skipped is final in the FAST path (#13659 item 12, Guard 4): attempt 1, created at/after the CI run's start.
+no_window() { # no_window <label> <want calls> — the fast path decided: exactly N calls, no created= window listing
+  local c; cases=$((cases + 1)); c="$(grep -c '' "$STUB_FX/calls")"
+  if [[ "$c" == "$2" ]] && ! grep -q 'created=' "$STUB_FX/calls"; then pass "$1"
+  else fail "$1: $c calls (want $2, no window): $(tr '\n' '|' < "$STUB_FX/calls")"; fi
+}
+window_made() { # window_made <label> — the slow path ran: a created= window listing was made
+  cases=$((cases + 1))
+  if grep -q 'created=' "$STUB_FX/calls"; then pass "$1"
+  else fail "$1: no window call: $(tr '\n' '|' < "$STUB_FX/calls")"; fi
+}
+# K1: the S1 shape with the exact arm clean-skipped (docs-only). Today's slow path reaches the same line via Rule 3, so the
+# call count is what separates the fast path.
+new_fx
+arm "$(FG)" 1041 $((NOW - 2300)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K1 fast path exact+skipped is final" "ARM=1041 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+no_window "K1 fast path exact+skipped makes 4 calls, no window call" 4
+# K2 (CTO F7): a descendant also deployed (window only). The merge had nothing to deploy; a later commit's deploy says nothing
+# about it, so the exact+skipped line is final, not Rule 2's descendant.
+new_fx
+arm "$(FG)" 1042 $((NOW - 2300)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+arm "$(WIN)" 1043 $((NOW - 1300)) "$D"
+find_in_clone "$M"
+expect "K2 exact+skipped stays final when a descendant also deployed" "ARM=1042 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+no_window "K2 descendant-also-deployed decided without the window" 4
+# K3: the exact+skipped arm was created BEFORE the CI run's start: no fast exit; the slow path's Rule 2 picks the descendant.
+new_fx
+arm "$(FG)" 1044 $((NOW - 3100)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+arm "$(WIN)" 1045 $((NOW - 1300)) "$D"
+find_in_clone "$M"
+expect "K3 exact+skipped created before CI start falls through to Rule 2" "ARM=1045 DEPLOYED_SHA=$D MATCH=descendant DEPLOY=success CI=success" 0
+window_made "K3 created-before-CI exact+skipped reaches the window"
+# K4: newest-first, the first candidate is not final (the previous merge's arm, rejected); the exact+skipped second one is.
+new_fx
+arm "$(FG)" 1046 $((NOW - 2300)) "$M" skipped
+arm "$(FG)" 1047 $((NOW - 2200)) "$A"
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K4 exact+skipped second in newest-first order is final" "ARM=1046 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+no_window "K4 second-candidate exact+skipped decided without the window" 6
+# K5: CI attempt 2 with an exact+skipped arm of the re-run: no fast path (the window call is made); the verdict is today's slow
+# path, pinned from a pre-change run (Rule 3).
+new_fx
+ci completed success $((NOW - 3000)) $((NOW - 1500)) $((NOW - 1450)) 2
+arm "$(FG)" 1048 $((NOW - 1400)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K5 attempt-2 exact+skipped is decided by the slow path" "ARM=1048 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+window_made "K5 attempt-2 exact+skipped reaches the window"
+# K6 (must-PASS non-canonical): CI red, the exact arm clean-skipped: final in the fast path, CI=failure carried.
+new_fx
+ci completed failure $((NOW - 3000)) $((NOW - 3000)) $((NOW - 2400)) 1
+arm "$(FG)" 1049 $((NOW - 2300)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K6 CI-red exact+skipped is final with CI=failure" "ARM=1049 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=failure" 0
+no_window "K6 CI-red exact+skipped decided without the window" 4
+# K7 (#13709 review): only a DESCENDANT's arm, clean-skipped, after the CI start. The skipped exit is the exact arm's only: a
+# descendant that had nothing to deploy says nothing about the merge, so the fast path does not end here.
+new_fx
+arm "$(FG)" 1050 $((NOW - 1300)) "$D" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K7 descendant+skipped is not final for the merge" "ARM=none REASON=no_candidate" 3
+window_made "K7 descendant+skipped reaches the window"
+# K8 (#13709 review): the exact arm's deploy was CANCELLED and a later descendant delivered. Cancelled is neither delivering nor
+# skipped, so the fast path does not stop on it; the slow path's Rule 2 picks the descendant.
+new_fx
+arm "$(FG)" 1051 $((NOW - 2300)) "$M" cancelled
+cp "$(FG)" "$(WIN)"
+arm "$(WIN)" 1052 $((NOW - 1300)) "$D"
+find_in_clone "$M"
+expect "K8 exact cancelled + later descendant delivered picks the descendant" "ARM=1052 DEPLOYED_SHA=$D MATCH=descendant DEPLOY=success CI=success" 0
+window_made "K8 exact cancelled reaches the window"
+
 echo "== find: review additions"
 LOGL() { printf '2026-09-21T08:44:53Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --depth=1 origin %s\n' "$1"; }
 
@@ -663,7 +744,7 @@ if grep -qE "$FORBID_RE" <<< 'actions/runs?head_sha=${MERGE_SHA}&event=workflow_
   pass "forbidden-selector regex self-test"
 else fail "forbidden-selector regex self-test"; fi
 
-for f in "$POSTMERGE" "$SHIP"; do
+for f in "$POSTMERGE" "$POSTMERGE_DEPLOY_WATCH" "$SHIP"; do
   b="${f#"$REPO_ROOT"/}"
   cases=$((cases + 1))
   if [[ -s "$f" ]] && grep -qE 'deploy-arm\.sh (find|served)' "$f"; then pass "$b calls deploy-arm.sh"
@@ -673,15 +754,27 @@ for f in "$POSTMERGE" "$SHIP"; do
   else fail "$b still selects by head_sha or compares build_sha: $(grep -nE "$FORBID_RE" "$f" | cut -c1-160 | head -3 | tr '\n' '|')"; fi
 done
 cases=$((cases + 1))
-if [[ -s "$POSTMERGE" ]] && grep -qE "^gh pr diff <number> --name-only \| grep -qE '[^']*plugins/soleur/scripts/deploy-arm\\\\\.sh'" "$POSTMERGE"; then pass "postmerge 3.7 gate regex watches deploy-arm.sh"
-else fail "postmerge 3.7 gate regex does not include deploy-arm"; fi
+if [[ -s "$POSTMERGE" ]] && grep -qF '](${CLAUDE_PLUGIN_ROOT}/skills/postmerge/references/deploy-watch-and-feature-tweet.md)' "$POSTMERGE"; then pass "postmerge links the extracted deploy-watch reference"
+else fail "postmerge does not link the extracted deploy-watch reference"; fi
+cases=$((cases + 1))
+expected_gate="gh pr diff <number> --name-only | grep -qE 'plugins/soleur/skills/(ship|postmerge)/SKILL\\.md|plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet\\.md|plugins/soleur/scripts/deploy-arm\\.sh' && PIPELINE_GATE_CHANGE=1"
+if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF "$expected_gate" "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.7 gate regex watches its reference and deploy-arm.sh"
+else fail "postmerge 3.7 gate regex does not watch its reference and deploy-arm.sh"; fi
+cases=$((cases + 1))
+expected_tweet='cd "$(git rev-parse --show-toplevel)" && bash scripts/lib/tweet-eligibility.sh <merged-pr-number>'
+wrong_tweet='bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/tweet-eligibility.sh" <merged-pr-number>'
+if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF "$expected_tweet" "$POSTMERGE_DEPLOY_WATCH" && ! grep -qF "$wrong_tweet" "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.8 uses the repo-owned tweet-eligibility script"
+else fail "postmerge 3.8 does not use the repo-owned tweet-eligibility script"; fi
+cases=$((cases + 1))
+if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF 'missing-file/exit-127 result is evidence uncertainty' "$POSTMERGE_DEPLOY_WATCH" && grep -qF '**Ineligible** (exit 1 with `excluded: <reason>`)' "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.8 does not read a missing eligibility script as exclusion"
+else fail "postmerge 3.8 does not exclude a missing eligibility script distinctly"; fi
 
 # The workflow lines the script keys on.
 cases=$((cases + 1))
 if [[ -s "$RELEASE_WF" ]]; then
   _blk="$(awk '/^  resolve-target:/{f=1; print; next} f && /^  [a-z][a-z0-9-]*:/{exit} f' "$RELEASE_WF" | grep -v '^[[:space:]]*#')"
   _co="$(grep -n 'uses: actions/checkout@' <<< "$_blk" | head -1 | cut -d: -f1)"
-  _ref="$(grep -nE '^ +ref: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}$' <<< "$_blk" | head -1 | cut -d: -f1)"
+  _ref="$(grep -nE '^ +ref: \$\{\{ steps\.gate\.outputs\.deploy_target \}\}$' <<< "$_blk" | head -1 | cut -d: -f1)"
   _res="$(grep -n 'id: resolve$' <<< "$_blk" | head -1 | cut -d: -f1)"
   if [[ -n "$_blk" ]] && ! grep -qE '^    name:' <<< "$_blk" && [[ -n "$_co" && -n "$_ref" && -n "$_res" ]] && (( _co < _ref && _ref < _res )) \
      && grep -qE '^ +echo "resolving deploy target for \$WR_HEAD_SHA"$' <<< "$_blk"; then
@@ -701,7 +794,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
 fi
 # MIN_CASES stays adjacent to the floor `if`: build_mutant's backward slice only accepts
 # contiguous bare assignments, so a separated binding makes the mutant unconstructible (#10099).
-MIN_CASES=79
+MIN_CASES=95
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$cases" "$MIN_CASES"; exit 1
 fi

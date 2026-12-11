@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-01
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -12,7 +12,10 @@ convergence_risk: High
 
 # Battlecard: Notion AI (Custom Agents)
 
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-05-30 (paywall live May 4) and must be re-checked before use in a live deal.
+
 > **[2026-11-01 Cascade sync, index alignment only, no new web facts]** Corrected this card where it contradicted the current CI index (Notion data as of the 2026-06-08 scan):
+>
 > 1. **`convergence_risk` raised Medium-High to High** to match the index Tier 3 row.
 > 2. **Notion is no longer "the highest convergence risk in Tier 3."** Cofounder (cofounder.co) is now rated Critical, the closest product match. See the [Cofounder battlecard](tier-3-cofounder.md).
 > 3. The pricing row now reflects the index: **Custom Agents are Business/Enterprise-only**, with Free and Plus excluded. They run on credits at $10 per 1,000 from May 4. The index frames this paywall as **an acquisition window**, because it removes the free/Plus solo-founder long tail, which is Soleur's exact ICP.
@@ -99,4 +102,4 @@ Review monthly. Notion is a High convergence risk in Tier 3. *(Corrected 2026-11
 
 ---
 
-_Updated: 2026-11-01 (downstream-sync cascade: convergence risk, Tier 3 ranking, paywall framing aligned to index; no new web facts). Previously 2026-06-02. Source: competitive-intelligence.md (2026-11-01 index; Notion data as of 2026-06-08)._
+*Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Prior: 2026-06-02. Source: competitive-intelligence.md (2026-05-30).*

@@ -39,11 +39,48 @@ function importsCheckGrant(sf: ts.SourceFile): boolean {
   );
 }
 
+/** A member's NAME as the property key it declares: an identifier, a quoted key (`"grants": ...`) or a computed string key (`["grants"]`). */
+function memberName(m: ts.TypeElement): string {
+  const n = m.name;
+  if (n === undefined) return "";
+  if (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) return n.text;
+  if (ts.isComputedPropertyName(n) && (ts.isStringLiteral(n.expression) || ts.isNoSubstitutionTemplateLiteral(n.expression))) return n.expression.text;
+  return n.getText();
+}
+
+/** Every interface in the parsed file that declares a `grants` member (optional or not). */
+function grantsInterfaces(sf: ts.SourceFile): ts.InterfaceDeclaration[] {
+  return sf.statements.filter(
+    (st): st is ts.InterfaceDeclaration =>
+      ts.isInterfaceDeclaration(st) && st.members.some((m) => ts.isPropertySignature(m) && memberName(m) === "grants"),
+  );
+}
+
+/** `buildFooTools` -> `BuildFooToolsOpts`: the options interface a builder is paired with (CTO Fork 7, #11636). */
+function optsNameFor(fn: string): string {
+  return `${fn.charAt(0).toUpperCase()}${fn.slice(1)}Opts`;
+}
+
 /**
  * Derived by CONTENT, not by a hand-kept list: every server file that imports `checkGrant` reads grants, so the exported
- * builder in it (the exported `build*` function) and the options interface it takes are the subject. A fourth
+ * builders in it (the exported `build*` functions) and the options interfaces they take are the subject. A fourth
  * grant-reading builder is therefore covered the day it is written, without anyone remembering to list it here.
+ *
+ * Pairing (#11636): a file can hold more than one builder (github-tools.ts has `buildGithubTools` and
+ * `buildGithubPushBranchTool`), so each builder is paired with the grants-declaring interface NAMED after it
+ * (`Build<Rest>Opts`); a file whose builder has no such interface but declares exactly one grants interface keeps the older
+ * one-interface pairing. The options interface is still found by CONTENT (it must declare `grants`), never read back from
+ * the builder's own parameter: the "takes its options as <iface>" check below must be able to fail when the parameter type
+ * is changed.
  */
+/**
+ * Exported `build*` functions that live in a grant-importing file but read NO grants by design (#12469): the six read-only
+ * GitHub tools. They take no `grants` option and cannot write, so the requirement does not apply; the test below proves each
+ * one is really grant-free (its options interface declares no `grants` and no `requireGrant`), so this list cannot become a
+ * way to hide a grant-reading builder.
+ */
+const GRANT_FREE_READ_BUILDERS: ReadonlySet<string> = new Set(["github-tools.ts#buildGithubReadTools"]);
+
 function deriveBuilders(): Array<{ file: string; fn: string; iface: string }> {
   const out: Array<{ file: string; fn: string; iface: string }> = [];
   for (const full of listTs(SERVER)) {
@@ -56,14 +93,13 @@ function deriveBuilders(): Array<{ file: string; fn: string; iface: string }> {
         st.name.text.startsWith("build") &&
         (ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export) !== 0,
     );
-    // The options interface is found by CONTENT too (the interface in this file that declares a `grants` member, optional or
-    // not), never read back from the builder's own parameter: the "takes its options as <iface>" check below must be able to
-    // fail when the parameter type is changed.
-    const iface = sf.statements.find(
-      (st): st is ts.InterfaceDeclaration =>
-        ts.isInterfaceDeclaration(st) && st.members.some((m) => ts.isPropertySignature(m) && m.name.getText() === "grants"),
-    );
-    for (const f of fns) out.push({ file: relative(SERVER, full), fn: f.name!.text, iface: iface?.name.text ?? "" });
+    const ifaces = grantsInterfaces(sf);
+    for (const f of fns) {
+      if (GRANT_FREE_READ_BUILDERS.has(`${relative(SERVER, full)}#${f.name!.text}`)) continue;
+      const named = ifaces.find((i) => i.name.text === optsNameFor(f.name!.text));
+      const iface = named ?? (ifaces.length === 1 ? ifaces[0] : undefined);
+      out.push({ file: relative(SERVER, full), fn: f.name!.text, iface: iface?.name.text ?? "" });
+    }
   }
   return out;
 }
@@ -84,10 +120,18 @@ function findFunction(sf: ts.SourceFile, name: string): ts.FunctionDeclaration |
 }
 
 describe("the builder list is derived by content, with a floor", () => {
-  it(`finds at least ${BUILDERS_FLOOR} grant-reading builders and the three known ones among them`, () => {
+  it(`finds at least ${BUILDERS_FLOOR} grant-reading builders and the three known ones among them, plus the cc push builder`, () => {
     expect(BUILDERS.length).toBeGreaterThanOrEqual(BUILDERS_FLOOR);
-    expect(BUILDERS.map((b) => b.fn).sort()).toEqual(expect.arrayContaining(["buildGithubTools", "buildKbShareTools", "buildWorkspaceSettingsTools"]));
+    expect(BUILDERS.map((b) => b.fn).sort()).toEqual(
+      expect.arrayContaining(["buildGithubPushBranchTool", "buildGithubTools", "buildKbShareTools", "buildWorkspaceSettingsTools"]),
+    );
     for (const b of BUILDERS) expect(b.iface, `${b.fn} in ${b.file} must take a named options interface`).toMatch(/^[A-Z]\w+$/);
+  });
+
+  it("memberName reads a quoted or computed key as the name it declares (a `\"grants\": unknown` member cannot hide)", () => {
+    const sf = ts.createSourceFile("x.ts", 'interface I { "grants": unknown; ["requireGrant"]: boolean; plain: 1 }', ts.ScriptTarget.Latest, true);
+    const i = sf.statements[0] as ts.InterfaceDeclaration;
+    expect(i.members.map(memberName)).toEqual(["grants", "requireGrant", "plain"]);
   });
 
   it("the content reader sees an import of checkGrant and ignores a comment or string that merely mentions it", () => {
@@ -103,7 +147,7 @@ describe("grants is a REQUIRED option of every grant-reading tool builder", () =
   it.each(BUILDERS)("$fn: the options interface $iface has a non-optional `grants: ExecutionGrants`", ({ file, iface }) => {
     const decl = findInterface(parse(file), iface);
     expect(decl, `${iface} not found in ${file}`).toBeDefined();
-    const member = decl!.members.find((m): m is ts.PropertySignature => ts.isPropertySignature(m) && m.name.getText() === "grants");
+    const member = decl!.members.find((m): m is ts.PropertySignature => ts.isPropertySignature(m) && memberName(m) === "grants");
     expect(member, `${iface} has no \`grants\` member`).toBeDefined();
     expect(member!.questionToken, `${iface}.grants must not be optional`).toBeUndefined();
     expect(member!.type?.getText()).toBe("ExecutionGrants");
@@ -114,6 +158,60 @@ describe("grants is a REQUIRED option of every grant-reading tool builder", () =
     expect(decl, `${fn} not found in ${file}`).toBeDefined();
     expect(decl!.parameters.length).toBeGreaterThanOrEqual(1);
     expect(decl!.parameters[0].type?.getText()).toBe(iface);
+  });
+
+  it("every interface that declares `grants` is some builder's options interface (a second interface cannot hide from the pairing)", () => {
+    const paired = new Set(BUILDERS.map((b) => `${b.file}#${b.iface}`));
+    const unpaired: string[] = [];
+    for (const full of listTs(SERVER)) {
+      const sf = ts.createSourceFile(full, readFileSync(full, "utf8"), ts.ScriptTarget.Latest, true);
+      if (!importsCheckGrant(sf)) continue;
+      for (const i of grantsInterfaces(sf)) if (!paired.has(`${relative(SERVER, full)}#${i.name.text}`)) unpaired.push(`${relative(SERVER, full)}#${i.name.text}`);
+    }
+    expect(unpaired).toEqual([]);
+  });
+
+  it("a file with two builders pairs each with its OWN options interface (the pairing is by name, not first-match)", () => {
+    const pair = Object.fromEntries(BUILDERS.filter((b) => b.file === "github-tools.ts").map((b) => [b.fn, b.iface]));
+    expect(pair).toEqual({
+      buildGithubTools: "BuildGithubToolsOpts",
+      buildGithubPushBranchTool: "BuildGithubPushBranchToolOpts",
+    });
+  });
+
+  it("every grant-free read builder is really grant-free (its options interface declares no `grants` and no `requireGrant`)", () => {
+    for (const key of GRANT_FREE_READ_BUILDERS) {
+      const [file, fn] = key.split("#");
+      const sf = parse(file);
+      const decl = findFunction(sf, fn);
+      expect(decl, `${fn} not found in github-tools.ts`).toBeDefined();
+      const ifaceName = decl!.parameters[0].type?.getText() ?? "";
+      const iface = findInterface(sf, ifaceName);
+      expect(iface, `${ifaceName} not found`).toBeDefined();
+      // Walk the whole `extends` chain: an inherited `grants`/`requireGrant` would be invisible to an own-members check. The only
+      // base permitted is another interface in this file, and it is held to the same rule.
+      const seen = new Set<string>();
+      const check = (name: string): void => {
+        expect(seen.has(name), `${name}: cyclic heritage`).toBe(false);
+        seen.add(name);
+        const i = findInterface(sf, name);
+        expect(i, `${name} not found in ${file}`).toBeDefined();
+        const names = i!.members.filter((m): m is ts.PropertySignature => ts.isPropertySignature(m)).map((m) => memberName(m));
+        expect(names, `${name} must not declare grants`).not.toContain("grants");
+        expect(names, `${name} must not declare requireGrant`).not.toContain("requireGrant");
+        for (const hc of i!.heritageClauses ?? []) for (const t of hc.types) check(t.expression.getText());
+      };
+      check(ifaceName);
+    }
+  });
+
+  it("the cc push builder takes a REQUIRED boolean `requireGrant` (a forgotten wiring does not compile)", () => {
+    const decl = findInterface(parse("github-tools.ts"), "BuildGithubPushBranchToolOpts");
+    expect(decl, "BuildGithubPushBranchToolOpts not found in github-tools.ts").toBeDefined();
+    const member = decl!.members.find((m): m is ts.PropertySignature => ts.isPropertySignature(m) && memberName(m) === "requireGrant");
+    expect(member, "BuildGithubPushBranchToolOpts has no `requireGrant` member").toBeDefined();
+    expect(member!.questionToken, "requireGrant must not be optional").toBeUndefined();
+    expect(member!.type?.getText()).toBe("boolean");
   });
 
   it("the check is not vacuous: an optional `grants?` is seen as optional by the same reader", () => {
