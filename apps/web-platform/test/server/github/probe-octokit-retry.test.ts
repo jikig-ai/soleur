@@ -318,4 +318,35 @@ describe("createProbeOctokit retry-on-401", () => {
     await expect(createProbeOctokit()).rejects.toThrow("Forbidden");
     expect(MockApp).toHaveBeenCalledTimes(1);
   });
+
+  test("forwards opts.signal to installation discovery request (#13981)", async () => {
+    const controller = new AbortController();
+    mockRequest.mockResolvedValueOnce({ data: { id: 12345 } });
+    const fakeOctokit = { request: vi.fn() };
+    mockGetInstallationOctokit.mockResolvedValueOnce(fakeOctokit);
+
+    const result = await createProbeOctokit({ signal: controller.signal });
+
+    expect(result).toBe(fakeOctokit);
+    expect(mockRequest).toHaveBeenCalledWith(
+      "GET /repos/{owner}/{repo}/installation",
+      expect.objectContaining({
+        request: { signal: controller.signal },
+      }),
+    );
+  });
+
+  test("short-circuits retry immediately when opts.signal is aborted (#13981)", async () => {
+    const controller = new AbortController();
+    mockRequest.mockImplementationOnce(async () => {
+      controller.abort(new Error("aborted"));
+      throw httpError("A JSON web token could not be decoded", 401);
+    });
+
+    await expect(
+      createProbeOctokit({ signal: controller.signal }),
+    ).rejects.toThrow("A JSON web token could not be decoded");
+    expect(MockApp).toHaveBeenCalledTimes(1);
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+  });
 });
