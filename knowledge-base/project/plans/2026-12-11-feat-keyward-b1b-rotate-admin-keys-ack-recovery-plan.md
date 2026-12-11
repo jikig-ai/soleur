@@ -15,6 +15,23 @@ requires_cpo_signoff: true
 
 # keyward slice B-1b: admin key rotation, ack-recovery expected hashes, window settings check
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-11. **Sections enhanced:** Proposed Solution §2, §4, §5, §7, new §8; Guard Contract (Guard 3 rows, new Guard 6); Implementation Phases; Acceptance Criteria; Sharp Edges. **Agents used:** plan review (typescript-reviewer, code-simplicity-reviewer, architecture-strategist, spec-flow-analyzer, CTO devex, CPO), a scoped advisor consult, then for deepening: security-sentinel, test-design-reviewer, a verify-the-negative and precedent sweep, and CTO rulings H1-H9.
+
+### Key Improvements
+
+1. The rotation can no longer strand the operator: normal mode refuses a half-promoted home, rotate refuses while a rotation is in flight, a no-change re-run promotes, promote retries the old Worker version for 60 s and never needs the PQ check, and rollback after an applied rotation is a reverse rotation (seconds of 401, not the life of a PR).
+2. The ack-recovery laundering paths found in review are closed in the docs and the refusal text: never select an enroll line by matching `status`, never hash `status`'s `age_r`.
+3. Keyward-controlled text is sanitized at `readResponse`, and keys load only from an own-uid 0700 home.
+4. Tests inject crashes and retries through seams instead of building end states by hand, so the Guard 3 mutation rows actually go RED.
+
+### New Considerations Discovered
+
+- Measured in Bun 1.4.5 (synthesized key, scratchpad): the JWK re-import yields the same SPKI; JWK `x` is base64url; `rename(2)` between two names of one inode leaves `.new` in place; `lstat({bigint: true})` and directory fsync work.
+- `pqPreflight` runs only in deploy, preflight and smoke; window, lock, arm, status and ack-recovery never ran it (verified at `keyward-admin.ts` call sites).
+- Check (6) of the monitor test is unreachable from the existing M-table harness; it moves into `ceiling_problems()` with its own `C` rows.
+
 ## Overview
 
 Increment B-1b of keyward slice B (parent #13620, ADR-341, requirements #13762; slice plan `knowledge-base/project/plans/archive/20261210-230819-2026-12-10-feat-keyward-slice-b-host-enroll-release-plan.md`, rulings B1-B11, R1-R5, D1-D5). B-1a merged on 2026-12-10 (PR #13884, merge `cf166524f6`). This PR changes only the operator CLI `apps/keyward/bin/keyward-admin.ts`, its tests and docs, plus four small follow-ups from the B-1a review (#13942 T1, T2, T3, S1). No Worker change, no deploy, no host change and no operator act.
@@ -88,7 +105,7 @@ Checked 2026-12-11 against `origin/main` (no commits ahead of this branch's base
 
 - Deriving an Ed25519 SPKI from a pkcs8 private key works in Bun 1.4.5 (measured 2026-12-11 with a synthesized key in the session scratchpad, via JWK `x` plus the fixed SPKI prefix). Plan review changed the production path to re-import the JWK as a public key and `exportKey("spki")`, which needs no hand-written prefix and no base64url handling; work re-measures it in the first rotate test. G2 needs it; F1 uses sign/verify and keeps the non-extractable import.
 - T1 what-if scans on scratch copies of `build.test.sh` (2026-12-11, research agent): the 17 rows sit at lines 28, 48, 60, 65, 69, 71, 73, 78, 81, 114, 116, 135, 138, 150, 164, 165, 166, all `root=other-cmdsubst`. Guards right after the two bindings clear only the trap row (17 → 16); guards at file top clear nothing; guards at the top plus one statement in each function-head window clear all 17. The baseline is in sync on this branch today (0 differing rows), so regenerating carries no unrelated drift.
-- `set -u` plus a trap naming an unset `$outbase` aborts the trap and leaves `$tmp` (measured in scratch), so T3 must initialize `outbase=""` first.
+- `set -u` plus a trap naming an unset `$outbase` aborts the trap and leaves `$tmp` (measured in scratch), so the T3 order (CTO H3) sets a trap naming only `$tmp` first and re-sets it with both after `outbase` is bound.
 - `pr-fanout-ledger.test.sh` reads only `pull_request` workflows; `main-health-monitor.yml` is `workflow_dispatch` only, has no ledger row, and is unaffected. It stays in the run list because the brief names it.
 - `.github/scripts/test/test-apt-install-retry.sh` W5 sums step ceilings only for jobs with an apt step (the two webplat legs, not test-bun).
 
@@ -140,7 +157,7 @@ Full text in `knowledge-base/project/specs/feat-one-shot-keyward-b1b-13889/decis
 | M1 | (Replaced by G1.) |
 | M2 | README rotation runbook in this PR. |
 | M3 | Tests for F2 mode selection, each F3 state and resume, F5's no-hash rule, F6's renamed field. |
-| G1 | Rotation-mode deploy runs promote after `pqPostApply` and before smoke; rotation-mode pre-apply checks also refuse on any `.old`, on an F3 state other than {current + .new} or {no current + .new}, or on a `.new` that does not match; every post-apply failure says "applied, but <step> failed (...): run rotate-admin-keys --promote, then smoke"; standalone promote runs `pqPreflight` first. |
+| G1 | Rotation-mode deploy runs promote after `pqPostApply` and before smoke; rotation-mode pre-apply checks also refuse on any `.old`, on an F3 state other than {current + .new} or {no current + .new}, or on a `.new` that does not match; every post-apply failure says "applied, but <step> failed (...): run rotate-admin-keys --promote, then smoke"; standalone promote runs `pqPreflight` first (amended by H1: promote never runs it). |
 | G2 | Rotate prints the public keys only after `attend(... "stored")`; a re-run with both `.new` files and no `.old` re-asks and prints keys derived from them; one `.new` refuses. |
 | G3 | No ack override; README remedy (re-check the `keyward_enroll` source, never copy from `status`, then lock if substitution is suspected, investigate, re-enroll with `--expect-kek --discard-unacked-recovery`). |
 | G4 | Check (6): suite ceiling from `id: suite` (>= 10), job >= sum of every step ceiling + 15; new mutation raising the Go step to 10 must go RED; APT comment and message reason rewritten; MW and APT bans stay. |
@@ -148,7 +165,11 @@ Full text in `knowledge-base/project/specs/feat-one-shot-keyward-b1b-13889/decis
 | H2 | (plan review) Inside deploy, promote retries a 401 `signature` refusal 6 × 10 s; standalone promote tries once; exhausted retries are exit 1, never "deploy first" from inside deploy. |
 | H3 | (plan review) T1: guards only after the two bindings (17 → 16), tracking issue for the scanner change; T3: definition first, guard before each trap, two traps, no forced-failure row. |
 | H4 | (plan review) Extend the PAR stale-cache check to setup-go with one mutation; rewrite the MW comment and failure text to the real reason (an empty verdict reads as green). |
-| H5 | (plan review) Roll back only a routine rotation, moving the new pair aside first; after suspected compromise, rotate again instead. |
+| H5 | (plan review) Roll back only a routine rotation; never restore keys after suspected compromise (the rollback mechanics are H7's). |
+| H6 | (deepen) Take the `keyward_enroll` line only from the newest replace run's stdout, never by matching `status`; README row 14 rewritten; flags unchanged, `--enroll-line` cut. |
+| H7 | (deepen) Rollback after an applied rotation is a reverse rotation (promote first, `.old` → `.new`, current files stay, revert PR, rotation-mode deploy); `rm .new` only when no rotation deploy applied. |
+| H8 | (deepen) One shared `sanitizeRemote` in `readResponse` and all new messages; keyward values print only after a type check. |
+| H9 | (deepen) `assertKeywardHome` (real dir, own uid, no group/other bits) before every key load; `readSecretFile` checks the owner. |
 
 CPO plan-time sign-off (2026-12-11): approved with conditions P1 (threshold frontmatter and a per-class User-Brand Impact table, done below), P2 (bound the lock-key gap, rollback, recorded backup check: G1, G2 and the runbook), P3 (no ack override, README remedy: G3).
 
@@ -163,8 +184,8 @@ CPO plan-time sign-off (2026-12-11): approved with conditions P1 (threshold fron
 3. Refuse (AdminError, exit 1) if `admin-full.key.old` or `admin-lock.key.old` exists with no `.new`: "a previous rotation's .old file is still here: confirm the password manager holds that old key under its own entry, delete the .old file, and re-run".
 4. Exactly one of `admin-full.key.new` / `admin-lock.key.new` present (and it matches no committed key): refuse "half a key pair: delete <file> and re-run".
 5. Both `.new` present: generate nothing; go to step 7.
-6. Neither present: sweep stale `.keygen-*` temp dirs (reuse `sweepKeygenTemps`), `mkdtempSync(join(home, ".keygen-"))`, `newKeyPair()` twice, write both with `{mode: 0o600, flag: "wx"}` inside the temp dir, `linkSync` each into `<name>.new` (link refuses an existing target), roll back the linked one on failure, remove the temp dir in `withSignalCleanup`. The name list is exactly `["admin-full.key", "admin-lock.key"]`: `age-identity.txt` is never named, stat'ed or opened.
-7. Print to stderr which files were written (paths only) and the storage rule: store each `.new` under a new password-manager entry (for example `keyward/admin-full.key.new`), keep the old entries until promote and smoke are green, and read one entry back before answering. Then `attend('Type "stored" once both .new files are in the password manager: ', "stored")`. No answer, or a different one: exit 1, no public key printed, the `.new` files stay.
+6. Neither present: sweep stale `.keygen-*` temp dirs (reuse `sweepKeygenTemps`), `mkdtempSync(join(home, ".keygen-"))`, `newKeyPair()` twice, write both with `{mode: 0o600, flag: "wx"}` inside the temp dir, `linkSync` each into `<name>.new` (link refuses an existing target), roll back the linked one on failure, then `fsyncDir(home)` (keygen's precedent at `keygen()` links without a directory fsync; `writePin` has one inline, so the shared helper is extracted from `writePin` and used by rotate and promote), remove the temp dir in `withSignalCleanup`. The name list is exactly `["admin-full.key", "admin-lock.key"]`: `age-identity.txt` is never named, stat'ed or opened.
+7. Print to stderr which files were written (paths only) and the storage rule: store each `.new` under a new password-manager entry (for example `keyward/admin-full.key.new`), keep the old entries until promote and smoke are green, and check both entries back byte for byte before answering (the README gives `pass show keyward/admin-full.key.new | cmp - "$KEYWARD_HOME"/admin-full.key.new` and the same for the lock key). Then `attend('Type "stored" once both .new files are in the password manager: ', "stored")`. No answer, or a different one: exit 1, no public key printed, the `.new` files stay.
 8. Derive each public key from its `.new` private key (`readSecretFile`, extractable pkcs8 import, `exportKey("jwk")`, re-import `{kty: "OKP", crv: "Ed25519", x}` as a public key, `exportKey("spki")`, standard base64). JWK `x` is base64url, which `crypto.js` `unb64` rejects, and the re-import removes any hand-written SPKI prefix. Print the `config.js` lines exactly as `keygen` does (`full: "…",` / `lock: "…",`), followed by the next steps: open the PR, merge it, then `deploy` (which promotes in rotation mode).
 
 The derivation and the `.new`/`.old` state reading are exported helpers (`derivePublicKey(path)`, `rotationState(home)`) so tests, `promoteCore` and `deployCore` share them.
@@ -209,19 +230,20 @@ Smoke and every other verb (`window`, `lock`, `arm`, `status`, `ack-recovery`) k
 - In `ackRecovery()`, before reading stdin or any key: both flags present and each matches `/^[0-9a-fA-F]{64}$/`, else `UsageError` (exit 64) naming the flag and "take it from the host's keyward_enroll line, never from status".
 - `ackRecoveryCore` gains required `expectRSha256` and `expectAgeRSha256` (already lowercased). It re-checks their shape at run time (the `.js` tests call it without type checking), so a call without them throws instead of acking. New order:
   1. label entry, `recovery`, not acked, `age_r` is a string (unchanged).
-  2. `entry.recovery.r_sha256 !== expectRSha256` → AdminError "keyward's r_sha256 for <label> differs from --expect-r-sha256: do not ack. First check you used the newest keyward_enroll line for this label (its host_key_fp and kek_version match the latest replace); an older line fails here too. Re-check that the value came from the keyward_enroll line (not keyward_escrow, never status); if it did, keyward's record may be substituted (README §ack-recovery refused)".
+  2. `entry.recovery.r_sha256 !== expectRSha256` → AdminError "keyward's r_sha256 for <label> differs from --expect-r-sha256: do not ack. Take the keyward_enroll line only from the stdout of the newest replace run for this label, never by matching status (a replayed older record would match an older line); if that newest line does not match, reopen the window with --discard-unacked-recovery and run the replace again, never try older lines. Re-check that the value came from the keyward_enroll line (not keyward_escrow, never status); if it did, keyward's record may be substituted (README §ack-recovery refused)".
   3. `await sha256Hex(entry.recovery.age_r) !== expectAgeRSha256` (the exact string, no trim) → the same shape of message for `age_r`.
   4. decrypt; `recoveryRToBase64(R)` length check (unchanged; it prints no hash).
   5. `sha256Hex(R) !== expectRSha256` → "the decrypted R does not match --expect-r-sha256: do not ack …".
   6. Show R, ask for the paste, post `{label, r_sha256: expectRSha256}`.
 - The existing message `sha256(R) ${got} does not match the enrolled r_sha256 ${entry.recovery.r_sha256}` goes: no message prints `got`, `entry.recovery.r_sha256` or any hash of `age_r`. The expected values the operator typed may be echoed.
+- README host exit-code table row 14 (`recovery_unacked`) is rewritten the same way (CTO H6): it currently says to use the `keyward_enroll` line that matches the label's `recovery.r_sha256`, which is selection by `status` and lets a replayed older record pass all three checks. The two `--expect-*` flags stay as named (B-2 consumes them); `--enroll-line` is cut.
 - Never hash `status`'s `age_r` by hand to obtain an `--expect-age-r-sha256` value: that is the same laundering path as copying `r_sha256` from `status` (README §ack-recovery refused says so).
 
 ### 5. `window` settings read-back (D1, F6)
 
 - Export `windowCore({body, attend, send, status, write})`: print the summary and warning (unchanged), `attend`, `res = await send(window request)`, then `st = await status()`; find `st.labels[].label === body.label`; require `entry.window` non-null, `entry.window.open === true`, `entry.window.expect_kek === body.expect_kek`, `entry.window.pinned_ipv4 === body.pinned_ipv4`, `entry.window.discard_unacked_recovery === body.discard_unacked_recovery`, `entry.window.not_after === body.window_not_after` (the Worker stores `window_not_after` unchanged, so strict equality holds). Return `res` only when all hold.
 - A refused window POST still exits 3 (unchanged); only the read-back failures below are exit 1. Each prints nothing to stdout and names the next step:
-  - a field differs: "the window for <label> is open with <field> = <keyward's value>, not <requested>: do not dispatch the git-data replace. Re-run window with the intended flags (a new window replaces this one); if it differs again, run lock --lock-key and treat it like deploy_mismatch (README §Triage)". Window fields are not secrets, so printing keyward's value is safe here.
+  - a field differs: "the window for <label> is open with <field> = <keyward's value, printed only if it passes its type check (boolean, integer, IPv4 or null, 64-hex), else `<invalid>`>, not <requested>: do not dispatch the git-data replace. Re-run window with the intended flags (a new window replaces this one); if it differs again, run lock --lock-key and treat it like deploy_mismatch (README §Triage)". Window fields are not secrets; the type check stops a substituted keyward from writing terminal escape sequences (CTO H8).
   - the window is closed or null after a 200: "the window for <label> closed before it could be read back: a waiting host may have enrolled in it. Run status and check the label's enrollment before opening another window (README §Reboot or deadline during enrollment)".
   - the label entry is missing, or `status` fails (network, refusal, non-JSON): "the window for <label> opened but could not be read back (<why>): run status and compare expect_kek, pinned_ipv4, discard_unacked_recovery and not_after by eye, or re-run window; do not dispatch the replace until one of them matches".
 - `windowCmd` becomes a thin wrapper around `windowCore` and prints `JSON.stringify(res)`. Stdout is unchanged on success and empty on failure.
@@ -246,20 +268,28 @@ Smoke and every other verb (`window`, `lock`, `arm`, `status`, `ack-recovery`) k
   - The `bin/keyward-admin.ts` commands row adds `rotate-admin-keys`.
   - §Files table: rows for `admin-full.key.new`, `admin-lock.key.new` (made by `rotate-admin-keys`; into the password manager before the PR) and `admin-full.key.old`, `admin-lock.key.old` (made by promote; delete once the password manager holds the new keys; `rotate-admin-keys` refuses while one exists).
   - New §Rotating the admin keys (M2, G1, CPO P2), every step as a copy-paste command block:
-    1. `rotate-admin-keys`; store each `.new` file under its own new password-manager entry (old entries stay until step 6), read one back, type `stored`.
+    1. `rotate-admin-keys`; store each `.new` file under its own new password-manager entry (old entries stay until step 6), check both back with `cmp`, type `stored`.
     2. PR with the printed `config.js` lines.
     3. Merge, then deploy at once. Between merge and deploy the watcher pages `deploy_mismatch` naming only `config.js`: that page is expected; locking is safe (the old lock key still works) but not needed, and an operator who locks re-arms with the new full key after step 4.
     4. `deploy` announces rotation mode, applies, promotes, smokes. Up to six `refusal` (signature) pages from the promote's readiness retries are expected in the first minute (CTO H2).
     5. If deploy says "applied, but … run rotate-admin-keys --promote", do exactly that, then `smoke`, before anything else.
-    6. Once smoke is green: replace the old password-manager entries with the new keys, then delete the `.old` files (`rm "$KEYWARD_HOME"/admin-full.key.old "$KEYWARD_HOME"/admin-lock.key.old`). After this, rollback depends on the password-manager copy of the old keys.
+    6. Once smoke is green, one password-manager lifecycle: rename the old entries to a dated retired name (`keyward/admin-full.key.retired-<date>`), move the `.new` entries to the canonical names (`keyward/admin-full.key`), then delete the `.old` files (`rm "$KEYWARD_HOME"/admin-full.key.old "$KEYWARD_HOME"/admin-lock.key.old`). The retired entries are the rollback source from then on and are deleted at the next rotation's step 6; no `.new` entry outlives its rotation, so the next rotation cannot overwrite the only backup of the live key.
     - The gap: between the apply and the promote both old keys are revoked, so `lock --lock-key` answers 401 until promote succeeds. Promote needs no PQ check (CTO H1), so a PQ failure after the apply never blocks it.
-    - Rollback (routine rotation only, new keys unusable), exact commands: before promote, `rm "$KEYWARD_HOME"/admin-full.key.new "$KEYWARD_HOME"/admin-lock.key.new`, revert the `config.js` PR, merge, deploy; after promote, move the new pair aside and the old pair back (`mv admin-full.key admin-full.key.abandoned && mv admin-full.key.old admin-full.key`, the same for the lock key, inside `$KEYWARD_HOME`), so that deploy's normal mode sees both old keys and no `.new`/`.old`; then revert, merge, deploy, and delete the `.abandoned` files. A rotation started for suspected compromise is never rolled back: start a new rotation instead (CTO H5).
+    - Rollback (routine rotation only; CTO H5, H7), exact commands:
+      - No rotation-mode deploy has applied yet (deploy never printed "applied", and a `status` signed with `admin-full.key.new` is refused): `rm "$KEYWARD_HOME"/admin-full.key.new "$KEYWARD_HOME"/admin-lock.key.new`, close the `config.js` PR or revert it if merged, deploy.
+      - A rotation-mode deploy applied: run `rotate-admin-keys --promote` first, then roll back as a reverse rotation: `mv admin-full.key.old admin-full.key.new` and the same for the lock key, inside `$KEYWARD_HOME`, leaving the current files in place; revert the `config.js` PR, merge, deploy. Deploy sees both `.new` files matching the reverted committed keys, runs in rotation mode and promotes seconds after the apply, so `lock --lock-key` never stays dead for the life of the revert PR. Moving the current files aside instead would recreate the lost-key state and leave no `.old`.
+      - A rotation started for suspected compromise is never rolled back: start a new rotation instead.
   - §Operating: the `window` line notes the `status` read-back and exit 1 on different settings; the `ack-recovery` line becomes `pass show keyward/age-identity | bun $A ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with "both values from the host's keyward_enroll line, never from keyward_escrow or status". New paragraph "ack-recovery refused" with G3's remedy. The steady-state replace paragraph names the `--expect-*` flags. The "ack-recovery refused" remedy's host replace step starts with `arm` when the label was locked (an enroll on a locked label refuses with `locked`, exit 14), and states that an enrolled host never re-enrolls on its own (no `--reenroll`), so "re-enroll" means a git-data host replace. Where the `keyward_enroll` line is read from in production (without SSH) is B-2's channel (#13890); until then this command has no production use.
   - §Triage `deploy_mismatch` row gains one line: "if you just merged a `config.js` rotation PR, this page is expected: deploy now (§Rotating the admin keys)".
   - The exit-codes paragraph's "after an apply, re-run smoke" gains "(after a rotation deploy: rotate-admin-keys --promote first, then smoke)". No new exit code.
   - Agent-safe paragraph: `rotate-admin-keys` is operator-only (it writes admin keys and asks for typed input).
 - `HELP` in `keyward-admin.ts`: the `rotate-admin-keys [--promote]` row, with `--promote` described as the resume step after a deploy that printed "applied, but"; one line saying `deploy` runs in rotation mode by itself when both `.new` files match the committed keys; the new `ack-recovery` form; the `window` read-back sentence; `rotate-admin-keys` among the commands that need a typed answer.
 - ADR-341: append "**B-1b note (2026-12-11, #13889).**" under the 2026-12-10 amendment, recording F1, F3, G1, G2, F5 and F6 and linking `decision-challenges.md`.
+
+### 8. Shared hardening (CTO H8, H9)
+
+- **One sanitizer for keyward-controlled text** (`sanitizeRemote(text)`): `readResponse` (the single place every refusal reason and error body passes through, today printing `text.slice(0, 200)` and `j.reason` raw) and every new message that quotes a keyward value use it. It strips C0 controls, DEL, C1 controls, U+2028 and U+2029, and caps the length at 200. A keyward value quoted as data prints only if it passes its type check (hex of the expected length, base64, integer, boolean, IPv4 or null), else `<invalid>`.
+- **`$KEYWARD_HOME` check** (`assertKeywardHome(home)`): `lstat` the home; require a real directory (not a symlink), owned by `process.getuid()`, with `mode & 0o077 === 0`; refuse naming the repair (`chmod 700 <home>`). Called before every key load (`loadPrivateKey`, `readSecretFile` callers, `classifyKey`). `readSecretFile` gains `st.uid === process.getuid()`. `keygen` already creates the home 0700, so a home it made passes.
 
 ## Files to Edit
 
@@ -285,9 +315,18 @@ Each phase writes its failing tests first (`cq-write-failing-tests-before`), the
 3. **classifier, then rotate-admin-keys (B5, G2).** First `classifyKey` with a table test over every presence × inode-sharing × verify combination; and the `deployWorld()` real-keypair fixture change (moved here from Phase 5, committed alone with the existing suite green). Then rotate. Tests with `KEYWARD_HOME` = a fresh tmp dir and an injected `attend`: writes both `.new` at 0600 in a 0700 dir; refuses an existing `.old`; refuses a half pair; a re-run with both `.new` regenerates nothing (bytes unchanged) and prints the same public keys; no `stored` → exit 1 and no key on stdout; `age-identity.txt` created with `mkfifo` in the home is never opened (the run finishes; a read open would block); printed public keys verify signatures made by the `.new` private keys. Plus: the in-flight states (a `.new` matching the committed keys; a `.new` + `.old` mix) refuse with "run rotate-admin-keys --promote", checked before the `.old` and half-pair refusals.
 4. **promote (F1, F3a).** Tests: each F3a state (pending with and without current; resume after a simulated crash between `linkSync` and `renameSync`; done; lost key) against the in-memory Worker with `ADMIN_KEYS` set to the new public keys; refusal when `ADMIN_KEYS` still hold the old keys (no request sent, no rename); refusal when the deployed Worker rejects the new key (401) with no rename; an unrelated `.old` refuses; the lock key is renamed only after the full key's rename and a passing re-check; idempotent second run. Plus: `idle` (nothing to promote) exits 0; `k` and `.new` sharing an inode refuses; the lost-key case is one `renameSync`; a 401 becomes exit 1, not 3.
 5. **deploy rotation mode (F2, G1).** Extend the `deployCore wiring` suite: mode selection (normal, rotation, refusal before apply for `.old` present, half pair, neither key matching), with the injected `run` recording that no terraform command ran on a refusal; rotation-mode order `… apply, re-pin, post-apply PQ, promote, smoke`; each post-apply failure step's message starts with `applied, but` and names `rotate-admin-keys --promote`; normal mode's message unchanged. Plus: normal mode refuses a half-promoted home (full done, lock pending); the rotation-mode no-change plan runs pqPreflight, promote, smoke; `applyWithRepin` failures in rotation mode name `--promote`; the real `pqPostApply` failing (injected `run` returning curl exit 35) gives the rotation message; the rotation-mode stderr announcement; one normal-mode deploy after a simulated rollback (`.old` moved back, `ADMIN_KEYS` restored to the old keys) succeeds (CPO note 2). The `deployWorld()` fixture (Phase 3) already holds real keys: it used placeholder `ADMIN_KEYS` strings and no `admin-full.key`, which the new normal-mode check would refuse in its ~36 existing calls. Also: an end-to-end rotation-mode deploy with no current keys (lost-key `pending`), proving no pre-apply step loads `admin-full.key`; normal mode with `admin-lock.key` absent deploys; normal mode with a non-matching `admin-lock.key` refuses; rotation-mode smoke retries a signature 401; `AppliedError` formatting per mode.
-6. **HELP, README, ADR-341.** Tests: HELP contains the new forms; `rotate-admin-keys` is not in the agent-safe sentence; README contains the `--expect-r-sha256` form and the rotation section heading (anchor strings, per `cq-assert-anchor-not-bare-token`).
+6. **HELP, README, ADR-341.** Tests: HELP contains the new forms; `rotate-admin-keys` is not in the agent-safe sentence; README contains the `--expect-r-sha256` form and the rotation section heading (anchor strings, per `cq-assert-anchor-not-bare-token`). Plus (CTO H6, H8, H9): README row 14 anchor test (no "matches the label's" selection wording); `sanitizeRemote` table test (C0, DEL, C1, U+2028/2029, length cap); `readResponse` refusal with escape bytes; `assertKeywardHome` with 0700, 0755, symlinked and foreign-owned homes (uid through deps); `readSecretFile` foreign owner; a reverse-rotation rollback (`.old` renamed to `.new`, committed keys reverted) deploys in rotation mode and promotes, and `rotate-admin-keys` has no refusal that blocks it.
 7. **#13942 T3, T1, T2.** Edit `build.test.sh`; run `bash apps/keyward/host/build.test.sh 2>&1 | tail -20` with the local Go (`export PATH=/var/tmp/claude-go/go/bin:$PATH GOPATH=/var/tmp/claude-go/gopath GOCACHE=/var/tmp/claude-go/cache GOTOOLCHAIN=local GOFLAGS=`); run `bash plugins/soleur/test/fixture-dir-operand-assert.test.sh 2>&1 | tail -5`; regenerate the baseline; add the T2 line; run `bash plugins/soleur/test/fixture-relative-assert.test.sh 2>&1 | tail -5`.
 8. **S1 and G4.** First the test changes (check (6) sum and anchor, M12 target, new mutation) and run `bash plugins/soleur/test/main-health-monitor-workflow.test.sh 2>&1 | tail -30` against the unchanged workflow (it must stay green: today each job's step sum equals its suite ceiling); then edit the workflow step and run it again; then the workflow-consumer suites below.
+
+### Research Insights (deepen-plan, test design)
+
+- **Crash states come from an injected fs seam, not from the test.** `promoteCore`'s deps carry `{link, rename, unlink, fsyncDir}` (production: `node:fs`); a crash test passes a seam that throws after a named step, then runs promote again for real. A test that builds the crashed state with its own `linkSync` never executes the mutated code (Guard 3 rows 3 and 10).
+- **The "Worker refuses the new key" case uses a `signedStatus` stub**, because the in-memory Worker and F1 read the same `ADMIN_KEYS` object, so "committed keys match but deployed Worker refuses" cannot be built from it.
+- **Retries are asserted through the injected `d.sleep`**: the recorded sleep values, the attempt count and the no-retry cases (H2); no wall-clock waits anywhere.
+- **Tests that read stdin or could block run in a subprocess with a hard timeout**: the `ack-recovery` exit-64 tests run `main()` via `Bun.spawn` with stdin closed, `KEYWARD_URL` pointing at an `example.invalid` origin and `timeout`; the FIFO `age-identity.txt` test runs `rotateCore` in a subprocess, because a synchronous open on a FIFO blocks the event loop and bun's per-test timeout would never fire. The FIFO proves "never opened"; it cannot prove "never stat'ed", and the PR says so.
+- **Mode assertions pin the umask**: the home under test is a not-yet-existing subdirectory of the `mkdtemp` dir, and the call runs under `process.umask(0o022)` in try/finally, so a missing `mode` on `mkdirSync`/`writeFileSync` shows.
+- **Unobservable properties are stated, not implied**: no test observes `fsyncDir`; Guard 5's `$outbase` guard and the H3 trap order are review-checked.
 
 ## Workflow-consumer suites to run before ready
 
@@ -416,9 +455,9 @@ No new persistent store and no new connection: the new code reads and writes fil
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Skip the committed-key check (F1) | RED: the stale-checkout test renames |
-| 2 | Rename before the deployed-key status call | RED: the 401 test finds a renamed file |
-| 3 | Use `renameSync(k, k.old)` instead of `linkSync` (no same-inode resume) | RED: the crash-resume test refuses or loses a key |
+| 1 | Skip the committed-key check (F1) | RED: the stale-checkout test asserts zero requests sent (the Worker would refuse anyway, so "no rename" alone is vacuous) |
+| 2 | Rename before the deployed-key status call | RED: the 401 test (a `signedStatus` stub returning 401 `signature`; the in-memory Worker shares `ADMIN_KEYS` with F1 so it cannot produce this state) finds a renamed file |
+| 3 | Use `renameSync(k, k.old)` instead of `linkSync` (no same-inode resume) | RED: the injected-crash test (`promoteCore`'s fs seam throws after the first step) leaves a state the next run cannot resume |
 | 4 | Accept an unrelated `.old` as `resume` (drop the inode comparison) | RED: the unrelated-`.old` test promotes |
 | 5 | (dispatch) `rotationMode` returns `normal` when nothing matches | RED: the neither-key-matches test reaches terraform |
 | 6 | (second member) the F1 check covers only the full key's `.new` | RED: the lock-key-mismatch test renames `admin-lock.key` |
@@ -426,11 +465,15 @@ No new persistent store and no new connection: the new code reads and writes fil
 | 8 | `statusJson` falls back to `admin-full.key.new` when `admin-full.key` is missing | RED: the only-`.new`-present test for status succeeds |
 | 9 | `rotationMode` ignores `admin-lock.key.new` when choosing `normal` | RED: the half-promoted test (full done, lock pending) deploys |
 | 14 | A pre-apply deploy step loads `admin-full.key` in rotation mode | RED: the lost-key rotation deploy (no current keys) refuses |
-| 10 | Lost-key promote uses `linkSync` + `unlinkSync` | RED: the crash-between test (`k` and `.new` one inode) never finishes or loses the `.new` name |
+| 10 | Lost-key promote uses `linkSync` + `unlinkSync` | RED: the injected-crash test (fs seam throws between the two calls) leaves `k` and `.new` as one inode, which the next run refuses |
+| 15 | Retry count or interval changed (H2) | RED: the retry test asserts 1 + 6 attempts and `d.sleep` called with exactly six 10000 ms values |
+| 16 | A 401 with a reason other than `signature`, or standalone promote, is retried | RED: the no-retry tests assert exactly one attempt |
+| 17 | Exhausted retries say "deploy first" inside deploy | RED: the exhausted-retry message test |
+| 18 | Rotation-mode smoke without `retrySignature` | RED: the smoke-after-promote test with one signature 401 fails the deploy |
 | 11 | Rotation-mode no-change plan returns straight to smoke | RED: the re-run-after-crash wiring test records smoke without promote |
 | 12 | `AppliedError` formatted with the normal-mode text in rotation mode | RED: the rotation PQ-failure test (real `pqPostApply`, injected `run` returning curl exit 35) says "re-run keyward-admin smoke" |
 | 13 | `rotateCore` checks the `.old` refusal before the in-flight check | RED: the mixed-state test is told to delete `.old` |
-| H1 | (harness) a new suite forgets the `ADMIN_KEYS` restore | RED: a guard test compares `ADMIN_KEYS` with the `beforeEach` snapshot |
+| H1 | (harness) a new suite forgets the `ADMIN_KEYS` restore | RED: a guard test compares `ADMIN_KEYS` with a frozen copy taken at module load (a `beforeEach` snapshot would adopt a leak as its baseline) |
 | H2 | (must-PASS) lost-key promote (no current file, `.new` present, deployed) | PASS |
 
 ### Guard 4 — check (6) job budget in main-health-monitor-workflow.test.sh
@@ -469,6 +512,24 @@ No new persistent store and no new connection: the new code reads and writes fil
 | H1 | (must-PASS) the edited file with the regenerated baseline, and `bash apps/keyward/host/build.test.sh` with the local Go | PASS |
 
 The trap order itself (a failing second `mktemp` no longer leaks `$tmp`) is a two-line ordering checked by review, not by a test row (CTO H3).
+
+### Guard 6 — keyward-controlled text and the key home
+
+**Property.** No byte a keyward response controls reaches the terminal unless it passed `sanitizeRemote` or its type check, and no admin key is loaded from a home or file that another user could have written.
+
+**Assembly.** Chokepoints: `readResponse` (every Worker response body the CLI reads), `sanitizeRemote` (every message that quotes keyward text), `assertKeywardHome` (called by every key-loading path: `loadPrivateKey`, `classifyKey`, the `readSecretFile` callers), and `readSecretFile`'s own `lstat` check.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | `readResponse` prints `j.reason` without `sanitizeRemote` | RED: a refusal whose reason carries `\x1b]52;` and `\x1b[2K` prints them |
+| 2 | `windowCore` prints keyward's `pinned_ipv4` without its type check | RED: a tampered status with an escape-laden string prints it instead of `<invalid>` |
+| 3 | (second member) sanitizer strips C0 but not C1 or U+2028 | RED: the `\x9b` and U+2028 rows |
+| 4 | `assertKeywardHome` accepts mode 0755 | RED: the 0755-home test loads a key |
+| 5 | (dispatch) `classifyKey` loads keys without `assertKeywardHome` | RED: the 0755-home test for `rotate-admin-keys --promote` |
+| 6 | `readSecretFile` drops the uid check | RED: the foreign-owner test (uid injected through deps, since a test cannot chown without root) loads the key |
+| H1 | (must-PASS) a 0700 home made by `keygen` and a 0600 own-uid key | PASS |
 
 ## Architecture Decision (ADR/C4)
 
@@ -523,7 +584,7 @@ None: the ADR note describes behaviour this PR ships.
 ### Split Assessment
 
 - Subsystems touched: 4 — `apps/keyward`, `plugins/soleur`, `.github`, `knowledge-base`
-- Planned files: 8 | Estimated changed lines: ~1,150 (keyward-admin.ts ~320, admin-cli.test.js ~600, README ~80, ADR ~10, build.test.sh ~25, baseline ~3, workflow ~8, monitor test ~100); the plan-review CTO seat re-estimated the tests at ~50 cases
+- Planned files: 8 | Estimated changed lines: ~1,300 (keyward-admin.ts ~380, admin-cli.test.js ~680, README ~100, ADR ~10, build.test.sh ~25, baseline ~3, workflow ~8, monitor test ~100); the plan-review CTO seat re-estimated the tests at ~50 cases
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — the seam is the #13942 fold-ins (`build.test.sh`, baseline, workflow, monitor test) versus the CLI. Kept as one PR because the brief says "Fold in the #13942 P3 follow-ups that touch B-1a files", and the two halves share no file; the `knowledge-base` root is the ADR note only. Work commits the #13942 half (T1-T3, S1/G4) as separate commits from the CLI half, so it can be reverted alone if its consumer battery blocks ship (whether to drop it to a follow-up PR then is recorded in `decision-challenges.md` as a scope question, not decided here).
 
@@ -543,6 +604,8 @@ None: the ADR note describes behaviour this PR ships.
 - [ ] `bun apps/keyward/bin/keyward-admin.ts --help` prints `rotate-admin-keys` and the `--expect-r-sha256` form; HELP's agent-safe sentence does not name `rotate-admin-keys`.
 - [ ] README: `rotate-admin-keys` in the commands row; `.new`/`.old` rows in the files table; a "Rotating the admin keys" section with the order, the `deploy_mismatch` note, the 401 gap, the rollback and the `.old` deletion; the `ack-recovery` form with both flags and the "never from keyward_escrow or status" rule; an "ack-recovery refused" remedy.
 - [ ] ADR-341 carries the "B-1b note (2026-12-11, #13889)" paragraph.
+- [ ] README row 14 and the ack refusal text say to take the `keyward_enroll` line only from the newest replace run's stdout, never by matching `status`; the rollback section has the never-applied branch and the reverse-rotation branch with exact commands; the password-manager lifecycle (retired dated entries, canonical names, `cmp` read-back of both keys) is written out.
+- [ ] `readResponse` and every new message pass keyward text through `sanitizeRemote` or a type check; `assertKeywardHome` runs before every key load and `readSecretFile` checks the owner (Guard 6 rows RED when applied by hand).
 - [ ] `build.test.sh`: inline `assert_fixture_dir` defined before the `mktemp` lines; each root guarded right after its binding and before the trap that removes it; the first trap names `$tmp` alone, the second both; `bash apps/keyward/host/build.test.sh` passes with the local Go; `fixture-dir-operand-assert.test.sh` and `fixture-relative-assert.test.sh` pass; the baseline diff moves only the build.test.sh row (17 → 16, or the re-measured value) and adds the dated T2 header line; a tracking issue exists for the scanner change and the #13942 comment cites it.
 - [ ] `main-health-monitor.yml` test-bun Setup Go (keyward-host) has `timeout-minutes: 5`, `cache: true`, `cache-dependency-path: apps/keyward/host/go.sum`, matching `ci.yml`; the workaround comment is gone.
 - [ ] `main-health-monitor-workflow.test.sh` passes; check (6) lives in `ceiling_problems()`, anchors on `id: suite` and sums step ceilings; its own `C` mutation rows are RED; M12 targets setup-node; PAR checks setup-go cache paths and its new mutation is RED; the APT and MW reason texts are updated.
@@ -594,7 +657,7 @@ None: the ADR note describes behaviour this PR ships.
 - `sha256Hex` of a JavaScript string hashes its UTF-8 bytes; never `trim()` `age_r` before hashing (the host hashes it verbatim).
 - `linkSync` refuses an existing target, which makes `k.old` creation safe; `renameSync` replaces its target, so it is used only for `.new → k` after `k.old` exists.
 - Tests mutate `ADMIN_KEYS`; every new suite relies on the file's `beforeEach`/`afterEach` snapshot and restore.
-- `build.test.sh` runs under `set -u`: initialize `outbase=""` before the trap.
+- `build.test.sh` runs under `set -u`: a trap that names an unset `$outbase` aborts and leaks `$tmp`, which is why the first trap names `$tmp` alone (CTO H3).
 - The fixture scanner's guard window starts at the nearest preceding function head, even a closed one: a guard at file top does not cover code after `ok()`/`ko()`. CTO H3 accepts 17 → 16 rather than adding guards that only the scanner reads.
 - Never put a key-shaped literal (base64 SPKI or pkcs8) in a test or in docs: GitHub push protection rejects them; generate per run.
 - The one-keystroke repair of each new refusal, checked: an `ack-recovery` refusal's natural repair is to copy `r_sha256` from `status` into `--expect-r-sha256`, which would launder a substituted record; the refusal message and README both say "never from status", and `status` prints no `age_r_sha256` at all, so the `age_r` check cannot be satisfied from keyward's output without hashing it by hand. `rotate-admin-keys` refusing on `.old`: the natural repair is `rm *.key.old`, so the message says to copy it to the password manager first. `promote` refusing on a stale checkout: `git pull` is the right repair. `window` refusing: re-running `window` is the right repair.
