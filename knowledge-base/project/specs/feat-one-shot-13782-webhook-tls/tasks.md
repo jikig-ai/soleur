@@ -87,7 +87,7 @@ Branch: `feat-one-shot-13782-webhook-tls` (`Ref #13782`; PR 2 follow-up carries 
   - `apps/web-platform/test/infra/vector-admission.test.sh`: add `webhook-tls-health` corpus rows & ratchet floor (`:583`).
   - `apps/web-platform/test/infra/vector-pii-scrub.test.sh`: add `[stunnel4]` to `SYSLOG_TAG_EXCLUSIONS` (`:734`).
   - `apps/web-platform/test/infra/betterstack-send-failed-alert-mutation.test.sh`: bump `BASELINE_PASSES` (`81 -> 83`) and `BASELINE_CASES` (`10 -> 11`) (`:173-174`).
-  - Register `apps/web-platform/infra/webhook-tls.test.sh` in `scripts/test-all.sh`, `scripts/lib/test-affected-paths.sh`, `scripts/suite-shard-legs.tsv`, `scripts/suite-durations.tsv`, and `scripts/guard-vacuity-floor.test.sh`.
+  - Promote `apps/web-platform/infra/webhook-tls.test.sh` (auto-discovered by `apps/web-platform/infra/run-registered-suites.sh` glob per ADR-252) and `firewall-9000-deny.test.sh` in `scripts/guard-vacuity-floor.test.sh`, and register affected paths in `scripts/lib/test-affected-paths.sh`.
 - [x] **3.4** Author provisional `knowledge-base/engineering/architecture/decisions/ADR-344-private-network-tls-termination-for-deploy-webhook.md` (`status: adopting`, citing `AP-001/002/003/008/011/022/023/025`; note live `origin/*` collision on `ADR-344` and re-derive ordinal before merge).
 - [x] **3.5** Run targeted local verification (leave full mutation batteries to CI if host is contended):
   - `(cd apps/web-platform/infra && terraform init -backend=false && terraform validate)`
