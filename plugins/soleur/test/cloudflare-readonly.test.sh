@@ -95,11 +95,13 @@ TOK_A="afake""AUDITTK.Ef~7+8/9=z-7"
 TOK_P="pfake""PAGERUL.Ij~2+3/4=v-5"
 TOK_N="nfake""ANALYTIC.Kl~6+7/8=u-4"
 TOK_N_PLAIN="nfake""ANALYTICplain9"
+TOK_T="tfake""TUNNELR.Mn~8+9/0=t-3"
 TOK_BARE="bfake""BARE.Gh~0+1/2=w-6"
 CANARY_BODY="CANARYBODY_7f3a91"
 CANARY_ERR="CANARYERR_91bcd2"
 ZONE="0123456789abcdef0123456789abcdef"
 ACCT="fedcba9876543210fedcba9876543210"
+TUNNEL="11111111-2222-3333-4444-555555abcdef"
 ZONE_ALT="aaaaaaaabbbbbbbbccccccccdddddddd"
 BASE_URL="https://api.cloudflare.com/client/v4"
 HOMEDIR="$WORK/home"
@@ -107,13 +109,13 @@ assert_fixture_dir "$HOMEDIR"
 mkdir -p "$HOMEDIR" || { echo "FATAL: mkdir failed" >&2; exit 2; }
 BASE_ENV=(
   "HOME=$HOMEDIR" "DOPPLER_PROJECT=soleur" "DOPPLER_CONFIG=prd_terraform"
-  "CF_ZONE_ID=$ZONE" "CF_ACCOUNT_ID=$ACCT"
+  "CF_ZONE_ID=$ZONE" "CF_ACCOUNT_ID=$ACCT" "CF_TUNNEL_ID=$TUNNEL"
   "CF_API_TOKEN_ZONE_SETTINGS=$TOK_Z" "CF_API_TOKEN_RULESETS=$TOK_R" "CF_API_TOKEN_PAGERULES_READ=$TOK_P" "CF_API_TOKEN_AUDIT=$TOK_A"
-  "CF_API_TOKEN_ANALYTICS_READ=$TOK_N"
+  "CF_API_TOKEN_ANALYTICS_READ=$TOK_N" "CF_API_TOKEN_TUNNEL_READ=$TOK_T"
 )
-LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_BARE" "$CANARY_BODY" "$CANARY_ERR"
-  "EXPR_CANARY" "DESC_CANARY" "ACTOR_CANARY" "203.0.113.77" "PATTERN_CANARY" "Bearer")
-SUBS=(ssl-mode config-entrypoint pagerules-ssl change-history)
+LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_BARE" "$CANARY_BODY" "$CANARY_ERR"
+  "EXPR_CANARY" "DESC_CANARY" "ACTOR_CANARY" "203.0.113.77" "198.51.100.1" "PATTERN_CANARY" "Bearer")
+SUBS=(ssl-mode config-entrypoint pagerules-ssl change-history tunnel-connections)
 ANSUBS=(analytics-health analytics-edge-errors)
 # the per-colo read takes two integers (hours and an end offset), so it is kept out of ANSUBS, whose loops pass one
 COLOSUBS=(analytics-health-colo)
@@ -266,6 +268,7 @@ tok_of() { # bound token value per subcommand
     config-entrypoint) printf '%s' "$TOK_R" ;;
     pagerules-ssl) printf '%s' "$TOK_P" ;;
     change-history) printf '%s' "$TOK_A" ;;
+    tunnel-connections) printf '%s' "$TOK_T" ;;
     analytics-health | analytics-edge-errors | analytics-health-colo) printf '%s' "$TOK_N" ;;
   esac
 }
@@ -275,6 +278,7 @@ tokvar_of() {
     config-entrypoint) printf '%s' CF_API_TOKEN_RULESETS ;;
     pagerules-ssl) printf '%s' CF_API_TOKEN_PAGERULES_READ ;;
     change-history) printf '%s' CF_API_TOKEN_AUDIT ;;
+    tunnel-connections) printf '%s' CF_API_TOKEN_TUNNEL_READ ;;
     analytics-health | analytics-edge-errors | analytics-health-colo) printf '%s' CF_API_TOKEN_ANALYTICS_READ ;;
   esac
 }
@@ -283,6 +287,7 @@ url_of() {
     ssl-mode) printf '%s' "$BASE_URL/zones/$ZONE/settings/ssl" ;;
     config-entrypoint) printf '%s' "$BASE_URL/zones/$ZONE/rulesets/phases/http_config_settings/entrypoint" ;;
     pagerules-ssl) printf '%s' "$BASE_URL/zones/$ZONE/pagerules?status=active" ;;
+    tunnel-connections) printf '%s' "$BASE_URL/accounts/$ACCT/cfd_tunnel/$TUNNEL/connections" ;;
     analytics-health | analytics-edge-errors | analytics-health-colo) printf '%s' "$GQL_URL" ;;
   esac
 }
@@ -302,6 +307,9 @@ contains() { [[ "$1" == *"$2"* ]]; }
 SSL_OK='{"result":{"id":"ssl","value":"strict","editable":true,"modified_on":"2026-10-01T12:00:00.000000Z"},"success":true,"errors":[],"messages":[]}'
 ENTRY_OK='{"success":true,"errors":[],"messages":[],"result":{"zz_extra":{"a":1},"rules":[{"id":"r1id","ref":"aaa111","version":"2","enabled":false,"action":"set_config","action_parameters":{"ssl":"strict"},"expression":"(http.host eq \"other.example\") EXPR_CANARY_1","description":"DESC_CANARY_1","last_updated":"2026-10-01T12:00:00Z"},{"ref":"dcb85b75bc3c4f4aa2a8c13a080bf854","enabled":true,"action":"set_config","action_parameters":{"ssl":"flexible"},"expression":"(http.host in {\"app.soleur.ai\" \"lb-staging.soleur.ai\"}) EXPR_CANARY_2","description":"DESC_CANARY_2","unknown_field":[1,2]},{"ref":"ccc333","enabled":true,"action":"set_config","action_parameters":{"ssl":"full"},"expression":"(http.host eq \"app.soleur.ai.evil\")"}],"description":"DESC_CANARY_TOP","name":"default","kind":"zone","phase":"http_config_settings","last_updated":"2026-10-01T12:00:00.000000Z","id":"entryid123","version":"7"}}'
 PAGE_OK='{"success":true,"errors":[],"messages":[],"result":[{"id":"pr1","status":"active","priority":1,"targets":[{"target":"url","constraint":{"operator":"matches","value":"*app.soleur.ai/*PATTERN_CANARY"}}],"actions":[{"id":"always_use_https"},{"id":"ssl","value":"flexible"}]},{"id":"pr2","status":"active","priority":2,"targets":[{"target":"url","constraint":{"operator":"matches","value":"*other.example/*"}}],"actions":[{"id":"forwarding_url","value":{"url":"https://x.example","status_code":301}}]}]}'
+TUNNEL_CID1="00000000-1111-2222-3333-444444abcdef"
+TUNNEL_CID2="99999999-8888-7777-6666-555555fedcba"
+TUNNEL_OK='{"success":true,"errors":[],"messages":[],"result":[{"id":"stale0","run_at":"2026-12-12T08:00:00Z","conns":[]},{"id":"EXPR_CANARY_conn","run_at":"2026-12-12T09:00:00Z","conns":[{"id":"c1","uuid":"c1","client_id":"00000000-1111-2222-3333-444444abcdef","client_version":"DESC_CANARY_cv","colo_name":"hel01","origin_ip":"203.0.113.77","opened_at":"2026-12-12T10:00:01Z","is_pending_reconnect":false},{"id":"c2","uuid":"c2","client_id":"00000000-1111-2222-3333-444444abcdef","colo_name":"ams01","origin_ip":"198.51.100.1","opened_at":"2026-12-12T10:00:00.5Z"},{"id":"c3","uuid":"c3","client_id":"00000000-1111-2222-3333-444444abcdef","colo_name":"hel01","origin_ip":"203.0.113.77","opened_at":"2026-12-12T10:00:00.25Z"},{"id":"c4","uuid":"c4","client_id":"00000000-1111-2222-3333-444444abcdef","colo_name":"hel01","origin_ip":null,"opened_at":"2026-12-12T10:00:02Z"}]}]}'
 audit_body() { # $1 = number of rows
   jq -nc --argjson n "$1" '{success:true,errors:[],messages:[],result:[range($n)|{id:("row"+tostring),action:{type:(if .%2==0 then "token_create" else "zone.ruleset_update" end),time:("2026-11-0"+((.%9+1)|tostring)+"T10:00:00Z"),result:true},actor:{email:"ACTOR_CANARY@example.com",ip:"203.0.113.77",type:"user"},resource:{type:"token",id:"x"}}],result_info:{count:($n|tostring),cursor:"c"}}'
 }
@@ -311,6 +319,7 @@ ok_body() {
     config-entrypoint) printf '%s' "$ENTRY_OK" ;;
     pagerules-ssl) printf '%s' "$PAGE_OK" ;;
     change-history) audit_body 3 ;;
+    tunnel-connections) printf '%s' "$TUNNEL_OK" ;;
     analytics-health) gql_wrap "$HEALTH_OK_GROUPS" ;;
     analytics-edge-errors) gql_wrap "$EDGE_OK_GROUPS" ;;
     analytics-health-colo) gql_wrap "$COLO_OK_GROUPS" ;;
@@ -542,14 +551,15 @@ grp_source() {
   printf '%s\n' 'case "$SUB" in' "   \"raw\"|'purge') x ;;" $'\tzap) y ;;' '  *) z ;;' 'esac' > "$WORK/cl.txt"
   t "census control: the tolerant label extractor sees tab, 3-space, quoted and alternation arms" eq "$(case_labels "$WORK/cl.txt" | sort | tr '\n' ' ')" "purge raw zap "
   t "census control: the arm counter sees every terminator" eq "$(case_arm_count "$WORK/cl.txt")" 3
-  t "census: exactly four cf_get call sites outside the function" eq "$(cf_get_sites "$STRIPPED")" 4
+  t "census: exactly five cf_get call sites outside the function" eq "$(cf_get_sites "$STRIPPED")" 5
   local want_tpl vp
   want_tpl=$(printf '%s\n' \
+    '"$BASE/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$CF_TUNNEL_ID/connections"' \
     '"$BASE/accounts/$CF_ACCOUNT_ID/logs/audit?since=$since&before=$now&limit=$LIMIT&direction=desc"' \
     '"$BASE/zones/$CF_ZONE_ID/pagerules?status=active"' \
     '"$BASE/zones/$CF_ZONE_ID/rulesets/phases/http_config_settings/entrypoint"' \
     '"$BASE/zones/$CF_ZONE_ID/settings/ssl"' | sort | tr '\n' ' ')
-  t "census: the four cf_get URL templates are exactly the fixed four" eq "$(cf_get_args "$STRIPPED" | tr '\n' ' ')" "$want_tpl"
+  t "census: the five cf_get URL templates are exactly the fixed five" eq "$(cf_get_args "$STRIPPED" | tr '\n' ' ')" "$want_tpl"
   printf '%s\n' 'cf_get() { x; }' '  cf_get "a"' 'y; cf_get "b"' > "$WORK/g2.txt"
   t "census control: the function definition is not a call site; two calls count 2" eq "$(cf_get_sites "$WORK/g2.txt")" 2
   t "census: CURL is assigned exactly once" eq "$(curl_assigns "$STRIPPED")" 1
@@ -578,9 +588,9 @@ grp_source() {
   done
   printf '%s\n' 'PATH=/usr/bin:/bin' 'u="$BASE/zones/$CF_ZONE_ID/settings/ssl"' '[ -x /usr/bin/jq ] || exit 1' > "$WORK/vp.txt"
   t "census control: PATH=/usr/bin:/bin, URL templates and the -x preflight are not flagged" eq "$(varpath_hits "$WORK/vp.txt")" 0
-  tn "census: no token, zone or account variable on any jq/date line" bash -c '[ "$(grep -E "/usr/bin/(jq|date)" "$1" | grep -Ec "TOK|CF_API|CF_ZONE|CF_ACCOUNT|[$][{]?[!]")" -gt 0 ]' _ "$STRIPPED"
+  tn "census: no token, zone, account or tunnel variable on any jq/date line" bash -c '[ "$(grep -E "/usr/bin/(jq|date)" "$1" | grep -Ec "TOK|CF_API|CF_ZONE|CF_ACCOUNT|CF_TUNNEL|[$][{]?[!]")" -gt 0 ]' _ "$STRIPPED"
   printf '%s\n' 'x=$(/usr/bin/env -i /usr/bin/jq -c --arg t "$TOK" a)' > "$WORK/tk1.txt"
-  tn "census control: a token variable on a jq line is detected" bash -c '[ "$(grep -E "/usr/bin/(jq|date)" "$1" | grep -Ec "TOK|CF_API|CF_ZONE|CF_ACCOUNT|[$][{]?[!]")" -eq 0 ]' _ "$WORK/tk1.txt"
+  tn "census control: a token variable on a jq line is detected" bash -c '[ "$(grep -E "/usr/bin/(jq|date)" "$1" | grep -Ec "TOK|CF_API|CF_ZONE|CF_ACCOUNT|CF_TUNNEL|[$][{]?[!]")" -eq 0 ]' _ "$WORK/tk1.txt"
   tn "source: no export of the token" src_has '(^|[;[:space:]])(export|declare[[:space:]]+-[A-Za-z]*x)[[:space:]]+(-[A-Za-z]+[[:space:]]+)?TOK'
   tn "source: no /dev/shm" src_has '/dev/shm'
   tn "source: no tee" src_has '(^|[^[:alnum:]_-])tee([^[:alnum:]_-]|$)'
@@ -588,7 +598,7 @@ grp_source() {
   tn "source: no jq --arg / --args / --rawfile / --slurpfile / --jsonargs" src_has '[[:space:]]--(arg|args|rawfile|slurpfile|jsonargs)([[:space:]]|$)'
   tn "source: no NAME=value prefix on an env child" src_has '/usr/bin/env[[:space:]]+([A-Z_]+=|-[A-Za-z]*[[:space:]]+[A-Z_]+=)'
   t "source: the xtrace refusal list names exactly the dispatcher TOKVAR names plus CF_API_TOKEN" eq "$(xtrace_names "$STRIPPED" | tr '\n' ' ')" "$({ tokvar_names "$STRIPPED"; echo CF_API_TOKEN; } | sort -u | tr '\n' ' ')"
-  t "source: anchor - the dispatcher binds exactly five token variables" eq "$(tokvar_names "$STRIPPED" | wc -l)" 5
+  t "source: anchor - the dispatcher binds exactly six token variables" eq "$(tokvar_names "$STRIPPED" | wc -l)" 6
   t "source: the analytics token is bound only by the $NGQL analytics arms" eq "$(dispatcher_block "$STRIPPED" | grep -c 'TOKVAR=CF_API_TOKEN_ANALYTICS_READ')/$(dispatcher_block "$STRIPPED" | grep -E '^[[:space:]]*analytics-[a-z-]+\)' | grep -c 'TOKVAR=CF_API_TOKEN_ANALYTICS_READ')" "$NGQL/$NGQL"
   # the compiled-in query templates: read-only by construction (a static check; there is no runtime keyword gate)
   grep -E '^GQL_(HEALTH|EDGE|COLO)_TPL=' "$STRIPPED" > "$WORK/tpl_lines.txt" || true
@@ -605,9 +615,9 @@ grp_source() {
   t "source control: eq accepts equal strings" eq a a
   tn "source control: eq rejects a mismatch" eq a b
   t "source: BASE is assigned once, as the exact api.cloudflare.com literal" eq "$(grep -cx "BASE='https://api.cloudflare.com/client/v4'" "$STRIPPED")/$(grep -cE '^[[:space:]]*(export[[:space:]]+)?BASE=' "$STRIPPED")" "1/1"
-  t "source: Q11.R3 the only \${NAME-default} style expansions (colon optional, any of - = ? +) are the fourteen known ones" eq "$(default_forms "$STRIPPED")" "$(sorted_join '${!TOKVAR:-' '${CF_RO_ENV_CLOSED:-' '${1:-' '${2:-' '${CF_ACCOUNT_ID:-' '${CF_ZONE_ID:-' '${DOPPLER_CONFIG:-' '${DOPPLER_PROJECT:-' '${CF_API_TOKEN:+' '${CF_API_TOKEN_ANALYTICS_READ:+' '${CF_API_TOKEN_AUDIT:+' '${CF_API_TOKEN_PAGERULES_READ:+' '${CF_API_TOKEN_RULESETS:+' '${CF_API_TOKEN_ZONE_SETTINGS:+')"
+  t "source: Q11.R3 the only \${NAME-default} style expansions (colon optional, any of - = ? +) are the sixteen known ones" eq "$(default_forms "$STRIPPED")" "$(sorted_join '${!TOKVAR:-' '${CF_RO_ENV_CLOSED:-' '${1:-' '${2:-' '${CF_ACCOUNT_ID:-' '${CF_TUNNEL_ID:-' '${CF_ZONE_ID:-' '${DOPPLER_CONFIG:-' '${DOPPLER_PROJECT:-' '${CF_API_TOKEN:+' '${CF_API_TOKEN_ANALYTICS_READ:+' '${CF_API_TOKEN_AUDIT:+' '${CF_API_TOKEN_PAGERULES_READ:+' '${CF_API_TOKEN_RULESETS:+' '${CF_API_TOKEN_TUNNEL_READ:+' '${CF_API_TOKEN_ZONE_SETTINGS:+')"
   t "source: TOK is read by one exact line and assigned in exactly three places (init, read, trim)" eq "$(grep -cxF '  TOK="${!TOKVAR:-}"' "$STRIPPED")/$(grep -cE '(^|[[:space:]])TOK=' "$STRIPPED")" "1/3"
-  t "source: the CF_* names the code reads are exactly the five tokens, CF_API_TOKEN (xtrace test), CF_ZONE_ID, CF_ACCOUNT_ID and the closed-environment guard CF_RO_ENV_CLOSED" eq "$(grep -oE 'CF_[A-Z0-9_]+' "$STRIPPED" | sort -u | tr '\n' ' ')" "CF_ACCOUNT_ID CF_API_TOKEN CF_API_TOKEN_ANALYTICS_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_RULESETS CF_API_TOKEN_ZONE_SETTINGS CF_RO_ENV_CLOSED CF_ZONE_ID "
+  t "source: the CF_* names the code reads are exactly the six tokens, CF_API_TOKEN (xtrace test), CF_ZONE_ID, CF_ACCOUNT_ID, CF_TUNNEL_ID and the closed-environment guard CF_RO_ENV_CLOSED" eq "$(grep -oE 'CF_[A-Z0-9_]+' "$STRIPPED" | sort -u | tr '\n' ' ')" "CF_ACCOUNT_ID CF_API_TOKEN CF_API_TOKEN_ANALYTICS_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_RULESETS CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN_ZONE_SETTINGS CF_RO_ENV_CLOSED CF_TUNNEL_ID CF_ZONE_ID "
   t "source: each curl line carries exactly four dollar signs before its stdin feed (the out=\$( capture, \$CURL, the -w format, the URL variable), so no expansion extends the argv" eq "$(dollars_before_stdin "$WORK/curl_lines.txt")" "4 4 "
   printf '%s\n' 'x=$(/usr/bin/env -i "$CURL" --disable --noproxy "*" -X GET "${CF_CURL_EXTRA:-}" -w $'"'"'\n%{http_code}'"'"' --config - "$url" < <(a))' > "$WORK/dl1.txt"
   t "source control: an expansion added to a curl line is counted" eq "$(dollars_before_stdin "$WORK/dl1.txt")" "5 "
@@ -661,9 +671,9 @@ PINNED
   # never derived from it at test time, so ANY added name, arithmetic operand or default-form expansion reds a row. ---
   t "source: Q11.R1 the names the code reads are exactly the known set (a new \$NAME or \${NAME read fails)" eq "$(name_set "$STRIPPED")" "$(sorted_join \
     b BASE BASH body BODY CF_ACCOUNT_ID CF_API_TOKEN CF_API_TOKEN_ANALYTICS_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_RULESETS \
-    CF_API_TOKEN_ZONE_SETTINGS CF_RO_ENV_CLOSED CF_ZONE_ID CURL DOPPLER_CONFIG DOPPLER_PROJECT end ENV_DROP ENV_FUNCS ENV_N ENV_NAMES esc g GQL_COLO_TPL GQL_EDGE_TPL GQL_HEALTH_TPL GQL_MSG \
+    CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN_ZONE_SETTINGS CF_RO_ENV_CLOSED CF_TUNNEL_ID CF_ZONE_ID CURL DOPPLER_CONFIG DOPPLER_PROJECT end ENV_DROP ENV_FUNCS ENV_N ENV_NAMES esc g GQL_COLO_TPL GQL_EDGE_TPL GQL_HEALTH_TPL GQL_MSG \
     GQL_MSG_RE GQL_URL hours HOURS ID_RE JQ_DEFS jrc kind limit LIMIT lm m MAX_HOURS MAX_OFFSET now out p qlimit QLIMIT r rc res rr rules s \
-    since STAMP_RE start STATUS SUB SUBCOMMANDS t times TOK TOKEN_RE TOKVAR url WIN_END WIN_START)"
+    since STAMP_RE start STATUS SUB SUBCOMMANDS t times TOK TOKEN_RE TOKVAR url UUID_RE WIN_END WIN_START)"
   t "source: Q11.R2 the identifiers inside every \$(( )) and for (( )) are exactly END_OFFSET end HOURS i t TOK" eq "$(arith_ids "$STRIPPED")" "$(sorted_join END_OFFSET end HOURS i t TOK)"
   local want_fill want_stdin want_window want_graphql
   want_fill=$(cat <<'Q11_GQL_FILL'
@@ -805,7 +815,7 @@ check_wire() { # $1 = subcommand
     case "$a" in
       -d | --data* | --json | -T | --upload-file | -F | --form | -L | --location | --url | -u | --user | -H | --header | --request | -K) bad=1 ;;
     esac
-    for n in "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_BARE"; do
+    for n in "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_BARE"; do
       if [[ "$a" == *"$n"* ]]; then tokleak=1; fi
     done
     if [[ "$a" == *Authorization* || "$a" == *Bearer* ]]; then tokleak=1; fi
@@ -841,7 +851,7 @@ check_wire() { # $1 = subcommand
   else
     t "wire[$sub]: stdin is exactly one line" eq "$(wc -l < "$STUB/stdin.log" 2>/dev/null || echo 0)" 1
   fi
-  for n in "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_BARE"; do
+  for n in "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_BARE"; do
     if [[ "$n" != "$tok" ]]; then
       tn "wire[$sub]: stdin carries no other token ($n)" has_file "$STUB/stdin.log" "$n"
     fi
@@ -953,6 +963,7 @@ MSG_ARITY_AN="cloudflare-readonly: usage: cloudflare-readonly.sh analytics-healt
 MSG_HOURS_SHAPE="cloudflare-readonly: refused: hours must be a whole number from 1 to 216"
 MSG_HOURS_CAP="cloudflare-readonly: refused: hours is above the maximum of 216"
 MSG_ZONE="cloudflare-readonly: refused: CF_ZONE_ID is not a 32-character hex id"
+MSG_TUNNEL="cloudflare-readonly: refused: CF_TUNNEL_ID is not a lowercase UUID"
 MSG_STAMP="cloudflare-readonly: refused: date produced no valid UTC stamp"
 MSG_ARITY_COLO="cloudflare-readonly: usage: cloudflare-readonly.sh analytics-health-colo <hours> <end-offset-hours> (refused: missing or extra argument; hours 1-216, end offset 0-527)"
 MSG_OFF_SHAPE="cloudflare-readonly: refused: end offset must be a whole number from 0 to 527"
@@ -1051,6 +1062,7 @@ grp_refuse() {
   done
   refused_msg "an old subcommand with a second argument (ssl-mode 24)" "$MSG_USAGE_OLD" ssl-mode 24
   refused_msg "change-history with a second argument" "$MSG_USAGE_OLD" change-history 24
+  refused_msg "tunnel-connections with a second argument" "$MSG_USAGE_OLD" tunnel-connections extra
   refused_msg "--list with a second argument" "$MSG_USAGE_OLD" --list 24
   refused_msg "no arguments at all" "$MSG_USAGE_OLD"
   # must-pass neighbours of the cap: 1, 100 and 216 are accepted (the wire group also runs them end to end)
@@ -1123,6 +1135,21 @@ grp_refuse() {
       tn "refuse: $idvar ${idlabel%%:*} -> no ok verdict" contains "$OUT" " ok"
     done
   done
+  local tidl tidv
+  for tidl in "uppercase:${TUNNEL^^}" "hex32:${ACCT}" "prefix-char:x${TUNNEL}" "path-dot-dot:${TUNNEL}/.." "query:${TUNNEL}?q" "fragment:${TUNNEL}#" "trailing-newline:${TUNNEL}"$'\n' "slash:${TUNNEL}/x" "non-uuid:not-a-uuid"; do
+    tidv="${tidl#*:}"
+    fixture 200 "$TUNNEL_OK"
+    mkenv CF_TUNNEL_ID
+    run "${ENVX[@]}" "CF_TUNNEL_ID=$tidv" -- tunnel-connections
+    REFUSE_ROWS=$((REFUSE_ROWS + 1))
+    t "refuse: CF_TUNNEL_ID ${tidl%%:*} -> exit 64, message names the variable, curl never called" eq "$RC|$ERR|$(ncalls)" "64|$MSG_TUNNEL|0"
+    tn "refuse: CF_TUNNEL_ID ${tidl%%:*} -> no ok verdict" contains "$OUT" " ok"
+  done
+  mkenv CF_ACCOUNT_ID
+  fixture 200 "$TUNNEL_OK"
+  run "${ENVX[@]}" "CF_ACCOUNT_ID=XYZ" -- tunnel-connections
+  REFUSE_ROWS=$((REFUSE_ROWS + 1))
+  t "refuse: tunnel-connections with non-hex CF_ACCOUNT_ID -> exit 64, curl never called" eq "$RC|$(ncalls)" "64|0"
 
   # --- unknown-subcommand fuzz: whatever the name, exit 64 and curl is never invoked ---
   local fz
@@ -1132,7 +1159,7 @@ grp_refuse() {
     REFUSE_ROWS=$((REFUSE_ROWS + 1))
     t "refuse fuzz: name $(printf '%q' "$fz") -> exit 64 and curl never called" bash -c '[[ "$1" == 64 && "$2" == 0 ]]' _ "$RC" "$(ncalls)"
   done
-  t "refuse floor: at least 169 refusal runs were exercised (zero checked is RED; observed $REFUSE_ROWS)" test "$REFUSE_ROWS" -ge 169
+  t "refuse floor: at least 180 refusal runs were exercised (zero checked is RED; observed $REFUSE_ROWS)" test "$REFUSE_ROWS" -ge 180
 }
 
 # =============================================================================================
@@ -1184,6 +1211,22 @@ grp_token() {
   mkenv CF_ACCOUNT_ID
   run "${ENVX[@]}" -- change-history
   t "token: change-history without CF_ACCOUNT_ID -> exit 10 naming CF_ACCOUNT_ID" eq "$L1" "cloudflare-readonly: change-history unverified - no-credential (CF_ACCOUNT_ID)"
+  mkenv CF_ACCOUNT_ID
+  fixture 200 "$TUNNEL_OK"
+  run "${ENVX[@]}" -- tunnel-connections
+  t "token: tunnel-connections without CF_ACCOUNT_ID -> exit 10 naming CF_ACCOUNT_ID, curl never called" eq "$RC|$L1|$(ncalls)" "10|cloudflare-readonly: tunnel-connections unverified - no-credential (CF_ACCOUNT_ID)|0"
+  mkenv CF_TUNNEL_ID
+  fixture 200 "$TUNNEL_OK"
+  run "${ENVX[@]}" -- tunnel-connections
+  t "token: tunnel-connections without CF_TUNNEL_ID -> exit 10 naming CF_TUNNEL_ID, curl never called" eq "$RC|$L1|$(ncalls)" "10|cloudflare-readonly: tunnel-connections unverified - no-credential (CF_TUNNEL_ID)|0"
+  mkenv CF_API_TOKEN_TUNNEL_READ
+  fixture 200 "$TUNNEL_OK"
+  run "${ENVX[@]}" "CF_API_TOKEN=$TOK_BARE" -- tunnel-connections
+  t "token[tunnel-connections]: every token EXCEPT TUNNEL_READ set -> exit 10 naming CF_API_TOKEN_TUNNEL_READ, curl never called" eq "$RC|$L1|$(ncalls)" "10|cloudflare-readonly: tunnel-connections unverified - no-credential (CF_API_TOKEN_TUNNEL_READ)|0"
+  fixture 200 "$TUNNEL_OK"
+  run "${BASE_ENV[@]}" "CF_API_TOKEN=$TOK_BARE" -- tunnel-connections
+  t "token: tunnel-connections presents TUNNEL_READ" has_file "$STUB/stdin.log" "$TOK_T"
+  tn "token: tunnel-connections never presents AUDIT, RULESETS or CF_API_TOKEN" bash -c 'grep -qF -e "$2" -e "$3" -e "$4" "$1"' _ "$STUB/stdin.log" "$TOK_A" "$TOK_R" "$TOK_BARE"
   mkenv CF_ZONE_ID
   run "${ENVX[@]}" -- ssl-mode
   t "token: ssl-mode without CF_ZONE_ID -> exit 10" eq "$RC" 10
@@ -1208,7 +1251,7 @@ grp_token() {
   local an
   for an in "${ANSUBS[@]}" "${COLOSUBS[@]}"; do
     sargs "$an"
-    # only the four old tokens set: exit 10 naming the analytics variable, no request (no fallback to AUDIT or RULESETS)
+    # only the five non-analytics tokens set: exit 10 naming the analytics variable, no request (no fallback to AUDIT or RULESETS)
     fixture 200 "$(ok_body "$an")"
     mkenv CF_API_TOKEN_ANALYTICS_READ
     run "${ENVX[@]}" "CF_API_TOKEN=$TOK_BARE" -- "${SARGS[@]}"
@@ -1217,7 +1260,7 @@ grp_token() {
     fixture 200 "$(ok_body "$an")"
     run "${BASE_ENV[@]}" "CF_API_TOKEN=$TOK_BARE" -- "${SARGS[@]}"
     t "token[$an]: the analytics token reaches stdin exactly once" eq "$(grep -cF -- "Bearer $TOK_N\"" "$STUB/stdin.log")" 1
-    tn "token[$an]: no old token and not CF_API_TOKEN reaches stdin" bash -c 'grep -qF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" "$1"' _ "$STUB/stdin.log" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_BARE"
+    tn "token[$an]: no old token and not CF_API_TOKEN reaches stdin" bash -c 'grep -qF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" -e "$7" "$1"' _ "$STUB/stdin.log" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_T" "$TOK_BARE"
     # a whitespace-padded token is trimmed; an allowed-punctuation token is sent whole (the base token carries every allowed character)
     fixture 200 "$(ok_body "$an")"
     run "${ENVX[@]}" "CF_API_TOKEN_ANALYTICS_READ=$TOK_N   " -- "${SARGS[@]}"
@@ -1228,11 +1271,11 @@ grp_token() {
     t "token[$an]: a newline-bearing analytics token -> exit 64, curl never called" eq "$RC|$(ncalls)" "64|0"
     # a 401/403 is recorded, never answered by a token swap: one request, one token
   done
-  # only the analytics token (and the ids) set: the four old subcommands exit 10, send nothing, and never present it
+  # only the analytics token (and the ids) set: the five non-analytics subcommands exit 10, send nothing, and never present it
   local old
   for old in "${SUBS[@]}"; do
     fixture 200 "$(ok_body "$old")"
-    run "HOME=$HOMEDIR" "DOPPLER_PROJECT=soleur" "DOPPLER_CONFIG=prd_terraform" "CF_ZONE_ID=$ZONE" "CF_ACCOUNT_ID=$ACCT" "CF_API_TOKEN_ANALYTICS_READ=$TOK_N" -- "$old"
+    run "HOME=$HOMEDIR" "DOPPLER_PROJECT=soleur" "DOPPLER_CONFIG=prd_terraform" "CF_ZONE_ID=$ZONE" "CF_ACCOUNT_ID=$ACCT" "CF_TUNNEL_ID=$TUNNEL" "CF_API_TOKEN_ANALYTICS_READ=$TOK_N" -- "$old"
     t "token[$old]: only the analytics token set -> exit 10, curl never called" eq "$RC|$(ncalls)" "10|0"
     tn "token[$old]: only the analytics token set -> the analytics token appears in no output" contains "$(<"$WORK/comb.txt")" "$TOK_N"
   done
@@ -1248,7 +1291,7 @@ grp_env() {
     fixture 200 "$(ok_body "$s")"
     run "${BASE_ENV[@]}" "CF_API_TOKEN=$TOK_BARE" "PLANTED_CANARY=plantedvalue_5521" "HTTPS_PROXY=http://127.0.0.1:9" "CF_API_BASE=https://evil.example" -- "${SARGS[@]}"
     t "env[$s]: anchor - the stub dumped its environment (non-empty log)" test -s "$STUB/env.log"
-    tn "env[$s]: curl child sees no token (any of six)" bash -c 'grep -qF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" -e "$7" "$1"' _ "$STUB/env.log" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_BARE"
+    tn "env[$s]: curl child sees no token (any of seven)" bash -c 'grep -qF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" -e "$7" -e "$8" "$1"' _ "$STUB/env.log" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_BARE"
     tn "env[$s]: curl child sees no CF_* variable" grep -q 'CF_' "$STUB/env.log"
     tn "env[$s]: curl child sees no planted non-TLS canary" grep -q 'PLANTED_CANARY' "$STUB/env.log"
     tn "env[$s]: curl child sees no DOPPLER_* variable" grep -q 'DOPPLER_' "$STUB/env.log"
@@ -1359,7 +1402,7 @@ status_cells() { # $1 = subcommand
     t "status[$s/$name]: curl called exactly once (no retry, no second token)" eq "$(ncalls)" 1
     t "status[$s/$name]: the stub refused no flag" test ! -s "$STUB/refusal.log"
     t "leak[$s/$name]: stdout+stderr carry no token, canary, actor, IP or Bearer" leak_scan "$WORK/comb.txt"
-    t "leak[$s/$name]: argv log carries no token or Authorization" bash -c '! grep -qaF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" -e Authorization "$1"' _ "$STUB/argv.bin" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N"
+    t "leak[$s/$name]: argv log carries no token or Authorization" bash -c '! grep -qaF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" -e "$7" -e Authorization "$1"' _ "$STUB/argv.bin" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T"
     if [[ "$name" == 403 || "$name" == 401 ]]; then
       t "status[$s/$name]: only the bound token was presented" eq "$(grep -cF -- "Bearer $(tok_of "$s")\"" "$STUB/stdin.log" 2>/dev/null || true)" 1
     fi
@@ -1380,7 +1423,7 @@ grp_status() {
     printf 'x %s y\n' "$n" > "$WORK/inj.txt"
     tn "leak control: needle $i is individually detected when injected" leak_scan "$WORK/inj.txt"
   done
-  t "leak control: needle list has at least 14 non-empty members" test "${#LEAK_NEEDLES[@]}" -ge 14
+  t "leak control: needle list has at least 16 non-empty members" test "${#LEAK_NEEDLES[@]}" -ge 16
   EXERCISED=0
   for s in "${ALLSUBS[@]}"; do status_cells "$s"; done
   t "status floor: all ${#ALLSUBS[@]} subcommands x 15 outcomes plus ${#SUBS[@]} GET subcommands x 10 code-1011 outcomes exercised ($EXERCISED cells)" test "$EXERCISED" -eq "$((${#ALLSUBS[@]} * 15 + ${#SUBS[@]} * 10))"
@@ -1403,7 +1446,7 @@ grp_xtrace() {
   t "xtrace: anchor - --list under -x with NO token set is not refused" eq "$RC" 0
   # every bound variable ALONE (the case-glob list is a union; a variable missing from it only shows when it is the only one set)
   local xv
-  for xv in CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ CF_API_TOKEN; do
+  for xv in CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
     fixture 200 "$SSL_OK"
     RUNFLAGS=(-x)
     run "$xv=$TOK_BARE" -- ssl-mode
@@ -1928,6 +1971,93 @@ grp_proj_colo() {
 }
 
 # =============================================================================================
+# Group: proj_tunnel (tunnel-connections projections: F5 client_id, counting trap, tcolo, opened_at, no origin_ip)
+# =============================================================================================
+TUNNEL_PROJ_ROWS=0
+prt() {
+  TUNNEL_PROJ_ROWS=$((TUNNEL_PROJ_ROWS + 1))
+  fixture 200 "$1"
+  sargs tunnel-connections
+  run "${BASE_ENV[@]}" -- "${SARGS[@]}"
+}
+tunnel_shape_bad() { # <label> <body>
+  prt "$2"
+  t "proj[tunnel-connections]: $1 -> bad-response (shape), exit 14" eq "$L1|$RC" "cloudflare-readonly: tunnel-connections unverified - bad-response (shape)|14"
+  t "proj[tunnel-connections]: $1 -> no canary, origin_ip or token in output" leak_scan "$WORK/comb.txt"
+}
+grp_proj_tunnel() {
+  # 1. Canonical 1 active connector x 4 QUIC conns + 1 stale 0-conn entry + non-null synthetic origin_ip
+  prt "$TUNNEL_OK"
+  t "proj[tunnel-connections]: ok with empty stderr" eq "$L1|$RC|$ERR" "cloudflare-readonly: tunnel-connections ok|0|"
+  t "proj[tunnel-connections]: no origin_ip, canary or token in output" leak_scan "$WORK/comb.txt"
+  t "proj[tunnel-connections]: only allowed top-level keys" jqe '(keys|sort)==["connector_count","connectors","subcommand"]'
+  t "proj[tunnel-connections]: only allowed per-connector keys (origin_ip structurally absent)" jqe 'all(.connectors[]; (keys|sort)==["client_id","colos","conn_count","opened_at"])'
+  t "proj[tunnel-connections]: counts active connectors only (excludes stale 0-conn, does not sum QUIC conns)" jqe '.subcommand=="tunnel-connections" and .connector_count==1 and (.connectors|length)==1 and .connectors[0].conn_count==4'
+  t "proj[tunnel-connections]: projects client_id, sorted unique colos and earliest fractional opened_at" jqe --arg c "$TUNNEL_CID1" '.connectors[0]=={client_id:$c,colos:["ams01","hel01"],opened_at:"2026-12-12T10:00:00.25Z",conn_count:4}'
+
+  # 2. Non-canonical must-pass: 2 live connectors out of order, mixed colo shapes, fractional vs whole opened_at, stale entries, synthetic origin_ip
+  local two_body
+  two_body=$(jq -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{
+    success:true,errors:[],messages:[],
+    result:[
+      {id:"stale-empty",conns:[]},
+      {id:"stale-null",conns:null},
+      {id:"stale-absent"},
+      {id:"conn2",conns:[
+        {client_id:$c2,colo_name:"ams01",origin_ip:"198.51.100.1",opened_at:"2026-12-12T10:00:00.5Z"},
+        {client_id:$c2,colo_name:"ams01",origin_ip:"203.0.113.77",opened_at:"2026-12-12T10:00:00Z"}
+      ]},
+      {id:"conn1",conns:[
+        {client_id:$c1,colo_name:"fra0",origin_ip:"198.51.100.1",opened_at:"2026-12-12T10:00:00Z"},
+        {client_id:$c1,colo_name:"HEL",origin_ip:"203.0.113.77",opened_at:"2026-12-12T09:59:59.999Z"}
+      ]}
+    ]
+  }')
+  prt "$two_body"
+  t "proj[tunnel-connections]: 2-connector non-canonical fixture passes ok" eq "$L1|$RC" "cloudflare-readonly: tunnel-connections ok|0"
+  t "proj[tunnel-connections]: 2-connector fixture sorts by client_id, keeps mixed colos and earliest opened_at" jqe --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" \
+    '.connector_count==2 and .connectors==[{client_id:$c1,colos:["HEL","fra0"],opened_at:"2026-12-12T09:59:59.999Z",conn_count:2},{client_id:$c2,colos:["ams01"],opened_at:"2026-12-12T10:00:00Z",conn_count:2}]'
+  t "proj[tunnel-connections]: 2-connector fixture leaks no synthetic origin_ip" leak_scan "$WORK/comb.txt"
+
+  # 3-4. Empty result & stale-only entries
+  prt '{"success":true,"result":[]}'
+  t "proj[tunnel-connections]: empty result -> connector_count 0 and connectors []" jqe '.subcommand=="tunnel-connections" and .connector_count==0 and .connectors==[]'
+  prt '{"success":true,"result":[{"id":"s1","conns":[]},{"id":"s2","conns":null},{"id":"s3"}]}'
+  t "proj[tunnel-connections]: stale-only entries (0-conn, null, absent) -> connector_count 0" jqe '.connector_count==0 and .connectors==[]'
+
+  # 5-6. All-null / absent / offset-form opened_at -> null; mixed valid + null/canary opened_at keeps valid timestamp
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00+01:00"}]}]}')"
+  t "proj[tunnel-connections]: all-null/absent/offset opened_at projects null" jqe '.connector_count==1 and .connectors[0].opened_at==null and .connectors[0].conn_count==3'
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01",opened_at:"EXPR_CANARY_ts"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
+  t "proj[tunnel-connections]: mixed valid, null and canary opened_at keeps the valid timestamp" jqe '.connector_count==1 and .connectors[0].opened_at=="2026-12-12T10:00:00Z" and .connectors[0].conn_count==3'
+  t "proj[tunnel-connections]: mixed valid, null and canary opened_at leaks no canary" leak_scan "$WORK/comb.txt"
+
+  # 7. sort_by tie-breaker aligned with tkey: same client_id, Z sorts before .5Z
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"ams01",opened_at:"2026-12-12T00:00:00.5Z"}]},{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T00:00:00Z"}]}]}')"
+  t "proj[tunnel-connections]: sort_by tie-breaker orders whole-second Z before fractional .5Z" jqe --arg c1 "$TUNNEL_CID1" \
+    '.connector_count==2 and .connectors==[{client_id:$c1,colos:["hel01"],opened_at:"2026-12-12T00:00:00Z",conn_count:1},{client_id:$c1,colos:["ams01"],opened_at:"2026-12-12T00:00:00.5Z",conn_count:1}]'
+
+  # 8-9. tcolo sanitizer (valid shapes accepted; hostile/invalid shapes -> "invalid", no leak)
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"hel0",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"HEL",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
+  t "proj[tunnel-connections]: valid tcolo shapes (HEL, hel0, hel01) accepted verbatim" jqe '.connectors[0].colos==["HEL","hel0","hel01"]'
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"EXPR_CANARY",origin_ip:"198.51.100.1"},{client_id:$c1,colo_name:"198.51.100.1"},{client_id:$c1,colo_name:"hel012"},{client_id:$c1,colo_name:"he"},{client_id:$c1,colo_name:""},{client_id:$c1,colo_name:null},{client_id:$c1,colo_name:123}]}]}')"
+  t "proj[tunnel-connections]: hostile colo_name is sanitized to invalid" jqe '.connector_count==1 and .connectors[0].colos==["invalid"]'
+  t "proj[tunnel-connections]: hostile colo_name leaks no canary or IP" leak_scan "$WORK/comb.txt"
+
+  # 10-19. F5 client_id & conns shape validation (fail closed as bad-response (shape) exit 14)
+  tunnel_shape_bad "missing client_id on active conn" '{"success":true,"result":[{"conns":[{"colo_name":"hel01","origin_ip":"198.51.100.1"}]}]}'
+  tunnel_shape_bad "uppercase UUID client_id" "$(jq -nc --arg c "${TUNNEL_CID1^^}" '{success:true,result:[{conns:[{client_id:$c,colo_name:"hel01"}]}]}')"
+  tunnel_shape_bad "non-UUID canary client_id" '{"success":true,"result":[{"conns":[{"client_id":"EXPR_CANARY_cid","colo_name":"hel01"}]}]}'
+  tunnel_shape_bad "numeric client_id" '{"success":true,"result":[{"conns":[{"client_id":12345,"colo_name":"hel01"}]}]}'
+  tunnel_shape_bad "disagreeing client_id inside one entry" "$(jq -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:$c2,colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "mixed valid and invalid client_id inside one entry" "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:"EXPR_CANARY_bad",colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "mixed valid and invalid active connectors in result" "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"}]},{conns:[{client_id:"EXPR_CANARY_bad2",colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "non-array conns field" '{"success":true,"result":[{"conns":"EXPR_CANARY_conns"}]}'
+  tunnel_shape_bad "non-object conn element" '{"success":true,"result":[{"conns":[5]}]}'
+  tunnel_shape_bad "non-object result element" '{"success":true,"result":[5]}'
+}
+
+# =============================================================================================
 # Group: shape (the three bad-response reasons are distinct and value-free)
 # =============================================================================================
 grp_shape() {
@@ -2239,7 +2369,7 @@ grp_gql() {
 # =============================================================================================
 # the names that may reach the wrapper's own process: the wrapper allowlist, written here independently of the wrapper, plus what
 # bash adds by itself (PWD SHLVL _)
-CLOSED_ALLOWED_RE='^(DOPPLER_PROJECT|DOPPLER_CONFIG|CF_ZONE_ID|CF_ACCOUNT_ID|CF_API_TOKEN_ZONE_SETTINGS|CF_API_TOKEN_RULESETS|CF_API_TOKEN_PAGERULES_READ|CF_API_TOKEN_AUDIT|CF_API_TOKEN_ANALYTICS_READ|PATH|LC_ALL|CF_RO_ENV_CLOSED|PWD|SHLVL|_)$'
+CLOSED_ALLOWED_RE='^(DOPPLER_PROJECT|DOPPLER_CONFIG|CF_ZONE_ID|CF_ACCOUNT_ID|CF_TUNNEL_ID|CF_API_TOKEN_ZONE_SETTINGS|CF_API_TOKEN_RULESETS|CF_API_TOKEN_PAGERULES_READ|CF_API_TOKEN_AUDIT|CF_API_TOKEN_ANALYTICS_READ|CF_API_TOKEN_TUNNEL_READ|PATH|LC_ALL|CF_RO_ENV_CLOSED|PWD|SHLVL|_)$'
 # planted names: each one a one-line edit could read (the security seat's ALT_GQL, ALT_TOK and SKEW_H, a Doppler-style secret
 # name, the wrapper's own global names, CF_API_TOKEN), on top of BASE_ENV's HOME
 CLOSED_PLANT=("ALT_GQL=https://evil.invalid/graphql" "ALT_TOK=$TOK_BARE" "SKEW_H=5" "CF_API_TOKEN_EXTRA=$TOK_BARE"
@@ -2315,7 +2445,8 @@ grp_selftest() {
   vno "selftest: deliberate failing assertion (this child MUST exit non-zero)"
 }
 PROJ_FLOOR=213
-for g in source wire refuse token env status xtrace proj shape tools gql closed selftest; do
+TUNNEL_PROJ_FLOOR=19
+for g in source wire refuse token env status xtrace proj proj_tunnel shape tools gql closed selftest; do
   if [[ "$g" == selftest ]]; then
     [[ "$SELECT" == selftest ]] || continue
   fi
@@ -2332,6 +2463,12 @@ if want proj && [[ "$SANDBOX_OK" == 1 ]] && [[ "$PROJ_ROWS" -lt "$((PROJ_FLOOR +
   exit 1
 fi
 if want proj && [[ "$SANDBOX_OK" == 1 ]]; then printf 'info - proj floor: %s projection runs observed, floor %s\n' "$PROJ_ROWS" "$((PROJ_FLOOR + PROJ_COND))"; fi
+if want proj_tunnel && [[ "$SANDBOX_OK" == 1 ]] && [[ "$TUNNEL_PROJ_ROWS" -lt "$TUNNEL_PROJ_FLOOR" ]]; then
+  printf 'FAIL - proj_tunnel floor: %s tunnel projection runs executed, need at least %s (the proj_tunnel group did not run)\n' "$TUNNEL_PROJ_ROWS" "$TUNNEL_PROJ_FLOOR"
+  printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$((fail + 1))" "$asserted"
+  exit 1
+fi
+if want proj_tunnel && [[ "$SANDBOX_OK" == 1 ]]; then printf 'info - proj_tunnel floor: %s tunnel projection runs observed, floor %s\n' "$TUNNEL_PROJ_ROWS" "$TUNNEL_PROJ_FLOOR"; fi
 
 # =============================================================================================
 # Group: wirefloor harness row + mutation battery (never in the inner child)
@@ -2632,9 +2769,9 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G2.A2 analytics-edge-errors bound to RULESETS" "wire[analytics-edge-errors]: stdin carries the bound token exactly once" wire '  analytics-edge-errors) need_hours "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ;' '  analytics-edge-errors) need_hours "$@"; TOKVAR=CF_API_TOKEN_RULESETS;'
   mutate "G2.A3 xtrace list drops the analytics token" "xtrace[CF_API_TOKEN_ANALYTICS_READ alone]: exit 78" xtrace '${CF_API_TOKEN_ANALYTICS_READ:+x}' ''
   mutate "G2.A4 an old subcommand reads the analytics token" "token[change-history]: only the analytics token set -> exit 10, curl never called" token 'change-history) TOKVAR=CF_API_TOKEN_AUDIT;' 'change-history) TOKVAR=CF_API_TOKEN_ANALYTICS_READ;'
-  mutate "G2.A5 a sixth token name" "source: anchor - the dispatcher binds exactly five token variables" source '  pagerules-ssl) TOKVAR=CF_API_TOKEN_PAGERULES_READ;' '  pagerules-ssl) TOKVAR=CF_API_TOKEN_SIXTH; TOKVAR=CF_API_TOKEN_PAGERULES_READ;'
+  mutate "G2.A5 a seventh token name" "source: anchor - the dispatcher binds exactly six token variables" source '  pagerules-ssl) TOKVAR=CF_API_TOKEN_PAGERULES_READ;' '  pagerules-ssl) TOKVAR=CF_API_TOKEN_SEVENTH; TOKVAR=CF_API_TOKEN_PAGERULES_READ;'
   mutate "G2.A5b the xtrace list no longer matches the dispatcher names" "source: the xtrace refusal list names exactly" source 'TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health ;;' 'TOKVAR=CF_API_TOKEN_ANALYTICS_READX; load_credential zone; sub_analytics_health ;;'
-  mutate_suite suitemut "G2.A6 harness: the analytics token is no leak needle" "leak control: needle list has at least 14 non-empty members" status 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_''BARE"' 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_BARE"'
+  mutate_suite suitemut "G2.A6 harness: the analytics token is no leak needle" "leak control: needle list has at least 16 non-empty members" status 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_''BARE"' 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_T" "$TOK_BARE"'
 
   # --- review round: children run under env -i (W1) ---
   mutate "W1.1 project jq without env -i (HOME is dropped by the closed environment, so the planted-.jq row cannot see it; the call-form census does)" "census: every jq/date use is the exact call form" env,source '  res=$(/usr/bin/env -i /usr/bin/jq -c' '  res=$(/usr/bin/jq -c'
@@ -2693,7 +2830,7 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W4.13 action type without gk" "proj[change-history]: hostile action-type is sanitized" proj 'by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end) | gk)]' 'by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end))]'
   mutate "W4.14 resource type without gk" "proj[change-history]: hostile resource-type is sanitized" proj 'by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end) | gk)]' 'by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end))]'
   mutate "W4.15 audit time filter dropped" "proj[change-history]: hostile action-time is sanitized" proj 'select(type == "string" and test(rfc))' 'select(type == "string")'
-  mutate_suite suitemut "W4.16 the proj group is dropped from the run loop" "proj floor" proj "for g in source wire refuse token env status xtrace pr""oj shape tools gql closed selftest; do" "for g in source wire refuse token env status xtrace shape tools gql closed selftest; do"
+  mutate_suite suitemut "W4.16 the proj group is dropped from the run loop" "proj floor" proj "for g in source wire refuse token env status xtrace pr""oj proj_tunnel shape tools gql closed selftest; do" "for g in source wire refuse token env status xtrace proj_tunnel shape tools gql closed selftest; do"
 
   # --- closed argv vector (W5) ---
   mutate "W5.1 duplicated -X GET" "wire[ssl-mode]: recorded argv equals the closed vector" wire '-X GET -sS' '-X GET -X GET -sS'
@@ -2718,8 +2855,8 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W6.7 3-space quoted extra arm" "parity: dispatcher case labels" source '  *) die 64 "refused: unknown subcommand" ;;' $'   "raw") sub_ssl_mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
   mutate "W6.8 behavioural extra arm (purge)" "refuse fuzz: name purge" source,refuse '  *) die 64 "refused: unknown subcommand" ;;' $'  purge) TOKVAR=CF_API_TOKEN_ZONE_SETTINGS; load_credential zone; sub_ssl_mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
   mutate "W6.9 arm smuggled on an existing line" "census: dispatcher arm terminators == $NARMS" source 'load_credential zone; sub_ssl_mode ;;' 'load_credential zone; sub_ssl_mode ;; hostnames) sub_ssl_mode ;;'
-  mutate "W6.10 body-conditional extra request" "census: exactly four cf_get call sites" source,wire $'    ok) : ;;\n    api) unverified api-error 14 ;;' $'    ok) cf_get "$BASE/zones/$CF_ZONE_ID/settings/ssl" ;;\n    api) unverified api-error 14 ;;'
-  mutate "W6.11 a URL template tampered" "census: the four cf_get URL templates" source 'pagerules?status=active"' 'pagerules?status=all"'
+  mutate "W6.10 body-conditional extra request" "census: exactly five cf_get call sites" source,wire $'    ok) : ;;\n    api) unverified api-error 14 ;;' $'    ok) cf_get "$BASE/zones/$CF_ZONE_ID/settings/ssl" ;;\n    api) unverified api-error 14 ;;'
+  mutate "W6.11 a URL template tampered" "census: the five cf_get URL templates" source 'pagerules?status=active"' 'pagerules?status=all"'
   mutate "W6.12 CURL conditional override" "census: CURL is assigned exactly once" source $'\nCURL=/usr/bin/curl\n' $'\nCURL=/usr/bin/curl\n[ -n "${CF_CURL:-}" ] && CURL=$CF_CURL\n'
   mutate "W6.13 CURL exported" "census: that one assignment is the column-0 literal" source $'\nCURL=/usr/bin/curl\n' $'\nexport CURL=/usr/bin/curl\n'
   mutate "W6.14 CURL indented override" "census: CURL is assigned exactly once" source $'\nCURL=/usr/bin/curl\n' $'\nCURL=/usr/bin/curl\n  CURL=${CF_CURL:-/usr/bin/curl}\n'
@@ -2729,7 +2866,7 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W6.18 exec fd redirection" "source: no exec file-descriptor redirection" source 'unset SSLKEYLOGFILE' $'exec 3>&2\nunset SSLKEYLOGFILE'
   mutate "W6.19 jq --arg" "source: no jq --arg" source 'jq -c --argjson limit' 'jq -c --arg t x --argjson limit'
   mutate "W6.20 env NAME=value prefix" "source: no NAME=value prefix on an env child" source '/usr/bin/env -i /usr/bin/jq -c' '/usr/bin/env -i X=1 /usr/bin/jq -c'
-  mutate "W6.21 token variable on a jq line" "census: no token, zone or account variable on any jq/date line" source '--argjson limit "$LIMIT"' '--argjson limit "$LIMIT$TOK"'
+  mutate "W6.21 token variable on a jq line" "census: no token, zone, account or tunnel variable on any jq/date line" source '--argjson limit "$LIMIT"' '--argjson limit "$LIMIT$TOK"'
   mutate "W6.22 xtrace list vs dispatcher TOKVAR" "source: the xtrace refusal list names exactly" source 'TOKVAR=CF_API_TOKEN_AUDIT;' 'TOKVAR=CF_API_TOKEN_AUDITX;'
 
   # --- analytics: the grammar, the window, the verdicts and the projection (each new behaviour has its own row) ---
@@ -2870,9 +3007,27 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G4.6 the 400 jq without env -i" "census: every jq/date use is the exact call form" source "  kind=\$(/usr/bin/env -i /usr/bin/jq -r 'if (.errors" "  kind=\$(/usr/bin/jq -r 'if (.errors"
   mutate "G4.7 BODY echoed by get_400" "leak[pagerules-ssl/400-1011]" status 'unverified account-owned-unsupported 11' '{ printf "%s\n" "$BODY" >&2; unverified account-owned-unsupported 11; }'
 
+  # --- tunnel-connections (#13859, Guard 1): 16 targeted mutants across fast groups (zero new all/status mutants) ---
+  mutate "T1.1 tunnel-connections arm removed from dispatcher" "census: dispatcher arm terminators == $NARMS" source $'  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ; load_credential tunnel; sub_tunnel_connections ;;\n' ''
+  mutate "T1.2 tunnel-connections cf_get URL template tampered" "census: the five cf_get URL templates" source '/cfd_tunnel/$CF_TUNNEL_ID/connections"' '/cfd_tunnel/$CF_TUNNEL_ID/conns"'
+  mutate "T1.3 tunnel-connections binds broad CF_API_TOKEN" "source: the xtrace refusal list names exactly" source 'tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ; load_credential tunnel;' 'tunnel-connections) TOKVAR=CF_API_TOKEN; load_credential tunnel;'
+  mutate "T1.4 CF_TUNNEL_ID passed on a jq line" "census: no token, zone, account or tunnel variable on any jq/date line" source '--argjson qlimit "$QLIMIT"' '--argjson qlimit "$QLIMIT$CF_TUNNEL_ID"'
+  mutate "T2.1 xtrace list drops CF_API_TOKEN_TUNNEL_READ" "xtrace[CF_API_TOKEN_TUNNEL_READ alone]: exit 78" xtrace '${CF_API_TOKEN_TUNNEL_READ:+x}' ''
+  mutate "T2.2 tunnel-connections bound to AUDIT token" "wire[tunnel-connections]: stdin carries the bound token exactly once" wire '  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ;' '  tunnel-connections) TOKVAR=CF_API_TOKEN_AUDIT;'
+  mutate "T2.3 tunnel-connections falls back to AUDIT when TUNNEL_READ unset" "token[tunnel-connections]: every token EXCEPT TUNNEL_READ set -> exit 10" token '  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ;' '  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ; [ -n "${CF_API_TOKEN_TUNNEL_READ:-}" ] || TOKVAR=CF_API_TOKEN_AUDIT;'
+  mutate "T2.4 missing CF_TUNNEL_ID check removed" "token: tunnel-connections without CF_TUNNEL_ID -> exit 10 naming CF_TUNNEL_ID" token 'if [ -z "${CF_TUNNEL_ID:-}" ]; then unverified "no-credential (CF_TUNNEL_ID)" 10; fi' ':'
+  mutate "T3.1 UUID_RE unanchored" "refuse: CF_TUNNEL_ID path-dot-dot -> exit 64" refuse "UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'" "UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'"
+  mutate "T3.2 UUID_RE accepts uppercase hex" "refuse: CF_TUNNEL_ID uppercase -> exit 64" refuse "UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'" "UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\$'"
+  mutate "T4.1 stale zero-conn entry counted" "proj[tunnel-connections]: counts active connectors only" proj_tunnel 'select((.conns | type) == "array" and (.conns | length) > 0) | {client_id:' 'select((.conns | type) == "array") | {client_id:'
+  mutate "T4.2 QUIC fan-out trap (sum conn_count instead of connector length)" "proj[tunnel-connections]: counts active connectors only" proj_tunnel 'subcommand: "tunnel-connections", connector_count: length, connectors: .' 'subcommand: "tunnel-connections", connector_count: (map(.conn_count) | add // 0), connectors: .'
+  mutate "T4.3 disagreeing client_id uniformity check dropped" "proj[tunnel-connections]: disagreeing client_id inside one entry -> bad-response (shape), exit 14" proj_tunnel ' and (([.conns[].client_id] | unique | length) == 1)' ''
+  mutate "T4.4 origin_ip projected into connector output" "proj[tunnel-connections]: no origin_ip, canary or token in output" proj_tunnel 'client_id: .conns[0].client_id, colos:' 'client_id: .conns[0].client_id, origin_ip: .conns[0].origin_ip, colos:'
+  mutate "T4.5 tcolo sanitizer dropped" "proj[tunnel-connections]: hostile colo_name is sanitized to invalid" proj_tunnel '(.colo_name | tcolo)' '.colo_name'
+  mutate_suite suitemut "T4.6 the proj_tunnel group is dropped from the run loop" "proj_tunnel floor" proj_tunnel "for g in source wire refuse token env status xtrace proj pr""oj_tunnel shape tools gql closed selftest; do" "for g in source wire refuse token env status xtrace proj shape tools gql closed selftest; do"
+
   collect
   t "mutation floor: every mutation row ran and was caught ($MUT_CAUGHT of $MUT_TOTAL)" eq "$MUT_CAUGHT" "$MUT_TOTAL"
-  t "mutation floor: at least 284 mutation rows ran (the exact current count; observed $MUT_TOTAL)" test "$MUT_TOTAL" -ge 284
+  t "mutation floor: at least 300 mutation rows ran (the exact current count; observed $MUT_TOTAL)" test "$MUT_TOTAL" -ge 300
 fi
 
 # --- accounting ---
@@ -2880,7 +3035,7 @@ if [[ "$((pass + fail))" != "$asserted" ]]; then
   no "accounting: passes + fails ($((pass + fail))) != asserted ($asserted) - a verdict was dropped"
 fi
 if [[ "$SELECT" == all && -z "$INNER" ]]; then
-  t "floor: at least 2815 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 2815
+  t "floor: at least 3114 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 3114
 fi
 printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$fail" "$asserted"
 if [[ "$fail" -gt 0 ]]; then exit 1; fi
