@@ -1,4 +1,4 @@
-# Weekly multi-provider external skill pack sync (#14052, ADR-346).
+# Weekly multi-provider external skill pack sync (#14052, ADR-347).
 # Checks pinned third-party skill repositories in plugins/soleur/providers.lock.json,
 # verifies license/NOTICE immutability, rollback absence, markdown-only extraction,
 # deterministic feedback stripping, and full-corpus skill-security-scan.
@@ -327,7 +327,7 @@ jobs:
           ### Verification
           - Tarball SHA-256, verbatim \`LICENSE\` / \`NOTICE\` SHA-256, markdown-only extraction, and feedback-directive stripping verified.
           - Full-corpus \`skill-security-scan\` (\`SKILL_SECURITY_SCAN_OFFLINE=1\`) completed with \`0\` un-allowlisted \`HIGH-RISK\` findings.
-          - **No auto-merge:** per ADR-346, third-party provider pack updates always require human review before merge.
+          - **No auto-merge:** per ADR-347, third-party provider pack updates always require human review before merge.
           EOF
           )"
 

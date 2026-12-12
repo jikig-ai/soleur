@@ -40,8 +40,8 @@
 - [x] 4.2 Add provider-lockfile verification job in `.github/workflows/pr-quality-guards.yml` on `providers.lock.json` / `sync-providers.mjs` changes (AP-022 `|| rc=$?` capture)
 - [x] 4.3 Create executable `scripts/probe-provider-skills.sh` printing `PROVIDER_SKILLS_PROBE_OK` in <2s
 
-## Phase 5: ADR-346, C4 Model Regeneration & Final Verification
+## Phase 5: ADR-347, C4 Model Regeneration & Final Verification
 
-- [x] 5.1 Re-check next-free ADR ordinal against `origin/main` and author `knowledge-base/engineering/architecture/decisions/ADR-346-multi-provider-external-skill-packs.md` (sweeping plan & tasks if renumbered)
+- [x] 5.1 Re-check next-free ADR ordinal against `origin/main` and author `knowledge-base/engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md` (sweeping plan & tasks if renumbered)
 - [x] 5.2 Update `knowledge-base/engineering/architecture/diagrams/model.c4` (`platform.plugin.skills` `112 → 113`, `platform.plugin` CLI hydration note, `platform.webapp.api` `/usr/local/share/soleur/providers/` bake note), regenerate `model.likec4.json` via `scripts/regenerate-c4-model.sh`, and run `bash plugins/soleur/test/c4-count-parity.test.sh` + `npx vitest run apps/web-platform/test/c4-code-syntax.test.ts apps/web-platform/test/c4-render.test.ts`
 - [x] 5.3 Run `soleur:gdpr-gate` at `soleur:work` Phase 2 exit, run the affected local test gate (`scripts/test-all.sh --affected`) + `bash scripts/probe-provider-skills.sh`, and verify CI's required `test` and `guards-ruleset` checks pass on the pushed head

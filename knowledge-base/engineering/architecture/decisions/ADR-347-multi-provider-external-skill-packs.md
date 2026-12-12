@@ -13,7 +13,7 @@ related:
   - ADR-337
 ---
 
-# ADR-346: Multi-Provider External Skill Packs — Out-of-Git Lockfile and Read-Only Trust Boundary
+# ADR-347: Multi-Provider External Skill Packs — Out-of-Git Lockfile and Read-Only Trust Boundary
 
 ## Context
 

@@ -4,7 +4,7 @@ import { isPathInWorkspace } from "./sandbox";
 /**
  * File tools permitted to read baked, read-only third-party provider skill packs
  * under `getProvidersPath()` (`/usr/local/share/soleur/providers`). Write tools
- * (`Write`, `Edit`, `NotebookEdit`) are NEVER included (#14052, ADR-346).
+ * (`Write`, `Edit`, `NotebookEdit`) are NEVER included (#14052, ADR-347).
  */
 export const READ_ONLY_PROVIDER_TOOLS: ReadonlySet<string> = new Set([
   "Read",

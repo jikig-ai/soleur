@@ -245,7 +245,7 @@ COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-
 COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
 RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
 
-# Multi-provider external skill packs (#14052, ADR-346): hydrate SHA256-verified,
+# Multi-provider external skill packs (#14052, ADR-347): hydrate SHA256-verified,
 # markdown-only, feedback-stripped upstream provider packs at image-build time
 # and bake read-only (0555/0444, root-owned) under /usr/local/share/soleur/providers/
 # (inside agent-outer-wrap's /usr ro-bind; zero runtime egress). Kept ABOVE

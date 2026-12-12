@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-provider-skills.sh — fast (<2s), offline, read-only discoverability probe
-# verifying multi-provider external skill pack invariants (#14052, ADR-346).
+# verifying multi-provider external skill pack invariants (#14052, ADR-347).
 # Prints PROVIDER_SKILLS_PROBE_OK on success.
 
 set -euo pipefail

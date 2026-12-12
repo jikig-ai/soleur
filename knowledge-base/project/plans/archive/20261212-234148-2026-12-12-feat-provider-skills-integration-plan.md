@@ -89,7 +89,7 @@ V1 ships **one thin core router skill** (`plugins/soleur/skills/provider-skills/
 - `scripts/probe-provider-skills.sh` — Fast (<2s), offline, read-only discoverability probe verifying `providers.lock.json` schema, license allowlist, router skill presence, and Concierge read-only allowlist wiring; prints `PROVIDER_SKILLS_PROBE_OK`.
 - `plugins/soleur/test/provider-skills.test.ts` — Bun unit & mutation test suite covering lockfile schema, SHA-256 tamper rejection, tar traversal/symlink/executable rejection, deterministic feedback stripping + §4(b) header + fail-closed post-strip check, staleness banner stdout emission (>30d / >90d), and `skill-security-scan` wrapper dispatch/fail-closed behavior.
 - `apps/web-platform/test/provider-skills-sandbox.test.ts` — Vitest unit & mutation suite verifying `getProvidersPath()` trust boundary and read-only-only allowlist in both `sandbox-hook.ts` and `permission-callback.ts` (Read/Glob/Grep/LS allowed under `realpathSync`-verified root; Write/Edit/NotebookEdit, `..` traversal, and symlink escape denied).
-- `knowledge-base/engineering/architecture/decisions/ADR-346-multi-provider-external-skill-packs.md` — Governing ADR (provisional ordinal `ADR-346`) codifying out-of-git lockfile distribution, docs-only trust boundary, build-time Concierge baking, and weekly scan-gated PRs.
+- `knowledge-base/engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md` — Governing ADR (provisional ordinal `ADR-347`) codifying out-of-git lockfile distribution, docs-only trust boundary, build-time Concierge baking, and weekly scan-gated PRs.
 
 ## Files to Edit
 
@@ -105,7 +105,7 @@ V1 ships **one thin core router skill** (`plugins/soleur/skills/provider-skills/
 - `apps/web-platform/server/permission-callback.ts` — Mirror the identical per-field read-only allowlist helper in `canUseTool` so Layer 1 and Layer 2 enforcement stay symmetric.
 - `.github/workflows/pr-quality-guards.yml` — Add provider-lockfile verification job triggered on changes to `plugins/soleur/providers.lock.json` or `plugins/soleur/scripts/sync-providers.mjs` (runs `sync-providers.mjs verify --scan` over all pinned packs, using AP-022 `|| rc=$?` capture).
 - `knowledge-base/legal/compliance-posture.md` — Document external hydrated provider packs (`cloudflare/skills`, `aws/agent-toolkit-for-aws`) under `## Vendored Code Provenance`.
-- `knowledge-base/engineering/policies/content-vendoring.md` — Add concise cross-reference noting out-of-git provider-pack lockfile tier (`providers.lock.json` + ADR-346) alongside in-git `NOTICE` bundles.
+- `knowledge-base/engineering/policies/content-vendoring.md` — Add concise cross-reference noting out-of-git provider-pack lockfile tier (`providers.lock.json` + ADR-347) alongside in-git `NOTICE` bundles.
 - `knowledge-base/engineering/architecture/diagrams/model.c4` & `knowledge-base/engineering/architecture/diagrams/model.likec4.json` — Update `platform.plugin.skills` count (`112 → 113`), note `~/.soleur/providers/` CLI hydration in `platform.plugin` and `/usr/local/share/soleur/providers/` read-only bake in `platform.webapp.api`, and regenerate `model.likec4.json` via `scripts/regenerate-c4-model.sh`.
 
 ## Open Code-Review Overlap
@@ -157,9 +157,9 @@ V1 ships **one thin core router skill** (`plugins/soleur/skills/provider-skills/
 2. Add a provider-lockfile verification job in `.github/workflows/pr-quality-guards.yml` (triggered when `providers.lock.json` or `sync-providers.mjs` changes, AP-022 `|| rc=$?` capture) running `node plugins/soleur/scripts/sync-providers.mjs verify --scan`.
 3. Create `scripts/probe-provider-skills.sh` (fast offline check validating `providers.lock.json`, router skill, and — when present — Concierge read-only allowlist anchors, printing `PROVIDER_SKILLS_PROBE_OK`).
 
-### Phase 5: ADR-346, C4 Model Regeneration & Verification
+### Phase 5: ADR-347, C4 Model Regeneration & Verification
 
-1. Author `knowledge-base/engineering/architecture/decisions/ADR-346-multi-provider-external-skill-packs.md` (re-check next-free ordinal against `origin/main` before merge).
+1. Author `knowledge-base/engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md` (re-check next-free ordinal against `origin/main` before merge).
 2. Update `knowledge-base/engineering/architecture/diagrams/model.c4` (`platform.plugin.skills` `112 → 113`, `platform.plugin` CLI hydration note, `platform.webapp.api` `/usr/local/share/soleur/providers/` bake note) and regenerate `model.likec4.json` via `scripts/regenerate-c4-model.sh`; verify `c4-count-parity.test.sh` and `apps/web-platform/test/c4-code-syntax.test.ts` + `c4-render.test.ts`.
 3. Run targeted affected test suites (`bun test plugins/soleur/test/components.test.ts plugins/soleur/test/provider-skills.test.ts plugins/soleur/test/skill-security-scan.test.ts`, `vitest run apps/web-platform/test/provider-skills-sandbox.test.ts`, `bash scripts/probe-provider-skills.sh`, `bash plugins/soleur/test/c4-count-parity.test.sh`) and verify CI's required checks on the pushed head.
 
@@ -250,7 +250,7 @@ tasks:
 
 ### ADR
 
-Create `knowledge-base/engineering/architecture/decisions/ADR-346-multi-provider-external-skill-packs.md` (provisional ordinal `ADR-346`, verified next-free after `ADR-344` on `origin/main`; re-verify against `origin/main` before merge). Decision: ship external third-party provider skill packs out-of-git via a single O(1)-budget router skill (`soleur:provider-skills`) + `providers.lock.json` (SHA-256 pinned, markdown-only, feedback-stripped, Apache-2.0/MIT/BSD allowlisted), hydrated on demand for CLI harnesses and baked read-only into `/usr/local/share/soleur/providers/` at Docker build time for hosted Concierge, updated weekly via scan-gated human-reviewed GHA PRs.
+Create `knowledge-base/engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md` (provisional ordinal `ADR-347`, verified next-free after `ADR-344` on `origin/main`; re-verify against `origin/main` before merge). Decision: ship external third-party provider skill packs out-of-git via a single O(1)-budget router skill (`soleur:provider-skills`) + `providers.lock.json` (SHA-256 pinned, markdown-only, feedback-stripped, Apache-2.0/MIT/BSD allowlisted), hydrated on demand for CLI harnesses and baked read-only into `/usr/local/share/soleur/providers/` at Docker build time for hosted Concierge, updated weekly via scan-gated human-reviewed GHA PRs.
 
 ### C4 views
 
@@ -265,7 +265,7 @@ Checked all three canonical model files (`knowledge-base/engineering/architectur
 
 ### Sequencing
 
-Both `ADR-346` and the `model.c4` / `model.likec4.json` update ship in this same feature branch (status `active`), never deferred to a follow-up issue.
+Both `ADR-347` and the `model.c4` / `model.likec4.json` update ship in this same feature branch (status `active`), never deferred to a follow-up issue.
 
 ## Guard Contract
 
@@ -341,7 +341,7 @@ Both `ADR-346` and the `model.c4` / `model.likec4.json` update ship in this same
 | `apps/web-platform/Dockerfile` + `plugin-path.ts` + `sandbox-hook.ts` + `permission-callback.ts` | asks 1, 2 ("ship inside Soleur for every user") | asked (hosted Concierge requires build-time baking under ADR-052/278 zero egress and read-only file-tool allowlist under `sandbox-hook.ts`/`permission-callback.ts`) |
 | `.github/workflows/scheduled-provider-skills-sync.yml` + `pr-quality-guards.yml` | asks 1, 5 ("always kept updated as well", "scan-gated human-reviewed PRs") | asked |
 | `plugins/soleur/LICENSE` + `NOTICE` + `compliance-posture.md` + `content-vendoring.md` | — | inferred — justification: CLO compliance requirement for Apache-2.0 files distributed alongside BUSL-1.1 Soleur (§4(b)/(c)/(d), §6) |
-| `ADR-346` + `model.c4` / `model.likec4.json` + `scripts/probe-provider-skills.sh` | — | inferred — justification: mandatory repo deliverables under plan Phase 2.9 (observability discoverability probe) and Phase 2.10 (`wg-architecture-decision-is-a-plan-deliverable`) |
+| `ADR-347` + `model.c4` / `model.likec4.json` + `scripts/probe-provider-skills.sh` | — | inferred — justification: mandatory repo deliverables under plan Phase 2.9 (observability discoverability probe) and Phase 2.10 (`wg-architecture-decision-is-a-plan-deliverable`) |
 | `plugins/soleur/test/provider-skills.test.ts` + `apps/web-platform/test/provider-skills-sandbox.test.ts` | — | inferred — justification: mandatory TDD & Guard Contract mutation tests (`cq-write-failing-tests-before`, Phase 2.12) |
 
 ### Split Assessment
@@ -349,7 +349,7 @@ Both `ADR-346` and the `model.c4` / `model.likec4.json` update ship in this same
 - Subsystems touched: **4** — `plugins/soleur`, `apps/web-platform`, `.github`, `knowledge-base`
 - Planned files: **23** (9 created, 14 edited) | Estimated changed lines: **~980**
 - Thresholds: `>= 4` subsystem roots OR `> 25` planned files OR `> 800` estimated lines
-- Recommendation: **split** — **PR 1 (Core Engine + CLI + Sync + Legal/ADR):** `plugins/soleur/*`, `.github/workflows/{scheduled-provider-skills-sync,pr-quality-guards}.yml`, `scripts/probe-provider-skills.sh` (PR-1 surfaces only), `knowledge-base/{ADR-346,compliance-posture,content-vendoring,model.c4}` (~16 files, ~650 lines, ships full CLI + weekly sync + Cloudflare & AWS Core immediately); **PR 2 (Hosted Concierge Bake & Read-Only Sandbox):** `apps/web-platform/{.dockerignore,Dockerfile,server/plugin-path.ts,server/sandbox-hook.ts,server/permission-callback.ts,test/provider-skills-sandbox.test.ts}`, `scripts/probe-provider-skills.sh` Concierge assertions, + `model.c4` webapp note (~7 files, ~330 lines, isolates Dockerfile/sandbox review & `sandbox-canary` checks). *(Can also be executed sequentially in one branch if the operator prefers a single PR for #14052.)*
+- Recommendation: **split** — **PR 1 (Core Engine + CLI + Sync + Legal/ADR):** `plugins/soleur/*`, `.github/workflows/{scheduled-provider-skills-sync,pr-quality-guards}.yml`, `scripts/probe-provider-skills.sh` (PR-1 surfaces only), `knowledge-base/{ADR-347,compliance-posture,content-vendoring,model.c4}` (~16 files, ~650 lines, ships full CLI + weekly sync + Cloudflare & AWS Core immediately); **PR 2 (Hosted Concierge Bake & Read-Only Sandbox):** `apps/web-platform/{.dockerignore,Dockerfile,server/plugin-path.ts,server/sandbox-hook.ts,server/permission-callback.ts,test/provider-skills-sandbox.test.ts}`, `scripts/probe-provider-skills.sh` Concierge assertions, + `model.c4` webapp note (~7 files, ~330 lines, isolates Dockerfile/sandbox review & `sandbox-canary` checks). *(Can also be executed sequentially in one branch if the operator prefers a single PR for #14052.)*
 
 ## Acceptance Criteria
 
@@ -360,7 +360,7 @@ Both `ADR-346` and the `model.c4` / `model.likec4.json` update ship in this same
 - [ ] `.github/workflows/scheduled-provider-skills-sync.yml` runs weekly tree-diff sync + `skill-security-scan` over every hydrated `.md` file, hard-blocks `LICENSE` diffs/executables/`HIGH-RISK` verdicts into deduplicated issues, and opens a deduplicated human-reviewed PR via `./.github/actions/mint-infra-app-token` (no auto-merge).
 - [ ] `.github/workflows/pr-quality-guards.yml` verifies `providers.lock.json` and runs `skill-security-scan` over hydrated provider `.md` files whenever lockfile/hydrator files change, without affecting first-party `<5% REVIEW` corpus calibration in `skill-security-scan.test.ts`.
 - [ ] `plugins/soleur/LICENSE` carves out Apache-2.0 provider packs from BUSL-1.1; `plugins/soleur/NOTICE` and `knowledge-base/legal/compliance-posture.md` record both V1 providers; `{{ stats.skills }}` increases by +1 (not +54); explicit non-endorsement notice is present with zero vendor logos.
-- [ ] `ADR-346` is authored, `model.c4` + `model.likec4.json` are updated and regenerated, `bash plugins/soleur/test/c4-count-parity.test.sh` passes, and `bash scripts/probe-provider-skills.sh` prints `PROVIDER_SKILLS_PROBE_OK`.
+- [ ] `ADR-347` is authored, `model.c4` + `model.likec4.json` are updated and regenerated, `bash plugins/soleur/test/c4-count-parity.test.sh` passes, and `bash scripts/probe-provider-skills.sh` prints `PROVIDER_SKILLS_PROBE_OK`.
 
 ## Domain Review
 
@@ -406,6 +406,6 @@ Triggered by `brand_survival_threshold: single-user incident` and new artifact d
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty, contains only `TBD`/`TODO`/placeholder text, or omits the threshold will fail `deepen-plan` Phase 4.6. Fill it before requesting `deepen-plan` or `soleur:work`.
-- `ADR-346` is provisional until merge — re-check the next-free ordinal against `origin/main` before shipping and sweep both the plan and `tasks.md` if renumbered.
+- `ADR-347` is provisional until merge — re-check the next-free ordinal against `origin/main` before shipping and sweep both the plan and `tasks.md` if renumbered.
 - Keep `sync-providers.mjs` strictly zero-dependency Node ESM so the exact same file runs in Docker build (`node` only, no Bun), all 7 CLI harnesses, and GitHub Actions.
 - Never mount hydrated provider packs into SDK `plugins:[]` — Concierge reads them purely as read-only reference files via the allowlisted `Read`/`Glob`/`Grep`/`LS` path.

@@ -803,7 +803,7 @@ jobs:
           # Always exit 0 — fail-soft per #3407.
           exit 0
 
-      # ── member: provider-skills-lockfile-guard (detect: provider_skills; #14052, ADR-346) ──
+      # ── member: provider-skills-lockfile-guard (detect: provider_skills; #14052, ADR-347) ──
       - id: provider-skills-setup-node
         if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.provider_skills == 'true') }}
         name: Setup Node.js (provider-skills)
