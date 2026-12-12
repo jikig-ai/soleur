@@ -12,6 +12,7 @@ Decisions and taste notes recorded during planning and plan review for GitHub is
 | T4 sed -E anchoring on scripts/jump-flip-preflight.sh:619 (explicit ${kex_opt}jump_up_stderr=$ vs existing trailing .*) | taste |  |
 | T5 compact table loop for malformed kex= rows and explicit single-wrong-holder-with-kex= row in scripts/jump-flip-preflight.test.sh | taste |  |
 | T6 keeping kex_opt unbounded * (no 64-char cap matching jump-dial.sh:116) in POSIX ERE | taste |  |
+| overlap vehicle | technical | Ruled by CTO agent, 2026-12-12: Option A (PR #14028 is the shipping vehicle for #14023) - PR #14028 was opened first (2026-12-12T12:26:21Z vs #14029 at 12:26:25Z), has committed deepened plan/tasks/T1-T3 rulings at bed4165a9c, and live read-only check confirms #14029 remains at initial empty commit 06919a813c (files: [], updatedAt 12:26:25Z) with no pushed commits; PR #13944 is a standby revert and untouched. Dissent: if #14029 pushes a complete green implementation before #14028 starts implementation, re-run overlap preflight and re-evaluate; vehicle=this |
 
 ## Model Dissents / Taste Recommendations
 
