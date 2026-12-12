@@ -904,8 +904,13 @@ check_semantic_invariants() {
   grep -q 'compare/main...' "$f" || { echo "  semantic-pin: HEAD containment check (compare base=main ahead_by) missing — confused-deputy base commits unbounded"; bad=1; }
   grep -q 'ahead_by' "$f" || { echo "  semantic-pin: ahead_by verification missing"; bad=1; }
   grep -q 'the git index is not empty before staging' "$f" || { echo "  semantic-pin: pre-staging index-empty containment check missing — pre-staged content rides the bot commit"; bad=1; }
-  grep -q 'git checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"' "$f" || { echo "  semantic-pin: branch no longer cut from the verified pinned SHA — HEAD-movement TOCTOU regressed"; bad=1; }
-  grep -q 'core.hooksPath=/dev/null' "$f" || { echo "  semantic-pin: hooks-disable git wrapper missing — caller-planted hooks execute inside composite git operations"; bad=1; }
+  grep -q 'git -c core.hooksPath=/dev/null checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"' "$f" || { echo "  semantic-pin: branch no longer cut from the verified pinned SHA — HEAD-movement TOCTOU regressed"; bad=1; }
+  grep -q 'core.hooksPath=/dev/null' "$f" || { echo "  semantic-pin: hooks-disable git hardening missing — caller-planted hooks execute inside composite git operations"; bad=1; }
+  # Every direct git verb invocation must carry the prefix — a bare one is a
+  # hook-execution hole the per-invocation model makes visible line by line.
+  if grep -vE '^[[:space:]]*#' "$f" | grep -E '\bgit (config|add|diff|checkout|commit|rev-parse)\b' | grep -v 'core\.hooksPath=/dev/null' | grep -q .; then
+    echo "  semantic-pin: a git verb invocation in the composite lacks the hooks-disable prefix"; bad=1
+  fi
   grep -q 'worktree-dirty path outside add-paths' "$f" || { echo "  semantic-pin: dirty-worktree containment check missing — validators execute caller-modified bytes"; bad=1; }
   [[ "$bad" -eq 0 ]]
 }
@@ -1212,7 +1217,7 @@ PY
   if expr_err=$(python3 "$TMP/extract-action-run-block.py" "$TMP/action-expression-injection.yml" "$TMP/expression-matched.golden" "$TMP/action-expression-injection.sh" 2>&1); then
     echo "  FAIL: (6e17) extraction accepted a run block carrying a template expression"
     FAIL=$((FAIL + 1))
-  elif printf '%s' "$expr_err" | grep -q "expression"; then
+  elif grep -q "expression" <<<"$expr_err"; then
     echo "  PASS: (6e17) extraction rejects a run block carrying a template expression"
     PASS=$((PASS + 1))
   else
@@ -1622,7 +1627,7 @@ fi
 # requiring a non-zero exit, same defang class as (8d).
 
 echo "Test 9: action.yml EARNS the waiver-discipline green (#12276)"
-waiver_scan_line=$(grep -nE '^[[:space:]]*violations=\$\(git diff --cached --unified=0' "$ACTION_YML" | head -1 | cut -d: -f1 || true)
+waiver_scan_line=$(grep -nE '^[[:space:]]*violations=\$\(git -c core\.hooksPath=/dev/null diff --cached --unified=0' "$ACTION_YML" | head -1 | cut -d: -f1 || true)
 waiver_gate_line=$(grep -nE '^[[:space:]]*if \[\[ -n "\$violations" \]\]; then' "$ACTION_YML" | head -1 | cut -d: -f1 || true)
 
 if [[ -n "$waiver_scan_line" && -n "$waiver_gate_line" ]]; then
@@ -2019,7 +2024,7 @@ t11_text() {
   local f="$1" arm narm add push post enforce depth
   arm=$(grep -nE '^[[:space:]]*if ! python3 -I scripts/lint-cve-safe-status\.py --paths "\$\{PATHS\[@\]\}"; then[[:space:]]*$' "$f" | head -1 | cut -d: -f1 || true)
   narm=$(grep -cE '^[[:space:]]*[^#[:space:]].*scripts/lint-cve-safe-status\.py' "$f" || true)
-  add=$(grep -nE '^[[:space:]]*git add -- "\$\{PATHS\[@\]\}"[[:space:]]*$' "$f" | head -1 | cut -d: -f1 || true)
+  add=$(grep -nE '^[[:space:]]*git -c core\.hooksPath=/dev/null add -- "\$\{PATHS\[@\]\}"[[:space:]]*$' "$f" | head -1 | cut -d: -f1 || true)
   push=$(grep -nE '^[[:space:]]*(git push |git_remote push )' "$f" | head -1 | cut -d: -f1 || true)
   post=$(grep -nE '^[[:space:]]*(if ! )?(gh|gh_gate) api "repos/\$\{REPO\}/check-runs"' "$f" | head -1 | cut -d: -f1 || true)
   [[ -n "$arm" ]] || { echo "RED:no-arm"; return 0; }
@@ -2073,10 +2078,11 @@ t11_stub() {  # t11_stub NAME DEST < body
 }
 t11_stub git "$T11_BIN/git" <<'T11STUB'
 # Every production git invocation must carry the hooks-disable prefix — the
-# composite wraps git in a shell function prepending `-c core.hooksPath=/dev/null`
-# so caller-planted hooks cannot execute inside composite operations (round-5
-# security P1). The stub pins the prefix on EVERY call: strip-and-verify here,
-# and any invocation missing it misses.
+# composite prepends `-c core.hooksPath=/dev/null` explicitly at every call
+# site so caller-planted hooks cannot execute inside composite operations
+# (round-5 security P1; per-invocation rather than a wrapper function so the
+# hardening is auditable line by line). The stub pins the prefix on EVERY
+# call: strip-and-verify here, and any invocation missing it misses.
 [[ "${1-}" == -c && "${2-}" == core.hooksPath=/dev/null ]] || t11_miss "$@"
 shift 2
 case "${1-}" in
@@ -2247,7 +2253,7 @@ def verdict(src):
     except Exception as e:
         return "yaml:%s" % type(e).__name__
     hold = [s for s in steps if isinstance(s, dict) and isinstance(s.get("run"), str)
-            and re.search(r"(?m)^\s*git add --", s["run"])]
+            and re.search(r"(?m)^\s*git -c core\.hooksPath=/dev/null add --", s["run"])]
     if len(hold) != 1:
         return "add-step-count:%d" % len(hold)
     step = hold[0]
@@ -2315,8 +2321,8 @@ def verdict(src):
     if os.path.exists(os.path.join(st, "sentinel")) != (want_rc == 0):
         return "sentinel-reached" if want_rc else "sentinel-not-reached"
     calls = [r.split("\0")[:-1] for r in read("calls").split("\x1e") if r]
-    # The composite's git wrapper prepends `-c core.hooksPath=/dev/null` to every
-    # invocation (hooks-disable invariant — the git stub refuses any call missing
+    # The composite prepends `-c core.hooksPath=/dev/null` at every git call
+    # site (hooks-disable invariant — the git stub refuses any call missing
     # it, so presence is pinned there). Normalize it away here so the argv
     # assertions below read as the logical operation.
     calls = [r[:1] + r[3:] if r[:3] == ["git", "-c", "core.hooksPath=/dev/null"] else r for r in calls]
@@ -2386,7 +2392,7 @@ def mutant(kind):
     c = a
     while c > 0 and lines[c - 1].lstrip().startswith("#"):
         c -= 1
-    adds = [i for i, l in enumerate(lines) if re.match(r'^\s*git add -- "\$\{PATHS\[@\]\}"\s*$', l)]
+    adds = [i for i, l in enumerate(lines) if re.match(r'^\s*git -c core\.hooksPath=/dev/null add -- "\$\{PATHS\[@\]\}"\s*$', l)]
     if len(adds) != 1:
         return "git add anchor found %d times" % len(adds)
     add = adds[0]
@@ -2447,17 +2453,17 @@ def mutant(kind):
     elif kind == "re-add-after-arm":
         # V5: change a staged file after the lint passed it, then stage it again.
         out = (lines[:b + 1] + [ind + "printf 't11 unscanned\\n' >> \"${PATHS[0]}\"",
-                                ind + 'git add -- "${PATHS[@]}"'] + lines[b + 1:])
+                                ind + 'git -c core.hooksPath=/dev/null add -- "${PATHS[@]}"'] + lines[b + 1:])
     elif kind == "commit-am":
         # V5: a commit that stages tracked changes on its own.
-        cm = [i for i, l in enumerate(lines) if l.strip() == 'git commit -m "$COMMIT_MESSAGE"']
+        cm = [i for i, l in enumerate(lines) if l.strip() == 'git -c core.hooksPath=/dev/null commit -m "$COMMIT_MESSAGE"']
         if len(cm) != 1:
             return "git commit anchor found %d times" % len(cm)
         out = list(lines)
-        out[cm[0]] = lines[cm[0]].replace("git commit -m", "git commit -am")
+        out[cm[0]] = lines[cm[0]].replace("commit -m", "commit -am")
     elif kind == "reset-between":
-        out = (lines[:a] + [ind + 'git reset -q -- "${PATHS[@]}"'] + arm
-               + [ind + 'git add -- "${PATHS[@]}"'] + lines[b + 1:])
+        out = (lines[:a] + [ind + 'git -c core.hooksPath=/dev/null reset -q -- "${PATHS[@]}"'] + arm
+               + [ind + 'git -c core.hooksPath=/dev/null add -- "${PATHS[@]}"'] + lines[b + 1:])
     elif kind == "own-step-if-false":
         # Close the run block before the arm, give the arm its own never-run step, resume the rest.
         k = "    "

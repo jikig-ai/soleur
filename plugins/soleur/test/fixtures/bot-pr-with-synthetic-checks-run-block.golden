@@ -158,11 +158,15 @@ done
 # every git invocation — including the ones inside git_remote — goes
 # through this wrapper with hooks disabled. Read-only plumbing is wrapped
 # too: uniformity beats reasoning about which plumbing respects hooks.
-git() {
-  command git -c core.hooksPath=/dev/null "$@"
-}
-git config user.name "soleur-infra[bot]"
-git config user.email "335404629+soleur-infra[bot]@users.noreply.github.com"
+# Hooks are caller-plantable code executing inside the composite's own git
+# operations: pre-commit can stage foreign content AFTER every scan and
+# check below, and pre-push inherits the App-token GIT_CONFIG_* environment
+# (round-5 security review P1). Every git invocation below therefore carries
+# `-c core.hooksPath=/dev/null` explicitly and visibly — per-invocation
+# rather than a wrapper function, so the hardening is auditable line by
+# line and no shell-function indirection can be subverted.
+git -c core.hooksPath=/dev/null config user.name "soleur-infra[bot]"
+git -c core.hooksPath=/dev/null config user.email "335404629+soleur-infra[bot]@users.noreply.github.com"
 # Each staged path must be a regular file: a symlink or directory at an allowlisted
 # path would stage a tree the string-equality allowlist above never looked at.
 for p in "${PATHS[@]}"; do
@@ -177,7 +181,7 @@ done
 # PR under the fabricated required greens — ALLOWED_PATHS never looks at it
 # (round-5 correctness review P1). Require the index to be empty relative to
 # HEAD before we stage anything; refuse loudly otherwise.
-if ! git diff --cached --quiet; then
+if ! git -c core.hooksPath=/dev/null diff --cached --quiet; then
   echo "::error::the git index is not empty before staging — pre-staged content would ride into the bot PR outside ALLOWED_PATHS. The composite must start from a clean index."
   exit 1
 fi
@@ -199,12 +203,12 @@ while IFS= read -r -d '' dirty_path; do
     echo "::error::worktree-dirty path outside add-paths: '$dirty_path' — the composite executes/reads worktree bytes for its validators and would run caller-modified content."
     dirty_outside=1
   fi
-done < <(git diff --name-only -z)
+done < <(git -c core.hooksPath=/dev/null diff --name-only -z)
 if [[ "$dirty_outside" -ne 0 ]]; then
   exit 1
 fi
-git add -- "${PATHS[@]}"
-if git diff --cached --quiet; then
+git -c core.hooksPath=/dev/null add -- "${PATHS[@]}"
+if git -c core.hooksPath=/dev/null diff --cached --quiet; then
   echo "No changes to commit"
   exit 0
 fi
@@ -256,7 +260,7 @@ fi
 # staged diff: an added `gitleaks:allow` line without an
 # `issue:#NNN <reason>` trailer fails loud, so the synthetic green is
 # earned regardless of what the digest's format becomes. Parity Test 9.
-violations=$(git diff --cached --unified=0 -- \
+violations=$(git -c core.hooksPath=/dev/null diff --cached --unified=0 -- \
     ':!.github/workflows/secret-scan.yml' \
     ':!apps/web-platform/scripts/lint-fixture-content.mjs' \
     ':!.gitleaks.toml' \
@@ -337,7 +341,7 @@ BRANCH="${BRANCH_PREFIX}${DATE_SUFFIX}"
 _hdr="Authorization: basic $(printf '%s' "x-access-token:${_pr}" | base64 -w0)"
 git_remote() {
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-    GIT_CONFIG_VALUE_0="$_hdr" git "$@"
+    GIT_CONFIG_VALUE_0="$_hdr" git -c core.hooksPath=/dev/null "$@"
 }
 # A same-day re-run finds the branch a failed earlier run left behind, and a plain push
 # would then be rejected as non-fast-forward with only raw git output. Name the recovery.
@@ -363,7 +367,7 @@ esac
 # the starting HEAD to be contained in the live remote main line: compare
 # base=main head=HEAD and refuse unless ahead_by is exactly 0. The API shape
 # is exact for shallow checkouts where merge-base ancestry is not computable.
-HEAD_SHA_BEFORE="$(git rev-parse HEAD)"
+HEAD_SHA_BEFORE="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
 ahead_by=""
 if ! ahead_by="$(gh_app api "repos/${REPO}/compare/main...${HEAD_SHA_BEFORE}" --jq '.ahead_by' 2>/dev/null)"; then
   echo "::error::could not verify HEAD containment in origin main (compare api failed); refusing to cut a bot branch from an unverified base."
@@ -376,8 +380,8 @@ fi
 # Branch off the verified object, not the mutable HEAD ref — between the
 # compare above and this checkout a caller-controlled process could move
 # HEAD (TOCTOU); the SHA is the exact object whose ancestry was verified.
-git checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"
-git commit -m "$COMMIT_MESSAGE"
+git -c core.hooksPath=/dev/null checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"
+git -c core.hooksPath=/dev/null commit -m "$COMMIT_MESSAGE"
 git_remote push -u origin "$BRANCH"
 # Pass PR body via --body-file so multi-line content would round-trip
 # cleanly if the single-line guard is ever relaxed.
@@ -404,7 +408,7 @@ if [[ -n "$LABELS" ]]; then
     gh_app pr edit "$BRANCH" --add-label "$label"
   done <<< "$LABELS"
 fi
-COMMIT_SHA=$(git rev-parse HEAD)
+COMMIT_SHA=$(git -c core.hooksPath=/dev/null rev-parse HEAD)
 # Synthetic checks — satisfies CI Required + CLA Required rulesets on
 # main. Use the Checks API (/check-runs), NOT Statuses API; rulesets
 # require Check Runs from integration_id 15368. PRs authored as

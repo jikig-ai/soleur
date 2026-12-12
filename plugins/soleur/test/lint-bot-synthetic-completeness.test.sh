@@ -208,7 +208,9 @@ run_case "$WF"
 assert_eq "1" "$RC" "(m) unpinned file reds first (anti-vacuity)"
 OUT=""
 RC=0
-OUT=$(WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="$SHA  exempt-me.yml  # test pin" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+# env -u GITHUB_ACTIONS: the override is test-only and refused under the CI marker,
+# which CI sets ambiently — fixture exercises of the path scrub it (zv7 pins the refusal).
+OUT=$(env -u GITHUB_ACTIONS WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="$SHA  exempt-me.yml  # test pin" bash "$LINT_SCRIPT" 2>&1) || RC=$?
 assert_eq "0" "$RC" "(m) pin-matching file exits green"
 assert_contains_sanitized "$OUT" "content-pinned exemption" "(m) skip line names the pin"
 echo ""
@@ -220,7 +222,7 @@ write_wf "$WF/drifted.yml" 'gh pr create --title test'
 run_case "$WF"
 OUT=""
 RC=0
-OUT=$(WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="0000000000000000000000000000000000000000000000000000000000000000  drifted.yml  # stale pin" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+OUT=$(env -u GITHUB_ACTIONS WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="0000000000000000000000000000000000000000000000000000000000000000  drifted.yml  # stale pin" bash "$LINT_SCRIPT" 2>&1) || RC=$?
 assert_eq "1" "$RC" "(n) drifted content exits red"
 assert_contains_sanitized "$OUT" "does not transfer to edited content" "(n) drift diagnostic present"
 echo ""
@@ -516,7 +518,7 @@ WF=$(setup_wf_dir "zq8")
 write_wf "$WF/x.yml" 'echo hello'
 OUT=""
 RC=0
-OUT=$(WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="$(printf 'aaa  x.yml\nbbb  x.yml\n')" bash "$LINT_SCRIPT" 2>&1) || RC=$?
+OUT=$(env -u GITHUB_ACTIONS WORKFLOW_DIR="$WF" EXEMPTIONS_OVERRIDE="$(printf 'aaa  x.yml\nbbb  x.yml\n')" bash "$LINT_SCRIPT" 2>&1) || RC=$?
 assert_eq "1" "$RC" "(zq8) duplicate table entries exit 1"
 assert_contains_sanitized "$OUT" "duplicate basename" "(zq8) config-error diagnostic present"
 echo ""

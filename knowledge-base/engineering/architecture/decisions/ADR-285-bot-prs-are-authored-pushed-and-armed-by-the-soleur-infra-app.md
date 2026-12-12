@@ -137,3 +137,12 @@ command for the leftover branch; otherwise the next scheduled run takes a new da
 - 2026-11-10 — third `WM_COMPOSITE_PIN` re-pin (PR #12561, #12348): the run body gained a
   `python3 -I scripts/lint-cve-safe-status.py --paths` earned-green block over the staged paths (ADR-322). Pin moved
   `5f6a943e…71c1` → `8d799113…3758`; the change is logged in the composite CHANGELOG.
+- 2026-12-12 — fourth `WM_COMPOSITE_PIN` re-pin (#12885): round-5 containment hardening, logged as composite
+  CHANGELOG v5 — HEAD-containment verification through `gh_app api` on the exact compare endpoint (the one non-pr
+  verb the identity guard's C10 now admits, deliberately, as a read-only containment check), non-empty-index and
+  dirty-worktree refusal, the bot branch cut from the verified pinned SHA, and `-c core.hooksPath=/dev/null`
+  carried explicitly on every git invocation. The hooks hardening was first written as a `git()` wrapper function
+  and deliberately rewritten per-invocation because the identity guard's C17 bars unrecognised shell functions
+  for exactly the right reason — a function-shaped indirection can be subverted where a visible per-line flag
+  cannot. `git_remote`'s pinned shape and the C19 commit-identity regex moved in the same PR, as the guard's
+  design intends. Pin moved `8d799113…3758` → `9d2d9180…d71f`.
