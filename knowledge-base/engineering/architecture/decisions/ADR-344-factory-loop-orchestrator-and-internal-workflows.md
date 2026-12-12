@@ -82,20 +82,32 @@ type RunStatus =
   | "timed_out"         // terminal: wall-clock deadlineAtIso or wait expiresAtIso exceeded
   | "failed";           // terminal: unrecoverable infrastructure/invariant error
 
+type EntryStage = "brainstorm" | "plan" | "implement";
+
 type ProjectContextRef = {
-  runBaselineKbSha: string;       // run-level engineering baseline pinned at run creation (R24)
-  stageKbSha: string;             // stage-scoped canonical KB projection versioned at dispatch
-  sliceIds: string[];             // stage-scoped arch, history, roadmap, constraints & ops slices
-  constraintsDigest: string;      // hash of active ADRs / non-negotiable engineering constraints
-  activePolicyVersion: string;    // latest mandatory security & authorization policy (always enforced immediately)
+  runBaselineKbSha: string;             // run-level engineering baseline pinned at run creation (R24)
+  runBaselineConstraintsDigest: string; // digest of canonical constraints at run creation (compared against latestConstraintsDigest)
+  stageKbSha: string;                   // stage-scoped canonical KB projection versioned at dispatch
+  sliceIds: string[];                   // stage-scoped arch, history, roadmap, constraints & ops slices
+  constraintsDigest: string;            // digest of active ADRs / non-negotiable engineering constraints at dispatch
+  activePolicyVersion: string;          // latest mandatory security & authorization policy (always enforced immediately)
+};
+
+type RunReleaseRef = {
+  reviewedHeadSha: string;              // PR branch head SHA that passed RO Review (R35)
+  mergedCommitSha: string | null;       // actual resulting commit SHA on main (distinct from reviewedHeadSha under squash/merge-queue)
+  releaseArtifactDigest: string | null; // immutable deployable artifact/image digest produced for this release
+  deploymentId: string | null;          // external deployment / Tenant GHA run ID
+  environmentId: string;                // target environment (e.g. "production")
+  verifiedAtIso: string | null;         // timestamp when release inclusion + serviceHealth were verified
 };
 
 type ShipSubstate =
-  | "pre_merge"                   // awaiting merge admission / fencing / pre-merge deployment approval
+  | "pre_merge"                   // awaiting merge admission / fencing / pre-merge deployment intent
   | "queued_merge"                // enqueued in GitHub Merge Queue (guarded by main-guard-admission check)
-  | "merged"                      // landed on main; irreversible without RollbackClass remediation
-  | "deploying"                   // Tenant GHA rollout in flight
-  | "verifying_service";          // awaiting fresh deployHealth + serviceHealth for deployedSha === currentMainSha
+  | "merged"                      // landed on main (releaseRef.mergedCommitSha recorded; irreversible without RollbackClass remediation)
+  | "deploying"                   // Tenant GHA rollout in flight for releaseRef.mergedCommitSha
+  | "verifying_service";          // awaiting release-inclusion confirmation + fresh deployHealth & serviceHealth
 
 type WaitState = {
   kind: "approval" | "ci" | "andon_release";
@@ -132,7 +144,7 @@ type WorkflowStateRef = {
 
 type WorkflowFromMatcher =
   | WorkflowStateRef
-  | { stage: Stage | "any" | "current"; status: NonTerminalStatus | "active" | "waiting" | "non_terminal" };
+  | { stage: Stage | EntryStage | "entryStage" | "any" | "current"; status: NonTerminalStatus | "active" | "waiting" | "non_terminal" };
 
 type WorkflowTransitionRule = {
   ruleId: string;
@@ -182,6 +194,7 @@ type RunState = {
   stage: Stage;                   // WHAT the workflow is doing (or where it paused/terminated)
   status: RunStatus;              // EXECUTION STATUS of the durable run
   shipSubstate: ShipSubstate | null; // internal Ship progression (non-null iff stage === "ship"); separates merge from deploy (§1, R22)
+  releaseRef: RunReleaseRef | null; // run-specific release identity binding reviewedHeadSha -> mergedCommitSha -> deployment (§1, R35)
   stageAttempt: number;           // monotonic attempt counter for current stage
   baseSha: string;                // base commit SHA on target branch (used for safe retry reset)
   headSha: string | null;         // current PR branch head SHA (null prior to first push)
@@ -194,7 +207,7 @@ type RunState = {
   counters: { implRetries: number; replanCount: number; ciRetries: number };
   spentCents: number;             // synced to real-time credit/cap ledger
   timestamps: { createdAtIso: string; updatedAtIso: string; deadlineAtIso: string };
-  artifactManifest: { planPath?: string; findingsPath?: string; failureClass?: string };
+  artifactManifest: { brainstormPath?: string; planPath?: string; findingsPath?: string; failureClass?: string };
 };
 ```
 
@@ -210,8 +223,9 @@ type RunState = {
 | Current `(stage, status)` | Event / Condition | Next `(stage, status)` | Required Invariant / Side Effect |
 |---|---|---|---|
 | `(entryStage, created)` *(where `entryStage` is `brainstorm` for features, or `plan` \| `implement` for scoped bug fixes)* | `run.admitted` (entry conditions & pre-consumption `BudgetLedger` reservation ok) | `(entryStage, queued)` | Persist `RunState` with pinned `(workflowId, workflowVersion, providerId, executionEpoch: 1)`; advance `stateVersion` |
+| `(entryStage, created)` | `budget.insufficient` (pre-dispatch admission denied; policy permits top-up) | `(entryStage, waiting_approval)` | Open typed `spend_cap` approval card (`artifactDigest = capDeltaDigest`, `headSha: null`); set `waitingFor(approval, approvalType: "spend_cap")` *(if top-up not permitted, transition directly to `(entryStage, escalated)`)* |
 | `(entryStage, queued)` | `stage.dispatched` (concurrency slot acquired) | `(entryStage, running)` | Increment `stateVersion`; inject `projectContextRef`; set `stageAttempt = 1` |
-| `(brainstorm, running)` | `brainstorm.completed` (brainstorm artifact validated) | `(plan, running)` | Persist brainstorm path to `artifactManifest`; reset execution context; re-inject `projectContextRef` |
+| `(brainstorm, running)` | `brainstorm.completed` (brainstorm artifact validated) | `(plan, running)` | Persist `brainstormPath` to `artifactManifest`; reset execution context; re-inject `projectContextRef` |
 | `(plan, running)` | `plan.ready` (`policyVersion` does **not** require `spec` approval, e.g., trivial bug fix) | `(implement, running)` | Persist `planPath` to `artifactManifest`; reset execution context; re-inject `projectContextRef` |
 | `(plan, running)` | `plan.ready` (`policyVersion` requires `spec` approval) | `(plan, waiting_approval)` | Open typed `spec` approval card (`artifactDigest = planDigest`); set `waitingFor(approval, approvalType: "spec")` |
 | `(plan, waiting_approval)` | `approval.spec.approved` (verified in auth web session) | `(implement, running)` | Verify `waitingFor.approvalType === "spec"`; store `approvals.spec`; clear `waitingFor`; reset execution context |
@@ -221,28 +235,29 @@ type RunState = {
 | `(ci_gate, retry_scheduled)` | `retry.timer_fired` | `(ci_gate, waiting_ci)` | Re-poll / re-trigger CI suite for `headSha`; set `waitingFor(ci)` |
 | `(ci_gate, waiting_ci)` | `ci.code_fail` (`ciRetries < 2`) | `(implement, running)` | Increment `ciRetries`; attach `failureClass` to `artifactManifest` |
 | `(ci_gate, waiting_ci)` | `ci.green` for `headSha` | `(review, running)` | Clear `waitingFor`; dispatch RO Review with `projectContextRef` + `headSha` |
-| `(review, running)` | `review.passed` (`headSha`); `policyVersion` requires neither `implementation` nor `deployment` approval (low-risk auto-ship) | `(ship, running)` | Pin `reviewPassedSha = headSha`; set `shipSubstate = "pre_merge"`; enter Main Guard directly (no `headSha`-mutating sync step) |
-| `(review, running)` | `review.passed` (`headSha`); `policyVersion` skips `implementation` approval, requires `deployment` approval (high-risk release) | `(ship, waiting_approval)` | Pin `reviewPassedSha = headSha`; set `shipSubstate = "pre_merge"`; open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval, approvalType: "deployment")` |
+| `(review, running)` | `review.passed` (`headSha`); `policyVersion` requires neither `implementation` nor `deployment` approval (low-risk auto-ship) | `(ship, running)` | Pin `reviewPassedSha = headSha`; initialize `releaseRef(reviewedHeadSha: headSha)`; set `shipSubstate = "pre_merge"`; enter Main Guard directly |
+| `(review, running)` | `review.passed` (`headSha`); `policyVersion` skips `implementation` approval, requires `deployment` approval (high-risk release) | `(ship, waiting_approval)` | Pin `reviewPassedSha = headSha`; initialize `releaseRef(reviewedHeadSha: headSha)`; set `shipSubstate = "pre_merge"`; open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval, approvalType: "deployment")` |
 | `(review, running)` | `review.passed` (`headSha`); `policyVersion` requires `implementation` approval (e.g. sensitive diff or founder code-review policy) | `(review, waiting_approval)` | Pin `reviewPassedSha = headSha`; open typed `implementation` approval card pinned to `headSha` + `diffRiskDigest`; set `waitingFor(approval, approvalType: "implementation")` |
-| `(review, waiting_approval)` | `approval.implementation.approved` for `headSha` + `diffRiskDigest`; low-risk release | `(ship, running)` | Atomically consume `approvals.implementation` (`ADR-309`) verifying `waitingFor.approvalType === "implementation"` and `reviewPassedSha === headSha`; set `shipSubstate = "pre_merge"`; clear `waitingFor` |
-| `(review, waiting_approval)` | `approval.implementation.approved` for `headSha` + `diffRiskDigest`; high-risk release (`deployment` approval required) | `(ship, waiting_approval)` | Atomically consume `approvals.implementation` (`ADR-309`); set `shipSubstate = "pre_merge"`; open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval, approvalType: "deployment")` |
+| `(review, waiting_approval)` | `approval.implementation.approved` for `headSha` + `diffRiskDigest`; low-risk release | `(ship, running)` | Atomically consume `approvals.implementation` (`ADR-309`) **and create durable `AuthorizedActionIntent(actionType: "merge_pr")`** (§1.7, R34) verifying `waitingFor.approvalType === "implementation"` and `reviewPassedSha === headSha`; set `shipSubstate = "pre_merge"`; clear `waitingFor` |
+| `(review, waiting_approval)` | `approval.implementation.approved` for `headSha` + `diffRiskDigest`; high-risk release (`deployment` approval required) | `(ship, waiting_approval)` | Atomically consume `approvals.implementation` **and create durable `AuthorizedActionIntent(actionType: "merge_pr")`** (§1.7); set `shipSubstate = "pre_merge"`; open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval, approvalType: "deployment")` |
 | `(review, waiting_approval)` | `approval.implementation.rejected` or Owner revoked | `(review, escalated)` | Set `terminalReason(approval_rejected)`; clear `waitingFor`; notify AI CTO |
 | `(review, waiting_approval)` | `git.branch_pushed` (`newHeadSha`) superseding pending review approval | `(ci_gate, waiting_ci)` | Clear `reviewPassedSha` + `approvals.implementation`; set `waitingFor(ci)` |
 | `(review, running)` | `review.code_fix` (`implRetries < 2`) | `(implement, running)` | Increment `implRetries`; attach `findingsPath` |
 | `(review, running)` | `review.design_flaw` (`replanCount < 1`) | `(plan, running)` | Increment `replanCount`; route to Persistent AI CTO for plan revision |
-| `(ship, waiting_approval)` | `approval.deployment.approved` for `headSha` | `(ship, running)` | Atomically consume `approvals.deployment` (`ADR-309`) at the pre-merge gate (when push-to-`main` auto-deploys) or at the deploy-dispatch boundary (when deploy is decoupled), verifying `waitingFor.approvalType === "deployment"` and `reviewPassedSha === headSha` |
-| `(ship, waiting_approval)` | `approval.deployment.rejected` or Owner revoked | `(ship, escalated)` | Set `terminalReason(approval_rejected)`; clear `waitingFor`; notify AI CTO |
+| `(ship, waiting_approval)` | `approval.deployment.approved` for `headSha` (pre-merge when push-to-`main` auto-deploys, or post-merge when deploy is decoupled) | `(ship, running)` | Atomically consume `approvals.deployment` (`ADR-309`) **and create durable `AuthorizedActionIntent(actionType: "deploy_release")`** (§1.7, R34), verifying `waitingFor.approvalType === "deployment"` and `reviewPassedSha === headSha`; clear `waitingFor` |
+| `(ship, waiting_approval)` | `approval.deployment.rejected`, Owner revoked, or wait timeout (pre-merge: `shipSubstate === "pre_merge"`) | `(ship, escalated)` or `(ship, timed_out)` | On reject/revoke set `terminalReason(approval_rejected)`; on wait expiry set `terminalReason(ttl_exceeded)`; clear `waitingFor`; notify AI CTO *(if `shipSubstate === "merged"` for decoupled deploy, route to post-merge reconciliation/escalation — never clean pre-merge cancel)* |
+| `(ship, running)` *(internal `ShipSubstate` steps)* | `ship.enqueued` (`pre_merge -> queued_merge`) -> `git.merged` (`queued_merge -> merged`, persists `releaseRef.mergedCommitSha`) -> `deploy.dispatched` (`merged -> deploying`, persists `deploymentId`, or suspends in `(ship, waiting_approval)` if decoupled deploy approval required) -> `deploy.succeeded` (`deploying -> verifying_service`, persists `releaseArtifactDigest`) | `(ship, running)` | Each substate transition commits atomically with `stateVersion` increment; trusted merge/deploy services execute against durable `AuthorizedActionIntent` (R34) |
 | `(ship, running)` | Any of `repoHealth`, `deployHealth`, or `serviceHealth` unhealthy/stale (while `shipSubstate` is `pre_merge` \| `queued_merge`) | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; fail `main-guard-admission` check & dequeue non-repair PRs; route `serviceHealth` failures to incident workflow |
 | `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha`; PR unaffected (`headSha` unchanged) | `(ship, running)` | Clear `waitingFor`; re-enter `shipSubstate = "pre_merge"` |
-| `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha`; PR rebased (`headSha` changed) | `(ci_gate, waiting_ci)` | Clear `reviewPassedSha` + SHA-bound `implementation`/`deployment` approvals (`spec`/`spend_cap` survive); clear `shipSubstate`; set `waitingFor(ci)` |
-| `(ship, running)` | `shipSubstate` progresses `pre_merge -> queued_merge -> merged -> deploying -> verifying_service` and `deployedSha === currentMainSha` with fresh healthy `deployHealth` & `serviceHealth` | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; stream pre-redacted execution evidence to `ArtifactStore` (`$0` LLM) & emit `run.completed` for async `Compound & Forensics` (§1.8); notify AI CTO → Founder |
+| `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha`; PR rebased (`headSha` changed) | `(ci_gate, waiting_ci)` | Clear `reviewPassedSha` + SHA-bound `implementation`/`deployment` approvals (`spec`/`spend_cap` survive); clear `shipSubstate` + `releaseRef`; set `waitingFor(ci)` |
+| `(ship, running)` *(with `shipSubstate === "verifying_service"`)* | `release.verified`: `releaseRef.mergedCommitSha` (and `releaseArtifactDigest`) confirmed present in a healthy, verified production release (`serviceHealth` + `deployHealth` fresh & healthy for `releaseRef.environmentId`, R35) | `(ship, completed)` | Record `releaseRef.verifiedAtIso`; set `terminalReason(completed)`; clear `waitingFor`; stream pre-redacted execution evidence to `ArtifactStore` (`$0` LLM) & emit `run.completed` for async `Compound & Forensics` (§1.8); notify AI CTO → Founder |
 | `(any, running)` | `budget.threshold_reached` (secondary check; primary pre-consumption check in `BudgetLedger` §1.5) and policy permits founder top-up | `(current, waiting_approval)` | Open typed `spend_cap` approval card (`artifactDigest = capDeltaDigest`, `headSha: null`); set `waitingFor(approval, approvalType: "spend_cap")` |
-| `(current, waiting_approval)` | `approval.spend_cap.approved` in auth web session | `(current, running)` | Verify `waitingFor.approvalType === "spend_cap"`; trusted `BudgetLedger` atomically consumes `approvals.spend_cap` (`ADR-309`), raises run ceiling once, preserves prior approvals, clears `waitingFor` |
+| `(current, waiting_approval)` | `approval.spend_cap.approved` in auth web session | `(current, running)` | Verify `waitingFor.approvalType === "spend_cap"`; **atomically consume `approvals.spend_cap` (`ADR-309`) and apply the `BudgetLedger` ceiling increase in ONE DB transaction** (R34), preserve prior approvals, clear `waitingFor` |
 | `(current, waiting_approval)` | `approval.spend_cap.rejected` or Owner revoked | `(current, escalated)` | Set `terminalReason(budget_cap)`; persist `evidenceRef`; release unused holds; notify AI CTO |
 | `(any, active)` | Retry cap tripped or hard budget ceiling hit (no top-up permitted) | `(current, escalated)` | Persist pre-redacted execution evidence to `ArtifactStore` (`evidenceRef`), emit `run.terminated` for async `Compound & Forensics`, open `action-required`, notify AI CTO; never auto-promote unvalidated learnings into canonical KB (§1.8) |
 | `(any, active \| waiting)` | `now >= deadlineAtIso` or wait `expiresAtIso` exceeded (pre-merge only; post-merge routes to reconciliation) | `(current, timed_out)` | Abort active handle; persist `evidenceRef` & emit `run.terminated`; notify AI CTO |
-| `(any, non_terminal)` | Founder / AI CTO cancel **before `shipSubstate` reaches `merged`** | `(current, cancelled)` | Abort active stage handle; release unused budget holds; set `terminalReason(user_cancelled)` |
-| `(ship, running)` *(with `shipSubstate` in `merged` \| `deploying` \| `verifying_service`)* | Founder cancel, deploy timeout, or post-merge fault | `(ship, escalated)` | **Post-merge cannot be silently marked `cancelled`:** reconcile actual Git/deploy state, trigger `Main Guard` / `RollbackClass` remediation or `soleur:incident`, persist `evidenceRef`, and notify AI CTO → Founder |
+| `(any, non_terminal)` | Founder / AI CTO cancel **before merge** *(if `shipSubstate === "queued_merge"`, MUST reconcile authoritative GitHub PR state and confirm dequeue/non-merge FIRST — R35)* | `(current, cancelled)` | Abort active stage handle; release unused budget holds; cancel pending `AuthorizedActionIntent`; set `terminalReason(user_cancelled)` *(if GitHub reconciliation reveals PR already merged, transition to post-merge remediation below instead)* |
+| `(ship, running \| waiting_approval)` *(with `shipSubstate` in `merged` \| `deploying` \| `verifying_service`)* | Founder cancel, deploy timeout, post-merge approval rejection/revocation, or post-merge fault | `(ship, escalated)` | **Post-merge cannot be silently marked `cancelled`:** reconcile actual Git/deploy state against `releaseRef.mergedCommitSha`, trigger `Main Guard` / `RollbackClass` remediation or `soleur:incident`, persist `evidenceRef`, and notify AI CTO → Founder |
 | `(any, non_terminal)` | Unrecoverable runtime/storage fault (pre-merge) | `(current, failed)` | Emit Sentry + WORM audit event; set `terminalReason(infra_error)` |
 
 **Core invariants:**
@@ -286,8 +301,16 @@ Durable orchestration provides **at-least-once** step execution, **not** exactly
    Define bounded per-stage reservation granularity, hard reservation expiry/TTL, maximum in-flight unbilled exposure cap, automated reaping of orphaned sandbox leases, and reconciliation for delayed provider usage reports. (`RunState.spentCents >= maxCents` is strictly a *secondary* check.)
 4. **Reconcile-before-retry against external systems:** Whenever crash/timeout recovery wakes an ambiguous in-flight stage (`status: "running"` or interrupted dispatch), the Orchestrator MUST run a read-only **external reconciliation probe** before re-executing the operation. If the external effect already landed, adopt its result and advance `RunState` rather than re-running.
 5. **Explicit compensation for partially completed operations:** Every side-effect class MUST define a bounded rollback, release, or cleanup action for partial failures so crashes never leak compute, hold locked credits, or leave broken commits on a customer branch.
-6. **Execution-epoch verification on all side effects (§2.2):** Every privileged stage dispatch, state callback, and external side effect MUST carry and verify `executionEpoch === currentExecutionEpoch`, preventing a recovered stale provider from mutating state or triggering duplicate actions.
-7. **Idempotent outbox relay:** Outbound dispatches, notifications, and WORM audit sinks are relayed idempotently by `idempotencyKey` after transaction commit — never fire-and-forget before state commit.
+6. **Ingress validation & execution-epoch separation (§2.2, R37):** Distinguish epoch-bound execution traffic from provider-independent external facts so legitimate GitHub webhooks and founder approvals survive provider replacement while stale provider authority is rejected fail-closed:
+
+| Event / Operation Origin | Required Ingress / Egress Validation |
+|---|---|
+| **Provider or worker callback** | `executionEpoch === currentExecutionEpoch` + `operationId` / `idempotencyKey` |
+| **Privileged outbound operation** (stage dispatch, merge, deploy, ledger) | `executionEpoch === currentExecutionEpoch` + `AuthorizedActionIntent` + `fencingToken` (where applicable) |
+| **External GitHub webhook** (CI, merge, deploy) | Authenticated webhook signature + provider event ID + `(repoId, revisionSha / mergedCommitSha)` correlation *(provider-independent; survives provider cutover)* |
+| **Founder approval (`ADR-309`)** | Authenticated Owner `approvalId` + `artifactDigest` + current `waitingFor(approval, approvalType)` *(provider-independent; survives provider cutover)* |
+
+7. **Idempotent outbox relay:** Outbound dispatches, notifications, and WORM audit sinks are relayed idempotently by `idempotencyKey` after transaction commit — never fire-and-forget before state commit. *(Gate 2 conformance testing MUST also cover external operations already in-flight when an old provider's `executionEpoch` is revoked.)*
 
 **External side-effect reconciliation & compensation matrix:**
 
@@ -295,8 +318,8 @@ Durable orchestration provides **at-least-once** step execution, **not** exactly
 |---|---|---|---|
 | **Git push & Draft PR (`implement` / async `compound_event`)** | `${tenantId}:${runId}:${stage}:${attempt}:git-push` (embedded as commit trailer `Soleur-Op-Key`) | Inspect remote task branch tip & PR commits for matching `Soleur-Op-Key`. If already pushed, adopt `headSha` and advance directly to `(ci_gate, waiting_ci)` without re-running agent | If crashed attempt left unfinalized/corrupt commits on disposable task branch, reset branch to recorded `baseSha` before retry; on breaker trip persist redacted execution evidence to `ArtifactStore` (`$0` LLM) for async forensics (never push unvalidated KB diffs to the feature branch) |
 | **Credit / spend ledger (`credit_ledger`)** | `${tenantId}:${runId}:${stage}:${attempt}:credit-settle` (`UNIQUE (tenant_id, idempotency_key)`) | Check ledger for existing row; `INSERT ... ON CONFLICT DO NOTHING` returns existing settlement (zero double-deduction) | `reserve -> settle -> release` protocol: reserve `maxCents` pre-dispatch; settle actual `spentCents` & release delta on completion; release unused hold on crash/cancel |
-| **GitHub merge / queue (`ship`)** | `${tenantId}:${runId}:merge:${headSha}` + `fencingToken` + GraphQL `expectedHeadOid: headSha` | Query PR merge/queue state & `headSha`; verify `fencingToken === currentFencingToken`; if already merged/queued for `headSha`, advance without re-enqueueing | On post-merge repo/deploy/service degradation, compensate via Loop 5 `Main Guard` (§1.6): rollback-safety-classified safe revert, feature-flag disable, or forward-fix + incident workflow |
-| **Tenant GHA deploy (`ADR-030` A)** | `${tenantId}:${runId}:deploy:${headSha}` (passed in `workflow_dispatch` inputs) | Query recent GHA runs on target workflow for matching `headSha` + `runId`; if running/succeeded, attach & await instead of re-dispatching | Feature flags + fix-forward (`ADR-030` A); never double-trigger non-idempotent migrations |
+| **GitHub merge / queue (`ship`)** | `${tenantId}:${runId}:merge:${headSha}` + `AuthorizedActionIntent.operationId` + `fencingToken` + GraphQL `expectedHeadOid: headSha` | Query PR merge/queue state & `mergedCommitSha`; verify `fencingToken === currentFencingToken` and durable `AuthorizedActionIntent`; if already merged/queued, adopt `releaseRef.mergedCommitSha` without re-enqueueing | On post-merge repo/deploy/service degradation, compensate via Loop 5 `Main Guard` (§1.6): rollback-safety-classified safe revert, feature-flag disable, or forward-fix + incident workflow |
+| **Tenant GHA deploy (`ADR-030` A)** | `${tenantId}:${runId}:deploy:${mergedCommitSha}` + `AuthorizedActionIntent.operationId` (passed in `workflow_dispatch` inputs — keyed to `releaseRef.mergedCommitSha`, NOT PR `headSha`, R35) | Query recent GHA runs / deployment records on target environment for matching `mergedCommitSha` / `releaseArtifactDigest` + `runId`; if running/succeeded, attach `releaseRef.deploymentId` & await instead of re-dispatching | Feature flags + fix-forward (`ADR-030` A); never double-trigger non-idempotent migrations |
 | **Approval cards (`ADR-309`) & customer notifications** | `${tenantId}:${runId}:${stage}:notify:${headSha}` | Lookup existing active card/notification by `idempotencyKey`; reuse existing `approvalId` instead of creating duplicates | Supersede stale cards automatically when `headSha` changes (never leave orphaned approvable cards) |
 | **Sandbox compute lease (`RuntimeFactory`)** | `${tenantId}:${runId}:${stage}:${attempt}:lease` | Query active lease by `idempotencyKey` before provisioning new sandbox | Hard lease TTL + background reaper tied to `runId`/`attempt` prevents orphaned paid compute |
 
@@ -335,7 +358,7 @@ type RepoGuardState = {
 **Three independent health conditions (green CI ≠ healthy production):**
 
 1. **Repository health (`repoHealth`):** `main` branch CI build, lint, test suites, and repo invariants for `currentMainSha`.
-2. **Deployment health (`deployHealth`):** Tenant GitHub Actions deploy pipeline, migration step, and post-deploy health/canary checks for `deployedSha` (a `ship` run only transitions to `completed` once `deployedSha === currentMainSha` and `deployHealth` is healthy).
+2. **Deployment health (`deployHealth`):** Tenant GitHub Actions deploy pipeline, migration step, and post-deploy health/canary checks for `deployedSha`. **Separating repo-wide convergence from individual run completion (R35):** repository-wide Main Guard checks that `repoHealth`, `deployHealth`, and `serviceHealth` satisfy repo policy, whereas **individual run completion** requires verifying that *this run's* `releaseRef.mergedCommitSha` (and immutable `releaseArtifactDigest` / `deploymentId`) is live and healthy in `releaseRef.environmentId` (for strictly serialized MVP deploys, `deployedSha === releaseRef.mergedCommitSha`; for pipelined deploys, explicit release-inclusion confirmation even if a subsequent run already advanced `main`).
 3. **Customer-facing service health (`serviceHealth`):** Live production uptime, error-rate spikes, and SLO monitors (Better Stack / Sentry) attributed explicitly to `deployedSha` (so when `main` advances ahead of an in-flight or canaried rollout, alerts on the prior production release are never misattributed to the newly merged commit). **When a merged change passes `repoHealth` (CI green) and `deployHealth` yet degrades `serviceHealth`, Main Guard pulls the Andon Cord (`normalMergesPaused = true`) AND triggers the production incident workflow (`soleur:incident` classification/PIR, feature-flag kill or rollback-classified mitigation, business-hours human escalation, and Persistent AI CTO plain-English founder notice).**
 
 **Five mandatory Main Guard mitigations:**
@@ -375,17 +398,28 @@ type ApprovalRecord = {
   expiresAtIso: string;           // prevents stale authorization
   revokedAtIso: string | null;    // supports explicit Owner withdrawal before consume (approved -> rejected)
 };
+type AuthorizedActionIntent = {
+  operationId: string;            // deterministic idempotency key for this specific authorized external effect (R34)
+  approvalId: string;             // links immutably to the consumed ADR-309 approval_request row
+  runId: string;
+  actionType: "merge_pr" | "deploy_release" | "raise_spend_cap";
+  artifactDigest: string;         // bound digest matching the consumed approval
+  policyVersion: string;
+  status: "pending" | "dispatched" | "reconciled" | "cancelled";
+};
 ```
 
-**Trusted-layer enforcement, single-use consumption & live principal re-check invariant:** Agents NEVER interpret whether an approval satisfies a gate. Before executing any privileged action (dispatching `implement` on a gated spec, raising a tenant spend cap, merging a protected PR, or dispatching a high-risk Tenant GHA deployment), the **trusted execution layer** (`OrchestratorProvider` gate, trusted merge service, and `BudgetLedger` service) MUST programmatically enforce all of:
+**Trusted-layer enforcement, durable `AuthorizedActionIntent` & live principal re-check invariant (R34):** Agents NEVER interpret whether an approval satisfies a gate. To prevent both approval replay (for a different action) AND crash-recovery failure (if a crash occurs after consuming an approval but before dispatching the external side effect), privileged authorization executes in **two atomic phases**:
 
-1. `record.tenantId === ctx.tenantId && record.projectId === ctx.projectId && record.runId === ctx.runId`
-2. `record.approvalType === requiredType`
-3. `record.artifactDigest === currentArtifactDigest` (and `record.headSha === currentHeadSha` for code-bound types)
-4. `record.policyVersion === activePolicyVersion` (policy tightening fails closed)
-5. `record.status === "approved" && record.revokedAtIso === null && now <= record.expiresAtIso`
-6. **Live principal re-check (`ADR-309` Invariant 2):** `is_workspace_owner(workspace_id, record.approvedBy)` AND `is_workspace_member(workspace_id, record.requestedBy)` MUST hold at execution time — a demoted Owner or removed/erased member fails closed (`decider_not_owner` / `requester_not_member`).
-7. **Atomic single-use consumption for privileged actions (`deployment`, `spend_cap`, `implementation`):** Execute as one atomic conditional `UPDATE ... SET status = 'consumed', consumed_at = now() WHERE status = 'approved' AND ...` (`consume_approval` per `ADR-309`), preventing replay even across concurrent retries. *(For durable phase grant `spec`, the row remains `approved` across minor implementation retries within the same `(runId, planDigest)` per selective invalidation below, while still re-verifying checks 1–6 on every stage dispatch.)*
+1. **Atomic Consume + Intent Creation (single Postgres transaction):** Before transitioning past an approval gate, the trusted layer verifies all of:
+   - `record.tenantId === ctx.tenantId && record.projectId === ctx.projectId && record.runId === ctx.runId`
+   - `record.approvalType === requiredType`
+   - `record.artifactDigest === currentArtifactDigest` (and `record.headSha === currentHeadSha` for code-bound types)
+   - `record.policyVersion === activePolicyVersion` (policy tightening fails closed)
+   - `record.status === "approved" && record.revokedAtIso === null && now <= record.expiresAtIso`
+   - **Live principal re-check (`ADR-309` Invariant 2):** `is_workspace_owner(workspace_id, record.approvedBy)` AND `is_workspace_member(workspace_id, record.requestedBy)` (`decider_not_owner` / `requester_not_member` fails closed).
+   - **Single-use atomic consume (`deployment`, `implementation`, `spend_cap`):** In ONE atomic Postgres transaction, `consume_approval` transitions `approved -> consumed` (`consumed_at = now()`) **and** either creates the immutable **`AuthorizedActionIntent` (`status: "pending"`)** for `merge_pr` / `deploy_release` OR directly applies the `BudgetLedger` ceiling increase for `spend_cap`. *(For durable phase grant `spec`, the row remains `approved` across minor implementation retries within the same `(runId, planDigest)` per selective invalidation below, while still re-verifying all checks above on every stage dispatch.)*
+2. **Idempotent Execution Against `AuthorizedActionIntent`:** Downstream trusted boundaries (the Soleur merge service and Tenant GHA deploy dispatcher) authorize execution by verifying the **immutable `AuthorizedActionIntent`** (`operationId`, `approvalId`, `runId`, `artifactDigest`, `policyVersion`, `status in ("pending", "dispatched")`, plus `executionEpoch` & `fencingToken`). A crash-recovery retry of the **same `operationId`** succeeds cleanly without re-prompting the founder, while attempting to reuse the consumed approval for any **different** action or digest fails closed.
 
 **Selective invalidation rules (preventing unnecessary founder interruptions):**
 
@@ -593,11 +627,14 @@ function admitsRuntime(
   caps: RuntimeCapabilities,
   security: ProjectSecurityProfile,
   stage: WorkflowStageSpec,
+  expectedRuntimeVersion: string,
   expectedConfigDigest: string,
+  attestationVerifiedByTrustedAuthority: boolean, // signed/verified by Soleur's independent verification pipeline, NEVER self-reported by adapter (R38)
   nowIso: string,
 ): boolean {
-  // 1. Non-negotiable baseline controls & independently verified, unexpired attestation (R27)
+  // 1. Non-negotiable baseline controls & independently verified, unexpired attestation (R27, R38)
   if (
+    !attestationVerifiedByTrustedAuthority ||
     !caps.egressProxyEnforceable ||
     !caps.zeroHostCredentialMount ||
     !caps.crossTenantCanaryVerified ||
@@ -607,7 +644,9 @@ function admitsRuntime(
     !caps.isolation.processIsolated ||
     !caps.isolation.resourceExhaustionProtected ||
     caps.attestation.revokedAtIso !== null ||
+    caps.attestation.verifiedAtIso > nowIso ||
     caps.attestation.expiresAtIso <= nowIso ||
+    caps.attestation.runtimeVersion !== expectedRuntimeVersion ||
     caps.attestation.configurationDigest !== expectedConfigDigest
   ) {
     return false;
@@ -627,7 +666,7 @@ function admitsRuntime(
 }
 ```
 
-**Minimum security contract (all runtime providers):** Admission MUST be evaluated via `admitsRuntime(caps, project.securityProfile, stageSpec, expectedConfigDigest, nowIso)` at dispatch time before a sandbox is leased — **never** via string or enum natural ordering (`>=`), **never** trusting unverified self-declared booleans after a runtime/config change, and **never** treating `providerManaged` as an isolation rank. Any failed check fails closed before execution begins. *(Note: the `>=5` concurrent-tenant cutoff for moving off shared-kernel `bwrap` is an operational planning threshold, not evidence that the first four tenants are inherently immune to shared-kernel risk; tenants requiring hardware isolation require `allowSharedHostKernel: false` immediately.)*
+**Minimum security contract (all runtime providers):** Admission MUST be evaluated via `admitsRuntime(caps, project.securityProfile, stageSpec, expectedRuntimeVersion, expectedConfigDigest, attestationVerifiedByTrustedAuthority, nowIso)` at dispatch time before a sandbox is leased — **never** via string or enum natural ordering (`>=`), **never** trusting adapter-self-reported booleans or unverified attestations (provenance, declared capability-set binding, runtime version, and compliance approval MUST come from Soleur's independent verification pipeline — R38), and **never** treating `providerManaged` as an isolation rank. Any failed check fails closed before execution begins. *(Note: the `>=5` concurrent-tenant cutoff for moving off shared-kernel `bwrap` is an operational planning threshold, not evidence that the first four tenants are inherently immune to shared-kernel risk; tenants requiring hardware isolation require `allowSharedHostKernel: false` immediately.)*
 
 **Read-Only Review Harness — Enforced Outside the LLM:** The `mode: "ro"` Review harness MUST enforce all five restrictions at the **Trusted Execution Boundary** (OS/RPC/network layer), never relying on prompt compliance:
 
@@ -691,14 +730,16 @@ Keep the Factory architecture **cleanly pluggable and source-available under Sol
 
 **Rationale:** (1) Protects the core reliability/safety moat from immediate hosted-competitor forks; (2) avoids freezing immature public plugin interfaces before Pilots #1–5 validate them in production; (3) prevents a 4-person team from absorbing an uncompensated non-ICP self-hosting support tax (Helm/Docker packaging, third-party adapters, issue triage) during `#13980`; and (4) preserves full optionality for a Phase 2+ Self-Hosted `BSL 1.1` / Enterprise VPC expansion track.
 
-### 4. Architecture Acceptance Checklist (46 Scenarios — Gated Across Gates 1–3)
+### 4. Architecture Acceptance Checklist (51 Scenarios — Gated Across Gates 1–3)
 
-Not all **46 scenarios** run during the 1–2 day Gate 1 feasibility spike. Gate 1 proves API/Tunnel/fencing/DPA feasibility; **Gate 2** requires executable conformance tests before promoting `ADR-344` from `proposed` to `accepted`; and **Gate 3** requires all applicable safety-critical scenarios to pass before authorizing customer production execution:
+Not all **51 scenarios** run during the 1–2 day Gate 1 feasibility spike. Gate 1 proves API/Tunnel/fencing/DPA feasibility; **Gate 2** requires executable conformance tests before promoting `ADR-344` from `proposed` to `accepted`; and **Gate 3** requires all applicable safety-critical scenarios to pass before authorizing customer production execution:
 
-- **Durability & Recovery (8):**
+- **Durability & Recovery (10):**
   - [ ] Orchestrator crashes after stage dispatch but before acknowledgement (reconcile-before-retry avoids duplicate execution)
   - [ ] Worker crashes after pushing a commit (branch trailer `Soleur-Op-Key` reconciles `headSha` cleanly)
   - [ ] Crash after event inbox insertion before state transition commits (atomic inbox + OCC state + outbox ensures legitimate callback is never lost)
+  - [ ] Crash after approval consumption (`approved -> consumed`) but before external dispatch: the same `AuthorizedActionIntent.operationId` resumes idempotently without re-prompting or authorizing a different action (R34)
+  - [ ] Crash after `spend_cap` approval consumption but before ledger mutation: atomic consume + `BudgetLedger` update applies the approved increase exactly once (R34)
   - [ ] Duplicate completion or webhook event is received (inbox deduplication no-ops idempotently)
   - [ ] Founder approval arrives while the orchestrator is unavailable (durable delivery resumes on recovery)
   - [ ] Workflow resumes cleanly after provider restart
@@ -729,11 +770,13 @@ Not all **46 scenarios** run during the 1–2 day Gate 1 feasibility spike. Gate
 - **Async Compounding, Forensics & Privacy (2):**
   - [ ] Async `Compound & Forensics` decoupling: a background compounding timeout, rate limit, or failure cannot delay or block `Ship`, and `Review PASS` `headSha` is never mutated by KB writes prior to merge
   - [ ] Pre-redaction, GDPR erasure & COGS ceiling: secrets/PII are stripped before `ArtifactStore` writes, tenant deletion purges all `ArtifactStore` records, and hitting the internal `platform_compounding` monthly ceiling degrades gracefully to weekly batch mode without blocking feature delivery
-- **Concurrency, Merge & Production Safety (10):**
+- **Concurrency, Merge & Production Safety (12):**
   - [ ] Two agents attempt to merge simultaneously (serialized + exact monotonic `fencingToken` enforced by Soleur merge service)
   - [ ] `main` becomes red (repo, deploy, or service health) while another PR is queued (normal merges pause via `paused_andon`)
   - [ ] Main Guard trips *after* GitHub Merge Queue enqueue but *before* actual merge (`main-guard-admission` check fails and queued non-repair PR is dequeued)
-  - [ ] `main` advances while production is still serving prior `deployedSha` (`Main Guard` distinguishes `currentMainSha` from `deployedSha`, attributes `serviceHealth` alerts to `deployedSha`, and does not close `ship` as `completed` until `deployedSha === currentMainSha`)
+  - [ ] `main` advances while production is still serving prior `deployedSha` (`Main Guard` distinguishes `currentMainSha` from `deployedSha`, attributes `serviceHealth` alerts to `deployedSha`, and does not close `ship` prematurely)
+  - [ ] Run A's `releaseRef.mergedCommitSha` / artifact is verified healthy while Run B advances `main`: Run A completes independently when pipelined deployments are permitted (R35)
+  - [ ] Cancellation arrives while a queued PR (`queued_merge`) has already merged on GitHub before its webhook callback arrived: authoritative GitHub reconciliation prevents an incorrect `cancelled` terminal state and routes to post-merge remediation (R35)
   - [ ] Founder cancels (or timeout/fault occurs) *after* merge but *before* deployment completes (post-merge `ShipSubstate` reconciles repository/deploy state and triggers `RollbackClass` remediation or incident workflow rather than clean `cancelled`)
   - [ ] Deployment authorization is revoked after dispatch / merge boundary (pre-consume fails closed; post-consume routes to reconciliation/remediation)
   - [ ] Repair workflow fails to restore `main` within 1 bounded attempt (escalates P1; normal merges stay paused)
@@ -743,10 +786,11 @@ Not all **46 scenarios** run during the 1–2 day Gate 1 feasibility spike. Gate
 - **Context & Financial Consistency (2):**
   - [ ] Canonical architectural constraints change mid-run (`latestConstraintsDigest !== runBaselineConstraintsDigest`); Persistent AI CTO explicitly triggers deterministic revalidation or replanning rather than silent drift
   - [ ] Concurrent delivery runs and background `platform_compounding` workflows attempt overlapping budget reservations (`SettledSpend + OutstandingReservations <= AuthorizedBudget` holds atomically)
-- **Portability & Continuity (4):**
+- **Portability & Continuity (5):**
   - [ ] New runs route to a replacement `OrchestratorProvider`
   - [ ] Existing runs drain to completion on their pinned originating provider
   - [ ] Stalled run recovers at a stage boundary from Soleur-owned `RunStateRepository`
+  - [ ] Legitimate GitHub webhook or founder approval arrives after provider replacement: the provider-independent external event is processed while stale worker `executionEpoch` authority remains rejected (R37)
   - [ ] Persistent AI CTO retains identity, canonical KB memory, and engineering objectives after a provider or harness swap
 
 ## Consequences
