@@ -275,7 +275,7 @@ type HealthVerdict = "healthy" | "degraded" | "unhealthy" | "unknown";
 
 type HealthSignal = {
   verdict: HealthVerdict;
-  mainSha: string;                // exact main commit SHA this observation applies to
+  revisionSha: string;            // exact commit SHA this observation applies to (currentMainSha for repoHealth; deployedSha for deployHealth/serviceHealth)
   observedAtIso: string;          // timestamp of probe/webhook
   ttlSeconds: number;             // stale once now > observedAtIso + ttlSeconds (fail closed)
 };
@@ -287,38 +287,42 @@ type RollbackClass =
 
 type RepoGuardState = {
   repoId: string;
-  currentMainSha: string;
+  currentMainSha: string;         // latest commit on main branch
+  deployedSha: string | null;     // commit currently serving live production (may lag currentMainSha during active rollouts/canaries)
   currentFencingToken: number;    // strictly monotonic; enforced by trusted merge path
   normalMergesPaused: boolean;
   activeRepairLease: { runId: string; fencingToken: number; expiresAtIso: string } | null;
-  repoHealth: HealthSignal;       // 1. Repository health (main CI build, lint, tests, branch invariants)
-  deployHealth: HealthSignal;     // 2. Deployment health (Tenant GHA deploy, migrations, canary probe)
-  serviceHealth: HealthSignal;    // 3. Customer-facing service health (uptime, Sentry/Better Stack SLOs)
+  repoHealth: HealthSignal;       // 1. Repository health for currentMainSha (main CI build, lint, tests, branch invariants)
+  deployHealth: HealthSignal;     // 2. Deployment health for deployedSha (Tenant GHA deploy, migrations, canary probe)
+  serviceHealth: HealthSignal;    // 3. Customer-facing service health for deployedSha (uptime, Sentry/Better Stack SLOs)
 };
 ```
 
 **Three independent health conditions (green CI ≠ healthy production):**
 
 1. **Repository health (`repoHealth`):** `main` branch CI build, lint, test suites, and repo invariants for `currentMainSha`.
-2. **Deployment health (`deployHealth`):** Tenant GitHub Actions deploy pipeline, migration step, and post-deploy health/canary checks for `currentMainSha`.
-3. **Customer-facing service health (`serviceHealth`):** Live production uptime, error-rate spikes, and SLO monitors (Better Stack / Sentry). **When a merged change passes `repoHealth` (CI green) and `deployHealth` yet degrades `serviceHealth`, Main Guard pulls the Andon Cord (`normalMergesPaused = true`) AND triggers the production incident workflow (`soleur:incident` classification/PIR, feature-flag kill or rollback-classified mitigation, business-hours human escalation, and Persistent AI CTO plain-English founder notice).**
+2. **Deployment health (`deployHealth`):** Tenant GitHub Actions deploy pipeline, migration step, and post-deploy health/canary checks for `deployedSha` (a `ship` run only transitions to `completed` once `deployedSha === currentMainSha` and `deployHealth` is healthy).
+3. **Customer-facing service health (`serviceHealth`):** Live production uptime, error-rate spikes, and SLO monitors (Better Stack / Sentry) attributed explicitly to `deployedSha` (so when `main` advances ahead of an in-flight or canaried rollout, alerts on the prior production release are never misattributed to the newly merged commit). **When a merged change passes `repoHealth` (CI green) and `deployHealth` yet degrades `serviceHealth`, Main Guard pulls the Andon Cord (`normalMergesPaused = true`) AND triggers the production incident workflow (`soleur:incident` classification/PIR, feature-flag kill or rollback-classified mitigation, business-hours human escalation, and Persistent AI CTO plain-English founder notice).**
 
 **Five mandatory Main Guard mitigations:**
 
 | Failure Mode | Mandatory Mitigation |
 |---|---|
-| **Stale green-main status** | Bind every `HealthSignal` to `{ mainSha, observedAtIso, ttlSeconds }`. Normal merge admission MUST verify `signal.mainSha === currentMainSha` AND `now <= observedAtIso + ttlSeconds` across all three signals — stale or mismatched observations fail closed. |
+| **Stale green-main or misattributed release health** | Bind every `HealthSignal` to `{ revisionSha, observedAtIso, ttlSeconds }`. Normal merge admission MUST verify fresh `repoHealth.revisionSha === currentMainSha` AND fresh healthy `deployHealth`/`serviceHealth` for `deployedSha` (plus `deployedSha === currentMainSha` unless the repo policy explicitly allows pipelined deploys) — stale or mismatched observations fail closed. |
 | **Concurrent workers after lease expiry** | Issue a strictly monotonic **`fencingToken`** on every ship or repair lease. Because GitHub's GraphQL `enqueuePullRequest` / merge API does not natively validate Soleur's `fencingToken`, the **trusted merge path** MUST be a **single Soleur-controlled merge service** (exclusively holding the least-privilege GitHub App merge credential — **no agent or sandbox worker ever holds direct GitHub merge credentials**) that atomically verifies `fencingToken === repoGuardState.currentFencingToken` against `RepositoryCoordinator` (`MainGuardDO` / Restate Virtual Object) immediately before invoking GitHub with `expectedHeadOid: headSha`, rejecting any stale/zombie caller. |
 | **Repair workflow blocked by its own guard (deadlock)** | Define a **separately authorized `repair_lane`** (`AuthorizationLane = "normal" \| "repair"`). Normal merges block whenever `normalMergesPaused === true`, whereas the single active `main_repair` run holding `activeRepairLease.fencingToken` is exclusively authorized to submit hotfix/revert PRs (`enqueuePullRequest(jump: true)`) without deadlocking behind the normal gate. |
 | **Previously approved PR incompatible after repair** | After repair lands a new `currentMainSha`, every affected queued PR MUST be **rebased and revalidated against the new base**. Because rebasing changes `headSha`, Invariant 6 automatically clears `reviewPassedSha` and SHA-bound `implementation`/`deployment` approvals (while preserving unchanged `spec`/`spend_cap` approvals per §1.7), forcing fresh CI + RO Review (and fresh `deployment` approval only if required by `policyVersion`). |
 | **Unsafe automatic revert** | Classify every candidate commit's `RollbackClass` before any automated mitigation. Any commit touching **database schema/data migrations, billing/ledger schemas, auth/session boundaries, or irreversible external side effects** MUST be classified `forward_fix_only` (or `feature_flag_disable` where flagged) — **automatic `git revert` is strictly forbidden** unless `rollbackClass === "safe_auto_revert"`. |
 
-### 1.7 Typed Approval & Deployment Authorization Contract
+### 1.7 Typed Approval & Deployment Authorization Contract (Backed by `ADR-309`)
 
 SHA-pinning alone is necessary but insufficient: approving a feature specification is not equivalent to approving its code diff, production deployment, or a spend-cap increase — and invalidating *every* prior approval on a minor code fix creates approval fatigue that undermines Soleur's value proposition as an autonomous engineering department.
 
+**Explicit relationship to `ADR-309`:** Factory approvals are **backed by `ADR-309`'s durable `approval_request` mechanism** (extending the schema with `approvalType`, `runId`, `headSha`, `policyVersion`, and `artifactDigest`) and **inherit all `ADR-309` security invariants**: keyed action-bound hashing (`HMAC-SHA256`), Owner-only `decide_approval` using `auth.uid()` + `is_workspace_owner` *(note: `ADR-309` authorizes authenticated workspace Owners and does **not** mandate AAL2/MFA; optional AAL2/MFA step-up for high-risk `deployment`/`spend_cap` cards is a future policy hardening option, not an existing `ADR-309` guarantee)*, atomic single-use `consume_approval` with **live Owner & requester principal re-checks inside the same conditional `UPDATE`**, and write-once audit columns.
+
 ```ts
 type ApprovalType = "spec" | "implementation" | "deployment" | "spend_cap";
+type ApprovalStatus = "pending" | "approved" | "consumed" | "rejected" | "expired";
 
 type ApprovalRecord = {
   approvalId: string;
@@ -326,23 +330,28 @@ type ApprovalRecord = {
   projectId: string;              // scopes authorization to one customer product/repo
   runId: string;                  // associates approval with a specific workflow run
   approvalType: ApprovalType;     // maps 1:1 to the 4 founder approval semantics
-  artifactDigest: string;         // SHA-256 digest of exact spec, diff summary, release manifest, or cap delta
+  status: ApprovalStatus;         // follows ADR-309 constrained transition matrix
+  artifactDigest: string;         // keyed HMAC-SHA256 / SHA-256 digest of exact spec, diff summary, release manifest, or cap delta
   headSha: string | null;         // required for code-bound approvals (implementation, deployment); null for spec/spend_cap
   policyVersion: string;          // version of risk/authorization policy active at decision time
-  approvedBy: string;             // authenticated founder user ID (AAL2/MFA web session per ADR-309)
-  approvedAtIso: string;
+  requestedBy: string;            // requesting workspace member ID (re-checked at consume time per ADR-309)
+  approvedBy: string | null;      // authenticated workspace Owner user ID (auth.uid() + is_workspace_owner per ADR-309)
+  approvedAtIso: string | null;
+  consumedAtIso: string | null;   // write-once timestamp set atomically on single-use consume
   expiresAtIso: string;           // prevents stale authorization
-  revokedAtIso: string | null;    // supports explicit withdrawal before execution
+  revokedAtIso: string | null;    // supports explicit Owner withdrawal before consume (approved -> rejected)
 };
 ```
 
-**Trusted-layer enforcement invariant:** Agents NEVER interpret whether an approval satisfies a gate. Before executing any privileged action (dispatching `implement` on a gated spec, raising a tenant spend cap, merging a protected PR, or dispatching a high-risk Tenant GHA deployment), the **trusted execution layer** (`OrchestratorFactory` gate, GitHub App merge/deploy boundary, and `credit_ledger` service) MUST programmatically verify all of:
+**Trusted-layer enforcement, single-use consumption & live principal re-check invariant:** Agents NEVER interpret whether an approval satisfies a gate. Before executing any privileged action (dispatching `implement` on a gated spec, raising a tenant spend cap, merging a protected PR, or dispatching a high-risk Tenant GHA deployment), the **trusted execution layer** (`OrchestratorProvider` gate, trusted merge service, and `BudgetLedger` service) MUST programmatically enforce all of:
 
 1. `record.tenantId === ctx.tenantId && record.projectId === ctx.projectId && record.runId === ctx.runId`
 2. `record.approvalType === requiredType`
 3. `record.artifactDigest === currentArtifactDigest` (and `record.headSha === currentHeadSha` for code-bound types)
 4. `record.policyVersion === activePolicyVersion` (policy tightening fails closed)
-5. `record.revokedAtIso === null && now <= record.expiresAtIso`
+5. `record.status === "approved" && record.revokedAtIso === null && now <= record.expiresAtIso`
+6. **Live principal re-check (`ADR-309` Invariant 2):** `is_workspace_owner(workspace_id, record.approvedBy)` AND `is_workspace_member(workspace_id, record.requestedBy)` MUST hold at execution time — a demoted Owner or removed/erased member fails closed (`decider_not_owner` / `requester_not_member`).
+7. **Atomic single-use consumption for privileged actions (`deployment`, `spend_cap`, `implementation`):** Execute as one atomic conditional `UPDATE ... SET status = 'consumed', consumed_at = now() WHERE status = 'approved' AND ...` (`consume_approval` per `ADR-309`), preventing replay even across concurrent retries. *(For durable phase grant `spec`, the row remains `approved` across minor implementation retries within the same `(runId, planDigest)` per selective invalidation below, while still re-verifying checks 1–6 on every stage dispatch.)*
 
 **Selective invalidation rules (preventing unnecessary founder interruptions):**
 
@@ -424,7 +433,7 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 
 - **Legacy internal crons (`~74` functions) — Do NOT migrate now:** Remain untouched on existing self-hosted Inngest (`v1.53.0` / SDK `^4.26.0`) until naturally retired. Any customer-facing fallback paths still on Inngest while the spike runs retain a **documented, tested `/mnt/data` + Postgres backup/restore/reconciliation runbook** and CLO verification of the **SSPL 1.0 + 3-year Apache-2.0 future license** boundary.
 - **New customer-facing Factory Loop, `MainGuardDO`, and Async `Compound & Forensics` — Strangler target (`Cloudflare Workflows + Durable Objects (jurisdiction: "eu") + Cloudflare Queues + R2 (EU)`):** Build new customer-critical Factory orchestration directly on Cloudflare's managed durable stack behind `OrchestratorProvider` **subject to passing a mandatory 1–2 day pre-partner technical & DPA spike**:
-  1. **Async Tunnel dispatch (`ADR-331`):** Verify Worker → Hetzner (`bwrap` + `keyward`) dispatch over mTLS/Cloudflare Tunnel releases the HTTP request immediately and suspends via `step.waitForEvent("stage.completed")` (`$0` CPU during long coding runs or multi-day founder approvals).
+  1. **Async Tunnel dispatch (`ADR-331`) & Cloudflare Workflows event contract:** Verify Worker → Hetzner (`bwrap` + `keyward`) dispatch over mTLS/Cloudflare Tunnel releases the HTTP request immediately and suspends via the API-valid shape `step.waitForEvent("wait-stage-completion", { type: "stage-completed", timeout })`, resumed by `instance.sendEvent({ type: "stage-completed", payload })` (`$0` CPU during long coding runs or multi-day founder approvals). Because Cloudflare Workflows enforces `^[a-zA-Z0-9_][a-zA-Z0-9-_]*$` (no dots `.` in event `type`), the Cloudflare `OrchestratorProvider` adapter MUST normalize dotted domain event names (e.g., `approval.spec.approved` -> `approval-spec-approved`). The spike MUST also verify catching `waitForEvent` timeout exceptions cleanly to transition the run to `status: "timed_out"`.
   2. **`MainGuardDO` fencing + `Queues` batching:** Verify 1 EU-pinned Durable Object per `repoId` enforces monotonic fencing tokens on the trusted merge path, and Cloudflare Queues cleanly drives `compound_event` + `forensics_batch` into Cloudflare R2 (EU).
   3. **Metered cost check:** Model total metered cost (Workflows steps + DO requests + Queues ops + R2 storage) under worst-case retry loops against the `<40%` Segment B COGS target.
   4. **CLO / GDPR & DPA gate (`soleur:gdpr-gate`):** Confirm contractual DPA scope covers **Workflows, Durable Objects, Queues, and R2**, record the Article 30 processing activity, and explicitly accept/document Cloudflare's EU-jurisdiction caveat (execution/state pinned to EU; management/settings metadata remains global; Cloudflare Inc remains a US corporate importer under DPF + SCCs).
@@ -445,7 +454,7 @@ To maximize time-to-market and minimize 4-person ops overhead without introducin
 |---|---|---|
 | **Workflows + Durable Objects (EU) + Queues + R2 (EU)** | **Adopt on Cloudflare** *(Strangler target pending 1–2d spike + DPA gate)* | Eliminates singleton Inngest VM, LUKS Redis AOF ops, and object-storage management for customer runs |
 | **Tunnel + Access + Hyperdrive + AI Gateway + OTLP Drains** | **Use as Cloudflare Glue** | Zero-public-IP Hetzner links (`ADR-331`), connection pooling from Workers into Supabase EU Postgres (`Hyperdrive`), multi-LLM fallback/metrics (`AI Gateway` with raw prompt/response body logging **disabled** for ZDR/GDPR), and platform-level Worker log/trace export into Sentry & Better Stack |
-| **Supabase (EU Postgres + AAL2 Auth + RLS)** | **Keep** *(reject Cloudflare D1)* | D1 is SQLite (no Postgres RLS, no built-in AAL2/MFA Auth, no `pg_cron`/`pgvector`); preserves 144+ migrations, tenant RLS policies, and GDPR Art. 17 cascade erasure. Use DO SQLite strictly for ephemeral coordination (`MainGuardDO`) |
+| **Supabase (EU Postgres + Auth + RLS)** | **Keep** *(reject Cloudflare D1)* | D1 is SQLite (no Postgres RLS, no built-in Auth/MFA, no `pg_cron`/`pgvector`); preserves 144+ migrations, tenant RLS policies, `ADR-309` Owner-checked RPCs, and GDPR Art. 17 cascade erasure. Use DO SQLite strictly for ephemeral coordination (`MainGuardDO`) |
 | **Doppler** | **Keep** *(reject replacing with CF Secrets Store)* | CF Secrets Store only serves Cloudflare Workers/Pages; Doppler remains the single multi-cloud SecretsOps source across Hetzner `cloud-init`, Go `keyward`, GitHub Actions, Terraform, and synced Cloudflare Workers |
 | **Sentry + Better Stack** | **Keep** *(reject replacing with CF Observability)* | CF Observability only sees Workers edge telemetry and lacks full-stack source-mapped APM, Hetzner/browser visibility, status pages, and independent external uptime paging (never place sole `serviceHealth` monitoring inside the same cloud being monitored) |
 
@@ -588,7 +597,7 @@ Keep the Factory architecture **cleanly pluggable and source-available under Sol
 
 ### 4. Architecture Acceptance Checklist (`proposed` -> `accepted` Promotion Gate)
 
-Before promoting `ADR-344` from `proposed` to `accepted` and selecting a production `OrchestratorProvider`, the following **33 scenarios** MUST be specified as executable conformance/failure-injection tests and verified during the provider spike:
+Before promoting `ADR-344` from `proposed` to `accepted` and selecting a production `OrchestratorProvider`, the following **36 scenarios** MUST be specified as executable conformance/failure-injection tests and verified during the provider spike:
 
 - **Durability & Recovery (6):**
   - [ ] Orchestrator crashes after stage dispatch but before acknowledgement (reconcile-before-retry avoids duplicate execution)
@@ -601,13 +610,15 @@ Before promoting `ADR-344` from `proposed` to `accepted` and selecting a product
   - [ ] Every normative transition-table row serializes to and from concrete `WorkflowTransitionRule` `(stage, status)` edges without losing lifecycle status
   - [ ] Terminal-state closure: no run in `completed`, `escalated`, `cancelled`, `timed_out`, or `failed` can transition back to any active or waiting status
   - [ ] Wrong-status callback rejection: a valid event for the current `stage` received while in the wrong `RunStatus` (e.g. Andon recovery event during `waiting_approval`) is rejected idempotently
-- **Security, Isolation Admission & Authorization (12):**
+- **Security, Isolation Admission & Authorization (14):**
   - [ ] Isolation capability matrix: every `(RuntimeCapabilities, ProjectSecurityProfile)` pair produces an explicit allow/deny outcome with zero string/enum natural ordering
   - [ ] Managed-sandbox attestation: a provider with `providerManaged: true` is rejected unless its underlying `IsolationCapabilities` satisfy the project's `ProjectSecurityProfile`
   - [ ] RO capability admission: `mode: "ro"` stage dispatch fails closed when neither `readOnlyMountSupported` nor `readOnlyCodeRpcEnforced` is true
   - [ ] Ephemeral runtime admission: a provider with `ephemeralPerTask: false` is rejected for any stage with `requiresEphemeralRuntime: true`
   - [ ] Policy-required `implementation` approval suspends in `(review, waiting_approval)` and cannot advance to `ship` without a matching `headSha` + diff/risk `artifactDigest`
   - [ ] New push or rebase after `implementation` approval clears `approvals.implementation` and forces a fresh gate after re-verification when policy still requires it
+  - [ ] Single-use approval anti-replay: attempting to reuse an already-`consumed` `deployment`, `spend_cap`, or `implementation` approval fails closed (`ADR-309` atomic consume)
+  - [ ] Principal demotion / removal before execution: if the approving Owner is demoted or the requesting member is removed/erased after approval but before consume, the trusted layer rejects execution (`decider_not_owner` / `requester_not_member`) and requires fresh Owner approval
   - [ ] Cross-tenant artifact, KB, or approval access is rejected at the Trusted Execution Boundary
   - [ ] Read-only Review agent attempts a file write, shell exec, or unallowlisted network request (blocked outside LLM)
   - [ ] Founder approval is revoked before deployment (trusted merge/deploy gate fails closed)
@@ -617,9 +628,10 @@ Before promoting `ADR-344` from `proposed` to `accepted` and selecting a product
 - **Async Compounding, Forensics & Privacy (2):**
   - [ ] Async `Compound & Forensics` decoupling: a background compounding timeout, rate limit, or failure cannot delay or block `Ship`, and `Review PASS` `headSha` is never mutated by KB writes prior to merge
   - [ ] Pre-redaction, GDPR erasure & COGS ceiling: secrets/PII are stripped before `ArtifactStore` writes, tenant deletion purges all `ArtifactStore` records, and hitting the internal `platform_compounding` monthly ceiling degrades gracefully to weekly batch mode without blocking feature delivery
-- **Concurrency & Production Safety (6):**
+- **Concurrency & Production Safety (7):**
   - [ ] Two agents attempt to merge simultaneously (serialized + monotonic `fencingToken` enforced)
   - [ ] `main` becomes red (repo, deploy, or service health) while another PR is queued (normal merges pause via `paused_andon`)
+  - [ ] `main` advances while production is still serving prior `deployedSha` (`Main Guard` distinguishes `currentMainSha` from `deployedSha`, attributes `serviceHealth` alerts to `deployedSha`, and does not close `ship` as `completed` until `deployedSha === currentMainSha`)
   - [ ] Repair workflow fails to restore `main` within 1 bounded attempt (escalates P1; normal merges stay paused)
   - [ ] Zombie worker resumes with an expired repository lock (trusted merge path rejects stale `fencingToken`)
   - [ ] GitHub Merge Queue `merge_group` SHA differs from the reviewed PR head SHA (required CI supports `merge_group` and re-verifies queue candidate)
