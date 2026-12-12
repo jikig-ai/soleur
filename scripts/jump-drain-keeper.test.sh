@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 SCRIPT="$ROOT/scripts/jump-drain-keeper.sh"
 WF="$ROOT/.github/workflows/jump-drain-keeper.yml"
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/jump-drain-keeper-test.XXXXXXXX")"
+TMP="$(mktemp -d /tmp/jump-drain-keeper-test.XXXXXXXX)"
 trap 'rm -rf "${TMP:?}"' EXIT
 
 passes=0
@@ -92,13 +92,21 @@ STUB
 chmod +x "$STUB_BIN/gh"
 
 make_repo() { # <dir> <holder>
-  mkdir -p "$1/apps/web-platform/infra" "$1/scripts/lib"
+  mkdir -p "$1/apps/web-platform/infra" "$1/scripts/lib" "$1/plugins/soleur/scripts"
   cp "$ROOT/scripts/lib/jump-holder.sh" "$1/scripts/lib/jump-holder.sh"
   printf 'locals {\n  jump_holder = "%s"\n}\n' "$2" > "$1/apps/web-platform/infra/tunnel.tf"
+  cat > "$1/plugins/soleur/scripts/ci-head-verdict.sh" <<'VERDICT'
+#!/usr/bin/env bash
+printf 'SOLEUR_CI_HEAD_VERDICT state=%s pr=%s sha=deadbeef run=1 reason=%s\n' \
+  "${STUB_VERDICT_STATE:-full-decided}" "${2:-0}" "${STUB_VERDICT_REASON:-ok}"
+exit "${STUB_VERDICT_RC:-0}"
+VERDICT
+  chmod +x "$1/plugins/soleur/scripts/ci-head-verdict.sh"
 }
 
-run_case() { # <repo-dir> <stub-dir> <log-file> [extra-args...]
-  local rdir="$1" sdir="$2" lfile="$3"; shift 3
+run_case() { # <repo-dir> <stub-dir> <log-name> [extra-args...]
+  local rdir="$1" sdir="$2" lname="$3"; shift 3
+  local lfile="$TMP/${lname}"
   : > "$lfile"
   OUT="$(PATH="$STUB_BIN:$PATH" JDK_TEST=1 JDK_ROOT="$rdir" STUB_DIR="$sdir" STUB_LOG="$lfile" \
     APP_GH_TOKEN="APP_TOK" ISSUE_GH_TOKEN="ISSUE_TOK" KEEPER_RUN_URL="https://example.invalid/run/1" \
@@ -111,7 +119,7 @@ DRAIN_VAL='web-1'
 # ── 1. Inert branch (non-bastion holder) ─────────────────────────────────────────────────────
 R_INERT="$TMP/repo-inert"; make_repo "$R_INERT" "web-3"
 S_INERT="$TMP/stub-inert"; mkdir -p "$S_INERT"
-run_case "$R_INERT" "$S_INERT" "$TMP/log-inert"
+run_case "$R_INERT" "$S_INERT" "log-inert"
 assert_eq "inert: exits 0 when committed holder is not bastion" "$RC" 0
 assert_contains "inert: emits status=inert holder=web-3" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=inert holder=web-3"
 assert_eq "inert: makes zero gh calls" "$(wc -l < "$TMP/log-inert" | tr -d ' ')" 0
@@ -129,7 +137,7 @@ R_FLIP="$TMP/repo-flip"; make_repo "$R_FLIP" "web-3"
   git add apps/web-platform/infra/tunnel.tf
   git commit -q -m "J-b2 flip"
 )
-CASE_EVENT=push run_case "$R_FLIP" "$S_INERT" "$TMP/log-flip"
+CASE_EVENT=push run_case "$R_FLIP" "$S_INERT" "log-flip"
 assert_eq "initial-flip: exits 0 on push transitioning non-bastion -> bastion" "$RC" 0
 assert_contains "initial-flip: emits awaiting_initial_rebase" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=awaiting_initial_rebase holder=bastion prev_holder=web-3"
 assert_eq "initial-flip: makes zero gh calls" "$(wc -l < "$TMP/log-flip" | tr -d ' ')" 0
@@ -153,7 +161,7 @@ R_BAST="$TMP/repo-bastion"; make_repo "$R_BAST" "bastion"
 
 # ── 2. Happy path (bastion holder, valid J-c PR on main) ─────────────────────────────────────
 S_OK="$TMP/stub-ok"; seed_happy "$S_OK"
-run_case "$R_BAST" "$S_OK" "$TMP/log-ok"
+run_case "$R_BAST" "$S_OK" "log-ok"
 assert_eq "happy: exits 0" "$RC" 0
 assert_contains "happy: emits status=ok pr=14100 action=updated" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=ok pr=14100 action=updated"
 assert_contains "happy: update-branch uses APP token" "$(cat "$TMP/log-ok")" "APP pr update-branch 14100"
@@ -163,7 +171,7 @@ assert_eq "happy: opens no issue" "$(grep -c 'issue create' "$TMP/log-ok" || tru
 S_UP="$TMP/stub-up"; seed_happy "$S_UP"
 echo 1 > "$S_UP/update_rc"
 echo "Branch is already up to date" > "$S_UP/update_out"
-run_case "$R_BAST" "$S_UP" "$TMP/log-up"
+run_case "$R_BAST" "$S_UP" "log-up"
 assert_eq "already-up-to-date: exits 0" "$RC" 0
 assert_contains "already-up-to-date: emits action=already_up_to_date" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=ok pr=14100 action=already_up_to_date"
 
@@ -175,7 +183,7 @@ cat > "$S_FORK/pr_list.json" <<'JSON'
   {"number":14999,"headRefName":"feat-12867-jump-c-drain","baseRefName":"main","isCrossRepository":true,"headRepository":{"name":"soleur"},"headRepositoryOwner":{"login":"attacker"}}
 ]
 JSON
-run_case "$R_BAST" "$S_FORK" "$TMP/log-fork"
+run_case "$R_BAST" "$S_FORK" "log-fork"
 assert_eq "fork-spoof: ignores cross-repo PR and updates real PR 14100" "$RC" 0
 assert_contains "fork-spoof: emits status=ok pr=14100" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=ok pr=14100"
 
@@ -187,7 +195,7 @@ cat > "$S_MULTI/pr_list.json" <<'JSON'
   {"number":14101,"headRefName":"feat-12867-jump-e-drain","baseRefName":"main","isCrossRepository":false,"headRepository":{"name":"soleur"},"headRepositoryOwner":{"login":"jikig-ai"}}
 ]
 JSON
-run_case "$R_BAST" "$S_MULTI" "$TMP/log-multi"
+run_case "$R_BAST" "$S_MULTI" "log-multi"
 assert_eq "multiple-prs: exits 1" "$RC" 1
 assert_contains "multiple-prs: fails closed as conflict" "$OUT" "reason=conflict pr=none detail=multiple-open-jump-drain-prs"
 
@@ -195,7 +203,7 @@ assert_contains "multiple-prs: fails closed as conflict" "$OUT" "reason=conflict
 S_CONF="$TMP/stub-conf"; seed_happy "$S_CONF"
 echo 1 > "$S_CONF/update_rc"
 echo "merge conflict between base and head" > "$S_CONF/update_out"
-run_case "$R_BAST" "$S_CONF" "$TMP/log-conf"
+run_case "$R_BAST" "$S_CONF" "log-conf"
 assert_eq "conflict: exits 1" "$RC" 1
 assert_contains "conflict: emits reason=conflict" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=failed reason=conflict pr=14100"
 assert_contains "conflict: opens action-required issue via ISSUE token" "$(cat "$TMP/log-conf")" "ISSUE issue create"
@@ -203,7 +211,7 @@ assert_contains "conflict: opens action-required issue via ISSUE token" "$(cat "
 # ── 3b. Failure path 1b: wrong base branch (via --jc-pr) ─────────────────────────────────────
 S_BASE="$TMP/stub-base"; seed_happy "$S_BASE"
 sed -i 's/"baseRefName":"main"/"baseRefName":"feat-12867-jump-b2-flip"/' "$S_BASE/pr_view.json"
-run_case "$R_BAST" "$S_BASE" "$TMP/log-base" --jc-pr 14100
+run_case "$R_BAST" "$S_BASE" "log-base" --jc-pr 14100
 assert_eq "wrong-base: exits 1" "$RC" 1
 assert_contains "wrong-base: emits reason=conflict" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=failed reason=conflict pr=14100"
 assert_eq "wrong-base: does not call update-branch" "$(grep -c 'pr update-branch' "$TMP/log-base" || true)" 0
@@ -211,7 +219,7 @@ assert_eq "wrong-base: does not call update-branch" "$(grep -c 'pr update-branch
 # ── 4. Failure path 2: empty diff / does not set web-1 ───────────────────────────────────────
 S_EMPTY="$TMP/stub-empty"; seed_happy "$S_EMPTY"
 echo '[]' > "$S_EMPTY/pr_files.json"
-run_case "$R_BAST" "$S_EMPTY" "$TMP/log-empty"
+run_case "$R_BAST" "$S_EMPTY" "log-empty"
 assert_eq "empty-diff: exits 1" "$RC" 1
 assert_contains "empty-diff: emits reason=empty_diff" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=failed reason=empty_diff pr=14100"
 assert_contains "empty-diff: opens action-required issue via ISSUE token" "$(cat "$TMP/log-empty")" "ISSUE issue create"
@@ -222,7 +230,7 @@ S_RED="$TMP/stub-red"; seed_happy "$S_RED"
 cat > "$S_RED/pr_view.json" <<'JSON'
 {"state":"OPEN","baseRefName":"main","headRefName":"feat-12867-jump-c-drain","mergeable":"MERGEABLE","isDraft":false,"isCrossRepository":false,"headRepository":{"name":"soleur"},"headRepositoryOwner":{"login":"jikig-ai"},"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS","status":"COMPLETED"},{"name":"infra-validation\n::error::pwn","conclusion":"FAILURE","status":"COMPLETED"}]}
 JSON
-run_case "$R_BAST" "$S_RED" "$TMP/log-red"
+run_case "$R_BAST" "$S_RED" "log-red"
 assert_eq "red-checks: exits 1" "$RC" 1
 assert_contains "red-checks: emits reason=red_checks" "$OUT" "SOLEUR_JUMP_DRAIN_KEEPER status=failed reason=red_checks pr=14100"
 assert_not_contains "red-checks: strips workflow-command ::error:: injection" "$OUT" "::error::pwn"
@@ -232,21 +240,25 @@ assert_eq "red-checks: does not call update-branch" "$(grep -c 'pr update-branch
 # ── 5b. Draft PR, empty rollup, and STALE check all fail closed ──────────────────────────────
 S_DRAFT="$TMP/stub-draft"; seed_happy "$S_DRAFT"
 sed -i 's/"isDraft":false/"isDraft":true/' "$S_DRAFT/pr_view.json"
-run_case "$R_BAST" "$S_DRAFT" "$TMP/log-draft"
+run_case "$R_BAST" "$S_DRAFT" "log-draft"
 assert_eq "draft-pr: exits 1" "$RC" 1
 assert_contains "draft-pr: fails closed as pr-is-draft" "$OUT" "reason=red_checks pr=14100 detail=pr-is-draft"
 
 S_ZERO="$TMP/stub-zero"; seed_happy "$S_ZERO"
 sed -i 's/"statusCheckRollup":\[.*\]/"statusCheckRollup":[]/' "$S_ZERO/pr_view.json"
-run_case "$R_BAST" "$S_ZERO" "$TMP/log-zero"
+run_case "$R_BAST" "$S_ZERO" "log-zero"
 assert_eq "empty-rollup: exits 1" "$RC" 1
 assert_contains "empty-rollup: fails closed as no-checks-reported" "$OUT" "detail=no-checks-reported"
 
 S_STALE="$TMP/stub-stale"; seed_happy "$S_STALE"
 sed -i 's/"conclusion":"SUCCESS"/"conclusion":"STALE"/' "$S_STALE/pr_view.json"
-run_case "$R_BAST" "$S_STALE" "$TMP/log-stale"
+run_case "$R_BAST" "$S_STALE" "log-stale"
 assert_eq "stale-check: exits 1" "$RC" 1
 assert_contains "stale-check: fails closed on STALE conclusion" "$OUT" "reason=red_checks pr=14100 detail=red-CI"
+
+STUB_VERDICT_STATE=stalled STUB_VERDICT_REASON=stale-head run_case "$R_BAST" "$S_OK" "log-stalled"
+assert_eq "stalled-verdict: exits 1" "$RC" 1
+assert_contains "stalled-verdict: fails closed when ci-head-verdict reports stalled" "$OUT" "reason=red_checks pr=14100 detail=ci-verdict-stalled-stale-head"
 
 # ── 6. Trusted-author deduplication (bot/member matches; outsider-authored marker ignored) ───
 S_DUP="$TMP/stub-dup"; seed_happy "$S_DUP"
@@ -257,7 +269,7 @@ cat > "$S_DUP/open_issues.json" <<'JSON'
   {"number":14199,"user":{"login":"github-actions[bot]","type":"Bot"},"author_association":"NONE","body":"<!-- soleur:jump-drain-keeper --> real"}
 ]
 JSON
-run_case "$R_BAST" "$S_DUP" "$TMP/log-dup"
+run_case "$R_BAST" "$S_DUP" "log-dup"
 assert_eq "dedupe: exits 1" "$RC" 1
 assert_contains "dedupe: comments on bot-authored issue 14199, skipping outsider 14198" "$(cat "$TMP/log-dup")" "ISSUE issue comment 14199"
 assert_eq "dedupe: does not open a duplicate issue" "$(grep -c 'issue create' "$TMP/log-dup" || true)" 0
@@ -267,13 +279,13 @@ echo '[]' > "$S_OUT/pr_files.json"
 cat > "$S_OUT/open_issues.json" <<'JSON'
 [{"number":14198,"user":{"login":"outsider","type":"User"},"author_association":"NONE","body":"<!-- soleur:jump-drain-keeper --> spoof"}]
 JSON
-run_case "$R_BAST" "$S_OUT" "$TMP/log-out"
+run_case "$R_BAST" "$S_OUT" "log-out"
 assert_eq "dedupe-outsider: exits 1" "$RC" 1
 assert_contains "dedupe-outsider: ignores outsider issue and creates fresh issue" "$(cat "$TMP/log-out")" "ISSUE issue create"
 assert_eq "dedupe-outsider: does not comment on outsider issue" "$(grep -c 'issue comment' "$TMP/log-out" || true)" 0
 
 # ── 6b. Input validation & xtrace refusal (#7797) ────────────────────────────────────────────
-run_case "$R_BAST" "$S_OK" "$TMP/log-badrepo" --repo "bad/repo/extra"
+run_case "$R_BAST" "$S_OK" "log-badrepo" --repo "bad/repo/extra"
 assert_eq "bad-repo: exits 2" "$RC" 2
 
 XOUT="$(APP_GH_TOKEN="LIVE_TOK" bash -x "$SCRIPT" 2>&1)"; XRC=$?

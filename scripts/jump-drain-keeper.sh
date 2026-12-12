@@ -85,7 +85,7 @@ fi
 # squash via CTO R3 `git rebase --onto`; defer cleanly so we do not open a spurious action-required issue or merge-empty
 # J-c's diff before the post-flip rebuild completes. Subsequent pushes and manual workflow_dispatch run the full check.
 if [[ "${GITHUB_EVENT_NAME:-}" == "push" ]]; then
-  PREV_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jdk-prev.XXXXXXXX")"
+  PREV_DIR="$(mktemp -d /tmp/jdk-prev.XXXXXXXX)"
   trap 'rm -rf "${PREV_DIR:?}"' EXIT
   mkdir -p "$PREV_DIR/apps/web-platform/infra"
   if git -C "$ROOT" show HEAD~1:apps/web-platform/infra/tunnel.tf > "$PREV_DIR/apps/web-platform/infra/tunnel.tf" 2>/dev/null; then
@@ -225,8 +225,27 @@ if ! grep -qE "^\+  jump_holder[[:space:]]*=[[:space:]]*\"${DRAIN_TARGET}\"[[:sp
   notify_failure "empty_diff" "$JC_PR" "tunnel-tf-diff-does-not-set-${DRAIN_TARGET}"
 fi
 
-# 4. Fail-closed check status evaluation (allowlist: SUCCESS/NEUTRAL/SKIPPED completed, or in-flight status;
-# empty rollup or any other conclusion including FAILURE/ERROR/TIMED_OUT/CANCELLED/ACTION_REQUIRED/STALE fails).
+# 4. Authoritative CI head verdict (plugins/soleur/scripts/ci-head-verdict.sh) plus fail-closed check-rollup allowlist
+# (SUCCESS/NEUTRAL/SKIPPED completed, or in-flight status; empty rollup or any other conclusion including
+# FAILURE/ERROR/TIMED_OUT/CANCELLED/ACTION_REQUIRED/STALE fails).
+VERDICT_SCRIPT="$ROOT/plugins/soleur/scripts/ci-head-verdict.sh"
+if [[ ! -r "$VERDICT_SCRIPT" ]]; then
+  notify_failure "unreadable" "$JC_PR" "ci-head-verdict-missing"
+fi
+VERDICT_RC=0
+VERDICT_LINE="$(GH_TOKEN="$READ_TOKEN" bash "$VERDICT_SCRIPT" verdict "$JC_PR" --repo "$REPO" 2>/dev/null | tail -n 1)" || VERDICT_RC=$?
+VERDICT_STATE="$(sed -n 's/^SOLEUR_CI_HEAD_VERDICT state=\([^ ]*\) .*/\1/p' <<< "$VERDICT_LINE")"
+VERDICT_REASON="$(sed -n 's/^SOLEUR_CI_HEAD_VERDICT .* reason=\([^ ]*\).*/\1/p' <<< "$VERDICT_LINE")"
+if [[ "$VERDICT_RC" -ne 0 || -z "$VERDICT_STATE" ]]; then
+  notify_failure "unreadable" "$JC_PR" "ci-verdict-rc-${VERDICT_RC}-${VERDICT_REASON:-unparseable}"
+fi
+case "$VERDICT_STATE" in
+  full-decided|pending-full|n/a) ;;
+  *)
+    notify_failure "red_checks" "$JC_PR" "ci-verdict-${VERDICT_STATE}-${VERDICT_REASON:-unknown}"
+    ;;
+esac
+
 CHECK_COUNT="$(jq -r '(.statusCheckRollup // []) | length' <<< "$PR_JSON" 2>/dev/null)" || \
   notify_failure "unreadable" "$JC_PR" "status-checks-unreadable"
 if [[ ! "$CHECK_COUNT" =~ ^[0-9]+$ || "$CHECK_COUNT" -eq 0 ]]; then
