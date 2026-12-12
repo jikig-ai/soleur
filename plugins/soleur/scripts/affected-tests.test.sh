@@ -2686,7 +2686,7 @@ f4_run_split "$R_F4S" '' 124
 want_rc 6 "F4p: armed rc=124 + empty sidecar exits 6"
 want_field "F4p: reason is budget-deferred" reason 'budget-deferred'
 want_stdout "F4p: stdout emits AFFECTED_GATE_BUDGET_EXPIRED on budget-deferred" '^AFFECTED_GATE_BUDGET_EXPIRED budget_s=60 runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to scripts/test-all\.sh$'
-want_stdout "F4p: stdout emits AFFECTED_GATE_BUDGET_DEFERRED" 'AFFECTED_GATE_BUDGET_DEFERRED'
+want_stdout "F4p: stdout emits AFFECTED_GATE_BUDGET_DEFERRED" '^AFFECTED_GATE_BUDGET_DEFERRED'
 # F4q: armed 60 s budget + rc=137 (sidecar red vs empty sidecar).
 f4_run_split "$R_F4S" 'suite-a\t1\t@NOW\n' 137
 want_rc 1 "F4q: armed rc=137 + timely sidecar red exits 1"
@@ -2697,6 +2697,7 @@ want_stderr "F4q: rc=137 failed-before-budget notes deferral suppressed on stder
 want_no_stderr "F4q: rc=137 failed-before-budget never claims deferral still applies" 'deferral still applies'
 f4_run_split "$R_F4S" '' 137
 want_rc 6 "F4q2: armed rc=137 + empty sidecar exits 6"
+want_field "F4q2: reason is budget-deferred" reason 'budget-deferred'
 want_no_stdout "F4q2: rc=137 budget-deferred does not emit AFFECTED_GATE_BUDGET_EXPIRED" 'AFFECTED_GATE_BUDGET_EXPIRED'
 want_stderr "F4q2: rc=137 budget-deferred retains deferral still applies on stderr" 'exited 137 .*deferral still applies\.'
 # F4r: unarmed budget (no CI) + rc=124 and rc=137.
@@ -2714,7 +2715,22 @@ want_field "F4r2: unarmed rc=137 reason is failed" reason 'failed'
 want_no_stdout "F4r2: unarmed rc=137 does not emit AFFECTED_GATE_BUDGET_EXPIRED" 'AFFECTED_GATE_BUDGET_EXPIRED'
 want_stderr "F4r2: unarmed rc=137 notes budget deferral is not active on stderr" 'exited 137 .*budget deferral is not active\.'
 want_no_stderr "F4r2: unarmed rc=137 never claims deferral still applies" 'deferral still applies'
-unset R_F4S R_F4U
+# F4r3: unarmed custom-command arm exiting 137 also notes budget deferral is not active (never claims deferral still applies).
+R_F4C="$(mk_repo f4custom137)"; seed_js "$R_F4C"
+assert_fixture_dir "$R_F4C"
+mkdir -p "$R_F4C/scripts"
+cat > "$R_F4C/scripts/exit137.sh" <<'FIX'
+#!/usr/bin/env bash
+exit 137
+FIX
+chmod +x "$R_F4C/scripts/exit137.sh"
+write_config "$R_F4C" '{"test_command": "bash scripts/exit137.sh", "budget_seconds": 60}'
+seal_base "$R_F4C"; commit_chg "$R_F4C" src/f4c.js "f4c"
+reset_fakes; run_gate_split "$R_F4C" gate
+want_rc 1 "F4r3: unarmed custom-command rc=137 exits 1"
+want_stderr "F4r3: unarmed custom-command rc=137 notes budget deferral is not active on stderr" 'exited 137 .*budget deferral is not active\.'
+want_no_stderr "F4r3: unarmed custom-command rc=137 never claims deferral still applies" 'deferral still applies'
+unset R_F4S R_F4U R_F4C FAKE_RUNNER_RC FAKE_RUNNER_SIDECAR
 
 # ============================ cross-run contract ===============================
 # G1-10: every run path emits the marker — a second exit site that fires before the
@@ -2755,7 +2771,7 @@ unset _kind _rc _of _xfail _badword
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
 # +28 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
 # +26 for U0-U6 (the unmerged-index refusal, J-a Guard 4).
-# +26 for F4o-F4r (budget-expiry attribution and rc=137 deferral scoping, #12728).
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-579}"
+# +30 for F4o-F4r3 (budget-expiry attribution and rc=137 deferral scoping, #12728).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-583}"
 
 

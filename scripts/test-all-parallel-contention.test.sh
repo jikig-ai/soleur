@@ -73,6 +73,8 @@ cleanup_c4() {
     kill -KILL "$_pid" 2>/dev/null || true
     wait "$_pid" 2>/dev/null || true
   done
+  C4_WT_A_PID=""
+  C4_WT_B_PID=""
 }
 trap 'cleanup_c4; rm -rf "$TMP"' EXIT
 trap 'cleanup_c4; exit 130' INT
@@ -314,16 +316,17 @@ env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
 assert_fixture_dir "$WT_B"
 
 # Workers for WT_A: record readiness, trap SIGTERM to leave evidence if ever signalled, wait on release file.
-cat > "$C4_DIR/wt_a_worker.sh" <<EOF
+cat > "$C4_DIR/wt_a_worker.sh" <<'EOF'
 #!/usr/bin/env bash
-id="\$1"
-trap 'printf "%s\n" "\$\$" > "$C4_DIR/got_term.\$id"; exit 143' TERM
-: > "$C4_DIR/ready.\$id"
-for _i in \$(seq 1 900); do
-  [[ -e "$C4_DIR/release" ]] && break
+id="$1"
+c4dir="$2"
+trap 'printf "%s\n" "$$" > "$c4dir/got_term.$id"; exit 143' TERM
+: > "$c4dir/ready.$id"
+for _i in $(seq 1 900); do
+  [[ -e "$c4dir/release" ]] && break
   sleep 0.1
 done
-echo "wtA-worker-\$id-ok"
+echo "wtA-worker-$id-ok"
 exit 0
 EOF
 cat > "$C4_DIR/wt_b_worker.sh" <<'EOF'
@@ -368,8 +371,8 @@ if declare -p _SESSION_LOCK_ACQUIRED >/dev/null 2>&1 && [[ -n "\${_SESSION_LOCK_
   _pj_lock_held=1
 fi
 _pj_resolve_run_mode
-run_suite "wtA_1" bash "$C4_DIR/wt_a_worker.sh" 1
-run_suite "wtA_2" bash "$C4_DIR/wt_a_worker.sh" 2
+run_suite "wtA_1" bash "$C4_DIR/wt_a_worker.sh" 1 "$C4_DIR"
+run_suite "wtA_2" bash "$C4_DIR/wt_a_worker.sh" 2 "$C4_DIR"
 _pj_drain
 EOF
 assert_fixture_dir "$C4_DIR"
@@ -783,46 +786,61 @@ def extract_cmdsubst(src: str, start: int, line_no: int):
     return "".join(sub), i, line_no
 
 
-def extract_unquoted_heredoc_substs(body_line: str) -> str:
-    """Return executable $(...) and `...` snippets embedded inside an unquoted heredoc line."""
+def extract_unquoted_heredoc_substs(body: str, start_ln: int):
+    """Return list of (line_no, snippet) for executable $(...) and `...` embedded in an unquoted heredoc body."""
     chunks = []
     i = 0
-    n = len(body_line)
+    n = len(body)
+    line_no = start_ln
     while i < n:
-        ch = body_line[i]
+        ch = body[i]
+        if ch == "\n":
+            line_no += 1
+            i += 1
+            continue
         if ch == "\\" and i + 1 < n:
+            if body[i + 1] == "\n":
+                line_no += 1
             i += 2
             continue
-        if ch == "$" and i + 1 < n and body_line[i + 1] == "(":
-            if i + 2 < n and body_line[i + 2] == "(":
+        if ch == "$" and i + 1 < n and body[i + 1] == "(":
+            if i + 2 < n and body[i + 2] == "(":
                 i += 3
                 continue
-            inner, next_i, _ = extract_cmdsubst(body_line, i + 2, 1)
-            chunks.append(inner)
+            c_ln = line_no
+            inner, next_i, line_no = extract_cmdsubst(body, i + 2, line_no)
+            chunks.append((c_ln, inner))
             i = next_i
             continue
         if ch == "`":
+            c_ln = line_no
             i += 1
             buf = []
-            while i < n and body_line[i] != "`":
-                if body_line[i] == "\\" and i + 1 < n:
-                    buf.append(body_line[i + 1])
+            while i < n and body[i] != "`":
+                if body[i] == "\\" and i + 1 < n:
+                    buf.append(body[i + 1])
+                    if body[i + 1] == "\n":
+                        line_no += 1
                     i += 2
                 else:
-                    buf.append(body_line[i])
+                    if body[i] == "\n":
+                        line_no += 1
+                    buf.append(body[i])
                     i += 1
             if i < n:
                 i += 1
-            chunks.append("".join(buf))
+            chunks.append((c_ln, "".join(buf)))
             continue
         i += 1
-    return "; ".join(chunks) + "\n" if chunks else "\n"
+    return chunks
 
 
-def strip_non_exec_heredocs(src: str) -> str:
-    """Keep executable heredoc bodies (including piped `| bash`); scan unquoted heredoc substitutions."""
+def strip_non_exec_heredocs(src: str, logical_name: str):
+    """Keep executable heredoc bodies (including piped `| bash`), scan interpreter heredocs and unquoted substitutions."""
     lines = src.splitlines(keepends=True)
     out = []
+    heredoc_violations = []
+    heredoc_chunks = []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -832,7 +850,10 @@ def strip_non_exec_heredocs(src: str) -> str:
             dash, quoted, delim, code = hd
             words = [os.path.basename(shell_unquote(w)) for w in re.findall(r'[^\s;|&()<>]+', code)]
             is_exec = any(w in EXEC_HEREDOC_CMDS for w in words)
+            interp_cmds = [w for w in words if w in NON_SHELL_KILL_PATTERNS]
             i += 1
+            body_start_ln = i + 1
+            body_lines = []
             while i < len(lines):
                 cur = lines[i]
                 cmp_line = cur.lstrip("\t") if dash else cur
@@ -840,16 +861,30 @@ def strip_non_exec_heredocs(src: str) -> str:
                     out.append("\n")
                     i += 1
                     break
+                body_lines.append((i + 1, cur))
                 if is_exec:
                     out.append(cur)
-                elif quoted:
-                    out.append("\n")
                 else:
-                    out.append(extract_unquoted_heredoc_substs(cur))
+                    out.append("\n")
                 i += 1
+            if interp_cmds and body_lines:
+                for ic in interp_cmds:
+                    pat = NON_SHELL_KILL_PATTERNS[ic]
+                    matched_ln = None
+                    for bln, btxt in body_lines:
+                        if pat.search(btxt):
+                            matched_ln = bln
+                            break
+                    if matched_ln is None and pat.search("".join(b for _, b in body_lines)):
+                        matched_ln = body_start_ln
+                    if matched_ln is not None:
+                        heredoc_violations.append(f"{logical_name}:{matched_ln}: forbidden non-shell signaler via {ic} heredoc")
+            if not is_exec and not quoted and body_lines:
+                full_body = "".join(b for _, b in body_lines)
+                heredoc_chunks.extend(extract_unquoted_heredoc_substs(full_body, body_start_ln))
             continue
         i += 1
-    return "".join(out)
+    return "".join(out), heredoc_violations, heredoc_chunks
 
 
 def tokenize_statements(src: str):
@@ -982,17 +1017,119 @@ def tokenize_statements(src: str):
                 tok_started = True
                 tok_line = line_no
             depth = 1
+            p_sq = False
+            p_dq = False
             buf.append("${")
             i += 2
             while i < n and depth > 0:
                 c2 = src[i]
-                if c2 == "\n":
-                    line_no += 1
+                if p_sq:
+                    if c2 == "\n":
+                        line_no += 1
+                    if c2 == "'":
+                        p_sq = False
+                    buf.append(c2)
+                    i += 1
+                    continue
+                if p_dq:
+                    if c2 == "\\" and i + 1 < n:
+                        if src[i + 1] == "\n":
+                            line_no += 1
+                        buf.append(c2)
+                        buf.append(src[i + 1])
+                        i += 2
+                        continue
+                    if c2 == '"':
+                        p_dq = False
+                        buf.append(c2)
+                        i += 1
+                        continue
+                    if c2 == "$" and i + 1 < n and src[i + 1] == "(":
+                        if i + 2 < n and src[i + 2] == "(":
+                            buf.append("$((")
+                            i += 3
+                            continue
+                        start_ln = line_no
+                        inner, next_i, line_no = extract_cmdsubst(src, i + 2, line_no)
+                        nested_chunks.append((start_ln, inner))
+                        buf.append("$(...)")
+                        i = next_i
+                        continue
+                    if c2 == "`":
+                        start_ln = line_no
+                        i += 1
+                        sub = []
+                        while i < n and src[i] != "`":
+                            if src[i] == "\\" and i + 1 < n:
+                                sub.append(src[i + 1])
+                                if src[i + 1] == "\n":
+                                    line_no += 1
+                                i += 2
+                            else:
+                                if src[i] == "\n":
+                                    line_no += 1
+                                sub.append(src[i])
+                                i += 1
+                        if i < n:
+                            i += 1
+                        nested_chunks.append((start_ln, "".join(sub)))
+                        buf.append("`...`")
+                        continue
+                    if c2 == "\n":
+                        line_no += 1
+                    buf.append(c2)
+                    i += 1
+                    continue
                 if c2 == "\\" and i + 1 < n:
+                    if src[i + 1] == "\n":
+                        line_no += 1
                     buf.append(c2)
                     buf.append(src[i + 1])
                     i += 2
                     continue
+                if c2 == "'":
+                    p_sq = True
+                    buf.append(c2)
+                    i += 1
+                    continue
+                if c2 == '"':
+                    p_dq = True
+                    buf.append(c2)
+                    i += 1
+                    continue
+                if c2 == "$" and i + 1 < n and src[i + 1] == "(":
+                    if i + 2 < n and src[i + 2] == "(":
+                        buf.append("$((")
+                        i += 3
+                        continue
+                    start_ln = line_no
+                    inner, next_i, line_no = extract_cmdsubst(src, i + 2, line_no)
+                    nested_chunks.append((start_ln, inner))
+                    buf.append("$(...)")
+                    i = next_i
+                    continue
+                if c2 == "`":
+                    start_ln = line_no
+                    i += 1
+                    sub = []
+                    while i < n and src[i] != "`":
+                        if src[i] == "\\" and i + 1 < n:
+                            sub.append(src[i + 1])
+                            if src[i + 1] == "\n":
+                                line_no += 1
+                            i += 2
+                        else:
+                            if src[i] == "\n":
+                                line_no += 1
+                            sub.append(src[i])
+                            i += 1
+                    if i < n:
+                        i += 1
+                    nested_chunks.append((start_ln, "".join(sub)))
+                    buf.append("`...`")
+                    continue
+                if c2 == "\n":
+                    line_no += 1
                 if c2 == "{":
                     depth += 1
                 elif c2 == "}":
@@ -1159,6 +1296,14 @@ def tokenize_statements(src: str):
             buf.append(")")
             flush_tok()
             continue
+        if ch == "&" and ((buf and buf[-1] in (">", "<")) or (not tok_started and i + 1 < n and src[i + 1] == ">")):
+            # Keep & attached to redirection operators (2>&1, <&3, &>, &>>) rather than splitting the statement.
+            if not tok_started:
+                tok_started = True
+                tok_line = line_no
+            buf.append(ch)
+            i += 1
+            continue
         if ch in (";", "|", "&", "(", ")", "{", "}"):
             flush_stmt()
             if ch in ("|", "&") and i + 1 < n and src[i + 1] == ch:
@@ -1199,18 +1344,19 @@ def strip_wrappers(tokens):
         if skip_next:
             skip_next = False
             continue
-        if re.fullmatch(r'(?:[0-9]*)(?:>>?|<<?|[0-9]*>&[0-9-]+|&>>?)(?:\S+)?', t):
-            if re.fullmatch(r'(?:[0-9]*)(?:>>?|<<?|&>>?)', t):
+        if re.fullmatch(r'(?:[0-9]*)(?:>>?|<<?|[><]&[0-9-]+|[><]&|&>>?)(?:\S+)?', t):
+            if re.fullmatch(r'(?:[0-9]*)(?:>>?|<<?|&>>?|[><]&)', t):
                 skip_next = True
             continue
         cleaned.append((ln, t))
 
     idx = 0
+    env_s_expansions = 0
     while idx < len(cleaned):
         ln, raw = cleaned[idx]
         u = shell_unquote(raw)
         base = os.path.basename(u)
-        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', raw):
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', raw, re.DOTALL):
             idx += 1
             continue
         if base in SIMPLE_WRAPPERS:
@@ -1263,7 +1409,20 @@ def strip_wrappers(tokens):
                 if w == "--":
                     idx += 1
                     break
-                if w in ("-u", "-C", "-S", "--unset", "--chdir", "--split-string") and idx + 1 < len(cleaned):
+                if w in ("-S", "--split-string") and idx + 1 < len(cleaned) and env_s_expansions < 8:
+                    env_s_expansions += 1
+                    s_ln = cleaned[idx + 1][0]
+                    s_toks = [(s_ln, tok) for st in tokenize_statements(shell_unquote(cleaned[idx + 1][1])) for _, tok in st]
+                    cleaned = cleaned[:idx] + s_toks + cleaned[idx + 2:]
+                    continue
+                if (w.startswith("--split-string=") or (w.startswith("-S") and len(w) > 2)) and env_s_expansions < 8:
+                    env_s_expansions += 1
+                    s_ln = cleaned[idx][0]
+                    s_val = w[len("--split-string="):] if w.startswith("--split-string=") else w[2:]
+                    s_toks = [(s_ln, tok) for st in tokenize_statements(s_val) for _, tok in st]
+                    cleaned = cleaned[:idx] + s_toks + cleaned[idx + 1:]
+                    continue
+                if w in ("-u", "-C", "--unset", "--chdir") and idx + 1 < len(cleaned):
                     idx += 2
                 elif w.startswith("-") or "=" in cleaned[idx][1]:
                     idx += 1
@@ -1276,6 +1435,8 @@ def strip_wrappers(tokens):
                 w = shell_unquote(cleaned[idx][1])
                 if w == "--":
                     idx += 1
+                    if idx < len(cleaned):
+                        idx += 1  # duration after --
                     break
                 if w in ("-k", "-s", "--signal", "--kill-after") and idx + 1 < len(cleaned):
                     idx += 2
@@ -1299,7 +1460,19 @@ def strip_wrappers(tokens):
                 else:
                     break
             continue
-        if base in ("setsid", "ionice", "stdbuf"):
+        if base == "setsid":
+            idx += 1
+            while idx < len(cleaned):
+                w = shell_unquote(cleaned[idx][1])
+                if w == "--":
+                    idx += 1
+                    break
+                if w.startswith("-"):
+                    idx += 1
+                else:
+                    break
+            continue
+        if base in ("ionice", "stdbuf"):
             idx += 1
             while idx < len(cleaned):
                 w = shell_unquote(cleaned[idx][1])
@@ -1341,13 +1514,16 @@ def function_ranges_for(src: str, func_name: str):
 
 def scan_file(path: str, logical_name: str):
     raw_src = open(path, encoding="utf-8", errors="replace").read()
-    prep = strip_non_exec_heredocs(raw_src)
+    prep, heredoc_violations, heredoc_chunks = strip_non_exec_heredocs(raw_src, logical_name)
     sig_one_ranges = function_ranges_for(raw_src, "signal_one") if logical_name == "orphan-process-reaper.sh" else []
 
-    violations = []
+    violations = list(heredoc_violations)
     counts = {"decode": 0, "probe": 0, "signal": 0, "reaper_report": 0}
 
     queue = list(tokenize_statements(prep))
+    for h_ln, h_chunk in heredoc_chunks:
+        for sub in tokenize_statements(h_chunk):
+            queue.append([(h_ln, t) for _, t in sub])
     while queue:
         stmt = queue.pop(0)
         cmd, args, ln = strip_wrappers(stmt)
@@ -1389,10 +1565,16 @@ def scan_file(path: str, logical_name: str):
             pat = NON_SHELL_KILL_PATTERNS[cmd_base]
             for k, (aln, atok) in enumerate(args):
                 u = shell_unquote(atok)
-                if u in ("-c", "-e", "-E") and k + 1 < len(args):
+                if u in ("-c", "-e", "-E", "--eval") and k + 1 < len(args):
                     payload = shell_unquote(args[k + 1][1])
                     if pat.search(payload):
                         violations.append(f"{logical_name}:{aln}: forbidden non-shell signaler via {cmd_base} {u}")
+                elif u.startswith("--eval="):
+                    if pat.search(u[len("--eval="):]):
+                        violations.append(f"{logical_name}:{aln}: forbidden non-shell signaler via {cmd_base} --eval=")
+                elif len(u) > 2 and u[:2] in ("-c", "-e", "-E"):
+                    if pat.search(u[2:]):
+                        violations.append(f"{logical_name}:{aln}: forbidden non-shell signaler via {cmd_base} {u[:2]}")
             continue
 
         # Check sh/bash/source/. for `-*c*` payloads AND orphan-process-reaper.sh invocations
@@ -1400,9 +1582,12 @@ def scan_file(path: str, logical_name: str):
             for k, (aln, atok) in enumerate(args):
                 u = shell_unquote(atok)
                 if cmd_base in ("sh", "bash") and re.fullmatch(r'-[A-Za-z]*c[A-Za-z]*', u) and k + 1 < len(args):
-                    payload = shell_unquote(args[k + 1][1])
+                    c_idx = k + 1
+                    if shell_unquote(args[c_idx][1]) == "--" and c_idx + 1 < len(args):
+                        c_idx += 1
+                    payload = shell_unquote(args[c_idx][1])
                     for sub in tokenize_statements(payload):
-                        queue.append([(args[k + 1][0], t) for _, t in sub])
+                        queue.append([(args[c_idx][0], t) for _, t in sub])
                     break
                 if u.endswith("orphan-process-reaper.sh"):
                     subcmd = shell_unquote(args[k + 1][1]) if k + 1 < len(args) else ""
@@ -1584,9 +1769,11 @@ c5_run_with_override() { # <logical-name> <override-path> -> prints stdout+stder
   done
   python3 "$C5_DIR/check_signal_boundary.py" check "${args[@]}" 2>&1
 }
+C5_LAST_OUT=""
 c5_assert_red() { # <logical-name> <override-path> <expected-substr>
   local out rc=0
   out="$(c5_run_with_override "$1" "$2")" || rc=$?
+  C5_LAST_OUT="rc=$rc $out"
   if [[ "$rc" -eq 1 ]] && grep -qF "$3" <<<"$out"; then
     return 0
   fi
@@ -1638,51 +1825,60 @@ for _m3_case in \
   $'/bin/kill -TERM 0' \
   $'\\kill -TERM 0' \
   $'k\x27i\x27ll -TERM 0' \
+  $'2>&1 kill -TERM 0' \
   $'trap -- \x27kill -TERM 0\x27 EXIT' \
   $'command -p kill -TERM -- -123' \
+  $'env -S \x27kill -TERM 0\x27' \
+  $'timeout -- 5 kill -TERM 0' \
+  $'setsid -c kill -TERM 0' \
   $'echo 123 | xargs kill -TERM' \
   $'bash -ec \x27kill -TERM 0\x27' \
-  $'python3 -c \x27import os; os.kill(12345, 15)\x27'; do
+  $'bash -c -- \x27kill -TERM 0\x27' \
+  $'python3 -c \x27import os; os.kill(12345, 15)\x27' \
+  $'node --eval=\x27process.kill(12345, "SIGTERM")\x27'; do
   assert_fixture_dir "$C5_DIR"
   cp "$REPO_ROOT/scripts/test-all.sh" "$C5_DIR/m3a-test-all.sh"
   printf '\n%s\n' "$_m3_case" >> "$C5_DIR/m3a-test-all.sh"
   if ! c5_assert_red "test-all.sh" "$C5_DIR/m3a-test-all.sh" "VIOLATION:"; then
     _m3a_ok=0
-    fail "C5 M3a — mutant survived: $_m3_case"
+    fail "C5 M3a — mutant survived: $_m3_case"; dump "$C5_LAST_OUT"
   fi
 done
-(( _m3a_ok == 1 )) && pass "C5 M3a — kill 0, path-qualified, escaped, quoted, trap --, command -p, xargs, bash -ec, and python3 os.kill mutants all fail rc=1"
+(( _m3a_ok == 1 )) && pass "C5 M3a — kill 0, 2>&1, path-qualified, escaped, quoted, wrapper flags (env -S/timeout --/setsid -c/xargs/bash -c --), and non-shell signalers all fail rc=1"
 
 _m3b_ok=1
 for _m3_case in \
   $'kill -TERM -123 "$_wd_sleep"' \
   $'kill -TERM -0 "$_ENUM_TOP_PID"' \
   $'kill -TERM "${_wd_sleep:-0}"' \
+  $'echo ${_wd_sleep:-$(kill -TERM 0)}' \
   $'kill -TERM 12345 -l'; do
   assert_fixture_dir "$C5_DIR"
   cp "$REPO_ROOT/scripts/test-all.sh" "$C5_DIR/m3b-test-all.sh"
   printf '\n%s\n' "$_m3_case" >> "$C5_DIR/m3b-test-all.sh"
   if ! c5_assert_red "test-all.sh" "$C5_DIR/m3b-test-all.sh" "VIOLATION:"; then
     _m3b_ok=0
-    fail "C5 M3b — kill-parser mutant survived: $_m3_case"
+    fail "C5 M3b — kill-parser mutant survived: $_m3_case"; dump "$C5_LAST_OUT"
   fi
 done
-(( _m3b_ok == 1 )) && pass "C5 M3b — negative PGID before allowlisted var, default-expansion target, and trailing -l mutants all fail rc=1"
+(( _m3b_ok == 1 )) && pass "C5 M3b — negative PGID before allowlisted var, default-expansion target, unquoted \${...} cmdsubst, and trailing -l mutants all fail rc=1"
 
 _m3c_ok=1
 for _m3_case in \
   $'cat <<\x27EOF\x27 | bash\nkill -TERM 0\nEOF' \
   $'cat <<EOF >/dev/null\n$(kill -TERM 0)\nEOF' \
+  $'cat <<EOF >/dev/null\n$(\nkill -TERM 0\n)\nEOF' \
+  $'python3 - <<\x27EOF\x27\nimport os\nos.kill(12345, 15)\nEOF' \
   $'echo "$(echo \x27)\x27; kill -TERM 0)"'; do
   assert_fixture_dir "$C5_DIR"
   cp "$REPO_ROOT/scripts/test-all.sh" "$C5_DIR/m3c-test-all.sh"
   printf '\n%s\n' "$_m3_case" >> "$C5_DIR/m3c-test-all.sh"
   if ! c5_assert_red "test-all.sh" "$C5_DIR/m3c-test-all.sh" "VIOLATION:"; then
     _m3c_ok=0
-    fail "C5 M3c — heredoc/cmdsubst mutant survived: $_m3_case"
+    fail "C5 M3c — heredoc/cmdsubst mutant survived: $_m3_case"; dump "$C5_LAST_OUT"
   fi
 done
-(( _m3c_ok == 1 )) && pass "C5 M3c — piped heredoc, unquoted heredoc substitution, and quoted-paren cmdsubst mutants all fail rc=1"
+(( _m3c_ok == 1 )) && pass "C5 M3c — piped heredoc, single/multi-line unquoted heredoc subst, python3 heredoc, and quoted-paren cmdsubst mutants all fail rc=1"
 
 _m4_out=""; _m4_rc=0
 _m4_out="$(python3 "$C5_DIR/check_signal_boundary.py" empty 2>&1)" || _m4_rc=$?

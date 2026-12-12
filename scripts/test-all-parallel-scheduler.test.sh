@@ -49,7 +49,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=99   # the full green count (85 + 14 for A11 #12728); raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=100  # the full green count (85 + 15 for A11 #12728); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -149,8 +149,16 @@ for _i in $(seq 1 80); do
   [[ -e "${SIG_WAIT_READY:?}" ]] && break
   sleep 0.05
 done
+[[ -e "${SIG_WAIT_READY:?}" ]] || exit 1
 kill -"${SIG_NAME:-TERM}" "${SIG_RUNNER_TARGET:?}"
 exit 0
+EOF
+cat > "$FIXTURES/rc_then_wait.sh" <<'EOF'
+#!/usr/bin/env bash
+# Signals readiness ($1), waits 0.4s, then exits 143 so the wrapper overwrites 0.rc ONLY if _pj_drain did not SIGTERM it.
+: > "${1:?ready file required}"
+for _i in $(seq 1 8); do sleep 0.05; done
+exit 143
 EOF
 chmod +x "$FIXTURES"/*.sh
 
@@ -320,9 +328,10 @@ calls = {
     "a11term":   [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11term.r1"),("w2","live_wait.sh",f"{fixtures}/a11term.r2"),("post1","ok.sh"),("post2","ok.sh")],
     "a11int":    [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11int.r1"),("w2","live_wait.sh",f"{fixtures}/a11int.r2"),("post1","ok.sh"),("post2","ok.sh")],
     "a11mix":    [("a11mix_self","selfterm.sh"),("slowL","live_wait.sh",f"{fixtures}/a11mix.r1"),("a11mix_sig","sig_after.sh")],
-    "a11lock":   [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11lock.r1"),("w2","live_wait.sh",f"{fixtures}/a11lock.r2"),("post1","ok.sh")],
+    "a11lock":   [("w1","live_wait.sh",f"{fixtures}/a11lock.r1")],
     "a11unknown":[("w1","live_wait.sh",f"{fixtures}/a11unknown.r1")],
     "a11rc":     [("selfrc","ok.sh")],
+    "a11rc_skip":[("rcskip","rc_then_wait.sh",f"{fixtures}/a11rc_skip.r1")],
 }[arm]
 
 def _a11_poller(arm_name, sigs):
@@ -352,7 +361,10 @@ export SIGRED_TARGET=$$
 ''',
     "a11term": _a11_poller("a11term", ["TERM"]),
     "a11int":  _a11_poller("a11int",  ["INT"]),
-    "a11lock": _a11_poller("a11lock", ["TERM", "INT"]),
+    # A11e: first-signal lock tested synchronously in post_calls (TERM then INT before _pj_drain).
+    "a11lock": f'''
+_a11l_r1={shlex.quote(f"{fixtures}/a11lock.r1")}
+''',
     # A11c: a11mix_sig shares a lane with a11mix_self so it starts only after selfterm has completed, then waits for slowL to start and TERMs the runner.
     "a11mix": f'''
 export SIG_RUNNER_TARGET=$$
@@ -365,6 +377,9 @@ _a11u_r1={shlex.quote(f"{fixtures}/a11unknown.r1")}
 ''',
     # A11e: pre-written .rc sidecar (143) on a state=live worker must NOT receive drain attribution.
     "a11rc": '''
+''',
+    "a11rc_skip": f'''
+_a11rs_r1={shlex.quote(f"{fixtures}/a11rc_skip.r1")}
 ''',
     # Drive the sidecar writer for a spread of rcs and print the runner's own class for each.
     "couple": '''
@@ -393,16 +408,40 @@ def _fmt_call(entry):
     return f'run_suite {shlex.quote(label)} bash {argv}\n'
 
 post_calls = ""
-if arm == "a11unknown":
-    post_calls = 'for _i in $(seq 1 100); do [[ -e "$_a11u_r1" ]] && break; sleep 0.05; done; _pj_sig=1; _pj_sig_name=""\n'
-elif arm == "a11rc":
-    # Wait for worker 0 to finish naturally, then simulate a live job whose .rc=143 was already written
-    # before _pj_drain runs: _pj_drain must NOT mark _pj_term_by_runner[0] (natural exit, not drain-killed).
+if arm == "a11lock":
+    # Wait for w1 readiness, then deliver SIGTERM followed synchronously by SIGINT BEFORE _pj_drain
+    # snapshots _pj_sig_name: deleting `: "${_pj_sig_name:=...}"` overwrites SIGTERM -> SIGINT and fails RED.
     post_calls = '''
-sleep 0.2
+for _i in $(seq 1 100); do [[ -e "$_a11l_r1" ]] && break; sleep 0.05; done
+[[ -e "$_a11l_r1" ]] || exit 91
+kill -TERM $$
+kill -INT $$
+'''
+elif arm == "a11unknown":
+    post_calls = 'for _i in $(seq 1 100); do [[ -e "$_a11u_r1" ]] && break; sleep 0.05; done; [[ -e "$_a11u_r1" ]] || exit 91; _pj_sig=1; _pj_sig_name=""\n'
+elif arm == "a11rc":
+    # Poll for worker 0's .rc sidecar (no fixed sleep), wait for worker 0 exit, then simulate the TOCTOU
+    # window where _pj_term_by_runner[0] was set before .rc was observed: _pj_drain's .rc reap branch must
+    # clear _pj_term_by_runner[0]="" so deleting that clear makes this arm FAIL RED.
+    post_calls = '''
+for _i in $(seq 1 100); do [[ -f "${_pj_cap}/0.rc" ]] && break; sleep 0.05; done
+[[ -f "${_pj_cap}/0.rc" ]] || exit 91
+wait "${_pj_pid[0]}" 2>/dev/null || true
 printf '143' > "${_pj_cap}/0.rc"
 _pj_state[0]=live
 _pj_live_n=1
+_pj_term_by_runner[0]=SIGTERM
+_pj_sig=1
+_pj_sig_name=SIGTERM
+'''
+elif arm == "a11rc_skip":
+    # Worker 0 stays alive while a sentinel 0.rc=99 exists before _pj_drain: if _pj_drain's
+    # `[[ ! -f "${_pj_cap}/${j}.rc" ]]` guard skips kill -TERM, the wrapper survives 0.4s and
+    # overwrites 0.rc with 143; deleting the guard kills the wrapper early, leaving exit=99 (FAIL RED).
+    post_calls = '''
+for _i in $(seq 1 100); do [[ -e "$_a11rs_r1" ]] && break; sleep 0.05; done
+[[ -e "$_a11rs_r1" ]] || exit 91
+printf '99' > "${_pj_cap}/0.rc"
 _pj_sig=1
 _pj_sig_name=SIGTERM
 '''
@@ -1333,9 +1372,17 @@ else
 fi
 run_arm_split a11rc 2 || true
 if [[ "$ARM_RC" == "1" ]] && grep -qE '^\[KILLED\] selfrc \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: this runner did not measure what terminated it' <<<"$ARM_STDERR"; then
-  pass "A11e — worker that already wrote .rc before drain keeps did-not-measure wording"
+  pass "A11e — reap .rc sidecar clears TOCTOU drain attribution and keeps did-not-measure wording"
 else
-  fail "A11e — pre-written .rc worker was misattributed to drain (rc=$ARM_RC)"; dump "$ARM_STDERR"
+  fail "A11e — pre-written .rc worker kept TOCTOU drain attribution (rc=$ARM_RC)"; dump "$ARM_STDERR"
+fi
+rm -f "$FIXTURES/a11rc_skip.r1"
+run_arm_split a11rc_skip 2 || true
+if [[ "$ARM_RC" == "1" ]] \
+   && grep -qE '^\[KILLED\] rcskip \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: this runner did not measure what terminated it' <<<"$ARM_STDERR"; then
+  pass "A11e — live worker with pre-written .rc is not sent SIGTERM by _pj_drain and keeps did-not-measure wording"
+else
+  fail "A11e — live worker with pre-written .rc was signalled or misattributed (rc=$ARM_RC)"; dump "$ARM_STDERR"
 fi
 
 # --- Done --------------------------------------------------------------------

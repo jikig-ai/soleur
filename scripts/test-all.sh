@@ -2430,6 +2430,7 @@ _pj_fill() {  # launch what may launch, in registration order (conservative back
 }
 
 _pj_reap() {  # reap ONE completed worker; returns 1 when nothing live/observeable.
+  (( _pj_sig == 1 )) && return 1
   (( _pj_live_n == 0 )) && return 1
   local rp="" rc=0
   wait -n -p rp -- "${_pj_live_pids[@]}" || rc=$?
