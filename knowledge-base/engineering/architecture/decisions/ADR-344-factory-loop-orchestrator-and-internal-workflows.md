@@ -427,6 +427,24 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 - **Drop-in EU-sovereign fallback — Restate (`restatedev/restate`, 3-node Hetzner EU Raft):** If Cloudflare fails the 1–2 day technical, cost, or DPA spike gate, drop **Restate** directly into `OrchestratorProvider` with zero workflow redesign (built-in Raft HA in a single Rust binary, Virtual Objects for `MainGuard` + per-run state, full EU hosting on Hetzner, and **BSL 1.1 with an explicit SaaS + GUI/DSL Additional Use Grant**, subject to legal confirmation).
 - **Temporal & DBOS:** Deferred based on technical and economic fit (ops overhead / replay-determinism boilerplate for Temporal; dedicated HA Postgres isolation to avoid `Ref #5736` WAL saturation for DBOS), not funding milestones.
 
+#### 2.4 Technology Stack & Managed-Provider Boundaries (Keep vs. Adopt on Cloudflare)
+
+To maximize time-to-market and minimize 4-person ops overhead without introducing a 3rd production language or multi-month platform rewrites ahead of `#13980`, Soleur fixes two explicit stack boundaries:
+
+1. **Two-language production boundary (`TypeScript` + `Go` — no Rust application rewrite):**
+   - **Strict TypeScript (`tsc --strict`, Zod, Biome):** Web platform, Persistent AI CTO, `OrchestratorProvider`, `WorkflowDefinition` engine, deterministic CI classifier, `AgentHarnessFactory`, `BudgetLedger`, and async `Compound & Forensics`. Shares exact contract types across UI, approvals, and orchestration with zero cross-language schema drift; orchestrator CPU is `<1%` of COGS while LLM inference (`~75–85%`) dominates spend.
+   - **Go (extending existing `apps/keyward`):** Privileged host-side egress/redaction/credential proxy (`ADR-325`, `harden_linux.go`) and sandbox supervisor — already static, memory-safe, zero-`node_modules`, and integrated into CI/CodeQL.
+   - **Rust (consume as infrastructure engines, do not author a 3rd app language):** Reap Rust's performance and safety where it matters by *operating* compiled Rust engines (**Firecracker** microVMs, **Restate** if selected) rather than incurring 3-language schema duplication and slower async-Rust AI compile-fix loops.
+2. **Managed-provider boundary (Targeted Cloudflare Adoption + Glue; Keep Supabase, Doppler, Sentry & Better Stack):**
+
+| Surface | Decision | Rationale & Guardrail |
+|---|---|---|
+| **Workflows + Durable Objects (EU) + Queues + R2 (EU)** | **Adopt on Cloudflare** *(Strangler target pending 1–2d spike + DPA gate)* | Eliminates singleton Inngest VM, LUKS Redis AOF ops, and object-storage management for customer runs |
+| **Tunnel + Access + Hyperdrive + AI Gateway + OTLP Drains** | **Use as Cloudflare Glue** | Zero-public-IP Hetzner links (`ADR-331`), connection pooling from Workers into Supabase EU Postgres (`Hyperdrive`), multi-LLM fallback/metrics (`AI Gateway` with raw prompt/response body logging **disabled** for ZDR/GDPR), and platform-level Worker log/trace export into Sentry & Better Stack |
+| **Supabase (EU Postgres + AAL2 Auth + RLS)** | **Keep** *(reject Cloudflare D1)* | D1 is SQLite (no Postgres RLS, no built-in AAL2/MFA Auth, no `pg_cron`/`pgvector`); preserves 144+ migrations, tenant RLS policies, and GDPR Art. 17 cascade erasure. Use DO SQLite strictly for ephemeral coordination (`MainGuardDO`) |
+| **Doppler** | **Keep** *(reject replacing with CF Secrets Store)* | CF Secrets Store only serves Cloudflare Workers/Pages; Doppler remains the single multi-cloud SecretsOps source across Hetzner `cloud-init`, Go `keyward`, GitHub Actions, Terraform, and synced Cloudflare Workers |
+| **Sentry + Better Stack** | **Keep** *(reject replacing with CF Observability)* | CF Observability only sees Workers edge telemetry and lacks full-stack source-mapped APM, Hetzner/browser visibility, status pages, and independent external uptime paging (never place sole `serviceHealth` monitoring inside the same cloud being monitored) |
+
 ### 2.1 Soleur-Owned Security Policy, Trusted Execution Boundary & Runtime Capability Admission
 
 **Replacing a runtime provider MUST NOT implicitly replace Soleur's security model.** `bwrap` (shared kernel namespace), hardened containers (gVisor/Kata), dedicated Task VMs/microVMs, and managed sandboxes (`Cloudflare Sandbox`, `Daytona`, `E2B`) provide materially different isolation guarantees and **cannot be treated as interchangeable from a security perspective**.
