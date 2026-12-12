@@ -13,10 +13,14 @@ import {
   processCompoundingBatch,
   redactAndAssertArtifactPayload,
 } from "../src/compounding-pipeline.ts";
+import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO } from "../src/main-guard-do.ts";
+import { CloudflareOrchestratorFactory, createCanonicalHmacHeader } from "../src/workflow.ts";
 import {
   FakeClock,
+  FakeMainGuardNamespace,
   FakeQueue,
   FakeR2Bucket,
+  FakeWorkflowRuntime,
   InMemoryTelemetrySink,
   synthSecret,
 } from "./helpers.ts";
@@ -276,11 +280,69 @@ describe("Ask #3: Queues (EU) + R2 (EU) Async Compounding, Retention-Class TTL, 
       expect(result.sanitized).not.toContain(s);
     }
 
-    // Crafted adversarial ReDoS-like email input completes in <20ms
+    // Crafted adversarial ReDoS-like email input completes in <100ms
     const adversarial = `${"a.".repeat(10_000)}@invalid`;
     const t0 = performance.now();
     redactAndAssertArtifactPayload(adversarial, { telemetry });
     expect(performance.now() - t0).toBeLessThan(100);
+
+    // Crafted 200 KB adversarial PEM storm (no END markers) completes linearly in <50ms
+    const pemStorm = "-----BEGIN PRIVATE KEY----- ".repeat(6_000);
+    const tPem0 = performance.now();
+    const pemRes = redactAndAssertArtifactPayload(pemStorm, { telemetry });
+    expect(performance.now() - tPem0).toBeLessThan(100);
+    expect(pemRes.redactionCount).toBe(6_000);
+
+    // Sentence-final email, Authorization: Basic, and multi-token Cookie are all redacted cleanly
+    const sentencePii = `Contact ${synthSecret("email")}. Header Authorization: Basic dXNlcjpwYXNz and Cookie: sid=abc123; csrf=xyz987`;
+    const piiRes = redactAndAssertArtifactPayload(sentencePii, { telemetry });
+    expect(piiRes.sanitized).not.toContain(synthSecret("email"));
+    expect(piiRes.sanitized).not.toContain("dXNlcjpwYXNz");
+    expect(piiRes.sanitized).not.toContain("xyz987");
+    expect(piiRes.sanitized).toContain("[REDACTED:email_address].");
+  });
+
+  test("Dekker post-put tombstone race deletes resurrected R2 object and fails closed with tenant_erased", async () => {
+    const clock = new FakeClock();
+    const baseBucket = new FakeR2Bucket(clock);
+    const telemetry = new InMemoryTelemetrySink();
+    let triggerRace = false;
+
+    const racingBucket = {
+      jurisdiction: baseBucket.jurisdiction,
+      get: (key: string) => baseBucket.get(key),
+      delete: (keys: string | ReadonlyArray<string>) => baseBucket.delete(keys),
+      list: (opts?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }) =>
+        baseBucket.list(opts),
+      put: async (key: string, value: string) => {
+        const res = await baseBucket.put(key, value);
+        if (triggerRace && key.startsWith("v1/structured-evidence/tenant-race/")) {
+          triggerRace = false;
+          // Simulate concurrent Art. 17 erasure installing tombstone right after put()
+          await baseBucket.put(
+            "v1/erased-tenants/tenant-race.tombstone",
+            JSON.stringify({ tenantId: "tenant-race", erasedAtIso: clock.nowIso() }),
+          );
+        }
+        return res;
+      },
+    };
+
+    const store = new CloudflareR2ArtifactStore(racingBucket, telemetry, () => clock.nowMs());
+    triggerRace = true;
+    await expect(
+      store.writeArtifact({
+        tenantId: "tenant-race",
+        projectId: "proj-1",
+        runId: "run-1",
+        artifactId: "art-race",
+        retentionClass: "structured-evidence",
+        rawContent: "Concurrent write during Art. 17 purge",
+      }),
+    ).rejects.toThrow(GuardRefusalError);
+
+    // Object must have been deleted immediately by Dekker post-put cleanup
+    expect(baseBucket.keys().filter((k) => k.startsWith("v1/structured-evidence/tenant-race/"))).toEqual([]);
   });
 });
 
@@ -321,14 +383,14 @@ describe("Guard G1 — Orchestrator Zero-Secret/PII Payload & Pre-Redaction Gate
       }
     }
 
-    // Unknown field rawOutput refused
+    // Unknown field rawOutput refused and raw unknown key name is NOT echoed in telemetry
     expect(() =>
       assertMinimalOrchestratorPayload(
         {
           runId: "run-1",
           tenantId: "tenant-1",
           projectId: "proj-1",
-          rawOutput: "full llm dump",
+          [`raw_${synthSecret("email")}`]: "full llm dump",
         },
         "queue",
         telemetry,
@@ -348,12 +410,77 @@ describe("Guard G1 — Orchestrator Zero-Secret/PII Payload & Pre-Redaction Gate
     }
   });
 
-  test("G1-M2: guard quantifies across all three orchestrator surfaces (workflow, durable_object, queue)", async () => {
+  test("G1-M2: guard quantifies across all three real orchestrator surfaces (workflow, durable_object, queue)", async () => {
     const clock = new FakeClock();
-    const queue = new FakeQueue("factory-compounding-eu", clock);
-    const cq = new CloudflareCompoundingQueue(queue);
+    const telemetry = new InMemoryTelemetrySink();
 
-    // Queue write path rejects unknown field
+    // 1. Workflow surface (CloudflareOrchestratorAdapter.deliverEvent) rejects unknown field
+    const runtime = new FakeWorkflowRuntime(clock);
+    const provider = new CloudflareOrchestratorFactory(runtime, telemetry).createProvider("eu");
+    await provider.startRun({
+      runId: "r1",
+      tenantId: "t1",
+      projectId: "p1",
+      repoId: "repo-1",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 1,
+      opKey: "r1:implement:1:1",
+      timeoutMs: 10_000,
+    });
+    await expect(
+      provider.deliverEvent({
+        runId: "r1",
+        domainEventType: "stage.completed",
+        payload: JSON.parse('{"runId":"r1","tenantId":"t1","projectId":"p1","rawDiff":"secret"}'),
+      }),
+    ).rejects.toThrow(GuardRefusalError);
+
+    // 2. Durable Object surface (MainGuardDO.fetch) rejects unknown body field with 400
+    const doKey = "test-do-surface-key";
+    const ns = new FakeMainGuardNamespace(
+      (storage) =>
+        new MainGuardDO({
+          storage,
+          internalSecret: doKey,
+          repairAttestationSecret: "test-repair-key",
+          telemetry,
+          nowMs: () => clock.nowMs(),
+        }),
+    );
+    const stub = ns.jurisdiction("eu").get(ns.jurisdiction("eu").idFromName("repo-1"));
+    const badDoBody = JSON.stringify({ repoId: "repo-1", reason: "main_red", rawDiff: "secret" });
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const sig = await createCanonicalHmacHeader({
+      domain: MAIN_GUARD_HMAC_DOMAIN,
+      secret: doKey,
+      direction: "worker-to-do",
+      method: "POST",
+      path: "/v1/main-guard/repo-1/trip-andon",
+      timestampSec: tsSec,
+      nonce: "nonce-do-surface-1",
+      opKey: "repo-1:trip-andon",
+      executionEpoch: "0",
+      bodyBytes: new TextEncoder().encode(badDoBody),
+    });
+    const doRes = await stub.fetch("https://do.internal/v1/main-guard/repo-1/trip-andon", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-soleur-repo-id": "repo-1",
+        "x-soleur-timestamp": tsSec,
+        "x-soleur-nonce": "nonce-do-surface-1",
+        "soleur-op-key": "repo-1:trip-andon",
+        "x-soleur-execution-epoch": "0",
+        "x-soleur-signature": sig,
+      },
+      body: badDoBody,
+    });
+    expect(doRes.status).toBe(400);
+
+    // 3. Queue surface (CloudflareCompoundingQueue.enqueue) rejects unknown field
+    const queue = new FakeQueue("factory-compounding-eu", clock);
+    const cq = new CloudflareCompoundingQueue(queue, telemetry);
     await expect(
       cq.enqueue({
         kind: "forensics_batch",
@@ -361,14 +488,6 @@ describe("Guard G1 — Orchestrator Zero-Secret/PII Payload & Pre-Redaction Gate
       }),
     ).rejects.toThrow(GuardRefusalError);
     expect(queue.pending.length).toBe(0);
-
-    // Durable object surface rejects unknown field
-    expect(() =>
-      assertMinimalOrchestratorPayload(
-        JSON.parse('{"runId":"r1","tenantId":"t1","projectId":"p1","extraField":"bad"}'),
-        "durable_object",
-      ),
-    ).toThrow(GuardRefusalError);
   });
 
   test("G1-M3: direct writeArtifact with redacted:false or >256 KB refuses with R2.putCount === 0", async () => {
@@ -403,9 +522,23 @@ describe("Guard G1 — Orchestrator Zero-Secret/PII Payload & Pre-Redaction Gate
     expect(bucket.putCount).toBe(0);
   });
 
-  test("G1-M4 & G1-M5: meta-mutation catches disabled guard; non-canonical compliant payload passes", () => {
-    const noOpGuard = () => ({ ok: true });
-    expect(noOpGuard().ok).toBe(true);
+  test("G1-M4 & G1-M5: meta-mutation proves guard catches secret payload that a no-op guard passes; non-canonical compliant payload passes", () => {
+    const poisonedEnvelope = {
+      runId: "run-1",
+      tenantId: "tenant-1",
+      projectId: "proj-1",
+      opKey: synthSecret("anthropic"),
+    };
+    const runEnvelopeCheck = (guard: (payload: unknown) => unknown): boolean => {
+      try {
+        guard(poisonedEnvelope);
+        return false; // Disabled guard let secret through!
+      } catch (err) {
+        return err instanceof GuardRefusalError;
+      }
+    };
+    expect(runEnvelopeCheck((p) => assertMinimalOrchestratorPayload(p, "workflow"))).toBe(true);
+    expect(runEnvelopeCheck((p) => p)).toBe(false);
 
     const compliant = assertMinimalOrchestratorPayload(
       {

@@ -4,21 +4,36 @@
  *
  * Security & cost invariants:
  * - Authenticates internal RPC HMAC (`soleur-factory/v1/main-guard`) INSIDE `MainGuardDO.fetch()`
- *   (the outer Worker is never treated as the sole security boundary).
+ *   over streaming `readCapped(request, 16 KB)` with repoId bound into the signed path
+ *   (`/v1/main-guard/<repoId>/<action>`) and enforced against stored `existing.repoId`.
+ * - Redacts `activeRepairLease.attestationMac` on read-only `/state` responses.
  * - Always resolves Durable Object stubs via `namespace.jurisdiction("eu").idFromName(repoId)`.
- * - Single-row `repo_guard_state` schema, unchanged-heartbeat no-op suppression within 75% TTL,
- *   lazy on-read 3-signal SHA+TTL freshness (`alarmCalls === 0`), and ZERO outbound `fetch()`.
+ * - Single-row `repo_guard_state` schema, unchanged-heartbeat no-op suppression within 75% TTL
+ *   (clock-skew-aware), lazy on-read 3-signal SHA+TTL freshness (`alarmCalls === 0`),
+ *   and ZERO outbound `fetch()`.
  */
 
 import {
+  CONTROL_OR_SEP_RE,
+  FORBIDDEN_PROTO_KEYS,
+  GuardRefusalError,
+  SHA_RE,
+  UTF8_DECODER,
+  UTF8_ENCODER,
   assertSegmentId,
+  bytesToHex,
+  detectSensitivePatternClass,
+  hexToBytes,
   isRecord,
+  isTimestampExpiredOrInvalid,
   parseIsoTimestampMs,
+  readCapped,
   type AuthorizationLane,
   type CoordinatorAdmissionResult,
   type FencingLeaseResult,
   type GuardRefusalReason,
   type HealthSignal,
+  type RepairLease,
   type RepoGuardState,
   type RepositoryCoordinator,
   type TelemetrySink,
@@ -30,11 +45,14 @@ import {
 } from "./workflow.ts";
 
 const STATE_ROW_KEY = "repo_guard_state";
-const MAIN_GUARD_HMAC_DOMAIN = "soleur-factory/v1/main-guard";
+export const MAIN_GUARD_HMAC_DOMAIN = "soleur-factory/v1/main-guard";
 const REPAIR_ATTESTATION_DOMAIN = "soleur-factory/v1/repair-lease";
+const MAIN_GUARD_MAX_BODY_BYTES = 16 * 1024;
 const FUTURE_SKEW_MAX_MS = 60_000;
 const HEARTBEAT_NOOP_RATIO = 0.75;
 const DEFAULT_REPAIR_TTL_SECONDS = 900;
+const MAX_REPAIR_TTL_SECONDS = 3600;
+const DO_PATH_RE = /^\/v1\/main-guard\/([a-z0-9][a-z0-9_-]{0,63})\/(state|health|acquire-lease|verify-admission|trip-andon|clear-andon)$/;
 
 export interface MainGuardStorageTxn {
   get<T>(key: string): Promise<T | undefined>;
@@ -83,11 +101,127 @@ function defaultRepoState(repoId: string, nowIso: string): RepoGuardState {
   };
 }
 
+function redactStateForRead(state: RepoGuardState): RepoGuardState {
+  if (state.activeRepairLease === null) {
+    return state;
+  }
+  const { attestationMac: _omitted, ...safeLease } = state.activeRepairLease;
+  return {
+    ...state,
+    activeRepairLease: safeLease,
+  };
+}
+
+function assertAllowedBodyKeys(
+  body: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  telemetry?: TelemetrySink,
+): void {
+  const proto: unknown = Object.getPrototypeOf(body);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new GuardRefusalError("prototype_pollution_refused", 400, "Non-plain object rejected in MainGuardDO");
+  }
+  for (const key of Object.getOwnPropertyNames(body)) {
+    if (FORBIDDEN_PROTO_KEYS.has(key)) {
+      telemetry?.emit({
+        event: "redaction_refusal",
+        level: "error",
+        reason: "prototype_pollution_refused",
+        surface: "coordinator",
+      });
+      throw new GuardRefusalError("prototype_pollution_refused", 400, "Forbidden prototype key in MainGuardDO");
+    }
+    if (!allowed.has(key)) {
+      telemetry?.emit({
+        event: "redaction_refusal",
+        level: "error",
+        reason: "unknown_envelope_field_refused",
+        surface: "coordinator",
+        extra: { keyLength: key.length },
+      });
+      throw new GuardRefusalError("unknown_envelope_field_refused", 400, "Unknown field in MainGuardDO request");
+    }
+  }
+}
+
+function assertValidSha(value: unknown, field: string): string {
+  if (typeof value !== "string" || CONTROL_OR_SEP_RE.test(value) || !SHA_RE.test(value)) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, `Invalid SHA for ${field}`, { field });
+  }
+  return value;
+}
+
+function assertCleanReasonToken(value: unknown, telemetry?: TelemetrySink): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 128 || CONTROL_OR_SEP_RE.test(value)) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid reason string", { field: "reason" });
+  }
+  const sensitive = detectSensitivePatternClass(value);
+  if (sensitive !== null) {
+    telemetry?.emit({
+      event: "redaction_refusal",
+      level: "error",
+      reason: "unredacted_payload_refused",
+      surface: "coordinator",
+      extra: { patternClass: sensitive },
+    });
+    throw new GuardRefusalError(
+      "unredacted_payload_refused",
+      422,
+      `Sensitive pattern (${sensitive}) refused in MainGuardDO reason`,
+      { patternClass: sensitive },
+    );
+  }
+  return value;
+}
+
+const HEALTH_SIGNAL_KEYS: ReadonlySet<string> = new Set([
+  "source",
+  "verdict",
+  "observedAtIso",
+  "ttlSeconds",
+  "commitSha",
+  "deployedSha",
+]);
+
+function parseHealthSignal(raw: unknown, telemetry?: TelemetrySink): HealthSignal {
+  if (!isRecord(raw)) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "Health signal must be an object");
+  }
+  assertAllowedBodyKeys(raw, HEALTH_SIGNAL_KEYS, telemetry);
+  const source = raw["source"];
+  const verdict = raw["verdict"];
+  const observedAtIso = raw["observedAtIso"];
+  const ttlSeconds = raw["ttlSeconds"];
+  const commitSha = assertValidSha(raw["commitSha"], "commitSha");
+  const deployedSha = raw["deployedSha"];
+
+  if (
+    (source !== "ci" && source !== "deploy" && source !== "service_health") ||
+    (verdict !== "healthy" && verdict !== "degraded" && verdict !== "unhealthy" && verdict !== "unknown") ||
+    typeof observedAtIso !== "string" ||
+    typeof ttlSeconds !== "number" ||
+    !Number.isFinite(ttlSeconds)
+  ) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "Malformed HealthSignal fields");
+  }
+  parseIsoTimestampMs(observedAtIso, "observedAtIso");
+
+  return {
+    source,
+    verdict,
+    observedAtIso,
+    ttlSeconds,
+    commitSha,
+    ...(deployedSha !== undefined ? { deployedSha: assertValidSha(deployedSha, "deployedSha") } : {}),
+  };
+}
+
 function isSingleSignalFresh(
   signal: HealthSignal | null,
   nowMs: number,
   currentMainSha: string,
   allowPipelinedDeploys: boolean,
+  referenceDeployedSha?: string,
 ): boolean {
   if (signal === null) return false;
   if (signal.verdict !== "healthy") return false;
@@ -108,25 +242,40 @@ function isSingleSignalFresh(
   if (observedMs + signal.ttlSeconds * 1000 <= nowMs) {
     return false;
   }
-  if (signal.commitSha !== currentMainSha) {
-    return false;
+
+  if (signal.source === "ci") {
+    return signal.commitSha === currentMainSha;
   }
-  if (signal.source === "deploy" && !allowPipelinedDeploys) {
-    if (signal.deployedSha !== currentMainSha) {
-      return false;
+  if (signal.source === "deploy") {
+    if (!allowPipelinedDeploys) {
+      return signal.commitSha === currentMainSha && signal.deployedSha === currentMainSha;
     }
+    return signal.deployedSha !== undefined && signal.deployedSha === signal.commitSha;
   }
-  return true;
+  // service_health
+  if (!allowPipelinedDeploys) {
+    return signal.commitSha === currentMainSha;
+  }
+  return referenceDeployedSha !== undefined
+    ? signal.commitSha === referenceDeployedSha
+    : signal.commitSha === currentMainSha;
 }
 
 /**
  * Evaluates lazy on-read 3-signal SHA+TTL freshness without any Durable Object alarm.
  */
 export function areAllThreeSignalsFresh(state: RepoGuardState, nowMs: number): boolean {
+  const refDeployedSha = state.deploySignal?.deployedSha;
   return (
     isSingleSignalFresh(state.ciSignal, nowMs, state.currentMainSha, state.allowPipelinedDeploys) &&
     isSingleSignalFresh(state.deploySignal, nowMs, state.currentMainSha, state.allowPipelinedDeploys) &&
-    isSingleSignalFresh(state.serviceSignal, nowMs, state.currentMainSha, state.allowPipelinedDeploys)
+    isSingleSignalFresh(
+      state.serviceSignal,
+      nowMs,
+      state.currentMainSha,
+      state.allowPipelinedDeploys,
+      refDeployedSha,
+    )
   );
 }
 
@@ -154,12 +303,13 @@ function isUnchangedHeartbeatWithinNoopWindow(
   } catch {
     return false;
   }
-  // Never suppress a skewed or expired incoming heartbeat as a no-op.
+  // Never suppress a skewed (>60s) or expired incoming heartbeat as a no-op.
   if (incomingObservedMs > nowMs + FUTURE_SKEW_MAX_MS || incomingObservedMs + incoming.ttlSeconds * 1000 <= nowMs) {
     return false;
   }
   const elapsedMs = nowMs - existingObservedMs;
-  return elapsedMs >= 0 && elapsedMs < existing.ttlSeconds * 1000 * HEARTBEAT_NOOP_RATIO;
+  // Permit valid producer forward clock skew within [-FUTURE_SKEW_MAX_MS, +0.75 * ttl).
+  return elapsedMs >= -FUTURE_SKEW_MAX_MS && elapsedMs < existing.ttlSeconds * 1000 * HEARTBEAT_NOOP_RATIO;
 }
 
 function applySignalToState(state: RepoGuardState, signal: HealthSignal, nowIso: string): RepoGuardState {
@@ -184,74 +334,15 @@ function getSignalFromState(state: RepoGuardState, source: HealthSignal["source"
   }
 }
 
-async function signRepairAttestation(input: {
-  readonly secret: string;
-  readonly repoId: string;
-  readonly runId: string;
-  readonly prNumber: number;
-  readonly fencingToken: number;
-  readonly guardEpoch: number;
-}): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(input.secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const data = new TextEncoder().encode(
-    [
-      REPAIR_ATTESTATION_DOMAIN,
-      input.repoId,
-      input.runId,
-      String(input.prNumber),
-      String(input.fencingToken),
-      String(input.guardEpoch),
-    ].join("\n"),
-  );
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, data));
-  let hex = "";
-  for (let i = 0; i < sig.length; i += 1) {
-    const b = sig[i];
-    if (b !== undefined) hex += b.toString(16).padStart(2, "0");
-  }
-  return hex;
-}
-
-async function verifyRepairAttestation(input: {
-  readonly secret: string;
-  readonly repoId: string;
-  readonly runId: string;
-  readonly prNumber: number;
-  readonly fencingToken: number;
-  readonly guardEpoch: number;
-  readonly macHex: string;
-}): Promise<boolean> {
-  if (input.macHex.length !== 64 || !/^[0-9a-f]{64}$/i.test(input.macHex)) {
-    return false;
-  }
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(input.secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"],
-  );
-  const sigBytes = new Uint8Array(32);
-  for (let i = 0; i < 32; i += 1) {
-    sigBytes[i] = Number.parseInt(input.macHex.slice(i * 2, i * 2 + 2), 16);
-  }
-  const data = new TextEncoder().encode(
-    [
-      REPAIR_ATTESTATION_DOMAIN,
-      input.repoId,
-      input.runId,
-      String(input.prNumber),
-      String(input.fencingToken),
-      String(input.guardEpoch),
-    ].join("\n"),
-  );
-  return crypto.subtle.verify("HMAC", key, sigBytes, data);
+function denyAdmission(state: RepoGuardState, reason: GuardRefusalReason): CoordinatorAdmissionResult {
+  return {
+    admitted: false,
+    reason,
+    fencingToken: state.fencingToken,
+    guardEpoch: state.guardEpoch,
+    currentMainSha: state.currentMainSha,
+    normalMergesPaused: state.normalMergesPaused,
+  };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -260,6 +351,54 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { "content-type": "application/json" },
   });
 }
+
+function buildRepairAttestationBytes(input: {
+  readonly repoId: string;
+  readonly runId: string;
+  readonly prNumber: number;
+  readonly fencingToken: number;
+  readonly guardEpoch: number;
+}): Uint8Array<ArrayBuffer> {
+  const encoded = UTF8_ENCODER.encode(
+    [
+      REPAIR_ATTESTATION_DOMAIN,
+      input.repoId,
+      input.runId,
+      String(input.prNumber),
+      String(input.fencingToken),
+      String(input.guardEpoch),
+    ].join("\n"),
+  );
+  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  copy.set(encoded);
+  return copy;
+}
+
+const STATE_KEYS: ReadonlySet<string> = new Set(["repoId"]);
+const HEALTH_KEYS: ReadonlySet<string> = new Set([
+  "repoId",
+  "signal",
+  "currentMainSha",
+  "allowPipelinedDeploys",
+]);
+const ACQUIRE_KEYS: ReadonlySet<string> = new Set([
+  "repoId",
+  "lane",
+  "runId",
+  "prNumber",
+  "ttlSeconds",
+]);
+const VERIFY_KEYS: ReadonlySet<string> = new Set([
+  "repoId",
+  "lane",
+  "fencingToken",
+  "guardEpoch",
+  "runId",
+  "prNumber",
+  "repairAttestationMac",
+]);
+const TRIP_KEYS: ReadonlySet<string> = new Set(["repoId", "reason", "failingSignal"]);
+const CLEAR_KEYS: ReadonlySet<string> = new Set(["repoId", "currentMainSha", "releaseRepairRunId"]);
 
 /**
  * EU-pinned hibernation-safe Durable Object owning per-repository fencing token,
@@ -272,6 +411,7 @@ export class MainGuardDO {
   private readonly telemetry: TelemetrySink | undefined;
   private readonly nowMs: () => number;
   private readonly nonceStore = new BoundedNonceStore(2_000);
+  private repairKeyPromise: Promise<CryptoKey> | null = null;
 
   constructor(deps: {
     readonly storage: MainGuardStorage;
@@ -287,11 +427,65 @@ export class MainGuardDO {
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
 
+  private getRepairKey(): Promise<CryptoKey> {
+    if (this.repairKeyPromise === null) {
+      const encoded = UTF8_ENCODER.encode(this.repairAttestationSecret);
+      const raw = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+      raw.set(encoded);
+      this.repairKeyPromise = crypto.subtle.importKey(
+        "raw",
+        raw,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign", "verify"],
+      );
+    }
+    return this.repairKeyPromise;
+  }
+
+  private async signRepairAttestation(input: {
+    readonly repoId: string;
+    readonly runId: string;
+    readonly prNumber: number;
+    readonly fencingToken: number;
+    readonly guardEpoch: number;
+  }): Promise<string> {
+    const key = await this.getRepairKey();
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, buildRepairAttestationBytes(input)));
+    return bytesToHex(sig);
+  }
+
+  private async verifyRepairAttestation(input: {
+    readonly repoId: string;
+    readonly runId: string;
+    readonly prNumber: number;
+    readonly fencingToken: number;
+    readonly guardEpoch: number;
+    readonly macHex: string;
+  }): Promise<boolean> {
+    const sigBytes = hexToBytes(input.macHex);
+    if (sigBytes === null || sigBytes.byteLength !== 32) {
+      return false;
+    }
+    const key = await this.getRepairKey();
+    return crypto.subtle.verify("HMAC", key, sigBytes, buildRepairAttestationBytes(input));
+  }
+
+  private assertRepoOwner(existing: RepoGuardState | undefined, repoId: string): void {
+    if (existing !== undefined && existing.repoId !== repoId) {
+      throw new GuardRefusalError(
+        "cross_repo_mismatch",
+        403,
+        "Request repoId does not match Durable Object owner repoId",
+      );
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    const bodyBytes = new Uint8Array(await request.arrayBuffer());
-    if (bodyBytes.byteLength > 16 * 1024) {
-      return jsonResponse({ reason: "payload_too_large" }, 413);
+    const read = await readCapped(request, MAIN_GUARD_MAX_BODY_BYTES);
+    if (!read.ok) {
+      return jsonResponse({ reason: read.reason }, 413);
     }
 
     const auth = await verifyCanonicalHmacHeader({
@@ -304,7 +498,7 @@ export class MainGuardDO {
       nonce: request.headers.get("x-soleur-nonce") ?? "",
       opKey: request.headers.get("soleur-op-key") ?? "",
       executionEpoch: request.headers.get("x-soleur-execution-epoch") ?? "0",
-      bodyBytes,
+      bodyBytes: read.bytes,
       signatureHex: request.headers.get("x-soleur-signature") ?? "",
       nowMs: this.nowMs(),
       nonceStore: this.nonceStore,
@@ -314,15 +508,25 @@ export class MainGuardDO {
         event: "do_auth_refusal",
         level: "error",
         reason: auth.reason,
-        surface: "durable_object",
+        surface: "coordinator",
       });
       return jsonResponse({ reason: auth.reason }, 401);
     }
 
+    const pathMatch = DO_PATH_RE.exec(url.pathname);
+    if (pathMatch === null) {
+      return jsonResponse({ reason: "not_found" }, 404);
+    }
+    const pathRepoId = pathMatch[1];
+    const action = pathMatch[2];
+    if (pathRepoId === undefined || action === undefined) {
+      return jsonResponse({ reason: "not_found" }, 404);
+    }
+
     let parsed: unknown = {};
-    if (bodyBytes.byteLength > 0) {
+    if (read.bytes.byteLength > 0) {
       try {
-        parsed = JSON.parse(new TextDecoder().decode(bodyBytes));
+        parsed = JSON.parse(UTF8_DECODER.decode(read.bytes));
       } catch {
         return jsonResponse({ reason: "invalid_envelope_value" }, 400);
       }
@@ -331,69 +535,79 @@ export class MainGuardDO {
       return jsonResponse({ reason: "invalid_envelope_value" }, 400);
     }
 
-    switch (url.pathname) {
-      case "/v1/main-guard/state":
-        return this.handleGetState(parsed);
-      case "/v1/main-guard/health":
-        return this.handleRecordHealth(parsed);
-      case "/v1/main-guard/acquire-lease":
-        return this.handleAcquireLease(parsed);
-      case "/v1/main-guard/verify-admission":
-        return this.handleVerifyAdmission(parsed);
-      case "/v1/main-guard/trip-andon":
-        return this.handleTripAndon(parsed);
-      case "/v1/main-guard/clear-andon":
-        return this.handleClearAndon(parsed);
-      default:
-        return jsonResponse({ reason: "not_found" }, 404);
+    try {
+      const bodyRepoId = assertSegmentId(parsed["repoId"], "repoId");
+      if (bodyRepoId !== pathRepoId) {
+        throw new GuardRefusalError(
+          "cross_repo_mismatch",
+          403,
+          "Body repoId does not match signed path repoId",
+        );
+      }
+      const headerRepoId = request.headers.get("x-soleur-repo-id");
+      if (headerRepoId !== null && headerRepoId !== pathRepoId) {
+        throw new GuardRefusalError(
+          "cross_repo_mismatch",
+          403,
+          "Routing header repoId does not match signed path repoId",
+        );
+      }
+
+      switch (action) {
+        case "state":
+          return await this.handleGetState(parsed, pathRepoId);
+        case "health":
+          return await this.handleRecordHealth(parsed, pathRepoId);
+        case "acquire-lease":
+          return await this.handleAcquireLease(parsed, pathRepoId);
+        case "verify-admission":
+          return await this.handleVerifyAdmission(parsed, pathRepoId);
+        case "trip-andon":
+          return await this.handleTripAndon(parsed, pathRepoId);
+        case "clear-andon":
+          return await this.handleClearAndon(parsed, pathRepoId);
+        default:
+          return jsonResponse({ reason: "not_found" }, 404);
+      }
+    } catch (err) {
+      if (err instanceof GuardRefusalError) {
+        return jsonResponse({ reason: err.reason }, err.statusCode);
+      }
+      throw err;
     }
   }
 
-  private async handleGetState(body: Record<string, unknown>): Promise<Response> {
-    const repoId = assertSegmentId(body["repoId"], "repoId");
+  private async handleGetState(body: Record<string, unknown>, repoId: string): Promise<Response> {
+    assertAllowedBodyKeys(body, STATE_KEYS, this.telemetry);
     const existing = await this.storage.get<RepoGuardState>(STATE_ROW_KEY);
+    this.assertRepoOwner(existing, repoId);
     const state = existing ?? defaultRepoState(repoId, new Date(this.nowMs()).toISOString());
-    return jsonResponse(state);
+    return jsonResponse(redactStateForRead(state));
   }
 
-  private async handleRecordHealth(body: Record<string, unknown>): Promise<Response> {
-    const repoId = assertSegmentId(body["repoId"], "repoId");
-    const rawSignal = body["signal"];
-    if (!isRecord(rawSignal)) {
-      return jsonResponse({ reason: "invalid_envelope_value" }, 400);
-    }
-    const source = rawSignal["source"];
-    const verdict = rawSignal["verdict"];
-    const observedAtIso = rawSignal["observedAtIso"];
-    const ttlSeconds = rawSignal["ttlSeconds"];
-    const commitSha = rawSignal["commitSha"];
-    const deployedSha = rawSignal["deployedSha"];
-    if (
-      (source !== "ci" && source !== "deploy" && source !== "service_health") ||
-      (verdict !== "healthy" && verdict !== "degraded" && verdict !== "unhealthy" && verdict !== "unknown") ||
-      typeof observedAtIso !== "string" ||
-      typeof ttlSeconds !== "number" ||
-      typeof commitSha !== "string"
-    ) {
-      return jsonResponse({ reason: "invalid_envelope_value" }, 400);
-    }
-    const signal: HealthSignal = {
-      source,
-      verdict,
-      observedAtIso,
-      ttlSeconds,
-      commitSha,
-      ...(typeof deployedSha === "string" ? { deployedSha } : {}),
-    };
-    const nextMainSha = typeof body["currentMainSha"] === "string" ? body["currentMainSha"] : undefined;
+  private async handleRecordHealth(body: Record<string, unknown>, repoId: string): Promise<Response> {
+    assertAllowedBodyKeys(body, HEALTH_KEYS, this.telemetry);
+    const signal = parseHealthSignal(body["signal"], this.telemetry);
+    const nextMainSha =
+      body["currentMainSha"] !== undefined
+        ? assertValidSha(body["currentMainSha"], "currentMainSha")
+        : undefined;
     const nextAllowPipelined =
-      typeof body["allowPipelinedDeploys"] === "boolean" ? body["allowPipelinedDeploys"] : undefined;
+      body["allowPipelinedDeploys"] !== undefined
+        ? typeof body["allowPipelinedDeploys"] === "boolean"
+          ? body["allowPipelinedDeploys"]
+          : (() => {
+              throw new GuardRefusalError("invalid_envelope_value", 400, "allowPipelinedDeploys must be boolean");
+            })()
+        : undefined;
 
     const nowMs = this.nowMs();
     const nowIso = new Date(nowMs).toISOString();
 
     const result = await this.storage.transaction(async (txn) => {
-      const current = (await txn.get<RepoGuardState>(STATE_ROW_KEY)) ?? defaultRepoState(repoId, nowIso);
+      const existing = await txn.get<RepoGuardState>(STATE_ROW_KEY);
+      this.assertRepoOwner(existing, repoId);
+      const current = existing ?? defaultRepoState(repoId, nowIso);
       const effectiveMainSha = nextMainSha ?? current.currentMainSha;
       const effectivePipelined = nextAllowPipelined ?? current.allowPipelinedDeploys;
 
@@ -403,7 +617,7 @@ export class MainGuardDO {
         effectivePipelined === current.allowPipelinedDeploys &&
         isUnchangedHeartbeatWithinNoopWindow(existingSig, signal, nowMs)
       ) {
-        return { state: current, persisted: false };
+        return { state: redactStateForRead(current), persisted: false };
       }
 
       const updatedBase: RepoGuardState = {
@@ -413,27 +627,39 @@ export class MainGuardDO {
       };
       const updated = applySignalToState(updatedBase, signal, nowIso);
       await txn.put(STATE_ROW_KEY, updated);
-      return { state: updated, persisted: true };
+      return { state: redactStateForRead(updated), persisted: true };
     });
 
     return jsonResponse(result);
   }
 
-  private async handleAcquireLease(body: Record<string, unknown>): Promise<Response> {
-    const repoId = assertSegmentId(body["repoId"], "repoId");
+  private async handleAcquireLease(body: Record<string, unknown>, repoId: string): Promise<Response> {
+    assertAllowedBodyKeys(body, ACQUIRE_KEYS, this.telemetry);
     const lane = body["lane"];
     const runId = assertSegmentId(body["runId"], "runId");
     const prNumber = body["prNumber"];
-    const ttlSeconds = typeof body["ttlSeconds"] === "number" ? body["ttlSeconds"] : DEFAULT_REPAIR_TTL_SECONDS;
-    if ((lane !== "normal" && lane !== "repair") || typeof prNumber !== "number" || !Number.isSafeInteger(prNumber)) {
-      return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+    const rawTtl = body["ttlSeconds"];
+    const ttlSeconds = rawTtl === undefined ? DEFAULT_REPAIR_TTL_SECONDS : rawTtl;
+    if (
+      (lane !== "normal" && lane !== "repair") ||
+      typeof prNumber !== "number" ||
+      !Number.isSafeInteger(prNumber) ||
+      prNumber <= 0 ||
+      typeof ttlSeconds !== "number" ||
+      !Number.isFinite(ttlSeconds) ||
+      ttlSeconds <= 0 ||
+      ttlSeconds > MAX_REPAIR_TTL_SECONDS
+    ) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid acquire-lease parameters");
     }
 
     const nowMs = this.nowMs();
     const nowIso = new Date(nowMs).toISOString();
 
     const result = await this.storage.transaction<FencingLeaseResult>(async (txn) => {
-      const current = (await txn.get<RepoGuardState>(STATE_ROW_KEY)) ?? defaultRepoState(repoId, nowIso);
+      const existing = await txn.get<RepoGuardState>(STATE_ROW_KEY);
+      this.assertRepoOwner(existing, repoId);
+      const current = existing ?? defaultRepoState(repoId, nowIso);
 
       if (lane === "normal") {
         if (current.normalMergesPaused) {
@@ -442,7 +668,7 @@ export class MainGuardDO {
             reason: "main_guard_paused",
             fencingToken: current.fencingToken,
             guardEpoch: current.guardEpoch,
-            state: current,
+            state: redactStateForRead(current),
           };
         }
         if (!areAllThreeSignalsFresh(current, nowMs)) {
@@ -451,7 +677,7 @@ export class MainGuardDO {
             reason: "main_guard_unhealthy",
             fencingToken: current.fencingToken,
             guardEpoch: current.guardEpoch,
-            state: current,
+            state: redactStateForRead(current),
           };
         }
         const nextState: RepoGuardState = {
@@ -464,28 +690,28 @@ export class MainGuardDO {
           granted: true,
           fencingToken: nextState.fencingToken,
           guardEpoch: nextState.guardEpoch,
-          state: nextState,
+          state: redactStateForRead(nextState),
         };
       }
 
       // Repair lane: non-deadlocking even when normalMergesPaused === true
       const existingLease = current.activeRepairLease;
-      if (existingLease !== null) {
-        const expMs = Date.parse(existingLease.expiresAtIso);
-        if (Number.isFinite(expMs) && expMs > nowMs && existingLease.runId !== runId) {
-          return {
-            granted: false,
-            reason: "repair_lane_unauthorized",
-            fencingToken: current.fencingToken,
-            guardEpoch: current.guardEpoch,
-            state: current,
-          };
-        }
+      if (
+        existingLease !== null &&
+        !isTimestampExpiredOrInvalid(existingLease.expiresAtIso, nowMs) &&
+        existingLease.runId !== runId
+      ) {
+        return {
+          granted: false,
+          reason: "repair_lane_unauthorized",
+          fencingToken: current.fencingToken,
+          guardEpoch: current.guardEpoch,
+          state: redactStateForRead(current),
+        };
       }
 
       const nextToken = current.fencingToken + 1;
-      const attestationMac = await signRepairAttestation({
-        secret: this.repairAttestationSecret,
+      const attestationMac = await this.signRepairAttestation({
         repoId,
         runId,
         prNumber,
@@ -519,23 +745,27 @@ export class MainGuardDO {
     return jsonResponse(result);
   }
 
-  private async handleVerifyAdmission(body: Record<string, unknown>): Promise<Response> {
-    const repoId = assertSegmentId(body["repoId"], "repoId");
+  private async handleVerifyAdmission(body: Record<string, unknown>, repoId: string): Promise<Response> {
+    assertAllowedBodyKeys(body, VERIFY_KEYS, this.telemetry);
     const lane = body["lane"];
     const fencingToken = body["fencingToken"];
     const guardEpoch = body["guardEpoch"];
     if (
       (lane !== "normal" && lane !== "repair") ||
       typeof fencingToken !== "number" ||
-      typeof guardEpoch !== "number"
+      !Number.isSafeInteger(fencingToken) ||
+      fencingToken < 0 ||
+      typeof guardEpoch !== "number" ||
+      !Number.isSafeInteger(guardEpoch) ||
+      guardEpoch < 0
     ) {
-      return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid verify-admission parameters");
     }
 
     const nowMs = this.nowMs();
-    const current =
-      (await this.storage.get<RepoGuardState>(STATE_ROW_KEY)) ??
-      defaultRepoState(repoId, new Date(nowMs).toISOString());
+    const existing = await this.storage.get<RepoGuardState>(STATE_ROW_KEY);
+    this.assertRepoOwner(existing, repoId);
+    const current = existing ?? defaultRepoState(repoId, new Date(nowMs).toISOString());
 
     if (lane === "repair") {
       const lease = current.activeRepairLease;
@@ -545,7 +775,7 @@ export class MainGuardDO {
 
       if (
         lease === null ||
-        Date.parse(lease.expiresAtIso) <= nowMs ||
+        isTimestampExpiredOrInvalid(lease.expiresAtIso, nowMs) ||
         lease.runId !== runId ||
         lease.prNumber !== prNumber ||
         lease.fencingToken !== fencingToken ||
@@ -557,19 +787,10 @@ export class MainGuardDO {
           reason: "repair_lane_unauthorized",
           repoId,
         });
-        const denied: CoordinatorAdmissionResult = {
-          admitted: false,
-          reason: "repair_lane_unauthorized",
-          fencingToken: current.fencingToken,
-          guardEpoch: current.guardEpoch,
-          currentMainSha: current.currentMainSha,
-          normalMergesPaused: current.normalMergesPaused,
-        };
-        return jsonResponse(denied);
+        return jsonResponse(denyAdmission(current, "repair_lane_unauthorized"));
       }
 
-      const macValid = await verifyRepairAttestation({
-        secret: this.repairAttestationSecret,
+      const macValid = await this.verifyRepairAttestation({
         repoId,
         runId,
         prNumber,
@@ -584,28 +805,19 @@ export class MainGuardDO {
           reason: "repair_lane_unauthorized",
           repoId,
         });
-        const denied: CoordinatorAdmissionResult = {
-          admitted: false,
-          reason: "repair_lane_unauthorized",
-          fencingToken: current.fencingToken,
-          guardEpoch: current.guardEpoch,
-          currentMainSha: current.currentMainSha,
-          normalMergesPaused: current.normalMergesPaused,
-        };
-        return jsonResponse(denied);
+        return jsonResponse(denyAdmission(current, "repair_lane_unauthorized"));
       }
 
       const admitted: CoordinatorAdmissionResult = {
         admitted: true,
-        fencingToken: current.fencingToken,
-        guardEpoch: current.guardEpoch,
+        fencingToken: lease.fencingToken,
+        guardEpoch: lease.guardEpoch,
         currentMainSha: current.currentMainSha,
         normalMergesPaused: current.normalMergesPaused,
       };
       return jsonResponse(admitted);
     }
 
-    // Normal lane admission checks
     let denyReason: GuardRefusalReason | undefined;
     if (current.normalMergesPaused) {
       denyReason = "main_guard_paused";
@@ -629,15 +841,7 @@ export class MainGuardDO {
           guardEpoch: current.guardEpoch,
         },
       });
-      const denied: CoordinatorAdmissionResult = {
-        admitted: false,
-        reason: denyReason,
-        fencingToken: current.fencingToken,
-        guardEpoch: current.guardEpoch,
-        currentMainSha: current.currentMainSha,
-        normalMergesPaused: current.normalMergesPaused,
-      };
-      return jsonResponse(denied);
+      return jsonResponse(denyAdmission(current, denyReason));
     }
 
     const admitted: CoordinatorAdmissionResult = {
@@ -650,47 +854,40 @@ export class MainGuardDO {
     return jsonResponse(admitted);
   }
 
-  private async handleTripAndon(body: Record<string, unknown>): Promise<Response> {
-    const repoId = assertSegmentId(body["repoId"], "repoId");
-    const reason = typeof body["reason"] === "string" ? body["reason"] : "andon_tripped";
-    const nowIso = new Date(this.nowMs()).toISOString();
+  private async handleTripAndon(body: Record<string, unknown>, repoId: string): Promise<Response> {
+    assertAllowedBodyKeys(body, TRIP_KEYS, this.telemetry);
+    const reason =
+      body["reason"] !== undefined
+        ? assertCleanReasonToken(body["reason"], this.telemetry)
+        : "andon_tripped";
+    const failingSignal =
+      body["failingSignal"] !== undefined
+        ? parseHealthSignal(body["failingSignal"], this.telemetry)
+        : undefined;
+
+    const nowMs = this.nowMs();
+    const nowIso = new Date(nowMs).toISOString();
 
     const nextState = await this.storage.transaction(async (txn) => {
-      const current = (await txn.get<RepoGuardState>(STATE_ROW_KEY)) ?? defaultRepoState(repoId, nowIso);
+      const existing = await txn.get<RepoGuardState>(STATE_ROW_KEY);
+      this.assertRepoOwner(existing, repoId);
+      const current = existing ?? defaultRepoState(repoId, nowIso);
+      // Drop any expired/malformed repair lease when Andon trips.
+      const activeRepairLease =
+        current.activeRepairLease !== null &&
+        !isTimestampExpiredOrInvalid(current.activeRepairLease.expiresAtIso, nowMs)
+          ? current.activeRepairLease
+          : null;
       let updated: RepoGuardState = {
         ...current,
         normalMergesPaused: true,
+        activeRepairLease,
         fencingToken: current.fencingToken + 1,
         guardEpoch: current.guardEpoch + 1,
         updatedAtIso: nowIso,
       };
-      const rawSig = body["failingSignal"];
-      if (isRecord(rawSig)) {
-        const source = rawSig["source"];
-        const verdict = rawSig["verdict"];
-        const observedAtIso = rawSig["observedAtIso"];
-        const ttlSeconds = rawSig["ttlSeconds"];
-        const commitSha = rawSig["commitSha"];
-        if (
-          (source === "ci" || source === "deploy" || source === "service_health") &&
-          (verdict === "healthy" || verdict === "degraded" || verdict === "unhealthy" || verdict === "unknown") &&
-          typeof observedAtIso === "string" &&
-          typeof ttlSeconds === "number" &&
-          typeof commitSha === "string"
-        ) {
-          updated = applySignalToState(
-            updated,
-            {
-              source,
-              verdict,
-              observedAtIso,
-              ttlSeconds,
-              commitSha,
-              ...(typeof rawSig["deployedSha"] === "string" ? { deployedSha: rawSig["deployedSha"] } : {}),
-            },
-            nowIso,
-          );
-        }
+      if (failingSignal !== undefined) {
+        updated = applySignalToState(updated, failingSignal, nowIso);
       }
       await txn.put(STATE_ROW_KEY, updated);
       return updated;
@@ -706,37 +903,42 @@ export class MainGuardDO {
         guardEpoch: nextState.guardEpoch,
       },
     });
-    return jsonResponse(nextState);
+    return jsonResponse(redactStateForRead(nextState));
   }
 
-  private async handleClearAndon(body: Record<string, unknown>): Promise<Response> {
-    const repoId = assertSegmentId(body["repoId"], "repoId");
-    const currentMainSha = typeof body["currentMainSha"] === "string" ? body["currentMainSha"] : "";
+  private async handleClearAndon(body: Record<string, unknown>, repoId: string): Promise<Response> {
+    assertAllowedBodyKeys(body, CLEAR_KEYS, this.telemetry);
+    const currentMainSha = assertValidSha(body["currentMainSha"], "currentMainSha");
     const releaseRepairRunId =
-      typeof body["releaseRepairRunId"] === "string" ? body["releaseRepairRunId"] : undefined;
-    if (currentMainSha.length === 0) {
-      return jsonResponse({ reason: "invalid_envelope_value" }, 400);
-    }
+      body["releaseRepairRunId"] !== undefined
+        ? assertSegmentId(body["releaseRepairRunId"], "releaseRepairRunId")
+        : undefined;
 
     const nowMs = this.nowMs();
     const nowIso = new Date(nowMs).toISOString();
 
     const result = await this.storage.transaction(async (txn) => {
-      const current = (await txn.get<RepoGuardState>(STATE_ROW_KEY)) ?? defaultRepoState(repoId, nowIso);
+      const existing = await txn.get<RepoGuardState>(STATE_ROW_KEY);
+      this.assertRepoOwner(existing, repoId);
+      const current = existing ?? defaultRepoState(repoId, nowIso);
       const candidate: RepoGuardState = { ...current, currentMainSha };
       if (!areAllThreeSignalsFresh(candidate, nowMs)) {
         return {
           cleared: false,
           reason: "andon_clear_precondition_failed" as const,
-          state: current,
+          state: redactStateForRead(current),
         };
       }
       const lease = current.activeRepairLease;
-      if (lease !== null && Date.parse(lease.expiresAtIso) > nowMs && lease.runId !== releaseRepairRunId) {
+      if (
+        lease !== null &&
+        !isTimestampExpiredOrInvalid(lease.expiresAtIso, nowMs) &&
+        lease.runId !== releaseRepairRunId
+      ) {
         return {
           cleared: false,
           reason: "andon_clear_precondition_failed" as const,
-          state: current,
+          state: redactStateForRead(current),
         };
       }
 
@@ -749,11 +951,125 @@ export class MainGuardDO {
         updatedAtIso: nowIso,
       };
       await txn.put(STATE_ROW_KEY, nextState);
-      return { cleared: true, state: nextState };
+      return { cleared: true, state: redactStateForRead(nextState) };
     });
 
     return jsonResponse(result);
   }
+}
+
+// Runtime trust-boundary parsers for MainGuardDO JSON responses (zero `as T` casts).
+function parseRepairLeaseDto(raw: unknown): RepairLease | null {
+  if (raw === null) return null;
+  if (!isRecord(raw)) throw new Error("Malformed RepairLease response");
+  if (
+    typeof raw["runId"] !== "string" ||
+    typeof raw["prNumber"] !== "number" ||
+    typeof raw["fencingToken"] !== "number" ||
+    typeof raw["guardEpoch"] !== "number" ||
+    typeof raw["acquiredAtIso"] !== "string" ||
+    typeof raw["expiresAtIso"] !== "string"
+  ) {
+    throw new Error("Malformed RepairLease fields");
+  }
+  const mac = raw["attestationMac"];
+  return {
+    runId: raw["runId"],
+    prNumber: raw["prNumber"],
+    fencingToken: raw["fencingToken"],
+    guardEpoch: raw["guardEpoch"],
+    acquiredAtIso: raw["acquiredAtIso"],
+    expiresAtIso: raw["expiresAtIso"],
+    ...(typeof mac === "string" ? { attestationMac: mac } : {}),
+  };
+}
+
+function parseOptionalSignalDto(raw: unknown): HealthSignal | null {
+  if (raw === null) return null;
+  return parseHealthSignal(raw);
+}
+
+function parseRepoGuardStateDto(raw: unknown): RepoGuardState {
+  if (!isRecord(raw)) throw new Error("Malformed RepoGuardState response");
+  if (
+    typeof raw["repoId"] !== "string" ||
+    typeof raw["currentMainSha"] !== "string" ||
+    typeof raw["fencingToken"] !== "number" ||
+    typeof raw["guardEpoch"] !== "number" ||
+    typeof raw["normalMergesPaused"] !== "boolean" ||
+    typeof raw["allowPipelinedDeploys"] !== "boolean" ||
+    typeof raw["updatedAtIso"] !== "string"
+  ) {
+    throw new Error("Malformed RepoGuardState fields");
+  }
+  return {
+    repoId: raw["repoId"],
+    currentMainSha: raw["currentMainSha"],
+    fencingToken: raw["fencingToken"],
+    guardEpoch: raw["guardEpoch"],
+    normalMergesPaused: raw["normalMergesPaused"],
+    allowPipelinedDeploys: raw["allowPipelinedDeploys"],
+    ciSignal: parseOptionalSignalDto(raw["ciSignal"]),
+    deploySignal: parseOptionalSignalDto(raw["deploySignal"]),
+    serviceSignal: parseOptionalSignalDto(raw["serviceSignal"]),
+    activeRepairLease: parseRepairLeaseDto(raw["activeRepairLease"]),
+    updatedAtIso: raw["updatedAtIso"],
+  };
+}
+
+const ALLOWED_GUARD_REFUSAL_REASONS: ReadonlyMap<string, GuardRefusalReason> = new Map<
+  string,
+  GuardRefusalReason
+>([
+  ["unknown_envelope_field_refused", "unknown_envelope_field_refused"],
+  ["prototype_pollution_refused", "prototype_pollution_refused"],
+  ["envelope_too_large", "envelope_too_large"],
+  ["invalid_envelope_value", "invalid_envelope_value"],
+  ["unredacted_payload_refused", "unredacted_payload_refused"],
+  ["unredacted_artifact_refused", "unredacted_artifact_refused"],
+  ["artifact_too_large", "artifact_too_large"],
+  ["invalid_segment_id", "invalid_segment_id"],
+  ["cross_tenant_read_refused", "cross_tenant_read_refused"],
+  ["cross_repo_mismatch", "cross_repo_mismatch"],
+  ["tenant_erased", "tenant_erased"],
+  ["invalid_event_type", "invalid_event_type"],
+  ["event_type_too_long", "event_type_too_long"],
+  ["invalid_signature", "invalid_signature"],
+  ["timestamp_out_of_window", "timestamp_out_of_window"],
+  ["nonce_replay", "nonce_replay"],
+  ["payload_too_large", "payload_too_large"],
+  ["stale_execution_epoch", "stale_execution_epoch"],
+  ["run_already_terminal", "run_already_terminal"],
+  ["callback_field_mismatch", "callback_field_mismatch"],
+  ["stale_fencing_token", "stale_fencing_token"],
+  ["stale_guard_epoch", "stale_guard_epoch"],
+  ["repair_lane_unauthorized", "repair_lane_unauthorized"],
+  ["unsafe_auto_revert_refused", "unsafe_auto_revert_refused"],
+  ["main_guard_paused", "main_guard_paused"],
+  ["main_guard_unhealthy", "main_guard_unhealthy"],
+  ["merge_queue_entry_missing", "merge_queue_entry_missing"],
+  ["merge_queue_direct_merge_refused", "merge_queue_direct_merge_refused"],
+  ["ruleset_preflight_unavailable", "ruleset_preflight_unavailable"],
+  ["merge_queue_not_serialized_for_tier2", "merge_queue_not_serialized_for_tier2"],
+  ["tier2_deployment_approval_required", "tier2_deployment_approval_required"],
+  ["expected_head_oid_mismatch", "expected_head_oid_mismatch"],
+  ["andon_clear_precondition_failed", "andon_clear_precondition_failed"],
+  ["invalid_url_scheme", "invalid_url_scheme"],
+  ["dispatch_timeout", "dispatch_timeout"],
+  ["live_flag_required", "live_flag_required"],
+  ["keyward_account_forbidden", "keyward_account_forbidden"],
+  ["legacy_account_forbidden", "legacy_account_forbidden"],
+  ["account_not_in_staging_allowlist", "account_not_in_staging_allowlist"],
+  ["production_tunnel_forbidden", "production_tunnel_forbidden"],
+  ["host_not_in_staging_allowlist", "host_not_in_staging_allowlist"],
+  ["https_required", "https_required"],
+  ["missing_required_secret", "missing_required_secret"],
+  ["non_eu_jurisdiction_refused", "non_eu_jurisdiction_refused"],
+]);
+
+function parseOptionalReason(raw: unknown): GuardRefusalReason | undefined {
+  if (typeof raw !== "string" || raw.length === 0) return undefined;
+  return ALLOWED_GUARD_REFUSAL_REASONS.get(raw);
 }
 
 /**
@@ -763,7 +1079,6 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
   private readonly namespace: MainGuardDONamespace;
   private readonly internalSecret: string;
   private readonly nowMs: () => number;
-  private nonceSeq = 0;
 
   constructor(deps: {
     readonly namespace: MainGuardDONamespace;
@@ -775,18 +1090,24 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
 
-  private async rpc<T>(repoId: string, path: string, payload: Record<string, unknown>): Promise<T> {
+  private async rpc<T>(
+    repoId: string,
+    action: "state" | "health" | "acquire-lease" | "verify-admission" | "trip-andon" | "clear-andon",
+    payload: Record<string, unknown>,
+    parse: (raw: unknown) => T,
+  ): Promise<T> {
     const cleanRepoId = assertSegmentId(repoId, "repoId");
     // Always route through .jurisdiction("eu") — never call bare namespace.idFromName().
     const euNs = this.namespace.jurisdiction("eu");
     const id = euNs.idFromName(cleanRepoId);
     const stub = euNs.get(id);
 
+    const path = `/v1/main-guard/${cleanRepoId}/${action}`;
     const bodyText = JSON.stringify({ ...payload, repoId: cleanRepoId });
-    const bodyBytes = new TextEncoder().encode(bodyText);
+    const bodyBytes = UTF8_ENCODER.encode(bodyText);
     const timestampSec = String(Math.floor(this.nowMs() / 1000));
-    const nonce = `do-${++this.nonceSeq}-${timestampSec}`;
-    const opKey = `${cleanRepoId}:${path}:${this.nonceSeq}`;
+    const nonce = `do-${crypto.randomUUID()}`;
+    const opKey = `${cleanRepoId}:${action}:${nonce}`;
     const signature = await createCanonicalHmacHeader({
       domain: MAIN_GUARD_HMAC_DOMAIN,
       secret: this.internalSecret,
@@ -804,6 +1125,7 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
       method: "POST",
       headers: {
         "content-type": "application/json",
+        "x-soleur-repo-id": cleanRepoId,
         "soleur-op-key": opKey,
         "x-soleur-timestamp": timestampSec,
         "x-soleur-nonce": nonce,
@@ -815,11 +1137,12 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     if (!res.ok) {
       throw new Error(`MainGuardDO RPC failed (${res.status}) on ${path}`);
     }
-    return (await res.json()) as T;
+    const raw: unknown = await res.json();
+    return parse(raw);
   }
 
   async getState(repoId: string): Promise<RepoGuardState> {
-    return this.rpc<RepoGuardState>(repoId, "/v1/main-guard/state", {});
+    return this.rpc(repoId, "state", {}, parseRepoGuardStateDto);
   }
 
   async recordHealthSignal(
@@ -827,15 +1150,21 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     signal: HealthSignal,
     opts?: { readonly currentMainSha?: string; readonly allowPipelinedDeploys?: boolean },
   ): Promise<{ readonly state: RepoGuardState; readonly persisted: boolean }> {
-    return this.rpc<{ readonly state: RepoGuardState; readonly persisted: boolean }>(
+    return this.rpc(
       repoId,
-      "/v1/main-guard/health",
+      "health",
       {
         signal,
         ...(opts?.currentMainSha !== undefined ? { currentMainSha: opts.currentMainSha } : {}),
         ...(opts?.allowPipelinedDeploys !== undefined
           ? { allowPipelinedDeploys: opts.allowPipelinedDeploys }
           : {}),
+      },
+      (raw) => {
+        if (!isRecord(raw) || typeof raw["persisted"] !== "boolean") {
+          throw new Error("Malformed health response");
+        }
+        return { state: parseRepoGuardStateDto(raw["state"]), persisted: raw["persisted"] };
       },
     );
   }
@@ -847,12 +1176,34 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     readonly prNumber: number;
     readonly ttlSeconds?: number;
   }): Promise<FencingLeaseResult> {
-    return this.rpc<FencingLeaseResult>(input.repoId, "/v1/main-guard/acquire-lease", {
-      lane: input.lane,
-      runId: input.runId,
-      prNumber: input.prNumber,
-      ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
-    });
+    return this.rpc(
+      input.repoId,
+      "acquire-lease",
+      {
+        lane: input.lane,
+        runId: input.runId,
+        prNumber: input.prNumber,
+        ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+      },
+      (raw) => {
+        if (
+          !isRecord(raw) ||
+          typeof raw["granted"] !== "boolean" ||
+          typeof raw["fencingToken"] !== "number" ||
+          typeof raw["guardEpoch"] !== "number"
+        ) {
+          throw new Error("Malformed acquire-lease response");
+        }
+        const reason = parseOptionalReason(raw["reason"]);
+        return {
+          granted: raw["granted"],
+          ...(reason !== undefined ? { reason } : {}),
+          fencingToken: raw["fencingToken"],
+          guardEpoch: raw["guardEpoch"],
+          state: parseRepoGuardStateDto(raw["state"]),
+        };
+      },
+    );
   }
 
   async verifyAdmission(input: {
@@ -864,16 +1215,41 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     readonly prNumber?: number;
     readonly repairAttestationMac?: string;
   }): Promise<CoordinatorAdmissionResult> {
-    return this.rpc<CoordinatorAdmissionResult>(input.repoId, "/v1/main-guard/verify-admission", {
-      lane: input.lane,
-      fencingToken: input.fencingToken,
-      guardEpoch: input.guardEpoch,
-      ...(input.runId !== undefined ? { runId: input.runId } : {}),
-      ...(input.prNumber !== undefined ? { prNumber: input.prNumber } : {}),
-      ...(input.repairAttestationMac !== undefined
-        ? { repairAttestationMac: input.repairAttestationMac }
-        : {}),
-    });
+    return this.rpc(
+      input.repoId,
+      "verify-admission",
+      {
+        lane: input.lane,
+        fencingToken: input.fencingToken,
+        guardEpoch: input.guardEpoch,
+        ...(input.runId !== undefined ? { runId: input.runId } : {}),
+        ...(input.prNumber !== undefined ? { prNumber: input.prNumber } : {}),
+        ...(input.repairAttestationMac !== undefined
+          ? { repairAttestationMac: input.repairAttestationMac }
+          : {}),
+      },
+      (raw) => {
+        if (
+          !isRecord(raw) ||
+          typeof raw["admitted"] !== "boolean" ||
+          typeof raw["fencingToken"] !== "number" ||
+          typeof raw["guardEpoch"] !== "number" ||
+          typeof raw["currentMainSha"] !== "string" ||
+          typeof raw["normalMergesPaused"] !== "boolean"
+        ) {
+          throw new Error("Malformed verify-admission response");
+        }
+        const reason = parseOptionalReason(raw["reason"]);
+        return {
+          admitted: raw["admitted"],
+          ...(reason !== undefined ? { reason } : {}),
+          fencingToken: raw["fencingToken"],
+          guardEpoch: raw["guardEpoch"],
+          currentMainSha: raw["currentMainSha"],
+          normalMergesPaused: raw["normalMergesPaused"],
+        };
+      },
+    );
   }
 
   async tripAndon(input: {
@@ -881,10 +1257,15 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     readonly reason: string;
     readonly failingSignal?: HealthSignal;
   }): Promise<RepoGuardState> {
-    return this.rpc<RepoGuardState>(input.repoId, "/v1/main-guard/trip-andon", {
-      reason: input.reason,
-      ...(input.failingSignal !== undefined ? { failingSignal: input.failingSignal } : {}),
-    });
+    return this.rpc(
+      input.repoId,
+      "trip-andon",
+      {
+        reason: input.reason,
+        ...(input.failingSignal !== undefined ? { failingSignal: input.failingSignal } : {}),
+      },
+      parseRepoGuardStateDto,
+    );
   }
 
   async clearAndon(input: {
@@ -892,12 +1273,23 @@ export class CloudflareMainGuardCoordinator implements RepositoryCoordinator {
     readonly currentMainSha: string;
     readonly releaseRepairRunId?: string;
   }): Promise<{ readonly cleared: boolean; readonly reason?: GuardRefusalReason; readonly state: RepoGuardState }> {
-    return this.rpc<{ readonly cleared: boolean; readonly reason?: GuardRefusalReason; readonly state: RepoGuardState }>(
+    return this.rpc(
       input.repoId,
-      "/v1/main-guard/clear-andon",
+      "clear-andon",
       {
         currentMainSha: input.currentMainSha,
         ...(input.releaseRepairRunId !== undefined ? { releaseRepairRunId: input.releaseRepairRunId } : {}),
+      },
+      (raw) => {
+        if (!isRecord(raw) || typeof raw["cleared"] !== "boolean") {
+          throw new Error("Malformed clear-andon response");
+        }
+        const reason = parseOptionalReason(raw["reason"]);
+        return {
+          cleared: raw["cleared"],
+          ...(reason !== undefined ? { reason } : {}),
+          state: parseRepoGuardStateDto(raw["state"]),
+        };
       },
     );
   }

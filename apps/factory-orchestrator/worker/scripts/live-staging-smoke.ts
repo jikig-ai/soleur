@@ -91,6 +91,18 @@ export function assertStagingSmokeSafe(input: {
     );
   }
 
+  if (
+    parsedUrl.username !== "" ||
+    parsedUrl.password !== "" ||
+    (parsedUrl.port !== "" && parsedUrl.port !== "443")
+  ) {
+    throw new GuardRefusalError(
+      "host_not_in_staging_allowlist",
+      403,
+      "Refusing embedded URL credentials or non-default port in staging smoke",
+    );
+  }
+
   const normalizedHost = parsedUrl.hostname.toLowerCase().replace(/\.+$/, "");
   if (PRODUCTION_TUNNEL_HOSTS.has(normalizedHost)) {
     throw new GuardRefusalError(
@@ -107,10 +119,12 @@ export function assertStagingSmokeSafe(input: {
     );
   }
 
+  const normalizedUrl = new URL(parsedUrl.toString());
+  normalizedUrl.hostname = normalizedHost;
   return {
     accountId: normalizedAccount,
     hostname: normalizedHost,
-    url: parsedUrl.toString(),
+    url: normalizedUrl.toString(),
   };
 }
 
@@ -124,6 +138,12 @@ async function runCli(): Promise<void> {
   const hmacSecret = process.env["FACTORY_DISPATCH_HMAC_SECRET"] ?? "";
 
   const verified = assertStagingSmokeSafe({ liveFlag, accountId, dispatchUrl });
+  if (accessClientId.length === 0 || accessClientSecret.length === 0 || hmacSecret.length === 0) {
+    process.stderr.write(
+      "live-staging-smoke: CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, and FACTORY_DISPATCH_HMAC_SECRET are required\n",
+    );
+    process.exit(1);
+  }
   const outcome = await dispatchStageOverTunnel({
     fetcher: { fetch: (input, init) => fetch(input, { ...init, redirect: "error" }) },
     dispatchUrl: verified.url,

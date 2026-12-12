@@ -10,10 +10,16 @@ import {
   GuardRefusalError,
   MAX_ARTIFACT_INPUT_BYTES,
   MAX_ORCHESTRATOR_ENVELOPE_BYTES,
+  R2_ARTIFACT_KEY_RE,
+  SECRET_PATTERNS,
+  UTF8_ENCODER,
   assertMinimalOrchestratorPayload,
   assertSegmentId,
-  containsEmailAddress,
+  bytesToHex,
   detectSensitivePatternClass,
+  findNextEmailRange,
+  isRecord,
+  isRetentionClass,
   type ArtifactManifest,
   type ArtifactRetentionClass,
   type ArtifactStore,
@@ -70,6 +76,11 @@ const ALL_RETENTION_CLASSES: ReadonlyArray<ArtifactRetentionClass> = [
 ];
 
 const TOMBSTONE_PREFIX = "v1/erased-tenants/";
+const R2_MAX_BATCH_SIZE = 1000;
+const MAX_PEM_BLOCK_LEN = 16_384;
+const PEM_BEGIN_MARKER = "-----BEGIN ";
+const PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
+const PEM_END_MARKER = "-----END ";
 
 /**
  * Builds a retention-class-first R2 key compatible with Cloudflare R2 leading-prefix
@@ -82,6 +93,9 @@ export function buildArtifactKey(
   runId: string,
   artifactId: string,
 ): string {
+  if (!isRetentionClass(retentionClass)) {
+    throw new GuardRefusalError("invalid_segment_id", 400, "Invalid artifact retentionClass");
+  }
   const t = assertSegmentId(tenantId, "tenantId");
   const p = assertSegmentId(projectId, "projectId");
   const r = assertSegmentId(runId, "runId");
@@ -89,119 +103,116 @@ export function buildArtifactKey(
   return `v1/${retentionClass}/${t}/${p}/${r}/${a}.json`;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    if (b !== undefined) out += b.toString(16).padStart(2, "0");
-  }
-  return out;
-}
-
 async function sha256HexString(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(input));
   return bytesToHex(new Uint8Array(digest));
 }
 
+function isPemLabelChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 32 // space
+  );
+}
+
+function matchPemHeader(input: string, start: number, marker: string): number {
+  if (!input.startsWith(marker, start)) return -1;
+  const labelStart = start + marker.length;
+  const suffixIdx = input.indexOf(PEM_PRIVATE_SUFFIX, labelStart);
+  if (suffixIdx === -1 || suffixIdx - labelStart > 32) return -1;
+  for (let i = labelStart; i < suffixIdx; i += 1) {
+    if (!isPemLabelChar(input.charCodeAt(i))) return -1;
+  }
+  return suffixIdx + PEM_PRIVATE_SUFFIX.length;
+}
+
 /**
- * Linear-time email redactor (zero backtracking regexes) replacing every valid
- * email token with `[REDACTED:email_address]`.
+ * Strictly O(N) two-pointer PEM private key redactor (eliminates regex backtracking
+ * on repeated `-----BEGIN PRIVATE KEY-----` banners without matching `-----END` footers).
  */
-function redactEmailsLinear(input: string): { readonly text: string; readonly count: number } {
-  if (!containsEmailAddress(input)) {
+function redactPemBlocksLinear(input: string): { readonly text: string; readonly count: number } {
+  let cursor = input.indexOf(PEM_BEGIN_MARKER);
+  if (cursor === -1) {
     return { text: input, count: 0 };
   }
+
   let out = "";
   let pos = 0;
   let count = 0;
-  let at = input.indexOf("@", pos);
+  // Monotonic pointer for END markers so each character of `input` is scanned at most once (strictly O(N)).
+  let nextEnd = input.indexOf(PEM_END_MARKER, cursor);
 
-  while (at !== -1) {
-    let left = at - 1;
-    while (left >= pos && isEmailLocalChar(input.charCodeAt(left))) {
-      left -= 1;
+  while (cursor !== -1) {
+    const headerEnd = matchPemHeader(input, cursor, PEM_BEGIN_MARKER);
+    if (headerEnd === -1) {
+      cursor = input.indexOf(PEM_BEGIN_MARKER, cursor + PEM_BEGIN_MARKER.length);
+      continue;
     }
-    const localStart = left + 1;
-    const localLen = at - localStart;
 
-    let right = at + 1;
-    let dotSeen = false;
-    let labelLen = 0;
-    let validDomain = true;
-    while (right < input.length && isEmailDomainChar(input.charCodeAt(right))) {
-      const ch = input.charCodeAt(right);
-      if (ch === 46) {
-        if (labelLen === 0) {
-          validDomain = false;
-          break;
-        }
-        dotSeen = true;
-        labelLen = 0;
-      } else {
-        labelLen += 1;
+    const nextBegin = input.indexOf(PEM_BEGIN_MARKER, headerEnd);
+    const searchLimit = Math.min(
+      input.length,
+      headerEnd + MAX_PEM_BLOCK_LEN,
+      nextBegin === -1 ? input.length : nextBegin,
+    );
+
+    let endBlockAt = headerEnd;
+    while (nextEnd !== -1 && nextEnd < headerEnd) {
+      nextEnd = input.indexOf(PEM_END_MARKER, nextEnd + PEM_END_MARKER.length);
+    }
+    while (nextEnd !== -1 && nextEnd < searchLimit) {
+      const footerEnd = matchPemHeader(input, nextEnd, PEM_END_MARKER);
+      if (footerEnd !== -1 && footerEnd <= searchLimit + PEM_END_MARKER.length + 32 + PEM_PRIVATE_SUFFIX.length) {
+        endBlockAt = footerEnd;
+        nextEnd = input.indexOf(PEM_END_MARKER, footerEnd);
+        break;
       }
-      right += 1;
+      nextEnd = input.indexOf(PEM_END_MARKER, nextEnd + PEM_END_MARKER.length);
     }
 
-    if (localLen >= 1 && localLen <= 64 && validDomain && dotSeen && labelLen >= 2 && labelLen <= 24) {
-      out += input.slice(pos, localStart);
-      out += "[REDACTED:email_address]";
-      count += 1;
-      pos = right;
-      at = input.indexOf("@", pos);
-    } else {
-      at = input.indexOf("@", at + 1);
-    }
+    out += input.slice(pos, cursor);
+    out += "[REDACTED:pem_private_key]";
+    count += 1;
+    pos = endBlockAt;
+    cursor = nextBegin !== -1 && nextBegin >= pos ? nextBegin : input.indexOf(PEM_BEGIN_MARKER, pos);
+  }
+
+  out += input.slice(pos);
+  return { text: out, count };
+}
+
+/**
+ * Linear-time email redactor sharing single-source `findNextEmailRange` with
+ * `contracts.ts` so detector and redactor can never drift.
+ */
+function redactEmailsLinear(input: string): { readonly text: string; readonly count: number } {
+  let match = findNextEmailRange(input, 0);
+  if (match === null) {
+    return { text: input, count: 0 };
+  }
+
+  let out = "";
+  let pos = 0;
+  let count = 0;
+  while (match !== null) {
+    out += input.slice(pos, match.start);
+    out += "[REDACTED:email_address]";
+    count += 1;
+    pos = match.end;
+    match = findNextEmailRange(input, pos);
   }
   out += input.slice(pos);
   return { text: out, count };
 }
 
-function isEmailLocalChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 46 ||
-    code === 95 ||
-    code === 37 ||
-    code === 43 ||
-    code === 45
-  );
-}
-
-function isEmailDomainChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 46 ||
-    code === 45
-  );
-}
-
 const REDACTION_RULES: ReadonlyArray<{
   readonly kind: string;
   readonly re: RegExp;
-}> = [
-  { kind: "pem_private_key", re: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----[\s\S]{0,8192}?-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----/g },
-  { kind: "pem_private_key", re: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/g },
-  { kind: "anthropic_key", re: /\bsk-ant-[A-Za-z0-9_-]{12,}/g },
-  { kind: "openai_key", re: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g },
-  { kind: "github_token", re: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}/g },
-  { kind: "aws_access_key", re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
-  { kind: "stripe_key", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g },
-  { kind: "doppler_token", re: /\bdp\.(?:st|pt|ct|sa)\.[A-Za-z0-9_.-]{16,}/g },
-  { kind: "supabase_token", re: /\bsbp_[A-Za-z0-9]{20,}/g },
-  { kind: "age_secret_key", re: /\bAGE-SECRET-KEY-1[0-9A-Z]{20,}/g },
-  { kind: "jwt_token", re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
-  { kind: "auth_header", re: /\b(?:Authorization|Cookie|Set-Cookie|X-Api-Key|CF-Access-Client-Secret)\s*:\s*(?:Bearer\s+)?\S+/gi },
-  { kind: "auth_header", re: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g },
-  { kind: "credentialed_url", re: /\bhttps?:\/\/[^/\s:@]{1,64}:[^/\s@]{1,128}@[^\s/]+/gi },
-  // IPv6 strictly before IPv4
-  { kind: "ipv6_address", re: /\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b/g },
-  { kind: "ipv4_address", re: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g },
-];
+}> = SECRET_PATTERNS.filter((p) => p.kind !== "pem_private_key").map((p) => ({
+  kind: p.kind,
+  re: new RegExp(p.source, p.caseInsensitive === true ? "gi" : "g"),
+}));
 
 export interface RedactionResult {
   readonly redacted: true;
@@ -219,7 +230,7 @@ export function redactAndAssertArtifactPayload(
   rawContent: string,
   opts: { readonly telemetry?: TelemetrySink } = {},
 ): RedactionResult {
-  const sizeBytes = new TextEncoder().encode(rawContent).byteLength;
+  const sizeBytes = UTF8_ENCODER.encode(rawContent).byteLength;
   if (sizeBytes > MAX_ARTIFACT_INPUT_BYTES) {
     opts.telemetry?.emit({
       event: "redaction_refusal",
@@ -240,7 +251,15 @@ export function redactAndAssertArtifactPayload(
   let redactionCount = 0;
   const classes = new Set<string>();
 
+  const pemPass = redactPemBlocksLinear(sanitized);
+  if (pemPass.count > 0) {
+    sanitized = pemPass.text;
+    redactionCount += pemPass.count;
+    classes.add("pem_private_key");
+  }
+
   for (const rule of REDACTION_RULES) {
+    rule.re.lastIndex = 0;
     sanitized = sanitized.replace(rule.re, () => {
       redactionCount += 1;
       classes.add(rule.kind);
@@ -255,7 +274,7 @@ export function redactAndAssertArtifactPayload(
     classes.add("email_address");
   }
 
-  // Strip control characters except tab/LF/CR
+  // Strip control characters except tab/LF/CR (escape-only unicode separators per cq-regex-unicode-separators-escape-only)
   sanitized = sanitized.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]/g, " ");
 
   const residual = detectSensitivePatternClass(sanitized);
@@ -293,7 +312,11 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
 
   constructor(bucket: R2BucketPort, telemetry?: TelemetrySink, nowMs?: () => number) {
     if (bucket.jurisdiction !== "eu") {
-      throw new Error(`CloudflareR2ArtifactStore: bucket jurisdiction must be "eu" (got ${bucket.jurisdiction})`);
+      throw new GuardRefusalError(
+        "non_eu_jurisdiction_refused",
+        403,
+        `CloudflareR2ArtifactStore: bucket jurisdiction must be "eu" (got ${bucket.jurisdiction})`,
+      );
     }
     this.bucket = bucket;
     this.telemetry = telemetry;
@@ -368,6 +391,17 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     const sha256Hex = await sha256HexString(payload);
     const stored = await this.bucket.put(key, payload);
 
+    // Dekker post-put tombstone re-check: closes concurrent Art. 17 purge vs in-flight put race.
+    if (await this.isTenantErased(tenantId)) {
+      await this.bucket.delete(key);
+      throw new GuardRefusalError(
+        "tenant_erased",
+        409,
+        "Refusing artifact write: tenant erasure raced with R2 put (cleaned up)",
+        { tenantId },
+      );
+    }
+
     return {
       key: stored.key,
       retentionClass: input.retentionClass,
@@ -384,27 +418,71 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
 
   async readArtifact(tenantId: string, key: string): Promise<string | null> {
     const cleanTenant = assertSegmentId(tenantId, "tenantId");
-    if (CONTROL_OR_SEP_RE.test(key)) {
+    if (CONTROL_OR_SEP_RE.test(key) || !R2_ARTIFACT_KEY_RE.test(key)) {
       throw new GuardRefusalError("invalid_segment_id", 400, "Invalid artifact key");
     }
-    // Enforce tenant segment isolation: v1/<retentionClass>/<tenantId>/...
     const parts = key.split("/");
-    if (parts.length !== 6 || parts[0] !== "v1" || parts[2] !== cleanTenant) {
+    if (parts[2] !== cleanTenant) {
       throw new GuardRefusalError(
         "cross_tenant_read_refused",
         403,
         "Artifact key does not belong to requesting tenant",
       );
     }
+    if (await this.isTenantErased(cleanTenant)) {
+      throw new GuardRefusalError(
+        "tenant_erased",
+        409,
+        "Refusing artifact read for Art. 17 erased tenant",
+        { tenantId: cleanTenant },
+      );
+    }
     const obj = await this.bucket.get(key);
     return obj === null ? null : obj.text();
+  }
+
+  private async sweepRetentionClass(
+    prefix: string,
+  ): Promise<{ readonly deleted: number; readonly pages: number }> {
+    let deleted = 0;
+    let pages = 0;
+    let cursor: string | undefined;
+
+    for (;;) {
+      const page = await this.bucket.list({
+        prefix,
+        limit: R2_MAX_BATCH_SIZE,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      pages += 1;
+
+      if (page.objects.length > 0) {
+        const keys = page.objects.map((o) => o.key);
+        for (let i = 0; i < keys.length; i += R2_MAX_BATCH_SIZE) {
+          const chunk = keys.slice(i, i + R2_MAX_BATCH_SIZE);
+          await this.bucket.delete(chunk);
+          deleted += chunk.length;
+        }
+      }
+
+      if (!page.truncated) {
+        break;
+      }
+      if (page.cursor === undefined) {
+        throw new Error(`R2 list() returned truncated=true without cursor for prefix ${prefix}`);
+      }
+      cursor = page.cursor;
+    }
+
+    return { deleted, pages };
   }
 
   /**
    * GDPR Art. 17 tenant erasure: installs an erased-tenant tombstone FIRST (blocking
    * concurrent/in-flight queue resurrection), sweeps EVERY retention class using a
    * mandatory trailing `/` prefix (`v1/${cls}/${tenantId}/`) across all cursor pages,
-   * and verifies empty post-purge.
+   * runs a bounded re-sweep if residual objects are observed, and emits error telemetry
+   * if post-purge verification still finds residual keys.
    */
   async purgeTenantArtifacts(tenantId: string): Promise<{
     readonly deletedCount: number;
@@ -413,7 +491,7 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
   }> {
     const cleanTenant = assertSegmentId(tenantId, "tenantId");
 
-    // Install tombstone first so concurrent queue consumers drop writes immediately.
+    // Install tombstone first so concurrent queue consumers & Dekker write checks drop immediately.
     await this.bucket.put(
       this.tombstoneKey(cleanTenant),
       JSON.stringify({ tenantId: cleanTenant, erasedAtIso: new Date(this.nowMs()).toISOString() }),
@@ -423,35 +501,36 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     let pagesScanned = 0;
 
     for (const cls of ALL_RETENTION_CLASSES) {
-      const prefix = `v1/${cls}/${cleanTenant}/`;
-      let cursor: string | undefined;
-      for (;;) {
-        const page = await this.bucket.list({
-          prefix,
-          ...(cursor !== undefined ? { cursor } : {}),
-        });
-        pagesScanned += 1;
-        if (page.objects.length > 0) {
-          const keys = page.objects.map((o) => o.key);
-          await this.bucket.delete(keys);
-          deletedCount += keys.length;
-        }
-        if (!page.truncated || page.cursor === undefined) {
-          break;
-        }
-        cursor = page.cursor;
-      }
+      const res = await this.sweepRetentionClass(`v1/${cls}/${cleanTenant}/`);
+      deletedCount += res.deleted;
+      pagesScanned += res.pages;
     }
 
-    // Post-purge verification across all retention classes
+    // Post-purge verification across all retention classes with one bounded re-sweep.
     let verifiedEmpty = true;
     for (const cls of ALL_RETENTION_CLASSES) {
       const prefix = `v1/${cls}/${cleanTenant}/`;
       const check = await this.bucket.list({ prefix, limit: 1 });
       if (check.objects.length > 0) {
-        verifiedEmpty = false;
-        break;
+        const resweep = await this.sweepRetentionClass(prefix);
+        deletedCount += resweep.deleted;
+        pagesScanned += resweep.pages;
+        const recheck = await this.bucket.list({ prefix, limit: 1 });
+        if (recheck.objects.length > 0) {
+          verifiedEmpty = false;
+        }
       }
+    }
+
+    if (!verifiedEmpty) {
+      this.telemetry?.emit({
+        event: "art17_purge_incomplete",
+        level: "error",
+        reason: "art17_purge_incomplete",
+        surface: "r2_artifact_store",
+        tenantId: cleanTenant,
+        extra: { deletedCount, pagesScanned },
+      });
     }
 
     return { deletedCount, pagesScanned, verifiedEmpty };
@@ -467,7 +546,11 @@ export class CloudflareCompoundingQueue implements CompoundingQueue {
 
   constructor(queue: QueueBindingPort<CompoundingMessage>, telemetry?: TelemetrySink) {
     if (queue.jurisdiction !== "eu") {
-      throw new Error(`CloudflareCompoundingQueue: queue jurisdiction must be "eu" (got ${queue.jurisdiction})`);
+      throw new GuardRefusalError(
+        "non_eu_jurisdiction_refused",
+        403,
+        `CloudflareCompoundingQueue: queue jurisdiction must be "eu" (got ${queue.jurisdiction})`,
+      );
     }
     this.queue = queue;
     this.telemetry = telemetry;
@@ -483,7 +566,7 @@ export class CloudflareCompoundingQueue implements CompoundingQueue {
       kind: message.kind,
       envelope: cleanEnvelope,
     };
-    const bytes = new TextEncoder().encode(JSON.stringify(cleanMsg)).byteLength;
+    const bytes = UTF8_ENCODER.encode(JSON.stringify(cleanMsg)).byteLength;
     if (bytes > MAX_ORCHESTRATOR_ENVELOPE_BYTES) {
       throw new GuardRefusalError(
         "envelope_too_large",
@@ -506,7 +589,8 @@ export interface CompoundingBatchDeps {
 
 /**
  * EU queue consumer implementing:
- * - erased-tenant tombstone drop (`msg.ack()` with zero writes / zero LLM calls)
+ * - runtime body shape & exhaustive message-kind validation
+ * - erased-tenant tombstone drop (`msg.ack()` with zero writes / zero LLM calls, never retried)
  * - `$0` deterministic novelty gate (skips LLM when `!novel && !escalated`)
  * - monthly compounding budget graceful degrade to batch
  * - `forensics_batch` deterministic evidence aggregation (zero LLM calls)
@@ -522,71 +606,98 @@ export async function processCompoundingBatch(
 
   for (const msg of batch.messages) {
     try {
+      const body: unknown = msg.body;
+      if (!isRecord(body)) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Queue message body must be an object");
+      }
+      const kind = body["kind"];
+      if (kind !== "compound_event" && kind !== "forensics_batch") {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Unknown queue message kind");
+      }
+
       const cleanEnvelope = assertMinimalOrchestratorPayload(
-        msg.body.envelope,
+        body["envelope"],
         "queue",
         deps.telemetry,
       );
 
-      // Tombstone check prevents Art. 17 queue resurrection.
-      if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
-        msg.ack();
-        acked += 1;
-        continue;
-      }
-
-      if (msg.body.kind === "forensics_batch") {
-        await deps.artifactStore.writeArtifact({
-          tenantId: cleanEnvelope.tenantId,
-          projectId: cleanEnvelope.projectId,
-          runId: cleanEnvelope.runId,
-          artifactId: `forensics-${msg.id}`,
-          retentionClass: "structured-evidence",
-          rawContent: JSON.stringify({
-            kind: "forensics_batch",
+      switch (kind) {
+        case "forensics_batch": {
+          // Single tombstone check happens inside writeArtifact (Dekker pre+post check);
+          // tenant_erased is caught below and acked cleanly without retry.
+          await deps.artifactStore.writeArtifact({
+            tenantId: cleanEnvelope.tenantId,
+            projectId: cleanEnvelope.projectId,
             runId: cleanEnvelope.runId,
-            retryCount: cleanEnvelope.retryCount ?? 0,
-          }),
-        });
-        msg.ack();
-        acked += 1;
-        continue;
-      }
+            artifactId: `forensics-${msg.id}`,
+            retentionClass: "structured-evidence",
+            rawContent: JSON.stringify({
+              kind: "forensics_batch",
+              runId: cleanEnvelope.runId,
+              retryCount: cleanEnvelope.retryCount ?? 0,
+            }),
+          });
+          msg.ack();
+          acked += 1;
+          break;
+        }
 
-      // Deterministic $0 novelty gate
-      const warrantsSynthesis = cleanEnvelope.novel === true || cleanEnvelope.escalated === true;
-      if (!warrantsSynthesis) {
-        skippedNovelty += 1;
-        msg.ack();
-        acked += 1;
-        continue;
-      }
+        case "compound_event": {
+          // Pre-synthesis tombstone check prevents unnecessary LLM synthesis for erased tenants.
+          if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
+            msg.ack();
+            acked += 1;
+            break;
+          }
 
-      // Monthly compounding budget cap degrades gracefully without failing the run.
-      if (deps.monthlyBudgetRemainingUsd <= 0) {
-        deps.telemetry.emit({
-          event: "compounding_budget_degraded",
-          level: "warning",
-          tenantId: cleanEnvelope.tenantId,
-          runId: cleanEnvelope.runId,
-        });
-        msg.ack();
-        acked += 1;
-        continue;
-      }
+          // Deterministic $0 novelty gate
+          const warrantsSynthesis = cleanEnvelope.novel === true || cleanEnvelope.escalated === true;
+          if (!warrantsSynthesis) {
+            skippedNovelty += 1;
+            msg.ack();
+            acked += 1;
+            break;
+          }
 
-      const synthesis = await deps.synthesize(cleanEnvelope);
-      await deps.artifactStore.writeArtifact({
-        tenantId: cleanEnvelope.tenantId,
-        projectId: cleanEnvelope.projectId,
-        runId: cleanEnvelope.runId,
-        artifactId: `compound-${msg.id}`,
-        retentionClass: "structured-evidence",
-        rawContent: synthesis,
-      });
-      msg.ack();
-      acked += 1;
+          // Monthly compounding budget cap degrades gracefully without failing the run.
+          if (deps.monthlyBudgetRemainingUsd <= 0) {
+            deps.telemetry.emit({
+              event: "compounding_budget_degraded",
+              level: "warning",
+              tenantId: cleanEnvelope.tenantId,
+              runId: cleanEnvelope.runId,
+            });
+            msg.ack();
+            acked += 1;
+            break;
+          }
+
+          const synthesis = await deps.synthesize(cleanEnvelope);
+          await deps.artifactStore.writeArtifact({
+            tenantId: cleanEnvelope.tenantId,
+            projectId: cleanEnvelope.projectId,
+            runId: cleanEnvelope.runId,
+            artifactId: `compound-${msg.id}`,
+            retentionClass: "structured-evidence",
+            rawContent: synthesis,
+          });
+          msg.ack();
+          acked += 1;
+          break;
+        }
+
+        default: {
+          const _exhaustive: never = kind;
+          throw new Error(`Unhandled compounding message kind: ${String(_exhaustive)}`);
+        }
+      }
     } catch (err) {
+      if (err instanceof GuardRefusalError && err.reason === "tenant_erased") {
+        // Art. 17 erased tenants must be dropped permanently, never retried into DLQ.
+        msg.ack();
+        acked += 1;
+        continue;
+      }
       deps.telemetry.emit({
         event: "compounding_message_retry",
         level: "warning",

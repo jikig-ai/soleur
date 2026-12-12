@@ -128,7 +128,7 @@ export function evaluateQueueChunkTrap(
     chunks,
     opsPerMessage,
     chunkMultiplierBreach: chunks > 1,
-    hardLimitExceeded: payloadBytes > CLOUDFLARE_PRICING_2027.queuesHardMessageBytes,
+    hardLimitExceeded: effectiveBytes > CLOUDFLARE_PRICING_2027.queuesHardMessageBytes,
   };
 }
 
@@ -205,6 +205,9 @@ export interface MeteredCogsReport {
  *   above included monthly quotas, divided by `tenantCount`.
  */
 export function calculateMeteredCogs(input: MeteredCogsInput): MeteredCogsReport {
+  if (!Number.isFinite(input.tierRevenueUsdPerTenant) || input.tierRevenueUsdPerTenant <= 0) {
+    throw new RangeError("tierRevenueUsdPerTenant must be a finite positive number");
+  }
   const n = Math.max(1, Math.floor(input.tenantCount));
   const runsPerTenant = Math.max(0, input.stormRunsPerTenantPerMonth);
   const p = input.profile;
@@ -341,7 +344,7 @@ export function calculateMeteredCogs(input: MeteredCogsInput): MeteredCogsReport
 
 export interface AmortizedFleetTable {
   readonly tierRevenueUsdPerTenant: number;
-  readonly baseFeeBreakEvenTenants: number;
+  readonly baseFeeBreakEvenTenants: number | null;
   readonly rows: ReadonlyArray<{
     readonly tenantCount: number;
     readonly amortizedFleetTotalUsd: number;
@@ -380,7 +383,7 @@ export function evaluateAmortizedFleetTable(input: {
     };
   });
 
-  let breakEven = 1;
+  let breakEven: number | null = null;
   for (let n = 1; n <= 1_000; n += 1) {
     const r = calculateMeteredCogs({
       tenantCount: n,

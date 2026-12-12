@@ -140,6 +140,31 @@ describe("Ask #4: Worst-Case 3-Retry Metered COGS Calculator (G4a Marginal & G4b
 
     const overHardCap = evaluateQueueChunkTrap(130_000, 3);
     expect(overHardCap.hardLimitExceeded).toBe(true);
+
+    // 127,950 + 100 byte envelope overhead = 128,050 > 128,000 hard cap!
+    const overheadOverCap = evaluateQueueChunkTrap(127_950, 3);
+    expect(overheadOverCap.hardLimitExceeded).toBe(true);
+  });
+
+  test("returns baseFeeBreakEvenTenants === null when break-even is unachievable and throws RangeError on non-positive tier revenue", () => {
+    const unreachable = evaluateAmortizedFleetTable({
+      tenantCounts: [1, 10],
+      stormRunsPerTenantPerMonth: 10_000,
+      tierRevenueUsdPerTenant: 1,
+      profile: WORST_CASE_3_RETRY_RUN_PROFILE,
+    });
+    expect(unreachable.baseFeeBreakEvenTenants).toBeNull();
+
+    expect(() =>
+      calculateMeteredCogs({
+        tenantCount: 1,
+        stormRunsPerTenantPerMonth: 10,
+        tierRevenueUsdPerTenant: 0,
+        profile: WORST_CASE_3_RETRY_RUN_PROFILE,
+        includePlatformCompounding: true,
+        waitingApprovalHoursPerRun: 0,
+      }),
+    ).toThrow(RangeError);
   });
 
   test("seeded monotonicity property test (<=200 iterations): higher storm volume never lowers marginal substrate cost", () => {

@@ -8,6 +8,7 @@
  */
 
 import "../test/no-network.ts";
+import { isRecord } from "../src/contracts.ts";
 import worker from "../src/index.ts";
 
 const PROBE_ORIGIN = "https://local.invalid";
@@ -25,13 +26,15 @@ async function main(): Promise<void> {
   }
 
   const bodyText = await res.text();
-  const parsed: unknown = JSON.parse(bodyText);
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !("status" in parsed) ||
-    (parsed as { readonly status?: unknown }).status !== "ok"
-  ) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    process.stderr.write("probe-health: invalid JSON response\n");
+    process.exit(1);
+  }
+
+  if (!isRecord(parsed) || parsed["status"] !== "ok") {
     process.stderr.write("probe-health: missing status=ok\n");
     process.exit(1);
   }

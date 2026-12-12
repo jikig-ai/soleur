@@ -4,13 +4,13 @@
 
 interface FetchWithPreconnect {
   (input: string | URL | Request, init?: RequestInit): Promise<Response>;
-  preconnect?: (url: string | URL) => void;
+  preconnect: (url: string | URL) => void;
 }
 
 let installedGuard: FetchWithPreconnect | null = null;
 
 function buildGuard(): FetchWithPreconnect {
-  const guard: FetchWithPreconnect = async (input: string | URL | Request): Promise<Response> => {
+  const fn = async (input: string | URL | Request): Promise<Response> => {
     const target =
       typeof input === "string"
         ? input
@@ -21,10 +21,11 @@ function buildGuard(): FetchWithPreconnect {
       `factory-orchestrator tests: outbound network access refused (${target}); inject a Fetcher fake instead.`,
     );
   };
-  guard.preconnect = (_url: string | URL): void => {
-    throw new Error("factory-orchestrator tests: outbound preconnect refused.");
-  };
-  return guard;
+  return Object.assign(fn, {
+    preconnect: (_url: string | URL): void => {
+      throw new Error("factory-orchestrator tests: outbound preconnect refused.");
+    },
+  });
 }
 
 /**

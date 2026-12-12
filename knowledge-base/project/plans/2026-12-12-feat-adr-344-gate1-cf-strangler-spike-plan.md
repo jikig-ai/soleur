@@ -332,7 +332,7 @@ in_transit:
     does_not_defend: "Compromised CF Access service token + HMAC shared secret simultaneously, TLS termination visibility at Cloudflare edge, or compromised Hetzner host process"
     disclosed_as: "not-publicly-claimed"
   - connection: "Soleur MergeService -> GitHub GraphQL/REST API (main-guard-admission Check Run, enqueuePullRequest, dequeuePullRequest, /rules/branches)"
-    enforced_at: "apps/factory-orchestrator/worker/src/merge-service.ts (enforces https://api.github.com with GitHub App installation token auth — never PAT per hr-github-app-auth-not-pat)"
+    enforced_at: "apps/factory-orchestrator/worker/src/merge-service.ts (Gate 1 defines DIP GitHubMergeQueuePort interface verified against FakeGitHubMergeQueue; Gate 2 HTTP client enforces https://api.github.com with GitHub App installation token auth — never PAT per hr-github-app-auth-not-pat)"
     tls: "HTTPS / TLS 1.2+ (TLS 1.3 negotiated by api.github.com)"
     cert_verification: "on"
     does_not_defend: "Compromised GitHub App installation private key or a GitHub-side merge finalized during the residual LOCKED window"

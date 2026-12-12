@@ -6,16 +6,23 @@
  * - Pinned `WORKER_ORIGIN` verification (`404` on mismatch).
  * - Streaming `readCapped()` body limit (`64 KB` callbacks, `16 KB` main-guard)
  *   protecting against chunked transfer bodies without `Content-Length`.
- * - Strict auth-before-lookup ordering on `/v1/callbacks/stage` (prevents 404 oracles).
- * - Exact `executionEpoch === currentExecutionEpoch` check + callback inbox dedup +
- *   `409 run_already_terminal` on late callbacks.
- * - Allowlisted Sentry-compatible structured error telemetry (never echoes secrets/PII).
+ * - Strict auth-before-lookup ordering on `/v1/callbacks/stage` and Worker-edge
+ *   HMAC verification before `idFromName(repoId)` on `/v1/main-guard/*`.
+ * - Exact `executionEpoch === currentExecutionEpoch` + full run ownership check
+ *   (`tenantId`, `projectId`, `stage`, `stageAttempt`, `opKey`), synchronous
+ *   in-flight + bounded callback inbox dedup, and `409 run_already_terminal`.
+ * - Allowlisted Sentry-compatible structured error telemetry (wired by default
+ *   when `env.telemetry` is omitted; never echoes secrets/PII).
  */
 
 import {
   GuardRefusalError,
+  UTF8_DECODER,
   assertMinimalOrchestratorPayload,
+  assertSegmentId,
+  readCapped,
   type CompoundingMessage,
+  type MinimalOrchestratorEnvelope,
   type OrchestratorProvider,
   type RunState,
   type RunStateRepository,
@@ -29,17 +36,18 @@ import {
   type QueueBindingPort,
   type R2BucketPort,
 } from "./compounding-pipeline.ts";
-import { MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
+import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
 import {
   BoundedNonceStore,
   FactoryRunWorkflow,
   verifyCanonicalHmacHeader,
 } from "./workflow.ts";
 
-export { FactoryRunWorkflow, MainGuardDO };
+export { FactoryRunWorkflow, MainGuardDO, readCapped };
 
 const CALLBACK_MAX_BYTES = 64 * 1024;
 const MAIN_GUARD_MAX_BYTES = 16 * 1024;
+const CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 const TERMINAL_RUN_STATUSES: ReadonlySet<RunState["status"]> = new Set([
   "succeeded",
   "failed",
@@ -98,53 +106,19 @@ export function buildSentryCompatibleEvent(event: TelemetryEvent, nowMs: number)
   };
 }
 
-/**
- * Reads a request body stream up to `maxBytes` without buffering unbounded chunked payloads.
- */
-export async function readCapped(
-  request: Request,
-  maxBytes: number,
-): Promise<{ readonly ok: true; readonly bytes: Uint8Array } | { readonly ok: false; readonly reason: "payload_too_large" }> {
-  const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const parsedLen = Number.parseInt(contentLengthHeader, 10);
-    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-      return { ok: false, reason: "payload_too_large" };
-    }
-  }
-
-  const stream = request.body;
-  if (stream === null) {
-    return { ok: true, bytes: new Uint8Array(0) };
-  }
-
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return { ok: false, reason: "payload_too_large" };
+function createDefaultSentrySink(nowMs: () => number): TelemetrySink {
+  return {
+    emit(event: TelemetryEvent): void {
+      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs()));
+      if (event.level === "error") {
+        console.error(payload);
+      } else if (event.level === "warning") {
+        console.warn(payload);
+      } else {
+        console.info(payload);
       }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, bytes: merged };
+    },
+  };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -154,21 +128,31 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/**
- * Creates a self-contained Worker fetch/queue handler bound to an isolated nonce store
- * and callback deduplication inbox.
- */
-export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
+interface WorkerRuntimeState {
+  readonly callbackNonceStore: BoundedNonceStore;
+  readonly mainGuardEdgeNonceStore: BoundedNonceStore;
+  readonly processedCallbacks: BoundedNonceStore;
+  readonly inFlightCallbacks: Set<string>;
+}
+
+function createWorkerRuntimeState(): WorkerRuntimeState {
+  return {
+    callbackNonceStore: new BoundedNonceStore(10_000),
+    mainGuardEdgeNonceStore: new BoundedNonceStore(10_000),
+    processedCallbacks: new BoundedNonceStore(10_000),
+    inFlightCallbacks: new Set<string>(),
+  };
+}
+
+function buildWorkerHandler(
+  env: FactoryWorkerEnv,
+  state: WorkerRuntimeState,
+): {
   fetch(request: Request): Promise<Response>;
   queue(batch: QueueBatchPort<CompoundingMessage>): Promise<void>;
 } {
-  const callbackNonceStore = new BoundedNonceStore(10_000);
-  const processedCallbacks = new Set<string>();
   const nowMs = env.nowMs ?? (() => Date.now());
-
-  const emitTelemetry = (ev: TelemetryEvent): void => {
-    env.telemetry?.emit(ev);
-  };
+  const sink: TelemetrySink = env.telemetry ?? createDefaultSentrySink(nowMs);
 
   return {
     async fetch(request: Request): Promise<Response> {
@@ -196,7 +180,7 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
 
           const read = await readCapped(request, CALLBACK_MAX_BYTES);
           if (!read.ok) {
-            emitTelemetry({
+            sink.emit({
               event: "callback_refusal",
               level: "warning",
               reason: read.reason,
@@ -208,6 +192,7 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
           // Auth-before-lookup: verify HMAC before querying RunStateRepository.
           const opKey = request.headers.get("soleur-op-key") ?? "";
           const headerEpoch = request.headers.get("x-soleur-execution-epoch") ?? "";
+          const currentNowMs = nowMs();
           const auth = await verifyCanonicalHmacHeader({
             secret: env.CALLBACK_HMAC_SECRET,
             direction: "runner-to-worker",
@@ -219,11 +204,11 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
             executionEpoch: headerEpoch,
             bodyBytes: read.bytes,
             signatureHex: request.headers.get("x-soleur-signature") ?? "",
-            nowMs: nowMs(),
-            nonceStore: callbackNonceStore,
+            nowMs: currentNowMs,
+            nonceStore: state.callbackNonceStore,
           });
           if (!auth.ok) {
-            emitTelemetry({
+            sink.emit({
               event: "callback_refusal",
               level: "error",
               reason: auth.reason,
@@ -232,20 +217,28 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
             return jsonResponse({ reason: auth.reason }, 401);
           }
 
+          if (opKey.length === 0) {
+            return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+          }
+
           let parsed: unknown;
           try {
-            parsed = JSON.parse(new TextDecoder().decode(read.bytes));
+            parsed = JSON.parse(UTF8_DECODER.decode(read.bytes));
           } catch {
             return jsonResponse({ reason: "invalid_envelope_value" }, 400);
           }
 
-          let cleanPayload;
+          let cleanPayload: MinimalOrchestratorEnvelope;
           try {
-            cleanPayload = assertMinimalOrchestratorPayload(parsed, "workflow", env.telemetry);
+            cleanPayload = assertMinimalOrchestratorPayload(parsed, "workflow", sink);
           } catch (err) {
             if (err instanceof GuardRefusalError) {
               return jsonResponse({ reason: err.reason }, err.statusCode);
             }
+            return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+          }
+
+          if (cleanPayload.opKey !== undefined && cleanPayload.opKey !== opKey) {
             return jsonResponse({ reason: "invalid_envelope_value" }, 400);
           }
 
@@ -259,7 +252,7 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
           }
 
           if (TERMINAL_RUN_STATUSES.has(run.status)) {
-            emitTelemetry({
+            sink.emit({
               event: "callback_refusal",
               level: "warning",
               reason: "run_already_terminal",
@@ -269,13 +262,17 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
             return jsonResponse({ reason: "run_already_terminal" }, 409);
           }
 
-          // Exact executionEpoch === currentExecutionEpoch equality (rejects both stale and future epochs).
+          // Exact executionEpoch === currentExecutionEpoch equality + full run ownership check.
           if (
             cleanPayload.executionEpoch === undefined ||
             cleanPayload.executionEpoch !== run.executionEpoch ||
-            String(cleanPayload.executionEpoch) !== headerEpoch
+            String(cleanPayload.executionEpoch) !== headerEpoch ||
+            cleanPayload.tenantId !== run.tenantId ||
+            cleanPayload.projectId !== run.projectId ||
+            (cleanPayload.stage !== undefined && cleanPayload.stage !== run.stage) ||
+            (cleanPayload.stageAttempt !== undefined && cleanPayload.stageAttempt !== run.stageAttempt)
           ) {
-            emitTelemetry({
+            sink.emit({
               event: "callback_refusal",
               level: "warning",
               reason: "stale_execution_epoch",
@@ -285,18 +282,27 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
             return jsonResponse({ reason: "stale_execution_epoch" }, 409);
           }
 
-          const dedupKey = `${run.runId}:${cleanPayload.opKey ?? opKey}:${cleanPayload.executionEpoch}`;
-          if (processedCallbacks.has(dedupKey)) {
+          const dedupKey = `${run.runId}:${opKey}:${cleanPayload.executionEpoch}`;
+          if (
+            state.inFlightCallbacks.has(dedupKey) ||
+            state.processedCallbacks.has(dedupKey, currentNowMs)
+          ) {
             return jsonResponse({ accepted: true, deduplicated: true }, 200);
           }
 
-          await env.orchestrator.deliverEvent({
-            runId: run.runId,
-            domainEventType: "stage.completed",
-            payload: cleanPayload,
-          });
-          processedCallbacks.add(dedupKey);
-          return jsonResponse({ accepted: true, deduplicated: false }, 202);
+          // Synchronously claim in-flight key before awaiting deliverEvent to close concurrent TOCTOU race.
+          state.inFlightCallbacks.add(dedupKey);
+          try {
+            await env.orchestrator.deliverEvent({
+              runId: run.runId,
+              domainEventType: "stage.completed",
+              payload: cleanPayload,
+            });
+            state.processedCallbacks.record(dedupKey, currentNowMs, CALLBACK_DEDUP_TTL_MS);
+            return jsonResponse({ accepted: true, deduplicated: false }, 202);
+          } finally {
+            state.inFlightCallbacks.delete(dedupKey);
+          }
         }
 
         default: {
@@ -311,10 +317,48 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
             if (env.mainGuardNamespace === undefined) {
               return jsonResponse({ reason: "main_guard_not_configured" }, 503);
             }
-            const repoId = request.headers.get("x-soleur-repo-id") ?? "";
-            if (repoId.length === 0) {
+
+            let repoId: string;
+            try {
+              repoId = assertSegmentId(request.headers.get("x-soleur-repo-id") ?? "", "repoId");
+            } catch (err) {
+              if (err instanceof GuardRefusalError) {
+                return jsonResponse({ reason: err.reason }, err.statusCode);
+              }
               return jsonResponse({ reason: "invalid_segment_id" }, 400);
             }
+
+            // Verify internal HMAC + repo-bound path at Worker edge BEFORE idFromName(repoId)
+            // to prevent unauthenticated attackers from triggering arbitrary DO wakeups.
+            if (!url.pathname.startsWith(`/v1/main-guard/${repoId}/`)) {
+              return jsonResponse({ reason: "invalid_segment_id" }, 400);
+            }
+            const edgeAuth = await verifyCanonicalHmacHeader({
+              domain: MAIN_GUARD_HMAC_DOMAIN,
+              secret: env.MAIN_GUARD_INTERNAL_SECRET,
+              direction: "worker-to-do",
+              method: "POST",
+              path: url.pathname,
+              timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
+              nonce: request.headers.get("x-soleur-nonce") ?? "",
+              opKey: request.headers.get("soleur-op-key") ?? "",
+              executionEpoch: request.headers.get("x-soleur-execution-epoch") ?? "0",
+              bodyBytes: read.bytes,
+              signatureHex: request.headers.get("x-soleur-signature") ?? "",
+              nowMs: nowMs(),
+              nonceStore: state.mainGuardEdgeNonceStore,
+            });
+            if (!edgeAuth.ok) {
+              sink.emit({
+                event: "main_guard_edge_auth_refusal",
+                level: "error",
+                reason: edgeAuth.reason,
+                surface: "main_guard_do",
+                repoId,
+              });
+              return jsonResponse({ reason: edgeAuth.reason }, 401);
+            }
+
             const euNs = env.mainGuardNamespace.jurisdiction("eu");
             const stub = euNs.get(euNs.idFromName(repoId));
             const bodyCopy = new Uint8Array(new ArrayBuffer(read.bytes.byteLength));
@@ -334,9 +378,18 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
 
     async queue(batch: QueueBatchPort<CompoundingMessage>): Promise<void> {
       if (env.artifactBucket === undefined) {
+        sink.emit({
+          event: "artifact_bucket_not_configured",
+          level: "error",
+          reason: "artifact_bucket_not_configured",
+          surface: "r2_artifact_store",
+          extra: { messageCount: batch.messages.length },
+        });
+        for (const msg of batch.messages) {
+          msg.retry({ delaySeconds: 30 * msg.attempts });
+        }
         return;
       }
-      const sink: TelemetrySink = env.telemetry ?? { emit: () => undefined };
       const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
       await processCompoundingBatch(batch, {
         artifactStore: store,
@@ -349,12 +402,30 @@ export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
   };
 }
 
+/**
+ * Creates a self-contained Worker fetch/queue handler bound to an isolated nonce store
+ * and callback deduplication inbox (for deterministic unit/integration tests).
+ */
+export function createWorkerFetchHandler(env: FactoryWorkerEnv): {
+  fetch(request: Request): Promise<Response>;
+  queue(batch: QueueBatchPort<CompoundingMessage>): Promise<void>;
+} {
+  return buildWorkerHandler(env, createWorkerRuntimeState());
+}
+
+/**
+ * Isolate-scoped state shared across invocations of the default Worker module export,
+ * preventing replay/dedup reset on every incoming request.
+ * Note (Gate 2): cross-isolate replay & callback dedup moves to durable DO/Postgres storage.
+ */
+const DEFAULT_ISOLATE_STATE: WorkerRuntimeState = createWorkerRuntimeState();
+
 /** Standard Cloudflare Worker module export. */
 export default {
   async fetch(request: Request, env: FactoryWorkerEnv): Promise<Response> {
-    return createWorkerFetchHandler(env).fetch(request);
+    return buildWorkerHandler(env, DEFAULT_ISOLATE_STATE).fetch(request);
   },
   async queue(batch: QueueBatchPort<CompoundingMessage>, env: FactoryWorkerEnv): Promise<void> {
-    return createWorkerFetchHandler(env).queue(batch);
+    return buildWorkerHandler(env, DEFAULT_ISOLATE_STATE).queue(batch);
   },
 };

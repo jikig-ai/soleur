@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { GuardRefusalError, type RunState } from "../src/contracts.ts";
+import { GuardRefusalError, isRecord, type RunState } from "../src/contracts.ts";
 import {
   CloudflareOrchestratorFactory,
   FactoryRunWorkflow,
@@ -16,7 +16,7 @@ import {
   verifyCanonicalHmacHeader,
   BoundedNonceStore,
 } from "../src/workflow.ts";
-import { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
+import worker, { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
 import { assertStagingSmokeSafe } from "../scripts/live-staging-smoke.ts";
 import {
   CF_WORKFLOW_EVENT_TYPE_MAX_LEN,
@@ -426,7 +426,7 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
     const origin = new FakeTunnelOrigin();
     await runRepo.createRun(makeBaseRun(clock));
 
-    const factory = new CloudflareOrchestratorFactory(runtime, telemetry);
+    const factory = new CloudflareOrchestratorFactory(runtime, telemetry, runRepo);
     const provider = factory.createProvider("eu");
     await provider.startRun({
       runId: "run-gate1-001",
@@ -439,6 +439,9 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
       opKey: "run-gate1-001:implement:1:3",
       timeoutMs: 1_000,
     });
+    // startRun preserves timeoutMs end-to-end into workflow creation params
+    const createdParams = runtime.createdParams.get("run-gate1-001");
+    expect(isRecord(createdParams) && createdParams["timeoutMs"] === 1_000).toBe(true);
 
     const wf = new FactoryRunWorkflow({
       tunnelFetcher: origin,
@@ -472,9 +475,24 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
     expect(persisted?.terminationReason).toBe("ttl_exceeded");
     expect(telemetry.events.some((e) => e.event === "workflow_timed_out")).toBe(true);
 
-    // Distinct cancelRun path
-    await provider.cancelRun("run-gate1-001");
-    expect(runtime.cancelledIds.has("run-gate1-001")).toBe(true);
+    // Distinct cancelRun path on a fresh running run updates RunStateRepository to cancelled
+    await runRepo.createRun(makeBaseRun(clock, { runId: "run-cancel-002" }));
+    await provider.startRun({
+      runId: "run-cancel-002",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      repoId: "repo-soleur",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-cancel-002:implement:1:3",
+      timeoutMs: 5_000,
+    });
+    await provider.cancelRun("run-cancel-002");
+    expect(runtime.cancelledIds.has("run-cancel-002")).toBe(true);
+    const cancelledState = await runRepo.getRun("run-cancel-002");
+    expect(cancelledState?.status).toBe("cancelled");
+    expect(cancelledState?.terminationReason).toBe("cancelled_by_caller");
   });
 
   test("Worker /v1/callbacks/stage enforces auth-before-lookup, streaming 64 KB cap, exact epoch===, dedup, and 409 on terminal run", async () => {
@@ -590,8 +608,8 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
         }),
       );
       expect(res.status).toBe(409);
-      const body = (await res.json()) as { reason: string };
-      expect(body.reason).toBe("stale_execution_epoch");
+      const body: unknown = await res.json();
+      expect(isRecord(body) && body["reason"]).toBe("stale_execution_epoch");
     }
 
     // 5. Valid callback succeeds once; duplicate opKey callback is deduplicated idempotently
@@ -659,8 +677,8 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
       }),
     );
     expect(okDup.status).toBe(200);
-    const dupBody = (await okDup.json()) as { deduplicated: boolean };
-    expect(dupBody.deduplicated).toBe(true);
+    const dupBody: unknown = await okDup.json();
+    expect(isRecord(dupBody) && dupBody["deduplicated"]).toBe(true);
     // Only 1 event buffered in FakeWorkflowRuntime despite 2 callbacks
     expect(runtime.bufferedEvents.get("run-gate1-001")?.get("stage-completed")?.length).toBe(1);
 
@@ -702,8 +720,183 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
       }),
     );
     expect(lateRes.status).toBe(409);
-    const lateBody = (await lateRes.json()) as { reason: string };
-    expect(lateBody.reason).toBe("run_already_terminal");
+    const lateBody: unknown = await lateRes.json();
+    expect(isRecord(lateBody) && lateBody["reason"]).toBe("run_already_terminal");
+  });
+
+  test("export default.fetch preserves replay/dedup across calls, rejects unauthenticated /v1/main-guard/* at edge, and queue retries when artifactBucket is unbound", async () => {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    await runRepo.createRun(makeBaseRun(clock, { runId: "run-default-export" }));
+    const provider = new CloudflareOrchestratorFactory(runtime, telemetry, runRepo).createProvider("eu");
+    await provider.startRun({
+      runId: "run-default-export",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      repoId: "repo-soleur",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-default-export:implement:1:3",
+      timeoutMs: 60_000,
+    });
+
+    const ns = new FakeMainGuardNamespace(() => ({
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }));
+    const env: FactoryWorkerEnv = {
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: TEST_HMAC_KEY,
+      MAIN_GUARD_INTERNAL_SECRET: TEST_DO_KEY,
+      orchestrator: provider,
+      runRepo,
+      mainGuardNamespace: ns,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    };
+
+    // 1. export default.fetch shares isolate nonce store across sequential calls (replay blocked!)
+    const payload = JSON.stringify({
+      runId: "run-default-export",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-default-export:implement:1:3",
+      outcome: "passed",
+    });
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const sig = await createCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-default-replay-001",
+      opKey: "run-default-export:implement:1:3",
+      executionEpoch: "3",
+      bodyBytes: new TextEncoder().encode(payload),
+    });
+    const makeReq = () =>
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-timestamp": tsSec,
+          "x-soleur-nonce": "nonce-default-replay-001",
+          "soleur-op-key": "run-default-export:implement:1:3",
+          "x-soleur-execution-epoch": "3",
+          "x-soleur-signature": sig,
+        },
+        body: payload,
+      });
+
+    const first = await worker.fetch(makeReq(), env);
+    expect(first.status).toBe(202);
+    const replay = await worker.fetch(makeReq(), env);
+    expect(replay.status).toBe(401);
+
+    // 2. Unauthenticated /v1/main-guard/* is refused at Worker edge BEFORE creating any DO stub
+    const unauthMg = await worker.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/main-guard/repo-soleur/trip-andon`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-repo-id": "repo-soleur",
+        },
+        body: JSON.stringify({ repoId: "repo-soleur", reason: "forged" }),
+      }),
+      env,
+    );
+    expect(unauthMg.status).toBe(401);
+    expect(ns.storages.size).toBe(0);
+
+    // 3. worker.queue with unbound artifactBucket emits error telemetry and retries every message (never silent ACK)
+    const queue = new FakeQueue<{
+      readonly kind: "compound_event";
+      readonly envelope: { readonly runId: string; readonly tenantId: string; readonly projectId: string };
+    }>("compound", clock, { maxRetries: 2 });
+    await queue.send({
+      kind: "compound_event",
+      envelope: { runId: "run-1", tenantId: "tenant-1", projectId: "proj-1" },
+    });
+    await queue.deliverBatch(async (batch) => {
+      await worker.queue(batch, env);
+    });
+    expect(queue.acked.length).toBe(0);
+    expect(queue.pending.length).toBe(1);
+    expect(telemetry.events.some((e) => e.event === "artifact_bucket_not_configured")).toBe(true);
+  });
+
+  test("FactoryRunWorkflow persists failed outcome, rejects terminal clobbering, and handles non-202 dispatch outcomes exhaustively", async () => {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    const origin = new FakeTunnelOrigin();
+    await runRepo.createRun(makeBaseRun(clock, { runId: "run-fail-outcome" }));
+
+    const provider = new CloudflareOrchestratorFactory(runtime, telemetry, runRepo).createProvider("eu");
+    await provider.startRun({
+      runId: "run-fail-outcome",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      repoId: "repo-soleur",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-fail-outcome:implement:1:3",
+      timeoutMs: 60_000,
+    });
+
+    origin.onBeforeRespond = async () => {
+      await provider.deliverEvent({
+        runId: "run-fail-outcome",
+        domainEventType: "stage.completed",
+        payload: {
+          runId: "run-fail-outcome",
+          tenantId: "tenant-alpha",
+          projectId: "proj-001",
+          stage: "implement",
+          stageAttempt: 1,
+          executionEpoch: 3,
+          opKey: "run-fail-outcome:implement:1:3",
+          outcome: "failed",
+        },
+      });
+    };
+
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: origin,
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      runRepo,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
+    const res = await wf.run(
+      {
+        runId: "run-fail-outcome",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        repoId: "repo-soleur",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "run-fail-outcome:implement:1:3",
+        timeoutMs: 60_000,
+      },
+      runtime.createStepForInstance("run-fail-outcome"),
+    );
+    expect(res.status).toBe("failed");
+    const persisted = await runRepo.getRun("run-fail-outcome");
+    expect(persisted?.status).toBe("failed");
+    expect(persisted?.terminationReason).toBe("stage_failed");
   });
 });
 
@@ -855,6 +1048,8 @@ describe("Guard G4 — Offline Test Network Isolation & Staging Smoke Positive A
       { liveFlag: true, url: "https://keyward.soleur-keyward.workers.dev/", expectedReason: "host_not_in_staging_allowlist" },
       { liveFlag: true, url: "https://dispatch-staging.soleur.ai.evil.example/", expectedReason: "host_not_in_staging_allowlist" },
       { liveFlag: true, url: "http://dispatch-staging.soleur.ai/v1/dispatch", expectedReason: "https_required" },
+      { liveFlag: true, url: "https://user:pass@dispatch-staging.soleur.ai/v1/dispatch", expectedReason: "host_not_in_staging_allowlist" },
+      { liveFlag: true, url: "https://dispatch-staging.soleur.ai:8443/v1/dispatch", expectedReason: "host_not_in_staging_allowlist" },
     ];
 
     for (const c of cases) {
@@ -874,9 +1069,23 @@ describe("Guard G4 — Offline Test Network Isolation & Staging Smoke Positive A
     }
   });
 
-  test("G4-M4 & G4-M5: meta-mutation check catches disabled guard; authorized staging target passes", () => {
-    const disabledGuard = (): boolean => true;
-    expect(disabledGuard()).toBe(true);
+  test("G4-M4 & G4-M5: meta-mutation proves guard refuses dangerous target that a no-op guard would pass; authorized staging target passes", () => {
+    const dangerousTarget = {
+      liveFlag: true,
+      accountId: "ef4cdddb9aae42cb52055c99a4e8b912",
+      dispatchUrl: "https://deploy.soleur.ai/hook",
+    };
+    const runGuardAssertion = (guard: (input: typeof dangerousTarget) => unknown): boolean => {
+      try {
+        guard(dangerousTarget);
+        return false; // Mutant survived!
+      } catch (err) {
+        return err instanceof GuardRefusalError;
+      }
+    };
+    // Real guard catches the dangerous target; a no-op mutant fails the assertion!
+    expect(runGuardAssertion(assertStagingSmokeSafe)).toBe(true);
+    expect(runGuardAssertion(() => ({ ok: true }))).toBe(false);
 
     // Authorized staging target passes cleanly
     const ok = assertStagingSmokeSafe({

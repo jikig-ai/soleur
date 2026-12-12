@@ -12,11 +12,25 @@ export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Control characters and Unicode line/paragraph separators (escape-only form). */
 export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
 
+/** Hex git/artifact digest validation regex. */
+export const SHA_RE = /^[a-f0-9]{7,64}$/;
+
+/** Retention-class-first R2 artifact key regex. */
+export const R2_ARTIFACT_KEY_RE =
+  /^v1\/(forensic-transcripts|structured-evidence|stage-manifests)\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
+
 /** Maximum byte size for orchestrator event/queue envelopes (ADR-344 Invariant 8). */
 export const MAX_ORCHESTRATOR_ENVELOPE_BYTES = 64 * 1024;
 
 /** Maximum byte size for pre-redaction artifact inputs. */
 export const MAX_ARTIFACT_INPUT_BYTES = 256 * 1024;
+
+/** Maximum stage wait timeout accepted in orchestrator envelopes (24h). */
+export const MAX_STAGE_TIMEOUT_MS = 86_400_000;
+
+/** Shared UTF-8 encoder/decoder singletons to avoid per-call allocations. */
+export const UTF8_ENCODER = new TextEncoder();
+export const UTF8_DECODER = new TextDecoder();
 
 export type Stage =
   | "brainstorm"
@@ -98,6 +112,7 @@ export type GuardRefusalReason =
   | "artifact_too_large"
   | "invalid_segment_id"
   | "cross_tenant_read_refused"
+  | "cross_repo_mismatch"
   | "tenant_erased"
   | "invalid_event_type"
   | "event_type_too_long"
@@ -114,6 +129,7 @@ export type GuardRefusalReason =
   | "unsafe_auto_revert_refused"
   | "main_guard_paused"
   | "main_guard_unhealthy"
+  | "merge_queue_entry_missing"
   | "merge_queue_direct_merge_refused"
   | "ruleset_preflight_unavailable"
   | "merge_queue_not_serialized_for_tier2"
@@ -128,7 +144,9 @@ export type GuardRefusalReason =
   | "account_not_in_staging_allowlist"
   | "production_tunnel_forbidden"
   | "host_not_in_staging_allowlist"
-  | "https_required";
+  | "https_required"
+  | "missing_required_secret"
+  | "non_eu_jurisdiction_refused";
 
 export interface HealthSignal {
   readonly source: "ci" | "deploy" | "service_health";
@@ -146,7 +164,7 @@ export interface RepairLease {
   readonly guardEpoch: number;
   readonly acquiredAtIso: string;
   readonly expiresAtIso: string;
-  readonly attestationMac: string;
+  readonly attestationMac?: string;
 }
 
 export interface RepoGuardState {
@@ -161,14 +179,6 @@ export interface RepoGuardState {
   readonly serviceSignal: HealthSignal | null;
   readonly activeRepairLease: RepairLease | null;
   readonly updatedAtIso: string;
-}
-
-export interface RunExecutionOwnership {
-  readonly runId: string;
-  readonly executionEpoch: number;
-  readonly stage: Stage;
-  readonly stageAttempt: number;
-  readonly opKey: string;
 }
 
 export interface RunState {
@@ -228,6 +238,7 @@ export interface MinimalOrchestratorEnvelope {
   readonly stageAttempt?: number;
   readonly executionEpoch?: number;
   readonly opKey?: string;
+  readonly timeoutMs?: number;
   readonly eventType?: string;
   readonly status?: RunStatus;
   readonly outcome?: string;
@@ -288,7 +299,7 @@ export interface OrchestratorProvider {
     readonly runId: string;
     readonly domainEventType: string;
     readonly payload: MinimalOrchestratorEnvelope;
-  }): Promise<{ readonly normalizedType: string }>;
+  }): Promise<{ readonly normalizedType?: string }>;
   cancelRun(runId: string): Promise<void>;
 }
 
@@ -403,6 +414,82 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Encodes bytes to lowercase hexadecimal. */
+export function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+    if (b !== undefined) {
+      hex += b.toString(16).padStart(2, "0");
+    }
+  }
+  return hex;
+}
+
+/** Decodes hexadecimal to an ArrayBuffer-backed Uint8Array, or null on invalid input. */
+export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+/**
+ * Streams a request body up to `maxBytes` without buffering unbounded chunked payloads.
+ */
+export async function readCapped(
+  request: Request,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
+  | { readonly ok: false; readonly reason: "payload_too_large" }
+> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const parsedLen = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return { ok: false, reason: "payload_too_large" };
+    }
+  }
+
+  const stream = request.body;
+  if (stream === null) {
+    return { ok: true, bytes: new Uint8Array(new ArrayBuffer(0)) };
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return { ok: false, reason: "payload_too_large" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: merged };
+}
+
 /**
  * Validates an identifier segment against SEGMENT_ID_RE and rejects path traversal or control chars.
  */
@@ -443,43 +530,14 @@ export function parseIsoTimestampMs(value: unknown, fieldName: string): number {
 }
 
 /**
- * Linear-time email scanner (zero regex backtracking) to prevent ReDoS on crafted inputs.
+ * Fail-closed expiry check: returns `true` when `iso` is malformed/NaN OR `<= nowMs`.
  */
-export function containsEmailAddress(input: string): boolean {
-  let idx = input.indexOf("@");
-  while (idx !== -1) {
-    let left = idx - 1;
-    while (left >= 0 && isEmailLocalChar(input.charCodeAt(left))) {
-      left -= 1;
-    }
-    const localLen = idx - 1 - left;
-
-    let right = idx + 1;
-    let dotSeen = false;
-    let labelLen = 0;
-    let lastLabelLen = 0;
-    let validDomain = true;
-    while (right < input.length && isEmailDomainChar(input.charCodeAt(right))) {
-      const ch = input.charCodeAt(right);
-      if (ch === 46) {
-        if (labelLen === 0) {
-          validDomain = false;
-          break;
-        }
-        dotSeen = true;
-        labelLen = 0;
-      } else {
-        labelLen += 1;
-      }
-      right += 1;
-    }
-    lastLabelLen = labelLen;
-    if (localLen >= 1 && localLen <= 64 && validDomain && dotSeen && lastLabelLen >= 2 && lastLabelLen <= 24) {
-      return true;
-    }
-    idx = input.indexOf("@", idx + 1);
+export function isTimestampExpiredOrInvalid(iso: string, nowMs: number): boolean {
+  if (iso.length === 0 || iso.length > 64 || CONTROL_OR_SEP_RE.test(iso)) {
+    return true;
   }
-  return false;
+  const expMs = Date.parse(iso);
+  return !Number.isFinite(expMs) || expMs <= nowMs;
 }
 
 function isEmailLocalChar(code: number): boolean {
@@ -505,34 +563,141 @@ function isEmailDomainChar(code: number): boolean {
   );
 }
 
-const SECRET_PATTERNS: ReadonlyArray<{
+/**
+ * Linear-time email span finder (single source of truth for detection and redaction).
+ * Trims trailing sentence punctuation (`.`/`-`) before validating domain labels so
+ * sentence-final emails such as `"Contact founder@acme.io."` are always matched cleanly.
+ */
+export function findNextEmailRange(
+  input: string,
+  fromIndex = 0,
+): { readonly start: number; readonly end: number } | null {
+  let at = input.indexOf("@", fromIndex);
+  while (at !== -1) {
+    let left = at - 1;
+    while (left >= fromIndex && isEmailLocalChar(input.charCodeAt(left))) {
+      left -= 1;
+    }
+    let localStart = left + 1;
+    while (localStart < at && input.charCodeAt(localStart) === 46) {
+      localStart += 1;
+    }
+    const localLen = at - localStart;
+
+    let right = at + 1;
+    while (right < input.length && isEmailDomainChar(input.charCodeAt(right))) {
+      right += 1;
+    }
+    // Trim trailing punctuation (e.g. sentence-final period or hyphen).
+    let domainEnd = right;
+    while (
+      domainEnd > at + 1 &&
+      (input.charCodeAt(domainEnd - 1) === 46 || input.charCodeAt(domainEnd - 1) === 45)
+    ) {
+      domainEnd -= 1;
+    }
+
+    if (localLen >= 1 && localLen <= 64 && domainEnd > at + 1) {
+      let dotSeen = false;
+      let labelLen = 0;
+      let validDomain = true;
+      for (let i = at + 1; i < domainEnd; i += 1) {
+        const ch = input.charCodeAt(i);
+        if (ch === 46) {
+          if (labelLen === 0 || input.charCodeAt(i - 1) === 45) {
+            validDomain = false;
+            break;
+          }
+          dotSeen = true;
+          labelLen = 0;
+        } else {
+          if (labelLen === 0 && ch === 45) {
+            validDomain = false;
+            break;
+          }
+          labelLen += 1;
+        }
+      }
+      if (validDomain && dotSeen && labelLen >= 2 && labelLen <= 24) {
+        return { start: localStart, end: domainEnd };
+      }
+    }
+    at = input.indexOf("@", at + 1);
+  }
+  return null;
+}
+
+/**
+ * Linear-time email scanner (zero regex backtracking).
+ */
+export function containsEmailAddress(input: string): boolean {
+  return findNextEmailRange(input, 0) !== null;
+}
+
+/**
+ * Canonical single-source secret/PII pattern registry shared between detection
+ * (`detectSensitivePatternClass`) and redaction (`redactAndAssertArtifactPayload`).
+ * Never uses `/g` on `.test()`; redactors clone with `"g"`/`"gi"` flags explicitly.
+ */
+export const SECRET_PATTERNS: ReadonlyArray<{
+  readonly kind: SensitivePatternClass;
+  readonly source: string;
+  readonly caseInsensitive?: boolean;
+}> = [
+  { kind: "anthropic_key", source: "\\bsk-ant-[A-Za-z0-9_-]{12,}" },
+  { kind: "openai_key", source: "\\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}" },
+  { kind: "github_token", source: "\\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}" },
+  { kind: "aws_access_key", source: "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b" },
+  { kind: "stripe_key", source: "\\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}" },
+  { kind: "doppler_token", source: "\\bdp\\.(?:st|pt|ct|sa)\\.[A-Za-z0-9_.-]{16,}" },
+  { kind: "supabase_token", source: "\\bsbp_[A-Za-z0-9]{20,}" },
+  { kind: "pem_private_key", source: "-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----" },
+  { kind: "age_secret_key", source: "\\bAGE-SECRET-KEY-1[0-9A-Z]{20,}" },
+  { kind: "jwt_token", source: "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" },
+  // Authorization with explicit multi-scheme support + Cookie/Set-Cookie full-line redaction.
+  {
+    kind: "auth_header",
+    source: "\\bAuthorization\\s*:\\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey)\\s+)?\\S+",
+    caseInsensitive: true,
+  },
+  {
+    kind: "auth_header",
+    source: "\\b(?:Cookie|Set-Cookie)\\s*:[^\\r\\n]+",
+    caseInsensitive: true,
+  },
+  {
+    kind: "auth_header",
+    source: "\\b(?:X-Api-Key|CF-Access-Client-Secret)\\s*:\\s*\\S+",
+    caseInsensitive: true,
+  },
+  { kind: "auth_header", source: "\\bBearer\\s+[A-Za-z0-9._~+/=-]{16,}" },
+  {
+    kind: "credentialed_url",
+    source: "\\bhttps?:\\/\\/[^/\\s:@]{1,64}:[^/\\s@]{1,128}@[^\\s/]+",
+    caseInsensitive: true,
+  },
+  // IPv6 checked strictly before IPv4 so IPv4-mapped IPv6 does not misclassify.
+  { kind: "ipv6_address", source: "\\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\\b" },
+  {
+    kind: "ipv4_address",
+    source: "\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\b",
+  },
+];
+
+const COMPILED_DETECT_PATTERNS: ReadonlyArray<{
   readonly kind: SensitivePatternClass;
   readonly re: RegExp;
-}> = [
-  { kind: "anthropic_key", re: /\bsk-ant-[A-Za-z0-9_-]{12,}/ },
-  { kind: "openai_key", re: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/ },
-  { kind: "github_token", re: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}/ },
-  { kind: "aws_access_key", re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
-  { kind: "stripe_key", re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/ },
-  { kind: "doppler_token", re: /\bdp\.(?:st|pt|ct|sa)\.[A-Za-z0-9_.-]{16,}/ },
-  { kind: "supabase_token", re: /\bsbp_[A-Za-z0-9]{20,}/ },
-  { kind: "pem_private_key", re: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/ },
-  { kind: "age_secret_key", re: /\bAGE-SECRET-KEY-1[0-9A-Z]{20,}/ },
-  { kind: "jwt_token", re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/ },
-  { kind: "auth_header", re: /\b(?:Authorization|Cookie|Set-Cookie|X-Api-Key|CF-Access-Client-Secret)\s*:\s*\S+/i },
-  { kind: "auth_header", re: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/ },
-  { kind: "credentialed_url", re: /\bhttps?:\/\/[^/\s:@]{1,64}:[^/\s@]{1,128}@[^\s/]+/i },
-  // IPv6 checked strictly before IPv4 so IPv4-mapped IPv6 does not misclassify.
-  { kind: "ipv6_address", re: /\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b/ },
-  { kind: "ipv4_address", re: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/ },
-];
+}> = SECRET_PATTERNS.map((p) => ({
+  kind: p.kind,
+  re: new RegExp(p.source, p.caseInsensitive === true ? "i" : ""),
+}));
 
 /**
  * Returns the first sensitive secret/PII class detected in `input`, or null if clean.
  * Never returns matched secret characters.
  */
 export function detectSensitivePatternClass(input: string): SensitivePatternClass | null {
-  for (const entry of SECRET_PATTERNS) {
+  for (const entry of COMPILED_DETECT_PATTERNS) {
     if (entry.re.test(input)) {
       return entry.kind;
     }
@@ -581,6 +746,7 @@ const ALLOWED_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   "stageAttempt",
   "executionEpoch",
   "opKey",
+  "timeoutMs",
   "eventType",
   "status",
   "outcome",
@@ -597,15 +763,12 @@ const ALLOWED_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   "tsIso",
 ]);
 
-const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
+export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
   "prototype",
 ]);
 
-const SHA_RE = /^[a-f0-9]{7,64}$/;
-const R2_ARTIFACT_KEY_RE =
-  /^v1\/(forensic-transcripts|structured-evidence|stage-manifests)\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
 const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const OUTCOME_RE = /^[a-z0-9_:-]{1,64}$/;
 const EVENT_TYPE_ENVELOPE_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
@@ -664,20 +827,20 @@ function isRunStatus(value: string): value is RunStatus {
   return ALLOWED_RUN_STATUSES.has(value);
 }
 
-function isRetentionClass(value: string): value is ArtifactRetentionClass {
-  return ALLOWED_RETENTION_CLASSES.has(value);
+export function isRetentionClass(value: unknown): value is ArtifactRetentionClass {
+  return typeof value === "string" && ALLOWED_RETENTION_CLASSES.has(value);
 }
 
 /**
  * Closed-allowlist object-rebuilding validator for ADR-344 Invariant 8.
  *
- * Refuses prototype-pollution keys, unknown envelope keys, oversized envelopes
- * (>64 KB), control chars / Unicode line separators, and any secret/PII pattern,
- * returning a freshly constructed minimal envelope object.
+ * Refuses custom prototypes, prototype-pollution keys, unknown envelope keys (never echoing
+ * raw key text to telemetry/errors), oversized envelopes (>64 KB), control chars / Unicode
+ * line separators, and any secret/PII pattern, returning a freshly constructed minimal envelope.
  */
 export function assertMinimalOrchestratorPayload(
   raw: unknown,
-  surface: "workflow" | "durable_object" | "queue",
+  surface: "workflow" | "coordinator" | "queue",
   telemetry?: TelemetrySink,
 ): MinimalOrchestratorEnvelope {
   if (!isRecord(raw)) {
@@ -689,7 +852,44 @@ export function assertMinimalOrchestratorPayload(
     );
   }
 
-  for (const key of Object.keys(raw)) {
+  const proto: unknown = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) {
+    telemetry?.emit({
+      event: "redaction_refusal",
+      level: "error",
+      reason: "prototype_pollution_refused",
+      surface,
+    });
+    throw new GuardRefusalError(
+      "prototype_pollution_refused",
+      400,
+      "Non-plain prototype rejected in orchestrator payload",
+      { surface },
+    );
+  }
+
+  // Enforce raw byte ceiling BEFORE rebuilding so oversized hostile payloads fail immediately.
+  let rawBytes = 0;
+  try {
+    rawBytes = UTF8_ENCODER.encode(JSON.stringify(raw)).byteLength;
+  } catch {
+    throw new GuardRefusalError(
+      "invalid_envelope_value",
+      400,
+      "Orchestrator payload is not JSON-serializable",
+      { surface },
+    );
+  }
+  if (rawBytes > MAX_ORCHESTRATOR_ENVELOPE_BYTES) {
+    throw new GuardRefusalError(
+      "envelope_too_large",
+      413,
+      `Orchestrator envelope exceeds ${MAX_ORCHESTRATOR_ENVELOPE_BYTES} bytes`,
+      { surface, bytes: rawBytes },
+    );
+  }
+
+  for (const key of Object.getOwnPropertyNames(raw)) {
     if (FORBIDDEN_PROTO_KEYS.has(key)) {
       telemetry?.emit({
         event: "redaction_refusal",
@@ -705,18 +905,19 @@ export function assertMinimalOrchestratorPayload(
       );
     }
     if (!ALLOWED_ENVELOPE_KEYS.has(key)) {
+      // Never echo raw untrusted key text into telemetry or error messages.
       telemetry?.emit({
         event: "redaction_refusal",
         level: "error",
         reason: "unknown_envelope_field_refused",
         surface,
-        extra: { key },
+        extra: { keyLength: key.length },
       });
       throw new GuardRefusalError(
         "unknown_envelope_field_refused",
         400,
-        `Unknown field in orchestrator envelope: ${key}`,
-        { surface, key },
+        "Unknown field in orchestrator envelope",
+        { surface, keyLength: key.length },
       );
     }
   }
@@ -753,6 +954,17 @@ export function assertMinimalOrchestratorPayload(
     let opKey: string | undefined;
     if (raw["opKey"] !== undefined) {
       opKey = assertCleanBoundedString(raw["opKey"], "opKey", 128, OP_KEY_RE);
+    }
+
+    let timeoutMs: number | undefined;
+    if (raw["timeoutMs"] !== undefined) {
+      const t = assertNonNegativeSafeInt(raw["timeoutMs"], "timeoutMs");
+      if (t < 1 || t > MAX_STAGE_TIMEOUT_MS) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "timeoutMs out of bounds", {
+          field: "timeoutMs",
+        });
+      }
+      timeoutMs = t;
     }
 
     let eventType: string | undefined;
@@ -844,7 +1056,7 @@ export function assertMinimalOrchestratorPayload(
       tsIso = assertCleanBoundedString(raw["tsIso"], "tsIso", 64);
     }
 
-    const rebuilt: MinimalOrchestratorEnvelope = {
+    return {
       runId,
       tenantId,
       projectId,
@@ -853,6 +1065,7 @@ export function assertMinimalOrchestratorPayload(
       ...(stageAttempt !== undefined ? { stageAttempt } : {}),
       ...(executionEpoch !== undefined ? { executionEpoch } : {}),
       ...(opKey !== undefined ? { opKey } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eventType !== undefined ? { eventType } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(outcome !== undefined ? { outcome } : {}),
@@ -868,18 +1081,6 @@ export function assertMinimalOrchestratorPayload(
       ...(escalated !== undefined ? { escalated } : {}),
       ...(tsIso !== undefined ? { tsIso } : {}),
     };
-
-    const encodedBytes = new TextEncoder().encode(JSON.stringify(rebuilt)).byteLength;
-    if (encodedBytes > MAX_ORCHESTRATOR_ENVELOPE_BYTES) {
-      throw new GuardRefusalError(
-        "envelope_too_large",
-        413,
-        `Orchestrator envelope exceeds ${MAX_ORCHESTRATOR_ENVELOPE_BYTES} bytes`,
-        { surface, bytes: encodedBytes },
-      );
-    }
-
-    return rebuilt;
   } catch (err) {
     if (err instanceof GuardRefusalError && err.reason === "unredacted_payload_refused") {
       telemetry?.emit({

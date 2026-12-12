@@ -5,9 +5,11 @@ import { describe, expect, test } from "bun:test";
 import { GuardRefusalError, type ApprovalRecord } from "../src/contracts.ts";
 import {
   CloudflareMainGuardCoordinator,
+  MAIN_GUARD_HMAC_DOMAIN,
   MainGuardDO,
 } from "../src/main-guard-do.ts";
 import { MergeService } from "../src/merge-service.ts";
+import { createCanonicalHmacHeader } from "../src/workflow.ts";
 import {
   FakeClock,
   FakeGitHubMergeQueue,
@@ -182,7 +184,7 @@ describe("Ask #2a: MainGuardDO (EU) Monotonic Fencing, Concurrency, Hibernation 
     await seedAllThreeHealthy(coordinator, clock);
     await coordinator.recordHealthSignal(
       "repo-soleur",
-      makeHealthySignal("deploy", clock, { deployedSha: "0000000oldsha000" }),
+      makeHealthySignal("deploy", clock, { deployedSha: "0000000deadbeef0" }),
       { currentMainSha: "abcdef1234567890", allowPipelinedDeploys: false },
     );
     check = await coordinator.acquireLease({
@@ -284,18 +286,163 @@ describe("Ask #2b: MergeService Tier 1 Last-Check Latch, Active Andon Dequeue, L
     // clearAndon fails while health is still unhealthy
     const blockedClear = await coordinator.clearAndon({
       repoId: "repo-soleur",
-      currentMainSha: "newmain123456789",
+      currentMainSha: "fedcba9876543210",
     });
     expect(blockedClear.cleared).toBe(false);
 
     // Refresh all 3 signals on newMainSha -> clearAndon succeeds
-    await seedAllThreeHealthy(coordinator, clock, "repo-soleur", "newmain123456789");
+    await seedAllThreeHealthy(coordinator, clock, "repo-soleur", "fedcba9876543210");
     const okClear = await coordinator.clearAndon({
       repoId: "repo-soleur",
-      currentMainSha: "newmain123456789",
+      currentMainSha: "fedcba9876543210",
     });
     expect(okClear.cleared).toBe(true);
     expect(okClear.state.normalMergesPaused).toBe(false);
+  });
+
+  test("handles EJECTED_CONFLICT, non-422 dequeue errors (401/429/503), unqueued PR fail-closed, and Tier 2 happy paths + edge failures", async () => {
+    const { clock, coordinator, github, mergeService, telemetry } = createHarness();
+    await seedAllThreeHealthy(coordinator, clock);
+
+    // 1. Unqueued PR fails closed (never synthesizes placeholder mergeGroupSha)
+    const lease = await coordinator.acquireLease({
+      repoId: "repo-soleur",
+      lane: "normal",
+      runId: "run-901",
+      prNumber: 901,
+    });
+    const unqueuedRes = await mergeService.evaluateAdmissionCheckRun({
+      repoId: "repo-soleur",
+      prNumber: 9999,
+      lane: "normal",
+      fencingToken: lease.fencingToken,
+      guardEpoch: lease.guardEpoch,
+      policyVersion: "v1",
+      requiredSiblingContexts: [],
+    });
+    expect(unqueuedRes.status).toBe("completed");
+    expect(unqueuedRes.conclusion).toBe("failure");
+    expect(unqueuedRes.reason).toBe("merge_queue_entry_missing");
+
+    // 2. EJECTED_CONFLICT reconciles to already_ejected_rebase_needed
+    await github.enqueuePullRequest({
+      prNumber: 902,
+      headSha: "902aaaa111111111",
+      mergeGroupSha: "902bbbb222222222",
+      baseSha: "abcdef1234567890",
+      lane: "normal",
+      runId: "run-902",
+    });
+    const conflictPr = github.entries.get(902);
+    if (conflictPr !== undefined) conflictPr.state = "EJECTED_CONFLICT";
+    // Add a second active queued PR for 401/429 dequeue failure verification
+    await github.enqueuePullRequest({
+      prNumber: 903,
+      headSha: "903aaaa111111111",
+      mergeGroupSha: "903bbbb222222222",
+      baseSha: "abcdef1234567890",
+      lane: "normal",
+      runId: "run-903",
+    });
+    github.dequeueErrorStatus = 429;
+    const rateLimitedVerdicts = await mergeService.handleAndonTrip({
+      repoId: "repo-soleur",
+      reason: "service_health_unhealthy",
+    });
+    expect(rateLimitedVerdicts.some((v) => v.prNumber === 903 && v.verdict === "dequeue_failed_retryable")).toBe(true);
+    expect(telemetry.events.some((e) => e.event === "andon_dequeue_failed")).toBe(true);
+    github.dequeueErrorStatus = null;
+
+    // 3. Tier 2 happy paths (direct when MQ inactive; serialized_merge_queue when MQ active 1/1)
+    await seedAllThreeHealthy(coordinator, clock);
+    await coordinator.clearAndon({ repoId: "repo-soleur", currentMainSha: "abcdef1234567890" });
+    const t2Lease = await coordinator.acquireLease({
+      repoId: "repo-soleur",
+      lane: "normal",
+      runId: "run-t2",
+      prNumber: 904,
+    });
+    const validApproval: ApprovalRecord = {
+      approvalId: "appr-904",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      runId: "run-t2",
+      approvalType: "deployment",
+      status: "approved",
+      artifactDigest: "digest-904",
+      headSha: "904aaaa111111111",
+      policyVersion: "v1",
+      requestedBy: "member-1",
+      approvedBy: "owner-1",
+      approvedAtIso: clock.nowIso(),
+      consumedAtIso: null,
+      expiresAtIso: new Date(clock.nowMs() + 3_600_000).toISOString(),
+      revokedAtIso: null,
+    };
+
+    // Malformed expiresAtIso -> fail closed!
+    github.mergeQueueActive = false;
+    await expect(
+      mergeService.executeTier2Merge({
+        repoId: "repo-soleur",
+        branch: "main",
+        prNumber: 904,
+        headSha: "904aaaa111111111",
+        reviewPassedSha: "904aaaa111111111",
+        fencingToken: t2Lease.fencingToken,
+        guardEpoch: t2Lease.guardEpoch,
+        mode: "direct",
+        deploymentApproval: { ...validApproval, expiresAtIso: "not-a-date" },
+      }),
+    ).rejects.toThrow(GuardRefusalError);
+
+    // headSha !== reviewPassedSha -> expected_head_oid_mismatch
+    await expect(
+      mergeService.executeTier2Merge({
+        repoId: "repo-soleur",
+        branch: "main",
+        prNumber: 904,
+        headSha: "904aaaa111111111",
+        reviewPassedSha: "904cccc333333333",
+        fencingToken: t2Lease.fencingToken,
+        guardEpoch: t2Lease.guardEpoch,
+        mode: "direct",
+        deploymentApproval: validApproval,
+      }),
+    ).rejects.toThrow(GuardRefusalError);
+
+    // Direct merge happy path when MQ inactive
+    const directOk = await mergeService.executeTier2Merge({
+      repoId: "repo-soleur",
+      branch: "main",
+      prNumber: 904,
+      headSha: "904aaaa111111111",
+      reviewPassedSha: "904aaaa111111111",
+      fencingToken: t2Lease.fencingToken,
+      guardEpoch: t2Lease.guardEpoch,
+      mode: "direct",
+      deploymentApproval: validApproval,
+    });
+    expect(directOk.executed).toBe(true);
+    expect(directOk.mode).toBe("direct");
+
+    // Serialized MQ happy path when MQ active with max 1/1
+    github.mergeQueueActive = true;
+    github.maxEntriesToBuild = 1;
+    github.maxEntriesToMerge = 1;
+    const mqOk = await mergeService.executeTier2Merge({
+      repoId: "repo-soleur",
+      branch: "main",
+      prNumber: 905,
+      headSha: "904aaaa111111111",
+      reviewPassedSha: "904aaaa111111111",
+      fencingToken: t2Lease.fencingToken,
+      guardEpoch: t2Lease.guardEpoch,
+      mode: "serialized_merge_queue",
+      deploymentApproval: validApproval,
+    });
+    expect(mqOk.executed).toBe(true);
+    expect(mqOk.mode).toBe("serialized_merge_queue");
   });
 });
 
@@ -329,12 +476,42 @@ describe("Guard G2 — MainGuardDO Fencing, Auth & Merge-Queue Tightness Mutatio
 
     // Direct unauthenticated request to MainGuardDO.fetch() is refused inside the DO itself
     const stub = ns.jurisdiction("eu").get(ns.jurisdiction("eu").idFromName("repo-soleur"));
-    const unauth = await stub.fetch("https://do.internal/v1/main-guard/trip-andon", {
+    const unauth = await stub.fetch("https://do.internal/v1/main-guard/repo-soleur/trip-andon", {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ reason: "forged" }),
+      headers: { "content-type": "application/json", "x-soleur-repo-id": "repo-soleur" },
+      body: JSON.stringify({ repoId: "repo-soleur", reason: "forged" }),
     });
     expect(unauth.status).toBe(401);
+
+    // Cross-repo signed replay targeting repo-other against repo-soleur DO stub is refused
+    const forgedBody = JSON.stringify({ repoId: "repo-other", reason: "cross_repo" });
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const sig = await createCanonicalHmacHeader({
+      domain: MAIN_GUARD_HMAC_DOMAIN,
+      secret: DO_INTERNAL_KEY,
+      direction: "worker-to-do",
+      method: "POST",
+      path: "/v1/main-guard/repo-other/trip-andon",
+      timestampSec: tsSec,
+      nonce: "cross-repo-nonce",
+      opKey: "repo-other:trip-andon",
+      executionEpoch: "0",
+      bodyBytes: new TextEncoder().encode(forgedBody),
+    });
+    const crossRepo = await stub.fetch("https://do.internal/v1/main-guard/repo-other/trip-andon", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-soleur-repo-id": "repo-other",
+        "x-soleur-timestamp": tsSec,
+        "x-soleur-nonce": "cross-repo-nonce",
+        "soleur-op-key": "repo-other:trip-andon",
+        "x-soleur-execution-epoch": "0",
+        "x-soleur-signature": sig,
+      },
+      body: forgedBody,
+    });
+    expect(crossRepo.status).toBe(403);
   });
 
   test("G2-M2: Andon tripping between sibling check green and check-run post blocks success via live DO re-verification", async () => {
@@ -566,6 +743,12 @@ describe("Guard G2 — MainGuardDO Fencing, Auth & Merge-Queue Tightness Mutatio
     });
     expect(repairLease.granted).toBe(true);
     expect(repairLease.state.normalMergesPaused).toBe(true);
+    expect(repairLease.state.activeRepairLease?.attestationMac).toBeDefined();
+
+    // Read-only getState() MUST redact attestationMac so read callers cannot forge repair admission
+    const readOnlyState = await coordinator.getState("repo-soleur");
+    expect(readOnlyState.activeRepairLease).not.toBeNull();
+    expect(readOnlyState.activeRepairLease?.attestationMac).toBeUndefined();
 
     const repairCheck = await coordinator.verifyAdmission({
       repoId: "repo-soleur",

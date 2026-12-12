@@ -4,17 +4,18 @@
  *
  * Implements CTO Ruling T3 two-tier risk-based merge admission:
  * - Tier 1: GitHub Merge Queue + required `main-guard-admission` Check Run with
- *   advisory-safe last-check latch, live coordinator re-verification right before
- *   posting `success`, active Andon fail-and-`dequeuePullRequest` preserving signed
- *   `repair_lane`, and `LOCKED`-window post-merge reconciliation.
+ *   advisory-safe last-check latch, fail-closed unqueued-PR guard, live coordinator
+ *   re-verification right before posting `success`, active Andon fail-and-`dequeuePullRequest`
+ *   preserving unexpired signed `repair_lane`, and `LOCKED`-window post-merge reconciliation.
  * - Tier 2: Direct-merge with fail-closed effective `/rules/branches/{branch}`
  *   `merge_queue` preflight refusal, plus serialized-MQ fallback requiring
- *   `maxEntriesToBuild === 1 && maxEntriesToMerge === 1` + SHA-bound `ADR-309`
- *   `deployment` approval.
+ *   `mergeQueueActive === true && maxEntriesToBuild === 1 && maxEntriesToMerge === 1` +
+ *   unexpired, unrevoked, SHA-bound `ADR-309` `deployment` approval.
  */
 
 import {
   GuardRefusalError,
+  isTimestampExpiredOrInvalid,
   type ApprovalRecord,
   type AuthorizationLane,
   type GuardRefusalReason,
@@ -94,6 +95,30 @@ export interface AdmissionCheckResult {
   readonly reason?: GuardRefusalReason;
 }
 
+function assertValidDeploymentApproval(
+  approval: ApprovalRecord | undefined,
+  reviewPassedSha: string,
+  nowMs: number,
+  runId?: string,
+): ApprovalRecord {
+  if (
+    approval === undefined ||
+    approval.approvalType !== "deployment" ||
+    approval.status !== "approved" ||
+    approval.revokedAtIso !== null ||
+    approval.headSha !== reviewPassedSha ||
+    (runId !== undefined && approval.runId !== runId) ||
+    isTimestampExpiredOrInvalid(approval.expiresAtIso, nowMs)
+  ) {
+    throw new GuardRefusalError(
+      "tier2_deployment_approval_required",
+      403,
+      "Tier 2 merge requires a valid, unexpired, SHA-bound ADR-309 deployment approval",
+    );
+  }
+  return approval;
+}
+
 export class MergeService {
   private readonly coordinator: RepositoryCoordinator;
   private readonly github: GitHubMergeQueuePort;
@@ -114,9 +139,10 @@ export class MergeService {
 
   /**
    * Evaluates and updates the Tier 1 `main-guard-admission` Check Run with an
-   * advisory-safe last-check latch: waits in `in_progress` while any declared
-   * required sibling check is incomplete (ignoring non-required advisory checks),
-   * then re-verifies `RepositoryCoordinator` live right before posting `success`.
+   * advisory-safe last-check latch: fails closed when the PR is not in the active
+   * merge queue, waits in `in_progress` while any declared required sibling check
+   * is incomplete (ignoring advisory checks), then re-verifies `RepositoryCoordinator`
+   * live right before posting `success`.
    */
   async evaluateAdmissionCheckRun(input: {
     readonly repoId: string;
@@ -131,10 +157,26 @@ export class MergeService {
   }): Promise<AdmissionCheckResult> {
     const queued = await this.github.listQueuedPullRequests();
     const entry = queued.find((q) => q.prNumber === input.prNumber);
-    const mergeGroupSha = entry?.mergeGroupSha ?? "unknown-mg-sha";
-    const baseSha = entry?.baseSha ?? "unknown-base-sha";
-    const headSha = entry?.headSha ?? "unknown-head-sha";
-    const externalId = `${mergeGroupSha}:${baseSha}:${headSha}:${input.policyVersion}:${input.guardEpoch}:${input.fencingToken}`;
+    if (
+      entry === undefined ||
+      entry.lane !== input.lane ||
+      (input.runId !== undefined && entry.runId !== input.runId)
+    ) {
+      this.telemetry.emit({
+        event: "admission_check_entry_missing",
+        level: "warning",
+        reason: "merge_queue_entry_missing",
+        repoId: input.repoId,
+        extra: { prNumber: input.prNumber },
+      });
+      return {
+        status: "completed",
+        conclusion: "failure",
+        reason: "merge_queue_entry_missing",
+      };
+    }
+
+    const externalId = `${entry.mergeGroupSha}:${entry.baseSha}:${entry.headSha}:${input.policyVersion}:${input.guardEpoch}:${input.fencingToken}`;
 
     const siblingChecks = await this.github.getMergeGroupChecks(input.prNumber);
     const pendingRequired = input.requiredSiblingContexts.filter(
@@ -143,7 +185,7 @@ export class MergeService {
 
     if (pendingRequired.length > 0) {
       await this.github.createOrUpdateCheckRun({
-        headSha: mergeGroupSha,
+        headSha: entry.mergeGroupSha,
         name: MAIN_GUARD_CHECK_NAME,
         status: "in_progress",
         externalId,
@@ -167,7 +209,7 @@ export class MergeService {
 
     if (!admission.admitted) {
       await this.github.createOrUpdateCheckRun({
-        headSha: mergeGroupSha,
+        headSha: entry.mergeGroupSha,
         name: MAIN_GUARD_CHECK_NAME,
         status: "completed",
         conclusion: "failure",
@@ -182,7 +224,7 @@ export class MergeService {
     }
 
     await this.github.createOrUpdateCheckRun({
-      headSha: mergeGroupSha,
+      headSha: entry.mergeGroupSha,
       name: MAIN_GUARD_CHECK_NAME,
       status: "completed",
       conclusion: "success",
@@ -194,8 +236,8 @@ export class MergeService {
 
   /**
    * Trips the Main Guard Andon cord and actively sweeps ALL queued non-repair PRs
-   * (failing `main-guard-admission` + calling `dequeuePullRequest`), preserving
-   * the signed active `repair_lane` PR and reconciling any `LOCKED`-window race.
+   * (failing `main-guard-admission` + calling `dequeuePullRequest`), preserving only
+   * an unexpired signed active `repair_lane` PR and reconciling any `LOCKED`-window race.
    */
   async handleAndonTrip(input: {
     readonly repoId: string;
@@ -208,70 +250,97 @@ export class MergeService {
       ...(input.failingSignal !== undefined ? { failingSignal: input.failingSignal } : {}),
     });
 
+    const nowMs = this.nowMs();
     const queued = await this.github.listQueuedPullRequests();
     const verdicts: AndonReconciliationVerdict[] = [];
 
     for (const pr of queued) {
-      // Preserve the single authorized active repair_lane PR so recovery never deadlocks.
+      // Preserve only an UNEXPIRED authorized active repair_lane PR so recovery never deadlocks.
+      const lease = state.activeRepairLease;
       const isAuthorizedRepair =
-        state.activeRepairLease !== null &&
+        lease !== null &&
+        !isTimestampExpiredOrInvalid(lease.expiresAtIso, nowMs) &&
         pr.lane === "repair" &&
-        pr.prNumber === state.activeRepairLease.prNumber &&
-        pr.runId === state.activeRepairLease.runId;
+        pr.prNumber === lease.prNumber &&
+        pr.runId === lease.runId;
       if (isAuthorizedRepair) {
         continue;
       }
 
-      await this.github.createOrUpdateCheckRun({
-        headSha: pr.mergeGroupSha,
-        name: MAIN_GUARD_CHECK_NAME,
-        status: "completed",
-        conclusion: "failure",
-        externalId: `${pr.mergeGroupSha}:${pr.baseSha}:${pr.headSha}:andon:${state.guardEpoch}:${state.fencingToken}`,
-        summary: `Main Guard Andon tripped (${input.reason}); dequeuing PR #${pr.prNumber}`,
-      });
+      try {
+        await this.github.createOrUpdateCheckRun({
+          headSha: pr.mergeGroupSha,
+          name: MAIN_GUARD_CHECK_NAME,
+          status: "completed",
+          conclusion: "failure",
+          externalId: `${pr.mergeGroupSha}:${pr.baseSha}:${pr.headSha}:andon:${state.guardEpoch}:${state.fencingToken}`,
+          summary: `Main Guard Andon tripped (${input.reason}); dequeuing PR #${pr.prNumber}`,
+        });
 
-      const dq = await this.github.dequeuePullRequest(pr.prNumber);
-      if (dq.ok) {
-        verdicts.push({ prNumber: pr.prNumber, runId: pr.runId, verdict: "dequeued" });
-        continue;
-      }
+        const dq = await this.github.dequeuePullRequest(pr.prNumber);
+        if (dq.ok) {
+          verdicts.push({ prNumber: pr.prNumber, runId: pr.runId, verdict: "dequeued" });
+          continue;
+        }
 
-      if (dq.status >= 500) {
+        // Only reconcile via PR state on explicit GitHub "not in merge queue" 422 responses.
+        const isNotInQueue422 =
+          dq.status === 422 && /not currently in a merge queue/i.test(dq.message);
+        if (!isNotInQueue422) {
+          this.telemetry.emit({
+            event: "andon_dequeue_failed",
+            level: "error",
+            repoId: input.repoId,
+            runId: pr.runId,
+            extra: { prNumber: pr.prNumber, status: dq.status },
+          });
+          verdicts.push({
+            prNumber: pr.prNumber,
+            runId: pr.runId,
+            verdict: "dequeue_failed_retryable",
+          });
+          continue;
+        }
+
+        const prState = await this.github.getPullRequestState(pr.prNumber);
+        if (prState.state === "MERGED") {
+          this.telemetry.emit({
+            event: "locked_window_merge_detected",
+            level: "error",
+            repoId: input.repoId,
+            runId: pr.runId,
+            extra: { prNumber: pr.prNumber, guardEpoch: state.guardEpoch },
+          });
+          verdicts.push({
+            prNumber: pr.prNumber,
+            runId: pr.runId,
+            verdict: "merged_in_locked_window_remediate",
+          });
+        } else if (prState.state === "OPEN" && prState.mergeable === "CONFLICTING") {
+          verdicts.push({
+            prNumber: pr.prNumber,
+            runId: pr.runId,
+            verdict: "already_ejected_rebase_needed",
+          });
+        } else {
+          verdicts.push({
+            prNumber: pr.prNumber,
+            runId: pr.runId,
+            verdict: "already_ejected_open",
+          });
+        }
+      } catch {
+        this.telemetry.emit({
+          event: "andon_dequeue_exception",
+          level: "error",
+          repoId: input.repoId,
+          runId: pr.runId,
+          extra: { prNumber: pr.prNumber },
+        });
         verdicts.push({
           prNumber: pr.prNumber,
           runId: pr.runId,
           verdict: "dequeue_failed_retryable",
-        });
-        continue;
-      }
-
-      // Re-query authoritative PR state when GitHub reports "not currently in a merge queue".
-      const prState = await this.github.getPullRequestState(pr.prNumber);
-      if (prState.state === "MERGED") {
-        this.telemetry.emit({
-          event: "locked_window_merge_detected",
-          level: "error",
-          repoId: input.repoId,
-          runId: pr.runId,
-          extra: { prNumber: pr.prNumber, guardEpoch: state.guardEpoch },
-        });
-        verdicts.push({
-          prNumber: pr.prNumber,
-          runId: pr.runId,
-          verdict: "merged_in_locked_window_remediate",
-        });
-      } else if (prState.state === "OPEN" && prState.mergeable === "CONFLICTING") {
-        verdicts.push({
-          prNumber: pr.prNumber,
-          runId: pr.runId,
-          verdict: "already_ejected_rebase_needed",
-        });
-      } else {
-        verdicts.push({
-          prNumber: pr.prNumber,
-          runId: pr.runId,
-          verdict: "already_ejected_open",
         });
       }
     }
@@ -281,9 +350,9 @@ export class MergeService {
 
   /**
    * Executes Tier 2 high-risk merge admission:
+   * - Requires a valid, unexpired, unrevoked, SHA-bound `ADR-309` `deployment` approval.
    * - `direct`: fails closed if `/rules/branches/{branch}` reports `merge_queue` active or errors.
-   * - `serialized_merge_queue`: requires `maxEntriesToBuild === 1 && maxEntriesToMerge === 1`
-   *   AND a valid, unrevoked, unexpired `ADR-309` `deployment` approval bound to `reviewPassedSha`.
+   * - `serialized_merge_queue`: requires `mergeQueueActive === true && maxEntriesToBuild === 1 && maxEntriesToMerge === 1`.
    */
   async executeTier2Merge(input: {
     readonly repoId: string;
@@ -313,6 +382,13 @@ export class MergeService {
     try {
       rules = await this.github.getBranchRules(input.repoId, input.branch);
     } catch {
+      this.telemetry.emit({
+        event: "ruleset_preflight_unavailable",
+        level: "error",
+        reason: "ruleset_preflight_unavailable",
+        repoId: input.repoId,
+        extra: { prNumber: input.prNumber },
+      });
       throw new GuardRefusalError(
         "ruleset_preflight_unavailable",
         503,
@@ -342,6 +418,12 @@ export class MergeService {
           "Branch enforces merge_queue; direct mergePullRequest is forbidden",
         );
       }
+      assertValidDeploymentApproval(
+        input.deploymentApproval,
+        input.reviewPassedSha,
+        this.nowMs(),
+        input.runId,
+      );
       const res = await this.github.mergePullRequest({
         prNumber: input.prNumber,
         expectedHeadOid: input.reviewPassedSha,
@@ -361,29 +443,20 @@ export class MergeService {
     }
 
     // Tier 2 serialized merge queue fallback
-    if (rules.maxEntriesToBuild !== 1 || rules.maxEntriesToMerge !== 1) {
+    if (!rules.mergeQueueActive || rules.maxEntriesToBuild !== 1 || rules.maxEntriesToMerge !== 1) {
       throw new GuardRefusalError(
         "merge_queue_not_serialized_for_tier2",
         409,
-        "Tier 2 serialized merge queue requires maxEntriesToBuild=1 and maxEntriesToMerge=1",
+        "Tier 2 serialized merge queue requires active merge_queue with maxEntriesToBuild=1 and maxEntriesToMerge=1",
       );
     }
 
-    const approval = input.deploymentApproval;
-    if (
-      approval === undefined ||
-      approval.approvalType !== "deployment" ||
-      approval.status !== "approved" ||
-      approval.revokedAtIso !== null ||
-      approval.headSha !== input.reviewPassedSha ||
-      Date.parse(approval.expiresAtIso) <= this.nowMs()
-    ) {
-      throw new GuardRefusalError(
-        "tier2_deployment_approval_required",
-        403,
-        "Tier 2 merge requires a valid, unexpired, SHA-bound ADR-309 deployment approval",
-      );
-    }
+    const approval = assertValidDeploymentApproval(
+      input.deploymentApproval,
+      input.reviewPassedSha,
+      this.nowMs(),
+      input.runId,
+    );
 
     await this.github.enqueuePullRequest({
       prNumber: input.prNumber,

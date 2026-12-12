@@ -1,12 +1,33 @@
 import "./no-network.ts";
 
-import {
-  type HealthSignal,
-  type RunState,
-  type RunStateRepository,
-  type TelemetryEvent,
-  type TelemetrySink,
+import type {
+  HealthSignal,
+  RunState,
+  RunStateRepository,
+  TelemetryEvent,
+  TelemetrySink,
 } from "../src/contracts.ts";
+import type {
+  QueueBatchPort,
+  QueueBindingPort,
+  QueueMessagePort,
+  R2BucketPort,
+  R2ListResultPort,
+  R2ObjectPort,
+} from "../src/compounding-pipeline.ts";
+import type {
+  MainGuardDOId,
+  MainGuardDONamespace,
+  MainGuardDOStub,
+  MainGuardStorage,
+  MainGuardStorageTxn,
+} from "../src/main-guard-do.ts";
+import type {
+  FetcherPort,
+  WorkflowBindingPort,
+  WorkflowInstancePort,
+  WorkflowStepPort,
+} from "../src/workflow.ts";
 
 /** Injectable deterministic clock (zero real sleeps in tests). */
 export class FakeClock {
@@ -157,19 +178,13 @@ export class InMemoryRunStateRepository implements RunStateRepository {
  * Supports concurrency barriers (`holdTransactions`), injected rollback (`failTx`),
  * write/read counters, and alarm spying (`alarmCalls === 0` hibernation check).
  */
-export interface DOStorageLike {
-  get<T>(key: string): Promise<T | undefined>;
-  put<T>(key: string, value: T): Promise<void>;
-  delete(key: string): Promise<boolean>;
-  transaction<T>(closure: (txn: DOStorageTxnLike) => Promise<T>): Promise<T>;
+export type DOStorageLike = MainGuardStorage & {
   setAlarm?(scheduledTime: number | Date): Promise<void>;
-}
+};
 
-export interface DOStorageTxnLike {
-  get<T>(key: string): Promise<T | undefined>;
-  put<T>(key: string, value: T): Promise<void>;
-  delete(key: string): Promise<boolean>;
-}
+export type DOStorageTxnLike = MainGuardStorageTxn;
+
+type TxOutcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly err: unknown };
 
 export class MemStorage implements DOStorageLike {
   private data = new Map<string, unknown>();
@@ -193,7 +208,8 @@ export class MemStorage implements DOStorageLike {
   async get<T>(key: string): Promise<T | undefined> {
     this.readCount += 1;
     const val = this.data.get(key);
-    return val === undefined ? undefined : structuredClone(val) as T;
+    // Safety: in-memory test double mirrors DurableObjectStorage.get<T> generic contract.
+    return val === undefined ? undefined : (structuredClone(val) as T);
   }
 
   async put<T>(key: string, value: T): Promise<void> {
@@ -225,9 +241,7 @@ export class MemStorage implements DOStorageLike {
       }
     }
 
-    let result!: T;
-    let thrown: unknown = null;
-    let hasThrown = false;
+    let outcome: TxOutcome<T> = { ok: false, err: new Error("MemStorage: transaction did not execute") };
 
     const run = this.queue.then(async () => {
       const snapshot = new Map<string, unknown>();
@@ -240,6 +254,7 @@ export class MemStorage implements DOStorageLike {
         get: async <V>(key: string): Promise<V | undefined> => {
           localReads += 1;
           const v = snapshot.get(key);
+          // Safety: in-memory test double mirrors DurableObjectStorage.get<V> generic contract.
           return v === undefined ? undefined : (structuredClone(v) as V);
         },
         put: async <V>(key: string, value: V): Promise<void> => {
@@ -253,7 +268,7 @@ export class MemStorage implements DOStorageLike {
       };
 
       try {
-        result = await closure(txn);
+        const value = await closure(txn);
         if (this.failNextTx) {
           this.failNextTx = false;
           throw new Error("MemStorage: injected transaction commit failure");
@@ -261,20 +276,20 @@ export class MemStorage implements DOStorageLike {
         this.data = snapshot;
         this.readCount += localReads;
         this.writeCount += localWrites;
+        outcome = { ok: true, value };
       } catch (err) {
         this.readCount += localReads;
-        thrown = err;
-        hasThrown = true;
+        outcome = { ok: false, err };
       }
     });
 
     this.queue = run.catch(() => undefined);
     await run;
 
-    if (hasThrown) {
-      throw thrown;
+    if (!outcome.ok) {
+      throw outcome.err;
     }
-    return result;
+    return outcome.value;
   }
 }
 
@@ -282,28 +297,9 @@ export class MemStorage implements DOStorageLike {
 export const CF_WORKFLOW_EVENT_TYPE_RE = /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/;
 export const CF_WORKFLOW_EVENT_TYPE_MAX_LEN = 100;
 
-export interface WorkflowStepLike {
-  do<T>(name: string, fn: () => Promise<T>): Promise<T>;
-  waitForEvent<T>(
-    name: string,
-    options: { readonly type: string; readonly timeout: string | number },
-  ): Promise<{ readonly payload: T; readonly timestamp: Date; readonly type: string }>;
-}
-
-export interface WorkflowInstanceLike {
-  readonly id: string;
-  sendEvent(event: { readonly type: string; readonly payload: unknown }): Promise<void>;
-  terminate(): Promise<void>;
-}
-
-export interface WorkflowBindingLike {
-  create(options: {
-    readonly id: string;
-    readonly params: unknown;
-    readonly jurisdiction?: string;
-  }): Promise<WorkflowInstanceLike>;
-  get(id: string): Promise<WorkflowInstanceLike>;
-}
+export type WorkflowStepLike = WorkflowStepPort;
+export type WorkflowInstanceLike = WorkflowInstancePort;
+export type WorkflowBindingLike = WorkflowBindingPort;
 
 interface PendingWaiter {
   readonly eventType: string;
@@ -487,23 +483,9 @@ export class FakeWorkflowRuntime implements WorkflowBindingLike {
   }
 }
 
-export interface DOIdLike {
-  readonly name: string;
-  readonly jurisdiction: string | null;
-}
-
-export interface DOStubLike {
-  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
-}
-
-export interface DONamespaceLike {
-  idFromName(name: string): DOIdLike;
-  jurisdiction(location: string): {
-    idFromName(name: string): DOIdLike;
-    get(id: DOIdLike): DOStubLike;
-  };
-  get(id: DOIdLike): DOStubLike;
-}
+export type DOIdLike = MainGuardDOId;
+export type DOStubLike = MainGuardDOStub;
+export type DONamespaceLike = MainGuardDONamespace;
 
 /**
  * In-memory Durable Object namespace enforcing `.jurisdiction("eu")` pinning.
@@ -559,24 +541,9 @@ export class FakeMainGuardNamespace implements DONamespaceLike {
   }
 }
 
-export interface QueueMessageLike<T = unknown> {
-  readonly id: string;
-  readonly body: T;
-  readonly attempts: number;
-  readonly timestamp: Date;
-  ack(): void;
-  retry(options?: { readonly delaySeconds?: number }): void;
-}
-
-export interface QueueBatchLike<T = unknown> {
-  readonly queue: string;
-  readonly messages: ReadonlyArray<QueueMessageLike<T>>;
-}
-
-export interface QueueBindingLike<T = unknown> {
-  readonly jurisdiction: string;
-  send(body: T): Promise<void>;
-}
+export type QueueMessageLike<T = unknown> = QueueMessagePort<T>;
+export type QueueBatchLike<T = unknown> = QueueBatchPort<T>;
+export type QueueBindingLike<T = unknown> = QueueBindingPort<T>;
 
 /**
  * In-memory Cloudflare Queue (EU) with 128 KB hard ceiling, per-message ack/retry,
@@ -659,26 +626,9 @@ export class FakeQueue<T = unknown> implements QueueBindingLike<T> {
   }
 }
 
-export interface R2ObjectLike {
-  readonly key: string;
-  readonly size: number;
-  readonly uploaded: Date;
-  text(): Promise<string>;
-}
-
-export interface R2ListResultLike {
-  readonly objects: ReadonlyArray<{ readonly key: string; readonly size: number; readonly uploaded: Date }>;
-  readonly truncated: boolean;
-  readonly cursor?: string;
-}
-
-export interface R2BucketLike {
-  readonly jurisdiction: string;
-  put(key: string, value: string): Promise<{ readonly key: string; readonly size: number }>;
-  get(key: string): Promise<R2ObjectLike | null>;
-  delete(keys: string | ReadonlyArray<string>): Promise<void>;
-  list(options?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }): Promise<R2ListResultLike>;
-}
+export type R2ObjectLike = R2ObjectPort;
+export type R2ListResultLike = R2ListResultPort;
+export type R2BucketLike = R2BucketPort;
 
 export interface R2LifecycleRule {
   readonly prefix: string;
@@ -793,9 +743,7 @@ export class FakeR2Bucket implements R2BucketLike {
   }
 }
 
-export interface FetcherLike {
-  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
-}
+export type FetcherLike = FetcherPort;
 
 export interface FakeTunnelRecordedRequest {
   readonly url: string;
@@ -892,6 +840,7 @@ export class FakeGitHubMergeQueue {
   maxEntriesToMerge = 3;
   rulesetPreflightError = false;
   transientDequeueError = false;
+  dequeueErrorStatus: number | null = null;
   readonly entries = new Map<number, FakeQueuedPr>();
   readonly checkRuns: FakeCheckRunRecord[] = [];
   readonly enqueueCalls: Array<{ readonly prNumber: number; readonly jump: boolean }> = [];
@@ -947,6 +896,13 @@ export class FakeGitHubMergeQueue {
 
   async dequeuePullRequest(prNumber: number): Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }> {
     this.dequeueCalls.push(prNumber);
+    if (this.dequeueErrorStatus !== null) {
+      return {
+        ok: false,
+        status: this.dequeueErrorStatus,
+        message: `GitHub API HTTP ${this.dequeueErrorStatus}`,
+      };
+    }
     if (this.transientDequeueError) {
       return { ok: false, status: 503, message: "GitHub GraphQL transient 503" };
     }

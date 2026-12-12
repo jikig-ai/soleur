@@ -38,8 +38,9 @@ node apps/factory-orchestrator/worker/scripts/probe-health.ts
 ## Environment Variables (Names Only — Gate 2 Staging Contract)
 
 - `WORKER_ORIGIN` — pinned origin URL accepted by `FactoryOrchestratorWorker.fetch()`
-- `CALLBACK_HMAC_SECRET` — shared HMAC-SHA256 secret for Worker-to-Runner and Runner-to-Worker requests
-- `MAIN_GUARD_INTERNAL_SECRET` — internal HMAC-SHA256 secret verified inside `MainGuardDO.fetch()`
+- `CALLBACK_HMAC_SECRET` — shared HMAC-SHA256 secret for Runner-to-Worker callback verification
+- `FACTORY_DISPATCH_HMAC_SECRET` — shared HMAC-SHA256 secret for Worker-to-Runner Tunnel dispatch signing (used by `live-staging-smoke.ts`)
+- `MAIN_GUARD_INTERNAL_SECRET` — internal HMAC-SHA256 secret verified at Worker edge and inside `MainGuardDO.fetch()`
 - `REPAIR_ATTESTATION_SECRET` — HMAC-SHA256 secret signing `repair_lane` lease attestations
 - `CF_ACCOUNT_ID` — target Cloudflare account ID (allowlisted exclusively to `66d4f93f7397f196544e9fe84c3557c2` in `live-staging-smoke.ts`)
 - `FACTORY_STAGING_DISPATCH_URL` — allowlisted staging dispatch endpoint (`https://dispatch-staging.soleur.ai/...`)
