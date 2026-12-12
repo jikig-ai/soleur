@@ -13,11 +13,13 @@ description: >-
 #
 # The Doppler CLI pin is the loader's (same release and sha256 as the install step in
 # .github/actions/infra-credentials/action.yml); bump them together.
+# (#13696) infra-credentials.test.sh S3.exec.* behaviorally executes all 8 runtime checks below
+# and runs per-check deletion mutants; update S3.exec if a check is reshaped.
 runs:
   using: composite
   steps:
     - name: Launch under the loader's hardened shell
-      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
+      shell: /usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
       env:
         DOPPLER_CLI_VERSION: "3.75.3"
         DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
@@ -41,7 +43,7 @@ runs:
 
         # The loader's pinned Doppler CLI, installed the loader's way.
         d="$(mktemp -d "${RUNNER_TEMP:?}/shell-launch-smoke-cli.XXXXXX")"
-        curl -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+        curl -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
           --retry-max-time 180 -o "$d/doppler.tar.gz" \
           "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
         echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -

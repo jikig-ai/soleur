@@ -2220,8 +2220,8 @@ remote = [u for u in uses if not re.search(r"uses:\s+\./", u)]
 local = [re.sub(r"^(-\s+)?uses:\s+", "", u) for u in uses if re.search(r"uses:\s+\./", u)]
 NOTIFY_ACTION = "./.github/actions/notify-ops-email"
 INFRA_CREDS_ACTION = "./.github/actions/infra-credentials"
-check("AC9 pins: every remote uses: is @<40 hex> # v… (%d remote, exactly four: three checkouts and the Doppler install), and the only local actions are the bridge (once per gated job), the Tier-B credential loader (once per job that needs the webhook trio: the cutover job since #9294, and the wipe job) and the notify composite" % len(remote),
-      len(remote) == 4 and all(re.search(r"uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v", u) for u in remote) and sorted(local) == sorted([BRIDGE, BRIDGE, INFRA_CREDS_ACTION, INFRA_CREDS_ACTION, NOTIFY_ACTION]),
+check("AC9 pins: every remote uses: is @<40 hex> # v… (%d remote, exactly three: the three checkouts — Doppler CLI is installed inline pinned since #13696), and the only local actions are the bridge (once per gated job), the Tier-B credential loader (once per job that needs the webhook trio: the cutover job since #9294, and the wipe job) and the notify composite" % len(remote),
+      len(remote) == 3 and all(re.search(r"uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v", u) for u in remote) and sorted(local) == sorted([BRIDGE, BRIDGE, INFRA_CREDS_ACTION, INFRA_CREDS_ACTION, NOTIFY_ACTION]),
       (remote, local))
 # #9294 G1: the cutover job's redeploy and its finalizer unwind take the webhook trio from the loader's env export, so the loader step
 # must exist exactly once, run BEFORE the first flag write (a flip that dies after writing the flag still unwinds with a trio in env),

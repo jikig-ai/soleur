@@ -139,12 +139,10 @@ jobs:
       # SHA-pinned.
       - name: Checkout (REQUIRED by all ops — provides scripts/cutover-inngest.sh)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      # Doppler CLI is needed by op=rollback/op=resume (arm-token writes +
-      # betterstack-query.sh cred injection); installing it is harmless for the webhook
-      # ops. op=backup's Hetzner token no longer comes from prd_terraform — it arrives via the
-      # Tier-B loader step below (#9755). SHA-pinned, matching web-platform-release.yml.
-      - name: Install Doppler CLI
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+      # Doppler CLI is installed unconditionally (pinned 3.75.3) by the narrow
+      # infra-credentials step below on every op (#13696: removed redundant pre-loader
+      # dopplerhq/cli-action so no third-party unpinned CLI installer runs before the loader).
+      # op=backup's Hetzner token arrives via the conditional broad Tier-B loader step (#9755).
       # #9755: op=backup's Hetzner snapshot credential comes from Tier B (the ADR-241 O10
       # mechanism): the environment-scoped DOPPLER_TOKEN_INFRA_PRIVILEGED, present on
       # inngest-cutover since runbook step O3. The `if:` confines the whole-project export to

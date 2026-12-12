@@ -985,6 +985,27 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   value the loader EXPORTS to `$GITHUB_ENV` is held by every later step of the job under the runner's
   default shell, which honours a planted `BASH_ENV`, `SHELLOPTS` or `BASH_FUNC_*`; and
   `mint-infra-app-token` holds the same Tier-B token under plain `bash`.
+  *Update 2026-12-12 (#13696):* closed (unblocks `#13199` cutover; full details in ADR-241's 2026-12-12
+  amendment). All four composite `run:` steps (`infra-credentials` install + load, `shell-launch-smoke`,
+  and `mint-infra-app-token`) now launch under absolute
+  `/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}`.
+  Both `infra-credentials` `load` and `mint-infra-app-token` enforce NUL-delimited `/proc/self/environ`
+  deny-by-default refusal (allowing exact-case `DOPPLER_TOKEN_TF_OPT_IN`/`DOPPLER_TOKEN_TF` in the
+  loader and `DOPPLER_TOKEN`/`DOPPLER_SOURCE`/`DOPPLER_TOKEN_TF` in `mint-infra-app-token`, refusing all
+  other `DOPPLER_*`/`DOPPLER-*`, proxy/CA, `LD_*`, `GODEBUG`, `SSLKEYLOGFILE`, and DNS/curl/OpenSSL
+  steering variables — note that adding any new `DOPPLER_*` secret to `soleur-infra-privileged/prd` will
+  fail closed downstream loader/mint steps with `verdict=doppler_cli_env_refused` unless reviewed).
+  `mint-infra-app-token` isolates `HOME` under `${RUNNER_TEMP:?}` before `jq` and cleans `APP_PEM_FILE`
+  then `mint_home` on exit; Arm 1 (`legacy_err_file`) reuses `new_err_file` under the unified `EXIT` trap;
+  install `curl` passes leading `-q --proto =https --proto-redir =https`. Census row `G8i` enforces the
+  S5 3-layer pre-loader trust boundary across all 58 loader jobs (27 reviewed pre-loader steps across 13
+  jobs, removing/replacing the two unpinned pre-loader `cli-action` steps); census row `G8j` enforces
+  `unset TAR_OPTIONS` immediately before every CI Doppler CLI `tar` extract (8 sites); `infra-credentials.test.sh`
+  `S.2` is a closed command allow-list and `S.3` runs local behavioral `S3.exec.*` + 8 deletion mutants;
+  replacing `DopplerHQ/cli-action` in the 3 narrow non-loader `mint-infra-app-token` callers is tracked
+  in non-gating follow-up `#14047`.
+  Any suspected credential exposure or unexpected `verdict=doppler_cli_env_refused` in production follows
+  `soleur:incident` and is logged in `knowledge-base/legal/breach-register.md`.
 
 ## DOPPLER_TOKEN_TF: withheld by default (#13626)
 
