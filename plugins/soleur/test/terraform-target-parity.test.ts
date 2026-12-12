@@ -3548,6 +3548,8 @@ const MAIN_ROOT_TF_WORKFLOWS = [
   "bastion-host-create.yml",
   // #12879: the reusable body of its bastion_host_replace caller job.
   "bastion-host-replace.yml",
+  // #13782 (#8385 slice 3): the reusable body of its retired workspaces_luks_recut caller job.
+  "workspaces-luks-recut.yml",
 ];
 
 describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)", () => {
@@ -12830,10 +12832,14 @@ const APPLY_JOB = { keys: ["environment", "if", "needs", "outputs", "runs-on", "
 // DIRECTLY by the graded main plan, which runs (and HALTs) first. A prevent-destroy member's own body is walked too, so
 // anything it references joins this list.
 const BRIDGE_REACHED: Record<string, "main-plan-reaches" | "prevent-destroy" | "main-plan-targets"> = {
+  "doppler_secret.webhook_tls_cert": "main-plan-targets",
+  "doppler_secret.webhook_tls_key": "main-plan-targets",
   "doppler_service_token.web_probes": "main-plan-targets",
+  "doppler_service_token.webhook_tls_web": "main-plan-targets",
   "doppler_service_token.workspaces_luks": "main-plan-targets",
   "hcloud_server.web": "main-plan-reaches",
   "hcloud_volume.workspaces_luks": "prevent-destroy",
+  "tls_self_signed_cert.webhook_tls": "main-plan-targets",
 };
 
 type ShCmd = { words: string[]; op: string | undefined };
@@ -13471,7 +13477,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const inv = tfApplyInvocations(wfDoc);
     expect(rawTfApplyCount(wfDoc)).toBe(inv.length);
     const graded = inv.filter((i) => i.graded);
-    expect(graded.length).toBeGreaterThanOrEqual(15);
+    // 15 -> 14 at #13782 (#8385 slice 3 moved workspaces_luks_recut to reusable workspaces-luks-recut.yml).
+    expect(graded.length).toBeGreaterThanOrEqual(14);
     expect(new Set(graded.map((i) => i.job)).size).toBe(graded.length);
     expect(inv.filter((i) => !i.graded).map((i) => `${i.job}/${i.name}`)).toEqual([`apply/${BRIDGE_NAME}`]);
   });
@@ -14477,7 +14484,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
 
   test("W4: a graded apply outside the apply job whose words drift (an added -replace) is RED; the live sites are all in GRADED_APPLY_LINES", () => {
     const inv = tfApplyInvocations(wfDoc).filter((i) => i.graded && i.job !== "apply");
-    expect(inv.length).toBeGreaterThanOrEqual(14);
+    // 14 -> 13 at #13782 (#8385 slice 3 moved workspaces_luks_recut to reusable workspaces-luks-recut.yml).
+    expect(inv.length).toBeGreaterThanOrEqual(13);
     expect(inv.filter((i) => !GRADED_APPLY_LINES.has(tfLineText(i)))).toEqual([]);
     const d = structuredClone(wfDoc);
     const site = inv.find((i) => i.job === "vector_redeliver") as TfCmd;

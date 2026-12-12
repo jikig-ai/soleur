@@ -38,6 +38,10 @@ Live standing alarms over this source:
   Since #10136 it also pages on `SOLEUR_INNGEST_TLS_REFUSED reason=listener_down|cert_expiring`, which the dedicated
   Inngest host's `soleur-inngest-tls-health` timer logs at `user.crit` (the stunnel :8443 listener is down, or its
   certificate is under 90 days from expiry); the periodic `--grep stage=tls-health` row carries the detail.
+  Since #13782 it also pages on `SOLEUR_WEBHOOK_TLS_REFUSED reason=listener_down|tls13_fail|tls12_accepted|cert_mismatch|cert_expiring`,
+  which `web-1`'s `soleur-webhook-tls-health.timer` (`SYSLOG_IDENTIFIER=webhook-tls-health`) logs at `user.crit` when the
+  `stunnel4` `:9443` terminator is down, fails TLS 1.3 verification, accepts TLS 1.2, serves a mismatched certificate, or
+  approaches 90 days before expiry; query `--grep SOLEUR_WEBHOOK_TLS_HEALTH` for the 5-minute detail rows.
   Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`; verified through the real apply
   path by `terraform_data.send_failed_alert_probe` + `scripts/followthroughs/send-failed-alert-probe-8097.sh`;
   self-health via the `logs_alert` arm of `reconcile-live-heartbeats.ts`. Runbook:

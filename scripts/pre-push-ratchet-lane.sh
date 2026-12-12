@@ -147,6 +147,7 @@ LANE_MEMBERS=(
 KB_CONSUMERS_INPUTS=(
   "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/doppler-config-inventory.txt"
+  "apps/web-platform/infra/webhook-tls.tf"
   "apps/web-platform/package-lock.json"
   "apps/web-platform/scripts/vitest-related.sh"
   "apps/web-platform/test/global-setup-git-tripwire.ts"
@@ -158,6 +159,7 @@ KB_CONSUMERS_INPUTS=(
   ".github/workflows/apply-web-platform-infra.yml"
   ".github/workflows/ci.yml"
   ".github/workflows/scheduled-terraform-drift.yml"
+  ".github/workflows/workspaces-luks-recut.yml"
   ".gitignore"
   "glob:apps/web-platform/infra/*run-registered-suites*.sh"
   "glob:scripts/*battery-tag-authorship-mutations.test*.sh"

@@ -170,8 +170,9 @@ expect_green_added() {
 # check and +1 marker-matches-a-needle check. A second call line would add a second marker check, so the script keeps one.
 # 81 -> 82 at #10455: web-bash-synthetic.sh now emits SOLEUR_CREDENTIAL_REFUSED (non-paging), one stays-below-crit check; the case count is unchanged.
 # 82 -> 81 at the cutover-trio retirement (#10112): the retired script's SEAM_REFUSED non-paging marker row is gone; the case count is unchanged.
-BASELINE_PASSES=81
-BASELINE_CASES=10
+# 81 -> 83 and 10 -> 11 guard cases at #13782: soleur-webhook-tls.sh joins the paging population (ONE multi-line crit emit_refusal call for SOLEUR_WEBHOOK_TLS_REFUSED): +1 emitter-crit check and +1 marker-matches-a-needle check.
+BASELINE_PASSES=83
+BASELINE_CASES=11
 restore; cases=$((cases + 1))
 if run_guard; then ok "baseline: guard is GREEN against the unmutated sandbox"
 else no "baseline: guard is RED against the UNMUTATED sandbox; every RED below is meaningless. Output: $(<"$OUT")"
@@ -409,7 +410,7 @@ expect_red "M26 (TLS refusal marker on a direct crit logger, bypassing emit_refu
 # so each whole call expression, marker literal included, is replaced by the `:` builtin in place.
 h1a_apply() {
   local u
-  for u in disk-monitor.sh resource-monitor.sh container-restart-monitor.sh cron-egress-alarm.sh; do
+  for u in disk-monitor.sh resource-monitor.sh container-restart-monitor.sh cron-egress-alarm.sh soleur-webhook-tls.sh; do
     MUT='
 import re
 before = s
