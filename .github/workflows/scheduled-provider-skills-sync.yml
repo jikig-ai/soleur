@@ -264,26 +264,36 @@ jobs:
 
           # Guard against overwriting human audit commits (e.g. scan_allowlist edits) or
           # clobbering another provider's pending bump during a single-provider dispatch.
+          # Use GitHub's PR commits API (authoritative merge base even on fetch-depth: 1).
           if [ -n "$remote_sha" ] && [ -n "$EXISTING_PR" ]; then
-            git_remote fetch --no-tags --depth=20 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
-            non_bot_commits="$(git log --format='%ae' "origin/main..origin/${BRANCH}" 2>/dev/null | grep -vE '^(41898282\+github-actions\[bot\]@users\.noreply\.github\.com|.*\[bot\]@users\.noreply\.github\.com)$' || true)"
+            commits_rc=0
+            pr_emails="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${EXISTING_PR}/commits" --jq '.[].commit.author.email' < /dev/null)" || commits_rc=$?
+            if [ "$commits_rc" -ne 0 ]; then
+              echo "::error::Failed to fetch PR #${EXISTING_PR} commits (rc=${commits_rc})"
+              exit "$commits_rc"
+            fi
+            non_bot_commits="$(printf '%s\n' "$pr_emails" | grep -vE '^(41898282\+github-actions\[bot\]@users\.noreply\.github\.com|.*\[bot\]@users\.noreply\.github\.com)$' || true)"
             if [ -n "$non_bot_commits" ]; then
               gh pr comment "$EXISTING_PR" --body "Weekly provider sync detected upstream updates, but PR #${EXISTING_PR} contains human commits on \`${BRANCH}\`. Skipping force-push to preserve human edits; please re-run sync after merging or rebasing." < /dev/null
               exit 0
             fi
             if [ -n "${PROVIDER_FILTER:-}" ]; then
-              # Preserve other providers' pending entries from the open sync PR.
+              # Preserve other providers' pending entries from the open sync PR while keeping any new providers from main.
+              git_remote fetch --no-tags --depth=1 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
               node --input-type=module - "$LOCK_ARTIFACT" <(git show "origin/${BRANCH}:plugins/soleur/providers.lock.json") <<'EOF'
           import { readFileSync, writeFileSync } from "node:fs";
+          import { validateLockfile } from "./plugins/soleur/scripts/sync-providers.mjs";
           const nextLock = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const prevLock = JSON.parse(readFileSync(process.argv[3], "utf8"));
           const filterId = process.env.PROVIDER_FILTER;
+          const prevById = new Map(prevLock.providers.map((p) => [p.id, p]));
           const merged = {
-            ...prevLock,
-            providers: prevLock.providers.map((p) =>
-              p.id === filterId ? nextLock.providers.find((n) => n.id === filterId) || p : p,
+            ...nextLock,
+            providers: nextLock.providers.map((n) =>
+              n.id === filterId ? n : prevById.get(n.id) || n,
             ),
           };
+          validateLockfile(merged);
           writeFileSync(process.argv[2], JSON.stringify(merged, null, 2) + "\n", "utf8");
           EOF
             fi
@@ -340,11 +350,10 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
-          curl -fsSL -X DELETE \
+          gh api -X DELETE /installation/token \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            https://api.github.com/installation/token >/dev/null || rc=$?
+            >/dev/null < /dev/null || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::warning::Failed to revoke soleur-infra installation token (rc=$rc)"
           fi
