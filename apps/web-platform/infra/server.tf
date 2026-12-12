@@ -37,7 +37,7 @@ locals {
 
   # One committed rotation generation for every webhook-delivery trigger. Bump this
   # single scalar at each rotation phase; do not fork per-host literals.
-  webhook_secret_generation = "1"
+  webhook_secret_generation = "2"
 
   # --- #7095: re-deliverable web-host Doppler credential ---
   #
