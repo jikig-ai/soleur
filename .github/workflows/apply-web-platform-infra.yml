@@ -1340,15 +1340,11 @@ jobs:
 
       - name: Tear down cloudflared SSH bridge
         if: always()
-        # Caller-side teardown (the composite action cannot register a post-job
-        # hook): the bridge's own teardown.sh (T9, #12867 J-a). It reads only the
-        # variables the bridge recorded (BRIDGE_NAT_RULES, JUMP_FORWARD_PID,
-        # CLOUDFLARED_PID, CI_SSH_KEYFILE, BRIDGE_SSH_CONFIG), each optional, so it
-        # is a clean no-op when the bridge never ran (gated-skip or pre-bridge
-        # failure), which is why it is `if: always()` and not gated on
-        # ssh_apply_skip. It removes the NAT rules, kills the forward and
-        # cloudflared, shreds the key and the generated config, tails
-        # /tmp/cloudflared.log and always exits 0.
+        env:
+          BRIDGE_SCRUB_FILES: "${{ github.workspace }}/apps/web-platform/infra/tfplan ${{ github.workspace }}/apps/web-platform/infra/tfplan.json ${{ github.workspace }}/apps/web-platform/infra/tfplan.txt ${{ github.workspace }}/apps/web-platform/infra/ssh-stage.tfplan ${{ runner.temp }}/webplat-tfstate.json"
+        # Caller-side teardown (T9, #12867 J-a; `if: always()` — no-op when the
+        # bridge never ran): removes NAT rules, stops forward/cloudflared, shreds
+        # bridge files + BRIDGE_SCRUB_FILES, tails /tmp/cloudflared.log, exits 0.
         run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       - name: Post-apply summary
@@ -6811,6 +6807,8 @@ jobs:
 
       - name: Tear down cloudflared SSH bridge
         if: always()
+        env:
+          BRIDGE_SCRUB_FILES: "${{ github.workspace }}/apps/web-platform/infra/tfplan ${{ runner.temp }}/vector-redeliver-plan.json"
         # Caller-side teardown — the composite action cannot register a post-job hook and
         # declares this MANDATORY (its CALLER-SIDE TEARDOWN CONTRACT): the bridge's own
         # teardown.sh (T9, #12867 J-a), a clean no-op when the bridge never ran or failed before

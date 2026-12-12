@@ -486,6 +486,7 @@ AFFECTED_CLAUDE_HOOKS_SHIP_UNPUSHED_COMMITS_GATE_TEST_SH_PATHS=(
 )
 AFFECTED_INFRA_RUNNER_PATHS=(
   "apps/web-platform/infra/"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"  # web-hosts-generic.test.sh reads --print-web-targets (#13764)
   ".github/workflows/apply-web-platform-infra.yml"
   "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
@@ -3677,6 +3678,7 @@ AFFECTED_TESTS_SCRIPTS_NO_TOFU_SSH_MUTATION_PATHS=(
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-no-tofu-ssh.sh"
+  "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
   "tests/scripts/test-no-tofu-ssh-mutation.sh"
 )
 
@@ -5914,5 +5916,19 @@ AFFECTED_PLUGINS_SOLEUR_TEST_PQC_PROVIDER_PROBE_TEST_SH_PATHS=(
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"
   ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# actions/cf-tunnel-ssh-bridge/bridge-run-bodies (#13764) — parses action.yml, runs write-ssh-config.sh,
+# write-known-hosts.sh, teardown.sh, jump-dial.sh, doppler-read.sh, reads web-1 IP from variables.tf,
+# checks hcloud_server.web in server.tf (C1), and pins the bastion-host.md runbook pointer emitted by
+# jump_hostkey_mismatch.
+AFFECTED_ACTIONS_CF_TUNNEL_SSH_BRIDGE_BRIDGE_RUN_BODIES_PATHS=(
+  ".github/actions/cf-tunnel-ssh-bridge/"
+  "apps/web-platform/infra/server.tf"
+  "apps/web-platform/infra/variables.tf"
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  "scripts/lib/doppler-read.sh"
+  "scripts/lib/jump-dial.sh"
   "scripts/lib/test-affected-paths.sh"
 )

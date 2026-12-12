@@ -125,8 +125,16 @@ while (( i < ${#args[@]} )); do
   esac
   i=$((i + 1))
 done
-if (( g )); then exec "$REAL_SSH" "$@"; fi
 mode_of() { awk -v k="$1" -v a="$2" '$1 == k && $2 == a { m = $3 } END { print (m == "" ? "ok" : m) }' "$STUB_SCENARIO" 2>/dev/null; }
+if (( g )); then
+  if [[ "$(mode_of gpad all)" == "big" ]]; then
+    "$REAL_SSH" "$@"
+    rc=$?
+    awk 'BEGIN{s=sprintf("%0100d",0); for(i=0;i<1000;i++) print "sendenv " s}'
+    exit "$rc"
+  fi
+  exec "$REAL_SSH" "$@"
+fi
 # `hkn <alias> <n> <mode>`: the n-th dial of <alias> uses <mode> (the rehearsal's re-check rows).
 mode_n() { awk -v a="$1" -v n="$2" '$1 == "hkn" && $2 == a && $3 == n { m = $4 } END { print m }' "$STUB_SCENARIO" 2>/dev/null; }
 res() { "$REAL_SSH" -G -F "$cfg" "$1" 2>/dev/null | awk -v k="$2" '$1 == k { print $2; exit }'; }
@@ -142,6 +150,7 @@ if [[ -n "$w" ]]; then
   case "$(mode_of banner "${w%:22}")" in
     ok) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n' ;;
     ok255) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n'; exit 255 ;;   # a hop closes after the banner
+    okbig) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n'; awk 'BEGIN{s=sprintf("%0100d",0); for(i=0;i<1000;i++) print s}' ;;
   esac
   exit 0
 fi
@@ -202,6 +211,10 @@ hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$ali
       printf 'ssh: connect to host 127.0.0.1 port 2222: Connection refused\n' ;;
     kex)
       printf 'kex_exchange_identification: Connection closed by remote host\n' ;;
+    longerr)
+      printf 'ssh: connect failed: ;$%0180d\n' 0 ;;
+    blankerr)
+      printf ';;;   ;;;\n' ;;
   esac
 } >&2
 exit 255
@@ -268,7 +281,7 @@ check "P2 holder bastion: web-1 is a target here (banner read at its address)" t
 
 # ── M1: the jump presents another host's key ──────────────────────────────────────────────────────
 run_probe m1 "$CFG_W1" "hk jump otherkey"
-check "M1 jump presents web-2's key: target=jump hostkey=mismatch kex=unknown" has "$P holder=web-1 target=jump banner=n/a hostkey=mismatch kex=unknown"
+check "M1 jump presents web-2's key: target=jump hostkey=mismatch kex=unknown with cause=" has "$P holder=web-1 target=jump banner=n/a hostkey=mismatch kex=unknown cause=Host key verification failed."
 check "M1 jump mismatch: web-2 is skipped (banner=skipped hostkey=skipped kex=skipped)" has "$P holder=web-1 target=web-2 banner=skipped hostkey=skipped kex=skipped"
 check "M1 jump mismatch: git-data is skipped (banner=skipped hostkey=skipped kex=skipped)" has "$P holder=web-1 target=git-data banner=skipped hostkey=skipped kex=skipped"
 check "M1 jump mismatch: FAIL targets=3 ok=0, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=0"
@@ -277,7 +290,7 @@ check "M1 jump mismatch: only the jump was dialled" test "$(grep -vcE '^-G ' "$L
 # ── M2: first target ok, second target fails its pin (no stop at the first member) ───────────────
 run_probe m2 "$CFG_W1" "hk git-data mismatch"
 check "M2 web-2 still ok with target kex" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com"
-check "M2 git-data hostkey=mismatch kex=unknown" has "$P holder=web-1 target=git-data banner=ok hostkey=mismatch kex=unknown"
+check "M2 git-data hostkey=mismatch kex=unknown with cause=" has "$P holder=web-1 target=git-data banner=ok hostkey=mismatch kex=unknown cause=Host key verification failed."
 check "M2 FAIL targets=3 ok=2, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
 # ── M3: the dispatch -- the host list is empty ────────────────────────────────────────────────────
@@ -299,18 +312,18 @@ check "M4 FAIL targets=3 ok=2, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 v
 
 # ── M5: the jump hop refuses (soleur-jump@127.0.0.1), the target never runs ───────────────────────
 run_probe m5 "$CFG_B" "hk web-2 jumprefused"
-check "M5 holder bastion, web-2: hostkey=jump_refused kex=unknown (the jump's line is not the target's)" has "$P holder=bastion target=web-2 banner=ok hostkey=jump_refused kex=unknown"
+check "M5 holder bastion, web-2: hostkey=jump_refused kex=unknown with cause= (the jump's line is not the target's)" has "$P holder=bastion target=web-2 banner=ok hostkey=jump_refused kex=unknown cause=Connection closed by UNKNOWN port 65535"
 check "M5 the bastion jump's login is soleur-jump (the refusal the stub prints is soleur-jump@127.0.0.1)" test "$("$REAL_SSH" -G -F "$CFG_B" jump | awk '$1 == "user" { print $2 }')" = soleur-jump
 check "M5 FAIL targets=4 ok=3, exit 1" test "$RC:$(last)" = "1:$P holder=bastion verdict=FAIL targets=4 ok=3"
 
 # ── M6: the target's Permission denied line, but `is known and matches` names another alias ───────
 run_probe m6 "$CFG_W1" "hk git-data wrongalias"
-check "M6 git-data hostkey=unreachable kex=unknown (a matches line for the wrong alias is not ok)" has "$P holder=web-1 target=git-data banner=ok hostkey=unreachable kex=unknown"
+check "M6 git-data hostkey=unreachable kex=unknown with cause= (a matches line for the wrong alias is not ok)" has "$P holder=web-1 target=git-data banner=ok hostkey=unreachable kex=unknown cause=root@${GD_IP}: Permission denied (publickey)."
 check "M6 FAIL, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
 # ── M7: failed target after PQ jump reports kex=unknown (never leaks jump's PQ KEX) ──────────────
 run_probe m7 "$CFG_W1" "hk web-2 pqjump_fail"
-check "M7 failed ProxyJump target after PQ jump reports hostkey=unreachable kex=unknown" has "$P holder=web-1 target=web-2 banner=ok hostkey=unreachable kex=unknown"
+check "M7 failed ProxyJump target after PQ jump reports hostkey=unreachable kex=unknown with cause=" has "$P holder=web-1 target=web-2 banner=ok hostkey=unreachable kex=unknown cause=ssh: connect to host ${W2_IP} port 22: Connection timed out"
 check "M7 FAIL targets=3 ok=2, exit 1" test "$RC:$(last)" = "1:$P holder=web-1 verdict=FAIL targets=3 ok=2"
 
 # ── M8: banner-replay spoof after real host-key match is ignored on both jump and target ─────────
@@ -324,16 +337,27 @@ run_probe m9 "$CFG_W1" "hk web-2 jump_banner_spoof"
 check "M9 ProxyJump jump-banner spoof before Authenticated to reports target kex=curve25519-sha256" has "$P holder=web-1 target=web-2 banner=ok hostkey=ok kex=curve25519-sha256"
 check "M9 PASS targets=3 ok=3, exit 0" test "$RC:$(last)" = "0:$P holder=web-1 verdict=PASS targets=3 ok=3"
 
-# ── E*: the jump's other failure words ────────────────────────────────────────────────────────────
+# ── E*: the jump's other failure words, cause= boundaries, and SIGPIPE regressions ───────────────
 run_probe e1 "$CFG_W1" "hk jump unreachable"
-check "E1 jump unreachable: hostkey=unreachable kex=unknown, FAIL ok=0" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown|1"
+check "E1 jump unreachable: hostkey=unreachable kex=unknown with cause=, FAIL ok=0" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown cause=ssh: connect to host 127.0.0.1 port 2222: Connection refused|1"
 run_probe e2 "$CFG_W1" "hk jump kex"
-check "E2 jump closed before a host key: hostkey=kex_closed kex=unknown, FAIL" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=kex_closed kex=unknown|1"
+check "E2 jump closed before a host key: hostkey=kex_closed kex=unknown with cause=, FAIL" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=kex_closed kex=unknown cause=kex_exchange_identification: Connection closed by remote host|1"
 run_probe e3 "$CFG_W1" "hk jump mismatch"
-check "E3 jump Host key verification failed: hostkey=mismatch kex=unknown" test "$(first)" = "$P holder=web-1 target=jump banner=n/a hostkey=mismatch kex=unknown"
+check "E3 jump Host key verification failed: hostkey=mismatch kex=unknown with cause=" test "$(first)" = "$P holder=web-1 target=jump banner=n/a hostkey=mismatch kex=unknown cause=Host key verification failed."
 run_probe e4 "$CFG_W1" "hk web-2 unreachable"
 check "E4 a target that never answers: hostkey=unreachable, the next target still runs" test \
   "$(grep -c 'target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com' "$OUT")|$(last)" = "1|$P holder=web-1 verdict=FAIL targets=3 ok=2"
+run_probe e5 "$CFG_W1" "hk jump blankerr"
+check "E5 whitespace-only sanitized JUMP_DIAL_STDERR omits cause= on failed line" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown|1"
+run_probe e6 "$CFG_W1" "hk web-2 longerr"
+e6_line="$(grep 'target=web-2 ' "$OUT" || true)"
+e6_cause="${e6_line#* cause=}"
+check "E6 overlong stderr is sanitized and capped at 160 chars" test "$e6_line" != "$e6_cause" -a "${#e6_cause}" = 160
+check "E6 capped cause= contains no disallowed ; or \$ characters" bash -c '[[ "$1" != *";"* && "$1" != *"$"* && "$1" == "ssh: connect failed: "* ]]' _ "$e6_cause"
+run_probe e7 "$CFG_W1" "gpad all big"
+check "E7 holder arm survives >64 KB ssh -G output without SIGPIPE: PASS targets=3 ok=3" test "$RC:$(last)" = "0:$P holder=web-1 verdict=PASS targets=3 ok=3"
+run_probe e8 "$CFG_W1" "banner $W2_IP ok255" "banner $GD_IP okbig"
+check "E8 holder arm preserves valid banner across ssh exit 255 and >64 KB banner SIGPIPE: PASS" test "$RC:$(last)" = "0:$P holder=web-1 verdict=PASS targets=3 ok=3"
 
 # ── RH*: the via-web-2 rehearsal arm (J-b1, #12867, plan U2) ─────────────────────────────────────
 # The rehearsal config is the REAL generator's --rehearsal-via output, written beside the bridge's config as
@@ -437,6 +461,8 @@ run_rh rh13 "$W1T" "$RBASE" "banner $W2_IP absent"
 check "RH13 a target with no SSH banner: reason=target_unreachable ok=1" test "$(rlast)" = "$RP verdict=FAIL reason=target_unreachable hops=3 targets=3 ok=1"
 run_rh rh13b "$W1T" "$RBASE" "banner $W2_IP ok255"
 check "RH13b a banner read before a hop closes (ssh 255 under pipefail) still counts: PASS ok=3" test "$(rlast)" = "$RP verdict=PASS reason=ok hops=3 targets=3 ok=3"
+run_rh rh13c "$W1T" "$RBASE" "gpad all big"
+check "RH13c rehearsal arm survives >64 KB ssh -G output without SIGPIPE: PASS ok=3" test "$RC:$(rlast)" = "0:$RP verdict=PASS reason=ok hops=3 targets=3 ok=3"
 # The holder arm is byte-unchanged: JUMP_PROBE_ARM=holder prints exactly what no arm prints.
 run_probe rh14a "$CFG_W1"; H_UNSET="$(cat "$OUT")"
 d="$SANDBOX/run-rh14b"; mkdir -p "$d"; : > "$d/scenario"
@@ -498,7 +524,7 @@ row("W8 one bridge step", len(bi) == 1, repr(bi))
 b = steps[bi[0]] if bi else {}
 w = b.get("with") or {}
 row("W9 the bridge runs in bash mode with server-ip from a step output, not a literal", str(w.get("server-ip", "")).startswith("${{ steps.") , repr(w.get("server-ip")))
-row("W10 the bridge gets the git-data PIN and never a git-data key", "git-data-pin" in w and "git-data-key" not in w, repr(sorted(w)))
+row("W10 the bridge gets the git-data PIN, never a git-data key, and exact allowed-hosts web-1,web-2,git-data", "git-data-pin" in w and "git-data-key" not in w and w.get("allowed-hosts") == "web-1,web-2,git-data", repr((sorted(w), w.get("allowed-hosts"))))
 pi = [i for i, s in enumerate(steps) if "git-data-flag-precheck.sh" in str(s.get("run", ""))]
 row("W11 the pin is written (precheck FLAG_MODE pin_only) before the bridge", len(pi) == 1 and bi and pi[0] < bi[0] and (steps[pi[0]].get("env") or {}).get("FLAG_MODE") == "pin_only", repr(pi))
 si = [i for i, s in enumerate(steps) if "${{" not in str(s.get("with", {}).get("server-ip", "x")) and "--print-web-targets" in str(s.get("run", ""))]
@@ -527,7 +553,7 @@ else
 fi
 
 # ── Floor: an assertion block that stops running must not read green ──────────────────────────────
-FLOOR=107  # measured 2026-12-11: 61 J-a + 34 RH + 3 W (W17-W19, #12867) + 9 (#13771: M1+M7+M8+M9+C8) = 107
+FLOOR=113  # measured 2026-12-12: 107 prior + 6 (#13764: E5 blank cause, E6 cap/sanitize x2, E7/RH13c >64 KB ssh -G SIGPIPE, E8 banner SIGPIPE) = 113
 total=$((pass + fail))
 if (( total < FLOOR )); then _report "floor: $total assertions ran, floor $FLOOR" bad; fi
 
