@@ -15,6 +15,18 @@ const log = createChildLogger("waitlist-subscribe");
 // existing Buttondown bucket (Art. 30 PA6, single waitlist purpose).
 export const WAITLIST_TAG = "pricing-waitlist";
 
+export type WaitlistTag =
+  | "pricing-waitlist"
+  | "beta-updates"
+  | "beta-applicant"
+  | "regulated-waitlist";
+
+export interface SubscribeToWaitlistOptions {
+  tag?: WaitlistTag;
+  /** When true, never forward ip_address even if clientIp is provided (ADR-345). */
+  omitIp?: boolean;
+}
+
 // Hidden input a real browser never fills. Named `url` to mirror the docs-site
 // precedent; a password-manager / email autofill will not populate it.
 export const HONEYPOT_FIELD = "url";
@@ -141,6 +153,7 @@ function isAlreadySubscribed(body: string): boolean {
 export async function subscribeToWaitlist(
   email: string,
   clientIp?: string,
+  options?: SubscribeToWaitlistOptions,
 ): Promise<{ ok: true }> {
   // Fail-closed key read at call time (NOT module load) — a missing key throws
   // INSIDE the function so the route's try/catch maps it to a graceful JSON 502
@@ -151,7 +164,8 @@ export async function subscribeToWaitlist(
     throw new Error("waitlist subscribe unconfigured");
   }
 
-  const ipAddress = toPublicPeerIp(clientIp);
+  const tag: WaitlistTag = options?.tag ?? WAITLIST_TAG;
+  const ipAddress = options?.omitIp ? undefined : toPublicPeerIp(clientIp);
   const res = await fetch(BUTTONDOWN_SUBSCRIBE_URL, {
     method: "POST",
     headers: {
@@ -160,7 +174,7 @@ export async function subscribeToWaitlist(
     },
     body: JSON.stringify({
       email_address: email,
-      tags: [WAITLIST_TAG],
+      tags: [tag],
       ...(ipAddress ? { ip_address: ipAddress } : {}),
     }),
     signal: AbortSignal.timeout(WAITLIST_TIMEOUT_MS),

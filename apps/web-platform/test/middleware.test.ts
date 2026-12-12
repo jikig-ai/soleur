@@ -81,6 +81,11 @@ describe("middleware path routing", () => {
       expect(isPublicPath("/api")).toBe(false);
     });
 
+    test("/api/apply is public (cross-origin Beta Tester application intake, route-gated)", () => {
+      expect(isPublicPath("/api/apply")).toBe(true);
+      expect(isPublicPath("/api")).toBe(false);
+    });
+
     test("/api/internal/schedule-reminder is public (Bearer-gated by route, not Supabase)", () => {
       // Same class as trigger-cron: secret-gated, cookieless operator/agent
       // caller. Without this, Supabase middleware 307→/login before the route's

@@ -135,7 +135,7 @@ jobs:
             printf 'docs=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if printf '%s\n' "$CHANGED" | grep -cE '^(plugins/soleur/(docs|skills|agents|commands)/|eleventy\.config\.js$|\.github/workflows/(ci|deploy-docs)\.yml$)' >/dev/null; then
+          if printf '%s\n' "$CHANGED" | grep -cE '^(plugins/soleur/(docs|skills|agents|commands)/|eleventy\.config\.js$|\.github/workflows/(ci|deploy-docs)\.yml$|apps/web-platform/app/api/apply/apply-form-contract\.json$)' >/dev/null; then
             printf 'docs=true\n' >> "$GITHUB_OUTPUT"
           else
             printf 'docs=false\n' >> "$GITHUB_OUTPUT"

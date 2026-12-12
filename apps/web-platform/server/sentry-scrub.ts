@@ -152,11 +152,11 @@ import {
   sanitizeRequestUrl,
 } from "@/lib/sentry-url-sanitize";
 
-/** Strip query + token-bearing path tails off `event.request` fields. */
+/** Strip query, raw request body, and token-bearing path tails off `event.request` fields. */
 function sanitizeRequestForSentry<T>(event: T): T {
   const req = (
     event as {
-      request?: { url?: unknown; query_string?: unknown };
+      request?: { url?: unknown; query_string?: unknown; data?: unknown };
     }
   ).request;
   if (req && typeof req === "object") {
@@ -164,6 +164,7 @@ function sanitizeRequestForSentry<T>(event: T): T {
       req.url = sanitizeRequestUrl(req.url);
     }
     delete (req as { query_string?: unknown }).query_string;
+    delete (req as { data?: unknown }).data;
   }
 
   // Transaction names carry raw path tails for unrouted requests

@@ -132,11 +132,12 @@ model {
   }
 
   // External actor — an involuntary third-party data subject whose conversation
-  // PII the operator captures in the beta-CRM (ADR-102 / mig 126). The operator
-  // is the controller; the beta tester never touches the store directly.
+  // PII the operator captures in the beta-CRM (ADR-102 / mig 126), and — from
+  // Wave 2a/2b (ADR-345 / mig 200) — a prospective founder applying via the
+  // Beta Tester application form on soleur.ai/pricing/ -> app.soleur.ai/api/apply.
   betaContact = actor "Beta Tester / Prospect" {
     #external
-    description "A beta tester or prospect the operator is in sales/product conversations with. The origin of the third-party contact + conversation PII captured in the owner-private beta-CRM (beta_contacts / interview_notes). An involuntary data subject (Art. 14); no direct access to the store."
+    description "A beta tester or prospect the operator is in sales/product conversations with, or a founder submitting the public Beta Tester application form on soleur.ai/pricing/ (POST to app.soleur.ai/api/apply, stored in beta_applications under Art. 6(1)(b) with optional Art. 6(1)(a) Buttondown opt-in; ADR-345). Also the origin of third-party contact + conversation PII captured in the owner-private beta-CRM (beta_contacts / interview_notes, Art. 14; ADR-102); no direct access to either store."
   }
 
   // External actor — an UNTRUSTED pull-request author, distinct from the trusted
@@ -418,6 +419,10 @@ model {
         technology "Supabase (beta_contacts, interview_notes, beta_contact_stage_transitions, beta_contact_access_log; mig 126 + 127)"
         description "Owner-private beta-tester / prospect CRM (ADR-102, #6165). Third-party contact PII + dual-lens conversation notes + append-only stage-transition history. Owner-only RLS; writes RPC-only via auth.uid()-pinned SECURITY DEFINER functions; the cro/cpo agents read AND write via the crm_* MCP tools (agent-native parity). 24-month retention; Art. 17 via ON DELETE CASCADE + crm_erase_contact."
       }
+      betaApplicationsStore = database "Beta Applications" {
+        technology "Supabase (beta_applications; mig 200)"
+        description "Segment B Beta Tester application intake store (ADR-345, #13980). Stores structured qualification answers, optional capped trigger_other free text, lower-cased email, and created_at under Art. 6(1)(b); never stores regulated_data, IP address, user agent, or referrer (regulated_data='yes' performs zero insert). Deny-all RLS (zero policies) + REVOKE ALL from PUBLIC/anon/authenticated; service_role insert only and operator review in Supabase Studio (not auto-imported into crmStore). 12-month retention (Art. 30 PA-41)."
+      }
       tunnel = container "Cloudflare Tunnel" {
         technology "cloudflared (ONE tunnel; ONE connector live in prod: web-2, which joins the Soleur-account tunnel at its replace after the ADR-329 tunnel phase — the role moved permanently off LUKS-pinned web-1 for the 2026-10 eMudhra advisory (web-1 cannot be re-imaged; ADR-304). The web_tunnel_connector gate is construction-time only)"
         description "Zero-trust inbound access — no exposed ports. ONE tunnel (tunnel.tf). On the Soleur account (#12931, ADR-329): PR #12958 (merged 2026-11-28) recreated the tunnel and its Access gate there, which forced a web-2 replace because the tunnel token reaches a host only as create-time user_data. Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. It carries THREE ingress rules (deploy./ssh./registry.). DETERMINISM IS NOW STRUCTURAL, not one-connector: since #6594/PR-A all three ingress services are ORIGIN-RELATIVE (deploy. → http://10.0.1.10:9000, ssh. → ssh://10.0.1.10:22, registry. → tcp://10.0.1.30:5000), so whichever connector replica CF selects proxies to the correct origin (ADR-114 I2 discharged for all three). This — not 'localhost: means this host' — is what makes the management plane deterministic. NOT AN INVARIANT: the earlier 'exactly ONE connector, ADR-114 I1 enforced #6425' claim is FALSE in production. The server.tf web_tunnel_connector gate lives at cloud-init create-time user_data only, and hcloud_server.web carries ignore_changes=[user_data], so it never re-runs on a booted host. (Historical: web-2 booted 2026-07-13 BEFORE the gate merged 2026-07-15, so TWO connectors were live and measured; that web-2 was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: a fresh cattle web-2 (10.0.1.11, #6969) was born 2026-07-27 after the gate merged. Since ADR-304 (2026-10-27, eMudhra advisory) it is the connector host — the role moved permanently off unreplaceable web-1; it is also a scheduler-less standby (runs the #8495 watchdog dispatch clock), web_colocate_inngest=false.) I1 is a construction-time gate presented as a runtime precondition — it governs only future fresh hosts, and that stays true after #6441: the NIC gate added there is FIRST-BOOT (runcmd is once-per-instance), so a fresh connector host now waits for its private address before registering and DEFERS rather than aborting on timeout, but no gate re-runs on a host that is already up. CF binds ingress to a TUNNEL and picks a connector per edge colo; before the origin-relative pin a SECOND connector silently made every non-fan-out route (deploy-status, inngest-liveness, infra-config WRITEs, ssh.) answer from whichever replica the caller's colo selected — #6425 (16h of false inngest-down alarms), #6594 (a false-green infra-config apply), #6416. Origin-relative ingress makes that harmless: the coin flip no longer determines correctness. Standing guard: the */15 connector census in scheduled-inngest-health.yml (web-server-dispatched every 15 min, #8495; GHA cron fallback) (vantage-independent; a response-poll is colo-sticky and proves nothing). Management plane only: app.soleur.ai does NOT traverse the tunnel (direct CF-proxied A record, dns.tf); no cloudflared on zot/git-data/inngest (ADR-096)."
@@ -565,6 +570,10 @@ model {
   plausible = system "Plausible Analytics" {
     #external
     description "Privacy-focused website analytics"
+  }
+  buttondown = system "Buttondown" {
+    #external
+    description "Newsletter and optional waitlist/beta-update subscription platform (Art. 30 PA-6, double opt-in Art. 6(1)(a), US-based processor under EU SCCs Module 2 only — never DPF). Receives direct newsletter/waitlist form signups and server-side opt-ins from /api/waitlist and /api/apply (/api/apply sends email + tag only, omitting ip_address; ADR-345)."
   }
   resend = system "Resend" {
     #external
@@ -765,6 +774,13 @@ model {
   engine -> crmStore "crm_* MCP tools read AND write the owner-private CRM via auth.uid()-pinned RPCs (agent-native parity)" { technology "MCP tool → PostgREST / RPC" }
   webapp -> crmStore "GET /api/crm/* RLS-owner-scoped read routes (board/funnel/detail); crm_get_contact_detail logs each PII read to beta_contact_access_log (Art. 5(2))" { technology "PostgREST / RPC (SSR cookie client)" }
   betaContact -> founder "Conversation PII origin — the operator captures notes about this third party" { technology "Conversation" }
+
+  // Beta Tester application intake (ADR-345 / mig 200) and Buttondown opt-in (PA-6).
+  betaContact -> webapp "Submits Beta Tester application form via cross-origin POST from soleur.ai/pricing/ to /api/apply (Origin-checked via extraOrigins, honeypot, cf-connecting-ip throttle, 303 redirects only; ADR-345)" { technology "HTTPS POST (HTML form)" }
+  webapp -> betaApplicationsStore "Inserts eligible non-regulated Beta Tester applications via service_role (deny-all RLS for anon/authenticated, lower-cased email, 12-month retention; ADR-345)" { technology "Supabase JS (service_role)" }
+  webapp -> buttondown "Subscribes opted-in waitlist and Beta Tester applicants via Buttondown v1 API (double opt-in; /api/apply sends email + tag only, omitting ip_address; EU SCCs Module 2; ADR-345)" { technology "HTTPS REST API" }
+  webapp -> resend "Sends fixed-text zero-PII ops alert ('1 new Beta Tester application') via server/ops-notice.ts (AP-005, ADR-345)" { technology "HTTPS (Resend SDK)" }
+  betaContact -> buttondown "Submits docs-site newsletter and waitlist forms directly (double opt-in, Art. 6(1)(a); PA-6)" { technology "HTTPS POST" }
 
   // ---- fix-constraints two-stage privileged recovery boundary (ADR-074) ----
   // Trust boundary: the untrusted contributor's PR-head code runs ONLY in the
