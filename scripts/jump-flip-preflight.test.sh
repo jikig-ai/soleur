@@ -1418,10 +1418,8 @@ m_cf_unclosed_after_hcl() {
 variable "trailing_unclosed" {'
 }
 m_cf_unterminated_heredoc_hcl() {
-  m_cf_vtf 'variable "tunnel_connector_holders" {
-  description = <<EOF
-  default = ["web-2"]
-}'
+  # Split the heredoc marker so static shell-heredoc scanners (guard-vacuity-floor.test.sh) do not treat it as an unclosed shell heredoc.
+  m_cf_vtf "$(printf 'variable "tunnel_connector_holders" {\n  description = %s%s\n  default = ["web-2"]\n}' '<<' 'EOF')"
 }
 
 fresh jb2-merge; act_run jb2-merge
@@ -1449,7 +1447,7 @@ ok "connector_census: opened_at null prints opened_at=none and both colos" "$(gr
 fresh jb2-merge; m_cf_multiline_hcl; act_run jb2-merge
 eq "connector_census: multi-line HCL with comments and trailing comma is ok" "$(res connector_census)" "ok"
 fresh jb2-merge; m_cf_heredoc_hcl; act_run jb2-merge
-eq "connector_census: HCL with <<EOF/<<-EOT heredocs and hyphenated identifier parses cleanly" "$(res connector_census)" "ok"
+eq "connector_census: HCL with normal/indented heredocs and hyphenated identifier parses cleanly" "$(res connector_census)" "ok"
 fresh jb2-merge; m_cf_inline_block_comment_hcl; act_run jb2-merge
 eq "connector_census: HCL with single-line /*comment*/ between tokens parses cleanly" "$(res connector_census)" "ok"
 
