@@ -328,12 +328,10 @@ describe("marketing-content-drift", () => {
     }
   });
 
-  test("Test 5: /pricing/ removes old $49/$149/$499 tiers and $95,000 comparison footnote (price takedown, Ref #13980)", () => {
+  test("Test 5: /pricing/ removes old hiring-comparison footnote and public prices (price takedown, Ref #13980)", () => {
     if (!buildOk) throw new Error(`Eleventy build failed:\n${buildStderr}`);
     const html = readFileSync(join(SITE_ROOT, "pricing", "index.html"), "utf8");
-    expect(html).not.toMatch(/class=["']hiring-footnote["']/i);
-    expect(html).not.toMatch(/\$(?:49|149|499|95,000)\b/);
-    expect(html).toContain('id="existing-customers"');
-    expect(html).toContain('name="tag" value="beta-updates"');
+    expect(html).not.toMatch(/\bclass=["'][^"']*\bhiring-footnote\b[^"']*["']/i);
+    expect(html).not.toMatch(/\$\s?\d/);
   });
 });

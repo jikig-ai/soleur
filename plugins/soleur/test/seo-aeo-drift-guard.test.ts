@@ -1242,8 +1242,8 @@ describe("#4410 /getting-started/ has a plain-language definition + external cit
 // a future edit that regresses any of them fails loudly:
 //   #3168 homepage memory-first deck-line under the H1
 //   #3167 /about/ full entity H1 (not bare "About")
-//   #3166 /pricing/ inline "concurrent conversation" definition near the table
-//   #3165 no hard prose agent/skill count on pricing/about (soft floor; the homepage moved to computed counts, #9579 Guard 2)
+//   #13980 /pricing/ price takedown (no public prices, #existing-customers, beta-updates waitlist)
+//   #3165 no hard prose agent/skill count on pricing/about (homepage: see #9579 Guard 2)
 //   #3996 Cursor/Copilot comparison promoted OUT of <details> into a section
 // Presence checks use html.includes("literal") (not unanchored .test()) per the
 // js/regex/missing-regexp-anchor guidance; no tag-strip / &amp; decode.
@@ -1288,32 +1288,48 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(h1 === "About", "/about/ H1 is not the bare word").toBe(false);
   });
 
-  test("#13980 /pricing/ price takedown — no public prices, keeps Pricing title, #existing-customers, beta-updates waitlist", () => {
-    const html = readSite("pricing/index.html");
-    expect(html, "/pricing/ has no $49/$149/$499/$95,000 price").not.toMatch(
-      /\$(?:49|149|499|95,000|95K)\b/i,
-    );
-    expect(html, "/pricing/ has no founder pricing promise").not.toMatch(
+  test("#13980 /pricing/ and /getting-started/ price takedown — no public prices, Pricing title, #existing-customers, beta-updates waitlist", () => {
+    const rawHtml = readSite("pricing/index.html");
+    const liveHtml = withoutInert(rawHtml);
+    expect(liveHtml, "/pricing/ has no dollar-figure prices").not.toMatch(/\$\s?\d/);
+    expect(rawHtml, "/pricing/ has no founder pricing promise").not.toMatch(
       /founder pricing/i,
     );
-    expect(html, "/pricing/ does not reference pricing-og.png").not.toContain(
+    expect(rawHtml, "/pricing/ does not reference pricing-og.png").not.toContain(
       "pricing-og.png",
     );
-    expect(html, "/pricing/ keeps Pricing in <title>").toMatch(
-      /<title>[^<]*Pricing[^<]*<\/title>/,
+    expect(
+      existsSync(join(SITE, "images", "pricing-og.png")),
+      "retired pricing-og.png is no longer deployed",
+    ).toBe(false);
+    expect(extractTitle(liveHtml), "/pricing/ keeps Pricing in <title>").toContain(
+      "Pricing",
     );
-    expect(html, "/pricing/ carries #existing-customers line").toContain(
-      'id="existing-customers"',
+    const existingMatch = liveHtml.match(
+      /<p\b[^>]*\bid=["']existing-customers["'][^>]*>([\s\S]*?)<\/p>/i,
     );
-    expect(html, "/pricing/ waitlist form tags beta-updates").toContain(
-      'name="tag" value="beta-updates"',
+    expect(existingMatch, "/pricing/ renders visible #existing-customers paragraph").not.toBeNull();
+    expect(existingMatch![1], "#existing-customers includes support contact").toContain(
+      "hello@soleur.ai",
     );
-    expect(html, "/pricing/ waitlist form no longer tags pricing-waitlist").not.toContain(
-      'value="pricing-waitlist"',
+    const formMatch = liveHtml.match(
+      /<form\b[^>]*\bid=["']newsletter-pricing-waitlist["'][^>]*>([\s\S]*?)<\/form>/i,
     );
-    const gsHtml = readSite("getting-started/index.html");
-    expect(gsHtml, "/getting-started/ has no $49 price or founder pricing").not.toMatch(
-      /\$49|founder pricing/i,
+    expect(formMatch, "/pricing/ waitlist form present").not.toBeNull();
+    const tagInputs = [...formMatch![1].matchAll(/<input\b[^>]*>/gi)]
+      .map((m) => m[0])
+      .filter((tag) => /\bname\s*=\s*["']tag["']/i.test(tag));
+    expect(tagInputs.length, "exactly one tag input in /pricing/ waitlist form").toBe(1);
+    expect(tagInputs[0], "tag input is hidden").toMatch(/\btype\s*=\s*["']hidden["']/i);
+    expect(tagInputs[0], "tag input value is beta-updates").toMatch(
+      /\bvalue\s*=\s*["']beta-updates["']/i,
+    );
+    const gsHtml = withoutInert(readSite("getting-started/index.html"));
+    expect(gsHtml, "/getting-started/ has no dollar-figure prices").not.toMatch(
+      /\$\s?\d/,
+    );
+    expect(gsHtml, "/getting-started/ has no founder pricing promise").not.toMatch(
+      /founder pricing/i,
     );
   });
 
@@ -2601,8 +2617,9 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
 
   test("pricing tier cards are removed during the beta price takedown (Ref #13980)", () => {
     const pricingHtml = withoutInert(readSite("pricing/index.html"));
-    expect((pricingHtml.match(/class="pricing-card"/g) ?? []).length, "no tier cards on /pricing/").toBe(0);
-    expect(pricingHtml, "no $49/$149/$499/$95,000 on /pricing/").not.toMatch(/\$(?:49|149|499|95,000)\b/);
+    expect(pricingHtml, "no tier cards on /pricing/").not.toMatch(
+      /\bclass=["'][^"']*\bpricing-card\b[^"']*["']/i,
+    );
     // Keep pricingCardIssues helper self-tests intact until Wave 2b's Guard 1 replaces this pin.
     const card = (badge: string, cta: string, label = '<span class="pricing-card-label">Solo</span>') =>
       `<div class="pricing-card">${label}${badge}${cta}</div>`;
@@ -2625,7 +2642,7 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(pricingCardIssues(extraLabel).join(), "label without a card").toContain("tier labels");
   });
 
-  test("no marketing page declares anything orderable in structured data; the hosted offer says coming soon", () => {
+  test("no marketing page declares anything orderable or any priced Offer in structured data (Ref #13980)", () => {
     const offenders: string[] = [];
     const pages = marketingPages();
     for (const { rel, html } of pages) for (const w of orderability(html)) offenders.push(`${rel}: ${w}`);
@@ -2638,25 +2655,47 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(orderability(ld(',"potentialAction":{"@type":"ViewAction"}')).length, "potentialAction").toBe(1);
     expect(orderability(LD('{"@type":"BuyAction"}')).length, "BuyAction").toBe(1);
     expect(orderability(ld(',"offers":{"@type":"Offer","price":"49"}')), "price alone is not availability").toEqual([]);
-    // Price takedown (Ref #13980): no priced JSON-LD Offer anywhere on the homepage;
-    // only the free Self-Hosted Offer ("price": "0") remains.
-    const offers: Record<string, unknown>[] = [];
-    const walk = (v: unknown): void => {
-      if (Array.isArray(v)) v.forEach(walk);
-      else if (v && typeof v === "object") {
-        if ((v as Record<string, unknown>)["@type"] === "Offer") offers.push(v as Record<string, unknown>);
-        Object.values(v).forEach(walk);
+    // Price takedown (Ref #13980): across all marketing pages, zero AggregateOffer /
+    // UnitPriceSpecification / non-free Offers; on index.html only the single free
+    // Self-Hosted Offer ("price": "0") remains.
+    const homeOffers: Record<string, unknown>[] = [];
+    const pricedViolations: string[] = [];
+    const checkOfferTree = (rel: string, v: unknown): void => {
+      if (Array.isArray(v)) {
+        v.forEach((item) => checkOfferTree(rel, item));
+      } else if (v && typeof v === "object") {
+        const o = v as Record<string, unknown>;
+        const types = Array.isArray(o["@type"]) ? o["@type"].map(String) : [String(o["@type"] ?? "")];
+        if (types.includes("AggregateOffer") || types.includes("UnitPriceSpecification")) {
+          pricedViolations.push(`${rel}: disallowed ${types.join(",")}`);
+        }
+        if ("lowPrice" in o || "highPrice" in o || "priceSpecification" in o) {
+          pricedViolations.push(`${rel}: disallowed price range/spec on ${types.join(",")}`);
+        }
+        if (types.includes("Offer")) {
+          if (rel === "index.html") homeOffers.push(o);
+          if (o.price !== "0" && o.price !== 0) {
+            pricedViolations.push(`${rel}: non-free Offer price=${JSON.stringify(o.price)}`);
+          }
+          if (/\$\s?\d/.test(String(o.description ?? ""))) {
+            pricedViolations.push(`${rel}: dollar price in Offer description`);
+          }
+        }
+        Object.values(o).forEach((child) => checkOfferTree(rel, child));
       }
     };
-    for (const body of ldBodies(readSite("index.html"))) walk(JSON.parse(body));
-    const pricedOffers = offers.filter((o) => Number(o.price) > 0);
-    expect(pricedOffers, "no priced Offer in homepage JSON-LD").toEqual([]);
+    for (const { rel, html } of pages) {
+      for (const body of ldBodies(html)) checkOfferTree(rel, JSON.parse(body));
+    }
+    expect(homeOffers.length, "exactly one free Self-Hosted Offer remains on index.html").toBe(1);
+    expect(homeOffers[0].price, "sole homepage Offer price is '0'").toBe("0");
+    expect(pricedViolations, pricedViolations.join("\n")).toEqual([]);
     const llms = readFileSync(join(SITE, "llms.txt"), "utf8").split("\n");
     for (const label of ["Getting Started", "Pricing"]) {
       const line = llms.find((l) => l.startsWith(`- [${label}]`));
       expect(line, `llms.txt ${label} entry present`).toBeDefined();
       expect(line!, `llms.txt ${label} entry says coming soon`).toMatch(/coming soon/i);
-      expect(line!, `llms.txt ${label} entry states no price`).not.toMatch(/\$\d/);
+      expect(line!, `llms.txt ${label} entry states no price`).not.toMatch(/\$\s?\d/);
     }
   });
 
@@ -2686,6 +2725,7 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
       { page: "index.html", question: "How do I get started?", phrase: "Anthropic API key" },
       { page: "index.html", question: "What is Soleur?" },
       { page: "getting-started/index.html", question: "What is the difference between the hosted version and self-hosted?", phrase: "(coming soon)" },
+      { page: "getting-started/index.html", question: "How much does Soleur cost?", phrase: "reworked for the beta" },
     ];
     for (const { page, question, phrase } of rows) {
       const html = readSite(page);
