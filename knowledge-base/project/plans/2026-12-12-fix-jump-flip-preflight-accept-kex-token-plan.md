@@ -253,9 +253,8 @@ logs:
   retention: "GitHub Actions default 90 days"
 
 discoverability_test:
-  command: bash scripts/jump-flip-preflight.sh --act jb1-dispatch --jb1-pr 13763
-  expected_output: "SOLEUR_JUMP_PREFLIGHT"
-  credentials_required: "GitHub API auth (gh CLI) and Better Stack read via Doppler prd_terraform — post_merge_push_apply reads live GitHub Actions job logs for run 48905918176 and Better Stack heartbeat status; no unauthenticated sandbox command reaches live GitHub Actions logs"
+  command: bash scripts/jump-flip-preflight.test.sh
+  expected_output: "jump-flip-preflight: PASS"
 ```
 
 ## Guard Contract
