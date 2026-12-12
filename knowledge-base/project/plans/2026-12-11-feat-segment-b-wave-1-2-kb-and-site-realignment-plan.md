@@ -43,7 +43,7 @@ Out of scope: the spec's partner mode in the app (FR2b), Wave 3 (legal and runti
 - P4. The automated content pipeline stops producing new old-positioning content.
 - P5. Machine-readable surfaces state the new positioning and publish no priced Offer: `llms.txt`, JSON-LD, meta description, `site.json`, README and manifests.
 - P6. The site's copy guards pin the new positioning, so it cannot silently regress.
-- P7. The designer (Amélie) receives the answers she asked for: Q4, Q7, Q9, Q10, Q11 and Q16.
+- P7. The external UX designer receives the answers requested: Q4, Q7, Q9, Q10, Q11 and Q16.
 - P8. Sales has Segment B collateral: a qualification scorecard and the new battlecards.
 
 **Cut List (Phase 0.6b).**
@@ -373,44 +373,47 @@ CPO sign-off is required at plan time before `soleur:work` begins on Wave 2a or 
 
 ## Observability
 
-Covers the Wave 0 / Wave 1 generator edit and the Wave 2a route. Waves 1 and 2b are documentation and static pages; their signal is the build and the drift guards.
+Covers the Wave 0 `cron-content-generator.ts` edit, the Wave 1 `cron-competitive-analysis.ts` hold (CTO Ruling 6), and the Wave 2a `/api/apply` route. Wave 1 docs and Wave 2b static pages are verified through Layer 6 CI workflow run logs and drift guards.
 
 ```yaml
 liveness_signal:
-  what: "GET https://app.soleur.ai/api/apply answers 405 (route deployed, public path allowed by lib/routes.ts); the content generator files its '[Scheduled] Content Generator - <date>' issue every Tue/Thu"
-  cadence: "route: probed at Wave 2a post-merge and by preflight Check 10; generator: Tue and Thu 10:00 UTC (cron 0 10 * * 2,4)"
-  alert_target: "Sentry (route errors); existing cron heartbeat watchdog, maxGapDays 9 (generator)"
-  configured_in: "apps/web-platform/app/api/apply/route.ts; apps/web-platform/server/inngest/functions/cron-content-generator.ts"
+  what: "GET https://app.soleur.ai/api/apply answers 405 (route deployed, public path allowed by lib/routes.ts); the content generator files its '[Scheduled] Content Generator - <date>' issue every Tue/Thu; cron-competitive-analysis files its monthly '[Scheduled] Competitive Analysis - <date>' issue"
+  cadence: "route: probed at Wave 2a post-merge and by preflight Check 10 (Layer 6 workflow run log); generator: Tue and Thu 10:00 UTC (cron 0 10 * * 2,4); competitive-analysis: monthly 1st 09:00 UTC (cron 0 9 1 * *)"
+  alert_target: "Layer 1 sentry-correlation + inngest-heartbeat (cron heartbeat watchdog, maxGapDays 9 for generator; Sentry cron monitor scheduled-competitive-analysis); Layer 2 pino → Sentry mirror for route errors"
+  configured_in: "apps/web-platform/app/api/apply/route.ts; apps/web-platform/server/inngest/functions/cron-content-generator.ts; apps/web-platform/server/inngest/functions/cron-competitive-analysis.ts"
 error_reporting:
-  destination: "Sentry, through @/server/observability (reportSilentFallback / warnSilentFallback), the same path /api/waitlist uses"
-  fail_loud: "an insert failure reports to Sentry with the Supabase error code only (no email, no free text) and redirects the applicant to an error state that tells them their application was not saved and how to reach the team"
+  destination: "Layer 2 pino → Sentry mirror via @/server/observability (reportSilentFallback / warnSilentFallback), the same path /api/waitlist uses"
+  fail_loud: "an insert failure reports to Layer 2 pino → Sentry mirror with the Supabase error code only (no email, no free text) and redirects the applicant to an error state that tells them their application was not saved and how to reach the team"
 failure_modes:
   - mode: "Supabase insert fails"
-    detection: "Sentry event tagged feature=beta-apply, op=insert (error code only)"
-    alert_route: "Sentry issue alert to the team"
+    detection: "Layer 2 pino → Sentry mirror event tagged feature=beta-apply, op=insert (error code only, null first arg to reportSilentFallback per #8629)"
+    alert_route: "Sentry issue alert to the team (Layer 1 sentry-correlation)"
   - mode: "Buttondown opt-in call fails"
-    detection: "warnSilentFallback with feature=beta-apply, op=buttondown (no email)"
-    alert_route: "Sentry"
+    detection: "Layer 2 pino → Sentry mirror via warnSilentFallback with feature=beta-apply, op=buttondown (no email)"
+    alert_route: "Sentry (Layer 1 sentry-correlation)"
   - mode: "Origin missing, null or foreign"
-    detection: "warnSilentFallback with feature=beta-apply, op=origin, reason only (no email, no answers); the route never calls rejectCsrf"
-    alert_route: "Sentry; a burst after a docs change means real applicants are being rejected (for example a stricter Referrer-Policy)"
+    detection: "Layer 2 pino → Sentry mirror via warnSilentFallback (throttled per cf-connecting-ip) with feature=beta-apply, op=origin, reason only (no email, no answers); the route never calls rejectCsrf"
+    alert_route: "Sentry (Layer 1 sentry-correlation); a burst after a docs change means real applicants are being rejected (for example a stricter Referrer-Policy)"
   - mode: "Rate limited"
-    detection: "303 to /apply/error/; counted in the throttle, no log line"
+    detection: "303 to /apply/error/; counted in the in-memory throttle, no Layer 2 pino/Sentry log line"
     alert_route: "none (expected abuse control)"
   - mode: "CSP form-action loses https://app.soleur.ai (browser blocks every submission; the server sees nothing)"
-    detection: "segment-b-positioning-guard pins form-action in the built base layout (mutation row 8)"
-    alert_route: "failed required check on the docs PR that drops it"
+    detection: "Layer 6 workflow run log — segment-b-positioning-guard pins form-action in the built base layout (mutation row 8)"
+    alert_route: "Layer 6 failed required check on the docs PR that drops it"
   - mode: "Team notice email fails"
-    detection: "warnSilentFallback with feature=beta-apply, op=notice, Resend error code only"
-    alert_route: "Sentry; the applicant's redirect is unaffected"
+    detection: "Layer 2 pino → Sentry mirror via warnSilentFallback with feature=beta-apply, op=notice, Resend error code only"
+    alert_route: "Sentry (Layer 1 sentry-correlation); the applicant's redirect is unaffected"
   - mode: "Route missing or behind the auth middleware after deploy"
-    detection: "discoverability probe returns 404 or a 307 to /login instead of 405"
+    detection: "Layer 6 workflow run log / post-merge discoverability probe returns 404 or a 307 to /login instead of 405"
     alert_route: "Wave 2a post-merge verification blocks Wave 2b"
   - mode: "Generator picks an old-positioning topic"
-    detection: "the generator's PR diff adds a blog file; segment-b-positioning-guard (Wave 2b) fails CI on it, so the auto-merge stops"
-    alert_route: "failed required check on the generator PR"
+    detection: "Layer 6 workflow run log — the generator's PR diff adds a blog file; segment-b-positioning-guard (Wave 2b) fails CI on it, so the auto-merge stops"
+    alert_route: "Layer 6 failed required check on the generator PR"
+  - mode: "Competitive-analysis cascade subagent writes to withheld seo-refresh-queue.md during Wave 1→2b hold"
+    detection: "Layer 2 pino → Sentry mirror event op=safe-commit-paths-dropped emitted by _cron-safe-commit.ts (plus PR body warning) when COMPETITIVE_ANALYSIS_ALLOWED_PATHS drops the withheld path"
+    alert_route: "Sentry (Layer 1 sentry-correlation) + PR review visibility; mitigated by forwarding the hold override verbatim into Task cascade prompts"
 logs:
-  where: "Sentry (errors and warnings); no applicant data is ever logged"
+  where: "Layer 2 pino → Sentry mirror (errors and warnings); no applicant data is ever logged"
   retention: "Sentry plan retention; nothing personal is retained there because nothing personal is sent"
 discoverability_test:
   command: "curl -s -o /dev/null -w %{http_code} https://app.soleur.ai/api/apply"
@@ -544,11 +547,11 @@ Copy changes to the approved wireframes, raised by the copywriter and the CPO, d
 | 1 | [issue #13980] "Wave 1 canonical KB docs rewritten" | Wave 1 Edit list | mapped |
 | 2 | [issue #13980] "obsolete CaaS research archived" | Wave 1 Archive list | mapped |
 | 3 | [issue #13980] "CaaS/CLI auto-publishing paused" | Wave 0; Wave 1 parked distribution files | mapped |
-| 4 | [issue #13980] "Notion + Amélie alignment pack delivered" | Wave 1 `designer-alignment-pack.md`; Wave 1 Notion writes | mapped |
+| 4 | [issue #13980] "Notion + designer alignment pack delivered" | Wave 1 `designer-alignment-pack.md`; Wave 1 Notion writes | mapped |
 | 5 | [issue #13980] "Wave 2 P0 `soleur.ai` pages live (`$49/mo` removed, 3-part model + Readiness Assessment CTA, 4-person team, BSL/CLI in footer/GitHub) with passing drift-guard tests" | Price takedown PR; Wave 2a; Wave 2b. The CTA follows the issue's Reconciliation: "`/pricing` becomes a design-partner application page (no public prices)" | mapped |
 | 6 | [issue #13980] "Segment B sales battlecards committed" | Wave 1 sales files | mapped |
 | 7 | [issue #13980] "Wave 3 Paid Partner #2+ gates cleared" | — | descoped — justification: separate plan under #13980; this plan covers Waves 1-2 only, per the brief's plan path |
-| 8 | [issue #13980] "Wave 4 `app.soleur.ai` cut over to Amélie's Figma V1" | — | descoped — justification: waits for the designer's Figma V1; separate plan |
+| 8 | [issue #13980] "Wave 4 `app.soleur.ai` cut over to Figma V1" | — | descoped — justification: waits for the designer's Figma V1; separate plan |
 | 9 | [issue #13980] "New Wave 2b: design-partner mode in the current app" | — | descoped — justification: app work (spec FR2b), separate plan; see Naming note in Overview |
 | 10 | [brief] "DEADLINE: old-positioning rows must leave knowledge-base/marketing/seo-refresh-queue.md on main before 2026-12-15 10:00 UTC — if Wave 1 cannot merge in time, ship the queue move as its own small PR first." | Wave 0 | mapped |
 | 11 | [brief] "GDPR gate for /api/apply" | GDPR / Compliance section; Wave 2a legal files | mapped |

@@ -9,11 +9,11 @@ depends_on:
   - knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/spec.md
 ---
 
-# Designer Alignment Pack (Amélie — `Soleur UX/UI Redesign`)
+# Designer Alignment Pack (`Soleur UX/UI Redesign`)
 
-**Purpose:** Direct technical, product, legal, and brand answers to Amélie's open design questions (**Q4, Q7, Q9, Q10, Q11, Q16**), plus the recorded wireframe deviations from the Wave 2a/2b architecture and privacy review (`#13980`).
+**Purpose:** Direct technical, product, legal, and brand answers to the external UX designer's open design questions (**Q4, Q7, Q9, Q10, Q11, Q16**), plus the recorded wireframe deviations from the Wave 2a/2b architecture and privacy review (`#13980`).
 
-**Shared workspace delivery:** This file is the committed repo source of truth. The operator reviews its summary diff before posting into Amélie's Notion workspace.
+**Shared workspace delivery:** This file is the committed repo source of truth. The operator reviews its summary diff before posting into the external UX designer's shared Notion workspace.
 
 ---
 
@@ -89,7 +89,7 @@ Every approval card (the 4 approval types: initial assessment scope, feature/bug
 ### Q16 — Non-Regulated SaaS Mockup Scenario (Replacing Rundevoo)
 
 - **Why replace Rundevoo:** Health/medical appointment data is **disqualified** under Segment B's regulated-data exclusion (government, health, fintech/crypto). Using a health app in public screenshots or Figma demos contradicts the eligibility filter on `/pricing/`.
-- **Recommended replacement scenario (pending Oleg's final nod):** **"FieldPulse" (or "Quoteloom") — a B2B SaaS workflow tool for commercial HVAC / home-services teams or independent architects** managing project quotes, client approvals, and team schedules.
+- **Recommended replacement scenario (pending team final nod):** **"FieldPulse" (or "Quoteloom") — a B2B SaaS workflow tool for commercial HVAC / home-services teams or independent architects** managing project quotes, client approvals, and team schedules.
   - Completely non-regulated business data (no PHI, no PCI/fintech, no gov records).
   - Natural Segment B backstory: built as a TypeScript/Next.js + Supabase MVP with a freelancer or Lovable, 4 paying beta customers, approaching public launch, facing a first business customer's security questionnaire and broken onboarding flow.
 
@@ -103,10 +103,10 @@ The approved `.pen` wireframes under `knowledge-base/product/design/icp-realignm
 2. **Simplified `/apply/not-a-fit/` page (no second email form):** Because the main application form already includes the explicit, un-ticked beta-updates opt-in checkbox, `/apply/not-a-fit/` has **no second form** — it explains the regulated-data boundary, says *"If you ticked the box, check your inbox to confirm"*, links to the self-hosted CLI option, offers *"Picked Yes by mistake? Go back"*, and lists `hello@soleur.ai`.
 3. **New `/apply/error/` page + inline not-a-fit state:** A plain HTML POST needs a static error destination (missing answer, rate limit, privacy browser stripping `Origin`, or temporary outage) listing common causes, `hello@soleur.ai`, and a link back to `/pricing/#apply`. With JS enabled, selecting `"Yes"` for regulated data shows an inline not-a-fit notice immediately (server still re-checks on submit).
 4. **Expanded `/pricing/` left column:** Includes the plain-language 3-part commercial model paragraph (*"No public prices during beta. We agree scope and terms with you on a call, before any paid work."*), a short FAQ (matching `FAQPage` JSON-LD), and the `#existing-customers` line for legacy accounts.
-5. **Copy refinements (Operator Decisions 1–4 & CMO review):**
-   - Control line: `"You approve every change before it ships"` (was `"every feature"`, because fix plans also go through approvals).
-   - Hero sub-line: CMO recommended `"an AI CTO that ships, fixes and maintains your SaaS"` (replacing `"secures and runs"`; final CLO check before Wave 2b merge).
-   - Uptime copy in How it works: `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."`
+5. **Copy refinements (Operator Decisions 1–4, CMO review, and 2026-12-12 CLO binding ruling in `signoffs.md`):**
+   - Control line: `"You approve every change before it ships"` (was `"every feature"`, because fix plans also go through approvals). **CLO Conditions C1–C4:** Wave 2b copy must explain the PR/founder-repo approval mechanism without claiming unmeasured `A1`–`A12` runtime guarantees (C1) and scope `"ships"` clearly to production releases rather than local branch edits (C2); pre-Partner #1 requires GitHub branch protection for founder merge approval (C3) and French-law *obligation de moyens* framing in the Beta Agreement with no silent emergency-fix bypass (C4).
+   - Hero sub-line: `soleur:legal:clo` (2026-12-12) **REJECTED** `"secures and runs"` and **APPROVED** `"an AI CTO that ships, fixes and maintains your SaaS"` (external French-counsel review in Wave 3). Note: `homepage-hero-ai-engineering-department.pen` must also be updated before Wave 2b build.
+   - Uptime copy (Operator Decision 3): `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."` Replaces both `"we keep it running"` in `homepage-hero-ai-engineering-department.pen` and `"We do: Keep your app online and get it launch-ready"` in `design-partner-application.pen`.
    - Received page: states 2-business-day reply time (Mon–Fri, CET), repeat submission OK, and production access requires a signed agreement first.
 6. **Security nav link:** No standalone `/security/` page is built in Wave 2b; the `"Security"` nav/footer link points to the Service Boundaries & Security section anchor on `/ai-cto/`.
 

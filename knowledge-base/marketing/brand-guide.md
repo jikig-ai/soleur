@@ -44,9 +44,9 @@ The blog is written for non-technical founders by default (see `### Blog` under 
 
 **Tagline (primary):** Your AI Engineering Department
 
-**Hero sub-line:** The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. *(CMO review 2026-12-11 replaced "secures and runs" pending final CLO check in `signoffs.md`.)*
+**Hero sub-line:** The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. *(Approved by `soleur:legal:clo` 2026-12-12 in `signoffs.md`, replacing CLO-rejected `"secures and runs"`; external French-counsel review scheduled in Wave 3.)*
 
-**Control line:** You approve every change before it ships.
+**Control line:** You approve every change before it ships. *(Conditionally approved by `soleur:legal:clo` 2026-12-12 in `signoffs.md`, subject to binding conditions C1–C4: (C1) Wave 2b public copy must explain the PR/founder-repo approval mechanism without implying unmeasured `A1`–`A12` runtime ledger rows as infallible guarantees; (C2) scope `"ships"` clearly to production releases rather than local branch edits; (C3) pre-Partner #1 GitHub branch protection requiring founder merge approval; (C4) Beta Agreement drafted under French-law obligation de moyens with no silent emergency-fix bypass.)*
 
 **Phase 2+ vision tagline (vision pages only):** The Company-as-a-Service Platform — retained exclusively on `/vision/`, `/company-as-a-service/`, `/agents/`, and `/skills/` alongside an explicit Phase 2+ vision banner.
 
@@ -59,7 +59,7 @@ The blog is written for non-technical founders by default (see `### Blog` under 
 ## Founder
 
 - **Founder & CEO:** Jean Deruelle
-- **Core Team:** Core team of 4 engineers and builders (Jean, Oleg, Alex, Nicco) plus advisors
+- **Core Team:** Core team of 4 engineers and builders (led by Jean Deruelle) plus advisors
 - **Company:** Jikigai (legal entity, France), operating Soleur (product)
 
 Use this section as the authoritative source when any skill or agent needs to attribute content, generate About pages, produce author schema, or write LinkedIn Personal posts in the founder's voice. Never describe Soleur as a "one-person company" or "built by one founder" on current product surfaces — represent the core team of 4 plus advisors accurately. Never infer names from org slugs or GitHub handles.
@@ -87,7 +87,7 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 
 **Claim-plus-control rule (mandatory on every Segment B surface):** Every capability claim must sit next to the control that governs it:
 
-- Ships features and fixes → **You approve every change before it ships.**
+- Ships features and fixes → **You approve every change before it ships** *(scoped per CLO 2026-12-12 conditions C1–C2 to production releases via founder PR/repo merge approval — never framed as an unmeasured runtime guarantee)*.
 - Managed execution → **Founder-set monthly spending limit, hard cap, no automatic overage.**
 - AI CTO + specialized engineering agents → **Human review by the Soleur team during beta.**
 - Takes over ongoing engineering → **You keep full ownership of your code, GitHub repo, cloud accounts, and domains.**
@@ -194,7 +194,7 @@ Two registers share the same brand identity (grounded, accountable, clear). They
 
 ### Color Palette
 
-The visual identity follows the **Solar Forge** direction: clarity and craft shaped by founder judgment. Two formally-approved palettes ship together: **Solar Forge** (dark, default) and **Solar Radiance** (light, forge at dawn). As Amélie's Figma V1 design system rolls out (Wave 4), the palette evolves toward cleaner, mobile-first **WCAG 2.2 AA** compliance with light/dark parity, rounded cards in the web app, and higher-contrast secondary text while keeping the dark + gold Solar Forge DNA. The system theme toggle picks between palettes; never invert tokens at runtime.
+The visual identity follows the **Solar Forge** direction: clarity and craft shaped by founder judgment. Two formally-approved palettes ship together: **Solar Forge** (dark, default) and **Solar Radiance** (light, forge at dawn). As the external UX designer's Figma V1 design system rolls out (Wave 4), the palette evolves toward cleaner, mobile-first **WCAG 2.2 AA** compliance with light/dark parity, rounded cards in the web app, and higher-contrast secondary text while keeping the dark + gold Solar Forge DNA. The system theme toggle picks between palettes; never invert tokens at runtime.
 
 #### Solar Forge (dark, default)
 

@@ -2,7 +2,7 @@
 // Closes #2666, #2665, #2664, #2663, #2659, #2658, #2657 (Ref #2656).
 //
 // Test 1 prose sweep allowlist (DO NOT scan these directories):
-//   - knowledge-base/marketing/archive/**             — frozen archived CaaS marketing queues/artifacts (#13980)
+//   - knowledge-base/marketing/archive/**             — archived CaaS marketing queues/artifacts (#13980; deferred queue appended until Wave 2b)
 //   - knowledge-base/marketing/audits/**              — frozen historical audit snapshots
 //   - knowledge-base/marketing/distribution-content/**— dated social posts and drafts (numbers correct at post time)
 //   - knowledge-base/marketing/copy/**                — page copy drafts with baked-in product stats
@@ -13,7 +13,7 @@
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   bulkRedirectPairs,
   missingEdge301Flags,
@@ -36,13 +36,16 @@ const PROSE_NUMERAL_ALLOWLIST = [
 ];
 
 function isAllowlisted(filePath: string): boolean {
-  return PROSE_NUMERAL_ALLOWLIST.some((prefix) => filePath.startsWith(prefix));
+  return PROSE_NUMERAL_ALLOWLIST.some(
+    (prefix) => filePath === prefix || filePath.startsWith(prefix + sep),
+  );
 }
 
 function walkMarkdown(dir: string, acc: string[] = []): string[] {
   if (!existsSync(dir)) return acc;
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
+    if (isAllowlisted(full)) continue;
     const s = statSync(full);
     if (s.isDirectory()) walkMarkdown(full, acc);
     else if (entry.endsWith(".md")) acc.push(full);
@@ -328,6 +331,18 @@ describe("marketing-content-drift", () => {
         `${src} must carry the edge-301 flags`,
       ).toEqual([]);
     }
+  });
+
+  test("Test 1b: PROSE_NUMERAL_ALLOWLIST covers marketing/archive with strict path-separator boundaries", () => {
+    expect(
+      isAllowlisted(
+        join(KB_ROOT, "marketing", "archive", "2026-12-11-caas-content-queue-deferred.md"),
+      ),
+    ).toBe(true);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "content-strategy.md"))).toBe(false);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "seo-refresh-queue.md"))).toBe(false);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "archive-notes.md"))).toBe(false);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "archived-messaging.md"))).toBe(false);
   });
 
   test("Test 5: /pricing/ footnote has >=2 external citations + a YYYY-MM-DD date", () => {

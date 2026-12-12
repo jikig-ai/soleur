@@ -45,7 +45,7 @@ convergence_risk: Critical
 
 ### "How are you different from Cofounder (`cofounder.co`)?"
 
-**Response:** "Cofounder is a generalist multi-department platform trying to automate everything from LLC formation to marketing in its own cloud until you 'graduate' out. Soleur starts strictly where non-technical SaaS founders hurt most: safely taking over and maintaining an existing production codebase. Four differences matter immediately: (1) your code, cloud accounts, domains, and engineering memory live in **your** GitHub repository from day one — never locked in a proprietary cloud; (2) we start with a structured, read-only Production Readiness Checklist on your live codebase; (3) you get a hard monthly spend cap with zero automatic overages; and (4) during beta, human Soleur engineers review the AI CTO's work alongside you."
+**Response:** "Cofounder is a generalist multi-department platform trying to automate everything from LLC formation to marketing in its own cloud until you 'graduate' out. Soleur starts strictly where non-technical SaaS founders hurt most: safely taking over and maintaining an existing production codebase. Four differences matter immediately: (1) your code and engineering memory live in **your** GitHub repository and your cloud accounts and domains stay in your own name from day one — never locked in a proprietary cloud; (2) we start with a structured, read-only Production Readiness Checklist on your live codebase; (3) you get a hard monthly spend cap with zero automatic overages; and (4) during beta, human Soleur engineers review the AI CTO's work alongside you."
 
 ## Guardrails for Reps
 

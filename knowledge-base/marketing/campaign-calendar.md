@@ -18,11 +18,18 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Original Date | Channels | Status |
 |-------|------|---------------|----------|--------|
-| Your AI Team Remembers Past Company Decisions by Meaning | announcement | 2026-12-11 | discord, x, linkedin-personal | parked |
 | Your Company's Notes Disappear the Moment You Ask in Different Words | pillar | 2026-12-10 | discord, x, bluesky, linkedin-personal | parked |
 | What Your MVP Is Missing Before Real Users Show Up: A Findings List, Not a Verdict | pillar | 2026-11-24 | discord, x, bluesky, linkedin-personal | parked |
 | First We Made 'Green' Mean Something. Then We Made It Fast. | pillar | 2026-11-19 | x, bluesky, discord, linkedin-personal | parked |
-| How We Let AI Agents Run Cron Jobs Without Letting Them Exfiltrate Secrets | engineering-deep-dive | 0000-00-00 | blog, hackernews, x, linkedin-personal | parked |
+| How We Let AI Agents Run Cron Jobs Without Letting Them Exfiltrate Secrets | engineering-deep-dive | — | blog, hackernews, x, linkedin-personal | parked |
+
+## Stale
+
+> Scheduled date passed without publishing (`status: stale`).
+
+| Title | Type | Original Date | Channels | Status |
+|-------|------|---------------|----------|--------|
+| AI Agent Platform vs. AI Organization: Which One Runs Your Company? | pillar | 2026-12-08 | discord, x, bluesky, linkedin-company | stale |
 
 ## Stale Draft — needs approval
 
@@ -39,6 +46,7 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Publish Date | Channels | Status |
 |-------|------|--------------|----------|--------|
+| Your AI Team Remembers Past Company Decisions by Meaning | announcement | 2026-12-11 | discord, x, linkedin-personal | published |
 | An Approval Only Covers the Version It Saw | pillar | 2026-12-09 | x, bluesky, linkedin-personal, discord | published |
 | Meaning-based knowledge recall right inside your workflow | feature-launch | 2026-12-08 | x, bluesky | published |
 | Your Alarm Passed Every Rehearsal. In Real Life It Never Rings. | pillar | 2026-12-03 | x, bluesky, discord, linkedin-personal | published |

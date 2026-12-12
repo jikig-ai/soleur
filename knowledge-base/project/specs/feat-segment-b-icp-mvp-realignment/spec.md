@@ -9,23 +9,23 @@ status: draft
 
 ## Problem Statement
 
-Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe pricing map (`$49/$149/$499` BYOK), legal agreements, sales battlecards, operational runbooks, and `app.soleur.ai` UX are built for an obsolete positioning: **Company-as-a-Service (CaaS) across 8 business departments for technical solo founders**. Following beta-tester and advisor interviews, Soleur's strategy in Notion and Amélie's `Soleur UX/UI Redesign` workspace pivoted the beachhead to **Segment B: Your AI Engineering Department led by a persistent AI CTO**, taking over ongoing engineering of existing SaaS MVPs for non-technical founders and small teams (`<=5` people, pre-revenue or `<=$10K` MRR). Leaving the old CaaS/`$49`/BYOK framing live actively poisons downstream AI agents, undercuts the `~$1,000/mo` Segment B pricing anchor, contradicts Amélie's UX redesign, and leaves critical security, legal, and billing NFRs unbuilt before paid design partners onboard.
+Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe pricing map (`$49/$149/$499` BYOK), legal agreements, sales battlecards, operational runbooks, and `app.soleur.ai` UX are built for an obsolete positioning: **Company-as-a-Service (CaaS) across 8 business departments for technical solo founders**. Following beta-tester and advisor interviews, Soleur's strategy in Notion and the external UX designer's `Soleur UX/UI Redesign` workspace pivoted the beachhead to **Segment B: Your AI Engineering Department led by a persistent AI CTO**, taking over ongoing engineering of existing SaaS MVPs for non-technical founders and small teams (`<=5` people, pre-revenue or `<=$10K` MRR). Leaving the old CaaS/`$49`/BYOK framing live actively poisons downstream AI agents, undercuts the `~$1,000/mo` Segment B pricing anchor, contradicts the UX redesign, and leaves critical security, legal, and billing NFRs unbuilt before paid design partners onboard.
 
 ## Goals
 
 - Realign all canonical Knowledge Base documents (`vision`, `brand-guide`, `marketing-strategy`, `content-strategy`, `business-validation`, `pricing-strategy`, `roadmap`, `cost-model`, `competitive-intelligence`, sales battlecards, and ops runbooks) to **Segment B as primary beachhead**, **8-department CaaS as Phase 2+ long-term vision**, and **Segment A as follow-up**.
-- Synchronize Notion (`MVP — Segment B`, `Production Readiness Checklist`, `Capabilities` status reality-check, business-hours SLA) and deliver a complete technical/brand alignment package to Amélie (answering Q4, Q7, Q9, Q10, Q11, Q16).
+- Synchronize Notion (`MVP — Segment B`, `Production Readiness Checklist`, `Capabilities` status reality-check, business-hours SLA) and deliver a complete technical/brand alignment package to the external UX designer (answering Q4, Q7, Q9, Q10, Q11, Q16).
 - Immediately eliminate `$49/$149/$499` BYOK pricing and CaaS-first messaging from public `soleur.ai` P0 pages, replacing `/pricing` with an **"Apply as a Beta Tester"** application page (no public prices; commercial terms decided per partner, Reconciliation 2026-12-11) and demoting BSL 1.1 CLI links to footer/GitHub.
 - Gate **Paid Partner #2+** on closing hard P0 trust, legal, billing, and operational requirements (Anthropic ZDR, Better Stack DPA, French-counsel MSA/ToS v3 + Customer DPA, MFA AAL2, internal real-time credit/cap ledger + kill switch, pre-LLM redaction, off-hot-path WORM audit log, Segment B Takeover & Offboarding Runbook).
-- Ship a design-partner mode in the current app (FR2b) as the bridge until Amélie delivers her Figma V1 design system; Figma + `.pen` mirror, workflow gates unchanged (Reconciliation 2026-12-11).
+- Ship a design-partner mode in the current app (FR2b) as the bridge until the external UX designer delivers the Figma V1 design system; Figma + `.pen` mirror, workflow gates unchanged (Reconciliation 2026-12-11).
 
 ## Non-Goals
 
-- A full app redesign ahead of Amélie's Figma V1 (the design-partner mode in FR2b hides off-ICP surfaces behind a flag; it is not a redesign).
-- Building founder-facing staging environments, preview links, or UI rollback controls (explicitly dropped per Amélie's feature-flags + fix-forward UX decision; backend CI/migration safety remains internal).
+- A full app redesign ahead of Figma V1 (the design-partner mode in FR2b hides off-ICP surfaces behind a flag; it is not a redesign).
+- Building founder-facing staging environments, preview links, or UI rollback controls (explicitly dropped per the UX designer's feature-flags + fix-forward decision; backend CI/migration safety remains internal).
 - Direct multi-cloud credential custody across 7 providers (GCP/AWS/Azure/Hetzner/DO/Scaleway/OVH) — deploys use tenant-owned GitHub Actions + Environments (`ADR-030` Approach A).
 - Replacing Soleur KB with Cabinet (`lib/kb-semantic/` retained).
-- Targeting Jim-style `$10K-$100K/mo` enterprise/marquee customers or Segment A greenfield product generation during Q4 2026-Q1 2027.
+- Targeting `$10K-$100K/mo` enterprise/marquee customers or Segment A greenfield product generation during Q4 2026-Q1 2027.
 - Building native iOS/Android or Hybrid mobile apps for V1 (PWA first; Slack/email notify and deep-link to the approval card, approvals happen in the web app).
 - Implementing `soleur:kb-drift-audit` (recorded as a future Productize Candidate only).
 
@@ -36,8 +36,8 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 - Rewrite canonical KB anchors to Segment B primary / CaaS Phase 2+ vision / 4-person core team + advisors / BSL 1.1 license truth: `knowledge-base/overview/vision.md`, `knowledge-base/marketing/brand-guide.md`, `knowledge-base/marketing/marketing-strategy.md`, `knowledge-base/marketing/content-strategy.md`, `knowledge-base/product/business-validation.md`, `knowledge-base/product/pricing-strategy.md`, `knowledge-base/product/roadmap.md`, and `knowledge-base/finance/cost-model.md`.
 - Archive obsolete CaaS synthetic personas/research and conversation-slot CFO memos (`knowledge-base/product/research/*`, `knowledge-base/finance/memos/2026-04-19-conversation-slot-economics-cfo-reconsult.md`, `knowledge-base/product/validation/2026-07-07-agent-operated-crm-validation.md`).
 - Pause scheduled CaaS/CLI blog and social publishing in `knowledge-base/marketing/campaign-calendar.md` until Wave 2 core pages ship.
-- Reconcile Notion `MVP — Segment B`, `Production Readiness Checklist`, and `Capabilities` DB statuses with codebase reality and Amélie's feature-flags + fix-forward + business-hours SLA decisions.
-- Deliver Amélie's alignment pack answering Q4 (business-hours Service Boundaries), Q7 (onboarding mandatory vs. optional connections), Q9 (backend cost/time estimate + credit-ledger data contract), Q10 (PWA-first + Slack/email deep links), Q11 (Next.js 16 + Tailwind + `components/ui/` + `brand-guide.md`), and Q16 (non-regulated SaaS mockup scenario).
+- Reconcile Notion `MVP — Segment B`, `Production Readiness Checklist`, and `Capabilities` DB statuses with codebase reality and the feature-flags + fix-forward + business-hours SLA decisions.
+- Deliver the designer alignment pack answering Q4 (business-hours Service Boundaries), Q7 (onboarding mandatory vs. optional connections), Q9 (backend cost/time estimate + credit-ledger data contract), Q10 (PWA-first + Slack/email deep links), Q11 (Next.js 16 + Tailwind + `components/ui/` + `brand-guide.md`), and Q16 (non-regulated SaaS mockup scenario).
 
 ### FR1b: Program Governance (Reconciliation 2026-12-11)
 
@@ -71,9 +71,9 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 - Readiness checklist items carry risk, effort, cost estimate and a "blocks go-live" flag; the 4 approval cards (initial assessment scope, feature/bug fix plan, extra spend or delay, infrastructure spend/account creation) each show what, why, cost, time and risk.
 - Wireframes: `knowledge-base/product/design/` (partner-mode Home, approval card). The Figma V1 (FR4) replaces this mode.
 
-### FR4: Wave 4 — Amélie Figma V1 UX & Full Segment B App Cutover
+### FR4: Wave 4 — Figma V1 UX & Full Segment B App Cutover
 
-- Synchronize implementation with Amélie's Figma V1 design system (mobile-first, WCAG 2.2 AA, evolved Solar Forge dark/gold + light/dark parity, rounded cards).
+- Synchronize implementation with the Figma V1 design system (mobile-first, WCAG 2.2 AA, evolved Solar Forge dark/gold + light/dark parity, rounded cards).
 - Replace the 31-route CaaS UI with the 6-destination founder architecture (`Home`, `CTO`, `Roadmap`, `To approve` with 4 approvals only, `Product`, `Settings`), removing `CRM`, `Inbox`, `Domain Leaders`, `Scope Grants`, `Routines`, `Foundations`, `API key`, `agent engine`, and client-visible debug stream.
 - Deliver the separate Soleur internal operations view (white-glove reviews, escalations, KPIs) and Stripe metered-sync billing UI.
 
@@ -99,7 +99,7 @@ Soleur's committed Knowledge Base, public marketing site (`soleur.ai`), Stripe p
 - Approvals are decided only inside an authenticated web-app session; email, Slack and push notify and deep-link to the approval card (Ruled by CTO agent, 2026-12-11).
 - Before design partner #1: `approval-queue` on for partner tenants, a rehearsed revert-PR path per tenant (internal safety net, not a founder feature), a cross-tenant read canary on the shared host, customer production credentials never entering the sandbox, and tested offboarding (App uninstall + token revocation).
 - Retain Soleur KB (`lib/kb-semantic/`, `ADR-337`) for tenant-local, zero-egress context; do not adopt Cabinet.
-- Retain backend-only CI immutable re-deploy and migration verification guardrails invisible to founder UX so Amélie's fix-forward + feature-flags UX does not regress `single-user incident` protection on boot failures or schema migrations.
+- Retain backend-only CI immutable re-deploy and migration verification guardrails invisible to founder UX so the fix-forward + feature-flags UX does not regress `single-user incident` protection on boot failures or schema migrations.
 - Create new ADRs via `soleur:architecture create`: managed credit ledger & hard caps, off-hot-path tamper-evident agent audit log, and mandatory founder MFA (AAL2); amend `ADR-004`/`030`/`040`/`041`/`045`/`287`/`309`/`315`/`325`.
 - Defer gVisor isolation (`Ref #9842`) until 5+ concurrent tenants (`ADR-325`).
 

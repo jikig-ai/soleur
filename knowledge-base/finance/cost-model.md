@@ -49,8 +49,7 @@ All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-09
 | Hetzner Volume (registry, 60 GB) | 3.71 [expenses.md@2026-07-17] | `expenses.md` |
 | Hetzner Primary IPv4 (registry) | 0.54 [expenses.md@2026-07-17] | `expenses.md` |
 | Hetzner CPX22 (inngest control plane, hel1) | 21.05 [expenses.md@2026-07-16] | `expenses.md` |
-| Hetzner Volume (inngest, 10 GB — retired 2026-10-09, pending monthly prune) | 0.62 [expenses.md@2026-07-17] | `expenses.md` |
-| Hetzner Volume (inngest LUKS, 10 GB) | 0.62 [expenses.md@2026-09-18] | `expenses.md` |
+| Hetzner Volume (inngest LUKS, 10 GB) | 0.62 [expenses.md@2026-09-18] | `expenses.md` *(replaces retired 10 GB volume pruned 2026-12-12, `#8285`)* |
 | Hetzner Primary IPv4 (inngest) | 0.54 [expenses.md@2026-07-16] | `expenses.md` |
 | Hetzner CPX12 (bastion) | 10.25 [expenses.md@2026-12-02] | `expenses.md` |
 | Hetzner Primary IPv4 (bastion) | 0.54 [expenses.md@2026-11-28] | `expenses.md` |
@@ -68,13 +67,13 @@ All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-09
 | Cloudflare Load Balancing (Basic, 2 endpoints) | 5.00 [expenses.md@2026-11-29] | `expenses.md` |
 | Flagsmith | 45.00 [expenses.md@2026-09-22] | `expenses.md` |
 | Cloudflare Workers Paid (keyward account) | 5.00 [expenses.md@2026-12-09] | `expenses.md` |
-| **Subtotal Fixed Platform Infrastructure COGS** | **381.36 [expenses.md@2026-12-09]** | Excludes variable per-partner Segment B COGS below |
+| **Subtotal Fixed Platform Infrastructure COGS** | **380.74 [expenses.md@2026-12-09]** | Active rows only (retired `$0.62` Inngest volume pruned 2026-12-12); excludes variable per-partner Segment B COGS below |
 
 **Baseline Fixed Burn Totals (before variable Segment B delivery costs):**
 
-- **Fixed Platform Infrastructure COGS:** `$381.36/month` `[expenses.md@2026-12-09]`
+- **Fixed Platform Infrastructure COGS:** `$380.74/month` `[expenses.md@2026-12-09]`
 - **R&D / Dev Tooling:** `>=$939.85/month` `[expenses.md@2026-09-23]`
-- **All-in Fixed Infrastructure & R&D Floor:** `>=$1,321.21/month` `[expenses.md@2026-12-09]`
+- **All-in Fixed Infrastructure & R&D Floor:** `>=$1,320.59/month` `[expenses.md@2026-12-09]`
 
 Not counted (free-tier, test-mode, or sub-cent metered): Stripe (fees deducted per transaction), Buttondown (free tier up to 100 subscribers), Doppler (Free tier — audit-log upgrade pending Wave 3), LinkedIn, Bluesky, X API free tier, Cloudflare R2 (`cla-evidence`).
 
@@ -82,7 +81,7 @@ Not counted (free-tier, test-mode, or sub-cent metered): Stripe (fees deducted p
 
 ## 2. Segment B Variable Delivery Cost Model (Managed Execution)
 
-Because Segment B replaces customer BYOK with **Soleur-managed execution on per-tenant Soleur-owned API keys under a founder-set monthly hard spend cap**, every active design partner adds four variable COGS components that did not exist in the voided BYOK model:
+Because Segment B replaces customer BYOK with **Soleur-managed execution on per-tenant Soleur-owned API keys under a founder-set monthly hard spend cap**, every active design partner introduces four new variable delivery COGS components alongside transaction payment fees (five total variable lines):
 
 | Variable COGS Component | Driver | Key Risk / Underwriting Rule |
 |---|---|---|

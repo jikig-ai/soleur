@@ -25,7 +25,7 @@ The session-lease directory already records what each worktree is doing: `<git-c
 
 Two smaller points:
 
-- A Notion page in a family member's personal workspace is not reachable through the Notion connector, which only sees the operator's workspace. Use the plugin's Playwright server and have the operator sign in themselves; never type their credentials. Notion virtualizes long pages, so scroll and collect text per `data-block-id`.
+- A Notion page in an external collaborator's separate Notion workspace is not reachable through the Notion connector, which only sees the operator's workspace. Use the plugin's Playwright server and have the operator sign in themselves; never type their credentials. Notion virtualizes long pages, so scroll and collect text per `data-block-id`.
 - `mcp__playwright__*` needs a Chrome install. `mcp__plugin_soleur_playwright__*` worked on this host.
 
 ## Session Errors

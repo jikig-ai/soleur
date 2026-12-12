@@ -109,5 +109,5 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 - **Personalize every message; never mass-blast.** One message per person; if there is no reply, move on.
 - **Never promise banned claims:** no `"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, or `"the non-engineering 70%"`.
 - **Never quote `$49/$149/$499` or "founder pricing".** No public prices during beta.
-- **Always pair claims with controls** (approvals, hard cap, human review during beta, founder ownership, Mon–Fri CET business hours).
+- **Always pair claims with controls** (approvals, hard cap, human review during beta, founder ownership, Mon–Fri CET business hours). Per CLO 2026-12-12 Conditions C1–C2 (`signoffs.md`), whenever referencing `"You approve every change before it ships"`, clarify on follow-up/site copy that `"ships"` means production releases approved via founder PR/repo merge — never imply unmeasured runtime guarantees.
 - **Do not recruit on Hacker News** — HN punishes recruitment posts; use HN only for technical write-ups.

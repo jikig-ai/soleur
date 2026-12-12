@@ -24,7 +24,7 @@ Five PRs per CTO Rulings 4–6: Wave 0 and Price takedown ship first; Wave 1 and
 
 ## Phase 3: Wave 1 — Canonical Knowledge Base (`feat-segment-b-icp-mvp-realignment`, PR `#13979`)
 
-- [ ] 3.1 Confirm Price takedown is live on `soleur.ai` before merging Wave 1.
+- [ ] 3.1 Confirm Wave 0 (`PR #14035`) is merged to `main` and Price takedown (`PR #14036`) is live on `soleur.ai` before merging Wave 1.
 - [x] 3.2 Rewrite canonical KB docs to Segment B primary / CaaS Phase 2+ vision / 4-person team + advisors / BSL 1.1 with updated `last_reviewed`:
   - [x] 3.2.1 `knowledge-base/overview/vision.md`
   - [x] 3.2.2 `knowledge-base/marketing/brand-guide.md` (preserve `##` headings and Blog channel-note structure for `blog-audience-contract.test.ts`; add banned-claims list, claim-plus-control rule, and copywriter list)
@@ -51,13 +51,13 @@ Five PRs per CTO Rulings 4–6: Wave 0 and Price takedown ship first; Wave 1 and
 - [x] 4.3 Create `apps/web-platform/app/api/apply/apply-form-contract.json`, `apply.ts`, `route.ts` (HTTP exports only, 303 redirects everywhere), and `apps/web-platform/server/ops-notice.ts`.
 - [x] 4.4 Update `apps/web-platform/lib/routes.ts`, `apps/web-platform/lib/auth/validate-origin.ts` (`extraOrigins`), `apps/web-platform/app/api/waitlist/waitlist.ts` (`tag` + omit `ip_address`), and `.github/workflows/ci.yml` docs path filter.
 - [x] 4.5 Create `apps/web-platform/supabase/migrations/200_beta_applications.sql` + `.down.sql` (provisional ordinal; RLS deny-all, `REVOKE ALL`, `-- LAWFUL_BASIS:` per column, CLO retention comment) and run rolled-back dev Supabase RLS probe saved to `knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/wave-2a-rls-probe.md`.
-- [x] 4.6 Update `docs/legal/privacy-policy.md`, `plugins/soleur/docs/pages/legal/privacy-policy.md`, `apps/web-platform/lib/legal/legal-doc-shas.ts` (record TC_VERSION assessment in PR body), `knowledge-base/legal/article-30-register.md`, and `knowledge-base/legal/compliance-posture.md` (Buttondown Vendor DPA row).
+- [x] 4.6 Update `docs/legal/{privacy-policy,data-protection-disclosure,gdpr-policy}.md`, `plugins/soleur/docs/pages/legal/{privacy-policy,data-protection-disclosure,gdpr-policy}.md`, `apps/web-platform/lib/legal/legal-doc-shas.ts` (record TC_VERSION assessment in PR body), `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/compliance-posture.md` (Buttondown LLC AUTO row), and `scripts/encryption-posture-ledger.json`.
 - [x] 4.7 Create `ADR-345-beta-application-intake.md` (provisional ordinal) and update `knowledge-base/engineering/architecture/diagrams/{model.c4,views.c4}` (`betaContact`, `buttondown`, `beta_applications`, edges).
 - [ ] 4.8 Run affected tests (`api-apply-route.test.ts`, `migration-200-beta-applications.test.ts`, `validate-origin.test.ts`, `csrf-coverage.test.ts`, `waitlist` tests, `legal-doc-shas-guard.test.ts`, C4 tests + `c4-count-parity.test.sh`), run `soleur:gdpr-gate`, review (`user-impact-reviewer`), verify CI's required `test` check, ship, and verify post-merge `405` + honeypot `303` probes. (PR `#14040` reviewed 12/12 + 4/4 fix verifiers, armed in merge queue)
 
 ## Phase 5: Wave 2b — `soleur.ai` Rewrite (new branch, after Wave 2a is live)
 
-- [ ] 5.1 Pre-build gates: invoke `soleur:product:design:ux-design-lead` to update `design-partner-application.pen` (error page, simplified not-a-fit page, inline not-a-fit state, expanded pricing column) and get operator approval; obtain `soleur:legal:clo` review on hero sub-line + control line (Operator Decision 2) and record in `signoffs.md`.
+- [ ] 5.1 Pre-build gates: invoke `soleur:product:design:ux-design-lead` to update `design-partner-application.pen` (error page, simplified not-a-fit page, inline not-a-fit state, expanded pricing column) and `homepage-hero-ai-engineering-department.pen` (CLO-approved hero sub-line + control line) and get operator approval. *(2026-12-12 `soleur:legal:clo` Operator Decision 2 ruling already recorded in `signoffs.md`: enforce Wave 2b conditions C1–C2 on control line.)*
 - [ ] 5.2 Rewrite `plugins/soleur/docs/index.njk`, `pages/pricing.njk`, `pages/about.njk`, `pages/ai-cto.njk`, `pages/vision.njk`, `pages/company-as-a-service.njk`, `pages/agents.njk`, `pages/skills.njk`, `pages/getting-started.njk`, `pages/claude-code-plugins.njk`, `llms.txt.njk`, `_data/{site.json,stats.js,fanoutDemo.js,pillars.js}`, `_includes/{base.njk,page-freshness.njk}`, `eleventy.config.js`, and `README.md`.
 - [ ] 5.3 Create `pages/apply-received.njk`, `pages/apply-not-a-fit.njk`, `pages/apply-error.njk` (`noindex`, absent from sitemap), and `plugins/soleur/docs/js/apply-form.js`.
 - [ ] 5.4 Restore content pipeline: add Segment B queue rows to `knowledge-base/marketing/seo-refresh-queue.md`, restore STEP 1b in `cron-content-generator.ts` + test, and lift deferred-only rule in `cron-competitive-analysis.ts`.

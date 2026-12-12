@@ -141,6 +141,9 @@ const CLAUDE_CODE_FLAGS = [
 // "[Scheduled] Competitive Analysis", "scheduled-competitive-analysis",
 // "competitive-intelligence.md") asserted by the test suite to catch
 // silent paraphrasing across plan→work cycles.
+const DEFERRED_SEO_QUEUE_PATH =
+  "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md";
+
 export const COMPETITIVE_ANALYSIS_PROMPT = `IMPORTANT: This is an automated CI workflow. The AGENTS.md rule
 Do NOT push directly to main.
 
@@ -151,14 +154,17 @@ After your analysis is complete, create a GitHub issue titled
 "[Scheduled] Competitive Analysis - {{RUN_DATE}}"
 with the label "scheduled-competitive-analysis" summarizing your findings.
 
-SEGMENT B WAVE 1 HOLD (#13980 — active until Wave 2b merges):
-- Queue hold: Do NOT edit or append rows to knowledge-base/marketing/seo-refresh-queue.md. Route every new or stale comparison queue row exclusively to knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md so cron-content-generator stays paused until Wave 2b ships.
+WAVE 1→2B QUEUE HOLD (#13980 — remove this block and restore seo-refresh-queue.md in PERSISTENCE + COMPETITIVE_ANALYSIS_ALLOWED_PATHS once Wave 2b merges):
+- Queue hold: Do NOT edit or append rows to knowledge-base/marketing/seo-refresh-queue.md. Route every new or stale comparison queue row exclusively to ${DEFERRED_SEO_QUEUE_PATH} so cron-content-generator stays paused until Wave 2b ships.
+- Cascade forwarding: Pass this queue-hold override and the Segment B guardrails below verbatim into the Task prompts for soleur:product:competitive-intelligence and its Phase 2 cascade specialists (explicitly overriding soleur:marketing:programmatic-seo-specialist's write target to ${DEFERRED_SEO_QUEUE_PATH}).
+
+SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):
 - Pricing guard: NEVER add a public Soleur price, dollar tier table, or "$49/$149/$499" figure to knowledge-base/product/pricing-strategy.md — commercial terms during beta are principles-only and agreed per partner.
-- Battlecards: follow the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) and keep Tier 3 CaaS battlecards marked as Phase 2+ vision competitors.
+- Battlecards: follow the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) and keep Tier 3 CaaS battlecards marked as Phase 2+ vision competitors. Category-benchmark Tier 0 rows (Dev Agencies & Freelancers, Fractional CTOs) do not require per-vendor WebFetch sweeps.
 
 PERSISTENCE: Do NOT run git add, git commit, git push, or gh pr create/merge.
 The platform commits and opens a PR for your changes automatically after the run.
-Only changes under knowledge-base/product/competitive-intelligence.md and knowledge-base/product/competitive-intelligence/ (the report index + its shard files), knowledge-base/marketing/content-strategy.md, knowledge-base/product/pricing-strategy.md, knowledge-base/sales/battlecards/, and knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md are persisted — keep all edits inside those paths.
+Only changes under knowledge-base/product/competitive-intelligence.md and knowledge-base/product/competitive-intelligence/ (the report index + its shard files), knowledge-base/marketing/content-strategy.md, knowledge-base/product/pricing-strategy.md, knowledge-base/sales/battlecards/, and ${DEFERRED_SEO_QUEUE_PATH} are persisted — keep all edits inside those paths.
 Creating the analysis issue above is REQUIRED: the platform only persists your changes after it verifies the issue exists.
 `;
 
@@ -167,7 +173,9 @@ Creating the analysis issue above is REQUIRED: the platform only persists your c
 // plugins/soleur/agents/product/competitive-intelligence.md routes findings
 // to growth-strategist (content-strategy.md), pricing-strategist
 // (pricing-strategy.md), deal-architect (battlecards/), and
-// programmatic-seo-specialist (seo-refresh-queue.md). This is a deliberate widening: the old prompt
+// programmatic-seo-specialist (normally seo-refresh-queue.md; redirected to
+// DEFERRED_SEO_QUEUE_PATH during the #13980 Wave 1→2b hold). This is a
+// deliberate widening: the old prompt
 // committed ONLY competitive-intelligence.md and silently discarded the
 // cascade outputs. The agent file's CASCADE LIMIT-4 comment caps the
 // specialist fan-out at 4 — widening the cascade there requires widening
@@ -200,7 +208,7 @@ export const COMPETITIVE_ANALYSIS_ALLOWED_PATHS = [
   // #13980 Wave 1 hold (CTO Ruling 6): until Wave 2b merges, queue rows route
   // to the deferred file and seo-refresh-queue.md is withheld from persistence
   // so cron-content-generator cannot restart early.
-  "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
+  DEFERRED_SEO_QUEUE_PATH,
 ] as const;
 
 // Spawn-env allowlist (NOT a denylist). PR-5 shape verbatim — the keys

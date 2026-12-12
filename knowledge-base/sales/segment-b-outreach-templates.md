@@ -43,7 +43,7 @@ depends_on:
 
 ## Template 2: Startup Incubator / Accelerator Program Director
 
-**Subject:** Free read-only launch-readiness check for non-technical SaaS founders in [Program Name]
+**Subject:** Read-only launch-readiness check for non-technical SaaS founders in [Program Name]
 
 > Hi [Name],
 >
@@ -72,5 +72,5 @@ depends_on:
 
 1. **Wave 2b gate:** Confirm `https://soleur.ai/` shows `"Your AI Engineering Department"` and `https://soleur.ai/pricing/#apply` submits cleanly before sending a single email.
 2. **No banned claims:** Never write `"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, or public prices (`$49/$149/$499`).
-3. **Always state exclusions up front:** Non-regulated SaaS only (no gov, health, fintech/crypto); TypeScript/JS or Python monoliths; Mon–Fri CET business hours during beta.
+3. **Always state exclusions & CLO approval scoping up front:** Non-regulated SaaS only (no gov, health, fintech/crypto); TypeScript/JS or Python monoliths; Mon–Fri CET business hours during beta. When using `"You approve every change before it ships"`, scope `"ships"` to production releases via founder PR/repo merge approval (CLO Conditions C1–C2 in `signoffs.md`) — never frame it as an unmeasured runtime guarantee, and never promise a free assessment without per-partner agreement.
 4. **Score every reply** through `knowledge-base/sales/segment-b-qualification-scorecard.md` and log non-ICP referrals separately.

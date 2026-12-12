@@ -61,7 +61,7 @@ Every Beta Tester application (`/pricing/#apply`) or warm referral is scored bef
 
 ### Parked Track
 
-- **Enterprise / Marquee track (`$10K–$100K/mo`, e.g., Jim-style accounts):** Explicitly **parked** as a strategic risk. Do not pursue or customize roadmap for marquee accounts until either the Jan–Feb 2027 funding decision or 3 true Segment B design partners pass the acceptance test.
+- **Enterprise / Marquee track (`$10K–$100K/mo` enterprise accounts):** Explicitly **parked** as a strategic risk. Do not pursue or customize roadmap for marquee accounts until either the Jan–Feb 2027 funding decision or 3 true Segment B design partners pass the acceptance test.
 
 ---
 
