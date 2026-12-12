@@ -133,14 +133,14 @@ async function runCli(): Promise<void> {
   const liveFlag = args.includes("--live");
   const accountId = process.env["CF_ACCOUNT_ID"] ?? "";
   const dispatchUrl = process.env["FACTORY_STAGING_DISPATCH_URL"] ?? "";
-  const accessClientId = process.env["CF_ACCESS_CLIENT_ID"] ?? "";
-  const accessClientSecret = process.env["CF_ACCESS_CLIENT_SECRET"] ?? "";
+  const accessClientId = process.env["FACTORY_STAGING_ACCESS_CLIENT_ID"] ?? "";
+  const accessClientSecret = process.env["FACTORY_STAGING_ACCESS_CLIENT_SECRET"] ?? "";
   const hmacSecret = process.env["FACTORY_DISPATCH_HMAC_SECRET"] ?? "";
 
   const verified = assertStagingSmokeSafe({ liveFlag, accountId, dispatchUrl });
   if (accessClientId.length === 0 || accessClientSecret.length === 0 || hmacSecret.length === 0) {
     process.stderr.write(
-      "live-staging-smoke: CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, and FACTORY_DISPATCH_HMAC_SECRET are required\n",
+      "live-staging-smoke: FACTORY_STAGING_ACCESS_CLIENT_ID, FACTORY_STAGING_ACCESS_CLIENT_SECRET, and FACTORY_DISPATCH_HMAC_SECRET are required\n",
     );
     process.exit(1);
   }
