@@ -890,7 +890,7 @@ _wtls_try=0
 while [ "$_wtls_try" -lt 3 ]; do
   _wtls_try=$((_wtls_try + 1))
   _wtls_err_file=$(mktemp /etc/soleur/.webhook-tls-err.XXXXXX)
-  if WTLS_B64=$(DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd 2>"$_wtls_err_file") && [ -n "$WTLS_B64" ]; then
+  if WTLS_B64=$( (DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd) 2>"$_wtls_err_file" ) && [ -n "$WTLS_B64" ]; then
     rm -f "$_wtls_err_file"
     WTLS_ERR=""
     break
@@ -915,10 +915,13 @@ if [ -n "$WTLS_B64" ]; then
   fi
   [ "$(grep -c '^-----BEGIN CERTIFICATE-----$' "$WTLS_CA_TMP")" -eq 1 ]
   openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null
-  if openssl x509 -in "$WTLS_CA_TMP" -noout -text | grep -q 'CA:TRUE'; then
-    rm -f "$WTLS_CA_TMP"
-    exit 1
-  fi
+  WTLS_CA_TEXT=$(openssl x509 -in "$WTLS_CA_TMP" -noout -text)
+  case "$WTLS_CA_TEXT" in
+    *'CA:TRUE'*)
+      rm -f "$WTLS_CA_TMP"
+      exit 1
+      ;;
+  esac
   install -D -m 0644 -o root -g root "$WTLS_CA_TMP" /etc/soleur/webhook-tls-ca.pem
   rm -f "$WTLS_CA_TMP"
   WTLS_CA_TMP=""

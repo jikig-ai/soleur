@@ -3592,7 +3592,7 @@ resource "terraform_data" "webhook_tls_install" {
       "systemctl restart soleur-webhook-tls.service",
       "WEB1_IP=\"$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\\([^:[:space:]]*\\):9443.*/\\1/p' /etc/soleur/webhook-tls.conf | head -n 1)\"",
       "test -n \"$${WEB1_IP}\"",
-      "READY=0; for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk '{print $4}' | grep -Fxq \"$${WEB1_IP}:9443\"; then READY=1; break; fi; sleep 0.5; done; if [ \"$${READY}\" -ne 1 ]; then echo \"WEBHOOK_TLS_INSTALL_NOT_READY unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown) bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
+      "READY=0; for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk -v want=\"$${WEB1_IP}:9443\" '$4 == want {found=1} END {exit !found}'; then READY=1; break; fi; sleep 0.5; done; if [ \"$${READY}\" -ne 1 ]; then echo \"WEBHOOK_TLS_INSTALL_NOT_READY unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown) bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
       "systemctl restart soleur-webhook-tls-health.timer",
       "timeout -k 3 15 openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB1_IP}\" </dev/null >/dev/null",
       "soleur-webhook-tls",

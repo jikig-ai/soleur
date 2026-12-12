@@ -710,7 +710,7 @@ assert blk.index('[ ! -L /etc/soleur ]') < blk.index('install -d -o root -g root
 assert 'WTLS_ABSENT=0' in blk and 'WTLS_ABSENT=1' in blk, "missing WTLS_ABSENT latch"
 assert 'elif [ "$WTLS_ABSENT" -eq 1 ]; then' in blk and '\nelse\n  exit 1\nfi' in blk, "non-404 errors must fail closed (exit 1)"
 assert 'timeout -k 5 15' in blk, "missing -k 5 on timeout"
-for pem_gate in ("grep -q 'PRIVATE KEY'", "^-----BEGIN CERTIFICATE-----$", "-checkend 86400", "grep -q 'CA:TRUE'"):
+for pem_gate in ("grep -q 'PRIVATE KEY'", "^-----BEGIN CERTIFICATE-----$", "-checkend 86400", "*'CA:TRUE'*)"):
     assert pem_gate in blk, f"missing STAGE=webhook_tls_ca PEM gate: {pem_gate}"
 PY
 if [[ "$_BOOT_CHK_RC" -eq 0 ]]; then pass
