@@ -122,6 +122,7 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 1b Wave 0 queue hold (#13980)", () =
   // exists between STEP 1 and the STEP 1b entry condition. Residual: an added
   // contradicting sentence placed outside STEP 1 / STEP 1b is caught by
   // prompt-wide negative checks below.
+  // window-assembly: step1Region — contiguous STEP 1 through STEP 1b prompt section up to STEP 2 in CONTENT_GENERATOR_PROMPT (complete against STEP 1/1b selection and hold directives; prompt-wide negative checks below cover outside STEP 1)
   const step1RegionMatch = CONTENT_GENERATOR_PROMPT.match(
     /^STEP 1 —[\s\S]*?(?=\n\nSTEP 2 —)/m,
   );
