@@ -274,16 +274,22 @@ run_arm() {
   # Mutation hook (#9307 Guard 3): SANDBOX_MUT_OLD/SANDBOX_MUT_NEW replace ONE
   # exact line of the sandbox copy, and a mutation that did not land is rc 98
   # — a mutant that does not land reports the BASELINE, which reads as a pass.
+  # SANDBOX_MUT2_* is the optional second exact replacement for arms whose
+  # isolation fixture must change two coupled sites in the same sandbox copy.
   if [[ -n "${SANDBOX_MUT_OLD:-}" ]]; then
     SB="$sb" python3 - <<'PY' || { ARM_RC=98; ARM_OUT="mutation did not land"; ARM_RECORD=""; return 1; }
 import os, sys
 p = os.environ["SB"]
 s = open(p).read()
-old = os.environ["SANDBOX_MUT_OLD"]
-new = os.environ["SANDBOX_MUT_NEW"]
-if s.count(old) != 1:
-    sys.exit(1)
-open(p, "w").write(s.replace(old, new, 1))
+for prefix in ("SANDBOX_MUT", "SANDBOX_MUT2"):
+    old = os.environ.get(prefix + "_OLD")
+    if old is None:
+        continue
+    new = os.environ[prefix + "_NEW"]
+    if s.count(old) != 1:
+        sys.exit(1)
+    s = s.replace(old, new, 1)
+open(p, "w").write(s)
 PY
   fi
   ( cd "$REPO_ROOT" && env $ENV_SCRUB \
@@ -344,7 +350,7 @@ ROWS_UNIT=blocks
 # 20 q, 21 r, 22 s, 23 t, 24 u, 25 x, 26 w, 27 v, 28 y/z, 29 z8, 30 sc, 31 sc9,
 # 32 t1-t10/m*, 33 p1-p6/m4, 34 q1-q4/m6, 35 q7-q9, 36 tg, 37 th, 38 th6*/th8.
 ROWS_COUNT_VAR=cases
-ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 11 3 5 4 4 )
+ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 15 3 5 4 4 )
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO_ROOT/scripts/lib/rows-range.sh"
 rows_parse_args "$@"
@@ -3119,6 +3125,74 @@ else
   fail "f2b: expected kb-consumers selected=1 edge:declared on a kb path; got $_f2b_rows"
 fi
 
+# f2w: the wallclock-bounds TSV is a declared edge of the canonical-parity suite.
+#      This is the regression pin for #12885: a TSV-only diff must select the
+#      pre-merge parity guard even if the visible-operand derivation is refactored.
+cases=$((cases + 1))
+_f2w=""
+_f2w_rc=0
+_f2w=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=scripts/required-check-wallclock-bounds.tsv 2>/dev/null) || _f2w_rc=$?
+_f2w_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2w" || true)
+if [[ "$_f2w_rc" == "0" && "$_f2w_rows" == "1" ]]; then
+  pass "f2w: required-checks canonical parity selects on a wallclock-bounds TSV path"
+else
+  fail "f2w: rc=$_f2w_rc rows=$_f2w_rows — expected rc=0 and exactly one canonical-parity edge:declared row on the bounds TSV"
+fi
+
+# f2x: isolate the declared edge from visible-operand derivation. The first
+# mutation adds this normally untrimmed label to the sandbox corpus; the second
+# disables derivation only after a declared/consumed class exists. If the TSV
+# entry is deleted from the declared array the label still has other declared
+# edges but does not select this diff; if the array is deleted outright the
+# visible-operand fallback classifies edge:derived instead. Either mutation
+# therefore fails the exact edge:declared selection row.
+cases=$((cases + 1))
+SANDBOX_MUT_OLD='    scripts/lib/repo-write-boundary.test.sh) : ;;' \
+SANDBOX_MUT_NEW='    scripts/lib/repo-write-boundary.test.sh|\
+    plugins/soleur/test/required-checks-canonical-parity.test.sh) : ;;' \
+SANDBOX_MUT2_OLD='      _affected_derive "$_label" "$@"
+      # Declared/consumed edges re-enter through the -e-less twin (#9441): a' \
+SANDBOX_MUT2_NEW='      : # declared-edge isolation: derivation disabled by f2x
+      # Declared/consumed edges re-enter through the -e-less twin (#9441): a' \
+SANDBOX_LIB=with-lib run_arm \
+  -- --print-selection --paths=scripts/required-check-wallclock-bounds.tsv
+_f2x_rows=$(grep -cF "AFFECTED_SELECTED"$'	'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'	'"1"$'	'"edge:declared"$'	' <<<"$ARM_OUT" || true)
+if [[ "$ARM_RC" == "0" && "$_f2x_rows" == "1" ]]; then
+  pass "f2x: canonical-parity TSV selection survives with derivation isolated from the declared edge"
+else
+  fail "f2x: rc=$ARM_RC rows=$_f2x_rows — declared TSV edge is not independently load-bearing"
+fi
+
+# f2y: Test 13 mirrors the wallclock watch's bounds grammar and Test 6 censuses
+#      its parser copy, so a watch-only diff must select the parity suite even
+#      though the watch path is not a visible operand of the test source.
+cases=$((cases + 1))
+_f2y=""
+_f2y_rc=0
+_f2y=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=scripts/watch-wallclock-p90-11774.sh 2>/dev/null) || _f2y_rc=$?
+_f2y_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2y" || true)
+if [[ "$_f2y_rc" == "0" && "$_f2y_rows" == "1" ]]; then
+  pass "f2y: required-checks canonical parity selects on a wallclock-watch-only path"
+else
+  fail "f2y: rc=$_f2y_rc rows=$_f2y_rows — expected rc=0 and exactly one canonical-parity edge:declared row on the watch script"
+fi
+
+# f2z: the composite action's parser/posting copies are extracted and executed
+#      by Test 6, so action-only edits must select the parity suite explicitly.
+cases=$((cases + 1))
+_f2z=""
+_f2z_rc=0
+_f2z=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=.github/actions/bot-pr-with-synthetic-checks/action.yml 2>/dev/null) || _f2z_rc=$?
+_f2z_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2z" || true)
+if [[ "$_f2z_rc" == "0" && "$_f2z_rows" == "1" ]]; then
+  pass "f2z: required-checks canonical parity selects on a synthetic-action-only path"
+else
+  fail "f2z: rc=$_f2z_rc rows=$_f2z_rows — expected rc=0 and exactly one canonical-parity edge:declared row on the action YAML"
+fi
+
 # f2c/f2d: scripts/rename-guard was demoted to edge-selection by #13849 (13,568 ms > 10 s cap):
 #          declined on a docs-only diff (README.md, reusing $_q4) and selected when its SUT changes.
 cases=$((cases + 1))
@@ -4269,7 +4343,7 @@ rows_gate_floor   # shared lib: _site_seq == declared total, EXECUTED == EXPECTE
 # dispatched block must produce >=1 case. Dispatch completeness is already
 # asserted by _site_seq==DECLARED_TOTAL + EXECUTED==EXPECTED_EXECUTED + the
 # PASS+FAIL conservation check above; a full (unranged) run keeps MIN_CASES.
-MIN_CASES=245
+MIN_CASES=253
 if (( ROWS_HI == 0 )); then MIN_ARM_CASES=$MIN_CASES; else MIN_ARM_CASES=$EXPECTED_EXECUTED; fi
 if (( cases < MIN_ARM_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_ARM_CASES ranged floor (MIN_CASES=$MIN_CASES full / $EXPECTED_EXECUTED dispatched blocks); a row block went missing" >&2
