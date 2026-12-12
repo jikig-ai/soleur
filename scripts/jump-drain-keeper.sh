@@ -216,9 +216,9 @@ if [[ "$PR_DRAFT" != "false" ]]; then
   notify_failure "red_checks" "$JC_PR" "pr-is-draft"
 fi
 
-# 3. Verify diff against main sets local.jump_holder back to web-1.
+# 3. Verify diff against main sets local.jump_holder back to web-1 (handles renames via previous_filename).
 TUNNEL_PATCH="$(GH_TOKEN="$READ_TOKEN" gh api --paginate "repos/${REPO}/pulls/${JC_PR}/files?per_page=100" \
-  --jq '.[] | select(.filename == "apps/web-platform/infra/tunnel.tf") | (.patch // "")' 2>/dev/null)" || \
+  --jq '.[] | select([.filename, (.previous_filename // empty)] | index("apps/web-platform/infra/tunnel.tf")) | (.patch // "")' 2>/dev/null)" || \
   notify_failure "unreadable" "$JC_PR" "pr-files-unreadable"
 
 if ! grep -qE "^\+  jump_holder[[:space:]]*=[[:space:]]*\"${DRAIN_TARGET}\"[[:space:]]*$" <<< "$TUNNEL_PATCH"; then
