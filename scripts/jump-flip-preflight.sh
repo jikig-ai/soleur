@@ -620,7 +620,7 @@ _jump_up_read() { # <pr> <holder> <need ssh stage: 0|1> <probe fallback: 0|1>: s
   # using scripts/lib/jump-dial.sh › jump_dial_check()'s closed KEX grammar (also matches `unknown`);
   # fenced strictly before jump_up_stderr= so untrusted remote stderr cannot forge a match (CTO ruling T1, #14023).
   local kex_opt='(kex=[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)? )?'
-  local hs; hs="$(grep -aoE "${LOG_TS}jump_up attempt=[0-9]+ reason=ok holder=[a-z0-9-]+ ${kex_opt}jump_up_stderr=" "$TMPD/log.$id" | sed -E "s/.* holder=([a-z0-9-]+) ${kex_opt}jump_up_stderr=\$/\1/" | sort -u | tr '\n' ' ')"
+  local hs; hs="$(grep -aoE "${LOG_TS}jump_up attempt=[0-9]+ reason=ok holder=[a-z0-9-]+ ${kex_opt}jump_up_stderr=" "$TMPD/log.$id" | sed -nE "s|.* holder=([a-z0-9-]+) ${kex_opt}jump_up_stderr=\$|\1|p" | sort -u | tr '\n' ' ')"
   if [[ "$hs" == "$2 " ]]; then
     JU_T="$(_line_t "$(grep -aoE "${LOG_TS}jump_up attempt=[0-9]+ reason=ok holder=$2 ${kex_opt}jump_up_stderr=" "$TMPD/log.$id" | tail -n 1)")"
     [[ -n "$JU_T" ]] || { unv "$ev jump_up line time unreadable"; return; }

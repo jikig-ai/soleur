@@ -1077,7 +1077,7 @@ eq "N3 during_read: two reason=ok lines naming different holders is not a single
 fresh jb1-dispatch; fx pr_500 "$(pr_obj 500 MERGED release feat-jb1 "$JB1H" "$MERGED_AT" $SQ "$GREEN")"; act_run jb1-dispatch
 eq "N4 jb1_merged: a J-b1 merged into a branch other than main is bad" "$(res jb1_merged)" "bad"
 
-# #14023: optional kex=<alg> token (post-#13965) + legacy pre-#13965 compatibility + :621 drift + forgery fence
+# #14023: optional kex=<alg> token (post-#13965) + legacy pre-#13965 compatibility + _jump_up_read() JU_T drift + forgery fence
 fresh jb1-dispatch; fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run jb1-dispatch
 eq "K1 post_merge_push_apply: legacy pre-#13965 jump_up line without kex= stays ok" "$(res post_merge_push_apply)" "ok"
 fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x'; act_run post-flip
@@ -1108,6 +1108,7 @@ eq "K7b during_read: CRLF job log with empty jump_up_stderr= is ok" "$(res durin
 k_valid='2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
 k_drift_rows=(
   'malformed kex=foo=bar|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=foo=bar jump_up_stderr=x'
+  'duplicate kex= tokens|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=unknown kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
   'missing jump_up_stderr=|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com'
   'indented HEAD_MSG echo|2026-12-10T10:25:00.0000000Z   HEAD_MSG: jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
 )
@@ -1123,11 +1124,15 @@ ok "K9 during_read: single wrong holder with kex= reports ok holders: web-1" "$(
 fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x
 2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run post-flip
 eq "K10a during_read: mixed holders (bastion with kex= + web-1 legacy) is bad" "$(res during_read)" "bad"
+ok "K10a during_read: mixed holders evidence lists both bastion and web-1" "$(grep -q 'ok holders: bastion web-1' <<< "$(evid during_read)"; echo $?)"
 fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x
 2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
 eq "K10b during_read: mixed holders (bastion legacy + web-1 with kex=) is bad" "$(res during_read)" "bad"
+ok "K10b during_read: mixed holders evidence lists both bastion and web-1" "$(grep -q 'ok holders: bastion web-1' <<< "$(evid during_read)"; echo $?)"
 k_neg_rows=(
   'empty kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex= jump_up_stderr=x'
+  'leading hyphen in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=-foo jump_up_stderr=x'
+  'trailing empty @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo@ jump_up_stderr=x'
   'space inside kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo bar jump_up_stderr=x'
   'equals inside kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo=bar jump_up_stderr=x'
   'leading @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=@openssh.com jump_up_stderr=x'
@@ -1297,7 +1302,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=432
+MIN_CASES=438
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
