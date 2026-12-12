@@ -15,16 +15,7 @@
 #   SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3              (last)
 # A FAIL line or a red run names the host and the reason word; bastion-host.md's probe subsection maps them.
 #
-# THE via-web-2 ARM (J-b1, #12867, plan U2): `-f arm=via-web-2`. While the committed holder is web-1 it proves the
-# bastion hop J-b2 will use: a second config (write-ssh-config.sh --rehearsal-via web-2, written next to the bridge's
-# as <BRIDGE_SSH_CONFIG>.rehearsal) dials the bastion through web-1 then web-2 (the bastion's one admitted source),
-# and the probe prints SOLEUR_JUMP_REHEARSAL lines only, never SOLEUR_JUMP_DIAL (Ruling C):
-#   SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3          (last)
-# The arm refuses, dialling nothing, unless the committed holder is web-1 (reason=holder_not_web_1); after J-b2 it
-# is inert. In this arm the run also logs in to web-1 and web-2 as root with the CI key (used only to forward the next hop) and to the bastion as
-# soleur-jump (a real jump use J-log records). The default `arm=holder` is the probe as before, byte-unchanged.
-#
-# WRITES NOTHING. In the holder arm it authenticates to the jump holder only (the CI key, as every bridge caller does), reads
+# WRITES NOTHING. It authenticates to the jump holder only (the CI key, as every bridge caller does), reads
 # the git-data host-key PIN (GIT_DATA_SSH_HOST_KEY, a public key) through git-data-flag-precheck.sh's pin_only
 # mode, and never fetches the git-data root key. It does not call the J-log reader (T7) and holds no lock.
 #
@@ -37,14 +28,6 @@ name: jump-dial-probe
 
 on:
   workflow_dispatch:
-    inputs:
-      arm:
-        description: "holder (the committed holder's dial; default) or via-web-2 (the J-b1 rehearsal of the bastion hop)"
-        type: choice
-        options:
-          - holder
-          - via-web-2
-        default: holder
 
 permissions:
   contents: read
@@ -109,19 +92,7 @@ jobs:
           # The PIN only: git-data is pinned and offered no key (PreferredAuthentications none).
           git-data-pin: ${{ runner.temp }}/git-data.pin
 
-      # The rehearsal's own config, beside the bridge's (teardown.sh shreds it and its siblings). The bridge's
-      # config is untouched; only this step passes --rehearsal-via (test-no-tofu-ssh.sh guard 8).
-      - name: Write the via-web-2 rehearsal config
-        if: inputs.arm == 'via-web-2'
-        run: |
-          set -euo pipefail
-          bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh --holder bastion --rehearsal-via web-2 \
-            --ci-key "${CI_SSH_KEYFILE:?the bridge step exports CI_SSH_KEYFILE}" \
-            --out "${BRIDGE_SSH_CONFIG:?the bridge step exports BRIDGE_SSH_CONFIG}.rehearsal" --git-data-pin "$RUNNER_TEMP/git-data.pin"
-
       - name: Dial every hop through the generated config
-        env:
-          JUMP_PROBE_ARM: ${{ inputs.arm }}
         run: bash apps/web-platform/infra/scripts/jump-dial-probe.sh
 
       - name: Tear down the SSH bridge

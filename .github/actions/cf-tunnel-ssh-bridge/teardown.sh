@@ -23,8 +23,7 @@
 #   CLOUDFLARED_PID    the `cloudflared access tcp` listener
 #   CI_SSH_KEYFILE     the 0600 CI key
 #   BRIDGE_SSH_CONFIG  the generated ssh_config; its `.known_hosts`, `.dial.log`, `.forward.log`,
-#                      `.forward.rc` and `.forward.pid` siblings go with it, and so does the probe's
-#                      rehearsal config `.rehearsal` with its `.known_hosts` and `.dial.log` (J-b1, #12867)
+#                      `.forward.rc` and `.forward.pid` siblings go with it
 # Every value is re-checked against a full-string regex here (the bridge checked it before writing it):
 # a NAT rule ^([0-9]{1,3}\.){3}[0-9]{1,3}:22[0-9]{2}$ with every octet <= 255, a PID ^[0-9]+$, a path
 # ^/[A-Za-z0-9/_.-]+$ with no dot or empty segment and not a symlink.
@@ -151,8 +150,7 @@ if [[ -n "$kf" ]]; then
   if safe_path "$kf"; then scrub "$kf"; else echo "keyfile_path_invalid (not shredded)"; fi
 fi
 if [[ "$cfg_ok" == 1 ]]; then
-  for f in "$cfg" "$cfg.known_hosts" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log" "$cfg.forward.rc" "$cfg.forward.pid" \
-    "$cfg.rehearsal" "$cfg.rehearsal.known_hosts" "$cfg.rehearsal.dial.log"; do
+  for f in "$cfg" "$cfg.known_hosts" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log" "$cfg.forward.rc" "$cfg.forward.pid"; do
     scrub "$f"
   done
 fi

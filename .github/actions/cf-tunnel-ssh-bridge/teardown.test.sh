@@ -138,9 +138,8 @@ alive() {
 # seed_files <cfg> <keyfile>: the files a bridge run leaves (known_hosts 0444 as write-known-hosts.sh does).
 seed_files() {
   local cfg="$1" kf="$2" f
-  for f in "$kf" "$cfg" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log" "$cfg.rehearsal" "$cfg.rehearsal.dial.log"; do assert_fixture_dir "$f"; printf 'secret\n' > "$f"; chmod 600 "$f"; done
+  for f in "$kf" "$cfg" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log"; do assert_fixture_dir "$f"; printf 'secret\n' > "$f"; chmod 600 "$f"; done
   printf 'web-1 x\n' > "$cfg.known_hosts"; chmod 444 "$cfg.known_hosts"
-  printf 'web-1 x\n' > "$cfg.rehearsal.known_hosts"; chmod 444 "$cfg.rehearsal.known_hosts"  # J-b1: the probe's rehearsal file
 }
 
 # run_td <script> [VAR=value ...] -- runs under env -i plus the given vars. Sets RC, OUT.
@@ -205,9 +204,8 @@ if ! alive "$FWD_PID" && ! alive "$CF_PID" && grep -qx 'forward_exit=143' <<<"$F
 else _report "F3: processes killed, forward_exit logged" bad "fwd_alive=$(alive "$FWD_PID" && echo y) cf_alive=$(alive "$CF_PID" && echo y) out=[$F1_OUT]"; fi
 cases=$((cases + 1))
 left=""
-for f in "$KF" "$CFG" "$CFG.known_hosts" "$CFG.dial.log" "$CFG.login.log" "$CFG.forward.log" "$CFG.forward.rc" "$CFG.forward.pid" \
-  "$CFG.rehearsal" "$CFG.rehearsal.known_hosts" "$CFG.rehearsal.dial.log"; do [[ -e "$f" ]] && left+=" $f"; done
-if [[ -z "$left" ]]; then _report "F4: keyfile, config, known_hosts (0444), dial and login logs, forward files and the rehearsal config with its siblings are shredded" ok
+for f in "$KF" "$CFG" "$CFG.known_hosts" "$CFG.dial.log" "$CFG.login.log" "$CFG.forward.log" "$CFG.forward.rc" "$CFG.forward.pid"; do [[ -e "$f" ]] && left+=" $f"; done
+if [[ -z "$left" ]]; then _report "F4: keyfile, config, known_hosts (0444), dial and login logs and forward files are shredded" ok
 else _report "F4: files shredded" bad "left:$left"; fi
 cases=$((cases + 1))
 if ! grep -q 'kill' <<<"$F1_LOG"; then _report "F5: no kill went through sudo" ok

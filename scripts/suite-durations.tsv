@@ -544,7 +544,6 @@ scripts/inngest-write-token-revisit-12738	1045	measured
 scripts/inngest-zot-boot-7462	300	measured
 scripts/inngest-zot-client-authz-6500	432	measured
 scripts/jobs1-stopgap-7432	39934	measured
-scripts/jump-flip-preflight	1658	floor
 scripts/learning-retrieval-bench	27997	measured
 scripts/legacy-cf-final-charge-13198	151	measured
 scripts/legal-acceptance-counts	16002	measured
