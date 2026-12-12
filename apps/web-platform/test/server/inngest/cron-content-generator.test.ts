@@ -117,23 +117,20 @@ describe("CONTENT_GENERATOR_PROMPT — anchor strings (regression-detection)", (
 
 describe("CONTENT_GENERATOR_PROMPT — STEP 1b Wave 0 queue hold (#13980)", () => {
   // Read the exported CONTENT_GENERATOR_PROMPT value directly (eliminating
-  // raw-file comment exposure per cq-assert-anchor-not-bare-token). Residual:
-  // an added contradicting sentence placed outside STEP 1 / STEP 1b is caught
-  // by negative prompt-wide checks below.
-  const step1Match = CONTENT_GENERATOR_PROMPT.match(
-    /^STEP 1 —[\s\S]*?(?=\n\nIf ALL open items)/m,
+  // raw-file comment exposure per cq-assert-anchor-not-bare-token). Capture the
+  // entire contiguous STEP 1 → STEP 1b region up to STEP 2 so no unpinned gap
+  // exists between STEP 1 and the STEP 1b entry condition. Residual: an added
+  // contradicting sentence placed outside STEP 1 / STEP 1b is caught by
+  // prompt-wide negative checks below.
+  const step1RegionMatch = CONTENT_GENERATOR_PROMPT.match(
+    /^STEP 1 —[\s\S]*?(?=\n\nSTEP 2 —)/m,
   );
-  const step1 = step1Match ? step1Match[0] : "";
-  const step1bMatch = CONTENT_GENERATOR_PROMPT.match(
-    /^  STEP 1b —[\s\S]*?(?=\n\nSTEP 2 —)/m,
-  );
-  const step1b = step1bMatch ? step1bMatch[0] : "";
+  const step1Region = step1RegionMatch ? step1RegionMatch[0] : "";
 
-  it("extracts STEP 1 and STEP 1b cleanly from the exported prompt", () => {
+  it("extracts the contiguous STEP 1 through STEP 1b region without STEP 2 bleed", () => {
     expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
-    expect(step1.length).toBeGreaterThan(0);
-    expect(step1b.length).toBeGreaterThan(0);
-    expect(step1b).not.toContain("STEP 2 —");
+    expect(step1Region.length).toBeGreaterThan(0);
+    expect(step1Region).not.toContain("STEP 2 —");
   });
 
   it("prompt no longer contains the old Company-as-a-Service fallback or growth-plan invocation", () => {
@@ -144,14 +141,13 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 1b Wave 0 queue hold (#13980)", () =
     expect(CONTENT_GENERATOR_PROMPT).not.toMatch(/soleur:growth[- ]plan/i);
   });
 
-  it("STEP 1 skips [DONE]/monitoring sections and forbids reading marketing/archive", () => {
-    expect(step1).toContain("skip sections/rows marked [DONE] or Done");
-    expect(step1).toContain("NEVER read knowledge-base/marketing/archive/");
-  });
-
-  it("STEP 1b exact-matches the unconditional Wave 0 hold directives", () => {
-    const lines = step1b.split("\n").map((l) => l.trim());
+  it("exact-matches STEP 1 selection guards, the hold entry condition, and STEP 1b directives", () => {
+    const lines = step1Region.split("\n").map((l) => l.trim());
     expect(lines).toEqual([
+      "STEP 1 — Select topic from queue:",
+      'Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.',
+      "",
+      "If ALL open items have a generated_date or the queue carries an active hold banner:",
       "STEP 1b — Queue hold (Ref #13980): do NOT run growth planning or invent a topic while the Segment B realignment is in progress.",
       'Create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and milestone "Post-MVP / Later" noting that the content queue is held until Wave 2b ships, and stop.',
     ]);
