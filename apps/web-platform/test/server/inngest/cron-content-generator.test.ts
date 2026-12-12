@@ -114,6 +114,36 @@ describe("CONTENT_GENERATOR_PROMPT — anchor strings (regression-detection)", (
   });
 });
 
+describe("CONTENT_GENERATOR_PROMPT — STEP 1b Wave 0 queue hold (#13980)", () => {
+  // Capture CONTENT_GENERATOR_PROMPT's template literal body rather than the
+  // whole file so comments elsewhere in cron-content-generator.ts cannot
+  // satisfy or confuse STEP 1b assertions (cq-assert-anchor-not-bare-token).
+  const promptMatch = SUT_SOURCE.match(
+    /const CONTENT_GENERATOR_PROMPT = `([\s\S]*?)`;/,
+  );
+  const promptBody = promptMatch ? promptMatch[1] : "";
+  const step1bMatch = promptBody.match(/STEP 1b —[\s\S]*?\nSTEP 2 —/);
+  const step1b = step1bMatch ? step1bMatch[0] : "";
+
+  it("extracts CONTENT_GENERATOR_PROMPT and its STEP 1b block", () => {
+    expect(promptBody.length).toBeGreaterThan(0);
+    expect(step1b.length).toBeGreaterThan(0);
+  });
+
+  it("prompt no longer contains the old Company-as-a-Service fallback string", () => {
+    expect(promptBody).not.toContain(
+      "Company-as-a-Service content for solo founders",
+    );
+  });
+
+  it("STEP 1b files the scheduled audit issue and stops without calling /soleur:growth plan", () => {
+    expect(step1b).not.toContain("/soleur:growth plan");
+    expect(step1b).toContain("[Scheduled] Content Generator - {{RUN_DATE}}");
+    expect(step1b).toContain("scheduled-content-generator");
+    expect(step1b).toMatch(/\bstop\b/i);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // #4987 — skill + build-validation degradation fix.
 //   (A) CLAUDE_CODE_FLAGS must let the headless `claude --print` eval resolve

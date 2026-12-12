@@ -117,9 +117,8 @@ STEP 1 — Select topic from queue:
 Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority item without a "generated_date" annotation. Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.
 
 If ALL items have a generated_date:
-  STEP 1b — Run /soleur:growth plan "Company-as-a-Service content for solo founders building with AI"
-  Extract the single highest-priority P1 content suggestion.
-  If no usable topic, create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and stop.
+  STEP 1b — Queue hold (Ref #13980): do NOT run growth planning or invent a topic while the Segment B realignment is in progress.
+  Create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" noting that the content queue is held until Wave 2b ships, and stop.
 
 STEP 2 — Generate article:
 Run /soleur:content-writer <topic> --headless
