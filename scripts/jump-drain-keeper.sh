@@ -85,7 +85,7 @@ fi
 # squash via CTO R3 `git rebase --onto`; defer cleanly so we do not open a spurious action-required issue or merge-empty
 # J-c's diff before the post-flip rebuild completes. Subsequent pushes and manual workflow_dispatch run the full check.
 if [[ "${GITHUB_EVENT_NAME:-}" == "push" ]]; then
-  PREV_DIR="$(mktemp -d /tmp/jdk-prev.XXXXXXXX)"
+  PREV_DIR="$(mktemp -d)"
   trap 'rm -rf "${PREV_DIR:?}"' EXIT
   mkdir -p "$PREV_DIR/apps/web-platform/infra"
   if git -C "$ROOT" show HEAD~1:apps/web-platform/infra/tunnel.tf > "$PREV_DIR/apps/web-platform/infra/tunnel.tf" 2>/dev/null; then

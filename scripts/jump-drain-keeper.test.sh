@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 SCRIPT="$ROOT/scripts/jump-drain-keeper.sh"
 WF="$ROOT/.github/workflows/jump-drain-keeper.yml"
 
-TMP="$(mktemp -d /tmp/jump-drain-keeper-test.XXXXXXXX)"
+TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP:?}"' EXIT
 
 passes=0
