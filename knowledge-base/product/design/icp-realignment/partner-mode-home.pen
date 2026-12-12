@@ -1,0 +1,3964 @@
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "Sc9ne",
+      "x": 0,
+      "y": 0,
+      "name": "Partner Home - Desktop 1440",
+      "clip": true,
+      "width": 1440,
+      "height": 900,
+      "fill": "$bg",
+      "children": [
+        {
+          "type": "frame",
+          "id": "vR5Bv",
+          "name": "Sidebar",
+          "width": 208,
+          "height": "fill_container",
+          "fill": "$surface",
+          "stroke": "$border",
+          "strokeWidth": {
+            "right": 1
+          },
+          "layout": "vertical",
+          "gap": 4,
+          "padding": [
+            24,
+            12
+          ],
+          "children": [
+            {
+              "type": "text",
+              "id": "pGOzm",
+              "name": "Wordmark",
+              "fill": "$text-primary",
+              "content": "SOLEUR",
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "500",
+              "letterSpacing": 4
+            },
+            {
+              "type": "frame",
+              "id": "qGkFp",
+              "name": "Gap",
+              "width": 10,
+              "height": 20
+            },
+            {
+              "type": "frame",
+              "id": "r3PpS",
+              "name": "Nav - Home",
+              "width": "fill_container",
+              "fill": "#C9A96222",
+              "cornerRadius": 8,
+              "gap": 12,
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "Oi8eZ",
+                  "name": "Icon house",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "house",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "osOeC",
+                  "name": "Nav Label",
+                  "fill": "$gold",
+                  "content": "Home",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "NyigK",
+              "name": "Nav - CTO",
+              "width": "fill_container",
+              "fill": "#00000000",
+              "cornerRadius": 8,
+              "gap": 12,
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "a9iAT",
+                  "name": "Icon message-circle",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "message-circle",
+                  "library": "lucide",
+                  "fill": "$text-secondary"
+                },
+                {
+                  "type": "text",
+                  "id": "r4FS4",
+                  "name": "Nav Label",
+                  "fill": "$text-primary",
+                  "content": "CTO",
+                  "fontFamily": "Inter",
+                  "fontSize": 14
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "oZ9hu",
+              "name": "Nav - To approve",
+              "width": "fill_container",
+              "fill": "#00000000",
+              "cornerRadius": 8,
+              "gap": 12,
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "ti99g",
+                  "name": "Icon circle-check-big",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "circle-check-big",
+                  "library": "lucide",
+                  "fill": "$text-secondary"
+                },
+                {
+                  "type": "text",
+                  "id": "N7q7n",
+                  "name": "Nav Label",
+                  "fill": "$text-primary",
+                  "content": "To approve",
+                  "fontFamily": "Inter",
+                  "fontSize": 14
+                },
+                {
+                  "type": "frame",
+                  "id": "IOHUF",
+                  "name": "Fill",
+                  "width": "fill_container",
+                  "height": 1
+                },
+                {
+                  "type": "frame",
+                  "id": "rplKA",
+                  "name": "Badge",
+                  "fill": "$gold",
+                  "cornerRadius": 999,
+                  "padding": [
+                    2,
+                    8
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "psSas",
+                      "name": "Badge Num",
+                      "fill": "$on-gold",
+                      "content": "3",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "700"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "JBQkd",
+              "name": "Nav - Roadmap",
+              "width": "fill_container",
+              "fill": "#00000000",
+              "cornerRadius": 8,
+              "gap": 12,
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "t1dnU7",
+                  "name": "Icon map",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "map",
+                  "library": "lucide",
+                  "fill": "$text-secondary"
+                },
+                {
+                  "type": "text",
+                  "id": "h0ew3S",
+                  "name": "Nav Label",
+                  "fill": "$text-primary",
+                  "content": "Roadmap",
+                  "fontFamily": "Inter",
+                  "fontSize": 14
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "YHIDi",
+              "name": "Nav - Settings",
+              "width": "fill_container",
+              "fill": "#00000000",
+              "cornerRadius": 8,
+              "gap": 12,
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "xrIga",
+                  "name": "Icon settings",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "settings",
+                  "library": "lucide",
+                  "fill": "$text-secondary"
+                },
+                {
+                  "type": "text",
+                  "id": "AYbwD",
+                  "name": "Nav Label",
+                  "fill": "$text-primary",
+                  "content": "Settings",
+                  "fontFamily": "Inter",
+                  "fontSize": 14
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "SO12O",
+          "name": "Main",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 24,
+          "padding": [
+            32,
+            40,
+            48,
+            40
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "cBxoR",
+              "name": "Page Header",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "eqHSJ",
+                  "name": "Title Block",
+                  "layout": "vertical",
+                  "gap": 4,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "J0s8Ad",
+                      "name": "Page Title",
+                      "fill": "$text-primary",
+                      "content": "Home",
+                      "fontFamily": "Inter",
+                      "fontSize": 28,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "p4diTm",
+                      "name": "Freshness",
+                      "fill": "$text-secondary",
+                      "content": "Updated just now",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "MzvjU",
+              "name": "Beta Review Banner",
+              "width": "fill_container",
+              "fill": "#8AB4F814",
+              "cornerRadius": 14,
+              "stroke": "#8AB4F855",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 14,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "f8S5yQ",
+                  "name": "Banner Text Row",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "RSDRS",
+                      "name": "Icon users",
+                      "width": 20,
+                      "height": 20,
+                      "icon": "users",
+                      "library": "lucide",
+                      "fill": "$info"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Lwpt1",
+                      "name": "Banner Text",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "As we are still in Beta, in addition to Soleur's AI review, your project is also being reviewed by the Soleur team.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "c9sFlb",
+                  "name": "Review Steps",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "xoWs2",
+                      "name": "Step - Analysis done",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "ICmYR",
+                          "name": "Icon circle-check",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "circle-check",
+                          "library": "lucide",
+                          "fill": "$ok"
+                        },
+                        {
+                          "type": "text",
+                          "id": "gaMMj",
+                          "name": "Step Label",
+                          "fill": "$text-primary",
+                          "content": "Analysis done",
+                          "fontFamily": "Inter",
+                          "fontSize": 13
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "UqZDp",
+                      "name": "Step Line",
+                      "fill": "$border",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "U4JWib",
+                      "name": "Step - Review in progress",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "b1Fji",
+                          "name": "Icon hourglass",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "hourglass",
+                          "library": "lucide",
+                          "fill": "$warn"
+                        },
+                        {
+                          "type": "text",
+                          "id": "tn7Lh",
+                          "name": "Step Label",
+                          "fill": "$text-primary",
+                          "content": "Review in progress",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "KuLnl",
+                      "name": "Step Line",
+                      "fill": "$border",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "w4Q0PM",
+                      "name": "Step - Decision",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "J0q4YE",
+                          "name": "Icon circle",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "circle",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "f5cNJ",
+                          "name": "Step Label",
+                          "fill": "$text-secondary",
+                          "content": "Decision",
+                          "fontFamily": "Inter",
+                          "fontSize": 13
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "sdBPZ",
+              "name": "Key Facts Row",
+              "width": "fill_container",
+              "gap": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "SpjyH",
+                  "name": "Product Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "BCWi1",
+                      "name": "Header",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "t3tjF",
+                          "name": "Label",
+                          "fill": "$gold",
+                          "content": "YOUR APP",
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "600",
+                          "letterSpacing": 2
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Tc8BN",
+                          "name": "Pill - Online",
+                          "fill": "#4ADE8022",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "WijPM",
+                              "name": "Icon circle-check",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "circle-check",
+                              "library": "lucide",
+                              "fill": "$ok"
+                            },
+                            {
+                              "type": "text",
+                              "id": "StYOv",
+                              "name": "Pill Text",
+                              "fill": "$ok",
+                              "content": "Online",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "DgUzs",
+                      "name": "Product Name",
+                      "fill": "$text-primary",
+                      "content": "Invoicely",
+                      "fontFamily": "Inter",
+                      "fontSize": 26,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "G6nvn3",
+                      "name": "URL",
+                      "fill": "$text-secondary",
+                      "content": "app.invoicely.io",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "mCffj",
+                      "name": "Open My App",
+                      "cornerRadius": 8,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "gap": 8,
+                      "padding": [
+                        10,
+                        14
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "e7KH0",
+                          "name": "Btn Label",
+                          "fill": "$text-primary",
+                          "content": "Open my app",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "500"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "x2eLD",
+                          "name": "Icon external-link",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "external-link",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "P6w0V",
+                  "name": "Launch Readiness Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "I2j56L",
+                      "name": "Label",
+                      "fill": "$gold",
+                      "content": "LAUNCH READINESS",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "frame",
+                      "id": "dxINN",
+                      "name": "Big Number Row",
+                      "gap": 8,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "G00QR",
+                          "name": "Big Number",
+                          "fill": "$text-primary",
+                          "content": "62%",
+                          "fontFamily": "Inter",
+                          "fontSize": 40,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "folvm",
+                          "name": "Unit",
+                          "fill": "$text-secondary",
+                          "content": "ready",
+                          "fontFamily": "Inter",
+                          "fontSize": 16,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "cornerRadius": 999,
+                      "id": "CJYRF",
+                      "name": "Progress Bar 62%",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 270,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#C9A962",
+                            "position": 0
+                          },
+                          {
+                            "color": "#C9A962",
+                            "position": 0.62
+                          },
+                          {
+                            "color": "#2A2A2A",
+                            "position": 0.62
+                          },
+                          {
+                            "color": "#2A2A2A",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": "fill_container",
+                      "height": 8
+                    },
+                    {
+                      "type": "text",
+                      "id": "HHPIt",
+                      "name": "Sub",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "4 blockers left · launch 14 Feb",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "j2ImN",
+                  "name": "To Approve Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "sc0A3",
+                      "name": "Label",
+                      "fill": "$gold",
+                      "content": "TO APPROVE",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "text",
+                      "id": "j75GeJ",
+                      "name": "Big Number",
+                      "fill": "$text-primary",
+                      "content": "3",
+                      "fontFamily": "Inter",
+                      "fontSize": 40,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "iZczP",
+                      "name": "Sub",
+                      "fill": "$text-secondary",
+                      "content": "waiting for you",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "SpPJL",
+                      "name": "Review Link",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "OkBPM",
+                          "name": "Link Text",
+                          "fill": "$gold",
+                          "content": "Review now",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "WFLP8",
+                          "name": "Icon arrow-right",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "arrow-right",
+                          "library": "lucide",
+                          "fill": "$gold"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "uUxrT",
+                  "name": "Budget Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "m3LEiO",
+                      "name": "Label",
+                      "fill": "$gold",
+                      "content": "BUDGET THIS MONTH",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "frame",
+                      "id": "l6jJSI",
+                      "name": "Big Number Row",
+                      "gap": 8,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "u0dUc",
+                          "name": "Big Number",
+                          "fill": "$text-primary",
+                          "content": "$184",
+                          "fontFamily": "Inter",
+                          "fontSize": 40,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "bzySS",
+                          "name": "Unit",
+                          "fill": "$text-secondary",
+                          "content": "of $400",
+                          "fontFamily": "Inter",
+                          "fontSize": 16,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "cornerRadius": 999,
+                      "id": "UaS3K",
+                      "name": "Progress Bar 46%",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 270,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#4ADE80",
+                            "position": 0
+                          },
+                          {
+                            "color": "#4ADE80",
+                            "position": 0.46
+                          },
+                          {
+                            "color": "#2A2A2A",
+                            "position": 0.46
+                          },
+                          {
+                            "color": "#2A2A2A",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": "fill_container",
+                      "height": 8
+                    },
+                    {
+                      "type": "text",
+                      "id": "XDxBa",
+                      "name": "Sub",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Nothing extra is spent without your approval",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "h9nihU",
+              "name": "Readiness Checklist",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 14,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "yN5kU",
+                  "name": "Checklist Header",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "padding": [
+                    18,
+                    20
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "kq3bz",
+                      "name": "Title",
+                      "fill": "$text-primary",
+                      "content": "Before you go live",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "N6rHY",
+                      "name": "Meta",
+                      "fill": "$text-secondary",
+                      "content": "Sorted: blocks go-live first · 9 items",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "wab9J",
+                  "name": "Item - Customer passwords are not stored safely",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "gap": 16,
+                  "padding": [
+                    16,
+                    20
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "rAYOe",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "IqMtI",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Customer passwords are not stored safely",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "uL2Nz",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Anyone who gets your database could read them.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DUYMJ",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "MisWQ",
+                          "name": "Pill - High risk",
+                          "fill": "#F8717122",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "fIgvL",
+                              "name": "Icon triangle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "triangle-alert",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "p1S7VA",
+                              "name": "Pill Text",
+                              "fill": "$bad",
+                              "content": "High risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "y62lUB",
+                          "name": "Chip - ~3 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "F1JnE",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "OPv1S",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~3 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "DD6Xf",
+                          "name": "Chip - ~$8",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "R5K3DZ",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "CGahh",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$8",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "WjaLB",
+                      "name": "Right",
+                      "width": 176,
+                      "layout": "vertical",
+                      "gap": 4,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "QdTsk",
+                          "name": "Blocks Go-live",
+                          "gap": 5,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "CWqvE",
+                              "name": "Icon flag",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "flag",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "BOsgP",
+                              "name": "Blocks Text",
+                              "fill": "$bad",
+                              "content": "Blocks go-live",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "h4ZYV",
+                          "name": "Status",
+                          "fill": "$gold",
+                          "content": "Waiting for you",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "C5jczg",
+                  "name": "Item - No database backups",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "gap": 16,
+                  "padding": [
+                    16,
+                    20
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "dyevo",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "h8b8mL",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "No database backups",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "D7KPgs",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "If the server fails, your customers' data is gone.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "RRYvH",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "sS3uG",
+                          "name": "Pill - High risk",
+                          "fill": "#F8717122",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "L2Pgff",
+                              "name": "Icon triangle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "triangle-alert",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "U3riQ",
+                              "name": "Pill Text",
+                              "fill": "$bad",
+                              "content": "High risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "GIx5N",
+                          "name": "Chip - ~1 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "RDzSS",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "NZxn6",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~1 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "dpHxp",
+                          "name": "Chip - ~$3 + $5/mo",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "SREWL",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "c032Ql",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$3 + $5/mo",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "JlbH8",
+                      "name": "Right",
+                      "width": 176,
+                      "layout": "vertical",
+                      "gap": 4,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "OjtBd",
+                          "name": "Blocks Go-live",
+                          "gap": 5,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "PB8HT",
+                              "name": "Icon flag",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "flag",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "kUh0c",
+                              "name": "Blocks Text",
+                              "fill": "$bad",
+                              "content": "Blocks go-live",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "rCDSM",
+                          "name": "Status",
+                          "fill": "$info",
+                          "content": "In progress · 4 min ago",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "hAWuk",
+                  "name": "Item - Password reset emails are not sent",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "gap": 16,
+                  "padding": [
+                    16,
+                    20
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "rtHmJ",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "ac6gE",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Password reset emails are not sent",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "u8VTN",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "3 customers could not log in this week.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "W97OON",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "xwb6M",
+                          "name": "Pill - Medium risk",
+                          "fill": "#F5A52422",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "FUPRF",
+                              "name": "Icon circle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "circle-alert",
+                              "library": "lucide",
+                              "fill": "$warn"
+                            },
+                            {
+                              "type": "text",
+                              "id": "nxqxm",
+                              "name": "Pill Text",
+                              "fill": "$warn",
+                              "content": "Medium risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "ouTpl",
+                          "name": "Chip - ~2 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "ZTvmP",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "m4aXD7",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~2 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "KdwUd",
+                          "name": "Chip - ~$4",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "h2WFN",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "nJS01",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$4",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "uVg40",
+                      "name": "Right",
+                      "width": 176,
+                      "layout": "vertical",
+                      "gap": 4,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "U8Vqu",
+                          "name": "Blocks Go-live",
+                          "gap": 5,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "NiS20",
+                              "name": "Icon flag",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "flag",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "l1WXb",
+                              "name": "Blocks Text",
+                              "fill": "$bad",
+                              "content": "Blocks go-live",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "D2F8xo",
+                          "name": "Status",
+                          "fill": "$gold",
+                          "content": "Fix ready to review",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "wfua9",
+                  "name": "Item - No error alerts",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "gap": 16,
+                  "padding": [
+                    16,
+                    20
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "ThcrR",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "vXUuE",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "No error alerts",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "USMy3",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "You find out about crashes from customers.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Yc1Jg",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "qIrdG",
+                          "name": "Pill - Medium risk",
+                          "fill": "#F5A52422",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "IxM4l",
+                              "name": "Icon circle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "circle-alert",
+                              "library": "lucide",
+                              "fill": "$warn"
+                            },
+                            {
+                              "type": "text",
+                              "id": "NZQY7",
+                              "name": "Pill Text",
+                              "fill": "$warn",
+                              "content": "Medium risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "IWjLP",
+                          "name": "Chip - ~1 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "y7H4s",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "KIdbH",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~1 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "PspCa",
+                          "name": "Chip - ~$2",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "G4vcW",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "m0rVy",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$2",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "YhyWG",
+                      "name": "Right",
+                      "width": 176,
+                      "layout": "vertical",
+                      "gap": 4,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "a9U5Q",
+                          "name": "Blocks Text",
+                          "fill": "$text-secondary",
+                          "content": "Not blocking",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "l06od",
+                          "name": "Status",
+                          "fill": "$text-secondary",
+                          "content": "Planned",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "U9FnM",
+                  "name": "Item - Pages load slowly on phones",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "gap": 16,
+                  "padding": [
+                    16,
+                    20
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "j9uqc",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "yTxSp",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Pages load slowly on phones",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "C2tBKV",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Sign-up page takes 6 seconds on mobile.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BuD05",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "g1ijM",
+                          "name": "Pill - Low risk",
+                          "fill": "#4ADE8022",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "g3GL5",
+                              "name": "Icon shield-check",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "shield-check",
+                              "library": "lucide",
+                              "fill": "$ok"
+                            },
+                            {
+                              "type": "text",
+                              "id": "IkUSG",
+                              "name": "Pill Text",
+                              "fill": "$ok",
+                              "content": "Low risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "CnDUV",
+                          "name": "Chip - ~4 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "Vpon0",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "wEXkV",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~4 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "EZQVi",
+                          "name": "Chip - ~$10",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "h22Neh",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "PjDlS",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$10",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "I2pEqR",
+                      "name": "Right",
+                      "width": 176,
+                      "layout": "vertical",
+                      "gap": 4,
+                      "alignItems": "end",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "EmxaS",
+                          "name": "Blocks Text",
+                          "fill": "$text-secondary",
+                          "content": "Not blocking",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "Q79DEf",
+                          "name": "Status",
+                          "fill": "$text-secondary",
+                          "content": "Planned",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "XmkNE",
+      "x": 1540,
+      "y": 0,
+      "name": "Partner Home - Mobile 390",
+      "clip": true,
+      "width": 390,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "ZPQhs",
+          "name": "Top Bar",
+          "width": "fill_container",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "padding": 16,
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "VXeVX",
+              "name": "Page Title",
+              "fill": "$text-primary",
+              "content": "Home",
+              "fontFamily": "Inter",
+              "fontSize": 20,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "NnDxs",
+              "name": "Freshness",
+              "fill": "$text-secondary",
+              "content": "Updated just now",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "NToDK",
+          "name": "Content",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 12,
+          "padding": [
+            16,
+            16,
+            24,
+            16
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "G4qI8P",
+              "name": "Beta Review Banner",
+              "width": "fill_container",
+              "fill": "#8AB4F814",
+              "cornerRadius": 14,
+              "stroke": "#8AB4F855",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 14,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "qw1xb",
+                  "name": "Banner Text Row",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "yM2lr",
+                      "name": "Icon users",
+                      "width": 20,
+                      "height": 20,
+                      "icon": "users",
+                      "library": "lucide",
+                      "fill": "$info"
+                    },
+                    {
+                      "type": "text",
+                      "id": "adBJW",
+                      "name": "Banner Text",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "As we are still in Beta, in addition to Soleur's AI review, your project is also being reviewed by the Soleur team.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "qyzrF",
+                  "name": "Review Steps",
+                  "width": "fill_container",
+                  "gap": 6,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "EQXnC",
+                      "name": "Step - Analysis done",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "zK2nZ",
+                          "name": "Icon circle-check",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "circle-check",
+                          "library": "lucide",
+                          "fill": "$ok"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DBEXI",
+                          "name": "Step Label",
+                          "fill": "$text-primary",
+                          "content": "Analysis done",
+                          "fontFamily": "Inter",
+                          "fontSize": 12
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "X2gXfI",
+                      "name": "Step Line",
+                      "fill": "$border",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "V7ImV",
+                      "name": "Step - Review in progress",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "H6C91e",
+                          "name": "Icon hourglass",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "hourglass",
+                          "library": "lucide",
+                          "fill": "$warn"
+                        },
+                        {
+                          "type": "text",
+                          "id": "FPEGw",
+                          "name": "Step Label",
+                          "fill": "$text-primary",
+                          "content": "Review in progress",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "BSgdQ",
+                      "name": "Step Line",
+                      "fill": "$border",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "spSfa",
+                      "name": "Step - Decision",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "tb6sS",
+                          "name": "Icon circle",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "circle",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "wU319",
+                          "name": "Step Label",
+                          "fill": "$text-secondary",
+                          "content": "Decision",
+                          "fontFamily": "Inter",
+                          "fontSize": 12
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "J4Uty",
+              "name": "Product Card",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 14,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 12,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "N937a",
+                  "name": "Header",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "OM28Y",
+                      "name": "Label",
+                      "fill": "$gold",
+                      "content": "YOUR APP",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Dm77d",
+                      "name": "Pill - Online",
+                      "fill": "#4ADE8022",
+                      "cornerRadius": 999,
+                      "gap": 6,
+                      "padding": [
+                        4,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "UqHMv",
+                          "name": "Icon circle-check",
+                          "width": 13,
+                          "height": 13,
+                          "icon": "circle-check",
+                          "library": "lucide",
+                          "fill": "$ok"
+                        },
+                        {
+                          "type": "text",
+                          "id": "B1UtM",
+                          "name": "Pill Text",
+                          "fill": "$ok",
+                          "content": "Online",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "uH3Et",
+                  "name": "Product Name",
+                  "fill": "$text-primary",
+                  "content": "Invoicely",
+                  "fontFamily": "Inter",
+                  "fontSize": 26,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "Jaecm",
+                  "name": "URL",
+                  "fill": "$text-secondary",
+                  "content": "app.invoicely.io",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "lYPrZ",
+                  "name": "Open My App",
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "gap": 8,
+                  "padding": [
+                    10,
+                    14
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "S8PKN",
+                      "name": "Btn Label",
+                      "fill": "$text-primary",
+                      "content": "Open my app",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "icon",
+                      "id": "asfLo",
+                      "name": "Icon external-link",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "external-link",
+                      "library": "lucide",
+                      "fill": "$text-secondary"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "yrGoX",
+              "name": "Launch Readiness Card",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 14,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 12,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "hzdZK",
+                  "name": "Label",
+                  "fill": "$gold",
+                  "content": "LAUNCH READINESS",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 2
+                },
+                {
+                  "type": "frame",
+                  "id": "o64o1H",
+                  "name": "Big Number Row",
+                  "gap": 8,
+                  "alignItems": "end",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "NhmFn",
+                      "name": "Big Number",
+                      "fill": "$text-primary",
+                      "content": "62%",
+                      "fontFamily": "Inter",
+                      "fontSize": 40,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "yz3fb",
+                      "name": "Unit",
+                      "fill": "$text-secondary",
+                      "content": "ready",
+                      "fontFamily": "Inter",
+                      "fontSize": 16,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "rectangle",
+                  "cornerRadius": 999,
+                  "id": "yjbTw",
+                  "name": "Progress Bar 62%",
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 270,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#C9A962",
+                        "position": 0
+                      },
+                      {
+                        "color": "#C9A962",
+                        "position": 0.62
+                      },
+                      {
+                        "color": "#2A2A2A",
+                        "position": 0.62
+                      },
+                      {
+                        "color": "#2A2A2A",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "width": "fill_container",
+                  "height": 8
+                },
+                {
+                  "type": "text",
+                  "id": "Kg4ei",
+                  "name": "Sub",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "4 blockers left · launch 14 Feb",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "upc3c",
+              "name": "Two Up",
+              "width": "fill_container",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "R7FvQ",
+                  "name": "To Approve Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "g2KBCM",
+                      "name": "Label",
+                      "fill": "$gold",
+                      "content": "TO APPROVE",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "text",
+                      "id": "fATVI",
+                      "name": "Big Number",
+                      "fill": "$text-primary",
+                      "content": "3",
+                      "fontFamily": "Inter",
+                      "fontSize": 40,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Buino",
+                      "name": "Sub",
+                      "fill": "$text-secondary",
+                      "content": "waiting for you",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "VGT3B",
+                      "name": "Review Link",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "x6pAd3",
+                          "name": "Link Text",
+                          "fill": "$gold",
+                          "content": "Review now",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "SD0Cp",
+                          "name": "Icon arrow-right",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "arrow-right",
+                          "library": "lucide",
+                          "fill": "$gold"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "chA3f",
+                  "name": "Budget Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 14,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "FFSaK",
+                      "name": "Label",
+                      "fill": "$gold",
+                      "content": "BUDGET",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "frame",
+                      "id": "V8FvLV",
+                      "name": "Big Number Row",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "SKhap",
+                          "name": "Big Number",
+                          "fill": "$text-primary",
+                          "content": "$184",
+                          "fontFamily": "Inter",
+                          "fontSize": 40,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "VpNLi",
+                          "name": "Unit",
+                          "fill": "$text-secondary",
+                          "content": "of $400",
+                          "fontFamily": "Inter",
+                          "fontSize": 16,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "cornerRadius": 999,
+                      "id": "D94TxG",
+                      "name": "Progress Bar 46%",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 270,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#4ADE80",
+                            "position": 0
+                          },
+                          {
+                            "color": "#4ADE80",
+                            "position": 0.46
+                          },
+                          {
+                            "color": "#2A2A2A",
+                            "position": 0.46
+                          },
+                          {
+                            "color": "#2A2A2A",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": "fill_container",
+                      "height": 8
+                    },
+                    {
+                      "type": "text",
+                      "id": "Xi6HG",
+                      "name": "Sub",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "This month. No extra spend without you.",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "qKdTc",
+              "name": "Readiness Checklist",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 14,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "opP1o",
+                  "name": "Checklist Header",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "padding": 16,
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "hdKkq",
+                      "name": "Title",
+                      "fill": "$text-primary",
+                      "content": "Before you go live",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "i0wyI",
+                      "name": "Meta",
+                      "fill": "$text-secondary",
+                      "content": "9 items",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "t3OVM",
+                  "name": "Item - Customer passwords are not stored safely",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "ZgMFY",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "ytCyM",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Customer passwords are not stored safely",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "LFPkz",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Anyone who gets your database could read them.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "jGHsH",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "hSAO8",
+                          "name": "Pill - High risk",
+                          "fill": "#F8717122",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "G79q1h",
+                              "name": "Icon triangle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "triangle-alert",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "TdXHP",
+                              "name": "Pill Text",
+                              "fill": "$bad",
+                              "content": "High risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "bjomf",
+                          "name": "Chip - ~3 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "jBTXn",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "YlfGM",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~3 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "w3yEv",
+                          "name": "Chip - ~$8",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "gfefb",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "ALL1Y",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$8",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "V6RWt",
+                      "name": "Right",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "ZJDk2",
+                          "name": "Blocks Go-live",
+                          "gap": 5,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "jhJSe",
+                              "name": "Icon flag",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "flag",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "rI4fa",
+                              "name": "Blocks Text",
+                              "fill": "$bad",
+                              "content": "Blocks go-live",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "jGdhI",
+                          "name": "Status",
+                          "fill": "$gold",
+                          "content": "Waiting for you",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "hn82p",
+                  "name": "Item - No database backups",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "hvESe",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "dhwFv",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "No database backups",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "RntCt",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "If the server fails, your customers' data is gone.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "rQbhZ",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "lqOeZ",
+                          "name": "Pill - High risk",
+                          "fill": "#F8717122",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "K6CwOk",
+                              "name": "Icon triangle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "triangle-alert",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "V0fJe",
+                              "name": "Pill Text",
+                              "fill": "$bad",
+                              "content": "High risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "xbmwc",
+                          "name": "Chip - ~1 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "SjYL2",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "jJ74j",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~1 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "ubIms",
+                          "name": "Chip - ~$3 + $5/mo",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "E9IDB",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "Q6S1Oo",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$3 + $5/mo",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "orLbn",
+                      "name": "Right",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "B1wkWt",
+                          "name": "Blocks Go-live",
+                          "gap": 5,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "N7BB8",
+                              "name": "Icon flag",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "flag",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "IthiL",
+                              "name": "Blocks Text",
+                              "fill": "$bad",
+                              "content": "Blocks go-live",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "b0GOn",
+                          "name": "Status",
+                          "fill": "$info",
+                          "content": "In progress · 4 min ago",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "eIHdG",
+                  "name": "Item - Password reset emails are not sent",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "j640oM",
+                      "name": "Text",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "EZXXE",
+                          "name": "Item Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Password reset emails are not sent",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "bYjXP",
+                          "name": "Item Why",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "3 customers could not log in this week.",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "rie1m",
+                      "name": "Facts",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "E0TAi",
+                          "name": "Pill - Medium risk",
+                          "fill": "#F5A52422",
+                          "cornerRadius": 999,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "fVmbq",
+                              "name": "Icon circle-alert",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "circle-alert",
+                              "library": "lucide",
+                              "fill": "$warn"
+                            },
+                            {
+                              "type": "text",
+                              "id": "uRg7h",
+                              "name": "Pill Text",
+                              "fill": "$warn",
+                              "content": "Medium risk",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "K6h4oj",
+                          "name": "Chip - ~2 h",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "kYMYY",
+                              "name": "Icon timer",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "timer",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "m3fPa3",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~2 h",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "C9DFhY",
+                          "name": "Chip - ~$4",
+                          "fill": "$surface-2",
+                          "cornerRadius": 6,
+                          "gap": 6,
+                          "padding": [
+                            4,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "p1Apq",
+                              "name": "Icon coins",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "coins",
+                              "library": "lucide",
+                              "fill": "$text-secondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "DVVCR",
+                              "name": "Chip Text",
+                              "fill": "$text-secondary",
+                              "content": "~$4",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BH2Wh",
+                      "name": "Right",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "lAvzd",
+                          "name": "Blocks Go-live",
+                          "gap": 5,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "xyljH",
+                              "name": "Icon flag",
+                              "width": 13,
+                              "height": 13,
+                              "icon": "flag",
+                              "library": "lucide",
+                              "fill": "$bad"
+                            },
+                            {
+                              "type": "text",
+                              "id": "KhLvc",
+                              "name": "Blocks Text",
+                              "fill": "$bad",
+                              "content": "Blocks go-live",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "N41mf4",
+                          "name": "Status",
+                          "fill": "$gold",
+                          "content": "Fix ready to review",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "ux6D7",
+                  "name": "See All",
+                  "width": "fill_container",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "top": 1
+                  },
+                  "padding": 16,
+                  "justifyContent": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tdQDy",
+                      "name": "See All Text",
+                      "fill": "$gold",
+                      "content": "See all 9 items",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "GZ8fk",
+          "name": "Bottom Tab Bar (fixed)",
+          "width": "fill_container",
+          "fill": "$surface",
+          "stroke": "$border",
+          "strokeWidth": {
+            "top": 1
+          },
+          "padding": [
+            10,
+            8,
+            24,
+            8
+          ],
+          "justifyContent": "space_around",
+          "children": [
+            {
+              "type": "frame",
+              "id": "Q2qNo",
+              "name": "Tab - Home",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "OjLxn",
+                  "name": "Icon Wrap",
+                  "width": 24,
+                  "height": 24,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "pbXkH",
+                      "x": 0,
+                      "y": 0,
+                      "name": "Tab Icon",
+                      "width": 24,
+                      "height": 24,
+                      "icon": "house",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "n6ajz",
+                  "name": "Tab Label",
+                  "fill": "$gold",
+                  "content": "Home",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "H8RD2q",
+              "name": "Tab - CTO",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "oRTaI",
+                  "name": "Icon Wrap",
+                  "width": 24,
+                  "height": 24,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "UMKku",
+                      "x": 0,
+                      "y": 0,
+                      "name": "Tab Icon",
+                      "width": 24,
+                      "height": 24,
+                      "icon": "message-circle",
+                      "library": "lucide",
+                      "fill": "$text-secondary"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "w6MfP",
+                  "name": "Tab Label",
+                  "fill": "$text-secondary",
+                  "content": "CTO",
+                  "fontFamily": "Inter",
+                  "fontSize": 11
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "zXeqR",
+              "name": "Tab - To approve",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "wHzso",
+                  "name": "Icon Wrap",
+                  "width": 24,
+                  "height": 24,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "h4bTpa",
+                      "x": 0,
+                      "y": 0,
+                      "name": "Tab Icon",
+                      "width": 24,
+                      "height": 24,
+                      "icon": "circle-check-big",
+                      "library": "lucide",
+                      "fill": "$text-secondary"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "AzadQ",
+                      "x": 14,
+                      "y": -6,
+                      "name": "Badge",
+                      "width": 18,
+                      "height": 18,
+                      "fill": "$gold",
+                      "cornerRadius": 999,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "x2FkMY",
+                          "name": "Badge Num",
+                          "fill": "$on-gold",
+                          "content": "3",
+                          "fontFamily": "Inter",
+                          "fontSize": 10,
+                          "fontWeight": "700"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "vWu8o",
+                  "name": "Tab Label",
+                  "fill": "$text-secondary",
+                  "content": "To approve",
+                  "fontFamily": "Inter",
+                  "fontSize": 11
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "GDDEb",
+              "name": "Tab - Roadmap",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "sykwC",
+                  "name": "Icon Wrap",
+                  "width": 24,
+                  "height": 24,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "gIrk4",
+                      "x": 0,
+                      "y": 0,
+                      "name": "Tab Icon",
+                      "width": 24,
+                      "height": 24,
+                      "icon": "map",
+                      "library": "lucide",
+                      "fill": "$text-secondary"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "TUUhq",
+                  "name": "Tab Label",
+                  "fill": "$text-secondary",
+                  "content": "Roadmap",
+                  "fontFamily": "Inter",
+                  "fontSize": 11
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "R5DNt",
+              "name": "Tab - Settings",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "elgsx",
+                  "name": "Icon Wrap",
+                  "width": 24,
+                  "height": 24,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "E7a5j",
+                      "x": 0,
+                      "y": 0,
+                      "name": "Tab Icon",
+                      "width": 24,
+                      "height": 24,
+                      "icon": "settings",
+                      "library": "lucide",
+                      "fill": "$text-secondary"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "klqwT",
+                  "name": "Tab Label",
+                  "fill": "$text-secondary",
+                  "content": "Settings",
+                  "fontFamily": "Inter",
+                  "fontSize": 11
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "tlVzD",
+      "x": 2030,
+      "y": 0,
+      "name": "App Status States",
+      "width": 420,
+      "fill": "$surface",
+      "cornerRadius": 12,
+      "stroke": "$border",
+      "strokeWidth": 1,
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 24,
+      "children": [
+        {
+          "type": "text",
+          "id": "tzQPL",
+          "name": "Label",
+          "fill": "$gold",
+          "content": "APP STATUS STATES (color + icon + label)",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600",
+          "letterSpacing": 2
+        },
+        {
+          "type": "frame",
+          "id": "uHljw",
+          "name": "State - Online",
+          "width": "fill_container",
+          "fill": "$surface-2",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "gap": 6,
+          "padding": 14,
+          "children": [
+            {
+              "type": "frame",
+              "id": "iwDDI",
+              "name": "Pill",
+              "fill": "#4ADE8022",
+              "cornerRadius": 999,
+              "gap": 6,
+              "padding": [
+                4,
+                10
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "J0EhnM",
+                  "name": "Icon",
+                  "width": 13,
+                  "height": 13,
+                  "icon": "circle-check",
+                  "library": "lucide",
+                  "fill": "$ok"
+                },
+                {
+                  "type": "text",
+                  "id": "JDmK6",
+                  "name": "Pill Text",
+                  "fill": "$ok",
+                  "content": "Online",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "h9o0y",
+              "name": "Detail",
+              "fill": "$text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Your app answered in 0.4 s · checked 1 min ago",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "U93jw5",
+          "name": "State - Slow",
+          "width": "fill_container",
+          "fill": "$surface-2",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "gap": 6,
+          "padding": 14,
+          "children": [
+            {
+              "type": "frame",
+              "id": "IY4uH",
+              "name": "Pill",
+              "fill": "#F5A52422",
+              "cornerRadius": 999,
+              "gap": 6,
+              "padding": [
+                4,
+                10
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "k6AFf",
+                  "name": "Icon",
+                  "width": 13,
+                  "height": 13,
+                  "icon": "gauge",
+                  "library": "lucide",
+                  "fill": "$warn"
+                },
+                {
+                  "type": "text",
+                  "id": "ATRPo",
+                  "name": "Pill Text",
+                  "fill": "$warn",
+                  "content": "Slow",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "sC7ob",
+              "name": "Detail",
+              "fill": "$text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Pages take 4.8 s to load · checked 1 min ago",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "dGhHW",
+          "name": "State - Down",
+          "width": "fill_container",
+          "fill": "$surface-2",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "gap": 6,
+          "padding": 14,
+          "children": [
+            {
+              "type": "frame",
+              "id": "JwjZ6",
+              "name": "Pill",
+              "fill": "#F8717122",
+              "cornerRadius": 999,
+              "gap": 6,
+              "padding": [
+                4,
+                10
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "A9suO",
+                  "name": "Icon",
+                  "width": 13,
+                  "height": 13,
+                  "icon": "circle-x",
+                  "library": "lucide",
+                  "fill": "$bad"
+                },
+                {
+                  "type": "text",
+                  "id": "sNKS2",
+                  "name": "Pill Text",
+                  "fill": "$bad",
+                  "content": "Down",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "SNadT",
+              "name": "Detail",
+              "fill": "$text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Your app is not answering since 10:42 · your CTO is on it",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "pky7O",
+      "x": 2030,
+      "y": 520,
+      "name": "Designer Notes - Partner Mode",
+      "width": 420,
+      "fill": "#1E1A10",
+      "cornerRadius": 12,
+      "stroke": "$gold",
+      "strokeWidth": 1,
+      "layout": "vertical",
+      "gap": 10,
+      "padding": 24,
+      "children": [
+        {
+          "type": "text",
+          "id": "HpEpo",
+          "name": "Notes Label",
+          "fill": "$gold",
+          "content": "DESIGNER NOTES (not UI)",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600",
+          "letterSpacing": 2
+        },
+        {
+          "type": "text",
+          "id": "vDpsJ",
+          "name": "Note 1",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Nav is exactly 5 items: Home, CTO (chat), To approve, Roadmap, Settings. Desktop sidebar 208px (under the 240px audit floor), mobile bottom tab bar.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "oVT1c",
+          "name": "Note 2",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Removed in partner mode: domain leaders, CRM, Inbox, Routines, Scope Grants, API key / engine settings, debug stream, floating chat button.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "wFo7W",
+          "name": "Note 3",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• One key fact per card: app status, % ready, approvals count, budget used. Big numbers, plain labels.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "e5JKpf",
+          "name": "Note 4",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Nothing looks frozen: every card shows freshness ('Updated just now', 'checked 1 min ago', 'In progress · 4 min ago').",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "bsOYs",
+          "name": "Note 5",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Checklist rows: risk (color + icon + label), effort, cost estimate, 'Blocks go-live' flag, and a live status. Sorted blockers first.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "Eszif",
+          "name": "Note 6",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Beta banner stays until the Soleur team's decision is recorded, then collapses to a one-line 'Reviewed by the Soleur team' receipt.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "bg": {
+      "type": "color",
+      "value": "#0A0A0A"
+    },
+    "surface": {
+      "type": "color",
+      "value": "#141414"
+    },
+    "surface-2": {
+      "type": "color",
+      "value": "#1C1C1C"
+    },
+    "border": {
+      "type": "color",
+      "value": "#2A2A2A"
+    },
+    "gold": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "gold-start": {
+      "type": "color",
+      "value": "#D4B36A"
+    },
+    "gold-end": {
+      "type": "color",
+      "value": "#B8923E"
+    },
+    "text-primary": {
+      "type": "color",
+      "value": "#FFFFFF"
+    },
+    "text-secondary": {
+      "type": "color",
+      "value": "#A3A3A3"
+    },
+    "text-tertiary": {
+      "type": "color",
+      "value": "#848484"
+    },
+    "on-gold": {
+      "type": "color",
+      "value": "#1A1612"
+    },
+    "ok": {
+      "type": "color",
+      "value": "#4ADE80"
+    },
+    "warn": {
+      "type": "color",
+      "value": "#F5A524"
+    },
+    "bad": {
+      "type": "color",
+      "value": "#F87171"
+    },
+    "info": {
+      "type": "color",
+      "value": "#8AB4F8"
+    }
+  }
+}
