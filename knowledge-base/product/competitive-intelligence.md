@@ -118,7 +118,9 @@ Direct thesis-level competitors for Soleur's **Phase 2+ Company-as-a-Service vis
 
 > **Carried Tier 3 entries with no 2026 change this scan** (from business-validation.md; monitored, not re-researched): **Bolt.new** (engineering-only app builder), **v0.app** (Vercel Next.js generator), **Systeme.io** (marketing/sales all-in-one, $17/mo), **Stripe Atlas** (one-time C-corp formation), **Firstbase** (global formation). All remain partial-overlap, single-function alternatives — no compounding cross-domain memory, no lifecycle.
 
-### Tier 3 Key Takeaways
+### Tier 3 Key Takeaways *(Phase 2+ Vision Carryover — Historical 2026-06-08 / 2026-12-01 Notes)*
+
+> **2026-12-12 Segment B precedence (`#13980`):** Tier 3 tracks Phase 2+ CaaS vision competitors only. Where historical takeaways below reference Notion free/Plus as Soleur's ICP (item 4), multi-harness positioning claims (item 9), or pre-realignment scan ordering (item 10), they are **superseded** by `Tier 0 Key Takeaways` (items 3–4) and `## Recommendations > Active Priorities (Segment B, 2026-12-12)` (live scan order: Devin/Cofounder, Lovable/Bolt/Replit, Cursor; soft freeze on multi-harness positioning).
 
 1. **The autonomous-CaaS category is now venture-validated at scale, not fading.** Polsia ($250M), Lovable ($6.6B), Replit ($9B) are all funded; the prior scan's "Polsia revenue collapsing" read is superseded by a $30M round. Soleur competes against a well-capitalized field — its edge must be the lifecycle + founder-in-the-loop + git-native memory, not category novelty.
 2. **NanoCorp data reconciled this scan.** Ads are "Coming Soon" (not live), and ARR claims conflict ($740k/33d vs. $193k/3d vs. ~$264 leaderboard). business-validation.md's same-day NanoCorp row was **corrected in this PR** (ads → "Coming Soon", ARR → contradictory/unverified, parent → Phospho Inc.).
@@ -150,22 +152,22 @@ Developer frameworks for building multi-agent systems — infrastructure, not pr
 2. **CrewAI's enterprise traction (and AMP suite)** is the most likely framework to grow upward into a product; worth monitoring whether it ships opinionated domain packs.
 3. **[2026-09-11] Omnigent is a productized meta-harness, not a CaaS and not a Soleur runtime** — watch-only; re-open triggers are recorded in its row. → [detail](competitive-intelligence/tier-4-omnigent.md)
 
-## Tier 5: DIY Stack (AI Coding Tools Used Individually)
+## Tier 5: DIY Stack (AI Coding Tools Used Individually) *(Superseded for Segment B — See Tier 0)*
 
-The loosest alternative — a founder wiring together individual coding tools instead of an integrated organization. (IDE-agent specifics tracked in Tier 0; this tier captures the "use them à la carte" substitution.)
+> **2026-12-12 Segment B Realignment (`#13980`):** Under Segment B, **DIY AI Builders (Lovable / Bolt / Cursor DIY)** and **Cursor** are promoted to **Tier 0 primary deal alternatives** (`convergence_risk: High`; see `tier-0-diy-ai-builders.md` and `tier-0-cursor.md`). The legacy Tier 5 CaaS framing below (which rated Cursor `Low` against an 8-department CaaS thesis) is retained only as historical reference for `Aider` and `Openship`.
 
 ### Overlap Matrix
 
 | Competitor | Our Equivalent | Overlap | Differentiation | Convergence Risk |
 |---|---|---|---|---|
-| **Cursor (à la carte)** | Engineering surface | **Low** | IDE-native multi-file orchestration + Composer 2.5 + background agents (full pricing/spec in Tier 0). Used standalone, it covers only the engineering slice. | **Low.** Engineering-only when used à la carte; no cross-domain coherence, no compounding business KB. A coherent component of a founder's stack, not a CaaS substitute. ([Cursor](https://cursor.com/pricing)) |
+| **Cursor (à la carte)** | See **Tier 0** (`tier-0-cursor.md`) | **High (promoted to Tier 0 for Segment B)** | Legacy CaaS row superseded 2026-12-12 (`#13980`). See Tier 0 Overlap Matrix and `tier-0-cursor.md` (`convergence_risk: High`) for active Segment B positioning against Cursor. ([Cursor](https://cursor.com/pricing)) | **High** *(promoted to Tier 0; supersedes legacy CaaS `Low` rating)*. |
 | **Windsurf (à la carte)** | Engineering surface | **Low** | Agentic IDE + Cascade + SWE-1.6 + embedded Devin (Tier 0 detail). Standalone = engineering only. | **Low.** Same as Cursor — engineering slice only, no business domains or compounding memory. ([Windsurf](https://windsurf.com/pricing)) |
 | **Aider** | Git-aware CLI coding | **Low** | Git-aware terminal AI pair-programmer (carried from business-validation.md). Engineering only, no multi-domain agents, no KB. No notable 2026 update surfaced. | **Low.** Single-purpose CLI coding tool; overlaps only Soleur's engineering execution. ([Aider](https://aider.chat/)) |
 | **Openship** *(watch entry, added 2026-07-26)* | Deploy/hosting substrate | **Low** | Apache-2.0 self-hostable PaaS + CI/CD (Bun/Postgres/Redis/OpenResty), by **Oblien LLC** (Irish governing law). Ships a CLI, REST API, **and an MCP server** ("drive deploys from Claude/Cursor"). ICP is developers who already know they need TLS termination — Soleur's ICP cannot read a Dockerfile. No shared buyer, budget line, or search query. | **Low, monitor.** Adjacency is the MCP "agents deploy your app" angle, overlapping Soleur at the *feature* layer (`soleur:deploy`, `provision-*`), not positioning. Drift path: if it stacks business-function agents on the deploy primitive it becomes Tier 3 — a different company, not a next release. Adoption evaluated and declined 2026-07-26 on **maturity and architecture**: 4.7 months old, pre-1.0 at v0.3.0, top author ~59% of commits (226/386), and ADR-030's credential-aggregation ceiling forbids a Soleur-hosted control plane regardless of substrate. Openship Cloud is not yet GA (`/terms` §02). It *does* ship in-instance RBAC and a published `SECURITY.md` — an earlier draft of this row wrongly said otherwise; see [brainstorm](../project/brainstorms/archive/20261013-041741-2026-07-26-openship-adoption-eval-brainstorm.md) §Session Errors #6. ([openship.io](https://openship.io) · [GitHub](https://github.com/oblien/openship)) |
 
 ### Tier 5 Key Takeaways
 
-1. **The DIY stack is the cheapest substitute and the hardest to displace on price** — but it covers only engineering and leaves the non-engineering 70% manual, which is exactly the gap business-validation.md identifies as Soleur's reason to exist. Tier 5's existence reinforces, rather than threatens, the thesis: founders already live in these tools (business-validation.md notes Cursor/VS Code/Copilot usage over Claude Code), so meeting them where they are (multi-platform distribution) matters more than out-competing any single DIY tool.
+1. **[2026-12-12 Segment B Realignment — supersedes legacy CaaS takeaway]** DIY coding tools (`Lovable`, `Bolt`, `Cursor`, `Windsurf`, `Aider`) are now a **Tier 0 primary status-quo alternative** for Segment B founders, not a low-overlap CaaS sidebar. The historical `"non-engineering 70%"` and `"multi-platform distribution"` rationale from the 2026-06-08 CaaS scan is **retired** (`brand-guide.md`, `business-validation.md@2026-12-12`, and the Segment B soft freeze). Soleur's Segment B wedge against DIY tools is taking over an existing MVP safely into production with a read-only Production Readiness Checklist, founder-approved releases, hard monthly spend caps, and human team review during beta.
 
 ## New Entrants (Not in business-validation.md)
 
