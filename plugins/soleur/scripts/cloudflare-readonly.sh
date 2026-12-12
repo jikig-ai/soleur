@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# cloudflare-readonly.sh - seven READ-ONLY Cloudflare checks for the Class R live-read acts (#10479, #12441, #12846, Ref #10205):
-# four GET reads and three fixed read-only GraphQL analytics reads (the one documented POST exception, below).
+# cloudflare-readonly.sh - eight READ-ONLY Cloudflare checks for the Class R live-read acts (#10479, #12441, #12846, #13859, Ref #10205):
+# five GET reads and three fixed read-only GraphQL analytics reads (the one documented POST exception, below).
 #
 # Jikigai-internal. It is inert wherever the CF_* token variables are absent, and it refuses unless it runs under the
 # Doppler project `soleur` and config `prd_terraform` (those two variables are a mistake-guard: the environment can be forged).
@@ -10,11 +10,12 @@
 #   config-entrypoint   B. config-settings ruleset entrypoint  GET /zones/{zone}/rulesets/phases/http_config_settings/entrypoint
 #   pagerules-ssl       C. legacy page rules, SSL actions only GET /zones/{zone}/pagerules?status=active
 #   change-history      E. bounded 7-day audit-log read        GET /accounts/{account}/logs/audit  (counts only)
+#   tunnel-connections  I. tunnel active connectors            GET /accounts/{account}/cfd_tunnel/{tunnel_id}/connections (#13859)
 #   analytics-health <hours>       F. /health origin response time per hour   POST /graphql, one fixed query (#12441)
 #   analytics-edge-errors <hours>  G. edge 5xx status counts per hour         POST /graphql, one fixed query (#12441)
 #   analytics-health-colo <hours> <end-offset-hours>  H. /health origin response time per hour and colo, host app.soleur.ai   POST /graphql, one fixed query (#12846)
-#   --list              print the seven names, exit 0 (no credential, no network)
-# The four GET subcommands take no further argument. analytics-health and analytics-edge-errors take exactly one more: a whole
+#   --list              print the eight names, exit 0 (no credential, no network)
+# The five GET subcommands take no further argument. analytics-health and analytics-edge-errors take exactly one more: a whole
 # number of hours, 1 to 216 (9 days, the one verified window), no default. analytics-health-colo takes exactly two more: the same
 # hours, then a whole end offset in hours, 0 to 527, with no sign, no leading zero and no default; the window then ends that many
 # hours before the current hour, so hours + offset is at most 743 by construction (inside the documented 31-day retention).
@@ -30,7 +31,9 @@
 #   ssl-mode -> CF_API_TOKEN_ZONE_SETTINGS     config-entrypoint -> CF_API_TOKEN_RULESETS
 #   pagerules-ssl -> CF_API_TOKEN_PAGERULES_READ (zone-scoped Page Rules: Read on soleur.ai only; read-only; no fallback to
 #   CF_API_TOKEN_RULESETS, which returned 403 on /pagerules, and no fallback to any other token)
-#   change-history -> CF_API_TOKEN_AUDIT plus CF_ACCOUNT_ID       the others also need CF_ZONE_ID
+#   change-history -> CF_API_TOKEN_AUDIT plus CF_ACCOUNT_ID       the zone reads also need CF_ZONE_ID
+#   tunnel-connections -> CF_API_TOKEN_TUNNEL_READ (account-scoped Cloudflare Tunnel: Read on the Soleur account only; read-only;
+#   no fallback to CF_API_TOKEN or any other token) plus CF_ACCOUNT_ID and CF_TUNNEL_ID (lowercase UUID)
 #   analytics-health, analytics-edge-errors, analytics-health-colo -> CF_API_TOKEN_ANALYTICS_READ (Analytics:Read on the zone soleur.ai only; read-only;
 #   expires on the date its verify answer reports as `expires_on` (`/accounts/<id>/tokens/verify` for an account-owned token;
 #   `/user/tokens/verify` answers only for a user token), after which a 401 records `token-invalid`; no fallback to
@@ -45,7 +48,7 @@
 # section 9 (Credentials) for the stated exception. A 403 is recorded as unverified and never answered by a token swap.
 # CLOSED ENVIRONMENT (security fix round 1, Ref #12846): `doppler run` puts every secret of prd_terraform in this script's
 # environment, so after the xtrace refusal the script closes its SHELL-VISIBLE environment to a fixed allowlist (the Doppler pair,
-# CF_ZONE_ID, CF_ACCOUNT_ID, the five bound tokens, PATH and LC_ALL): it re-execs itself once under `/usr/bin/env -u <name>...`,
+# CF_ZONE_ID, CF_ACCOUNT_ID, CF_TUNNEL_ID, the six bound tokens, PATH and LC_ALL): it re-execs itself once under `/usr/bin/env -u <name>...`,
 # argv unchanged, removing every other name `compgen -e` lists and every exported function `compgen -A function` lists. The decision
 # is made on the set of names present, never on a marker a caller sets; the per-name decisions sit beside the code. CF_API_TOKEN is
 # not kept. Scope: after the re-exec a read of an unlisted name from THIS process's environment finds it unset, whatever its syntax
@@ -122,7 +125,8 @@
 # Records mapping (section 9 Records; the wrapper verdict is NOT a Records verdict). Each check is its own
 # Checked: / Unverified: line with a stable key: `Cloudflare ssl-mode (A) #10479`, `Cloudflare config-entrypoint (B) #10479`,
 # `Cloudflare pagerules-ssl (C) #10479`, `Cloudflare change-history (E) #10479`, `Cloudflare analytics-health (F) #12441`,
-# `Cloudflare analytics-edge-errors (G) #12441`, `Cloudflare analytics-health-colo (H) #12846`.
+# `Cloudflare analytics-edge-errors (G) #12441`, `Cloudflare analytics-health-colo (H) #12846`,
+# `Cloudflare tunnel-connections (I) #13859`.
 #   A ssl-mode          figure value=<value>; Records ok when value is strict (the runbook claim), bad on any other value.
 #                       An A ok NEVER stands alone for a flip go: read it together with B.
 #   B config-entrypoint figures rule_count, enabled_ssl_rules (the count of rules that are enabled, i.e. `enabled != false`,
@@ -149,6 +153,10 @@
 #   E change-history    figures rows, truncated, by_action_type (every type with its count) and by_resource_type. Never a
 #                       `Checked:` line: always `Unverified: ..., other: window-7d-only` unless it yields a positive change
 #                       finding. Evidence only, never a gate.
+#   I tunnel-connections  figures connector_count and per-connector client_id (lowercase UUID), colos (matching [A-Za-z]{3}[0-9]{0,2}
+#                       or "invalid"), opened_at (earliest RFC 3339 UTC timestamp or null) and conn_count. origin_ip is never
+#                       selected or printed. Counts only entries with (.conns | length) > 0; active entries require uniform
+#                       lowercase UUID conns[].client_id. Consumed by scripts/jump-flip-preflight.sh (connector_census).
 #   F analytics-health  figures rows and the per-hour count, avg_ms, p50_ms and p90_ms. Evidence only, never a gate: ALWAYS an
 #                       `Unverified:` line (like E), never `Checked:`, even after the first sanctioned read. `rows: 0` is not
 #                       "no data problem" and never "no errors": a wrong filter returns nothing too.
@@ -186,7 +194,7 @@ set -uo pipefail
 # expansion, so the Bearer value would leak the moment it is bound. Test the STATE, not a list of ways to enable it.
 case "$-" in
   *x*)
-    if [ -n "${CF_API_TOKEN_ZONE_SETTINGS:+x}${CF_API_TOKEN_RULESETS:+x}${CF_API_TOKEN_PAGERULES_READ:+x}${CF_API_TOKEN_AUDIT:+x}${CF_API_TOKEN_ANALYTICS_READ:+x}${CF_API_TOKEN:+x}" ]; then
+    if [ -n "${CF_API_TOKEN_ZONE_SETTINGS:+x}${CF_API_TOKEN_RULESETS:+x}${CF_API_TOKEN_PAGERULES_READ:+x}${CF_API_TOKEN_AUDIT:+x}${CF_API_TOKEN_ANALYTICS_READ:+x}${CF_API_TOKEN_TUNNEL_READ:+x}${CF_API_TOKEN:+x}" ]; then
       printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
@@ -200,9 +208,9 @@ esac
 # refused (64), never let through. Removal is `env -u NAME`, names only, so no credential value is ever on an argv or a traced line.
 # One decision per allowed name:
 #   DOPPLER_PROJECT DOPPLER_CONFIG     read by guard_source
-#   CF_ZONE_ID CF_ACCOUNT_ID           read by load_credential and the URL templates
-#   CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ
-#                                      the five bound tokens, read only through ${!TOKVAR}
+#   CF_ZONE_ID CF_ACCOUNT_ID CF_TUNNEL_ID  read by load_credential and the URL templates
+#   CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ CF_API_TOKEN_TUNNEL_READ
+#                                      the six bound tokens, read only through ${!TOKVAR}
 #   PATH                               forwarded as is; reset to /usr/bin:/bin below, and every tool is called by absolute path
 #   LC_ALL                             forwarded; exported as C below (forwarded so a caller locale still meets that line)
 #   CF_RO_ENV_CLOSED                   this block's own one-shot guard
@@ -218,6 +226,7 @@ for ENV_N in ${ENV_NAMES[@]+"${ENV_NAMES[@]}"}; do
   case "$ENV_N" in
     DOPPLER_PROJECT | DOPPLER_CONFIG | CF_ZONE_ID | CF_ACCOUNT_ID | CF_API_TOKEN_ZONE_SETTINGS | CF_API_TOKEN_RULESETS) : ;;
     CF_API_TOKEN_PAGERULES_READ | CF_API_TOKEN_AUDIT | CF_API_TOKEN_ANALYTICS_READ | PATH | LC_ALL | CF_RO_ENV_CLOSED) : ;;
+    CF_API_TOKEN_TUNNEL_READ | CF_TUNNEL_ID) : ;;
     PWD | SHLVL | _) : ;;
     *) ENV_DROP=(${ENV_DROP[@]+"${ENV_DROP[@]}"} -u "$ENV_N") ;;
   esac
@@ -240,9 +249,10 @@ CURL=/usr/bin/curl
 
 BASE='https://api.cloudflare.com/client/v4'
 GQL_URL="$BASE/graphql"
-SUBCOMMANDS=(ssl-mode config-entrypoint pagerules-ssl change-history analytics-health analytics-edge-errors analytics-health-colo)
+SUBCOMMANDS=(ssl-mode config-entrypoint pagerules-ssl change-history tunnel-connections analytics-health analytics-edge-errors analytics-health-colo)
 TOKEN_RE='^[A-Za-z0-9._~+/=-]+$'
 ID_RE='^[0-9a-f]{32}$'
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 STAMP_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 LIMIT=50
 QLIMIT=0   # a row cap; the edge and colo arms each set it to their template's cap (a suite row ties each) so truncated fires at the cap
@@ -294,6 +304,7 @@ JQ_DEFS='def enum: if type == "string" and test("\\A(off|flexible|full|strict)\\
 def sslv: if . == null then null else enum end;
 def idv: if type == "string" and test("\\A[A-Za-z0-9_-]{1,64}\\z") then . else "invalid" end;
 def colo: if type == "string" and test("\\A[A-Z]{3}\\z") then . else null end;
+def tcolo: if type == "string" and test("\\A[A-Za-z]{3}[0-9]{0,2}\\z") then . else "invalid" end;
 def rfc: "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z\\z";
 def tsn: if . == null then null elif type == "string" and test(rfc) then . else "invalid" end;
 def gk: if type == "string" and test("\\A[a-z_.]{1,64}\\z") then . else "invalid" end;
@@ -343,7 +354,7 @@ guard_source() { # a mistake-guard; env can be forged
     die 64 "refused: unexpected token source"
   fi
 }
-load_credential() { # $1 = zone | account ; needs TOKVAR ; sets TOK (never exported)
+load_credential() { # $1 = zone | account | tunnel ; needs TOKVAR ; sets TOK (never exported)
   guard_source
   TOK="${!TOKVAR:-}"
   TOK="${TOK%"${TOK##*[![:space:]]}"}"
@@ -356,9 +367,13 @@ load_credential() { # $1 = zone | account ; needs TOKVAR ; sets TOK (never expor
       if [ -z "${CF_ZONE_ID:-}" ]; then unverified "no-credential (CF_ZONE_ID)" 10; fi
       if [[ ! "$CF_ZONE_ID" =~ $ID_RE ]]; then die 64 "refused: CF_ZONE_ID is not a 32-character hex id"; fi
       ;;
-    account)
+    account | tunnel)
       if [ -z "${CF_ACCOUNT_ID:-}" ]; then unverified "no-credential (CF_ACCOUNT_ID)" 10; fi
       if [[ ! "$CF_ACCOUNT_ID" =~ $ID_RE ]]; then die 64 "refused: CF_ACCOUNT_ID is not a 32-character hex id"; fi
+      if [ "$1" = tunnel ]; then
+        if [ -z "${CF_TUNNEL_ID:-}" ]; then unverified "no-credential (CF_TUNNEL_ID)" 10; fi
+        if [[ ! "$CF_TUNNEL_ID" =~ $UUID_RE ]]; then die 64 "refused: CF_TUNNEL_ID is not a lowercase UUID"; fi
+      fi
       ;;
   esac
 }
@@ -524,7 +539,7 @@ need_colo_args() {
   END_OFFSET="$3"
 }
 
-# --- the seven reads (four GET, three read-only POST) ---
+# --- the eight reads (five GET, three read-only POST) ---
 sub_ssl_mode() {
   cf_get "$BASE/zones/$CF_ZONE_ID/settings/ssl"
   guard_body '.success == true and (.result | type) == "object"'
@@ -552,6 +567,11 @@ sub_change_history() {
   cf_get "$BASE/accounts/$CF_ACCOUNT_ID/logs/audit?since=$since&before=$now&limit=$LIMIT&direction=desc"
   guard_body '.success == true and (.result | type) == "array" and all(.result[]; type == "object")'
   project '.result as $r | [$r[] | (.action | if type == "object" then .time else null end) | select(type == "string" and test(rfc))] as $times | {subcommand: "change-history", rows: ($r | length), truncated: (($r | length) >= $limit), oldest_time: ($times | min_by(tkey)), newest_time: ($times | max_by(tkey)), by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end) | gk)] | group_by(.) | map({key: .[0], value: length}) | from_entries), by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end) | gk)] | group_by(.) | map({key: .[0], value: length}) | from_entries)}'
+}
+sub_tunnel_connections() {
+  cf_get "$BASE/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$CF_TUNNEL_ID/connections"
+  guard_body '.success == true and (.result | type) == "array" and all(.result[]; type == "object" and (.conns == null or ((.conns | type) == "array" and all(.conns[]; type == "object")))) and all(.result[] | select((.conns | type) == "array" and (.conns | length) > 0); all(.conns[]; (.client_id | type) == "string" and (.client_id | test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))) and (([.conns[].client_id] | unique | length) == 1))'
+  project '[.result[] | select((.conns | type) == "array" and (.conns | length) > 0) | {client_id: .conns[0].client_id, colos: ([.conns[] | (.colo_name | tcolo)] | unique), opened_at: ([.conns[].opened_at | strings | select(test(rfc))] | min_by(tkey)), conn_count: (.conns | length)}] | sort_by([.client_id, (if .opened_at == null then "" else (.opened_at | tkey) end)]) | {subcommand: "tunnel-connections", connector_count: length, connectors: .}'
 }
 
 sub_analytics_health() {
@@ -608,6 +628,7 @@ case "$SUB" in
   config-entrypoint) TOKVAR=CF_API_TOKEN_RULESETS; load_credential zone; sub_config_entrypoint ;;
   pagerules-ssl) TOKVAR=CF_API_TOKEN_PAGERULES_READ; load_credential zone; sub_pagerules_ssl ;;
   change-history) TOKVAR=CF_API_TOKEN_AUDIT; load_credential account; sub_change_history ;;
+  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ; load_credential tunnel; sub_tunnel_connections ;;
   analytics-health) need_hours "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health ;;
   analytics-edge-errors) need_hours "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_edge_errors ;;
   analytics-health-colo) need_colo_args "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health_colo ;;
