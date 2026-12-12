@@ -5,9 +5,18 @@
 # 9000 or 9443, or port = "any" on the public interface (#5274 Phase 3, ADR-068).
 #
 # String/heredoc/comment-aware HCL structural parser over every hcloud_firewall attached to
-# hcloud_server.web in apps/web-platform/infra/*.tf (rejecting *_override.tf / *.tf.json),
-# covering BOTH static `rule { ... }` and `dynamic "rule" { content { ... } }` blocks, failing
-# closed on non-literal direction/protocol, and pinning hcloud_firewall_attachment.web -> hcloud_firewall.web.
+# hcloud_server.web in apps/web-platform/infra/*.tf (rejecting override.tf / *_override.tf / *.tf.json),
+# covering static `rule { ... }`, `dynamic "rule" { content { ... } }`, `apply_to`, inline `firewall_ids`,
+# `label_selector` attachments, duplicate attachments, `count`/`for_each` disabling, and full-fleet
+# `server_ids` coverage, failing closed on non-literal or HCL2-templated (`${...}`/`%{...}`) attributes.
+#
+# CONTRACT & RESIDUALS:
+#   Guards: every root-level `hcloud_firewall`, `hcloud_firewall_attachment`, and `hcloud_server.web`
+#           in `apps/web-platform/infra/*.tf` using literal HCL attributes.
+#   R1 (residual): third-party Terraform child modules (`module "..."`) are outside this root-module
+#                  static sweep (checked separately by `terraform-target-parity.test.ts` and plan gates).
+#   R2 (residual): out-of-band Hetzner Cloud console / API firewall mutations outside Terraform are
+#                  caught by `scheduled-terraform-drift.yml`, not this static file guard.
 #
 # Run: bash apps/web-platform/infra/firewall-9000-deny.test.sh
 # Registered in .github/workflows/infra-validation.yml (via run-registered-suites.sh auto-glob).
@@ -166,7 +175,7 @@ def parse_literal_attr(rule_blk, attr):
         return None, None
     raw_val = m.group(1).strip()
     sm = re.fullmatch(r'"([^"]*)"', raw_val)
-    if sm and "${" not in sm.group(1):
+    if sm and "${" not in sm.group(1) and "%{" not in sm.group(1):
         return "literal", sm.group(1)
     return "non-literal", raw_val
 
@@ -174,7 +183,10 @@ target = sys.argv[1]
 errs = []
 
 if os.path.isdir(target):
-    overrides = sorted(glob.glob(os.path.join(target, "*_override.tf")) + glob.glob(os.path.join(target, "*.tf.json")))
+    overrides = sorted(
+        p for p in glob.glob(os.path.join(target, "*.tf"))
+        if os.path.basename(p) == "override.tf" or os.path.basename(p).endswith("_override.tf")
+    ) + sorted(glob.glob(os.path.join(target, "*.tf.json")))
     if overrides:
         errs.append(f"unsupported override/json files in infra dir: {[os.path.basename(p) for p in overrides]}")
     tf_files = sorted(glob.glob(os.path.join(target, "*.tf")))
@@ -183,25 +195,51 @@ else:
 
 fw_by_name = {}
 attachments = []
+attach_names_seen = set()
 for path in tf_files:
     clean = strip_hcl_comments_and_heredocs(open(path).read())
+    bn = os.path.basename(path)
     for groups, blk in extract_all_blocks(clean, r'resource\s+"hcloud_firewall"\s+"([^"]+)"\s*\{'):
         name = groups[0]
         if name in fw_by_name:
             errs.append(f"duplicate resource hcloud_firewall.{name}")
-        fw_by_name[name] = (os.path.basename(path), blk)
+        fw_by_name[name] = (bn, blk)
     for groups, blk in extract_all_blocks(clean, r'resource\s+"hcloud_firewall_attachment"\s+"([^"]+)"\s*\{'):
-        attachments.append((os.path.basename(path), groups[0], blk))
+        aname = groups[0]
+        if aname in attach_names_seen:
+            errs.append(f"duplicate resource hcloud_firewall_attachment.{aname}")
+        attach_names_seen.add(aname)
+        attachments.append((bn, aname, blk))
+    for _, wblk in extract_all_blocks(clean, r'resource\s+"hcloud_server"\s+"web"\s*\{'):
+        m_fids = re.search(r'(?m)^\s*firewall_ids\s*=\s*(.+?)\s*$', wblk)
+        if m_fids:
+            for fm in re.finditer(r'hcloud_firewall\.([A-Za-z0-9_-]+)\.id\b', m_fids.group(1)):
+                attachments.append((bn, f"inline:{fm.group(1)}", f"firewall_id = hcloud_firewall.{fm.group(1)}.id\nserver_ids = [for h in hcloud_server.web : h.id]"))
+            if not re.search(r'hcloud_firewall\.([A-Za-z0-9_-]+)\.id\b', m_fids.group(1)):
+                errs.append(f"hcloud_server.web inline firewall_ids uses non-literal expression: {m_fids.group(1)}")
 
 if "web" not in fw_by_name:
     print("FAIL: resource hcloud_firewall.web not found")
     sys.exit(1)
 
-# Collect EVERY hcloud_firewall attached to hcloud_server.web (additive Hetzner firewalls union rules).
+# Check inline apply_to blocks on every hcloud_firewall (Hetzner allows attaching via apply_to server/label_selector).
 web_attached_fws = []
+for fw_name, (_, fw_blk) in fw_by_name.items():
+    for _, ablk in extract_all_blocks(fw_blk, r'\bapply_to\s*\{'):
+        if re.search(r'hcloud_server\.web\b|label_selector\b', ablk) or re.search(r'\bserver\s*=\s*(?!hcloud_server\.(?:inngest|registry|git_data|bastion)\b)', ablk):
+            web_attached_fws.append(fw_name)
+
+# Collect EVERY hcloud_firewall attached to hcloud_server.web (additive Hetzner firewalls union rules).
 web_attach_ok = False
 for _, aname, ablk in attachments:
-    if re.search(r'\bserver_ids\b.*hcloud_server\.web\b', ablk, re.S):
+    if re.search(r'\blabel_selector\b', ablk):
+        fm = re.search(r'\bfirewall_id\s*=\s*hcloud_firewall\.([A-Za-z0-9_-]+)\.id\b', ablk)
+        if fm:
+            web_attached_fws.append(fm.group(1))
+        else:
+            errs.append(f"hcloud_firewall_attachment.{aname} uses label_selector with non-literal firewall_id")
+        continue
+    if re.search(r'\bserver_ids\b.*hcloud_server\.web\b', ablk, re.S) or re.search(r'\bserver_ids\s*=\s*local\.', ablk):
         fm = re.search(r'\bfirewall_id\s*=\s*hcloud_firewall\.([A-Za-z0-9_-]+)\.id\b', ablk)
         if not fm:
             errs.append(f"hcloud_firewall_attachment.{aname} attaches non-literal firewall_id to hcloud_server.web")
@@ -209,10 +247,15 @@ for _, aname, ablk in attachments:
             fw_name = fm.group(1)
             web_attached_fws.append(fw_name)
             if aname == "web" and fw_name == "web":
-                web_attach_ok = True
+                if re.search(r'(?m)^\s*(count|for_each)\s*=', ablk):
+                    errs.append("hcloud_firewall_attachment.web must not carry conditional count/for_each")
+                elif not re.search(r'\bserver_ids\s*=\s*\[for\s+\w+\s+in\s+hcloud_server\.web\s*:\s*\w+\.id\]', ablk):
+                    errs.append("hcloud_firewall_attachment.web server_ids must cover full hcloud_server.web fleet ([for h in hcloud_server.web : h.id])")
+                else:
+                    web_attach_ok = True
 
 if not web_attach_ok:
-    errs.append("resource hcloud_firewall_attachment.web missing or does not bind hcloud_firewall.web.id to hcloud_server.web")
+    errs.append("resource hcloud_firewall_attachment.web missing or does not bind hcloud_firewall.web.id to full hcloud_server.web fleet")
 
 total_rules = 0
 tcp_ports_seen = 0
@@ -358,8 +401,60 @@ _run_fw_mut "M8: non-canonical valid port 8080 & 9444" \
   "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"8080\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9444\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   0 ""
 
+# M9a: HCL2 %{...} directive in protocol MUST fail closed (TD-E1)
+_run_fw_mut "M9a: HCL2 template directive in protocol" \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"%{if true}tcp%{endif}\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
+  1 "non-literal or missing protocol"
+
+# M9b: count = 0 on hcloud_firewall_attachment.web MUST fail (SE-01)
+_run_fw_mut "M9b: count = 0 disables web attachment" \
+  's = s.replace("resource \"hcloud_firewall_attachment\" \"web\" {\n", "resource \"hcloud_firewall_attachment\" \"web\" {\n  count = 0\n", 1)' \
+  1 "must not carry conditional count/for_each"
+
+# M9c: partial-fleet server_ids dropping web-1 MUST fail (SE-01)
+_run_fw_mut "M9c: partial-fleet server_ids dropping web-1" \
+  's = s.replace("[for h in hcloud_server.web : h.id]", "[hcloud_server.web[\"web-2\"].id]", 1)' \
+  1 "must cover full hcloud_server.web fleet"
+
+# M9d: apply_to firewall opening 9443 MUST fail (SE-01 / PAT-02)
+_run_fw_mut "M9d: apply_to firewall opening 9443" \
+  's = s + "\nresource \"hcloud_firewall\" \"web_apply\" {\n  name = \"apply\"\n  apply_to {\n    label_selector = \"role=web\"\n  }\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n}\n"' \
+  1 "hcloud_firewall.web_apply opens denied port 9443"
+
+# M10: Directory-mode mutations (override.tf + inline firewall_ids on hcloud_server.web) (TD-E1 / PAT-02 / SE-01)
+cases=$((cases + 1))
+_D10="$TMP/dir_override"
+mkdir -p "$_D10"
+cp "$FW" "$_D10/firewall.tf"
+printf 'resource "hcloud_firewall" "x" { name = "x" }\n' > "$_D10/override.tf"
+_d10_rc=0; _d10_out="$(python3 "$TMP/check_fw.py" "$_D10" 2>&1)" || _d10_rc=$?
+if [[ "$_d10_rc" -eq 1 && "$_d10_out" == *"override.tf"* ]]; then pass
+else fail "M10a: directory-mode override.tf expected RED (rc=$_d10_rc out=$_d10_out)"; fi
+
+cases=$((cases + 1))
+_D11="$TMP/dir_inline_fw"
+mkdir -p "$_D11"
+cp "$FW" "$_D11/firewall.tf"
+cat > "$_D11/extra.tf" <<'TF'
+resource "hcloud_firewall" "inline_open" {
+  name = "inline-open"
+  rule {
+    direction  = "in"
+    protocol   = "tcp"
+    port       = "9443"
+    source_ips = ["0.0.0.0/0"]
+  }
+}
+resource "hcloud_server" "web" {
+  firewall_ids = [hcloud_firewall.inline_open.id]
+}
+TF
+_d11_rc=0; _d11_out="$(python3 "$TMP/check_fw.py" "$_D11" 2>&1)" || _d11_rc=$?
+if [[ "$_d11_rc" -eq 1 && "$_d11_out" == *"hcloud_firewall.inline_open opens denied port 9443"* ]]; then pass
+else fail "M10b: directory-mode inline firewall_ids expected RED (rc=$_d11_rc out=$_d11_out)"; fi
+
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=11
+FLOOR=17
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] firewall-9000-deny.test.sh anti-vacuity floor: only %d assertions ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

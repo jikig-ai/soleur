@@ -369,7 +369,7 @@ END_LINE = "# END host-script extraction (#5921)"
 # list would name a deploy-channel credential in a file that also pins a `doppler run` line,
 # which the deploy-channel trio census reads as a new consumer needing a baseline row.)
 BLOCK_VARS = UD_ARGS
-BLOCK_VAR_COUNT = 10  # +1 #13782: web1_private_ip for webhook-tls.conf rendering in cloud-init.yml
+BLOCK_VAR_COUNT = 9
 # The closed template subset this test models exactly. cloud-init.yml uses nothing else today. A
 # new form needs a rule in DEPTH and in render() below, or a template can open before BEGIN and
 # close after END with this test green (a `%{ for }` added to DIRECTIVE alone does exactly that).

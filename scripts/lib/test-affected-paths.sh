@@ -1919,11 +1919,10 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
   "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
 )
 
-# tests/scripts/workspaces-luks-recut-gate (#8385 slice 3, #13782) — the suite parses both caller and
-# callee workflow files by path inside embedded python3 blocks and sources the gate library.
+# tests/scripts/workspaces-luks-recut-gate (#8385 slice 3, #13782) — the suite parses caller/callee
+# workflow files, sweeps .github/workflows/*.{yml,yaml} for stray callers, and sources the gate library.
 AFFECTED_TESTS_SCRIPTS_WORKSPACES_LUKS_RECUT_GATE_PATHS=(
-  ".github/workflows/apply-web-platform-infra.yml"
-  ".github/workflows/workspaces-luks-recut.yml"
+  ".github/workflows/"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/lib/gate-suite-harness.sh"
   "tests/scripts/lib/plan-gate-preamble.sh"

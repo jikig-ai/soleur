@@ -2,24 +2,34 @@
 # Guard 1: webhook-tls-config-and-parity (#13782, ADR-344).
 #
 # Verifies:
-#   T1: webhook-tls.tf + server.tf — isolated doppler_project.webhook_tls & environment
+#   T1: webhook-tls.tf + server.tf + sibling *.tf — isolated doppler_project.webhook_tls & environment
 #       (prevent_destroy = true), read-only doppler_service_token.webhook_tls_web scoped to
 #       soleur-webhook-tls/prd, ECDSA P-256 key & leaf-as-trust-anchor cert (is_ca_certificate =
 #       false, prevent_destroy = true, ignore_changes = [ip_addresses], no early_renewal_hours,
-#       no dns_names), masked WEBHOOK_TLS_KEY/CERT in isolated project, masked base64
-#       WEBHOOK_TLS_CA in soleur/prd, zero webhook_tls refs in hcloud_server.web user_data, and
-#       zero credential refs in terraform_data.webhook_tls_ca_web2.
+#       no dns_names), masked WEBHOOK_TLS_KEY/CERT in isolated project with exact config/value,
+#       zero extra doppler_secret leaks across *.tf, masked base64 WEBHOOK_TLS_CA in soleur/prd,
+#       zero webhook_tls refs (direct or via locals) in hcloud_server.web user_data or
+#       terraform_data.webhook_tls_ca_web2.
 #   T2: webhook-tls.conf.tmpl + systemd units + webhook.service + cloud-init.yml +
 #       soleur-host-bootstrap.sh — single [webhook] section, syslog = yes, accept = ${bind_ip}:9443,
 #       sslVersionMin = TLSv1.3, TLS 1.3 ciphersuites, TIMEOUTidle >= 150, no debug/sslVersionMax,
 #       unit hardening + TimeoutStartSec=45, no EnvironmentFile=/User=/ConditionPathExists=,
 #       no fresh-host unit enablement.
 #   T3: soleur-webhook-tls.sh hermetic behavioral sandbox — flag-enforcing shims (exit 64 on
-#       wrong flags), sed-not-source proof, fetch happy/fallback/pubkey-mismatch/no-fallback,
-#       ALL health refusal arms (listener_down, wildcard bind, cert_missing without cert_expiring,
-#       tls13_fail, tls12_accepted, cert_mismatch, cert_expiring <90d, fetch_failed), #7797 xtrace
-#       refusal, and soleur-host-bootstrap.sh STAGE=webhook_tls_ca confirmed-404 vs 5xx fail-closed.
-#   M1-M6: structural mutation matrix + non-canonical valid control + AP-023 conservation check.
+#       wrong flags, exit 3 on inactive systemctl is-active), nonexistent-env-file isolation for
+#       health mode, sed-not-source proof, fetch happy/fallback/pubkey-mismatch/no-fallback,
+#       ALL health refusal arms (listener_down, wildcard bind, bind_ip_missing, ca_missing,
+#       cert_missing without cert_expiring, tls13_fail, tls12_accepted, cert_mismatch,
+#       cert_expiring <90d, fetch_failed), #7797 xtrace refusal, and soleur-host-bootstrap.sh
+#       STAGE=webhook_tls_ca exact-404 vs fail-closed + hardened PEM gates.
+#   M1-M6: batched structural mutation matrix + non-canonical valid control + AP-023 conservation check.
+#
+# CONTRACT & RESIDUALS:
+#   Guards: root-level HCL in apps/web-platform/infra/*.tf, stunnel4 INI, systemd units, and
+#           soleur-webhook-tls.sh + soleur-host-bootstrap.sh STAGE=webhook_tls_ca.
+#   R1 (residual): runtime stunnel4 binary TLS handshake behavior on live hosts is verified by
+#                  Leg 2 remote-exec (webhook_tls_install + webhook_tls_ca_web2 3-leg TLS 1.3 test).
+#   R2 (residual): Doppler project IAM outside Terraform is enforced by Doppler RBAC & drift runs.
 #
 # All fixtures are SYNTHESIZED (cq-test-fixtures-synthesized-only) and use 10.0.1.12 (web-3).
 # Run: bash apps/web-platform/infra/webhook-tls.test.sh
@@ -70,7 +80,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # ── Structural checker (Python, string/comment-aware, reusable across real tree + mutations) ──
 cat > "$TMP/check_struct.py" <<'PY'
-import re, sys
+import glob, os, re, sys
 
 def strip_hcl_comments(text):
     out = []
@@ -215,17 +225,39 @@ def check_all(tf_path, conf_path, svc_path, hsvc_path, htmr_path, srv_path, whsv
     if not re.search(r'\bvalidity_period_hours\s*=\s*87600\b', cert_blk):
         errs.append("tls_self_signed_cert.webhook_tls must set validity_period_hours = 87600")
 
-    for saddr, sname in (("doppler_secret.webhook_tls_key", "WEBHOOK_TLS_KEY"),
-                         ("doppler_secret.webhook_tls_cert", "WEBHOOK_TLS_CERT")):
+    for saddr, sname, sval in (
+        ("doppler_secret.webhook_tls_key", "WEBHOOK_TLS_KEY", "tls_private_key.webhook_tls.private_key_pem"),
+        ("doppler_secret.webhook_tls_cert", "WEBHOOK_TLS_CERT", "tls_self_signed_cert.webhook_tls.cert_pem"),
+    ):
         sblk = blocks.get(saddr, "")
         if not re.search(r'\bproject\s*=\s*doppler_project\.webhook_tls\.name\b', sblk):
             errs.append(f"{saddr} must target doppler_project.webhook_tls.name (isolated project)")
+        if not re.search(r'\bconfig\s*=\s*doppler_environment\.webhook_tls_prd\.slug\b', sblk):
+            errs.append(f"{saddr} must target doppler_environment.webhook_tls_prd.slug")
         if re.search(r'\bproject\s*=\s*"soleur"', sblk):
             errs.append(f"{saddr} must NEVER target soleur/prd")
         if not re.search(rf'\bname\s*=\s*"{sname}"', sblk):
             errs.append(f"{saddr} name must be {sname}")
+        if sval not in sblk:
+            errs.append(f"{saddr} must reference {sval}")
         if not re.search(r'\bvisibility\s*=\s*"masked"', sblk):
             errs.append(f'{saddr} must set visibility = "masked"')
+
+    # Sweep webhook-tls.tf + sibling *.tf for any extra doppler_secret leaking tls_private_key.webhook_tls
+    # or locals aliasing webhook_tls private key / service token (SE-03).
+    infra_dir = os.path.dirname(os.path.abspath(tf_path))
+    for sib in sorted(glob.glob(os.path.join(infra_dir, "*.tf"))):
+        sib_bn = os.path.basename(sib)
+        sib_clean = tf if os.path.abspath(sib) == os.path.abspath(tf_path) else strip_hcl_comments(open(sib).read())
+        for m_ds in re.finditer(r'resource\s+"doppler_secret"\s+"([^"]+)"\s*\{', sib_clean):
+            ds_name = m_ds.group(1)
+            ds_blk = extract_block(sib_clean[m_ds.start():], r'resource\s+"doppler_secret"\s+"[^"]+"\s*\{') or ""
+            if ds_name != "webhook_tls_key" and re.search(r'tls_private_key\.webhook_tls|webhook_tls_key|WEBHOOK_TLS_KEY', ds_blk):
+                errs.append(f"{sib_bn}: extra doppler_secret.{ds_name} leaks webhook_tls private key")
+        for m_loc in re.finditer(r'\blocals\s*\{', sib_clean):
+            loc_blk = extract_block(sib_clean[m_loc.start():], r'\blocals\s*\{') or ""
+            if re.search(r'tls_private_key\.webhook_tls|doppler_service_token\.webhook_tls_web|doppler_secret\.webhook_tls_key', loc_blk):
+                errs.append(f"{sib_bn}: locals block must not alias webhook_tls private key or token")
 
     ca_blk = blocks.get("doppler_secret.webhook_tls_ca", "")
     if not re.search(r'\bproject\s*=\s*"soleur"', ca_blk) or not re.search(r'\bconfig\s*=\s*"prd"', ca_blk):
@@ -370,10 +402,60 @@ def check_all(tf_path, conf_path, svc_path, hsvc_path, htmr_path, srv_path, whsv
 
     return errs
 
-errs = check_all(*sys.argv[1:10])
-for e in errs:
-    print(e)
-sys.exit(0 if not errs else 1)
+if __name__ == "__main__":
+    if sys.argv[1] == "--batch":
+        # PERF-03: run all structural mutations in one Python process (1x server.tf read instead of 16x).
+        base_paths = sys.argv[2:11]
+        base_names = [
+            "webhook-tls.tf", "webhook-tls.conf.tmpl", "soleur-webhook-tls.service",
+            "soleur-webhook-tls-health.service", "soleur-webhook-tls-health.timer",
+            "server.tf", "webhook.service", "cloud-init.yml", "soleur-host-bootstrap.sh",
+        ]
+        import tempfile
+        specs = [
+            ("M1a: sslVersionMin TLSv1.2", "webhook-tls.conf.tmpl", 's = s.replace("sslVersionMin = TLSv1.3", "sslVersionMin = TLSv1.2")', 1, "sslVersionMin"),
+            ("M1b: ciphersuites in global", "webhook-tls.conf.tmpl", 's = "ciphersuites = TLS_AES_256_GCM_SHA384\\n" + s', 1, "must sit inside [webhook]"),
+            ("M1c: debug = 7 added", "webhook-tls.conf.tmpl", 's = "debug = 7\\n" + s', 1, "must not set debug"),
+            ("M1d: TIMEOUTidle lowered to 60", "webhook-tls.conf.tmpl", 's = s.replace("TIMEOUTidle = 180", "TIMEOUTidle = 60")', 1, "TIMEOUTidle must be >= 150"),
+            ("M2a: empty webhook-tls.tf", "webhook-tls.tf", 's = "# empty\\n"', 1, "vacuity"),
+            ("M2b: empty webhook-tls.conf.tmpl", "webhook-tls.conf.tmpl", 's = "# empty\\n"', 1, "vacuity"),
+            ("M3a: WEBHOOK_TLS_KEY moved to soleur", "webhook-tls.tf", 's = s.replace("project    = doppler_project.webhook_tls.name", "project    = \\"soleur\\"", 1)', 1, "isolated project"),
+            ("M3b: token injected in webhook_tls_ca_web2", "server.tf", 's = s.replace("ca_sha256 = sha256(tls_self_signed_cert.webhook_tls.cert_pem)\\n  }", "ca_sha256 = sha256(tls_self_signed_cert.webhook_tls.cert_pem)\\n    tok = doppler_service_token.webhook_tls_web.key\\n  }", 1)', 1, "must never reference"),
+            ("M3c: extra doppler_secret leaks private key", "webhook-tls.tf", 's = s + "\\nresource \\"doppler_secret\\" \\"leak\\" {\\n  project = \\"soleur\\"\\n  config = \\"prd\\"\\n  name = \\"LEAK\\"\\n  value = tls_private_key.webhook_tls.private_key_pem\\n}\\n"', 1, "extra doppler_secret.leak"),
+            ("M4a: is_ca_certificate = true", "webhook-tls.tf", 's = s.replace("is_ca_certificate = false", "is_ca_certificate = true")', 1, "is_ca_certificate = false"),
+            ("M4b: early_renewal_hours added", "webhook-tls.tf", 's = s.replace("validity_period_hours = 87600", "validity_period_hours = 87600\\n  early_renewal_hours = 720")', 1, "early_renewal_hours"),
+            ("M4c: drop prevent_destroy on project", "webhook-tls.tf", 's = s.replace("lifecycle {\\n    prevent_destroy = true", "lifecycle {\\n    prevent_destroy = false", 1)', 1, "prevent_destroy = true"),
+            ("M4d: drop ignore_changes on cert", "webhook-tls.tf", 's = s.replace("ignore_changes = [ip_addresses]", "# removed")', 1, "ignore_changes = [ip_addresses]"),
+            ("M4e: EnvironmentFile= added to service", "soleur-webhook-tls.service", 's = s + "\\nEnvironmentFile=/etc/default/webhook-tls-doppler\\n"', 1, "EnvironmentFile="),
+            ("M4f: ConditionPathExists= added to service", "soleur-webhook-tls.service", 's = s + "\\nConditionPathExists=/etc/default/webhook-tls-doppler\\n"', 1, "ConditionPathExists="),
+            ("M6: non-canonical valid ciphersuites", "webhook-tls.conf.tmpl", 's = s.replace("ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256", "# reordered\\nciphersuites = TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384")', 0, ""),
+        ]
+        raw_cache = {name: open(p).read() for name, p in zip(base_names, base_paths)}
+        with tempfile.TemporaryDirectory() as td:
+            for name, content in raw_cache.items():
+                open(os.path.join(td, name), "w").write(content)
+            for label, target, code, expect_rc, needle in specs:
+                s = raw_cache[target]
+                ns = {"s": s}
+                exec(code, ns)
+                if ns["s"] == s:
+                    print(f"FAIL|{label}|mutator was a no-op")
+                    continue
+                tpath = os.path.join(td, target)
+                open(tpath, "w").write(ns["s"])
+                try:
+                    m_errs = check_all(*[os.path.join(td, n) for n in base_names])
+                finally:
+                    open(tpath, "w").write(s)
+                rc = 0 if not m_errs else 1
+                out = "; ".join(m_errs)
+                ok = (rc == 0 and not out) if expect_rc == 0 else (rc == 1 and needle in out)
+                print(f"{'PASS' if ok else 'FAIL'}|{label}|rc={rc} out={out}")
+        sys.exit(0)
+    errs = check_all(*sys.argv[1:10])
+    for e in errs:
+        print(e)
+    sys.exit(0 if not errs else 1)
 PY
 
 # T1 & T2: Real tree must pass cleanly.
@@ -383,75 +465,20 @@ _real_out="$(python3 "$TMP/check_struct.py" "$TF" "$CONF" "$SVC" "$HSVC" "$HTMR"
 if [[ "$_real_rc" -eq 0 && -z "$_real_out" ]]; then pass
 else fail "T1/T2 real tree structural check failed (rc=$_real_rc): $_real_out"; fi
 
-# Helper: copy real files into a fresh mutation dir and assert structural check returns expected rc + needle.
-run_mut() {
-  local label="$1" target="$2" py_mut="$3" expect_rc="$4" needle="$5"
-  local mdir="$TMP/mut_${cases}"
-  assert_fixture_dir "$mdir"
+# M1-M6: Batched structural mutation matrix (PERF-03: single python3 process).
+_bat_rc=0
+_bat_out="$(python3 "$TMP/check_struct.py" --batch "$TF" "$CONF" "$SVC" "$HSVC" "$HTMR" "$SRV" "$WHSVC" "$CINIT" "$BOOT" 2>&1)" || _bat_rc=$?
+if [[ "$_bat_rc" -ne 0 || -z "$_bat_out" ]]; then
   cases=$((cases + 1))
-  mkdir -p "$mdir"
-  cp "$TF" "$mdir/webhook-tls.tf"
-  cp "$CONF" "$mdir/webhook-tls.conf.tmpl"
-  cp "$SVC" "$mdir/soleur-webhook-tls.service"
-  cp "$HSVC" "$mdir/soleur-webhook-tls-health.service"
-  cp "$HTMR" "$mdir/soleur-webhook-tls-health.timer"
-  cp "$SRV" "$mdir/server.tf"
-  cp "$WHSVC" "$mdir/webhook.service"
-  cp "$CINIT" "$mdir/cloud-init.yml"
-  cp "$BOOT" "$mdir/soleur-host-bootstrap.sh"
-  if ! python3 - "$mdir/$target" "$py_mut" <<'PY'
-import sys
-p, code = sys.argv[1], sys.argv[2]
-s = open(p).read()
-ns = {"s": s}
-exec(code, ns)
-assert ns["s"] != s, "mutation was a no-op"
-open(p, "w").write(ns["s"])
-PY
-  then
-    fail "Mutation '$label': mutator failed to land"
-    return
-  fi
-  local out rc=0
-  out="$(python3 "$TMP/check_struct.py" \
-    "$mdir/webhook-tls.tf" "$mdir/webhook-tls.conf.tmpl" "$mdir/soleur-webhook-tls.service" \
-    "$mdir/soleur-webhook-tls-health.service" "$mdir/soleur-webhook-tls-health.timer" \
-    "$mdir/server.tf" "$mdir/webhook.service" "$mdir/cloud-init.yml" "$mdir/soleur-host-bootstrap.sh" 2>&1)" || rc=$?
-  if [[ "$expect_rc" == "0" ]]; then
-    if [[ "$rc" -eq 0 && -z "$out" ]]; then pass
-    else fail "Mutation '$label' expected PASS (rc=$rc out=$out)"; fi
-  else
-    if [[ "$rc" -eq 1 && "$out" == *"$needle"* ]]; then pass
-    else fail "Mutation '$label' expected RED(rc=1) with '$needle' (rc=$rc out=$out)"; fi
-  fi
-}
-
-# M1: downgrade sslVersionMin, move ciphersuites above [webhook], add debug = 7, lower TIMEOUTidle
-run_mut "M1a: sslVersionMin TLSv1.2" "webhook-tls.conf.tmpl" 's = s.replace("sslVersionMin = TLSv1.3", "sslVersionMin = TLSv1.2")' 1 "sslVersionMin"
-run_mut "M1b: ciphersuites in global" "webhook-tls.conf.tmpl" 's = "ciphersuites = TLS_AES_256_GCM_SHA384\n" + s' 1 "must sit inside [webhook]"
-run_mut "M1c: debug = 7 added" "webhook-tls.conf.tmpl" 's = "debug = 7\n" + s' 1 "must not set debug"
-run_mut "M1d: TIMEOUTidle lowered to 60" "webhook-tls.conf.tmpl" 's = s.replace("TIMEOUTidle = 180", "TIMEOUTidle = 60")' 1 "TIMEOUTidle must be >= 150"
-
-# M2: empty files (dispatch vacuity)
-run_mut "M2a: empty webhook-tls.tf" "webhook-tls.tf" 's = "# empty\n"' 1 "vacuity"
-run_mut "M2b: empty webhook-tls.conf.tmpl" "webhook-tls.conf.tmpl" 's = "# empty\n"' 1 "vacuity"
-
-# M3: key moved to soleur/prd OR credential injected into webhook_tls_ca_web2
-run_mut "M3a: WEBHOOK_TLS_KEY moved to soleur" "webhook-tls.tf" 's = s.replace("project    = doppler_project.webhook_tls.name", "project    = \"soleur\"", 1)' 1 "isolated project"
-run_mut "M3b: token injected in webhook_tls_ca_web2" "server.tf" 's = s.replace("ca_sha256 = sha256(tls_self_signed_cert.webhook_tls.cert_pem)\n  }", "ca_sha256 = sha256(tls_self_signed_cert.webhook_tls.cert_pem)\n    tok = doppler_service_token.webhook_tls_web.key\n  }", 1)' 1 "must never reference"
-
-# M4: is_ca_certificate=true, early_renewal_hours, drop prevent_destroy, drop ignore_changes, add EnvironmentFile=/ConditionPathExists=
-run_mut "M4a: is_ca_certificate = true" "webhook-tls.tf" 's = s.replace("is_ca_certificate = false", "is_ca_certificate = true")' 1 "is_ca_certificate = false"
-run_mut "M4b: early_renewal_hours added" "webhook-tls.tf" 's = s.replace("validity_period_hours = 87600", "validity_period_hours = 87600\n  early_renewal_hours = 720")' 1 "early_renewal_hours"
-run_mut "M4c: drop prevent_destroy on project" "webhook-tls.tf" 's = s.replace("lifecycle {\n    prevent_destroy = true", "lifecycle {\n    prevent_destroy = false", 1)' 1 "prevent_destroy = true"
-run_mut "M4d: drop ignore_changes on cert" "webhook-tls.tf" 's = s.replace("ignore_changes = [ip_addresses]", "# removed")' 1 "ignore_changes = [ip_addresses]"
-run_mut "M4e: EnvironmentFile= added to service" "soleur-webhook-tls.service" 's = s + "\nEnvironmentFile=/etc/default/webhook-tls-doppler\n"' 1 "EnvironmentFile="
-run_mut "M4f: ConditionPathExists= added to service" "soleur-webhook-tls.service" 's = s + "\nConditionPathExists=/etc/default/webhook-tls-doppler\n"' 1 "ConditionPathExists="
-
-# M6: non-canonical valid input (reordered ciphersuites + extra comments inside [webhook]) MUST PASS
-run_mut "M6: non-canonical valid ciphersuites" "webhook-tls.conf.tmpl" \
-  's = s.replace("ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256", "# reordered\nciphersuites = TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384")' \
-  0 ""
+  fail "M1-M6 batch runner exited rc=$_bat_rc: $_bat_out"
+else
+  while IFS='|' read -r _res _lbl _det; do
+    [[ -z "$_res" ]] && continue
+    cases=$((cases + 1))
+    if [[ "$_res" == "PASS" ]]; then pass
+    else fail "Mutation '$_lbl' failed ($_det)"; fi
+  done <<<"$_bat_out"
+fi
 
 # ── T3 & M5: Hermetic behavioral sandbox for soleur-webhook-tls.sh (uses 10.0.1.12 only) ──
 SBX="$TMP/sbx"
@@ -512,7 +539,11 @@ if [[ "$*" != *"soleur-webhook-tls"* ]]; then
   exit 64
 fi
 case "$1" in
-  is-active) printf '%s\n' "${MOCK_UNIT_STATE:-active}" ;;
+  is-active)
+    _st="${MOCK_UNIT_STATE:-active}"
+    printf '%s\n' "$_st"
+    [[ "$_st" == "active" ]] && exit 0 || exit 3
+    ;;
   show)      printf '%s\n' "${MOCK_NRESTARTS:-0}" ;;
   *)         echo "SHIM_REFUSED(systemctl): unexpected verb $1" >> "$SBX_ROOT/shim-refusals.log"; exit 64 ;;
 esac
@@ -559,9 +590,14 @@ SH
 chmod +x "$SBX/bin/"*
 
 _run_wtls() {
+  local _env_f="${WEBHOOK_TLS_ENV_FILE:-$SBX/etc/doppler.env}"
+  if [[ "${1:-}" != "fetch" ]]; then
+    _env_f="${WEBHOOK_TLS_ENV_FILE:-$SBX/nonexistent-must-not-read}"
+  fi
   PATH="$SBX/bin:$PATH" SBX_ROOT="$SBX" \
-    WEBHOOK_TLS_RUN_DIR="$SBX/run" WEBHOOK_TLS_ENV_FILE="$SBX/etc/doppler.env" \
-    WEBHOOK_TLS_CONF_FILE="$SBX/etc/webhook-tls.conf" WEBHOOK_TLS_CA_FILE="$SBX/etc/ca.pem" \
+    WEBHOOK_TLS_RUN_DIR="$SBX/run" WEBHOOK_TLS_ENV_FILE="$_env_f" \
+    WEBHOOK_TLS_CONF_FILE="${WEBHOOK_TLS_CONF_FILE:-$SBX/etc/webhook-tls.conf}" \
+    WEBHOOK_TLS_CA_FILE="${WEBHOOK_TLS_CA_FILE:-$SBX/etc/ca.pem}" \
     WEBHOOK_TLS_OWNER="$_MY_USER" WEBHOOK_TLS_GROUP="$_MY_GROUP" \
     bash "$SCRIPT" "$@"
 }
@@ -688,6 +724,23 @@ if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason
   pass
 else fail "T3l: fetch_rc=93 did not trigger fetch_failed (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
+# T3l2: Missing bind_ip in conf -> reason=bind_ip_missing (exits 0) (SE-04)
+cases=$((cases + 1))
+: > "$SBX/logger.log"
+printf '[webhook]\nconnect = 127.0.0.1:9000\n' > "$SBX/etc/no-bind.conf"
+_rc=0; WEBHOOK_TLS_CONF_FILE="$SBX/etc/no-bind.conf" _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*bind_ip_missing' "$SBX/logger.log"; then
+  pass
+else fail "T3l2: missing accept bind_ip did not trigger bind_ip_missing (rc=$_rc): $(cat "$SBX/logger.log")"; fi
+
+# T3l3: Missing pinned CA file -> reason=ca_missing (exits 0) (SE-04)
+cases=$((cases + 1))
+: > "$SBX/logger.log"
+_rc=0; WEBHOOK_TLS_CA_FILE="$SBX/etc/no-such-ca.pem" _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*ca_missing' "$SBX/logger.log"; then
+  pass
+else fail "T3l3: missing CA file did not trigger ca_missing (rc=$_rc): $(cat "$SBX/logger.log")"; fi
+
 # T3m: #7797 xtrace refusal exits 78 before invoking doppler
 cases=$((cases + 1))
 rm -f "$SBX/doppler.invoked"
@@ -697,7 +750,7 @@ PATH="$SBX/bin:$PATH" SBX_ROOT="$SBX" WEBHOOK_TLS_RUN_DIR="$SBX/run" \
 if [[ "$_xt_rc" -eq 78 && ! -f "$SBX/doppler.invoked" ]]; then pass
 else fail "T3m: bash -x expected exit 78 without doppler invocation (rc=$_xt_rc)"; fi
 
-# T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca confirmed-404 vs 5xx fail-closed + all 4 PEM gates
+# T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca exact-404 vs fail-closed + hardened PEM gates (TD-E3 / DIG-02 / DIG-03)
 cases=$((cases + 1))
 _BOOT_CHK_RC=0
 python3 - "$BOOT" <<'PY' || _BOOT_CHK_RC=$?
@@ -705,13 +758,23 @@ import re, sys
 s = open(sys.argv[1]).read()
 m = re.search(r'STAGE=webhook_tls_ca;(.*?)(?=\n# Bounded private-NIC wait)', s, re.S)
 assert m, "STAGE=webhook_tls_ca block not found"
-blk = m.group(1)
+blk = "\n".join(l for l in m.group(1).splitlines() if not l.lstrip().startswith("#"))
 assert blk.index('[ ! -L /etc/soleur ]') < blk.index('install -d -o root -g root -m 0755 /etc/soleur'), "symlink check must precede install -d"
 assert 'WTLS_ABSENT=0' in blk and 'WTLS_ABSENT=1' in blk, "missing WTLS_ABSENT latch"
+assert 'WTLS_B64=""' in blk.split('break', 1)[1], "WTLS_B64 must be cleared on failed fetch (DIG-03)"
+cm = re.search(r'case "\$WTLS_ERR" in\n(.*?)\n\s*esac', blk, re.S)
+assert cm, "missing case $WTLS_ERR block"
+arms = [l.strip() for l in cm.group(1).splitlines() if l.strip().endswith(')')]
+assert arms == ['*"Could not find requested secret"*)'], f"WTLS_ERR case must match ONLY confirmed secret-404, got {arms!r}"
 assert 'elif [ "$WTLS_ABSENT" -eq 1 ]; then' in blk and '\nelse\n  exit 1\nfi' in blk, "non-404 errors must fail closed (exit 1)"
 assert 'timeout -k 5 15' in blk, "missing -k 5 on timeout"
-for pem_gate in ("grep -q 'PRIVATE KEY'", "^-----BEGIN CERTIFICATE-----$", "-checkend 86400", "*'CA:TRUE'*)"):
-    assert pem_gate in blk, f"missing STAGE=webhook_tls_ca PEM gate: {pem_gate}"
+assert "tr -d '\\r'" in blk, "missing CR stripping before PEM count (DIG-02)"
+assert '[ "$WTLS_CA_BYTES" -gt 0 ] && [ "$WTLS_CA_BYTES" -le 16384 ]' in blk, "missing PEM size bound"
+assert "[ \"$(grep -c 'BEGIN CERTIFICATE' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing BEGIN CERTIFICATE count == 1"
+assert "[ \"$(grep -c 'END CERTIFICATE' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing END CERTIFICATE count == 1"
+assert "grep -q 'PRIVATE KEY'" in blk and "-checkend 86400" in blk, "missing PRIVATE KEY / checkend PEM gate"
+ca_case = re.search(r'case "\$WTLS_CA_TEXT" in\n(.*?)\n\s*esac', blk, re.S)
+assert ca_case and "*'CA:TRUE'*|*'Certificate Sign'*)" in ca_case.group(1) and "exit 1" in ca_case.group(1), "CA:TRUE / Certificate Sign gate must rm & exit 1"
 PY
 if [[ "$_BOOT_CHK_RC" -eq 0 ]]; then pass
 else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed/PEM-gate check failed"; fi
@@ -722,7 +785,7 @@ if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
 else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=32
+FLOOR=35
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

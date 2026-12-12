@@ -883,7 +883,6 @@ install -d -o root -g root -m 0755 /etc/soleur
 WTLS_TOK=$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/webhook-deploy 2>/dev/null | tail -n 1 || true)
 [ -n "$WTLS_TOK" ]
 WTLS_B64=""
-WTLS_ERR=""
 WTLS_ABSENT=0
 : "${HOME:=/root}"; export HOME
 _wtls_try=0
@@ -892,32 +891,34 @@ while [ "$_wtls_try" -lt 3 ]; do
   _wtls_err_file=$(mktemp /etc/soleur/.webhook-tls-err.XXXXXX)
   if WTLS_B64=$( (DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd) 2>"$_wtls_err_file" ) && [ -n "$WTLS_B64" ]; then
     rm -f "$_wtls_err_file"
-    WTLS_ERR=""
     break
   fi
+  WTLS_B64=""
   WTLS_ERR=$(cat "$_wtls_err_file" 2>/dev/null || true)
   rm -f "$_wtls_err_file"
   case "$WTLS_ERR" in
-    *"Could not find requested secret"*|*"not found"*|*"404"*)
+    *"Could not find requested secret"*)
       WTLS_ABSENT=1
       break
       ;;
   esac
-  [ "$_wtls_try" -lt 3 ] && sleep 3
+  if [ "$_wtls_try" -lt 3 ]; then sleep 3; fi
 done
 if [ -n "$WTLS_B64" ]; then
   WTLS_CA_TMP=$(mktemp /etc/soleur/.webhook-tls-ca.XXXXXX)
-  printf '%s' "$WTLS_B64" | base64 -d > "$WTLS_CA_TMP"
-  [ -s "$WTLS_CA_TMP" ]
+  printf '%s' "$WTLS_B64" | base64 -d | tr -d '\r' > "$WTLS_CA_TMP"
+  WTLS_CA_BYTES=$(wc -c < "$WTLS_CA_TMP")
+  [ "$WTLS_CA_BYTES" -gt 0 ] && [ "$WTLS_CA_BYTES" -le 16384 ]
   if grep -q 'PRIVATE KEY' "$WTLS_CA_TMP"; then
     rm -f "$WTLS_CA_TMP"
     exit 1
   fi
-  [ "$(grep -c '^-----BEGIN CERTIFICATE-----$' "$WTLS_CA_TMP")" -eq 1 ]
+  [ "$(grep -c 'BEGIN CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
+  [ "$(grep -c 'END CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
   openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null
   WTLS_CA_TEXT=$(openssl x509 -in "$WTLS_CA_TMP" -noout -text)
   case "$WTLS_CA_TEXT" in
-    *'CA:TRUE'*)
+    *'CA:TRUE'*|*'Certificate Sign'*)
       rm -f "$WTLS_CA_TMP"
       exit 1
       ;;

@@ -266,21 +266,27 @@ if [[ "$_rrc" == 1 && "$_rout" == *"::error::"*"#6604"* && "$_rout" == *"new PR"
 else fail "R2: workspaces_luks_recut's first step must print ::error:: naming #6604 and the new-PR recovery, then exit 1 (rc=${_rrc} out=${_rout:0:160})"; fi
 
 # Guard 3 (#8385 slice 3, #13782): structural caller/callee wiring + mutation matrix.
-# Verifies apply-web-platform-infra.yml is the SOLE caller of ./.github/workflows/workspaces-luks-recut.yml
-# with concurrency: web-1-swap, workflow-level concurrency, exact with:/secrets: mappings (never
-# secrets: inherit), and the callee triggers ONLY on workflow_call, has a single job, forbids
-# defaults.run.shell and post-step-0 if: always()/failure(), preserves environment: workspaces-luks-cutover,
-# pins runs-on/timeout-minutes/permissions, redeclares env:, omits concurrency:, and retains step 0 exit 1.
+# CONTRACT & RESIDUALS:
+#   Guards: apply-web-platform-infra.yml is the SOLE caller across .github/workflows/*.{yml,yaml} of
+#           ./.github/workflows/workspaces-luks-recut.yml with concurrency: web-1-swap, workflow-level
+#           concurrency, exact with:/secrets: mappings (never secrets: inherit), callee workflow_call-only,
+#           single job, no defaults.run.shell, no post-step-0 if: always()/failure()/!cancelled() (case-
+#           insensitive) except a strictly bounded no-secrets summary step, environment: workspaces-luks-cutover,
+#           runs-on/timeout-minutes/permissions, redeclared env:, omitted concurrency:, and step 0 exit 1.
+#   R1 (residual): GitHub Actions org/repo-level reusable workflow calls from EXTERNAL repositories are
+#                  out of scope (this repo is private and Guard 3 sweeps local .github/workflows/*.{yml,yaml}).
 _G3_RC=0
 _G3_OUT="$(python3 - "$APPLY_WF" "$RECUT_WF" "$WF_DIR" <<'PY'
 import copy, glob, os, re, sys, yaml
+
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 apply_raw = open(sys.argv[1]).read()
 recut_raw = open(sys.argv[2]).read()
 wf_dir = sys.argv[3]
 
 def load_doc(text):
-    d = yaml.safe_load(text) or {}
+    d = yaml.load(text, Loader=YAML_LOADER) or {}
     if True in d and "on" not in d:
         d["on"] = d.pop(True)
     return d
@@ -380,31 +386,48 @@ def check_wiring(caller_doc, callee_doc, other_callers=None):
         errs.append("callee step 0 missing unconditional retired #6604 exit 1")
     for idx, st in enumerate(steps[1:], start=1):
         st_if = str((st or {}).get("if") or "")
-        if re.search(r'\b(always|failure)\s*\(', st_if):
+        if re.search(r'(?:\b(?:always|failure)\s*\(|!\s*cancelled\s*\()', st_if, re.I):
             st_run = str((st or {}).get("run") or "")
+            st_env = (st or {}).get("env") or {}
+            env_has_secrets = "secrets." in str(st_env)
+            # Summary step may only write static/status markdown to GITHUB_STEP_SUMMARY (no secrets, no execs)
+            has_disallowed_cmd = bool(re.search(
+                r'\b(terraform|doppler|ssh|curl|wget|hcloud|python|python3|node|bun|bash|sh|gh|git|eval|exec|base64|nc|socat)\b|\$\(|`',
+                st_run,
+            ))
             is_summary_only = (
                 idx == len(steps) - 1
                 and "uses" not in (st or {})
+                and not env_has_secrets
                 and "GITHUB_STEP_SUMMARY" in st_run
-                and not re.search(r'\b(terraform|doppler|ssh|curl|hcloud)\b', st_run)
+                and "secrets." not in st_run
+                and not has_disallowed_cmd
             )
             if not is_summary_only:
                 errs.append(f"callee step {idx} carries forbidden if: {st_if!r} bypassing step 0 retirement")
     return errs
 
+def scan_extra_callers(directory):
+    found = []
+    paths = sorted(glob.glob(os.path.join(directory, "*.yml")) + glob.glob(os.path.join(directory, "*.yaml")))
+    for wf_path in paths:
+        bn = os.path.basename(wf_path)
+        if bn in ("apply-web-platform-infra.yml", "workspaces-luks-recut.yml"):
+            continue
+        raw = open(wf_path).read()
+        if "workspaces-luks-recut" not in raw:
+            continue
+        doc = load_doc(raw)
+        for jn, jv in (doc.get("jobs") or {}).items():
+            if isinstance(jv, dict) and "workspaces-luks-recut.yml" in str(jv.get("uses") or ""):
+                found.append(f"{bn}:{jn}")
+    return found
+
 caller = load_doc(apply_raw)
 callee = load_doc(recut_raw)
 
-# Scan every other workflow in .github/workflows/*.yml for stray callers of workspaces-luks-recut.yml
-extra_callers = []
-for wf_path in sorted(glob.glob(os.path.join(wf_dir, "*.yml"))):
-    bn = os.path.basename(wf_path)
-    if bn in ("apply-web-platform-infra.yml", "workspaces-luks-recut.yml"):
-        continue
-    doc = load_doc(open(wf_path).read())
-    for jn, jv in (doc.get("jobs") or {}).items():
-        if isinstance(jv, dict) and "workspaces-luks-recut.yml" in str(jv.get("uses") or ""):
-            extra_callers.append(f"{bn}:{jn}")
+# Scan every other workflow in .github/workflows/*.{yml,yaml} for stray callers of workspaces-luks-recut.yml
+extra_callers = scan_extra_callers(wf_dir)
 
 results = []
 def record(tag, ok, detail=""):
@@ -449,10 +472,30 @@ p_m3b = copy.deepcopy(caller)
 p_m3b["jobs"] = {}
 record("M3_DISPATCH", len(check_wiring(p_m3a, callee)) > 0 and len(check_wiring(p_m3b, callee)) > 0, "dispatch vacuity not caught")
 
-# M5a: post-step-0 if: always() bypass (G3-01) -> MUST fail
+# M5a: post-step-0 if: always() / ALWAYS() / !cancelled() bypasses (G3-01 / PAT-03 / SE-02) -> MUST fail
 c_m5a = copy.deepcopy(callee)
 c_m5a["jobs"]["workspaces_luks_recut"]["steps"][1]["if"] = "always()"
 expect_red("M5A_IF_ALWAYS", check_wiring(caller, c_m5a), "forbidden if:")
+c_m5a2 = copy.deepcopy(callee)
+c_m5a2["jobs"]["workspaces_luks_recut"]["steps"][1]["if"] = "ALWAYS()"
+expect_red("M5A2_IF_UPPER", check_wiring(caller, c_m5a2), "forbidden if:")
+c_m5a3 = copy.deepcopy(callee)
+c_m5a3["jobs"]["workspaces_luks_recut"]["steps"][1]["if"] = "!cancelled()"
+expect_red("M5A3_IF_NOT_CANCELLED", check_wiring(caller, c_m5a3), "forbidden if:")
+
+# M5f: summary step carrying secrets.* in env: -> MUST fail (TD-E2)
+c_m5f = copy.deepcopy(callee)
+c_m5f["jobs"]["workspaces_luks_recut"]["steps"][-1]["env"] = {"TOK": "${{ secrets.DOPPLER_TOKEN }}"}
+expect_red("M5F_SUMMARY_SECRETS", check_wiring(caller, c_m5f), "forbidden if:")
+
+# M5g: stray .yaml caller in workflow directory -> MUST fail (PAT-03 / TD-E2 / SE-02)
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    open(os.path.join(td, "stray-caller.yaml"), "w").write(
+        "on: workflow_dispatch\njobs:\n  sneak:\n    uses: ./.github/workflows/workspaces-luks-recut.yml\n"
+    )
+    stray = scan_extra_callers(td)
+    expect_red("M5G_STRAY_YAML", check_wiring(caller, callee, stray), "stray-caller.yaml:sneak")
 
 # M5b: defaults.run.shell override (G3-02) -> MUST fail
 c_m5b = copy.deepcopy(callee)
@@ -511,11 +554,11 @@ done <<<"$_G3_OUT"
 # A FLOOR, NOT EQUALITY — the count is developer-incremented, so `-eq` would redden the
 # suite on every legitimately-added assertion and train people to bump it unread.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 50 ]]; then
+if [[ "$_ran" -lt 54 ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 50. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 54. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 50)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 54)\n' "$_ran"
 fi
 
 echo ""
