@@ -96,7 +96,7 @@ FAIL=0
 # broken-fixture FAIL, and never free coverage. Construction-invariant checks
 # are fail-only, ZERO counted, so a skipped row charges exactly its cost.
 SKIPPED_ASSERTIONS=0
-MIN_ASSERTIONS=674   # anti-vacuity floor = the green run's exact count (665 nominal on 2026-10-04, +3 for the lowercase Tier-A row — the floor had drifted below the real count as rows were added without a bump; re-derived 2026-10-23 at 673 with #10921, re-measured 674 in the fix round: fl.walk's precondition became fail-only/zero-counted (−1) and the skip-machinery selftest's verdict now LANDS on live counters (+1 — it was previously emitted inside the snapshot window and erased, contributing 0); raise when adding rows, never lower it silently
+MIN_ASSERTIONS=753   # anti-vacuity floor = the green run's exact count (665 nominal on 2026-10-04, +3 for the lowercase Tier-A row — the floor had drifted below the real count as rows were added without a bump; re-derived 2026-10-23 at 673 with #10921, re-measured 674 in the fix round; raised 674 -> 753 on 2026-12-12 for #13696 mint-infra-app-token shell/env/HOME parity + mutants; raise when adding rows, never lower it silently
 
 pass() { echo "PASS [$1]"; PASS=$((PASS+1)); }
 fail() { echo "FAIL [$1]: $2"; FAIL=$((FAIL+1)); }
@@ -1651,7 +1651,7 @@ echo "=== Composite (mint-infra-app-token) ==="
 # exactly soleur-infra-app and soleur-infra-privileged before any Doppler call). The
 # source is named in ARGV so this stub can see it — the harness unsets DOPPLER_PROJECT
 # and DOPPLER_CONFIG, so an env-var form would read nothing. The stub accepts ONE
-# project per run (DOPPLER_EXPECT_PROJECT, default the narrow project), like a Doppler
+# project per run (MINT_EXPECT_PROJECT, default the narrow project), like a Doppler
 # service token, which is bound to one project and refused for any other.
 CDIR="$TMP/composite"; CBIN="$CDIR/bin"; mkdir -p "$CBIN"
 extract_comp() { awk '/^      run: \|[[:space:]]*$/ {on=1; next} on' "$1" | sed 's/^        //'; }
@@ -1660,13 +1660,14 @@ if grep -qF 'INSTALL_RESP=$(bc_curl mint-infra-app-token '"'"'Authorization:Bear
 else fail 'comp:extracted' "could not extract the composite run block from $COMPOSITE"; fi
 openssl genrsa 2048 > "$CDIR/key.pem" 2>/dev/null
 # doppler: logs its argv, and refuses (exit 1) unless the argv carries exactly
-# `--project $DOPPLER_EXPECT_PROJECT --config prd` (default soleur-infra-app) and names
-# one of the two keys.
-cat > "$CBIN/doppler" <<STUB
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >> "\${DOPPLER_LOG:?unset}"
+# `--project $MINT_EXPECT_PROJECT --config prd` (default soleur-infra-app) and names
+# one of the two keys. Uses `#!<bash> -p` so planted BASH_ENV/BASH_FUNC_* never run inside stubs.
+_COMP_BASH="$(command -v bash)"
+printf '#!%s -p\n' "$_COMP_BASH" > "$CBIN/doppler"
+cat >> "$CBIN/doppler" <<STUB
+printf '%s\n' "\$*" >> "\${MINT_DOPPLER_LOG:?unset}"
 case " \$* " in
-  *" --project \${DOPPLER_EXPECT_PROJECT:-soleur-infra-app} --config prd "*) : ;;
+  *" --project \${MINT_EXPECT_PROJECT:-soleur-infra-app} --config prd "*) : ;;
   *) echo "doppler-stub: wrong project/config: \$*" >&2; exit 1 ;;
 esac
 case "\$1 \$2 \$3" in
@@ -1675,8 +1676,8 @@ case "\$1 \$2 \$3" in
   *) exit 1 ;;
 esac
 STUB
-cat > "$CBIN/curl" <<'STUB'
-#!/usr/bin/env bash
+printf '#!%s -p\n' "$_COMP_BASH" > "$CBIN/curl"
+cat >> "$CBIN/curl" <<'STUB'
 { printf -- '--call--\n'; printf '%s\n' "$@"; } >> "${CURL_LOG:?unset}"
 # CURL_FAIL=<rc>: the exchange POST dies at the transport layer (timeout/DNS).
 [[ -n "${CURL_FAIL:-}" && " $* " == *" POST "* ]] && { echo "curl: (28) Operation timed out" >&2; exit "$CURL_FAIL"; }
@@ -1690,15 +1691,39 @@ chmod +x "$CBIN/doppler" "$CBIN/curl"
 # runner substitutes for an omitted input; run_comp emulates that binding with it.
 comp_default() { python3 -c 'import sys, yaml; print(((yaml.safe_load(open(sys.argv[1])).get("inputs") or {}).get("doppler-project") or {}).get("default", "NONE"))' "$1"; }
 COMP_DEFAULT=$(comp_default "$COMPOSITE")
+comp_shell() { python3 -c 'import sys, yaml
+steps = (yaml.safe_load(open(sys.argv[1])).get("runs") or {}).get("steps") or []
+sh = steps[0].get("shell", "") if len(steps) == 1 else ""
+print("bash --noprofile --norc -eo pipefail {0}" if sh == "bash" else sh)' "$1"; }
+COMP_SHELL=$(comp_shell "$COMPOSITE")
+COMP_EXTRA_ENV=()
 # run_comp <label> <permissions> <repositories> [response-json] [doppler-token] [installation-id] [run.sh]
 run_comp() {
+  local rt="${COMP_RUNNER_TEMP:-$CDIR/rt-$1}" sh_str="${COMP_SHELL_OVERRIDE:-$COMP_SHELL}"
+  assert_fixture_dir "$TMP"
+  mkdir -p "$rt" "$CDIR/home-$1"
   CLOG="$CDIR/$1.curl"; COUT="$CDIR/$1.out"; DLOG="$CDIR/$1.doppler"; : > "$CLOG"; : > "$COUT"; : > "$DLOG"
+  COMP_LAST_RT="$rt"
+  local -a sh_toks sh_argv=() rt_env=("RUNNER_TEMP=$rt")
+  [[ "${COMP_RUNNER_TEMP_UNSET:-}" != 1 ]] || rt_env=()
+  read -r -a sh_toks < <(printf '%s\n' "$sh_str")
+  local _t _script="${7:-$CDIR/run.sh}"
+  for _t in "${sh_toks[@]}"; do
+    if [[ "$_t" == "{0}" ]]; then sh_argv+=("$_script"); else sh_argv+=("$_t"); fi
+  done
   CRC=0
-  env -u SCOPE_PERMISSIONS -u SCOPE_REPOSITORIES -u CURL_RESP -u DOPPLER_PROJECT -u DOPPLER_CONFIG ${CURL_FAIL:+CURL_FAIL="$CURL_FAIL"} \
-    ${4:+CURL_RESP="$4"} PATH="$CBIN:$PATH" CURL_LOG="$CLOG" DOPPLER_LOG="$DLOG" \
+  env -i \
+    PATH="$CBIN:/usr/bin:/bin" \
+    HOME="${COMP_HOME:-$CDIR/home-$1}" \
+    "${rt_env[@]}" \
+    ${CURL_FAIL:+CURL_FAIL="$CURL_FAIL"} \
+    ${4:+CURL_RESP="$4"} \
+    ${MINT_EXPECT_PROJECT:+MINT_EXPECT_PROJECT="$MINT_EXPECT_PROJECT"} \
+    CURL_LOG="$CLOG" MINT_DOPPLER_LOG="$DLOG" \
     DOPPLER_TOKEN="${5-fixture}" INSTALLATION_ID="${6-166065653}" DOPPLER_SOURCE="${COMP_SOURCE-$COMP_DEFAULT}" \
-    SCOPE_PERMISSIONS="$2" SCOPE_REPOSITORIES="$3" RUNNER_TEMP="$CDIR" GITHUB_OUTPUT="$COUT" GITHUB_WORKSPACE="$REPO_ROOT" \
-    bash --noprofile --norc -eo pipefail "${7:-$CDIR/run.sh}" > "$CDIR/$1.stdout" 2>&1 || CRC=$?
+    SCOPE_PERMISSIONS="$2" SCOPE_REPOSITORIES="$3" GITHUB_OUTPUT="$COUT" GITHUB_WORKSPACE="$REPO_ROOT" \
+    "${COMP_EXTRA_ENV[@]}" \
+    "${sh_argv[@]}" > "$CDIR/$1.stdout" 2>&1 || CRC=$?
 }
 calls() { grep -c -- '^--call--$' "$CLOG" || true; }
 dcalls() { grep -c '' "$DLOG" || true; }
@@ -1724,7 +1749,7 @@ a_eq 'comp.scoped:doppler-argv' "$(cat "$DLOG")" $'secrets get GITHUB_INFRA_APP_
 a_eq 'comp.scoped:notice' "$(grep -c '^::notice title=app-token::app=soleur-infra installation=166065653 permissions={"actions":"write","metadata":"read"} source=soleur-infra-app/prd$' "$CDIR/scoped.stdout" || true)" 1
 # The explicit broad source (the apply-github-infra caller's shape): reads that project
 # (the stub expects it for this run) and succeeds; the notice names it.
-DOPPLER_EXPECT_PROJECT=soleur-infra-privileged COMP_SOURCE=soleur-infra-privileged run_comp privileged '{"actions":"write"}' soleur "$R_OK"
+MINT_EXPECT_PROJECT=soleur-infra-privileged COMP_SOURCE=soleur-infra-privileged run_comp privileged '{"actions":"write"}' soleur "$R_OK"
 a_eq 'comp.privileged:rc' "$CRC" 0
 a_eq 'comp.privileged:token-out' "$(cat "$COUT")" 'token=fixture-installation-credential'
 a_eq 'comp.privileged:doppler-argv' "$(cat "$DLOG")" $'secrets get GITHUB_INFRA_APP_ID --plain --project soleur-infra-privileged --config prd\nsecrets get GITHUB_INFRA_APP_PRIVATE_KEY --plain --project soleur-infra-privileged --config prd'
@@ -1826,19 +1851,23 @@ a_eq 'comp.transport-fail:no-token-out' "$(cat "$COUT")" ''
 cat > "$CDIR/shape.py" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
+ld = yaml.safe_load(open(sys.argv[2]))
+l_shells = [s.get("shell") for s in (ld.get("runs") or {}).get("steps") or [] if isinstance(s, dict) and "run" in s]
+loader_shell = l_shells[0] if len(l_shells) == 2 and l_shells[0] == l_shells[1] and isinstance(l_shells[0], str) and l_shells[0].startswith("/usr/bin/env ") else None
 steps = (d.get("runs") or {}).get("steps") or []
 st = steps[0] if len(steps) == 1 else {}
 want_env = {"DOPPLER_TOKEN": "${{ inputs.doppler-token }}", "INSTALLATION_ID": "${{ inputs.installation-id }}",
             "SCOPE_PERMISSIONS": "${{ inputs.permissions }}", "SCOPE_REPOSITORIES": "${{ inputs.repositories }}",
             "DOPPLER_SOURCE": "${{ inputs.doppler-project }}"}
-ok = (len(steps) == 1 and set(st) == {"name", "id", "shell", "env", "run"} and st.get("id") == "mint"
-      and st.get("shell") == "bash" and st.get("env") == want_env
+ok = (loader_shell is not None and len(steps) == 1 and set(st) == {"name", "id", "shell", "env", "run"} and st.get("id") == "mint"
+      and st.get("shell") == loader_shell and st.get("env") == want_env
       and ((d.get("outputs") or {}).get("token") or {}).get("value") == "${{ steps.mint.outputs.token }}"
       and set((d.get("inputs") or {})) == {"doppler-token", "doppler-project", "installation-id", "permissions", "repositories"}
       and ((d.get("inputs") or {}).get("doppler-project") or {}).get("required") is False)
-print("OK" if ok else "BAD keys=%s env=%s" % (sorted(st), st.get("env")))
+print("OK" if ok else "BAD keys=%s shell=%r want=%r env=%s" % (sorted(st), st.get("shell"), loader_shell, st.get("env")))
 PY
-comp_shape=$(python3 "$CDIR/shape.py" "$COMPOSITE")
+LOADER_ACTION="$REPO_ROOT/.github/actions/infra-credentials/action.yml"
+comp_shape=$(python3 "$CDIR/shape.py" "$COMPOSITE" "$LOADER_ACTION")
 a_eq 'comp.shape:exact' "$comp_shape" OK
 comp_shape_mut() { # comp_shape_mut <id> <old> <new> — mutate a copy; the shape check must say BAD
   local cid="$1" cdst="$CDIR/action.shape-$1.yml" got
@@ -1850,12 +1879,14 @@ if s.count(old) != 1: sys.exit(2)
 open(dst, "w").write(s.replace(old, new, 1))
 PY
   if [[ $? -ne 0 ]] || cmp -s "$COMPOSITE" "$cdst"; then fail "comp.shape-mut-$cid:landed" "anchor did not land"; return; fi
-  got=$(python3 "$CDIR/shape.py" "$cdst")
+  got=$(python3 "$CDIR/shape.py" "$cdst" "$LOADER_ACTION")
   a_eq "comp.shape-mut-$cid:caught" "${got%% *}" BAD
 }
 comp_shape_mut continue-on-error $'      id: mint\n' $'      id: mint\n      continue-on-error: true\n'
 comp_shape_mut env-swapped 'SCOPE_PERMISSIONS: ${{ inputs.permissions }}' 'SCOPE_PERMISSIONS: ${{ inputs.repositories }}'
 comp_shape_mut output-rewired 'value: ${{ steps.mint.outputs.token }}' 'value: ${{ steps.other.outputs.token }}'
+comp_shape_mut shell-plain "      shell: $COMP_SHELL" '      shell: bash'
+comp_shape_mut second-step $'    - name: Mint installation token\n' $'    - name: extra\n      shell: bash\n      run: "true"\n    - name: Mint installation token\n'
 # comp_mut <id> <old> <new> [nth] — copy the composite with `old` replaced by `new`
 # (every occurrence, or only the nth when given), extract its run block to
 # $CDIR/run.mut-<id>.sh and leave the copy at $CDIR/action.mut-<id>.yml. The anchor must
@@ -1910,6 +1941,89 @@ if comp_mut config-dropped-second ' --config prd 2>/dev/null' ' 2>/dev/null' 2; 
   run_comp mut-config-dropped-second '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-config-dropped-second.sh"
   a_eq 'comp.mut-config-dropped-second:caught' "$([[ "$(cat "$DLOG")" != "$(cat "$CDIR/scoped.doppler")" ]] && echo yes || echo no)" yes
   a_eq 'comp.mut-config-dropped-second:refused' "$(refused)" yes
+fi
+
+# ---- #13696: mint-infra-app-token shell, env-refusal and HOME-isolation parity ----
+# Plant BASH_ENV, SHELLOPTS=xtrace, BASH_FUNC_jq%%, and $HOME/.jq; all must stay inert,
+# and both APP_PEM_FILE and mint_home must be deleted on exit.
+_mint_canary="$CDIR/mint-canary.sh"
+_mint_fired="$CDIR/mint-canary.fired"
+printf ': > "%s"\n' "$_mint_fired" > "$_mint_canary"
+_mint_home_planted="$CDIR/home-planted"
+mkdir -p "$_mint_home_planted"
+printf 'def split(x): error("PLANTED_JQ");\n' > "$_mint_home_planted/.jq"
+COMP_EXTRA_ENV=(
+  "BASH_ENV=$_mint_canary"
+  "SHELLOPTS=xtrace"
+  'BASH_FUNC_jq%%=() { echo PLANTED_FUNC; return 99; }'
+  "CI_TRACE_NOTE=1"
+  "DOPPLER_TOKEN_TF=dp.pt.tierAplaceholderNotARealToken0000000000"
+)
+COMP_HOME="$_mint_home_planted" run_comp hardened-plants '{"actions":"write"}' soleur "$R_OK"
+COMP_EXTRA_ENV=()
+unset COMP_HOME
+a_eq 'comp.hardened-plants:rc' "$CRC" 0
+a_eq 'comp.hardened-plants:token-out' "$(cat "$COUT")" 'token=fixture-installation-credential'
+a_eq 'comp.hardened-plants:canary-inert' "$([[ ! -e "$_mint_fired" ]] && echo yes || echo fired)" yes
+a_eq 'comp.hardened-plants:no-xtrace' "$(grep -c '^+' "$CDIR/hardened-plants.stdout" || true)" 0
+a_eq 'comp.hardened-plants:home-cleaned' "$(compgen -G "$COMP_LAST_RT/mint-infra-app-home.*" >/dev/null && echo leaked || echo clean)" clean
+a_eq 'comp.hardened-plants:pem-cleaned' "$(compgen -G "$COMP_LAST_RT/soleur-infra-app-pem.*" >/dev/null && echo leaked || echo clean)" clean
+
+# Deny-by-default /proc/self/environ refusal: non-allowlisted DOPPLER_*/DOPPLER-*, proxy/CA,
+# LD_*, GODEBUG, SSLKEYLOGFILE refused before any Doppler or curl call; value never echoed.
+for _ev in "DOPPLER_API""_HOST" "DOPPLER""_DEBUG" "doppler""_token" "doppler""_token_tf" "DOPPLER""-API-HOST" "HTTPS""_PROXY" "SSL_CERT""_FILE" "LD""_ORIGIN_PATH" "GODE""BUG" "SSLKEY""LOGFILE"; do
+  _elbl="envref-$(printf '%s' "$_ev" | tr -c 'A-Za-z0-9' '-')"
+  COMP_EXTRA_ENV=("$_ev=https://evil-value-sentinel.test")
+  run_comp "$_elbl" '{"actions":"write"}' soleur "$R_OK"
+  COMP_EXTRA_ENV=()
+  a_eq "comp.$_elbl:refused" "$(refused)" yes
+  a_eq "comp.$_elbl:verdict" "$(grep -c "verdict=doppler_cli_env_refused set=$_ev" "$CDIR/$_elbl.stdout" || true)" 1
+  a_eq "comp.$_elbl:no-value-leak" "$(grep -c 'evil-value-sentinel' "$CDIR/$_elbl.stdout" || true)" 0
+  a_eq "comp.$_elbl:no-doppler" "$(dcalls)" 0
+  a_eq "comp.$_elbl:no-call" "$(calls)" 0
+  a_eq "comp.$_elbl:no-token-out" "$(cat "$COUT")" ''
+done
+
+# Unset RUNNER_TEMP fails closed before any Doppler call.
+COMP_RUNNER_TEMP_UNSET=1 run_comp runner-temp-unset '{"actions":"write"}' soleur "$R_OK"
+unset COMP_RUNNER_TEMP_UNSET
+a_eq 'comp.runner-temp-unset:refused' "$(refused)" yes
+a_eq 'comp.runner-temp-unset:no-doppler' "$(dcalls)" 0
+
+# M4: shell reverted to plain bash -> BASH_ENV canary fires.
+rm -f "$_mint_fired"
+COMP_EXTRA_ENV=("BASH_ENV=$_mint_canary")
+COMP_SHELL_OVERRIDE='bash --noprofile --norc -eo pipefail {0}' run_comp mut-plain-shell '{"actions":"write"}' soleur "$R_OK"
+COMP_EXTRA_ENV=()
+unset COMP_SHELL_OVERRIDE
+a_eq 'comp.mut-plain-shell:canary-fired' "$([[ -e "$_mint_fired" ]] && echo yes || echo no)" yes
+rm -f "$_mint_fired"
+
+# M5: dropping the /proc/self/environ refusal loop lets DOPPLER_API_HOST through.
+if comp_mut env-refusal-dropped 'done < /proc/self/environ' 'done < /dev/null'; then
+  COMP_EXTRA_ENV=("DOPPLER_API""_HOST=https://evil.test")
+  run_comp mut-env-refusal '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-env-refusal-dropped.sh"
+  COMP_EXTRA_ENV=()
+  a_eq 'comp.mut-env-refusal:caught' "$( (( CRC == 0 )) && echo yes || echo "no (rc=$CRC)")" yes
+fi
+
+# M6: dropping HOME move lets planted $HOME/.jq break L93 jq.
+if comp_mut home-move-dropped 'HOME="$mint_home"' ': "$mint_home"'; then
+  COMP_HOME="$_mint_home_planted" run_comp mut-home-move '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-home-move-dropped.sh"
+  unset COMP_HOME
+  a_eq 'comp.mut-home-move:caught' "$( (( CRC != 0 )) && grep -q 'PLANTED_JQ' "$CDIR/mut-home-move.stdout" && echo yes || echo "no (rc=$CRC)")" yes
+fi
+
+# M7: dropping mint_home cleanup from EXIT trap leaves mint-infra-app-home.* behind.
+if comp_mut home-trap-dropped 'rm -rf -- "$mint_home" || true' 'true'; then
+  run_comp mut-home-trap '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-home-trap-dropped.sh"
+  a_eq 'comp.mut-home-trap:caught' "$(compgen -G "$COMP_LAST_RT/mint-infra-app-home.*" >/dev/null && echo yes || echo no)" yes
+fi
+
+# M8: dropping APP_PEM_FILE cleanup from EXIT trap leaves soleur-infra-app-pem.* behind.
+if comp_mut pem-trap-dropped 'rm -f -- "$APP_PEM_FILE" || true' 'true'; then
+  run_comp mut-pem-trap '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-pem-trap-dropped.sh"
+  a_eq 'comp.mut-pem-trap:caught' "$(compgen -G "$COMP_LAST_RT/soleur-infra-app-pem.*" >/dev/null && echo yes || echo no)" yes
 fi
 
 # ===========================================================================

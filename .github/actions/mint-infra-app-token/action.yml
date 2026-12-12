@@ -67,7 +67,7 @@ runs:
   steps:
     - name: Mint installation token
       id: mint
-      shell: bash
+      shell: /usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
       env:
         DOPPLER_TOKEN: ${{ inputs.doppler-token }}
         DOPPLER_SOURCE: ${{ inputs.doppler-project }}
@@ -76,6 +76,53 @@ runs:
         SCOPE_REPOSITORIES: ${{ inputs.repositories }}
       run: |
         set -euo pipefail
+        umask 077
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
+
+        # (#13696) Deny-by-default environment refusal over raw NUL-delimited /proc/self/environ.
+        # Exact-case allow-list runs BEFORE uppercasing: DOPPLER_TOKEN and DOPPLER_SOURCE are this
+        # step's own inputs, and DOPPLER_TOKEN_TF is exported by an earlier infra-credentials step
+        # in apply-github-infra.yml::apply[3] and never read by the Doppler CLI.
+        if [[ ! -r /proc/self/environ ]]; then
+          echo "::error::mint-infra-app-token: verdict=doppler_cli_env_refused reason=environ_unreadable — /proc/self/environ is not readable, so mint-infra-app-token cannot verify its environment is free of steering variables. Refused."
+          exit 1
+        fi
+        set_names=""
+        while IFS= read -r -d '' _entry || [[ -n "$_entry" ]]; do
+          [[ "$_entry" == *=* ]] || continue
+          _k="${_entry%%=*}"
+          _v="${_entry#*=}"
+          [[ -n "$_v" ]] || continue
+          case "$_k" in
+            DOPPLER_TOKEN|DOPPLER_SOURCE|DOPPLER_TOKEN_TF) continue ;;
+          esac
+          _ku="${_k^^}"
+          case "$_ku" in
+            DOPPLER_*|DOPPLER-*|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|LD_*|GODEBUG|SSLKEYLOGFILE|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CURL_CA_BUNDLE|CURL_HOME|OPENSSL_ENGINES)
+              _ks="${_k//[^A-Za-z0-9_-]/?}"
+              _ks="${_ks:0:64}"
+              if (( ${#set_names} < 256 )); then
+                set_names+="${set_names:+,}${_ks}"
+              elif [[ "$set_names" != *",+..." ]]; then
+                set_names+=",+..."
+              fi
+              ;;
+          esac
+        done < /proc/self/environ
+        if [[ -n "$set_names" ]]; then
+          echo "::error::mint-infra-app-token: verdict=doppler_cli_env_refused set=${set_names} — all DOPPLER_*/DOPPLER-* (except exact-case DOPPLER_TOKEN, DOPPLER_SOURCE, DOPPLER_TOKEN_TF), HTTP(S)/ALL proxy, SSL_CERT_*, LD_*, GODEBUG, SSLKEYLOGFILE, DNS/curl/OpenSSL steering variables are refused by default. Remove or rename the variable in the calling workflow (see infra-credential-tiers-8209.md). Refused."
+          exit 1
+        fi
+
+        # Isolate HOME under RUNNER_TEMP before the first jq or doppler call (blocks planted ~/.jq
+        # and ~/.doppler/.doppler.yaml); clean APP_PEM_FILE first then mint_home in one EXIT trap.
+        mint_home="$(mktemp -d "${RUNNER_TEMP:?}/mint-infra-app-home.XXXXXX")" \
+          || { echo "::error::mint-infra-app-token: verdict=loader_home_unavailable — could not create a fresh HOME under RUNNER_TEMP, so the Doppler CLI and jq would read the inherited one. Refused."; exit 1; }
+        HOME="$mint_home"
+        export HOME
+        APP_PEM_FILE=""
+        trap '[[ -n "${APP_PEM_FILE:-}" ]] && rm -f -- "$APP_PEM_FILE" || true; rm -rf -- "$mint_home" || true' EXIT
 
         # Composite `required: true` is NOT enforced by the runner, so every input
         # is checked here, before any Doppler read or network call. An unscoped
@@ -119,11 +166,9 @@ runs:
           [[ -n "$pem_line" ]] && printf '::add-mask::%s\n' "$pem_line"
         done <<< "$PEM"
 
-        umask 077
-        APP_PEM_FILE=$(mktemp -p "$RUNNER_TEMP" soleur-infra-app-pem.XXXXXX)
+        APP_PEM_FILE=$(mktemp -p "${RUNNER_TEMP:?}" soleur-infra-app-pem.XXXXXX)
         printf '%s\n' "$PEM" > "$APP_PEM_FILE"
         chmod 600 "$APP_PEM_FILE"
-        trap 'rm -f "${APP_PEM_FILE:-}" 2>/dev/null || true' EXIT
         # Catch a corrupted PEM (literal \n, BOM, partial paste) HERE with a
         # routable error rather than a generic openssl "unable to load Private Key".
         if ! openssl rsa -in "$APP_PEM_FILE" -check -noout 2>/dev/null; then

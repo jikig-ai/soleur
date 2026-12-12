@@ -200,9 +200,24 @@ jobs:
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
-      - name: Install Doppler CLI
+      # (#13696 / S5) Pinned Doppler CLI tar install (matching wipe and infra-credentials)
+      # replacing DopplerHQ/cli-action so no unpinned third-party installer runs before the loader.
+      - name: Install Doppler CLI (pinned)
         id: doppler
-        uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
+        env:
+          DOPPLER_CLI_VERSION: "3.75.3"
+          DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+        run: |
+          set -euo pipefail
+          d="${RUNNER_TEMP:?}/doppler-cli"
+          mkdir -p "$d"
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+            "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          rm -f "$d/doppler.tar.gz"
+          echo "$d" >> "$GITHUB_PATH"
 
       # Mode-aware flag read + pin write. redeploy skips it (it never touches git-data or
       # the flag). flip: flag==true emits resume=arm_b (not an error). rollback: flag!=true
@@ -985,6 +1000,7 @@ jobs:
           curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"

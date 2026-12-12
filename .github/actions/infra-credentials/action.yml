@@ -182,23 +182,22 @@ runs:
     # whitespace exactly as the runner does. infra-credentials.test.sh S.1 pins this string,
     # S.3 pins the smoke fixture to it, and rows E1-E7 and E9 run the bodies under it.
     #
-    # This closes one route: the two steps of THIS action, which is where DOPPLER_TOKEN_INFRA_PRIVILEGED
-    # is held. Still open, and listed in #13696 (which gates the #13199 cutover) as the one place
-    # that list is kept: everything this step EXPORTS to $GITHUB_ENV is held by every later step of
-    # the job under the runner's default shell, which honours a planted BASH_ENV, SHELLOPTS or
-    # BASH_FUNC_*; the same token held outside this action (mint-infra-app-token); LD_PRELOAD,
-    # PATH and GITHUB_PATH; BASH_FUNC_* inherited by children; env-only input files; and a planted
-    # ~/.doppler config that steers later steps (the load step moves HOME for itself only).
+    # `#13696` closes the residual launch, environment, sibling-composite, inline-tar and pre-loader
+    # routes on top of `#13627`: absolute `/usr/bin/env ... /usr/bin/bash`, nine additional `-u`
+    # strips (non-exec, input-file, and linker vars), deny-by-default `/proc/self/environ` refusal
+    # in `load` and `mint-infra-app-token`, `curl -q --proto =https --proto-redir =https`, unified
+    # EXIT-trap cleanup on the legacy arm, closed-allow-list S.2, behavioral S.3, and census rows
+    # G8i (S5 pre-loader step allow-list + env steering ban) and G8j (repo-wide tar TAR_OPTIONS).
     - name: Install Doppler CLI (pinned)
-      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
+      shell: /usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
       env:
         DOPPLER_CLI_VERSION: "3.75.3"
         DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
       run: |
         set -euo pipefail
-        d="${RUNNER_TEMP}/doppler-cli"
+        d="${RUNNER_TEMP:?}/doppler-cli"
         mkdir -p "$d"
-        curl -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+        curl -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
           --retry-max-time 180 -o "$d/doppler.tar.gz" \
           "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
         echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
@@ -211,7 +210,7 @@ runs:
 
     - name: Load tiered infra credentials
       id: load
-      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
+      shell: /usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
       env:
         DP_INFRA: ${{ inputs.doppler-token-infra-privileged }}
         DP_LEGACY: ${{ inputs.doppler-token-legacy }}
@@ -249,29 +248,40 @@ runs:
 
         emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
 
-        # A caller-side DOPPLER_API_HOST or DOPPLER_VERIFY_TLS would steer EVERY authenticated
-        # Doppler call this step makes — a token-exfil channel, not configuration. The job may
-        # set neither; presence is a named refusal, never a warning.
-        # (#13627, D11 + D11b S1) The same class, by other routes: DOPPLER_CONFIG_DIR points the
-        # CLI at a config file that can carry an api-host, and a proxy plus a planted CA steers
-        # the Go CLI's TLS the way the API host does. Refused, never unset: a job that sets one
-        # has a wiring to fix, and nothing under .github sets any of them today.
-        # DOPPLER_PASSPHRASE (#13627 review): the CLI encrypts its on-disk fallback copy of a
-        # download with it, so a planted value is a key every later step of the job knows.
-        if [[ -n "${DOPPLER_API_HOST:-}" || -n "${DOPPLER_VERIFY_TLS:-}" \
-              || -n "${DOPPLER_CONFIG_DIR:-}" || -n "${DOPPLER_PASSPHRASE:-}" \
-              || -n "${HTTPS_PROXY:-}" || -n "${https_proxy:-}" \
-              || -n "${HTTP_PROXY:-}" || -n "${http_proxy:-}" \
-              || -n "${ALL_PROXY:-}" || -n "${all_proxy:-}" \
-              || -n "${SSL_CERT_FILE:-}" || -n "${SSL_CERT_DIR:-}" ]]; then
+        # (#13627, #13696) Deny-by-default environment refusal over raw NUL-delimited
+        # /proc/self/environ (catches non-identifier names like DOPPLER-API-HOST that compgen -e
+        # misses). Exact-case allow-list runs BEFORE uppercasing: DOPPLER_TOKEN_TF_OPT_IN is this
+        # step's own input binding, and DOPPLER_TOKEN_TF is exported by an earlier broad loader in
+        # dual-loader jobs (cutover-inngest.yml::cutover op=backup) and never read by the Doppler CLI.
+        if [[ ! -r /proc/self/environ ]]; then
+          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused reason=environ_unreadable — /proc/self/environ is not readable, so the loader cannot verify its environment is free of steering variables. Refused."
+          exit 1
+        fi
+        set_names=""
+        while IFS= read -r -d '' _entry || [[ -n "$_entry" ]]; do
+          [[ "$_entry" == *=* ]] || continue
+          _k="${_entry%%=*}"
+          _v="${_entry#*=}"
+          [[ -n "$_v" ]] || continue
+          case "$_k" in
+            DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF) continue ;;
+          esac
+          _ku="${_k^^}"
+          case "$_ku" in
+            DOPPLER_*|DOPPLER-*|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|LD_*|GODEBUG|SSLKEYLOGFILE|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CURL_CA_BUNDLE|CURL_HOME|OPENSSL_ENGINES)
+              _ks="${_k//[^A-Za-z0-9_-]/?}"
+              _ks="${_ks:0:64}"
+              if (( ${#set_names} < 256 )); then
+                set_names+="${set_names:+,}${_ks}"
+              elif [[ "$set_names" != *",+..." ]]; then
+                set_names+=",+..."
+              fi
+              ;;
+          esac
+        done < /proc/self/environ
+        if [[ -n "$set_names" ]]; then
           # Names only, never a value, so the log says which wiring to fix.
-          set_names=""
-          for n in DOPPLER_API_HOST DOPPLER_VERIFY_TLS DOPPLER_CONFIG_DIR DOPPLER_PASSPHRASE \
-                   HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy \
-                   SSL_CERT_FILE SSL_CERT_DIR; do
-            [[ -z "${!n:-}" ]] || set_names+="${set_names:+,}$n"
-          done
-          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused set=${set_names} — a Doppler CLI steering variable (DOPPLER_API_HOST, DOPPLER_VERIFY_TLS, DOPPLER_CONFIG_DIR, DOPPLER_PASSPHRASE, an HTTP(S)/ALL proxy or an SSL_CERT_* override) set by the job would steer every authenticated call. Refused."
+          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused set=${set_names} — all DOPPLER_*/DOPPLER-* (except exact-case DOPPLER_TOKEN_TF_OPT_IN, DOPPLER_TOKEN_TF), HTTP(S)/ALL proxy, SSL_CERT_*, LD_*, GODEBUG, SSLKEYLOGFILE, DNS/curl/OpenSSL steering variables are refused by default. Remove or rename the variable in the calling workflow (see infra-credential-tiers-8209.md). Refused."
           exit 1
         fi
 
@@ -470,6 +480,11 @@ runs:
         # prefix filter first. Case-folded like the export loops' `${k^^}` skips. Names only; call it on
         # a payload that passed the shape check. jq's stderr is discarded, and a jq failure is not
         # silent: the caller's `|| probe_failed` turns it into a named verdict.
+        # (#13696) Coupling note: because both infra-credentials and mint-infra-app-token refuse any
+        # unexpected DOPPLER_* env var by default, adding a new DOPPLER_* secret to
+        # soleur-infra-privileged/prd would cause downstream loader/mint steps in dual-step jobs
+        # (cutover-inngest.yml::cutover op=backup, apply-github-infra.yml::apply) to fail closed
+        # with verdict=doppler_cli_env_refused unless explicitly reviewed and allow-listed.
         unknown_doppler_keys() { # <payload>
           printf '%s' "$1" | jq -r --arg dtf "$DTF_NAME" "
             keys[] | select(startswith(\"DOPPLER_\"))
@@ -485,9 +500,10 @@ runs:
         # outlive the step. A Doppler auth error can quote the token prefix, so the file is never
         # echoed, only grepped by read_cause. Each is added to loader_tmp, which the ONE exit trap
         # removes. A failed mktemp is its own cause, runner_temp: nothing reached Doppler.
-        new_err_file() { # <stem> <verdict and fields> <project> — sets ERR_FILE, or prints the refusal and returns 1
+        new_err_file() { # <stem> <verdict and fields> <project> [config=prd] — sets ERR_FILE, or prints the refusal and returns 1
+          local cfg="${4:-prd}"
           if ERR_FILE="$(mktemp "${RUNNER_TEMP:?}/$1.XXXXXX")"; then loader_tmp+=("$ERR_FILE"); return 0; fi
-          echo "::error title=infra-privileged::verdict=$2 cause=runner_temp — could not create a stderr file under RUNNER_TEMP, so $3/prd was not read: nothing reached Doppler. Nothing was exported. Fix: re-run once; if it repeats, the runner's RUNNER_TEMP is full or not writable."
+          echo "::error title=infra-privileged::verdict=$2 cause=runner_temp — could not create a stderr file under RUNNER_TEMP, so $3/${cfg} was not read: nothing reached Doppler. Nothing was exported. Fix: re-run once; if it repeats, the runner's RUNNER_TEMP is full or not writable."
           return 1
         }
         # cause= for a failed Doppler read, on all three reads (narrow, broad, R2). The CLI exits 1
@@ -684,8 +700,8 @@ runs:
           # failure and absent-key are separated below, and the reason is carried into the
           # message.
           legacy_hcloud=""
-          legacy_err_file="$(mktemp)"
-          if legacy_hcloud="$(DOPPLER_TOKEN="$DP_LEGACY" doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>>"$legacy_err_file")"; then :; else legacy_hcloud=""; fi
+          new_err_file legacy-hcloud-err legacy_read_failed soleur prd_terraform || exit 1
+          if legacy_hcloud="$(DOPPLER_TOKEN="$DP_LEGACY" doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>>"$ERR_FILE")"; then :; else legacy_hcloud=""; fi
           # A bearer token is one line of [A-Za-z0-9._~+/=-]. `[[ -n ]]` accepts a whitespace-only
           # or multi-line value, which would then be masked, exported and used. The value comes
           # from `prd_terraform`, which the branch-nameable `DOPPLER_TOKEN_WRITE` repo secret can
@@ -721,13 +737,12 @@ runs:
             # second needs the Tier-B environment secret first. Grep the CLI's own stderr rather
             # than guessing from an exit code, and never echo the stderr itself -- a Doppler auth
             # error can quote the token prefix.
-            if grep -qiE 'unauthor|invalid.*token|authentication' "$legacy_err_file"; then
+            if grep -qiE 'unauthor|invalid.*token|authentication' "$ERR_FILE"; then
               echo "::error title=infra-privileged::source=legacy verdict=legacy_token_unauthorized — DOPPLER_TOKEN (Tier A) was rejected by Doppler when reading prd_terraform. This is a broken credential, NOT a missing secret: do not add keys to Doppler. Check the DOPPLER_TOKEN repo secret."
             else
               echo "::error title=infra-privileged::source=legacy verdict=legacy_hcloud_readonly_absent — HCLOUD_TOKEN_READONLY is absent from prd_terraform and no read/write fallback is read. Nothing was exported, so any step that needs a Hetzner token will fail closed and name itself. Likelier root cause: privileged_source_missing (the job's Tier-B environment secret is missing), so check that first; if the environment secret is fine, re-mint the read-only token by the O5 procedure in infra-credential-tiers-8209.md before deleting anything."
             fi
           fi
-          rm -f "$legacy_err_file"
 
           emit source "legacy"
           emit git_data_root_state_bucket "$LEGACY_BUCKET"

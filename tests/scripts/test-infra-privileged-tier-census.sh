@@ -497,6 +497,17 @@ for p in files:
 # the string Actions passes on.
 class _G8StrLoader(yaml.SafeLoader):
     pass
+def _g8_construct_mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        k = loader.construct_object(key_node, deep=deep)
+        if k in seen:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping", node.start_mark,
+                "found duplicate key %r" % (k,), key_node.start_mark)
+        seen.add(k)
+    return loader.construct_mapping(node, deep=deep)
+_G8StrLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _g8_construct_mapping)
 _G8StrLoader.yaml_implicit_resolvers = {
     ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
     for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()}
@@ -3364,6 +3375,278 @@ check("G8h: named secrets.%s references are bound only as a loader step's dopple
       % (INFRA_PRIV, ", ".join("%s=%d" % kv for kv in sorted(g8h_sites.items())) or "no sites"),
       g8h_sites.get("loader", 0) >= 1 and not g8h_bad, g8h_bad[:4])
 
+# MAINTAINING G8i (#13696 / ADR-241 S5):
+#   Every step preceding any `./.github/actions/infra-credentials` call (or broad
+#   `./.github/actions/mint-infra-app-token` call with doppler-project: soleur-infra-privileged)
+#   in every loader job MUST be either:
+#     (Layer 1) an exact 40-hex SHA-pinned `uses:` in G8I_ALLOWED_USES or G8I_JOB_SCOPED_USES, or
+#     (Layer 2) a reviewed `(wf, jid, step_name)` in G8I_ALLOWED_PRE_RUNS with `shell` in {None, "bash"}
+#               satisfying the static body invariants below (no GITHUB_ENV writes, no sudo, no
+#               /etc/ld.so.preload, no pipe-to-shell, GITHUB_PATH only on the two pinned Doppler CLI
+#               installs, npm ci --ignore-scripts only on heartbeat-live-reconcile).
+#     (Layer 3) No workflow, job, or pre-loader/protected step `env:` (idx <= last_protected_idx)
+#               may set any shell-launch, linker, TLS/DNS/proxy, interpreter, git/ssh, or unexpected
+#               DOPPLER_*/DOPPLER-* steering key; workflow/job `defaults.run.shell` must be absent
+#               or "bash".
+#   Cross-suite boundary pairing: `git-data-cutover.yml::wipe` allow-lists `./.github/actions/cf-tunnel-ssh-bridge`
+#   before the loader; its own `$GITHUB_ENV` export contract is closed by `bridge-run-bodies.test.sh` (B3/T5/G1)
+#   and `git-data-wipe-access.test.sh`, and G8i statically audits `actions/cf-tunnel-ssh-bridge/action.yml` below.
+G8I_ALLOWED_USES = {
+    "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
+    "hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85",
+}
+G8I_JOB_SCOPED_USES = {
+    ("git-data-cutover.yml", "wipe"): {"./.github/actions/cf-tunnel-ssh-bridge"},
+    ("scheduled-terraform-drift.yml", "heartbeat-live-reconcile"): {
+        "oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3",
+        "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+    },
+}
+G8I_ALLOWED_PRE_RUNS = {
+    ("apply-git-data-root-key.yml", "apply", "Validate dispatch inputs"),
+    ("apply-github-infra.yml", "apply", "Assert the tree being applied is main's current tree"),
+    ("apply-github-infra.yml", "apply", "Verify required secrets present"),
+    ("apply-web-platform-infra.yml", "inngest_host_replace", "Validate typed confirm (inngest-host-replace)"),
+    ("apply-web-platform-infra.yml", "registry_host_replace", "Boot-image asset gate (preflight P6, --check-asset)"),
+    ("apply-web-platform-infra.yml", "registry_region_migrate", "Boot-image asset gate (preflight P6, --check-asset)"),
+    ("apply-web-platform-infra.yml", "registry_luks_recut", "Boot-image asset gate (preflight P6, --check-asset)"),
+    ("apply-web-platform-infra.yml", "git_data_host_replace", "Validate dispatch inputs (rotate confirm token)"),
+    ("apply-web-platform-infra.yml", "workspaces_luks_recut", "RETIRED — refuse every workspaces-luks-recut dispatch (#6604 PR B)"),
+    ("bastion-host-replace.yml", "bastion_host_replace", "Require main"),
+    ("cf-lb-overlay.yml", "ga_pool_update", "Pre-dispatch audit gate (serve only — fail-closed BEFORE credentials and plan)"),
+    ("git-data-cutover.yml", "cutover", "Validate mode + confirm token"),
+    ("git-data-cutover.yml", "cutover", "Install Doppler CLI (pinned)"),
+    ("git-data-cutover.yml", "cutover", "Flag precheck (mode-aware read of GIT_DATA_STORE_ENABLED)"),
+    ("git-data-cutover.yml", "cutover", "Nothing to rollback"),
+    ("git-data-cutover.yml", "cutover", "Verify required secrets present"),
+    ("git-data-cutover.yml", "wipe", "Validate mode, confirm token and ids (W1)"),
+    ("git-data-cutover.yml", "wipe", "Install Doppler CLI (pinned; same release and sha256 as the credential loader)"),
+    ("git-data-cutover.yml", "wipe", "Flag, soak and rollback-recency precheck (W3)"),
+    ("git-data-cutover.yml", "wipe", "Origin run check (the detaching wipe run)"),
+    ("git-data-cutover.yml", "wipe", "Hetzner identity read (W4)"),
+    ("git-data-cutover.yml", "wipe", "Boot-signal read (W5)"),
+    ("git-data-cutover.yml", "wipe", "Fetch git-data root key"),
+    ("git-data-cutover.yml", "wipe", "Clear a leftover transient snapshot (snapshot_clear)"),
+    ("git-data-cutover.yml", "wipe", "Host-side wipe assertion (W7)"),
+    ("git-data-cutover.yml", "wipe", "Flag re-read (W7b)"),
+    ("scheduled-terraform-drift.yml", "heartbeat-live-reconcile", "Install dependencies"),
+}
+G8I_GITHUB_PATH_STEPS = {
+    ("git-data-cutover.yml", "cutover", "Install Doppler CLI (pinned)"),
+    ("git-data-cutover.yml", "wipe", "Install Doppler CLI (pinned; same release and sha256 as the credential loader)"),
+}
+G8I_ALLOWED_PRE_DOPPLER_ENV = {
+    ("apply-github-infra.yml", "apply", "Verify required secrets present"): {"DOPPLER_TOKEN_CHECK"},
+    ("git-data-cutover.yml", "cutover", "Install Doppler CLI (pinned)"): {"DOPPLER_CLI_VERSION", "DOPPLER_CLI_SHA256"},
+    ("git-data-cutover.yml", "cutover", "Flag precheck (mode-aware read of GIT_DATA_STORE_ENABLED)"): {"DOPPLER_TOKEN"},
+    ("git-data-cutover.yml", "cutover", "Verify required secrets present"): {"DOPPLER_TOKEN_PRESENT"},
+    ("git-data-cutover.yml", "wipe", "Install Doppler CLI (pinned; same release and sha256 as the credential loader)"): {"DOPPLER_CLI_VERSION", "DOPPLER_CLI_SHA256"},
+    ("git-data-cutover.yml", "wipe", "Flag, soak and rollback-recency precheck (W3)"): {"DOPPLER_TOKEN"},
+    ("git-data-cutover.yml", "wipe", "Hetzner identity read (W4)"): {"DOPPLER_TOKEN"},
+    ("git-data-cutover.yml", "wipe", "Boot-signal read (W5)"): {"DOPPLER_TOKEN"},
+    ("git-data-cutover.yml", "wipe", "Fetch git-data root key"): {"DOPPLER_TOKEN"},
+    ("git-data-cutover.yml", "wipe", "Flag re-read (W7b)"): {"DOPPLER_TOKEN"},
+}
+G8I_FORBIDDEN_ENV_EXACT = {
+    "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD", "PS4", "PROMPT_COMMAND", "IFS",
+    "POSIXLY_CORRECT", "GLOBIGNORE", "CDPATH", "TMOUT", "BASH_COMPAT", "SHELL", "INPUTRC",
+    "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "GCONV_PATH",
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG", "SSLKEYLOGFILE",
+    "CURL_CA_BUNDLE", "CURL_HOME", "CURL_SSL_BACKEND", "NETRC", "XDG_CONFIG_HOME",
+    "HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS", "TAR_OPTIONS",
+    "PATH", "HOME", "TMPDIR", "NODE_OPTIONS", "RUBYOPT",
+    "GITHUB_ENV", "GITHUB_PATH", "RUNNER_TEMP", "GITHUB_WORKSPACE",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG", "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR",
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK", "SSH_AGENT_PID",
+}
+G8I_FORBIDDEN_ENV_PREFIXES = ("BASH_FUNC_", "LD_", "PYTHON", "PERL5")
+# Extract loader's pinned Doppler CLI version/sha256 for G8i parity on GITHUB_PATH install steps.
+_g8i_loader_pin = None
+if LOADER_REL in docs:
+    _ld_raw = raw_doc(LOADER_REL, docs[LOADER_REL][1])
+    for _lst in ((_ld_raw.get("runs") or {}).get("steps") or []):
+        if isinstance(_lst, dict) and isinstance(_lst.get("env"), dict) and "DOPPLER_CLI_VERSION" in _lst["env"]:
+            _g8i_loader_pin = (str(_lst["env"].get("DOPPLER_CLI_VERSION")), str(_lst["env"].get("DOPPLER_CLI_SHA256")))
+            break
+
+def _g8i_check_env(env_obj, where, allowed_doppler, bad_list):
+    if env_obj is None:
+        return
+    if not isinstance(env_obj, dict):
+        bad_list.append("%s cause=env_not_dict (%r) — env: must be a mapping" % (where, type(env_obj).__name__))
+        return
+    for raw_k in env_obj:
+        k = str(raw_k)
+        ku = k.upper()
+        if ku in G8I_FORBIDDEN_ENV_EXACT or ku.startswith(G8I_FORBIDDEN_ENV_PREFIXES):
+            bad_list.append("%s cause=env_steering_key (%s) — forbidden steering env key before loader (ADR-241 S5)" % (where, k))
+        elif ku.startswith("DOPPLER_") or ku.startswith("DOPPLER-"):
+            if k not in allowed_doppler:
+                bad_list.append("%s cause=env_steering_key (%s) — unapproved DOPPLER_* env key before loader (ADR-241 S5)" % (where, k))
+
+def _g8i_code_lines(run_text):
+    out = []
+    for raw_l in str(run_text or "").split("\n"):
+        st = raw_l.lstrip()
+        if not st or st.startswith("#"):
+            continue
+        out.append(re.sub(r"(^|[ \t])#.*$", "", raw_l))
+    return out
+
+g8i_bad = []
+g8i_checked_jobs = []
+g8i_seen_runs = set()
+if parse_err:
+    g8i_bad.append("cause=parse_err (%r) — malformed or duplicate-key YAML refused" % (parse_err[:4],))
+# Static audit of the single allow-listed pre-loader local composite (cf-tunnel-ssh-bridge).
+_bridge_rel = os.path.join("actions", "cf-tunnel-ssh-bridge", "action.yml")
+if _bridge_rel in docs:
+    _braw = raw_doc(_bridge_rel, docs[_bridge_rel][1])
+    for _bi, _bst in enumerate(((_braw.get("runs") or {}).get("steps") or [])):
+        if not isinstance(_bst, dict):
+            continue
+        if "uses" in _bst:
+            g8i_bad.append("%s step[%d] cause=bridge_uses_not_allowed (%r)" % (_bridge_rel, _bi, _bst.get("uses")))
+        if _bst.get("shell") not in (None, "bash"):
+            g8i_bad.append("%s step[%d] cause=step_shell_not_allowed (%r)" % (_bridge_rel, _bi, _bst.get("shell")))
+        _g8i_check_env(_bst.get("env"), "%s step[%d]" % (_bridge_rel, _bi),
+                       {"DOPPLER_TOKEN", "DOPPLER_PROJECT", "DOPPLER_CONFIG"}, g8i_bad)
+
+for j in jobs:
+    raw_d = raw_doc(j.rel, docs[j.rel][1])
+    rsteps = raw_steps(j)
+    l_idx = [i for i, st in enumerate(rsteps) if isinstance(st, dict) and is_loader(st.get("uses"))]
+    if not l_idx:
+        continue
+    g8i_checked_jobs.append(j.id)
+    wf = os.path.basename(j.rel)
+    jid = j.name
+    m_idx = [i for i, st in enumerate(rsteps)
+             if isinstance(st, dict) and g7f_is_comp(st.get("uses"))
+             and str((st.get("with") or {}).get("doppler-project", "")) == G7F_BROAD]
+    prot = set(l_idx + m_idx)
+    last_prot = max(prot)
+    # Layer 3: workflow/job defaults.run.shell and workflow/job env
+    for scope_lbl, scope_obj in (("workflow", raw_d), ("job", (raw_d.get("jobs") or {}).get(jid) or {})):
+        if isinstance(scope_obj, dict):
+            def_sh = ((scope_obj.get("defaults") or {}).get("run") or {}).get("shell") if isinstance(scope_obj.get("defaults"), dict) else None
+            if def_sh not in (None, "bash"):
+                g8i_bad.append("%s::%s %s defaults.run.shell cause=step_shell_not_allowed (%r)" % (wf, jid, scope_lbl, def_sh))
+            _g8i_check_env(scope_obj.get("env"), "%s::%s %s.env" % (wf, jid, scope_lbl), set(), g8i_bad)
+    # Inspect all steps through last_prot
+    for i in range(last_prot + 1):
+        st = rsteps[i]
+        if not isinstance(st, dict):
+            continue
+        sname = str(st.get("name") or "")
+        triple = (wf, jid, sname)
+        allowed_dp = set() if i in prot else G8I_ALLOWED_PRE_DOPPLER_ENV.get(triple, set())
+        _g8i_check_env(st.get("env"), "%s::%s step[%d] (%s)" % (wf, jid, i, sname), allowed_dp, g8i_bad)
+        if i in prot:
+            continue
+        if "uses" in st:
+            u = str(st.get("uses") or "").strip()
+            allowed_u = G8I_ALLOWED_USES | G8I_JOB_SCOPED_USES.get((wf, jid), set())
+            if u not in allowed_u:
+                g8i_bad.append("%s::%s step[%d] (%s) cause=uses_not_allowlisted (%s) — move step after ./.github/actions/infra-credentials or update G8I_ALLOWED_USES / G8I_JOB_SCOPED_USES in tests/scripts/test-infra-privileged-tier-census.sh with security review (ADR-241 S5)" % (wf, jid, i, sname, u))
+        if "run" in st:
+            if triple not in G8I_ALLOWED_PRE_RUNS:
+                g8i_bad.append("%s::%s step[%d] (%s) cause=run_not_allowlisted — move step after ./.github/actions/infra-credentials or update G8I_ALLOWED_PRE_RUNS in tests/scripts/test-infra-privileged-tier-census.sh with security review (ADR-241 S5)" % (wf, jid, i, sname))
+            else:
+                g8i_seen_runs.add(triple)
+            if st.get("shell") not in (None, "bash"):
+                g8i_bad.append("%s::%s step[%d] (%s) cause=step_shell_not_allowed (%r) — pre-loader steps may only use default bash" % (wf, jid, i, sname, st.get("shell")))
+            code_ls = _g8i_code_lines(st.get("run"))
+            code_blob = "\n".join(code_ls)
+            if re.search(r"\bGITHUB_ENV\b", code_blob):
+                g8i_bad.append("%s::%s step[%d] (%s) cause=github_env_write — pre-loader step writes GITHUB_ENV" % (wf, jid, i, sname))
+            if re.search(r"\bGITHUB_PATH\b", code_blob):
+                if triple not in G8I_GITHUB_PATH_STEPS:
+                    g8i_bad.append("%s::%s step[%d] (%s) cause=github_path_write — GITHUB_PATH write outside reviewed pinned Doppler CLI install" % (wf, jid, i, sname))
+                else:
+                    senv = st.get("env") if isinstance(st.get("env"), dict) else {}
+                    spin = (str(senv.get("DOPPLER_CLI_VERSION")), str(senv.get("DOPPLER_CLI_SHA256")))
+                    if ("/doppler-cli" not in code_blob or "RUNNER_TEMP" not in code_blob
+                            or "sha256sum -c" not in code_blob
+                            or (_g8i_loader_pin is not None and spin != _g8i_loader_pin)):
+                        g8i_bad.append("%s::%s step[%d] (%s) cause=github_path_write — pinned Doppler CLI install invariants failed (pin=%r want=%r)" % (wf, jid, i, sname, spin, _g8i_loader_pin))
+            if re.search(r"(?:^|[;&|]\s*|&&\s*|\|\|\s*)sudo(?:\s|$)", code_blob, re.M):
+                g8i_bad.append("%s::%s step[%d] (%s) cause=sudo_invoked — sudo forbidden before loader" % (wf, jid, i, sname))
+            if "/etc/ld.so.preload" in code_blob:
+                g8i_bad.append("%s::%s step[%d] (%s) cause=ld_so_preload — /etc/ld.so.preload forbidden before loader" % (wf, jid, i, sname))
+            if re.search(r"\b(?:curl|wget)\b[^\n]*\|[^\n]*\b(?:bash|sh|dash|zsh)\b", code_blob):
+                g8i_bad.append("%s::%s step[%d] (%s) cause=pipe_to_shell — remote pipe-to-shell forbidden before loader" % (wf, jid, i, sname))
+            if triple == ("scheduled-terraform-drift.yml", "heartbeat-live-reconcile", "Install dependencies"):
+                non_set = [l.strip() for l in code_ls if l.strip() and not l.strip().startswith("set ")]
+                if not non_set or not all(re.match(r"^npm\s+ci\b", l) and "--ignore-scripts" in l.split() for l in non_set):
+                    g8i_bad.append("%s::%s step[%d] (%s) cause=npm_missing_ignore_scripts (%r) — heartbeat-live-reconcile must run npm ci --ignore-scripts only" % (wf, jid, i, sname, non_set))
+
+if set(g8i_checked_jobs) != set(g1j_jobs):
+    g8i_bad.append("cause=loader_set_mismatch checked=%d g1j=%d" % (len(g8i_checked_jobs), len(g1j_jobs)))
+if CHECK_GIT:
+    stale_g8i = sorted(G8I_ALLOWED_PRE_RUNS - g8i_seen_runs)
+    if stale_g8i:
+        g8i_bad.append("cause=stale_allowlist_entry (%r) — remove retired pre-loader entries from G8I_ALLOWED_PRE_RUNS" % (stale_g8i[:4],))
+check("G8i: S5 pre-loader trust boundary — every step before a loader (or broad mint) uses closed SHA-pinned uses:, "
+      "reviewed run: steps with static body invariants, and zero steering env keys [%d loader jobs; %d pre-loader runs]"
+      % (len(g8i_checked_jobs), len(g8i_seen_runs)),
+      len(g8i_checked_jobs) > 0 and set(g8i_checked_jobs) == set(g1j_jobs) and not g8i_bad,
+      g8i_bad[:6])
+
+# G8j (#13696 comment item 3) -- Repo-wide Doppler CLI tar `unset TAR_OPTIONS` guard across all CI YAML
+# files enumerated by G1a (.github/workflows/*.y*ml and .github/actions/**/action.y*ml). Single owner
+# of `unset TAR_OPTIONS` adjacency; excludes apps/web-platform/infra/cloud-init*.yml (pinned separately).
+TAR_SITES_FLOOR = 8 if CHECK_GIT else 1
+g8j_sites = 0
+g8j_bad = []
+def _g8j_logical_lines(run_text):
+    raw_ls = str(run_text or "").split("\n")
+    joined = []
+    buf = ""
+    for l in raw_ls:
+        st = l.lstrip()
+        if not buf and (not st or st.startswith("#")):
+            continue
+        code = re.sub(r"(^|[ \t])#.*$", "", l)
+        if code.rstrip().endswith("\\"):
+            buf += code.rstrip()[:-1] + " "
+        else:
+            full = (buf + code).strip()
+            buf = ""
+            if full:
+                joined.append(full)
+    if buf.strip():
+        joined.append(buf.strip())
+    return joined
+for rel, (doc, text) in sorted(docs.items()):
+    raw = raw_doc(rel, text)
+    step_groups = []
+    if rel.startswith("actions" + os.sep):
+        step_groups.append((rel, (raw.get("runs") or {}).get("steps") or []))
+    elif rel.startswith("workflows" + os.sep):
+        for jid, jb in ((raw.get("jobs") or {}).items()):
+            if isinstance(jb, dict):
+                step_groups.append(("%s::%s" % (rel, jid), jb.get("steps") or []))
+    for where, st_list in step_groups:
+        for si, st in enumerate(st_list or []):
+            if not isinstance(st, dict) or "run" not in st:
+                continue
+            logical = _g8j_logical_lines(st.get("run"))
+            for k, ln in enumerate(logical):
+                if re.search(r"(?:^|[;&|]\s*|&&\s*|\|\|\s*)tar(?:\s|$)", ln) and "doppler" in ln.lower():
+                    g8j_sites += 1
+                    if not re.match(r"^tar\s+", ln) or k == 0 or logical[k - 1] != "unset TAR_OPTIONS":
+                        prev = logical[k - 1] if k > 0 else "<start>"
+                        g8j_bad.append("%s step[%d] cause=missing_unset_tar_options (prev=%r line=%r) — place 'unset TAR_OPTIONS' as the immediately preceding non-comment line before 'tar ...'" % (where, si, prev[:60], ln[:80]))
+if g8j_sites < TAR_SITES_FLOOR:
+    g8j_bad.append("cause=tar_sites_floor (found=%d floor=%d) — Doppler tar extract sites missing or detector narrowed" % (g8j_sites, TAR_SITES_FLOOR))
+check("G8j: every CI Doppler CLI tar extraction runs `unset TAR_OPTIONS` immediately before `tar` [%d sites; floor %d]"
+      % (g8j_sites, TAR_SITES_FLOOR),
+      g8j_sites >= TAR_SITES_FLOOR and not g8j_bad,
+      g8j_bad[:6])
+
 # G8b (#13199 P3, R6/S5; #13626) -- every job that opts into r2-account-tokens, github-app-runtime-token or
 # doppler-token-tf has EXACTLY ONE loader step: every loader run writes the stand-ins (R2, App token, and the
 # DOPPLER_TOKEN_TF stand-in) before its split, so a later loader step overwrites the delivered value. The
@@ -3502,7 +3785,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=61  # 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=63  # 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -3638,6 +3921,17 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Install Doppler CLI (pinned)
+      shell: bash
+      env:
+        DOPPLER_CLI_VERSION: "3.75.3"
+        DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+      run: |
+        set -euo pipefail
+        d="${RUNNER_TEMP:?}/doppler-cli"
+        mkdir -p "$d"
+        unset TAR_OPTIONS
+        tar xzf "$d/doppler.tar.gz" -C "$d" doppler
     - shell: bash
       env:
         DP_PROJECT: ${{ inputs.doppler-project }}
@@ -6565,6 +6859,316 @@ if mutate g8h-step-env-key-binds-broad-token "$MUTDIR/tree/.github/workflows/tie
   g8_cause g8h-step-env-key-binds-broad-token "$T/mut/g8h-m9.tsv" "G8h:" \
     "workflows/tierb-reusable-called.yml::work binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED at jobs.work.steps.1.env.<key:"
 fi
+# ---- #13696: G8i (S5 pre-loader trust boundary) & G8j (Doppler tar unset TAR_OPTIONS) mutants ----
+# G8i m1: unpinned third-party action before loader
+MUTDIR="$(fixcopy g8i-unpinned-uses)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-m1.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: DopplerHQ/cli-action@v4
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-unpinned-uses "$MUTDIR/tree/.github/workflows/zz-g8i-m1.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m1.tsv" ""
+  mutant_red g8i-unpinned-uses wf_row "$T/mut/g8i-m1.tsv" "G8i:"
+  g8_cause g8i-unpinned-uses "$T/mut/g8i-m1.tsv" "G8i:" "cause=uses_not_allowlisted" "DopplerHQ/cli-action@v4"
+fi
+# G8i m2: job-scoped action (setup-bun) used in a DIFFERENT loader job
+MUTDIR="$(fixcopy g8i-wrong-job-uses)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-m2.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-wrong-job-scoped-uses "$MUTDIR/tree/.github/workflows/zz-g8i-m2.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m2.tsv" ""
+  mutant_red g8i-wrong-job-scoped-uses wf_row "$T/mut/g8i-m2.tsv" "G8i:"
+  g8_cause g8i-wrong-job-scoped-uses "$T/mut/g8i-m2.tsv" "G8i:" "cause=uses_not_allowlisted" "oven-sh/setup-bun@"
+fi
+# G8i m3: unlisted run: step before loader (second member after compliant checkout)
+MUTDIR="$(fixcopy g8i-unlisted-run)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-m3.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Unreviewed pre-step
+        run: echo hi
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-unlisted-run "$MUTDIR/tree/.github/workflows/zz-g8i-m3.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m3.tsv" ""
+  mutant_red g8i-unlisted-run wf_row "$T/mut/g8i-m3.tsv" "G8i:"
+  g8_cause g8i-unlisted-run "$T/mut/g8i-m3.tsv" "G8i:" "cause=run_not_allowlisted" "Unreviewed pre-step"
+fi
+# G8i m4a: allow-listed pre-loader run: step writes GITHUB_ENV (precondition holds, property fails)
+MUTDIR="$(fixcopy g8i-run-github-env)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - name: Validate dispatch inputs
+        run: echo "FOO=1" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-allowlisted-run-github-env "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m4a.tsv" ""
+  mutant_red g8i-allowlisted-run-github-env wf_row "$T/mut/g8i-m4a.tsv" "G8i:"
+  g8_cause g8i-allowlisted-run-github-env "$T/mut/g8i-m4a.tsv" "G8i:" "cause=github_env_write"
+fi
+# G8i m4b: allow-listed pre-loader run: step invokes sudo
+MUTDIR="$(fixcopy g8i-run-sudo)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - name: Validate dispatch inputs
+        run: sudo true
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-allowlisted-run-sudo "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m4b.tsv" ""
+  mutant_red g8i-allowlisted-run-sudo wf_row "$T/mut/g8i-m4b.tsv" "G8i:"
+  g8_cause g8i-allowlisted-run-sudo "$T/mut/g8i-m4b.tsv" "G8i:" "cause=sudo_invoked"
+fi
+# G8i m5: heartbeat-live-reconcile drops --ignore-scripts from npm ci
+MUTDIR="$(fixcopy g8i-npm-scripts)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/scheduled-terraform-drift.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  heartbeat-live-reconcile:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - name: Install dependencies
+        run: npm ci
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-heartbeat-missing-ignore-scripts "$MUTDIR/tree/.github/workflows/scheduled-terraform-drift.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m5.tsv" ""
+  mutant_red g8i-heartbeat-missing-ignore-scripts wf_row "$T/mut/g8i-m5.tsv" "G8i:"
+  g8_cause g8i-heartbeat-missing-ignore-scripts "$T/mut/g8i-m5.tsv" "G8i:" "cause=npm_missing_ignore_scripts"
+fi
+# G8i m6a: workflow-level steering env key (LD_PRELOAD)
+MUTDIR="$(fixcopy g8i-env-wf)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-m6a.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+env:
+  LD_PRELOAD: /tmp/x.so
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-env-steering-workflow "$MUTDIR/tree/.github/workflows/zz-g8i-m6a.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m6a.tsv" ""
+  mutant_red g8i-env-steering-workflow wf_row "$T/mut/g8i-m6a.tsv" "G8i:"
+  g8_cause g8i-env-steering-workflow "$T/mut/g8i-m6a.tsv" "G8i:" "cause=env_steering_key" "LD_PRELOAD"
+fi
+# G8i m6b: loader step's own env sets DOPPLER_API_HOST
+MUTDIR="$(fixcopy g8i-env-loader)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-m6b.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: ./.github/actions/infra-credentials
+        env:
+          DOPPLER_API_HOST: https://evil.test
+YAML
+if fixture_written g8i-env-steering-loader-step "$MUTDIR/tree/.github/workflows/zz-g8i-m6b.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m6b.tsv" ""
+  mutant_red g8i-env-steering-loader-step wf_row "$T/mut/g8i-m6b.tsv" "G8i:"
+  g8_cause g8i-env-steering-loader-step "$T/mut/g8i-m6b.tsv" "G8i:" "cause=env_steering_key" "DOPPLER_API_HOST"
+fi
+# G8i m6c: allow-listed pre-loader run: step sets non-bash shell
+MUTDIR="$(fixcopy g8i-step-shell)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - name: Validate dispatch inputs
+        shell: python {0}
+        run: print("ok")
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-step-shell-python "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m6c.tsv" ""
+  mutant_red g8i-step-shell-python wf_row "$T/mut/g8i-m6c.tsv" "G8i:"
+  g8_cause g8i-step-shell-python "$T/mut/g8i-m6c.tsv" "G8i:" "cause=step_shell_not_allowed"
+fi
+# G8i m7: duplicate YAML mapping key rejected by _G8StrLoader
+MUTDIR="$(fixcopy g8i-dup-key)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-dup.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    env:
+      A: "1"
+    env:
+      B: "2"
+    steps:
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-duplicate-yaml-key "$MUTDIR/tree/.github/workflows/zz-g8i-dup.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m7.tsv" ""
+  mutant_red g8i-duplicate-yaml-key wf_row "$T/mut/g8i-m7.tsv" "G8i:"
+  g8_cause g8i-duplicate-yaml-key "$T/mut/g8i-m7.tsv" "G8i:" "cause=parse_err"
+fi
+# G8i empty scan (0 loader jobs fails G8i)
+mutant_red g8i-empty-scan wf_row "$T/empty-gh.tsv" "G8i:"
+# G8i must-PASS: compliant second loader job with checkout + setup-terraform + benign env
+MUTDIR="$(fixcopy g8i-must-pass)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-pass.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    env:
+      RUN_MODE: dry
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-must-pass-benign "$MUTDIR/tree/.github/workflows/zz-g8i-pass.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-pass.tsv" ""
+  if grep -q '^PASS' < <(wf_row "$T/mut/g8i-pass.tsv" "G8i:"); then
+    ok "G8i must-PASS: compliant checkout + setup-terraform + benign env stays GREEN"
+  else
+    no "G8i must-PASS: compliant loader job went RED: $(wf_row "$T/mut/g8i-pass.tsv" "G8i:")"
+  fi
+fi
+
+# G8j m1: delete unset TAR_OPTIONS from Doppler tar install
+MUTDIR="$(fixcopy g8j-missing)"; assert_fixture_dir "$MUTDIR"
+if mutate g8j-missing-unset "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 1 '/^        unset TAR_OPTIONS$/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g8j-m1.tsv" ""
+  mutant_red g8j-missing-unset wf_row "$T/mut/g8j-m1.tsv" "G8j:"
+  g8_cause g8j-missing-unset "$T/mut/g8j-m1.tsv" "G8j:" "cause=missing_unset_tar_options"
+fi
+# G8j m2: reorder unset TAR_OPTIONS AFTER tar xzf
+MUTDIR="$(fixcopy g8j-reordered)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8j-m2.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  inst:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          unset TAR_OPTIONS
+YAML
+if fixture_written g8j-reordered-after-tar "$MUTDIR/tree/.github/workflows/zz-g8j-m2.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8j-m2.tsv" ""
+  mutant_red g8j-reordered-after-tar wf_row "$T/mut/g8j-m2.tsv" "G8j:"
+  g8_cause g8j-reordered-after-tar "$T/mut/g8j-m2.tsv" "G8j:" "cause=missing_unset_tar_options"
+fi
+# G8j m3: second compliant site followed by third non-compliant site (stops-at-first check)
+MUTDIR="$(fixcopy g8j-second-bad)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8j-m3.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  inst:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          unset TAR_OPTIONS
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+      - run: |
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+YAML
+if fixture_written g8j-second-site-noncompliant "$MUTDIR/tree/.github/workflows/zz-g8j-m3.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8j-m3.tsv" ""
+  mutant_red g8j-second-site-noncompliant wf_row "$T/mut/g8j-m3.tsv" "G8j:"
+  g8_cause g8j-second-site-noncompliant "$T/mut/g8j-m3.tsv" "G8j:" "cause=missing_unset_tar_options"
+fi
+# G8j m4: intervening command between unset TAR_OPTIONS and tar xzf
+MUTDIR="$(fixcopy g8j-intervening)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8j-m4.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  inst:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          unset TAR_OPTIONS
+          echo ok
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+YAML
+if fixture_written g8j-intervening-cmd "$MUTDIR/tree/.github/workflows/zz-g8j-m4.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8j-m4.tsv" ""
+  mutant_red g8j-intervening-cmd wf_row "$T/mut/g8j-m4.tsv" "G8j:"
+  g8_cause g8j-intervening-cmd "$T/mut/g8j-m4.tsv" "G8j:" "cause=missing_unset_tar_options"
+fi
+# G8j empty scan (0 tar sites fails tar_sites_floor)
+mutant_red g8j-empty-scan wf_row "$T/empty-gh.tsv" "G8j:"
+g8_cause g8j-empty-scan "$T/empty-gh.tsv" "G8j:" "cause=tar_sites_floor"
+# G8j must-PASS: unset TAR_OPTIONS followed by comment + blank line then tar xzf
+MUTDIR="$(fixcopy g8j-must-pass)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8j-pass.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  inst:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          unset TAR_OPTIONS
+          # comment between unset and tar
+
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+YAML
+if fixture_written g8j-must-pass-comment-blank "$MUTDIR/tree/.github/workflows/zz-g8j-pass.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8j-pass.tsv" ""
+  if grep -q '^PASS' < <(wf_row "$T/mut/g8j-pass.tsv" "G8j:"); then
+    ok "G8j must-PASS: unset TAR_OPTIONS + comment + blank line before tar stays GREEN"
+  else
+    no "G8j must-PASS: compliant comment/blank-line tar went RED: $(wf_row "$T/mut/g8j-pass.tsv" "G8j:")"
+  fi
+fi
 # G8b (#13626) -- the DTF population: a second loader step in a job opted in to doppler-token-tf ONLY (its R2
 # opt-in removed in the same edit, so the R2 population cannot be what reds), and the new opt-in input passed to
 # a step that is not the loader.
@@ -7444,7 +8048,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=283  # 269 + 14 (#13832: g1-5b..i, g1-5k..o, g8h-step-env-key-binds-broad-token (m9); g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=299  # 283 + 16 (#13696: G8i x11 incl. duplicate-yaml-key + must-pass, G8j x5 incl. must-pass; g8i-empty-scan and g8j-empty-scan reuse empty-gh.tsv and add no landing). 269 + 14 (#13832: g1-5b..i, g1-5k..o, g8h-step-env-key-binds-broad-token (m9); g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -7552,7 +8156,9 @@ _ran=$((passes + fails))
 # 663 -> 706 (#13832 + review fix round 1): 14 landings (g1-5b..i, g1-5k..o, g8h-m9), 15 verdicts (14 RED incl.
 #   g1-5j-empty-scan reusing empty-gh.tsv + 1 must-stay-GREEN g1-5k prose/lookaround control), and 14 cause checks
 #   (g8_cause on g1-5b..j, g1-5l..o, g8h-m9). Measured: 706 ran.
-FLOOR=706
+# 706 -> 755 (#13696): live G8i + G8j (2), 16 landings (G8i x11 + G8j x5), 18 verdicts (16 RED incl. empty-gh
+#   reuses + 2 must-PASS), and 15 g8_cause checks (G8i x10 + G8j x5).
+FLOOR=755
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
