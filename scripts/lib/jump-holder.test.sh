@@ -134,6 +134,7 @@ cp "$TUN" "$W/fx/real/apps/web-platform/infra/tunnel.tf"
 
 # jh <lib> <fixture-name> -> JH_OUT (stdout), JH_RC, JH_ERR (stderr)
 jh() {
+  # shellcheck disable=SC1090
   JH_OUT="$( (source "$1"; jump_holder_committed "$W/fx/$2") 2>"$W/jh.err")"; JH_RC=$?
   JH_ERR="$(cat "$W/jh.err")"
 }
@@ -171,10 +172,13 @@ for n in "${FIXTURES[@]}"; do
 done
 jh "$LIB" two_lines
 eq "lexer: the two-line refusal names its reason on stderr" "$JH_ERR" "jump_holder_committed: refused (holder_lines=2)"
+# shellcheck disable=SC1090
 JH_OUT="$( (source "$LIB"; jump_holder_committed "$W/fx/absent") 2>"$W/jh.err")"; JH_RC=$?
 ok "lexer: an absent tunnel.tf refuses (non-zero, nothing on stdout)" "$([[ "$JH_RC" -ne 0 && -z "$JH_OUT" ]] && grep -qF 'refused (unreadable)' "$W/jh.err"; echo $?)"
+# shellcheck disable=SC1090
 JH_OUT="$( (source "$LIB"; jump_holder_committed) 2>/dev/null)"; JH_RC=$?
-ok "lexer: no repo-root argument is a usage refusal (rc 2)" "$([[ "$JH_RC" -eq 2 && -z "$JH_OUT" ]]; echo $?)"
+[[ "$JH_RC" -eq 2 && -z "$JH_OUT" ]]; _rc=$?
+ok "lexer: no repo-root argument is a usage refusal (rc 2)" "$_rc"
 # A caller under set -e still gets the documented refusal line and rc 1 (review 2026-12-08, code-quality).
 out="$(bash -ec 'source "$1"; jump_holder_committed "$2" || echo "rc=$?"' _ "$LIB" "$W/fx/two_lines" 2>&1)"
 eq "lexer: under a caller's set -e a refusal prints its reason and returns 1" "$out" "jump_holder_committed: refused (holder_lines=2)
@@ -189,22 +193,23 @@ ok "wire: the ssh. ingress service is local.tunnel_origin_ssh" \
   "$(grep -qE '^[[:space:]]+service[[:space:]]*=[[:space:]]*local\.tunnel_origin_ssh[[:space:]]*$' "$TUN"; echo $?)"
 ok "wire: no variable \"jump_holder\" in the infra root (no TF_VAR_ override channel)" \
   "$(! grep -qE '^variable "jump_holder"' "$REPO_ROOT"/apps/web-platform/infra/*.tf; echo $?)"
-ok "wire: local.jump_holder is defined in tunnel.tf only (Terraform refuses a duplicate local; the reader reads tunnel.tf)" \
-  "$([[ "$(grep -lE '^  jump_holder[[:space:]]*=' "$REPO_ROOT"/apps/web-platform/infra/*.tf | wc -l)" -eq 1 ]]; echo $?)"
+[[ "$(grep -lE '^  jump_holder[[:space:]]*=' "$REPO_ROOT"/apps/web-platform/infra/*.tf | wc -l)" -eq 1 ]]; _rc=$?
+ok "wire: local.jump_holder is defined in tunnel.tf only (Terraform refuses a duplicate local; the reader reads tunnel.tf)" "$_rc"
 # Five production copies of the holder syntax regex (bastion|web-[0-9]+) (#13764).
+# Each check anchors at ^[[:space:]]* on active statement syntax (never matching commented-out lines; cq-assert-anchor-not-bare-token).
 # shellcheck disable=SC2016
 ok "wire: holder-lexer copy 1/5 (scripts/lib/jump-holder.sh) pins (bastion|web-[0-9]+)" \
-  "$(grep -qF 'match($0, /^  jump_holder[ \t]*=[ \t]*"(bastion|web-[0-9]+)"[ \t]*$/)' "$LIB"; echo $?)"
+  "$(grep -qE '^[[:space:]]*inb == 1 && match\(\$0, /\^  jump_holder\[ \\t\]\*=\[ \\t\]\*"\(bastion\|web-\[0-9\]\+\)"\[ \\t\]\*\$/\) \{[[:space:]]*$' "$LIB"; echo $?)"
 ok "wire: holder-lexer copy 2/5 (apps/web-platform/infra/variables.tf) pins (bastion|web-[0-9]+)" \
-  "$(grep -qF 'can(regex("^(bastion|web-[0-9]+)$", k))' "$VARS"; echo $?)"
+  "$(grep -qE '^[[:space:]]*condition[[:space:]]*=[[:space:]]*alltrue\(\[for k in var\.tunnel_connector_holders : can\(regex\("\^\(bastion\|web-\[0-9\]\+\)\$", k\)\)\]\) &&' "$VARS"; echo $?)"
 # shellcheck disable=SC2016
 ok "wire: holder-lexer copy 3/5 (.github/actions/cf-tunnel-ssh-bridge/action.yml) pins (bastion|web-[0-9]+)" \
-  "$(grep -qF '[[ "$holder" =~ ^(bastion|web-[0-9]+)$ ]]' "$BRIDGE_ACTION"; echo $?)"
+  "$(grep -qE '^[[:space:]]*if ! \[\[ "\$holder" =~ \^\(bastion\|web-\[0-9\]\+\)\$ \]\]; then[[:space:]]*$' "$BRIDGE_ACTION"; echo $?)"
 # shellcheck disable=SC2016
 ok "wire: holder-lexer copy 4/5 (apps/web-platform/infra/scripts/jump-dial-probe.sh) pins (bastion|web-[0-9]+)" \
-  "$(grep -qF '"$b" =~ ^(bastion|web-[0-9]+)$' "$PROBE_SH"; echo $?)"
+  "$(grep -qE '^[[:space:]]*if \[\[ "\$a" == jump && "\$\{#hosts\[@\]\}" -eq 1 && "\$b" =~ \^\(bastion\|web-\[0-9\]\+\)\$ \]\]; then holder="\$b"; fi[[:space:]]*$' "$PROBE_SH"; echo $?)"
 eq "wire: holder-lexer copy 5/5 (scripts/followthroughs/ssh-pq-kex-13771.sh) pins holder=(bastion|web-[0-9]+) in both regexes" \
-  "$(grep -cF 'r"holder=(bastion|web-[0-9]+) "' "$PQ_KEX_SH")" 2
+  "$(grep -cE '^[[:space:]]*r"holder=\(bastion\|web-\[0-9\]\+\) "[[:space:]]*$' "$PQ_KEX_SH")" 2
 
 # ── 3. Mutation rows ───────────────────────────────────────────────────────────────────────────────────────────
 mut_lib() { # <name> <python edits s>: a mutated copy of the lexer; FATAL when the edit does not land.

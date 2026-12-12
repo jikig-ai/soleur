@@ -216,7 +216,7 @@ REDIR_OP_FD = r"""(?:\d*(?:<<<|<<-?|<>|<&|<|>&|>>|>\||>)|&>>?)"""
 REDIR_TGT = r"""(?:"[^"]*"|'[^']*'|[^\s;|&)<>]+)"""
 APPLYISH = re.compile(
     r"""(?P<kw>(?<![\w-])(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)"""
-    r"""(?:\s+-[^\s;|&]*|\s+""" + REDIR_OP_FD + r"""\s*""" + REDIR_TGT + r"""|""" + REDIR_OP_BARE + r"""\s*""" + REDIR_TGT + r""")*"""
+    r"""(?:\s+-[^\s;|&<>]*|\s+""" + REDIR_OP_FD + r"""\s*""" + REDIR_TGT + r"""|""" + REDIR_OP_BARE + r"""\s*""" + REDIR_TGT + r""")*"""
     r"""\s+(?P<a>apply)\b"""
 )
 # Ruling 3: an evaluator word, bare, quoted ("bash"), backslashed (\bash), or a variable run with -c ($SHELL -c).
@@ -265,7 +265,7 @@ def strip_comment(line):
             if c == q: q = None
         elif c in "\"'":
             q = c
-        elif c == "#" and (i == 0 or line[i - 1] in " \t;"):
+        elif c == "#" and (i == 0 or line[i - 1] in " \t;&|("):
             return line[:i]
         i += 1
     return line
@@ -279,12 +279,10 @@ def logical_lines(body):
             if raw.strip() == hd: hd = None
             else: HDBODY.append((opener, opos, raw))
             continue
-        line = buf + raw
-        s = line.rstrip()
-        if (len(s) - len(s.rstrip("\\"))) % 2 == 1:
-            buf = s[:-1]; continue
+        line = strip_comment((buf + raw).rstrip("\r"))
+        if (len(line) - len(line.rstrip("\\"))) % 2 == 1:
+            buf = line[:-1]; continue
         buf = ""
-        line = strip_comment(line)
         if not line.strip(): continue
         m = HEREDOC.search(line)
         if m: hd = m.group(2); opener = line; opos = m.start()
@@ -448,42 +446,63 @@ COMPUTED = re.compile(r"""[$*?\[{]|_S_""")
 ASSIGNW = re.compile(r"""[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=""")
 REDIR_OP_RE = re.compile(r"^" + REDIR_OP_FD + r"$")
 REDIR_ATTACHED_RE = re.compile(r"^" + REDIR_OP_FD + r".+$")
-TF_REDIR_RE = re.compile(r"^(?:\S*/)?(?:terraform|tofu)(?P<op>" + REDIR_OP_BARE + r")(?P<tgt>.*)$")
+OPT_REDIR_BARE_RE = re.compile(REDIR_OP_BARE + r"$")
+TF_REDIR_RE = re.compile(r"^(?:\S*/)?(?:[^/\s]*(?:[$*?\]}]|_S_))?(?:terraform|tofu)(?P<op>" + REDIR_OP_BARE + r")(?P<tgt>.*)$")
+TF_EXP_SUF_RE = re.compile(r"(?:^|[$*?\]}]|_S_)(?:terraform|tofu)(?:[$*?\[{]|_S_)")
+TF_EXP_PRE_RE = re.compile(r"(?:[$*?\]}]|_S_)(?:terraform|tofu)$")
+
+def _deq_split_str(text, depth):
+    n = 0
+    for ft in flat_texts(text):
+        for sub in flat_commands(ft):
+            try:
+                n += deq_applies(shlex.split(sub, posix=True), depth + 1)
+            except ValueError:
+                # Quoted prose (an apostrophe) does not split; it counts only when, quotes and backslashes dropped, it
+                # reads as an apply.
+                if APPLYISH.search(re.sub(r"""["'\\]""", "", sub)): n += 1
+    return n
 
 def deq_applies(ws, depth=0):
     """Ruling 6: the applies in a dequoted word list (quoted words holding spaces and eval args read again, two levels deep)."""
     n = 0
+    head = cmd_head(ws)
+    hb = posixpath.basename(ws[head]) if head < len(ws) else ""
+    if depth < 2 and head < len(ws):
+        if hb == "eval":
+            return _deq_split_str(" ".join(ws[head + 1:]), depth)
+        if hb == "env":
+            es = _env_split_args(ws[head + 1:])
+            if es is not None and es[1] is not None:
+                try:
+                    return deq_applies(shlex.split(es[0], posix=True) + es[1], depth + 1)
+                except ValueError:
+                    return 1 if APPLYISH.search(re.sub(r"""["'\\]""", "", es[0] + " " + " ".join(es[1]))) else 0
+        if hb == "find":
+            for sub_ws in _find_exec_cmds(ws[head + 1:]):
+                n += deq_applies(sub_ws, depth + 1)
     for j, w in enumerate(ws):
-        if depth < 2 and w == "eval":
-            rest = " ".join(ws[j + 1:])
-            for ft in flat_texts(rest):
-                for sub in flat_commands(ft):
-                    try:
-                        n += deq_applies(shlex.split(sub, posix=True), depth + 1)
-                    except ValueError:
-                        if APPLYISH.search(re.sub(r"""["'\\]""", "", sub)): n += 1
-            break
         b, k, tfw = posixpath.basename(w), None, False
-        m_tfr = TF_REDIR_RE.match(w)
-        if b in ("terraform", "tofu"): k, tfw = j + 1, True
-        elif m_tfr: k, tfw = (j + 1 if m_tfr.group("tgt") else j + 2), True
-        elif b == "doppler-read.sh" and j + 1 < len(ws) and ws[j + 1] in ("tf", "tfapply"): k, tfw = j + 2, True
-        elif not re.search(r"\s", w) and re.match(r"^(?:terraform|tofu)(?:[$*?\[{]|_S_)", b): n += 1
-        elif CMDVAR.fullmatch(w): k = j + 1
+        if j == head:
+            m_tfr = TF_REDIR_RE.match(w)
+            if b in ("terraform", "tofu"): k, tfw = j + 1, True
+            elif m_tfr: k, tfw = (j + 1 if m_tfr.group("tgt") else j + 2), True
+            elif b == "doppler-read.sh" and j + 1 < len(ws) and ws[j + 1] in ("tf", "tfapply"): k, tfw = j + 2, True
+            elif not re.search(r"\s", w) and TF_EXP_SUF_RE.search(b): n += 1
+            elif not re.search(r"\s", w) and TF_EXP_PRE_RE.search(b): k, tfw = j + 1, True
+            elif CMDVAR.fullmatch(w): k = j + 1
+        elif b == "doppler-read.sh" and hb in ("bash", "sh", "zsh", "dash", "ksh") and j + 1 < len(ws) and ws[j + 1] in ("tf", "tfapply"):
+            k, tfw = j + 2, True
         if k is not None:
             while k < len(ws):
-                if ws[k].startswith("-"): k += 1
+                if ws[k].startswith("-"):
+                    k += 2 if OPT_REDIR_BARE_RE.search(ws[k]) else 1
                 elif REDIR_OP_RE.match(ws[k]): k += 2
                 elif REDIR_ATTACHED_RE.match(ws[k]): k += 1
                 else: break
             if k < len(ws) and (ws[k] == "apply" or (tfw and COMPUTED.search(ws[k]))): n += 1
-        if depth < 2 and re.search(r"\s", w):
-            try:
-                n += deq_applies(shlex.split(w, posix=True), depth + 1)
-            except ValueError:
-                # Quoted prose (an apostrophe) does not split; it counts only when, quotes and backslashes dropped, it
-                # reads as an apply.
-                if APPLYISH.search(re.sub(r"""["'\\]""", "", w)): n += 1
+        if depth < 2 and (re.search(r"\s", w) or (re.search(r"[;|&]", w) and TFNAME.search(w))):
+            n += _deq_split_str(w, depth)
     return n
 
 def ansi_c(cmd):
@@ -532,7 +551,7 @@ GIT_RO = frozenset({
     "diff", "fetch", "merge-base", "rev-parse", "status", "log",
     "show", "ls-files", "ls-tree", "cat-file", "describe", "rev-list",
 })
-GIT_VAL_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"})
+GIT_VAL_OPTS = frozenset({"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"})
 GIT_BOOL_OPTS = frozenset({
     "-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--bare",
     "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
@@ -540,7 +559,72 @@ GIT_BOOL_OPTS = frozenset({
 })
 RM_SAFE = re.compile(r"""^(?:/tmp|\$RUNNER_TEMP|\$\{RUNNER_TEMP\})/[A-Za-z0-9._/-]+$""")
 PERSIST_KW = re.compile(r"""\b(?:ln|cp|mv|rsync|tar|git|rm)\b""")
-SHELL_PREFIX = frozenset({"!", "{", "if", "then", "do", "else", "elif", "while", "until", "time", "command", "builtin", "exec", "nohup"})
+SHELL_PREFIX = frozenset({"!", "{", "if", "then", "do", "else", "elif", "while", "until", "nohup"})
+WRAP_VAL_OPTS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "--block-signal", "--default-signal", "--ignore-signal"}),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir",
+                       "-h", "--host", "-p", "--prompt", "-R", "--chroot", "-r", "--role",
+                       "-T", "--command-timeout", "-t", "--type", "-U", "--other-user"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "setsid": frozenset(),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "xargs": frozenset({"-a", "--arg-file", "-d", "--delimiter", "-E", "--eof", "-I", "--replace",
+                        "-L", "--max-lines", "-l", "-n", "--max-args", "-P", "--max-procs",
+                        "-s", "--max-chars", "--process-slot-var"}),
+}
+WRAP_SHORT_VAL = {
+    "env": "uC",
+    "sudo": "ugCDhpRrTtU",
+    "nice": "n",
+    "setsid": "",
+    "timeout": "ks",
+    "xargs": "adEILlnPs",
+}
+
+def _takes_val(b, a):
+    if a in WRAP_VAL_OPTS[b]: return True
+    if a.startswith("-") and not a.startswith("--") and len(a) > 2:
+        sv = WRAP_SHORT_VAL[b]
+        if a[-1] in sv and not any(ch in sv for ch in a[1:-1]):
+            return True
+    return False
+
+def _has_env_S(a):
+    if a in ("-S", "--split-string") or a.startswith("--split-string="): return True
+    if a.startswith("-") and not a.startswith("--") and "S" in a[1:]:
+        pos = a.index("S")
+        return not any(ch in WRAP_SHORT_VAL["env"] for ch in a[1:pos])
+    return False
+
+def _env_split_args(args):
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == "--": return None
+        if a in ("-S", "--split-string"):
+            return (args[k + 1], args[k + 2:]) if k + 1 < len(args) else ("", None)
+        if a.startswith("--split-string="):
+            return (a.split("=", 1)[1], args[k + 1:])
+        if _has_env_S(a):
+            pos = a.index("S")
+            if pos + 1 < len(a): return (a[pos + 1:], args[k + 1:])
+            return (args[k + 1], args[k + 2:]) if k + 1 < len(args) else ("", None)
+        if _takes_val("env", a): k += 2; continue
+        if a.startswith("-") and a != "-": k += 1; continue
+        return None
+    return None
+
+def _find_exec_cmds(args):
+    out, k = [], 0
+    while k < len(args):
+        if args[k] in ("-exec", "-execdir", "-ok", "-okdir"):
+            k += 1
+            sub_ws = []
+            while k < len(args) and args[k] not in (";", "+"):
+                sub_ws.append(args[k]); k += 1
+            if sub_ws: out.append(sub_ws)
+        k += 1
+    return out
 
 def strip_redirs(args):
     out, i = [], 0
@@ -560,16 +644,66 @@ def cmd_head(ws):
         if REDIR_ATTACHED_RE.match(w): i += 1; continue
         if ASSIGNW.match(w) or w in SHELL_PREFIX or w == "--":
             i += 1; continue
-        b = posixpath.basename(w)
-        if b in ("env", "sudo", "nice", "setsid", "timeout"):
+        if w == "case":
+            try:
+                i = ws.index("in", i + 1) + 1
+            except ValueError:
+                return i
+            if i < len(ws) and (ws[i].endswith(")") or ws[i] == "_S_"):
+                i += 1
+            continue
+        if w.endswith(")"):
+            i += 1; continue
+        if w == "command":
+            j = i + 1
+            while j < len(ws):
+                a = ws[j]
+                if a == "--": j += 1; break
+                if a.startswith("-") and a != "-":
+                    if not a.startswith("--") and ("v" in a[1:] or "V" in a[1:]):
+                        return i
+                    j += 1; continue
+                break
+            i = j; continue
+        if w == "builtin":
+            i += 1
+            if i < len(ws) and ws[i] == "--": i += 1
+            continue
+        if w == "exec":
             i += 1
             while i < len(ws):
-                if ws[i] == "--": i += 1; break
-                if b == "env" and ASSIGNW.match(ws[i]): i += 1; continue
-                if b == "timeout" and re.fullmatch(r"[0-9.]+[smhd]?", ws[i]): i += 1; break
-                if ws[i] in ("-u", "-C", "-S", "-k", "-s", "-n"): i += 2; continue
-                if ws[i].startswith("-"): i += 1; continue
+                a = ws[i]
+                if a == "--": i += 1; break
+                if a == "-a" or (a.startswith("-") and not a.startswith("--") and len(a) > 1 and a[-1] == "a" and set(a[1:-1]) <= {"c", "l"}):
+                    i += 2; continue
+                if a.startswith("-") and a != "-":
+                    i += 1; continue
                 break
+            continue
+        b = posixpath.basename(w)
+        if b == "time":
+            i += 1
+            while i < len(ws):
+                a = ws[i]
+                if a == "--": i += 1; break
+                if a in ("-f", "-o", "--format", "--output"): i += 2; continue
+                if a.startswith("-") and a != "-": i += 1; continue
+                break
+            continue
+        if b in WRAP_VAL_OPTS:
+            start = i
+            i += 1
+            while i < len(ws):
+                a = ws[i]
+                if a == "--": i += 1; break
+                if b == "env":
+                    if _has_env_S(a): return start
+                    if ASSIGNW.match(a): i += 1; continue
+                if _takes_val(b, a): i += 2; continue
+                if a.startswith("-") and a != "-": i += 1; continue
+                break
+            if b == "timeout" and i < len(ws):
+                i += 1
             continue
         if b == "doppler" and i + 1 < len(ws) and ws[i + 1] == "run":
             try:
@@ -584,19 +718,10 @@ def git_is_uncertain(args):
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("-c", "--config-env"):
-            if i + 1 >= len(args): return True
-            val = args[i + 1]
-            if "alias." in val.lower() or COMPUTED.search(val): return True
-            i += 2; continue
-        if a.startswith("-c") or a.startswith("--config-env="):
-            val = a[2:] if a.startswith("-c") else a.split("=", 1)[1]
-            if "alias." in val.lower() or COMPUTED.search(val): return True
-            i += 1; continue
         if a in GIT_VAL_OPTS:
             if i + 1 >= len(args): return True
             i += 2; continue
-        if a.startswith("-C") or any(a.startswith(o + "=") for o in ("--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path")):
+        if a.startswith("-C") or any(a.startswith(o + "=") for o in ("--git-dir", "--work-tree", "--namespace", "--super-prefix")):
             i += 1; continue
         if a in GIT_BOOL_OPTS:
             i += 1; continue
@@ -617,11 +742,7 @@ def rm_is_uncertain(args):
             return True
     return False
 
-def cmd_persists_uncertain(cmd, depth=0):
-    try:
-        ws = shlex.split(cmd, posix=True)
-    except ValueError:
-        return bool(PERSIST_KW.search(re.sub(r"""["'\\]""", "", cmd)))
+def _persists_ws(ws, depth=0):
     idx = cmd_head(ws)
     if idx >= len(ws): return False
     b = posixpath.basename(ws[idx])
@@ -629,10 +750,30 @@ def cmd_persists_uncertain(cmd, depth=0):
     if depth < 2 and b == "eval":
         rest = " ".join(ws[idx + 1:])
         return any(cmd_persists_uncertain(sub, depth + 1) for ft in flat_texts(rest) for sub in flat_commands(ft))
-    if depth < 2 and b in ("bash", "sh", "zsh", "dash", "ksh"):
-        for k, a in enumerate(args):
-            if a == "-c" and k + 1 < len(args):
-                return any(cmd_persists_uncertain(sub, depth + 1) for ft in flat_texts(args[k + 1]) for sub in flat_commands(ft))
+    if depth < 2 and b == "env":
+        es = _env_split_args(ws[idx + 1:])
+        if es is None: return False
+        if es[1] is None: return True
+        try:
+            sub_ws = shlex.split(es[0], posix=True) + es[1]
+        except ValueError:
+            return bool(PERSIST_KW.search(re.sub(r"""["'\\]""", "", es[0] + " " + " ".join(es[1]))))
+        return _persists_ws(sub_ws, depth + 1)
+    if depth < 2 and b == "find":
+        return any(_persists_ws(sub_ws, depth + 1) for sub_ws in _find_exec_cmds(args))
+    if depth < 2 and b in ("bash", "sh", "zsh", "dash", "ksh", "su"):
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a == "--" or not a.startswith(("-", "+")): break
+            if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+                c_idx = k + 2 if ("o" in a[1:] and k + 2 < len(args)) else k + 1
+                if c_idx < len(args):
+                    return any(cmd_persists_uncertain(sub, depth + 1) for ft in flat_texts(args[c_idx]) for sub in flat_commands(ft))
+                break
+            if a in ("-o", "+o") or (not a.startswith("--") and a.endswith("o")):
+                k += 2; continue
+            k += 1
     if b in ("mv", "rsync", "tar"): return True
     if b == "ln":
         for a in args:
@@ -653,6 +794,13 @@ def cmd_persists_uncertain(cmd, depth=0):
     if b == "git": return git_is_uncertain(args)
     if b == "rm": return rm_is_uncertain(args)
     return False
+
+def cmd_persists_uncertain(cmd, depth=0):
+    try:
+        ws = shlex.split(cmd, posix=True)
+    except ValueError:
+        return bool(PERSIST_KW.search(re.sub(r"""["'\\]""", "", cmd)))
+    return _persists_ws(ws, depth)
 
 def step_persists_uncertain(lines, senv=None):
     """Ruling 4 (CTO Ruling T3): step actions that can create or redirect a root path across steps in the job."""
@@ -1471,10 +1619,10 @@ if [[ "${JUMP_GATE_CI_KEY_ADDR:-}" == tls_private_key.ci_ssh \
    && grep -qE '^resource "doppler_secret" "deploy_ssh_private_key" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" \
    && grep -qE '^resource "terraform_data" "root_authorized_keys" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" \
    && [[ -d "$ROOT/apps/web-platform/infra/modules" ]] \
-   && ! grep -rqE --include='*.tf' '^[[:space:]]*resource[[:space:]]+"tls_private_key"[[:space:]]+"ci_ssh"[[:space:]]*\{' "$ROOT/apps/web-platform/infra/modules"; then
-  pass "A3: the three C2 key-set addresses equal ci-ssh-key.tf's declarations and no module under apps/web-platform/infra/modules/ declares tls_private_key.ci_ssh"
+   && ! grep -rqE --include='*.tf' '^[[:space:]]*resource[[:space:]]+("tls_private_key"[[:space:]]+"ci_ssh"|"doppler_secret"[[:space:]]+"deploy_ssh_private_key"|"terraform_data"[[:space:]]+"root_authorized_keys")[[:space:]]*\{' "$ROOT/apps/web-platform/infra/modules"; then
+  pass "A3: the three C2 key-set addresses equal ci-ssh-key.tf's declarations and no module under apps/web-platform/infra/modules/ declares any of the three C2 key-set resources"
 else
-  fail "A3: JUMP_GATE_CI_{KEY,SECRET,AUTHKEYS}_ADDR must match ci-ssh-key.tf declarations and zero module copies of tls_private_key.ci_ssh may exist under apps/web-platform/infra/modules/"
+  fail "A3: JUMP_GATE_CI_{KEY,SECRET,AUTHKEYS}_ADDR must match ci-ssh-key.tf declarations and zero module copies of the three C2 key-set resources may exist under apps/web-platform/infra/modules/"
 fi
 cases=$((cases + 1))
 if grep -qE '^resource "tls_private_key" "bastion_host_ssh" \{$' "$ROOT/apps/web-platform/infra/bastion.tf" \
@@ -1853,20 +2001,26 @@ s_xstep() { # <prep-run-lines...>: insert Prep step followed by an OTHER_ROOTS a
   for l in "$@"; do body+="          ${l}"$'\n'; done
   fxr "$APPLY_H" "      - name: Prep"$'\n'"        run: |"$'\n'"${body}      - name: OtherApply"$'\n'"        run: terraform -chdir=infra/github apply tfplanO"$'\n'"${APPLY_H}"
 }
-# G1: redirection before apply (attached, spaced, quoted, no-space) + message control.
+# G1: redirection before apply (attached, spaced, quoted, no-space, option-attached) + message control.
 swrow "R3-G1-attached: terraform 2>/dev/null apply is an unread apply" c2 "$(s2 "$R6W" 'terraform 2>/dev/null apply tfplanG1')" 1 "cannot read"
 swrow "R3-G1-spaced: terraform 2> /dev/null -chdir=... apply is an unread apply" c2 "$(s2 'terraform 2> /dev/null -chdir=apps/web-platform/infra apply tfplanG1')" 1 "cannot read"
 swrow "R3-G1-quoted: terraform 2>/dev/null \"apply\" is caught after quote removal" c2 "$(s2 "$R6W" 'terraform 2>/dev/null "apply" tfplanG1')" 1 "${R6Q}terraform 2>/dev/null \"apply\" tfplanG1)"
 swrow "R3-G1-nospace: terraform>/dev/null apply is an unread apply" c2 "$(s2 "$R6W" 'terraform>/dev/null apply tfplanG1')" 1 "cannot read"
+swrow "R3-G1-nospace-quoted: terraform>/dev/null \"apply\" pins TF_REDIR_RE in deq_applies" c2 "$(s2 "$R6W" 'terraform>/dev/null "apply" tfplanG1')" 1 "${R6Q}terraform>/dev/null \"apply\" tfplanG1)"
+swrow "R3-G1-spaced-quoted: terraform 2> /dev/null \"apply\" pins REDIR_OP_RE in deq_applies" c2 "$(s2 "$R6W" 'terraform 2> /dev/null "apply" tfplanG1')" 1 "${R6Q}terraform 2> /dev/null \"apply\" tfplanG1)"
+swrow "R3-G1-opt-redir: terraform -chdir=...>/dev/null \"apply\" with space after > is caught" c2 "$(s2 'terraform -chdir=apps/web-platform/infra> /dev/null "apply" tfplanG1')" 1 "${R6Q}terraform -chdir=apps/web-platform/infra> /dev/null \"apply\" tfplanG1)"
 swrow "R3-G1-msg (must-PASS): echo naming terraform 2>/dev/null apply stays a message" c2 "$(s2 "$R6W" 'echo "run terraform 2>/dev/null apply tfplan by hand"')" 0 "SITES=1 " "VIOLATION "
-# G2: \<newline> inside a word + odd/even trailing backslash parity.
+# G2: \<newline> inside a word, odd/even trailing backslash parity, comments before continuation, trailing space after \.
 swrow "R3-G2-split-sub: terraform ap\\<newline>ply joins without space and is caught as a site" c2 "$(s2 "$R6W" $'terraform ap\\' 'ply tfplanG2')" 1 "applies apps/web-platform/infra/tfplanG2:"
 swrow "R3-G2-split-cmd: terra\\<newline>form apply joins without space and is caught as a site" c2 "$(s2 "$R6W" $'terra\\' 'form apply tfplanG2')" 1 "applies apps/web-platform/infra/tfplanG2:"
 swrow "R3-G2-triple-bs: odd trailing backslashes (\\\\\\) continue the logical line" c2 "$(s2 "$R6W" $'echo "\\\\\\' '" && terraform apply tfplanG2')" 1 "applies apps/web-platform/infra/tfplanG2:"
-swrow "R3-G2-even-bs (must-PASS): even trailing backslashes (\\\\) end the line without swallowing the next" c2 "$(s2 'echo "ok\\\\"' 'terraform -chdir=infra/github apply tfplan')" 0 "SITES=1 " "VIOLATION "
+swrow "R3-G2-even-bs: even trailing backslashes (\\\\) end the line so a following apply is caught" c2 "$(s2 "$R6W" $'echo ok\\\\' 'terraform apply tfplanG2')" 1 "applies apps/web-platform/infra/tfplanG2:"
+swrow "R3-G2-comment-bs: a # comment ending in \\ does not continue and swallow a following apply" c2 "$(s2 "$R6W" $'# harmless comment \\' 'terraform apply tfplanG2')" 1 "applies apps/web-platform/infra/tfplanG2:"
+swrow "R3-G2-trailing-space-bs: \\ followed by a trailing space does not continue and swallow a following apply" c2 "$(s2 "$R6W" $'echo ok\\ ' 'terraform apply tfplanG2')" 1 "applies apps/web-platform/infra/tfplanG2:"
 # G3: cross-step Ruling 4 uncertainty (CTO Ruling T3) + read-only git / safe rm controls.
 swrow "R3-G3-cdpath-env: step 1 writing CDPATH to GITHUB_ENV makes step 2 other-root apply uncertain" c2 "$(s_xstep 'echo "CDPATH=../web-platform" >> "$GITHUB_ENV"')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-cdpath-quoted: step 1 spelling CDP\"\"ATH makes step 2 other-root apply uncertain" c2 "$(s_xstep 'export CDP""ATH=../web-platform')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-heredoc-cdpath: step 1 heredoc writing CDPATH to GITHUB_ENV makes step 2 other-root apply uncertain" c2 "$(s_xstep 'cat <<EOF >> "$GITHUB_ENV"' 'CDPATH=../web-platform' 'EOF')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-bashenv: step 1 writing BASH_ENV to GITHUB_ENV makes step 2 other-root apply uncertain" c2 "$(s_xstep 'echo "BASH_ENV=/tmp/hook.sh" >> "$GITHUB_ENV"')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-bashenv-senv: step 1 BASH_ENV in step env makes step 2 other-root apply uncertain" c2 "$(fxr "$APPLY_H" $'      - name: Prep\n        env:\n          BASH_ENV: /tmp/hook.sh\n        run: "true"\n      - name: OtherApply\n        run: terraform -chdir=infra/github apply tfplanO\n'"$APPLY_H")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-ln-abbr: step 1 ln --sym (GNU prefix) makes step 2 other-root apply uncertain" c2 "$(s_xstep 'ln --sym ../apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
@@ -1874,8 +2028,24 @@ swrow "R3-G3-cp-abbr: step 1 cp --rec (GNU prefix) makes step 2 other-root apply
 swrow "R3-G3-cp-sym: step 1 cp -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'cp -s apps/web-platform/infra/main.tf infra/github/')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-mv: step 1 mv makes step 2 other-root apply uncertain" c2 "$(s_xstep 'mv apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-tar: step 1 tar makes step 2 other-root apply uncertain" c2 "$(s_xstep 'tar xf bundle.tar')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-command-p: step 1 command -p ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'command -p ln -s ../apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-time-p: step 1 time -p cp -r makes step 2 other-root apply uncertain" c2 "$(s_xstep 'time -p cp -r apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-exec-a: step 1 exec -a foo ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'exec -a foo ln -s ../apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-sudo-g: step 1 sudo -g root ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'sudo -g root ln -s ../apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-sudo-n: step 1 sudo -n mv makes step 2 other-root apply uncertain" c2 "$(s_xstep 'sudo -n mv apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-sudo-k: step 1 sudo -k ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'sudo -k ln -s ../apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-env-S: step 1 env -S mv makes step 2 other-root apply uncertain" c2 "$(s_xstep "env -S 'mv apps/web-platform/infra infra/github'")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-timeout-sig: step 1 timeout --signal TERM 5 ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'timeout --signal TERM 5 ln -s ../apps/web-platform/infra infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-xargs: step 1 xargs -I{} ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep "printf '%s\\n' infra/github | xargs -I{} ln -s ../apps/web-platform/infra {}")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-find-exec: step 1 find -exec cp -r makes step 2 other-root apply uncertain" c2 "$(s_xstep 'find apps/web-platform/infra -maxdepth 0 -exec cp -r {} infra/github \;')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-case: step 1 case x in x) ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep 'case x in x) ln -s ../apps/web-platform/infra infra/github;; esac')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-bash-ec: step 1 bash -ec ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep "bash -ec 'rm -rf infra/github && ln -s ../apps/web-platform/infra infra/github'")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-bash-lc: step 1 bash -lc mv makes step 2 other-root apply uncertain" c2 "$(s_xstep "bash -lc 'mv apps/web-platform/infra infra/github'")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-eval: step 1 eval ln -s makes step 2 other-root apply uncertain" c2 "$(s_xstep "eval 'ln -s ../apps/web-platform/infra infra/github'")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-git-pull: step 1 git pull (non-read-only) makes step 2 other-root apply uncertain" c2 "$(s_xstep 'git pull --ff-only')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-git-alias: step 1 git -c alias.status=... makes step 2 other-root apply uncertain" c2 "$(s_xstep "git -c alias.status='!ln -s a b' status")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-git-fsmonitor: step 1 git -c core.fsmonitor=... makes step 2 other-root apply uncertain" c2 "$(s_xstep "git -c core.fsmonitor='ln -s a b' status")" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
+swrow "R3-G3-git-execpath: step 1 git --exec-path=... makes step 2 other-root apply uncertain" c2 "$(s_xstep 'git --exec-path=/tmp status')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-git-computed: step 1 git \"\$SUB\" makes step 2 other-root apply uncertain" c2 "$(s_xstep 'git "$SUB"')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-rm-outside: step 1 rm outside /tmp or RUNNER_TEMP makes step 2 other-root apply uncertain" c2 "$(s_xstep 'rm -rf infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-rm-traversal: step 1 rm /tmp/../infra/github fails path traversal check" c2 "$(s_xstep 'rm -f /tmp/../infra/github')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
@@ -1883,16 +2053,19 @@ swrow "R3-G3-rm-glob: step 1 rm /tmp/* fails glob check" c2 "$(s_xstep 'rm -f /t
 swrow "R3-G3-rm-empty: step 1 rm -f with 0 target args fails closed" c2 "$(s_xstep 'rm -f')" 1 "applies infra/github/tfplanO: ${R4D} ${R4U}"
 swrow "R3-G3-ro-git (must-PASS): step 1 read-only git (past -C) keeps step 2 other-root apply certain" c2 "$(s_xstep 'git -C "${GITHUB_WORKSPACE}" merge-base --is-ancestor a b' 'git fetch --no-tags --depth=1 origin main' 'git diff --quiet FETCH_HEAD')" 0 "SITES=1 " "VIOLATION "
 swrow "R3-G3-safe-rm (must-PASS): step 1 literal /tmp and RUNNER_TEMP rm keeps step 2 other-root apply certain" c2 "$(s_xstep 'rm -f /tmp/sentry-plan.out "$RUNNER_TEMP/tfplan" "${RUNNER_TEMP}/post.json"')" 0 "SITES=1 " "VIOLATION "
-# G4: eval nested quoting without whitespace + message control.
+# G4: eval nested quoting without whitespace + compound command inside bash -c + message control.
 swrow "R3-G4-eval-dq: eval terraform '\"apply\"' is caught after quote removal" c2 "$(s2 "$R6W" 'eval terraform '\''"apply"'\'' tfplan')" 1 "${R6Q}eval terraform '\"apply\"' tfplan)"
 swrow "R3-G4-eval-sq: eval terraform \"'apply'\" is caught after quote removal" c2 "$(s2 "$R6W" 'eval terraform "'"'apply'"'" tfplan')" 1 "${R6Q}eval terraform \"'apply'\" tfplan)"
+swrow "R3-G4-bashc-compound: bash -c 'true;terraform \"apply\"' splits compound command and catches apply" c2 "$(s2 "$R6W" "bash -c 'true;terraform \"apply\" -auto-approve tfplan'")" 1 "${R6Q}bash -c 'true;terraform \"apply\" -auto-approve tfplan')"
 swrow "R3-G4-eval-msg (must-PASS): echo naming eval terraform \"apply\" stays a message" c2 "$(s2 "$R6W" 'echo '\''run eval terraform "apply" tfplan'\''')" 0 "SITES=1 " "VIOLATION "
-# G5: computed subcommand behind a wrapper + message control.
+# G5: computed subcommand behind a wrapper + non-command argument control + message control.
 swrow "R3-G5-nice: nice terraform \"\${SUB:-apply}\" is caught" c2 "$(s2 "$R6W" 'nice terraform "${SUB:-apply}" tfplan')" 1 "${R6Q}nice terraform \"\${SUB:-apply}\" tfplan)"
 swrow "R3-G5-tofu-wrap: nice -n 5 tofu \"\$CMD\" is caught" c2 "$(s2 "$R6W" 'nice -n 5 tofu "$CMD" tfplan')" 1 "${R6Q}nice -n 5 tofu \"\$CMD\" tfplan)"
+swrow "R3-G5-noncmd-arg (must-PASS): grep terraform \"\$LOGFILE\" is not a terraform command" c2 "$(s2 "$R6W" 'grep terraform "$LOGFILE"')" 0 "SITES=1 " "VIOLATION "
 swrow "R3-G5-msg (must-PASS): echo naming nice terraform \"\${SUB:-apply}\" stays a message" c2 "$(s2 "$R6W" 'echo '\''nice terraform "${SUB:-apply}"'\''')" 0 "SITES=1 " "VIOLATION "
-# G6: terraform${IFS}apply / expansion-suffixed command word + benign prefix control.
+# G6: terraform${IFS}apply / expansion-prefixed or -suffixed command word + benign prefix control.
 swrow "R3-G6-ifs: terraform\${IFS}apply is caught" c2 "$(s2 "$R6W" 'terraform${IFS}apply tfplan')" 1 "${R6Q}terraform\${IFS}apply tfplan)"
+swrow "R3-G6-prefix-ifs: \${EMPTY:-}terraform\${IFS}apply is caught" c2 "$(s2 "$R6W" '${EMPTY:-}terraform${IFS}apply -auto-approve tfplan')" 1 "${R6Q}\${EMPTY:-}terraform\${IFS}apply -auto-approve tfplan)"
 swrow "R3-G6-tofu-ifs: /usr/local/bin/tofu\$IFS\"apply\" is caught" c2 "$(s2 "$R6W" '/usr/local/bin/tofu$IFS"apply"')" 1 "${R6Q}/usr/local/bin/tofu\$IFS\"apply\")"
 swrow "R3-G6-subst-sep: terraform\$(printf ' ')apply is caught" c2 "$(s2 "$R6W" "terraform\$(printf ' ')apply tfplan")" 1 "${R6Q}terraform_S_apply tfplan)"
 swrow "R3-G6-benign (must-PASS): terraform-docs and terraform_data are not expansion-suffixed applies" c2 "$(s2 "$R6W" 'terraform-docs markdown . && echo "terraform_data.root_authorized_keys"')" 0 "SITES=1 " "VIOLATION "
@@ -2001,7 +2174,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=327  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290; #13764 P3 sweep (R3 G1-G6 closed, CTO Ruling T3): +37 (R3-G1 x5, R3-G2 x4, R3-G3 x18, R3-G4 x3, R3-G5 x3, R3-G6 x4) -> 327
+MIN_CASES=352  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290; #13764 P3 sweep (R3 G1-G6 closed, CTO Ruling T3): +37 (R3-G1 x5, R3-G2 x4, R3-G3 x18, R3-G4 x3, R3-G5 x3, R3-G6 x4) -> 327; #13764 fix round 1 (GH-1, SEC-01/02, CQ-3/4/5/7, TD-1/7): +25 (R3-G1 x3, R3-G2 x2, R3-G3 x17, R3-G4 x1, R3-G5 x1, R3-G6 x1; R3-G2-even-bs made non-vacuous) -> 352
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

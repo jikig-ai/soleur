@@ -505,9 +505,11 @@ if grep -qx 'jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512
 else _report "B4: up-check ok line / no terraform" bad "$(grep jump_up <<<"$B1_OUT")"; fi
 cases=$((cases + 1))
 g="$("$REAL_SSH" -G -F "$cfgp" "$W1IP" 2>/dev/null || true)"
-if grep -qx 'hostname 127.0.0.1' <<<"$g" && grep -qx 'hostkeyalias web-1' <<<"$g" && grep -qx 'port 2222' <<<"$g"; then
-  _report "B5: WEB_HOST (web-1's private address) resolves to Host jump in the exported config (R1)" ok
-else _report "B5: web-1's address resolves to Host jump" bad ""; fi
+gw2="$("$REAL_SSH" -G -F "$cfgp" web-2 2>/dev/null || true)"
+if grep -qx 'hostname 127.0.0.1' <<<"$g" && grep -qx 'hostkeyalias web-1' <<<"$g" && grep -qx 'port 2222' <<<"$g" \
+   && ! grep -q '^web-2 ' "$cfgp.known_hosts" && ! grep -qE '^Host ([^ ]+ )*web-2( |$)' "$cfgp" && ! grep -q '^proxyjump ' <<<"$gw2"; then
+  _report "B5: WEB_HOST (web-1's private address) resolves to Host jump (R1) and non-allowed web-2 is excluded from ssh_config and known_hosts" ok
+else _report "B5: web-1's address resolves to Host jump and web-2 excluded" bad ""; fi
 cases=$((cases + 1))
 kf="$(envget CI_SSH_KEYFILE)"
 if [[ -f "$kf" && "$(stat -c %a "$kf")" == 600 && "$(<"$kf")" == "$(<"$SB/keys/ci")" && "$(stat -c %a "$cfgp.dial.log")" == 600 ]] \
@@ -777,8 +779,8 @@ PY
 run_bridge r2 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}" "$MFAIL"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)" ]] \
-   && grep -q '::error::write_ssh_config_failed' <<<"$OUT" && [[ -z "$(envget CI_SSH_KEYFILE)" ]]; then
-  _report "R2: failing write-ssh-config.sh --print-web-targets in bash-mode Decode emits ::error::write_ssh_config_failed" ok
+   && grep -q '::error::web_targets_unreadable' <<<"$OUT" && [[ -z "$(envget CI_SSH_KEYFILE)" ]]; then
+  _report "R2: failing write-ssh-config.sh --print-web-targets in bash-mode Decode emits ::error::web_targets_unreadable" ok
 else _report "R2: named want= failure" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
 run_teardown "$ST"
 run_bridge r3 web-1 "{$BASE_IN}" "$MFAIL"
@@ -787,6 +789,26 @@ if [[ "$BRC" != 0 && "$(failed_step)" == "Resolve the jump holder and web-host a
    && grep -q '::error::web_targets_unreadable' <<<"$OUT"; then
   _report "R3: failing write-ssh-config.sh --print-web-targets in Terraform-mode Resolve emits ::error::web_targets_unreadable" ok
 else _report "R3: named targets= failure" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
+run_teardown "$ST"
+# R4 (PAT-2): failing write-ssh-config.sh --print-web-targets ONLY in Open the forwards and NAT must fail closed
+# even with holder=bastion (where logins=() would otherwise be empty and exit 0 with 0 NAT / 0 forwards).
+MFAIL3="$SB/action-failgen-open.yml"
+python3 - "$ACTION" "$MFAIL3" "$FAILGEN" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+needle = '"$ACTION_PATH/write-ssh-config.sh" --print-web-targets'
+idx = s.rfind(needle)
+assert idx != -1 and s.count(needle) == 3, f"expected 3 occurrences of {needle}, got {s.count(needle)}"
+s2 = s[:idx] + f'"{sys.argv[3]}" --print-web-targets' + s[idx + len(needle):]
+open(sys.argv[2], "w").write(s2)
+PY
+: > "$Q"
+run_bridge r4 bastion "{$BASE_IN}" "$MFAIL3"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Open the forwards and NAT (Terraform mode) or export the ssh invocations (bash mode)" ]] \
+   && grep -q '::error::web_targets_unreadable' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
+  _report "R4: failing write-ssh-config.sh --print-web-targets in Open forwards/NAT (holder bastion) fails closed with ::error::web_targets_unreadable and zero NAT" ok
+else _report "R4: named Open forwards/NAT --print-web-targets failure" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
 run_teardown "$ST"
 
 # ── W1: Guard 7 row 3 -- the NAT rule recorded AFTER `-A`, iptables failing in between ─────────
@@ -922,7 +944,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=72  # prior 67 + B8, T12, U2b, R2, R3 (+5, #13764)
+FLOOR=73  # prior 67 + B8, T12, U2b, R2, R3, R4 (+6, #13764)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

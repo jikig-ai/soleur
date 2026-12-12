@@ -1341,7 +1341,7 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         env:
-          BRIDGE_SCRUB_FILES: "${{ github.workspace }}/apps/web-platform/infra/ssh-stage.tfplan ${{ runner.temp }}/webplat-tfstate.json"
+          BRIDGE_SCRUB_FILES: "${{ github.workspace }}/apps/web-platform/infra/tfplan ${{ github.workspace }}/apps/web-platform/infra/tfplan.json ${{ github.workspace }}/apps/web-platform/infra/tfplan.txt ${{ github.workspace }}/apps/web-platform/infra/ssh-stage.tfplan ${{ runner.temp }}/webplat-tfstate.json"
         # Caller-side teardown (T9, #12867 J-a; `if: always()` — no-op when the
         # bridge never ran): removes NAT rules, stops forward/cloudflared, shreds
         # bridge files + BRIDGE_SCRUB_FILES, tails /tmp/cloudflared.log, exits 0.

@@ -40,13 +40,15 @@
 # (keeping conn[14]/conn[15] at classical-exception with bastion_kex_proof recorded and
 # tracking_issue retargeted to #12867 until J-b wire-verifies holder=bastion, or promoting
 # conn[14]/conn[15] too if holder=bastion is already wire-verified), delete this script,
-# its .test.sh, and remove its entries from all 5 test-registry files:
+# its .test.sh, remove its entries from all 5 test-registry files:
 #   - scripts/test-all.sh
 #   - scripts/lib/test-affected-paths.sh
 #   - scripts/suite-shard-legs.tsv
 #   - scripts/suite-durations.tsv
 #   - scripts/guard-vacuity-floor.test.sh
-# then remove the follow-through label from #13989 and close #13989.
+# and remove the ssh-pq-kex-13771.sh wire check (copy 5/5) and decrement MIN_CASES in
+# scripts/lib/jump-holder.test.sh, then remove the follow-through label from #13989 and
+# close #13989.
 set -uo pipefail
 
 # (#7797) Refuse shell tracing while a live credential is bound (MUST be first, before trap).
@@ -635,6 +637,7 @@ def grade():
         r"holder=(bastion|web-[0-9]+) "
         r"target=(jump|web-[0-9]+|git-data) "
         r"banner=(n/a|ok|absent|skipped) "
+        r"(?!hostkey=(?:ok|skipped) kex=\S+ cause=)"
         r"hostkey=(ok|mismatch|unreachable|kex_closed|jump_refused|skipped) "
         r"kex=([A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?)"
         r"(?: cause=[A-Za-z0-9 .:@\x27()=/_+-]{1,160})?\Z",

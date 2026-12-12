@@ -208,6 +208,11 @@ check_host() {
     want port "$JUMP_PORT"
     want hostname 127.0.0.1
     want clearallforwardings no
+  elif [[ "$class" == bjump ]]; then  # bash-mode jump (--allowed-hosts set): no -L forwards opened
+    has proxyjump && VERR+=" proxyjump=[$(val proxyjump)]want[absent]"
+    want port "$JUMP_PORT"
+    want hostname 127.0.0.1
+    want clearallforwardings yes
   elif [[ "$class" == rjump ]]; then  # the rehearsal's jump: the bastion itself, reached through via-web-2
     want proxyjump via-web-2
     want port 22
@@ -227,10 +232,10 @@ check_host() {
   return 0
 }
 
-# rows_for <holder> [git-data] -> "host class name" lines (the Guard 1 row table)
+# rows_for <holder> [git-data] [jump-class] -> "host class name" lines (the Guard 1 row table)
 rows_for() {
-  local h="$1" gd="${2:-}" t
-  printf '%s jump %s\n' jump "$h" "$h" "$h" "${ADDR[$h]}" "$h"
+  local h="$1" gd="${2:-}" jc="${3:-jump}" t
+  printf "%s $jc %s\n" jump "$h" "$h" "$h" "${ADDR[$h]}" "$h"
   for t in "${WEB_TARGETS[@]}"; do
     [[ "$t" == "$h" ]] && continue
     printf '%s target %s\n' "$t" "$t" "${ADDR[$t]}" "$t"
@@ -243,12 +248,12 @@ patterns_expected() {
 }
 patterns_parsed() { awk '$1 == "Host" { for (i = 2; i <= NF; i++) print $i }' "$1" | sort; }
 
-# verify_config <cfg> <holder> <gd-mode: key|pin|none> [kh] -> sets VFAIL (newline list of "host:detail")
+# verify_config <cfg> <holder> <gd-mode: key|pin|none> [kh] [jump-class] -> sets VFAIL (newline list of "host:detail")
 verify_config() {
-  local cfg="$1" h="$2" gdm="$3" kh="${4:-$1.known_hosts}" host class name ident gdflag=""
+  local cfg="$1" h="$2" gdm="$3" kh="${4:-$1.known_hosts}" jc="${5:-jump}" host class name ident gdflag=""
   VFAIL=""
   [[ "$gdm" != none ]] && gdflag=git-data
-  if [[ "$(patterns_parsed "$cfg")" != "$(patterns_expected "$h" $gdflag)" ]]; then
+  if [[ "$(patterns_parsed "$cfg")" != "$(patterns_expected "$h" "$gdflag" "$jc")" ]]; then
     VFAIL+="patterns:Host patterns parsed != listed rows [$(patterns_parsed "$cfg" | paste -sd' ' -)]"$'\n'
   fi
   while read -r host class name; do
@@ -263,7 +268,7 @@ verify_config() {
         || VERR+=" pinonly:preferredauthentications!=none"
     fi
     [[ -z "$VERR" ]] || VFAIL+="$host:$VERR"$'\n'
-  done <<<"$(rows_for "$h" $gdflag)"
+  done <<<"$(rows_for "$h" "$gdflag" "$jc")"
   return 0
 }
 
@@ -911,13 +916,13 @@ ah1_pat="$(patterns_parsed "$out" | paste -sd' ' -)"
 ah1_want="$(printf '%s\n' '*' "${ADDR[web-1]}" jump web-1 | sort | paste -sd' ' -)"
 ah1_w2="$(resolve "$out" web-2)"
 ah1_gd="$(resolve "$out" git-data)"
-check_host "$out" web-1 jump web-1 "$CI_KEY"
+check_host "$out" web-1 bjump web-1 "$CI_KEY"
 cases=$((cases + 1))
 if [[ "$RC" -eq 0 && -z "$VERR" && "$ah1_pat" == "$ah1_want" ]] \
    && ! grep -q '^proxyjump ' <<<"$ah1_w2" && ! grep -q '^proxyjump ' <<<"$ah1_gd" \
    && [[ "$(grep -c '' "$out.known_hosts")" == 1 ]] && grep -q '^web-1 ' "$out.known_hosts" \
    && ! grep -qE '^(web-2|git-data) ' "$out.known_hosts"; then
-  _report "AH1: holder web-1 --allowed-hosts web-1 emits only jump/web-1 + * and 1 pin (web-2/git-data absent)" ok
+  _report "AH1: holder web-1 --allowed-hosts web-1 emits only jump/web-1 (ClearAllForwardings yes) + * and 1 pin (web-2/git-data absent)" ok
 else _report "AH1: holder web-1 --allowed-hosts web-1" bad "rc=$RC verr=[$VERR] pat=[$ah1_pat] kh=$(wc -l < "$out.known_hosts" 2>/dev/null)"; fi
 
 # AH2: holder=bastion, --allowed-hosts web-1 -> jump/bastion + web-1 + *, 2 pins; web-2 absent
@@ -926,7 +931,7 @@ gen "$TGEN" "$out" --holder bastion --ci-key "$CI_KEY" --allowed-hosts web-1
 ah2_pat="$(patterns_parsed "$out" | paste -sd' ' -)"
 ah2_want="$(printf '%s\n' '*' "${ADDR[bastion]}" "${ADDR[web-1]}" bastion jump web-1 | sort | paste -sd' ' -)"
 ah2_w2="$(resolve "$out" web-2)"
-check_host "$out" jump jump bastion "$CI_KEY"; ah2_e1="$VERR"
+check_host "$out" jump bjump bastion "$CI_KEY"; ah2_e1="$VERR"
 check_host "$out" web-1 target web-1 "$CI_KEY"; ah2_e2="$VERR"
 cases=$((cases + 1))
 if [[ "$RC" -eq 0 && -z "$ah2_e1" && -z "$ah2_e2" && "$ah2_pat" == "$ah2_want" ]] \
@@ -943,7 +948,7 @@ gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --
 ah3_pat="$(patterns_parsed "$out" | paste -sd' ' -)"
 ah3_want="$(printf '%s\n' '*' "${ADDR[web-1]}" "${ADDR[git-data]}" git-data jump web-1 | sort | paste -sd' ' -)"
 ah3_w2="$(resolve "$out" web-2)"
-check_host "$out" web-1 jump web-1 "$CI_KEY"; ah3_e1="$VERR"
+check_host "$out" web-1 bjump web-1 "$CI_KEY"; ah3_e1="$VERR"
 check_host "$out" git-data target git-data "$GD_KEY"; ah3_e2="$VERR"
 cases=$((cases + 1))
 if [[ "$RC" -eq 0 && -z "$ah3_e1" && -z "$ah3_e2" && "$ah3_pat" == "$ah3_want" ]] \
@@ -957,7 +962,7 @@ else _report "AH3: holder web-1 --allowed-hosts web-1,git-data" bad "rc=$RC e1=[
 # AH4: probe allow-list web-1,web-2,git-data with pin-only git-data -> all three targets and 3 pins
 out="$SANDBOX/ah4.cfg"
 gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --allowed-hosts web-1,web-2,git-data
-verify_config "$out" web-1 pin
+verify_config "$out" web-1 pin "$out.known_hosts" bjump
 cases=$((cases + 1))
 if [[ "$RC" -eq 0 && -z "$VFAIL" && "$(grep -c '' "$out.known_hosts")" == 3 ]]; then
   _report "AH4: --allowed-hosts web-1,web-2,git-data with pin-only git-data matches full probe config (3 pins)" ok
@@ -992,6 +997,10 @@ ah_refuse "AH14: --git-data-pin without git-data in --allowed-hosts refuses (all
   --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --allowed-hosts web-1
 ah_refuse "AH15: --git-data-pin + --git-data-key without git-data in --allowed-hosts refuses (allowed_hosts_git_data_excluded)" allowed_hosts_git_data_excluded "$SANDBOX/ah15.cfg" \
   --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --git-data-key "$GD_KEY" --allowed-hosts web-1
+ah_refuse "AH16: multiline --allowed-hosts (LF) refuses (allowed_hosts_unknown)" allowed_hosts_unknown "$SANDBOX/ah16.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts $'web-1\nweb-2'
+ah_refuse "AH17: CR-bearing --allowed-hosts (CR) refuses (allowed_hosts_unknown)" allowed_hosts_unknown "$SANDBOX/ah17.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts $'web-1\rweb-2'
 
 # ── C: every constant the generator repeats, cross-checked against its defining source ─────────
 # C1 web_hosts default keys and private IPs (variables.tf) == the expected table == --print-web-targets.
@@ -1054,7 +1063,7 @@ else _report "C7: forward ports" bad "$c7"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=115  # measured 2026-12-12: 100 prior + AH1..AH15 (+15, #13764 T1)
+FLOOR=117  # measured 2026-12-12: 100 prior + AH1..AH17 (+17, #13764 T1 + TD-6)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

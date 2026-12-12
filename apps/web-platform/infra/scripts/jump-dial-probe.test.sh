@@ -212,9 +212,9 @@ hka="$(res "$alias" hostkeyalias)"; user="$(res "$alias" user)"; hn="$(res "$ali
     kex)
       printf 'kex_exchange_identification: Connection closed by remote host\n' ;;
     longerr)
-      printf 'ssh: connect failed: ;%0180d$tail\n' 0 ;;
+      printf 'ssh: connect failed: ;$%0180d\n' 0 ;;
     blankerr)
-      printf '   \n' ;;
+      printf ';;;   ;;;\n' ;;
   esac
 } >&2
 exit 255
@@ -348,7 +348,7 @@ run_probe e4 "$CFG_W1" "hk web-2 unreachable"
 check "E4 a target that never answers: hostkey=unreachable, the next target still runs" test \
   "$(grep -c 'target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com' "$OUT")|$(last)" = "1|$P holder=web-1 verdict=FAIL targets=3 ok=2"
 run_probe e5 "$CFG_W1" "hk jump blankerr"
-check "E5 blank JUMP_DIAL_STDERR omits cause= on failed line" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown|1"
+check "E5 whitespace-only sanitized JUMP_DIAL_STDERR omits cause= on failed line" test "$(first)|$RC" = "$P holder=web-1 target=jump banner=n/a hostkey=unreachable kex=unknown|1"
 run_probe e6 "$CFG_W1" "hk web-2 longerr"
 e6_line="$(grep 'target=web-2 ' "$OUT" || true)"
 e6_cause="${e6_line#* cause=}"

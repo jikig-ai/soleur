@@ -284,20 +284,20 @@ v_row() { # <label> <expect-regex-in-out> VAR=value ...
   if [[ "$RC" == 0 ]] && ! grep -q 'iptables' "$LOG" && grep -qE "$re" <<<"$OUT"; then _report "$label" ok
   else _report "$label" bad "rc=$RC log=[$(<"$LOG")] out=[$OUT]"; fi
 }
-v_row "V1: a NAT rule carrying a shell metacharacter is refused before iptables" '^nat_rule_invalid' \
+v_row "V1: a NAT rule carrying a shell metacharacter is refused before iptables" '^::warning::nat_rule_invalid' \
   BRIDGE_NAT_RULES='198.51.100.10:2222;reboot'
-v_row "V2: a NAT rule with an octet over 255 is refused" '^nat_rule_invalid' BRIDGE_NAT_RULES='300.1.1.1:2222'
-v_row "V3: a NAT rule whose port is outside 22NN is refused" '^nat_rule_invalid' BRIDGE_NAT_RULES='198.51.100.10:2300'
-v_row "V4: a NAT rule with no port is refused" '^nat_rule_invalid' BRIDGE_NAT_RULES='198.51.100.10'
-v_row "V5: a non-numeric forward PID is refused" '^forward_pid_invalid' JUMP_FORWARD_PID='12 34'
-v_row "V6: a non-numeric cloudflared PID is refused" '^cloudflared_pid_invalid' CLOUDFLARED_PID='$(id)'
+v_row "V2: a NAT rule with an octet over 255 is refused" '^::warning::nat_rule_invalid' BRIDGE_NAT_RULES='300.1.1.1:2222'
+v_row "V3: a NAT rule whose port is outside 22NN is refused" '^::warning::nat_rule_invalid' BRIDGE_NAT_RULES='198.51.100.10:2300'
+v_row "V4: a NAT rule with no port is refused" '^::warning::nat_rule_invalid' BRIDGE_NAT_RULES='198.51.100.10'
+v_row "V5: a non-numeric forward PID is refused" '^::warning::forward_pid_invalid' JUMP_FORWARD_PID='12 34'
+v_row "V6: a non-numeric cloudflared PID is refused" '^::warning::cloudflared_pid_invalid' CLOUDFLARED_PID='$(id)'
 victim="$SB/rt/victim"; printf 'keep\n' > "$victim"
 v_row "V7: a keyfile path with a .. segment is refused and nothing is shredded" '^::warning::keyfile_path_invalid' \
   CI_SSH_KEYFILE="$SB/rt/sub/../victim"
 cases=$((cases + 1))
 if [[ -f "$victim" ]]; then _report "V8: the file behind the refused .. path still exists" ok
 else _report "V8: the file behind the refused .. path still exists" bad ""; fi
-v_row "V9: a relative config path is refused" '^config_path_invalid' BRIDGE_SSH_CONFIG='rt/jump-ssh-config'
+v_row "V9: a relative config path is refused" '^::warning::config_path_invalid' BRIDGE_SSH_CONFIG='rt/jump-ssh-config'
 ln -s "$victim" "$SB/rt/link-key"
 run_td "$TDC" CI_SSH_KEYFILE="$SB/rt/link-key"
 cases=$((cases + 1))
@@ -356,6 +356,23 @@ if [[ "$RC" == 0 && ! -s "$LOG" ]] && ! grep -q 'scrub_file_path_invalid' <<<"$O
   _report "B4: empty BRIDGE_SCRUB_FILES is a silent no-op" ok
 else _report "B4: empty BRIDGE_SCRUB_FILES" bad "rc=$RC out=[$OUT]"; fi
 
+mkdir -p "$SB/outside"
+SF_PV="$SB/outside/parent-victim"; printf 'keep-parent\n' > "$SF_PV"
+ln -s "$SB/outside" "$SB/rt/sym-dir"
+run_td "$TDC" BRIDGE_SCRUB_FILES="$SB/rt/sym-dir/parent-victim"
+cases=$((cases + 1))
+if [[ "$RC" == 0 && -f "$SF_PV" && "$(<"$SF_PV")" == keep-parent ]] && grep -q '^::warning::scrub_file_path_invalid' <<<"$OUT"; then
+  _report "B5: BRIDGE_SCRUB_FILES refuses parent-directory symlink traversal with ::warning::scrub_file_path_invalid without touching target" ok
+else _report "B5: BRIDGE_SCRUB_FILES parent-symlink rejection" bad "rc=$RC out=[$OUT]"; fi
+
+SF_I1="$SB/rt/ifs1.tfplan"; SF_I2="$SB/rt/ifs2.tfplan"
+printf 's1\n' > "$SF_I1"; printf 's2\n' > "$SF_I2"
+run_td "$TDC" IFS=':' BRIDGE_SCRUB_FILES="$SF_I1 $SF_I2"
+cases=$((cases + 1))
+if [[ "$RC" == 0 && ! -e "$SF_I1" && ! -e "$SF_I2" ]] && ! grep -q 'scrub_file_path_invalid' <<<"$OUT"; then
+  _report "B6: hostile ambient IFS does not break whitespace splitting of BRIDGE_SCRUB_FILES" ok
+else _report "B6: hostile ambient IFS" bad "rc=$RC i1=$([[ -e "$SF_I1" ]] && echo left) i2=$([[ -e "$SF_I2" ]] && echo left) out=[$OUT]"; fi
+
 # ── M4 (Guard 7 row 4): teardown runs -D without -C -> the second-run row goes red ───────────
 MTD="$SB/teardown-m4.sh"
 python3 - "$TDC" "$MTD" <<'PY'
@@ -384,7 +401,7 @@ else _report "M4 control" bad "log=[$(<"$LOG")]"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=31  # prior 27 + B1..B4 (+4, #13764 BRIDGE_SCRUB_FILES)
+FLOOR=33  # prior 27 + B1..B6 (+6, #13764 BRIDGE_SCRUB_FILES + SEC-06)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

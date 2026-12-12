@@ -308,8 +308,8 @@ fi
 eq "parity: every workflow WEB_HOST_PRIVATE_IPS copy equals the list derived from var.web_hosts ($NCOPIES copies)" \
   "$(printf '%s\n' "$COPIES" | sort -u | paste -sd'|' -)" "$DERIVED_IPS"
 # The singular WEB_HOST_PRIVATE_IP copies are the /mnt/data and git-data operations target (web-1), distinct from
-# local.jump_holder once J-b2 flips the jump role to bastion. Pin them to the generator's web-1 row so J-b2 stays a
-# one-line flip (#13764).
+# local.jump_holder once J-b2 flips the jump role to bastion. Pin them to the generator's web-1 row so
+# WEB_HOST_PRIVATE_IP parity no longer breaks when J-b2 flips local.jump_holder to bastion (#13764).
 GEN_TARGETS="$(bash "$GEN" --print-web-targets)" || harness "write-ssh-config.sh --print-web-targets failed"
 GEN_WEB1_IP="$(awk -v k=web-1 '$1 == k { print $2; exit }' <<<"$GEN_TARGETS")"
 [[ -n "${GEN_WEB1_IP:-}" ]] || harness "write-ssh-config.sh --print-web-targets did not yield a web-1 private IP"

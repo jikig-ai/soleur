@@ -227,7 +227,7 @@ runs:
           wt_out="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets)" || wt_rc=$?
           want="$(awk -v t=web-1 '$1 == t { print $2 }' <<<"$wt_out")" || want=""
           if [[ "$wt_rc" -ne 0 || -z "$want" ]]; then
-            echo "::error::write_ssh_config_failed — write-ssh-config.sh --print-web-targets failed (rc=${wt_rc}) or returned no web-1 row; refusing before any key is written."
+            echo "::error::web_targets_unreadable — write-ssh-config.sh --print-web-targets failed (rc=${wt_rc}) or returned no web-1 row; refusing before any key is written."
             exit 1
           fi
           if [[ "$SERVER_IP_INPUT" != "$want" ]]; then
@@ -496,6 +496,12 @@ runs:
         nat_re='^([0-9]{1,3}\.){3}[0-9]{1,3}:22[0-9]{2}$'
         declare -A pub=()
         for kv in $PUBLIC_IPS; do pub["${kv%%=*}"]="${kv#*=}"; done
+        wt_rc=0
+        wt_out="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets)" || wt_rc=$?
+        if [[ "$wt_rc" -ne 0 || -z "$wt_out" ]]; then
+          echo "::error::web_targets_unreadable — write-ssh-config.sh --print-web-targets failed (rc=${wt_rc}) or returned no web targets; refusing to install zero forwards/NAT."
+          exit 1
+        fi
         largs=() fwds=() nat=()
         while read -r t ip port; do
           [[ -n "$t" ]] || continue
@@ -510,7 +516,7 @@ runs:
             fwds+=("${t}:${port}")
             nat+=("${pub[$t]}:${port}")
           fi
-        done < <(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets)
+        done <<<"$wt_out"
 
         if (( ${#largs[@]} > 0 )); then
           ( umask 077; : > "$CFG.forward.log" )

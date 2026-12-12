@@ -2237,8 +2237,8 @@ else:
 
     # (4) THE TRAP. tfplan-repush.json carries the live prd Doppler token and the webhook HMAC in
     #     CLEARTEXT — terraform's JSON serialization ignores `sensitive`.
-    if not _re.search(r"trap\s+'rm -f tfplan-repush\.json'\s+EXIT", plan_code):
-        problems.append("the re-push plan step no longer traps `rm -f tfplan-repush.json` on EXIT "
+    if not _re.search(r"trap\s+'shred -u tfplan-repush\.json 2>/dev/null \|\| rm -f tfplan-repush\.json'\s+EXIT", plan_code):
+        problems.append("the re-push plan step no longer traps `shred -u tfplan-repush.json 2>/dev/null || rm -f tfplan-repush.json` on EXIT "
                         "— that render carries the live prd Doppler token and the webhook HMAC in "
                         "cleartext, and the trap is what reclaims it on the failure paths")
 

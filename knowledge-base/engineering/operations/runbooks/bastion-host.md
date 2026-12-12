@@ -460,24 +460,31 @@ pin with any other key line.
    defers to the apply. It fails there, after the key is created and before the server is: the run is red and no
    server exists. Because the precondition stops before `Record the bastion pin` runs, CI has not published the new
    fingerprint yet. After `terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly` under the
-   `AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY` Doppler wrapper above, the agent reads the minted key's fingerprint from
-   Terraform state (either from root output if written, or directly from the state resource's `public_key_openssh` if
-   the failed apply stopped before writing root outputs) and posts it on the birth tracking issue:
+   `AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY` Doppler wrapper above, read the minted key's fingerprint from Terraform
+   state (never `terraform state pull` or `terraform state show`, which dump cleartext state JSON including private
+   keys — R3) and post it on the birth tracking issue:
 
    ```bash
+   # Primary: read the root output (required by step 1's three-way check).
    doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
      bash scripts/lib/doppler-read.sh tf output -raw bastion_ssh_host_key_fingerprint
-   # Read-only fallback if the failed apply stopped before writing root outputs:
+   # R3 read-only fallback if the failed apply stopped before writing root outputs
+   # (reads only the public key half via terraform console and prints bare SHA256:<43-chars>):
    doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
-     terraform -chdir=apps/web-platform/infra state pull \
-     | jq -r '.resources[] | select(.type=="tls_private_key" and .name=="bastion_host_ssh") | .instances[0].attributes.public_key_openssh' \
-     | ssh-keygen -lf -
+     bash scripts/lib/doppler-read.sh tf console \
+     <<<'trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)' \
+     | tr -d '"' | ssh-keygen -lf - | awk '{ print $2 }'
    ```
 
-   Then capture it (step 1 — note plainly that on a fresh birth, passing the fingerprint read from state checks state
-   self-consistency rather than an independent CI-published value), merge the pin (step 2), rehearse the birth again
-   (`plan_only=true`; the commit moved, so copy the new `@<sha>`) and run the real birth ("Birth" above). On the re-run
-   the key plans as a no-op, which the birth gate admits (`key_touched` counts only update, delete and forget).
+   `scripts/capture-bastion-host-key.sh` (step 1) unconditionally requires `terraform output -raw bastion_ssh_host_key_fingerprint`
+   to be non-empty and equal to both `ssh-keygen -lf` and `--expect-fingerprint`. When the root output is already in
+   state, run step 1 with that fingerprint (note plainly on the issue that on a fresh birth this checks state
+   self-consistency rather than an independent CI-published value). If the failed apply stopped before writing root
+   outputs, step 1 refuses (`the fingerprints differ; nothing written`) until root outputs are populated in state
+   (for example via a `-refresh-only` state refresh on the owner's typed go); once populated, run step 1, merge the
+   pin (step 2), rehearse the birth again (`plan_only=true`; the commit moved, so copy the new `@<sha>`) and run the
+   real birth ("Birth" above). On the re-run the key plans as a no-op, which the birth gate admits (`key_touched`
+   counts only update, delete and forget).
 
 ### Replacing the bastion: R10 and DR-1
 
@@ -655,7 +662,7 @@ triage (ADR-237). A revert would dial the same host again.
 3. The revert PR's own push-apply runs the old bridge. Watch it: `gh run watch <id> --exit-status`. Its SSH stage must be green.
 4. The pin file `bastion-ssh-host-key.pub` goes with the revert. Re-land it with J-a's re-try, not on its own.
 
-The rehearsal (2026-12-08, branch `feat-one-shot-12867-jump-a`, 15 commits): `git revert --no-commit <merge-base>..HEAD` in a scratch worktree applied with no conflict, and the result was byte-identical to the merge base (`git diff --name-only <merge-base>` empty). The reverted tree is therefore main's own tree, which main's CI already covers. A revert after other PRs have touched the same files (J-log #13671 overlaps on `bastion.tf`, `model.c4`, the ledger, ADR-327 and `terraform-target-parity.test.ts`) can conflict: resolve toward main's newer text, keeping only J-a's lines out.
+The rehearsal (2026-12-08, branch `feat-one-shot-12867-jump-a`, 15 commits): `git revert --no-commit <merge-base>..HEAD` in a scratch worktree applied with no conflict, and the result was byte-identical to the merge base (`git diff --name-only <merge-base>` empty). The reverted tree is therefore main's own tree, which main's CI already covers. A revert after other PRs have touched the same files — J-log `#13671` (on `bastion.tf`, `model.c4`, the ledger, ADR-327 and `terraform-target-parity.test.ts`), plus dependent post-`#13684` merges (`#13894` C-a, `#13965` PQ KEX, `#13763` J-b1, and `#13764`, which share `write-ssh-config.sh`, `teardown.sh`, `jump-dial-probe.sh`, and their workflows/tests) — will conflict across those shared files; once those PRs have landed on `main`, executing a revert requires reconciling or reverting those dependent changes rather than a mechanical single-commit revert.
 
 ## The tunnel connector (#12867 connector PR)
 

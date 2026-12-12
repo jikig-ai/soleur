@@ -287,15 +287,16 @@ run "pin_match_still_passes_as_a_plan" {
 }
 
 # ── C2: pin the root CI SSH key resource addresses (#13764) ──────────────────────────────────────────────────────
-# ci_key_rotation_gate (tests/scripts/lib/jump-holder-gate.sh) matches tls_private_key.ci_ssh and
-# doppler_secret.deploy_ssh_private_key by root address. Renaming or moving either resource into a module
-# fails this plan immediately.
+# ci_key_rotation_gate (tests/scripts/lib/jump-holder-gate.sh) matches tls_private_key.ci_ssh,
+# doppler_secret.deploy_ssh_private_key, and terraform_data.root_authorized_keys by root address. Renaming or
+# moving any of the three into a module fails this plan immediately.
 run "c2_ci_ssh_key_address_pin" {
   command = plan
   plan_options {
     target = [
       tls_private_key.ci_ssh,
       doppler_secret.deploy_ssh_private_key,
+      terraform_data.root_authorized_keys,
     ]
   }
   assert {
@@ -305,5 +306,9 @@ run "c2_ci_ssh_key_address_pin" {
   assert {
     condition     = doppler_secret.deploy_ssh_private_key.name == "DEPLOY_SSH_PRIVATE_KEY" && doppler_secret.deploy_ssh_private_key.project == "soleur" && doppler_secret.deploy_ssh_private_key.config == "prd_terraform"
     error_message = "C2 address pin: doppler_secret.deploy_ssh_private_key must remain at the root address targeting soleur/prd_terraform/DEPLOY_SSH_PRIVATE_KEY."
+  }
+  assert {
+    condition     = terraform_data.root_authorized_keys.triggers_replace == sha256(tls_private_key.ci_ssh.public_key_openssh)
+    error_message = "C2 address pin: terraform_data.root_authorized_keys must remain at the root address keyed on sha256(tls_private_key.ci_ssh.public_key_openssh)."
   }
 }

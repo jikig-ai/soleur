@@ -27,28 +27,42 @@
 #                      `.forward.rc` and `.forward.pid` siblings go with it, and so does the probe's
 #                      rehearsal config `.rehearsal` with its `.known_hosts` and `.dial.log` (J-b1, #12867)
 #   BRIDGE_SCRUB_FILES optional whitespace-separated absolute paths (e.g. saved plans, plan/state JSONs) to
-#                      shred alongside the bridge's own files; split with globbing disabled (`set -f`),
-#                      checked with safe_path and `! -L` (invalid/symlink emits `::warning::scrub_file_path_invalid`)
+#                      shred alongside the bridge's own files; split with globbing disabled (`set -f`) and
+#                      pinned `IFS=$' \t\n'`, checked with safe_path (which rejects leaf and parent-directory
+#                      symlinks; invalid/symlink emits `::warning::scrub_file_path_invalid`)
 # Every value is re-checked against a full-string regex here (the bridge checked it before writing it):
 # a NAT rule ^([0-9]{1,3}\.){3}[0-9]{1,3}:22[0-9]{2}$ with every octet <= 255, a PID ^[0-9]+$, a path
-# ^/[A-Za-z0-9/_.-]+$ with no dot or empty segment and not a symlink.
+# ^/[A-Za-z0-9/_.-]+$ with no dot or empty segment and no symlink component (leaf or parent). Invalid values
+# emit `::warning::<field>_invalid` so silent cleanup degradation surfaces in the run summary.
 #
-# WHAT IT DOES, in order: each NAT rule `iptables -C` then `-D` only if present (`nat_rule_left=` on a
-# failed -D); the forward, killed only when /proc/<pid>/comm is `ssh` (`forward_exit=<rc>`, or
-# `forward_dropped_during_run forward_exit=<rc>` when it had already exited); cloudflared, killed only when
-# its comm is `cloudflared`; shred the files; tail /tmp/cloudflared.log. Never sudo for kill. Always exit 0;
-# safe to run twice (the second run deletes nothing: every rule is absent at -C).
+# WHAT IT DOES, in order: each NAT rule `iptables -C` then `-D` only if present (`::warning::nat_rule_left=`
+# on a failed -D); the forward, killed only when /proc/<pid>/comm is `ssh` (`forward_exit=<rc>`, or
+# `::warning::forward_dropped_during_run forward_exit=<rc>` when it had already exited); cloudflared, killed
+# only when its comm is `cloudflared`; shred the files; tail /tmp/cloudflared.log. Never sudo for kill.
+# Always exit 0; safe to run twice (the second run deletes nothing: every rule is absent at -C).
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+IFS=$' \t\n'
 
 nat_re='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):(22[0-9]{2})$'
 pid_re='^[0-9]+$'
 path_re='^/[A-Za-z0-9/_.-]+$'
 
+no_symlink_components() {
+  local p="$1"
+  while [[ "$p" != "/" && -n "$p" ]]; do
+    [[ ! -L "$p" ]] || return 1
+    p="${p%/*}"
+    [[ -n "$p" ]] || p="/"
+  done
+  return 0
+}
+
 safe_path() {
   [[ "$1" =~ $path_re ]] || return 1
   case "$1" in */../*|*/..|*/./*|*/.|*//*|/proc/*|/sys/*|/dev/*) return 1 ;; esac
+  no_symlink_components "$1" || return 1
   return 0
 }
 
@@ -61,7 +75,7 @@ nat_rules="${BRIDGE_NAT_RULES:-}"
 if [[ -n "$nat_rules" ]]; then
   for rule in $nat_rules; do
     if ! [[ "$rule" =~ $nat_re ]] || (( BASH_REMATCH[1] > 255 || BASH_REMATCH[2] > 255 || BASH_REMATCH[3] > 255 || BASH_REMATCH[4] > 255 )); then
-      echo "nat_rule_invalid (not <ipv4>:22NN; not touched)"
+      echo "::warning::nat_rule_invalid (not <ipv4>:22NN; not touched)"
       continue
     fi
     ip="${rule%:*}" port="${rule##*:}"
@@ -95,7 +109,7 @@ stop() {
 cfg="${BRIDGE_SSH_CONFIG:-}"
 cfg_ok=0
 if [[ -n "$cfg" ]]; then
-  if safe_path "$cfg"; then cfg_ok=1; else echo "config_path_invalid (not shredded)"; fi
+  if safe_path "$cfg"; then cfg_ok=1; else echo "::warning::config_path_invalid (not shredded)"; fi
 fi
 fwd_rc() { # the rc the bridge's forward wrapper recorded, waiting up to 5 s for it
   [[ "$cfg_ok" == 1 ]] || { echo unknown; return; }
@@ -113,7 +127,7 @@ fwd_rc() { # the rc the bridge's forward wrapper recorded, waiting up to 5 s for
 fwd_pid="${JUMP_FORWARD_PID:-}"
 if [[ -n "$fwd_pid" ]]; then
   if ! [[ "$fwd_pid" =~ $pid_re ]]; then
-    echo "forward_pid_invalid (not killed)"
+    echo "::warning::forward_pid_invalid (not killed)"
   elif comm_is "$fwd_pid" ssh; then
     stop "$fwd_pid"
     echo "forward_exit=$(fwd_rc)"
@@ -133,7 +147,7 @@ fi
 cf_pid="${CLOUDFLARED_PID:-}"
 if [[ -n "$cf_pid" ]]; then
   if ! [[ "$cf_pid" =~ $pid_re ]]; then
-    echo "cloudflared_pid_invalid (not killed)"
+    echo "::warning::cloudflared_pid_invalid (not killed)"
   elif comm_is "$cf_pid" cloudflared; then
     stop "$cf_pid"
     echo "cloudflared_stopped=$cf_pid"
@@ -145,8 +159,9 @@ if [[ -n "$cf_pid" ]]; then
 fi
 
 # 4. Files.
-scrub() { # <path>: a regular, non-symlink file is made writable and shredded
+scrub() { # <path>: a regular, non-symlink file (with no symlink parent) is made writable and shredded
   [[ -f "$1" && ! -L "$1" ]] || return 0
+  no_symlink_components "$1" || return 0
   chmod u+w "$1" 2>/dev/null || true
   shred -u "$1" 2>/dev/null || rm -f "$1" 2>/dev/null || true
 }
