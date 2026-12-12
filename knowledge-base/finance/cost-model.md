@@ -71,6 +71,7 @@ All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-09
 | **Subtotal Fixed Platform Infrastructure COGS** | **381.36 [expenses.md@2026-12-09]** | Excludes variable per-partner Segment B COGS below |
 
 **Baseline Fixed Burn Totals (before variable Segment B delivery costs):**
+
 - **Fixed Platform Infrastructure COGS:** `$381.36/month` `[expenses.md@2026-12-09]`
 - **R&D / Dev Tooling:** `>=$939.85/month` `[expenses.md@2026-09-23]`
 - **All-in Fixed Infrastructure & R&D Floor:** `>=$1,321.21/month` `[expenses.md@2026-12-09]`

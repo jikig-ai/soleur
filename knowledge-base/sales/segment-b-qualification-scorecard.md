@@ -68,6 +68,7 @@ Every Beta Tester application (`/pricing/#apply`) or warm referral is scored bef
 ## 4. End-to-End Acceptance Test (Counts Toward the 3–5 Partner Goal)
 
 A qualified Segment B account counts as a validated design partner only when:
+
 1. Read-only Production Readiness Checklist delivered from their GitHub repo.
 2. Manual founder go/no-go + Legal Gate A executed before production work.
 3. At least one approved change (readiness fix or feature) shipped through automated tests, security checks, human beta review, and tenant GitHub Actions deploy verification.

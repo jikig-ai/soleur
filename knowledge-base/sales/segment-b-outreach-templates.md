@@ -27,6 +27,7 @@ depends_on:
 > Hope you're well. Quick note on what our team of four is building at Soleur (`https://soleur.ai`): we're building **Your AI Engineering Department**, led by a persistent AI CTO, specifically for non-technical founders and small teams (`≤5` people) who already have a working SaaS MVP — built by a freelancer, agency, or with Lovable/Bolt/Cursor — and now need to get it safely into production and keep shipping without hiring an agency or full-time engineers.
 >
 > How we work during beta:
+>
 > - We start with a **read-only production-readiness check** on their GitHub repository so they see what could break before launch (auth, security, backups, deploy safety), with plain-language cost and time estimates.
 > - **Founders stay in full control:** they approve every change before it ships, set a hard monthly spending limit (no automatic overages), and keep full ownership of their code, GitHub repo, cloud accounts, and domains.
 > - **Human review during beta:** our engineering team reviews the AI CTO's work alongside them and handles escalations during business hours (Mon–Fri, CET).

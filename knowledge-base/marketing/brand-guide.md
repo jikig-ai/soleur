@@ -51,6 +51,7 @@ The blog is written for non-technical founders by default (see `### Blog` under 
 **Phase 2+ vision tagline (vision pages only):** The Company-as-a-Service Platform — retained exclusively on `/vision/`, `/company-as-a-service/`, `/agents/`, and `/skills/` alongside an explicit Phase 2+ vision banner.
 
 **Retired taglines (do not use in new copy):**
+
 - ~~"Stop hiring. Start delegating."~~ — retired; too broad and tied to the old CaaS replacement pitch.
 - ~~"Build a Billion-Dollar Company. Alone."~~ — retired from primary surfaces; mismatches Segment B small-team founders and reads as hype.
 - ~~"One platform. 8 departments."~~ / ~~"60+ agents across 8 departments"~~ — retired from homepage and primary Segment B copy.
@@ -79,12 +80,13 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 | Product / Beta updates | Concrete, honest about scope | "Your AI CTO reviews the codebase, flags go-live blockers, and estimates cost before writing code." |
 | Technical docs (self-hosted BSL 1.1) | Clear, precise, no fluff | "The compound skill chains two agents sequentially." |
 | Community / Discord | Direct, collaborative, grounded | "Shipped. Try it and tell us what breaks." |
-| Error messages | Honest, actionable | "We couldn't save your application. Check for missing answers or email hello@soleur.ai." |
+| Error messages | Honest, actionable | "We couldn't save your application. Check for missing answers or email `hello@soleur.ai`." |
 | Non-technical founders (Blog / Sales) | Plain language, outcome-focused, zero jargon | "Before your first customer signs on, you need to know what could break — and what it costs to fix." |
 
 ### Claim-Plus-Control Rule & Banned Claims
 
 **Claim-plus-control rule (mandatory on every Segment B surface):** Every capability claim must sit next to the control that governs it:
+
 - Ships features and fixes → **You approve every change before it ships.**
 - Managed execution → **Founder-set monthly spending limit, hard cap, no automatic overage.**
 - AI CTO + specialized engineering agents → **Human review by the Soleur team during beta.**
@@ -92,6 +94,7 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - Watches your app and fixes what breaks → **Mon–Fri, CET business-hours response during beta.**
 
 **Banned claims (never use outside explicitly badged Phase 2+ vision pages; enforced by Guard 1 in Wave 2b):**
+
 - `"fully autonomous"` — Soleur is founder-approved and human-reviewed during beta.
 - `"24/7"` — beta escalation is Mon–Fri, CET business hours (negated mentions like *"in business hours, not 24/7"* are permitted).
 - `"replace your CTO"` — position as *"the technical co-founder you never had to hire"* or *"your AI Engineering Department"*, not replacing a human executive.
@@ -184,7 +187,7 @@ Two registers share the same brand identity (grounded, accountable, clear). They
 
 **Error / system messages:**
 
-- "We couldn't save your application. Check that every required answer is filled in, or email hello@soleur.ai."
+- "We couldn't save your application. Check that every required answer is filled in, or email `hello@soleur.ai`."
 - "Knowledge base updated. Architecture notes and readiness checklist refreshed."
 
 ## Visual Direction

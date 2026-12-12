@@ -75,7 +75,7 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 >
 > **3/** During beta, our team reviews the work alongside the AI (Mon–Fri, CET business hours). You set a hard monthly spending cap, and you keep your GitHub repo, cloud accounts, and domains.
 >
-> **4/** Opening a few Beta Tester spots for non-regulated SaaS products (TypeScript/JS or Python). No public prices during beta — we agree scope one-to-one. Apply here: https://soleur.ai/pricing/#apply #SaaS
+> **4/** Opening a few Beta Tester spots for non-regulated SaaS products (TypeScript/JS or Python). No public prices during beta — we agree scope one-to-one. Apply here: `https://soleur.ai/pricing/#apply` #SaaS
 
 **Warm DM (1:1):**
 
@@ -92,6 +92,7 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 > Our 4-person team is building Soleur for non-technical founders who already have a working SaaS MVP (built with a freelancer, agency, or tools like Lovable/Bolt/Cursor) and need reliable ongoing engineering without hiring a full team.
 >
 > How it works during beta:
+>
 > - We run a read-only production-readiness check on your GitHub repository and walk you through go-live blockers in plain language.
 > - You approve every change before it ships, with upfront time, cost, and risk estimates.
 > - You set a hard monthly spending limit (no automatic overages) and keep full ownership of your code, cloud accounts, and domains.
