@@ -566,7 +566,7 @@ function isEmailDomainChar(code: number): boolean {
 /**
  * Linear-time email span finder (single source of truth for detection and redaction).
  * Trims trailing sentence punctuation (`.`/`-`) before validating domain labels so
- * sentence-final emails such as `"Contact founder@acme.io."` are always matched cleanly.
+ * sentence-final emails such as `"Contact founder@example.com."` are always matched cleanly.
  */
 export function findNextEmailRange(
   input: string,

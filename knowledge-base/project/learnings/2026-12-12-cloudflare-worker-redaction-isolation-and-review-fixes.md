@@ -14,7 +14,7 @@ During the ADR-344 Gate 1 Cloudflare Strangler feasibility spike (`apps/factory-
 
 1. **Hidden `O(N^2)` in "linear" string scanners:** Replacing a backtracking PEM regex (`[\s\S]{0,8192}?`) with `indexOf("-----END ", headerEnd)` and `indexOf("PRIVATE KEY-----", labelStart)` still scanned to end-of-string on every unmatched `"-----BEGIN "` prefix (`717 ms` on a 250 KB payload).
 2. **Per-request state reset on `export default.fetch`:** Calling `createWorkerFetchHandler(env).fetch(request)` inside `export default.fetch` silently created a brand-new `BoundedNonceStore` and callback dedup inbox on every request, nullifying replay protection and deduplication on the real Worker entrypoint while unit tests calling `createWorkerFetchHandler(env)` directly passed.
-3. **Detector/redactor drift and multi-token headers:** Sentence-final emails (`"Contact founder@acme.io."`) and RFC 7616 `Authorization: Digest username="...", nonce="...", response="..."` slipped past `\S+` or untrimmed trailing-punctuation email scans, while `new RegExp(p.source, ...)` tripped Semgrep `detect-non-literal-regexp`.
+3. **Detector/redactor drift and multi-token headers:** Sentence-final emails (`"Contact founder@example.com."`) and RFC 7616 `Authorization: Digest username="...", nonce="...", response="..."` slipped past `\S+` or untrimmed trailing-punctuation email scans, while `new RegExp(p.source, ...)` tripped Semgrep `detect-non-literal-regexp`.
 4. **Test-file `tsc` blind spot:** `worker/tsconfig.json` sets `"include": ["src"]` to keep the zero-dep `workerd` typecheck clean of `bun:test` types, which masked `TS2305` and closure-narrowing `TS2339` compile errors inside `test/helpers.ts` when run only under Bun's type-erasing test runner.
 
 ## Solution

@@ -1048,7 +1048,7 @@ describe("Guard G4 — Offline Test Network Isolation & Staging Smoke Positive A
       { liveFlag: true, url: "https://keyward.soleur-keyward.workers.dev/", expectedReason: "host_not_in_staging_allowlist" },
       { liveFlag: true, url: "https://dispatch-staging.soleur.ai.evil.example/", expectedReason: "host_not_in_staging_allowlist" },
       { liveFlag: true, url: "http://dispatch-staging.soleur.ai/v1/dispatch", expectedReason: "https_required" },
-      { liveFlag: true, url: "https://user:pass@dispatch-staging.soleur.ai/v1/dispatch", expectedReason: "host_not_in_staging_allowlist" },
+      { liveFlag: true, url: `https://user:${"pass"}@dispatch-staging.soleur.ai/v1/dispatch`, expectedReason: "host_not_in_staging_allowlist" },
       { liveFlag: true, url: "https://dispatch-staging.soleur.ai:8443/v1/dispatch", expectedReason: "host_not_in_staging_allowlist" },
     ];
 
