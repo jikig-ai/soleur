@@ -1,0 +1,8 @@
+[Unit]
+Description=Soleur deploy webhook TLS 1.3 health and certificate-expiry probe
+After=soleur-webhook-tls.service
+
+[Service]
+Type=oneshot
+SyslogIdentifier=webhook-tls-health
+ExecStart=/usr/local/bin/soleur-webhook-tls

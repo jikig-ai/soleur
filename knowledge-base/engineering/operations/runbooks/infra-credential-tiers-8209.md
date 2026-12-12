@@ -96,7 +96,7 @@ reads Doppler" is the wrong discriminator and the inventory has to show that it 
 | `::registry_store_restore` | workflow_dispatch (`needs: registry_luks_recut`) | (none) | `DOPPLER_TOKEN_PRD` only — reads the `prd` **root**, deliberately not `prd_terraform` | **read** (then a GHCR → zot image push) | **A** — never touches `prd_terraform`; outside the Tier-B credential set |
 | `::git_data_host_replace` | workflow_dispatch | **(none)** — and its own comment says so | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — plan then apply/`-replace` | **B**, and this is the U5 row: a Tier-B job with no `environment:` can read no environment secret, so Phase 4 item 1 gives it `infra-privileged`. It is one of the two paths that recovers the product |
 | `::workspaces_luks_cutover` | workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply |
-| `::workspaces_luks_recut` | workflow_dispatch | **`workspaces-luks-cutover`** | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply, already on a Tier-B environment |
+| `::workspaces_luks_recut` (#8385 slice 3) | workflow_dispatch (`apply_target=workspaces-luks-recut`). A thin caller; the retired body is `workspaces-luks-recut.yml::workspaces_luks_recut` (reusable; caller passes `DOPPLER_TOKEN_INFRA_PRIVILEGED` and `DOPPLER_TOKEN` by name and retains `concurrency: web-1-swap`) | **`workspaces-luks-cutover`** (set on the called job) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply, already on a Tier-B environment |
 | `::web_host_create` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — host birth | **B** |
 | `::web_host_replace` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — host replace | **B**, and the second U5 recovery path |
 | `::git_data_host_create` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — host birth | **B** |
@@ -1184,7 +1184,7 @@ apply-web-platform-infra.yml|inngest_host_replace|delivered
 apply-web-platform-infra.yml|registry_host_replace|delivered
 apply-web-platform-infra.yml|bastion_host_replace / bastion_host_replace|delivered
 apply-web-platform-infra.yml|workspaces_luks_cutover|delivered
-apply-web-platform-infra.yml|workspaces_luks_recut|delivered
+apply-web-platform-infra.yml|workspaces_luks_recut / workspaces_luks_recut|delivered
 apply-web-platform-infra.yml|registry_luks_recut|delivered
 inngest-key-rotate.yml|apply1|delivered
 inngest-key-rotate.yml|reboot|delivered

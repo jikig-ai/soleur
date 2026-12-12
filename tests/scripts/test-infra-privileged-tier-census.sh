@@ -2974,8 +2974,9 @@ DTF_OPTIN_EXPECTED = ({"workflows/%s::%s" % (f, jn): "true" for f, jns in (
                           ("apply-web-platform-infra.yml", (
                               "apply", "inngest_host", "inngest_host_replace", "registry_host_replace",
                               "registry_region_migrate", "registry_luks_recut", "git_data_host_replace",
-                              "workspaces_luks_cutover", "workspaces_luks_recut", "web_host_create", "web_host_replace",
+                              "workspaces_luks_cutover", "web_host_create", "web_host_replace",
                               "git_data_host_create", "ci_ssh_token_replace", "inngest_link_flag", "vector_redeliver")),
+                          ("workspaces-luks-recut.yml", ("workspaces_luks_recut",)),
                           ("bastion-host-create.yml", ("bastion_host_create",)),
                           ("bastion-host-replace.yml", ("bastion_host_replace",)),
                           ("cf-lb-overlay.yml", ("ga_overlay", "ga_monitor_fix", "ga_monitor_https", "ga_pool_update")),
@@ -3021,9 +3022,10 @@ check("G8c: exactly the jobs that need DOPPLER_TOKEN_TF opt in to doppler-token-
 # DTF_MUST_NEED pins the jobs that touch user volumes or rotate keys: a same-diff removal of a job's opt-in, its
 # G8c entry and its derivation together cannot withhold the token from them (CPO, decision-challenges.md).
 DTF_MUST_NEED = ({"workflows/apply-web-platform-infra.yml::%s" % n for n in (
-                     "workspaces_luks_cutover", "workspaces_luks_recut", "registry_luks_recut",
+                     "workspaces_luks_cutover", "registry_luks_recut",
                      "inngest_host_replace", "registry_host_replace", "git_data_host_replace")} |
-                 {"workflows/inngest-key-rotate.yml::apply1", "workflows/inngest-key-rotate.yml::apply2",
+                 {"workflows/workspaces-luks-recut.yml::workspaces_luks_recut",
+                  "workflows/inngest-key-rotate.yml::apply1", "workflows/inngest-key-rotate.yml::apply2",
                   "workflows/key-rotate.yml::apply"}
                  if CHECK_GIT else {"workflows/tierb-apply.yml::apply"})
 g8d_bad = []

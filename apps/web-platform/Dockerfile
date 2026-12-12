@@ -462,6 +462,11 @@ COPY --from=builder \
   /app/infra/luks-monitor.sh \
   /app/infra/luks-monitor.service \
   /app/infra/luks-monitor.timer \
+  /app/infra/webhook-tls.conf.tmpl \
+  /app/infra/soleur-webhook-tls.sh \
+  /app/infra/soleur-webhook-tls.service \
+  /app/infra/soleur-webhook-tls-health.service \
+  /app/infra/soleur-webhook-tls-health.timer \
   /opt/soleur/host-scripts/
 RUN chown -R 1001:1001 /opt/soleur
 

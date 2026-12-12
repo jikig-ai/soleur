@@ -156,6 +156,7 @@ exclude_matches.SYSLOG_IDENTIFIER = [
   "inngest-server-probe",
   "sshd",
   "host-kernel-marker",
+  "webhook-tls-health",
 ]
 exclude_matches.CONTAINER_NAME = ["soleur-web-platform", "soleur-egress-gw"]
 journal_directory = "/var/log/journal"
@@ -226,6 +227,7 @@ exclude_matches.SYSLOG_IDENTIFIER = [
   "inngest-server-probe",
   "sshd",
   "host-kernel-marker",
+  "webhook-tls-health",
 ]
 journal_directory = "/var/log/journal"
 batch_size = 16
@@ -610,6 +612,12 @@ include_matches.SYSLOG_IDENTIFIER = [
   # line carries a kernel string, uptime and role, no credential and no personal data. `systemd`
   # stays OUT (see below).
   "host-kernel-marker",
+  # #13782: periodic SOLEUR_WEBHOOK_TLS_HEALTH + user.crit SOLEUR_WEBHOOK_TLS_REFUSED from
+  # soleur-webhook-tls-health.timer on web-1 (SyslogIdentifier=webhook-tls-health). Emits 1 row
+  # every 5 minutes (~288 rows/day, same cadence and budget as egress-gw-probe). soleur-webhook-tls.service
+  # itself stays OUT of Source 1 include_units so routine stunnel4 LOG5 lines are never shipped; daemon
+  # ERR/WARN/CRIT faults still ship via Sources 1 & 2 PRIORITY arms.
+  "webhook-tls-health",
   # DELIBERATELY ABSENT: `systemd` (#9963). PID-1 rows already ship through the
   # partitioned PRIORITY arms — Failed/CRIT-and-worse via Source 2 at PRIORITY
   # {0..2}, ERR/WARN via Source 1 at {3,4} — so the exact-tag entry would add only

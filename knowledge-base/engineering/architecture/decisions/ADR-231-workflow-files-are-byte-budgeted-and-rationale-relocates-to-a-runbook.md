@@ -145,3 +145,20 @@ committed file, so there is no render step to strip at.
 - **The #8385 counter stays tripped.** This PR was net-negative only because it removed its own duplicate. The next PR
   that adds caller bytes to this file still takes a split slice, not a relocation round, an extraction or a raised
   ceiling.
+
+## Addendum — 2026-12-12 (#13782, #8385 slice 3): `workspaces_luks_recut` moved into a reusable workflow
+
+- **What moved.** The retired `workspaces_luks_recut` job body (`#6604` PR B) moved from
+  `.github/workflows/apply-web-platform-infra.yml` into `.github/workflows/workspaces-luks-recut.yml`
+  (`on: workflow_call` only, explicit named `secrets:`, `permissions: { contents: read }`, redeclared `env:`,
+  `environment: workspaces-luks-cutover`, retired `exit 1` first step preserved, NO `concurrency:` in the callee).
+  The thin caller job `workspaces_luks_recut:` stays in `apply-web-platform-infra.yml` carrying the exact `if:`
+  guard, `permissions: { contents: read }`, `concurrency: { group: web-1-swap, cancel-in-progress: false }`, and
+  explicit named `secrets:`. Like the bastion callees and `git-data-birth-disclosure.yml`,
+  `workspaces-luks-recut.yml` is outside `on.push.paths` so an edit to it alone triggers no push-apply.
+- **Why now.** `apply-web-platform-infra.yml` stood at 487,804 bytes (196 bytes under the 488,000 ceiling) when
+  `#13782` PR 1 needed 10 new `-target=` lines (8 Leg 1 `webhook-tls.tf` resources + 2 Leg 2 SSH resources).
+  Taking `#8385` slice 3 freed ~14.6 KB without raising the ceiling or relocating comments.
+- **Measured with `wc -c`.** After extracting `workspaces_luks_recut` and adding the 10 `#13782` `-target=` lines,
+  `.github/workflows/apply-web-platform-infra.yml` measures **474,304 bytes** (13,500 bytes below `origin/main`'s
+  487,804 and 13,696 bytes under the 488,000 ceiling).

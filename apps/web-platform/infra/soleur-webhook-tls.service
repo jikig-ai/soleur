@@ -1,0 +1,26 @@
+[Unit]
+Description=Soleur deploy webhook TLS 1.3 terminator (stunnel4 :9443 -> 127.0.0.1:9000)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+RuntimeDirectory=soleur-webhook-tls
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+ExecStartPre=+/usr/local/bin/soleur-webhook-tls fetch
+ExecStart=/usr/bin/stunnel4 /etc/soleur/webhook-tls.conf
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
