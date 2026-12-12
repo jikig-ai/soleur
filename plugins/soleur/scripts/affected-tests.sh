@@ -548,10 +548,11 @@ if [[ -n "$CFG_TEST_COMMAND" ]]; then
   case "$rc" in
     0)     finish 0 custom custom-command custom "$CI_NAME" - - - ;;
     124|137)
-      (( rc == 137 )) && echo "affected-tests: the command exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
       if [[ "$CI_NAME" != none ]]; then
+        (( rc == 137 )) && echo "affected-tests: the command exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
         finish 6 custom budget-deferred custom "$CI_NAME" - - -
       fi
+      (( rc == 137 )) && echo "affected-tests: the command exited 137 (SIGKILL — OOM or kill escalation); budget deferral is not active." >&2
       finish 1 custom failed custom "$CI_NAME" - - - ;;
     *)     finish 1 custom failed custom "$CI_NAME" - - - ;;
   esac
@@ -972,10 +973,11 @@ try_adapter() {
   case "$arc" in
     0)   _affected_aggregate 0 ;;
     124|137)
-      (( arc == 137 )) && echo "affected-tests: stack=$label exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
       if [[ "$AFFECTED_BUDGET_ACTIVE" == 1 && "$CI_NAME" != none ]]; then
+        (( arc == 137 )) && echo "affected-tests: stack=$label exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
         _affected_aggregate 6
       else
+        (( arc == 137 )) && echo "affected-tests: stack=$label exited 137 (SIGKILL — OOM or kill escalation); budget deferral is not active." >&2
         _affected_aggregate 1
       fi ;;
     *)   _affected_aggregate 1 ;;

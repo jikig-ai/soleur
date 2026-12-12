@@ -118,6 +118,12 @@ The `SOLEUR_SUBAGENT=1` exit-4 path is a deliberate-export convention, not harne
   on stdout when an armed wall-clock budget kills the delegated runner with
   `rc 124` (emitted on both `budget-deferred` and `failed-before-budget`
   outcomes so the caller can attribute the runner's `SIGTERM`).
+- `failed-before-budget` / `rc 137` disambiguation: when a pre-deadline red
+  suppresses deferral (`reason=failed-before-budget`, rc `1`), stdout also
+  prints `affected-tests: provisional failure recorded before the <N>s budget deadline — deferral does not apply (reason=failed-before-budget).`;
+  for `rc 137` (`SIGKILL`), stderr prints `deferral still applies.` only on
+  the `budget-deferred` arm (`deferral suppressed by provisional failure before deadline.`
+  on `failed-before-budget`; `budget deferral is not active.` when unarmed).
 - `--explain` prints the selection and per-path reasons without running; under
   `test_command` it reports `mode=custom` plus the configured command, and under
   a capable runner it reports `mode=delegated` (the runner's own

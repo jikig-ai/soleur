@@ -319,6 +319,7 @@ parallel signal-drain case in `scripts/test-all.sh` (`_pj_resolve_run_mode` → 
   also what a suite calling exit(<rc>) reports."` with
   `"runner received <SIG> and _pj_drain issued SIGTERM to this live worker (an outer wrapper may also have signalled the process group)."`.
 - The `[KILLED] <label> (exit=N, signal-shaped 128+n = SIGNAME, Nms) — UNRESOLVED, not a failure:`
-  prefix, exit code `3`, and `main-health-monitor.yml` parsing contract are unchanged. All non-drain
-  `[KILLED]` lines (serial mode, standalone `selfterm`, and workers that exited signal-shaped before
-  `_pj_drain` signalled them) remain byte-identical.
+  prefix, uninterrupted killed exit code `3`, `_pj_drain` signal-interrupted exit code `1`, and
+  `main-health-monitor.yml` parsing contract are unchanged. All non-drain `[KILLED]` lines (serial
+  mode, standalone `selfterm`, and workers that exited signal-shaped before `_pj_drain` signalled
+  them) remain byte-identical.

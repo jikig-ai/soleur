@@ -2096,7 +2096,7 @@ _run_suite_verdict() {
     local _kb; _kb="$(_suite_budget_ms "$label")"
     local _bnote=""
     [[ -n "$_kb" ]] && _bnote=" This suite declares a ${_kb}ms budget, so compare the elapsed above against it before treating the duration as anomalous."
-    local _sig_name; _sig_name="$(kill -l $(( rc - 128 )) 2>/dev/null)"
+    local _sig_name; _sig_name="$(kill -l $(( rc - 128 )) 2>/dev/null)" || _sig_name=""
     if [[ -n "$_runner_drain_sig" ]]; then
       echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG${_sig_name}, ${elapsed_ms}ms) — UNRESOLVED, not a failure: runner received ${_runner_drain_sig} and _pj_drain issued SIGTERM to this live worker (an outer wrapper may also have signalled the process group).${_bnote}${_log_field}" >&2
     else
@@ -2295,8 +2295,8 @@ _pj_resolve_run_mode() {
   # Lock first-signal capture so a second signal arriving mid-drain cannot
   # overwrite the signal name between RUNNER_SIGNAL_DRAIN and verdict render.
   _pj_sig_name=""
-  trap '_pj_sig=1; [[ -z "$_pj_sig_name" ]] && _pj_sig_name=SIGINT' INT
-  trap '_pj_sig=1; [[ -z "$_pj_sig_name" ]] && _pj_sig_name=SIGTERM' TERM
+  trap '_pj_sig=1; : "${_pj_sig_name:=SIGINT}"' INT
+  trap '_pj_sig=1; : "${_pj_sig_name:=SIGTERM}"' TERM
   printf '[parallel] mode engaged — width=%s (nproc=%s, avail_mem_mb=%s, per_suite_mb=%s, cap=%s). SOLEUR_TEST_JOBS=1 or --jobs=1 forces serial.\n' \
     "$width" "$nproc_v" "$mem_mb" "$_PJ_MEM_PER_SUITE_MB" "$_PJ_HARD_CAP" >&2
   return 0
@@ -2588,6 +2588,9 @@ _pj_drain() {
         if [[ "${_pj_state[j]:-}" == "live" ]] && ! kill -0 "${_pj_pid[j]}" 2>/dev/null; then
           if [[ -f "${_pj_cap}/${j}.rc" ]]; then
             _pj_rc[j]="$(<"${_pj_cap}/${j}.rc")"
+            # Worker finished and wrote its own .rc sidecar before SIGTERM took effect:
+            # clear drain attribution so a natural signal-shaped exit is not misattributed.
+            _pj_term_by_runner[j]=""
           elif wait "${_pj_pid[j]}" 2>/dev/null; then
             _pj_rc[j]=0
           else

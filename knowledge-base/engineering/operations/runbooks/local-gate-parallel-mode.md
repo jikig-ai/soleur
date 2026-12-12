@@ -35,6 +35,7 @@
 - `[run] <label> started/done (rc=N, <ms>ms)` on stderr — in-flight liveness (#12013). A non-zero rc carries a `provisional, verdict at drain` marker (a 128+n rc: `signal-shaped, unresolved until drain`). It is not the verdict: the `[FAIL]`/`[KILLED]` lines and the exit code after the drain are. A poller should grep the log for `^\[run\] .* done \(rc=[1-9]` to see a red the moment it happens.
 - `--- <label> ---` + verdict lines print in **registration order** after the pool drains — the report looks like a serial run's tail.
 - `[UNACCOUNTED] <label>` — a dispatched suite that was never measured (e.g. an interrupted pool); the run exits 1 and the suite is never silently counted.
+- `[parallel] RUNNER_SIGNAL_DRAIN signal=<SIGINT|SIGTERM|unknown> runner_pid=<pid> live=<N> queued=<Q> unaccounted=<U> — ...` on both stdout and stderr when parallel mode catches `SIGINT`/`SIGTERM` (#12728). Each live worker that `_pj_drain` signals before it writes its `.rc` sidecar prints `runner received <SIG> and _pj_drain issued SIGTERM to this live worker (an outer wrapper may also have signalled the process group).` on its `[KILLED]` line instead of `this runner did not measure what terminated it`.
 - `tmp_delta=unattributed` in the timing log — the suite shared its window with a sibling; a suite that ran alone keeps its numeric delta.
 
 ## Evidence
