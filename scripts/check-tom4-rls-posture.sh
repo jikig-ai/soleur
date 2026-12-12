@@ -217,6 +217,7 @@ NOT_CUSTOMER_DATA = {
     "workspace_tree_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 195, #13364)
     "workspace_tree_erasure_hosts",  # web-host roster key -> last tick heartbeat time, no person identifier (migration 197, PR #13387 R2-2/R4-1)
     "email_inbox_routes",  # inbound address -> (workspace, owner) routing config (migration 155, ADR-269); no Customer Data
+    "beta_applications",  # prospective Beta Tester applications (migration 200, Ref #13980, ADR-345, PA-41); Jikigai sole controller under Art. 6(1)(b), non-account-holders, not Customer Data
 }
 WORKSPACE_KEYED = {
     "scope_grants":           "scope_grants_workspace_member_select",
