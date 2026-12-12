@@ -1288,19 +1288,32 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(h1 === "About", "/about/ H1 is not the bare word").toBe(false);
   });
 
-  test("#3166 /pricing/ defines a concurrent conversation inline near the table", () => {
+  test("#13980 /pricing/ price takedown — no public prices, keeps Pricing title, #existing-customers, beta-updates waitlist", () => {
     const html = readSite("pricing/index.html");
-    expect(
-      html.includes("A concurrent conversation is one active session"),
-      "/pricing/ has the inline concurrent-conversation definition",
-    ).toBe(true);
-    // The definition renders ABOVE the pricing tier grid (near the table).
-    const defPos = html.indexOf("A concurrent conversation is one active session");
-    const gridPos = html.indexOf('class="pricing-grid"');
-    expect(defPos, "definition present").toBeGreaterThanOrEqual(0);
-    expect(gridPos, "pricing grid present").toBeGreaterThanOrEqual(0);
-    expect(defPos < gridPos, "definition sits above the pricing grid").toBe(
-      true,
+    expect(html, "/pricing/ has no $49/$149/$499/$95,000 price").not.toMatch(
+      /\$(?:49|149|499|95,000|95K)\b/i,
+    );
+    expect(html, "/pricing/ has no founder pricing promise").not.toMatch(
+      /founder pricing/i,
+    );
+    expect(html, "/pricing/ does not reference pricing-og.png").not.toContain(
+      "pricing-og.png",
+    );
+    expect(html, "/pricing/ keeps Pricing in <title>").toMatch(
+      /<title>[^<]*Pricing[^<]*<\/title>/,
+    );
+    expect(html, "/pricing/ carries #existing-customers line").toContain(
+      'id="existing-customers"',
+    );
+    expect(html, "/pricing/ waitlist form tags beta-updates").toContain(
+      'name="tag" value="beta-updates"',
+    );
+    expect(html, "/pricing/ waitlist form no longer tags pricing-waitlist").not.toContain(
+      'value="pricing-waitlist"',
+    );
+    const gsHtml = readSite("getting-started/index.html");
+    expect(gsHtml, "/getting-started/ has no $49 price or founder pricing").not.toMatch(
+      /\$49|founder pricing/i,
     );
   });
 
@@ -2586,8 +2599,11 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     ).toEqual([]);
   });
 
-  test("pricing tier cards each carry a Coming Soon badge and a waitlist call to action", () => {
-    expect(pricingCardIssues(readSite("pricing/index.html"))).toEqual([]);
+  test("pricing tier cards are removed during the beta price takedown (Ref #13980)", () => {
+    const pricingHtml = withoutInert(readSite("pricing/index.html"));
+    expect((pricingHtml.match(/class="pricing-card"/g) ?? []).length, "no tier cards on /pricing/").toBe(0);
+    expect(pricingHtml, "no $49/$149/$499/$95,000 on /pricing/").not.toMatch(/\$(?:49|149|499|95,000)\b/);
+    // Keep pricingCardIssues helper self-tests intact until Wave 2b's Guard 1 replaces this pin.
     const card = (badge: string, cta: string, label = '<span class="pricing-card-label">Solo</span>') =>
       `<div class="pricing-card">${label}${badge}${cta}</div>`;
     const ok = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a>');
@@ -2622,7 +2638,8 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(orderability(ld(',"potentialAction":{"@type":"ViewAction"}')).length, "potentialAction").toBe(1);
     expect(orderability(LD('{"@type":"BuyAction"}')).length, "BuyAction").toBe(1);
     expect(orderability(ld(',"offers":{"@type":"Offer","price":"49"}')), "price alone is not availability").toEqual([]);
-    // The one hosted offer: coming soon in its name, waitlist and email support in its description.
+    // Price takedown (Ref #13980): no priced JSON-LD Offer anywhere on the homepage;
+    // only the free Self-Hosted Offer ("price": "0") remains.
     const offers: Record<string, unknown>[] = [];
     const walk = (v: unknown): void => {
       if (Array.isArray(v)) v.forEach(walk);
@@ -2632,16 +2649,14 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
       }
     };
     for (const body of ldBodies(readSite("index.html"))) walk(JSON.parse(body));
-    const hosted = offers.filter((o) => HOSTED_RE.test(String(o.name)));
-    expect(hosted.length, "exactly one hosted offer in the homepage JSON-LD").toBe(1);
-    expect(String(hosted[0].name), "hosted offer name").toMatch(/coming soon/i);
-    expect(String(hosted[0].description), "hosted offer description names the waitlist").toMatch(/waitlist/i);
-    expect(String(hosted[0].description), "hosted offer support wording matches the pricing card").toMatch(/email support/i);
+    const pricedOffers = offers.filter((o) => Number(o.price) > 0);
+    expect(pricedOffers, "no priced Offer in homepage JSON-LD").toEqual([]);
     const llms = readFileSync(join(SITE, "llms.txt"), "utf8").split("\n");
     for (const label of ["Getting Started", "Pricing"]) {
       const line = llms.find((l) => l.startsWith(`- [${label}]`));
       expect(line, `llms.txt ${label} entry present`).toBeDefined();
       expect(line!, `llms.txt ${label} entry says coming soon`).toMatch(/coming soon/i);
+      expect(line!, `llms.txt ${label} entry states no price`).not.toMatch(/\$\d/);
     }
   });
 
@@ -2664,8 +2679,9 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
 
   test("edited FAQ answers are identical in the visible answer and the FAQPage JSON-LD twin, and carry the claim phrase", () => {
     const rows: { page: string; question: string; phrase?: string }[] = [
-      { page: "pricing/index.html", question: "Do I pay for Claude separately?", phrase: "billed by Anthropic to you" },
       { page: "pricing/index.html", question: "Is there a free option?" },
+      { page: "pricing/index.html", question: "When do hosted plans open?", phrase: "reworked for the beta" },
+      { page: "pricing/index.html", question: "What about existing hosted accounts?", phrase: "hello@soleur.ai" },
       { page: "index.html", question: "Is Soleur free?", phrase: "billed by Anthropic to you" },
       { page: "index.html", question: "How do I get started?", phrase: "Anthropic API key" },
       { page: "index.html", question: "What is Soleur?" },
