@@ -62,7 +62,8 @@
 # seed is the STORED user_data (terraform's base64gzip() of the render, base64-decoded), so NoCloud boots the
 # bytes Hetzner holds; B1 and B1-C assert the first-boot marker POST reached the stub with a grammar line.
 # 10 boots in three waves of up to three. B1, B2, B1-C and HB404 each get a heartbeat stub on its own address, so a
-# beat proves the heartbeat's own ALLOW row.
+# beat proves the heartbeat's own ALLOW row. (#12867 C-a, CTO Q2) C1, in the third wave, boots the connector-on render
+# degraded (no release, no origin): install and probe warnings, the unit never started, the host still ready.
 #
 # VERDICTS. PASS, FAIL, SKIP (a boot row declined by the archive, ADR-188; never a PASS, CTO Q7) or
 # PARTIAL (a local subset). SKIP exits 0 only on GITHUB_EVENT_NAME pull_request or push, which gate
@@ -113,6 +114,19 @@ read -r -a JUMP_TARGETS <<<"$(sed -n 's/^jump_targets //p' "$JUMP_LOCK")"
 SSH_SOURCE_IP="$(sed -n 's/^ssh_source_ip //p' "$JUMP_LOCK")"
 JF_TARGET="${JUMP_TARGETS[${#JUMP_TARGETS[@]}-1]}"   # JF forwards to the last permitted target (git-data's)
 JF_DENIED=10.0.1.30                                    # a private address outside the jump set
+# (#12867 C-a) The connector inputs: the helper raw, and the origin elements from the committed origins lock (as
+# bastion.tf joins local.bastion_connector_origins). Off in every row but C1 (RENDER_CONN=true; CTO Q2): C1 boots
+# the connector-on STORED render with the release fetch failing (github.com pinned to 192.0.2.1, unroutable) and
+# nothing at the origin addresses (each unroutable), so it proves the degraded path only: install warning, probe
+# warning, the unit never started, the host still ready. DIVERGENCE: a shell stub stands at /usr/bin/cloudflared
+# (copied before start) so the probe gets past why=not_installed; no real cloudflared ever runs here.
+CONN_SH="$DIR/bastion-connector.sh"
+ORIGINS_LOCK="$DIR/bastion-connector-origins.lock"
+ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
+CONN_TOKEN="BrhTunnelTok3n-synthesized-0000"   # synthesized; never a live value
+# C1's unroutable addresses (a prohibit route each, checked on boot): the release host's pin and every origin.
+C1_GITHUB_IP=192.0.2.1
+C1_DEAD="$C1_GITHUB_IP $(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | cut -d: -f1 | sort -u | paste -sd' ' -)"
 GD_SUITE="$DIR/git-data-runcmd-rehearsal.test.sh"
 CREATE_WF="$ROOT/.github/workflows/bastion-host-create.yml"
 # The birth-readiness interlock both routes call (F1, #12879): its `for lit in` list is the anchor.
@@ -128,17 +142,18 @@ BOOT_CAP_S=150      # per boot: about 2x the slowest single boot measured (73 s)
 BUILD_CAP_S=300     # both fixture images, cold
 APT_BUDGET_S=270    # apt seconds shared by the two image builds: three 90 s attempts (lib/apt-bounded.sh)
 CLOUD_INIT_RECORDED=26.2
-ROWS=(B1 B2 M1 M2 F1 F1-M FA B1-C HB404 HK SL SL-G)
+ROWS=(B1 B2 M1 M2 F1 F1-M FA B1-C HB404 HK SL SL-G C1)
 # (#12867 PR B) Waves of up to four: three more boots in the same three waves, so the deadline (and the CI job's
 # 18-minute ceiling, checked below) is unchanged. B2's container also carries RL, RB, RB-G and RB-M, which are
 # restarts of an already-booted host, not cloud-init boots.
-WAVES=("B1 B2 M1 HK" "M2 F1 F1-M SL" "FA B1-C HB404 SL-G")
-declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=1 [HB404]=1 [HK]=1 [SL]=1 [SL-G]=1)
-declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled [HK]=settled [SL]=settled [SL-G]=settled)
-declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min)
+# (#12867 C-a, CTO Q2) C1 joins the third wave (its worst row still boots once, so the deadline stays 900 s).
+WAVES=("B1 B2 M1 HK" "M2 F1 F1-M SL" "FA B1-C HB404 SL-G C1")
+declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=1 [HB404]=1 [HK]=1 [SL]=1 [SL-G]=1 [C1]=1)
+declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled [HK]=settled [SL]=settled [SL-G]=settled [C1]=settled)
+declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min [C1]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=43 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=18 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4)
-STATIC_CASES=116
+declare -A ROW_CASES=([B1]=46 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=19 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4 [C1]=7)
+STATIC_CASES=117
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -165,7 +180,7 @@ INGEST=o1.ingest.de.sentry.io
 HB_HOST=uptime.betterstack.com
 HB_PATH=/api/v1/heartbeat/brh-beat       # the stub answers 200
 HB_PATH_404=/api/v1/heartbeat/brh-404    # the stub answers 404
-HB_ROWS=" B1 B2 B1-C HB404 SL SL-G "     # rows that reach the first beat (and the first marker post, #13157)
+HB_ROWS=" B1 B2 B1-C HB404 SL SL-G C1 "     # rows that reach the first beat (and the first marker post, #13157)
 LOGS_HOST=s0000001.fixture-region.betterstackdata.com  # the kernel marker's Logs ingest stub (#13157): the ingest shape the emitter requires, pinned to the stub by --add-host; id 0000001 is no source
 LOGS_TOKEN=BrhLogsTok3n0000              # synthesized; the stub answers 202 only to this bearer
 # The second beat: OnBootSec=60 can fire soon after the explicit first beat, so a pair 45 s apart can
@@ -527,7 +542,8 @@ def events(path, src, hostid, port=None):
             if b.get("message") != MSG:
                 why.append("message %r" % b.get("message"))
             # `warning` belongs to the first beat (#13113) and the first marker post (#13157) alone.
-            if b.get("level") not in (("warning",) if t.get("stage") in ("heartbeat_first_beat", "kernel_marker_first_post") else ("info", "fatal")):
+            # (#12867 C-a) and the connector's four warning stages (C1), never fatal.
+            if b.get("level") not in (("warning",) if t.get("stage") in ("heartbeat_first_beat", "kernel_marker_first_post", "tunnel_connector_install", "tunnel_connector_probe", "tunnel_connector_start", "tunnel_connector_id") else ("info", "fatal")):
                 why.append("level %r" % b.get("level"))
             if not t.get("stage"):
                 why.append("no stage tag")
@@ -602,7 +618,7 @@ def main(a):
             die("%d beat(s) spanning %.1f s, wanted %s spanning %s s" % (len(mine), span, a[4], a[5]))
         print("%d beats spanning %.1f s" % (len(mine), span))
         return
-    if cmd in ("trail", "fatal", "nofatal_last", "absent", "firstbeat", "before_fatal"):
+    if cmd in ("trail", "fatal", "nofatal_last", "absent", "firstbeat", "before_fatal", "warning"):
         port = None
         rest = a[1:]
         if rest and rest[0] == "--port":
@@ -668,6 +684,14 @@ def main(a):
             if "fresh_boot_ready" not in stages[hb[0][0]:]:
                 die("no fresh_boot_ready after it (trail %s)" % stages)
             print("one first-beat warning: %r" % hb[0][1][2])
+            return
+        if cmd == "warning":  # (#12867 C-a) <stage> <has>: exactly one event of that stage, a warning whose detail carries <has>
+            w = [e for e in ev if e[0] == rest[3]]
+            if len(w) != 1 or w[0][1] != "warning":
+                die("%d %s event(s), wanted one warning (trail %s)" % (len(w), rest[3], stages))
+            if rest[4] not in w[0][2]:
+                die("the %s detail lacks %s: %r" % (rest[3], rest[4], w[0][2]))
+            print("one %s warning: %r" % (rest[3], w[0][2]))
             return
         if cmd == "before_fatal":  # (#12867 PR B) the wanted stages, in order, before the first fatal
             if not fatals:
@@ -938,6 +962,15 @@ c() { # <probe> <ssh args...>
   r=$?
   printf '%s rc=%s tgt=%s out=[%s] err=[%s]\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "$(tr -cd '[:print:]' < "$D/$n.out" | head -c 80)" "$(tr '\n' ' ' < "$D/$n.err" | tr -cd '[:print:]' | head -c 200)"
 }
+ckex() { # <probe> <extra ssh args...> (#13771: DEBUG1 KEX negotiation probe, zero -W target connections)
+  n=$1; shift
+  timeout 20 ip netns exec js ssh -F /dev/null -i "$K" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$D/kh" -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=5 -o LogLevel=DEBUG1 "$@" "soleur-jump@$B" true < /dev/null > "$D/$n.out" 2> "$D/$n.err"
+  r=$?
+  k=$(awk '{ sub(/\r$/, "") } /^debug1: kex: algorithm: /{ k = $NF } END { print k }' "$D/$n.err")
+  a=$(awk '{ sub(/\r$/, "") } /^Authenticated to .* using "publickey"\.$/ { c++ } END { print c + 0 }' "$D/$n.err")
+  printf '%s rc=%s tgt=%s kex=%s auth=%s\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "${k:-none}" "$a"
+}
 c fwd -W "$T:22" "soleur-jump@$B"
 c denied -W "$N:22" "soleur-jump@$B"
 c port -W "$T:2222" "soleur-jump@$B"
@@ -947,6 +980,8 @@ c remote -N -o ExitOnForwardFailure=yes -R "$B:2299:$T:22" "soleur-jump@$B"
 c tun -N -o ExitOnForwardFailure=yes -w 0:0 "soleur-jump@$B"
 c unix -W /run/brh-jf.sock "soleur-jump@$B"
 c user -W "$T:22" "ubuntu@$B"
+ckex kexpq
+ckex kexclassic -o KexAlgorithms=curve25519-sha256
 printf 'listen2299 [%s]\n' "$(ss -Htln 'sport = :2299' | tr '\n' ' ')"
 printf 'tgtlog [%s]\n' "$(tr '\n' ',' < "$D/tgt.log")"
 SH
@@ -1374,9 +1409,11 @@ selftest_preds
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
   local inputs
-  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_identity_dsn="%s" }' \
     "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" \
-    "$BJL_SH" "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub")"
+    "$BJL_SH" "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub" \
+    "${RENDER_CONN:-false}" "$([ "${RENDER_CONN:-false}" = true ] && printf 'base64encode("TUNNEL_TOKEN=%s\\n")' "$CONN_TOKEN" || printf '""')" "$CONN_SH" "$ORIGIN_ELEMS" \
+    "$([ "${RENDER_CONN:-false}" = true ] && printf 'https://fixtureidkey0@%s/222' "${4:-$INGEST}")")"
   # RENDER_MAP_EDIT: a sed expression over the map, set only by the raw-script check's RED control.
   [ -z "${RENDER_MAP_EDIT:-}" ] || inputs="$(sed "$RENDER_MAP_EDIT" <<<"$inputs")"
   printf 'templatefile("%s", %s)\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
@@ -1463,6 +1500,10 @@ PY
 " hk
   mrow SL "a fatal right after ssh_listen's positive check, with a soleur-jump process running" "$A_SL_FROM" "$A_SL_TO" sl
   mrow SL-G "the gate env's SSH_SOURCE_IP made another address" "$A_SLG_FROM" "$A_SLG_TO" slg
+  # (#12867 C-a, CTO Q2) C1: the connector-on render (the synthesized token, the origins lock's elements).
+  if RENDER_CONN=true render "$TPL" "$EGRESS_SH" "$R/c1.yml" && grep -qx '  - path: /etc/soleur/bastion-tunnel.env' "$R/c1.yml"; then
+    chk "render C1: the connector-on render renders and writes the token env file" 0; ROW_RENDER[C1]="$R/c1.yml"
+  else chk "render C1: the connector-on render renders and writes the token env file" 1 "$(head -c 300 "$R/c1.yml.err" 2>/dev/null)"; fi
   if render "$TPL" "$EGRESS_SH" "$R/f1.yml" nx-ingest.invalid && out="$(python3 -c '
 import sys
 a = open(sys.argv[1]).read().splitlines(); b = open(sys.argv[2]).read().splitlines()
@@ -1928,6 +1969,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   neighbour "$NET" "$RD/f/selftest.out" "${nb[@]}"
   local -a ah=(--add-host "archive.ubuntu.com:$ARCHIVE_IP" --add-host "security.ubuntu.com:$SECURITY_IP" --add-host "$INGEST:$PFX.20" --add-host "$HB_HOST:$PFX.22" --add-host "$LOGS_HOST:$PFX.23")
   [ "$row" = B1 ] && ah+=(--add-host "decoy.example:$PFX.21")
+  [ "$row" = C1 ] && ah+=(--add-host "github.com:$C1_GITHUB_IP")
   docker create --name "$C" --privileged --cgroupns=private --cgroup-parent=docker.slice -e container=docker \
     --network "$NET" --ip "$PFX.10" --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "${ah[@]}" \
     -v "$RD/seed:/var/lib/cloud/seed/nocloud:ro" -v "$RD/uname-mode:/etc/brh/uname-mode:ro" \
@@ -1939,6 +1981,16 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   if ! docker cp "$RD/bundle.crt" "$C:/etc/ssl/certs/ca-certificates.crt" >/dev/null \
      || ! docker cp "$WORK/pki/ca.crt" "$C:/usr/local/share/ca-certificates/brh.crt" >/dev/null; then
     echo "docker cp of the fixture CA failed" > "$RD/f/harness"; return 1
+  fi
+  if [ "$row" = C1 ]; then
+    # DIVERGENCE (labelled, CTO Q2): a stub at /usr/bin/cloudflared, so the probe passes `command -v` and dials;
+    # the real binary would come from the .deb the fetch cannot reach. It only ever exits 1.
+    printf '#!/bin/sh
+# brh C1 DIVERGENCE: a stub, not cloudflared (bastion-runcmd-rehearsal.test.sh)
+exit 1
+' > "$RD/cloudflared-stub"
+    chmod 0755 "$RD/cloudflared-stub"
+    docker cp "$RD/cloudflared-stub" "$C:/usr/bin/cloudflared" >/dev/null 2>&1 || { echo "docker cp of the cloudflared stub failed" > "$RD/f/harness"; return 1; }
   fi
   boot_once() { # <tag>: start, contain, wait for a terminal cloud-init status, the container's exit or the cap
     local tag="$1" t0 i n0 n1 why
@@ -1957,6 +2009,17 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
         why="the archive's port 80 still routes: $(head -c 200 "$RD/f/$tag.rule.err")"; fi
       [ -z "$why" ] || { echo "tcp/80 not closed: $why" > "$RD/f/harness"; docker rm -f "$C" >/dev/null 2>&1; return 1; } ;;
     esac
+    # (#12867 C-a) C1: the release host's pin and every origin unroutable (a prohibit route each), so the fetch and
+    # each dial fail at once and nothing on the runner's own network can answer for an origin.
+    if [ "$row" = C1 ]; then
+      local a; why=""
+      for a in $C1_DEAD; do
+        if ! X ip route add prohibit "$a/32" 2>"$RD/f/$tag.c1route.err"; then why="$a: $(head -c 200 "$RD/f/$tag.c1route.err")"; break; fi
+        if X ip route get "$a" > "$RD/f/$tag.c1route.err" 2>&1 || ! grep -q 'Permission denied' "$RD/f/$tag.c1route.err"; then
+          why="$a still routes: $(head -c 200 "$RD/f/$tag.c1route.err")"; break; fi
+      done
+      [ -z "$why" ] || { echo "C1 dead addresses not closed: $why" > "$RD/f/harness"; docker rm -f "$C" >/dev/null 2>&1; return 1; }
+    fi
     n0="$(X sh -c 'cat /var/lib/brh/reboot.log 2>/dev/null | wc -l' 2>/dev/null)"
     while :; do
       if [ "$(docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" != true ]; then echo exited > "$RD/f/$tag.end"; break; fi
@@ -2188,6 +2251,24 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
       "$(X nft list tables 2>/dev/null | grep -c soleur_bastion)" > "$RD/f/rbm.out"
     hbrun rbm
   fi
+  if [ "$row" = C1 ] && [ "$(cat "$RD/f/end")" = terminal ]; then
+    # (#12867 C-a, CTO Q2) The unit's state; the connector rows across an egress swap (the refresh's one nft -f);
+    # the token file's owner, mode and cloudflared's read (defer: true, after the users exist); a loopback self-dial
+    # as soleur-jump with the harness key (F16's second from=); then the journal and both stub captures, for the
+    # token-absence check.
+    fact c1unit 'printf "%s %s\n" "$(systemctl is-active soleur-cloudflared.service)" "$(systemctl is-enabled soleur-cloudflared.service)"'
+    X systemctl start bastion-egress-refresh.service > "$RD/f/c1swap.out" 2>&1; echo "$?" > "$RD/f/c1swap.rc"
+    fact c1rules 'id -u cloudflared; nft -n list chain inet soleur_bastion output'
+    fact c1tok 'stat -c "%U:%G %a" /etc/soleur/bastion-tunnel.env; setpriv --reuid=cloudflared --regid=cloudflared --clear-groups cat /etc/soleur/bastion-tunnel.env | grep -c "^TUNNEL_TOKEN=."'
+    X mkdir -p /var/lib/brh/c1
+    docker cp "$WORK/k/jf" "$C:/var/lib/brh/c1/k" >/dev/null 2>&1; X chmod 0600 /var/lib/brh/c1/k
+    fact c1dial 'D=/var/lib/brh/c1; printf "10.0.1.70 %s\n" "$(cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > $D/kh
+      timeout 20 ssh -F /dev/null -i $D/k -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$D/kh \
+        -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=5 -b 10.0.1.70 soleur-jump@10.0.1.70 true < /dev/null > $D/out 2>&1; echo "ssh_rc=$?"
+      sleep 1; journalctl -b --no-pager -o cat | grep -c "Accepted publickey for soleur-jump from 10.0.1.70 "'
+    X journalctl -b --no-pager -o short-iso > "$RD/journal-c1.txt" 2>&1
+    cp "$RD/out/capture.log" "$RD/capture-c1.log" 2>/dev/null; cp "$RD/logs/capture.log" "$RD/logs-c1.log" 2>/dev/null
+  fi
   if [ "$row" = F1-M ]; then fact emit "curl -sS -o /dev/null --connect-timeout 3 -m 5 https://$INGEST/brh-probe/f1m"; fi
   docker rm -f "$C" "$C-stub" "$C-decoy" "$C-hb" >/dev/null 2>&1
   docker network rm "$NET" >/dev/null 2>&1
@@ -2264,7 +2345,7 @@ ssh_down_masked() { # the fatal's aftermath: marker gone, ssh.service masked and
   # inactive or failed: a gate refusal leaves the unit failed when on_err masks it (CI, 2026-12-05); either is not active.
   grep -qxE 'service masked (inactive|failed)' "$RD/f/ssh.out" && ! grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 1
 }
-healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
+healthy_rk() { # the B1 check set, shared with B1-C (19 assertions)
   local out
   selftest_rk
   out="$(pred status_ok "$RD/f/status.json")"; rk "status done, errors []" $? "$out"
@@ -2287,6 +2368,8 @@ healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
   rk "the gate ran as ssh.service's ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/gatepre.out"; echo $?)" "$(head -c 400 "$RD/f/gatepre.out" 2>/dev/null)"
   rk "sshd -T: permitrootlogin no and exactly one hostkey" \
     "$(grep -qx 'permitrootlogin no' "$RD/f/sshdT.out" && [ "$(grep -c '^hostkey ' "$RD/f/sshdT.out")" = 1 ]; echo $?)" "$(grep -E '^(permitrootlogin|hostkey) ' "$RD/f/sshdT.out" 2>/dev/null | tr '\n' ' ')"
+  rk "sshd -T: hybrid-PQ-first KexAlgorithms with EC fallback (#13771)" \
+    "$(grep -qxF 'kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521' "$RD/f/sshdT.out"; echo $?)" "$(grep '^kexalgorithms ' "$RD/f/sshdT.out" 2>/dev/null)"
   rk "sshd -T -C user=soleur-jump: local forwarding to the rendered set only, no tty, nologin forced, its own key file; agent, streamlocal, X11, tunnel and gateway ports off" \
     "$(sshd_jump_ok "$RD/f/sshdJ.out"; echo $?)" "$(grep -E '^(allowtcpforwarding|permitopen|permittty|forcecommand|authorizedkeysfile|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|gatewayports) ' "$RD/f/sshdJ.out" 2>/dev/null | tr '\n' ' ')"
   rk "sshd -T -C user=root: allowtcpforwarding no" "$(grep -qx 'allowtcpforwarding no' "$RD/f/sshdR.out"; echo $?)" "$(grep '^allowtcpforwarding' "$RD/f/sshdR.out" 2>/dev/null)"
@@ -2340,6 +2423,10 @@ assert_B1() {
   rk "JF refused: -W to a unix-socket path (a listening one)" "$(grep -q 'tgt=1 out=\[\]' < <(jf unix) && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
   rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(grep -q 'tgt=1 out=\[\]' < <(jf user) && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
   rk "JF: the targets saw exactly one connection, on $JF_TARGET:22" "$(grep -qx "tgtlog \[$JF_TARGET:22,\]" "$RD/f/jf.out"; echo $?)" "$(grep tgtlog "$RD/f/jf.out" 2>/dev/null) rc=$(rf jf.rc)"
+  rk "JF KEX: default client negotiates hybrid PQ (sntrup761x25519-sha512) and authenticates with publickey (#13771)" \
+    "$(grep -qE ' kex=sntrup761x25519-sha512(@openssh\.com)? auth=[1-9]' < <(jf kexpq) && grep -q ' tgt=1 ' < <(jf kexpq); echo $?)" "$(jfd kexpq)"
+  rk "JF KEX: classical-only client (-o KexAlgorithms=curve25519-sha256) negotiates curve25519-sha256 and authenticates with publickey (#13771)" \
+    "$(grep -qE ' kex=curve25519-sha256 auth=[1-9]' < <(jf kexclassic) && grep -q ' tgt=1 ' < <(jf kexclassic); echo $?)" "$(jfd kexclassic)"
   local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$BJL_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
   rk "the installed /usr/local/sbin/bastion-*.sh are exactly the five repo scripts, sha256-identical (no missing or extra script)" \
     "$(rc_is scripts.rc 0 && [ "$(rf scripts.out)" = "$want_sums" ]; echo $?)" "guest=[$(rf scripts.out)] repo=[$want_sums]"
@@ -2489,6 +2576,43 @@ assert_SL-G() { # the gate refuses at ssh_listen: the detail names its verdict w
   rk "after on_err: marker gone, ssh.service masked and not active, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
     "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
 }
+assert_C1() { # (#12867 C-a, CTO Q2) the connector-on render, degraded: no release, no origin; the host still ready
+  local out f tf=()
+  selftest_rk
+  out="$(pred trail --port 443 "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start tunnel_connector_install egress_load ssh_hostkey \
+           tunnel_connector_probe ssh_listen "$ST_COMPLETE" "$ST_READY" "count:$ST_READY=1" \
+         && pred warning "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_install why=fetch \
+         && pred warning "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_probe why=unreachable \
+         && pred absent "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_start tunnel_connector)"
+  rk "stages: tunnel_connector_install warning (why=fetch), egress_load, tunnel_connector_probe warning (why=unreachable; STAGE=tunnel_origin_probe), fresh_boot_ready once, no start or id event" $? "$out"
+  rk "soleur-cloudflared.service inactive and not enabled" "$(grep -qx 'inactive disabled' "$RD/f/c1unit.out"; echo $?)" "$(rf c1unit.out)"
+  out="$(python3 - "$RD/f/c1rules.out" "$ORIGIN_ELEMS" <<'PY' 2>&1
+import re, sys
+L = open(sys.argv[1]).read().splitlines()
+uid = L[0].strip() if L else "?"
+who = re.compile(r"meta skuid (cloudflared|\"cloudflared\"|%s) " % re.escape(uid))
+mine = [l.strip() for l in L[1:] if who.search(l)]
+want = sys.argv[2].split(", ")
+tcp = [l for l in mine if "tcp dport 7844 accept" in l]
+udp = [l for l in mine if "udp dport 7844 accept" in l]
+org = [l for l in mine if "ip daddr . tcp dport {" in l and all(e in l for e in want)]
+if (len(tcp), len(udp), len(org), len(mine)) != (1, 1, 1, 3):
+    sys.exit("cloudflared rows: tcp7844=%d udp7844=%d origins=%d all=%d: %s" % (len(tcp), len(udp), len(org), len(mine), mine))
+print("3 cloudflared rows")
+PY
+)"; f=$?
+  rk "after an egress swap (bastion-egress-refresh, rc 0) the skuid cloudflared rows remain: tcp and udp 7844 and the origin set" \
+    "$([ "$f" -eq 0 ] && rc_is c1swap.rc 0; echo $?)" "swap rc=$(rf c1swap.rc) $out"
+  rk "the token env file is root:cloudflared 0640 and cloudflared reads it (setpriv)" \
+    "$([ "$(sed -n 1p "$RD/f/c1tok.out" 2>/dev/null)" = 'root:cloudflared 640' ] && [ "$(sed -n 2p "$RD/f/c1tok.out" 2>/dev/null)" = 1 ]; echo $?)" "$(rf c1tok.out | tr '\n' ' ')"
+  for f in capture-c1.log logs-c1.log journal-c1.txt cloud-init-output.log; do
+    [ -s "$RD/$f" ] || tf+=("$f missing")
+    ! grep -qF "$CONN_TOKEN" "$RD/$f" 2>/dev/null || tf+=("$f carries the token")
+  done
+  rk "the stub token is in no Sentry stub body, Logs stub body, journal line or cloud-init output" "$([ "${#tf[@]}" -eq 0 ]; echo $?)" "${tf[*]:-}"
+  rk "a loopback self-dial as soleur-jump to 10.0.1.70:22 with the harness key is accepted (the second from=)" \
+    "$([ "$(tail -1 "$RD/f/c1dial.out" 2>/dev/null)" -ge 1 ] 2>/dev/null; echo $?)" "$(rf c1dial.out | tr '\n' ' ')"
+}
 for ROW in "${ROWS[@]}"; do
   selected "$ROW" || continue
   RD="$WORK/rows/$ROW"; SRC="198.18.${ROW_K[$ROW]:-0}.10"; HID="i-brh-$ROW"
@@ -2515,10 +2639,10 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 116 static assertions + 122 row assertions (B1 43, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 18, HB404 5, HK 4,
-# SL 5, SL-G 4; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); the static literal was one under its count before); a subset run (PARTIAL only) floors at
+# 117 static assertions + 133 row assertions (B1 46, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 19, HB404 5, HK 4,
+# SL 5, SL-G 4, C1 7; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); #13771 added 4 row assertions (B1 +3, B1-C +1)); a subset run (PARTIAL only) floors at
 # BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=238
+MIN_CASES=250
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1

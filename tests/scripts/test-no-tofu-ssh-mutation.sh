@@ -51,6 +51,11 @@
 #   G7-3  a bridge job's teardown no longer runs teardown.sh (luks-verify)     RED
 #   G7-4  a step AFTER the teardown dials ${WEB_HOST_SSH}                      RED
 #   G7-5  the dispatch: the sweep finds 0 bridge jobs                          RED (row 2's run)
+#
+#   Guard 8 (J-b1, #12867: only jump-dial-probe.yml passes the rehearsal flag)
+#   G8-1  a third caller (a bridge workflow) passes the flag                    RED
+#   G8-2  the probe workflow no longer passes it                                RED (both must be found)
+#   G8-3  the flag planted in a helper under tests/ (not an RH_TESTS suite)     RED
 #   H-b  SHKC=yes + UKHF=/tmp/kh                                         PASS
 #   K-pass  keyscan into a variable / into ssh-keygen -lf                PASS
 #
@@ -337,6 +342,17 @@ else _report "G7-3 precondition" bad "(luks-verify has no single teardown.sh ste
 # shellcheck disable=SC2016  # the ${WEB_HOST_SSH} is literal workflow text
 printf '\n      - name: late dial\n        run: ${WEB_HOST_SSH} "$WEB_HOST" true\n' >> "$PR"
 _row_red "G7-4 a step after the teardown dials through the bridge" "step 'late dial' dials through the bridge AFTER its teardown"
+
+# Guard 8. The flag text is built by concatenation, like the banned literals above.
+RHF="--rehearsal""-via"
+printf '\n      - run: bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh %s web-2\n' "$RHF" >> "$COPY/.github/workflows/workspaces-luks-verify.yml"
+_row_red "G8-1 a third caller passes the rehearsal flag" "guard 8 rehearsal census"
+if grep -qF -- "$RHF" "$PR"; then
+  sed -i "s/$RHF/--rehearsal-off/g" "$PR"
+  _row_red "G8-2 the probe workflow no longer passes the rehearsal flag" "guard 8 rehearsal census"
+else _report "G8-2 precondition" bad "(jump-dial-probe.yml carries no rehearsal flag)"; _restore; fi
+mkdir -p "$COPY/tests/scripts/lib"; printf 'bash write-ssh-config.sh --holder bastion %s web-2\n' "$RHF" > "$COPY/tests/scripts/lib/x.sh"
+_row_red "G8-3 the flag planted in a helper under tests/" "tests/scripts/lib/x.sh"
 
 # H-a: neuter the guard's verdict, then apply row 1. The must-RED check must now FAIL
 # (return non-zero), proving the harness cannot be satisfied by a guard that always passes.

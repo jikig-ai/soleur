@@ -196,7 +196,7 @@ jobs:
           # to surface a rotated key at the top of an ordinary run instead of mid-incident on the
           # one run where the page matters. Warn loudly, record it, and keep verifying.
           degraded=""
-          [[ -n "$RESEND_API_KEY_CHECK" ]] || { echo "::warning::RESEND_API_KEY not configured — the drift/readiness ops page CANNOT be sent this run."; degraded="${degraded}ops-email "; }
+          [[ -n "$RESEND_API_KEY_CHECK" ]] || { echo "::warning::RESEND_API_KEY not configured — the drift/readiness/posture ops page CANNOT be sent this run."; degraded="${degraded}ops-email "; }
           # The Sentry triple feeds the Crons check-in — the ONLY layer that can see a run that
           # never happened. A rotated key here is worse than silence: the check-in stops, and the
           # monitor then pages "missed check-in", which reads as "the schedule is dark" while the
@@ -314,7 +314,7 @@ jobs:
           # future producer/consumer drift of exactly this kind.
           is_probe_integrity() {
             case "${1:-}" in
-              readyz_gate_regression|readyz_unparseable|readyz_unreachable|readiness_helper_unavailable|workspace_count_baseline_missing|workspace_count_unreadable|mapper_path_override_refused|doppler_unreachable|heartbeat_url_absent|heartbeat_push_failed|covered_inode_peek_failed|escrow_check_failed)
+              readyz_gate_regression|readyz_unparseable|readyz_unreachable|readiness_helper_unavailable|workspace_count_baseline_missing|workspace_count_unreadable|mapper_path_override_refused|doppler_unreachable|heartbeat_url_absent|heartbeat_push_failed|covered_inode_peek_failed|escrow_check_failed|cipher_unreadable)
                 return 0 ;;
             esac
             return 1
@@ -354,6 +354,18 @@ jobs:
           is_at_rest_drift() {
             case "${1:-}" in
               not_mounted|mount_not_mapper|mapper_absent|device_not_luks|escrow_passphrase_mismatch|header_uuid_unreadable|fstab_mnt_data_lines|fstab_mapper_line_missing|covered_inode_not_immutable)
+                return 0 ;;
+            esac
+            return 1
+          }
+
+          # CIPHER-POSTURE ALLOWLIST (#13772, ADR-343) — strictly disjoint from is_at_rest_drift()
+          # and is_probe_integrity(). The volume IS still LUKS-encrypted (NOT plaintext at rest),
+          # so cipher_weak emits outcome_class=posture (P1 security + ops email) without triggering
+          # the published-claim falsification legal escalation reserved for `drift`.
+          is_cipher_posture() {
+            case "${1:-}" in
+              cipher_weak)
                 return 0 ;;
             esac
             return 1
@@ -598,6 +610,9 @@ jobs:
             if is_at_rest_drift "$reason"; then
               echo "::error::workspaces-luks AT-REST re-assert FAILED (rc=$probe_rc, reason=$reason) — see the emitted Sentry event: feature=workspaces-luks op=workspaces-luks-drift."
               emit_class drift "$reason"
+            elif is_cipher_posture "$reason"; then
+              echo "::error::workspaces-luks CIPHER-POSTURE re-assert FAILED (rc=$probe_rc, reason=$reason) — active LUKS cipher/keysize does not match the AES-256-XTS (512-bit) floor; the volume is still LUKS-encrypted. See Sentry event: feature=workspaces-luks op=workspaces-luks-drift."
+              emit_class posture "$reason"
             else
               echo "::error::workspaces-luks re-assert exited $probe_rc with reason='${reason:-unparsed}', which is NOT a recognised at-rest verdict. This run proves NOTHING about the volume — do NOT run a data-recovery procedure and do NOT treat it as an encryption-claim regression."
               emit_class unavailable "${reason:-unparsed}"
@@ -627,6 +642,11 @@ jobs:
             exit 1
           fi
           grep -E '^\[luks-monitor\] SOLEUR_WORKSPACES_READYZ ' "$probe_log" || true
+          if [[ "$(grep -cE '^\[luks-monitor\] OK: /mnt/data is LUKS-backed \([^()]* cipher=aes-xts-plain64 keysize=512 [^()]*\)$' "$probe_log" || true)" -lt 1 ]]; then
+            echo "::error::the active LUKS cipher/keysize verdict (cipher=aes-xts-plain64 keysize=512) is ABSENT from the probe output. Treat as FAILED (unavailable), not passed."
+            emit_class unavailable cipher_verdict_absent
+            exit 1
+          fi
           # The alarm_selftest rehearsal classifies an otherwise-healthy run as `selftest`, which is
           # a non-`pass` class and therefore trips the alarm's REAL class clause. Forcing the alarm
           # from inside its own `if:` instead would have exercised every conjunct EXCEPT the one
@@ -670,7 +690,7 @@ jobs:
       # The alarm steps run AFTER the bridge teardown above, so the CI SSH key is already shredded
       # before any `gh` call is made.
 
-      - name: Page ops by email (drift and readiness only)
+      - name: Page ops by email (drift, readiness, and posture)
         id: ops_email
         # `unavailable` deliberately gets NO direct page. A CF-edge outage or an SSH drop is a
         # can't-measure, and a per-run email on a flapping tunnel is noise the operator learns to
@@ -688,7 +708,8 @@ jobs:
         if: >-
           ${{ always() && (github.event_name == 'schedule' || inputs.alarm_selftest)
               && (steps.reassert.outputs.outcome_class == 'drift'
-                  || steps.reassert.outputs.outcome_class == 'readiness') }}
+                  || steps.reassert.outputs.outcome_class == 'readiness'
+                  || steps.reassert.outputs.outcome_class == 'posture') }}
         # An email-delivery fault must not red a verify that otherwise ran correctly, and `outcome`
         # (unlike `conclusion`) still records the failure for the issue body below.
         continue-on-error: true
@@ -793,6 +814,11 @@ jobs:
                 headline="The volume is a correct LUKS mapper, but the app cannot serve from it"
               fi
               ;;
+            posture)
+              title="[ci/luks-verify] active LUKS cipher/keysize below AES-256-XTS floor on /mnt/data"
+              bare_labels=("ci/luks-verify" "luks/class-posture" "type/security" "priority/p1-high" "action-required")
+              headline="The live LUKS mapper is active, but its cipher or keysize does not match the AES-256-XTS (512-bit) floor"
+              ;;
             selftest)
               title="[ci/luks-verify] SELF-TEST — ignore"
               bare_labels=("ci/luks-verify" "luks/class-selftest")
@@ -870,6 +896,15 @@ jobs:
                 printf 'volume: an SSH transport drop, a missing bundle, a probe-integrity refusal, or an edge\n'
                 printf 'outage on the app liveness check. Do NOT run a data-recovery procedure for this class.\n\n'
                 ;;
+              posture)
+                printf '### Internal symmetric-floor posture finding (volume remains LUKS-encrypted)\n\n'
+                printf 'The live `/mnt/data` volume IS mounted via `crypto_LUKS` (NOT plaintext at rest and NOT\n'
+                printf 'a legal-falsification escalation of published encryption statements).\n'
+                printf 'However, `cryptsetup status` reported an active cipher or keysize below Soleur'\''s internal\n'
+                printf 'AES-256-XTS (512-bit) Grover-safe symmetric floor (ADR-343). Inspect the `cipher` and\n'
+                printf '`keysize` tags on the Sentry `workspaces-luks-drift` event and schedule an immutable\n'
+                printf 're-provision/cutover rather than a plaintext emergency rollback.\n\n'
+                ;;
               selftest)
                 printf 'Filed by a deliberate alarm_selftest dispatch to prove this step is reachable under\n'
                 printf 'real GitHub expression evaluation. Close it.\n\n'
@@ -937,6 +972,8 @@ jobs:
         env:
           ACTOR: ${{ github.actor }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_CLASS: ${{ steps.reassert.outputs.outcome_class }}
+          OUTCOME_REASON: ${{ steps.reassert.outputs.outcome_reason }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
@@ -944,9 +981,10 @@ jobs:
             echo ""
             echo "**Actor:** ${ACTOR}"
             echo "**Status:** ${JOB_STATUS}"
+            echo "**Outcome:** ${OUTCOME_CLASS:-unknown} (${OUTCOME_REASON:-unknown})"
             echo "**Run:** ${RUN_URL}"
             echo ""
-            echo "Re-assert of /mnt/data == LUKS mapper + escrow + /health + /internal/readyz + workspace inventory."
+            echo "Re-assert of /mnt/data == LUKS mapper + active AES-256-XTS (512-bit) cipher + escrow + /health + /internal/readyz + workspace inventory."
             echo "Non-destructive: no freeze, no flip, no wipe. The readyz check write+unlinks one random probe file."
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -94,7 +94,8 @@ PY
 IPS_EXPR="$(grep -E '^[[:space:]]*web_host_private_ips[[:space:]]*=[[:space:]]*join\(' "$INN" | sed -E 's/^[[:space:]]*web_host_private_ips[[:space:]]*=[[:space:]]*//')"
 eq "structure: inngest-host.tf derives web_host_private_ips from var.web_hosts (one assignment)" \
   "$(grep -cE '^[[:space:]]*web_host_private_ips[[:space:]]*=[[:space:]]*join\(",", \[for k in sort\(keys\(var\.web_hosts\)\) : var\.web_hosts\[k\]\.private_ip\]\)$' "$INN")" 1
-JUMP_EXPR="$(grep -E '^[[:space:]]*service[[:space:]]*=[[:space:]]*"ssh://' "$TUN" | sed -E 's/^[[:space:]]*service[[:space:]]*=[[:space:]]*"ssh:\/\/\$\{(.*)\}:22"$/\1/')"
+# (#12867 C-a, F10) The ssh. service is local.tunnel_origin_ssh; its expression is read from that local's line.
+JUMP_EXPR="$(grep -E '^[[:space:]]*tunnel_origin_ssh[[:space:]]*=[[:space:]]*"ssh://' "$TUN" | sed -E 's/^[[:space:]]*tunnel_origin_ssh[[:space:]]*=[[:space:]]*"ssh:\/\/\$\{(.*)\}:22"$/\1/')"
 eq "structure: the ssh. ingress targets the jump holder's address (#12867 J-a)" "$JUMP_EXPR" 'local.jump_holder_private_ip'
 # The role map (tunnel.tf): every web host's private_ip plus the bastion's, indexed by local.jump_holder. Read out of tunnel.tf
 # for the console rows below, so each must be exactly one line of the reviewed shape.
@@ -115,8 +116,8 @@ eq "structure: bastion.tf assigns local.bastion_private_ip a quoted string liter
 eq "structure: no web_hosts object attribute named jump remains (the holder is local.jump_holder)" \
   "$(block "$VARS" 'variable "web_hosts"' | grep -cE '^[[:space:]]+jump[[:space:]]*=')" 0
 eq "structure: no .tf file reads a jump field of a web host" "$(cat "$DIR"/*.tf | grep -vE '^[[:space:]]*#' | grep -cE '\bh\.jump\b|\.jump[[:space:]]*\]|jump[[:space:]]*=[[:space:]]*true')" 0
-eq "structure: server.tf connector predicate is the keyed tunnel_connector field" \
-  "$(grep -cE '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*each\.value\.tunnel_connector[[:space:]]*$' "$SRV")" 1
+eq "structure: server.tf connector predicate is membership in var.tunnel_connector_holders (#12867 C-a, F11)" \
+  "$(grep -cE '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*contains\(var\.tunnel_connector_holders, each\.key\)[[:space:]]*$' "$SRV")" 1
 eq "structure: no web_tunnel_connector predicate names a key" "$(grep -cE 'web_tunnel_connector[[:space:]]*=.*"web-[0-9]+"' "$SRV")" 0
 
 # ── HARNESS: evaluate the shipped blocks and expressions under terraform console ───────────────
@@ -126,9 +127,10 @@ H="$WORK/h"; mkdir -p "$H"
 {
   block "$VARS" 'variable "web_hosts"' || harness "variable web_hosts block not found"
   block "$VARS" 'variable "web2_lb_weight"' || harness "variable web2_lb_weight block not found"
+  block "$VARS" 'variable "tunnel_connector_holders"' || harness "variable tunnel_connector_holders block not found"
   block "$LB" 'locals {' || harness "cloudflare-lb.tf locals block not found"
   printf 'locals {\n  %s\n  %s\n  %s\n  %s\n}\n' "$BIP_LINE" "$HOLDER_LINE" "$ROLE_MAP_LINE" "$HOLDER_IP_LINE"
-  printf 'locals {\n  derived_ips = %s\n  jump_ip     = %s\n  connector   = one([for k, h in var.web_hosts : k if h.tunnel_connector])\n  primary     = one([for k, h in var.web_hosts : k if h.luks_monitor_profile == "primary"])\n}\n' "$IPS_EXPR" "$JUMP_EXPR"
+  printf 'locals {\n  derived_ips = %s\n  jump_ip     = %s\n  connector   = one([for k in var.tunnel_connector_holders : k if k != "bastion"])\n  primary     = one([for k, h in var.web_hosts : k if h.luks_monitor_profile == "primary"])\n}\n' "$IPS_EXPR" "$JUMP_EXPR"
 } > "$H/main.tf"
 grep -q 'web_lb_weights' "$H/main.tf" || harness "the extracted cloudflare-lb.tf locals do not define web_lb_weights"
 
@@ -150,7 +152,7 @@ con 'local.connector';                         eq "console: the tunnel connector
 con 'local.primary';                           eq "console: the luks-monitor primary is web-1 (unchanged)" "$CON_OUT" '"web-1"'
 
 W1='"web-1"={location="hel1",private_ip="10.0.1.10",lb_weight=1,luks_monitor_profile="primary"}'
-W2='"web-2"={location="hel1",private_ip="10.0.1.11",server_type="cpx22",lb_weight=1,tunnel_connector=true}'
+W2='"web-2"={location="hel1",private_ip="10.0.1.11",server_type="cpx22",lb_weight=1}'
 W3='"web-3"={location="hel1",private_ip="10.0.1.12",server_type="cpx22"}'
 con 'jsonencode(local.web_lb_weights)' -var "web_hosts={${W1},${W2},${W3}}"
 eq "third key: web-3 joins the pool drained (declared weight defaults to 0)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0,\"web-3\":0}"'
@@ -268,18 +270,24 @@ refuse() { # refuse <name> <web_hosts HCL> <message fragment>
   cases=$((cases + 1))
   if [[ "$CON_RC" -ne 0 ]] && grep -qF "$3" <<<"$CON_FLAT"; then pass "$1"; else fail "$1 (rc=$CON_RC, want a refusal naming [$3])"; fi
 }
-refuse "refuse: two luks-monitor primaries" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",luks_monitor_profile=\"primary\",tunnel_connector=true}}" "exactly one primary host"
+refuse "refuse: two luks-monitor primaries" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",luks_monitor_profile=\"primary\"}}" "exactly one primary host"
 refuse "refuse: no luks-monitor primary" "{\"web-1\"={location=\"hel1\",private_ip=\"10.0.1.10\"},${W2}}" "exactly one primary host"
-refuse "refuse: an unknown luks-monitor profile" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",luks_monitor_profile=\"spare\",tunnel_connector=true}}" "must be primary or standby"
+refuse "refuse: an unknown luks-monitor profile" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",luks_monitor_profile=\"spare\"}}" "must be primary or standby"
 refuse "refuse: a web host keyed bastion (local.jump_holder reserves the name)" "{${W1},${W2},\"bastion\"={location=\"hel1\",private_ip=\"10.0.1.12\"}}" "may not hold a key named bastion"
-refuse "refuse: two tunnel connectors" "{\"web-1\"={location=\"hel1\",private_ip=\"10.0.1.10\",luks_monitor_profile=\"primary\",tunnel_connector=true},${W2}}" "exactly one host tunnel_connector = true"
-refuse "refuse: no tunnel connector" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\"}}" "exactly one host tunnel_connector = true"
-refuse "refuse: a duplicate private_ip" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.10\",tunnel_connector=true}}" "private_ip values must be unique"
-refuse "refuse: the gateway address (.1)" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.1\",tunnel_connector=true}}" "last octet must be 2-254"
-refuse "refuse: an address outside the subnet" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.2.11\",tunnel_connector=true}}" "10.0.1.0/24 private subnet"
-refuse "refuse: lb_weight other than 0 or 1" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",lb_weight=2,tunnel_connector=true}}" "web_hosts lb_weight must be 0"
-refuse "refuse: a negative lb_weight" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",lb_weight=-1,tunnel_connector=true}}" "web_hosts lb_weight must be 0"
-refuse "refuse: a fractional lb_weight" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",lb_weight=0.5,tunnel_connector=true}}" "web_hosts lb_weight must be 0"
+# (#12867 C-a, F11) The connector holders are var.tunnel_connector_holders: exactly one web host plus an optional bastion.
+refuse_holders() { # refuse_holders <name> <holders HCL> <message fragment>
+  con 'local.connector' -var "tunnel_connector_holders=$2"
+  cases=$((cases + 1))
+  if [[ "$CON_RC" -ne 0 ]] && grep -qF "$3" <<<"$CON_FLAT"; then pass "$1"; else fail "$1 (rc=$CON_RC, want a refusal naming [$3])"; fi
+}
+refuse_holders "refuse: two web-host tunnel connectors" '["web-1","web-2"]' "exactly one element other than bastion"
+refuse_holders "refuse: the bastion as the only tunnel connector" '["bastion"]' "exactly one element other than bastion"
+refuse "refuse: a duplicate private_ip" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.10\"}}" "private_ip values must be unique"
+refuse "refuse: the gateway address (.1)" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.1\"}}" "last octet must be 2-254"
+refuse "refuse: an address outside the subnet" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.2.11\"}}" "10.0.1.0/24 private subnet"
+refuse "refuse: lb_weight other than 0 or 1" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",lb_weight=2}}" "web_hosts lb_weight must be 0"
+refuse "refuse: a negative lb_weight" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",lb_weight=-1}}" "web_hosts lb_weight must be 0"
+refuse "refuse: a fractional lb_weight" "{${W1},\"web-2\"={location=\"hel1\",private_ip=\"10.0.1.11\",lb_weight=0.5}}" "web_hosts lb_weight must be 0"
 # The committed holder must be a key of the role map: web-1 leaving var.web_hosts fails the plan at the index (a local has
 # no validation of its own; the map index is the membership check).
 con 'local.jump_ip' -var "web_hosts={${W2},${W3R1}}"
@@ -317,11 +325,11 @@ eq "parity: every workflow WEB_HOST_PRIVATE_IP copy is the jump host's address, 
 count_lit() { # count_lit <ERE>
   (cd "$ROOT" && git ls-files -z -- ':!knowledge-base/**' ':!*.md' ":!$SELF_REL" | xargs -0 grep -ohE "$1" 2>/dev/null | wc -l | tr -d ' ')
 }
-IP_CEIL=289  # -29 at #12867 J-a round 2 (measured 289): the bridge callers no longer carry the web-1 address (the generator owns it). Before that, net 0 at J-a round 1: the ledger rows drop 1 and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh's target-table row for web-1, the generator's one literal site (its holder row, tests and action.yml read that row or variables.tf) adds 1; the J-a gate suite fixtures use 10.0.1.12. Earlier: +1 at #12867 PR B: bastion-jump-inputs.lock's jump_targets row, the drift detector's recorded copy of the derived jump set (its fixtures use 10.0.1.12; measured 318). Earlier: net +1 at #13479 (#12742 item 6), all in ledger row 6 (scripts/encryption-posture-ledger.json): its tls record now carries 3 (the honest-window URL and two quoted Rejected origin rows, a CLO-ruled measurement record) and its connection label and enforced_at dropped 2; the new guard fixtures use 10.0.1.12 (measured 317). +2 at #12742: the archive hook's target row URL (STALE_URLS in inngest-archive-stale-apps.sh, the data the op exists to remove) and its suite's pin of that URL; both leave when the op retires (#13407). Earlier: re-baselined at the origin/main merge (f6c475f15b): +9 from main's placement-decision-forward-9137 follow-through test (+43 at 4aadbe8109); -1 at #12910 review round 2 (measured 317); +1 at the second #12910 main merge (c265041716): the bastion-lint.py comment from #12873 (measured 318); -4 at #12937 PR2: the new tunnel fixtures use the web-3 literal 10.0.1.12 per the #12910 convention (measured 314)
+IP_CEIL=292  # +1 at #12867 J-b1 (merged after C-a; measured 292): scripts/jump-flip-preflight.sh it_c4_12880 quotes #12880's citation text verbatim; leaves at #13947. Earlier: +2 at #12867 C-a (measured 289 with the new file untracked, 291 once it is committed): bastion-connector-origins.lock's two web-1 origin rows (10.0.1.10:22 and :9000), the recorded copy of local.bastion_connector_origins that the tftest rows and the bastion lint compare (its fixtures use 10.0.1.12 / web-3). Earlier: -29 at #12867 J-a round 2 (measured 289): the bridge callers no longer carry the web-1 address (the generator owns it). Before that, net 0 at J-a round 1: the ledger rows drop 1 and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh's target-table row for web-1, the generator's one literal site (its holder row, tests and action.yml read that row or variables.tf) adds 1; the J-a gate suite fixtures use 10.0.1.12. Earlier: +1 at #12867 PR B: bastion-jump-inputs.lock's jump_targets row, the drift detector's recorded copy of the derived jump set (its fixtures use 10.0.1.12; measured 318). Earlier: net +1 at #13479 (#12742 item 6), all in ledger row 6 (scripts/encryption-posture-ledger.json): its tls record now carries 3 (the honest-window URL and two quoted Rejected origin rows, a CLO-ruled measurement record) and its connection label and enforced_at dropped 2; the new guard fixtures use 10.0.1.12 (measured 317). +2 at #12742: the archive hook's target row URL (STALE_URLS in inngest-archive-stale-apps.sh, the data the op exists to remove) and its suite's pin of that URL; both leave when the op retires (#13407). Earlier: re-baselined at the origin/main merge (f6c475f15b): +9 from main's placement-decision-forward-9137 follow-through test (+43 at 4aadbe8109); -1 at #12910 review round 2 (measured 317); +1 at the second #12910 main merge (c265041716): the bastion-lint.py comment from #12873 (measured 318); -4 at #12937 PR2: the new tunnel fixtures use the web-3 literal 10.0.1.12 per the #12910 convention (measured 314)
 N_IP="$(count_lit '10\.0\.1\.10([^0-9]|$)')"
 cases=$((cases + 1))
 if [[ "$N_IP" -le "$IP_CEIL" && "$N_IP" -gt 0 ]]; then pass "ratchet: web-1 private-IP literal count $N_IP <= $IP_CEIL"; else fail "ratchet: web-1 private-IP literal count $N_IP exceeds the ceiling $IP_CEIL (or reads 0 - lower the ceiling to 0 deliberately)"; fi
-KEY_CEIL=419  # net 0 at #12867 J-a (measured 419): the bridge callers dropped 2, and +2 for the holder value itself (tunnel.tf local.jump_holder since the 2026-12-08 D2 ruling, F1) and the one holder assert of tests/jump-holder-role.tftest.hcl (every other row there indexes by local.jump_holder). Earlier: re-baselined at 4aadbe8109: +5 from main (host-private-ip.ts, exec-placement-forward test); unchanged at f6c475f15b; +4 at #12910 (ci-deploy.sh resolve_host_key inverts server.tf's web-1 name special case, the T1 collision fixture in host-identity.test.ts, two prod-shaped roster fixtures)
+KEY_CEIL=430  # +2 at #12867 J-b1 (merged after C-a; measured 430): jump-flip-preflight.sh _sets_web1 (the J-c revert must restore holder web-1) and the it_uf_c host_name->web-1 heartbeat map; both leave at #13947. Earlier: +4 at #12867 C-a review (#13894, measured 428): four mutation/match texts that must name the REAL tree's web-1 references, so no web-3 fixture can stand in: bastion.test.sh's F15 holder-set default ["web-1", "bastion"], its match on bastion.tf's `if k == "web-1"` origin filter, its read of variables.tf's web-1 entry, and bastion-origins-holder-swap.test.sh's match on tunnel.tf's tunnel_origin_deploy line. All drop with web-1 (PR 7 of #9421). Before that, +5 at #12867 C-a (measured 424): bastion.tf's two web-1 origin filters in local.bastion_connector_origins (F15: the ssh. drain target and deploy. stay web-1, holder-free) and the F15 holder rule contains(["web-1", "bastion"], local.jump_holder) on hcloud_server.bastion and on the tunnel config (tunnel.tf), and tunnel-origin-relative-ingress.test.sh's pin of tunnel_origin_deploy's unchanged expression. Earlier: net 0 at #12867 J-a (measured 419): the bridge callers dropped 2, and +2 for the holder value itself (tunnel.tf local.jump_holder since the 2026-12-08 D2 ruling, F1) and the one holder assert of tests/jump-holder-role.tftest.hcl (every other row there indexes by local.jump_holder). Earlier: re-baselined at 4aadbe8109: +5 from main (host-private-ip.ts, exec-placement-forward test); unchanged at f6c475f15b; +4 at #12910 (ci-deploy.sh resolve_host_key inverts server.tf's web-1 name special case, the T1 collision fixture in host-identity.test.ts, two prod-shaped roster fixtures)
 N_KEY="$(count_lit '"web-1"')"
 cases=$((cases + 1))
 if [[ "$N_KEY" -le "$KEY_CEIL" && "$N_KEY" -gt 0 ]]; then pass "ratchet: \"web-1\" literal count $N_KEY <= $KEY_CEIL"; else fail "ratchet: \"web-1\" literal count $N_KEY exceeds the ceiling $KEY_CEIL (or reads 0 - lower the ceiling to 0 deliberately)"; fi

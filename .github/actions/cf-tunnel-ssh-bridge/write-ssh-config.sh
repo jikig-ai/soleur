@@ -2,11 +2,21 @@
 # write-ssh-config.sh -- the cf-tunnel-ssh-bridge's ONLY ssh_config writer (J-a, #12867, ADR-327).
 #
 #   write-ssh-config.sh --holder <web-N|bastion> --ci-key <file> --out <file>
-#                       [--git-data-key <file> --git-data-pin <file>]
+#                       [--git-data-key <file> --git-data-pin <file>] [--rehearsal-via web-2]
 #   write-ssh-config.sh --print-jump-port
 #   write-ssh-config.sh --print-web-targets     (one "<target> <private-ip> <forward-port>" per web host)
 #
-# Its only caller is the bridge's "Generate the jump ssh_config" step (R8); Guard 2
+# REHEARSAL (J-b1, #12867, plan U2): `--rehearsal-via web-2`, accepted only with `--holder bastion`, emits the same
+# config with only the jump block changed -- HostName 10.0.1.70, Port 22, `ProxyJump via-web-2` -- and two hop aliases
+# written right after it: `via-entry` (today's web-1 jump block: 127.0.0.1:<jump port>, web-1's login, alias and pin)
+# and `via-web-2` (web-2's login, alias and pin at its private address, `ProxyJump via-entry`). Each hop alias has one
+# name and no address, so it never matches a target pattern; both reuse the web-1/web-2 pins the target rows already
+# write. The bastion only accepts the tunnel connector's address (web-2), so this is how a holder-web-1 world proves
+# the bastion hop before J-b2 flips it. Only jump-dial-probe.yml passes the flag (census: test-no-tofu-ssh.sh), into
+# a second file; the bridge's own config never carries it. Without the flag the output is J-a's golden, byte for byte.
+#
+# Its callers are the bridge's "Generate the jump ssh_config" step (R8) and jump-dial-probe.yml (--print-web-targets,
+# and the rehearsal config above); Guard 2
 # (tests/scripts/test-no-tofu-ssh.sh) keeps every other site from writing a raw dial.
 #
 # WHAT IT EMITS, in this order (ssh_config is first-match, so the order is the contract):
@@ -102,16 +112,18 @@ case "${1:-}" in
 esac
 
 holder="" ci_key="" out="" gd_key="" gd_pin=""
+rehearsal=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --holder|--ci-key|--out|--git-data-key|--git-data-pin)
+    --holder|--ci-key|--out|--git-data-key|--git-data-pin|--rehearsal-via)
       [[ $# -ge 2 ]] || die usage "$1 needs a value"
       case "$1" in
         --holder) holder="$2" ;; --ci-key) ci_key="$2" ;; --out) out="$2" ;;
         --git-data-key) gd_key="$2" ;; --git-data-pin) gd_pin="$2" ;;
+        --rehearsal-via) rehearsal="$2" ;;
       esac
       shift 2 ;;
-    *) die usage "unknown argument (want --holder --ci-key --out [--git-data-key --git-data-pin])" ;;
+    *) die usage "unknown argument (want --holder --ci-key --out [--git-data-key --git-data-pin] [--rehearsal-via web-2])" ;;
   esac
 done
 
@@ -128,6 +140,20 @@ else
 fi
 [[ -n "$H_ROW" ]] || die holder_unknown "--holder must be bastion or a web target of the target table (a forward port; git-data is never a holder)"
 
+# The rehearsal's two hops, from the target table: the entry is web-1 (the tunnel's landing while the holder is
+# web-1; the bridge refuses any other server-ip), the second hop is the bastion's one admitted source.
+E_USER="" E_ALG="" V_IP="" V_USER="" V_ALG=""
+if [[ -n "$rehearsal" ]]; then
+  [[ "$rehearsal" == web-2 ]] || die rehearsal_via_invalid "--rehearsal-via takes only web-2 (the bastion's one admitted source)"
+  [[ "$holder" == bastion ]] || die rehearsal_holder_not_bastion "--rehearsal-via is accepted only with --holder bastion"
+  for row in "${TARGETS[@]}"; do
+    IFS='|' read -r t ip user alg _pinf _fwd <<<"$row"
+    [[ "$t" == web-1 ]] && { E_USER="$user"; E_ALG="$alg"; }
+    [[ "$t" == "$rehearsal" ]] && { V_IP="$ip"; V_USER="$user"; V_ALG="$alg"; }
+  done
+  [[ -n "$E_USER" && -n "$V_IP" ]] || die rehearsal_via_invalid "the target table lacks web-1 or $rehearsal"
+fi
+
 safe_path "$out" || die out_path_invalid "--out must match $PATH_RE with no dot or empty segment"
 safe_path "$ci_key" || die ci_key_path_invalid "--ci-key must match $PATH_RE"
 [[ -f "$ci_key" && -r "$ci_key" ]] || die ci_key_unreadable "--ci-key is missing or unreadable"
@@ -143,6 +169,34 @@ if [[ -n "$gd_pin" ]]; then
 fi
 [[ ! -L "$out" ]] || die out_symlink "--out is a symlink"
 [[ ! -L "$out.known_hosts" ]] || die out_symlink "--out.known_hosts is a symlink"
+
+# Hybrid-PQ-first KexAlgorithms filtered against the local ssh binary (#13771, CTO Ruling T3).
+# Runs after argument/path validation and before creating scratch or writing any file; fails closed
+# if the local ssh supports none of the three hybrid-PQ algorithms.
+KEX_ALGORITHMS=""
+resolve_kex_algorithms() {
+  local ssh_bin="${WRITE_SSH_CONFIG_SSH:-ssh}" raw kex_list="" has_pq=0 alg
+  raw="$("$ssh_bin" -Q kex </dev/null 2>/dev/null || true)"
+  raw="$(tr -d '\r' <<<"$raw")"
+  for alg in \
+    mlkem768x25519-sha256 \
+    sntrup761x25519-sha512 \
+    sntrup761x25519-sha512@openssh.com \
+    curve25519-sha256 \
+    curve25519-sha256@libssh.org; do
+    if grep -qxF -- "$alg" <<<"$raw"; then
+      kex_list="${kex_list:+$kex_list,}$alg"
+      case "$alg" in
+        mlkem768x25519-sha256|sntrup761x25519-sha512|sntrup761x25519-sha512@openssh.com) has_pq=1 ;;
+      esac
+    fi
+  done
+  if [[ "$has_pq" -ne 1 ]]; then
+    die kex_pq_unavailable "local ssh supports no hybrid PQ KEX algorithm"
+  fi
+  KEX_ALGORITHMS="$kex_list"
+}
+resolve_kex_algorithms
 
 KH="$out.known_hosts"
 SCRATCH="$(mktemp -d "$out.d.XXXXXXXX")" || die write_failed "cannot create a scratch directory next to --out"
@@ -171,15 +225,26 @@ common() { # <user> <alias> <alg> <identity>
   printf '  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n  GlobalKnownHostsFile /dev/null\n' "$KH"
   printf '  %s\n' 'UpdateHostKeys no' 'KnownHostsCommand none'
   printf '  HostKeyAlias %s\n  HostKeyAlgorithms %s\n' "$2" "$3"
+  printf '  KexAlgorithms %s\n' "$KEX_ALGORITHMS"
   printf '  ForwardAgent no\n  PermitLocalCommand no\n  ControlMaster no\n  ControlPath none\n  CheckHostIP no\n'
   printf '  ServerAliveInterval 30\n  ServerAliveCountMax 6\n  ConnectTimeout 15\n'
 }
 
 emit_config() {
   local row t ip user alg pinf _fwd ident
-  printf '# Generated by .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (holder %s). Do not edit.\n\n' "$holder"
-  printf 'Host jump %s %s\n  HostName 127.0.0.1\n  Port %s\n' "$holder" "$H_IP" "$JUMP_PORT"
-  common "$H_USER" "$H_ALIAS" "$H_ALG" "$ci_key"
+  if [[ -z "$rehearsal" ]]; then
+    printf '# Generated by .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (holder %s). Do not edit.\n\n' "$holder"
+    printf 'Host jump %s %s\n  HostName 127.0.0.1\n  Port %s\n' "$holder" "$H_IP" "$JUMP_PORT"
+    common "$H_USER" "$H_ALIAS" "$H_ALG" "$ci_key"
+  else
+    printf '# Generated by .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (holder %s, rehearsal via %s). Do not edit.\n\n' "$holder" "$rehearsal"
+    printf 'Host jump %s %s\n  HostName %s\n  Port 22\n  ProxyJump via-%s\n' "$holder" "$H_IP" "$H_IP" "$rehearsal"
+    common "$H_USER" "$H_ALIAS" "$H_ALG" "$ci_key"
+    printf '\nHost via-entry\n  HostName 127.0.0.1\n  Port %s\n' "$JUMP_PORT"
+    common "$E_USER" web-1 "$E_ALG" "$ci_key"
+    printf '\nHost via-%s\n  HostName %s\n  Port 22\n  ProxyJump via-entry\n  ClearAllForwardings yes\n' "$rehearsal" "$V_IP"
+    common "$V_USER" "$rehearsal" "$V_ALG" "$ci_key"
+  fi
   for row in "${TARGETS[@]}"; do
     IFS='|' read -r t ip user alg pinf _fwd <<<"$row"
     [[ "$t" == "$holder" ]] && continue
@@ -200,6 +265,7 @@ emit_config() {
   printf '  %s\n' 'StrictHostKeyChecking yes' 'BatchMode yes'
   printf '  UserKnownHostsFile %s\n' "$KH"
   printf '  %s\n' 'GlobalKnownHostsFile /dev/null'
+  printf '  KexAlgorithms %s\n' "$KEX_ALGORITHMS"
   printf '  UpdateHostKeys no\n  ForwardAgent no\n  PermitLocalCommand no\n  ControlPath none\n'
 }
 
@@ -223,4 +289,4 @@ assert_fixture_dir "$out"
 chmod 0600 "$SCRATCH/cfg"
 mv -f "$SCRATCH/kh" "$KH" || die write_failed "cannot move the known_hosts into place"
 mv -f "$SCRATCH/cfg" "$out" || die write_failed "cannot move the config into place"
-printf 'write-ssh-config: holder=%s config=%s known_hosts=%s\n' "$holder" "$out" "$KH"
+printf 'write-ssh-config: holder=%s config=%s known_hosts=%s%s\n' "$holder" "$out" "$KH" "${rehearsal:+ rehearsal_via=$rehearsal}"

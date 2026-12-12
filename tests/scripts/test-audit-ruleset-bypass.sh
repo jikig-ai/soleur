@@ -825,7 +825,7 @@ _mq_parse_tf() {
     blk && /^[[:space:]]*[a-z_]+[[:space:]]*=/ {
       line=$0
       k=line; sub(/^[[:space:]]*/, "", k); sub(/[[:space:]]*=.*/, "", k)
-      v=line; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/^"|"[[:space:]]*$/, "", v); sub(/[[:space:]]+$/, "", v)
+      v=line; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); sub(/^"/, "", v); sub(/"$/, "", v)
       print k "=" v
     }' | sort
 }
@@ -890,8 +890,9 @@ _mq_guard2() {
   fi
   local nblk_tf
   # Counted on the comment-STRIPPED tf: a /* */-wrapped stale copy (the m8 masquerade
-  # fixture) is not a second block — only real block tokens can escape the parser.
-  nblk_tf=$(_mq_strip_hcl "$tf" | grep -cE '^[[:space:]]*merge_queue[[:space:]]*\{' || true)
+  # fixture) is not a second block — only real block tokens (`merge_queue {` or
+  # `dynamic "merge_queue" {`) can escape the parser.
+  nblk_tf=$(_mq_strip_hcl "$tf" | grep -cE '^[[:space:]]*(merge_queue[[:space:]]*\{|dynamic[[:space:]]+"merge_queue"[[:space:]]*\{)' || true)
   if (( nblk_tf > 1 )); then MQ_REASON="tf carries $nblk_tf merge_queue blocks (the first-block parser reads block 1; a second block escapes parity AND the safety values)"; return 1; fi
   if (( n_tf != 7 )); then MQ_REASON="tf carries $n_tf of 7 merge_queue params"; return 1; fi
   if (( n_dr != 7 )); then MQ_REASON="DR skeleton carries $n_dr of 7 merge_queue params"; return 1; fi
@@ -910,11 +911,19 @@ _mq_guard2() {
   #  - max_entries_to_build in {1,2}: sanctions the current value AND the deferred #12269
   #    measured-experiment value so a value-only 1<->2 PR needs no guard edit; any other
   #    value (0, 3, ...) fails here even with parity.
+  #  - grouping_strategy == ALLGREEN: pinned by #13851 (CTO + CLO rulings, ADR-032 / ADR-270).
+  #    GitHub merge limits do not combine merge_group builds, so HEADGREEN is inert at
+  #    max_entries_to_build=1; and at max_entries_to_build >= 2 (which the {1,2} pin above
+  #    permits without a guard edit), HEADGREEN would let a deeper passing PR merge a shallower
+  #    PR that failed single-PR merge_group gates (parked-hold and kb-archive's exempt-label
+  #    check; see ADR-270 Addendum 2026-12-11 for the exact evaluator scripts). Removing this
+  #    pin requires member enumeration in both gates (with per-member exemption scoping for
+  #    kb-archive) plus fresh CTO/CLO sign-off per ADR-270 Addendum 2026-12-11.
   #  - merge_method == SQUASH: matches `gh pr merge --squash` and the repo's linear-history contract.
   #  - check_response_timeout_minutes > the stall probe's threshold: else the probe cannot report before the queue
   #    ejects the entry silently.
-  local me mm to thr
-  me=$(_mq_val "$tf_p" max_entries_to_merge); mm=$(_mq_val "$tf_p" merge_method); to=$(_mq_val "$tf_p" check_response_timeout_minutes)
+  local me mm to thr gs
+  me=$(_mq_val "$tf_p" max_entries_to_merge); mm=$(_mq_val "$tf_p" merge_method); to=$(_mq_val "$tf_p" check_response_timeout_minutes); gs=$(_mq_val "$tf_p" grouping_strategy)
   if [[ "$me" != "1" && "$me" != "3" ]]; then
     MQ_REASON="max_entries_to_merge=$me, must be in {1,3} (sanctioned set; the CLA verify enumerates group members — an unsanctioned raise is a deliberate act needing this guard's own edit)"; return 1
   fi
@@ -922,6 +931,9 @@ _mq_guard2() {
   mb=$(_mq_val "$tf_p" max_entries_to_build)
   if [[ "$mb" != "1" && "$mb" != "2" ]]; then
     MQ_REASON="max_entries_to_build=$mb, must be in {1,2} (sanctioned set; current value 1 plus the #12269 revert target 2 — an unsanctioned raise/lower is a deliberate act needing this guard's own edit)"; return 1
+  fi
+  if [[ "$gs" != "ALLGREEN" ]]; then
+    MQ_REASON="grouping_strategy=$gs, must be ALLGREEN (#13851 CTO+CLO ruling, ADR-270/ADR-032: HEADGREEN does not combine merge_group builds and bypasses single-PR parked-hold/kb-archive gates at max_entries_to_build>=2 — enumerate members in both parked-hold and kb-archive with per-member exemption scoping, obtain fresh CTO+CLO sign-off, and satisfy ADR-270 Addendum 2026-12-11 re-open criteria before editing this guard)"; return 1
   fi
   if [[ "$mm" != "SQUASH" ]]; then MQ_REASON="merge_method=$mm, must be SQUASH"; return 1; fi
   thr=$(_mq_stall_threshold "$wf")
@@ -1028,6 +1040,25 @@ _mq_mut_commented_old_block() {
     { print }' "$1" > "$2"
 }
 
+# Mutation helper for T-mq-1.m17: append a second resource carrying `dynamic "merge_queue"` to the
+# pinned ruleset-ci-required.tf so `_mq_surface_uniqueness` still sees only the pinned path; only
+# counting `dynamic "merge_queue"` in `_mq_guard2`'s `nblk_tf` catches this bypass.
+_mq_mut_append_dynamic_block() {
+  cat "$1" > "$2"
+  cat >> "$2" <<'DYNFIX'
+resource "github_repository_ruleset" "extra_dynamic_mq" {
+  rules {
+    dynamic "merge_queue" {
+      for_each = [1]
+      content {
+        grouping_strategy = "HEADGREEN"
+      }
+    }
+  }
+}
+DYNFIX
+}
+
 # shellcheck disable=SC2016  # sed scripts are single-quoted on purpose; backticks are literal README markup
 t_mq_mutations() {
   # 1 — DR skeleton timeout drifts from the .tf (only the skeleton changes)
@@ -1090,6 +1121,18 @@ t_mq_mutations() {
   _mq_mutation "T-mq-1.m14b max_entries_to_build -> 3 in tf+DR+README (parity holds, adjacent unsanctioned) -> RED on the safety value" \
     'must be in \{1,2\}' tf,dr,readme \
     's/(max_entries_to_build[[:space:]]*=[[:space:]]*)[0-9]+/\13/; s/("max_entries_to_build":[[:space:]]*)[0-9]+/\13/; s/^(\|[[:space:]]*`max_entries_to_build`[[:space:]]*\|[[:space:]]*`?)[0-9]+/\13/'
+  # 16 — grouping_strategy ALLGREEN -> HEADGREEN in tf+DR+README (parity holds) -> RED on the safety value (#13851)
+  _mq_mutation "T-mq-1.m16 grouping_strategy ALLGREEN -> HEADGREEN in tf+DR+README (parity holds) -> RED on the safety value" \
+    'grouping_strategy=HEADGREEN, must be ALLGREEN' tf,dr,readme \
+    's/^([[:space:]]*grouping_strategy[[:space:]]*=[[:space:]]*")ALLGREEN/\1HEADGREEN/; s/("grouping_strategy":[[:space:]]*")ALLGREEN/\1HEADGREEN/; s/^(\|[[:space:]]*`grouping_strategy`[[:space:]]*\|[[:space:]]*`?)ALLGREEN/\1HEADGREEN/'
+  # 16b — non-HEADGREEN value containing ALLGREEN as prefix/substring -> kills denylist (== HEADGREEN) and substring (!= *ALLGREEN*) mutants
+  _mq_mutation "T-mq-1.m16b grouping_strategy ALLGREEN -> ALLGREEN_UNSANCTIONED in tf+DR+README (parity holds) -> RED on allowlist pin" \
+    'grouping_strategy=ALLGREEN_UNSANCTIONED, must be ALLGREEN' tf,dr,readme \
+    's/^([[:space:]]*grouping_strategy[[:space:]]*=[[:space:]]*")ALLGREEN/\1ALLGREEN_UNSANCTIONED/; s/("grouping_strategy":[[:space:]]*")ALLGREEN/\1ALLGREEN_UNSANCTIONED/; s/^(\|[[:space:]]*`grouping_strategy`[[:space:]]*\|[[:space:]]*`?)ALLGREEN/\1ALLGREEN_UNSANCTIONED/'
+  # 17 — same-file `dynamic "merge_queue"` block appended alongside literal merge_queue -> RED on multi-block guard
+  _mq_mutation "T-mq-1.m17 same-file dynamic merge_queue appended to tf -> RED on multi-block guard" \
+    'carries 2 merge_queue blocks' tf \
+    'FN:_mq_mut_append_dynamic_block'
 
 }
 
@@ -1737,7 +1780,8 @@ echo "=== $pass passed, $fail failed ==="
 # constant. Update MQ_EXPECTED_OK deliberately when a Guard 2 row is added or removed.
 # 28 -> 31 on #12269: +m14 (unsanctioned 4 -> RED) +m15 x2 (sanctioned 1 and 2 -> GREEN).
 # 31 -> 36 on the #12269 fix round: +m14b (adjacent 3) +ctl8 (m15 falsifiability) +u1..u3 (surface uniqueness).
-MQ_EXPECTED_OK=36
+# 36 -> 39 on #13851: +m16 (HEADGREEN -> RED), +m16b (ALLGREEN_UNSANCTIONED -> RED), +m17 (same-file dynamic merge_queue -> RED).
+MQ_EXPECTED_OK=39
 if [[ "$MQ_OK" -ne "$MQ_EXPECTED_OK" ]]; then
   printf 'FAIL: Guard 2 reported %s ok T-mq rows, expected exactly %s (an invocation or row was deleted/added, or _report was neutered)\n' "$MQ_OK" "$MQ_EXPECTED_OK" >&2
   exit 1

@@ -14,6 +14,11 @@
 #                hostname 127.0.0.1, clearallforwardings no.
 #   target class (every other target): proxyjump jump, port 22, hostname <private ip>,
 #                clearallforwardings yes.
+# REHEARSAL (J-b1, #12867, plan U2): with `--holder bastion --rehearsal-via web-2` the jump class
+# (jump, bastion, 10.0.1.70) resolves hostname 10.0.1.70, port 22, proxyjump via-web-2; `via-entry`
+# resolves the web-1 jump-class row (127.0.0.1:2222, web-1's login, alias and pin); `via-web-2`
+# resolves web-2's login, alias and pin at 10.0.1.11:22 with proxyjump via-entry; every target row
+# is unchanged. Without the flag the output is byte-identical to J-a's golden (V-rows).
 # The known_hosts holds exactly one line per alias and that line's key equals the pin. The set of
 # `Host` patterns in the output equals the listed rows exactly.
 #
@@ -29,7 +34,8 @@
 #
 # Rows: H* per-host resolved values; K* known_hosts; P* shapes (pin-only git-data, no git-data,
 # header-only bastion pin); R* refusals; L1 in-place; M1-M9 the Guard 1 mutation matrix (each drives
-# the mutated input and asserts the NAMED row goes red); X* harness rows; C* cross-checks.
+# the mutated input and asserts the NAMED row goes red); X* harness rows; V* the J-b1 rehearsal rows
+# and MV*/XV* their mutation and harness rows; C* cross-checks.
 # shellcheck disable=SC2016
 # ^ single-quoted `$`-bearing patterns below are literal regexes over source files.
 set -euo pipefail
@@ -148,15 +154,25 @@ gen() {
 
 # ── The resolved-value checker ─────────────────────────────────────────────────────────────────
 SSH_BIN="$REAL_SSH"
+# Compute the expected hybrid-PQ-first KexAlgorithms list from the local ssh binary (same filter as the generator).
+_local_kex_raw="$("$REAL_SSH" -Q kex </dev/null 2>/dev/null | tr -d '\r' || true)"
+EXPECTED_KEX=""
+for _alg in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org; do
+  if grep -qxF -- "$_alg" <<<"$_local_kex_raw"; then
+    EXPECTED_KEX="${EXPECTED_KEX:+$EXPECTED_KEX,}$_alg"
+  fi
+done
+[[ "$EXPECTED_KEX" =~ ^(mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh\.com)?)(,|$) ]] \
+  || { printf 'FAIL: local ssh lacks hybrid-PQ KEX (%s)\n' "$EXPECTED_KEX" >&2; exit 1; }
 # resolve <cfg> <host> -> stdout of ssh -G (stderr discarded: -G prints a tty notice there).
 resolve() { "$SSH_BIN" -G -F "$1" "$2" 2>/dev/null || true; }
 
-# check_host <cfg> <host> <class jump|target> <name> <identity> [kh] -> sets VERR (empty when compliant).
+# check_host <cfg> <host> <class jump|target> <name> <identity> [kh] [want-kex] -> sets VERR (empty when compliant).
 # [kh] is the known_hosts path the host must resolve (default <cfg>.known_hosts; a mutated copy of a
 # config still points at its original's known_hosts). `ssh -G` omits controlpath when it is none.
 # <name> is the table key whose user / alias / algorithm / address the host must resolve to.
 check_host() {
-  local cfg="$1" host="$2" class="$3" name="$4" ident="$5" kh="${6:-$1.known_hosts}" g ids nid v
+  local cfg="$1" host="$2" class="$3" name="$4" ident="$5" kh="${6:-$1.known_hosts}" wkex="${7:-$EXPECTED_KEX}" g ids nid v
   VERR=""
   g="$(resolve "$cfg" "$host")"
   if [[ -z "$g" ]]; then VERR=" resolve_empty"; return; fi
@@ -167,6 +183,7 @@ check_host() {
   want user "${USERN[$name]}"
   want hostkeyalias "$name"
   want hostkeyalgorithms "${ALG[$name]}"
+  want kexalgorithms "$wkex"
   want userknownhostsfile "$kh"
   want globalknownhostsfile /dev/null
   want updatehostkeys false
@@ -191,6 +208,16 @@ check_host() {
     want port "$JUMP_PORT"
     want hostname 127.0.0.1
     want clearallforwardings no
+  elif [[ "$class" == rjump ]]; then  # the rehearsal's jump: the bastion itself, reached through via-web-2
+    want proxyjump via-web-2
+    want port 22
+    want hostname "${ADDR[$name]}"
+    want clearallforwardings no
+  elif [[ "$class" == hop ]]; then    # the rehearsal's web-2 hop, reached through via-entry
+    want proxyjump via-entry
+    want port 22
+    want hostname "${ADDR[$name]}"
+    want clearallforwardings yes
   else
     want proxyjump jump
     want port 22
@@ -319,12 +346,75 @@ if [[ -n "$star" ]] && ! grep -qiE '^[[:space:]]*(IdentityFile|CertificateFile|H
   _report "K3: the final Host * block carries no IdentityFile, CertificateFile or HostKeyAlias" ok
 else _report "K3: the final Host * block carries no IdentityFile, CertificateFile or HostKeyAlias" bad "[$star]"; fi
 
-# An unlisted host falls through to Host * and gets no ProxyCommand and strict checking.
+# An unlisted host falls through to Host * and gets no ProxyCommand, strict checking, and hybrid-PQ KexAlgorithms.
 cases=$((cases + 1))
 g="$(resolve "${CFG[web-1]}" unlisted.example)"
-if grep -qx 'stricthostkeychecking true' <<<"$g" && ! grep -qE '^proxycommand [^n]' <<<"$g" && grep -qx 'batchmode yes' <<<"$g"; then
-  _report "K4: an unlisted host resolves strict checking, batch mode and no proxy command" ok
-else _report "K4: an unlisted host resolves strict checking, batch mode and no proxy command" bad ""; fi
+if grep -qx 'stricthostkeychecking true' <<<"$g" && ! grep -qE '^proxycommand [^n]' <<<"$g" && grep -qx 'batchmode yes' <<<"$g" \
+   && grep -qx "kexalgorithms $EXPECTED_KEX" <<<"$g"; then
+  _report "K4: an unlisted host resolves strict checking, batch mode, no proxy command, and hybrid-PQ kexalgorithms" ok
+else _report "K4: an unlisted host resolves strict checking, batch mode, no proxy command, and hybrid-PQ kexalgorithms" bad "kex=[$(awk '$1=="kexalgorithms"{print $2}' <<<"$g")]"; fi
+
+# ── QK: hybrid-PQ KexAlgorithms capability filtering (OpenSSH 10.0p2, 9.6p1, classical-only) ──
+KEX_STUBS="$SANDBOX/kex-stubs"; mkdir -p "$KEX_STUBS"
+cat > "$KEX_STUBS/ssh-10.0p2" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
+  printf 'diffie-hellman-group14-sha256\r\necdh-sha2-nistp256\r\ncurve25519-sha256\r\ncurve25519-sha256@libssh.org\r\nsntrup761x25519-sha512\r\nsntrup761x25519-sha512@openssh.com\r\nmlkem768x25519-sha256\r\n'
+  exit 0
+fi
+exit 2
+STUB
+cat > "$KEX_STUBS/ssh-9.6p1" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
+  printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\nsntrup761x25519-sha512@openssh.com\n'
+  exit 0
+fi
+exit 2
+STUB
+cat > "$KEX_STUBS/ssh-classical" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -Q && "${2:-}" == kex && $# -eq 2 ]]; then
+  printf 'diffie-hellman-group14-sha256\necdh-sha2-nistp256\ncurve25519-sha256\ncurve25519-sha256@libssh.org\n'
+  exit 0
+fi
+exit 2
+STUB
+chmod +x "$KEX_STUBS"/*
+
+# QK1: OpenSSH 10.0p2 (with CRLF output) puts mlkem768x25519-sha256 first in common() and Host *.
+out="$SANDBOX/kex-10.cfg"
+want_k10="mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-10.0p2" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
+cases=$((cases + 1))
+qk1_star="$(awk '$1 == "Host" { inb = ($2 == "*"); next } inb' "$out" 2>/dev/null || true)"
+qk1_jump="$(awk '$1 == "Host" { inb = ($2 == "jump"); next } inb' "$out" 2>/dev/null || true)"
+if [[ "$RC" -eq 0 ]] && grep -qxF "  KexAlgorithms $want_k10" <<<"$qk1_jump" && grep -qxF "  KexAlgorithms $want_k10" <<<"$qk1_star"; then
+  _report "QK1: OpenSSH 10.0p2 (CRLF) emits mlkem768x25519-sha256-first KexAlgorithms in common() and Host *" ok
+else _report "QK1: OpenSSH 10.0p2 KexAlgorithms" bad "rc=$RC err=[$ERR]"; fi
+
+# QK2: OpenSSH 9.6p1 omits mlkem768x25519-sha256 and resolves via real ssh -G on jump, web-2, and unlisted.example.
+out="$SANDBOX/kex-96.cfg"
+want_k96="sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org"
+WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-9.6p1" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
+cases=$((cases + 1))
+qk2_ok=1
+if [[ "$RC" -ne 0 ]]; then qk2_ok=0; fi
+for host in jump web-2 unlisted.example; do
+  grep -qx "kexalgorithms $want_k96" <<<"$(resolve "$out" "$host")" || qk2_ok=0
+done
+if [[ "$qk2_ok" == 1 ]]; then
+  _report "QK2: OpenSSH 9.6p1 emits sntrup761x25519-sha512-first KexAlgorithms verified by real ssh -G (including unlisted.example)" ok
+else _report "QK2: OpenSSH 9.6p1 KexAlgorithms" bad "rc=$RC err=[$ERR]"; fi
+
+# QK3: classical-only ssh fails closed with kex_pq_unavailable and writes zero files.
+out="$SANDBOX/kex-classical.cfg"
+WRITE_SSH_CONFIG_SSH="$KEX_STUBS/ssh-classical" gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY"
+cases=$((cases + 1))
+if [[ "$RC" -ne 0 && "$ERR" == *"refused (kex_pq_unavailable)"* ]] && grep -q 'reason=kex_pq_unavailable' "$SANDBOX/gen.stdout" \
+   && [[ ! -e "$out" && ! -e "$out.known_hosts" ]]; then
+  _report "QK3: classical-only ssh fails closed (kex_pq_unavailable) with zero files written" ok
+else _report "QK3: classical-only fail-closed" bad "rc=$RC err=[$ERR] out=$(ls -la "$out"* 2>/dev/null || echo absent)"; fi
 
 # ── P: shapes ─────────────────────────────────────────────────────────────────────────────────
 # P1 pin-only git-data (the probe): PreferredAuthentications none and no configured identity.
@@ -583,6 +673,28 @@ PY
 landed "$PINONLY_CFG" "$m"
 expect_red "M9b: pin-only git-data drops PreferredAuthentications none -> pin-only row" "$m" web-1 pin '^git-data:.*pinonly:preferredauthentications!=none' "$PINONLY_CFG"
 
+# M10 omitting KexAlgorithms from Host * only -> unlisted.example fails kexalgorithms check while jump stays green.
+m="$SANDBOX/m10.cfg"
+python3 - "${CFG[web-1]}" "$m" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n"); out = []; inb = False; dropped = False
+for l in lines:
+    if l.startswith("Host "): inb = l.split()[1] == "*"
+    if inb and l.strip().startswith("KexAlgorithms "):
+        dropped = True
+        continue
+    out.append(l)
+assert dropped, "KexAlgorithms not found in Host *"
+open(sys.argv[2], "w").write("\n".join(out))
+PY
+landed "${CFG[web-1]}" "$m"
+cases=$((cases + 1))
+m10_unlisted="$(resolve "$m" unlisted.example)"
+m10_jump="$(resolve "$m" jump)"
+if ! grep -qx "kexalgorithms $EXPECTED_KEX" <<<"$m10_unlisted" && grep -qx "kexalgorithms $EXPECTED_KEX" <<<"$m10_jump"; then
+  _report "M10: omitting KexAlgorithms from Host * fails unlisted.example kexalgorithms check while jump stays green" ok
+else _report "M10: omitting KexAlgorithms from Host *" bad "unlisted=[$(awk '$1=="kexalgorithms"{print $2}' <<<"$m10_unlisted")]"; fi
+
 # ── X: harness rows ────────────────────────────────────────────────────────────────────────────
 # X1 an ssh that prints nothing for -G: the checker must fail, not pass with zero rows.
 mkdir -p "$SANDBOX/stubbin"
@@ -598,6 +710,187 @@ cases=$((cases + 1))
 verify_config "${CFG[web-1]}" web-1 key
 if [[ -z "$VFAIL" ]]; then _report "X2: control -- the unmutated web-1 config passes the checker the M rows use" ok
 else _report "X2: control" bad "$VFAIL"; fi
+
+# ── V: the J-b1 rehearsal (#12867, plan U2) ──────────────────────────────────────────────────
+# GOLDEN: sha256 of each no-flag config with the sandbox path replaced by <SANDBOX> and the
+# exact local KexAlgorithms line ($EXPECTED_KEX, #13965) normalized to <KEX> (so OpenSSH 9.6p1 and
+# 10.0p2 hash identically while any wrong or missing KexAlgorithms fails), measured against
+# origin/main's generator (dc6280cbaa, J-a + #13965) over this file's own layout. The config carries
+# paths, never key material, so the normalized text is fixed. A change to the no-flag output is a
+# deliberate re-pin.
+norm_sha() { sed -e "s#$SANDBOX#<SANDBOX>#g" -e "s#^  KexAlgorithms $EXPECTED_KEX\$#  KexAlgorithms <KEX>#" "$1" | sha256sum | cut -c1-64; }
+declare -A GOLDEN=(
+  [web-1]=132baa43c6a650664b565d5caec080870d9879e2e49613055c19239555df9211
+  [bastion]=41e93a23c4fcd92c78119897120162c947175ced154732d274e3e3913a063f12
+  [bpin]=badf39fbb1804f7f37298f963ccf075e986c66ddebb804511bdb94a0dfa5a077
+)
+BPIN_CFG="$SANDBOX/bpin.cfg"
+gen "$TGEN" "$BPIN_CFG" --holder bastion --ci-key "$CI_KEY" --git-data-pin "$GD_PIN"
+# golden_check <cfg-web-1> <cfg-bastion> <cfg-bpin> -> GERR
+golden_check() {
+  GERR=""
+  [[ "$(norm_sha "$1")" == "${GOLDEN[web-1]}" ]] || GERR+=" web-1"
+  [[ "$(norm_sha "$2")" == "${GOLDEN[bastion]}" ]] || GERR+=" bastion"
+  [[ "$(norm_sha "$3")" == "${GOLDEN[bpin]}" ]] || GERR+=" bpin"
+  return 0
+}
+cases=$((cases + 1))
+golden_check "${CFG[web-1]}" "${CFG[bastion]}" "$BPIN_CFG"
+if [[ -z "$GERR" ]]; then _report "V0: without --rehearsal-via the output is byte-identical to J-a's golden (web-1, bastion, bastion pin-only)" ok
+else _report "V0: without --rehearsal-via the output is byte-identical to J-a's golden" bad "differs:$GERR"; fi
+
+# The rehearsal row table: host class name. Hops first-class rows; targets exactly as J-a's bastion rows.
+rows_rehearsal() {
+  printf '%s rjump bastion\n' jump bastion "${ADDR[bastion]}"
+  printf 'via-entry jump web-1\nvia-web-2 hop web-2\n'
+  local t
+  for t in web-1 web-2 git-data; do printf '%s target %s\n' "$t" "$t" "${ADDR[$t]}" "$t"; done
+}
+VROWS_WANT=11
+# verify_rehearsal <cfg> [kh] [rows-override] -> VFAIL, VN (rows checked). Pin-only git-data (the probe's shape).
+verify_rehearsal() {
+  local cfg="$1" kh="${2:-$1.known_hosts}" rows="${3-__default__}" host class name ident want_pat got_pat order
+  VFAIL=""; VN=0
+  [[ "$rows" == __default__ ]] && rows="$(rows_rehearsal)"
+  want_pat="$( { awk 'NF { print $1 }' <<<"$(rows_rehearsal)"; echo '*'; } | sort)"
+  got_pat="$(patterns_parsed "$cfg")"
+  [[ "$got_pat" == "$want_pat" ]] || VFAIL+="patterns:[$(paste -sd' ' - <<<"$got_pat")]"$'\n'
+  order="$(awk '$1 == "Host" { print $2 }' "$cfg" | paste -sd' ' -)"
+  [[ "$order" == "jump via-entry via-web-2 web-1 web-2 git-data *" ]] || VFAIL+="order:[$order]"$'\n'
+  while read -r host class name; do
+    [[ -n "$host" ]] || continue
+    VN=$((VN + 1))
+    ident="$CI_KEY"; [[ "$name" == git-data ]] && ident=none
+    check_host "$cfg" "$host" "$class" "$name" "$ident" "$kh"
+    [[ -z "$VERR" ]] || VFAIL+="$host:$VERR"$'\n'
+  done <<<"$rows"
+  (( VN == VROWS_WANT )) || VFAIL+="vacuity:rows_checked=$VN want $VROWS_WANT"$'\n'
+  return 0
+}
+RH_CFG="$SANDBOX/rehearsal.cfg"
+gen "$TGEN" "$RH_CFG" --holder bastion --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --rehearsal-via web-2
+cases=$((cases + 1))
+if [[ "$RC" -eq 0 && -s "$RH_CFG" ]]; then _report "V1: --holder bastion --rehearsal-via web-2 exits 0 and writes the config" ok
+else _report "V1: --holder bastion --rehearsal-via web-2 exits 0 and writes the config" bad "rc=$RC err=[$ERR]"; : > "$RH_CFG"; fi
+verify_rehearsal "$RH_CFG"
+cases=$((cases + 1))
+if ! grep -qE '^(patterns|order):' <<<"$VFAIL"; then _report "V2: rehearsal Host patterns and block order are jump, via-entry, via-web-2, web-1, web-2, git-data, *" ok
+else _report "V2: rehearsal Host patterns and block order" bad "$(grep -E '^(patterns|order):' <<<"$VFAIL" | paste -sd' ' -)"; fi
+while read -r host class name; do
+  cases=$((cases + 1))
+  line="$(grep "^$host:" <<<"$VFAIL" || true)"
+  if [[ -z "$line" ]]; then _report "V3: rehearsal ssh -G $host resolves the $class-class row for $name" ok
+  else _report "V3: rehearsal ssh -G $host resolves the $class-class row for $name" bad "$line"; fi
+done <<<"$(rows_rehearsal)"
+# V4 the targets are J-a's bastion target blocks, byte for byte; only the jump block's address lines differ.
+cases=$((cases + 1))
+v4="$(python3 - "$RH_CFG" "$BPIN_CFG" <<'PY'
+import sys
+def blocks(p):
+    out = {}; cur = None
+    for l in open(p).read().replace(p, "<CFG>").split("\n"):  # each file names its own known_hosts
+        if l.startswith("Host "): cur = l; out[cur] = []
+        elif cur is not None: out[cur].append(l)
+    return out
+r, b = blocks(sys.argv[1]), blocks(sys.argv[2]); bad = []
+for k in b:
+    if k.startswith("Host jump "): continue
+    if r.get(k) != b[k]: bad.append(k)
+jr = [l for l in r.get("Host jump bastion 10.0.1.70", []) if l.split()[:1] not in (["HostName"], ["Port"], ["ProxyJump"])]
+jb = [l for l in b.get("Host jump bastion 10.0.1.70", []) if l.split()[:1] not in (["HostName"], ["Port"])]
+if jr != jb or not jb: bad.append("jump-block-other-lines")
+extra = sorted(set(r) - set(b))
+if extra != ["Host via-entry", "Host via-web-2"]: bad.append("extra=" + ",".join(extra))
+print(" ".join(bad))
+PY
+)"
+if [[ -z "$v4" ]]; then _report "V4: every non-jump block equals J-a's bastion config byte for byte; jump differs only in HostName/Port/ProxyJump; the only added blocks are via-entry and via-web-2" ok
+else _report "V4: rehearsal differs from J-a's bastion config beyond the jump block and the two hops" bad "[$v4]"; fi
+# V5 no new pin: the hops reuse the web-1 and web-2 alias lines, so the known_hosts equals the no-flag one.
+cases=$((cases + 1))
+if [[ -f "$RH_CFG.known_hosts" ]] && cmp -s "$RH_CFG.known_hosts" "$BPIN_CFG.known_hosts"; then
+  _report "V5: the rehearsal known_hosts equals the no-flag bastion known_hosts (hops reuse the web-1/web-2 pins)" ok
+else _report "V5: the rehearsal known_hosts equals the no-flag bastion known_hosts" bad ""; fi
+# V6 refusals, nothing written: a web holder, an unknown via, a missing value.
+expect_refuse "V6a: --rehearsal-via with --holder web-1 refuses" "$SANDBOX/v6a.cfg" --holder web-1 --ci-key "$CI_KEY" --rehearsal-via web-2
+cases=$((cases + 1))
+if [[ "$ERR" == *"refused (rehearsal_holder_not_bastion)"* ]]; then _report "V6a': the refusal names rehearsal_holder_not_bastion" ok
+else _report "V6a': the refusal names rehearsal_holder_not_bastion" bad "err=[$ERR]"; fi
+expect_refuse "V6b: --rehearsal-via web-1 refuses (only web-2 is a rehearsal hop)" "$SANDBOX/v6b.cfg" --holder bastion --ci-key "$CI_KEY" --rehearsal-via web-1
+cases=$((cases + 1))
+if [[ "$ERR" == *"refused (rehearsal_via_invalid)"* ]]; then _report "V6b': the refusal names rehearsal_via_invalid" ok
+else _report "V6b': the refusal names rehearsal_via_invalid" bad "err=[$ERR]"; fi
+expect_refuse "V6c: --rehearsal-via with no value refuses" "$SANDBOX/v6c.cfg" --holder bastion --ci-key "$CI_KEY" --rehearsal-via
+# V7 the rehearsal keeps the header-only-pin refusal: the bastion pin is still read.
+gen "$SANDBOX/tree-header/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" "$SANDBOX/v7.cfg" --holder bastion --ci-key "$CI_KEY" --rehearsal-via web-2
+cases=$((cases + 1))
+if [[ "$RC" -ne 0 && ! -e "$SANDBOX/v7.cfg" ]]; then _report "V7: the rehearsal with a header-only bastion pin refuses and writes nothing" ok
+else _report "V7: the rehearsal with a header-only bastion pin refuses" bad "rc=$RC"; fi
+
+# MV: the plan's Guard 1 mutation matrix over the rehearsal config. Each requires the NAMED row red.
+# mut_block <src> <dst> <block-first-word> <python-op> : edit inside one Host block.
+mut_rh() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+src, dst, blk, op = sys.argv[1:5]
+lines = open(src).read().split("\n"); out = []; inb = False; done = False
+for l in lines:
+    if l.startswith("Host "): inb = l.split()[1] == blk
+    if op == "drop-hka" and inb and l.strip().startswith("HostKeyAlgorithms"): done = True; continue
+    if op == "drop-alias" and inb and l.strip().startswith("HostKeyAlias"): done = True; continue
+    if op == "star-before" and l == "Host via-entry":
+        out += ["Host *", "  StrictHostKeyChecking no", ""]; done = True
+    out.append(l)
+assert done, op
+open(dst, "w").write("\n".join(out))
+PY
+}
+m="$SANDBOX/mv1.cfg"; mut_rh "$RH_CFG" "$m" jump drop-hka; landed "$RH_CFG" "$m"
+cases=$((cases + 1)); verify_rehearsal "$m" "$RH_CFG.known_hosts"
+if grep -qE '^jump:.*hostkeyalgorithms=' <<<"$VFAIL"; then _report "MV1: HostKeyAlgorithms ssh-ed25519 dropped from jump -> the jump algorithm row" ok
+else _report "MV1: HostKeyAlgorithms dropped from jump" bad "VFAIL=[${VFAIL//$'\n'/ | }]"; fi
+m="$SANDBOX/mv2.cfg"; mut_rh "$RH_CFG" "$m" - star-before; landed "$RH_CFG" "$m"
+cases=$((cases + 1)); verify_rehearsal "$m" "$RH_CFG.known_hosts"
+if grep -qE '^via-entry:.*stricthostkeychecking=\[false\]' <<<"$VFAIL" && grep -qE '^via-web-2:.*stricthostkeychecking=\[false\]' <<<"$VFAIL"; then
+  _report "MV2: a permissive Host * (strict checking off) above the hops -> both hop rows' strict-checking" ok
+else _report "MV2: a permissive Host * (strict checking off) above the hops" bad "VFAIL=[${VFAIL//$'\n'/ | }]"; fi
+m="$SANDBOX/mv3.cfg"; mut_rh "$RH_CFG" "$m" via-web-2 drop-alias; landed "$RH_CFG" "$m"
+cases=$((cases + 1)); verify_rehearsal "$m" "$RH_CFG.known_hosts"
+if grep -qE '^via-web-2:.*hostkeyalias=' <<<"$VFAIL"; then _report "MV3: HostKeyAlias omitted from via-web-2 -> the via-web-2 alias row" ok
+else _report "MV3: HostKeyAlias omitted from via-web-2" bad "VFAIL=[${VFAIL//$'\n'/ | }]"; fi
+# MV4 the generator emits the rehearsal with the flag unset -> V0's golden goes red.
+MT="$SANDBOX/tree-mv4"; build_tree "$MT" key
+MG="$MT/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+python3 - "$MG" <<'PY'
+import sys, re
+p = sys.argv[1]; s = open(p).read()
+s2, n = re.subn(r'(?m)^rehearsal=""$', 'rehearsal="web-2"', s, count=1)
+assert n == 1, "rehearsal default anchor missing"
+open(p, "w").write(s2)
+PY
+landed "$GEN" "$MG"
+gen "$MG" "$SANDBOX/mv4-b.cfg" --holder bastion --ci-key "$CI_KEY" --git-data-key "$GD_KEY" --git-data-pin "$GD_PIN"
+[[ -f "$SANDBOX/mv4-b.cfg" ]] || : > "$SANDBOX/mv4-b.cfg"
+gen "$MG" "$SANDBOX/mv4-p.cfg" --holder bastion --ci-key "$CI_KEY" --git-data-pin "$GD_PIN"
+[[ -f "$SANDBOX/mv4-p.cfg" ]] || : > "$SANDBOX/mv4-p.cfg"
+cases=$((cases + 1)); golden_check "${CFG[web-1]}" "$SANDBOX/mv4-b.cfg" "$SANDBOX/mv4-p.cfg"
+if [[ "$GERR" == *bastion* && "$GERR" == *bpin* ]]; then _report "MV4: the override emitted with the flag unset -> V0's golden row (bastion, bastion pin-only)" ok
+else _report "MV4: the override emitted with the flag unset" bad "GERR=[$GERR]"; fi
+# XV1 anti-vacuity: the row loop iterating zero rows must fail, not pass.
+cases=$((cases + 1)); verify_rehearsal "$RH_CFG" "$RH_CFG.known_hosts" ""
+if grep -q '^vacuity:rows_checked=0' <<<"$VFAIL"; then _report "XV1: the rehearsal row loop over zero rows fails (anti-vacuity)" ok
+else _report "XV1: the rehearsal row loop over zero rows fails" bad "VFAIL=[${VFAIL//$'\n'/ | }]"; fi
+# XV2 an ssh -G stub that prints one canonical answer (jump's) for every host must turn the suite red.
+printf '#!/usr/bin/env bash\nexec %q -G -F "$3" jump\n' "$REAL_SSH" > "$SANDBOX/stubbin/ssh"; chmod +x "$SANDBOX/stubbin/ssh"
+SSH_BIN="$SANDBOX/stubbin/ssh"
+cases=$((cases + 1)); verify_rehearsal "$RH_CFG"
+SSH_BIN="$REAL_SSH"
+if grep -qE '^via-entry:' <<<"$VFAIL" && grep -qE '^web-2:' <<<"$VFAIL"; then _report "XV2: an ssh -G stub returning one canonical answer for every host turns the rehearsal rows red" ok
+else _report "XV2: an ssh -G stub returning one canonical answer" bad "VFAIL=[${VFAIL//$'\n'/ | }]"; fi
+# XV3 control: the unmutated rehearsal config is green under the checker the MV rows use.
+cases=$((cases + 1)); verify_rehearsal "$RH_CFG"
+if [[ -z "$VFAIL" ]]; then _report "XV3: control -- the unmutated rehearsal config passes the checker the MV rows use" ok
+else _report "XV3: control" bad "${VFAIL//$'\n'/ | }"; fi
 
 # ── C: every constant the generator repeats, cross-checked against its defining source ─────────
 # C1 web_hosts default keys and private IPs (variables.tf) == the expected table == --print-web-targets.
@@ -660,7 +953,7 @@ else _report "C7: forward ports" bad "$c7"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=60
+FLOOR=100  # measured 2026-12-11: 67 J-a rows + 29 rehearsal V/MV/XV rows (#12867) + QK1..QK3 (+3) + M10 (+1) (#13771)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

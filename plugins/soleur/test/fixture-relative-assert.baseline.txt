@@ -275,7 +275,8 @@
 5	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
-1	apps/web-platform/infra/scripts/jump-dial-probe.sh
+2	apps/web-platform/infra/scripts/jump-dial-probe.sh
+1	apps/web-platform/infra/scripts/jump-dial-probe.test.sh
 1	apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh
 1	apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh
 1	apps/web-platform/infra/test-fixtures/curl-w-profiles.sh
@@ -557,6 +558,8 @@
 7	scripts/guard-vacuity-floor.test.sh
 2	scripts/infra-config-red-alert.test.sh
 8	scripts/inngest-key-rotate.sh
+8	scripts/jump-flip-preflight.sh
+29	scripts/jump-flip-preflight.test.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
 8	scripts/learning-retrieval-bench.sh
@@ -630,8 +633,8 @@
 1	scripts/upstream-report-scrub.sh
 5	scripts/watch-shard-balance-11564.sh
 35	scripts/watch-shard-balance-11564.test.sh
-8	scripts/watch-wallclock-p90-11774.sh
-37	scripts/watch-wallclock-p90-11774.test.sh
+14	scripts/watch-wallclock-p90-11774.sh
+96	scripts/watch-wallclock-p90-11774.test.sh
 1	scripts/weakness-miner.sh
 3	scripts/weekly-analytics.sh
 2	tests/commands/test-sync-producer-reachability.sh

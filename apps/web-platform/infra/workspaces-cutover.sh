@@ -2629,7 +2629,7 @@ FRESH_DEV="${WORKSPACES_LUKS_DEV:-}"
 raw_type="$(blkid -p -s TYPE -o value "$FRESH_DEV" 2>/dev/null || true)"
 if [ -z "$raw_type" ]; then
   log "fresh device is RAW (no signature) — luksFormat"
-  [ "$DRY_RUN" = "1" ] || printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --key-file - "$FRESH_DEV" \
+  [ "$DRY_RUN" = "1" ] || printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$FRESH_DEV" \
     || { emit_drift luksformat_failed; die "luksFormat failed on $FRESH_DEV — refusing to proceed (no freeze was held; NO rollback is needed and ROLLBACK=1 must NOT be run)"; }
 elif [ "$raw_type" = "crypto_LUKS" ]; then
   log "fresh device already crypto_LUKS — no format (idempotent)"
