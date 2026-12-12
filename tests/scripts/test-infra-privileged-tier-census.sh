@@ -3497,12 +3497,11 @@ def _g8i_check_env(env_obj, where, allowed_doppler, bad_list):
             if k not in allowed_doppler:
                 bad_list.append("%s cause=env_steering_key (%s) — unapproved DOPPLER_* env key before loader (ADR-241 S5)" % (where, k))
 
-def _strip_sh_comment(line, in_sq=False, in_dq=False, in_ansic=False):
+def _strip_sh_comment(line, in_sq=False, in_dq=False, in_ansic=False, after_sep=True):
     """Strip unquoted shell comments (# at BOL or after unescaped whitespace/;&|()) carrying quote state across lines."""
     if not in_sq and not in_dq and not in_ansic and "#" not in line and "'" not in line and '"' not in line:
         return line, False, False, False
     i, n = 0, len(line)
-    after_sep = True
     while i < n:
         c = line[i]
         if in_sq:
@@ -3560,12 +3559,14 @@ def _g8_logical_lines(run_text):
     parts = []
     in_sq = in_dq = in_ansic = False
     pending_pipe = False
+    cont_bs = False
     for l in str(run_text or "").split("\n"):
         if not parts and not in_sq and not in_dq and not in_ansic:
             st = l.lstrip()
             if not st or st.startswith("#"):
                 continue
-        code, in_sq, in_dq, in_ansic = _strip_sh_comment(l, in_sq, in_dq, in_ansic)
+        code, in_sq, in_dq, in_ansic = _strip_sh_comment(l, in_sq, in_dq, in_ansic, after_sep=not cont_bs)
+        cont_bs = False
         rs = code.rstrip()
         if pending_pipe and not rs and not (in_sq or in_dq or in_ansic):
             continue
@@ -3576,6 +3577,7 @@ def _g8_logical_lines(run_text):
             head = rs[:-1]
             parts.append(head)
             parts.append(" ")
+            cont_bs = True
             h_rs = head.rstrip()
             if h_rs.endswith("|&") or (h_rs.endswith("|") and not h_rs.endswith("||")):
                 pending_pipe = True
@@ -3697,7 +3699,7 @@ for j in jobs:
             if "/etc/ld.so.preload" in code_blob:
                 g8i_bad.append("%s::%s step[%d] (%s) cause=ld_so_preload — /etc/ld.so.preload forbidden before loader" % (wf, jid, i, sname))
             if (any(re.search(r"\b(?:curl|wget)\b.*\|.*\b(?:bash|sh|dash|zsh)\b", ln, re.S) for ln in code_ls)
-                    or re.search(r"(?:^|[;&|(\s])(?:bash|sh|dash|zsh|source|\.)\s+<\(\s*(?:curl|wget)\b", code_blob, re.M)):
+                    or re.search(r"(?:^|[;&|(\s])(?:bash|sh|dash|zsh|source|\.)(?:\s+-\S+)*\s+<\(\s*(?:curl|wget)\b", code_blob, re.M)):
                 g8i_bad.append("%s::%s step[%d] (%s) cause=pipe_to_shell — remote pipe/proc-subst to shell forbidden before loader" % (wf, jid, i, sname))
             if triple == ("scheduled-terraform-drift.yml", "heartbeat-live-reconcile", "Install dependencies"):
                 bad_set = [l for l in code_ls if l.startswith("set ") and not re.match(r"^set\s+(?:-[euox]+|-[euox]*o\s+pipefail)(?:\s+(?:-[euox]+|-o\s+pipefail))*$", l)]

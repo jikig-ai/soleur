@@ -1573,10 +1573,11 @@ PY
 p_s2() { # <action.yml> — closed command & shell-subset allow-list (whole-body stateful shell tokenizer, #13696)
   # CONTRACT (confined subset over .github/actions/infra-credentials/action.yml):
   #   - Closed command allow-list (S2_BUILTINS + S2_ALLOWED_CMDS + non-shadowing defined_fns).
-  #   - Closed shell subset modeled exactly: no heredocs (<<, <<-, <fd><<), no ANSI-C ($'...') anywhere
-  #     in executable code, no quotes/command-subst inside ${...} parameter expansions, no nested parens/
-  #     quotes/command-subst/; inside (( ... )), no C-style `for (( ... ))`, closed sed flags [-n,-E,-r,-e]
-  #     and closed sed `s///` command allow-list, closed tar flags [xzfCv], openssl `rand`-only.
+  #   - Closed shell subset modeled exactly: no heredocs (<<, <<-, <fd><<), no ANSI-C ($'...') or
+  #     locale ($"...") quoting anywhere in executable code, no quotes/command-subst inside ${...},
+  #     flat (( ... )) and $(( ... )) closing only on adjacent )) (no lone parens/quotes/command-subst/;),
+  #     no C-style `for (( ... ))`, closed sed flags [-n,-E,-r,-e] and closed sed `s///` allow-list,
+  #     closed tar flags [xzfCv], openssl `rand`-only.
   python3 -I - "$1" <<'PY'
 import re, sys, yaml
 
@@ -1748,6 +1749,11 @@ def _scan_param_exp(src, start, line_no, found, step_name, buf=None):
             if buf is not None:
                 buf.append("$'")
             i += 2
+        elif src[i:i + 2] == '$"':
+            found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" quoting inside ${{...}} forbidden")
+            if buf is not None:
+                buf.append('$"')
+            i += 2
         elif src[i:i + 2] == "$(":
             found.append(f"{step_name} line {line_no}: cause=param_exp_quote_or_subst_forbidden token=$( — command substitution inside ${{...}} forbidden")
             if buf is not None:
@@ -1881,6 +1887,13 @@ def _scan_subst_body(src, start, end_char, line_no, found, step_name):
                 prev_ch = "'"
                 cmd_pos = False
                 continue
+            if src[i:i + 2] == '$"':
+                found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" quoting forbidden inside substitution")
+                buf.append('$"')
+                i += 2
+                prev_ch = '"'
+                cmd_pos = False
+                continue
             if src[i:i + 2] == "${":
                 i, line_no = _scan_param_exp(src, i, line_no, found, step_name, buf)
                 prev_ch = "}"
@@ -1959,13 +1972,26 @@ def _scan_subst_body(src, start, end_char, line_no, found, step_name):
     return "".join(buf), i, line_no
 
 def _scan_arith(src, start, line_no, nested, found, step_name):
-    """Scan $(( ... )) from after `$((` to matching `))`, refusing $' and extracting nested $(...) and `...`."""
+    """Scan $(( ... )) from after `$((` to adjacent `))`, delegating ${...} to _scan_param_exp and forbidding
+    ANSI-C/locale quoting, inner lone parens, quotes, and ';' (closes POSIX subshell backtracking)."""
     i, n = start, len(src)
-    adepth = 2
-    while i < n and adepth > 0:
-        if src[i:i + 2] == "$'":
-            found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside arithmetic expansion forbidden")
+    aline = line_no
+    closed = False
+    while i < n:
+        if src[i:i + 2] == "))":
             i += 2
+            closed = True
+            break
+        if src[i:i + 2] == "$'":
+            found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside $(( )) forbidden")
+            i += 2
+            continue
+        if src[i:i + 2] == '$"':
+            found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" inside $(( )) forbidden")
+            i += 2
+            continue
+        if src[i:i + 2] == "${":
+            i, line_no = _scan_param_exp(src, i, line_no, found, step_name)
             continue
         sub = _scan_subst_token(src, i, line_no, nested, found, step_name)
         if sub is not None:
@@ -1974,16 +2000,15 @@ def _scan_arith(src, start, line_no, nested, found, step_name):
             if src[i + 1] == "\n":
                 line_no += 1
             i += 2
-        elif src[i] == "(":
-            adepth += 1
-            i += 1
-        elif src[i] == ")":
-            adepth -= 1
+        elif src[i] in ("(", ")", ";", "'", '"'):
+            found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token={src[i]} — paren/semicolon/quote inside $(( )) forbidden")
             i += 1
         else:
             if src[i] == "\n":
                 line_no += 1
             i += 1
+    if not closed:
+        found.append(f"{step_name} line {aline}: cause=arith_construct_forbidden token=$(( — unterminated $(( ))")
     return i, line_no
 
 def _scan_subst_token(src, i, line_no, nested, found, step_name, buf=None):
@@ -2033,33 +2058,35 @@ def tokenize(src, found, step_name, base_line=1):
             nl = src.find("\n", i)
             i = n if nl < 0 else nl
             continue
-        # Balanced (( ... )) arithmetic compound command (confined subset: no nested '(', quotes, $', $(, `, or ';')
+        # Flat (( ... )) arithmetic compound command closing ONLY on adjacent `))` (closes POSIX subshell backtracking)
         if src[i:i + 2] == "((":
             aline = line_no
             i += 2
-            pdepth = 2
-            while i < n and pdepth > 0:
+            closed = False
+            while i < n:
+                if src[i:i + 2] == "))":
+                    i += 2
+                    closed = True
+                    break
                 if src[i:i + 2] == "$'":
                     found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside (( )) forbidden")
                     i += 2
+                elif src[i:i + 2] == '$"':
+                    found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" inside (( )) forbidden")
+                    i += 2
+                elif src[i:i + 2] == "${":
+                    i, line_no = _scan_param_exp(src, i, line_no, found, step_name)
                 elif src[i:i + 2] == "$(":
                     found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token=$( — command substitution inside (( )) forbidden")
                     i += 2
-                elif src[i] in ("'", '"', "`", ";"):
-                    found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token={src[i]} — quotes/backtick/semicolon inside (( )) forbidden")
-                    i += 1
-                elif src[i] == "(":
-                    found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token=( — nested parenthesis inside (( )) forbidden")
-                    pdepth += 1
-                    i += 1
-                elif src[i] == ")":
-                    pdepth -= 1
+                elif src[i] in ("'", '"', "`", ";", "(", ")"):
+                    found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token={src[i]} — quotes/backtick/semicolon/paren inside (( )) forbidden")
                     i += 1
                 else:
                     if src[i] == "\n":
                         line_no += 1
                     i += 1
-            if pdepth != 0:
+            if not closed:
                 found.append(f"{step_name} line {aline}: cause=arith_construct_forbidden token=(( — unterminated (( ))")
             tokens.append(("ARITH_CMD", "((ARITH))", aline))
             continue
@@ -2132,6 +2159,10 @@ def tokenize(src, found, step_name, base_line=1):
                 if i < n:
                     i += 1
                 buf.append("$''")
+            elif src[i:i + 2] == '$"':
+                found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" quoting forbidden in infra-credentials")
+                i += 2
+                buf.append('$"')
             elif src[i:i + 2] == "${":
                 i, line_no = _scan_param_exp(src, i, line_no, found, step_name, buf)
             elif ch == "'":
@@ -3039,12 +3070,17 @@ s2_mutant S2.sed-posix-cc $'        sed \x27s/[[:alpha:]/]/ sh /e\x27 /dev/null'
 s2_mutant S2.nested-dq-subst-case $'        echo "$(: "$(case x in # "\n        *) bash -c true; : \x27"\x27 ;; esac)")" \x27\x27' "cause=cmd_not_allowlisted token=bash"
 s2_mutant S2.ansic-in-param $'        echo "${x:-$\x27\\x24\\x28bash -c true\\x29\x27}"' "cause=ansi_c_quote_forbidden"
 s2_mutant S2.ansic-in-arith $'        : $(( $\x27\\x24\\x28bash -c true\\x29\x27 )) || true' "cause=ansi_c_quote_forbidden"
-s2_mutant S2.arith-nested-paren $'        (( (1 + (2)) && true + \x27$(bash -c true)\x27 )) || true' "cause=arith_construct_forbidden"
-s2_mutant S2.for-c-style $'        for (( \x27$(bash -c true)\x27; ; true )); do break; done || true' "cause=arith_construct_forbidden"
+s2_mutant S2.arith-nested-paren $'        (( (1 + (2)) && true + \x27$(bash -c true)\x27 )) || true' "cause=arith_construct_forbidden token=("
+s2_mutant S2.for-c-style $'        for (( \x27$(bash -c true)\x27; ; true )); do break; done || true' "cause=c_style_for_forbidden"
 s2_mutant S2.param-nested-dq $'        echo "${x:-"\x27"}" ; bash -c true # \x27' "cause=param_exp_quote_or_subst_forbidden"
-s2_mutant S2.subst-param-nested-dq $'        echo "$(: "${x:-")"}" && bash -c true)"' "cause=param_exp_quote_or_subst_forbidden"
+s2_mutant S2.subst-param-nested-dq $'        echo "$(: "${x:-")"}" && bash -c true)"' "cause=cmd_not_allowlisted token=bash"
 s2_mutant S2.sed-addr-flag-I $'        sed \x27/a/I e sh\x27 /dev/null' "cause=sed_exec_flag"
 s2_mutant S2.sed-y-delim $'        sed \x27y;a;/;; e sh\x27 /dev/null' "cause=sed_exec_flag"
+s2_mutant S2.arith-subshell-backtrack '        ((sh -c true) && true)' "cause=arith_construct_forbidden"
+s2_mutant S2.dollar-arith-subshell '        out=$((sh -c "id") && true)' "cause=arith_construct_forbidden"
+s2_mutant S2.arith-param-paren $'        : $(( ${x:-"(("} ))\n        bash -c true # ))' "cause=param_exp_quote_or_subst_forbidden"
+s2_mutant S2.locale-quote-export '        export $"TAR_OPTIONS"=--to-command=sh' "cause=locale_quote_forbidden"
+s2_mutant S2.locale-quote-tar '        tar $"--to-command=sh" -xf /dev/null' "cause=locale_quote_forbidden"
 # S.2 vacuity check (empty run bodies must fail) + non-canonical must-PASS check
 assert_fixture_dir "$WORK"
 python3 -I - "$ACTION_YML" "$WORK/s2-empty.yml" "$WORK/s2-mustpass.yml" "$_emit_line" <<'PY'
@@ -4952,11 +4988,12 @@ fi
 # 441 -> 508 (2026-12-12, #13696 loader residual routes): H2c (8), H2d (1), H5b (1), new-9 M5.* (9),
 # G2.2e.* (+4 net), G1.5.* (+9), G1.8-curl (1), S4.paths-mint (1), S2.* wrapper/trap/tar/proc-subst/vacuity/mustpass (18),
 # S3.exec.* clean + 6 failure arms + 9 deletion/comment mutants (16). Measured: 508 real (509 passed - 1 selftest), rows 8.8 and 9 skipped.
-# 508 -> 547 (2026-12-12, #13696 review fix rounds 1-4): +4 H2c DNS/curl vars, +1 G2.2d-empty, +1 G3.legacy,
-# +31 S2.* closed-subset & cause-asserted parser mutants (incl. param-exp, balanced (( )), for((, ANSI-C,
-# closed sed s/// allow-list, nested-dq-subst-case), +1 S3.exec.authrc0 (+1 pre-existing headroom = +39). Measured: 547 real.
+# 508 -> 552 (2026-12-12, #13696 review fix rounds 1-5): +4 H2c DNS/curl vars, +1 G2.2d-empty, +1 G3.legacy,
+# +36 S2.* closed-subset & cause-asserted parser mutants (incl. param-exp, flat adjacent-)) (( ))/$(( )),
+# for((, ANSI-C/locale quoting, closed sed s/// allow-list, nested-dq-subst-case), +1 S3.exec.authrc0
+# (+1 pre-existing headroom = +44). Measured: 552 real.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=547
+MIN_ASSERTIONS=552
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
