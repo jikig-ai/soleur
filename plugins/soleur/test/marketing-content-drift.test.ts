@@ -2,6 +2,7 @@
 // Closes #2666, #2665, #2664, #2663, #2659, #2658, #2657 (Ref #2656).
 //
 // Test 1 prose sweep allowlist (DO NOT scan these directories):
+//   - knowledge-base/marketing/archive/**             — frozen archived CaaS marketing queues/artifacts (#13980)
 //   - knowledge-base/marketing/audits/**              — frozen historical audit snapshots
 //   - knowledge-base/marketing/distribution-content/**— dated social posts and drafts (numbers correct at post time)
 //   - knowledge-base/marketing/copy/**                — page copy drafts with baked-in product stats
@@ -25,6 +26,7 @@ const DOCS_ROOT = join(REPO_ROOT, "plugins", "soleur", "docs");
 const SITE_ROOT = join(REPO_ROOT, "_site");
 
 const PROSE_NUMERAL_ALLOWLIST = [
+  join(KB_ROOT, "marketing", "archive"),
   join(KB_ROOT, "marketing", "audits"),
   join(KB_ROOT, "marketing", "distribution-content"),
   join(KB_ROOT, "marketing", "copy"),
