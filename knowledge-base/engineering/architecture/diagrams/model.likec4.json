@@ -1208,7 +1208,7 @@
 },
 "technology": "cloudflared (ONE tunnel; ONE connector live in prod: web-2, which joins the Soleur-account tunnel at its replace after the ADR-329 tunnel phase — the role moved permanently off LUKS-pinned web-1 for the 2026-10 eMudhra advisory (web-1 cannot be re-imaged; ADR-304). The web_tunnel_connector gate is construction-time only)",
 "description": {
-"txt": "Zero-trust inbound access — no exposed ports. ONE tunnel (tunnel.tf). On the Soleur account (#12931, ADR-329): PR #12958 (merged 2026-11-28) recreated the tunnel and its Access gate there, which forced a web-2 replace because the tunnel token reaches a host only as create-time user_data. Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. It carries THREE ingress rules (deploy./ssh./registry.). DETERMINISM IS NOW STRUCTURAL, not one-connector: since #6594/PR-A all three ingress services are ORIGIN-RELATIVE (deploy. → http://10.0.1.10:9000, ssh. → ssh://10.0.1.10:22, registry. → tcp://10.0.1.30:5000), so whichever connector replica CF selects proxies to the correct origin (ADR-114 I2 discharged for all three). This — not 'localhost: means this host' — is what makes the management plane deterministic. NOT AN INVARIANT: the earlier 'exactly ONE connector, ADR-114 I1 enforced #6425' claim is FALSE in production. The server.tf web_tunnel_connector gate lives at cloud-init create-time user_data only, and hcloud_server.web carries ignore_changes=[user_data], so it never re-runs on a booted host. (Historical: web-2 booted 2026-07-13 BEFORE the gate merged 2026-07-15, so TWO connectors were live and measured; that web-2 was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: a fresh cattle web-2 (10.0.1.11, #6969) was born 2026-07-27 after the gate merged. Since ADR-304 (2026-10-27, eMudhra advisory) it is the connector host — the role moved permanently off unreplaceable web-1; it is also a scheduler-less standby (runs the #8495 watchdog dispatch clock), web_colocate_inngest=false.) I1 is a construction-time gate presented as a runtime precondition — it governs only future fresh hosts, and that stays true after #6441: the NIC gate added there is FIRST-BOOT (runcmd is once-per-instance), so a fresh connector host now waits for its private address before registering and DEFERS rather than aborting on timeout, but no gate re-runs on a host that is already up. CF binds ingress to a TUNNEL and picks a connector per edge colo; before the origin-relative pin a SECOND connector silently made every non-fan-out route (deploy-status, inngest-liveness, infra-config WRITEs, ssh.) answer from whichever replica the caller's colo selected — #6425 (16h of false inngest-down alarms), #6594 (a false-green infra-config apply), #6416. Origin-relative ingress makes that harmless: the coin flip no longer determines correctness. Standing guard: the */15 connector census in scheduled-inngest-health.yml (web-server-dispatched every 15 min, #8495; GHA cron fallback) (vantage-independent; a response-poll is colo-sticky and proves nothing). Management plane only: app.soleur.ai does NOT traverse the tunnel (direct CF-proxied A record, dns.tf); no cloudflared on zot/git-data/inngest (ADR-096)."
+"txt": "Zero-trust inbound access — no exposed ports. ONE tunnel (tunnel.tf). On the Soleur account (#12931, ADR-329): PR #12958 (merged 2026-11-28) recreated the tunnel and its Access gate there, which forced a web-2 replace because the tunnel token reaches a host only as create-time user_data. Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. It carries THREE ingress rules (deploy./ssh./registry.). DETERMINISM IS NOW STRUCTURAL, not one-connector: since #6594/PR-A all three ingress services are ORIGIN-RELATIVE (deploy. → http://10.0.1.10:9000, ssh. → ssh://<local.jump_holder>:22 (10.0.1.10 when web-1, 10.0.1.70 when bastion; #12867 J-b2), registry. → tcp://10.0.1.30:5000), so whichever connector replica CF selects proxies to the correct origin (ADR-114 I2 discharged for all three). This — not 'localhost: means this host' — is what makes the management plane deterministic. NOT AN INVARIANT: the earlier 'exactly ONE connector, ADR-114 I1 enforced #6425' claim is FALSE in production. The server.tf web_tunnel_connector gate lives at cloud-init create-time user_data only, and hcloud_server.web carries ignore_changes=[user_data], so it never re-runs on a booted host. (Historical: web-2 booted 2026-07-13 BEFORE the gate merged 2026-07-15, so TWO connectors were live and measured; that web-2 was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: a fresh cattle web-2 (10.0.1.11, #6969) was born 2026-07-27 after the gate merged. Since ADR-304 (2026-10-27, eMudhra advisory) it is the connector host — the role moved permanently off unreplaceable web-1; it is also a scheduler-less standby (runs the #8495 watchdog dispatch clock), web_colocate_inngest=false.) I1 is a construction-time gate presented as a runtime precondition — it governs only future fresh hosts, and that stays true after #6441: the NIC gate added there is FIRST-BOOT (runcmd is once-per-instance), so a fresh connector host now waits for its private address before registering and DEFERS rather than aborting on timeout, but no gate re-runs on a host that is already up. CF binds ingress to a TUNNEL and picks a connector per edge colo; before the origin-relative pin a SECOND connector silently made every non-fan-out route (deploy-status, inngest-liveness, infra-config WRITEs, ssh.) answer from whichever replica the caller's colo selected — #6425 (16h of false inngest-down alarms), #6594 (a false-green infra-config apply), #6416. Origin-relative ingress makes that harmless: the coin flip no longer determines correctness. Standing guard: the */15 connector census in scheduled-inngest-health.yml (web-server-dispatched every 15 min, #8495; GHA cron fallback) (vantage-independent; a response-poll is colo-sticky and proves nothing). Management plane only: app.soleur.ai does NOT traverse the tunnel (direct CF-proxied A record, dns.tf); no cloudflared on zot/git-data/inngest (ADR-096)."
 },
 "title": "Cloudflare Tunnel",
 "kind": "container",
@@ -1338,7 +1338,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It holds no jump role yet: CI's jump still lands on web-1 until #12867 J-b2 flips local.jump_holder; since #12867 J-b1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (from web-2, as soleur-jump). sshd is masked on the host born before #12867 PR B; TARGET state until the owner-gated replace boots the PR B template: sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row), unused until the jump PR; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -1500,6 +1500,17 @@
 },
 "id": "12uwtp6e65sao",
 "title": "Watchdog dispatch clock (#8495, ADR-248): an in-process poll on each deployed web host (NOT an Inngest function — it watches Inngest) dispatches scheduled-inngest-health.yml every 15 min, scheduled-zot-restart-loop.yml hourly and scheduled-inngest-probe-heartbeat.yml every 15 min (#9703), scheduled-betterstack-incident-mirror.yml every 15 min (#10390 — the Better Stack incident mirror, deliberately not Inngest-scheduled since it observes the Inngest/Better Stack paging substrate) and scheduled-deadman-heartbeat-feeder.yml hourly (#11631 — the archive-fed feeder for the luks-monitor and cost-capture dead-man heartbeats, dispatched from the clock so a scheduler outage cannot false-page them) via workflow_dispatch, with an actions:write App token scoped to this repo; a slot-scoped runs read plus per-slot jitter keeps the two hosts from double-dispatching; the workflows keep their `schedule:` crons as fallback, and their check-ins still flow github -> sentry"
+},
+"13hysldc1hshu": {
+"technology": "SSH direct-tcpip (private-net tcp/22)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "platform.infra.hetzner"
+},
+"id": "13hysldc1hshu",
+"title": "SSH direct-tcpip port-forward (soleur-jump, PermitOpen + uid-bound nft output row, #12867 J-b2): forwards CI SSH sessions to tcp/22 on every web host (web-1 and web-2) while local.jump_holder = bastion; each target web host is still authenticated end-to-end by its committed host key"
 },
 "13qyr2ft1u6ct": {
 "technology": "Docker/zot (private-net, plain-HTTP + insecure-registries)",
@@ -1695,17 +1706,6 @@
 },
 "id": "1d3me9ksz1bvh",
 "title": "cve-exposure gap issues in jikig-ai/soleur only, written solely through plugins/soleur/skills/cve-exposure/scripts/file-gap-issue.sh: CVE id + generalized class + the single status exposure-review-needed; never versions, hosts or 'not affected'; visible to publicReader (ADR-322)"
-},
-"1e8mbhsfzw5q5": {
-"technology": "SSH",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "1e8mbhsfzw5q5",
-"title": "Transport and root authentication LIVE (ADR-220 D1b accepted 2026-09-27). Reviewer-gated root SSH from git-data-cutover.yml (job `cutover`, environment web-platform-infra-apply, main only, serialized on git-data-state): through the ssh. tunnel to the jump holder (web-1 today), then a direct-tcpip channel from it to 10.0.1.20:22, both read from the one ssh_config the bridge's generator writes (#12867 J-a, R8: the root key and git-data's pin are bridge inputs, and GIT_DATA_SSH is ssh -F <that config>, whose git-data block reaches git-data by ProxyJump through Host jump, the same file WEB_HOST_SSH uses), authenticating end-to-end with the dedicated root key so no key or agent socket lands on web-1. The key is Terraform-minted in its own root (git-data-root-key), read at run time from the separate Doppler project soleur-git-data-root, and reaches the host only through a create of hcloud_server.git_data checked against a committed fingerprint. After the access gate the proof mode only reads the store (served by the LUKS mapper with its store marker bound, not frozen, empty) and the shape of its pre-receive fence, and exits. The flip, rollback, unfreeze and redeploy modes (#8211 PR2) write the freeze sentinel and clear it, write the prd flag through a windowed write token and redeploy the web fleet through the deploy webhook; the flip and the rollback end with a transactional probe over the same SSH path (provision, fenced push and remove with a synthetic id, zero residue) that proves erasure still works. The refs_assert mode (#11431, same job, store flag off) is read-only (it writes nothing to the store; the host session makes and removes one transient /dev/shm scratch directory): after the store probes one host session reads the replicated refs and prints counts and at most two commit ids, never a name. None of the cutover-job modes copies or mounts a volume: the store is born on LUKS (ADR-239) and rollback is flag-off only. Since #10138 the same environment, bridge and root key also serve a second root-SSH consumer, the `wipe` job (modes wipe_check, wipe, wipe_finish, snapshot_clear; the cutover job is skipped for them): its host verb (MODE=wipe_assert, one ssh session) writes nothing to the store or to the retired plaintext volume and prints fixed words and per-type counts only, never a name; wipe_finish and the post-detach read create nothing on the host, but in mode=wipe_check and mode=wipe the pre-detach read creates and removes one transient host-local device-mapper snapshot of the kernel read-only plaintext device (its copy-on-write file in RAM) and mounts that snapshot read-only to count top-level entry types, and mode=snapshot_clear removes a leftover one of those (no volume operation). No mode copies a volume, and the retired plaintext volume is deleted through the Hetzner API edge, never through the host. A failed, stranded or cancelled run is reported by the separate notify-failure job (an issue plus an ops email) and never by this edge. Host keys PINNED on both hops (ADR-237, accepted 2026-09-27): web-1 by its committed ECDSA-P256 pin, git-data by its Terraform-minted ED25519 key, rotated on every replace and published as the TF-owned prd secret GIT_DATA_SSH_HOST_KEY, which the flag precheck reads with the prd token it already holds. web-1 can no longer impersonate git-data; a pinned key authenticates the host, not its answers (ADR-220 amendment log). THE READ CREDENTIAL'S SCOPE CHANGES (#8209, ADR-241 D7), and it is the half ADR-220 explicitly deferred: DOPPLER_TOKEN_GIT_DATA_ROOT stops being a REPO secret — which any workflow on any branch of this PUBLIC repo could name, so 'reviewer-gated, main only' described the cutover JOB and never the credential — and becomes an ENVIRONMENT secret on web-platform-infra-apply under the SAME NAME. Same name deliberately: this workflow is #8211-owned and needs no edit, because its cutover job already declares that environment and an environment secret overrides a repo secret of the same name. The Terraform-minted token and the repo secret are FORGOTTEN by Terraform (removed blocks carrying lifecycle destroy = false, so both live objects keep serving until they are replaced — that is what makes the change safe to merge ahead of any out-of-band step), then revoked. The second path to the same key moves too: web-platform/git-data-root-key/terraform.tfstate, which the prd_terraform backend keys could read, relocates to the soleur-terraform-state-privileged bucket that only a bucket-scoped Tier-B token reads (see the github -> cloudflare edge). Both paths ADR-220's D4 'repo-secret reach' residual named are therefore closed AS TO BRANCH-WORKFLOW REACH, and NOT as to a prd repo-secret holder: that holder still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can rewrite the very deployment-branch policy the new carrier rests on. That is ADR-241 residual R1, filed at p1, and it is why ADR-241 D2 is `proposed` rather than `accepted` and why ADR-220's D4 residual is addressed but not closed"
 },
 "1eaio9u8uvb3o": {
 "source": {
@@ -2130,17 +2130,6 @@
 "id": "1vl3we0kfwysm",
 "title": "Sessions and encrypted keys"
 },
-"1vx5fvizmnn4r": {
-"technology": "cloudflared ingress → 10.0.1.10 (ORIGIN-relative — ADR-114 I2 discharged, #6594)",
-"source": {
-"model": "platform.infra.tunnel"
-},
-"target": {
-"model": "platform.infra.hetzner"
-},
-"id": "1vx5fvizmnn4r",
-"title": "deploy. → http://10.0.1.10:9000 (webhook) and ssh. → ssh://10.0.1.10:22 — ORIGIN-RELATIVE to web-1's private IP since #6594/PR-A (was localhost:, the ADR-114 I2 anti-pattern). Whichever connector replica CF selects now proxies to web-1, the only host that serves these routes — so the edge is deterministic BY CONSTRUCTION (I2 discharged), not merely 'inert while one connector holds'. Matches the registry. edge, already origin-relative (10.0.1.30). /hooks/deploy still fans out to peers over the private net (ADR-068 Option B); deploy-status, inngest-liveness and infra-config do NOT fan out — with the origin-relative pin they no longer need to, since they answer from web-1 regardless of colo. DELIVERY IS NOT ACTIVATION (ADR-161, #7103): the infra-config route WRITES files, and systemd reads a drop-in only when its unit is (re)started — so until #7146 this edge delivered corrected vector/inngest-heartbeat drop-ins, reported ok, and left both units running the revoked credential they had been started with. The handler now restarts the units it configures and reports a per-unit verdict the CI gate adjudicates, graded on effect (ActiveState + an advanced ExecMainStartTimestamp) because try-restart exits 0 on a failed unit and, on Type=simple, means 'forked' rather than 'running'. THE DELIVERY↔ACTIVATION BOUNDARY IS infra-config-install.sh's drop-in shape gate, and it is load-bearing rather than hygienic: systemd merges drop-ins AFTER the unit body and vector.service runs User=deploy, so once anything on this route can root-restart a unit, an unvalidated *.service.d/*.conf becomes arbitrary execution (User=root, a replaced ExecStart=). The gate ships before the DROPIN_TRY_RESTART grant for that reason; the ordering is an invariant, not a preference. #7220 CORRECTS TWO THINGS HERE. (a) 'The handler now restarts the units it configures' was only half-true from #7146 until #7220: the handler's own `systemctl daemon-reload` ran as User=deploy with NO sudoers grant, returned 'Interactive authentication required', and set -e aborted AFTER all 19 files were written but BEFORE any unit was reconciled — so this edge delivered 19/19 files, published a frame of HARDCODED ZEROS naming nothing (files_total=0, restarts:[] — the EXIT trap's constants, not measurements), and activated nothing, for ~3 months. It did NOT report per-unit verdicts: the handler died before the reconciliation loop, so there was never a verdict to report — that absence is PR-A's whole narrative and the reason the CI gate read files_total=0 as 'delivered nothing'. The two drop-in-only units carry drop-ins in FILE_MAP and are absent from RESTART_MAP, so THIS channel never restarted them — but 'neither RESTART_MAP nor the grant set' was wrong: inngest-server IS in the grant set (INNGEST_RESTART/START/STOP/QUIESCE/ENABLE). The honest claim, and it is no softer: the HANDLER's reload never ran, so activation VIA THE CONFIG CHANNEL never happened for either unit. A second, co-located channel exists — ci-deploy.sh's `case inngest)` runs inngest-bootstrap.sh as root, which itself does daemon-reload plus `systemctl restart inngest-server.service` and the heartbeat units — so incidental reconciliation may have covered some units on some deploys, and the config channel had no way to know which. Unknown coverage, not proven staleness. (b) The boundary is now TWO gates, not one: the drop-in shape gate PLUS a *.service CONTENT PIN (exact sha256), because a reload grant lets systemd adopt a rewritten FULL unit and a permitted-directive grammar cannot bound a file whose job is to carry ExecStart=. Generalised invariant: every content gate ships before the grant that makes its file class ADOPTABLE — not merely before the grant that restarts it."
-},
 "1x9puneosvswd": {
 "technology": "CLI (doppler run soleur-inngest; the cutover-flip unit bounded --only-secrets, the rest not yet)",
 "source": {
@@ -2172,6 +2161,17 @@
 },
 "id": "1xrpzrr8q19ef",
 "title": "Injects secrets"
+},
+"1z8krepgwue9x": {
+"technology": "cloudflared ingress → 10.0.1.10 (deploy. always; ssh. while local.jump_holder = web-1; ORIGIN-relative — ADR-114 I2)",
+"source": {
+"model": "platform.infra.tunnel"
+},
+"target": {
+"model": "platform.infra.hetzner"
+},
+"id": "1z8krepgwue9x",
+"title": "deploy. → http://10.0.1.10:9000 (webhook) and ssh. → ssh://10.0.1.10:22 while local.jump_holder = web-1 (#12867 J-b2 moves ssh. to tunnel -> bastion while local.jump_holder = bastion) — ORIGIN-RELATIVE to web-1's private IP since #6594/PR-A (was localhost:, the ADR-114 I2 anti-pattern). Whichever connector replica CF selects now proxies to web-1, the only host that serves these routes — so the edge is deterministic BY CONSTRUCTION (I2 discharged), not merely 'inert while one connector holds'. Matches the registry. edge, already origin-relative (10.0.1.30). /hooks/deploy still fans out to peers over the private net (ADR-068 Option B); deploy-status, inngest-liveness and infra-config do NOT fan out — with the origin-relative pin they no longer need to, since they answer from web-1 regardless of colo. DELIVERY IS NOT ACTIVATION (ADR-161, #7103): the infra-config route WRITES files, and systemd reads a drop-in only when its unit is (re)started — so until #7146 this edge delivered corrected vector/inngest-heartbeat drop-ins, reported ok, and left both units running the revoked credential they had been started with. The handler now restarts the units it configures and reports a per-unit verdict the CI gate adjudicates, graded on effect (ActiveState + an advanced ExecMainStartTimestamp) because try-restart exits 0 on a failed unit and, on Type=simple, means 'forked' rather than 'running'. THE DELIVERY↔ACTIVATION BOUNDARY IS infra-config-install.sh's drop-in shape gate, and it is load-bearing rather than hygienic: systemd merges drop-ins AFTER the unit body and vector.service runs User=deploy, so once anything on this route can root-restart a unit, an unvalidated *.service.d/*.conf becomes arbitrary execution (User=root, a replaced ExecStart=). The gate ships before the DROPIN_TRY_RESTART grant for that reason; the ordering is an invariant, not a preference. #7220 CORRECTS TWO THINGS HERE. (a) 'The handler now restarts the units it configures' was only half-true from #7146 until #7220: the handler's own `systemctl daemon-reload` ran as User=deploy with NO sudoers grant, returned 'Interactive authentication required', and set -e aborted AFTER all 19 files were written but BEFORE any unit was reconciled — so this edge delivered 19/19 files, published a frame of HARDCODED ZEROS naming nothing (files_total=0, restarts:[] — the EXIT trap's constants, not measurements), and activated nothing, for ~3 months. It did NOT report per-unit verdicts: the handler died before the reconciliation loop, so there was never a verdict to report — that absence is PR-A's whole narrative and the reason the CI gate read files_total=0 as 'delivered nothing'. The two drop-in-only units carry drop-ins in FILE_MAP and are absent from RESTART_MAP, so THIS channel never restarted them — but 'neither RESTART_MAP nor the grant set' was wrong: inngest-server IS in the grant set (INNGEST_RESTART/START/STOP/QUIESCE/ENABLE). The honest claim, and it is no softer: the HANDLER's reload never ran, so activation VIA THE CONFIG CHANNEL never happened for either unit. A second, co-located channel exists — ci-deploy.sh's `case inngest)` runs inngest-bootstrap.sh as root, which itself does daemon-reload plus `systemctl restart inngest-server.service` and the heartbeat units — so incidental reconciliation may have covered some units on some deploys, and the config channel had no way to know which. Unknown coverage, not proven staleness. (b) The boundary is now TWO gates, not one: the drop-in shape gate PLUS a *.service CONTENT PIN (exact sha256), because a reload grant lets systemd adopt a rewritten FULL unit and a permitted-directive grammar cannot bound a file whose job is to carry ExecStart=. Generalised invariant: every content gate ships before the grant that makes its file class ADOPTABLE — not merely before the grant that restarts it."
 },
 "1znxrryemygiq": {
 "technology": "curl -> Better Stack Logs (HTTPS)",
@@ -2629,6 +2629,17 @@
 "id": "2oopzc7ylykai",
 "title": "apply-web-platform-infra.yml issues READ-ONLY GETs to the Cloudflare rulesets API (ADR-136, #6767): the pre-apply entrypoint gate (a step AFTER `terraform plan` and BEFORE the main `terraform apply`) and the guarded entrypoint-audit dispatch both enumerate a `kind=zone`/`kind=root` ruleset's phase entrypoint via CF_API_TOKEN_RULESETS and FAIL-CLOSED if a whole-list create-from-absent would clobber live dashboard-created rules. GETs only — no writes ride this edge; the ruleset APPLY itself goes through Terraform's cloudflare provider. ACCOUNT SPLIT (#12931, ADR-329): the rulesets GETs and every provider write target the Soleur account and its soleur.ai zone, while the R2 state backend described below stays on the legacy account. Distinct from the api -> cloudflare DNS-edit edge (different token, different concern). NOT ON THIS EDGE, AND RECORDED HERE BECAUSE THE MODEL CARRIES NO SEPARATE ONE: every CI Terraform run also reaches Cloudflare R2 as its S3-compatible STATE BACKEND, with an AWS_* key pair that is neither CF_API_TOKEN_RULESETS nor the DNS-edit token. Since #8209/ADR-241 that path is TIERED and there are TWO state buckets, not one. (a) soleur-terraform-state keeps the web-platform, infra/github, sentry and the other roots' objects; its Tier-A key pair in prd_terraform becomes READ-ONLY, and the read/write pair moves to Tier B as TF_STATE_AWS_* — before that split a branch actor could FORGE state a later main run acts on, for example by swapping a doppler_service_token.key that a main run then publishes (ADR-241 residual R7, closed at the runbook's state-key step). Every backend-credential extraction in a Tier-B job therefore prefers the Tier-B pair and falls back to the prd_terraform pair, which is what makes the change work in both the before and after states. (b) soleur-terraform-state-privileged is a SECOND bucket (cloudflare_r2_bucket.terraform_state_privileged in infra-privileged-environment.tf) holding exactly one object, the git-data root-key state — the state that contains the private key that is root on the host storing every connected user's repositories. Only a bucket-scoped Tier-B token reads it, and that token is operator-minted because no credential here can mint one programmatically (ADR-130). The separation is real rather than nominal because the prd_terraform keys are BUCKET-SCOPED, measured: ListBuckets returns AccessDenied while ListObjectsV2 returned all seven objects of the shared bucket — so a bucket they are not scoped to is genuinely out of reach, which is what reverses ADR-220's D2.1 shared-bucket amendment. The root's backend is now PARTIAL (no literal bucket; -backend-config=bucket=$BUCKET), and the legacy bucket is refused once the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set."
 },
+"2p04ibwa142xp": {
+"technology": "SSH",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "2p04ibwa142xp",
+"title": "Transport and root authentication LIVE (ADR-220 D1b accepted 2026-09-27). Reviewer-gated root SSH from git-data-cutover.yml (job `cutover`, environment web-platform-infra-apply, main only, serialized on git-data-state): through the ssh. tunnel to the jump holder (local.jump_holder: web-1 or bastion, #12867 J-b2), then a direct-tcpip channel from it to 10.0.1.20:22, both read from the one ssh_config the bridge's generator writes (#12867 J-a, R8: the root key and git-data's pin are bridge inputs, and GIT_DATA_SSH is ssh -F <that config>, whose git-data block reaches git-data by ProxyJump through Host jump, the same file WEB_HOST_SSH uses), authenticating end-to-end with the dedicated root key so no key or agent socket lands on the jump holder. The key is Terraform-minted in its own root (git-data-root-key), read at run time from the separate Doppler project soleur-git-data-root, and reaches the host only through a create of hcloud_server.git_data checked against a committed fingerprint. After the access gate the proof mode only reads the store (served by the LUKS mapper with its store marker bound, not frozen, empty) and the shape of its pre-receive fence, and exits. The flip, rollback, unfreeze and redeploy modes (#8211 PR2) write the freeze sentinel and clear it, write the prd flag through a windowed write token and redeploy the web fleet through the deploy webhook; the flip and the rollback end with a transactional probe over the same SSH path (provision, fenced push and remove with a synthetic id, zero residue) that proves erasure still works. The refs_assert mode (#11431, same job, store flag off) is read-only (it writes nothing to the store; the host session makes and removes one transient /dev/shm scratch directory): after the store probes one host session reads the replicated refs and prints counts and at most two commit ids, never a name. None of the cutover-job modes copies or mounts a volume: the store is born on LUKS (ADR-239) and rollback is flag-off only. Since #10138 the same environment, bridge and root key also serve a second root-SSH consumer, the `wipe` job (modes wipe_check, wipe, wipe_finish, snapshot_clear; the cutover job is skipped for them): its host verb (MODE=wipe_assert, one ssh session) writes nothing to the store or to the retired plaintext volume and prints fixed words and per-type counts only, never a name; wipe_finish and the post-detach read create nothing on the host, but in mode=wipe_check and mode=wipe the pre-detach read creates and removes one transient host-local device-mapper snapshot of the kernel read-only plaintext device (its copy-on-write file in RAM) and mounts that snapshot read-only to count top-level entry types, and mode=snapshot_clear removes a leftover one of those (no volume operation). No mode copies a volume, and the retired plaintext volume is deleted through the Hetzner API edge, never through the host. A failed, stranded or cancelled run is reported by the separate notify-failure job (an issue plus an ops email) and never by this edge. Host keys PINNED on both hops (ADR-237/ADR-327, accepted 2026-09-27): the jump holder by its committed pin (web-1 ECDSA-P256 or bastion ED25519 per local.jump_holder), git-data by its Terraform-minted ED25519 key, rotated on every replace and published as the TF-owned prd secret GIT_DATA_SSH_HOST_KEY, which the flag precheck reads with the prd token it already holds. The jump holder can no longer impersonate git-data; a pinned key authenticates the host, not its answers (ADR-220 amendment log). THE READ CREDENTIAL'S SCOPE CHANGES (#8209, ADR-241 D7), and it is the half ADR-220 explicitly deferred: DOPPLER_TOKEN_GIT_DATA_ROOT stops being a REPO secret — which any workflow on any branch of this PUBLIC repo could name, so 'reviewer-gated, main only' described the cutover JOB and never the credential — and becomes an ENVIRONMENT secret on web-platform-infra-apply under the SAME NAME. Same name deliberately: this workflow is #8211-owned and needs no edit, because its cutover job already declares that environment and an environment secret overrides a repo secret of the same name. The Terraform-minted token and the repo secret are FORGOTTEN by Terraform (removed blocks carrying lifecycle destroy = false, so both live objects keep serving until they are replaced — that is what makes the change safe to merge ahead of any out-of-band step), then revoked. The second path to the same key moves too: web-platform/git-data-root-key/terraform.tfstate, which the prd_terraform backend keys could read, relocates to the soleur-terraform-state-privileged bucket that only a bucket-scoped Tier-B token reads (see the github -> cloudflare edge). Both paths ADR-220's D4 'repo-secret reach' residual named are therefore closed AS TO BRANCH-WORKFLOW REACH, and NOT as to a prd repo-secret holder: that holder still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can rewrite the very deployment-branch policy the new carrier rests on. That is ADR-241 residual R1, filed at p1, and it is why ADR-241 D2 is `proposed` rather than `accepted` and why ADR-220's D4 residual is addressed but not closed"
+},
 "2pdvbpkpcib7q": {
 "technology": "systemd unit dependency",
 "source": {
@@ -2772,6 +2783,17 @@
 "id": "2xpiytccx0iz5",
 "title": "Opens untrusted PR — head code runs in fix-constraints Stage A (pull_request, contents:read, no write token) (ADR-074)"
 },
+"2xqnm9fw083vg": {
+"technology": "SSH direct-tcpip (private-net 10.0.1.20:22)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "2xqnm9fw083vg",
+"title": "SSH direct-tcpip port-forward (soleur-jump, PermitOpen + uid-bound nft output row, #12867 J-b2, ADR-220): forwards CI cutover/wipe sessions to 10.0.1.20:22 while local.jump_holder = bastion; end-to-end root auth and git-data ED25519 host-key pin unchanged"
+},
 "2y0vw08qdazzk": {
 "technology": "systemd",
 "source": {
@@ -2891,6 +2913,17 @@
 },
 "id": "353gbjnv45y6p",
 "title": "Step 1"
+},
+"357vjsuwcziw": {
+"technology": "cloudflared ingress → 10.0.1.70:22 (ssh. while local.jump_holder = bastion)",
+"source": {
+"model": "platform.infra.tunnel"
+},
+"target": {
+"model": "platform.infra.bastion"
+},
+"id": "357vjsuwcziw",
+"title": "ssh. → ssh://10.0.1.70:22 while local.jump_holder = bastion (#12867 J-b2, ADR-327) — ORIGIN-RELATIVE to the bastion's private IP (10.0.1.70); reversible to web-1 (tunnel -> hetzner) via stacked drain PR J-c"
 },
 "35lwdsec3w474": {
 "technology": "Terminal / systemctl --user",
@@ -3433,17 +3466,6 @@
 "id": "9bc4egt92g8c",
 "title": "DSAR export (#13366, ADR-068 addendum 2026-12-02): when this host does not hold every live worktree lease, fetches every refs/soleur/worktrees/*/heads/* tip into a 0700 temp dir under WORKTREE_ROOT, dedupes by tree and exports it (manifest workspace_source; uncommitted changes not included); an unreadable store fails the job (workspace_source_unavailable), it never ships a partial archive. Host key pinned (ADR-237)"
 },
-"a5zxni8vhj4v": {
-"technology": "cloudflared access tcp/ssh (CF Access service token; admission liveness-gated in-bridge since #7133)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "platform.infra.tunnel"
-},
-"id": "a5zxni8vhj4v",
-"title": "CI reaches the deny-all-public zot host to dual-push release images, and reaches web-1's shell for the 29 server.tf terraform_data SSH provisioners (28 plus the read-only web_1_host_key_probe, the count web-host-provisioner-parity.test.sh pins as FLOOR_RESOURCES; #13311 added disk_monitor_install_web2; #12007 added host_kernel_marker_install and host_kernel_marker_install_web2, both operator-applied rather than delivered by the merge; #9151 added deploy_pipeline_fix_web2 and #9534 added egress_gateway and egress_gateway_web2; every web-2 resource is reached through the bridge's own -L forward to web-2 through the jump holder, with web-2's pinned host key on the connection block and no new tunnel ingress) — both ONLY through this tunnel, via CF Access service tokens (separate tokens per route, so registry-write rotates independently of host-shell access). The ssh. hop also carries git-data-cutover.yml's jump to the git-data store (ADR-220). TRANSPORT IS ONE GENERATED ssh_config (#12867 J-a, ADR-327): the bridge's only config writer, write-ssh-config.sh, emits Host jump for the jump holder (tunnel.tf local.jump_holder, web-1 today) and one ProxyJump-through-jump block per other target, each with its own login and pin; the holder's own name and private address are aliases of Host jump, so web-1 is reached directly with no self-hop. Bash callers dial ssh -F <that config> with no NAT. Terraform's Go client ignores ssh_config, so in Terraform mode the bridge NATs the holder's public IP :22 to the jump listener and each other web host's public IP :22 to a local -L forward through Host jump. Before any caller dials, a no-auth up-check proves the jump answers with the holder's pinned key, Terraform mode logs in with the CI key to a web holder at Host jump and to each forwarded web host before any NAT, and the bridge's teardown.sh removes the NAT rules, the forward, cloudflared and the key on every exit. HOST KEY PINNED (ADR-237, #7226/#8125): web-1's ECDSA-P256 host key is a committed, reviewed pin (apps/web-platform/infra/web-1-ssh-host-key.pub, captured outside Cloudflare) that the generator writes into the generated config's strict known_hosts as the Host jump pin and that every Terraform connection block sets as host_key, so neither the CF edge nor anything else can stand in for web-1; a mismatch fails closed. ACCESS AND TUNNEL ARE SEPARABLE AND THIS EDGE DEPENDS ON BOTH — a distinction this model otherwise elides (there is no distinct Access node; it lives only in edge descriptions like this one). ADMISSION is decided by CF Access at the edge; TRANSPORT is the tunnel. They fail independently, and the Access failure is the one that looks healthy: cloudflared connects, the local 127.0.0.1:2222 listener opens, and `nc -z` succeeds, because the service-token handshake is refused only when a connection is actually proxied. 2026-07-28 CAUSE CLASS (#7095), a SECOND instance of the token-rotation shape recorded on the registry. edge above but on the ssh. route: the ci_ssh Access service token was rotated out-of-band during incident response, and since Cloudflare returns client_secret ONLY at create, both Terraform state and Doppler went stale invisibly while `terraform plan` stayed clean. Run 30650564509 built this bridge, DESTROYED terraform_data.{infra_config_handler_bootstrap,deploy_pipeline_fix}, and only then failed on `ssh: handshake failed: connection reset by peer` — leaving state emptier than reality and production undeployable for 3 days on a host whose cx33 type had 0/6 datacenter stock, i.e. unreplaceable. GATED SINCE #7133 (ADR-154): the shared cf-tunnel-ssh-bridge composite's FINAL step asserts Access still admits the credential and fails with a named reason (ci_ssh_access_denied / ci_ssh_liveness_unverifiable / ci_ssh_liveness_unavailable) BEFORE any caller's terraform runs. Repair path is the ci-ssh-token-replace dispatch arm, never a host replace."
-},
 "ajv7s70947f": {
 "technology": "Slack push",
 "source": {
@@ -3884,6 +3906,17 @@
 },
 "id": "wvpwh4w4n02u",
 "title": "ONE web host runs a cloudflared connector in prod: web-2 since ADR-304 (2026-10-27) — the role moved permanently off LUKS-pinned web-1, which cannot be re-imaged; the fsn1 web-2 was retired 2026-07-17 (#6538/#6463) and the current cattle web-2 (10.0.1.11, #6969, a scheduler-less standby (runs the #8495 watchdog dispatch clock) with web_colocate_inngest=false) carries the connector on its next replace. Historically TWO were live: the server.tf web_tunnel_connector gate (#6425) was meant to leave only web-1, but it lives at cloud-init create-time user_data and hcloud_server.web has ignore_changes=[user_data], so it never re-ran on web-2 (booted 2026-07-13, before the gate merged 2026-07-15). Registration is ALSO NIC-gated at first boot since #6441 (ADR-114 I1): runcmd waits for the host's expected private address before `cloudflared service install`, then defers rather than aborting — post-#6594 a connector without its private NIC serves NOTHING, since all three ingress services are private-IP-relative. Like the #6425 gate this is create-time user_data only, so NO gate re-runs on a host that is already up: web-1's LIVE registration is not NIC-gated and never will be by this mechanism. So ssh:// and deploy. ingress are NOT deterministic by one-connector — they are deterministic because #6594/PR-A made their services origin-relative to web-1 (ADR-114 I2 discharged). CF still picks a connector per edge colo; the origin-relative pin makes that choice irrelevant to correctness. NOTE: the 'in-band hostname tripwire' this edge previously credited to the SSH provisioners does NOT exist — measured 2026-07-17, zero host-identity assertions in the 12 connection{} inlines (ADR-068:413's claim is false). The only retained absorption layer is ADR-068's private-net fan-out (deploy only)."
+},
+"x6cd7x7qwqdh": {
+"technology": "cloudflared access tcp/ssh (CF Access service token; admission liveness-gated in-bridge since #7133)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "platform.infra.tunnel"
+},
+"id": "x6cd7x7qwqdh",
+"title": "CI reaches the deny-all-public zot host to dual-push release images, and reaches web hosts' shells for the 29 server.tf terraform_data SSH provisioners (28 plus the read-only web_1_host_key_probe, the count web-host-provisioner-parity.test.sh pins as FLOOR_RESOURCES; #13311 added disk_monitor_install_web2; #12007 added host_kernel_marker_install and host_kernel_marker_install_web2, both operator-applied rather than delivered by the merge; #9151 added deploy_pipeline_fix_web2 and #9534 added egress_gateway and egress_gateway_web2; every non-holder web host resource — web-2 while local.jump_holder = web-1, and both web-1 and web-2 while local.jump_holder = bastion — is reached through the bridge's own -L forward through Host jump, with each host's pinned host key on the connection block and no new tunnel ingress) — both ONLY through this tunnel, via CF Access service tokens (separate tokens per route, so registry-write rotates independently of host-shell access). The ssh. hop also carries git-data-cutover.yml's jump to the git-data store (ADR-220). TRANSPORT IS ONE GENERATED ssh_config (#12867 J-a/J-b2, ADR-327): the bridge's only config writer, write-ssh-config.sh, emits Host jump for the jump holder (tunnel.tf local.jump_holder: web-1 or bastion) and one ProxyJump-through-jump block per other target, each with its own login and pin; when the holder is a web host its own name and private address are aliases of Host jump so there is no self-hop, and when the holder is bastion every web host (web-1 and web-2) proxies through Host jump. Bash callers dial ssh -F <that config> with no NAT. Terraform's Go client ignores ssh_config, so in Terraform mode when local.jump_holder is a web host the bridge NATs that holder's public IP :22 to the jump listener and each non-holder web host's public IP :22 to a local -L forward through Host jump, and when local.jump_holder is bastion Terraform dials no bastion public IP and every web host's public IP :22 (both web-1 and web-2) is NATted to a local -L forward through Host jump. Before any caller dials, a no-auth up-check proves the jump answers with the holder's pinned key, Terraform mode logs in with the CI key to a web holder at Host jump and to each forwarded web host before any NAT, and the bridge's teardown.sh removes the NAT rules, the forwards, cloudflared and the key on every exit. HOST KEY PINNED (ADR-237/ADR-327, #7226/#8125/#12867): each admissible jump holder's host key is a committed, reviewed pin (apps/web-platform/infra/web-1-ssh-host-key.pub ECDSA-P256 for web-1, apps/web-platform/infra/bastion-ssh-host-key.pub ED25519 for bastion) that the generator writes into the generated config's strict known_hosts as the Host jump pin and that every Terraform connection block sets as host_key for its target host, so neither the CF edge nor anything else can stand in for the jump or target; a mismatch fails closed. ACCESS AND TUNNEL ARE SEPARABLE AND THIS EDGE DEPENDS ON BOTH — a distinction this model otherwise elides (there is no distinct Access node; it lives only in edge descriptions like this one). ADMISSION is decided by CF Access at the edge; TRANSPORT is the tunnel. They fail independently, and the Access failure is the one that looks healthy: cloudflared connects, the local 127.0.0.1:2222 listener opens, and `nc -z` succeeds, because the service-token handshake is refused only when a connection is actually proxied. 2026-07-28 CAUSE CLASS (#7095), a SECOND instance of the token-rotation shape recorded on the registry. edge above but on the ssh. route: the ci_ssh Access service token was rotated out-of-band during incident response, and since Cloudflare returns client_secret ONLY at create, both Terraform state and Doppler went stale invisibly while `terraform plan` stayed clean. Run 30650564509 built this bridge, DESTROYED terraform_data.{infra_config_handler_bootstrap,deploy_pipeline_fix}, and only then failed on `ssh: handshake failed: connection reset by peer` — leaving state emptier than reality and production undeployable for 3 days on a host whose cx33 type had 0/6 datacenter stock, i.e. unreplaceable. GATED SINCE #7133 (ADR-154): the shared cf-tunnel-ssh-bridge composite's FINAL step asserts Access still admits the credential and fails with a named reason (ci_ssh_access_denied / ci_ssh_liveness_unverifiable / ci_ssh_liveness_unavailable) BEFORE any caller's terraform runs. Repair path is the ci-ssh-token-replace dispatch arm, never a host replace."
 },
 "xk2aw9ze5kta": {
 "technology": "guest-side LUKS2 on a Hetzner block volume, /dev/mapper/workspaces (ADR-119 cutover certified 2026-07-23; workspaces-luks-verify run 30040444418: ready=true, workspace_count=8 expected=8 — the earlier 2026-07-20 landing was auto-reverted by its dead-man 27 min later, #6812, and is superseded)",
@@ -8557,16 +8590,16 @@
 "parent": null,
 "relations": [
 "11l15c18hxs15",
-"1e8mbhsfzw5q5",
 "1lhs1dhaddyly",
 "1ofrp838pka8h",
 "1p9p2q3cf0u6q",
 "2g0w538bran25",
+"2p04ibwa142xp",
 "2tj8f33jl4xt5",
 "2yr82vu9vvbf7",
 "3uqa0opk3z597",
 "7lwv9h6xngcj",
-"a5zxni8vhj4v"
+"x6cd7x7qwqdh"
 ],
 "color": "gray",
 "line": "dashed",
@@ -18187,7 +18220,7 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 18134,
+"width": 17311,
 "height": 3114
 },
 "nodes": [
@@ -18216,7 +18249,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 10127,
+"x": 8468,
 "y": 858,
 "width": 331,
 "height": 180,
@@ -18252,7 +18285,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 13683,
+"x": 13129,
 "y": 0,
 "width": 327,
 "height": 180,
@@ -18288,7 +18321,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 12171,
+"x": 10986,
 "y": 407,
 "width": 345,
 "height": 180,
@@ -18324,7 +18357,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 5942,
+"x": 5633,
 "y": 858,
 "width": 356,
 "height": 180,
@@ -18373,7 +18406,7 @@
 "tags": [],
 "notation": "Person",
 "kind": "actor",
-"x": 11445,
+"x": 11045,
 "y": 1279,
 "width": 362,
 "height": 180,
@@ -18436,7 +18469,7 @@
 "notation": "System",
 "kind": "system",
 "depth": 1,
-"x": 2843,
+"x": 3577,
 "y": 325,
 "width": 1314,
 "height": 302,
@@ -18470,7 +18503,7 @@
 ],
 "notation": "Data store",
 "kind": "database",
-"x": 14121,
+"x": 13567,
 "y": 0,
 "width": 346,
 "height": 180,
@@ -18508,7 +18541,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11860,
+"x": 11604,
 "y": 1699,
 "width": 341,
 "height": 180,
@@ -18546,7 +18579,7 @@
 "notation": "Container",
 "technology": "React, Next.js",
 "kind": "container",
-"x": 2883,
+"x": 3617,
 "y": 407,
 "width": 324,
 "height": 180,
@@ -18581,7 +18614,7 @@
 "notation": "Container",
 "technology": "Supabase Auth",
 "kind": "container",
-"x": 3317,
+"x": 4051,
 "y": 407,
 "width": 344,
 "height": 180,
@@ -18632,7 +18665,7 @@
 "notation": "Container",
 "technology": "Next.js API",
 "kind": "container",
-"x": 3771,
+"x": 4505,
 "y": 407,
 "width": 346,
 "height": 180,
@@ -18766,7 +18799,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11707,
+"x": 10423,
 "y": 858,
 "width": 346,
 "height": 180,
@@ -18842,9 +18875,9 @@
 "platform.infra.coordinator",
 "platform.infra.hetzner",
 "platform.infra.supabase",
-"platform.infra.gitDataStore",
 "platform.infra.bastion",
 "platform.infra.workspacesVolume",
+"platform.infra.gitDataStore",
 "platform.infra.inngest",
 "platform.infra.inngestPostgres",
 "platform.infra.inngestRedis"
@@ -18946,7 +18979,7 @@
 "notation": "Data store",
 "technology": "Supabase (inbox_item, mig 122)",
 "kind": "database",
-"x": 1782,
+"x": 2253,
 "y": 848,
 "width": 336,
 "height": 200,
@@ -18982,7 +19015,7 @@
 "notation": "Data store",
 "technology": "Supabase (approval_request, mig 180)",
 "kind": "database",
-"x": 1323,
+"x": 2700,
 "y": 848,
 "width": 348,
 "height": 200,
@@ -19018,7 +19051,7 @@
 "notation": "Data store",
 "technology": "Supabase (beta_contacts, interview_notes, beta_contact_stage_transitions, beta_contact_access_log; mig 126 + 127)",
 "kind": "database",
-"x": 882,
+"x": 1812,
 "y": 848,
 "width": 330,
 "height": 200,
@@ -19164,7 +19197,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 13670,
+"x": 13116,
 "y": 407,
 "width": 353,
 "height": 180,
@@ -19201,7 +19234,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 8431,
+"x": 7675,
 "y": 1279,
 "width": 331,
 "height": 180,
@@ -19240,7 +19273,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 9983,
+"x": 8959,
 "y": 1699,
 "width": 379,
 "height": 180,
@@ -19276,7 +19309,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 15569,
+"x": 15237,
 "y": 858,
 "width": 361,
 "height": 180,
@@ -19313,7 +19346,7 @@
 "tags": [],
 "notation": "System",
 "kind": "system",
-"x": 12969,
+"x": 13065,
 "y": 1699,
 "width": 359,
 "height": 180,
@@ -19351,7 +19384,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12139,
+"x": 11739,
 "y": 1279,
 "width": 349,
 "height": 180,
@@ -19391,7 +19424,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12163,
+"x": 10879,
 "y": 858,
 "width": 362,
 "height": 180,
@@ -19427,7 +19460,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 16721,
+"x": 16389,
 "y": 858,
 "width": 364,
 "height": 180,
@@ -19463,7 +19496,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 16041,
+"x": 15709,
 "y": 858,
 "width": 347,
 "height": 180,
@@ -19499,7 +19532,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 15123,
+"x": 14791,
 "y": 857,
 "width": 336,
 "height": 182,
@@ -19538,7 +19571,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 13439,
+"x": 12593,
 "y": 1699,
 "width": 362,
 "height": 180,
@@ -19574,7 +19607,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 17196,
+"x": 16864,
 "y": 858,
 "width": 350,
 "height": 180,
@@ -19610,7 +19643,7 @@
 "notation": "Data store",
 "technology": "Supabase (legal_acceptance, legal_reauth_event; mig 184; legal_acceptance_ack; mig 185)",
 "kind": "database",
-"x": 2228,
+"x": 3158,
 "y": 848,
 "width": 333,
 "height": 200,
@@ -19633,6 +19666,7 @@
 "outEdges": [
 "9u6rtk",
 "1wbme1k",
+"ipuixa",
 "y5ykmz"
 ],
 "title": "Cloudflare Tunnel",
@@ -19644,13 +19678,13 @@
 "size": "md"
 },
 "description": {
-"txt": "Zero-trust inbound access — no exposed ports. ONE tunnel (tunnel.tf). On the Soleur account (#12931, ADR-329): PR #12958 (merged 2026-11-28) recreated the tunnel and its Access gate there, which forced a web-2 replace because the tunnel token reaches a host only as create-time user_data. Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. It carries THREE ingress rules (deploy./ssh./registry.). DETERMINISM IS NOW STRUCTURAL, not one-connector: since #6594/PR-A all three ingress services are ORIGIN-RELATIVE (deploy. → http://10.0.1.10:9000, ssh. → ssh://10.0.1.10:22, registry. → tcp://10.0.1.30:5000), so whichever connector replica CF selects proxies to the correct origin (ADR-114 I2 discharged for all three). This — not 'localhost: means this host' — is what makes the management plane deterministic. NOT AN INVARIANT: the earlier 'exactly ONE connector, ADR-114 I1 enforced #6425' claim is FALSE in production. The server.tf web_tunnel_connector gate lives at cloud-init create-time user_data only, and hcloud_server.web carries ignore_changes=[user_data], so it never re-runs on a booted host. (Historical: web-2 booted 2026-07-13 BEFORE the gate merged 2026-07-15, so TWO connectors were live and measured; that web-2 was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: a fresh cattle web-2 (10.0.1.11, #6969) was born 2026-07-27 after the gate merged. Since ADR-304 (2026-10-27, eMudhra advisory) it is the connector host — the role moved permanently off unreplaceable web-1; it is also a scheduler-less standby (runs the #8495 watchdog dispatch clock), web_colocate_inngest=false.) I1 is a construction-time gate presented as a runtime precondition — it governs only future fresh hosts, and that stays true after #6441: the NIC gate added there is FIRST-BOOT (runcmd is once-per-instance), so a fresh connector host now waits for its private address before registering and DEFERS rather than aborting on timeout, but no gate re-runs on a host that is already up. CF binds ingress to a TUNNEL and picks a connector per edge colo; before the origin-relative pin a SECOND connector silently made every non-fan-out route (deploy-status, inngest-liveness, infra-config WRITEs, ssh.) answer from whichever replica the caller's colo selected — #6425 (16h of false inngest-down alarms), #6594 (a false-green infra-config apply), #6416. Origin-relative ingress makes that harmless: the coin flip no longer determines correctness. Standing guard: the */15 connector census in scheduled-inngest-health.yml (web-server-dispatched every 15 min, #8495; GHA cron fallback) (vantage-independent; a response-poll is colo-sticky and proves nothing). Management plane only: app.soleur.ai does NOT traverse the tunnel (direct CF-proxied A record, dns.tf); no cloudflared on zot/git-data/inngest (ADR-096)."
+"txt": "Zero-trust inbound access — no exposed ports. ONE tunnel (tunnel.tf). On the Soleur account (#12931, ADR-329): PR #12958 (merged 2026-11-28) recreated the tunnel and its Access gate there, which forced a web-2 replace because the tunnel token reaches a host only as create-time user_data. Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. It carries THREE ingress rules (deploy./ssh./registry.). DETERMINISM IS NOW STRUCTURAL, not one-connector: since #6594/PR-A all three ingress services are ORIGIN-RELATIVE (deploy. → http://10.0.1.10:9000, ssh. → ssh://<local.jump_holder>:22 (10.0.1.10 when web-1, 10.0.1.70 when bastion; #12867 J-b2), registry. → tcp://10.0.1.30:5000), so whichever connector replica CF selects proxies to the correct origin (ADR-114 I2 discharged for all three). This — not 'localhost: means this host' — is what makes the management plane deterministic. NOT AN INVARIANT: the earlier 'exactly ONE connector, ADR-114 I1 enforced #6425' claim is FALSE in production. The server.tf web_tunnel_connector gate lives at cloud-init create-time user_data only, and hcloud_server.web carries ignore_changes=[user_data], so it never re-runs on a booted host. (Historical: web-2 booted 2026-07-13 BEFORE the gate merged 2026-07-15, so TWO connectors were live and measured; that web-2 was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: a fresh cattle web-2 (10.0.1.11, #6969) was born 2026-07-27 after the gate merged. Since ADR-304 (2026-10-27, eMudhra advisory) it is the connector host — the role moved permanently off unreplaceable web-1; it is also a scheduler-less standby (runs the #8495 watchdog dispatch clock), web_colocate_inngest=false.) I1 is a construction-time gate presented as a runtime precondition — it governs only future fresh hosts, and that stays true after #6441: the NIC gate added there is FIRST-BOOT (runcmd is once-per-instance), so a fresh connector host now waits for its private address before registering and DEFERS rather than aborting on timeout, but no gate re-runs on a host that is already up. CF binds ingress to a TUNNEL and picks a connector per edge colo; before the origin-relative pin a SECOND connector silently made every non-fan-out route (deploy-status, inngest-liveness, infra-config WRITEs, ssh.) answer from whichever replica the caller's colo selected — #6425 (16h of false inngest-down alarms), #6594 (a false-green infra-config apply), #6416. Origin-relative ingress makes that harmless: the coin flip no longer determines correctness. Standing guard: the */15 connector census in scheduled-inngest-health.yml (web-server-dispatched every 15 min, #8495; GHA cron fallback) (vantage-independent; a response-poll is colo-sticky and proves nothing). Management plane only: app.soleur.ai does NOT traverse the tunnel (direct CF-proxied A record, dns.tf); no cloudflared on zot/git-data/inngest (ADR-096)."
 },
 "tags": [],
 "notation": "Container",
 "technology": "cloudflared (ONE tunnel; ONE connector live in prod: web-2, which joins the Soleur-account tunnel at its replace after the ADR-329 tunnel phase — the role moved permanently off LUKS-pinned web-1 for the 2026-10 eMudhra advisory (web-1 cannot be re-imaged; ADR-304). The web_tunnel_connector gate is construction-time only)",
 "kind": "container",
-"x": 3138,
+"x": 1348,
 "y": 858,
 "width": 353,
 "height": 180,
@@ -19721,7 +19755,7 @@
 "notation": "Data store",
 "technology": "Self-hosted Redis — TLS, EU (Phase 4a)",
 "kind": "database",
-"x": 2672,
+"x": 882,
 "y": 848,
 "width": 356,
 "height": 200,
@@ -19777,7 +19811,7 @@
 "kind": "system",
 "depth": 1,
 "navigateTo": "components",
-"x": 12360,
+"x": 12104,
 "y": 2068,
 "width": 2396,
 "height": 743,
@@ -19815,7 +19849,7 @@
 "notation": "Container",
 "technology": "Node — co-located sticky reverse-proxy",
 "kind": "container",
-"x": 1769,
+"x": 1919,
 "y": 1279,
 "width": 356,
 "height": 180,
@@ -19834,6 +19868,7 @@
 "inEdges": [
 "9u6rtk",
 "cvbblz",
+"9mslq4",
 "1k162hk",
 "11w44nh",
 "1o6a6df"
@@ -19866,7 +19901,7 @@
 "notation": "Container",
 "technology": "Hetzner Cloud",
 "kind": "container",
-"x": 2661,
+"x": 2957,
 "y": 1279,
 "width": 346,
 "height": 180,
@@ -19903,7 +19938,7 @@
 "notation": "Container",
 "technology": "Markdown SKILL.md",
 "kind": "container",
-"x": 13882,
+"x": 13626,
 "y": 2150,
 "width": 336,
 "height": 180,
@@ -19940,7 +19975,7 @@
 "notation": "Container",
 "technology": "Markdown Agent Defs",
 "kind": "container",
-"x": 13452,
+"x": 13196,
 "y": 2150,
 "width": 320,
 "height": 180,
@@ -19978,7 +20013,7 @@
 "notation": "Component",
 "technology": "Python 3 stdlib (redactor + stdio JSON-RPC relay) + bash PreToolUse hook",
 "kind": "component",
-"x": 14328,
+"x": 14072,
 "y": 2150,
 "width": 387,
 "height": 180,
@@ -20013,7 +20048,7 @@
 "notation": "Component",
 "technology": "bash PreToolUse hook + Perl shell lexer (hooks/lib/shell-argv.pl, spans byte-identical to .claude/hooks/lib/filing-shape.pl)",
 "kind": "component",
-"x": 12400,
+"x": 12658,
 "y": 2150,
 "width": 427,
 "height": 180,
@@ -20048,7 +20083,7 @@
 "notation": "Component",
 "technology": "bash PreToolUse hook + the same Perl shell lexer (hooks/lib/shell-argv.pl)",
 "kind": "component",
-"x": 12938,
+"x": 12144,
 "y": 2150,
 "width": 403,
 "height": 180,
@@ -20087,7 +20122,7 @@
 "notation": "Data store",
 "technology": "PostgreSQL",
 "kind": "database",
-"x": 1769,
+"x": 2679,
 "y": 1699,
 "width": 356,
 "height": 180,
@@ -20099,57 +20134,18 @@
 }
 },
 {
-"id": "platform.infra.gitDataStore",
-"parent": "platform.infra",
-"level": 1,
-"children": [],
-"inEdges": [
-"1e417t0",
-"34vvg9",
-"9odx0l",
-"e2l047"
-],
-"outEdges": [
-"1lzrun6",
-"153tox8",
-"uc0vn9"
-],
-"title": "Shared git-data",
-"modelRef": "platform.infra.gitDataStore",
-"shape": "storage",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Shared bare git repos (objects/refs) over the private net; per-user worktrees stay host-local on NVMe. The git-data host holds the per-ref monotonic max generation and writer-side-CAS-rejects stale lease writes (ADR-068). BORN (ADR-149); the store is LIVE since 2026-11-05, when the LUKS cutover flip (git-data-cutover.yml mode=flip, run 42042079868) set `GIT_DATA_STORE_ENABLED=true` (every write path is gated on that flag, #6976); #5274 stays open for the GA soak and the plaintext wipe. The host reports its own boot correctness off-host (#6982, ADR-149 item 1): boot-stage fatals to Sentry from a baked DSN, a `stage:boot_complete` signal, and gc faults to Better Stack. Since #9438 (ADR-283) it also pushes its own recurring liveness heartbeat (a 60 s timer that pings only while its local health checks pass; armed 2026-10-12 after a measured beat on the replaced host). The birth route is gated MECHANICALLY by `git_data_rung2_rehearsal_gate`, which refuses unless `git-data-rung2-boot-evidence.env` attests a rung-2 boot rehearsal hash-bound to the CURRENT template (a hash-of-hashes over the cloud-init plus every `file()`-bound payload) and, since #8010, names a completed, successful `workflow_dispatch` run of the rehearsal workflow on `main` that uploaded a boot-evidence artifact and whose `head_sha` re-hashes to that evidence (resolved live through the GitHub REST API), with the Sentry cross-check verdict required in the file. CI root access for the cutover is ADR-220's (see the github -> gitDataStore edge). AT REST: from PR1 of #8211 (ADR-239) the render ALWAYS serves the LUKS mapper `/dev/mapper/git-data` (`hcloud_volume.git_data_luks`, git-data-luks.tf) at `/mnt/git-data`, from boot — there is no plaintext/LUKS selector and no runtime repoint, and the serving change reached production through an ordinary `git_data_host_replace` (ADR-237 post-merge step 3) while the store was empty and `GIT_DATA_STORE_ENABLED` was off. The first such replace (2026-09-24) destroyed the last host that served the PLAINTEXT ext4 `hcloud_volume.git_data` (`format = \"ext4\"`, no LUKS apparatus) and FATALed on that volume's dirty journal; the replace carrying the forward fix (ADR-239 amendment 2026-09-24) booted a host on 2026-09-25 (run 36118115758) that served the then-empty store from the LUKS mapper (ADR-239 accepted 2026-09-27). The retired plaintext volume was deleted at the provider API on 2026-10-27 (ADR-239 Amendment 2026-10-27) and its ledger exception is retired. The bootstrap's plaintext arm stays (ADR-239 Amendment 2026-10-28): once per instance it sets any plaintext device kernel read-only and reads it through a throwaway dm snapshot whose copy-on-write lives in RAM (ADR-239 amendment 2026-09-24), only to prove its post-journal-replay tree holds no repository (the arm's design purpose, not a finding about the deleted device), and while the literal volume id remains a host rebirth boots into the `plaintext_unverified` FATAL (ADR-239 Amendment 2026-10-26, item 4); the host replace, rotate and create gates no longer demand the retired plaintext addresses, and each route refuses through a plaintext-id interlock until that literal is blanked (ADR-239 Amendment 2026-10-28). Every store-acting script refuses unless `findmnt -n -o SOURCE --mountpoint /mnt/git-data` EQUALS the mapper and the bootstrap has written /etc/git-data/store-verified. Since #8210 the LUKS mapper is reopened on EVERY boot by a systemd oneshot that fetches the passphrase from Doppler at boot (never from disk), so the store survives a reboot rather than silently vanishing at the first one"
-},
-"tags": [],
-"notation": "Data store",
-"technology": "Bare git repos over private net",
-"kind": "database",
-"x": 2692,
-"y": 1689,
-"width": 333,
-"height": 200,
-"labelBBox": {
-"x": 18,
-"y": 29,
-"width": 297,
-"height": 139
-}
-},
-{
 "id": "platform.infra.bastion",
 "parent": "platform.infra",
 "level": 1,
 "children": [],
 "inEdges": [
+"ipuixa",
 "vwur7g",
 "154kaa6"
 ],
 "outEdges": [
+"9mslq4",
+"hh7ckz",
 "1rzyg9h",
 "d37j3g"
 ],
@@ -20162,13 +20158,13 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It holds no jump role yet: CI's jump still lands on web-1 until #12867 J-b2 flips local.jump_holder; since #12867 J-b1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (from web-2, as soleur-jump). sshd is masked on the host born before #12867 PR B; TARGET state until the owner-gated replace boots the PR B template: sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row), unused until the jump PR; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "tags": [],
 "notation": "Container",
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "kind": "container",
-"x": 3136,
+"x": 2212,
 "y": 1699,
 "width": 356,
 "height": 180,
@@ -20203,7 +20199,7 @@
 "notation": "Data store",
 "technology": "Hetzner Cloud block volume — guest-side LUKS2, mounted /mnt/data via /dev/mapper/workspaces, bind-mounted into the app container as /workspaces",
 "kind": "database",
-"x": 1295,
+"x": 1738,
 "y": 1689,
 "width": 363,
 "height": 200,
@@ -20242,7 +20238,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12371,
+"x": 12055,
 "y": 1699,
 "width": 427,
 "height": 180,
@@ -20280,7 +20276,7 @@
 "notation": "Data store",
 "technology": "Markdown + YAML",
 "kind": "database",
-"x": 13876,
+"x": 13620,
 "y": 2571,
 "width": 348,
 "height": 200,
@@ -20317,7 +20313,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 16173,
+"x": 16477,
 "y": 2581,
 "width": 372,
 "height": 180,
@@ -20326,6 +20322,49 @@
 "y": 29,
 "width": 337,
 "height": 119
+}
+},
+{
+"id": "platform.infra.gitDataStore",
+"parent": "platform.infra",
+"level": 1,
+"children": [],
+"inEdges": [
+"1e417t0",
+"34vvg9",
+"9odx0l",
+"hh7ckz",
+"e2l047"
+],
+"outEdges": [
+"1lzrun6",
+"153tox8",
+"uc0vn9"
+],
+"title": "Shared git-data",
+"modelRef": "platform.infra.gitDataStore",
+"shape": "storage",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Shared bare git repos (objects/refs) over the private net; per-user worktrees stay host-local on NVMe. The git-data host holds the per-ref monotonic max generation and writer-side-CAS-rejects stale lease writes (ADR-068). BORN (ADR-149); the store is LIVE since 2026-11-05, when the LUKS cutover flip (git-data-cutover.yml mode=flip, run 42042079868) set `GIT_DATA_STORE_ENABLED=true` (every write path is gated on that flag, #6976); #5274 stays open for the GA soak and the plaintext wipe. The host reports its own boot correctness off-host (#6982, ADR-149 item 1): boot-stage fatals to Sentry from a baked DSN, a `stage:boot_complete` signal, and gc faults to Better Stack. Since #9438 (ADR-283) it also pushes its own recurring liveness heartbeat (a 60 s timer that pings only while its local health checks pass; armed 2026-10-12 after a measured beat on the replaced host). The birth route is gated MECHANICALLY by `git_data_rung2_rehearsal_gate`, which refuses unless `git-data-rung2-boot-evidence.env` attests a rung-2 boot rehearsal hash-bound to the CURRENT template (a hash-of-hashes over the cloud-init plus every `file()`-bound payload) and, since #8010, names a completed, successful `workflow_dispatch` run of the rehearsal workflow on `main` that uploaded a boot-evidence artifact and whose `head_sha` re-hashes to that evidence (resolved live through the GitHub REST API), with the Sentry cross-check verdict required in the file. CI root access for the cutover is ADR-220's (see the github -> gitDataStore edge). AT REST: from PR1 of #8211 (ADR-239) the render ALWAYS serves the LUKS mapper `/dev/mapper/git-data` (`hcloud_volume.git_data_luks`, git-data-luks.tf) at `/mnt/git-data`, from boot — there is no plaintext/LUKS selector and no runtime repoint, and the serving change reached production through an ordinary `git_data_host_replace` (ADR-237 post-merge step 3) while the store was empty and `GIT_DATA_STORE_ENABLED` was off. The first such replace (2026-09-24) destroyed the last host that served the PLAINTEXT ext4 `hcloud_volume.git_data` (`format = \"ext4\"`, no LUKS apparatus) and FATALed on that volume's dirty journal; the replace carrying the forward fix (ADR-239 amendment 2026-09-24) booted a host on 2026-09-25 (run 36118115758) that served the then-empty store from the LUKS mapper (ADR-239 accepted 2026-09-27). The retired plaintext volume was deleted at the provider API on 2026-10-27 (ADR-239 Amendment 2026-10-27) and its ledger exception is retired. The bootstrap's plaintext arm stays (ADR-239 Amendment 2026-10-28): once per instance it sets any plaintext device kernel read-only and reads it through a throwaway dm snapshot whose copy-on-write lives in RAM (ADR-239 amendment 2026-09-24), only to prove its post-journal-replay tree holds no repository (the arm's design purpose, not a finding about the deleted device), and while the literal volume id remains a host rebirth boots into the `plaintext_unverified` FATAL (ADR-239 Amendment 2026-10-26, item 4); the host replace, rotate and create gates no longer demand the retired plaintext addresses, and each route refuses through a plaintext-id interlock until that literal is blanked (ADR-239 Amendment 2026-10-28). Every store-acting script refuses unless `findmnt -n -o SOURCE --mountpoint /mnt/git-data` EQUALS the mapper and the bootstrap has written /etc/git-data/store-verified. Since #8210 the LUKS mapper is reopened on EVERY boot by a systemd oneshot that fetches the passphrase from Doppler at boot (never from disk), so the store survives a reboot rather than silently vanishing at the first one"
+},
+"tags": [],
+"notation": "Data store",
+"technology": "Bare git repos over private net",
+"kind": "database",
+"x": 3158,
+"y": 2140,
+"width": 333,
+"height": 200,
+"labelBBox": {
+"x": 18,
+"y": 29,
+"width": 297,
+"height": 139
 }
 },
 {
@@ -20360,7 +20399,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10695,
+"x": 9671,
 "y": 1699,
 "width": 345,
 "height": 180,
@@ -20405,7 +20444,7 @@
 "notation": "Container",
 "technology": "Dedicated Hetzner host, private-net 10.0.1.40:8288/:8289",
 "kind": "container",
-"x": 2236,
+"x": 3146,
 "y": 1699,
 "width": 346,
 "height": 180,
@@ -20447,7 +20486,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10286,
+"x": 9662,
 "y": 2150,
 "width": 354,
 "height": 180,
@@ -20482,7 +20521,7 @@
 "notation": "Data store",
 "technology": "PostgreSQL — dedicated EU project, Supavisor session pooler :5432",
 "kind": "database",
-"x": 1851,
+"x": 2230,
 "y": 2140,
 "width": 346,
 "height": 200,
@@ -20517,7 +20556,7 @@
 "notation": "Container",
 "technology": "Self-hosted Redis — AOF on /mnt/data",
 "kind": "container",
-"x": 2307,
+"x": 2686,
 "y": 2150,
 "width": 362,
 "height": 180,
@@ -20554,7 +20593,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 14826,
+"x": 16045,
 "y": 2150,
 "width": 356,
 "height": 180,
@@ -20591,7 +20630,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 17540,
+"x": 14792,
 "y": 2149,
 "width": 344,
 "height": 182,
@@ -20634,7 +20673,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 7920,
+"x": 7588,
 "y": 858,
 "width": 325,
 "height": 180,
@@ -20681,7 +20720,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10269,
+"x": 9645,
 "y": 2581,
 "width": 388,
 "height": 180,
@@ -20719,7 +20758,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10905,
+"x": 10468,
 "y": 2934,
 "width": 345,
 "height": 180,
@@ -20739,72 +20778,60 @@
 "label": "Conversation PII origin — the operator \ncaptures notes about this third party",
 "points": [
 [
-10459,
-1020
+8800,
+1024
 ],
 [
-10486,
-1030
+8827,
+1034
 ],
 [
-10515,
-1040
+8855,
+1042
 ],
 [
-10542,
+8883,
 1048
 ],
 [
-10669,
-1086
+9037,
+1081
 ],
 [
-10720,
-1040
+10160,
+1038
 ],
 [
-10834,
+10302,
 1108
 ],
 [
-10889,
-1141
+10359,
+1137
 ],
 [
-10870,
-1188
+10339,
+1187
 ],
 [
-10926,
+10394,
 1219
 ],
 [
-11097,
-1313
+10501,
+1280
 ],
 [
-11172,
-1234
+10824,
+1325
 ],
 [
-11362,
-1279
-],
-[
-11386,
-1284
-],
-[
-11411,
-1291
-],
-[
-11435,
-1298
+11035,
+1349
 ]
 ],
 "labelBBox": {
-"x": 10927,
+"x": 10395,
 "y": 1134,
 "width": 241,
 "height": 56
@@ -20825,48 +20852,48 @@
 "label": "Runs /go (local plugin CLI)",
 "points": [
 [
-11780,
+11380,
 1459
 ],
 [
-11815,
+11415,
 1475
 ],
 [
-11853,
+11453,
 1490
 ],
 [
-11890,
+11490,
 1499
 ],
 [
-12054,
-1539
+11640,
+1534
 ],
 [
-12485,
-1475
+12733,
+1469
 ],
 [
-12648,
+12879,
 1519
 ],
 [
-12781,
+12983,
 1554
 ],
 [
-12918,
-1631
+13082,
+1630
 ],
 [
-13015,
-1694
+13151,
+1693
 ]
 ],
 "labelBBox": {
-"x": 12905,
+"x": 13073,
 "y": 1553,
 "width": 169,
 "height": 39
@@ -20887,96 +20914,84 @@
 "label": "Browses and converses",
 "points": [
 [
-11445,
-1300
+11045,
+1307
 ],
 [
-11417,
-1292
+10978,
+1282
 ],
 [
-11389,
-1284
+10902,
+1252
 ],
 [
-11362,
-1279
-],
-[
-11196,
-1245
-],
-[
-10758,
-1286
-],
-[
-10603,
+10836,
 1219
 ],
 [
-10537,
-1190
+10753,
+1177
 ],
 [
-10550,
-1136
+10748,
+1135
 ],
 [
-10483,
+10660,
 1108
 ],
 [
-10272,
-1019
+10329,
+1006
 ],
 [
-9678,
-1082
+9416,
+1197
 ],
 [
-9451,
+9103,
 1048
 ],
 [
-8931,
-970
+8952,
+976
 ],
 [
-8824,
-829
+9007,
+835
 ],
 [
-8301,
+8855,
 766
 ],
 [
-8283,
-763
+8825,
+752
 ],
 [
-3182,
-767
+4128,
+769
 ],
 [
-3167,
+4097,
 758
 ],
 [
-3112,
-722
+4006,
+725
 ],
 [
-3081,
+3922,
 654
 ],
 [
-3064,
-597
+3863,
+594
 ]
 ],
 "labelBBox": {
-"x": 9452,
+"x": 9104,
 "y": 928,
 "width": 153,
 "height": 38
@@ -20997,60 +21012,60 @@
 "label": "Calls",
 "points": [
 [
-3135,
+3869,
 407
 ],
 [
-3172,
+3906,
 376
 ],
 [
-3216,
+3950,
 344
 ],
 [
-3262,
+3996,
 325
 ],
 [
-3344,
+4078,
 291
 ],
 [
-3371,
+4105,
 306
 ],
 [
-3460,
+4194,
 300
 ],
 [
-3574,
+4308,
 293
 ],
 [
-3610,
+4344,
 282
 ],
 [
-3716,
+4450,
 325
 ],
 [
-3761,
+4495,
 343
 ],
 [
-3804,
+4538,
 372
 ],
 [
-3841,
+4575,
 401
 ]
 ],
 "labelBBox": {
-"x": 3461,
+"x": 4195,
 "y": 258,
 "width": 57,
 "height": 39
@@ -21071,72 +21086,72 @@
 "label": "Spawns agent sessions",
 "points": [
 [
-3808,
+4544,
 587
 ],
 [
-3778,
+4514,
 603
 ],
 [
-3747,
-617
+4482,
+618
 ],
 [
-3716,
+4450,
 627
 ],
 [
-3677,
-640
+4418,
+637
 ],
 [
-3560,
-617
+4172,
+623
 ],
 [
-3533,
+4149,
 647
 ],
 [
-3500,
-684
+4115,
+683
 ],
 [
-3498,
-723
+4116,
+721
 ],
 [
-3533,
+4149,
 758
 ],
 [
-3540,
-764
+4159,
+769
 ],
 [
-4209,
-765
+4203,
+763
 ],
 [
 4218,
 766
 ],
 [
-4524,
-794
+4522,
+810
 ],
 [
-4876,
-864
+4875,
+875
 ],
 [
 5079,
-908
+914
 ]
 ],
 "labelBBox": {
-"x": 3534,
+"x": 4150,
 "y": 682,
 "width": 151,
 "height": 39
@@ -21198,35 +21213,47 @@
 "points": [
 [
 5089,
-994
+954
 ],
 [
-5023,
-1019
+4859,
+965
 ],
 [
-4950,
-1056
+4450,
+999
 ],
 [
-4897,
+4359,
 1108
 ],
 [
-4852,
-1152
+4328,
+1146
 ],
 [
-4822,
-1216
+4331,
+1178
 ],
 [
-4802,
-1269
+4359,
+1219
+],
+[
+4408,
+1288
+],
+[
+4493,
+1325
+],
+[
+4573,
+1345
 ]
 ],
 "labelBBox": {
-"x": 4898,
+"x": 4360,
 "y": 1109,
 "width": 323,
 "height": 106
@@ -21247,48 +21274,36 @@
 "label": "Guards, annotates, and rewrites tool \ninput before execution. SINCE ADR-227 \n(#8323) THERE IS A SECOND CONSUMER: the \n`PreCompact` arm emits plain prose read \nby the COMPACTION SUMMARIZER -- a ",
 "points": [
 [
-4583,
-1307
+4804,
+1279
 ],
 [
-4544,
-1285
+4826,
+1224
 ],
 [
-4508,
-1256
+4860,
+1155
 ],
 [
-4485,
-1219
-],
-[
-4459,
-1177
-],
-[
-4454,
-1146
-],
-[
-4485,
+4910,
 1108
 ],
 [
-4558,
-1018
+4957,
+1062
 ],
 [
-4877,
-977
+5021,
+1028
 ],
 [
-5079,
-960
+5080,
+1003
 ]
 ],
 "labelBBox": {
-"x": 4486,
+"x": 4911,
 "y": 1109,
 "width": 311,
 "height": 106
@@ -21310,107 +21325,107 @@
 "points": [
 [
 5422,
-1408
+1410
 ],
 [
-5574,
-1439
+5564,
+1441
 ],
 [
-5801,
+5771,
 1481
 ],
 [
-6001,
+5954,
 1499
 ],
 [
-6090,
-1506
+6062,
+1509
 ],
 [
-9149,
-1486
+7809,
+1488
 ],
 [
-9233,
+7914,
 1519
 ],
 [
-9300,
-1545
+8053,
+1559
 ],
 [
-9294,
-1587
+8077,
+1600
 ],
 [
-9353,
-1629
+8190,
+1689
 ],
 [
-9550,
-1770
+8289,
+1767
 ],
 [
-9598,
-1827
+8274,
+1840
 ],
 [
-9832,
+8390,
 1889
 ],
 [
-10147,
-1973
+8578,
+1969
 ],
 [
-12438,
-1910
+11856,
+1937
 ],
 [
-12761,
+12060,
 1949
 ],
 [
-12984,
-1976
+12552,
+1978
 ],
 [
-13031,
-2033
+12671,
+2030
 ],
 [
-13254,
+13163,
 2060
 ],
 [
-13286,
-2063
+13186,
+2061
 ],
 [
-13797,
-2057
+13550,
+2060
 ],
 [
-13827,
+13571,
 2068
 ],
 [
-13873,
+13617,
 2084
 ],
 [
-13917,
-2113
+13661,
+2114
 ],
 [
-13954,
+13698,
 2144
 ]
 ],
 "labelBBox": {
-"x": 9833,
+"x": 8391,
 "y": 1769,
 "width": 94,
 "height": 38
@@ -21432,107 +21447,95 @@
 "points": [
 [
 5422,
-1408
+1410
 ],
 [
-5574,
-1439
+5564,
+1441
 ],
 [
-5801,
+5771,
 1481
 ],
 [
-6001,
+5954,
 1499
 ],
 [
-6071,
-1505
+6004,
+1503
 ],
 [
-8479,
-1493
+7730,
+1496
 ],
 [
-8545,
+7775,
 1519
 ],
 [
-8612,
-1545
+7963,
+1611
 ],
 [
-8606,
-1587
+7878,
+1796
 ],
 [
-8665,
-1629
-],
-[
-8871,
-1773
-],
-[
-8924,
-1827
-],
-[
-9169,
+8066,
 1889
 ],
 [
-9500,
-1973
+8255,
+1983
 ],
 [
-11903,
-1924
+11666,
+1897
 ],
 [
-12244,
+11871,
 1949
 ],
 [
-12631,
-1978
+11974,
+1975
 ],
 [
-12724,
-2030
+11979,
+2034
 ],
 [
-13111,
+12082,
 2060
 ],
 [
-13143,
-2062
+12139,
+2074
 ],
 [
-13367,
-2057
+13086,
+2048
 ],
 [
-13397,
+13141,
 2068
 ],
 [
-13442,
+13186,
 2084
 ],
 [
-13484,
+13229,
 2113
 ],
 [
-13519,
+13264,
 2143
 ]
 ],
 "labelBBox": {
-"x": 9170,
+"x": 8067,
 "y": 1769,
 "width": 99,
 "height": 38
@@ -21553,156 +21556,168 @@
 "label": "[...]",
 "points": [
 [
-4117,
+4851,
 503
 ],
 [
-4709,
-519
+5346,
+517
 ],
 [
-6707,
-574
+6811,
+563
 ],
 [
-8356,
+8024,
 647
 ],
 [
-9316,
-690
+8584,
+686
 ],
 [
-9638,
-373
+8787,
+500
 ],
 [
-10514,
+9281,
 766
 ],
 [
-10676,
-838
+9423,
+842
 ],
 [
-10637,
-968
+9365,
+975
 ],
 [
-10795,
+9509,
 1048
 ],
 [
-10954,
-1129
+9771,
+1181
 ],
 [
-11031,
-1031
+10554,
+1009
 ],
 [
-11192,
+10831,
 1108
 ],
 [
-11257,
-1140
+10908,
+1136
 ],
 [
-11246,
-1189
+10903,
+1188
 ],
 [
-11312,
+10979,
 1219
 ],
 [
-11536,
-1320
+11180,
+1299
 ],
 [
-11640,
-1173
+11267,
+1184
 ],
 [
-11862,
+11462,
 1279
 ],
 [
-11987,
-1338
+11587,
+1339
 ],
 [
-11956,
+11556,
 1445
 ],
 [
-12084,
+11684,
 1499
 ],
 [
-12164,
-1532
+11798,
+1546
 ],
 [
-13556,
-1502
+13787,
+1472
 ],
 [
-13641,
+13901,
 1519
 ],
 [
-13775,
-1544
+13966,
+1545
 ],
 [
-13799,
-1584
+13959,
+1586
 ],
 [
-13928,
+14015,
 1629
 ],
 [
-14555,
-1846
+14308,
+1855
 ],
 [
-14960,
-1534
+14372,
+1957
 ],
 [
-15354,
+14728,
+2060
+],
+[
+14740,
+2063
+],
+[
+15182,
+2058
+],
+[
+15191,
 2068
 ],
 [
-15479,
-2237
+15288,
+2167
 ],
 [
-15382,
-2428
+15279,
+2272
 ],
 [
-15189,
-2511
+15191,
+2380
 ],
 [
-15021,
-2582
+15040,
+2565
 ],
 [
-14513,
-2633
+14324,
+2636
 ],
 [
-14235,
-2656
+13980,
+2659
 ]
 ],
 "labelBBox": {
-"x": 13929,
+"x": 14016,
 "y": 1561,
 "width": 25,
 "height": 18
@@ -21739,104 +21754,116 @@
 1499
 ],
 [
-5205,
-1544
+5157,
+1533
 ],
 [
-8244,
-1473
+7402,
+1504
 ],
 [
-8428,
+7541,
 1519
 ],
 [
-8531,
+7780,
 1544
 ],
 [
-8537,
-1601
+7833,
+1588
 ],
 [
-8639,
+8070,
 1629
 ],
 [
-9076,
-1750
+8266,
+1663
 ],
 [
-9232,
-1534
+8323,
+1630
 ],
 [
-9658,
+8513,
 1689
 ],
 [
-9798,
-1740
+8699,
+1747
 ],
 [
-9787,
-1841
+8715,
+1842
 ],
 [
-9928,
+8904,
 1889
 ],
 [
-10081,
+9106,
+1940
+],
+[
+12451,
 1941
 ],
 [
-12671,
-1944
-],
-[
-12832,
+12659,
 1949
 ],
 [
-12849,
-1950
+13426,
+1980
 ],
 [
-15225,
-2055
+13617,
+2012
 ],
 [
-15237,
+14383,
+2060
+],
+[
+14398,
+2061
+],
+[
+14505,
+2057
+],
+[
+14515,
 2068
 ],
 [
-15333,
-2168
+14610,
+2169
 ],
 [
-15323,
-2271
+14593,
+2265
 ],
 [
-15237,
+14515,
 2380
 ],
 [
-15114,
-2536
+14396,
+2556
 ],
 [
-14537,
-2619
+14151,
+2625
 ],
 [
-14235,
+13980,
 2652
 ]
 ],
 "labelBBox": {
-"x": 15135,
+"x": 14384,
 "y": 1975,
 "width": 200,
 "height": 56
@@ -21857,24 +21884,24 @@
 "label": "Reads/writes",
 "points": [
 [
-14050,
+13794,
 2330
 ],
 [
-14050,
+13794,
 2396
 ],
 [
-14050,
+13794,
 2488
 ],
 [
-14050,
+13794,
 2559
 ]
 ],
 "labelBBox": {
-"x": 14051,
+"x": 13795,
 "y": 2435,
 "width": 85,
 "height": 39
@@ -21895,24 +21922,24 @@
 "label": "Reads/writes",
 "points": [
 [
-13703,
+13447,
 2330
 ],
 [
-13772,
+13516,
 2398
 ],
 [
-13868,
+13612,
 2491
 ],
 [
-13941,
+13685,
 2563
 ]
 ],
 "labelBBox": {
-"x": 13884,
+"x": 13628,
 "y": 2435,
 "width": 85,
 "height": 39
@@ -21933,96 +21960,144 @@
 "label": "[...]",
 "points": [
 [
-3886,
+4620,
 587
 ],
 [
-3858,
+4592,
 643
 ],
 [
-3838,
+4572,
 713
 ],
 [
-3882,
+4616,
 758
 ],
 [
-3895,
-771
+4636,
+778
 ],
 [
-6551,
-757
+6672,
+750
 ],
 [
-6567,
+6696,
 766
 ],
 [
-6701,
-837
+6810,
+841
 ],
 [
-6638,
-955
+6705,
+969
 ],
 [
-6758,
+6816,
 1048
 ],
 [
-6821,
-1097
+6992,
+1173
 ],
 [
-6877,
-1046
+7581,
+1037
 ],
 [
-6927,
+7784,
 1108
 ],
 [
-6999,
-1198
+7865,
+1136
 ],
 [
-6999,
-1577
+7868,
+1175
 ],
 [
-6948,
+7942,
+1219
+],
+[
+7993,
+1249
+],
+[
+8031,
+1228
+],
+[
+8062,
+1279
+],
+[
+8113,
+1362
+],
+[
+8130,
+1429
+],
+[
+8062,
+1499
+],
+[
+8033,
+1529
+],
+[
+7349,
+1503
+],
+[
+7310,
+1519
+],
+[
+7243,
+1546
+],
+[
+7257,
+1602
+],
+[
+7190,
 1629
 ],
 [
-6855,
-1723
+6978,
+1713
 ],
 [
-2311,
-1662
+3314,
+1642
 ],
 [
-2181,
+3091,
 1689
 ],
 [
-2165,
+3075,
 1692
 ],
 [
-2148,
+3059,
 1697
 ],
 [
-2132,
+3043,
 1702
 ]
 ],
 "labelBBox": {
-"x": 6969,
+"x": 7943,
 "y": 1151,
 "width": 25,
 "height": 18
@@ -22044,120 +22119,144 @@
 "label": "Validates tokens",
 "points": [
 [
-3348,
+4092,
 587
 ],
 [
-3320,
-602
+4061,
+603
 ],
 [
-3291,
-616
+4029,
+618
 ],
 [
-3262,
+3996,
 627
 ],
 [
-3222,
-642
+3955,
+639
 ],
 [
-3194,
-614
+3258,
+617
 ],
 [
-3167,
+3228,
 647
 ],
 [
-3136,
-685
+3194,
+682
 ],
 [
-3132,
+3193,
 723
 ],
 [
-3167,
+3228,
 758
 ],
 [
-3183,
-773
+3242,
+771
 ],
 [
-6333,
-757
+6027,
+756
 ],
 [
-6353,
+6044,
 766
 ],
 [
-6510,
-834
+6172,
+838
 ],
 [
-6483,
-939
+6094,
+965
 ],
 [
-6615,
+6215,
 1048
 ],
 [
-6654,
-1080
+6229,
+1058
 ],
 [
-6681,
-1068
+7438,
+1265
 ],
 [
-6711,
-1108
+7449,
+1279
 ],
 [
-6854,
-1298
+7511,
+1354
 ],
 [
-6998,
-1460
+7515,
+1427
 ],
 [
-6831,
+7449,
+1499
+],
+[
+7410,
+1540
+],
+[
+7245,
+1496
+],
+[
+7193,
+1519
+],
+[
+7127,
+1548
+],
+[
+7140,
+1602
+],
+[
+7073,
 1629
 ],
 [
-6740,
-1721
+6868,
+1711
 ],
 [
-2307,
-1662
+3308,
+1643
 ],
 [
-2181,
+3091,
 1689
 ],
 [
-2165,
+3075,
 1692
 ],
 [
-2148,
+3059,
 1697
 ],
 [
-2132,
+3043,
 1702
 ]
 ],
 "labelBBox": {
-"x": 6793,
+"x": 7145,
 "y": 1143,
 "width": 107,
 "height": 39
@@ -22179,95 +22278,71 @@
 "points": [
 [
 5409,
-977
+1002
 ],
 [
-5538,
-998
+5462,
+1019
 ],
 [
-5724,
-1028
+5522,
+1036
 ],
 [
-5887,
+5578,
 1048
 ],
 [
-5955,
-1057
+5666,
+1068
 ],
 [
-6455,
-1057
+5921,
+1040
 ],
 [
-6501,
+5980,
 1108
 ],
 [
-6534,
-1145
+6030,
+1166
 ],
 [
-6533,
-1181
+6036,
+1516
 ],
 [
-6501,
-1219
-],
-[
-6380,
-1358
-],
-[
-6233,
-1162
-],
-[
-6089,
-1279
-],
-[
-5961,
-1383
-],
-[
-6098,
-1533
-],
-[
-5963,
+5903,
 1629
 ],
 [
-5878,
-1690
+5784,
+1730
 ],
 [
-2284,
-1667
+3244,
+1656
 ],
 [
-2181,
+3091,
 1689
 ],
 [
-2165,
+3075,
 1692
 ],
 [
-2149,
+3059,
 1697
 ],
 [
-2133,
+3043,
 1702
 ]
 ],
 "labelBBox": {
-"x": 6090,
+"x": 6014,
 "y": 1348,
 "width": 121,
 "height": 39
@@ -22288,72 +22363,60 @@
 "label": "The operator (the first founder) \npersonally reads a Request changes note \nwith an owner-level query in their own \ndatabase login, following the \nlegal-acceptance-note-read runbook. ",
 "points": [
 [
-11445,
-1346
+11045,
+1355
 ],
 [
-11258,
-1324
+10552,
+1322
 ],
 [
-10957,
-1293
+9213,
+1231
 ],
 [
-10696,
-1279
-],
-[
-10558,
-1271
-],
-[
-5840,
-1277
-],
-[
-5715,
+9119,
 1219
 ],
 [
-5655,
-1191
+8873,
+1185
 ],
 [
-5677,
-1136
+8818,
+1134
 ],
 [
-5618,
+8572,
 1108
 ],
 [
-5467,
-1038
+7517,
+996
 ],
 [
-2780,
-1085
+4852,
+1164
 ],
 [
-2617,
+3797,
 1048
 ],
 [
-2602,
-1045
+3699,
+1037
 ],
 [
-2587,
-1041
+3591,
+1015
 ],
 [
-2573,
-1036
+3503,
+995
 ]
 ],
 "labelBBox": {
-"x": 5716,
+"x": 9120,
 "y": 1109,
 "width": 262,
 "height": 106
@@ -22371,75 +22434,75 @@
 "id": "9u6rtk",
 "source": "platform.infra.tunnel",
 "target": "platform.infra.hetzner",
-"label": "deploy. → http://10.0.1.10:9000 \n(webhook) and ssh. → ssh://10.0.1.10:22 \n— ORIGIN-RELATIVE to web-1's private IP \nsince #6594/PR-A (was localhost:, the \nADR-114 I2 anti-pattern). Whichever ",
+"label": "deploy. → http://10.0.1.10:9000 \n(webhook) and ssh. → ssh://10.0.1.10:22 \nwhile local.jump_holder = web-1 (#12867 \nJ-b2 moves ssh. to tunnel -> bastion \nwhile local.jump_holder = bastion) — ",
 "points": [
 [
-3139,
-1032
+1702,
+1031
 ],
 [
-3120,
+1720,
 1038
 ],
 [
-3101,
+1739,
 1044
 ],
 [
-3083,
+1757,
 1048
 ],
 [
-2970,
-1075
+2013,
+1114
 ],
 [
-2121,
-1024
+2115,
+985
 ],
 [
-2041,
+2349,
 1108
 ],
 [
-2007,
-1144
+2406,
+1138
 ],
 [
-2010,
-1181
+2387,
+1186
 ],
 [
-2041,
+2442,
 1219
 ],
 [
-2080,
-1265
+2596,
+1311
 ],
 [
-2429,
-1317
+2801,
+1347
 ],
 [
-2651,
-1346
+2946,
+1360
 ]
 ],
 "labelBBox": {
-"x": 2042,
+"x": 2443,
 "y": 1109,
-"width": 272,
+"width": 259,
 "height": 106
 },
 "parent": "platform.infra",
 "relations": [
-"1vx5fvizmnn4r"
+"1z8krepgwue9x"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "cloudflared ingress → 10.0.1.10 (ORIGIN-relative — ADR-114 I2 discharged, #6594)"
+"technology": "cloudflared ingress → 10.0.1.10 (deploy. always; ssh. while local.jump_holder = web-1; ORIGIN-relative — ADR-114 I2)"
 },
 {
 "id": "1gled2u",
@@ -22448,24 +22511,24 @@
 "label": "Hosts",
 "points": [
 [
-3007,
-1351
+3303,
+1347
 ],
 [
-3217,
-1328
+3414,
+1327
 ],
 [
 3557,
-1282
+1289
 ],
 [
 3666,
 1219
 ],
 [
-3721,
-1187
+3720,
+1184
 ],
 [
 3701,
@@ -22510,48 +22573,60 @@
 "label": "ONE web host runs a cloudflared \nconnector in prod: web-2 since ADR-304 \n(2026-10-27) — the role moved \npermanently off LUKS-pinned web-1, which \ncannot be re-imaged; the fsn1 web-2 was ",
 "points": [
 [
-2782,
-1279
+2957,
+1351
 ],
 [
-2758,
-1224
+2671,
+1322
 ],
 [
-2742,
-1156
+2125,
+1262
 ],
 [
-2781,
+2047,
+1219
+],
+[
+1991,
+1188
+],
+[
+2009,
+1143
+],
+[
+1956,
 1108
 ],
 [
-2868,
-1002
+1879,
+1057
 ],
 [
-2952,
-1089
+1844,
+1080
 ],
 [
-3083,
+1757,
 1048
 ],
 [
-3098,
-1044
+1742,
+1043
 ],
 [
-3114,
-1038
+1727,
+1037
 ],
 [
-3129,
-1033
+1711,
+1031
 ]
 ],
 "labelBBox": {
-"x": 2782,
+"x": 2048,
 "y": 1109,
 "width": 273,
 "height": 106
@@ -22572,84 +22647,144 @@
 "label": "[...]",
 "points": [
 [
-3916,
+4650,
 587
 ],
 [
-3905,
+4638,
 644
 ],
 [
-3903,
+4636,
 714
 ],
 [
-3946,
+4679,
 758
 ],
 [
-3960,
-771
+4690,
+768
 ],
 [
-6763,
-758
+6825,
+760
 ],
 [
-6781,
+6839,
 766
 ],
 [
-6829,
-786
+7001,
+834
 ],
 [
-7089,
-1059
+6957,
+975
 ],
 [
-7109,
+7117,
+1048
+],
+[
+7473,
+1212
+],
+[
+7637,
+952
+],
+[
+7996,
 1108
 ],
 [
-7160,
-1235
+8062,
+1137
 ],
 [
-7255,
-1470
+8054,
+1179
 ],
 [
-7091,
+8114,
+1219
+],
+[
+8171,
+1256
+],
+[
+8218,
+1222
+],
+[
+8256,
+1279
+],
+[
+8310,
+1360
+],
+[
+8324,
+1429
+],
+[
+8256,
+1499
+],
+[
+8224,
+1532
+],
+[
+7470,
+1501
+],
+[
+7427,
+1519
+],
+[
+7360,
+1546
+],
+[
+7374,
+1602
+],
+[
+7307,
 1629
 ],
 [
-7002,
-1715
+7093,
+1716
 ],
 [
-2758,
-1663
+5457,
+1680
 ],
 [
-2637,
+5226,
 1689
 ],
 [
-2622,
-1692
+4593,
+1715
 ],
 [
-2607,
-1696
+3843,
+1757
 ],
 [
-2592,
-1701
+3503,
+1777
 ]
 ],
 "labelBBox": {
-"x": 7150,
+"x": 8115,
 "y": 1151,
 "width": 25,
 "height": 18
@@ -22670,24 +22805,36 @@
 "label": "[...]",
 "points": [
 [
-2744,
+3236,
 1458
 ],
 [
-2674,
-1527
+3252,
+1477
 ],
 [
-2578,
-1622
+3267,
+1497
 ],
 [
-2507,
-1692
+3278,
+1519
+],
+[
+3304,
+1571
+],
+[
+3315,
+1636
+],
+[
+3319,
+1689
 ]
 ],
 "labelBBox": {
-"x": 2673,
+"x": 3312,
 "y": 1561,
 "width": 25,
 "height": 18
@@ -22709,144 +22856,144 @@
 "label": "Invokes function steps at the registered \nserve URL (Cloudflare-proxied; responses \nstream — 201 + 3 s heartbeat, ADR-243). \nThe app.soleur.ai load balancer is \nenabled in the configuration since ",
 "points": [
 [
-2582,
-1705
+3492,
+1778
 ],
 [
-2600,
-1698
+3827,
+1758
 ],
 [
-2619,
-1693
+4586,
+1714
 ],
 [
-2637,
+5226,
 1689
 ],
 [
-3134,
-1582
+5714,
+1670
 ],
 [
-6707,
-1700
+6942,
+1710
 ],
 [
-7210,
+7424,
 1629
 ],
 [
-7393,
-1603
+7585,
+1602
 ],
 [
-7429,
-1545
+7613,
+1546
 ],
 [
-7612,
+7774,
 1519
 ],
 [
-7645,
-1514
+7806,
+1513
 ],
 [
-8795,
+8339,
 1522
 ],
 [
-8818,
+8362,
 1499
 ],
 [
-8887,
-1429
+8430,
+1428
 ],
 [
-8884,
-1351
+8409,
+1364
 ],
 [
-8818,
+8362,
 1279
 ],
 [
-8721,
-1172
+8338,
+1235
 ],
 [
-8303,
-1279
+8307,
+1250
 ],
 [
-8172,
+8269,
 1219
 ],
 [
-8108,
-1189
+8217,
+1176
 ],
 [
-8122,
+8225,
 1137
 ],
 [
-8058,
+8164,
 1108
 ],
 [
-7886,
-1031
+7832,
+951
 ],
 [
-7376,
-1140
+7673,
+1202
 ],
 [
-7211,
+7339,
 1048
 ],
 [
-7075,
-973
+7179,
+974
 ],
 [
-7144,
-836
+7223,
+834
 ],
 [
-7006,
+7061,
 766
 ],
 [
-6988,
-756
+7032,
+753
 ],
 [
-4080,
-769
+4822,
+775
 ],
 [
-4063,
+4796,
 758
 ],
 [
-4008,
+4741,
 722
 ],
 [
-3978,
+4712,
 654
 ],
 [
-3962,
+4696,
 597
 ]
 ],
 "labelBBox": {
-"x": 8173,
+"x": 8270,
 "y": 1109,
 "width": 265,
 "height": 106
@@ -22867,36 +23014,72 @@
 "label": "Config + run history",
 "points": [
 [
-2287,
-1879
+3146,
+1867
 ],
 [
-2261,
-1901
+3127,
+1874
 ],
 [
-2234,
-1925
+3108,
+1882
 ],
 [
-2212,
+3090,
+1889
+],
+[
+3014,
+1919
+],
+[
+2992,
+1917
+],
+[
+2917,
 1949
 ],
 [
-2163,
-2004
+2822,
+1991
 ],
 [
-2118,
-2073
+2810,
+2029
 ],
 [
-2084,
-2130
+2711,
+2060
+],
+[
+2677,
+2070
+],
+[
+2664,
+2055
+],
+[
+2631,
+2068
+],
+[
+2591,
+2083
+],
+[
+2552,
+2108
+],
+[
+2518,
+2134
 ]
 ],
 "labelBBox": {
-"x": 2213,
+"x": 2918,
 "y": 1984,
 "width": 197,
 "height": 39
@@ -22917,24 +23100,48 @@
 "label": "Durable queue + run-state",
 "points": [
 [
-2425,
+3283,
 1879
 ],
 [
-2438,
-1954
+3254,
+1939
 ],
 [
-2457,
-2062
+3208,
+2016
 ],
 [
-2471,
-2140
+3143,
+2060
+],
+[
+3128,
+2070
+],
+[
+3120,
+2060
+],
+[
+3103,
+2068
+],
+[
+3059,
+2087
+],
+[
+3015,
+2116
+],
+[
+2977,
+2144
 ]
 ],
 "labelBBox": {
-"x": 2457,
+"x": 3244,
 "y": 1984,
 "width": 167,
 "height": 39
@@ -22955,48 +23162,48 @@
 "label": "Routes traffic",
 "points": [
 [
-3138,
-1032
-],
-[
-3120,
+1659,
 1038
 ],
 [
-3101,
-1044
+1689,
+1060
 ],
 [
-3083,
-1048
+1720,
+1084
 ],
 [
-2955,
-1078
-],
-[
-1992,
-1013
-],
-[
-1902,
+1747,
 1108
 ],
 [
-1861,
-1150
+1796,
+1152
 ],
 [
-1873,
-1215
+1794,
+1177
+],
+[
+1845,
+1219
+],
+[
+1868,
+1238
 ],
 [
 1894,
-1269
+1256
+],
+[
+1921,
+1273
 ]
 ],
 "labelBBox": {
-"x": 1903,
+"x": 1846,
 "y": 1143,
 "width": 86,
 "height": 39
@@ -23017,48 +23224,24 @@
 "label": "Places/routes sessions (lease-keyed)",
 "points": [
 [
-2125,
-1343
-],
-[
-2258,
+2275,
 1325
 ],
 [
-2443,
-1300
-],
-[
-2606,
-1279
-],
-[
-2816,
-1251
-],
-[
-2873,
+2525,
 1267
 ],
 [
-3079,
-1219
-],
-[
-3226,
-1184
-],
-[
-3253,
-1139
+2995,
+1163
 ],
 [
 3401,
 1108
 ],
 [
-3758,
-1035
+3762,
+1059
 ],
 [
 3855,
@@ -23103,24 +23286,48 @@
 "label": "Reads worktree lease",
 "points": [
 [
-1947,
+2015,
 1458
 ],
 [
-1947,
-1526
+1975,
+1513
 ],
 [
-1947,
-1618
+1944,
+1581
 ],
 [
-1947,
-1688
+1988,
+1629
+],
+[
+2083,
+1734
+],
+[
+2486,
+1654
+],
+[
+2623,
+1689
+],
+[
+2638,
+1693
+],
+[
+2653,
+1697
+],
+[
+2668,
+1702
 ]
 ],
 "labelBBox": {
-"x": 1948,
+"x": 1989,
 "y": 1553,
 "width": 139,
 "height": 39
@@ -23142,7 +23349,7 @@
 "points": [
 [
 771,
-1029
+1028
 ],
 [
 790,
@@ -23150,39 +23357,39 @@
 ],
 [
 809,
-1043
+1042
 ],
 [
 827,
 1048
 ],
 [
-1237,
-1173
+1471,
+1254
 ],
 [
-1353,
-1151
+1658,
+1212
 ],
 [
-1777,
-1219
+2330,
+1279
 ],
 [
-1941,
-1245
+2542,
+1300
 ],
 [
-2394,
-1307
+2785,
+1327
 ],
 [
-2651,
-1343
+2947,
+1346
 ]
 ],
 "labelBBox": {
-"x": 1778,
+"x": 1594,
 "y": 1143,
 "width": 69,
 "height": 39
@@ -23203,145 +23410,145 @@
 "label": "[...]",
 "points": [
 [
-4022,
-587
+4851,
+567
 ],
 [
-4083,
-648
+5020,
+631
 ],
 [
-4171,
-724
+5286,
+721
 ],
 [
-4267,
+5526,
 758
 ],
 [
-4306,
-771
+5550,
+761
 ],
 [
-7197,
-747
+7261,
+756
 ],
 [
-7234,
+7283,
 766
 ],
 [
-7371,
-836
+7436,
+835
 ],
 [
-7299,
-974
+7382,
+975
 ],
 [
-7434,
+7533,
 1048
 ],
 [
-7635,
-1160
+7739,
+1148
 ],
 [
-8246,
-1042
-],
-[
-8466,
-1108
-],
-[
-8559,
-1136
+8338,
+1062
 ],
 [
 8563,
-1186
+1108
 ],
 [
-8654,
+8704,
+1137
+],
+[
+8727,
+1187
+],
+[
+8868,
 1219
 ],
 [
-8806,
-1274
+9010,
+1250
 ],
 [
-8908,
-1155
+9423,
+1171
 ],
 [
-9012,
+9521,
 1279
 ],
 [
-9075,
-1353
+9587,
+1351
 ],
 [
-9081,
-1429
+9536,
+1402
 ],
 [
-9012,
+9521,
 1499
 ],
 [
-8987,
-1524
+9492,
+1679
 ],
 [
-7762,
-1505
+9539,
+1779
 ],
 [
-7729,
-1519
+9394,
+1889
 ],
 [
-7662,
-1545
+9214,
+2026
 ],
 [
-7676,
-1602
+5546,
+2054
 ],
 [
-7609,
-1629
+5319,
+2060
 ],
 [
-7375,
-1722
+5296,
+2060
 ],
 [
-3327,
-1635
+3657,
+2062
 ],
 [
-3081,
-1689
+3634,
+2068
 ],
 [
-3066,
-1692
+3577,
+2082
 ],
 [
-3051,
-1697
+3520,
+2110
 ],
 [
-3036,
-1702
+3471,
+2139
 ]
 ],
 "labelBBox": {
-"x": 8655,
-"y": 1151,
+"x": 9555,
+"y": 1356,
 "width": 25,
 "height": 18
 },
@@ -23362,96 +23569,108 @@
 "points": [
 [
 5409,
-977
+1003
 ],
 [
-5538,
-999
+5462,
+1020
 ],
 [
-5724,
-1029
+5522,
+1037
 ],
 [
-5887,
+5578,
 1048
 ],
 [
-5968,
-1058
+5688,
+1071
 ],
 [
-6563,
-1048
+5987,
+1044
 ],
 [
-6618,
+6078,
 1108
 ],
 [
-6651,
-1144
+6223,
+1211
 ],
 [
-6640,
-1175
+6243,
+1341
 ],
 [
-6618,
-1219
+6162,
+1499
 ],
 [
-6516,
-1419
+6155,
+1512
 ],
 [
-6384,
-1376
+6146,
+1509
 ],
 [
-6210,
+6134,
 1519
 ],
 [
-6154,
-1565
+6080,
+1564
 ],
 [
-6157,
-1602
+6079,
+1590
 ],
 [
-6090,
+6020,
 1629
 ],
 [
-5780,
-1754
+5621,
+1896
 ],
 [
-3407,
-1616
+5498,
+1961
 ],
 [
-3081,
-1689
+5028,
+2060
 ],
 [
-3066,
-1692
+4952,
+2076
 ],
 [
-3051,
-1697
+3709,
+2048
 ],
 [
-3036,
-1702
+3634,
+2068
+],
+[
+3577,
+2082
+],
+[
+3520,
+2110
+],
+[
+3471,
+2139
 ]
 ],
 "labelBBox": {
-"x": 6580,
-"y": 1314,
+"x": 6135,
+"y": 1520,
 "width": 312,
 "height": 106
 },
@@ -23471,37 +23690,97 @@
 "label": "CONSUMER reachability probe (#6548): \nweb-git-data-probe.sh does a bounded SSH \nconnect-and-close to 10.0.1.20:22 over \nthe private net and pings the \ngit_data_prd heartbeat on success. ",
 "points": [
 [
-2816,
-1458
+2957,
+1403
 ],
 [
-2809,
-1509
+2795,
+1433
 ],
 [
-2804,
-1573
+2547,
+1476
 ],
 [
-2812,
-1629
+2330,
+1499
 ],
 [
-2814,
-1645
+2157,
+1517
 ],
 [
-2818,
-1662
+2110,
+1488
 ],
 [
-2822,
-1678
+1939,
+1519
+],
+[
+1693,
+1563
+],
+[
+1551,
+1487
+],
+[
+1404,
+1689
+],
+[
+1351,
+1761
+],
+[
+1347,
+1821
+],
+[
+1404,
+1889
+],
+[
+1540,
+2052
+],
+[
+2133,
+2039
+],
+[
+2345,
+2060
+],
+[
+2387,
+2064
+],
+[
+3063,
+2054
+],
+[
+3103,
+2068
+],
+[
+3144,
+2082
+],
+[
+3183,
+2107
+],
+[
+3217,
+2133
 ]
 ],
 "labelBBox": {
-"x": 2813,
-"y": 1520,
+"x": 1405,
+"y": 1735,
 "width": 277,
 "height": 106
 },
@@ -23515,42 +23794,128 @@
 "technology": "SSH connect-and-close (private-net, BatchMode ConnectTimeout)"
 },
 {
+"id": "ipuixa",
+"source": "platform.infra.tunnel",
+"target": "platform.infra.bastion",
+"label": "ssh. → ssh://10.0.1.70:22 while \nlocal.jump_holder = bastion (#12867 \nJ-b2, ADR-327) — ORIGIN-RELATIVE to the \nbastion's private IP (10.0.1.70); \nreversible to web-1 (tunnel -> hetzner) ",
+"points": [
+[
+1506,
+1038
+],
+[
+1486,
+1157
+],
+[
+1471,
+1369
+],
+[
+1580,
+1499
+],
+[
+1754,
+1705
+],
+[
+1902,
+1600
+],
+[
+2157,
+1689
+],
+[
+2172,
+1694
+],
+[
+2187,
+1700
+],
+[
+2203,
+1706
+]
+],
+"labelBBox": {
+"x": 1581,
+"y": 1314,
+"width": 282,
+"height": 106
+},
+"parent": "platform.infra",
+"relations": [
+"357vjsuwcziw"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "cloudflared ingress → 10.0.1.70:22 (ssh. while local.jump_holder = bastion)"
+},
+{
 "id": "vwur7g",
 "source": "platform.infra.hetzner",
 "target": "platform.infra.bastion",
 "label": "Rehearsal dial from web-2 \n(jump-dial-probe via-web-2, #12867 \nJ-b1): owner-dispatched only and refused \nunless the committed holder is web-1. \nThe runner reaches web-1 through the ",
 "points": [
 [
-3007,
-1446
+3043,
+1458
 ],
 [
-3044,
-1467
+3024,
+1478
 ],
 [
-3082,
-1491
+3005,
+1499
 ],
 [
-3114,
+2987,
 1519
 ],
 [
-3171,
-1567
+2946,
+1566
 ],
 [
-3221,
-1635
+2952,
+1596
 ],
 [
-3257,
-1691
+2899,
+1629
+],
+[
+2793,
+1695
+],
+[
+2743,
+1651
+],
+[
+2624,
+1689
+],
+[
+2609,
+1694
+],
+[
+2593,
+1699
+],
+[
+2578,
+1705
 ]
 ],
 "labelBBox": {
-"x": 3214,
+"x": 2988,
 "y": 1520,
 "width": 262,
 "height": 106
@@ -23565,78 +23930,178 @@
 "technology": "SSH (ProxyJump via web-1 and web-2)"
 },
 {
+"id": "9mslq4",
+"source": "platform.infra.bastion",
+"target": "platform.infra.hetzner",
+"label": "SSH direct-tcpip port-forward \n(soleur-jump, PermitOpen + uid-bound nft \noutput row, #12867 J-b2): forwards CI \nSSH sessions to tcp/22 on every web host \n(web-1 and web-2) while ",
+"points": [
+[
+2460,
+1699
+],
+[
+2522,
+1621
+],
+[
+2603,
+1519
+],
+[
+2604,
+1519
+],
+[
+2706,
+1450
+],
+[
+2839,
+1413
+],
+[
+2946,
+1393
+]
+],
+"labelBBox": {
+"x": 2605,
+"y": 1520,
+"width": 266,
+"height": 106
+},
+"parent": "platform.infra",
+"relations": [
+"13hysldc1hshu"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "SSH direct-tcpip (private-net tcp/22)"
+},
+{
+"id": "hh7ckz",
+"source": "platform.infra.bastion",
+"target": "platform.infra.gitDataStore",
+"label": "SSH direct-tcpip port-forward \n(soleur-jump, PermitOpen + uid-bound nft \noutput row, #12867 J-b2, ADR-220): \nforwards CI cutover/wipe sessions to \n10.0.1.20:22 while local.jump_holder = ",
+"points": [
+[
+2373,
+1879
+],
+[
+2367,
+1939
+],
+[
+2371,
+2015
+],
+[
+2420,
+2060
+],
+[
+2434,
+2072
+],
+[
+3085,
+2061
+],
+[
+3103,
+2068
+],
+[
+3144,
+2082
+],
+[
+3183,
+2107
+],
+[
+3217,
+2133
+]
+],
+"labelBBox": {
+"x": 2421,
+"y": 1950,
+"width": 262,
+"height": 106
+},
+"parent": "platform.infra",
+"relations": [
+"2xqnm9fw083vg"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "SSH direct-tcpip (private-net 10.0.1.20:22)"
+},
+{
 "id": "f41s4w",
 "source": "platform.webapp.api",
 "target": "platform.infra.sessionStore",
 "label": "Session/replay state",
 "points": [
 [
-3811,
+4546,
 587
 ],
 [
-3781,
-603
+4516,
+604
 ],
 [
-3748,
+4483,
 618
 ],
 [
-3716,
+4450,
 627
 ],
 [
-3624,
-654
+4389,
+644
 ],
 [
-3372,
-605
+3376,
+645
 ],
 [
-3286,
+3313,
 647
 ],
 [
-3229,
-676
+2864,
+664
 ],
 [
-3251,
-728
+1714,
+607
 ],
 [
-3194,
-758
-],
-[
-3172,
-769
-],
-[
-3106,
-757
-],
-[
-3083,
+1293,
 766
 ],
 [
-3038,
+1248,
 783
 ],
 [
-2995,
+1205,
 811
 ],
 [
-2959,
+1168,
 841
 ]
 ],
 "labelBBox": {
-"x": 3287,
+"x": 3314,
 "y": 682,
 "width": 130,
 "height": 39
@@ -23685,27 +24150,27 @@
 735
 ],
 [
-4416,
-739
+4408,
+737
 ],
 [
-3442,
-638
+1661,
+637
 ],
 [
-3083,
+1293,
 766
 ],
 [
-3037,
+1247,
 782
 ],
 [
-2994,
+1204,
 811
 ],
 [
-2957,
+1167,
 841
 ]
 ],
@@ -23731,60 +24196,48 @@
 "label": "Stores every user's checked-out \nrepository. Mounted at /mnt/data and \nbind-mounted into the app container as \n/workspaces (cloud-init.yml). The app \ncontainer is the SOLE writer, which is ",
 "points": [
 [
-2661,
-1404
+2957,
+1397
 ],
 [
-2553,
-1429
+2704,
+1438
 ],
 [
-2413,
-1467
+2262,
+1510
 ],
 [
-2295,
+2246,
 1519
 ],
 [
-2209,
-1556
+2190,
+1550
 ],
 [
-2203,
-1597
+2200,
+1586
 ],
 [
-2115,
+2152,
 1629
 ],
 [
-1946,
-1691
+2130,
+1649
 ],
 [
-1888,
-1641
+2105,
+1669
 ],
 [
-1714,
-1689
-],
-[
-1699,
-1693
-],
-[
-1684,
-1698
-],
-[
-1670,
-1703
+2080,
+1687
 ]
 ],
 "labelBBox": {
-"x": 2296,
+"x": 2247,
 "y": 1520,
 "width": 247,
 "height": 106
@@ -23805,72 +24258,60 @@
 "label": "Daily org cost/usage report (Admin API, \ncost-report cron)",
 "points": [
 [
-4117,
-500
+4851,
+499
 ],
 [
-5158,
-510
+5680,
+505
 ],
 [
-10559,
-567
+9220,
+536
 ],
 [
-10708,
+9424,
 647
 ],
 [
-10898,
-750
+9614,
+751
 ],
 [
-10803,
-930
+9510,
+944
 ],
 [
-10984,
+9700,
 1048
 ],
 [
-11107,
-1128
+9863,
+1138
 ],
 [
-11165,
-1079
+11194,
+1064
 ],
 [
-11309,
+11375,
 1108
 ],
 [
-11643,
-1177
+11513,
+1142
 ],
 [
-11729,
-1185
+11658,
+1214
 ],
 [
-12056,
-1279
-],
-[
-12080,
-1285
-],
-[
-12105,
-1293
-],
-[
-12130,
-1301
+11762,
+1274
 ]
 ],
 "labelBBox": {
-"x": 10985,
+"x": 9701,
 "y": 919,
 "width": 250,
 "height": 56
@@ -23892,71 +24333,47 @@
 "points": [
 [
 5409,
-980
+1007
 ],
 [
-5537,
-1004
+5462,
+1024
 ],
 [
-5723,
-1034
+5522,
+1040
 ],
 [
-5887,
+5578,
 1048
 ],
 [
-6091,
-1066
+6137,
+1134
 ],
 [
-9389,
-1020
+10102,
+1047
 ],
 [
-9574,
+10664,
 1108
 ],
 [
-9632,
-1136
+11047,
+1150
 ],
 [
-9608,
-1191
+11487,
+1255
 ],
 [
-9666,
-1219
-],
-[
-9776,
-1272
-],
-[
-11741,
-1265
-],
-[
-11862,
-1279
-],
-[
-11951,
-1288
-],
-[
-12048,
-1307
-],
-[
-12129,
-1324
+11730,
+1318
 ]
 ],
 "labelBBox": {
-"x": 9667,
+"x": 11284,
 "y": 1143,
 "width": 63,
 "height": 39
@@ -23977,108 +24394,72 @@
 "label": "[...]",
 "points": [
 [
-11445,
-1301
-],
-[
-11417,
+11407,
 1292
 ],
 [
-11389,
-1285
+11453,
+1271
 ],
 [
-11362,
-1279
+11501,
+1246
 ],
 [
-11133,
-1227
-],
-[
-11051,
-1316
-],
-[
-10837,
+11544,
 1219
 ],
 [
-10771,
-1188
+11645,
+1155
 ],
 [
-10783,
-1138
+11665,
+1130
 ],
 [
-10717,
-1108
-],
-[
-10580,
+11751,
 1048
 ],
 [
-10146,
-1159
+11874,
+931
 ],
 [
-10045,
-1048
+11871,
+867
 ],
 [
-9960,
-956
-],
-[
-9961,
-859
-],
-[
-10045,
+12007,
 766
 ],
 [
-10198,
-594
+12106,
+692
 ],
 [
-10844,
-662
+12139,
+683
 ],
 [
-11074,
+12257,
 647
 ],
 [
-11739,
-605
+12546,
+560
 ],
 [
-11907,
-665
+12896,
+523
 ],
 [
-12572,
-627
-],
-[
-12960,
-605
-],
-[
-13412,
-553
-],
-[
-13660,
-522
+13106,
+508
 ]
 ],
 "labelBBox": {
-"x": 10046,
+"x": 12008,
 "y": 935,
 "width": 25,
 "height": 18
@@ -24100,24 +24481,24 @@
 "label": "Opens untrusted PR — head code runs in \nfix-constraints Stage A (pull_request, \ncontents:read, no write token) (ADR-074)",
 "points": [
 [
-13847,
+13293,
 180
 ],
 [
-13847,
+13293,
 244
 ],
 [
-13847,
+13293,
 331
 ],
 [
-13847,
+13293,
 397
 ]
 ],
 "labelBBox": {
-"x": 13848,
+"x": 13294,
 "y": 241,
 "width": 262,
 "height": 72
@@ -24138,48 +24519,36 @@
 "label": "[...]",
 "points": [
 [
-4117,
-488
+4851,
+483
 ],
 [
-4750,
-456
+5617,
+424
 ],
 [
-6997,
-346
+8788,
+200
 ],
 [
-8852,
-311
-],
-[
-9678,
-295
-],
-[
-11747,
-268
-],
-[
-12572,
+11387,
 325
 ],
 [
-12961,
-352
+12019,
+355
 ],
 [
-13412,
-422
+12765,
+436
 ],
 [
-13660,
-464
+13106,
+475
 ]
 ],
 "labelBBox": {
-"x": 8853,
+"x": 9001,
 "y": 266,
 "width": 25,
 "height": 18
@@ -24201,60 +24570,72 @@
 "label": "Git operations",
 "points": [
 [
-5409,
-891
+5376,
+858
 ],
 [
-5537,
-849
+5434,
+822
 ],
 [
-5721,
-794
+5507,
+784
 ],
 [
-5887,
+5578,
 766
 ],
 [
-6777,
-615
+5610,
+757
 ],
 [
-7013,
-675
+6133,
+759
 ],
 [
-7915,
+6166,
+758
+],
+[
+6797,
+729
+],
+[
+6952,
+673
+],
+[
+7583,
 647
 ],
 [
-8432,
-631
+8428,
+612
 ],
 [
-12055,
-654
+10542,
+658
 ],
 [
-12572,
+11387,
 627
 ],
 [
-12960,
-607
+12018,
+604
 ],
 [
-13412,
-554
+12765,
+544
 ],
 [
-13660,
-523
+13106,
+515
 ]
 ],
 "labelBBox": {
-"x": 7916,
+"x": 7584,
 "y": 682,
 "width": 91,
 "height": 39
@@ -24275,108 +24656,72 @@
 "label": "GitHub issue notifications — the \ndelivery hop the incident mirror lands \npages on: [ci/betterstack-incident] \nissues filed by \nscheduled-betterstack-incident-mirror.yml ",
 "points": [
 [
-13670,
-521
+13116,
+500
 ],
 [
-13425,
-552
+12863,
+506
 ],
 [
-12965,
-606
+12383,
+533
 ],
 [
-12572,
-627
-],
-[
-12431,
-635
-],
-[
-10168,
-623
-],
-[
-10029,
+11993,
 647
 ],
 [
-9873,
-675
+11886,
+679
 ],
 [
-9784,
-636
+11876,
+731
 ],
 [
-9692,
+11767,
+758
+],
+[
+11751,
+762
+],
+[
+11474,
+755
+],
+[
+11461,
 766
 ],
 [
-9620,
-868
+11305,
+898
 ],
 [
-9606,
-957
+11471,
+1037
 ],
 [
-9692,
-1048
-],
-[
-9761,
-1122
-],
-[
-10507,
-1068
-],
-[
-10600,
-1108
-],
-[
-10667,
-1137
-],
-[
-10654,
-1189
-],
-[
-10720,
+11375,
 1219
 ],
 [
-10982,
-1335
+11365,
+1237
 ],
 [
-11082,
-1219
+11352,
+1255
 ],
 [
-11362,
-1279
-],
-[
-11386,
-1284
-],
-[
-11410,
-1290
-],
-[
-11435,
-1297
+11338,
+1271
 ]
 ],
 "labelBBox": {
-"x": 9693,
+"x": 11462,
 "y": 894,
 "width": 261,
 "height": 106
@@ -24397,36 +24742,36 @@
 "label": "Publishes the zot restart-loop alarm \nverdict, and since #8038 the weekly \nissue-flow measurement, which updates \none standing public issue with aggregate \ncounts (find-or-update, never re-filed) ",
 "points": [
 [
-14023,
-499
+13470,
+505
 ],
 [
-14388,
-504
+13901,
+524
 ],
 [
-15211,
-527
+14981,
+577
 ],
 [
-15461,
+15129,
 647
 ],
 [
-15554,
+15223,
 692
 ],
 [
-15634,
-781
+15302,
+780
 ],
 [
-15685,
+15354,
 850
 ]
 ],
 "labelBBox": {
-"x": 15606,
+"x": 15274,
 "y": 658,
 "width": 257,
 "height": 86
@@ -24446,60 +24791,48 @@
 "label": "CI installs a pinned Grok CLI (versioned \nx.ai binary, sha256 content pin) and \nruns the inspect-contract + golden-path \neval (grok-fidelity, ADR-245)",
 "points": [
 [
-13770,
+13296,
 587
 ],
 [
-13678,
-700
+13300,
+706
 ],
 [
-13530,
-903
+13306,
+923
 ],
 [
-13472,
+13308,
 1108
 ],
 [
-13408,
-1332
+13311,
+1340
 ],
 [
-13656,
-1435
+13299,
+1399
 ],
 [
-13527,
+13270,
 1629
 ],
 [
-13489,
-1686
+13268,
+1648
 ],
 [
-13448,
-1662
+13265,
+1669
 ],
 [
-13384,
+13262,
 1689
-],
-[
-13369,
-1695
-],
-[
-13354,
-1702
-],
-[
-13338,
-1708
 ]
 ],
 "labelBBox": {
-"x": 13473,
+"x": 13309,
 "y": 1118,
 "width": 251,
 "height": 89
@@ -24520,144 +24853,132 @@
 "label": "[...]",
 "points": [
 [
-13670,
-521
+13116,
+513
 ],
 [
-13425,
-553
+12780,
+542
 ],
 [
-12965,
-606
+12025,
+601
 ],
 [
-12572,
+11387,
 627
 ],
 [
-12546,
-629
+10722,
+654
 ],
 [
-8777,
-631
+10554,
+616
 ],
 [
-8756,
+9889,
 647
 ],
 [
-8664,
-719
+9725,
+655
 ],
 [
-8681,
-1000
+8525,
+645
 ],
 [
-8725,
+8413,
+766
+],
+[
+8328,
+858
+],
+[
+8326,
+958
+],
+[
+8413,
 1048
 ],
 [
-8832,
-1164
+8548,
+1188
 ],
 [
-9291,
-1037
+10025,
+969
 ],
 [
-9432,
+10160,
 1108
 ],
 [
-9490,
-1138
+10221,
+1172
 ],
 [
-9470,
-1190
+10253,
+1389
 ],
 [
-9529,
-1219
-],
-[
-9632,
-1269
-],
-[
-10476,
-1196
-],
-[
-10554,
-1279
-],
-[
-10621,
-1350
-],
-[
-10623,
-1429
-],
-[
-10554,
+10135,
 1499
 ],
 [
-10531,
-1522
+10096,
+1534
 ],
 [
-8230,
-1517
+8295,
+1499
 ],
 [
-8197,
+8246,
 1519
 ],
 [
-7684,
+8179,
 1545
 ],
 [
-7559,
-1601
+8193,
+1602
 ],
 [
-7046,
+8126,
 1629
 ],
 [
-6776,
-1644
+7866,
+1732
 ],
 [
-2446,
-1634
+3365,
+1632
 ],
 [
-2181,
+3091,
 1689
 ],
 [
-2165,
+3075,
 1692
 ],
 [
-2148,
+3058,
 1697
 ],
 [
-2132,
+3042,
 1702
 ]
 ],
 "labelBBox": {
-"x": 9530,
+"x": 10209,
 "y": 1151,
 "width": 25,
 "height": 18
@@ -24675,70 +24996,82 @@
 "id": "sd2896",
 "source": "github",
 "target": "platform.infra.tunnel",
-"label": "CI reaches the deny-all-public zot host \nto dual-push release images, and reaches \nweb-1's shell for the 29 server.tf \nterraform_data SSH provisioners (28 plus \nthe read-only web_1_host_key_probe, the ",
+"label": "CI reaches the deny-all-public zot host \nto dual-push release images, and reaches \nweb hosts' shells for the 29 server.tf \nterraform_data SSH provisioners (28 plus \nthe read-only web_1_host_key_probe, the ",
 "points": [
 [
-13670,
-522
+13117,
+514
 ],
 [
-13425,
-553
+12780,
+543
 ],
 [
-12965,
-607
+12025,
+605
 ],
 [
-12572,
+11387,
 627
 ],
 [
-12124,
-650
+11073,
+638
 ],
 [
-4949,
-609
+6046,
+623
 ],
 [
-4503,
+5733,
 647
 ],
 [
-4186,
-674
+5407,
+672
 ],
 [
-4104,
-683
+5332,
+733
 ],
 [
-3797,
+5006,
+758
+],
+[
+4984,
+759
+],
+[
+1778,
+758
+],
+[
+1757,
 766
 ],
 [
-3697,
-792
+1706,
+783
 ],
 [
-3590,
-832
+1657,
+817
 ],
 [
-3501,
-867
+1618,
+851
 ]
 ],
 "labelBBox": {
-"x": 4504,
+"x": 5734,
 "y": 648,
 "width": 266,
 "height": 106
 },
 "parent": null,
 "relations": [
-"a5zxni8vhj4v"
+"x6cd7x7qwqdh"
 ],
 "color": "gray",
 "line": "dashed",
@@ -24752,48 +25085,48 @@
 "label": "Hetzner Cloud control-plane API \n(api.hetzner.cloud), never the hosts \nthemselves. Named here: \ncutover-inngest.yml resolves the created \ntime of the ONE server named ",
 "points": [
 [
-13670,
-522
+13117,
+514
 ],
 [
-13425,
-553
+12780,
+543
 ],
 [
-12965,
-607
+12025,
+604
 ],
 [
-12572,
+11387,
 627
 ],
 [
-11833,
-666
+11314,
+630
 ],
 [
-6652,
-603
+6211,
+621
 ],
 [
-5913,
+6143,
 647
 ],
 [
-5496,
-672
+6076,
+674
 ],
 [
-5397,
+6090,
 731
 ],
 [
-4980,
+6023,
 758
 ],
 [
-4951,
-759
+5996,
+768
 ],
 [
 3973,
@@ -24804,28 +25137,28 @@
 766
 ],
 [
-3825,
-821
+3703,
+877
 ],
 [
-3665,
-1151
+3771,
+1068
 ],
 [
 3549,
 1219
 ],
 [
-3385,
-1314
+3478,
+1267
 ],
 [
-3169,
-1349
+3390,
+1301
 ],
 [
-3018,
-1361
+3313,
+1324
 ]
 ],
 "labelBBox": {
@@ -24850,151 +25183,91 @@
 "label": "Transport and root authentication LIVE \n(ADR-220 D1b accepted 2026-09-27). \nReviewer-gated root SSH from \ngit-data-cutover.yml (job `cutover`, \nenvironment web-platform-infra-apply, ",
 "points": [
 [
-13670,
-521
+13353,
+587
 ],
 [
-13425,
-553
+13427,
+702
 ],
 [
-12965,
-606
+13546,
+910
 ],
 [
-12572,
-627
-],
-[
-12521,
-630
-],
-[
-8941,
-622
-],
-[
-8897,
-647
-],
-[
-8740,
-737
-],
-[
-8702,
-916
-],
-[
-8826,
-1048
-],
-[
-8897,
-1124
-],
-[
-9662,
-1060
-],
-[
-9754,
+13589,
 1108
 ],
 [
-9809,
-1137
+13646,
+1375
 ],
 [
-9786,
-1190
+13678,
+1707
 ],
 [
-9842,
-1219
+13480,
+1889
 ],
 [
-9948,
-1274
+13356,
+2004
 ],
 [
-10836,
-1192
+12876,
+1882
 ],
 [
-10918,
-1279
+12721,
+1949
 ],
 [
-10985,
-1350
+12655,
+1978
 ],
 [
-10987,
-1429
+12669,
+2033
 ],
 [
-10918,
-1499
+12601,
+2060
 ],
 [
-10893,
-1524
+12572,
+2071
 ],
 [
-8348,
-1505
+3664,
+2060
 ],
 [
-8314,
-1519
+3634,
+2068
 ],
 [
-8247,
-1545
+3577,
+2082
 ],
 [
-8261,
-1602
+3520,
+2110
 ],
 [
-8194,
-1629
-],
-[
-7930,
-1734
-],
-[
-3359,
-1628
-],
-[
-3081,
-1689
-],
-[
-3066,
-1692
-],
-[
-3051,
-1697
-],
-[
-3036,
-1701
+3470,
+2139
 ]
 ],
 "labelBBox": {
-"x": 9843,
-"y": 1109,
+"x": 13633,
+"y": 1314,
 "width": 244,
 "height": 106
 },
 "parent": null,
 "relations": [
-"1e8mbhsfzw5q5"
+"2p04ibwa142xp"
 ],
 "color": "gray",
 "line": "dashed",
@@ -25008,156 +25281,132 @@
 "label": "Born via the bastion-host-create \ndispatch (apply-web-platform-infra.yml \njob bastion_host_create, which calls the \nreusable bastion-host-create.yml; \nenvironment web-platform-infra-apply, ",
 "points": [
 [
-13670,
-521
+13116,
+514
 ],
 [
-13425,
-552
+12780,
+543
 ],
 [
-12965,
-606
+12025,
+604
 ],
 [
-12572,
+11387,
 627
 ],
 [
-12250,
-645
+11345,
+629
 ],
 [
-9992,
-621
+8431,
+627
 ],
 [
-9671,
+8395,
 647
 ],
 [
-9502,
-661
+8237,
+736
 ],
 [
-9026,
-637
+8196,
+917
 ],
 [
-8916,
-766
-],
-[
-8834,
-861
-],
-[
-8829,
-957
-],
-[
-8916,
+8321,
 1048
 ],
 [
-9008,
-1145
+8434,
+1166
 ],
 [
-9987,
-1072
+9648,
+1030
 ],
 [
-10115,
+9792,
 1108
 ],
 [
-10215,
-1136
+9812,
+1119
 ],
 [
-10220,
-1190
+9906,
+1256
 ],
 [
-10320,
-1219
-],
-[
-10407,
-1244
-],
-[
-11078,
-1212
-],
-[
-11140,
+9913,
 1279
 ],
 [
-11207,
-1350
+9943,
+1372
 ],
 [
-11209,
+9982,
 1429
 ],
 [
-11140,
+9913,
 1499
 ],
 [
-11116,
-1523
+9896,
+1516
 ],
 [
-8673,
-1513
+8153,
+1514
 ],
 [
-8639,
+8129,
 1519
 ],
 [
-8487,
+7977,
 1544
 ],
 [
-8463,
+7953,
 1603
 ],
 [
-8311,
+7801,
 1629
 ],
 [
-7963,
+7234,
+1725
+],
+[
+3187,
+1571
+],
+[
+2624,
 1689
 ],
 [
-5484,
-1676
+2609,
+1692
 ],
 [
-5131,
-1689
+2593,
+1696
 ],
 [
-4536,
-1711
-],
-[
-3832,
-1754
-],
-[
-3502,
-1776
+2578,
+1701
 ]
 ],
 "labelBBox": {
-"x": 10321,
+"x": 9878,
 "y": 1109,
 "width": 251,
 "height": 106
@@ -25178,60 +25427,48 @@
 "label": "CI Claude turns (claude-code-action, \nci.yml real-turn gates) on the \nsoleur-ci-eval workspace key — \nspend-limited, never a prd key \n(ADR-244); the non-blocking real-SDK ask ",
 "points": [
 [
-13670,
-511
+13116,
+522
 ],
 [
-13514,
-527
+12963,
+546
 ],
 [
-13283,
-564
+12736,
+587
 ],
 [
-13098,
+12544,
 647
 ],
 [
-13024,
-681
+12419,
+687
 ],
 [
-13028,
-729
+12372,
+679
 ],
 [
-12952,
-758
-],
-[
-12926,
-767
-],
-[
-12853,
-753
-],
-[
-12828,
+12274,
 766
 ],
 [
-12814,
-773
+12114,
+907
 ],
 [
-12536,
-1103
+12004,
+1138
 ],
 [
-12395,
-1271
+11951,
+1269
 ]
 ],
 "labelBBox": {
-"x": 12829,
+"x": 12275,
 "y": 894,
 "width": 268,
 "height": 106
@@ -25252,60 +25489,48 @@
 "label": "Operates keyward on its dedicated \naccount (ADR-341): the attended \nTerraform deploy with a one-day \naccount-owned deploy token minted per \ndeploy and revoked after it, and ",
 "points": [
 [
-11782,
+11381,
 1459
 ],
 [
-11817,
+11416,
 1475
 ],
 [
-11854,
+11453,
 1489
 ],
 [
-11890,
+11490,
 1499
 ],
 [
-11968,
+11548,
+1513
+],
+[
+11970,
+1494
+],
+[
+12024,
 1519
 ],
 [
-12179,
-1486
+12045,
+1529
 ],
 [
-12253,
-1519
+12125,
+1618
 ],
 [
-12318,
-1547
-],
-[
-12313,
-1584
-],
-[
-12367,
-1629
-],
-[
-12392,
-1651
-],
-[
-12421,
-1673
-],
-[
-12448,
-1693
+12188,
+1692
 ]
 ],
 "labelBBox": {
-"x": 12368,
+"x": 12134,
 "y": 1530,
 "width": 252,
 "height": 85
@@ -25325,96 +25550,120 @@
 "label": "[...]",
 "points": [
 [
-4117,
+4851,
 499
 ],
 [
-5154,
-503
+5665,
+506
 ],
 [
-10520,
-531
+9095,
+539
 ],
 [
-10846,
+9560,
 647
 ],
 [
-10921,
+9675,
 674
 ],
 [
-10912,
-731
+9687,
+730
 ],
 [
-10987,
+9802,
 758
 ],
 [
-11015,
-768
+9821,
+762
 ],
 [
-11232,
-751
+9958,
+756
 ],
 [
-11259,
+9975,
 766
 ],
 [
-11394,
-838
+10110,
+839
 ],
 [
-11330,
-964
+10039,
+975
 ],
 [
-11458,
+10174,
 1048
 ],
 [
-11561,
-1116
+10313,
+1124
 ],
 [
-12449,
-1200
+11441,
+1081
 ],
 [
-12544,
+11597,
+1108
+],
+[
+11848,
+1152
+],
+[
+11922,
+1153
+],
+[
+12144,
 1279
 ],
 [
-12669,
-1382
+12284,
+1358
 ],
 [
-12673,
-1470
+12348,
+1372
 ],
 [
-12644,
+12414,
+1519
+],
+[
+12434,
+1563
+],
+[
+12432,
+1583
+],
+[
+12414,
 1629
 ],
 [
-12640,
-1649
+12405,
+1651
 ],
 [
-12635,
-1670
+12392,
+1672
 ],
 [
-12628,
-1689
+12377,
+1691
 ]
 ],
 "labelBBox": {
-"x": 12345,
+"x": 12027,
 "y": 1140,
 "width": 236,
 "height": 42
@@ -25436,72 +25685,72 @@
 "label": "Uploads the LUKS header backup off-host \nto an R2 bucket \n(soleur-workspaces-luks-header) DISTINCT \nfrom the tfstate bucket (C4 escrow, \nADR-119 #6649) — a BLOCKING pre-freeze ",
 "points": [
 [
-3007,
-1391
+3303,
+1397
 ],
 [
-3267,
-1422
+3515,
+1428
 ],
 [
-3772,
-1478
+3885,
+1479
 ],
 [
 4204,
 1499
 ],
 [
-4245,
-1501
+4488,
+1516
 ],
 [
-10146,
-1500
+9046,
+1483
 ],
 [
-10183,
+9328,
 1519
 ],
 [
-10239,
-1546
+9529,
+1544
 ],
 [
-10215,
-1601
+9570,
+1602
 ],
 [
-10271,
+9771,
 1629
 ],
 [
-10468,
-1728
+10262,
+1696
 ],
 [
-12039,
-1653
+11514,
+1595
 ],
 [
-12257,
+12001,
 1689
 ],
 [
-12291,
+12016,
+1692
+],
+[
+12031,
 1695
 ],
 [
-12327,
-1703
-],
-[
-12361,
-1712
+12046,
+1699
 ]
 ],
 "labelBBox": {
-"x": 10272,
+"x": 9772,
 "y": 1520,
 "width": 280,
 "height": 106
@@ -25522,72 +25771,60 @@
 "label": "apply-web-platform-infra.yml issues \nREAD-ONLY GETs to the Cloudflare \nrulesets API (ADR-136, #6767): the \npre-apply entrypoint gate (a step AFTER \n`terraform plan` and BEFORE the main ",
 "points": [
 [
-13692,
+13209,
 587
 ],
 [
-13618,
-634
+13160,
+639
 ],
 [
-13531,
-697
+13098,
+706
 ],
 [
-13465,
+13042,
 766
 ],
 [
-13358,
-877
+12901,
+917
 ],
 [
-13374,
-940
+12834,
+932
 ],
 [
-13264,
-1048
-],
-[
-13230,
-1081
-],
-[
-13204,
-1070
-],
-[
-13177,
+12726,
 1108
 ],
 [
-13041,
-1304
+12596,
+1319
 ],
 [
-13208,
-1453
+12689,
+1439
 ],
 [
-13047,
+12531,
 1629
 ],
 [
-13029,
-1649
+12511,
+1653
 ],
 [
-12918,
-1687
+12486,
+1675
 ],
 [
-12809,
-1722
+12460,
+1693
 ]
 ],
 "labelBBox": {
-"x": 13178,
+"x": 12727,
 "y": 1109,
 "width": 255,
 "height": 106
@@ -25608,60 +25845,48 @@
 "label": "Approves, per exact command, an \nagent-run staged operator script's \nDoppler writes (secret copy into a \ncontainer, service-token mint) at the \nharness approval prompt; the agent runs ",
 "points": [
 [
-11467,
-1459
+11045,
+1449
 ],
 [
-11433,
-1474
+11008,
+1469
 ],
 [
-11397,
-1489
+10970,
+1493
 ],
 [
-11362,
-1499
-],
-[
-11279,
-1522
-],
-[
-11244,
-1478
-],
-[
-11168,
+10938,
 1519
 ],
 [
-11112,
-1549
+10888,
+1559
 ],
 [
-11122,
-1585
+10902,
+1597
 ],
 [
-11076,
+10846,
 1629
 ],
 [
-11053,
-1651
+10709,
+1707
 ],
 [
-11027,
-1673
+10277,
+1753
 ],
 [
-11002,
-1693
+10027,
+1775
 ]
 ],
 "labelBBox": {
-"x": 11169,
+"x": 10939,
 "y": 1520,
 "width": 256,
 "height": 106
@@ -25682,61 +25907,61 @@
 "label": "Reads GIT_DATA_LUKS_KEY on EVERY BOOT \n(git-data-luks-reopen.service, #8210) as \nwell as at birth and at the weekly gc, \nunder the baked read-only prd_git_data \nservice token, always with ",
 "points": [
 [
-3027,
-1705
+3492,
+2151
 ],
 [
-3045,
-1699
+3564,
+2118
 ],
 [
-3063,
-1693
+3650,
+2084
 ],
 [
-3081,
-1689
+3732,
+2068
 ],
 [
-3748,
-1538
+3808,
+2052
 ],
 [
-8549,
-1516
+9222,
+2079
 ],
 [
-9232,
-1554
+9297,
+2060
 ],
 [
-9761,
-1584
+9397,
+2034
 ],
 [
-9895,
-1601
+9409,
+1995
 ],
 [
-10418,
-1689
+9501,
+1949
 ],
 [
-10507,
-1704
+9553,
+1923
 ],
 [
-10604,
-1725
+9610,
+1896
 ],
 [
-10686,
-1744
+9662,
+1872
 ]
 ],
 "labelBBox": {
-"x": 8919,
-"y": 1520,
+"x": 9502,
+"y": 1950,
 "width": 311,
 "height": 106
 },
@@ -25756,72 +25981,84 @@
 "label": "[...]",
 "points": [
 [
-13670,
-534
+13116,
+554
 ],
 [
-13535,
-570
+12999,
+597
 ],
 [
-13353,
-640
+12848,
+667
 ],
 [
-13241,
+12739,
 766
 ],
 [
-13150,
-868
+12630,
+864
 ],
 [
-13204,
-940
+12649,
+926
 ],
 [
-13121,
+12567,
 1048
 ],
 [
-13022,
-1177
+12415,
+1277
 ],
 [
-12697,
-1443
+12397,
+1392
 ],
 [
-12544,
+12144,
 1499
 ],
 [
-12476,
-1523
-],
-[
-11962,
-1508
-],
-[
-11890,
+12094,
 1519
 ],
 [
-11848,
-1525
+11713,
+1511
 ],
 [
-11333,
-1663
+11660,
+1519
 ],
 [
-11051,
-1739
+11462,
+1547
+],
+[
+11420,
+1593
+],
+[
+11223,
+1629
+],
+[
+10798,
+1707
+],
+[
+10292,
+1754
+],
+[
+10027,
+1775
 ]
 ],
 "labelBBox": {
-"x": 13069,
+"x": 12529,
 "y": 1151,
 "width": 25,
 "height": 18
@@ -25846,96 +26083,84 @@
 "label": "Injects secrets",
 "points": [
 [
-10939,
+9742,
 1699
 ],
 [
-10977,
-1641
+9661,
+1635
 ],
 [
-11007,
-1567
+9542,
+1554
 ],
 [
-10959,
+9422,
 1519
 ],
 [
-10933,
-1492
+9321,
+1489
 ],
 [
-8315,
-1512
+7626,
+1526
 ],
 [
-8281,
+7525,
 1499
 ],
 [
-8143,
-1446
+7332,
+1447
 ],
 [
-8165,
-1343
+7314,
+1364
 ],
 [
-8033,
+7134,
 1279
 ],
 [
-7899,
-1213
+6944,
+1189
 ],
 [
-7836,
-1285
+6898,
+1152
 ],
 [
-7702,
-1219
-],
-[
-7637,
-1186
-],
-[
-7649,
-1136
-],
-[
-7582,
+6692,
 1108
 ],
 [
-7408,
-1037
-],
-[
-6075,
-1066
-],
-[
-5887,
-1048
-],
-[
-5728,
-1033
-],
-[
-5547,
+6207,
 1004
 ],
 [
+6066,
+1134
+],
+[
+5578,
+1048
+],
+[
+5525,
+1039
+],
+[
+5469,
+1024
+],
+[
 5419,
-981
+1009
 ]
 ],
 "labelBBox": {
-"x": 8282,
+"x": 7526,
 "y": 1348,
 "width": 93,
 "height": 39
@@ -25956,72 +26181,72 @@
 "label": "Injects the web-host boot credential. \nThe LUKS-at-rest passphrase \n(WORKSPACES_LUKS_KEY, ADR-119) is \ndeliberately scoped to a DEDICATED \nprd_workspaces_luks config read by a ",
 "points": [
 [
-10695,
-1742
+9672,
+1743
 ],
 [
-10612,
-1722
+9588,
+1723
 ],
 [
-10511,
-1700
+9487,
+1701
 ],
 [
-10418,
+9394,
 1689
 ],
 [
-9512,
-1577
+8806,
+1612
 ],
 [
-9277,
-1664
+8654,
+1663
 ],
 [
-8364,
+8062,
 1629
 ],
 [
-7308,
+7356,
 1589
 ],
 [
-7045,
-1549
+7181,
+1546
 ],
 [
-5989,
+6475,
 1519
 ],
 [
-5196,
-1496
+5971,
+1499
 ],
 [
-4996,
-1540
+4708,
+1531
 ],
 [
 4204,
 1499
 ],
 [
-3778,
-1476
+3890,
+1478
 ],
 [
-3280,
-1422
+3527,
+1429
 ],
 [
-3018,
-1392
+3314,
+1398
 ]
 ],
 "labelBBox": {
-"x": 8365,
+"x": 8063,
 "y": 1520,
 "width": 273,
 "height": 106
@@ -26042,60 +26267,60 @@
 "label": "Injects secrets — dedicated host's boot \ncredential is scoped to the SEPARATE \nDoppler project `soleur-inngest` (its \nown `prd` root holds only inngest \nsecrets: Postgres URI, freshly-rotated ",
 "points": [
 [
-10696,
-1745
+9672,
+1717
 ],
 [
-10612,
-1725
+9644,
+1707
 ],
 [
-10510,
-1703
-],
-[
-10418,
-1689
-],
-[
-9755,
-1586
-],
-[
-9584,
-1584
-],
-[
-8914,
-1554
-],
-[
-8217,
-1523
-],
-[
-3318,
-1538
-],
-[
-2637,
-1689
-],
-[
-2622,
-1692
-],
-[
-2607,
+9615,
 1697
 ],
 [
-2592,
-1702
+9588,
+1689
+],
+[
+9312,
+1606
+],
+[
+9241,
+1585
+],
+[
+8955,
+1554
+],
+[
+8845,
+1543
+],
+[
+8817,
+1552
+],
+[
+8707,
+1554
+],
+[
+6664,
+1593
+],
+[
+4188,
+1736
+],
+[
+3503,
+1778
 ]
 ],
 "labelBBox": {
-"x": 8667,
+"x": 8708,
 "y": 1520,
 "width": 245,
 "height": 106
@@ -26116,72 +26341,84 @@
 "label": "Checkout and webhooks",
 "points": [
 [
-4031,
-587
+4505,
+579
 ],
 [
-4097,
-648
+4481,
+598
 ],
 [
-4195,
-724
+4460,
+621
 ],
 [
-4297,
+4445,
+647
+],
+[
+4421,
+690
+],
+[
+4410,
+723
+],
+[
+4445,
 758
 ],
 [
-4333,
-769
+4463,
+775
 ],
 [
-6972,
-758
+6215,
+756
 ],
 [
-7009,
+6238,
 766
 ],
 [
-7337,
-830
+6400,
+834
 ],
 [
-7381,
-971
+6354,
+976
 ],
 [
-7706,
+6514,
 1048
 ],
 [
-7865,
-1086
+6743,
+1152
 ],
 [
-8301,
-1022
+7421,
+991
 ],
 [
-8440,
+7643,
 1108
 ],
 [
-8499,
-1145
+7710,
+1143
 ],
 [
-8539,
+7761,
 1212
 ],
 [
-8564,
-1269
+7794,
+1270
 ]
 ],
 "labelBBox": {
-"x": 7707,
+"x": 6515,
 "y": 928,
 "width": 157,
 "height": 38
@@ -26203,71 +26440,59 @@
 "points": [
 [
 5409,
-979
+1006
 ],
 [
-5538,
-1003
+5462,
+1023
 ],
 [
-5723,
-1033
+5522,
+1039
 ],
 [
-5887,
+5578,
 1048
 ],
 [
-6088,
-1067
+5765,
+1079
 ],
 [
-7518,
-1020
+7114,
+1025
 ],
 [
-7699,
+7284,
 1108
 ],
 [
-7756,
+7341,
 1136
 ],
 [
-7734,
-1188
+7323,
+1183
 ],
 [
-7791,
+7376,
 1219
 ],
 [
-8010,
+7462,
+1277
+],
+[
+7573,
+1314
+],
+[
+7665,
 1336
-],
-[
-8105,
-1223
-],
-[
-8348,
-1279
-],
-[
-8372,
-1284
-],
-[
-8397,
-1291
-],
-[
-8422,
-1299
 ]
 ],
 "labelBBox": {
-"x": 7792,
+"x": 7377,
 "y": 1109,
 "width": 242,
 "height": 106
@@ -26288,16 +26513,16 @@
 "label": "Page view events",
 "points": [
 [
-2883,
-501
+3617,
+497
 ],
 [
-2376,
-513
+3022,
+496
 ],
 [
-820,
-565
+960,
+511
 ],
 [
 363,
@@ -26308,16 +26533,16 @@
 785
 ],
 [
-277,
-819
+276,
+818
 ],
 [
-243,
+242,
 851
 ]
 ],
 "labelBBox": {
-"x": 792,
+"x": 764,
 "y": 682,
 "width": 114,
 "height": 39
@@ -26338,36 +26563,24 @@
 "label": "Sends email to the operator address",
 "points": [
 [
-12329,
+11139,
 587
 ],
 [
-12326,
-607
+11123,
+663
 ],
 [
-12324,
-628
+11099,
+770
 ],
 [
-12322,
-647
-],
-[
-12317,
-714
-],
-[
-12323,
-789
-],
-[
-12330,
+11082,
 848
 ]
 ],
 "labelBBox": {
-"x": 12323,
+"x": 11125,
 "y": 682,
 "width": 230,
 "height": 39
@@ -26388,60 +26601,60 @@
 "label": "Statutory triage notifications (to the \nclaimed row's owner, today always the \nconfigured operator — ADR-269; reads are \nOwner-shared per ADR-066). Also the \npush-failure fallback: the cron falls ",
 "points": [
 [
-4117,
+4851,
 499
 ],
 [
-5239,
-503
+5768,
+502
 ],
 [
-11461,
-534
+10037,
+526
 ],
 [
-11844,
+10287,
 647
 ],
 [
-11933,
-674
+10344,
+675
 ],
 [
-11934,
-728
+10321,
+730
 ],
 [
-12022,
+10379,
 758
 ],
 [
-12058,
-770
+10401,
+768
 ],
 [
-12072,
-752
+10801,
+757
 ],
 [
-12108,
+10824,
 766
 ],
 [
-12158,
-785
+10876,
+784
 ],
 [
-12206,
-819
+10925,
+818
 ],
 [
-12246,
+10965,
 852
 ]
 ],
 "labelBBox": {
-"x": 12023,
+"x": 10380,
 "y": 648,
 "width": 269,
 "height": 106
@@ -26462,48 +26675,60 @@
 "label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfourteen Resend emitters under .github/ ",
 "points": [
 [
-13670,
+13116,
 505
 ],
 [
-13385,
-518
+12690,
+524
 ],
 [
-12837,
-555
+11628,
+576
 ],
 [
-12669,
+11484,
 647
 ],
 [
-12613,
-678
+11424,
+676
 ],
 [
-12622,
-713
+11442,
+727
 ],
 [
-12577,
+11383,
 758
 ],
 [
-12544,
-790
+11360,
+770
 ],
 [
-12506,
-823
+11349,
+756
 ],
 [
-12471,
+11324,
+766
+],
+[
+11271,
+786
+],
+[
+11218,
+820
+],
+[
+11173,
 852
 ]
 ],
 "labelBBox": {
-"x": 12670,
+"x": 11485,
 "y": 648,
 "width": 258,
 "height": 106
@@ -26524,60 +26749,36 @@
 "label": "Inbound email webhook (svix-verified) → \nemail-triage ingress",
 "points": [
 [
-12257,
+10947,
 858
 ],
 [
-12215,
-822
-],
-[
-12163,
-785
-],
-[
-12108,
-766
-],
-[
-12079,
-756
-],
-[
-11588,
+10836,
 771
 ],
 [
-11560,
-758
+10681,
+650
 ],
 [
-11504,
-730
-],
-[
-11528,
-675
-],
-[
-11472,
+10673,
 647
 ],
 [
-11302,
-564
+10393,
+547
 ],
 [
-5264,
-509
+5837,
+507
 ],
 [
-4127,
+4861,
 500
 ]
 ],
 "labelBBox": {
-"x": 11561,
+"x": 10816,
 "y": 673,
 "width": 255,
 "height": 56
@@ -26598,60 +26799,60 @@
 "label": "Web Push delivery (VAPID) for statutory \ndeadline reminders; transport-accepted, \nnot receipt (ADR-136)",
 "points": [
 [
-4117,
-500
+4851,
+499
 ],
 [
-5193,
-510
+5731,
+504
 ],
 [
-10939,
-569
+9683,
+534
 ],
 [
-11101,
+9916,
 647
 ],
 [
-11159,
+9974,
 675
 ],
 [
-11136,
+9951,
 730
 ],
 [
-11193,
+10008,
 758
 ],
 [
-11215,
-768
+10041,
+774
 ],
 [
-11601,
-758
+10305,
+754
 ],
 [
-11624,
+10340,
 766
 ],
 [
-11679,
+10395,
 784
 ],
 [
-11732,
+10448,
 818
 ],
 [
-11776,
+10492,
 852
 ]
 ],
 "labelBBox": {
-"x": 11194,
+"x": 10009,
 "y": 665,
 "width": 254,
 "height": 72
@@ -26672,60 +26873,60 @@
 "label": "ADOPTING (rides #6178 cutover, PR \n#6348): the config-refresh timer \nresolves INNGEST_CONFIG_DIGEST, pulls \nthe signed bundle @sha256 GHCR-direct, \ncosign-verify-blob OFFLINE against the ",
 "points": [
 [
-2582,
-1872
+3492,
+1802
 ],
 [
-2601,
-1878
+3814,
+1825
 ],
 [
-2619,
-1884
+4524,
+1871
 ],
 [
-2637,
+5123,
 1889
 ],
 [
-2801,
-1933
+7016,
+1948
 ],
 [
-3983,
-2050
+11754,
+1870
 ],
 [
-4152,
-2060
+13646,
+1949
 ],
 [
-4189,
-2062
+14334,
+1978
 ],
 [
-14748,
-2056
+14507,
+1985
 ],
 [
-14783,
+15191,
 2068
 ],
 [
-14829,
-2083
+15487,
+2103
 ],
 [
-14873,
-2113
+15828,
+2164
 ],
 [
-14910,
-2144
+16034,
+2203
 ]
 ],
 "labelBBox": {
-"x": 4153,
+"x": 15112,
 "y": 1950,
 "width": 281,
 "height": 106
@@ -26746,60 +26947,60 @@
 "label": "[...]",
 "points": [
 [
-14024,
-501
+13470,
+500
 ],
 [
-14558,
-511
+14036,
+507
 ],
 [
-16131,
-547
+15779,
+538
 ],
 [
-16338,
+16006,
 647
 ],
 [
-16486,
-719
+16154,
+718
 ],
 [
-16555,
+16223,
 783
 ],
 [
-16555,
+16223,
 947
 ],
 [
-16555,
+16223,
 947
 ],
 [
-16555,
+16223,
 947
 ],
 [
-16555,
+16223,
 1790
 ],
 [
-16555,
-2071
+16223,
+1911
 ],
 [
-15606,
-2187
+16223,
+2049
 ],
 [
-15193,
-2224
+16223,
+2140
 ]
 ],
 "labelBBox": {
-"x": 16556,
+"x": 16224,
 "y": 1356,
 "width": 25,
 "height": 18
@@ -26821,36 +27022,36 @@
 "label": "zot-image-mirror.yml builds the boot \nasset from upstream: fetches manifest D \nand every blob anonymously, verifies \neach digest, packages them reproducibly \nand publishes the immutable prerelease ",
 "points": [
 [
-14024,
-500
+13470,
+499
 ],
 [
-14601,
-506
+14076,
+503
 ],
 [
-16404,
-534
+16051,
+524
 ],
 [
-16638,
+16306,
 647
 ],
 [
-16728,
+16396,
 691
 ],
 [
-16801,
+16469,
 780
 ],
 [
-16847,
+16515,
 850
 ]
 ],
 "labelBBox": {
-"x": 16774,
+"x": 16442,
 "y": 648,
 "width": 258,
 "height": 106
@@ -26871,36 +27072,36 @@
 "label": "iron-proxy-image-mirror.yml (dispatch \nfrom main only; mirror mode needs the \noperator's go-ahead) reads the pinned \niron-proxy image index and copies it \nunchanged to the private GHCR package ",
 "points": [
 [
-14024,
-504
+13470,
+503
 ],
 [
-14488,
-522
+13969,
+518
 ],
 [
-15722,
-574
+15369,
+566
 ],
 [
-15891,
+15559,
 647
 ],
 [
-15992,
+15661,
 691
 ],
 [
-16082,
-781
+15750,
+780
 ],
 [
-16141,
+15810,
 850
 ]
 ],
 "labelBBox": {
-"x": 16050,
+"x": 15718,
 "y": 648,
 "width": 260,
 "height": 106
@@ -26921,72 +27122,72 @@
 "label": "Bootstrap downloads the pinned inngest \nCLI tarball \n(inngest_<ver>_linux_<arch>.tar.gz, arch \nfrom local.inngest_arch) and \nsha256-verifies it against the committed ",
 "points": [
 [
-2582,
-1874
+3492,
+1802
 ],
 [
-2600,
-1880
+3814,
+1824
 ],
 [
-2619,
-1885
+4524,
+1870
 ],
 [
-2637,
+5123,
 1889
 ],
 [
-2879,
-1940
+7913,
+1979
 ],
 [
-11296,
-1939
+8614,
+1841
 ],
 [
-11543,
+11404,
 1949
 ],
 [
-12177,
-1976
+12123,
+1977
 ],
 [
-12333,
-2034
+12300,
+2033
 ],
 [
-12967,
+13019,
 2060
 ],
 [
-13471,
-2080
+13061,
+2061
 ],
 [
-14733,
-2049
+14486,
+2060
 ],
 [
-15237,
+14527,
 2068
 ],
 [
-16096,
-2099
+14614,
+2084
 ],
 [
-17119,
-2186
+14706,
+2118
 ],
 [
-17529,
-2222
+14782,
+2150
 ]
 ],
 "labelBBox": {
-"x": 12968,
+"x": 13020,
 "y": 1950,
 "width": 259,
 "height": 106
@@ -27007,60 +27208,60 @@
 "label": "CI reaches upstream releases twice: \nbuild-inngest-bootstrap-image.yml \ndownloads the same pinned tarball (with \nthe checksums-file verify) when the \nbootstrap image is rebuilt, and the ",
 "points": [
 [
-14024,
-502
+13470,
+501
 ],
 [
-14733,
-515
+14206,
+514
 ],
 [
-17341,
-571
+16999,
+566
 ],
 [
-17499,
+17167,
 647
 ],
 [
-17646,
-718
+17230,
+677
 ],
 [
-17712,
-784
+17245,
+700
 ],
 [
-17712,
-947
+17269,
+766
 ],
 [
-17712,
-947
+17313,
+883
 ],
 [
-17712,
-947
+17334,
+941
 ],
 [
-17712,
-1790
+17269,
+1048
 ],
 [
-17712,
-1910
+17025,
+1450
 ],
 [
-17712,
-2048
+15647,
+1988
 ],
 [
-17712,
-2139
+15146,
+2173
 ]
 ],
 "labelBBox": {
-"x": 17713,
+"x": 17026,
 "y": 1314,
 "width": 254,
 "height": 106
@@ -27081,36 +27282,36 @@
 "label": "image-cve-scan.yml (W3, epic #9601, \nADVISORY — nothing in the release or \ndeploy path depends on it) downloads the \npinned Grype release tarball \n(SHA256-literal verify) and fetches the ",
 "points": [
 [
-14024,
-505
+13470,
+500
 ],
 [
-14312,
-517
+13800,
+507
 ],
 [
-14869,
-554
+14498,
+535
 ],
 [
-15040,
+14708,
 647
 ],
 [
-15124,
+14793,
 693
 ],
 [
-15192,
+14861,
 780
 ],
 [
-15236,
+14905,
 849
 ]
 ],
 "labelBBox": {
-"x": 15169,
+"x": 14838,
 "y": 648,
 "width": 263,
 "height": 106
@@ -27131,96 +27332,60 @@
 "label": "registry. ingress → \ntcp://10.0.1.30:5000. ORIGIN-RELATIVE — \nwhichever connector replica answers \nproxies to the correct zot host, but \nONLY if that replica is a 10.0.1.0/24 ",
 "points": [
 [
-3492,
-1007
+1702,
+1033
 ],
 [
-3550,
-1023
-],
-[
-3616,
+1720,
 1039
 ],
 [
-3677,
+1739,
+1044
+],
+[
+1757,
 1048
 ],
 [
-3751,
-1059
+1862,
+1071
 ],
 [
-6319,
-1055
+5539,
+1035
 ],
 [
-6371,
+5618,
 1108
 ],
 [
-6405,
-1143
+5873,
+1346
 ],
 [
-6403,
-1181
-],
-[
-6371,
-1219
-],
-[
-6263,
-1345
-],
-[
-6154,
-1213
-],
-[
-6001,
-1279
-],
-[
-5840,
-1348
-],
-[
-5765,
-1361
+5440,
+1643
 ],
 [
 5687,
-1519
-],
-[
-5637,
-1618
-],
-[
-5740,
-1876
-],
-[
-5756,
 1889
 ],
 [
-6109,
-2182
+5971,
+2172
 ],
 [
-9444,
-2230
+8879,
+2227
 ],
 [
-10276,
-2238
+9651,
+2237
 ]
 ],
 "labelBBox": {
-"x": 5688,
+"x": 5648,
 "y": 1520,
 "width": 273,
 "height": 106
@@ -27241,60 +27406,60 @@
 "label": "[...]",
 "points": [
 [
-3007,
-1390
+3303,
+1396
 ],
 [
-3267,
-1419
+3515,
+1426
 ],
 [
-3773,
-1472
+3885,
+1476
 ],
 [
 4204,
 1499
 ],
 [
-4279,
-1503
+4251,
+1502
 ],
 [
-4808,
-1494
+5014,
+1499
 ],
 [
-4879,
+5057,
 1519
 ],
 [
-5259,
-1651
+5351,
+1654
 ],
 [
-5225,
-1926
+5251,
+1922
 ],
 [
-5604,
+5544,
 2060
 ],
 [
-6050,
-2217
-],
-[
-9437,
+5919,
 2236
 ],
 [
-10276,
-2239
+8873,
+2241
+],
+[
+9652,
+2240
 ]
 ],
 "labelBBox": {
-"x": 5326,
+"x": 5354,
 "y": 1776,
 "width": 25,
 "height": 18
@@ -27315,96 +27480,108 @@
 "label": "RESTORE path, added 2026-08-05 \n(#7277/ADR-169). After the recut \ndestroys the store, a needs:-chained job \ncopies the required pin set GHCR -> zot \nover the CF Tunnel bridge and verifies ",
 "points": [
 [
-14024,
-526
+13470,
+515
 ],
 [
-14159,
-551
+13662,
+536
 ],
 [
-14329,
-593
+13955,
+579
 ],
 [
-14374,
+14042,
 647
 ],
 [
-14514,
-816
+14211,
+779
 ],
 [
-14573,
-1446
+14407,
+1310
 ],
 [
-14453,
+14454,
+1519
+],
+[
+14465,
+1566
+],
+[
+14483,
+1589
+],
+[
+14454,
 1629
 ],
 [
-14294,
-1871
+14240,
+1925
 ],
 [
-14137,
-1820
+14031,
+1813
 ],
 [
-13856,
+13674,
 1889
 ],
 [
-13675,
-1934
+13411,
+1945
 ],
 [
-13191,
-1875
+13335,
+1893
 ],
 [
-13020,
+13072,
 1949
 ],
 [
-12953,
-1978
+12922,
+1982
 ],
 [
-12967,
-2033
+12896,
+2034
 ],
 [
-12900,
+12744,
 2060
 ],
 [
-12865,
+12665,
 2073
 ],
 [
-11594,
-2065
+11381,
+2063
 ],
 [
-11557,
+11301,
 2068
 ],
 [
-11236,
-2094
+10841,
+2096
 ],
 [
-10867,
-2159
+10304,
+2169
 ],
 [
-10650,
-2201
+10026,
+2210
 ]
 ],
 "labelBBox": {
-"x": 14519,
+"x": 14450,
 "y": 1314,
 "width": 253,
 "height": 106
@@ -27425,36 +27602,24 @@
 "label": "Injects the registry-host boot \ncredential (scoped to the isolated \nsoleur-registry project's prd root — the \n4 admitted secrets ZOT_PULL/PUSH_TOKEN + \nBETTERSTACK_LOGS_TOKEN + ",
 "points": [
 [
-10695,
-1808
+9843,
+1879
 ],
 [
-10604,
-1827
+9842,
+1954
 ],
 [
-10498,
-1867
+9841,
+2062
 ],
 [
-10441,
-1949
-],
-[
-10403,
-2004
-],
-[
-10410,
-2080
-],
-[
-10426,
+9840,
 2140
 ]
 ],
 "labelBBox": {
-"x": 10442,
+"x": 9843,
 "y": 1950,
 "width": 304,
 "height": 106
@@ -27475,96 +27640,120 @@
 "label": "Fetches its OWN zot image at first boot \nas the pinned release asset \nzot-image-<version>-<D12> (a prerelease \nof this repo) - NEVER from itself \n(bootstrap paradox) and NEVER from ",
 "points": [
 [
-10640,
-2203
+10016,
+2212
 ],
 [
-10856,
-2161
+10290,
+2171
 ],
 [
-11231,
-2094
+10835,
+2096
 ],
 [
-11557,
+11301,
 2068
 ],
 [
-11577,
-2066
+11348,
+2065
 ],
 [
-12998,
-2067
+12946,
+2072
 ],
 [
-13017,
+12991,
 2060
 ],
 [
-13084,
-2033
+13088,
+2034
 ],
 [
-13070,
-1977
+13092,
+1978
 ],
 [
-13137,
+13189,
 1949
 ],
 [
-13358,
-1856
+13588,
+1832
 ],
 [
-13987,
-1965
+13727,
+2015
 ],
 [
-14215,
+14123,
 1889
 ],
 [
-14512,
-1790
+14307,
+1831
 ],
 [
-14653,
-1774
+14684,
+1589
 ],
 [
-14800,
+14731,
 1499
 ],
 [
-14990,
-1143
+14776,
+1412
 ],
 [
-14809,
-889
+14764,
+1370
 ],
 [
-14486,
+14731,
+1279
+],
+[
+14725,
+1261
+],
+[
+14314,
+779
+],
+[
+14301,
+766
+],
+[
+14247,
+709
+],
+[
+14242,
+681
+],
+[
+14172,
 647
 ],
 [
-14415,
-594
+14053,
+589
 ],
 [
-14196,
-551
+13701,
+542
 ],
 [
-14034,
-525
+13480,
+517
 ]
 ],
 "labelBBox": {
-"x": 14875,
+"x": 14762,
 "y": 1314,
 "width": 265,
 "height": 106
@@ -27585,84 +27774,72 @@
 "label": "cve-exposure host-state read: fixed \nread-only ClickHouse SQL through \nscripts/betterstack-query.sh under the \nDoppler prd_terraform credential via the \nupstream-verified reader (byte-identical ",
 "points": [
 [
-11576,
+11305,
 1458
 ],
 [
-11544,
-1511
+11318,
+1477
 ],
 [
-11499,
-1578
+11329,
+1498
 ],
 [
-11449,
+11336,
+1519
+],
+[
+11351,
+1565
+],
+[
+11351,
+1582
+],
+[
+11336,
 1629
 ],
 [
-11417,
-1662
+11281,
+1797
 ],
 [
-11401,
-1662
+11193,
+1798
 ],
 [
-11364,
-1689
-],
-[
-11244,
-1776
-],
-[
-11230,
-1825
-],
-[
-11096,
-1889
-],
-[
-10999,
-1936
-],
-[
-10935,
-1871
-],
-[
-10862,
+11102,
 1949
 ],
 [
-10688,
-2134
+10958,
+2187
 ],
 [
-10905,
-2305
+11051,
+2345
 ],
 [
-10756,
+10828,
 2511
 ],
 [
-10732,
-2543
+10707,
+2600
 ],
 [
-10700,
-2569
+10296,
+2641
 ],
 [
-10666,
-2591
+10044,
+2659
 ]
 ],
 "labelBBox": {
-"x": 10863,
+"x": 11103,
 "y": 1950,
 "width": 251,
 "height": 106
@@ -27683,48 +27860,60 @@
 "label": "[...]",
 "points": [
 [
-3007,
-1384
+3303,
+1394
 ],
 [
-3335,
-1419
+3515,
+1424
 ],
 [
-4049,
-1542
+3885,
+1472
 ],
 [
-4458,
-1949
+4204,
+1499
 ],
 [
-4652,
-2143
+4303,
+1507
 ],
 [
-4485,
-2359
+4558,
+1484
 ],
 [
-4713,
-2511
+4651,
+1519
 ],
 [
-4948,
-2667
+5018,
+1654
 ],
 [
-9262,
-2671
+4984,
+1908
 ],
 [
-10259,
-2670
+5344,
+2060
+],
+[
+6139,
+2395
+],
+[
+8864,
+2603
+],
+[
+9635,
+2656
 ]
 ],
 "labelBBox": {
-"x": 4534,
+"x": 5345,
 "y": 1992,
 "width": 25,
 "height": 18
@@ -27745,60 +27934,60 @@
 "label": "Ships journald + host_metrics via Vector \n(arch derived from \nvar.inngest_server_type: cpx22, amd64, \nby default; cax* is arm64) to Logs \nsource 2457081 (the journald includes, ",
 "points": [
 [
-2567,
-1879
+3492,
+1799
 ],
 [
-2597,
-1900
+3628,
+1814
 ],
 [
-2627,
-1924
+3817,
+1852
 ],
 [
-2652,
+3952,
 1949
 ],
 [
-2809,
-2110
+4137,
+2082
 ],
 [
-2736,
-2248
+4060,
+2227
 ],
 [
-2918,
+4229,
 2380
 ],
 [
-3119,
-2526
+4324,
+2466
 ],
 [
-3215,
+4361,
 2479
 ],
 [
-3461,
+4485,
 2511
 ],
 [
-4149,
-2600
+4990,
+2640
 ],
 [
-9177,
-2656
+8715,
+2665
 ],
 [
-10259,
-2668
+9634,
+2669
 ]
 ],
 "labelBBox": {
-"x": 2919,
+"x": 4230,
 "y": 2186,
 "width": 254,
 "height": 106
@@ -27819,61 +28008,37 @@
 "label": "A queryable second copy of the \nboot-completion signal and gc-fault \nevents, posted by direct curl (NOT a \nVector agent — git-data ships no \nhost_metrics and so structurally cannot ",
 "points": [
 [
-2990,
-1886
+3374,
+2341
 ],
 [
-3056,
-1936
+3410,
+2402
 ],
 [
-3136,
-2002
+3466,
+2475
 ],
 [
-3201,
-2068
-],
-[
-3325,
-2194
-],
-[
-3296,
-2290
-],
-[
-3448,
-2380
-],
-[
-3750,
-2559
-],
-[
-3878,
-2477
-],
-[
-4227,
+3537,
 2511
 ],
 [
-5437,
-2627
+3816,
+2650
 ],
 [
-9322,
-2661
+8582,
+2667
 ],
 [
-10259,
-2668
+9635,
+2669
 ]
 ],
 "labelBBox": {
-"x": 3449,
-"y": 2186,
+"x": 3538,
+"y": 2401,
 "width": 247,
 "height": 106
 },
@@ -27893,36 +28058,60 @@
 "label": "[...]",
 "points": [
 [
-3440,
+2568,
+1872
+],
+[
+2587,
 1879
 ],
 [
-3694,
-2056
+2605,
+1885
 ],
 [
-4264,
-2444
+2624,
+1889
 ],
 [
-4489,
+2977,
+1974
+],
+[
+3099,
+1821
+],
+[
+3439,
+1949
+],
+[
+3841,
+2101
+],
+[
+3813,
+2391
+],
+[
+4226,
 2511
 ],
 [
-4771,
-2594
+4753,
+2663
 ],
 [
-9243,
-2654
+8688,
+2670
 ],
 [
-10259,
-2667
+9635,
+2670
 ]
 ],
 "labelBBox": {
-"x": 4207,
+"x": 3966,
 "y": 2227,
 "width": 25,
 "height": 18
@@ -27943,108 +28132,144 @@
 "label": "[...]",
 "points": [
 [
-13885,
+13432,
 587
 ],
 [
-13893,
-607
+13457,
+606
 ],
 [
-13900,
-627
+13483,
+626
 ],
 [
-13907,
+13505,
 647
 ],
 [
-13974,
-848
+13676,
+810
 ],
 [
-14002,
-898
+13886,
+1207
 ],
 [
-14029,
-1108
+13906,
+1279
 ],
 [
-14052,
-1284
+13932,
+1373
 ],
 [
-13996,
-1779
+13962,
+1419
 ],
 [
-13856,
+13906,
+1499
+],
+[
+13891,
+1520
+],
+[
+13871,
+1502
+],
+[
+13851,
+1519
+],
+[
+13701,
+1641
+],
+[
+13789,
+1788
+],
+[
+13624,
 1889
 ],
 [
-13756,
-1968
+13475,
+1981
 ],
 [
-12835,
-1913
+12999,
+1879
 ],
 [
-12713,
+12838,
 1949
 ],
 [
-12620,
-1977
+12772,
+1978
 ],
 [
-12618,
+12785,
 2033
 ],
 [
-12525,
+12718,
 2060
 ],
 [
-12485,
-2071
+12676,
+2076
 ],
 [
-12189,
-2050
+11937,
+2049
 ],
 [
-12151,
+11895,
 2068
 ],
 [
-11982,
-2146
+11726,
+2145
 ],
 [
-12034,
-2287
+11778,
+2288
 ],
 [
-11873,
+11617,
 2380
 ],
 [
-11487,
-2603
+11360,
+2527
 ],
 [
-10955,
-2656
+11256,
+2461
 ],
 [
-10667,
-2667
+10964,
+2511
+],
+[
+10643,
+2565
+],
+[
+10269,
+2615
+],
+[
+10043,
+2644
 ]
 ],
 "labelBBox": {
-"x": 14005,
+"x": 13852,
 "y": 1561,
 "width": 25,
 "height": 18
@@ -28065,24 +28290,24 @@
 "label": "Ships disk-state observability — df% of \n/var/lib/zot + resize2fs before/after + \nzot health — as one SOLEUR_ZOT_DISK \nevent, plus a SOLEUR_PRIVATE_NIC \nprivate-NIC convergence event (#6415), ",
 "points": [
 [
-10463,
+9839,
 2330
 ],
 [
-10463,
+9839,
 2400
 ],
 [
-10463,
+9839,
 2498
 ],
 [
-10463,
+9839,
 2571
 ]
 ],
 "labelBBox": {
-"x": 10464,
+"x": 9840,
 "y": 2401,
 "width": 264,
 "height": 106
@@ -28103,48 +28328,72 @@
 "label": "Pages the operator INDEPENDENTLY of \nSentry — the second source. The apex \nuptime monitor, the database-readiness \nkeyword monitor on app.soleur.ai/health \n(#7884/ADR-222: pages when the /health ",
 "points": [
 [
-10657,
-2616
+10019,
+2581
 ],
 [
-10727,
-2591
+10057,
+2559
 ],
 [
-10803,
-2556
+10097,
+2535
 ],
 [
-10864,
+10132,
 2511
 ],
 [
-10965,
-2436
+10437,
+2295
 ],
 [
-11512,
-1742
+10467,
+2184
 ],
 [
-11566,
+10757,
+1949
+],
+[
+10911,
+1825
+],
+[
+10951,
+1797
+],
+[
+11116,
+1689
+],
+[
+11160,
+1660
+],
+[
+11192,
+1675
+],
+[
+11219,
 1629
 ],
 [
-11590,
-1579
+11247,
+1582
 ],
 [
-11605,
-1518
+11250,
+1520
 ],
 [
-11614,
+11245,
 1469
 ]
 ],
 "labelBBox": {
-"x": 11332,
+"x": 10758,
 "y": 1950,
 "width": 262,
 "height": 106
@@ -28165,60 +28414,36 @@
 "label": "Origin uptime probe at the app.soleur.ai \nsurface (LB-fronted once the \n`ga-overlay` dispatch has run: enabled \nin the configuration since #12983, the \nproxied A record before that) ",
 "points": [
 [
-10269,
-2670
+9645,
+2667
 ],
 [
-9564,
-2665
+8893,
+2655
 ],
 [
-7077,
-2610
+6172,
+2597
 ],
 [
-5124,
-2060
+5339,
+2380
 ],
 [
-4748,
-1954
+4922,
+2272
 ],
 [
-4686,
-1845
+3763,
+1693
 ],
 [
-4328,
-1689
-],
-[
-4144,
-1609
-],
-[
-4103,
-1571
-],
-[
-3909,
-1519
-],
-[
-3602,
-1436
-],
-[
-3234,
-1398
-],
-[
-3018,
-1381
+3313,
+1463
 ]
 ],
 "labelBBox": {
-"x": 5125,
+"x": 4520,
 "y": 1950,
 "width": 250,
 "height": 106
@@ -28239,120 +28464,120 @@
 "label": "Incident mirror (ADR-298, epic #10390): \nscheduled-betterstack-incident-mirror.yml \nruns every 15 min (watchdog-dispatch \nprimary — it watches the paging \nsubstrate, so it cannot be ",
 "points": [
 [
-10657,
-2664
+10033,
+2659
 ],
 [
-10919,
-2652
+10323,
+2641
 ],
 [
-11398,
-2617
+10884,
+2598
 ],
 [
-11792,
+11354,
 2511
 ],
 [
-11934,
-2472
-],
-[
-11979,
+11573,
 2470
 ],
 [
-12095,
+11654,
+2505
+],
+[
+11839,
 2380
 ],
 [
-12233,
-2273
+11984,
+2283
 ],
 [
-12177,
-2147
+11921,
+2146
 ],
 [
-12333,
+12077,
 2068
 ],
 [
-12370,
+12115,
 2049
 ],
 [
-12663,
-2073
+12796,
+2075
 ],
 [
-12702,
+12835,
 2060
 ],
 [
-12782,
+12902,
 2033
 ],
 [
-12777,
-1977
+12889,
+1978
 ],
 [
-12856,
+12955,
 1949
 ],
 [
-12975,
-1907
+13288,
+1805
 ],
 [
-13894,
-1968
+13435,
+2029
 ],
 [
-13993,
+13770,
 1889
 ],
 [
-14188,
-1733
+13933,
+1821
 ],
 [
-14140,
-1005
+13996,
+1789
 ],
 [
-14067,
+14069,
+1629
+],
+[
+14237,
+1261
+],
+[
+14031,
+1085
+],
+[
+13784,
 766
 ],
 [
-14050,
-710
+13708,
+667
 ],
 [
-14044,
-694
+13584,
+600
 ],
 [
-14009,
-647
-],
-[
-13995,
-629
-],
-[
-13979,
-611
-],
-[
-13962,
-594
+13479,
+557
 ]
 ],
 "labelBBox": {
-"x": 14123,
+"x": 14111,
 "y": 1520,
 "width": 261,
 "height": 106
@@ -28373,24 +28598,24 @@
 "label": "Host-side fatal + deploy telemetry, \nPOSTed straight to the store API with \nthe baked ${sentry_dsn} — the boot \nfatal-emit trap armed at the TOP of \n`runcmd:` in cloud-init.yml (before ",
 "points": [
 [
-3007,
-1354
+3303,
+1356
 ],
 [
-3254,
-1332
+3452,
+1340
 ],
 [
-3694,
-1285
+3668,
+1303
 ],
 [
 3838,
 1219
 ],
 [
-3906,
-1187
+3905,
+1185
 ],
 [
 3895,
@@ -28401,28 +28626,28 @@
 1108
 ],
 [
-4166,
-1031
+4103,
+1055
 ],
 [
-7626,
-1091
+6470,
+1056
 ],
 [
-7837,
+6617,
 1048
 ],
 [
-7861,
-1043
+6958,
+1029
 ],
 [
-7886,
-1036
+7356,
+991
 ],
 [
-7911,
-1028
+7578,
+968
 ]
 ],
 "labelBBox": {
@@ -28447,120 +28672,120 @@
 "label": "Fresh-boot bootstrap-pull outcome (stage \ninngest_zot at info / inngest_pull_fatal \nat fatal — a zot miss ends the attempt; \nsoleur-inngest-provision.service retries \n(120 s at first, backing off to 15 min) ",
 "points": [
 [
-2582,
-1705
+3492,
+1777
 ],
 [
-2600,
-1698
+3814,
+1756
 ],
 [
-2619,
-1693
+4524,
+1712
 ],
 [
-2637,
+5123,
 1689
 ],
 [
-3180,
-1573
+5718,
+1666
 ],
 [
-7088,
-1722
+7210,
+1696
 ],
 [
-7635,
+7801,
 1629
 ],
 [
-7787,
-1603
+8043,
+1602
 ],
 [
-7811,
-1544
+8095,
+1546
 ],
 [
-7963,
+8337,
 1519
 ],
 [
-8008,
-1511
+8360,
+1516
 ],
 [
-9555,
-1531
+9167,
+1515
 ],
 [
-9587,
+9183,
 1499
 ],
 [
-9656,
+9251,
 1429
 ],
 [
-9653,
-1351
+9244,
+1355
 ],
 [
-9587,
+9183,
 1279
 ],
 [
-9489,
-1171
+9107,
+1184
 ],
 [
-9069,
-1278
+9031,
+1260
 ],
 [
-8936,
+8917,
 1219
 ],
 [
-8870,
-1189
+8818,
+1182
 ],
 [
-8882,
-1139
+8808,
+1138
 ],
 [
-8816,
+8706,
 1108
 ],
 [
-8618,
-1017
-],
-[
-8540,
-1103
-],
-[
-8329,
-1048
+8402,
+1020
 ],
 [
 8305,
+1121
+],
+[
+7997,
+1048
+],
+[
+7973,
 1042
 ],
 [
-8280,
-1034
+7948,
+1035
 ],
 [
-8255,
-1025
+7923,
+1026
 ]
 ],
 "labelBBox": {
-"x": 9639,
+"x": 9233,
 "y": 1314,
 "width": 261,
 "height": 106
@@ -28581,121 +28806,97 @@
 "label": "Boot-stage fatals and stage markers from \na BAKED DSN, with NO Doppler fallback — \nso the channel still works when Doppler \nis itself the broken stage, which on \nthis host is the most likely one. This ",
 "points": [
 [
-3027,
-1705
+3461,
+2144
 ],
 [
-3045,
-1698
+3513,
+2113
 ],
 [
-3063,
-1693
+3574,
+2083
 ],
 [
-3081,
-1689
+3634,
+2068
 ],
 [
-3585,
-1578
+3645,
+2065
 ],
 [
-7226,
-1757
+10138,
+2068
 ],
 [
-7726,
-1629
+10146,
+2060
 ],
 [
-7827,
-1603
+10274,
+1931
 ],
 [
-7832,
-1545
+10070,
+1369
 ],
 [
-7933,
-1519
-],
-[
-7968,
-1510
-],
-[
-9209,
-1524
-],
-[
-9234,
-1499
-],
-[
-9303,
-1429
-],
-[
-9298,
-1353
-],
-[
-9234,
+9913,
 1279
 ],
 [
-9173,
-1208
+9743,
+1181
 ],
 [
-8903,
-1259
+9217,
+1289
 ],
 [
-8819,
+9034,
 1219
 ],
 [
-8754,
-1187
+8960,
+1190
 ],
 [
-8764,
-1140
+8968,
+1139
 ],
 [
-8699,
+8895,
 1108
 ],
 [
-8549,
-1035
+8696,
+1025
 ],
 [
-8489,
-1093
+8627,
+1078
 ],
 [
-8329,
+8413,
 1048
 ],
 [
-8305,
-1041
+8247,
+1025
 ],
 [
-8280,
-1033
+8057,
+997
 ],
 [
-8255,
-1024
+7924,
+976
 ]
 ],
 "labelBBox": {
-"x": 9285,
-"y": 1314,
+"x": 10127,
+"y": 1520,
 "width": 274,
 "height": 106
 },
@@ -28715,120 +28916,96 @@
 "label": "Birth readiness: boot-stage breadcrumbs, \nthen fresh_boot_ready (info) or \nfresh_boot_not_ready_<stage> (fatal) \nfrom the DSN baked at birth \n(host_name=soleur-bastion). ",
 "points": [
 [
-3492,
-1776
+2568,
+1705
 ],
 [
-3803,
-1754
+2587,
+1698
 ],
 [
-4468,
-1711
+2605,
+1693
 ],
 [
-5030,
+2624,
 1689
 ],
 [
-5355,
-1676
+2898,
+1632
 ],
 [
-7639,
-1685
+7398,
+1732
 ],
 [
-7960,
+7658,
 1629
 ],
 [
-8112,
-1603
+7725,
+1602
 ],
 [
-8136,
-1544
+7711,
+1547
 ],
 [
-8288,
+7778,
 1519
 ],
 [
-8314,
-1514
+7894,
+1469
 ],
 [
-10194,
-1518
+7941,
+1535
 ],
 [
-10213,
+8062,
 1499
 ],
 [
-10282,
-1429
+8306,
+1426
 ],
 [
-10280,
-1350
+8434,
+1439
 ],
 [
-10213,
-1279
-],
-[
-10124,
-1185
-],
-[
-9172,
-1269
-],
-[
-9053,
+8563,
 1219
 ],
 [
-8986,
-1191
+8696,
+992
 ],
 [
-8999,
-1138
+8252,
+1112
 ],
 [
-8933,
-1108
-],
-[
-8687,
-998
-],
-[
-8591,
-1113
-],
-[
-8329,
+7997,
 1048
 ],
 [
-8305,
+7973,
 1042
 ],
 [
-8280,
+7948,
 1034
 ],
 [
-8255,
-1026
+7923,
+1025
 ]
 ],
 "labelBBox": {
-"x": 10265,
+"x": 8521,
 "y": 1314,
 "width": 261,
 "height": 106
@@ -28849,48 +29026,48 @@
 "label": "CI is both an emitter and the applier: \nthe ./.github/actions/sentry-heartbeat \ncomposite posts ok|error check-ins from \n20 workflows, in two groups — 14 \nGHA-`schedule:`-fired (image-cve-scan ",
 "points": [
 [
-13670,
-522
+13117,
+514
 ],
 [
-13425,
-553
+12780,
+543
 ],
 [
-12965,
-606
+12025,
+604
 ],
 [
-12572,
+11387,
 627
 ],
 [
-12541,
+11362,
+628
+],
+[
+7761,
 629
 ],
 [
-8097,
-625
-],
-[
-8075,
+7743,
 647
 ],
 [
-8024,
+7692,
 698
 ],
 [
-8031,
+7699,
 782
 ],
 [
-8048,
+7716,
 848
 ]
 ],
 "labelBBox": {
-"x": 8076,
+"x": 7744,
 "y": 648,
 "width": 252,
 "height": 106
@@ -28911,60 +29088,72 @@
 "label": "Pages the operator — the LARGER of two \nindependent exits (betterstack is the \nother; a Sentry outage is survivable BY \nDESIGN). Issue alerts route to email → \ntarget_type issue owners with ",
 "points": [
 [
-8245,
-962
+7913,
+978
 ],
 [
-8484,
-983
+8047,
+1000
 ],
 [
-8916,
-1031
+8242,
+1030
 ],
 [
-9050,
+8413,
+1048
+],
+[
+8634,
+1071
+],
+[
+9212,
+1008
+],
+[
+9410,
 1108
 ],
 [
-9106,
-1140
+9467,
+1137
 ],
 [
-9085,
+9445,
 1190
 ],
 [
-9142,
+9502,
 1219
 ],
 [
-9297,
-1295
+9609,
+1272
 ],
 [
-10524,
+10460,
 1267
 ],
 [
-10696,
+10579,
 1279
 ],
 [
-10952,
-1296
+10733,
+1293
 ],
 [
-11247,
-1326
+10906,
+1318
 ],
 [
-11435,
-1346
+11035,
+1337
 ]
 ],
 "labelBBox": {
-"x": 9143,
+"x": 9503,
 "y": 1109,
 "width": 265,
 "height": 106
@@ -28985,60 +29174,60 @@
 "label": "Closes the terminal (stopping its \nscope), or runs `systemctl --user stop \nsoleur.slice` as an explicit fallback — \nwhich stops EVERY agent session on the \nmachine (ADR-161)",
 "points": [
 [
-11471,
-1458
+11045,
+1377
 ],
 [
-11436,
-1475
+10902,
+1391
 ],
 [
-11399,
-1489
+10704,
+1426
 ],
 [
-11362,
-1499
-],
-[
-11238,
-1530
-],
-[
-10909,
-1485
-],
-[
-10785,
+10555,
 1519
 ],
 [
-10685,
-1546
+10502,
+1552
 ],
 [
-10674,
-1586
+10523,
+1600
 ],
 [
-10580,
+10467,
 1629
 ],
 [
-10513,
-1660
+10299,
+1717
 ],
 [
-10439,
-1690
+9804,
+1663
 ],
 [
-10372,
-1716
+9616,
+1689
+],
+[
+9528,
+1701
+],
+[
+9431,
+1721
+],
+[
+9349,
+1739
 ]
 ],
 "labelBBox": {
-"x": 10786,
+"x": 10556,
 "y": 1520,
 "width": 262,
 "height": 106
@@ -29075,56 +29264,32 @@
 1499
 ],
 [
-5135,
-1527
+5074,
+1512
 ],
 [
-9146,
-1487
+8907,
+1494
 ],
 [
-9259,
+8956,
 1519
 ],
 [
-9350,
-1544
+8975,
+1528
 ],
 [
-9353,
-1596
+9037,
+1618
 ],
 [
-9442,
-1629
-],
-[
-9594,
-1685
-],
-[
-9643,
-1655
-],
-[
-9801,
-1689
-],
-[
-9857,
-1701
-],
-[
-9918,
-1716
-],
-[
-9974,
-1731
+9086,
+1691
 ]
 ],
 "labelBBox": {
-"x": 9443,
+"x": 9044,
 "y": 1520,
 "width": 255,
 "height": 106
@@ -29145,84 +29310,72 @@
 "label": "Reaps the agent session by stopping its \nscope, via BindsTo= on the terminal's \nown scope — a UNIT dependency, because \nadoption moves the process out of the \nterminal's cgroup so co-membership can ",
 "points": [
 [
-9983,
-1709
+9268,
+1699
 ],
 [
-9936,
-1686
+9330,
+1643
 ],
 [
-9886,
-1659
+9381,
+1572
 ],
 [
-9842,
-1629
-],
-[
-9782,
-1588
-],
-[
-9789,
-1545
-],
-[
-9722,
+9328,
 1519
 ],
 [
-9612,
-1475
+9279,
+1469
 ],
 [
-7696,
-1550
+6895,
+1531
 ],
 [
-7589,
+6833,
 1499
 ],
 [
-7390,
-1401
+6645,
+1400
 ],
 [
-7475,
-1209
+6743,
+1212
 ],
 [
-7277,
+6557,
 1108
 ],
 [
-7139,
-1038
+6367,
+1002
 ],
 [
-6041,
-1063
+5793,
+1087
 ],
 [
-5887,
+5578,
 1048
 ],
 [
-5728,
-1032
+5525,
+1039
 ],
 [
-5547,
-1003
+5469,
+1024
 ],
 [
 5419,
-981
+1008
 ]
 ],
 "labelBBox": {
-"x": 7590,
+"x": 6834,
 "y": 1314,
 "width": 276,
 "height": 106
@@ -29243,24 +29396,24 @@
 "label": "Incident alerts (native integration)",
 "points": [
 [
-10619,
-2760
+10033,
+2757
 ],
 [
-10709,
-2812
+10163,
+2813
 ],
 [
-10822,
-2877
+10332,
+2888
 ],
 [
-10913,
-2929
+10459,
+2943
 ]
 ],
 "labelBBox": {
-"x": 10808,
+"x": 10289,
 "y": 2832,
 "width": 214,
 "height": 39
@@ -29281,60 +29434,60 @@
 "label": "Mobile push notification",
 "points": [
 [
-11250,
-2999
+10813,
+3020
 ],
 [
-11433,
-2964
+11048,
+3006
 ],
 [
-11694,
-2877
+11438,
+2942
 ],
 [
-11694,
+11438,
 2672
 ],
 [
-11694,
+11438,
 2003
 ],
 [
-11694,
+11438,
 2003
 ],
 [
-11694,
+11438,
 2003
 ],
 [
-11694,
+11438,
 1788
 ],
 [
-11702,
-1732
+11524,
+1710
 ],
 [
-11667,
+11425,
 1519
 ],
 [
-11664,
-1502
+11415,
+1499
 ],
 [
-11661,
-1485
+11401,
+1481
 ],
 [
-11656,
-1468
+11385,
+1465
 ]
 ],
 "labelBBox": {
-"x": 11695,
+"x": 11439,
 "y": 2219,
 "width": 150,
 "height": 39
@@ -29355,36 +29508,36 @@
 "label": "IGNORED by the loader (trust boundary): \nthe committed workspace plugins/soleur/ \nis never the SDK load source — \ngetPluginPath() (deployed root) is. \nLoading it would exec the repo's ",
 "points": [
 [
-6105,
+5750,
 1038
 ],
 [
-6090,
-1098
+5707,
+1095
 ],
 [
-6061,
-1174
+5645,
+1168
 ],
 [
-6006,
+5578,
 1219
 ],
 [
-5962,
-1255
+5534,
+1251
 ],
 [
-5642,
-1308
+5482,
+1279
 ],
 [
-5433,
-1341
+5432,
+1302
 ]
 ],
 "labelBBox": {
-"x": 6082,
+"x": 5692,
 "y": 1109,
 "width": 261,
 "height": 106
@@ -29405,48 +29558,48 @@
 "label": "Runs Soleur sessions locally in the CLI \nor remotely in Devin Cloud",
 "points": [
 [
-11780,
-1458
+11380,
+1459
 ],
 [
-11815,
+11415,
 1475
 ],
 [
-11853,
+11453,
 1490
 ],
 [
-11890,
+11490,
 1499
 ],
 [
-12021,
-1530
+11590,
+1523
 ],
 [
-12971,
-1486
+12317,
+1485
 ],
 [
-13102,
+12414,
 1519
 ],
 [
-13240,
-1553
+12516,
+1554
 ],
 [
-13382,
-1631
+12613,
+1630
 ],
 [
-13482,
-1694
+12681,
+1692
 ]
 ],
 "labelBBox": {
-"x": 13367,
+"x": 12605,
 "y": 1555,
 "width": 246,
 "height": 35
@@ -29466,36 +29619,48 @@
 "label": "CI installs a pinned CLI (versioned \nstatic.devin.ai setup script) and \nasserts it registers the manifest's \ndeclared skill set (harness-discovery, \nADR-245)",
 "points": [
 [
-13838,
+13254,
 587
 ],
 [
-13817,
-779
+13204,
+705
 ],
 [
-13760,
-1246
+13113,
+921
 ],
 [
-13670,
+13045,
+1108
+],
+[
+12963,
+1337
+],
+[
+12984,
+1410
+],
+[
+12879,
 1629
 ],
 [
-13665,
-1649
+12869,
+1650
 ],
 [
-13660,
-1669
+12857,
+1671
 ],
 [
-13654,
-1689
+12844,
+1691
 ]
 ],
 "labelBBox": {
-"x": 13768,
+"x": 13046,
 "y": 1109,
 "width": 234,
 "height": 106
@@ -29516,36 +29681,48 @@
 "label": "Runs Soleur from the local Cursor CLI",
 "points": [
 [
-11807,
-1456
+11385,
+1458
 ],
 [
-11861,
-1483
+11419,
+1474
 ],
 [
-11907,
-1508
+11455,
+1489
 ],
 [
-11917,
+11490,
+1499
+],
+[
+11532,
+1511
+],
+[
+11653,
+1491
+],
+[
+11687,
 1519
 ],
 [
-11961,
-1566
+11738,
+1560
 ],
 [
-11990,
-1634
+11760,
+1630
 ],
 [
-12007,
+11769,
 1689
 ]
 ],
 "labelBBox": {
-"x": 11985,
+"x": 11755,
 "y": 1563,
 "width": 241,
 "height": 18
@@ -29566,155 +29743,131 @@
 "points": [
 [
 5409,
-979
+1004
 ],
 [
-5538,
-1002
+5462,
+1021
 ],
 [
-5723,
-1032
+5522,
+1037
 ],
 [
-5887,
+5578,
 1048
 ],
 [
-6226,
-1081
+5856,
+1103
 ],
 [
-7095,
-1003
+5952,
+997
 ],
 [
-7419,
+6212,
 1108
 ],
 [
-7503,
-1135
+6455,
+1212
 ],
 [
-7503,
-1185
+6413,
+1404
 ],
 [
-7585,
-1219
-],
-[
-7713,
-1271
-],
-[
-7779,
-1197
-],
-[
-7890,
-1279
-],
-[
-7980,
-1344
-],
-[
-7915,
-1441
-],
-[
-8010,
+6660,
 1499
 ],
 [
+6735,
+1527
+],
+[
+8019,
+1503
+],
+[
 8097,
-1551
-],
-[
-9748,
-1474
-],
-[
-9839,
 1519
 ],
 [
-9896,
-1546
+8291,
+1559
 ],
 [
-9873,
-1598
+8329,
+1606
 ],
 [
-9927,
-1629
-],
-[
-10119,
-1736
-],
-[
-10218,
-1598
-],
-[
-10418,
+8509,
 1689
 ],
 [
-10539,
-1744
+8688,
+1771
 ],
 [
-10516,
-1840
+8713,
+1842
 ],
 [
-10640,
+8904,
 1889
 ],
 [
-10793,
-1950
+9313,
+1990
 ],
 [
-13431,
-1933
+12276,
+1908
 ],
 [
-13594,
+12695,
 1949
 ],
 [
-13899,
-1979
+12970,
+1976
 ],
 [
-13989,
-1952
+13031,
+2033
 ],
 [
-14273,
+13306,
+2060
+],
+[
+13345,
+2063
+],
+[
+13979,
+2056
+],
+[
+14017,
 2068
 ],
 [
-14320,
-2087
+14067,
+2084
 ],
 [
-14366,
-2115
+14117,
+2113
 ],
 [
-14406,
+14158,
 2144
 ]
 ],
 "labelBBox": {
-"x": 9928,
+"x": 8387,
 "y": 1536,
 "width": 227,
 "height": 73
@@ -29736,7 +29889,7 @@
 "points": [
 [
 4917,
-1458
+1459
 ],
 [
 4950,
@@ -29751,104 +29904,104 @@
 1499
 ],
 [
-5152,
-1532
+5104,
+1520
 ],
 [
-6110,
-1484
+6486,
+1487
 ],
 [
-6241,
+6566,
 1519
 ],
 [
-6340,
+6633,
 1545
 ],
 [
-6345,
-1602
+6620,
+1599
 ],
 [
-6444,
+6686,
 1629
 ],
 [
-6773,
-1720
+6916,
+1733
 ],
 [
-7644,
-1619
+7008,
+1618
 ],
 [
-7978,
+7250,
 1689
 ],
 [
-8215,
-1739
+7440,
+1745
 ],
 [
-8247,
+7456,
 1842
 ],
 [
-8485,
+7648,
 1889
 ],
 [
-8897,
-1971
+7882,
+1947
 ],
 [
-11850,
-1922
+11747,
+1936
 ],
 [
-12270,
+11988,
 1949
 ],
 [
-12698,
+12512,
 1977
 ],
 [
-12800,
+12639,
 2033
 ],
 [
-13228,
+13163,
 2060
 ],
 [
-13257,
+13187,
 2061
 ],
 [
-14245,
-2059
+13994,
+2060
 ],
 [
-14273,
+14017,
 2068
 ],
 [
-14323,
-2083
+14067,
+2084
 ],
 [
-14373,
+14117,
 2113
 ],
 [
-14414,
+14158,
 2144
 ]
 ],
 "labelBBox": {
-"x": 8486,
+"x": 7649,
 "y": 1760,
 "width": 238,
 "height": 56
@@ -29869,96 +30022,108 @@
 "label": "cron-ux-audit per-fire overlay: \nUNWRAPPED @playwright/mcp@0.0.75, \n--snapshot-mode none only; holds no \ntree- or value-returning tool (PA-31 \n§(g))",
 "points": [
 [
-4117,
-498
-],
-[
-5167,
+4851,
 500
 ],
 [
-10656,
-515
+5714,
+512
 ],
 [
-10984,
+9527,
+567
+],
+[
+9764,
 647
 ],
 [
-11051,
+9844,
 674
 ],
 [
-11037,
-730
+9839,
+731
 ],
 [
-11104,
+9919,
 758
 ],
 [
-11139,
-772
-],
-[
-11409,
-748
-],
-[
-11442,
+9944,
 766
 ],
 [
-11581,
+10134,
+753
+],
+[
+10158,
+766
+],
+[
+10297,
 838
 ],
 [
-11513,
-976
+10229,
+977
 ],
 [
-11652,
+10368,
 1048
 ],
 [
-11769,
-1109
+10527,
+1130
 ],
 [
-13897,
-1097
+13410,
+1096
 ],
 [
-14029,
+13589,
 1108
 ],
 [
-14539,
-1153
+14243,
+1152
 ],
 [
-14720,
-1031
+14431,
+1076
 ],
 [
-15167,
+15054,
 1279
 ],
 [
-15743,
-1598
+15734,
+1500
 ],
 [
-16168,
-2311
+15998,
+1518
 ],
 [
-16308,
-2572
+16456,
+2068
+],
+[
+16579,
+2216
+],
+[
+16631,
+2442
+],
+[
+16651,
+2571
 ]
 ],
 "labelBBox": {
-"x": 15617,
+"x": 15979,
 "y": 1520,
 "width": 264,
 "height": 106
@@ -29979,36 +30144,36 @@
 "label": "Relays JSON-RPC lines; appends \n--snapshot-mode none (and, opt-in via \n--chromium-fallback, --browser chromium \n--sandbox); refuses filename",
 "points": [
 [
-14662,
-2330
+14460,
+2305
 ],
 [
-14697,
-2349
+14544,
+2331
 ],
 [
-14734,
-2367
+14645,
+2360
 ],
 [
-14771,
+14737,
 2380
 ],
 [
-15253,
-2553
+15362,
+2519
 ],
 [
-15857,
-2627
+16116,
+2611
 ],
 [
-16163,
-2655
+16467,
+2649
 ]
 ],
 "labelBBox": {
-"x": 15196,
+"x": 15422,
 "y": 2410,
 "width": 259,
 "height": 89
@@ -30029,84 +30194,120 @@
 "label": "PreToolUse ask/deny on destructive \ncommands; no egress",
 "points": [
 [
-4930,
+4917,
 1459
 ],
 [
-4960,
-1473
+4950,
+1475
 ],
 [
-4991,
-1487
+4986,
+1490
 ],
 [
 5021,
 1499
 ],
 [
-5332,
-1614
+5098,
+1518
 ],
 [
-6537,
-1856
+6375,
+1489
 ],
 [
-6844,
+6449,
+1519
+],
+[
+6516,
+1545
+],
+[
+6510,
+1587
+],
+[
+6569,
+1629
+],
+[
+6615,
+1662
+],
+[
+6633,
+1660
+],
+[
+6682,
+1689
+],
+[
+6825,
+1772
+],
+[
+6838,
+1841
+],
+[
+6996,
 1889
 ],
 [
-7102,
-1917
+7334,
+1991
 ],
 [
-11276,
-1853
+9825,
+1902
 ],
 [
-11517,
+10175,
 1949
 ],
 [
-11584,
+10372,
 1976
 ],
 [
-11570,
-2032
+10411,
+2034
 ],
 [
-11637,
+10608,
 2060
 ],
 [
-11661,
-2070
+10663,
+2067
 ],
 [
-11847,
-2064
+12550,
+2052
 ],
 [
-11873,
+12603,
 2068
 ],
 [
-12049,
-2091
+12657,
+2083
 ],
 [
-12244,
-2137
+12710,
+2114
 ],
 [
-12390,
-2175
+12755,
+2144
 ]
 ],
 "labelBBox": {
-"x": 6845,
+"x": 6997,
 "y": 1760,
 "width": 229,
 "height": 56
@@ -30127,120 +30328,96 @@
 "label": "PreToolUse deny on a review seat's Bash \ncalls without the credential-strip \nprefix; no egress",
 "points": [
 [
-4917,
-1459
+4922,
+1458
 ],
 [
-4950,
-1475
+4954,
+1474
 ],
 [
-4986,
-1490
+4988,
+1489
 ],
 [
 5021,
 1499
 ],
 [
-5125,
-1525
+5103,
+1523
 ],
 [
-5883,
-1501
+5129,
+1499
 ],
 [
-5989,
+5213,
 1519
 ],
 [
-6145,
-1545
+5353,
+1551
 ],
 [
-6172,
-1598
+5380,
+1584
 ],
 [
-6327,
+5516,
 1629
 ],
 [
-6664,
-1696
+5902,
+1757
 ],
 [
-6761,
-1620
+5993,
+1819
 ],
 [
-7098,
-1689
-],
-[
-7370,
-1745
-],
-[
-7416,
-1842
-],
-[
-7690,
+6394,
 1889
 ],
 [
-7933,
-1931
+7655,
+2111
 ],
 [
-11898,
-1858
+7990,
+2020
 ],
 [
-12127,
-1949
-],
-[
-12194,
-1976
-],
-[
-12180,
-2033
-],
-[
-12247,
+9270,
 2060
 ],
 [
-12280,
-2073
+9335,
+2062
 ],
 [
-12849,
-2057
+11552,
+2060
 ],
 [
-12883,
+11617,
 2068
 ],
 [
-12935,
-2084
+11794,
+2088
 ],
 [
-12985,
-2114
+11990,
+2136
 ],
 [
-13028,
-2144
+12135,
+2176
 ]
 ],
 "labelBBox": {
-"x": 7691,
+"x": 6395,
 "y": 1752,
 "width": 263,
 "height": 72
@@ -30261,36 +30438,36 @@
 "label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
 "points": [
 [
-14024,
+13470,
 499
 ],
 [
-14656,
-503
+14130,
+501
 ],
 [
-16782,
-527
+16429,
+518
 ],
 [
-17061,
+16729,
 647
 ],
 [
-17160,
+16828,
 690
 ],
 [
-17246,
+16914,
 780
 ],
 [
-17302,
+16970,
 850
 ]
 ],
 "labelBBox": {
-"x": 17215,
+"x": 16883,
 "y": 648,
 "width": 256,
 "height": 106
@@ -30311,61 +30488,37 @@
 "label": "Loads via .grok/config.toml; the plugin \nroot resolves from the \nloader-substituted ${CLAUDE_PLUGIN_ROOT} \ntoken first, then GROK_PLUGIN_ROOT, then \nthe two managed Devin plugin caches by ",
 "points": [
 [
-13329,
-1870
+13425,
+1813
 ],
 [
-13347,
-1877
+13585,
+1837
 ],
 [
-13366,
-1884
+13802,
+1881
 ],
 [
-13384,
-1889
-],
-[
-13514,
-1929
-],
-[
-13563,
-1887
-],
-[
-13685,
+13854,
 1949
 ],
 [
-13750,
-1982
+13878,
+1980
 ],
 [
-13743,
-2022
+13882,
+2019
 ],
 [
-13805,
-2060
-],
-[
-13810,
-2063
-],
-[
-13813,
-2063
-],
-[
-13817,
-2064
+13877,
+2057
 ]
 ],
 "labelBBox": {
-"x": 13284,
-"y": 1806,
+"x": 13378,
+"y": 1755,
 "width": 301,
 "height": 106
 },
@@ -30385,63 +30538,63 @@
 "label": "notifyInboxItem writes inbox_item + GET \n/api/inbox reads the merged feed (RLS \nOwner-scoped)",
 "points": [
 [
-3716,
+4450,
 627
 ],
 [
-3648,
-646
+4371,
+649
 ],
 [
-3145,
-620
+3785,
+616
 ],
 [
-3080,
+3709,
 647
 ],
 [
-3013,
-675
+3642,
+674
 ],
 [
-3027,
+3656,
 731
 ],
 [
-2960,
+3589,
 758
 ],
 [
-2919,
-774
+3540,
+777
 ],
 [
-2214,
-751
+2694,
+748
 ],
 [
-2173,
+2645,
 766
 ],
 [
-2129,
+2601,
 782
 ],
 [
-2087,
+2558,
 810
 ],
 [
-2052,
+2523,
 840
 ]
 ],
 "labelBBox": {
-"x": 2624,
-"y": 687,
+"x": 3231,
+"y": 765,
 "width": 256,
-"height": 73
+"height": 72
 },
 "parent": null,
 "relations": [
@@ -30460,62 +30613,62 @@
 "points": [
 [
 4231,
-1328
+1327
 ],
 [
-3756,
-1292
+3709,
+1288
 ],
 [
-3135,
-1242
+2993,
+1231
 ],
 [
-3082,
+2964,
 1219
 ],
 [
-3016,
-1189
+2898,
+1190
 ],
 [
-3028,
-1137
+2907,
+1144
 ],
 [
-2962,
+2844,
 1108
 ],
 [
-2639,
-968
+2764,
+1062
 ],
 [
-2514,
-1134
+2732,
+1080
 ],
 [
-2173,
+2645,
 1048
 ],
 [
-2158,
-1045
+2630,
+1043
 ],
 [
-2144,
-1040
+2615,
+1037
 ],
 [
-2129,
-1035
+2600,
+1031
 ]
 ],
 "labelBBox": {
-"x": 2938,
-"y": 1158,
+"x": 3174,
+"y": 1263,
 "width": 228,
-"height": 73
+"height": 72
 },
 "parent": null,
 "relations": [
@@ -30533,61 +30686,61 @@
 "label": "Gated-tool gate creates, polls and \nconsumes an approval request \n(service-role RPCs); the Owner decides \nvia decide_approval as the authenticated \nuser (chat card, inbox landing page, ",
 "points": [
 [
-3716,
+4450,
 627
 ],
 [
-3635,
-650
+4383,
+646
 ],
 [
-3041,
-616
+3890,
+621
 ],
 [
-2963,
+3826,
 647
 ],
 [
-2896,
-674
+3759,
+675
 ],
 [
-2910,
+3773,
 731
 ],
 [
-2843,
+3706,
 758
 ],
 [
-2785,
-780
+3675,
+770
 ],
 [
-1786,
-745
+3135,
+754
 ],
 [
-1727,
+3103,
 766
 ],
 [
-1682,
+3058,
 782
 ],
 [
-1638,
+3015,
 811
 ],
 [
-1602,
+2978,
 841
 ]
 ],
 "labelBBox": {
-"x": 2396,
-"y": 767,
+"x": 3446,
+"y": 648,
 "width": 259,
 "height": 106
 },
@@ -30608,60 +30761,36 @@
 "points": [
 [
 4231,
-1327
+1330
 ],
 [
-3709,
-1288
+3756,
+1296
 ],
 [
-2994,
-1231
+3133,
+1246
 ],
 [
-2965,
+3082,
 1219
 ],
 [
-2899,
-1190
+3016,
+1183
 ],
 [
-2912,
-1136
+2964,
+1116
 ],
 [
-2845,
-1108
-],
-[
-2616,
-1012
-],
-[
-1969,
-1105
-],
-[
-1727,
-1048
-],
-[
-1712,
-1045
-],
-[
-1697,
-1040
-],
-[
-1682,
-1035
+2929,
+1058
 ]
 ],
 "labelBBox": {
-"x": 2663,
-"y": 1200,
+"x": 3226,
+"y": 1273,
 "width": 270,
 "height": 106
 },
@@ -30681,61 +30810,61 @@
 "label": "Founder records a decision on a legal \ntext via record_legal_acceptance as the \nauthenticated user; the server issues \nand checks the email-code challenge and \nreads the record through service_role ",
 "points": [
 [
-3716,
+4450,
 627
 ],
 [
-3605,
-659
+4299,
+671
 ],
 [
-3304,
-603
+4250,
+613
 ],
 [
-3197,
+4097,
 647
 ],
 [
-3130,
-675
+3969,
+676
 ],
 [
-3144,
-731
+3947,
+714
 ],
 [
-3077,
+3823,
 758
 ],
 [
-3030,
-777
+3812,
+762
 ],
 [
-2665,
-748
+3808,
+762
 ],
 [
-2617,
+3797,
 766
 ],
 [
-2573,
-782
+3699,
+800
 ],
 [
-2531,
-811
-],
-[
-2496,
+3590,
 841
+],
+[
+3502,
+876
 ]
 ],
 "labelBBox": {
-"x": 2814,
-"y": 648,
+"x": 3683,
+"y": 594,
 "width": 262,
 "height": 106
 },
@@ -30755,49 +30884,61 @@
 "label": "GET /api/crm/* RLS-owner-scoped read \nroutes (board/funnel/detail); \ncrm_get_contact_detail logs each PII \nread to beta_contact_access_log (Art. \n5(2))",
 "points": [
 [
-3716,
+4450,
 627
 ],
 [
-3623,
+4358,
 653
 ],
 [
-2943,
-642
+3680,
+612
 ],
 [
-2846,
+3592,
 647
 ],
 [
-2495,
-664
+3525,
+674
 ],
 [
-1594,
-635
+3539,
+731
 ],
 [
-1268,
+3472,
+758
+],
+[
+3439,
+771
+],
+[
+2231,
+754
+],
+[
+2198,
 766
 ],
 [
-1225,
-783
+2154,
+782
 ],
 [
-1184,
-811
+2112,
+810
 ],
 [
-1150,
-841
+2077,
+840
 ]
 ],
 "labelBBox": {
-"x": 2176,
-"y": 546,
+"x": 3011,
+"y": 653,
 "width": 251,
 "height": 106
 },
@@ -30821,57 +30962,57 @@
 1328
 ],
 [
-3667,
+3666,
 1286
 ],
 [
-2864,
+2862,
 1226
 ],
 [
-2848,
+2846,
 1219
 ],
 [
-2782,
+2780,
 1190
 ],
 [
-2795,
-1136
+2792,
+1138
 ],
 [
-2728,
+2726,
 1108
 ],
 [
-2428,
-984
+2511,
+1010
 ],
 [
-1584,
-1123
+2426,
+1111
 ],
 [
-1268,
+2198,
 1048
 ],
 [
-1253,
-1045
+2183,
+1044
 ],
 [
-1238,
-1040
+2168,
+1039
 ],
 [
-1223,
-1035
+2153,
+1034
 ]
 ],
 "labelBBox": {
-"x": 2513,
-"y": 1062,
+"x": 2925,
+"y": 1173,
 "width": 256,
 "height": 72
 },
@@ -30891,61 +31032,73 @@
 "label": "Vector on the web host posts closed \n15-minute egress-audit buckets \n(workspace, host, allowed/denied, \nbest-effort counts; no IP, user or path) \nto POST ",
 "points": [
 [
-3007,
-1357
+3303,
+1301
 ],
 [
-3135,
-1343
+3348,
+1279
 ],
 [
-3307,
-1306
+3394,
+1251
 ],
 [
 3432,
 1219
 ],
 [
-3602,
-1099
+3589,
+1082
 ],
 [
 3693,
-913
+914
 ],
 [
 3547,
 766
 ],
 [
-3526,
-745
+3530,
+748
 ],
 [
-2516,
-778
+3128,
+775
 ],
 [
-2495,
+3111,
 758
 ],
 [
-2374,
-635
+3077,
+723
 ],
 [
-2631,
-564
+3080,
+685
 ],
 [
-2833,
-528
+3111,
+647
+],
+[
+3168,
+577
+],
+[
+3393,
+537
+],
+[
+3567,
+517
 ]
 ],
 "labelBBox": {
-"x": 2767,
-"y": 1248,
+"x": 3233,
+"y": 650,
 "width": 240,
 "height": 106
 },
@@ -30965,109 +31118,85 @@
 "label": "[...]",
 "points": [
 [
-14756,
-2638
+14500,
+2647
 ],
 [
-15796,
-2588
+15468,
+2607
 ],
 [
-17649,
-2485
+17089,
+2500
 ],
 [
-17939,
-2380
-],
-[
-18039,
-2344
-],
-[
-18134,
-2347
-],
-[
-18134,
+17089,
 2241
 ],
 [
-18134,
+17089,
 1573
 ],
 [
-18134,
+17089,
 1573
 ],
 [
-18134,
+17089,
 1573
 ],
 [
-18134,
-1428
+17089,
+501
 ],
 [
-18114,
-1361
+15681,
+1554
 ],
 [
-17995,
-1279
-],
-[
-17928,
-1232
-],
-[
-15141,
-1085
-],
-[
-15068,
+14736,
 1048
 ],
 [
-14919,
-973
+14593,
+971
 ],
 [
-14947,
-875
+14626,
+873
 ],
 [
-14820,
+14504,
 766
 ],
 [
-14746,
-702
+14430,
+700
 ],
 [
-14726,
-683
+14408,
+681
 ],
 [
-14635,
+14315,
 647
 ],
 [
-14438,
-569
+14036,
+545
 ],
 [
-14197,
-531
+13690,
+512
 ],
 [
-14034,
-513
+13480,
+502
 ]
 ],
 "labelBBox": {
-"x": 14958,
-"y": 964,
+"x": 14630,
+"y": 963,
 "width": 25,
 "height": 18
 },
@@ -31087,61 +31216,61 @@
 "label": "Exceptions + debounced warns via the \n@sentry/nextjs SDK \n(sentry.client.config.ts / \nsentry.server.config.ts / \ninstrumentation.ts, SENTRY_DSN) — the ",
 "points": [
 [
-4157,
-575
+4891,
+503
 ],
 [
-4204,
-596
+5068,
+514
 ],
 [
-4252,
-620
+5323,
+548
 ],
 [
-4294,
+5523,
 647
 ],
 [
-4355,
-687
+5588,
+679
 ],
 [
-4347,
+5576,
 731
 ],
 [
-4414,
+5643,
 758
 ],
 [
-4458,
-775
+5691,
+777
 ],
 [
-7792,
-751
+7456,
+749
 ],
 [
-7837,
+7505,
 766
 ],
 [
-7891,
+7559,
 783
 ],
 [
-7942,
+7610,
 818
 ],
 [
-7984,
+7652,
 852
 ]
 ],
 "labelBBox": {
-"x": 5814,
-"y": 653,
+"x": 6015,
+"y": 655,
 "width": 260,
 "height": 106
 },
@@ -31161,37 +31290,49 @@
 "label": "Loads skills, AGENTS.md rules, and MCP \nin both substrates; plugin subagents and \nSessionStart/SessionEnd hooks only on \nlocal. Since #8401 all three /soleur:go \nsession gates also resolve the plugin ",
 "points": [
 [
-13727,
+12955,
+1873
+],
+[
+12974,
 1879
 ],
 [
-13752,
-1901
+12992,
+1885
 ],
 [
-13779,
-1925
+13010,
+1889
 ],
 [
-13802,
+13167,
+1928
+],
+[
+13616,
+1841
+],
+[
+13737,
 1949
 ],
 [
-13836,
-1984
+13768,
+1977
 ],
 [
-13871,
-2023
+13785,
+2017
 ],
 [
-13904,
-2060
+13794,
+2057
 ]
 ],
 "labelBBox": {
-"x": 13556,
-"y": 1971,
+"x": 13121,
+"y": 1784,
 "width": 265,
 "height": 106
 },
@@ -31211,63 +31352,51 @@
 "label": "Loads generated skill and agent stubs \nfrom the plugin root",
 "points": [
 [
-12201,
-1858
+11945,
+1873
 ],
 [
-12239,
-1871
+11963,
+1879
 ],
 [
-12278,
-1882
+11982,
+1885
 ],
 [
-12316,
+12000,
 1889
 ],
 [
-12589,
-1942
+12176,
+1930
 ],
 [
-13311,
-1842
+13465,
+1858
 ],
 [
-13568,
+13620,
 1949
 ],
 [
-13635,
-1977
+13663,
+1975
 ],
 [
-13621,
-2031
+13697,
+2016
 ],
 [
-13688,
-2060
-],
-[
-13714,
-2070
-],
-[
-13783,
+13723,
 2059
-],
-[
-13817,
-2065
 ]
 ],
 "labelBBox": {
-"x": 12772,
-"y": 1839,
+"x": 12596,
+"y": 1841,
 "width": 240,
-"height": 55
+"height": 56
 },
 "parent": null,
 "relations": [

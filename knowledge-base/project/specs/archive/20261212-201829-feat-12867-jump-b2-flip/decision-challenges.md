@@ -1,0 +1,12 @@
+# Decision Challenges — `feat-12867-jump-b2-flip`
+
+| Item | Class | Ruling |
+| --- | --- | --- |
+| Flip shape (`local.jump_holder` in `tunnel.tf`, `holder_is_bastion`, `KEY_CEIL` drop) | technical | Ruled by CTO agent, 2026-12-10: flip `local.jump_holder` to bastion with matching tftest and generic-test updates - U1 establishes the local-only flip with zero `TF_VAR_` override channel |
+| Singular `WEB_HOST_PRIVATE_IP` workflow parity after jump flip | technical | Ruled by CTO agent, 2026-12-10: pin singular `WEB_HOST_PRIVATE_IP` workflow literals to web-1 via `write-ssh-config.sh --print-web-targets` - the literals target web-1 for `/mnt/data` and git-data until step 7 (#12871) |
+| Keeper workflow token split (`soleur-infra` App lacks `issues:write`) | technical | Ruled by CTO agent, 2026-12-08: mint `soleur-infra` token (`contents:write`, `pull_requests:write`) for `gh pr update-branch` and use `GITHUB_TOKEN` (`issues:write`) for deduplicated `action-required` issues - R13 requires checks to trigger on branch update while `github-infra-app-manifest.json` omits `issues:write` |
+| Guard 2 closure walker (`refClosure` vs `tlsDependencyClosure`) | technical | Ruled by CTO agent, 2026-12-08: assert both direct `refClosure` and transitive `tlsDependencyClosure` over `cloudflare_zero_trust_tunnel_cloudflared_config.web` contain no bastion resource - R5 requires catching both direct and `local.*`-indirect bastion references |
+| Ledger `connections[11]` `enforced_at` wording vs `IP_CEIL=292` | technical | Ruled by CTO agent, 2026-12-08: name both jump holders (`web-1` and `bastion`, `local.jump_holder`) in the ledger while listing `10.0.1.10` and `10.0.1.70` in ADR-220 D4 - R3 keeps docs variable-worded while preserving `IP_CEIL=292` and Guard 2's single `ProxyJump` match |
+| Ordering against C-b activation replace | technical | Ruled by CTO agent, 2026-12-08: land J-b2 before C-b activation replace - R10 preserves ADR-327 ordering and drains via J-c before any bastion replace |
+| Narrow J-c dispatch route deferral | technical | Ruled by CTO agent, 2026-12-08: defer narrow J-c dispatch route to follow-up #14046 - R12 triggers only on a push-apply red episode over 4 h while bastion holds jump or any blocked drain |
+| Merge J-b2 and dispatch UF-d (`jump-dial-probe.yml -f arm=holder`), and ready J-c | operator (production-mutating) | Pending operator typed `go` naming the exact commands (`hr-menu-option-ack-not-prod-write-auth`). |

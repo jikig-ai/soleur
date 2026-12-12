@@ -848,11 +848,13 @@ def glob_re(pat):
 EXPECTED_WAKE = {"apply-web-platform-infra.yml", "infra-validation.yml", "web-platform-release.yml",
                  "validate-vector-config.yml"}
 # Push-triggered with NO path filter, so they wake on every merge whatever it touches. Reviewed
-# (#12866 review): each reads the tree (CI, CodeQL gate, merge audit, scanners, vendor pins,
-# tenant integration tests) and none applies Terraform, pushes an image or deploys. A new one is RED
-# until it is reviewed into this set, because nothing about its paths says what a merge wakes.
-EVERY_PUSH = {"ci.yml", "codeql-main-alert-gate.yml", "merge-bypass-audit.yml", "secret-scan.yml",
-              "skill-security-scan-corpus.yml", "skill-security-scan-postmerge.yml",
+# (#12866 review; updated #12867 J-b2 R13): none applies Terraform, pushes an image or deploys. All
+# except jump-drain-keeper.yml are read-only scanners/CI; jump-drain-keeper.yml runs in main-only
+# environment infra-privileged, is inert unless local.jump_holder == "bastion", and mints a scoped
+# contents:write + pull_requests:write App token solely to run `gh pr update-branch` on J-c/J-e. A
+# new one is RED until it is reviewed into this set, because nothing about its paths says what a merge wakes.
+EVERY_PUSH = {"ci.yml", "codeql-main-alert-gate.yml", "jump-drain-keeper.yml", "merge-bypass-audit.yml",
+              "secret-scan.yml", "skill-security-scan-corpus.yml", "skill-security-scan-postmerge.yml",
               "tenant-integration.yml", "vendor-pin-verify.yml"}
 BASTION_FILES = [
     "apps/web-platform/infra/bastion.tf",

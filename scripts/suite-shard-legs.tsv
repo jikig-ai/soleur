@@ -546,6 +546,7 @@ scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
 scripts/jobs1-stopgap-7432	7
+scripts/jump-drain-keeper	5
 scripts/jump-flip-preflight	10
 scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12

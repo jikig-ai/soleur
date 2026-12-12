@@ -1112,13 +1112,22 @@ else
   fail "V-cause-sanitize: want the sanitized, cut reason (got '$err')"
 fi
 # The wire: THIS repository's committed holder and the REAL generator's address for it (no address literal here).
+# (#12867 J-b2) Works for both admissible committed holders: when bastion is committed, verdict is bastion-committed
+# with zero live reads; when a web host is committed, verdict is clear with one live read against that host's IP.
 cases=$((cases + 1))
 real_holder="$(source "$ROOT/scripts/lib/jump-holder.sh"; jump_holder_committed "$ROOT" 2>/dev/null)"
-real_ip="$(bash "$ROOT/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" --print-web-targets | awk -v h="$real_holder" '$1 == h { print $2 }')"
-CFG_REAL="$(mkcfg real "ssh://${real_ip}:22")"
-: > "$READS"
-out="$(STUB_CFG="$CFG_REAL" STUB_READ_RC=0 jump_holder_verdict "$ROOT" 2>/dev/null)"
-if [[ -n "$real_ip" && "$out" == clear && "$(nreads)" == 1 ]]; then pass "V-real: this repo's holder (${real_holder}) at the real generator's address (${real_ip}) is clear"; else fail "V-real: want clear for ${real_holder} at '${real_ip}' (got '$out')"; fi
+if [[ "$real_holder" == bastion ]]; then
+  CFG_REAL="$CFG_B"
+  : > "$READS"
+  out="$(STUB_CFG="$CFG_REAL" STUB_READ_RC=0 jump_holder_verdict "$ROOT" 2>/dev/null)"
+  if [[ "$out" == bastion-committed && "$(nreads)" == 0 ]]; then pass "V-real: this repo's committed holder (bastion) is bastion-committed with zero live reads"; else fail "V-real: want bastion-committed with 0 reads for bastion (got '$out', reads=$(nreads))"; fi
+else
+  real_ip="$(bash "$ROOT/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" --print-web-targets | awk -v h="$real_holder" '$1 == h { print $2 }')"
+  CFG_REAL="$(mkcfg real "ssh://${real_ip}:22")"
+  : > "$READS"
+  out="$(STUB_CFG="$CFG_REAL" STUB_READ_RC=0 jump_holder_verdict "$ROOT" 2>/dev/null)"
+  if [[ -n "$real_ip" && "$out" == clear && "$(nreads)" == 1 ]]; then pass "V-real: this repo's holder (${real_holder}) at the real generator's address (${real_ip}) is clear"; else fail "V-real: want clear for ${real_holder} at '${real_ip}' (got '$out')"; fi
+fi
 cases=$((cases + 1))
 out="$(set -x; jump_holder_verdict "$REPO_W1" 2>/dev/null)"
 if [[ "$out" == live-unreadable ]]; then pass "V-xtrace: under xtrace the verdict reads no credential and is live-unreadable"; else fail "V-xtrace: under xtrace the verdict must be live-unreadable (got '$out')"; fi
@@ -1186,7 +1195,11 @@ if [[ "$rc" -eq 1 && "$out" == *ABORT* ]]; then pass "G4-6b: an unknown verdict 
 cases=$((cases + 1))
 : > "$READS"
 out="$(cd "$WORK" && STUB_CFG="$CFG_REAL" STUB_READ_RC=0 bastion_replace_jump_refusal "$PIN" 2>&1)"; rc=$?
-if [[ "$rc" -eq 0 && "$out" == *PASS* ]]; then pass "R-root: with no repo-root argument the refusal reads THIS repo's committed holder (from the library's own location, not the cwd)"; else fail "R-root: the default repo root is the library's repo (rc=$rc)" "$out"; fi
+if [[ "$real_holder" == bastion ]]; then
+  if [[ "$rc" -eq 1 && "$out" == *ABORT*bastion-committed* && "$(nreads)" == 0 ]]; then pass "R-root: with no repo-root argument the refusal reads THIS repo's committed holder (bastion -> ABORT bastion-committed, 0 reads)"; else fail "R-root: the default repo root is the library's repo (rc=$rc, reads=$(nreads))" "$out"; fi
+else
+  if [[ "$rc" -eq 0 && "$out" == *PASS* ]]; then pass "R-root: with no repo-root argument the refusal reads THIS repo's committed holder (from the library's own location, not the cwd)"; else fail "R-root: the default repo root is the library's repo (rc=$rc)" "$out"; fi
+fi
 
 echo "Guard 5: ci_key_rotation_gate (C2)"
 with "$CFG_B" 0

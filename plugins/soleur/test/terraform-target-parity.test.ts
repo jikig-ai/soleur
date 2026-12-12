@@ -186,7 +186,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-const TEST_FLOOR = 569;
+// 569 -> 574 (#12867 J-b2 Guard 2, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity empty closure/step list, must-PASS unrelated target control. Exact: grep -cE '^\s*test\(' = 574.
+const TEST_FLOOR = 574;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -14784,5 +14785,197 @@ describe("hclLexText lexes as HCL text (#13917)", () => {
     expect(lex.open).toBe(false);
     // Same length as the input, line for line (offsets into the text index these).
     expect(lex.blank.length).toBe(text.length);
+  });
+});
+
+// ── Guard 2 (#12867 J-b2, CTO ruling R5): J-c's tunnel write needs no bastion state and no bridge ────────────────
+// Property: cloudflare_zero_trust_tunnel_cloudflared_config.web's dependency closure holds no hcloud_*/tls_* bastion
+// resource (direct or via local.*), and apply-web-platform-infra.yml's non-SSH Terraform apply (the tunnel write)
+// runs BEFORE and UNGATED BY "CF Tunnel SSH bridge (gated)".
+describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#12867 R5)", () => {
+  const TUNNEL_CFG = "cloudflare_zero_trust_tunnel_cloudflared_config.web";
+  const allInfraFiles = (): Record<string, string> =>
+    Object.fromEntries(listInfraTfFiles().map((f) => [f, stripHclComments(readFileSync(f, "utf8"))]));
+
+  const tunnelClosureViolations = (
+    files: Record<string, string>,
+    roots = [TUNNEL_CFG],
+    walker: (f: Record<string, string>, r: string[]) => Set<string> = tlsDependencyClosure,
+  ): string[] => {
+    const closure = walker(files, roots);
+    const errs: string[] = [];
+    if (closure.size === 0 || !closure.has(TUNNEL_CFG)) {
+      errs.push("anti-vacuity: tunnel config closure is empty or missing root");
+    }
+    const bastionRefs = [...closure].filter((a) => /^(hcloud|tls)_/.test(a) && /bastion/i.test(a));
+    if (bastionRefs.length > 0) {
+      errs.push(`tunnel config closure reaches bastion resources: ${bastionRefs.sort().join(", ")}`);
+    }
+    // Also flag any data.(hcloud|tls)_*bastion* reference in tunnel.tf itself (tlsDependencyClosure walks resources+locals only).
+    for (const [fname, text] of Object.entries(files)) {
+      if (!fname.endsWith("/tunnel.tf")) continue;
+      const dataBastion = [...text.matchAll(/\bdata\.(?:hcloud|tls)_[a-z0-9_]+\.[a-z0-9_]*bastion[a-z0-9_]*/gi)].map((m) => m[0]);
+      if (dataBastion.length > 0) {
+        errs.push(`tunnel.tf references bastion data source(s): ${dataBastion.sort().join(", ")}`);
+      }
+    }
+    return errs;
+  };
+
+  const applyStepViolations = (wfText: string): string[] => {
+    const doc = parseYaml(wfText) as { jobs?: { apply?: { steps?: Array<{ name?: string; if?: string; uses?: string; run?: string }> } } };
+    const steps = doc?.jobs?.apply?.steps ?? [];
+    if (steps.length === 0) return ["anti-vacuity: apply job steps list is empty"];
+    const errs: string[] = [];
+    const planIdx = steps.findIndex((s) => (s.name ?? "") === "Terraform plan (allow-list, non-SSH resources only)");
+    const writeIdx = steps.findIndex((s) => (s.name ?? "") === "Terraform apply");
+    const bridgeIndices = steps
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => (s.name ?? "") === "CF Tunnel SSH bridge (gated)" || (s.uses ?? "") === "./.github/actions/cf-tunnel-ssh-bridge")
+      .map(({ idx }) => idx);
+    if (planIdx < 0) errs.push("missing non-SSH plan step");
+    if (writeIdx < 0) errs.push("missing non-SSH Terraform apply step");
+    if (bridgeIndices.length === 0) errs.push("missing CF Tunnel SSH bridge (gated) step");
+    if (planIdx >= 0) {
+      const planCode = (steps[planIdx].run ?? "")
+        .split("\n")
+        .filter((l) => !/^\s*#/.test(l))
+        .join("\n");
+      const escapedTunnelCfg = TUNNEL_CFG.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!new RegExp(`(?:-target(?:=|\\s+))['"]?${escapedTunnelCfg}\\b`).test(planCode)) {
+        errs.push("non-SSH plan step does not target tunnel config");
+      }
+      if (/(?:-target(?:=|\s+))['"]?(?:hcloud|tls)_[a-z0-9_]+\.[a-z0-9_]*bastion[a-z0-9_]*/i.test(planCode)) {
+        errs.push("non-SSH plan step targets a bastion resource");
+      }
+      if (steps[planIdx].if !== undefined) {
+        errs.push(`non-SSH plan step carries an if: condition: ${String(steps[planIdx].if)}`);
+      }
+    }
+    if (planIdx >= 0 && writeIdx >= 0 && planIdx > writeIdx) {
+      errs.push(`non-SSH plan (step ${planIdx}) runs after Terraform apply (step ${writeIdx})`);
+    }
+    for (const bIdx of bridgeIndices) {
+      if (planIdx >= 0 && planIdx > bIdx) {
+        errs.push(`non-SSH plan (step ${planIdx}) runs after CF Tunnel SSH bridge (step ${bIdx})`);
+      }
+      if (writeIdx >= 0 && writeIdx > bIdx) {
+        errs.push(`Terraform apply (step ${writeIdx}) runs after CF Tunnel SSH bridge (step ${bIdx})`);
+      }
+    }
+    if (writeIdx >= 0 && steps[writeIdx].if !== undefined) {
+      errs.push(`Terraform apply is gated by an if: condition: ${String(steps[writeIdx].if)}`);
+    }
+    return errs;
+  };
+
+  test("live tunnel config direct refClosure and transitive local.* closure reach no bastion resource", () => {
+    const direct = refClosure([TUNNEL_CFG]);
+    expect(direct.has(TUNNEL_CFG)).toBe(true);
+    expect(direct.has("cloudflare_zero_trust_tunnel_cloudflared.web")).toBe(true);
+    expect([...direct].filter((a) => /^(hcloud|tls)_/.test(a) && /bastion/i.test(a))).toEqual([]);
+
+    const transitive = tlsDependencyClosure(allInfraFiles(), [TUNNEL_CFG]);
+    expect(transitive.has(TUNNEL_CFG)).toBe(true);
+    expect(transitive.has("cloudflare_zero_trust_tunnel_cloudflared.web")).toBe(true);
+    expect(tunnelClosureViolations(allInfraFiles())).toEqual([]);
+  });
+
+  test("live apply-web-platform-infra.yml applies tunnel config before and ungated by the SSH bridge", () => {
+    const wfText = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
+    expect(applyStepViolations(wfText)).toEqual([]);
+  });
+
+  test("mutation matrix M1-M5: every breach of Guard 2 turns RED", () => {
+    const baseFiles = allInfraFiles();
+    const tunnelPath = Object.keys(baseFiles).find((p) => p.endsWith("/tunnel.tf"))!;
+    const bastionPath = Object.keys(baseFiles).find((p) => p.endsWith("/bastion.tf"))!;
+    const liveWf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
+
+    // M1a: add -target=hcloud_server.bastion to the per-merge non-SSH plan step
+    const m1Wf = liveWf.replace(
+      `-target=${TUNNEL_CFG} \\`,
+      `-target=${TUNNEL_CFG} \\\n            -target=hcloud_server.bastion \\`,
+    );
+    expect(m1Wf).not.toBe(liveWf);
+    expect(applyStepViolations(m1Wf).join("; ")).toMatch(/targets a bastion resource/);
+
+    // M1b: add -target=tls_private_key.bastion_host_ssh (bastion_* suffix) to the non-SSH plan step
+    const m1bWf = liveWf.replace(
+      `-target=${TUNNEL_CFG} \\`,
+      `-target=${TUNNEL_CFG} \\\n            -target=tls_private_key.bastion_host_ssh \\`,
+    );
+    expect(m1bWf).not.toBe(liveWf);
+    expect(applyStepViolations(m1bWf).join("; ")).toMatch(/targets a bastion resource/);
+
+    // M2: make tunnel.tf's tunnel config read hcloud_server.bastion.ipv4_address directly
+    const m2Files = {
+      ...baseFiles,
+      [tunnelPath]: baseFiles[tunnelPath].replace(
+        "tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.web.id",
+        "tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.web.id\n  # mutant ref\n  note = hcloud_server.bastion.ipv4_address",
+      ),
+    };
+    expect(tunnelClosureViolations(m2Files).join("; ")).toMatch(/hcloud_server\.bastion/);
+
+    // M3: make local.bastion_private_ip reference hcloud_server.bastion (indirect via locals)
+    const m3Files = {
+      ...baseFiles,
+      [bastionPath]: baseFiles[bastionPath].replace(
+        'bastion_private_ip = "10.0.1.70"',
+        "bastion_private_ip = hcloud_server.bastion.ipv4_address",
+      ),
+    };
+    expect(m3Files[bastionPath]).not.toBe(baseFiles[bastionPath]);
+    expect(tunnelClosureViolations(m3Files).join("; ")).toMatch(/hcloud_server\.bastion/);
+
+    // M4a: gate the non-SSH Terraform apply step on the bridge's outcome
+    const m4Wf = liveWf.replace(
+      "      - name: Terraform apply\n",
+      "      - name: Terraform apply\n        if: steps.bridge.outcome == 'success'\n",
+    );
+    expect(m4Wf).not.toBe(liveWf);
+    expect(applyStepViolations(m4Wf).join("; ")).toMatch(/gated by an if: condition/);
+
+    // M4b: gate with an arbitrary non-matching step id (if: steps.cf_ssh.outcome == 'success')
+    const m4bWf = liveWf.replace(
+      "      - name: Terraform apply\n",
+      "      - name: Terraform apply\n        if: steps.cf_ssh.outcome == 'success'\n",
+    );
+    expect(m4bWf).not.toBe(liveWf);
+    expect(applyStepViolations(m4bWf).join("; ")).toMatch(/gated by an if: condition/);
+
+    // M5: move the non-SSH Terraform apply step after CF Tunnel SSH bridge (gated)
+    const m5Doc = parseYaml(liveWf) as { jobs: { apply: { steps: Array<{ name?: string; uses?: string; run?: string }> } } };
+    const wIdx = m5Doc.jobs.apply.steps.findIndex((s) => s.name === "Terraform apply");
+    const bIdx = m5Doc.jobs.apply.steps.findIndex((s) => s.name === "CF Tunnel SSH bridge (gated)");
+    expect(wIdx).toBeGreaterThanOrEqual(0);
+    expect(bIdx).toBeGreaterThan(wIdx);
+    const reordered = [...m5Doc.jobs.apply.steps];
+    const [writeStep] = reordered.splice(wIdx, 1);
+    const newBIdx = reordered.findIndex((s) => s.name === "CF Tunnel SSH bridge (gated)");
+    reordered.splice(newBIdx + 1, 0, writeStep);
+    const m5StepsText = [
+      "jobs:",
+      "  apply:",
+      "    steps:",
+      ...reordered.map((s) => `      - name: ${JSON.stringify(s.name ?? "")}\n        uses: ${JSON.stringify(s.uses ?? "")}\n        run: ${JSON.stringify(s.run ?? "")}`),
+    ].join("\n");
+    expect(applyStepViolations(m5StepsText).join("; ")).toMatch(/runs after CF Tunnel SSH bridge/);
+  });
+
+  test("anti-vacuity harness: vacuous closure walker and empty step list both fail RED", () => {
+    expect(tunnelClosureViolations(allInfraFiles(), [TUNNEL_CFG], () => new Set()).join("; ")).toMatch(/anti-vacuity/);
+    expect(applyStepViolations("jobs:\n  apply:\n    steps: []\n").join("; ")).toMatch(/anti-vacuity/);
+  });
+
+  test("must-PASS control: adding an unrelated Cloudflare Access target keeps Guard 2 green", () => {
+    const liveWf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
+    const ctrlWf = liveWf.replace(
+      `-target=${TUNNEL_CFG} \\`,
+      `-target=${TUNNEL_CFG} \\\n            -target=cloudflare_zero_trust_access_application.ssh \\`,
+    );
+    expect(ctrlWf).not.toBe(liveWf);
+    expect(applyStepViolations(ctrlWf)).toEqual([]);
   });
 });

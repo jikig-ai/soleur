@@ -7793,6 +7793,8 @@ if want_scripts; then
   # #12867 J-b: the read-only jump-flip preflight (bash + jq + python3 yaml; gh, Better Stack and the heartbeat
   # reader are stubs under JFP_TEST, so no network).
   run_suite "scripts/jump-flip-preflight" bash scripts/jump-flip-preflight.test.sh
+  # #12867 J-b2 (R13): push-to-main jump-drain PR keeper (stubbed gh under JDK_TEST, no network).
+  run_suite "scripts/jump-drain-keeper" bash scripts/jump-drain-keeper.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.
