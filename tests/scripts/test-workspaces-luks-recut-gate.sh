@@ -245,7 +245,11 @@ gate_mutate_layered "A4: classifiability call (invoked, not merely sourced)" \
 # step body is EXECUTED under GitHub's own shell flags rather than read.
 APPLY_WF="${_PG_DIR}/../../.github/workflows/apply-web-platform-infra.yml"
 RECUT_WF="${_PG_DIR}/../../.github/workflows/workspaces-luks-recut.yml"
-python3 -c 'import yaml' 2>/dev/null || pip3 install --quiet pyyaml
+WF_DIR="${_PG_DIR}/../../.github/workflows"
+if ! python3 -c 'import yaml' 2>/dev/null; then
+  printf '[FATAL] Guard 3 requires PyYAML in python3 (network pip install forbidden)\n' >&2
+  exit 1
+fi
 RETIRE_META="$(python3 - "$RECUT_WF" "$TMP/recut-step0.sh" <<'PY'
 import sys, yaml
 job = ((yaml.safe_load(open(sys.argv[1])) or {}).get("jobs") or {}).get("workspaces_luks_recut") or {}
@@ -253,7 +257,7 @@ st = (job.get("steps") or [{}])[0]
 open(sys.argv[2], "w").write(str(st.get("run") or ""))
 print(f"run={int(bool(st.get('run')))} uses={int('uses' in st)} if={int('if' in st)} coe={int(bool(st.get('continue-on-error')))} shell={st.get('shell', 'default')}")
 PY
-)"
+)" || { fail "R1: python3 parser exited non-zero"; RETIRE_META=""; }
 if [[ "$RETIRE_META" == "run=1 uses=0 if=0 coe=0 shell=default" ]]; then pass
 else fail "R1: workspaces_luks_recut's FIRST step must be an unconditional, non-soft run: step (got: ${RETIRE_META:-<no job>})"; fi
 _rrc=0
@@ -262,29 +266,40 @@ if [[ "$_rrc" == 1 && "$_rout" == *"::error::"*"#6604"* && "$_rout" == *"new PR"
 else fail "R2: workspaces_luks_recut's first step must print ::error:: naming #6604 and the new-PR recovery, then exit 1 (rc=${_rrc} out=${_rout:0:160})"; fi
 
 # Guard 3 (#8385 slice 3, #13782): structural caller/callee wiring + mutation matrix.
-# Verifies apply-web-platform-infra.yml calls ./.github/workflows/workspaces-luks-recut.yml with
-# concurrency: web-1-swap and explicit named secrets (never secrets: inherit), and the callee
-# triggers ONLY on workflow_call, preserves environment: workspaces-luks-cutover, redeclares env:,
-# omits concurrency:, and retains the retired exit 1 step 0.
-_G3_OUT="$(python3 - "$APPLY_WF" "$RECUT_WF" <<'PY'
-import copy, sys, yaml
+# Verifies apply-web-platform-infra.yml is the SOLE caller of ./.github/workflows/workspaces-luks-recut.yml
+# with concurrency: web-1-swap, workflow-level concurrency, exact with:/secrets: mappings (never
+# secrets: inherit), and the callee triggers ONLY on workflow_call, has a single job, forbids
+# defaults.run.shell and post-step-0 if: always()/failure(), preserves environment: workspaces-luks-cutover,
+# pins runs-on/timeout-minutes/permissions, redeclares env:, omits concurrency:, and retains step 0 exit 1.
+_G3_RC=0
+_G3_OUT="$(python3 - "$APPLY_WF" "$RECUT_WF" "$WF_DIR" <<'PY'
+import copy, glob, os, re, sys, yaml
 
 apply_raw = open(sys.argv[1]).read()
 recut_raw = open(sys.argv[2]).read()
+wf_dir = sys.argv[3]
 
 def load_doc(text):
     d = yaml.safe_load(text) or {}
-    # PyYAML 1.1 loads bare `on:` as boolean True
     if True in d and "on" not in d:
         d["on"] = d.pop(True)
     return d
 
-def check_wiring(caller_doc, callee_doc):
+def check_wiring(caller_doc, callee_doc, other_callers=None):
     errs = []
+    if other_callers:
+        errs.append(f"unexpected extra callers of workspaces-luks-recut.yml: {other_callers}")
+    wf_conc = caller_doc.get("concurrency") or {}
+    if not (isinstance(wf_conc, dict) and wf_conc.get("group") == "terraform-apply-web-platform-host"):
+        errs.append(f"caller workflow concurrency mismatch: {wf_conc!r}")
     c_jobs = caller_doc.get("jobs") or {}
     if not c_jobs:
         errs.append("caller jobs map empty")
         return errs
+    # Ensure no second job in apply-web-platform-infra.yml also calls workspaces-luks-recut.yml
+    recut_callers = [jn for jn, jv in c_jobs.items() if isinstance(jv, dict) and "workspaces-luks-recut.yml" in str(jv.get("uses") or "")]
+    if recut_callers != ["workspaces_luks_recut"]:
+        errs.append(f"caller jobs invoking recut must be ['workspaces_luks_recut'], got {recut_callers!r}")
     cj = c_jobs.get("workspaces_luks_recut")
     if not isinstance(cj, dict):
         errs.append("caller missing workspaces_luks_recut job")
@@ -296,11 +311,18 @@ def check_wiring(caller_doc, callee_doc):
     cc = cj.get("concurrency") or {}
     if not (isinstance(cc, dict) and cc.get("group") == "web-1-swap" and cc.get("cancel-in-progress") is False):
         errs.append(f"caller concurrency must pin web-1-swap/false, got {cc!r}")
+    if "permissions" in cj and cj["permissions"] != {"contents": "read"}:
+        errs.append(f"caller job permissions widened: {cj['permissions']!r}")
+    c_with = cj.get("with") or {}
+    expected_with = {"confirm", "expected_luks_volume_id", "reason"}
+    if not isinstance(c_with, dict) or set(c_with.keys()) != expected_with:
+        errs.append(f"caller with: keys mismatch: {sorted(c_with.keys()) if isinstance(c_with, dict) else c_with!r}")
     csec = cj.get("secrets")
-    if csec == "inherit" or not isinstance(csec, dict):
-        errs.append(f"caller secrets must be explicit mapping, not {csec!r}")
+    expected_secs = {"DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN"}
+    if csec == "inherit" or not isinstance(csec, dict) or set(csec.keys()) != expected_secs:
+        errs.append(f"caller secrets must be exact mapping {sorted(expected_secs)}, not {csec!r}")
     else:
-        for k in ("DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN"):
+        for k in expected_secs:
             if csec.get(k) != f"${{{{ secrets.{k} }}}}":
                 errs.append(f"caller secret {k} mismatch: {csec.get(k)!r}")
     if "environment" in cj or "steps" in cj:
@@ -309,8 +331,20 @@ def check_wiring(caller_doc, callee_doc):
     on_block = callee_doc.get("on")
     if not isinstance(on_block, dict) or set(on_block.keys()) != {"workflow_call"}:
         errs.append(f"callee on: must be workflow_call only, got {on_block!r}")
+    else:
+        wc = on_block.get("workflow_call") or {}
+        wc_secs = wc.get("secrets") or {}
+        if not isinstance(wc_secs, dict) or set(wc_secs.keys()) != expected_secs:
+            errs.append(f"callee workflow_call.secrets mismatch: {wc_secs!r}")
+        else:
+            if (wc_secs.get("DOPPLER_TOKEN_INFRA_PRIVILEGED") or {}).get("required") is not True:
+                errs.append("callee DOPPLER_TOKEN_INFRA_PRIVILEGED must be required: true")
+            if (wc_secs.get("DOPPLER_TOKEN") or {}).get("required") is not False:
+                errs.append("callee DOPPLER_TOKEN must be required: false")
     if (callee_doc.get("permissions") or {}) != {"contents": "read"}:
         errs.append(f"callee permissions mismatch: {callee_doc.get('permissions')!r}")
+    if ((callee_doc.get("defaults") or {}).get("run") or {}).get("shell"):
+        errs.append("callee workflow must not override defaults.run.shell")
     c_env = caller_doc.get("env") or {}
     k_env = callee_doc.get("env") or {}
     for ek in ("TERRAFORM_VERSION", "TF_VAR_terraform_version", "INFRA_DIR"):
@@ -318,12 +352,25 @@ def check_wiring(caller_doc, callee_doc):
             errs.append(f"callee env.{ek} mismatch ({k_env.get(ek)!r} vs {c_env.get(ek)!r})")
     if "concurrency" in callee_doc:
         errs.append("callee workflow must omit concurrency:")
-    kj = (callee_doc.get("jobs") or {}).get("workspaces_luks_recut")
+    k_jobs = callee_doc.get("jobs") or {}
+    if set(k_jobs.keys()) != {"workspaces_luks_recut"}:
+        errs.append(f"callee must declare exactly 1 job (workspaces_luks_recut), got {sorted(k_jobs.keys())!r}")
+        return errs
+    kj = k_jobs["workspaces_luks_recut"]
     if not isinstance(kj, dict):
         errs.append("callee missing workspaces_luks_recut job")
         return errs
     if kj.get("environment") != "workspaces-luks-cutover":
         errs.append(f"callee environment mismatch: {kj.get('environment')!r}")
+    if kj.get("runs-on") != "ubuntu-24.04":
+        errs.append(f"callee runs-on mismatch: {kj.get('runs-on')!r}")
+    tm = kj.get("timeout-minutes")
+    if not isinstance(tm, int) or tm <= 0 or tm > 60:
+        errs.append(f"callee timeout-minutes out of bounds (1..60): {tm!r}")
+    if "permissions" in kj and kj["permissions"] != {"contents": "read"}:
+        errs.append(f"callee job permissions widened: {kj['permissions']!r}")
+    if ((kj.get("defaults") or {}).get("run") or {}).get("shell"):
+        errs.append("callee job must not override defaults.run.shell")
     if "concurrency" in kj:
         errs.append("callee job must omit concurrency:")
     steps = kj.get("steps") or []
@@ -331,42 +378,69 @@ def check_wiring(caller_doc, callee_doc):
     run0 = str(st0.get("run") or "")
     if not run0 or "exit 1" not in run0 or "#6604" not in run0 or "if" in st0 or st0.get("continue-on-error"):
         errs.append("callee step 0 missing unconditional retired #6604 exit 1")
+    for idx, st in enumerate(steps[1:], start=1):
+        st_if = str((st or {}).get("if") or "")
+        if re.search(r'\b(always|failure)\s*\(', st_if):
+            st_run = str((st or {}).get("run") or "")
+            is_summary_only = (
+                idx == len(steps) - 1
+                and "uses" not in (st or {})
+                and "GITHUB_STEP_SUMMARY" in st_run
+                and not re.search(r'\b(terraform|doppler|ssh|curl|hcloud)\b', st_run)
+            )
+            if not is_summary_only:
+                errs.append(f"callee step {idx} carries forbidden if: {st_if!r} bypassing step 0 retirement")
     return errs
 
 caller = load_doc(apply_raw)
 callee = load_doc(recut_raw)
 
+# Scan every other workflow in .github/workflows/*.yml for stray callers of workspaces-luks-recut.yml
+extra_callers = []
+for wf_path in sorted(glob.glob(os.path.join(wf_dir, "*.yml"))):
+    bn = os.path.basename(wf_path)
+    if bn in ("apply-web-platform-infra.yml", "workspaces-luks-recut.yml"):
+        continue
+    doc = load_doc(open(wf_path).read())
+    for jn, jv in (doc.get("jobs") or {}).items():
+        if isinstance(jv, dict) and "workspaces-luks-recut.yml" in str(jv.get("uses") or ""):
+            extra_callers.append(f"{bn}:{jn}")
+
 results = []
 def record(tag, ok, detail=""):
     results.append((tag, ok, detail))
 
-e_real = check_wiring(caller, callee)
+def expect_red(tag, errs, needle):
+    joined = "; ".join(errs)
+    record(tag, len(errs) > 0 and needle in joined, f"expected '{needle}', got '{joined}'")
+
+e_real = check_wiring(caller, callee, extra_callers)
 record("W1_REAL", len(e_real) == 0, "; ".join(e_real))
 
 # M1: remove retired step 0 so terraform plan becomes reachable -> MUST fail
 c_m1 = copy.deepcopy(callee)
 c_m1["jobs"]["workspaces_luks_recut"]["steps"].pop(0)
-record("M1_STEP0", len(check_wiring(caller, c_m1)) > 0, "step 0 removal not caught")
+expect_red("M1_STEP0", check_wiring(caller, c_m1), "step 0 missing")
 
 # M2a: add workflow_dispatch trigger to callee -> MUST fail
 c_m2a = copy.deepcopy(callee)
 c_m2a["on"]["workflow_dispatch"] = {}
-record("M2A_TRIGGER", len(check_wiring(caller, c_m2a)) > 0, "workflow_dispatch trigger not caught")
+expect_red("M2A_TRIGGER", check_wiring(caller, c_m2a), "workflow_call only")
 
 # M2b: drop environment: workspaces-luks-cutover -> MUST fail
 c_m2b = copy.deepcopy(callee)
 del c_m2b["jobs"]["workspaces_luks_recut"]["environment"]
-record("M2B_ENV", len(check_wiring(caller, c_m2b)) > 0, "dropped environment not caught")
+expect_red("M2B_ENV", check_wiring(caller, c_m2b), "environment mismatch")
 
 # M2c: replace named secrets with secrets: inherit -> MUST fail
 p_m2c = copy.deepcopy(caller)
 p_m2c["jobs"]["workspaces_luks_recut"]["secrets"] = "inherit"
-record("M2C_INHERIT", len(check_wiring(p_m2c, callee)) > 0, "secrets: inherit not caught")
+expect_red("M2C_INHERIT", check_wiring(p_m2c, callee), "caller secrets must be exact mapping")
 
 # M2d: drop caller concurrency: web-1-swap -> MUST fail
 p_m2d = copy.deepcopy(caller)
 del p_m2d["jobs"]["workspaces_luks_recut"]["concurrency"]
-record("M2D_CONC", len(check_wiring(p_m2d, callee)) > 0, "dropped caller concurrency not caught")
+expect_red("M2D_CONC", check_wiring(p_m2d, callee), "web-1-swap")
 
 # M3: drop caller uses: or empty caller jobs -> MUST fail
 p_m3a = copy.deepcopy(caller)
@@ -374,6 +448,29 @@ del p_m3a["jobs"]["workspaces_luks_recut"]["uses"]
 p_m3b = copy.deepcopy(caller)
 p_m3b["jobs"] = {}
 record("M3_DISPATCH", len(check_wiring(p_m3a, callee)) > 0 and len(check_wiring(p_m3b, callee)) > 0, "dispatch vacuity not caught")
+
+# M5a: post-step-0 if: always() bypass (G3-01) -> MUST fail
+c_m5a = copy.deepcopy(callee)
+c_m5a["jobs"]["workspaces_luks_recut"]["steps"][1]["if"] = "always()"
+expect_red("M5A_IF_ALWAYS", check_wiring(caller, c_m5a), "forbidden if:")
+
+# M5b: defaults.run.shell override (G3-02) -> MUST fail
+c_m5b = copy.deepcopy(callee)
+c_m5b["defaults"] = {"run": {"shell": "sh"}}
+expect_red("M5B_SHELL", check_wiring(caller, c_m5b), "defaults.run.shell")
+
+# M5c: 2nd callee job bypassing step 0 (G3-04) -> MUST fail
+c_m5c = copy.deepcopy(callee)
+c_m5c["jobs"]["bypass"] = {"runs-on": "ubuntu-24.04", "steps": [{"run": "echo bypass"}]}
+expect_red("M5C_SECOND_JOB", check_wiring(caller, c_m5c), "exactly 1 job")
+
+# M5d: extra caller secret + widened job permissions (G3-06) -> MUST fail
+p_m5d = copy.deepcopy(caller)
+p_m5d["jobs"]["workspaces_luks_recut"]["secrets"]["EXTRA"] = "${{ secrets.EXTRA }}"
+c_m5d = copy.deepcopy(callee)
+c_m5d["jobs"]["workspaces_luks_recut"]["permissions"] = "write-all"
+expect_red("M5D_EXTRA_SEC", check_wiring(p_m5d, callee), "caller secrets must be exact mapping")
+expect_red("M5E_JOB_PERMS", check_wiring(caller, c_m5d), "job permissions widened")
 
 # M4: non-canonical valid callee (benign comment + name tweak) -> MUST pass
 callee_nc = load_doc("# benign header comment\n" + recut_raw.replace("workspaces-luks-recut (called)", "workspaces-luks-recut (non-canonical)", 1))
@@ -383,7 +480,10 @@ record("M4_NONCANON", len(e_m4) == 0, "; ".join(e_m4))
 for tag, ok, detail in results:
     print(f"{tag}={'PASS' if ok else 'FAIL'}|{detail}")
 PY
-)"
+)" || _G3_RC=$?
+if [[ "$_G3_RC" -ne 0 || -z "$_G3_OUT" ]]; then
+  fail "Guard 3: python3 harness exited rc=$_G3_RC"
+fi
 while IFS='|' read -r _g3_kv _g3_detail; do
   [[ -z "$_g3_kv" ]] && continue
   if [[ "$_g3_kv" == *=PASS ]]; then
@@ -411,11 +511,11 @@ done <<<"$_G3_OUT"
 # A FLOOR, NOT EQUALITY — the count is developer-incremented, so `-eq` would redden the
 # suite on every legitimately-added assertion and train people to bump it unread.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 45 ]]; then
+if [[ "$_ran" -lt 50 ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 45. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 50. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 45)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 50)\n' "$_ran"
 fi
 
 echo ""

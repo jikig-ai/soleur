@@ -3234,7 +3234,16 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/bastion-jump-log-read.sh`)
   // reads the bastion's J-log lines through `scripts/betterstack-query.sh` with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}.
   // NO SUBSTITUTE: the jump log lives only in the bastion's Better Stack source, which has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 115;
+  // 115 -> 116 on 2026-12-12 (#13782, PR #14027): the new entry is
+  // `2026-12-12-feat-13782-webhook-tls-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 3`)
+  // queries the Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform for `SOLEUR_WEBHOOK_TLS_HEALTH` emitted on private-network
+  // web-1 via journald -> Vector -> Better Stack Logs source 2457081. NO SUBSTITUTE: Better Stack
+  // Logs exposes no unauthenticated read surface, and no public endpoint exposes host-local TLS
+  // terminator liveness or cert-expiry telemetry without SSH. Genuine.
+  const BASELINE_DECLARED_PROBES = 116;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

@@ -4,12 +4,13 @@
 # OR TCP port 9443 (soleur-webhook-tls.service, #13782 / ADR-344), any port range straddling
 # 9000 or 9443, or port = "any" on the public interface (#5274 Phase 3, ADR-068).
 #
-# Comment-stripped structural parser over resource "hcloud_firewall" "web" in firewall.tf,
-# paired with a mutation matrix (9443 open, 9400-9500 range, port="any", empty rules, and
-# non-canonical valid port 8080/9444 control).
+# String/heredoc/comment-aware HCL structural parser over all hcloud_firewall blocks in
+# apps/web-platform/infra/*.tf (rejecting *_override.tf / *.tf.json), covering BOTH static
+# `rule { ... }` and `dynamic "rule" { content { ... } }` blocks, failing closed on non-literal
+# direction/protocol, and pinning hcloud_firewall_attachment.web -> hcloud_firewall.web.
 #
 # Run: bash apps/web-platform/infra/firewall-9000-deny.test.sh
-# Registered in .github/workflows/infra-validation.yml.
+# Registered in .github/workflows/infra-validation.yml (via run-registered-suites.sh auto-glob).
 
 set -uo pipefail
 
@@ -19,8 +20,8 @@ FW="${DIR}/firewall.tf"
 passes=0
 fails=0
 cases=0
-pass() { passes=$((passes + 1)); cases=$((cases + 1)); }
-fail() { fails=$((fails + 1)); cases=$((cases + 1)); echo "FAIL: $1" >&2; }
+pass() { passes=$((passes + 1)); }
+fail() { fails=$((fails + 1)); echo "FAIL: $1" >&2; }
 
 assert_fixture_dir() {
   case "${1-}" in
@@ -33,116 +34,198 @@ assert_fixture_dir() {
   esac
 }
 
-# Instrument self-test (ADR-193)
+# Instrument self-test (ADR-193 / AP-023): pass/fail move ONLY their own counter; cases moves at call site.
 _sp=$passes; _sf=$fails; _sc=$cases
 pass
 fail "self-test probe (expected, unwound)" 2>/dev/null
-if (( passes != _sp + 1 || fails != _sf + 1 || cases != _sc + 2 )); then
+if (( passes != _sp + 1 || fails != _sf + 1 || cases != _sc )); then
   printf '[FATAL] firewall-9000-deny.test.sh: instrument self-test failed\n' >&2
   exit 1
 fi
 passes=$_sp; fails=$_sf; cases=$_sc
 
-[ -f "$FW" ] || { echo "FAIL: firewall.tf not found at $FW" >&2; exit 1; }
+[ -f "$FW" ] || { printf '[FATAL] firewall.tf not found at %s\n' "$FW" >&2; exit 1; }
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 cat > "$TMP/check_fw.py" <<'PY'
-import re, sys
+import glob, os, re, sys
 
 DENIED_PORTS = (9000, 9443)
 
-def strip_hcl_comments(text):
+def strip_hcl_comments_and_heredocs(text):
+    """String- and heredoc-aware comment stripper (replaces comments/heredocs with spaces)."""
     out = []
-    in_block = False
-    for line in text.splitlines():
-        if in_block:
-            if "*/" in line:
-                line = line.split("*/", 1)[1]
-                in_block = False
-            else:
-                out.append("")
-                continue
-        s = line.lstrip()
-        if s.startswith("#") or s.startswith("//"):
-            out.append("")
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        # Double-quoted HCL string: keep verbatim (so # or /* inside strings does not start comments)
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                i += 1
+                if c == '\\' and i < n:
+                    out.append(text[i])
+                    i += 1
+                elif c == '"':
+                    break
             continue
-        if "/*" in line:
-            head, rest = line.split("/*", 1)
-            if "*/" in rest:
-                line = head + rest.split("*/", 1)[1]
-            else:
-                line = head
-                in_block = True
-        out.append(line)
-    return "\n".join(out)
+        # Heredoc <<EOF or <<-EOF
+        if text.startswith("<<", i):
+            m = re.match(r'<<-?([A-Za-z_][A-Za-z0-9_]*)\r?\n', text[i:])
+            if m:
+                tag = m.group(1)
+                end_re = re.compile(rf'(?m)^[ \t]*{re.escape(tag)}[ \t]*\r?$')
+                start_body = i + m.end()
+                em = end_re.search(text, start_body)
+                if em:
+                    out.append('""\n')
+                    i = em.end()
+                    continue
+        # Line comment # or //
+        if ch == '#' or text.startswith("//", i):
+            while i < n and text[i] != '\n':
+                i += 1
+            continue
+        # Block comment /* ... */
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            out.append(" " * (text[i:end + 2].count("\n") and 1 or 1))
+            out.append("\n" * text[i:end + 2].count("\n"))
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
-def extract_block(text, header_re):
-    m = re.search(header_re, text)
-    if not m:
-        return None
-    i = m.end() - 1
+def find_matching_brace(text, open_idx):
     depth = 0
-    for j in range(i, len(text)):
-        if text[j] == "{":
-            depth += 1
-        elif text[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[m.start():j + 1]
-    return None
-
-def extract_rules(web_blk):
-    rules = []
-    idx = 0
-    while True:
-        m = re.search(r'\brule\s*\{', web_blk[idx:])
-        if not m:
-            break
-        start = idx + m.start()
-        brace = idx + m.end() - 1
-        depth = 0
-        for j in range(brace, len(web_blk)):
-            if web_blk[j] == "{":
+    in_str = False
+    i = open_idx
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if in_str:
+            if c == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+        else:
+            if c == '"':
+                in_str = True
+            elif c == '{':
                 depth += 1
-            elif web_blk[j] == "}":
+            elif c == '}':
                 depth -= 1
                 if depth == 0:
-                    rules.append(web_blk[start:j + 1])
-                    idx = j + 1
-                    break
-        else:
+                    return i
+        i += 1
+    return -1
+
+def extract_all_blocks(text, header_re):
+    blocks = []
+    pos = 0
+    while True:
+        m = re.search(header_re, text[pos:])
+        if not m:
             break
+        start = pos + m.start()
+        brace = pos + m.end() - 1
+        end = find_matching_brace(text, brace)
+        if end == -1:
+            blocks.append((m.groups(), text[start:]))
+            break
+        blocks.append((m.groups(), text[start:end + 1]))
+        pos = end + 1
+    return blocks
+
+def extract_rules(fw_blk):
+    """Extract both static `rule { ... }` and `dynamic "rule" { ... content { ... } }` blocks."""
+    rules = []
+    for _, blk in extract_all_blocks(fw_blk, r'\brule\s*\{'):
+        rules.append(("static", blk))
+    for _, dyn in extract_all_blocks(fw_blk, r'\bdynamic\s+"rule"\s*\{'):
+        contents = extract_all_blocks(dyn, r'\bcontent\s*\{')
+        if not contents:
+            rules.append(("dynamic-no-content", dyn))
+        for _, cblk in contents:
+            rules.append(("dynamic", cblk))
     return rules
 
-raw = open(sys.argv[1]).read()
-clean = strip_hcl_comments(raw)
-web_blk = extract_block(clean, r'resource\s+"hcloud_firewall"\s+"web"\s*\{')
-if not web_blk:
-    print("FAIL: resource hcloud_firewall.web not found")
+def parse_literal_attr(rule_blk, attr):
+    m = re.search(rf'(?m)^\s*{attr}\s*=\s*(.+?)\s*$', rule_blk)
+    if not m:
+        return None, None
+    raw_val = m.group(1).strip()
+    sm = re.fullmatch(r'"([^"]*)"', raw_val)
+    if sm and "${" not in sm.group(1):
+        return "literal", sm.group(1)
+    return "non-literal", raw_val
+
+target = sys.argv[1]
+errs = []
+
+if os.path.isdir(target):
+    overrides = sorted(glob.glob(os.path.join(target, "*_override.tf")) + glob.glob(os.path.join(target, "*.tf.json")))
+    if overrides:
+        errs.append(f"unsupported override/json files in infra dir: {[os.path.basename(p) for p in overrides]}")
+    tf_files = sorted(glob.glob(os.path.join(target, "*.tf")))
+else:
+    tf_files = [target]
+
+web_blocks = []
+attachments = []
+for path in tf_files:
+    clean = strip_hcl_comments_and_heredocs(open(path).read())
+    for groups, blk in extract_all_blocks(clean, r'resource\s+"hcloud_firewall"\s+"([^"]+)"\s*\{'):
+        if groups[0] == "web":
+            web_blocks.append((os.path.basename(path), blk))
+    for groups, blk in extract_all_blocks(clean, r'resource\s+"hcloud_firewall_attachment"\s+"([^"]+)"\s*\{'):
+        attachments.append((os.path.basename(path), groups[0], blk))
+
+if len(web_blocks) != 1:
+    print(f"FAIL: expected exactly 1 resource hcloud_firewall.web, found {len(web_blocks)}")
     sys.exit(1)
 
+web_attach = [blk for _, name, blk in attachments if name == "web"]
+if len(web_attach) != 1 or not re.search(r'\bfirewall_id\s*=\s*hcloud_firewall\.web\.id\b', web_attach[0]) or not re.search(r'\bserver_ids\b.*hcloud_server\.web\b', web_attach[0], re.S):
+    errs.append("resource hcloud_firewall_attachment.web missing or does not bind hcloud_firewall.web.id to hcloud_server.web")
+
+_, web_blk = web_blocks[0]
 rules = extract_rules(web_blk)
 if len(rules) < 1:
     print("FAIL: extracted 0 rules from hcloud_firewall.web (vacuity floor >= 1)")
     sys.exit(1)
 
-errs = []
 tcp_ports_seen = 0
-for rule in rules:
-    dir_m = re.search(r'\bdirection\s*=\s*"([^"]+)"', rule)
-    proto_m = re.search(r'\bprotocol\s*=\s*"([^"]+)"', rule)
-    port_m = re.search(r'\bport\s*=\s*"([^"]+)"', rule)
-    direction = dir_m.group(1) if dir_m else ""
-    proto = proto_m.group(1) if proto_m else ""
-    if direction != "in" or proto != "tcp":
+for kind, rule in rules:
+    if kind == "dynamic-no-content":
+        errs.append('dynamic "rule" block missing content { ... }')
         continue
-    if not port_m:
-        errs.append("inbound tcp rule missing port attribute")
+    dk, dval = parse_literal_attr(rule, "direction")
+    pk, pval_proto = parse_literal_attr(rule, "protocol")
+    if dk != "literal":
+        errs.append(f"non-literal or missing direction in {kind} rule: {dval!r}")
+        continue
+    if pk != "literal":
+        errs.append(f"non-literal or missing protocol in {kind} rule: {pval_proto!r}")
+        continue
+    if dval != "in" or pval_proto != "tcp":
+        continue
+    port_k, port_v = parse_literal_attr(rule, "port")
+    if port_k != "literal":
+        errs.append(f"non-literal or missing port in inbound tcp {kind} rule: {port_v!r}")
         continue
     tcp_ports_seen += 1
-    pval = port_m.group(1).strip().lower()
+    pval = port_v.strip().lower()
     if pval == "any":
         errs.append('hcloud_firewall.web opens port = "any" — exposes 9000 and 9443')
         continue
@@ -162,8 +245,8 @@ for rule in rules:
     else:
         errs.append(f"unparseable port value: {pval}")
 
-if tcp_ports_seen < 2:
-    errs.append(f"extracted <2 inbound tcp ports (got {tcp_ports_seen}) — parser drift")
+if tcp_ports_seen < 3:
+    errs.append(f"extracted <3 inbound tcp rules (got {tcp_ports_seen}; static + dynamic) — parser drift")
 
 if errs:
     for e in errs:
@@ -172,15 +255,17 @@ if errs:
 print(f"OK: {len(rules)} rules ({tcp_ports_seen} inbound tcp) deny {DENIED_PORTS} and any")
 PY
 
-# Real firewall.tf must pass.
-if _out="$(python3 "$TMP/check_fw.py" "$FW" 2>&1)"; then pass; else fail "real firewall.tf: $_out"; fi
+# Real infra dir (all *.tf) must pass.
+cases=$((cases + 1))
+if _out="$(python3 "$TMP/check_fw.py" "$DIR" 2>&1)"; then pass; else fail "real infra dir: $_out"; fi
 
-# Helper to append a mutated rule inside hcloud_firewall.web
+# Helper to mutate firewall.tf and assert exact expected exit code + reason needle.
 _run_fw_mut() {
   local label="$1" py_mut="$2" expect_rc="$3" needle="$4"
   local mf="$TMP/fw_${cases}.tf"
   assert_fixture_dir "$TMP"
-  python3 - "$FW" "$mf" "$py_mut" <<'PY'
+  cases=$((cases + 1))
+  if ! python3 - "$FW" "$mf" "$py_mut" <<'PY'
 import sys
 src, dst, code = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(src).read()
@@ -189,47 +274,73 @@ exec(code, ns)
 assert ns["s"] != s, "mutation was a no-op"
 open(dst, "w").write(ns["s"])
 PY
+  then
+    fail "$label: mutator failed to land"
+    return
+  fi
   local mout mrc=0
   mout="$(python3 "$TMP/check_fw.py" "$mf" 2>&1)" || mrc=$?
   if [[ "$expect_rc" == "0" ]]; then
     if [[ "$mrc" -eq 0 ]]; then pass
     else fail "$label expected PASS (rc=$mrc out=$mout)"; fi
   else
-    if [[ "$mrc" -ne 0 && "$mout" == *"$needle"* ]]; then pass
-    else fail "$label expected RED with '$needle' (rc=$mrc out=$mout)"; fi
+    if [[ "$mrc" -eq 1 && "$mout" == *"$needle"* ]]; then pass
+    else fail "$label expected RED(rc=1) with '$needle' (rc=$mrc out=$mout)"; fi
   fi
 }
 
-# M1: open port 9443 (and port 9000) after existing compliant rules
-_run_fw_mut "M1a: open port 9443" \
-  's = s.replace("  # HTTPS (restricted to CF edge IPs only, #1836)\n", "  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  # HTTPS (restricted to CF edge IPs only, #1836)\n", 1)' \
+# Structural insertion anchor (independent of prose comments)
+ANCHOR='resource "hcloud_firewall" "web" {'
+
+# M1a/M1b: open static port 9443 and port 9000
+_run_fw_mut "M1a: open static port 9443" \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   1 "9443"
-_run_fw_mut "M1b: open port 9000" \
-  's = s.replace("  # HTTPS (restricted to CF edge IPs only, #1836)\n", "  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9000\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  # HTTPS (restricted to CF edge IPs only, #1836)\n", 1)' \
+_run_fw_mut "M1b: open static port 9000" \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9000\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   1 "9000"
 
-# M2: straddling range 9400-9500 AND port = "any"
+# M2a/M2b: straddling range 9400-9500 AND port = "any"
 _run_fw_mut "M2a: straddling range 9400-9500" \
-  's = s.replace("  # HTTPS (restricted to CF edge IPs only, #1836)\n", "  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9400-9500\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  # HTTPS (restricted to CF edge IPs only, #1836)\n", 1)' \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9400-9500\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   1 "straddling 9443"
 _run_fw_mut "M2b: port = any" \
-  's = s.replace("  # HTTPS (restricted to CF edge IPs only, #1836)\n", "  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"any\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  # HTTPS (restricted to CF edge IPs only, #1836)\n", 1)' \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"any\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   1 'port = "any"'
 
-# M3: empty hcloud_firewall.web rules (vacuity floor)
-_run_fw_mut "M3: empty rules" \
-  's = "resource \"hcloud_firewall\" \"web\" {\n  name = \"empty\"\n}\n"' \
+# M3: dynamic "rule" opening 9443 MUST fail (SEC-02 / TD-01 / G2-01)
+_run_fw_mut "M3: dynamic rule opening 9443" \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  dynamic \"rule\" {\n    for_each = [1]\n    content {\n      direction = \"in\"\n      protocol = \"tcp\"\n      port = \"9443\"\n      source_ips = [\"0.0.0.0/0\"]\n    }\n  }\n', 1)" \
+  1 "9443"
+
+# M4: non-literal protocol MUST fail closed (G2-02)
+_run_fw_mut "M4: non-literal protocol" \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = var.proto\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
+  1 "non-literal or missing protocol"
+
+# M5: empty hcloud_firewall.web rules (vacuity floor)
+_run_fw_mut "M5: empty rules" \
+  's = "resource \"hcloud_firewall\" \"web\" {\n  name = \"empty\"\n}\nresource \"hcloud_firewall_attachment\" \"web\" {\n  firewall_id = hcloud_firewall.web.id\n  server_ids = [for s in hcloud_server.web : s.id]\n}\n"' \
   1 "0 rules"
 
-# M4: non-canonical valid firewall adding unrelated port 8080 and 9444 MUST PASS
-_run_fw_mut "M4: non-canonical valid port 8080 & 9444" \
-  's = s.replace("  # HTTPS (restricted to CF edge IPs only, #1836)\n", "  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"8080\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9444\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  # HTTPS (restricted to CF edge IPs only, #1836)\n", 1)' \
+# M6: dropped hcloud_firewall_attachment.web MUST fail (G2-05)
+_run_fw_mut "M6: dropped firewall attachment" \
+  's = s.replace("resource \"hcloud_firewall_attachment\" \"web\"", "resource \"hcloud_firewall_attachment\" \"other\"", 1)' \
+  1 "hcloud_firewall_attachment.web missing"
+
+# M7: non-canonical valid firewall adding unrelated port 8080 and 9444 MUST PASS
+_run_fw_mut "M7: non-canonical valid port 8080 & 9444" \
+  "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"8080\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9444\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   0 ""
 
-# Anti-vacuity floor (AP-023)
-FLOOR=7
+# Anti-vacuity floor + conservation identity (AP-023)
+FLOOR=10
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] firewall-9000-deny.test.sh anti-vacuity floor: only %d assertions ran (floor %d)\n' "$cases" "$FLOOR" >&2
+  exit 1
+fi
+if (( passes + fails != cases )); then
+  printf '[FATAL] firewall-9000-deny.test.sh conservation violated: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
 

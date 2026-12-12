@@ -288,7 +288,8 @@ python3 "$WORK/extract.py" "$WORK/ft.raw" "$SB" "$WORK/settle-ft.sh" "$WORK/repo
 
 eq "structural: the settle item is the runcmd item right after the apt block" "$(rv settle_after_apt)" 1
 eq "structural: every item before the settle item is on the idempotent allowlist, in order" "$(rv pre_names)" "arm,hosts_deny,networkctl_reload,sshd_restart,apt"
-eq "structural: the text of every item before the settle item is the reviewed one (a deliberate edit re-pins; the failure prints the new pins)" "$(rv pre_pins)" "arm:a106fc249ce9,hosts_deny:19160012c17c,networkctl_reload:a1edbaf25762,sshd_restart:4a972c1dbd37,apt:53162562eefe"
+# (#13782) apt pin updated 53162562eefe -> c080b51595da for stunnel4 in STAGE=apt_install.
+eq "structural: the text of every item before the settle item is the reviewed one (a deliberate edit re-pins; the failure prints the new pins)" "$(rv pre_pins)" "arm:a106fc249ce9,hosts_deny:19160012c17c,networkctl_reload:a1edbaf25762,sshd_restart:4a972c1dbd37,apt:c080b51595da"
 eq "structural: each flag reaches its own item (neither, colocate only, connector only, both)" "$(rv flags) $(rv flags "$WORK/report-tf") $(rv flags "$WORK/report-ft") $(rv flags "$WORK/report-tt")" "connector:0,colocate:0 connector:0,colocate:1 connector:1,colocate:0 connector:1,colocate:1"
 seen=""
 for v in tt:true/true tf:true/false ft:false/true; do

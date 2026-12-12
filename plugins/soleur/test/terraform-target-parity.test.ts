@@ -12832,6 +12832,8 @@ const APPLY_JOB = { keys: ["environment", "if", "needs", "outputs", "runs-on", "
 // DIRECTLY by the graded main plan, which runs (and HALTs) first. A prevent-destroy member's own body is walked too, so
 // anything it references joins this list.
 const BRIDGE_REACHED: Record<string, "main-plan-reaches" | "prevent-destroy" | "main-plan-targets"> = {
+  "doppler_secret.webhook_tls_cert": "main-plan-targets",
+  "doppler_secret.webhook_tls_key": "main-plan-targets",
   "doppler_service_token.web_probes": "main-plan-targets",
   "doppler_service_token.webhook_tls_web": "main-plan-targets",
   "doppler_service_token.workspaces_luks": "main-plan-targets",
