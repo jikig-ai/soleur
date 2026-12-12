@@ -37,8 +37,7 @@ export function getProvidersPath(): string {
   }
   if (!warnedRejectedProvidersPaths.has(override)) {
     warnedRejectedProvidersPaths.add(override);
-    // eslint-disable-next-line no-console -- import-time fallback warning;
-    // pino logger isn't bootstrapped this early in some call sites.
+    // Import-time fallback warning; pino logger isn't bootstrapped this early in some call sites.
     console.warn(
       `[plugin-path] Rejecting SOLEUR_PROVIDERS_PATH=${JSON.stringify(override)} ` +
         `(must resolve under ${PROVIDERS_ALLOWED_ROOT}). ` +
