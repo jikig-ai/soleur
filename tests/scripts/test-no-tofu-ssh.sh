@@ -253,7 +253,7 @@ P_OVR_PRE=(-e "strict""hostkeychecking" -e "port" -e "local""forward" -e "dynami
 P_OVR="${TOK_PRE}-${SSH_BFLAGS}""o[[:space:]]*[\"']?(strict""hostkeychecking[=[:space:]]+[\"']?(no|accept-new|off|false)|port[=[:space:]]+[\"']?(\\$|[0-9]+)|(local""forward|dynamic""forward|user""knownhostsfile|global""knownhostsfile|host""keyalgorithms|known""hostscommand)[=[:space:]]+)"
 # Case-SENSITIVE: `-j REDIRECT` is iptables, not a jump. Bundled attached form requires >=3 host chars,
 # a `$var`, or a quote so `tar -xJf` / `tar -xJvf` never false-positive.
-P_J="${TOK_PRE}-(${SSH_BFLAGS}""J[[:space:]]|""J[A-Za-z0-9@._\\\$\"'-]|${SSH_BFLAGS}""J([A-Za-z0-9@._\\$-]{3,}|[\"']?\\\$|[\"'][A-Za-z0-9@._\\$-]))"
+P_J="${TOK_PRE}-(${SSH_BFLAGS}""J[[:space:]]|""J[A-Za-z0-9@._\$\"'-]|${SSH_BFLAGS}""J([A-Za-z0-9@._\$-]{3,}|[\"']?\\\$|[\"'][A-Za-z0-9@._\$-]))"
 P_TF_BASTION="(^|[^A-Za-z0-9_])(bastion_""host[[:space:]]*=|\"bastion_""host\"[[:space:]]*:)"
 P_ROLE="(^|[^A-Za-z0-9_])(ju""mp[[:space:]]*=|\"ju""mp\"[[:space:]]*:)[[:space:]]*(true|false)"
 P_HJUMP="(^|[^A-Za-z0-9_])h\\.ju""mp([^A-Za-z0-9_]|\$)"

@@ -524,7 +524,7 @@ row("W8 one bridge step", len(bi) == 1, repr(bi))
 b = steps[bi[0]] if bi else {}
 w = b.get("with") or {}
 row("W9 the bridge runs in bash mode with server-ip from a step output, not a literal", str(w.get("server-ip", "")).startswith("${{ steps.") , repr(w.get("server-ip")))
-row("W10 the bridge gets the git-data PIN and never a git-data key", "git-data-pin" in w and "git-data-key" not in w, repr(sorted(w)))
+row("W10 the bridge gets the git-data PIN, never a git-data key, and exact allowed-hosts web-1,web-2,git-data", "git-data-pin" in w and "git-data-key" not in w and w.get("allowed-hosts") == "web-1,web-2,git-data", repr((sorted(w), w.get("allowed-hosts"))))
 pi = [i for i, s in enumerate(steps) if "git-data-flag-precheck.sh" in str(s.get("run", ""))]
 row("W11 the pin is written (precheck FLAG_MODE pin_only) before the bridge", len(pi) == 1 and bi and pi[0] < bi[0] and (steps[pi[0]].get("env") or {}).get("FLAG_MODE") == "pin_only", repr(pi))
 si = [i for i, s in enumerate(steps) if "${{" not in str(s.get("with", {}).get("server-ip", "x")) and "--print-web-targets" in str(s.get("run", ""))]

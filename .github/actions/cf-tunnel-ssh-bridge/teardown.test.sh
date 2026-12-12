@@ -367,7 +367,14 @@ else _report "B5: BRIDGE_SCRUB_FILES parent-symlink rejection" bad "rc=$RC out=[
 
 SF_I1="$SB/rt/ifs1.tfplan"; SF_I2="$SB/rt/ifs2.tfplan"
 printf 's1\n' > "$SF_I1"; printf 's2\n' > "$SF_I2"
-run_td "$TDC" IFS=':' BRIDGE_SCRUB_FILES="$SF_I1 $SF_I2"
+# GNU bash resets exported IFS on startup, so set IFS=':' inside the subshell before sourcing $TDC;
+# deleting `IFS=$' \t\n'` in teardown.sh leaves IFS=':' active and breaks splitting of BRIDGE_SCRUB_FILES.
+: > "$LOG"
+set +e
+env -i BRIDGE_SCRUB_FILES="$SF_I1 $SF_I2" bash -c 'IFS=":"; source "$1"' _ "$TDC" > "$SB/td.out" 2>&1
+RC=$?
+set -e
+OUT="$(<"$SB/td.out")"
 cases=$((cases + 1))
 if [[ "$RC" == 0 && ! -e "$SF_I1" && ! -e "$SF_I2" ]] && ! grep -q 'scrub_file_path_invalid' <<<"$OUT"; then
   _report "B6: hostile ambient IFS does not break whitespace splitting of BRIDGE_SCRUB_FILES" ok

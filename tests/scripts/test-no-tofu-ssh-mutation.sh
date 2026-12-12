@@ -386,6 +386,10 @@ _plant scripts/zz-g2-s3-5.sh "ssh -""no ${UKHF}=/tmp/kh web-2 true"
 _row_red "G2-S3-5 bundled -no ${UKHF} override" "scripts/zz-g2-s3-5.sh"
 _plant scripts/zz-g2-s3-6.sh "ssh -F cfg -""Jjump web-2 true"
 _row_red "G2-S3-6 attached -Jjump override" "scripts/zz-g2-s3-6.sh"
+_plant scripts/zz-g2-s3-6b.sh "ssh -""nJw-1 web-2 true"
+_row_red "G2-S3-6b bundled attached -nJw-1 override" "scripts/zz-g2-s3-6b.sh"
+_plant scripts/zz-g2-s3-6c.sh 'ssh -''nJ"-host" web-2 true'
+_row_red 'G2-S3-6c bundled attached -nJ"-host" override' "scripts/zz-g2-s3-6c.sh"
 _plant scripts/zz-g2-s3-7.sh 'ssh -''W "10.0.1.11:22" jump'
 _row_red 'G2-S3-7 quoted -W "10.0.1.11:22"' "scripts/zz-g2-s3-7.sh: 1 raw SSH dial hit(s)"
 _plant scripts/zz-g2-s3-8.sh "ssh -""W web-2:22 jump"
