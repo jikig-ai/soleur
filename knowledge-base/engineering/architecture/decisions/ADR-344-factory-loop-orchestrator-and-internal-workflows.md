@@ -108,9 +108,25 @@ type TerminalReason = {
   proposedLearningPr?: string;    // optional quarantined draft PR for validated KB promotion (§1.8)
 };
 
+type ActiveStatus = "created" | "queued" | "running" | "retry_scheduled";
+type WaitingStatus = "waiting_approval" | "waiting_ci" | "paused_andon";
+type NonTerminalStatus = ActiveStatus | WaitingStatus;
+type TerminalStatus = "completed" | "escalated" | "cancelled" | "timed_out" | "failed";
+
+type WorkflowStateRef = {
+  stage: Stage;
+  status: RunStatus;
+};
+
+type WorkflowFromMatcher =
+  | WorkflowStateRef
+  | { stage: Stage | "any"; status: NonTerminalStatus | "active" | "waiting" | "non_terminal" };
+
 type WorkflowTransitionRule = {
-  from: Stage;
-  to: Stage | "terminal";
+  ruleId: string;
+  from: WorkflowFromMatcher;      // terminal statuses are forbidden in `from` (enforced at load time)
+  to: WorkflowStateRef | { stage: "current"; status: RunStatus };
+  event: string;                  // explicit trigger event / callback name
   predicate: string;              // deterministic code predicate validating structured stage evidence
   requiresApproval?: ApprovalType;
 };
@@ -118,6 +134,7 @@ type WorkflowTransitionRule = {
 type WorkflowStageSpec = {
   stage: Stage;
   mode: "ro" | "rw";              // review = "ro" (enforced outside LLM — §2.1)
+  requiresEphemeralRuntime: boolean; // true for all agent stages; admitted at Trusted Boundary (§2.1)
   skills: string[];               // modular stages/*.md loaded into unified runner
   contextSlices: string[];        // required canonical KB slices injected from Persistent AI CTO
   requiredPermissions: string[];  // explicit capability/scope list validated at Trusted Boundary
@@ -170,6 +187,7 @@ type RunState = {
 **Declarative workflow determinism & immutable versioning:**
 
 - **LLMs propose; deterministic code authorizes:** Agents produce structured evidence and proposed verdicts (`PASS`, `CODE_FIX`, `DESIGN_FLAW`), while deterministic transition predicates in `WorkflowDefinition` validate that evidence (CI check status, schema validity, `headSha` match, approval verification) before authorizing any stage transition or merge. An LLM returning `PASS` is never by itself sufficient authorization to merge a change.
+- **Concrete `(stage, status)` transition compilation & terminal closure:** At workflow-load time, any wildcard `WorkflowFromMatcher` (`active`, `waiting`, `non_terminal`) compiles into concrete `(stage, status) -> (stage, status)` edges keyed by `event`. Every normative transition row MUST map to a unique edge, terminal statuses (`completed`, `escalated`, `cancelled`, `timed_out`, `failed`) MUST have zero outgoing edges, and callbacks targeting a valid `stage` with a mismatched `RunStatus` MUST be rejected idempotently.
 - **Immutable workflow versions:** Every run pins `(workflowId, workflowVersion)` at creation. Editing a workflow definition creates a new version for future runs and MUST never silently alter the semantics of an in-flight run.
 
 **Durable state transitions & recovery rules:**
@@ -184,18 +202,24 @@ type RunState = {
 | `(ci_gate, waiting_ci)` | `INFRA_FAIL` (flake / rate limit) | `(ci_gate, waiting_ci)` or `(ci_gate, escalated)` | `$0` LLM deterministic backoff; escalate on `expiresAtIso` timeout |
 | `(ci_gate, waiting_ci)` | `CODE_FAIL` (`ciRetries < 2`) | `(implement, running)` | Increment `ciRetries`; attach `failureClass` to `artifactManifest` |
 | `(ci_gate, waiting_ci)` | `GREEN` for `headSha` | `(review, running)` | Clear `waitingFor`; dispatch RO Review with `projectContextRef` + `headSha` |
-| `(review, running)` | `PASS(headSha)` | `(compound, running)` | Pin `reviewPassedSha = headSha` |
+| `(review, running)` | `PASS(headSha)`; `policyVersion` does **not** require `implementation` approval | `(compound, running)` | Pin `reviewPassedSha = headSha` |
+| `(review, running)` | `PASS(headSha)`; `policyVersion` requires `implementation` approval (e.g. sensitive diff or founder code-review policy) | `(review, waiting_approval)` | Pin `reviewPassedSha = headSha`; open typed `implementation` approval card pinned to `headSha` + `diffRiskDigest`; set `waitingFor(approval)` |
+| `(review, waiting_approval)` | `implementation` approved for `headSha` + `diffRiskDigest` | `(compound, running)` | Trusted layer verifies valid, unexpired, unrevoked `approvals.implementation` matching `(tenantId, projectId, runId, headSha, artifactDigest, policyVersion)` and `reviewPassedSha === headSha`; clear `waitingFor` |
+| `(review, waiting_approval)` | `implementation` rejected, revoked, or superseded by new push (`newHeadSha`) | `(review, escalated)` or `(ci_gate, waiting_ci)` | On reject/revoke set `terminalReason(approval_rejected)` & notify AI CTO; on new push clear `reviewPassedSha` + `approvals.implementation` and re-enter `(ci_gate, waiting_ci)` |
 | `(review, running)` | `CODE_FIX` (`implRetries < 2`) | `(implement, running)` | Increment `implRetries`; attach `findingsPath` |
 | `(review, running)` | `DESIGN_FLAW` (`replanCount < 1`) | `(plan, running)` | Increment `replanCount`; route to Persistent AI CTO for plan revision |
-| `(compound, running)` | KB learnings committed; high-risk release | `(ship, waiting_approval)` | Open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval)` |
+| `(compound, running)` | KB learnings committed; low-risk release (`policyVersion` allows auto-ship) | `(ship, running)` | Verify `reviewPassedSha === headSha` (and valid `approvals.implementation` if policy-required) before entering Main Guard |
+| `(compound, running)` | KB learnings committed; high-risk release (`policyVersion` requires `deployment` approval) | `(ship, waiting_approval)` | Open typed `deployment` approval card pinned to `headSha` + `releaseManifestDigest`; set `waitingFor(approval)` |
 | `(ship, waiting_approval)` | `deployment` approved for `headSha` | `(ship, running)` | Trusted layer verifies valid, unexpired, unrevoked `approvals.deployment` matching `(tenantId, projectId, runId, headSha, artifactDigest, policyVersion)` and `reviewPassedSha === headSha` |
 | `(ship, running)` | Any of `repoHealth`, `deployHealth`, or `serviceHealth` unhealthy/stale for `mainSha` | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; suspend normal merges until fresh 3-signal green; route `serviceHealth` failures to incident workflow |
 | `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha` | `(ci_gate, waiting_ci)` or `(ship, running)` | Rebase/revalidate affected queued PR against new `mainSha`; if `headSha` changes, clear `reviewPassedSha` + SHA-bound `implementation`/`deployment` approvals (`spec`/`spend_cap` survive) and re-enter `ci_gate` |
 | `(ship, running)` | Merged (with valid `fencingToken`), Tenant GHA deploy green & service health verified | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; notify AI CTO → Founder |
-| `(any, active)` | Retry cap or `spentCents >= maxCents` | `(current, escalated)` | Persist execution evidence to `ArtifactStore` (`evidenceRef`), open `action-required`, notify AI CTO; never auto-promote unvalidated learnings into canonical KB (§1.8) |
+| `(any, running)` | `spentCents >= maxCents` and policy permits founder top-up | `(current, waiting_approval)` | Open typed `spend_cap` approval card (`artifactDigest = capDeltaDigest`, `headSha: null`); set `waitingFor(approval)` |
+| `(current, waiting_approval)` | `spend_cap` approved in auth web session | `(current, running)` | Trusted `BudgetLedger` verifies `approvals.spend_cap`, raises run ceiling, preserves prior approvals, clears `waitingFor` |
+| `(any, active)` | Retry cap tripped, hard budget ceiling hit, or `spend_cap` denied | `(current, escalated)` | Persist execution evidence to `ArtifactStore` (`evidenceRef`), open `action-required`, notify AI CTO; never auto-promote unvalidated learnings into canonical KB (§1.8) |
 | `(any, active \| waiting)` | `now >= deadlineAtIso` or wait `expiresAtIso` exceeded | `(current, timed_out)` | Abort active handle; persist `evidenceRef`; notify AI CTO |
-| `(any, non-terminal)` | Founder / AI CTO cancel | `(current, cancelled)` | Abort active stage handle; set `terminalReason(user_cancelled)` |
-| `(any, non-terminal)` | Unrecoverable runtime/storage fault | `(current, failed)` | Emit Sentry + WORM audit event; set `terminalReason(infra_error)` |
+| `(any, non_terminal)` | Founder / AI CTO cancel | `(current, cancelled)` | Abort active stage handle; set `terminalReason(user_cancelled)` |
+| `(any, non_terminal)` | Unrecoverable runtime/storage fault | `(current, failed)` | Emit Sentry + WORM audit event; set `terminalReason(infra_error)` |
 
 **Core invariants:**
 
@@ -393,26 +417,64 @@ Security enforcement is strictly separated into three layers:
 3. **`RuntimeFactory` / `RuntimeProvider` Capability Admission (fail-closed):** Every runtime provider MUST declare a verifiable `RuntimeCapabilities` contract, and Soleur MUST **reject (fail-closed)** any provider that cannot satisfy a project's `ProjectSecurityProfile`:
 
 ```ts
-type IsolationTier =
-  | "namespace_bwrap"             // shared kernel namespace (Partners 1-5 only w/ ADR-075 cross-tenant canary)
-  | "hardened_container_gvisor"   // user-space kernel / Kata isolation (required at >=5 concurrent tenants)
-  | "microvm_dedicated"           // hardware/hypervisor per-task Task VM isolation
-  | "managed_sandbox";            // third-party managed isolate/container (e.g. CF Sandbox, Daytona, E2B)
+type IsolationCapabilities = {
+  sharedHostKernel: boolean;            // true for namespace_bwrap; false for gVisor/Kata/microVM
+  dedicatedTaskBoundary: boolean;       // single-task isolated environment (no cross-task workspace reuse)
+  hypervisorBoundary: boolean;          // hardware/VM hypervisor boundary (microVM / Task VM)
+  providerManaged: boolean;             // true for third-party managed sandboxes (CF Sandbox, Daytona, E2B)
+};
+
+type ProjectSecurityProfile = {
+  allowSharedHostKernel: boolean;       // true only for Partners 1-5 w/ ADR-075 canary; false at >=5 concurrent tenants
+  requireDedicatedTaskBoundary: boolean;
+  requireHypervisorBoundary: boolean;
+  allowProviderManaged: boolean;
+  allowedResidencyRegions: Array<"eu" | "us" | "global">;
+};
 
 type RuntimeCapabilities = {
   providerId: string;
-  isolationTier: IsolationTier;
+  isolation: IsolationCapabilities;     // property-based attestation; NEVER compared via string ordering
   egressProxyEnforceable: boolean;      // all outbound traffic forced through Soleur egress/redaction hop
   zeroHostCredentialMount: boolean;     // no host/prod/other-tenant creds mounted in runtime env
   ephemeralPerTask: boolean;            // fresh disposable filesystem destroyed on task exit
-  readOnlyMountSupported: boolean;      // OS/RPC-level read-only enforcement for RO Review harness
+  readOnlyMountSupported: boolean;      // OS-level read-only filesystem mount for RO Review harness
+  readOnlyCodeRpcEnforced: boolean;     // alternative code-read RPC surface with zero write endpoints
   crossTenantCanaryVerified: boolean;   // verified against ADR-075 cross-tenant read canary
   dataResidencyRegion: "eu" | "us" | "global";
   dpaApprovedSubprocessor: boolean;     // true only when Art. 30 / DPA / ZDR posture is cleared
 };
+
+function admitsRuntime(
+  caps: RuntimeCapabilities,
+  security: ProjectSecurityProfile,
+  stage: WorkflowStageSpec,
+): boolean {
+  // 1. Non-negotiable baseline controls across every runtime provider
+  if (
+    !caps.egressProxyEnforceable ||
+    !caps.zeroHostCredentialMount ||
+    !caps.crossTenantCanaryVerified ||
+    !caps.dpaApprovedSubprocessor
+  ) {
+    return false;
+  }
+  // 2. Property-based isolation checks (managed providers MUST attest underlying isolation)
+  if (caps.isolation.sharedHostKernel && !security.allowSharedHostKernel) return false;
+  if (security.requireDedicatedTaskBoundary && !caps.isolation.dedicatedTaskBoundary) return false;
+  if (security.requireHypervisorBoundary && !caps.isolation.hypervisorBoundary) return false;
+  if (caps.isolation.providerManaged && !security.allowProviderManaged) return false;
+  // 3. Stage-specific execution guarantees
+  if (stage.requiresEphemeralRuntime && !caps.ephemeralPerTask) return false;
+  if (stage.mode === "ro" && !caps.readOnlyMountSupported && !caps.readOnlyCodeRpcEnforced) {
+    return false;
+  }
+  // 4. Data residency compliance
+  return security.allowedResidencyRegions.includes(caps.dataResidencyRegion);
+}
 ```
 
-**Minimum security contract (all runtime providers):** Every admitted provider MUST satisfy `egressProxyEnforceable === true`, `zeroHostCredentialMount === true`, `crossTenantCanaryVerified === true`, and `dpaApprovedSubprocessor === true`, PLUS `isolationTier >= project.requiredIsolationTier` and `dataResidencyRegion` compliance. Any mismatch rejects the provider at dispatch time before a sandbox is leased.
+**Minimum security contract (all runtime providers):** Admission MUST be evaluated via `admitsRuntime(caps, project.securityProfile, stageSpec)` at dispatch time before a sandbox is leased — **never** via string or enum natural ordering (`>=`), and **never** treating `providerManaged` as an isolation rank. Any failed check fails closed before execution begins.
 
 **Read-Only Review Harness — Enforced Outside the LLM:** The `mode: "ro"` Review harness MUST enforce all five restrictions at the **Trusted Execution Boundary** (OS/RPC/network layer), never relying on prompt compliance:
 
@@ -459,7 +521,7 @@ Commercial thresholds govern optimization, never customer safety. Implementation
 
 ### 4. Architecture Acceptance Checklist (`proposed` -> `accepted` Promotion Gate)
 
-Before promoting `ADR-344` from `proposed` to `accepted` and selecting a production `OrchestratorProvider`, the following **22 scenarios** MUST be specified as executable conformance/failure-injection tests and verified during the provider spike:
+Before promoting `ADR-344` from `proposed` to `accepted` and selecting a production `OrchestratorProvider`, the following **31 scenarios** MUST be specified as executable conformance/failure-injection tests and verified during the provider spike:
 
 - **Durability & Recovery (6):**
   - [ ] Orchestrator crashes after stage dispatch but before acknowledgement (reconcile-before-retry avoids duplicate execution)
@@ -468,7 +530,17 @@ Before promoting `ADR-344` from `proposed` to `accepted` and selecting a product
   - [ ] Founder approval arrives while the orchestrator is unavailable (durable delivery resumes on recovery)
   - [ ] Workflow resumes cleanly after provider restart
   - [ ] Old and new immutable `(workflowId, workflowVersion)` definitions coexist across concurrent runs
-- **Security & Authorization (6):**
+- **State-Machine & Transition Integrity (3):**
+  - [ ] Every normative transition-table row serializes to and from concrete `WorkflowTransitionRule` `(stage, status)` edges without losing lifecycle status
+  - [ ] Terminal-state closure: no run in `completed`, `escalated`, `cancelled`, `timed_out`, or `failed` can transition back to any active or waiting status
+  - [ ] Wrong-status callback rejection: a valid event for the current `stage` received while in the wrong `RunStatus` (e.g. Andon recovery event during `waiting_approval`) is rejected idempotently
+- **Security, Isolation Admission & Authorization (12):**
+  - [ ] Isolation capability matrix: every `(RuntimeCapabilities, ProjectSecurityProfile)` pair produces an explicit allow/deny outcome with zero string/enum natural ordering
+  - [ ] Managed-sandbox attestation: a provider with `providerManaged: true` is rejected unless its underlying `IsolationCapabilities` satisfy the project's `ProjectSecurityProfile`
+  - [ ] RO capability admission: `mode: "ro"` stage dispatch fails closed when neither `readOnlyMountSupported` nor `readOnlyCodeRpcEnforced` is true
+  - [ ] Ephemeral runtime admission: a provider with `ephemeralPerTask: false` is rejected for any stage with `requiresEphemeralRuntime: true`
+  - [ ] Policy-required `implementation` approval suspends in `(review, waiting_approval)` and cannot advance to `compound` without a matching `headSha` + diff/risk `artifactDigest`
+  - [ ] New push or rebase after `implementation` approval clears `approvals.implementation` and forces a fresh gate after re-verification when policy still requires it
   - [ ] Cross-tenant artifact, KB, or approval access is rejected at the Trusted Execution Boundary
   - [ ] Read-only Review agent attempts a file write, shell exec, or unallowlisted network request (blocked outside LLM)
   - [ ] Founder approval is revoked before deployment (trusted merge/deploy gate fails closed)
