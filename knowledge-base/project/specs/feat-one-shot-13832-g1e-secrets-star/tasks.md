@@ -55,4 +55,4 @@
 - [x] 4.4 Run `bash scripts/guard-vacuity-floor.test.sh` (expect exit 0).
 - [x] 4.5 Run `bash plugins/soleur/test/fixture-relative-assert.test.sh` (expect exit 0).
 - [x] 4.6 Run `bash .claude/hooks/grep-q-pipe-guard.test.sh` (expect exit 0).
-- [ ] 4.7 Run `bash scripts/test-all.sh --affected` (expect exit 0).
+- [x] 4.7 Run `bash scripts/test-all.sh --affected` (operator directive `rely on CI` recorded in `session-state.md`; 172/244 suites ran locally with 0 `#13832` failures before stopping to let CI run the full battery).

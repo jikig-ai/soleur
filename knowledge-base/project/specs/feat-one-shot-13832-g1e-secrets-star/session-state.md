@@ -21,3 +21,4 @@ None
 ## Operator Constraints
 
 - constraint: Review the Cloudflare migration Epic (#13201) and complete the next issue (#13832) via soleur:one-shot.
+- ci-is-the-gate: rely on CI
