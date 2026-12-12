@@ -1829,9 +1829,9 @@ out=""; url=""; retry=0; ct=0; mt=0; q=0; pr=0; prr=0; args=("$@"); i=0
 while (( i < ${#args[@]} )); do
   a="${args[$i]}"
   case "$a" in
-    -q) q=1 ;;
-    --proto) i=$((i + 1)); [[ "${args[$i]:-}" == "=https" ]] && pr=1 ;;
-    --proto-redir) i=$((i + 1)); [[ "${args[$i]:-}" == "=https" ]] && prr=1 ;;
+    -q) (( i == 0 )) && q=$((q + 1)) || { echo "dl curl stub: -q must be first arg (index $i)" >&2; exit 64; } ;;
+    --proto) i=$((i + 1)); [[ "${args[$i]:-}" == "=https" ]] && pr=$((pr + 1)) || { echo "dl curl stub: bad --proto ${args[$i]:-}" >&2; exit 64; } ;;
+    --proto-redir) i=$((i + 1)); [[ "${args[$i]:-}" == "=https" ]] && prr=$((prr + 1)) || { echo "dl curl stub: bad --proto-redir ${args[$i]:-}" >&2; exit 64; } ;;
     -fsSL) ;;
     --retry) i=$((i + 1)); [[ "${args[$i]:-}" == 3 ]] && retry=1 ;;
     --connect-timeout) i=$((i + 1)); [[ "${args[$i]:-}" == 20 ]] && ct=1 ;;

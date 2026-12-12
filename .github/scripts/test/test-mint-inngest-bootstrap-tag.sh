@@ -1856,12 +1856,12 @@ l_steps = [s for s in (ld.get("runs") or {}).get("steps") or [] if isinstance(s,
 l_shells = [s.get("shell") for s in l_steps]
 loader_shell = l_shells[0] if len(l_shells) == 2 and l_shells[0] == l_shells[1] and isinstance(l_shells[0], str) and l_shells[0].startswith("/usr/bin/env ") else None
 def _steer_case(run_body):
-    m = re.search(r'case "\$_ku" in\n[ \t]*([^\n]+)\)', run_body or "")
-    return m.group(1).strip() if m else None
+    ms = re.findall(r'(?m)^[ \t]*case "\$_ku" in\n[ \t]*([^\n]+)\)', run_body or "")
+    return ms[0].strip() if len(ms) == 1 else None
 loader_steer = _steer_case(l_steps[1].get("run")) if len(l_steps) == 2 else None
-runs = d.get("runs") or {}
-steps = runs.get("steps") or []
-st = steps[0] if len(steps) == 1 else {}
+runs = d.get("runs") if isinstance(d, dict) and isinstance(d.get("runs"), dict) else {}
+steps = runs.get("steps") if isinstance(runs.get("steps"), list) else []
+st = steps[0] if len(steps) == 1 and isinstance(steps[0], dict) else {}
 mint_steer = _steer_case(st.get("run"))
 want_env = {"DOPPLER_TOKEN": "${{ inputs.doppler-token }}", "INSTALLATION_ID": "${{ inputs.installation-id }}",
             "SCOPE_PERMISSIONS": "${{ inputs.permissions }}", "SCOPE_REPOSITORIES": "${{ inputs.repositories }}",

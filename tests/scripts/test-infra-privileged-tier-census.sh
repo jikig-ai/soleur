@@ -3497,10 +3497,10 @@ def _g8i_check_env(env_obj, where, allowed_doppler, bad_list):
             if k not in allowed_doppler:
                 bad_list.append("%s cause=env_steering_key (%s) — unapproved DOPPLER_* env key before loader (ADR-241 S5)" % (where, k))
 
-def _strip_sh_comment(line):
-    """Strip unquoted shell comments (# at BOL or after whitespace outside single/double quotes)."""
-    in_sq = False
-    in_dq = False
+def _strip_sh_comment(line, in_sq=False, in_dq=False, in_ansic=False):
+    """Strip unquoted shell comments (# at BOL or after whitespace) carrying quote state across lines."""
+    if not in_sq and not in_dq and not in_ansic and "#" not in line and "'" not in line and '"' not in line:
+        return line, False, False, False
     i, n = 0, len(line)
     while i < n:
         c = line[i]
@@ -3508,6 +3508,14 @@ def _strip_sh_comment(line):
             if c == "'":
                 in_sq = False
             i += 1
+        elif in_ansic:
+            if c == "\\" and i + 1 < n:
+                i += 2
+            elif c == "'":
+                in_ansic = False
+                i += 1
+            else:
+                i += 1
         elif in_dq:
             if c == "\\" and i + 1 < n:
                 i += 2
@@ -3519,6 +3527,9 @@ def _strip_sh_comment(line):
         else:
             if c == "\\" and i + 1 < n:
                 i += 2
+            elif c == "$" and i + 1 < n and line[i + 1] == "'":
+                in_ansic = True
+                i += 2
             elif c == "'":
                 in_sq = True
                 i += 1
@@ -3526,29 +3537,42 @@ def _strip_sh_comment(line):
                 in_dq = True
                 i += 1
             elif c == "#" and (i == 0 or line[i - 1] in " \t"):
-                return line[:i]
+                return line[:i], False, False, False
             else:
                 i += 1
-    return line
+    return line, in_sq, in_dq, in_ansic
+
+def _has_odd_trailing_backslash(s):
+    return (len(s) - len(s.rstrip("\\"))) % 2 == 1
 
 def _g8_logical_lines(run_text):
-    """Unified quote-aware comment stripper + backslash line-continuation joiner for G8i & G8j."""
+    """Unified multi-line quote-aware comment stripper + backslash/pipe continuation joiner for G8i & G8j."""
     joined = []
-    buf = ""
+    parts = []
+    in_sq = in_dq = in_ansic = False
     for l in str(run_text or "").split("\n"):
-        st = l.lstrip()
-        if not buf and (not st or st.startswith("#")):
-            continue
-        code = _strip_sh_comment(l)
-        if code.rstrip().endswith("\\"):
-            buf += code.rstrip()[:-1] + " "
+        if not parts and not in_sq and not in_dq and not in_ansic:
+            st = l.lstrip()
+            if not st or st.startswith("#"):
+                continue
+        code, in_sq, in_dq, in_ansic = _strip_sh_comment(l, in_sq, in_dq, in_ansic)
+        rs = code.rstrip()
+        if not in_sq and not in_dq and not in_ansic and _has_odd_trailing_backslash(rs):
+            parts.append(rs[:-1])
+            parts.append(" ")
+        elif not in_sq and not in_dq and not in_ansic and (rs.endswith("|&") or (rs.endswith("|") and not rs.endswith("||"))):
+            parts.append(rs)
+            parts.append(" ")
         else:
-            full = (buf + code).strip()
-            buf = ""
+            parts.append(code)
+            full = "".join(parts).strip()
+            parts = []
             if full:
                 joined.append(full)
-    if buf.strip():
-        joined.append(buf.strip())
+    if parts:
+        full = "".join(parts).strip()
+        if full:
+            joined.append(full)
     return joined
 
 g8i_bad = []
@@ -3587,10 +3611,12 @@ for j in jobs:
             if defs is not None and not isinstance(defs, dict):
                 g8i_bad.append("%s::%s %s cause=defaults_not_dict (%r)" % (wf, jid, scope_lbl, type(defs).__name__))
             elif isinstance(defs, dict):
+                _g8_check_structural_case(defs, "%s::%s %s.defaults" % (wf, jid, scope_lbl), g8i_bad)
                 drun = defs.get("run")
                 if drun is not None and not isinstance(drun, dict):
                     g8i_bad.append("%s::%s %s cause=defaults_run_not_dict (%r)" % (wf, jid, scope_lbl, type(drun).__name__))
                 elif isinstance(drun, dict):
+                    _g8_check_structural_case(drun, "%s::%s %s.defaults.run" % (wf, jid, scope_lbl), g8i_bad)
                     def_sh = drun.get("shell")
                     if def_sh not in (None, "bash"):
                         g8i_bad.append("%s::%s %s defaults.run.shell cause=step_shell_not_allowed (%r)" % (wf, jid, scope_lbl, def_sh))
@@ -3600,6 +3626,7 @@ for j in jobs:
     for i in range(last_prot + 1):
         st = rsteps[i]
         if not isinstance(st, dict):
+            g8i_bad.append("%s::%s step[%d] cause=step_not_dict (%r)" % (wf, jid, i, type(st).__name__))
             continue
         _g8_check_structural_case(st, "%s::%s step[%d]" % (wf, jid, i), g8i_bad)
         sname = str(st.get("name") or "")
@@ -3649,10 +3676,10 @@ for j in jobs:
             if "/etc/ld.so.preload" in code_blob:
                 g8i_bad.append("%s::%s step[%d] (%s) cause=ld_so_preload — /etc/ld.so.preload forbidden before loader" % (wf, jid, i, sname))
             if (re.search(r"\b(?:curl|wget)\b[^\n]*\|[^\n]*\b(?:bash|sh|dash|zsh)\b", code_blob)
-                    or re.search(r"\b(?:bash|sh|dash|zsh)\s+<\(\s*(?:curl|wget)\b", code_blob)):
+                    or re.search(r"(?:^|[;&|(\s])(?:bash|sh|dash|zsh|source|\.)\s+<\(\s*(?:curl|wget)\b", code_blob, re.M)):
                 g8i_bad.append("%s::%s step[%d] (%s) cause=pipe_to_shell — remote pipe/proc-subst to shell forbidden before loader" % (wf, jid, i, sname))
             if triple == ("scheduled-terraform-drift.yml", "heartbeat-live-reconcile", "Install dependencies"):
-                bad_set = [l for l in code_ls if l.startswith("set ") and not re.match(r"^set\s+-[euox]+(?:\s+-o\s+pipefail)?$", l)]
+                bad_set = [l for l in code_ls if l.startswith("set ") and not re.match(r"^set\s+(?:-[euox]+|-[euox]*o\s+pipefail)(?:\s+(?:-[euox]+|-o\s+pipefail))*$", l)]
                 non_set = [l for l in code_ls if not l.startswith("set ")]
                 if (bad_set or not non_set
                         or not all(re.match(r"^npm\s+ci(?:\s+--[A-Za-z0-9-]+)*$", l) and "--ignore-scripts" in l.split() for l in non_set)):
@@ -3665,13 +3692,18 @@ if (g8i_bridge_used or CHECK_GIT) and not _bridge_present:
     g8i_bad.append("actions/cf-tunnel-ssh-bridge cause=bridge_missing — referenced pre-loader composite action not found in scanned docs")
 for _bridge_rel in _bridge_present:
     _braw = raw_doc(_bridge_rel, docs[_bridge_rel][1])
+    _g8_check_structural_case(_braw, _bridge_rel, g8i_bad)
     _bruns = _braw.get("runs") if isinstance(_braw.get("runs"), dict) else {}
-    _bsteps = _bruns.get("steps") or []
-    if _bruns.get("using") != "composite" or not _bsteps:
-        g8i_bad.append("%s cause=bridge_not_composite (using=%r steps=%d)" % (_bridge_rel, _bruns.get("using"), len(_bsteps)))
+    _g8_check_structural_case(_bruns, "%s.runs" % _bridge_rel, g8i_bad)
+    _bsteps = _bruns.get("steps")
+    if _bruns.get("using") != "composite" or not isinstance(_bsteps, list) or not _bsteps:
+        g8i_bad.append("%s cause=bridge_not_composite (using=%r steps_type=%s)" % (_bridge_rel, _bruns.get("using"), type(_bsteps).__name__))
+        continue
     for _bi, _bst in enumerate(_bsteps):
         if not isinstance(_bst, dict):
+            g8i_bad.append("%s step[%d] cause=step_not_dict (%r)" % (_bridge_rel, _bi, type(_bst).__name__))
             continue
+        _g8_check_structural_case(_bst, "%s step[%d]" % (_bridge_rel, _bi), g8i_bad)
         if "uses" in _bst:
             g8i_bad.append("%s step[%d] cause=bridge_uses_not_allowed (%r)" % (_bridge_rel, _bi, _bst.get("uses")))
         if _bst.get("shell") not in (None, "bash"):
@@ -3697,6 +3729,7 @@ check("G8i: S5 pre-loader trust boundary — every step before a loader (or broa
 # files enumerated by G1a (.github/workflows/*.y*ml and .github/actions/**/action.y*ml). Single owner
 # of `unset TAR_OPTIONS` adjacency; excludes apps/web-platform/infra/cloud-init*.yml (pinned separately).
 TAR_SITES_FLOOR = 8 if CHECK_GIT else 1
+_G8J_TAR_RE = re.compile(r"(?:^|[;&|(\s])(?:/[\w./-]*/)?tar(?:\s|$)")
 g8j_sites = 0
 g8j_bad = []
 for rel, (doc, text) in sorted(docs.items()):
@@ -3712,11 +3745,14 @@ for rel, (doc, text) in sorted(docs.items()):
         for si, st in enumerate(st_list or []):
             if not isinstance(st, dict) or "run" not in st:
                 continue
-            logical = _g8_logical_lines(st.get("run"))
+            run_s = str(st.get("run") or "")
+            if "tar" not in run_s or "doppler" not in run_s.lower():
+                continue
+            logical = _g8_logical_lines(run_s)
             body_l = "\n".join(logical).lower()
             is_dp_dl = ("dopplerhq/cli" in body_l or "doppler_cli_version" in body_l or "doppler.tar.gz" in body_l)
             for k, ln in enumerate(logical):
-                if re.search(r"(?:^|[;&|(\s])(?:/[\w./-]*/)?tar(?:\s|$)", ln) and ("doppler" in ln.lower() or is_dp_dl):
+                if _G8J_TAR_RE.search(ln) and ("doppler" in ln.lower() or is_dp_dl):
                     g8j_sites += 1
                     if not re.match(r"^tar\s+", ln) or k == 0 or logical[k - 1] != "unset TAR_OPTIONS":
                         prev = logical[k - 1] if k > 0 else "<start>"
@@ -7035,9 +7071,10 @@ if fixture_written g8i-allowlisted-run-sudo "$MUTDIR/tree/.github/workflows/appl
   mutant_red g8i-allowlisted-run-sudo wf_row "$T/mut/g8i-m4b.tsv" "G8i:"
   g8_cause g8i-allowlisted-run-sudo "$T/mut/g8i-m4b.tsv" "G8i:" "cause=sudo_invoked"
 fi
-# G8i m5: heartbeat-live-reconcile drops --ignore-scripts from npm ci
+# G8i m5: heartbeat-live-reconcile drops --ignore-scripts from npm install command
 MUTDIR="$(fixcopy g8i-npm-scripts)"; assert_fixture_dir "$MUTDIR"
-cat > "$MUTDIR/tree/.github/workflows/scheduled-terraform-drift.yml" <<'YAML'
+{
+  cat <<'YAML'
 name: zz
 on: workflow_dispatch
 jobs:
@@ -7046,9 +7083,12 @@ jobs:
     environment: infra-privileged
     steps:
       - name: Install dependencies
-        run: npm ci
+YAML
+  printf '        run: %s %s\n' npm ci
+  cat <<'YAML'
       - uses: ./.github/actions/infra-credentials
 YAML
+} > "$MUTDIR/tree/.github/workflows/scheduled-terraform-drift.yml"
 if fixture_written g8i-heartbeat-missing-ignore-scripts "$MUTDIR/tree/.github/workflows/scheduled-terraform-drift.yml"; then
   fixcensus "$MUTDIR" "$T/mut/g8i-m5.tsv" ""
   mutant_red g8i-heartbeat-missing-ignore-scripts wf_row "$T/mut/g8i-m5.tsv" "G8i:"
@@ -7313,6 +7353,63 @@ if fixture_written g8i-bridge-uses-injected "$MUTDIR/tree/.github/actions/cf-tun
   fixcensus "$MUTDIR" "$T/mut/g8i-m9.tsv" ""
   mutant_red g8i-bridge-uses-injected wf_row "$T/mut/g8i-m9.tsv" "G8i:"
   g8_cause g8i-bridge-uses-injected "$T/mut/g8i-m9.tsv" "G8i:" "cause=bridge_uses_not_allowed"
+fi
+# (#13696 fix round 2) multi-line quote + #, mixed-case defaults.run.SHELL, and missing bridge
+MUTDIR="$(fixcopy g8i-ml-quote-hash)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - name: Validate dispatch inputs
+        run: |
+          echo "hello
+          # " && sudo true
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-multiline-quote-hash-sudo "$MUTDIR/tree/.github/workflows/apply-git-data-root-key.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m10.tsv" ""
+  mutant_red g8i-multiline-quote-hash-sudo wf_row "$T/mut/g8i-m10.tsv" "G8i:"
+  g8_cause g8i-multiline-quote-hash-sudo "$T/mut/g8i-m10.tsv" "G8i:" "cause=sudo_invoked"
+fi
+MUTDIR="$(fixcopy g8i-defaults-case)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g8i-defcase.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+defaults:
+  run:
+    SHELL: sh
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-defaults-run-mixed-case "$MUTDIR/tree/.github/workflows/zz-g8i-defcase.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m11.tsv" ""
+  mutant_red g8i-defaults-run-mixed-case wf_row "$T/mut/g8i-m11.tsv" "G8i:"
+  g8_cause g8i-defaults-run-mixed-case "$T/mut/g8i-m11.tsv" "G8i:" "cause=mixed_case_yaml_key"
+fi
+MUTDIR="$(fixcopy g8i-bridge-missing)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/git-data-cutover.yml" <<'YAML'
+name: zz
+on: workflow_dispatch
+jobs:
+  wipe:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    steps:
+      - uses: ./.github/actions/cf-tunnel-ssh-bridge
+      - uses: ./.github/actions/infra-credentials
+YAML
+if fixture_written g8i-bridge-missing-file "$MUTDIR/tree/.github/workflows/git-data-cutover.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8i-m12.tsv" ""
+  mutant_red g8i-bridge-missing-file wf_row "$T/mut/g8i-m12.tsv" "G8i:"
+  g8_cause g8i-bridge-missing-file "$T/mut/g8i-m12.tsv" "G8i:" "cause=bridge_missing"
 fi
 # G8i must-PASS: compliant second loader job with checkout + setup-terraform + benign env
 MUTDIR="$(fixcopy g8i-must-pass)"; assert_fixture_dir "$MUTDIR"
@@ -8342,7 +8439,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=310  # 283 + 27 (#13696 + review fix round: G8i x20 incl. duplicate-yaml-key/bridge/m_idx/body-hardening/must-pass, G8j x7 incl. quoted-hash/path-var/must-pass; g8i-empty-scan and g8j-empty-scan reuse empty-gh.tsv and add no landing). 269 + 14 (#13832: g1-5b..i, g1-5k..o, g8h-step-env-key-binds-broad-token (m9); g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=313  # 283 + 30 (#13696 + review fix rounds 1-2: G8i x23 incl. duplicate-yaml-key/bridge/m_idx/body-hardening/ml-quote/defaults-case/bridge-missing/must-pass, G8j x7 incl. quoted-hash/path-var/must-pass; g8i-empty-scan and g8j-empty-scan reuse empty-gh.tsv and add no landing). 269 + 14 (#13832: g1-5b..i, g1-5k..o, g8h-step-env-key-binds-broad-token (m9); g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -8450,9 +8547,9 @@ _ran=$((passes + fails))
 # 663 -> 706 (#13832 + review fix round 1): 14 landings (g1-5b..i, g1-5k..o, g8h-m9), 15 verdicts (14 RED incl.
 #   g1-5j-empty-scan reusing empty-gh.tsv + 1 must-stay-GREEN g1-5k prose/lookaround control), and 14 cause checks
 #   (g8_cause on g1-5b..j, g1-5l..o, g8h-m9). Measured: 706 ran.
-# 706 -> 791 (#13696 + review fix round): live G8i + G8j (2), 27 landings (G8i x20 + G8j x7), 29 verdicts (27 RED incl. empty-gh
-#   reuses + 2 must-PASS), and 27 g8_cause checks (G8i x20 + G8j x7).
-FLOOR=791
+# 706 -> 800 (#13696 + review fix rounds 1-2): live G8i + G8j (2), 30 landings (G8i x23 + G8j x7), 32 verdicts (30 RED incl. empty-gh
+#   reuses + 2 must-PASS), and 30 g8_cause checks (G8i x23 + G8j x7).
+FLOOR=800
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

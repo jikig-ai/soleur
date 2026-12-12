@@ -91,8 +91,8 @@ runs:
         set_names=""
         _env_seen=0
         while IFS= read -r -d '' _entry || [[ -n "$_entry" ]]; do
-          _env_seen=1
           [[ "$_entry" == *=* ]] || continue
+          _env_seen=1
           _k="${_entry%%=*}"
           _v="${_entry#*=}"
           [[ -n "$_v" ]] || continue

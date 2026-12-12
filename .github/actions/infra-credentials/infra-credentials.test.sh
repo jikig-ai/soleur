@@ -1632,14 +1632,28 @@ def _unquote(tok):
 def _has_unquoted_var_or_cmd(tok):
     i, n = 0, len(tok)
     in_sq = False
+    in_dq = False
     while i < n:
         c = tok[i]
         if in_sq:
             if c == "'":
                 in_sq = False
             i += 1
+        elif in_dq:
+            if c == "\\" and i + 1 < n and tok[i + 1] in ('"', "\\", "$", "`", "\n"):
+                i += 2
+            elif c == '"':
+                in_dq = False
+                i += 1
+            elif c in ("$", "`"):
+                return True
+            else:
+                i += 1
         elif c == "'":
             in_sq = True
+            i += 1
+        elif c == '"':
+            in_dq = True
             i += 1
         elif c == "\\" and i + 1 < n:
             i += 2
@@ -1650,7 +1664,7 @@ def _has_unquoted_var_or_cmd(tok):
     return False
 
 def _sed_script_bad(script):
-    """Detect sed e/w commands or s///e / s///w flags, including inside { ... } blocks."""
+    """Detect sed e/w commands or s///e / s///w flags, including inside { ... } blocks and [...] char classes."""
     s = script
     i, n = 0, len(s)
     while i < n:
@@ -1668,14 +1682,42 @@ def _sed_script_bad(script):
                 i += 1
             elif s[i] == "/":
                 i += 1
-                while i < n and s[i] != "/":
-                    i += 2 if s[i] == "\\" else 1
+                in_cc = False
+                while i < n and (in_cc or s[i] != "/"):
+                    if not in_cc and s[i] == "\\" and i + 1 < n:
+                        i += 2
+                    elif not in_cc and s[i] == "[":
+                        in_cc = True
+                        i += 1
+                        if i < n and s[i] == "^":
+                            i += 1
+                        if i < n and s[i] == "]":
+                            i += 1
+                    elif in_cc and s[i] == "]":
+                        in_cc = False
+                        i += 1
+                    else:
+                        i += 1
                 i += 1
             elif s[i] == "\\" and i + 1 < n:
                 d = s[i + 1]
                 i += 2
-                while i < n and s[i] != d:
-                    i += 2 if s[i] == "\\" else 1
+                in_cc = False
+                while i < n and (in_cc or s[i] != d):
+                    if not in_cc and s[i] == "\\" and i + 1 < n:
+                        i += 2
+                    elif not in_cc and s[i] == "[":
+                        in_cc = True
+                        i += 1
+                        if i < n and s[i] == "^":
+                            i += 1
+                        if i < n and s[i] == "]":
+                            i += 1
+                    elif in_cc and s[i] == "]":
+                        in_cc = False
+                        i += 1
+                    else:
+                        i += 1
                 i += 1
             else:
                 break
@@ -1690,9 +1732,23 @@ def _sed_script_bad(script):
         if cmd == "s" and i + 1 < n:
             d = s[i + 1]
             i += 2
-            for _ in range(2):
-                while i < n and s[i] != d:
-                    i += 2 if s[i] == "\\" else 1
+            for part in range(2):
+                in_cc = False
+                while i < n and (in_cc or s[i] != d):
+                    if not in_cc and s[i] == "\\" and i + 1 < n:
+                        i += 2
+                    elif part == 0 and not in_cc and s[i] == "[":
+                        in_cc = True
+                        i += 1
+                        if i < n and s[i] == "^":
+                            i += 1
+                        if i < n and s[i] == "]":
+                            i += 1
+                    elif in_cc and s[i] == "]":
+                        in_cc = False
+                        i += 1
+                    else:
+                        i += 1
                 i += 1
             flags = []
             while i < n and s[i] not in " \t\n;{}":
@@ -1708,7 +1764,7 @@ def _sed_script_bad(script):
 
 def _scan_subst_body(src, start, end_char, line_no):
     """Find matching closing delimiter for $(...) / <(...) / >(...) or `...`.
-    Respects single/double quotes, # comments, and case-arm pattern `)`."""
+    Respects single/double/ANSI-C quotes, ${...} param expansions, # comments, and case-arm `)` at any depth."""
     i, n = start, len(src)
     if end_char == "`":
         buf = []
@@ -1730,21 +1786,33 @@ def _scan_subst_body(src, start, end_char, line_no):
     depth = 1
     in_sq = False
     in_dq = False
-    case_stack = []
+    case_stack = []  # list of [depth, state]
+    cmd_pos = True
     word_buf = []
     prev_ch = "("
     buf = []
     def _flush_word():
+        nonlocal cmd_pos
         if not word_buf:
             return
         w = "".join(word_buf)
         word_buf.clear()
-        if w == "case":
-            case_stack.append("header")
-        elif case_stack and case_stack[-1] == "header" and w == "in":
-            case_stack[-1] = "pattern"
-        elif case_stack and w == "esac":
-            case_stack.pop()
+        if case_stack and case_stack[-1][0] == depth:
+            if case_stack[-1][1] == "header" and w == "in":
+                case_stack[-1][1] = "pattern"
+                cmd_pos = False
+                return
+            if w == "esac" and (cmd_pos or case_stack[-1][1] == "pattern"):
+                case_stack.pop()
+                cmd_pos = False
+                return
+        if cmd_pos and w == "case":
+            case_stack.append([depth, "header"])
+            cmd_pos = False
+        elif cmd_pos and w in ("if", "then", "elif", "else", "do", "while", "until", "!"):
+            cmd_pos = True
+        else:
+            cmd_pos = False
     while i < n:
         c = src[i]
         if in_sq:
@@ -1781,6 +1849,77 @@ def _scan_subst_body(src, start, end_char, line_no):
                 i += 1
                 continue
             _flush_word()
+            if src[i:i + 2] == "$'":
+                buf.append("$'")
+                i += 2
+                while i < n and src[i] != "'":
+                    if src[i] == "\\" and i + 1 < n:
+                        if src[i + 1] == "\n":
+                            line_no += 1
+                        buf.append(src[i:i + 2])
+                        i += 2
+                    else:
+                        if src[i] == "\n":
+                            line_no += 1
+                        buf.append(src[i])
+                        i += 1
+                if i < n:
+                    buf.append("'")
+                    i += 1
+                prev_ch = "'"
+                cmd_pos = False
+                continue
+            if src[i:i + 2] == "${":
+                # Skip ${...} so ')' inside parameter expansion (e.g. ${foo#)}) never closes $(...).
+                buf.append("${")
+                i += 2
+                bdepth = 1
+                while i < n and bdepth > 0:
+                    ch2 = src[i]
+                    if ch2 == "\\" and i + 1 < n:
+                        if src[i + 1] == "\n":
+                            line_no += 1
+                        buf.append(src[i:i + 2])
+                        i += 2
+                    elif ch2 == "'":
+                        j = src.find("'", i + 1)
+                        end = n if j < 0 else j + 1
+                        line_no += src.count("\n", i, end)
+                        buf.append(src[i:end])
+                        i = end
+                    elif ch2 == '"':
+                        buf.append('"')
+                        i += 1
+                        while i < n and src[i] != '"':
+                            if src[i] == "\\" and i + 1 < n:
+                                if src[i + 1] == "\n":
+                                    line_no += 1
+                                buf.append(src[i:i + 2])
+                                i += 2
+                            else:
+                                if src[i] == "\n":
+                                    line_no += 1
+                                buf.append(src[i])
+                                i += 1
+                        if i < n:
+                            buf.append('"')
+                            i += 1
+                    elif ch2 == "{":
+                        bdepth += 1
+                        buf.append(ch2)
+                        i += 1
+                    elif ch2 == "}":
+                        bdepth -= 1
+                        buf.append(ch2)
+                        i += 1
+                    else:
+                        if ch2 == "\n":
+                            line_no += 1
+                        buf.append(ch2)
+                        i += 1
+                prev_ch = "}"
+                cmd_pos = False
+                continue
             if c == "#" and prev_ch in " \t\r\n;|&()":
                 nl = src.find("\n", i)
                 end = n if nl < 0 else nl
@@ -1798,28 +1937,40 @@ def _scan_subst_body(src, start, end_char, line_no):
                 in_sq = True
                 buf.append(c)
                 prev_ch = c
+                cmd_pos = False
                 i += 1
             elif c == '"':
                 in_dq = True
                 buf.append(c)
                 prev_ch = c
+                cmd_pos = False
                 i += 1
-            elif src[i:i + 2] == ";;":
-                if case_stack:
-                    case_stack[-1] = "pattern"
-                buf.append(";;")
-                prev_ch = ";"
+            elif src[i:i + 3] == ";;&":
+                if case_stack and case_stack[-1][0] == depth:
+                    case_stack[-1][1] = "pattern"
+                buf.append(";;&")
+                prev_ch = "&"
+                cmd_pos = True
+                i += 3
+            elif src[i:i + 2] in (";;", ";&"):
+                if case_stack and case_stack[-1][0] == depth:
+                    case_stack[-1][1] = "pattern"
+                buf.append(src[i:i + 2])
+                prev_ch = src[i + 1]
+                cmd_pos = True
                 i += 2
             elif c == "(":
                 depth += 1
                 buf.append(c)
                 prev_ch = c
+                cmd_pos = True
                 i += 1
             elif c == ")":
-                if depth == 1 and case_stack and case_stack[-1] == "pattern":
-                    case_stack[-1] = "body"
+                if case_stack and case_stack[-1][0] == depth and case_stack[-1][1] == "pattern":
+                    case_stack[-1][1] = "body"
                     buf.append(c)
                     prev_ch = c
+                    cmd_pos = True
                     i += 1
                     continue
                 depth -= 1
@@ -1827,38 +1978,28 @@ def _scan_subst_body(src, start, end_char, line_no):
                     return "".join(buf), i + 1, line_no
                 buf.append(c)
                 prev_ch = c
+                cmd_pos = False
                 i += 1
             else:
                 if c == "\n":
                     line_no += 1
+                if c in ";|&\n{":
+                    cmd_pos = True
+                elif c not in " \t\r":
+                    cmd_pos = False
                 buf.append(c)
                 prev_ch = c
                 i += 1
     return "".join(buf), i, line_no
 
 def _scan_arith(src, start, line_no, nested):
-    """Scan $(( ... )) from after `$((` to matching `))`, extracting nested $(...) and `...`."""
+    """Scan $(( ... )) from after `$((` to matching `))`, extracting nested $(...) and `...` (including inside '...')."""
     i, n = start, len(src)
     adepth = 2
     while i < n and adepth > 0:
-        if src[i:i + 3] == "$((":
-            i, line_no = _scan_arith(src, i + 3, line_no, nested)
-        elif src[i:i + 2] == "$(":
-            sub_line = line_no
-            body, i, line_no = _scan_subst_body(src, i + 2, ")", line_no)
-            nested.append((body, sub_line))
-        elif src[i] == "`":
-            sub_line = line_no
-            body, i, line_no = _scan_subst_body(src, i + 1, "`", line_no)
-            nested.append((body, sub_line))
-        elif src[i] == "'":
-            j = src.find("'", i + 1)
-            if j < 0:
-                line_no += src[i:].count("\n")
-                i = n
-            else:
-                line_no += src[i:j + 1].count("\n")
-                i = j + 1
+        sub = _scan_subst_token(src, i, line_no, nested)
+        if sub is not None:
+            i, line_no = sub
         elif src[i] == "\\" and i + 1 < n:
             if src[i + 1] == "\n":
                 line_no += 1
@@ -1875,23 +2016,26 @@ def _scan_arith(src, start, line_no, nested):
             i += 1
     return i, line_no
 
-def _scan_subst_token(src, i, line_no, nested, buf):
+def _scan_subst_token(src, i, line_no, nested, buf=None):
     """Scan `$((...))`, `$(...)`, or backtick at src[i]; returns (new_i, line_no) or None."""
     if src[i:i + 3] == "$((":
         i, line_no = _scan_arith(src, i + 3, line_no, nested)
-        buf.append("$((ARITH))")
+        if buf is not None:
+            buf.append("$((ARITH))")
         return i, line_no
     if src[i:i + 2] == "$(":
         sub_line = line_no
         body, i, line_no = _scan_subst_body(src, i + 2, ")", line_no)
         nested.append((body, sub_line))
-        buf.append("$(SUB)")
+        if buf is not None:
+            buf.append("$(SUB)")
         return i, line_no
     if src[i] == "`":
         sub_line = line_no
         body, i, line_no = _scan_subst_body(src, i + 1, "`", line_no)
         nested.append((body, sub_line))
-        buf.append("`SUB`")
+        if buf is not None:
+            buf.append("`SUB`")
         return i, line_no
     return None
 
@@ -1973,14 +2117,31 @@ def tokenize(src, base_line=1):
                     continue
                 buf.append(src[i:i + 2])
                 i += 2
+            elif src[i:i + 2] == "$'":
+                buf.append("$'")
+                i += 2
+                while i < n and src[i] != "'":
+                    if src[i] == "\\" and i + 1 < n:
+                        if src[i + 1] == "\n":
+                            line_no += 1
+                        buf.append(src[i:i + 2])
+                        i += 2
+                    else:
+                        if src[i] == "\n":
+                            line_no += 1
+                        buf.append(src[i])
+                        i += 1
+                if i < n:
+                    buf.append("'")
+                    i += 1
             elif ch == "'":
                 j = src.find("'", i + 1)
                 if j < 0:
-                    line_no += src[i:].count("\n")
+                    line_no += src.count("\n", i)
                     buf.append(src[i:])
                     i = n
                 else:
-                    line_no += src[i:j + 1].count("\n")
+                    line_no += src.count("\n", i, j + 1)
                     buf.append(src[i:j + 1])
                     i = j + 1
             elif ch == '"':
@@ -2014,11 +2175,21 @@ def tokenize(src, base_line=1):
         word = "".join(buf)
         if word.isdigit() and i < n and src[i] in "<>":
             op_start = i
-            if src[i:i + 2] in (">>", "<&", ">&", ">|", "<>"):
+            if src[i:i + 3] == "<<-":
+                i += 3
+                tokens.append(("HEREDOC", word + "<<-", wline))
+            elif src[i:i + 3] in ("<<<", "&>>"):
+                i += 3
+                tokens.append(("OP", word + src[op_start:i], wline))
+            elif src[i:i + 2] == "<<":
                 i += 2
+                tokens.append(("HEREDOC", word + "<<", wline))
+            elif src[i:i + 2] in (">>", "<&", ">&", ">|", "<>"):
+                i += 2
+                tokens.append(("OP", word + src[op_start:i], wline))
             else:
                 i += 1
-            tokens.append(("OP", word + src[op_start:i], wline))
+                tokens.append(("OP", word + src[op_start:i], wline))
         elif word:
             tokens.append(("WORD", word, wline))
     return tokens, nested
@@ -2039,6 +2210,10 @@ def audit_script(step_name, src, defined_fns, found, counter, base_line=1):
         if in_bracket:
             if kind == "WORD" and text == "]]":
                 in_bracket -= 1
+            elif kind == "WORD":
+                u_tok = _unquote(text)
+                if "[" in u_tok and ("$(" in u_tok or "`" in u_tok):
+                    found.append(f"{step_name} line {lno}: cause=builtin_arith_subst token=[[ — command substitution in [[ ]] subscript forbidden")
             i += 1
             continue
         if in_arith:
@@ -2103,12 +2278,16 @@ def audit_script(step_name, src, defined_fns, found, counter, base_line=1):
                 defined_fns.add(text)
             i += 3
             continue
-        # Skip leading VAR=val / VAR+=val / VAR=(...) assignments, but refuse steering/exec env prefixes
+        # Skip leading VAR=val / VAR+=val / VAR=(...) assignments, refusing steering/exec env vars & subscript subst
         am = ASSIGN_RE.match(text)
         if am:
             vn_u = am.group(1).upper()
             if vn_u in S2_FORBIDDEN_ENV_EXACT or vn_u.startswith(S2_FORBIDDEN_ENV_PREFIXES):
                 found.append(f"{step_name} line {lno}: cause=forbidden_env_prefix token={am.group(1)} — steering/exec env assignment forbidden in infra-credentials")
+            if am.group(2):
+                sub_u = _unquote(am.group(2))
+                if "$(" in sub_u or "`" in sub_u:
+                    found.append(f"{step_name} line {lno}: cause=builtin_arith_subst token={am.group(1)} — command substitution in array assignment subscript forbidden")
             if text.endswith("=") and i + 1 < n and tokens[i + 1][0] == "PAREN" and tokens[i + 1][1] == "(":
                 i += 2
                 depth = 1
@@ -2165,6 +2344,15 @@ def audit_script(step_name, src, defined_fns, found, counter, base_line=1):
             found.append(f"{step_name} line {cmd_line}: cause=path_command token={cmd} — path-qualified command forbidden (S2_ALLOWED_CMDS)")
             continue
         if cmd in S2_BUILTINS or cmd in defined_fns:
+            if cmd in ("export", "readonly", "local"):
+                for a in args:
+                    if a.startswith("-"):
+                        continue
+                    vname = a.split("=", 1)[0].split("[", 1)[0].rstrip("+").upper()
+                    if vname in S2_FORBIDDEN_ENV_EXACT or vname.startswith(S2_FORBIDDEN_ENV_PREFIXES):
+                        found.append(f"{step_name} line {cmd_line}: cause=forbidden_env_prefix token={vname} — {cmd} of steering/exec env var forbidden in infra-credentials")
+                    if "[" in a and ("$(" in a or "`" in a):
+                        found.append(f"{step_name} line {cmd_line}: cause=builtin_arith_subst token={cmd} — command substitution in {cmd} subscript forbidden")
             if cmd in ("read", "unset"):
                 for a in args:
                     if "[" in a and ("$(" in a or "`" in a):
@@ -2216,14 +2404,11 @@ def audit_script(step_name, src, defined_fns, found, counter, base_line=1):
                         first_pos = (ar, a)
                 elif a == "--":
                     saw_dd = True
-                elif a in ("-e", "--expression"):
+                elif a.startswith("--"):
+                    found.append(f"{step_name} line {cmd_line}: cause=sed_forbidden_flag token={a} — sed long options forbidden")
+                elif a == "-e":
                     saw_e = True
                     expect_script = True
-                elif a.startswith("--exp") and "=" in a:
-                    saw_e = True
-                    scripts.append((ar, a.split("=", 1)[1]))
-                elif a.startswith("--fil") or a.startswith("--in-p") or a in ("-f", "-i"):
-                    found.append(f"{step_name} line {cmd_line}: cause=sed_forbidden_flag token={a} — sed -f/-i forbidden")
                 elif a.startswith("-") and len(a) > 1:
                     flags_part = a[1:]
                     if "f" in flags_part or "i" in flags_part:
@@ -2260,13 +2445,16 @@ def audit_script(step_name, src, defined_fns, found, counter, base_line=1):
                 elif idx_a == 0 and a and all(ch.isalpha() for ch in a) and any(ch not in "xzfCv" for ch in a):
                     found.append(f"{step_name} line {cmd_line}: cause=tar_exec_flag token={a} — tar bare option outside [xzfCv] forbidden")
         elif cmd == "openssl":
+            if not args or args[0] != "rand":
+                found.append(f"{step_name} line {cmd_line}: cause=openssl_subcmd token={' '.join(args[:2])} — openssl may only run 'rand'")
             for a in args:
-                if a in ("-engine", "-provider", "-provider-path"):
+                if a in ("-engine", "-provider", "-provider-path", "-config"):
                     found.append(f"{step_name} line {cmd_line}: cause=openssl_exec_flag token={a} — openssl code-loading flag forbidden")
     for body, sub_line in nested:
         audit_script(f"{step_name}:subst", body, defined_fns, found, counter, base_line=sub_line)
 
-doc = yaml.safe_load(open(sys.argv[1]))
+Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+doc = yaml.load(open(sys.argv[1]).read(), Loader=Loader)
 all_steps = (doc.get("runs") or {}).get("steps") or []
 found = []
 counter = [0]
@@ -2680,13 +2868,18 @@ _ld_shell="      shell: $RULED_SHELL"
 body_mutant G2.2c 'HOME="$loader_home"' ': "$loader_home"' p_h1
 # (#13696 review) Empty /proc/self/environ read must fail closed with reason=environ_empty;
 # dropping the refusal gate (`if [[ -n "$set_names" ]]`) must be caught by p_h2.
+assert_fixture_dir "$WORK"
 mut_file "$ACTION_YML" 'done < /proc/self/environ' 'done < /dev/null' "$M_YML" 1
 extract_loader "$M_YML" "$M_SH"
-LOADER_SH="$M_SH" e_run
-if [[ "$LOADER_RC" -eq 1 ]] && said "verdict=doppler_cli_env_refused reason=environ_empty" && [[ ! -s "$LOADER_DIR/calls" ]]; then
-  pass "G2.2d-empty: empty /proc/self/environ read fails closed before any Doppler call"
+if cmp -s "$M_SH" "$WORK/loader.sh"; then
+  fail_id G2.2d-empty "HARNESS-BLIND: G2.2d-empty: mutation did not reach loader body"
 else
-  fail_id G2.2d-empty "G2.2d-empty: empty /proc/self/environ did not fail closed (rc=$LOADER_RC)"
+  LOADER_SH="$M_SH" e_run
+  if [[ "$LOADER_RC" -eq 1 ]] && said "verdict=doppler_cli_env_refused reason=environ_empty" && [[ ! -s "$LOADER_DIR/calls" ]]; then
+    pass "G2.2d-empty: empty /proc/self/environ read fails closed before any Doppler call"
+  else
+    fail_id G2.2d-empty "G2.2d-empty: empty /proc/self/environ did not fail closed (rc=$LOADER_RC)"
+  fi
 fi
 body_mutant G2.2d 'if [[ -n "$set_names" ]]; then' 'if false; then' p_h2
 body_mutant G2.2e.doppler-us 'DOPPLER_*|DOPPLER-*|' 'DOPPLER-*|' p_h2b "DOPPLER""_DEBUG"
@@ -2722,7 +2915,7 @@ body_mutant G3.3 $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          
 # (review round 3 ERRFILES) the pre-fix fixed name back, and the trap's stderr-file cleanup dropped.
 body_mutant G3.f $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' p_f1
 body_mutant G3.t "trap 'rm -rf -- \"\$loader_home\"; rm -f -- \"\${loader_tmp[@]}\"' EXIT" "trap 'rm -rf -- \"\$loader_home\"' EXIT" p_f1
-body_mutant G3.legacy 'new_err_file legacy-hcloud-err legacy_read_failed soleur prd_terraform || exit 1' 'ERR_FILE="$(mktemp)"' p_h5b
+body_mutant G3.legacy 'new_err_file legacy-hcloud-err legacy_read_failed soleur prd_terraform || exit 1' 'ERR_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/tmp.XXXXXX")"' p_h5b
 
 # Guard 1 structural mutants.
 static_mutant G1.1 "$ACTION_YML" $'      id: load\n'"$_ld_shell" $'      id: load\n      shell: bash' 1 p_s1
@@ -2806,7 +2999,14 @@ static_mutant S2.tar-long-abbrev "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n  
 static_mutant S2.fn-shadow "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        bash() { :; }; bash -c true' 1 p_s2
 static_mutant S2.case-in-dq-subst "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        echo "$(case x in x) bash -c true ;; esac)"' 1 p_s2
 static_mutant S2.builtin-subscript "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        read '\''a[$(bash -c true)]'\'' <<< 1' 1 p_s2
-static_mutant S2.heredoc "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : <'"<EOF"$'\n        EOF' 1 p_s2
+static_mutant S2.heredoc "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : <'"<true"$'\n        true' 1 p_s2
+static_mutant S2.fd-heredoc "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : 0<'"<true"$'\n        true' 1 p_s2
+static_mutant S2.sed-long-opt "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed --regexp-extended '\''e sh'\'' /dev/null' 1 p_s2
+static_mutant S2.sed-bracket-delim "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed '\''s/[/]/ sh /e'\'' /dev/null' 1 p_s2
+static_mutant S2.export-forbidden-env "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        export TAR_OPTIONS=--to-command=sh' 1 p_s2
+static_mutant S2.arith-sq-subst "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : $(( '\''$(sh -c true)'\'' ))' 1 p_s2
+static_mutant S2.trap-dq-sq-var "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        trap "rm -rf '\''$EVIL'\''" EXIT' 1 p_s2
+static_mutant S2.openssl-engine "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        openssl engine -t dynamic' 1 p_s2
 # S.2 vacuity check (empty run bodies must fail) + non-canonical must-PASS check
 assert_fixture_dir "$WORK"
 python3 -I - "$ACTION_YML" "$WORK/s2-empty.yml" "$WORK/s2-mustpass.yml" "$_emit_line" <<'PY'
@@ -4714,8 +4914,11 @@ fi
 # 441 -> 508 (2026-12-12, #13696 loader residual routes): H2c (8), H2d (1), H5b (1), new-9 M5.* (9),
 # G2.2e.* (+4 net), G1.5.* (+9), G1.8-curl (1), S4.paths-mint (1), S2.* wrapper/trap/tar/proc-subst/vacuity/mustpass (18),
 # S3.exec.* clean + 6 failure arms + 9 deletion/comment mutants (16). Measured: 508 real (509 passed - 1 selftest), rows 8.8 and 9 skipped.
+# 508 -> 533 (2026-12-12, #13696 review fix rounds 1-2): +4 H2c DNS/curl vars, +1 G2.2d-empty, +1 G3.legacy,
+# +17 S2.* parser-hardening mutants (incl. fd-heredoc, sed-long-opt, sed-bracket-delim, export-forbidden-env,
+# arith-sq-subst, trap-dq-sq-var, openssl-engine), +1 S3.exec.authrc0 (+1 pre-existing headroom = +25). Measured: 533 real.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=526
+MIN_ASSERTIONS=533
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
