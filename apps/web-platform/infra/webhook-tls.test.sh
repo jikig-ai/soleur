@@ -770,8 +770,11 @@ assert 'elif [ "$WTLS_ABSENT" -eq 1 ]; then' in blk and '\nelse\n  exit 1\nfi' i
 assert 'timeout -k 5 15' in blk, "missing -k 5 on timeout"
 assert "tr -d '\\r'" in blk, "missing CR stripping before PEM count (DIG-02)"
 assert '[ "$WTLS_CA_BYTES" -gt 0 ] && [ "$WTLS_CA_BYTES" -le 16384 ]' in blk, "missing PEM size bound"
+assert "[ \"$(grep -c -- '-----BEGIN ' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing -----BEGIN count == 1 (VER-02)"
+assert "[ \"$(grep -c -- '-----END ' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing -----END count == 1 (VER-02)"
 assert "[ \"$(grep -c 'BEGIN CERTIFICATE' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing BEGIN CERTIFICATE count == 1"
 assert "[ \"$(grep -c 'END CERTIFICATE' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing END CERTIFICATE count == 1"
+assert 'openssl x509 -in "$WTLS_CA_TMP" -out "$WTLS_CA_NORM"' in blk, "must canonicalize installed PEM via openssl x509 -out (VER-02)"
 assert "grep -q 'PRIVATE KEY'" in blk and "-checkend 86400" in blk, "missing PRIVATE KEY / checkend PEM gate"
 ca_case = re.search(r'case "\$WTLS_CA_TEXT" in\n(.*?)\n\s*esac', blk, re.S)
 assert ca_case and "*'CA:TRUE'*|*'Certificate Sign'*)" in ca_case.group(1) and "exit 1" in ca_case.group(1), "CA:TRUE / Certificate Sign gate must rm & exit 1"

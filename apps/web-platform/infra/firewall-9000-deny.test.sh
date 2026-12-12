@@ -232,7 +232,7 @@ for fw_name, (_, fw_blk) in fw_by_name.items():
 # Collect EVERY hcloud_firewall attached to hcloud_server.web (additive Hetzner firewalls union rules).
 web_attach_ok = False
 for _, aname, ablk in attachments:
-    if re.search(r'\blabel_selector\b', ablk):
+    if re.search(r'\blabel_selectors?\b', ablk):
         fm = re.search(r'\bfirewall_id\s*=\s*hcloud_firewall\.([A-Za-z0-9_-]+)\.id\b', ablk)
         if fm:
             web_attached_fws.append(fm.group(1))
@@ -421,6 +421,11 @@ _run_fw_mut "M9d: apply_to firewall opening 9443" \
   's = s + "\nresource \"hcloud_firewall\" \"web_apply\" {\n  name = \"apply\"\n  apply_to {\n    label_selector = \"role=web\"\n  }\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n}\n"' \
   1 "hcloud_firewall.web_apply opens denied port 9443"
 
+# M9e: hcloud_firewall_attachment with plural label_selectors opening 9443 MUST fail (VER-01)
+_run_fw_mut "M9e: plural label_selectors attachment opening 9443" \
+  's = s + "\nresource \"hcloud_firewall\" \"web_lbls\" {\n  name = \"lbls\"\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n}\nresource \"hcloud_firewall_attachment\" \"web_lbls\" {\n  firewall_id     = hcloud_firewall.web_lbls.id\n  label_selectors = [\"role=web\"]\n}\n"' \
+  1 "hcloud_firewall.web_lbls opens denied port 9443"
+
 # M10: Directory-mode mutations (override.tf + inline firewall_ids on hcloud_server.web) (TD-E1 / PAT-02 / SE-01)
 cases=$((cases + 1))
 _D10="$TMP/dir_override"
@@ -454,7 +459,7 @@ if [[ "$_d11_rc" -eq 1 && "$_d11_out" == *"hcloud_firewall.inline_open opens den
 else fail "M10b: directory-mode inline firewall_ids expected RED (rc=$_d11_rc out=$_d11_out)"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=17
+FLOOR=18
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] firewall-9000-deny.test.sh anti-vacuity floor: only %d assertions ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

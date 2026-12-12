@@ -70,6 +70,7 @@ emit_fail() {
   trap - EXIT
   [ -z "${CFPQ_TMP:-}" ] || rm -f "$CFPQ_TMP" 2>/dev/null || true
   [ -z "${WTLS_CA_TMP:-}" ] || rm -f "$WTLS_CA_TMP" 2>/dev/null || true
+  [ -z "${WTLS_CA_NORM:-}" ] || rm -f "$WTLS_CA_NORM" 2>/dev/null || true
   [ -z "${_wtls_err_file:-}" ] || rm -f "$_wtls_err_file" 2>/dev/null || true
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap failed","level":"fatal","tags":{"stage":"%s","failed_file":"%s","host_id":"%s"}}' "$STAGE" "$FAILED_FILE" "$HOST_ID")"
   exit 1
@@ -913,6 +914,8 @@ if [ -n "$WTLS_B64" ]; then
     rm -f "$WTLS_CA_TMP"
     exit 1
   fi
+  [ "$(grep -c -- '-----BEGIN ' "$WTLS_CA_TMP")" -eq 1 ]
+  [ "$(grep -c -- '-----END ' "$WTLS_CA_TMP")" -eq 1 ]
   [ "$(grep -c 'BEGIN CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
   [ "$(grep -c 'END CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
   openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null
@@ -923,9 +926,12 @@ if [ -n "$WTLS_B64" ]; then
       exit 1
       ;;
   esac
-  install -D -m 0644 -o root -g root "$WTLS_CA_TMP" /etc/soleur/webhook-tls-ca.pem
-  rm -f "$WTLS_CA_TMP"
+  WTLS_CA_NORM=$(mktemp /etc/soleur/.webhook-tls-ca-norm.XXXXXX)
+  openssl x509 -in "$WTLS_CA_TMP" -out "$WTLS_CA_NORM"
+  install -D -m 0644 -o root -g root "$WTLS_CA_NORM" /etc/soleur/webhook-tls-ca.pem
+  rm -f "$WTLS_CA_TMP" "$WTLS_CA_NORM"
   WTLS_CA_TMP=""
+  WTLS_CA_NORM=""
 elif [ "$WTLS_ABSENT" -eq 1 ]; then
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap WEBHOOK_TLS_CA absent (PR 1 pre-cutover fail-open)","level":"warning","tags":{"stage":"webhook_tls_ca","host_id":"%s"}}' "$HOST_ID")"
 else
