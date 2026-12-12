@@ -23,7 +23,7 @@ import type {
   MainGuardStorageTxn,
 } from "../src/main-guard-do.ts";
 import type {
-  FetcherPort,
+  TunnelFetcher,
   WorkflowBindingPort,
   WorkflowInstancePort,
   WorkflowStepPort,
@@ -241,9 +241,7 @@ export class MemStorage implements DOStorageLike {
       }
     }
 
-    let outcome: TxOutcome<T> = { ok: false, err: new Error("MemStorage: transaction did not execute") };
-
-    const run = this.queue.then(async () => {
+    const run = this.queue.then(async (): Promise<TxOutcome<T>> => {
       const snapshot = new Map<string, unknown>();
       for (const [k, v] of this.data.entries()) {
         snapshot.set(k, structuredClone(v));
@@ -276,15 +274,18 @@ export class MemStorage implements DOStorageLike {
         this.data = snapshot;
         this.readCount += localReads;
         this.writeCount += localWrites;
-        outcome = { ok: true, value };
+        return { ok: true, value };
       } catch (err) {
         this.readCount += localReads;
-        outcome = { ok: false, err };
+        return { ok: false, err };
       }
     });
 
-    this.queue = run.catch(() => undefined);
-    await run;
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    const outcome = await run;
 
     if (!outcome.ok) {
       throw outcome.err;
@@ -743,7 +744,7 @@ export class FakeR2Bucket implements R2BucketLike {
   }
 }
 
-export type FetcherLike = FetcherPort;
+export type FetcherLike = TunnelFetcher;
 
 export interface FakeTunnelRecordedRequest {
   readonly url: string;

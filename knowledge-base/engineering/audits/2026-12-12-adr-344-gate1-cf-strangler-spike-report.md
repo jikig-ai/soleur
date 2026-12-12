@@ -14,7 +14,7 @@ brand_survival_threshold: single-user incident
 
 ## Executive Verdict: `CONDITIONAL PASS` (No Restate Pivot Triggered)
 
-All five Gate 1 technical, economic, and legal feasibility gates (`G1–G5`) **passed offline contract verification** (`47/47` tests, `1,699` assertions in `~120ms`, strict zero-dep `workerd` `tsc --noEmit` exit `0`, zero network calls, zero lockfile churn, zero edits to `apps/web-platform/infra/tunnel.tf` or `docs/legal/*`).
+All five Gate 1 technical, economic, and legal feasibility gates (`G1–G5`) **passed offline contract verification** (`47/47` tests, `1,703` assertions in `~120ms`, strict zero-dep `workerd` `tsc --noEmit` exit `0`, zero network calls, zero lockfile churn, zero edits to `apps/web-platform/infra/tunnel.tf` or `docs/legal/*`).
 
 Per `ADR-166` and CTO Ruling T5, the Gate 1 verdict is capped honestly at **`CONDITIONAL PASS`** — NOT unconditional `PASS` — because live Cloudflare edge execution (`workerd` Workflows timeout serialization, live CF Access + Bot Fight Mode behavior, and real `jurisdiction: "eu"` provisioning) is **unverified locally** pending two operator-authorized Gate 2 entry steps:
 
@@ -94,7 +94,7 @@ Profile (`WORST_CASE_3_RETRY_RUN_PROFILE`, `100` 3-retry storm runs/tenant/mo, `
 
 | Verification Surface | Verified in Gate 1? | Evidence / Blocker |
 |---|---|---|
-| Domain contracts, bijective codec, HMAC-SHA256, Tunnel non-202 taxonomy, `MainGuardDO` concurrency/hibernation, `MergeService` latch/dequeue/`LOCKED`, R2 30d/90d prefixes + Art. 17 pagination/tombstones, COGS calculator | **Yes (local contract)** | `bun test apps/factory-orchestrator/worker/` (`47/47`, `1,699` assertions), strict `tsc --noEmit` (`0` errors), `/usr/bin/node scripts/probe-health.ts` (`"status":"ok"`) |
+| Domain contracts, bijective codec, HMAC-SHA256, Tunnel non-202 taxonomy, `MainGuardDO` concurrency/hibernation, `MergeService` latch/dequeue/`LOCKED`, R2 30d/90d prefixes + Art. 17 pagination/tombstones, COGS calculator | **Yes (local contract)** | `bun test apps/factory-orchestrator/worker/` (`47/47`, `1,703` assertions), strict `tsc --noEmit` (`0` errors), `/usr/bin/node scripts/probe-health.ts` (`"status":"ok"`) |
 | Live Cloudflare `workerd` Workflows `waitForEvent` timeout serialization, live EU DO/Queues/R2 provisioning, live CF Access + Bot Fight Mode over `dispatch-staging.soleur.ai` | **No (deferred to Gate 2 entry)** | Requires operator authorization `T1a` (`$5/mo` Workers Paid on `Soleur` account `66d4f93f`) and `T1b` (staging Terraform v5 apply + `live-staging-smoke.ts --live`) |
 | Active-account Cloudflare DPA & Service-Specific Terms check (`cloudflare.md` snapshot), DPIA-1, external counsel `EC-1..EC-5`, lockstep `docs/legal/*` | **No (pre-Gate-3 gate)** | Requires operator authorization `L1a` before Gate 3 production customer execution |
 | Gate 2 production hardening follow-ups (empirical G4 run-profile telemetry calibration, GitHub App HTTP client implementing `GitHubMergeQueuePort`, external `reconcile-by-opKey` probe on 504/524, durable cross-isolate nonce/callback-dedup inbox) | **No (Gate 2 implementation scope)** | Tracked under `Ref #14038` Gate 2 deliverable |

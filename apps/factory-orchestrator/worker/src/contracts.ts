@@ -636,69 +636,112 @@ export function containsEmailAddress(input: string): boolean {
 
 /**
  * Canonical single-source secret/PII pattern registry shared between detection
- * (`detectSensitivePatternClass`) and redaction (`redactAndAssertArtifactPayload`).
- * Never uses `/g` on `.test()`; redactors clone with `"g"`/`"gi"` flags explicitly.
+ * (`detectSensitivePatternClass`, non-global `detectRe`) and redaction
+ * (`redactAndAssertArtifactPayload`, global `replaceRe`).
+ * Static regex literals avoid `new RegExp(...)` (Semgrep `detect-non-literal-regexp`)
+ * and never run `.test()` on `/g` regexes.
  */
 export const SECRET_PATTERNS: ReadonlyArray<{
   readonly kind: SensitivePatternClass;
-  readonly source: string;
-  readonly caseInsensitive?: boolean;
+  readonly detectRe: RegExp;
+  readonly replaceRe: RegExp;
 }> = [
-  { kind: "anthropic_key", source: "\\bsk-ant-[A-Za-z0-9_-]{12,}" },
-  { kind: "openai_key", source: "\\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}" },
-  { kind: "github_token", source: "\\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}" },
-  { kind: "aws_access_key", source: "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b" },
-  { kind: "stripe_key", source: "\\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}" },
-  { kind: "doppler_token", source: "\\bdp\\.(?:st|pt|ct|sa)\\.[A-Za-z0-9_.-]{16,}" },
-  { kind: "supabase_token", source: "\\bsbp_[A-Za-z0-9]{20,}" },
-  { kind: "pem_private_key", source: "-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----" },
-  { kind: "age_secret_key", source: "\\bAGE-SECRET-KEY-1[0-9A-Z]{20,}" },
-  { kind: "jwt_token", source: "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" },
-  // Authorization with explicit multi-scheme support + Cookie/Set-Cookie full-line redaction.
+  {
+    kind: "anthropic_key",
+    detectRe: /\bsk-ant-[A-Za-z0-9_-]{12,}/,
+    replaceRe: /\bsk-ant-[A-Za-z0-9_-]{12,}/g,
+  },
+  {
+    kind: "openai_key",
+    detectRe: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/,
+    replaceRe: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g,
+  },
+  {
+    kind: "github_token",
+    detectRe: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}/,
+    replaceRe: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}/g,
+  },
+  {
+    kind: "aws_access_key",
+    detectRe: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+    replaceRe: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  },
+  {
+    kind: "stripe_key",
+    detectRe: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/,
+    replaceRe: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
+  },
+  {
+    kind: "doppler_token",
+    detectRe: /\bdp\.(?:st|pt|ct|sa)\.[A-Za-z0-9_.-]{16,}/,
+    replaceRe: /\bdp\.(?:st|pt|ct|sa)\.[A-Za-z0-9_.-]{16,}/g,
+  },
+  {
+    kind: "supabase_token",
+    detectRe: /\bsbp_[A-Za-z0-9]{20,}/,
+    replaceRe: /\bsbp_[A-Za-z0-9]{20,}/g,
+  },
+  {
+    kind: "pem_private_key",
+    detectRe: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/,
+    replaceRe: /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/g,
+  },
+  {
+    kind: "age_secret_key",
+    detectRe: /\bAGE-SECRET-KEY-1[0-9A-Z]{20,}/,
+    replaceRe: /\bAGE-SECRET-KEY-1[0-9A-Z]{20,}/g,
+  },
+  {
+    kind: "jwt_token",
+    detectRe: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+    replaceRe: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  },
+  // Authorization with explicit full-line Digest support + single-token schemes.
   {
     kind: "auth_header",
-    source: "\\bAuthorization\\s*:\\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey)\\s+)?\\S+",
-    caseInsensitive: true,
+    detectRe: /\bAuthorization\s*:\s*(?:Digest\s+[^\r\n]+|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?\S+)/i,
+    replaceRe: /\bAuthorization\s*:\s*(?:Digest\s+[^\r\n]+|(?:(?:Bearer|Basic|Token|ApiKey)\s+)?\S+)/gi,
   },
   {
     kind: "auth_header",
-    source: "\\b(?:Cookie|Set-Cookie)\\s*:[^\\r\\n]+",
-    caseInsensitive: true,
+    detectRe: /\b(?:Cookie|Set-Cookie)\s*:[^\r\n]+/i,
+    replaceRe: /\b(?:Cookie|Set-Cookie)\s*:[^\r\n]+/gi,
   },
   {
     kind: "auth_header",
-    source: "\\b(?:X-Api-Key|CF-Access-Client-Secret)\\s*:\\s*\\S+",
-    caseInsensitive: true,
+    detectRe: /\b(?:X-Api-Key|CF-Access-Client-Secret)\s*:\s*\S+/i,
+    replaceRe: /\b(?:X-Api-Key|CF-Access-Client-Secret)\s*:\s*\S+/gi,
   },
-  { kind: "auth_header", source: "\\bBearer\\s+[A-Za-z0-9._~+/=-]{16,}" },
+  {
+    kind: "auth_header",
+    detectRe: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/,
+    replaceRe: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
+  },
   {
     kind: "credentialed_url",
-    source: "\\bhttps?:\\/\\/[^/\\s:@]{1,64}:[^/\\s@]{1,128}@[^\\s/]+",
-    caseInsensitive: true,
+    detectRe: /\bhttps?:\/\/[^/\s:@]{1,64}:[^/\s@]{1,128}@[^\s/]+/i,
+    replaceRe: /\bhttps?:\/\/[^/\s:@]{1,64}:[^/\s@]{1,128}@[^\s/]+/gi,
   },
   // IPv6 checked strictly before IPv4 so IPv4-mapped IPv6 does not misclassify.
-  { kind: "ipv6_address", source: "\\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\\b" },
+  {
+    kind: "ipv6_address",
+    detectRe: /\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b/,
+    replaceRe: /\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b/g,
+  },
   {
     kind: "ipv4_address",
-    source: "\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\b",
+    detectRe: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/,
+    replaceRe: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g,
   },
 ];
-
-const COMPILED_DETECT_PATTERNS: ReadonlyArray<{
-  readonly kind: SensitivePatternClass;
-  readonly re: RegExp;
-}> = SECRET_PATTERNS.map((p) => ({
-  kind: p.kind,
-  re: new RegExp(p.source, p.caseInsensitive === true ? "i" : ""),
-}));
 
 /**
  * Returns the first sensitive secret/PII class detected in `input`, or null if clean.
  * Never returns matched secret characters.
  */
 export function detectSensitivePatternClass(input: string): SensitivePatternClass | null {
-  for (const entry of COMPILED_DETECT_PATTERNS) {
-    if (entry.re.test(input)) {
+  for (const entry of SECRET_PATTERNS) {
+    if (entry.detectRe.test(input)) {
       return entry.kind;
     }
   }

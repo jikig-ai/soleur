@@ -293,11 +293,25 @@ describe("Ask #3: Queues (EU) + R2 (EU) Async Compounding, Retention-Class TTL, 
     expect(performance.now() - tPem0).toBeLessThan(100);
     expect(pemRes.redactionCount).toBe(6_000);
 
-    // Sentence-final email, Authorization: Basic, and multi-token Cookie are all redacted cleanly
-    const sentencePii = `Contact ${synthSecret("email")}. Header Authorization: Basic dXNlcjpwYXNz and Cookie: sid=abc123; csrf=xyz987`;
+    // Crafted 250 KB non-matching PEM prefix storm completes strictly O(N) in <50ms
+    const nonMatchingPemStorm = "-----BEGIN PRIVATE ".repeat(13_000);
+    const tNonMatch0 = performance.now();
+    const nonMatchRes = redactAndAssertArtifactPayload(nonMatchingPemStorm, { telemetry });
+    expect(performance.now() - tNonMatch0).toBeLessThan(50);
+    expect(nonMatchRes.redactionCount).toBe(0);
+
+    // Sentence-final email, Authorization: Basic/Digest, and multi-token Cookie are all redacted cleanly
+    const sentencePii = [
+      `Contact ${synthSecret("email")}.`,
+      "Header Authorization: Basic dXNlcjpwYXNz",
+      'Header Authorization: Digest username="svc", realm="api", nonce="abc12345", response="deadbeef99"',
+      "Cookie: sid=abc123; csrf=xyz987",
+    ].join("\n");
     const piiRes = redactAndAssertArtifactPayload(sentencePii, { telemetry });
     expect(piiRes.sanitized).not.toContain(synthSecret("email"));
     expect(piiRes.sanitized).not.toContain("dXNlcjpwYXNz");
+    expect(piiRes.sanitized).not.toContain("abc12345");
+    expect(piiRes.sanitized).not.toContain("deadbeef99");
     expect(piiRes.sanitized).not.toContain("xyz987");
     expect(piiRes.sanitized).toContain("[REDACTED:email_address].");
   });

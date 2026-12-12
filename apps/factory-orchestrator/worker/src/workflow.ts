@@ -142,9 +142,12 @@ export class BoundedNonceStore {
 
   record(nonce: string, nowMs: number, ttlMs = TIMESTAMP_SKEW_MS * 2): void {
     if (this.seen.size >= this.maxEntries) {
+      // Stop on the first unexpired front entry (O(1) amortized under fixed-TTL monotonic insertion).
       for (const [k, exp] of this.seen.entries()) {
         if (exp <= nowMs) {
           this.seen.delete(k);
+        } else {
+          break;
         }
       }
       while (this.seen.size >= this.maxEntries) {
@@ -848,11 +851,25 @@ export class CloudflareOrchestratorAdapter implements OrchestratorProvider {
     if (this.runRepo !== undefined) {
       const current = await this.runRepo.getRun(runId);
       if (current !== null && !TERMINAL_STATUSES.has(current.status)) {
-        await this.runRepo.transitionRun(runId, current.version, {
+        const res = await this.runRepo.transitionRun(runId, current.version, {
           status: "cancelled",
           terminationReason: "cancelled_by_caller",
           updatedAtIso: new Date(this.nowMs()).toISOString(),
         });
+        if (!res.ok) {
+          const latest = await this.runRepo.getRun(runId);
+          if (latest !== null && TERMINAL_STATUSES.has(latest.status)) {
+            return;
+          }
+          this.telemetry?.emit({
+            event: "run_state_occ_conflict",
+            level: "error",
+            reason: res.reason,
+            surface: "workflow",
+            runId,
+          });
+          throw new Error(`cancelRun OCC conflict for ${runId}: ${res.reason}`);
+        }
       }
     }
     const instance = await this.binding.get(runId);

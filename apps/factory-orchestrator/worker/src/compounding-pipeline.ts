@@ -116,15 +116,20 @@ function isPemLabelChar(code: number): boolean {
   );
 }
 
+/** Strictly O(1) bounded PEM header matcher (at most 32 label chars scanned). */
 function matchPemHeader(input: string, start: number, marker: string): number {
   if (!input.startsWith(marker, start)) return -1;
   const labelStart = start + marker.length;
-  const suffixIdx = input.indexOf(PEM_PRIVATE_SUFFIX, labelStart);
-  if (suffixIdx === -1 || suffixIdx - labelStart > 32) return -1;
-  for (let i = labelStart; i < suffixIdx; i += 1) {
-    if (!isPemLabelChar(input.charCodeAt(i))) return -1;
+  const maxLabelEnd = Math.min(input.length, labelStart + 32);
+  for (let i = labelStart; i <= maxLabelEnd; i += 1) {
+    if (input.startsWith(PEM_PRIVATE_SUFFIX, i)) {
+      return i + PEM_PRIVATE_SUFFIX.length;
+    }
+    if (i === maxLabelEnd || !isPemLabelChar(input.charCodeAt(i))) {
+      return -1;
+    }
   }
-  return suffixIdx + PEM_PRIVATE_SUFFIX.length;
+  return -1;
 }
 
 /**
@@ -175,7 +180,11 @@ function redactPemBlocksLinear(input: string): { readonly text: string; readonly
     out += "[REDACTED:pem_private_key]";
     count += 1;
     pos = endBlockAt;
-    cursor = nextBegin !== -1 && nextBegin >= pos ? nextBegin : input.indexOf(PEM_BEGIN_MARKER, pos);
+    if (nextBegin === -1) {
+      cursor = -1;
+    } else {
+      cursor = nextBegin >= pos ? nextBegin : input.indexOf(PEM_BEGIN_MARKER, pos);
+    }
   }
 
   out += input.slice(pos);
@@ -211,7 +220,7 @@ const REDACTION_RULES: ReadonlyArray<{
   readonly re: RegExp;
 }> = SECRET_PATTERNS.filter((p) => p.kind !== "pem_private_key").map((p) => ({
   kind: p.kind,
-  re: new RegExp(p.source, p.caseInsensitive === true ? "gi" : "g"),
+  re: p.replaceRe,
 }));
 
 export interface RedactionResult {
