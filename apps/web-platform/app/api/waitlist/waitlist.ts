@@ -15,6 +15,18 @@ const log = createChildLogger("waitlist-subscribe");
 // existing Buttondown bucket (Art. 30 PA6, single waitlist purpose).
 export const WAITLIST_TAG = "pricing-waitlist";
 
+export type WaitlistTag =
+  | "pricing-waitlist"
+  | "beta-updates"
+  | "beta-applicant"
+  | "regulated-waitlist";
+
+export interface SubscribeToWaitlistOptions {
+  tag?: WaitlistTag;
+  /** When true, never forward ip_address even if clientIp is provided (ADR-345). */
+  omitIp?: boolean;
+}
+
 // Hidden input a real browser never fills. Named `url` to mirror the docs-site
 // precedent; a password-manager / email autofill will not populate it.
 export const HONEYPOT_FIELD = "url";
@@ -117,9 +129,11 @@ function isAlreadySubscribed(body: string): boolean {
 }
 
 /**
- * Subscribe an email to the marketing waitlist via Buttondown's authenticated
- * v1 REST API (`POST /v1/subscribers`, `Authorization: Token`) with the
- * pricing-waitlist tag. Resolves on success (any 2xx) OR already-subscribed
+ * Subscribe an email to a Buttondown marketing/waitlist tag via Buttondown's
+ * authenticated v1 REST API (`POST /v1/subscribers`, `Authorization: Token`).
+ * Defaults to `WAITLIST_TAG` (`"pricing-waitlist"`); callers may override the
+ * tag via `options.tag` and force `ip_address` omission via `options.omitIp`
+ * (ADR-345 `/api/apply`). Resolves on success (any 2xx) OR already-subscribed
  * (idempotent from the visitor's perspective). Throws on a missing API key, any
  * unexpected upstream status, an upstream timeout, or a network error so the
  * route maps it to 502 + a Sentry mirror — the raw Buttondown body and the API
@@ -131,16 +145,18 @@ function isAlreadySubscribed(body: string): boolean {
  * 6(1)(a) consent step. Sending `type: "regular"` would silently skip both.
  *
  * `clientIp` (the route's cf-connecting-ip throttle key) is forwarded as
- * `ip_address` when it is a plausible public IP so Buttondown firewall-scores
- * the VISITOR's residential IP instead of this server's datacenter IP — the
- * server IP scores ~0.6, which blocks every signup the moment Buttondown's
- * attack mode re-escalates the account to aggressive auditing (the
- * WEB-PLATFORM-2F incident class). Implausible values are omitted (fail-safe
- * = pre-hardening behavior) and the IP+email pair is never logged.
+ * `ip_address` when it is a plausible public IP and `options.omitIp` is not
+ * set, so Buttondown firewall-scores the VISITOR's residential IP instead of
+ * this server's datacenter IP — the server IP scores ~0.6, which blocks every
+ * signup the moment Buttondown's attack mode re-escalates the account to
+ * aggressive auditing (the WEB-PLATFORM-2F incident class). Implausible values
+ * are omitted (fail-safe = pre-hardening behavior) and the IP+email pair is
+ * never logged.
  */
 export async function subscribeToWaitlist(
   email: string,
   clientIp?: string,
+  options?: SubscribeToWaitlistOptions,
 ): Promise<{ ok: true }> {
   // Fail-closed key read at call time (NOT module load) — a missing key throws
   // INSIDE the function so the route's try/catch maps it to a graceful JSON 502
@@ -151,7 +167,8 @@ export async function subscribeToWaitlist(
     throw new Error("waitlist subscribe unconfigured");
   }
 
-  const ipAddress = toPublicPeerIp(clientIp);
+  const tag: WaitlistTag = options?.tag ?? WAITLIST_TAG;
+  const ipAddress = options?.omitIp ? undefined : toPublicPeerIp(clientIp);
   const res = await fetch(BUTTONDOWN_SUBSCRIBE_URL, {
     method: "POST",
     headers: {
@@ -160,19 +177,25 @@ export async function subscribeToWaitlist(
     },
     body: JSON.stringify({
       email_address: email,
-      tags: [WAITLIST_TAG],
+      tags: [tag],
       ...(ipAddress ? { ip_address: ipAddress } : {}),
     }),
     signal: AbortSignal.timeout(WAITLIST_TIMEOUT_MS),
   });
 
-  if (res.ok) return { ok: true };
+  if (res.ok) {
+    // Drain/cancel unread body so undici returns the keep-alive socket immediately.
+    await res.body?.cancel().catch(() => {});
+    return { ok: true };
+  }
 
   // Buttondown returns 400 for an already-subscribed address — honest success
   // for the visitor (they are on the list; a re-submit shouldn't error).
   if (res.status === 400) {
     const text = await res.text().catch(() => "");
     if (isAlreadySubscribed(text)) return { ok: true };
+  } else {
+    await res.body?.cancel().catch(() => {});
   }
 
   // Unexpected upstream status — throw so the route mirrors to Sentry and
