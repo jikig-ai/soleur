@@ -9,7 +9,8 @@
 # 'Fetch git-data root key' bind; `wipe` in exactly its own 'Fetch git-data root key' bind (step
 # wipe_key_fetch). The job set is closed: a third job, or a second site in either, fails; the `secrets: inherit` callers are the known
 # release pair; reusable-release.yml (the inherit receiver) never names it; and nothing reads secrets
-# dynamically (`toJSON(secrets)`, `secrets[...]`), which would hand every secret — this one included —
+# dynamically (`secrets.*`, `secrets[...]`, `toJSON(secrets)`, bare `secrets`, or newline/tab-split
+# `secrets . NAME` in `${{ ... }}` or `if:`), which would hand every secret — this one included —
 # to a job the name census cannot see.
 #
 # GitHub secret names and expression function names are CASE-INSENSITIVE, so the census is too:
@@ -85,8 +86,77 @@ REF = re.compile(r"secrets\s*\.\s*" + NAME + r"(?![A-Za-z0-9_])", re.I)
 def mentions(text):
     return NAME in text or bool(REF.search(text))
 KNOWN_INHERIT = {("version-bump-and-release.yml", "release"), ("web-platform-release.yml", "release")}
-# Case-insensitive, arbitrary whitespace: GitHub resolves toJSON( Secrets ) and secrets [ 'x' ].
-DYNAMIC = re.compile(r"tojson\s*\(\s*secrets\s*\)|secrets\s*\[", re.I)
+class _G3StrLoader(yaml.SafeLoader):
+    pass
+_G3StrLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
+    for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+# dynamic-secrets-scanner:start
+# Expression-scoped non-static `secrets` allowlist (#13832): inside every GitHub Actions
+# `${{ ... }}` expression (parsed with GHA single-quote `''` rules -- never `\` escapes --
+# and fail-closed on unterminated `${{`) and every case-insensitive `if:` value, any
+# standalone `secrets` context identifier NOT immediately followed by an ASCII-space-only
+# static `.NAME` dereference reds this row. Restricting whitespace to ` *` (not `\s*`) closes
+# the cross-guard `jdump` newline/tab bypass where `\n`/`\t` becomes `\\n`/`\\t` in JSON.
+DYNAMIC = re.compile(
+    r"(?<![A-Za-z0-9_.-])secrets(?![A-Za-z0-9_-])(?! *\. *[A-Za-z_][A-Za-z0-9_]*)",
+    re.I,
+)
+
+def extract_gha_exprs(s):
+    """Every `${{ ... }}` expression body in `s`, respecting GHA single-quoted strings
+    (where ONLY `''` escapes a quote, never `\\`). Fail-closed: an unterminated `${{`
+    extends to end-of-string so nothing hides behind it."""
+    exprs = []
+    i, n = 0, len(s)
+    while i < n:
+        j = s.find("${{", i)
+        if j < 0:
+            break
+        k = j + 3
+        in_sq = False
+        while k < n:
+            c = s[k]
+            if in_sq:
+                if c == "'":
+                    if k + 1 < n and s[k + 1] == "'":
+                        k += 2
+                        continue
+                    in_sq = False
+                k += 1
+            else:
+                if c == "'":
+                    in_sq = True
+                    k += 1
+                elif c == "}" and k + 1 < n and s[k + 1] == "}":
+                    exprs.append(s[j + 3:k])
+                    k += 2
+                    break
+                else:
+                    k += 1
+        else:
+            exprs.append(s[j + 3:])
+        i = k
+    return exprs
+
+def has_dynamic_secrets(node, key=None):
+    """True if any YAML string key or value in `node` contains a non-static `secrets`
+    reference inside a `${{ ... }}` expression or a case-insensitive `if:` value."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and any(DYNAMIC.search(e) for e in extract_gha_exprs(k)):
+                return True
+            if has_dynamic_secrets(v, k if isinstance(k, str) else None):
+                return True
+        return False
+    if isinstance(node, list):
+        return any(has_dynamic_secrets(v, None) for v in node)
+    if isinstance(node, str):
+        if isinstance(key, str) and key.lower() == "if":
+            return bool(DYNAMIC.search(node))
+        return any(DYNAMIC.search(e) for e in extract_gha_exprs(node))
+    return False
+# dynamic-secrets-scanner:end
 out = []
 def check(name, cond, detail=""):
     out.append("%s\t%s\t%s" % ("ok" if cond else "FAIL", name, str(detail)[:240].replace("\t", " ").replace("\n", " ")))
@@ -104,18 +174,19 @@ cut = None
 for p in files:
     rel = os.path.relpath(p, gh)
     text = open(p, encoding="utf-8", errors="replace").read()
-    if p.endswith((".yml", ".yaml")):
-        try: doc = yaml.safe_load(text)
+    if p.lower().endswith((".yml", ".yaml")):
+        try: doc = yaml.load(text, Loader=_G3StrLoader)
         except Exception as e: parse_err.append(rel); continue
         dumped = json.dumps(doc, default=str)
         if isinstance(doc, dict):
             for j, b in (doc.get("jobs") or {}).items():
                 if isinstance(b, dict) and str(b.get("secrets", "")).strip().lower() == "inherit": inherit.add((os.path.basename(p), j))
         if rel == os.path.join("workflows", "git-data-cutover.yml"): cut = doc
+        if has_dynamic_secrets(doc): dynamic.append(rel)
     else:
         dumped = text  # no comment semantics outside YAML: any mention counts
+        if any(DYNAMIC.search(e) for e in extract_gha_exprs(text)): dynamic.append(rel)
     if mentions(dumped): naming.append(rel)
-    if DYNAMIC.search(dumped): dynamic.append(rel)
     if os.path.basename(p) == "reusable-release.yml" and mentions(dumped): reusable_names = True
 check("G3b: the token is named (outside comments; secrets.<name> in any case) only by workflows/git-data-cutover.yml", naming == [os.path.join("workflows", "git-data-cutover.yml")] and not parse_err, (naming, parse_err))
 jobs = (cut or {}).get("jobs") or {}
@@ -148,7 +219,12 @@ got_cut = [(a, None if a == "secrets_check" else b, c, d, e) for (a, b, c, d, e)
 check("G3e: per job the token's steps are exactly: cutover = the secrets check (presence boolean) + the 'Fetch git-data root key' bind; wipe = its own 'Fetch git-data root key' bind (wipe_key_fetch)",
       got_cut == want_cut and got_wipe == want_wipe, (got_cut, got_wipe))
 check("G3f: `secrets: inherit` sites are exactly the known release callers", inherit == KNOWN_INHERIT, sorted(inherit))
-check("G3g: no toJSON(secrets) / secrets[...] dynamic secret access anywhere (any case, any spacing)", not dynamic, dynamic)
+g3g_parts = []
+if parse_err: g3g_parts.append("unparsed=%s" % parse_err[:8])
+if dynamic: g3g_parts.append("dynamic=%s" % dynamic[:8])
+if not files and not parse_err: g3g_parts.append("0 files scanned")
+check("G3g: no non-static `secrets` expression anywhere (`secrets.*`, `secrets[...]`, `toJSON(secrets)`, bare `secrets`, or newline/tab-split `secrets . NAME` in `${{ ... }}` or `if:`)",
+      len(files) >= 1 and not parse_err and not dynamic, " ".join(g3g_parts))
 check("G3h: reusable-release.yml never names the token (any case)", not reusable_names)
 print("\n".join(out))
 PY
@@ -195,6 +271,30 @@ printf 'name: zz-tfaddr\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu
 python3 "$T/g3.py" "$_gc" > "$T/g3t.tsv" 2>&1
 if grep -qP '^ok\tG3b:' "$T/g3t.tsv"; then pass "H3c: a lower-case Terraform resource address (not a secrets. reference) does not count"
 else fail "H3c: a non-reference lower-case identifier was counted" "$(grep G3b "$T/g3t.tsv")"; fi
+_gc="$(_ghcopy prose-star)"; assert_fixture_dir "$_gc"
+cat > "$_gc/workflows/zz-prose-star.yml" <<'EOF'
+name: zz-prose-star
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          # unlike secrets.*
+          echo "secrets.* not exposed"
+EOF
+python3 "$T/g3.py" "$_gc" > "$T/g3p.tsv" 2>&1
+if grep -qP '^ok\tG3g:' "$T/g3p.tsv"; then pass "H3d: prose secrets.* inside run: stays GREEN on G3g"
+else fail "H3d: prose secrets.* false-redded G3g" "$(grep G3g "$T/g3p.tsv")"; fi
+if grep -qP '^FAIL\tG3g:.*0 files scanned' "$T/g3e.tsv"; then pass "H3e: an empty scan set fails G3g closed with '0 files scanned'"
+else fail "H3e: an empty scan set did not fail G3g closed" "$(grep G3g "$T/g3e.tsv")"; fi
+_p_g3="$(awk '/^# dynamic-secrets-scanner:start$/,/^# dynamic-secrets-scanner:end$/' "$ROOT/tests/scripts/test-git-data-root-token-census.sh")"
+_p_ipt="$(awk '/^# dynamic-secrets-scanner:start$/,/^# dynamic-secrets-scanner:end$/' "$ROOT/tests/scripts/test-infra-privileged-tier-census.sh")"
+if [ -n "$_p_g3" ] && [ "$_p_g3" = "$_p_ipt" ]; then
+  pass "H3f: dynamic-secrets-scanner block is byte-identical between G3g and G1e (no copy drift)"
+else
+  fail "H3f: dynamic-secrets-scanner block drifted between test-git-data-root-token-census.sh and test-infra-privileged-tier-census.sh"
+fi
 
 # ── mutation matrix ──────────────────────────────────────────────────────────────────
 echo; echo "--- mutation matrix (each row must turn its named census row RED)"
@@ -286,6 +386,158 @@ if fixture_written g3-dynamic-spaced "$_gm/workflows/zz-dynamic.yml"; then
   python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6.tsv" 2>&1
   mutant_red g3-dynamic-spaced wf_row "$T/mut/g3-6.tsv" "G3g:"
 fi
+# Rows 6b..6j (#13832) — `secrets.*` object filter, uppercase bare `IF:`, unparseable YAML, multiline newline-dot,
+# `}}` inside single-quoted string (with `\'`), unterminated `${{`, YAML mapping key, and non-YAML action file.
+_gm="$(_ghcopy m-dynamic-join-star)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-join-star.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          ALL: ${{ join(secrets.*, ' ') }}
+EOF
+if fixture_written g3-dynamic-join-secrets-star "$_gm/workflows/zz-dynamic-join-star.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6b.tsv" 2>&1
+  mutant_red g3-dynamic-join-secrets-star wf_row "$T/mut/g3-6b.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6b.tsv"; then pass "M-g3-dynamic-join-secrets-star: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-join-secrets-star: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6b.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-tojson-star)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-tojson-star.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          ALL: ${{ toJSON(secrets.*) }}
+EOF
+if fixture_written g3-dynamic-tojson-secrets-star "$_gm/workflows/zz-dynamic-tojson-star.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6c.tsv" 2>&1
+  mutant_red g3-dynamic-tojson-secrets-star wf_row "$T/mut/g3-6c.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6c.tsv"; then pass "M-g3-dynamic-tojson-secrets-star: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-tojson-secrets-star: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6c.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-if-star)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-if-star.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - IF: secrets.* != ''
+        run: echo x
+EOF
+if fixture_written g3-dynamic-bare-if-secrets-star "$_gm/workflows/zz-dynamic-if-star.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6d.tsv" 2>&1
+  mutant_red g3-dynamic-bare-if-secrets-star wf_row "$T/mut/g3-6d.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6d.tsv"; then pass "M-g3-dynamic-bare-if-secrets-star: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-bare-if-secrets-star: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6d.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-bad)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-bad.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs: [
+EOF
+if fixture_written g3-dynamic-unparseable-yaml "$_gm/workflows/zz-dynamic-bad.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6e.tsv" 2>&1
+  mutant_red g3-dynamic-unparseable-yaml wf_row "$T/mut/g3-6e.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*unparsed=' "$T/mut/g3-6e.tsv"; then pass "M-g3-dynamic-unparseable-yaml: G3g names unparsed= cause"
+  else fail "M-g3-dynamic-unparseable-yaml: G3g detail missing unparsed=" "$(grep G3g "$T/mut/g3-6e.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-nl)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-nl.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          T: |
+            ${{ secrets
+            .
+            doppler_token_git_data_root }}
+EOF
+if fixture_written g3-dynamic-newline-dot "$_gm/workflows/zz-dynamic-nl.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6f.tsv" 2>&1
+  mutant_red g3-dynamic-newline-dot wf_row "$T/mut/g3-6f.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6f.tsv"; then pass "M-g3-dynamic-newline-dot: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-newline-dot: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6f.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-braces)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-braces.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          ALL: ${{ format('a\', '}}', join(secrets.*, ' ')) }}
+EOF
+if fixture_written g3-dynamic-braces-in-quoted-string "$_gm/workflows/zz-dynamic-braces.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6g.tsv" 2>&1
+  mutant_red g3-dynamic-braces-in-quoted-string wf_row "$T/mut/g3-6g.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6g.tsv"; then pass "M-g3-dynamic-braces-in-quoted-string: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-braces-in-quoted-string: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6g.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-unterm)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-unterm.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          ALL: ${{ join(secrets.*, ' ')
+EOF
+if fixture_written g3-dynamic-unterminated-expr "$_gm/workflows/zz-dynamic-unterm.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6h.tsv" 2>&1
+  mutant_red g3-dynamic-unterminated-expr wf_row "$T/mut/g3-6h.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6h.tsv"; then pass "M-g3-dynamic-unterminated-expr: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-unterminated-expr: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6h.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-key)"; assert_fixture_dir "$_gm"
+cat > "$_gm/workflows/zz-dynamic-key.yml" <<'EOF'
+name: zz
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          "${{ join(secrets.*, '_') }}": x
+EOF
+if fixture_written g3-dynamic-yaml-key "$_gm/workflows/zz-dynamic-key.yml"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6i.tsv" 2>&1
+  mutant_red g3-dynamic-yaml-key wf_row "$T/mut/g3-6i.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6i.tsv"; then pass "M-g3-dynamic-yaml-key: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-yaml-key: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6i.tsv")"; fi
+fi
+_gm="$(_ghcopy m-dynamic-nonyaml)"; assert_fixture_dir "$_gm"
+cat > "$_gm/actions/zz-non-yaml.sh" <<'EOF'
+echo "${{ join(secrets.*, ' ') }}"
+EOF
+if fixture_written g3-dynamic-non-yaml-action-file "$_gm/actions/zz-non-yaml.sh"; then
+  python3 "$T/g3.py" "$_gm" > "$T/mut/g3-6j.tsv" 2>&1
+  mutant_red g3-dynamic-non-yaml-action-file wf_row "$T/mut/g3-6j.tsv" "G3g:"
+  if grep -qP '^FAIL\tG3g:.*dynamic=' "$T/mut/g3-6j.tsv"; then pass "M-g3-dynamic-non-yaml-action-file: G3g names dynamic= cause"
+  else fail "M-g3-dynamic-non-yaml-action-file: G3g detail missing dynamic=" "$(grep G3g "$T/mut/g3-6j.tsv")"; fi
+fi
 # Row 7 — the reusable receiver references the token (mixed case, so the case-folding is load-bearing).
 _gm="$(_ghcopy m-reusable)"; assert_fixture_dir "$_gm"
 if mutate g3-reusable-names "$_gm/workflows/reusable-release.yml" 1 '$a\x-probe: ${{ secrets.Doppler_Token_Git_Data_Root }}'; then
@@ -296,13 +548,13 @@ fi
 }
 
 # ── FLOOR + LEDGER (ADR-193: printf + exit, never through pass()/fail()) ─────────────
-MUTANT_FLOOR=9   # the matrix rows above (row 2 is two mutants, one per job; row 2b is the wipe job's second bind)
+MUTANT_FLOOR=18  # 9 + 9 (#13832 + review fix round 1: g3-dynamic-join-secrets-star, g3-dynamic-tojson-secrets-star, g3-dynamic-bare-if-secrets-star, g3-dynamic-unparseable-yaml, g3-dynamic-newline-dot, g3-dynamic-braces-in-quoted-string, g3-dynamic-unterminated-expr, g3-dynamic-yaml-key, g3-dynamic-non-yaml-action-file). Previously: 9 (the matrix rows above; row 2 is two mutants, one per job; row 2b is the wipe job's second bind)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
 fi
-# Assertion FLOOR: census 8 + harness 3 + mutants 9 x 2 = 29 (exact).
-FLOOR=29
+# Assertion FLOOR: census 8 + harness 6 (H3a..H3f) + mutants 18 x 2 + 9 cause checks (6b..6j) = 59 (exact).
+FLOOR=59
 _ran=$((passes + fails))
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
