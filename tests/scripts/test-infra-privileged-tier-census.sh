@@ -3324,6 +3324,8 @@ def g8h_is_schema_text(rel, path):
                  or (path[1] == "workflow_dispatch" and path[2] == "inputs")))
 def g8h_shape(raw, path, val):
     """The allowed shape name for one binding site, or None."""
+    if path and str(path[-1]).startswith("<key:"):
+        return None
     jb = ((raw.get("jobs") or {}).get(path[1]) if len(path) > 1 and path[0] == "jobs" and isinstance(raw.get("jobs"), dict)
           else None)
     if not isinstance(jb, dict):
@@ -4885,8 +4887,8 @@ if mutate g1-5-tojson-secrets "$MUTDIR/tree/.github/workflows/tierb-mapping.yml"
   fixcensus "$MUTDIR" "$T/mut/g1-5.tsv" ""
   mutant_red g1-5-tojson-secrets wf_row "$T/mut/g1-5.tsv" "G1e:"
 fi
-# Rows 5b..5m (#13832) — GitHub's `secrets.*` object filter and every non-static `secrets` expression,
-# parser/channel escape, multiline newline-dot bypass, empty-scan/parse_err fail-closed, and prose control.
+# Rows 5b..5o (#13832) — GitHub's `secrets.*` object filter and every non-static `secrets` expression,
+# parser/channel escape, multiline newline/tab-dot bypass, empty-scan/parse_err/non-dict fail-closed, and prose control.
 MUTDIR="$(fixcopy g1-5b)"; assert_fixture_dir "$MUTDIR"
 if mutate g1-5b-join-secrets-star "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 1 '/^          DOPPLER_TOKEN:/a\          ALL: ${{ join(secrets.*, '"'"' '"'"') }}'; then
   fixcensus "$MUTDIR" "$T/mut/g1-5b.tsv" ""
@@ -4923,10 +4925,21 @@ if mutate g1-5e-wrapped-tojson-secrets "$MUTDIR/tree/.github/workflows/tierb-map
   g8_cause g1-5e-wrapped-tojson-secrets "$T/mut/g1-5e.tsv" "G1e:" "dynamic=['workflows/tierb-mapping.yml']"
 fi
 MUTDIR="$(fixcopy g1-5f)"; assert_fixture_dir "$MUTDIR"
-if mutate g1-5f-braces-in-quoted-string "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 1 '/^          DOPPLER_TOKEN:/a\          ALL: ${{ format('"'"'a\'"'"', '"'"'}}'"'"', join(secrets.*, '"'"' '"'"')) }}'; then
+cat > "$MUTDIR/tree/.github/workflows/zz-g1e-braces.yml" <<'EOF'
+name: zz g1e braces in quoted string
+on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo x
+        env:
+          ALL: ${{ format('a\', '}}', join(secrets.*, ' ')) }}
+EOF
+if fixture_written g1-5f-braces-in-quoted-string "$MUTDIR/tree/.github/workflows/zz-g1e-braces.yml"; then
   fixcensus "$MUTDIR" "$T/mut/g1-5f.tsv" ""
   mutant_red g1-5f-braces-in-quoted-string wf_row "$T/mut/g1-5f.tsv" "G1e:"
-  g8_cause g1-5f-braces-in-quoted-string "$T/mut/g1-5f.tsv" "G1e:" "dynamic=['workflows/tierb-mapping.yml']"
+  g8_cause g1-5f-braces-in-quoted-string "$T/mut/g1-5f.tsv" "G1e:" "dynamic=['workflows/zz-g1e-braces.yml']"
 fi
 MUTDIR="$(fixcopy g1-5g)"; assert_fixture_dir "$MUTDIR"
 if mutate g1-5g-unterminated-expr "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 1 '/^          DOPPLER_TOKEN:/a\          ALL: ${{ join(secrets.*, '"'"' '"'"')'; then
@@ -4970,11 +4983,11 @@ fi
 mutant_red g1-5j-empty-scan wf_row "$T/empty-gh.tsv" "G1e:"
 g8_cause g1-5j-empty-scan "$T/empty-gh.tsv" "G1e:" "0 files scanned"
 MUTDIR="$(fixcopy g1-5k)"; assert_fixture_dir "$MUTDIR"
-if mutate g1-5k-prose-secrets-star-must-pass "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 4 '/^          DOPPLER_TOKEN:/a\          OK_IN: ${{ inputs.secrets }}\n          OK_ENV: ${{ env.secrets_ok }}
+if mutate g1-5k-prose-secrets-star-must-pass "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 4 '/^          DOPPLER_TOKEN:/a\          OK_IN: ${{ inputs.secrets }}\n          OK_ID: ${{ secrets_ok }}
 $a\          # unlike secrets.*\n          echo "secrets.* not exposed"'; then
   fixcensus "$MUTDIR" "$T/mut/g1-5k.tsv" ""
   if awk -F'\t' 'index($2, "G1e:") == 1 && $1 == "ok" { f = 1 } END { exit !f }' "$T/mut/g1-5k.tsv"; then
-    pass "M-g1-5k-prose-secrets-star-must-pass: prose secrets.* and non-context inputs.secrets/env.secrets_ok stay GREEN on G1e"
+    pass "M-g1-5k-prose-secrets-star-must-pass: prose secrets.* and non-context inputs.secrets/secrets_ok stay GREEN on G1e"
   else
     fail "M-g1-5k-prose-secrets-star-must-pass: prose or non-context secrets identifier false-redded G1e" "$(awk -F'\t' 'index($2, "G1e:") == 1 { print }' "$T/mut/g1-5k.tsv" | cut -c1-200)"
   fi
