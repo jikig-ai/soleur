@@ -2181,16 +2181,33 @@ if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]'
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
 EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$LINT" jump "$DIR" "$WORK/lock.bad"
-# (#12867 J-b2, R11) Birth-input freeze while local.jump_holder == bastion: any drift between bastion-jump-inputs.lock
-# and the derived jump targets/source fails RED when the committed holder is bastion (must drain via J-c before editing
-# birth inputs). scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
+# (#12867 J-b2, R11 / U7) Birth-input freeze while local.jump_holder == bastion: while the committed holder is
+# bastion, bastion-jump-inputs.lock must match both the derived jump values AND the J-b2 pinned sha256 (so a PR cannot
+# edit variables.tf + lock together without draining via J-c first), and resource "tls_private_key" "ci_ssh" in
+# ci-ssh-key.tf must match its J-b2 pinned sha256. Inert while the committed holder is not bastion, so J-c does not
+# touch this file. scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
 # shellcheck source=../../../scripts/lib/jump-holder.sh
 source "$ROOT/scripts/lib/jump-holder.sh" || harness "jump-holder.sh did not load"
+R11_LOCK_SHA256="20506d46e55a7a55e8b8cfe8d6ab154f07f8845022f3ed4c526e32b938ae532a"
+R11_CISSH_SHA256="6b7f46dfc7fa6987523d82d8724081113c297df8394a115ecd5cabfcf9b8ef42"
 r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
-  local h
+  local h lock_sha ci_block ci_sha
   h="$(jump_holder_committed "$1")" || { echo "r11: jump_holder_committed refused"; return 1; }
   if [[ "$h" == bastion ]]; then
-    python3 "$LINT" jump "$2" "$3" || { echo "r11: bastion holds jump and bastion-jump-inputs.lock drifted (merge J-c first)"; return 1; }
+    python3 "$LINT" jump "$2" "$3" || { echo "r11: bastion holds jump and bastion-jump-inputs.lock drifted from derived values (merge J-c first)"; return 1; }
+    lock_sha="$(sha256sum "$3" | awk '{print $1}')"
+    if [[ "$lock_sha" != "$R11_LOCK_SHA256" ]]; then
+      echo "r11: bastion holds jump and bastion-jump-inputs.lock hash drifted ($lock_sha != $R11_LOCK_SHA256; merge J-c first)"
+      return 1
+    fi
+    [[ -f "$2/ci-ssh-key.tf" ]] || { echo "r11: missing $2/ci-ssh-key.tf"; return 1; }
+    ci_block="$(awk '/^resource "tls_private_key" "ci_ssh" \{/{f=1} f{print} f && /^\}/{exit}' "$2/ci-ssh-key.tf")"
+    [[ -n "$ci_block" ]] || { echo "r11: resource tls_private_key.ci_ssh missing from ci-ssh-key.tf"; return 1; }
+    ci_sha="$(printf '%s\n' "$ci_block" | sha256sum | awk '{print $1}')"
+    if [[ "$ci_sha" != "$R11_CISSH_SHA256" ]]; then
+      echo "r11: bastion holds jump and tls_private_key.ci_ssh block hash drifted ($ci_sha != $R11_CISSH_SHA256; merge J-c first)"
+      return 1
+    fi
   fi
 }
 check "jump R11: live tree satisfies birth-input freeze under committed holder" PASS r11_lock_freeze "$ROOT" "$DIR" "$JUMP_LOCK"
@@ -2198,10 +2215,23 @@ R11_BASTION_ROOT="$WORK/r11-bastion"
 mkdir -p "$R11_BASTION_ROOT/apps/web-platform/infra"
 printf 'locals {\n  jump_holder = "bastion"\n}\n' > "$R11_BASTION_ROOT/apps/web-platform/infra/tunnel.tf"
 EXPECT="r11: bastion holds jump" check "jump R11: committed holder bastion + drifted lock fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$DIR" "$WORK/lock.bad"
+# Co-updated variables.tf + lock (passes bastion-lint jump, but lock sha256 differs from pinned J-b2 hash) must still RED under bastion.
+R11_COUP="$WORK/r11-coup"; mkdir -p "$R11_COUP"
+cp "$DIR/git-data.tf" "$DIR/bastion-hostkey-proof.sh" "$DIR/ci-ssh-key.tf" "$R11_COUP/"
+mutate "$DIR/variables.tf" "$R11_COUP/variables.tf" "$WEB2_LINE" "$WEB2_LINE
+    \"web-3\" = { location = \"hel1\", private_ip = \"10.0.1.12\", lb_weight = 1 }" > "$WORK/r11-coup.out" \
+  && sed 's/^jump_targets \(.*\) 10\.0\.1\.20$/jump_targets \1 10.0.1.12 10.0.1.20/' "$JUMP_LOCK" > "$WORK/lock.coup"
+EXPECT="bastion-jump-inputs.lock hash drifted" check "jump R11: co-updated variables+lock under bastion fails RED (pinned lock hash)" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_COUP" "$WORK/lock.coup"
+# Mutated tls_private_key.ci_ssh block in ci-ssh-key.tf must RED under bastion.
+R11_CIKEY="$WORK/r11-cikey"; mkdir -p "$R11_CIKEY"
+cp "$DIR/variables.tf" "$DIR/git-data.tf" "$DIR/bastion-hostkey-proof.sh" "$R11_CIKEY/"
+sed 's/algorithm = "ED25519"/algorithm = "RSA"/' "$DIR/ci-ssh-key.tf" > "$R11_CIKEY/ci-ssh-key.tf"
+EXPECT="tls_private_key.ci_ssh block hash drifted" check "jump R11: mutated tls_private_key.ci_ssh block under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
 R11_WEB_ROOT="$WORK/r11-web"
 mkdir -p "$R11_WEB_ROOT/apps/web-platform/infra"
 printf 'locals {\n  jump_holder = "web-3"\n}\n' > "$R11_WEB_ROOT/apps/web-platform/infra/tunnel.tf"
-check "jump R11: non-bastion committed holder leaves freeze inert on drifted lock" PASS r11_lock_freeze "$R11_WEB_ROOT" "$DIR" "$WORK/lock.bad"
+check "jump R11: non-bastion committed holder leaves lock freeze inert on drifted lock" PASS r11_lock_freeze "$R11_WEB_ROOT" "$DIR" "$WORK/lock.bad"
+check "jump R11: non-bastion committed holder leaves ci_ssh freeze inert on mutated ci-ssh-key.tf" PASS r11_lock_freeze "$R11_WEB_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
 R11_BAD_ROOT="$WORK/r11-bad"
 mkdir -p "$R11_BAD_ROOT/apps/web-platform/infra"
 printf 'locals {\n}\n' > "$R11_BAD_ROOT/apps/web-platform/infra/tunnel.tf"
@@ -2588,10 +2618,10 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead), plus the connector-on
 # baseline's nft -c row under the same condition. +5 (CTO Q1): the connector-on stored budget row and the four
 # prose-block mutants (P1-P4).
-# +4 (#12867 J-b2 R11): live freeze check, bastion+drifted lock RED, non-bastion+drifted lock PASS, unreadable holder RED.
+# +7 (#12867 J-b2 R11/U7): live freeze check, bastion+drifted lock RED, co-updated lock+vars RED, mutated ci_ssh RED, non-bastion lock/ci_ssh inert PASS, unreadable holder RED.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((465 + 3 * NFT_RAN))
+MIN_CASES=$((468 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

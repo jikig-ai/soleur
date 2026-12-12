@@ -1,14 +1,16 @@
-# R13 (#12867 J-b2, ADR-327): keep the stacked jump-drain PR (J-c / J-e) current on every push to main while
-# local.jump_holder == "bastion". Inert while local.jump_holder != "bastion" (exits 0 before touching Doppler).
-# Uses soleur-infra App token (contents:write, pull_requests:write via mint-infra-app-token) for `gh pr update-branch`
-# so PR checks fire on the updated branch, and GITHUB_TOKEN (issues:write) for one deduplicated action-required issue
-# on conflict, empty diff, or red checks.
+# R13 (#12867 J-b2, ADR-327): keep the standby jump-drain PR (J-c / J-e) current on every push to main while
+# local.jump_holder == "bastion". Inert while local.jump_holder != "bastion" (exits 0 before touching Doppler), and
+# defers cleanly on the initial flip push (HEAD~1 != bastion) while the R3 `rebase --onto` rebuild runs.
+# Uses soleur-infra App token (contents:write, pull_requests:write via mint-infra-app-token, revoked on exit) for
+# `gh pr update-branch` so PR checks fire on the updated branch, and GITHUB_TOKEN (issues:write) for one deduplicated
+# action-required issue on conflict, empty diff, or red checks.
 name: Jump Drain Keeper
 
 on:
   push:
     branches:
       - main
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -34,6 +36,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Check committed jump holder
@@ -76,7 +79,22 @@ jobs:
           APP_GH_TOKEN: ${{ steps.app.outputs.token }}
           ISSUE_GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           KEEPER_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           bash "$GITHUB_WORKSPACE/scripts/jump-drain-keeper.sh"
+
+      - name: Revoke soleur-infra App token
+        if: always() && steps.app.outputs.token != ''
+        timeout-minutes: 1
+        shell: bash
+        env:
+          INSTALL_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -uo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/bearer-curl.sh" || exit 0
+          bc_curl jump-drain-keeper-revoke 'Authorization:Bearer :INSTALL_TOKEN' -- \
+            -sS --max-time 10 -X DELETE \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/installation/token" >/dev/null || true

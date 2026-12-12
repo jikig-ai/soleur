@@ -14797,8 +14797,12 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
   const allInfraFiles = (): Record<string, string> =>
     Object.fromEntries(listInfraTfFiles().map((f) => [f, stripHclComments(readFileSync(f, "utf8"))]));
 
-  const tunnelClosureViolations = (files: Record<string, string>, roots = [TUNNEL_CFG]): string[] => {
-    const closure = tlsDependencyClosure(files, roots);
+  const tunnelClosureViolations = (
+    files: Record<string, string>,
+    roots = [TUNNEL_CFG],
+    walker: (f: Record<string, string>, r: string[]) => Set<string> = tlsDependencyClosure,
+  ): string[] => {
+    const closure = walker(files, roots);
     const errs: string[] = [];
     if (closure.size === 0 || !closure.has(TUNNEL_CFG)) {
       errs.push("anti-vacuity: tunnel config closure is empty or missing root");
@@ -14806,6 +14810,14 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
     const bastionRefs = [...closure].filter((a) => /^(hcloud|tls)_/.test(a) && /bastion/i.test(a));
     if (bastionRefs.length > 0) {
       errs.push(`tunnel config closure reaches bastion resources: ${bastionRefs.sort().join(", ")}`);
+    }
+    // Also flag any data.(hcloud|tls)_*bastion* reference in tunnel.tf itself (tlsDependencyClosure walks resources+locals only).
+    for (const [fname, text] of Object.entries(files)) {
+      if (!fname.endsWith("/tunnel.tf")) continue;
+      const dataBastion = [...text.matchAll(/\bdata\.(?:hcloud|tls)_[a-z0-9_]+\.[a-z0-9_]*bastion[a-z0-9_]*/gi)].map((m) => m[0]);
+      if (dataBastion.length > 0) {
+        errs.push(`tunnel.tf references bastion data source(s): ${dataBastion.sort().join(", ")}`);
+      }
     }
     return errs;
   };
@@ -14817,25 +14829,41 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
     const errs: string[] = [];
     const planIdx = steps.findIndex((s) => (s.name ?? "") === "Terraform plan (allow-list, non-SSH resources only)");
     const writeIdx = steps.findIndex((s) => (s.name ?? "") === "Terraform apply");
-    const bridgeIdx = steps.findIndex((s) => (s.name ?? "") === "CF Tunnel SSH bridge (gated)");
+    const bridgeIndices = steps
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => (s.name ?? "") === "CF Tunnel SSH bridge (gated)" || (s.uses ?? "") === "./.github/actions/cf-tunnel-ssh-bridge")
+      .map(({ idx }) => idx);
     if (planIdx < 0) errs.push("missing non-SSH plan step");
     if (writeIdx < 0) errs.push("missing non-SSH Terraform apply step");
-    if (bridgeIdx < 0) errs.push("missing CF Tunnel SSH bridge (gated) step");
+    if (bridgeIndices.length === 0) errs.push("missing CF Tunnel SSH bridge (gated) step");
     if (planIdx >= 0) {
-      const planRun = steps[planIdx].run ?? "";
-      if (!planRun.includes(`-target=${TUNNEL_CFG}`)) errs.push("non-SSH plan step does not target tunnel config");
-      if (/-target=['"]?(?:hcloud|tls)_[a-z0-9_]+\.bastion\b/.test(planRun)) {
+      const planCode = (steps[planIdx].run ?? "")
+        .split("\n")
+        .filter((l) => !/^\s*#/.test(l))
+        .join("\n");
+      if (!new RegExp(`(?:-target(?:=|\\s+))['"]?${TUNNEL_CFG.replace(/\./g, "\\.")}\\b`).test(planCode)) {
+        errs.push("non-SSH plan step does not target tunnel config");
+      }
+      if (/(?:-target(?:=|\s+))['"]?(?:hcloud|tls)_[a-z0-9_]+\.[a-z0-9_]*bastion[a-z0-9_]*/i.test(planCode)) {
         errs.push("non-SSH plan step targets a bastion resource");
       }
-    }
-    if (writeIdx >= 0 && bridgeIdx >= 0 && writeIdx > bridgeIdx) {
-      errs.push(`Terraform apply (step ${writeIdx}) runs after CF Tunnel SSH bridge (step ${bridgeIdx})`);
-    }
-    if (writeIdx >= 0) {
-      const cond = steps[writeIdx].if;
-      if (typeof cond === "string" && /bridge|ssh_token_gate|ssh_apply/i.test(cond)) {
-        errs.push(`Terraform apply is gated by bridge condition: ${cond}`);
+      if (steps[planIdx].if !== undefined) {
+        errs.push(`non-SSH plan step carries an if: condition: ${String(steps[planIdx].if)}`);
       }
+    }
+    if (planIdx >= 0 && writeIdx >= 0 && planIdx > writeIdx) {
+      errs.push(`non-SSH plan (step ${planIdx}) runs after Terraform apply (step ${writeIdx})`);
+    }
+    for (const bIdx of bridgeIndices) {
+      if (planIdx >= 0 && planIdx > bIdx) {
+        errs.push(`non-SSH plan (step ${planIdx}) runs after CF Tunnel SSH bridge (step ${bIdx})`);
+      }
+      if (writeIdx >= 0 && writeIdx > bIdx) {
+        errs.push(`Terraform apply (step ${writeIdx}) runs after CF Tunnel SSH bridge (step ${bIdx})`);
+      }
+    }
+    if (writeIdx >= 0 && steps[writeIdx].if !== undefined) {
+      errs.push(`Terraform apply is gated by an if: condition: ${String(steps[writeIdx].if)}`);
     }
     return errs;
   };
@@ -14863,13 +14891,21 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
     const bastionPath = Object.keys(baseFiles).find((p) => p.endsWith("/bastion.tf"))!;
     const liveWf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
 
-    // M1: add -target=hcloud_server.bastion to the per-merge non-SSH plan step
+    // M1a: add -target=hcloud_server.bastion to the per-merge non-SSH plan step
     const m1Wf = liveWf.replace(
       `-target=${TUNNEL_CFG} \\`,
       `-target=${TUNNEL_CFG} \\\n            -target=hcloud_server.bastion \\`,
     );
     expect(m1Wf).not.toBe(liveWf);
     expect(applyStepViolations(m1Wf).join("; ")).toMatch(/targets a bastion resource/);
+
+    // M1b: add -target=tls_private_key.bastion_host_ssh (bastion_* suffix) to the non-SSH plan step
+    const m1bWf = liveWf.replace(
+      `-target=${TUNNEL_CFG} \\`,
+      `-target=${TUNNEL_CFG} \\\n            -target=tls_private_key.bastion_host_ssh \\`,
+    );
+    expect(m1bWf).not.toBe(liveWf);
+    expect(applyStepViolations(m1bWf).join("; ")).toMatch(/targets a bastion resource/);
 
     // M2: make tunnel.tf's tunnel config read hcloud_server.bastion.ipv4_address directly
     const m2Files = {
@@ -14892,16 +14928,24 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
     expect(m3Files[bastionPath]).not.toBe(baseFiles[bastionPath]);
     expect(tunnelClosureViolations(m3Files).join("; ")).toMatch(/hcloud_server\.bastion/);
 
-    // M4: gate the non-SSH Terraform apply step on the bridge's outcome
+    // M4a: gate the non-SSH Terraform apply step on the bridge's outcome
     const m4Wf = liveWf.replace(
       "      - name: Terraform apply\n",
       "      - name: Terraform apply\n        if: steps.bridge.outcome == 'success'\n",
     );
     expect(m4Wf).not.toBe(liveWf);
-    expect(applyStepViolations(m4Wf).join("; ")).toMatch(/gated by bridge condition/);
+    expect(applyStepViolations(m4Wf).join("; ")).toMatch(/gated by an if: condition/);
+
+    // M4b: gate with an arbitrary non-matching step id (if: steps.cf_ssh.outcome == 'success')
+    const m4bWf = liveWf.replace(
+      "      - name: Terraform apply\n",
+      "      - name: Terraform apply\n        if: steps.cf_ssh.outcome == 'success'\n",
+    );
+    expect(m4bWf).not.toBe(liveWf);
+    expect(applyStepViolations(m4bWf).join("; ")).toMatch(/gated by an if: condition/);
 
     // M5: move the non-SSH Terraform apply step after CF Tunnel SSH bridge (gated)
-    const m5Doc = parseYaml(liveWf) as { jobs: { apply: { steps: Array<{ name?: string }> } } };
+    const m5Doc = parseYaml(liveWf) as { jobs: { apply: { steps: Array<{ name?: string; uses?: string; run?: string }> } } };
     const wIdx = m5Doc.jobs.apply.steps.findIndex((s) => s.name === "Terraform apply");
     const bIdx = m5Doc.jobs.apply.steps.findIndex((s) => s.name === "CF Tunnel SSH bridge (gated)");
     expect(wIdx).toBeGreaterThanOrEqual(0);
@@ -14914,13 +14958,13 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
       "jobs:",
       "  apply:",
       "    steps:",
-      ...reordered.map((s) => `      - name: ${JSON.stringify(s.name ?? "")}\n        run: ${JSON.stringify((s as { run?: string }).run ?? "")}`),
+      ...reordered.map((s) => `      - name: ${JSON.stringify(s.name ?? "")}\n        uses: ${JSON.stringify(s.uses ?? "")}\n        run: ${JSON.stringify(s.run ?? "")}`),
     ].join("\n");
     expect(applyStepViolations(m5StepsText).join("; ")).toMatch(/runs after CF Tunnel SSH bridge/);
   });
 
-  test("anti-vacuity harness: empty closure and empty step list both fail RED", () => {
-    expect(tunnelClosureViolations({}, []).join("; ")).toMatch(/anti-vacuity/);
+  test("anti-vacuity harness: vacuous closure walker and empty step list both fail RED", () => {
+    expect(tunnelClosureViolations(allInfraFiles(), [TUNNEL_CFG], () => new Set()).join("; ")).toMatch(/anti-vacuity/);
     expect(applyStepViolations("jobs:\n  apply:\n    steps: []\n").join("; ")).toMatch(/anti-vacuity/);
   });
 
