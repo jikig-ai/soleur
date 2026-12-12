@@ -679,8 +679,6 @@ jobs:
               -target=doppler_secret.proxy_tls_cert \
               -target=random_bytes.proxy_hello_hmac \
               -target=doppler_secret.proxy_hello_hmac_key \
-              -target=random_password.inngest_redis_luks \
-              -target=doppler_secret.inngest_redis_luks_key \
               -target=doppler_project.webhook_tls \
               -target=doppler_environment.webhook_tls_prd \
               -target=doppler_service_token.webhook_tls_web \
@@ -689,6 +687,8 @@ jobs:
               -target=doppler_secret.webhook_tls_key \
               -target=doppler_secret.webhook_tls_cert \
               -target=doppler_secret.webhook_tls_ca \
+              -target=random_password.inngest_redis_luks \
+              -target=doppler_secret.inngest_redis_luks_key \
               -target=tls_private_key.inngest_link \
               -target=tls_self_signed_cert.inngest_link \
               -target=doppler_secret.inngest_tls_key \

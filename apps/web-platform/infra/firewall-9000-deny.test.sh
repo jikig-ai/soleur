@@ -4,10 +4,10 @@
 # OR TCP port 9443 (soleur-webhook-tls.service, #13782 / ADR-344), any port range straddling
 # 9000 or 9443, or port = "any" on the public interface (#5274 Phase 3, ADR-068).
 #
-# String/heredoc/comment-aware HCL structural parser over all hcloud_firewall blocks in
-# apps/web-platform/infra/*.tf (rejecting *_override.tf / *.tf.json), covering BOTH static
-# `rule { ... }` and `dynamic "rule" { content { ... } }` blocks, failing closed on non-literal
-# direction/protocol, and pinning hcloud_firewall_attachment.web -> hcloud_firewall.web.
+# String/heredoc/comment-aware HCL structural parser over every hcloud_firewall attached to
+# hcloud_server.web in apps/web-platform/infra/*.tf (rejecting *_override.tf / *.tf.json),
+# covering BOTH static `rule { ... }` and `dynamic "rule" { content { ... } }` blocks, failing
+# closed on non-literal direction/protocol, and pinning hcloud_firewall_attachment.web -> hcloud_firewall.web.
 #
 # Run: bash apps/web-platform/infra/firewall-9000-deny.test.sh
 # Registered in .github/workflows/infra-validation.yml (via run-registered-suites.sh auto-glob).
@@ -181,69 +181,89 @@ if os.path.isdir(target):
 else:
     tf_files = [target]
 
-web_blocks = []
+fw_by_name = {}
 attachments = []
 for path in tf_files:
     clean = strip_hcl_comments_and_heredocs(open(path).read())
     for groups, blk in extract_all_blocks(clean, r'resource\s+"hcloud_firewall"\s+"([^"]+)"\s*\{'):
-        if groups[0] == "web":
-            web_blocks.append((os.path.basename(path), blk))
+        name = groups[0]
+        if name in fw_by_name:
+            errs.append(f"duplicate resource hcloud_firewall.{name}")
+        fw_by_name[name] = (os.path.basename(path), blk)
     for groups, blk in extract_all_blocks(clean, r'resource\s+"hcloud_firewall_attachment"\s+"([^"]+)"\s*\{'):
         attachments.append((os.path.basename(path), groups[0], blk))
 
-if len(web_blocks) != 1:
-    print(f"FAIL: expected exactly 1 resource hcloud_firewall.web, found {len(web_blocks)}")
+if "web" not in fw_by_name:
+    print("FAIL: resource hcloud_firewall.web not found")
     sys.exit(1)
 
-web_attach = [blk for _, name, blk in attachments if name == "web"]
-if len(web_attach) != 1 or not re.search(r'\bfirewall_id\s*=\s*hcloud_firewall\.web\.id\b', web_attach[0]) or not re.search(r'\bserver_ids\b.*hcloud_server\.web\b', web_attach[0], re.S):
+# Collect EVERY hcloud_firewall attached to hcloud_server.web (additive Hetzner firewalls union rules).
+web_attached_fws = []
+web_attach_ok = False
+for _, aname, ablk in attachments:
+    if re.search(r'\bserver_ids\b.*hcloud_server\.web\b', ablk, re.S):
+        fm = re.search(r'\bfirewall_id\s*=\s*hcloud_firewall\.([A-Za-z0-9_-]+)\.id\b', ablk)
+        if not fm:
+            errs.append(f"hcloud_firewall_attachment.{aname} attaches non-literal firewall_id to hcloud_server.web")
+        else:
+            fw_name = fm.group(1)
+            web_attached_fws.append(fw_name)
+            if aname == "web" and fw_name == "web":
+                web_attach_ok = True
+
+if not web_attach_ok:
     errs.append("resource hcloud_firewall_attachment.web missing or does not bind hcloud_firewall.web.id to hcloud_server.web")
 
-_, web_blk = web_blocks[0]
-rules = extract_rules(web_blk)
-if len(rules) < 1:
-    print("FAIL: extracted 0 rules from hcloud_firewall.web (vacuity floor >= 1)")
-    sys.exit(1)
-
+total_rules = 0
 tcp_ports_seen = 0
-for kind, rule in rules:
-    if kind == "dynamic-no-content":
-        errs.append('dynamic "rule" block missing content { ... }')
+for fw_name in sorted(set(web_attached_fws) | {"web"}):
+    if fw_name not in fw_by_name:
+        errs.append(f"attached firewall hcloud_firewall.{fw_name} not defined")
         continue
-    dk, dval = parse_literal_attr(rule, "direction")
-    pk, pval_proto = parse_literal_attr(rule, "protocol")
-    if dk != "literal":
-        errs.append(f"non-literal or missing direction in {kind} rule: {dval!r}")
-        continue
-    if pk != "literal":
-        errs.append(f"non-literal or missing protocol in {kind} rule: {pval_proto!r}")
-        continue
-    if dval != "in" or pval_proto != "tcp":
-        continue
-    port_k, port_v = parse_literal_attr(rule, "port")
-    if port_k != "literal":
-        errs.append(f"non-literal or missing port in inbound tcp {kind} rule: {port_v!r}")
-        continue
-    tcp_ports_seen += 1
-    pval = port_v.strip().lower()
-    if pval == "any":
-        errs.append('hcloud_firewall.web opens port = "any" — exposes 9000 and 9443')
-        continue
-    if "-" in pval:
-        lo_s, hi_s = pval.split("-", 1)
-        if lo_s.isdigit() and hi_s.isdigit():
-            lo, hi = int(lo_s), int(hi_s)
-            for dp in DENIED_PORTS:
-                if lo <= dp <= hi:
-                    errs.append(f"hcloud_firewall.web opens port range {pval} straddling {dp}")
+    _, fw_blk = fw_by_name[fw_name]
+    rules = extract_rules(fw_blk)
+    if fw_name == "web" and len(rules) < 1:
+        print("FAIL: extracted 0 rules from hcloud_firewall.web (vacuity floor >= 1)")
+        sys.exit(1)
+    total_rules += len(rules)
+    for kind, rule in rules:
+        if kind == "dynamic-no-content":
+            errs.append(f'hcloud_firewall.{fw_name}: dynamic "rule" block missing content {{ ... }}')
+            continue
+        dk, dval = parse_literal_attr(rule, "direction")
+        pk, pval_proto = parse_literal_attr(rule, "protocol")
+        if dk != "literal":
+            errs.append(f"hcloud_firewall.{fw_name}: non-literal or missing direction in {kind} rule: {dval!r}")
+            continue
+        if pk != "literal":
+            errs.append(f"hcloud_firewall.{fw_name}: non-literal or missing protocol in {kind} rule: {pval_proto!r}")
+            continue
+        if dval != "in" or pval_proto != "tcp":
+            continue
+        port_k, port_v = parse_literal_attr(rule, "port")
+        if port_k != "literal":
+            errs.append(f"hcloud_firewall.{fw_name}: non-literal or missing port in inbound tcp {kind} rule: {port_v!r}")
+            continue
+        tcp_ports_seen += 1
+        pval = port_v.strip().lower()
+        if pval == "any":
+            errs.append(f'hcloud_firewall.{fw_name} opens port = "any" — exposes 9000 and 9443')
+            continue
+        if "-" in pval:
+            lo_s, hi_s = pval.split("-", 1)
+            if lo_s.isdigit() and hi_s.isdigit():
+                lo, hi = int(lo_s), int(hi_s)
+                for dp in DENIED_PORTS:
+                    if lo <= dp <= hi:
+                        errs.append(f"hcloud_firewall.{fw_name} opens port range {pval} straddling {dp}")
+            else:
+                errs.append(f"hcloud_firewall.{fw_name}: unparseable port range: {pval}")
+        elif pval.isdigit():
+            p = int(pval)
+            if p in DENIED_PORTS:
+                errs.append(f"hcloud_firewall.{fw_name} opens denied port {p}")
         else:
-            errs.append(f"unparseable port range: {pval}")
-    elif pval.isdigit():
-        p = int(pval)
-        if p in DENIED_PORTS:
-            errs.append(f"hcloud_firewall.web opens denied port {p}")
-    else:
-        errs.append(f"unparseable port value: {pval}")
+            errs.append(f"hcloud_firewall.{fw_name}: unparseable port value: {pval}")
 
 if tcp_ports_seen < 3:
     errs.append(f"extracted <3 inbound tcp rules (got {tcp_ports_seen}; static + dynamic) — parser drift")
@@ -252,7 +272,7 @@ if errs:
     for e in errs:
         print(e)
     sys.exit(1)
-print(f"OK: {len(rules)} rules ({tcp_ports_seen} inbound tcp) deny {DENIED_PORTS} and any")
+print(f"OK: {total_rules} rules across {len(set(web_attached_fws) | {'web'})} web firewall(s) ({tcp_ports_seen} inbound tcp) deny {DENIED_PORTS} and any")
 PY
 
 # Real infra dir (all *.tf) must pass.
@@ -328,13 +348,18 @@ _run_fw_mut "M6: dropped firewall attachment" \
   's = s.replace("resource \"hcloud_firewall_attachment\" \"web\"", "resource \"hcloud_firewall_attachment\" \"other\"", 1)' \
   1 "hcloud_firewall_attachment.web missing"
 
-# M7: non-canonical valid firewall adding unrelated port 8080 and 9444 MUST PASS
-_run_fw_mut "M7: non-canonical valid port 8080 & 9444" \
+# M7: additive 2nd firewall attached to hcloud_server.web opening 9443 MUST fail (V2 / G2-04)
+_run_fw_mut "M7: additive 2nd web firewall opening 9443" \
+  's = s + "\nresource \"hcloud_firewall\" \"web_extra\" {\n  name = \"extra\"\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9443\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n}\nresource \"hcloud_firewall_attachment\" \"web_extra\" {\n  firewall_id = hcloud_firewall.web_extra.id\n  server_ids = [for srv in hcloud_server.web : srv.id]\n}\n"' \
+  1 "hcloud_firewall.web_extra opens denied port 9443"
+
+# M8: non-canonical valid firewall adding unrelated port 8080 and 9444 MUST PASS
+_run_fw_mut "M8: non-canonical valid port 8080 & 9444" \
   "s = s.replace('$ANCHOR\n', '$ANCHOR\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"8080\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n  rule {\n    direction = \"in\"\n    protocol = \"tcp\"\n    port = \"9444\"\n    source_ips = [\"0.0.0.0/0\"]\n  }\n', 1)" \
   0 ""
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=10
+FLOOR=11
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] firewall-9000-deny.test.sh anti-vacuity floor: only %d assertions ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

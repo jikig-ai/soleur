@@ -265,6 +265,8 @@ def check_all(tf_path, conf_path, svc_path, hsvc_path, htmr_path, srv_path, whsv
         errs.append(f"webhook-tls.conf.tmpl [webhook] accept must be ${{bind_ip}}:9443 (got {w.get('accept')!r})")
     if w.get("connect") != "127.0.0.1:9000":
         errs.append("webhook-tls.conf.tmpl [webhook] connect must be 127.0.0.1:9000")
+    if w.get("cert") != "/run/soleur-webhook-tls/cert.pem" or w.get("key") != "/run/soleur-webhook-tls/key.pem":
+        errs.append("webhook-tls.conf.tmpl [webhook] cert/key must point into /run/soleur-webhook-tls/")
     if w.get("sslversionmin") != "TLSv1.3":
         errs.append(f"webhook-tls.conf.tmpl [webhook] sslVersionMin must be TLSv1.3 (got {w.get('sslversionmin')!r})")
     cs_tokens = [t.strip() for t in w.get("ciphersuites", "").split(":") if t.strip()]
@@ -480,14 +482,18 @@ printf 'DECOY=$(touch %s/pwned)\nDOPPLER_TOKEN=dp.st.test.synthesized000\n' "$SB
 _MY_USER="$(id -un)"
 _MY_GROUP="$(id -gn)"
 
-# Flag-enforcing shims (TD-02: refuse unexpected flags with exit 64)
+# Flag-enforcing shims (TD-02 / TD-R1: refuse wrong flags/values with exit 64 and log to shim-refusals.log)
 cat > "$SBX/bin/doppler" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$DOPPLER_CONFIG_DIR" > "$SBX_ROOT/doppler_config_dir.seen"
 printf '%s\n' "$*" >> "$SBX_ROOT/doppler.invoked"
 [[ "${MOCK_DOPPLER_FAIL:-0}" == "1" ]] && exit 1
+if [[ "${DOPPLER_TOKEN:-}" != "dp.st.test.synthesized000" ]]; then
+  echo "SHIM_REFUSED(doppler): unexpected DOPPLER_TOKEN" >> "$SBX_ROOT/shim-refusals.log"
+  exit 64
+fi
 if [[ "$*" != *"--project soleur-webhook-tls"* || "$*" != *"--config prd"* || "$*" != *"--plain"* || "$*" != *"--raw"* ]]; then
-  echo "SHIM_REFUSED: missing required doppler flags: $*" >&2
+  echo "SHIM_REFUSED(doppler): missing required doppler flags: $*" >> "$SBX_ROOT/shim-refusals.log"
   exit 64
 fi
 case "$3" in
@@ -495,22 +501,29 @@ case "$3" in
   WEBHOOK_TLS_CERT)
     if [[ "${MOCK_MISMATCH_CERT:-0}" == "1" ]]; then cat "$SBX_ROOT/alt-cert.pem"
     else cat "$SBX_ROOT/src-cert.pem"; fi ;;
-  *) echo "SHIM_REFUSED: unexpected secret $3" >&2; exit 64 ;;
+  *) echo "SHIM_REFUSED(doppler): unexpected secret $3" >> "$SBX_ROOT/shim-refusals.log"; exit 64 ;;
 esac
 SH
 
 cat > "$SBX/bin/systemctl" <<'SH'
 #!/usr/bin/env bash
+if [[ "$*" != *"soleur-webhook-tls"* ]]; then
+  echo "SHIM_REFUSED(systemctl): unexpected args: $*" >> "$SBX_ROOT/shim-refusals.log"
+  exit 64
+fi
 case "$1" in
   is-active) printf '%s\n' "${MOCK_UNIT_STATE:-active}" ;;
   show)      printf '%s\n' "${MOCK_NRESTARTS:-0}" ;;
-  *)         exit 64 ;;
+  *)         echo "SHIM_REFUSED(systemctl): unexpected verb $1" >> "$SBX_ROOT/shim-refusals.log"; exit 64 ;;
 esac
 SH
 
 cat > "$SBX/bin/ss" <<'SH'
 #!/usr/bin/env bash
-[[ "$*" == *"sport = :9443"* ]] || exit 64
+if [[ "$*" != *"sport = :9443"* ]]; then
+  echo "SHIM_REFUSED(ss): unexpected args: $*" >> "$SBX_ROOT/shim-refusals.log"
+  exit 64
+fi
 if [[ "${MOCK_LISTENER:-1}" == "1" ]]; then
   printf 'LISTEN 0 128 %s 0.0.0.0:*\n' "${MOCK_BIND_ADDR:-10.0.1.12:9443}"
 fi
@@ -525,8 +538,8 @@ REAL_OPENSSL="$(command -v openssl)"
 cat > "$SBX/bin/openssl" <<SH
 #!/usr/bin/env bash
 if [[ "\$1" == "s_client" ]]; then
-  if [[ "\$*" != *"-connect "* || "\$*" != *"-CAfile "* || "\$*" != *"-verify_return_error"* || "\$*" != *"-verify_ip "* ]]; then
-    echo "SHIM_REFUSED: missing required s_client verification flags: \$*" >&2
+  if [[ "\$*" != *"-connect 10.0.1.12:9443"* || "\$*" != *"-CAfile \$SBX_ROOT/etc/ca.pem"* || "\$*" != *"-verify_return_error"* || "\$*" != *"-verify_ip 10.0.1.12"* ]]; then
+    echo "SHIM_REFUSED(openssl): missing required s_client verification args: \$*" >> "\$SBX_ROOT/shim-refusals.log"
     exit 64
   fi
   if [[ "\$*" == *"-tls1_3"* ]]; then
@@ -538,6 +551,7 @@ if [[ "\$1" == "s_client" ]]; then
     [[ "\${MOCK_TLS12_ACCEPT:-0}" == "1" ]] && exit 0
     exit 1
   fi
+  echo "SHIM_REFUSED(openssl): unexpected protocol args: \$*" >> "\$SBX_ROOT/shim-refusals.log"
   exit 64
 fi
 exec "$REAL_OPENSSL" "\$@"
@@ -601,69 +615,78 @@ if [[ "$_h_rc" -eq 0 ]] && grep -q 'SOLEUR_WEBHOOK_TLS_HEALTH.*tls13_ok=1 tls12_
   pass
 else fail "T3e: healthy probe output mismatch (rc=$_h_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3f: Unit inactive + listener down + missing tmpfs cert -> listener_down + cert_missing (NO cert_expiring on nd=-1!)
+# T3f1: Isolated unit inactive (listener still up) -> listener_down (exits 0)
+cases=$((cases + 1))
+: > "$SBX/logger.log"
+_rc=0; MOCK_UNIT_STATE=inactive _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=listener_down ' "$SBX/logger.log"; then
+  pass
+else fail "T3f1: isolated unit inactive mismatch (rc=$_rc): $(cat "$SBX/logger.log")"; fi
+
+# T3f2: Listener down + missing tmpfs cert -> listener_down,cert_missing (NO cert_expiring on nd=-1; exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
 mv "$SBX/run/cert.pem" "$SBX/run/cert.pem.bak"
-MOCK_UNIT_STATE=inactive MOCK_LISTENER=0 _run_wtls
+_rc=0; MOCK_UNIT_STATE=inactive MOCK_LISTENER=0 _run_wtls || _rc=$?
 mv "$SBX/run/cert.pem.bak" "$SBX/run/cert.pem"
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=listener_down,cert_missing' "$SBX/logger.log" \
+if [[ "$_rc" -eq 0 ]] \
+   && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=listener_down,cert_missing' "$SBX/logger.log" \
    && grep -q 'notafter_days=-1' "$SBX/logger.log" \
    && ! grep -q 'cert_expiring' "$SBX/logger.log"; then
   pass
-else fail "T3f: missing cert / unit down refusal mismatch: $(cat "$SBX/logger.log")"; fi
+else fail "T3f2: missing cert / unit down refusal mismatch (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3g: Wildcard bind 0.0.0.0:9443 -> listener_down (Coverage Consult Lead 1)
+# T3g: Wildcard bind 0.0.0.0:9443 -> listener_down (exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
-MOCK_BIND_ADDR="0.0.0.0:9443" _run_wtls
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=listener_down' "$SBX/logger.log"; then
+_rc=0; MOCK_BIND_ADDR="0.0.0.0:9443" _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=listener_down' "$SBX/logger.log"; then
   pass
-else fail "T3g: wildcard bind 0.0.0.0:9443 did not trigger listener_down: $(cat "$SBX/logger.log")"; fi
+else fail "T3g: wildcard bind 0.0.0.0:9443 did not trigger listener_down (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3h: TLS 1.3 handshake fail on live listener -> reason=tls13_fail
+# T3h: TLS 1.3 handshake fail on live listener -> reason=tls13_fail (exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
-MOCK_TLS13_OK=0 _run_wtls
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=tls13_fail' "$SBX/logger.log"; then
+_rc=0; MOCK_TLS13_OK=0 _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=tls13_fail' "$SBX/logger.log"; then
   pass
-else fail "T3h: tls13_fail did not trigger refusal: $(cat "$SBX/logger.log")"; fi
+else fail "T3h: tls13_fail did not trigger refusal (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3i: TLS 1.2 accepted -> reason=tls12_accepted
+# T3i: TLS 1.2 accepted -> reason=tls12_accepted (exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
-MOCK_TLS12_ACCEPT=1 _run_wtls
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=tls12_accepted' "$SBX/logger.log"; then
+_rc=0; MOCK_TLS12_ACCEPT=1 _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=tls12_accepted' "$SBX/logger.log"; then
   pass
-else fail "T3i: tls12_accepted did not trigger refusal: $(cat "$SBX/logger.log")"; fi
+else fail "T3i: tls12_accepted did not trigger refusal (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3j: Served cert SHA-256 mismatch -> reason=cert_mismatch
+# T3j: Served cert SHA-256 mismatch -> reason=cert_mismatch (exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
-MOCK_SERVED_CERT="$SBX/alt-cert.pem" _run_wtls
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=cert_mismatch' "$SBX/logger.log"; then
+_rc=0; MOCK_SERVED_CERT="$SBX/alt-cert.pem" _run_wtls || _rc=$?
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=cert_mismatch' "$SBX/logger.log"; then
   pass
-else fail "T3j: cert_mismatch did not trigger refusal: $(cat "$SBX/logger.log")"; fi
+else fail "T3j: cert_mismatch did not trigger refusal (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3k: Cert expiring (<90 days, 30d synthesized cert) -> reason=cert_expiring
+# T3k: Cert expiring (<90 days, 30d synthesized cert) -> reason=cert_expiring (exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
 cp "$SBX/exp-cert.pem" "$SBX/run/cert.pem"
-MOCK_SERVED_CERT="$SBX/exp-cert.pem" _run_wtls
+_rc=0; MOCK_SERVED_CERT="$SBX/exp-cert.pem" _run_wtls || _rc=$?
 cp "$SBX/src-cert.pem" "$SBX/run/cert.pem"
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=cert_expiring' "$SBX/logger.log"; then
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=cert_expiring' "$SBX/logger.log"; then
   pass
-else fail "T3k: <90d cert did not trigger cert_expiring: $(cat "$SBX/logger.log")"; fi
+else fail "T3k: <90d cert did not trigger cert_expiring (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
-# T3l: Non-zero fetch.rc with live listener -> reason=fetch_failed (reboot-bomb detection)
+# T3l: Non-zero fetch.rc with live listener -> reason=fetch_failed (exits 0)
 cases=$((cases + 1))
 : > "$SBX/logger.log"
 printf '93\n' > "$SBX/run/fetch.rc"
-_run_wtls
+_rc=0; _run_wtls || _rc=$?
 printf '0\n' > "$SBX/run/fetch.rc"
-if grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=fetch_failed' "$SBX/logger.log"; then
+if [[ "$_rc" -eq 0 ]] && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED.*reason=fetch_failed' "$SBX/logger.log"; then
   pass
-else fail "T3l: fetch_rc=93 did not trigger fetch_failed: $(cat "$SBX/logger.log")"; fi
+else fail "T3l: fetch_rc=93 did not trigger fetch_failed (rc=$_rc): $(cat "$SBX/logger.log")"; fi
 
 # T3m: #7797 xtrace refusal exits 78 before invoking doppler
 cases=$((cases + 1))
@@ -674,7 +697,7 @@ PATH="$SBX/bin:$PATH" SBX_ROOT="$SBX" WEBHOOK_TLS_RUN_DIR="$SBX/run" \
 if [[ "$_xt_rc" -eq 78 && ! -f "$SBX/doppler.invoked" ]]; then pass
 else fail "T3m: bash -x expected exit 78 without doppler invocation (rc=$_xt_rc)"; fi
 
-# T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca confirmed-404 vs 5xx fail-closed contract
+# T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca confirmed-404 vs 5xx fail-closed + all 4 PEM gates
 cases=$((cases + 1))
 _BOOT_CHK_RC=0
 python3 - "$BOOT" <<'PY' || _BOOT_CHK_RC=$?
@@ -687,12 +710,19 @@ assert blk.index('[ ! -L /etc/soleur ]') < blk.index('install -d -o root -g root
 assert 'WTLS_ABSENT=0' in blk and 'WTLS_ABSENT=1' in blk, "missing WTLS_ABSENT latch"
 assert 'elif [ "$WTLS_ABSENT" -eq 1 ]; then' in blk and '\nelse\n  exit 1\nfi' in blk, "non-404 errors must fail closed (exit 1)"
 assert 'timeout -k 5 15' in blk, "missing -k 5 on timeout"
+for pem_gate in ("grep -q 'PRIVATE KEY'", "^-----BEGIN CERTIFICATE-----$", "-checkend 86400", "grep -q 'CA:TRUE'"):
+    assert pem_gate in blk, f"missing STAGE=webhook_tls_ca PEM gate: {pem_gate}"
 PY
 if [[ "$_BOOT_CHK_RC" -eq 0 ]]; then pass
-else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed contract check failed"; fi
+else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed/PEM-gate check failed"; fi
+
+# T3o: Zero shim refusals across the entire sandbox battery (TD-R1)
+cases=$((cases + 1))
+if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
+else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=30
+FLOOR=32
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1
