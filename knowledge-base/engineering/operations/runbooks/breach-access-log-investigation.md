@@ -192,7 +192,7 @@ onto Step 4, first matching row wins:
 | anything else: exit 2 (`jump-use` or `not-flowing` with a reason other than none), `until=` short of the window's end, or exit 3 | **INCONCLUSIVE**: the window is not covered. Record the `reason=`. |
 
 **Matching a line to a run.** The jump is used by the workflows that dial a host through the bastion (the bridge
-callers; after #12867's flip, every deploy). For each `EVENT` line take the runs of those workflows whose jobs
+callers; every deploy while `local.jump_holder = "bastion"`). For each `EVENT` line take the runs of those workflows whose jobs
 were running at its time (`gh run list` around it, then `gh run view <id> --json jobs` for job start and end).
 `failed` and `denied` lines are matched the same way; one that matches no run is unmatched. Under the "CI SSH key
 may be exposed" trigger a match by time is not enough: the stolen key carries the same `key_fp`, and the key's
@@ -202,9 +202,9 @@ unmatched. `open` lines are a lower bound: the nft log row's 30-a-minute allowan
 so in a burst a dial can leave no `open` line. Count `accept` lines first; an `open` short of a run's dials is not
 by itself unmatched, an `open dst` the run never dialled is.
 
-**Rehearsal windows (#12867 J-b1).** Before the flip, the one workflow that logs in to the bastion is
+**Rehearsal windows (#12867 J-b1).** While `local.jump_holder = "web-1"`, the one workflow that logs in to the bastion is
 `jump-dial-probe.yml` dispatched with `arm=via-web-2`, from web-2's address. Each such run's
-`[started_at, completed_at]` is recorded in `knowledge-base/engineering/operations/jump-flip-evidence.md` (on J-b2's branch until it merges);
+`[started_at, completed_at]` is recorded in `knowledge-base/engineering/operations/jump-flip-evidence.md`;
 a line inside a recorded window is matched to that run when its `open dst` set is within web-1, web-2 and git-data
 on port 22 and the window's count of `accept` lines does not exceed the run's own bastion dials (its
 `SOLEUR_JUMP_REHEARSAL` stage lines show them: per target, one banner read and one host-key dial). Any other line
@@ -216,6 +216,7 @@ ready. A window that holds it reads `reason=start` for good; read from the start
 (`--since` from the replace run in `gh run list --workflow bastion-host-replace.yml`) and expect `no-jump-use`
 once the first `alive` line is posted, about an hour after boot.
 
-Scope: this reads the bastion only. While the jump is still held by web-1 (until #12867's flip), web-1's
-sshd is not in this source, and the read says nothing about that path. A CLEAN here never clears another
+Scope: this reads the bastion only. Whenever `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` is `"web-1"`
+(before J-b2 or after a J-c drain), web-1's sshd is not in this source, and the read says nothing about that path.
+While `local.jump_holder` is `"bastion"`, every CI jump login crosses this source. A CLEAN here never clears another
 path to the same hosts.

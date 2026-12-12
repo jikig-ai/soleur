@@ -2421,6 +2421,7 @@ check("G7k: every narrow D11 project (%s) resolves at least one doppler_project 
 # 4 -> 5 (2026-12-03, #13445): scheduled-terraform-drift.yml::drift-check, the fourth narrow-shape caller
 # (infra/github leg only, administration:read on soleur) for the read-only Actions event policy --check.
 # 5 -> 4 (2026-12-04, #13457 / #13520): scheduled-terraform-drift.yml::drift-check no longer mints (its admin-scoped Actions event policy probe was removed; the CLA outcome check uses GITHUB_TOKEN with actions: read).
+# 4 -> 5 (2026-12-12, #12867 J-b2, R13): jump-drain-keeper.yml::keep-drain, narrow-shape caller (contents:write, pull_requests:write on soleur) to run `gh pr update-branch` on the standby jump-drain PR while local.jump_holder == bastion.
 G7F_COMP_REL = "actions/mint-infra-app-token/action.yml"
 G7F_NARROW, G7F_BROAD = "soleur-infra-app", "soleur-infra-privileged"
 G7F_NARROW_TOK, G7F_BROAD_TOK = "DOPPLER_TOKEN_INFRA_APP", "DOPPLER_TOKEN_INFRA_PRIVILEGED"
@@ -2521,8 +2522,8 @@ for rel, (doc, text) in sorted(docs.items()):
         if any(True for _l, _m in cmd_sites(body, G7F_APP_READ)):
             g7f_fail("outside-read", "%s reads an App value with doppler secrets get outside the composite" % rel)
 g7f_n = len(g7f_callers)
-if CHECK_GIT and g7f_n != 4:
-    g7f_fail("caller-count", "%d callers, the live tree has exactly 4 (a fifth is a deliberate, dated edit here)" % g7f_n)
+if CHECK_GIT and g7f_n != 5:
+    g7f_fail("caller-count", "%d callers, the live tree has exactly 5 (a sixth is a deliberate, dated edit here)" % g7f_n)
 elif g7f_n < 1:
     g7f_fail("caller-count", "no caller of the composite was scanned")
 check("G7f: every mint-infra-app-token call is the narrow shape (no doppler-project, secrets.%s) or the loader-job broad "

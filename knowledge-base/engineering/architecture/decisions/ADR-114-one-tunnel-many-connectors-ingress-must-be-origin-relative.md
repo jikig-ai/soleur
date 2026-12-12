@@ -500,19 +500,19 @@ and those 12 are `-target`ed by the per-PR merge apply, so main wedges.
 > #6575 closed by deleting them.
 
 > **Amendment (2026-09-29, #9151 — the "one SSHable host" reading of I2 gets a second member,
-> reached THROUGH web-1, and the tunnel model is untouched).** The origin-relative `ssh.`
-> ingress still terminates on web-1 alone — no new ingress rule, no new Access app, no new
-> service token, no cloudflared on web-2. What changed is a *runner-side* forward inside
+> reached THROUGH the jump holder, and the tunnel model is untouched; updated 2026-12-12, #12867 J-b2).** The origin-relative `ssh.`
+> ingress terminates on the jump holder (`local.jump_holder` in `tunnel.tf`: `web-1` `10.0.1.10`, or `bastion` `10.0.1.70`) — no new ingress rule, no new Access app, no new
+> service token *(historical note: the original 2026-09-29 wording said "no cloudflared on web-2"; that is stale — web-2 has been the live connector since ADR-304 / the eMudhra move, and the bastion joins it after C-b's activation)*. What changed is a *runner-side* forward inside
 > `apply-deploy-pipeline-fix.yml`: after the shared bridge opens its `access tcp` listener to
-> web-1's sshd, the workflow opens `ssh -L 127.0.0.1:2223:<web-2-private>:22` THROUGH that
+> the jump holder's sshd, the workflow opens `ssh -L 127.0.0.1:2223:<web-2-private>:22` THROUGH that
 > pinned bastion session and adds a second `iptables -t nat OUTPUT` rule so Terraform's Go
 > SSH client reaches `hcloud_server.web["web-2"].ipv4_address` transparently — the ADR-220
 > second-private-host pattern one hop earlier. The new `terraform_data.deploy_pipeline_fix_web2`
 > is the only consumer; the provisioner-parity guard keeps every SSH resource pinned to a
 > committed host ({web-1, web-2}), permits no `for_each`, and requires the web-2 block to
 > carry `local.web_2_ssh_host_key` (ADR-237's second committed pin). I1 is unaffected
-> (web-2 still runs no connector); I2's constraint holds in exactly the same form it always
-> did — the *route* is origin-relative to web-1, and the bastion hop is a property of the
+> (connector membership is `var.tunnel_connector_holders`, see the 2026-12-07 amendment below); I2's constraint holds in exactly the same form it always
+> did — the *route* is origin-relative to `local.jump_holder` (`web-1` or `bastion`), and the jump hop is a property of the
 > caller's session, not of the tunnel.
 
 ### Candidate implementations for I2 — assessed in #6441 (SUPERSEDED — see the amendment above; (b) shipped in #6425)

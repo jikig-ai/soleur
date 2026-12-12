@@ -2181,6 +2181,31 @@ if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]'
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
 EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$LINT" jump "$DIR" "$WORK/lock.bad"
+# (#12867 J-b2, R11) Birth-input freeze while local.jump_holder == bastion: any drift between bastion-jump-inputs.lock
+# and the derived jump targets/source fails RED when the committed holder is bastion (must drain via J-c before editing
+# birth inputs). scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
+# shellcheck source=../../../scripts/lib/jump-holder.sh
+source "$ROOT/scripts/lib/jump-holder.sh" || harness "jump-holder.sh did not load"
+r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
+  local h
+  h="$(jump_holder_committed "$1")" || { echo "r11: jump_holder_committed refused"; return 1; }
+  if [[ "$h" == bastion ]]; then
+    python3 "$LINT" jump "$2" "$3" || { echo "r11: bastion holds jump and bastion-jump-inputs.lock drifted (merge J-c first)"; return 1; }
+  fi
+}
+check "jump R11: live tree satisfies birth-input freeze under committed holder" PASS r11_lock_freeze "$ROOT" "$DIR" "$JUMP_LOCK"
+R11_BASTION_ROOT="$WORK/r11-bastion"
+mkdir -p "$R11_BASTION_ROOT/apps/web-platform/infra"
+printf 'locals {\n  jump_holder = "bastion"\n}\n' > "$R11_BASTION_ROOT/apps/web-platform/infra/tunnel.tf"
+EXPECT="r11: bastion holds jump" check "jump R11: committed holder bastion + drifted lock fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$DIR" "$WORK/lock.bad"
+R11_WEB_ROOT="$WORK/r11-web"
+mkdir -p "$R11_WEB_ROOT/apps/web-platform/infra"
+printf 'locals {\n  jump_holder = "web-3"\n}\n' > "$R11_WEB_ROOT/apps/web-platform/infra/tunnel.tf"
+check "jump R11: non-bastion committed holder leaves freeze inert on drifted lock" PASS r11_lock_freeze "$R11_WEB_ROOT" "$DIR" "$WORK/lock.bad"
+R11_BAD_ROOT="$WORK/r11-bad"
+mkdir -p "$R11_BAD_ROOT/apps/web-platform/infra"
+printf 'locals {\n}\n' > "$R11_BAD_ROOT/apps/web-platform/infra/tunnel.tf"
+EXPECT="r11: jump_holder_committed refused" check "jump R11: unreadable committed holder refuses RED" RED r11_lock_freeze "$R11_BAD_ROOT" "$DIR" "$JUMP_LOCK"
 
 # ── CONNECTOR (#12867 C-a, plan Guards 1 and 3) ─────────────────────────────────────────────
 echo "CONNECTOR"
@@ -2563,9 +2588,10 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead), plus the connector-on
 # baseline's nft -c row under the same condition. +5 (CTO Q1): the connector-on stored budget row and the four
 # prose-block mutants (P1-P4).
+# +4 (#12867 J-b2 R11): live freeze check, bastion+drifted lock RED, non-bastion+drifted lock PASS, unreadable holder RED.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((461 + 3 * NFT_RAN))
+MIN_CASES=$((465 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

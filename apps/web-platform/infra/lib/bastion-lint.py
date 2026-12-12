@@ -851,8 +851,8 @@ EXPECTED_WAKE = {"apply-web-platform-infra.yml", "infra-validation.yml", "web-pl
 # (#12866 review): each reads the tree (CI, CodeQL gate, merge audit, scanners, vendor pins,
 # tenant integration tests) and none applies Terraform, pushes an image or deploys. A new one is RED
 # until it is reviewed into this set, because nothing about its paths says what a merge wakes.
-EVERY_PUSH = {"ci.yml", "codeql-main-alert-gate.yml", "merge-bypass-audit.yml", "secret-scan.yml",
-              "skill-security-scan-corpus.yml", "skill-security-scan-postmerge.yml",
+EVERY_PUSH = {"ci.yml", "codeql-main-alert-gate.yml", "jump-drain-keeper.yml", "merge-bypass-audit.yml",
+              "secret-scan.yml", "skill-security-scan-corpus.yml", "skill-security-scan-postmerge.yml",
               "tenant-integration.yml", "vendor-pin-verify.yml"}
 BASTION_FILES = [
     "apps/web-platform/infra/bastion.tf",
