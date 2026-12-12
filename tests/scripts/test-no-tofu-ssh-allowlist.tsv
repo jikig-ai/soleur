@@ -1,0 +1,28 @@
+# Guard 2 explicit test-file allow-lists for tests/scripts/test-no-tofu-ssh.sh (CTO Ruling T4, #13764).
+# Kept in a non-executable TSV data table so static shell-battery closure walkers
+# (scripts/battery-tag-authorship.test.sh) do not treat excluded vitest paths as executed callees.
+#
+# Columns (tab-separated): arm<TAB>repo-relative-path<TAB>reason
+#   arm: dial | ovr
+# Every entry must exist on disk AND produce >=1 hit on its own arm; a stale zero-hit entry is RED.
+dial	.github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh	asserts bridge step bodies, local forwards, proxy directives and ssh tunnel hostname wiring
+dial	.github/actions/cf-tunnel-ssh-bridge/teardown.test.sh	asserts iptables NAT port rule teardown
+dial	.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh	asserts generated ssh_config proxy directives and HostKey-Alias output
+dial	apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh	rehearsal fixture exercising ssh jump and host-key options against an ephemeral container
+dial	apps/web-platform/infra/bastion.test.sh	asserts sshd listener port fixture in bastion config suite
+dial	apps/web-platform/infra/git-data-cutover-access.test.sh	asserts cutover SSH invocation and generated bridge config shapes
+dial	apps/web-platform/infra/git-data-ownership.test.sh	local throwaway container ssh port test fixture
+dial	apps/web-platform/infra/git-data-wipe-access.test.sh	asserts wipe workflow bridge and SSH invocation shapes
+dial	apps/web-platform/infra/scripts/jump-dial-probe.test.sh	asserts jump-dial-probe stdio-forward and proxy config fixtures
+dial	apps/web-platform/infra/workspaces-luks-header.test.sh	comment referencing a root login session regression
+dial	apps/web-platform/test/git-auth.test.ts	asserts git-auth HostKey-Alias=git-data option
+dial	apps/web-platform/test/host-git-consumers-real-git.test.ts	asserts git consumer HostKey-Alias=git-data option
+dial	scripts/jump-flip-preflight.test.sh	fixture log line containing loopback root stderr sample
+dial	tests/scripts/test-no-tofu-ssh.sh	this guard's own DIAL_ALLOWLIST reason strings and diagnostic text
+dial	tests/scripts/test-no-tofu-ssh-mutation.sh	this guard's mutation harness header and dial fixture rows
+ovr	apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh	ephemeral-container ssh rehearsal harness using explicit host-key option pins
+ovr	apps/web-platform/infra/git-data-cutover-access.test.sh	asserts legacy and container-probe host-key option pin argv shapes
+ovr	apps/web-platform/infra/git-data-ownership.test.sh	local throwaway container ssh option fixture (also Guard 1 allow-listed)
+ovr	apps/web-platform/infra/infra-config-gate.test.sh	detector fixture string inside the infra-config-gate test (also Guard 1 allow-listed)
+ovr	tests/scripts/test-no-tofu-ssh.sh	this guard's Guard 1 banned-spellings doc block and OVERRIDE_EXEMPT note
+ovr	tests/scripts/test-no-tofu-ssh-mutation.sh	this guard's mutation harness header and override fixture rows

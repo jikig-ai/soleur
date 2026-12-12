@@ -189,34 +189,35 @@ OVERRIDE_EXEMPT=(
   "apps/web-platform/infra/git-data-container-probe.sh|runs ON a web host and dials git-data over the private NIC with a per-run known_hosts and its own -o pins; the bridge's generated config never reaches it"
   ".claude/hooks/lib/sh-tok.pl|a shell tokenizer for the hook guards; its option table lists -J as a value-taking flag, and it runs no ssh at all"
 )
-# Explicit test-file allow-lists (path|reason), derived independently for the dial and override arms
-# (CTO Ruling T4, #13764). Every entry must exist on disk AND produce >=1 hit on its own arm; a stale
-# zero-hit entry is RED.
-G2_DIAL_TESTS=(
-  ".github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh|asserts bridge step bodies, -L forwards, proxy directives and --hostname ssh. wiring"
-  ".github/actions/cf-tunnel-ssh-bridge/teardown.test.sh|asserts iptables --to-ports 22NN rule teardown"
-  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh|asserts generated ssh_config proxy directives and HostKey-Alias output"
-  "apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh|rehearsal fixture exercising ssh jump/host-key options against an ephemeral container"
-  "apps/web-platform/infra/bastion.test.sh|asserts sshd -p 2222 fixture in bastion config suite"
-  "apps/web-platform/infra/git-data-cutover-access.test.sh|asserts cutover SSH invocation and generated bridge config shapes"
-  "apps/web-platform/infra/git-data-ownership.test.sh|local throwaway container ssh -p 2222 test fixture"
-  "apps/web-platform/infra/git-data-wipe-access.test.sh|asserts wipe workflow bridge and SSH invocation shapes"
-  "apps/web-platform/infra/scripts/jump-dial-probe.test.sh|asserts jump-dial-probe -W and proxy config fixtures"
-  "apps/web-platform/infra/workspaces-luks-header.test.sh|comment referencing a -l root session regression"
-  "apps/web-platform/test/git-auth.test.ts|asserts git-auth HostKey-Alias=git-data option"
-  "apps/web-platform/test/host-git-consumers-real-git.test.ts|asserts git consumer HostKey-Alias=git-data option"
-  "scripts/jump-flip-preflight.test.sh|fixture log line containing root at 127.0.0.1 stderr sample"
-  "tests/scripts/test-no-tofu-ssh.sh|this guard's own DIAL_ALLOWLIST reason strings and diagnostic text"
-  "tests/scripts/test-no-tofu-ssh-mutation.sh|this guard's mutation harness header and dial fixture rows"
-)
-G2_OVR_TESTS=(
-  "apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh|ephemeral-container ssh rehearsal harness using explicit -o host-key pins"
-  "apps/web-platform/infra/git-data-cutover-access.test.sh|asserts legacy and container-probe -o host-key pin argv shapes"
-  "apps/web-platform/infra/git-data-ownership.test.sh|local throwaway container ssh -o fixture (also Guard 1 allow-listed)"
-  "apps/web-platform/infra/infra-config-gate.test.sh|detector fixture string inside the infra-config-gate test (also Guard 1 allow-listed)"
-  "tests/scripts/test-no-tofu-ssh.sh|this guard's Guard 1 banned-spellings doc block and OVERRIDE_EXEMPT -J note"
-  "tests/scripts/test-no-tofu-ssh-mutation.sh|this guard's mutation harness header and override fixture rows"
-)
+# Explicit test-file allow-lists (arm<TAB>path<TAB>reason), derived independently for the dial and
+# override arms (CTO Ruling T4, #13764). Loaded from a companion TSV data file so static closure
+# walkers (battery-tag-authorship.test.sh) do not treat excluded vitest paths as executed callees.
+# Every entry must exist on disk AND produce >=1 hit on its own arm; a stale zero-hit entry is RED.
+G2_ALLOWLIST_REL="tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+G2_ALLOWLIST_FILE="$ROOT/$G2_ALLOWLIST_REL"
+G2_DIAL_TESTS=()
+G2_OVR_TESTS=()
+if [[ ! -r "$G2_ALLOWLIST_FILE" ]]; then
+  _red "guard 2 test allow-list file '$G2_ALLOWLIST_REL' is missing or unreadable."
+else
+  _g2_lineno=0
+  while IFS= read -r _g2_line || [[ -n "$_g2_line" ]]; do
+    _g2_lineno=$((_g2_lineno + 1))
+    [[ -z "$_g2_line" || "$_g2_line" == \#* ]] && continue
+    IFS=$'\t' read -r _g2_arm _g2_path _g2_reason _g2_extra <<<"$_g2_line"
+    if [[ -z "$_g2_arm" || -z "$_g2_path" || -z "$_g2_reason" || -n "$_g2_extra" ]]; then
+      _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: expected 3 tab-separated fields (arm, path, reason)."
+      continue
+    fi
+    case "$_g2_arm" in
+      dial) G2_DIAL_TESTS+=("${_g2_path}|${_g2_reason}") ;;
+      ovr)  G2_OVR_TESTS+=("${_g2_path}|${_g2_reason}") ;;
+      *)    _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: unknown arm '$_g2_arm' (expected dial or ovr)." ;;
+    esac
+  done <"$G2_ALLOWLIST_FILE"
+  (( ${#G2_DIAL_TESTS[@]} > 0 )) || _red "guard 2 test allow-list ${G2_ALLOWLIST_REL} has 0 dial entries."
+  (( ${#G2_OVR_TESTS[@]} > 0 )) || _red "guard 2 test allow-list ${G2_ALLOWLIST_REL} has 0 ovr entries."
+fi
 
 BASE_PATHSPEC=(-- . ':(exclude)knowledge-base/**' ':(exclude)*.md')
 for _x in "${DIAL_EXEMPT[@]}"; do BASE_PATHSPEC+=(":(exclude)$_x"); done
