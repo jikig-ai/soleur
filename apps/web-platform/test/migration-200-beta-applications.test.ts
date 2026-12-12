@@ -11,9 +11,19 @@ const DOWN_PATH = path.join(
   __dirname,
   "../supabase/migrations/200_beta_applications.down.sql",
 );
+const MIGRATION_201_PATH = path.join(
+  __dirname,
+  "../supabase/migrations/201_beta_applications_constraints.sql",
+);
+const DOWN_201_PATH = path.join(
+  __dirname,
+  "../supabase/migrations/201_beta_applications_constraints.down.sql",
+);
 
 const sql = readFileSync(MIGRATION_PATH, "utf-8");
 const downSql = readFileSync(DOWN_PATH, "utf-8");
+const sql201 = readFileSync(MIGRATION_201_PATH, "utf-8");
+const downSql201 = readFileSync(DOWN_201_PATH, "utf-8");
 
 function stripComments(raw: string): string {
   return raw
@@ -25,6 +35,9 @@ function stripComments(raw: string): string {
 
 const code = stripComments(sql);
 const downCode = stripComments(downSql);
+const code201 = stripComments(sql201);
+const downCode201 = stripComments(downSql201);
+const combinedCode = `${code}\n${code201}`;
 
 const EXPECTED_COLUMNS = [
   "id",
@@ -119,17 +132,17 @@ describe("migration 200: beta_applications intake table", () => {
       );
     }
 
-    // Length caps match contract maxLength 1:1.
+    // Length caps match contract maxLength 1:1 (across migrations 200 + 201).
     for (const col of ["product_name", "product_url", "trigger_other", "launch_date", "email"]) {
       const maxLen = fields[col]?.maxLength;
       expect(maxLen, `contract missing maxLength for ${col}`).toBeDefined();
-      expect(code, `SQL maxLength for ${col} drifted from apply-form-contract.json`).toMatch(
+      expect(combinedCode, `SQL maxLength for ${col} drifted from apply-form-contract.json`).toMatch(
         new RegExp(`char_length\\(${col}\\)\\s+BETWEEN\\s+\\d+\\s+AND\\s+${maxLen}\\b`),
       );
     }
 
-    expect(code).toContain("email = lower(email)");
-    expect(code).toContain("CONSTRAINT beta_applications_trigger_other_match");
+    expect(combinedCode).toContain("email = lower(email)");
+    expect(code201).toContain("ADD CONSTRAINT beta_applications_trigger_other_match");
   });
 
   it("never stores regulated_data, IP address, user agent, or referrer", () => {
@@ -140,7 +153,7 @@ describe("migration 200: beta_applications intake table", () => {
       "referrer",
       "referer",
     ]) {
-      expect(code).not.toMatch(new RegExp(`\\b${forbidden}\\b`, "i"));
+      expect(combinedCode).not.toMatch(new RegExp(`\\b${forbidden}\\b`, "i"));
     }
   });
 
@@ -149,7 +162,8 @@ describe("migration 200: beta_applications intake table", () => {
     expect(sql).toContain("created_at");
   });
 
-  it("has a clean down migration dropping public.beta_applications (comment-stripped)", () => {
+  it("has clean down migrations dropping public.beta_applications and 201 constraints (comment-stripped)", () => {
     expect(downCode).toContain("DROP TABLE IF EXISTS public.beta_applications");
+    expect(downCode201).toContain("DROP CONSTRAINT IF EXISTS beta_applications_trigger_other_match");
   });
 });

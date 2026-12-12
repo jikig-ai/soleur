@@ -24,7 +24,7 @@
 CREATE TABLE IF NOT EXISTS public.beta_applications (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   product_name text NOT NULL CHECK (char_length(product_name) BETWEEN 1 AND 120), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
-  product_url text CHECK (product_url IS NULL OR char_length(product_url) BETWEEN 1 AND 255), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
+  product_url text CHECK (product_url IS NULL OR char_length(product_url) <= 255), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   stage text NOT NULL CHECK (stage IN ('pre_launch', 'beta', 'early_paying')), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   mrr_band text NOT NULL CHECK (mrr_band IN ('0', 'up_to_10k', 'over_10k')), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   team_size_band text NOT NULL CHECK (team_size_band IN ('1', '2_3', '4_5', '6_plus')), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
@@ -32,14 +32,10 @@ CREATE TABLE IF NOT EXISTS public.beta_applications (
   github_ownership text NOT NULL CHECK (github_ownership IN ('yes', 'no', 'not_sure')), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   hosting text NOT NULL CHECK (hosting IN ('gcp', 'aws', 'azure', 'hetzner', 'digitalocean', 'scaleway', 'ovh', 'vercel', 'other', 'dont_know')), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   trigger text NOT NULL CHECK (trigger IN ('freelancer_or_cofounder_left', 'security_questionnaire', 'app_broke_with_users', 'launch_date', 'something_else')), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
-  trigger_other text CHECK (trigger_other IS NULL OR char_length(trigger_other) BETWEEN 1 AND 500), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
-  launch_date text CHECK (launch_date IS NULL OR char_length(launch_date) BETWEEN 1 AND 40), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
+  trigger_other text CHECK (trigger_other IS NULL OR char_length(trigger_other) <= 500), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
+  launch_date text CHECK (launch_date IS NULL OR char_length(launch_date) <= 40), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
   email text NOT NULL CHECK (char_length(email) BETWEEN 3 AND 254 AND email = lower(email)), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
-  created_at timestamptz NOT NULL DEFAULT now(), -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
-  CONSTRAINT beta_applications_trigger_other_match CHECK (
-    (trigger = 'something_else' AND trigger_other IS NOT NULL AND char_length(trigger_other) BETWEEN 1 AND 500)
-    OR (trigger <> 'something_else' AND trigger_other IS NULL)
-  )
+  created_at timestamptz NOT NULL DEFAULT now() -- LAWFUL_BASIS: Art. 6(1)(b) steps taken at the data subject's request before entering a contract
 );
 
 -- Indexes supporting Art. 17 erasure by lower-cased email and 12-month purge by created_at.
