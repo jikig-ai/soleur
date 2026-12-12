@@ -6,7 +6,7 @@ issue: 13980
 related: [13980, 11556, 11681, 8611, 5736]
 amends: []
 supersedes: none
-related_adrs: [ADR-030-inngest-as-durable-trigger-layer, ADR-075-agent-sandbox-tenant-read-isolation, ADR-100, ADR-309, ADR-325-egress-credential-injection-is-a-property-of-the-hop, ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account, ADR-337-adopt-local-hybrid-kb-semantic-retrieval, ADR-339-report-only-review-seats-run-under-a-required-credential-strip-prefix]
+related_adrs: [ADR-030-inngest-as-durable-trigger-layer, ADR-030-multi-tenant-deploy-substrate, ADR-075-agent-sandbox-tenant-read-isolation, ADR-100-inngest-dedicated-single-host-singleton-control-plane, ADR-309-durable-action-bound-approval-requests, ADR-325-egress-credential-injection-is-a-property-of-the-hop, ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account, ADR-337-adopt-local-hybrid-kb-semantic-retrieval, ADR-339-report-only-review-seats-run-under-a-required-credential-strip-prefix]
 brand_survival_threshold: single-user incident
 ---
 
@@ -19,7 +19,7 @@ Excalidraw Architecture & Sequence Diagrams:
 - Feature / Bug Fix Full Loop: <https://app.excalidraw.com/s/GsZKtODg2s/9d5K4eRgUbh>
 - Parallel Agents & Red-Main Andon Cord: <https://app.excalidraw.com/s/GsZKtODg2s/1qryOP1EPiJ>
 
-> **Status: `proposed` (ADR-seed).** Parked behind Epic `#13980`'s off-ICP soft freeze until Pilot #1–3 stage-spend telemetry triggers implementation or Partner #6+ / 24x7 SLA requires moving off Soleur's singleton Inngest host.
+> **Status: `proposed` (ADR-seed).** Parked behind Epic `#13980`'s off-ICP soft freeze for full build-out until triggered by **Safety**, **Reliability**, or **Economics** thresholds (§3), while customer-critical safety prerequisites apply immediately regardless of architecture.
 
 ## Context
 
@@ -28,11 +28,11 @@ Soleur's current autonomous engineering lifecycle self-orchestrates multi-phase 
 1. **Context compaction amnesia & prose-policing overhead:** Long multi-phase sessions forget earlier workflow steps after compaction, forcing incremental hook additions to enforce phase ordering.
 2. **Token & retry cost drag:** Finance flagged Segment B active-month cost-to-serve at `44.9–46.4%` (above the `<40%` target) before retry waste (`51%` duplicate cron spend measured prior to `#8611`) or founder-escalation time.
 3. **Missing outer backward-loop & Andon-cord automation:** `DECLARED_TRANSITIONS` (`plugins/soleur/lib/workflow-fidelity.ts`) models forward handoffs but lacks deterministic `ci_gate -> Implement`, `Review -> Implement`, `Review -> Plan`, and automated `main`-broken pause/repair loops — even though parallel agent sessions on `jikig-ai/soleur` already trigger red-main collisions (`#5951`, `#12610`, `#12733`) and merge-queue stalls (`#14008`, `#13994`, `#13988`, `#13963`).
-4. **Orchestrator SPOF & SSPL 1.0 licensing risk:** Soleur's current self-hosted Inngest server (`apps/web-platform/infra/cloud-init-inngest.yml`) runs as a **singleton host** with host-local Redis AOF (`/mnt/data`) and uses the **SSPL 1.0**-licensed `inngest/inngest` binary — acceptable for internal crons and Partners 1–5 under a Mon–Fri CET business-hours SLA, but unsuitable as an unguarded single point of failure for 24/7 multi-tenant customer orchestration.
+4. **Orchestrator SPOF & licensing nuance:** Soleur's current self-hosted Inngest server (`apps/web-platform/infra/cloud-init-inngest.yml`, pinned to `inngest v1.53.0` per `inngest-cli.provenance.md`, SDK `inngest@^4.26.0`) runs as a **singleton host** (`ADR-100`) with host-local Redis AOF (`/mnt/data`). Its server license is **SSPL 1.0 with an irrevocable 3-year Grant of Future License to Apache-2.0** (`inngest/inngest` LICENSE) — current releases (`<3` years old) still warrant CLO / IP counsel review for SaaS exposure, and even Partner #1 requires verified backup, restoration, and state-reconciliation procedures.
 
 External benchmarks reviewed on 2026-12-11:
 
-- **Warp Open Factory Spec (`v0.1`, MIT):** ~25–30% overlap (declarative authoring layer only); omits isolation, redaction, spend caps, WORM audit, and tenant deploys. Parked (Option A) and logged in `knowledge-base/product/competitive-intelligence/tier-3-warp-factories.md`.
+- **Warp Open Factory Spec (`v0.1`, MIT):** Moderate overlap at the declarative authoring layer; the specification omits runtime isolation, redaction, spend caps, WORM audit, and tenant deploys (though Warp's commercial Enterprise platform advertises several of those controls). Parked (Option A) and logged in `knowledge-base/product/competitive-intelligence/tier-3-warp-factories.md`.
 - **Uber PortCon Factory Deck (Nov 2026):** Validated *"Think in loops, not phases"*, single unified agent + skills (avoiding separate agent islands), warm inner loops for prompt-cache reuse (`-50%` session cost), deterministic CI failure classification before waking agents, dedicated read-only Review harness, SHA-pinned approvals, reusable main-repair loop, and *gate-first, then grade* benchmarks.
 
 ## Decision
@@ -47,13 +47,13 @@ The logical architecture is explicitly separated into **five distinct layers** �
 |---|---|---|
 | **1. Founder** | Founder (`app.soleur.ai`) | Business objectives · requirements · approvals (4 authenticated SHA-pinned cards) |
 | **2. Persistent AI CTO** *(Phase 2+: Dept Leaders)* | **Persistent AI CTO** owning **Canonical project knowledge & memory** | Engineering strategy · prioritization · technical decisions · customer relationship. Holds and curates **Canonical project knowledge & memory** (*Architecture · history · roadmap · constraints · operational knowledge* via Soleur KB + `ADR-337`). |
-| **3. Factory Loop Orchestrator** | **Factory Loop Orchestrator** backed by **`OrchestratorFactory`** | Deterministic state machine · transitions · scheduling · recovery · budgets · approvals (`Inngest v4 \| CF Workflows \| Restate`). Holds zero engineering authority, zero customer relationship, and zero domain memory. |
+| **3. Factory Loop Orchestrator** | **Factory Loop Orchestrator** backed by **`OrchestratorFactory`** | Deterministic state machine · transitions · scheduling · recovery · budgets · approvals (`Inngest \| CF Workflows \| Restate`). Holds zero engineering authority, zero customer relationship, and zero domain memory. |
 | **4. Workflows & Stage Execution** | **Workflow definitions** (`Stages, policies and transitions`) + **Stage executor** (`Bounded execution and verification`) | Declarative internal stage graphs (`Brainstorm \| Plan \| Implement \| Review(RO) \| Compound \| Ship`) and bounded stage execution/verification (`ci_gate`, `Main Guard` Andon Cord). |
 | **5. Provider Factories** | **`AgentHarnessFactory`** + **`RuntimeFactory`** | Swappable agent harnesses (`Claude Code \| Codex \| Grok \| Devin \| OpenCode`) and isolated compute runtimes (`Task VM \| bwrap \| Kubernetes \| managed sandboxes / CF Sandbox`). |
 
 **Explicit Architectural Invariants (load-bearing):**
 
-1. **Orchestrator replaceability without identity/memory loss:** The Factory Loop Orchestrator (`OrchestratorFactory`) MUST be replaceable (e.g., Inngest v4 → Cloudflare Workflows + Durable Objects or Restate) without changing the identity, canonical knowledge, or engineering objectives of the Persistent AI CTO.
+1. **Orchestrator replaceability without identity/memory loss:** The Factory Loop Orchestrator (`OrchestratorFactory`) MUST be replaceable (e.g., Inngest → Cloudflare Workflows + Durable Objects or Restate) without changing the identity, canonical knowledge, or engineering objectives of the Persistent AI CTO.
 2. **Scoped, versioned project context on every stage dispatch:** Every short-lived stage execution MUST receive a **scoped, versioned project context projection (`projectContextRef`)** derived from the Persistent AI CTO's canonical project knowledge & memory **in addition to** the task-specific `artifactManifest`. Fresh execution sessions clear conversational noise while preserving engineering continuity — preventing short-lived sessions from reintroducing the exact context loss the Persistent AI CTO exists to eliminate.
 3. **Provider factories hold zero engineering authority:** `OrchestratorFactory`, `AgentHarnessFactory`, and `RuntimeFactory` are pure swap/isolation seams; all engineering strategy, architectural constraints, and prioritization originate solely from the Persistent AI CTO (bounded by Founder approvals).
 
@@ -67,14 +67,17 @@ Extract deterministic workflow routing out of LLM prose into the **Factory Loop 
 type Stage = "brainstorm" | "plan" | "implement" | "ci_gate" | "review" | "compound" | "ship";
 
 type RunStatus =
+  | "created"           // persisted in RunStateRepository; not yet admitted to a queue
   | "queued"            // admitted; waiting for initial dispatch or concurrency slot
   | "running"           // stage actively executing inside Stage executor
   | "waiting_approval"  // suspended on ADR-309 authenticated web-app approval card
   | "waiting_ci"        // suspended awaiting external CI suite webhook for headSha
-  | "paused_andon"      // suspended at ship gate while repoState.mainHealth === "red"
+  | "retry_scheduled"   // deterministic backoff timer armed before next stageAttempt
+  | "paused_andon"      // suspended at ship gate while any 3-signal Main Guard health check is non-green
   | "completed"         // terminal: shipped and verified live
-  | "escalated"         // terminal: breaker tripped; Knowledge-only diff + action-required
+  | "escalated"         // terminal: breaker tripped; execution evidence persisted + action-required
   | "cancelled"         // terminal: explicitly cancelled by Founder or AI CTO
+  | "timed_out"         // terminal: wall-clock deadlineAtIso or wait expiresAtIso exceeded
   | "failed";           // terminal: unrecoverable infrastructure/invariant error
 
 type ProjectContextRef = {
@@ -101,17 +104,39 @@ type TerminalReason = {
     | "user_cancelled"
     | "andon_escalation";
   summary: string;
-  knowledgeDiffSha?: string;      // set when escalated with a Knowledge-only diff
+  evidenceRef?: string;           // tenant-scoped ArtifactStore ref for execution evidence (§1.8)
+  proposedLearningPr?: string;    // optional quarantined draft PR for validated KB promotion (§1.8)
+};
+
+type WorkflowTransitionRule = {
+  from: Stage;
+  to: Stage | "terminal";
+  predicate: string;              // deterministic code predicate validating structured stage evidence
+  requiresApproval?: ApprovalType;
 };
 
 type WorkflowStageSpec = {
   stage: Stage;
-  mode: "ro" | "rw";              // review = "ro" (no shell, no writes, fixed turn/time cap)
+  mode: "ro" | "rw";              // review = "ro" (enforced outside LLM — §2.1)
   skills: string[];               // modular stages/*.md loaded into unified runner
   contextSlices: string[];        // required canonical KB slices injected from Persistent AI CTO
+  requiredPermissions: string[];  // explicit capability/scope list validated at Trusted Boundary
+  artifactContracts: { inputSchema: string; outputSchema: string };
   modelTier: "fast" | "balanced" | "frontier";
   maxTurns: number;
   maxCents: number;
+  timeoutSeconds: number;
+};
+
+type WorkflowDefinition = {
+  workflowId: string;
+  workflowVersion: string;        // IMMUTABLE: in-flight runs stay pinned to their starting version
+  entryConditions: string[];      // e.g. approved spec, valid projectContextRef, spend cap ok
+  stages: Record<Stage, WorkflowStageSpec>;
+  allowedTransitions: WorkflowTransitionRule[];
+  completionCriteria: string[];   // deterministic checks required before status: "completed"
+  retryPolicy: { maxImplRetries: number; maxReplanCount: number; maxCiRetries: number };
+  failurePolicy: "escalate_with_evidence" | "compensate_and_fail";
 };
 
 type RunState = {
@@ -119,22 +144,33 @@ type RunState = {
   tenantId: string;
   projectId: string;
   repoId: string;
+  providerId: string;             // pins run to its originating OrchestratorProvider (§2.2)
+  workflowId: string;
+  workflowVersion: string;        // immutable workflow version pinned at run creation
   stateVersion: number;           // monotonic optimistic-concurrency guard against stale replays
   idempotencyKey: string;         // canonical logical key: `${tenantId}:${runId}:${stage}:${attempt}:${operationId}`
   stage: Stage;                   // WHAT the workflow is doing (or where it paused/terminated)
   status: RunStatus;              // EXECUTION STATUS of the durable run
+  stageAttempt: number;           // monotonic attempt counter for current stage
+  baseSha: string;                // base commit SHA on target branch (used for safe retry reset)
   headSha: string | null;         // current PR branch head SHA (null prior to first push)
   reviewPassedSha: string | null; // must equal headSha before compound/ship; cleared on any new push
   approvals: Partial<Record<ApprovalType, ApprovalRecord>>; // typed approvals enforced by trusted layer (§1.7)
   projectContextRef: ProjectContextRef; // REQUIRED: versioned engineering context preserved across resets
+  budgetRef: string;              // correlation ID in BudgetLedger
   waitingFor: WaitState | null;   // non-null iff status in waiting_approval | waiting_ci | paused_andon
-  terminalReason: TerminalReason | null; // non-null iff status in completed | escalated | cancelled | failed
+  terminalReason: TerminalReason | null; // non-null iff status in completed | escalated | cancelled | timed_out | failed
   counters: { implRetries: number; replanCount: number; ciRetries: number };
   spentCents: number;             // synced to real-time credit/cap ledger
   timestamps: { createdAtIso: string; updatedAtIso: string; deadlineAtIso: string };
   artifactManifest: { planPath?: string; findingsPath?: string; failureClass?: string };
 };
 ```
+
+**Declarative workflow determinism & immutable versioning:**
+
+- **LLMs propose; deterministic code authorizes:** Agents produce structured evidence and proposed verdicts (`PASS`, `CODE_FIX`, `DESIGN_FLAW`), while deterministic transition predicates in `WorkflowDefinition` validate that evidence (CI check status, schema validity, `headSha` match, approval verification) before authorizing any stage transition or merge. An LLM returning `PASS` is never by itself sufficient authorization to merge a change.
+- **Immutable workflow versions:** Every run pins `(workflowId, workflowVersion)` at creation. Editing a workflow definition creates a new version for future runs and MUST never silently alter the semantics of an in-flight run.
 
 **Durable state transitions & recovery rules:**
 
@@ -156,7 +192,8 @@ type RunState = {
 | `(ship, running)` | Any of `repoHealth`, `deployHealth`, or `serviceHealth` unhealthy/stale for `mainSha` | `(ship, paused_andon)` | Set `waitingFor(andon_release)`; suspend normal merges until fresh 3-signal green; route `serviceHealth` failures to incident workflow |
 | `(ship, paused_andon)` | Fresh 3-signal green verified for new `mainSha` | `(ci_gate, waiting_ci)` or `(ship, running)` | Rebase/revalidate affected queued PR against new `mainSha`; if `headSha` changes, clear `reviewPassedSha` + SHA-bound `implementation`/`deployment` approvals (`spec`/`spend_cap` survive) and re-enter `ci_gate` |
 | `(ship, running)` | Merged (with valid `fencingToken`), Tenant GHA deploy green & service health verified | `(ship, completed)` | Set `terminalReason(completed)`; clear `waitingFor`; notify AI CTO → Founder |
-| `(any, active)` | Retry cap, `spentCents >= maxCents`, or `now >= deadlineAtIso` | `(current, escalated)` | Commit Knowledge-only diff (`knowledgeDiffSha`), open `action-required`, notify AI CTO |
+| `(any, active)` | Retry cap or `spentCents >= maxCents` | `(current, escalated)` | Persist execution evidence to `ArtifactStore` (`evidenceRef`), open `action-required`, notify AI CTO; never auto-promote unvalidated learnings into canonical KB (§1.8) |
+| `(any, active \| waiting)` | `now >= deadlineAtIso` or wait `expiresAtIso` exceeded | `(current, timed_out)` | Abort active handle; persist `evidenceRef`; notify AI CTO |
 | `(any, non-terminal)` | Founder / AI CTO cancel | `(current, cancelled)` | Abort active stage handle; set `terminalReason(user_cancelled)` |
 | `(any, non-terminal)` | Unrecoverable runtime/storage fault | `(current, failed)` | Emit Sentry + WORM audit event; set `terminalReason(infra_error)` |
 
@@ -166,7 +203,7 @@ type RunState = {
 2. **Reset execution context, never engineering context:** Fast deterministic checks (`lint`, `typecheck`, `unit-test`, `<=3` tries) execute inside one warm `Implement` session to protect prompt-cache hits. Execution context resets strictly at outer boundaries (`Plan | Implement | Review(RO) | Compound`), while **every** stage receives both a fresh scoped, versioned `projectContextRef` (from the Persistent AI CTO's canonical KB) and the compact task-specific `artifactManifest` (never raw prior transcripts).
 3. **One unified RW runner + one stripped-down RO Review harness enforced outside the LLM (§2.1):** Avoid separate per-role agent islands (Uber Slide 4); isolate `review` in `mode: "ro"` with filesystem, credential, network, tool-invocation, and cross-tenant boundaries enforced at the **Trusted Execution Boundary outside the LLM** (`Read/Grep/Diff/LoadSkill/SubmitFindings` only, zero shell/writes, credential-stripped per `ADR-339`, fixed budget, changed-lines severity verdict).
 4. **Deterministic CI Gate (`$0` infra filter):** Classify `infra | flake | rate_limit` without waking an LLM; only `compile | test | lint | conflict` routes `ci_gate -> implement` (`ciRetries < 2`).
-5. **Bounded backward loops & Knowledge-only escape hatch:** `review` emits `PASS(headSha) -> compound`, `CODE_FIX -> implement` (`implRetries < 2`), or `DESIGN_FLAW -> plan` (`replanCount < 1`). Tripping any retry, budget (`maxCents`), or TTL (`deadlineAtIso`) breaker transitions cleanly to `status: "escalated"`: opens `action-required`, notifies the Persistent AI CTO, and commits a **Knowledge-only diff** (`knowledgeDiffSha`, never broken code).
+5. **Bounded backward loops & two-tier knowledge escape hatch (§1.8):** `review` emits structured evidence for deterministic routing (`PASS(headSha) -> compound`, `CODE_FIX -> implement` with `implRetries < 2`, or `DESIGN_FLAW -> plan` with `replanCount < 1`). Tripping a retry or budget (`maxCents`) breaker transitions cleanly to `status: "escalated"` (or `timed_out` on `deadlineAtIso`): automatically persists **execution evidence** to the tenant-scoped internal `ArtifactStore`, opens `action-required`, notifies the Persistent AI CTO, and NEVER auto-merges unvalidated findings into canonical project memory.
 6. **Typed approval & selective invalidation enforced by the trusted execution layer (§1.7):** Every `Review PASS` pins `reviewPassedSha = headSha` (cleared on any push/rebase). Founder approvals (`ADR-309`, authenticated web session only) are **typed** (`spec`, `implementation`, `deployment`, `spend_cap`) and bound to `(tenantId, projectId, runId, artifactDigest, headSha?, policyVersion, approvedBy, expiresAt, revokedAt)`. The **trusted execution layer** enforces them programmatically — never an agent. Code pushes invalidate SHA-bound `implementation`/`deployment` approvals, **not** unchanged `spec` or `spend_cap` approvals, avoiding approval fatigue for non-technical founders.
 7. **Loop 5 — Automated `Main Guard` Andon Cord (hardened per §1.6):** Serialize normal merges behind fresh SHA-bound 3-signal health (`repoHealth`, `deployHealth`, `serviceHealth`), enforce **monotonic fencing tokens** on the trusted merge path, authorize repair on a **separate `repair_lane`** that cannot deadlock behind the normal gate, require **rollback safety classification** before any revert (forbidding auto-revert on DB migrations or irreversible side effects), and **revalidate every queued PR** against the post-repair base before merging.
 8. **Zero secrets/PII/code in orchestrator payloads:** Orchestrator event and step state carries tenant/repo IDs, `headSha`, counters, `projectContextRef`, and `artifactManifest` pointers only — never raw secrets, PII, or source code blobs. Persist at most **1 audit/summary row per outer stage transition** off the Postgres hot path (`Ref #5736`).
@@ -175,7 +212,7 @@ type RunState = {
 
 Durable orchestration provides **at-least-once** step execution, **not** exactly-once external side effects. Without explicit idempotency and reconciliation, a crash between an external action (e.g., agent pushes a commit, triggers a deploy, deducts credits, or merges a PR) and recording completion in `RunState` causes retries that duplicate commits, double-charge credits, or spam customer notifications.
 
-**Objective:** Achieve **effectively-once business outcomes** over at-least-once infrastructure. **These guarantees MUST hold independently of the chosen `OrchestratorFactory` provider** (Inngest v4, Cloudflare Workflows + Durable Objects, Restate, or Temporal).
+**Objective:** Achieve **effectively-once business outcomes** over at-least-once infrastructure. **These guarantees MUST hold independently of the chosen `OrchestratorProvider`** (Inngest, Cloudflare Workflows + Durable Objects, Restate, or Temporal).
 
 **Six mandatory engineering guarantees:**
 
@@ -284,24 +321,66 @@ type ApprovalRecord = {
 | **`spec`** | `artifactDigest` (spec/plan hash); `headSha: null` | **Yes** — minor implementation fixes, CI retries, and conflict-free rebases do **not** force re-approving the feature spec | `DESIGN_FLAW` replan changes `planDigest`, scope expands, `policyVersion` tightens, expired, or revoked |
 | **`spend_cap`** | `artifactDigest` (cap-delta payload); `headSha: null` | **Yes** — survives all code iterations within the approved budget ceiling | Additional budget increase requested beyond approved cap, expired, or revoked |
 | **`implementation`** | `headSha` + `artifactDigest` (PR diff/risk digest) | **No** (unless `policyVersion` explicitly allows non-functional lint/format delta with clean RO Review) | Any substantive push or rebase changing `headSha`, expired, or revoked |
-| **`deployment`** | `headSha` + `artifactDigest` (release manifest + migration plan) + `reviewPassedSha === headSha` | **No** — strictly revision-pinned for high-risk releases (low-risk changes auto-ship behind feature flags without prompting) | Any push or post-repair rebase changing `headSha` or release manifest, `policyVersion` change, expired, or revoked |
+| **Deployment** | `headSha` + `artifactDigest` (release manifest + migration plan) + `reviewPassedSha === headSha` | **No** — strictly revision-pinned for high-risk releases (low-risk changes auto-ship behind feature flags without prompting) | Any push or post-repair rebase changing `headSha` or release manifest, `policyVersion` change, expired, or revoked |
 
-### 2. Swappable-Provider Factory Principle (`OrchestratorFactory`, `RuntimeFactory`, `AgentHarnessFactory`)
+### 1.8 Two-Tier Knowledge Promotion (Hardening the Escape Hatch)
 
-Whenever Soleur depends on an infrastructure or execution concept with swappable providers, isolate it behind a typed Factory interface from Day 1 so swapping backends minimizes customer migration risk and prevents vendor lock-in:
+Knowledge-base writes are not inherently harmless: a failed or confused agent can persist incorrect architectural assumptions, unredacted secrets, misleading root causes, or prompt-injection payloads that poison future runs. The escape hatch and `Compound` stage therefore enforce two strictly separated knowledge tiers:
 
-| Factory Interface | Responsibility | Current / Day-1 Backend | Planned / Candidate Backends |
-|---|---|---|---|
-| **`OrchestratorFactory`** | Outer loop durability, `dispatchStage`, `waitForEvent`, `acquireRepoShipLock`, `setMainHealth`, `recordStageTelemetry` | **Self-hosted Inngest v4** (build thin `OrchestratorFactory` adapter *now* even for Inngest so switching later is low-risk for customers) | **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** *(primary Post-Pilot candidate)*; **Restate** (3-node Hetzner EU Raft cluster — self-hosted fallback); Temporal |
-| **`RuntimeFactory`** | Compute/sandbox lifecycle & scoped workspace mount only (declares verified `RuntimeCapabilities`; **does NOT own Soleur security policy — see §2.1**) | **Host `bwrap` / Task VM** (`ADR-075`, `ADR-325`) | **Kubernetes**, **Cloudflare Sandbox**, Daytona, E2B |
-| **`AgentHarnessFactory`** | Coding-agent runtime dispatch & streaming (`agent-engine-adapter-factory.ts` + `agent-engine-contract.ts`) | **Claude Code (`claude-code-v1`)** | Codex, Grok Build, Devin, OpenCode, Antigravity |
+| Tier | Destination & Scope | Governance & Main Guard |
+|---|---|---|
+| **1. Execution evidence** (run logs, failure traces, diagnostic findings, unverified hypotheses) | Tenant-scoped internal **`ArtifactStore`** (Soleur control plane, strictly access-controlled by `tenantId`/`projectId`) | **Automatically persisted** on every escalation or failure. Read-only forensic input; never injected as authoritative engineering truth. |
+| **2. Canonical engineering knowledge** (architecture docs, ADRs, constraints, operational learnings) | Customer Git repository KB (`knowledge-base/`) curated by the **Persistent AI CTO** | **Never auto-merged by a failed run.** Proposed only via a quarantined draft PR / learning proposal that passes pre-LLM redaction, RO Review validation, Persistent AI CTO sign-off, and **Main Guard** (when targeting the customer repo) before promoting into canonical memory. |
 
-**Substrate sequencing under `OrchestratorFactory`:**
+### 2. Swappable Provider Architecture: Factories, Adapters, Contracts & Migration
 
-- **Partners 1–5 (current → Jan–Feb 2027 funding gate):** Introduce the thin **`OrchestratorFactory`** interface wrapping existing self-hosted **Inngest v4** (minimizing customer migration risk when switching backends later; Mon–Fri CET business-hours SLA). Keep Wave 3's real-time credit/cap ledger recording `workflow_stage` and `retry_reason` per run.
-- **Post-Pilot #1–3 Substrate Selection Gate (required before Partner #6+ or 24/7 SLA):** Do **not** build multi-node HA on SSPL-1.0 self-hosted Inngest without first running a 1–2 day `OrchestratorFactory` spike comparing:
-  1. **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`) — Primary Candidate:** Managed HA/failover (eliminates singleton VM + Redis SPOF), zero new sub-processor (`Cloudflare Inc` is already in `article-30-register.md` under DPF + SCCs + CBPR), zero SSPL copyleft risk, `$0` CPU while waiting on `waitForEvent`, and native single-threaded `MainGuardDO` per-repo ship locks + Andon Cord. Must verify mTLS/Cloudflare Tunnel (`ADR-331`) dispatch to sandbox runtimes, per-step limits, and Art. 30 activity registration + `soleur:gdpr-gate`.
-  2. **Restate (`restatedev/restate`, 3-node Hetzner EU Raft cluster) — Self-Hosted Fallback:** Built-in Raft HA in a single Rust binary (no Redis SPOF), Virtual Objects matching `MainGuard`, BSL 1.1 with explicit SaaS/DSL carve-out, zero US-importer transfer if kept strictly on Hetzner EU.
+A Factory pattern alone does not provide vendor independence — portability requires three distinct mechanisms: **Factory** (provider selection), **Adapter** (normalizing provider APIs), and **Contract + Conformance Tests** (preserving durable execution semantics).
+
+To avoid overloading `OrchestratorFactory` with unrelated concerns, Soleur separates eight **logical interfaces** (implemented as in-process modules in the MVP — **not** eight microservices):
+
+```ts
+interface OrchestratorProvider {
+  startRun(request: StartRunRequest): Promise<RunHandle>;
+  dispatchStage(request: StageDispatchRequest): Promise<StageHandle>;
+  signalRun(runId: string, event: RunEvent): Promise<void>;
+  cancelRun(runId: string): Promise<void>;
+  getRunStatus(runId: string): Promise<RunStatus>;
+  getCapabilities(): OrchestratorCapabilities;
+}
+
+interface OrchestratorFactory {
+  create(config: OrchestratorConfig): OrchestratorProvider;
+}
+```
+
+| Logical Interface | Cohesive Responsibility | Current / Candidate Implementations |
+|---|---|---|
+| **`OrchestratorFactory` / `OrchestratorProvider`** | Durable workflow execution, timers & event delivery | Current: Self-hosted Inngest (`v1.53.0` / SDK `^4.26.0`); Spike candidates: **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** vs. **Restate (3-node Hetzner EU Raft)** |
+| **`RunStateRepository`** | Soleur-owned canonical business-level `RunState` & OCC transitions | Supabase Postgres (1 coarse row per outer stage transition, off hot-path WAL) |
+| **`RepositoryCoordinator`** | Main Guard 3-signal health, monotonic fencing tokens, normal vs. `repair_lane` merge authorization | Durable Object (`MainGuardDO`) / Restate Virtual Object / Postgres advisory-fenced lock |
+| **`RuntimeFactory` / `RuntimeProvider`** | Isolated compute lifecycle & workspace mount only (declares `RuntimeCapabilities`; policy enforced above — §2.1) | Host `bwrap` / Task VM (`ADR-075`, `ADR-325`); Candidates: Kubernetes, Cloudflare Sandbox, Daytona, E2B |
+| **`AgentHarnessFactory` / `AgentHarnessProvider`** | Agent execution & tool interaction (`agent-engine-adapter-factory.ts`) | Claude Code (`claude-code-v1`); Candidates: Codex, Grok Build, Devin, OpenCode |
+| **`BudgetLedger`** | Real-time financial authorization, `reserve -> settle -> release` & hard kill switch | Wave 3 internal credit/cap ledger synced to Stripe |
+| **`ArtifactStore`** | Versioned, tenant-scoped execution evidence & stage manifests | Encrypted R2 / object storage scoped by `(tenantId, projectId, runId)` |
+| **`TelemetrySink`** | Operational & financial observability (cost per successful task, friction events, WORM audit) | Better Stack / Sentry / off-hot-path WORM sink |
+
+#### 2.2 Provider Migration Strategy (Pin-Route-Drain-Reconcile)
+
+Do **not** attempt transparent live migration of provider-native workflow state in the MVP. When switching `OrchestratorProvider` (e.g., Inngest → Cloudflare Workflows or Restate):
+
+1. **Pin** every active run to its originating `providerId` in `RunState`.
+2. **Route** all newly created runs to the replacement `OrchestratorProvider`.
+3. **Drain** existing in-flight runs to completion on the originating provider.
+4. **Reconcile or explicitly recover** any long-waiting run that cannot drain before cutoff from Soleur-owned `RunStateRepository` at a known outer stage boundary (preserving `projectContextRef`, `approvals`, and `artifactManifest`).
+
+#### 2.3 Substrate Evaluation & Comparative Spike Gate
+
+Before scaling past singleton Inngest, run an identical **failure-injection, cost, and conformance spike** comparing **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** and **Restate (`restatedev/restate`, 3-node Hetzner EU Raft)** as **co-equal candidates** (neither pre-declared winner before spike measurements):
+
+- **Current Self-Hosted Inngest (`v1.53.0` / SDK `^4.26.0`):** Retained temporarily to avoid `#13980` migration churn. Requires a **documented, tested backup, restoration, and state-reconciliation runbook** for `/mnt/data` Redis AOF + Postgres even for Partner #1 (business-hours SLA does not excuse lost workflow state or approvals), plus CLO / IP counsel verification of the **SSPL 1.0 + 3-year Apache-2.0 future license** boundary.
+- **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`):** Managed HA/failover, zero-CPU waiting (`waitForEvent`/`sleep` do not consume CPU or concurrency slots), and EU-pinned Workflow instance execution/state. **Required spike verifications (not assumed):** (1) Cloudflare docs note management operations and Workflow settings remain outside the EU jurisdiction and Cloudflare Inc remains a US corporate importer (not full EU sovereignty); (2) contractual DPA/Art. 30 scope verification for adding Workflows + DO; (3) total metered cost (steps + requests + retained storage) vs. Restate; (4) application-level fencing guarantees inside `MainGuardDO` and mTLS/Tunnel (`ADR-331`) dispatch to sandbox runtimes.
+- **Restate (`restatedev/restate`, 3-node Hetzner EU Raft):** Built-in Raft HA in a single Rust binary (no Redis SPOF), Virtual Objects matching `MainGuard` + per-run state, full EU hosting control on Hetzner, and **BSL 1.1 with an explicit SaaS + GUI/DSL Additional Use Grant** (subject to legal confirmation) — trading off cluster operations, upgrades, and DR ownership.
+- **Temporal & DBOS:** Deferred based on technical and economic fit (ops overhead / replay-determinism boilerplate for Temporal; dedicated HA Postgres isolation to avoid `Ref #5736` WAL saturation for DBOS), not funding milestones.
 
 ### 2.1 Soleur-Owned Security Policy, Trusted Execution Boundary & Runtime Capability Admission
 
@@ -345,33 +424,89 @@ type RuntimeCapabilities = {
 | **Tool invocation** | Hard runtime tool allowlist (`Read`, `Grep`, `Diff`, `LoadSkill`, `SubmitFindings` only — shell/exec/write tools unregistered) |
 | **Cross-tenant artifact isolation** | Hard scoping to `(tenantId, projectId, runId, headSha)` at the boundary; other tenants' repos, KBs, artifacts, and secrets are structurally unreachable |
 
-### 3. Explicit Day-1 Non-Goals & Unlock Triggers
+### 3. Scope Discipline, Override Triggers, Metrics & Baseline Evaluation
 
-- **Explicitly skipped:** Custom `uber/submitqueue`, peak traffic-shaping, Devpod fleets, Emulator Grids, Context Graphs, Mastra, Temporal (pre-Series A), and building an open-source Warp OFS runtime.
-- **Hard-parked to Phase 2+ (`Post-MVP / Later`):** Customizable per-department workflows and community workflow marketplace (unlocks only after `>=10` retained Segment B partners, `>60%` gross margin, and validated 2nd-department pull).
-- **Unlock triggers for implementing `(a)+(b-i)+(c)` post-Pilot #1–3:**
-  - *Orchestrator + Internal Workflows:* Active-month COGS `>=40%` after 30 pilot days, compaction/retry loops `>=15%` of run spend, or one stage driving `>=30%` of burn / founder rescues.
-  - *Stage Evals (SHA-pinned replay benchmarks + gate-first LLM judge scorers in `eval-harness/`):* Unattended engineering pass-rate `<80%` on repeated tasks or `>=2` silent workflow/hook regressions per partner-month.
+#### 3.1 Clear Scope Split (Resolving Immediate vs. Post-Pilot Boundaries)
+
+Accept the Factory/Provider architecture principle now **without** speculative refactoring of existing internal crons during Epic `#13980`'s soft freeze:
+
+| Scope | Timing | Rationale |
+|---|---|---|
+| Architecture & provider contracts (`ADR-344`), Wave 3 stage-level cost/retry telemetry, Inngest `/mnt/data` backup/restore/reconciliation verification, existing Wave 3 safety/trust gates, **baseline workflow evaluation** | **Now (Wave 1–3)** | Zero off-ICP drift; closes immediate recovery/safety gaps and establishes a pre-orchestrator baseline |
+| Minimal `OrchestratorFactory` / `OrchestratorProvider` adapter | **Conditional** (at the *first new* customer workflow integration — no speculative rewrite of legacy crons) | Prevents new Inngest lock-in without burning Wave 1–3 runway |
+| Full deterministic Loop Orchestrator, internal `WorkflowDefinition` YAML, substrate spike (**Cloudflare Workflows** vs. **Restate**), multiple production `RuntimeProvider`s | **Triggered Later** (by §3.2 Safety, Reliability, or Economics triggers) | Built on measured pilot failure & unit-economics data |
+| Customizable per-department workflows & community marketplace | **Phase 2+ (`Post-MVP / Later`)** | Unlocks only after `>=10` retained Segment B partners, `>60%` gross margin, and validated 2nd-department pull |
+
+**Explicitly skipped:** Custom `uber/submitqueue`, peak traffic-shaping, Devpod fleets, Emulator Grids, Context Graphs, Mastra, Temporal (until technical/economic workload scale justifies multi-service cluster ops), and building an open-source Warp OFS runtime.
+
+#### 3.2 Three-Tier Implementation Triggers (Safety & Reliability Override Economics)
+
+Commercial thresholds govern optimization, never customer safety. Implementation triggers are prioritized across three tiers:
+
+| Priority Tier | Trigger Conditions | Required Action |
+|---|---|---|
+| **1. Safety (Override)** | Any unauthorized merge, lost/misapplied approval, cross-tenant exposure, or single high-severity silent regression | **Immediate mitigation** — overrides `#13980` soft freeze and commercial gates |
+| **2. Reliability (Override)** | Workflow state loss, duplicate deployment/credit charge, or recurring production-impacting failures; **mandatory reassessment milestone at Partner #6 or 24/7 SLA** (evaluated against measured availability, recovery RTO/RPO, and capacity — not headcount alone) | **Prioritize remediation / substrate spike** |
+| **3. Economics (Optimization)** | Fully-loaded active-month COGS `>=40%` after 30 pilot days (including human intervention, compute, inference, retries, and allocated infra); unproductive compaction/retry waste `>=15%` of run spend (distinguished from productive iteration); or unattended task pass rate `<80%` (defined by task complexity class & minimum sample size) | **Prioritize Loop Orchestrator & stage-eval optimization** |
+
+#### 3.3 Primary Efficiency Metric & Two-Layer Baseline Evaluation
+
+- **Primary metric:** `Cost per successful task = Total engineering execution costs / Verified successfully completed tasks`, tracked per task-complexity class across model inference, sandbox compute, CI minutes, failed attempts, human intervention time, and customer approval wait time. *(Standalone "one stage >= 30% of spend" is explicitly NOT a trigger because Implementation naturally dominates expenditure.)*
+- **Two-layer evaluation (baseline established BEFORE implementing the new orchestrator):**
+  1. **Layer 1 — Non-negotiable deterministic gates (fail any gate = score 0, before any LLM judge):** tenant isolation, authorization & approval validity, budget enforcement, artifact integrity, required CI checks (including GitHub `merge_group` triggers on merge-queue repos), workflow transition correctness, and recovery/idempotency.
+  2. **Layer 2 — Engineering outcome evaluation (only Layer-1-passing runs proceed):** functional correctness, maintainability, architecture quality, requirement coverage, security findings, cost per successful task, and human intervention required. LLM-as-a-judge scorers operate strictly in Layer 2 and can NEVER override a failed Layer 1 gate.
+  - **Full-environment benchmark pinning:** Reproducible replay suites pin exact Git commit SHAs **plus** dependency lockfiles, runtime container images, `(workflowId, workflowVersion)`, harness configuration, model identifiers, and evaluation rubrics.
+
+### 4. Architecture Acceptance Checklist (`proposed` -> `accepted` Promotion Gate)
+
+Before promoting `ADR-344` from `proposed` to `accepted` and selecting a production `OrchestratorProvider`, the following **22 scenarios** MUST be specified as executable conformance/failure-injection tests and verified during the provider spike:
+
+- **Durability & Recovery (6):**
+  - [ ] Orchestrator crashes after stage dispatch but before acknowledgement (reconcile-before-retry avoids duplicate execution)
+  - [ ] Worker crashes after pushing a commit (branch trailer `Soleur-Op-Key` reconciles `headSha` cleanly)
+  - [ ] Duplicate completion or webhook event is received (inbox deduplication no-ops idempotently)
+  - [ ] Founder approval arrives while the orchestrator is unavailable (durable delivery resumes on recovery)
+  - [ ] Workflow resumes cleanly after provider restart
+  - [ ] Old and new immutable `(workflowId, workflowVersion)` definitions coexist across concurrent runs
+- **Security & Authorization (6):**
+  - [ ] Cross-tenant artifact, KB, or approval access is rejected at the Trusted Execution Boundary
+  - [ ] Read-only Review agent attempts a file write, shell exec, or unallowlisted network request (blocked outside LLM)
+  - [ ] Founder approval is revoked before deployment (trusted merge/deploy gate fails closed)
+  - [ ] Branch commit (`headSha`) changes after approval (SHA-bound `implementation`/`deployment` approvals clear; unchanged `spec`/`spend_cap` approvals survive)
+  - [ ] Concurrent tasks attempt to exceed the tenant's hard credit cap (`BudgetLedger` atomic hold blocks overage)
+  - [ ] Emergency kill switch terminates or isolates active execution across running sandboxes
+- **Concurrency & Production Safety (6):**
+  - [ ] Two agents attempt to merge simultaneously (serialized + monotonic `fencingToken` enforced)
+  - [ ] `main` becomes red (repo, deploy, or service health) while another PR is queued (normal merges pause via `paused_andon`)
+  - [ ] Repair workflow fails to restore `main` within 1 bounded attempt (escalates P1; normal merges stay paused)
+  - [ ] Zombie worker resumes with an expired repository lock (trusted merge path rejects stale `fencingToken`)
+  - [ ] GitHub Merge Queue `merge_group` SHA differs from the reviewed PR head SHA (required CI supports `merge_group` and re-verifies queue candidate)
+  - [ ] Database migration or irreversible side-effect commit cannot be safely reverted (`RollbackClass = forward_fix_only` blocks auto-revert)
+- **Portability & Continuity (4):**
+  - [ ] New runs route to a replacement `OrchestratorProvider`
+  - [ ] Existing runs drain to completion on their pinned originating provider
+  - [ ] Stalled run recovers at a stage boundary from Soleur-owned `RunStateRepository`
+  - [ ] Persistent AI CTO retains identity, canonical KB memory, and engineering objectives after a provider or harness swap
 
 ## Consequences
 
 ### Positive
 
-- Eliminates ~60% of orchestration-policing hook/prose drag once implemented while keeping non-negotiable containment hooks (`git-commit-secret-scan.sh`, `guardrails.sh`, `bare-root-cwd-guard.sh`, `cla-signed-author-gate.sh`, `cron-bash-allowlist-hook.mjs`).
-- Avoids locking Soleur's core multi-tenant customer orchestrator into a singleton Redis SPOF or SSPL 1.0 server license.
-- Protects `#13980`'s soft freeze and Jan–Feb 2027 funding timeline by gating build effort on real Pilot #1–3 stage-spend telemetry.
+- **Hypothesized efficiency gains (to be measured against baseline, not assumed):** Moving deterministic coordination out of prose skills is expected to substantially reduce orchestration-policing hook/prose drag (keeping non-negotiable containment hooks like `git-commit-secret-scan.sh`, `guardrails.sh`, `bare-root-cwd-guard.sh`, `cla-signed-author-gate.sh`, and `cron-bash-allowlist-hook.mjs`), and warm inner loops are hypothesized to improve prompt-cache efficiency *(external observation: Uber reported `-50%` per-session cost on the same model — treated as an unvalidated hypothesis for Soleur until measured against our own baseline)*.
+- Avoids locking Soleur's customer-critical orchestration into a singleton Redis SPOF or unreviewed SSPL 1.0 server license boundary.
+- Protects `#13980`'s soft freeze while prioritizing customer safety and reliability overrides above commercial gates.
 
 ### Negative / Risks
 
-- Maintaining the `OrchestratorFactory` and `RuntimeFactory` abstractions adds a small upfront interface layer before implementation begins.
-- Moving to Cloudflare Workflows + Durable Objects introduces managed-platform vendor dependency (mitigated by `OrchestratorFactory` + Restate self-hosted fallback) and requires updating `article-30-register.md` and running `soleur:gdpr-gate` prior to production cutover.
+- Defining cohesive provider contracts, conformance tests, and two-layer baseline evals adds upfront specification discipline before full implementation.
+- Both spike candidates carry real trade-offs: Cloudflare Workflows introduces proprietary managed-platform dependency and US-importer governance boundaries, while self-hosted Restate adds 3-node Raft cluster ops, upgrades, and BSL dependency.
 
 ## Alternatives Considered
 
 | Alternative | Why Rejected / Deferred |
 |---|---|
-| **Build OSS Warp OFS `v0.1` runtime** | Targets 10+ engineer platform teams (opposite ICP), violates `#13980` soft freeze, kingmakes a competitor's `v0.1` MIT spec (no patent grant), collides with BSL 1.1 / CLA boundaries. |
-| **Scale self-hosted OSS Inngest v4 to HA** | No native OSS cluster consensus (requires external HA Redis Sentinel/Cluster + HA Postgres + LB), zero self-hosted SLA, and **SSPL 1.0** license ambiguity for customer-facing workflow SaaS. |
+| **Build OSS Warp OFS `v0.1` runtime** | Targets 10+ engineer platform teams (opposite ICP), violates `#13980` soft freeze, kingmakes a competitor's `v0.1` MIT spec (no patent grant), and conflicts with Soleur's BSL 1.1 / CLA business & IP strategy. |
+| **Scale self-hosted OSS Inngest to HA** | No native OSS cluster consensus (requires external HA Redis Sentinel/Cluster + HA Postgres + LB), zero self-hosted SLA, and SSPL 1.0 (3-year Apache-2.0 future conversion) SaaS boundary risk on current releases. |
 | **Adopt Mastra Workflows** | Not installed; duplicates durable orchestration; fast-churn framework lock-in. |
-| **Adopt Temporal (Self-Hosted or Cloud)** | Heavy multi-service self-hosted ops footprint for a 4-person team; strict replay-determinism + `Continue-As-New` boilerplate; Temporal Cloud adds a net-new US sub-processor and action-metered cost. |
+| **Adopt Temporal (Self-Hosted or Cloud)** | Heavy multi-service self-hosted ops footprint for a 4-person team; strict replay-determinism + `Continue-As-New` boilerplate; Temporal Cloud adds a net-new US sub-processor and action-metered cost (revisit only if technical/economic workload scale justifies it). |
 | **Adopt DBOS on primary Supabase Postgres** | Directly risks `Ref #5736` Postgres WAL saturation unless isolated onto a separate dedicated HA Postgres instance; weaker virtual-object lock ergonomics than Cloudflare DO / Restate. |
