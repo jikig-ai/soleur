@@ -5932,3 +5932,11 @@ AFFECTED_ACTIONS_CF_TUNNEL_SSH_BRIDGE_BRIDGE_RUN_BODIES_PATHS=(
   "scripts/lib/jump-dial.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# apps/factory-orchestrator/worker (#14038, ADR-344 Gate 1 spike): zero-dep Bun contract
+# harness covering Workflows waitForEvent/sendEvent, MainGuardDO (EU), MergeService,
+# Queues (EU) + R2 (EU) compounding/redaction, and worst-case 3-retry metered COGS.
+AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
+  "apps/factory-orchestrator/"
+  "scripts/lib/test-affected-paths.sh"
+)

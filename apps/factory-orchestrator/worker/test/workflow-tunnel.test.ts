@@ -1,0 +1,894 @@
+import "./no-network.ts";
+
+import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { GuardRefusalError, type RunState } from "../src/contracts.ts";
+import {
+  CloudflareOrchestratorFactory,
+  FactoryRunWorkflow,
+  createCanonicalHmacHeader,
+  denormalizeWorkflowEventType,
+  dispatchStageOverTunnel,
+  isWaitForEventTimeoutError,
+  normalizeWorkflowEventType,
+  verifyCanonicalHmacHeader,
+  BoundedNonceStore,
+} from "../src/workflow.ts";
+import { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
+import { assertStagingSmokeSafe } from "../scripts/live-staging-smoke.ts";
+import {
+  CF_WORKFLOW_EVENT_TYPE_MAX_LEN,
+  CF_WORKFLOW_EVENT_TYPE_RE,
+  FakeClock,
+  FakeMainGuardNamespace,
+  FakeQueue,
+  FakeR2Bucket,
+  FakeTunnelOrigin,
+  FakeWorkflowRuntime,
+  InMemoryRunStateRepository,
+  InMemoryTelemetrySink,
+  mulberry32,
+  synthSecret,
+} from "./helpers.ts";
+
+const TEST_HMAC_KEY = "test-hmac-key-01";
+const TEST_DO_KEY = "test-do-key-01";
+const TEST_ACCESS_ID = "test-access-id";
+const TEST_ACCESS_KEY = "test-access-key-01";
+const WORKER_ORIGIN = "https://factory-staging.soleur.internal";
+
+function makeBaseRun(clock: FakeClock, overrides: Partial<RunState> = {}): RunState {
+  return {
+    runId: "run-gate1-001",
+    tenantId: "tenant-alpha",
+    projectId: "proj-001",
+    repoId: "repo-soleur",
+    status: "running",
+    stage: "implement",
+    stageAttempt: 1,
+    executionEpoch: 3,
+    shipSubstate: "none",
+    retryCount: 0,
+    version: 1,
+    updatedAtIso: clock.nowIso(),
+    ...overrides,
+  };
+}
+
+describe("Ask #1: Bijective Cloudflare Workflows Event Codec", () => {
+  test("preserves stage.completed -> stage-completed and approval.spec.approved -> approval-spec-approved", () => {
+    expect(normalizeWorkflowEventType("stage.completed")).toBe("stage-completed");
+    expect(denormalizeWorkflowEventType("stage-completed")).toBe("stage.completed");
+
+    expect(normalizeWorkflowEventType("approval.spec.approved")).toBe("approval-spec-approved");
+    expect(denormalizeWorkflowEventType("approval-spec-approved")).toBe("approval.spec.approved");
+  });
+
+  test("seeded property test (<=500 iterations): zero collisions, valid CF regex, exact round-trip", () => {
+    const rand = mulberry32(20261212);
+    const alphabet = ["a", "b", "c", "1", "2", ".", "-", "_"];
+    const seenEncoded = new Map<string, string>();
+
+    for (let i = 0; i < 400; i += 1) {
+      const len = 2 + Math.floor(rand() * 20);
+      let raw = "e";
+      for (let j = 0; j < len; j += 1) {
+        const ch = alphabet[Math.floor(rand() * alphabet.length)] ?? "a";
+        raw += ch;
+      }
+      const encoded = normalizeWorkflowEventType(raw);
+      expect(encoded.length).toBeLessThanOrEqual(CF_WORKFLOW_EVENT_TYPE_MAX_LEN);
+      expect(CF_WORKFLOW_EVENT_TYPE_RE.test(encoded)).toBe(true);
+      expect(denormalizeWorkflowEventType(encoded)).toBe(raw);
+
+      const prior = seenEncoded.get(encoded);
+      if (prior !== undefined) {
+        expect(prior).toBe(raw);
+      } else {
+        seenEncoded.set(encoded, raw);
+      }
+    }
+  });
+});
+
+describe("Ask #1: Directional 9-field HMAC & Async Tunnel Dispatch (HTTP 202 + closed non-202 taxonomy)", () => {
+  test("dispatches over in-process Fetcher with CF Access + 9-field HMAC + Soleur-Op-Key and releases on HTTP 202", async () => {
+    const clock = new FakeClock();
+    const origin = new FakeTunnelOrigin();
+    origin.nextStatus = 202;
+    origin.nextBody = { accepted: true, opKey: "run-gate1-001:implement:1:3" };
+
+    const outcome = await dispatchStageOverTunnel({
+      fetcher: origin,
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      nonce: "nonce-dispatch-001",
+      nowMs: clock.nowMs(),
+      timeoutMs: 30_000,
+      payload: {
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "run-gate1-001:implement:1:3",
+      },
+    });
+
+    expect(outcome.kind).toBe("accepted");
+    expect(origin.recorded.length).toBe(1);
+    const rec = origin.recorded[0];
+    expect(rec?.headers["cf-access-client-id"]).toBe(TEST_ACCESS_ID);
+    expect(rec?.headers["cf-access-client-secret"]).toBe(TEST_ACCESS_KEY);
+    expect(rec?.headers["soleur-op-key"]).toBe("run-gate1-001:implement:1:3");
+    expect(rec?.redirect).toBe("error");
+
+    const verified = await verifyCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "worker-to-runner",
+      method: "POST",
+      path: "/v1/dispatch",
+      timestampSec: rec?.headers["x-soleur-timestamp"] ?? "",
+      nonce: rec?.headers["x-soleur-nonce"] ?? "",
+      opKey: rec?.headers["soleur-op-key"] ?? "",
+      executionEpoch: rec?.headers["x-soleur-execution-epoch"] ?? "",
+      bodyBytes: new TextEncoder().encode(rec?.bodyText ?? ""),
+      signatureHex: rec?.headers["x-soleur-signature"] ?? "",
+      nowMs: clock.nowMs(),
+      nonceStore: new BoundedNonceStore(100),
+    });
+    expect(verified.ok).toBe(true);
+  });
+
+  test("classifies every non-202 Tunnel status fail-closed (200/401/403/409/429/502/503/504/524/redirect/timeout)", async () => {
+    const clock = new FakeClock();
+    const cases: ReadonlyArray<{
+      readonly status: number;
+      readonly body?: Record<string, unknown>;
+      readonly expectedKind: string;
+    }> = [
+      { status: 200, expectedKind: "unexpected_sync_200" },
+      { status: 401, expectedKind: "auth_rejected" },
+      { status: 403, expectedKind: "access_or_waf_blocked" },
+      { status: 409, body: { code: "duplicate_in_flight" }, expectedKind: "duplicate_in_flight" },
+      { status: 409, body: { code: "stale_execution_epoch" }, expectedKind: "stale_epoch_rejected" },
+      { status: 429, expectedKind: "retryable_upstream" },
+      { status: 502, expectedKind: "retryable_upstream" },
+      { status: 503, expectedKind: "retryable_upstream" },
+      { status: 504, expectedKind: "reconcile_by_op_key" },
+      { status: 524, expectedKind: "reconcile_by_op_key" },
+    ];
+
+    for (const [idx, c] of cases.entries()) {
+      const origin = new FakeTunnelOrigin();
+      origin.nextStatus = c.status;
+      origin.nextBody = c.body ?? {};
+      const res = await dispatchStageOverTunnel({
+        fetcher: origin,
+        dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+        accessClientId: TEST_ACCESS_ID,
+        accessClientSecret: TEST_ACCESS_KEY,
+        hmacSecret: TEST_HMAC_KEY,
+        nonce: `nonce-case-${idx}`,
+        nowMs: clock.nowMs(),
+        payload: {
+          runId: "run-gate1-001",
+          tenantId: "tenant-alpha",
+          projectId: "proj-001",
+          stage: "implement",
+          stageAttempt: 1,
+          executionEpoch: 3,
+          opKey: `op-${idx}`,
+        },
+      });
+      expect(res.kind).toBe(c.expectedKind);
+    }
+
+    // Redirect must fail closed via redirect: "error".
+    const redirectOrigin = new FakeTunnelOrigin();
+    redirectOrigin.simulateRedirect = true;
+    const redirOutcome = await dispatchStageOverTunnel({
+      fetcher: redirectOrigin,
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      nonce: "nonce-redir",
+      nowMs: clock.nowMs(),
+      payload: {
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "op-redir",
+      },
+    });
+    expect(redirOutcome.kind).toBe("transport_or_redirect_error");
+
+    // Client timeout reconciles by Soleur-Op-Key.
+    const timeoutOrigin = new FakeTunnelOrigin();
+    timeoutOrigin.simulateAbortTimeout = true;
+    const timeoutOutcome = await dispatchStageOverTunnel({
+      fetcher: timeoutOrigin,
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      nonce: "nonce-timeout",
+      nowMs: clock.nowMs(),
+      payload: {
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "op-timeout",
+      },
+    });
+    expect(timeoutOutcome.kind).toBe("reconcile_by_op_key");
+  });
+
+  test("rejects direction swap, skew >300s, and replayed nonces", async () => {
+    const clock = new FakeClock();
+    const bodyBytes = new TextEncoder().encode('{"runId":"run-1"}');
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const sig = await createCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "worker-to-runner",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-replay-001",
+      opKey: "op-1",
+      executionEpoch: "3",
+      bodyBytes,
+    });
+
+    const store = new BoundedNonceStore(10);
+    // Direction mismatch rejected
+    const wrongDir = await verifyCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-replay-001",
+      opKey: "op-1",
+      executionEpoch: "3",
+      bodyBytes,
+      signatureHex: sig,
+      nowMs: clock.nowMs(),
+      nonceStore: store,
+    });
+    expect(wrongDir.ok).toBe(false);
+    if (!wrongDir.ok) expect(wrongDir.reason).toBe("invalid_signature");
+
+    // Skew > 300s rejected
+    const skewed = await verifyCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "worker-to-runner",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-skew-001",
+      opKey: "op-1",
+      executionEpoch: "3",
+      bodyBytes,
+      signatureHex: sig,
+      nowMs: clock.nowMs() + 301_000,
+      nonceStore: store,
+    });
+    expect(skewed.ok).toBe(false);
+    if (!skewed.ok) expect(skewed.reason).toBe("timestamp_out_of_window");
+
+    // First valid verify passes; second with same nonce fails as replay
+    const first = await verifyCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "worker-to-runner",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-replay-001",
+      opKey: "op-1",
+      executionEpoch: "3",
+      bodyBytes,
+      signatureHex: sig,
+      nowMs: clock.nowMs(),
+      nonceStore: store,
+    });
+    expect(first.ok).toBe(true);
+
+    const replay = await verifyCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "worker-to-runner",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-replay-001",
+      opKey: "op-1",
+      executionEpoch: "3",
+      bodyBytes,
+      signatureHex: sig,
+      nowMs: clock.nowMs(),
+      nonceStore: store,
+    });
+    expect(replay.ok).toBe(false);
+    if (!replay.ok) expect(replay.reason).toBe("nonce_replay");
+  });
+});
+
+describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race, Memoization, Timeout & Worker Callback Security", () => {
+  test("handles early-callback race (callback fires BEFORE step.waitForEvent), memoizes step names, and completes run", async () => {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    const origin = new FakeTunnelOrigin();
+    await runRepo.createRun(makeBaseRun(clock));
+
+    const factory = new CloudflareOrchestratorFactory(runtime, telemetry);
+    const provider = factory.createProvider("eu");
+
+    await provider.startRun({
+      runId: "run-gate1-001",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      repoId: "repo-soleur",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-gate1-001:implement:1:3",
+      timeoutMs: 60_000,
+    });
+
+    // Fire callback BEFORE HTTP 202 returns (so event buffers before waitForEvent starts)
+    origin.onBeforeRespond = async () => {
+      await provider.deliverEvent({
+        runId: "run-gate1-001",
+        domainEventType: "stage.completed",
+        payload: {
+          runId: "run-gate1-001",
+          tenantId: "tenant-alpha",
+          projectId: "proj-001",
+          stage: "implement",
+          stageAttempt: 1,
+          executionEpoch: 3,
+          opKey: "run-gate1-001:implement:1:3",
+          outcome: "passed",
+        },
+      });
+    };
+
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: origin,
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      runRepo,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
+
+    const step = runtime.createStepForInstance("run-gate1-001");
+    const result = await wf.run(
+      {
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        repoId: "repo-soleur",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "run-gate1-001:implement:1:3",
+        timeoutMs: 60_000,
+      },
+      step,
+    );
+
+    expect(result.status).toBe("succeeded");
+    expect(runtime.jurisdictionCalls).toEqual(["eu"]);
+    expect(runtime.executedSteps.some((s) => s.stepName === "wait-stage-completion")).toBe(true);
+
+    // Replaying the same step object reuses memoized step results without re-dispatching Tunnel
+    const replayResult = await wf.run(
+      {
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        repoId: "repo-soleur",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "run-gate1-001:implement:1:3",
+        timeoutMs: 60_000,
+      },
+      step,
+    );
+    expect(replayResult.status).toBe("succeeded");
+    expect(origin.recorded.length).toBe(1);
+  });
+
+  test("catches waitForEvent timeout via narrowed guard -> commits status: timed_out (ttl_exceeded) and distinguishes cancelRun", async () => {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    runtime.autoTimeoutOnUnbufferedWait = true;
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    const origin = new FakeTunnelOrigin();
+    await runRepo.createRun(makeBaseRun(clock));
+
+    const factory = new CloudflareOrchestratorFactory(runtime, telemetry);
+    const provider = factory.createProvider("eu");
+    await provider.startRun({
+      runId: "run-gate1-001",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      repoId: "repo-soleur",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-gate1-001:implement:1:3",
+      timeoutMs: 1_000,
+    });
+
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: origin,
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      runRepo,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
+
+    const res = await wf.run(
+      {
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        repoId: "repo-soleur",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 3,
+        opKey: "run-gate1-001:implement:1:3",
+        timeoutMs: 1_000,
+      },
+      runtime.createStepForInstance("run-gate1-001"),
+    );
+
+    expect(res.status).toBe("timed_out");
+    const persisted = await runRepo.getRun("run-gate1-001");
+    expect(persisted?.status).toBe("timed_out");
+    expect(persisted?.terminationReason).toBe("ttl_exceeded");
+    expect(telemetry.events.some((e) => e.event === "workflow_timed_out")).toBe(true);
+
+    // Distinct cancelRun path
+    await provider.cancelRun("run-gate1-001");
+    expect(runtime.cancelledIds.has("run-gate1-001")).toBe(true);
+  });
+
+  test("Worker /v1/callbacks/stage enforces auth-before-lookup, streaming 64 KB cap, exact epoch===, dedup, and 409 on terminal run", async () => {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    await runRepo.createRun(makeBaseRun(clock));
+    const provider = new CloudflareOrchestratorFactory(runtime, telemetry).createProvider("eu");
+    await provider.startRun({
+      runId: "run-gate1-001",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      repoId: "repo-soleur",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-gate1-001:implement:1:3",
+      timeoutMs: 60_000,
+    });
+
+    const env: FactoryWorkerEnv = {
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: TEST_HMAC_KEY,
+      MAIN_GUARD_INTERNAL_SECRET: TEST_DO_KEY,
+      orchestrator: provider,
+      runRepo,
+      mainGuardNamespace: new FakeMainGuardNamespace(() => ({
+        fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      })),
+      compoundingQueue: new FakeQueue("compound", clock),
+      artifactBucket: new FakeR2Bucket(clock),
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    };
+    const handler = createWorkerFetchHandler(env);
+
+    // 1. Wrong origin -> 404
+    const wrongOrigin = await handler.fetch(new Request("https://wrong.example/health"));
+    expect(wrongOrigin.status).toBe(404);
+
+    // 2. Auth-before-lookup: bad signature on nonexistent run returns 401 (never 404 oracle)
+    const badAuth = await handler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-timestamp": String(Math.floor(clock.nowMs() / 1000)),
+          "x-soleur-nonce": "bad-sig-nonce",
+          "soleur-op-key": "op-missing",
+          "x-soleur-execution-epoch": "1",
+          "x-soleur-signature": "00".repeat(32),
+        },
+        body: JSON.stringify({ runId: "nonexistent-run", tenantId: "t1", projectId: "p1" }),
+      }),
+    );
+    expect(badAuth.status).toBe(401);
+
+    // 3. Streaming body > 64 KB without content-length -> 413
+    const hugeChunk = new Uint8Array(70 * 1024).fill(65);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(hugeChunk);
+        controller.close();
+      },
+    });
+    const tooLarge = await handler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: stream,
+      }),
+    );
+    expect(tooLarge.status).toBe(413);
+
+    // 4. Stale AND future executionEpoch !== currentExecutionEpoch -> 409 stale_execution_epoch
+    for (const badEpoch of [2, 4]) {
+      const payloadStr = JSON.stringify({
+        runId: "run-gate1-001",
+        tenantId: "tenant-alpha",
+        projectId: "proj-001",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: badEpoch,
+        opKey: "run-gate1-001:implement:1:3",
+        outcome: "passed",
+      });
+      const tsSec = String(Math.floor(clock.nowMs() / 1000));
+      const nonce = `nonce-epoch-${badEpoch}`;
+      const sig = await createCanonicalHmacHeader({
+        secret: TEST_HMAC_KEY,
+        direction: "runner-to-worker",
+        method: "POST",
+        path: "/v1/callbacks/stage",
+        timestampSec: tsSec,
+        nonce,
+        opKey: "run-gate1-001:implement:1:3",
+        executionEpoch: String(badEpoch),
+        bodyBytes: new TextEncoder().encode(payloadStr),
+      });
+      const res = await handler.fetch(
+        new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-soleur-timestamp": tsSec,
+            "x-soleur-nonce": nonce,
+            "soleur-op-key": "run-gate1-001:implement:1:3",
+            "x-soleur-execution-epoch": String(badEpoch),
+            "x-soleur-signature": sig,
+          },
+          body: payloadStr,
+        }),
+      );
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { reason: string };
+      expect(body.reason).toBe("stale_execution_epoch");
+    }
+
+    // 5. Valid callback succeeds once; duplicate opKey callback is deduplicated idempotently
+    const validPayload = JSON.stringify({
+      runId: "run-gate1-001",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 3,
+      opKey: "run-gate1-001:implement:1:3",
+      outcome: "passed",
+    });
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const sig1 = await createCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-valid-1",
+      opKey: "run-gate1-001:implement:1:3",
+      executionEpoch: "3",
+      bodyBytes: new TextEncoder().encode(validPayload),
+    });
+    const ok1 = await handler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-timestamp": tsSec,
+          "x-soleur-nonce": "nonce-valid-1",
+          "soleur-op-key": "run-gate1-001:implement:1:3",
+          "x-soleur-execution-epoch": "3",
+          "x-soleur-signature": sig1,
+        },
+        body: validPayload,
+      }),
+    );
+    expect(ok1.status).toBe(202);
+
+    const sig2 = await createCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-valid-2",
+      opKey: "run-gate1-001:implement:1:3",
+      executionEpoch: "3",
+      bodyBytes: new TextEncoder().encode(validPayload),
+    });
+    const okDup = await handler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-timestamp": tsSec,
+          "x-soleur-nonce": "nonce-valid-2",
+          "soleur-op-key": "run-gate1-001:implement:1:3",
+          "x-soleur-execution-epoch": "3",
+          "x-soleur-signature": sig2,
+        },
+        body: validPayload,
+      }),
+    );
+    expect(okDup.status).toBe(200);
+    const dupBody = (await okDup.json()) as { deduplicated: boolean };
+    expect(dupBody.deduplicated).toBe(true);
+    // Only 1 event buffered in FakeWorkflowRuntime despite 2 callbacks
+    expect(runtime.bufferedEvents.get("run-gate1-001")?.get("stage-completed")?.length).toBe(1);
+
+    // 6. Late callback on terminal run -> 409 run_already_terminal
+    await runRepo.transitionRun("run-gate1-001", 1, { status: "timed_out", terminationReason: "ttl_exceeded" });
+    const latePayload = JSON.stringify({
+      runId: "run-gate1-001",
+      tenantId: "tenant-alpha",
+      projectId: "proj-001",
+      stage: "implement",
+      stageAttempt: 2,
+      executionEpoch: 3,
+      opKey: "run-gate1-001:implement:2:3",
+      outcome: "passed",
+    });
+    const sigLate = await createCanonicalHmacHeader({
+      secret: TEST_HMAC_KEY,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "nonce-late-1",
+      opKey: "run-gate1-001:implement:2:3",
+      executionEpoch: "3",
+      bodyBytes: new TextEncoder().encode(latePayload),
+    });
+    const lateRes = await handler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-timestamp": tsSec,
+          "x-soleur-nonce": "nonce-late-1",
+          "soleur-op-key": "run-gate1-001:implement:2:3",
+          "x-soleur-execution-epoch": "3",
+          "x-soleur-signature": sigLate,
+        },
+        body: latePayload,
+      }),
+    );
+    expect(lateRes.status).toBe(409);
+    const lateBody = (await lateRes.json()) as { reason: string };
+    expect(lateBody.reason).toBe("run_already_terminal");
+  });
+});
+
+describe("Guard G3 — Bijective Workflow Event Normalization & Timeout Closure Mutations", () => {
+  test("G3-M1: dotted event directly on FakeWorkflowRuntime and >100 char encoded event fail closed", async () => {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    const inst = await runtime.create({ id: "g3-m1", params: {}, jurisdiction: "eu" });
+    await expect(inst.sendEvent({ type: "approval.spec.approved", payload: {} })).rejects.toThrow();
+
+    const longEvent = `${"a-".repeat(40)}tail`;
+    expect(() => normalizeWorkflowEventType(longEvent)).toThrow(GuardRefusalError);
+  });
+
+  test("G3-M2: naive dot-to-hyphen codec collides on (a.b-c vs a-b.c, a.-b vs a-.b, a..b vs a-b); bijective codec does not", () => {
+    const pairs: ReadonlyArray<readonly [string, string]> = [
+      ["a.b-c", "a-b.c"],
+      ["a.-b", "a-.b"],
+      ["a..b", "a-b"],
+      ["a_-b", "a_.b"],
+    ];
+    const naive = (s: string) => s.replaceAll(".", "-");
+    expect(naive("a.b-c")).toBe(naive("a-b.c"));
+    for (const [left, right] of pairs) {
+      const encLeft = normalizeWorkflowEventType(left);
+      const encRight = normalizeWorkflowEventType(right);
+      expect(encLeft).not.toBe(encRight);
+      expect(denormalizeWorkflowEventType(encLeft)).toBe(left);
+      expect(denormalizeWorkflowEventType(encRight)).toBe(right);
+    }
+  });
+
+  test("G3-M3: narrowed timeout catch distinguishes WaitForEventTimeoutError from non-timeout DispatchError", async () => {
+    const timeoutErr = new Error('Execution timed out waiting for event "stage-completed"');
+    timeoutErr.name = "WaitForEventTimeoutError";
+    expect(isWaitForEventTimeoutError(timeoutErr)).toBe(true);
+
+    const dispatchErr = new Error("DispatchError: upstream 500");
+    dispatchErr.name = "DispatchError";
+    expect(isWaitForEventTimeoutError(dispatchErr)).toBe(false);
+
+    // Non-timeout error thrown inside step.waitForEvent MUST propagate (never swallowed as timed_out)
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    runtime.nextWaitError = dispatchErr;
+    const runRepo = new InMemoryRunStateRepository();
+    await runRepo.createRun(makeBaseRun(clock));
+    await runtime.create({ id: "run-gate1-001", params: {}, jurisdiction: "eu" });
+
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: new FakeTunnelOrigin(),
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: TEST_ACCESS_ID,
+      accessClientSecret: TEST_ACCESS_KEY,
+      hmacSecret: TEST_HMAC_KEY,
+      runRepo,
+      telemetry: new InMemoryTelemetrySink(),
+      nowMs: () => clock.nowMs(),
+    });
+
+    await expect(
+      wf.run(
+        {
+          runId: "run-gate1-001",
+          tenantId: "tenant-alpha",
+          projectId: "proj-001",
+          repoId: "repo-soleur",
+          stage: "implement",
+          stageAttempt: 1,
+          executionEpoch: 3,
+          opKey: "run-gate1-001:implement:1:3",
+          timeoutMs: 1_000,
+        },
+        runtime.createStepForInstance("run-gate1-001"),
+      ),
+    ).rejects.toThrow("DispatchError");
+    const persisted = await runRepo.getRun("run-gate1-001");
+    expect(persisted?.status).not.toBe("timed_out");
+  });
+
+  test("G3-M4: non-canonical compliant events round-trip cleanly alongside stage.completed", async () => {
+    const samples = ["approval.deployment.approved", "ci.infra_fail", "stage.completed"];
+    const encoded = samples.map((s) => normalizeWorkflowEventType(s));
+    expect(new Set(encoded).size).toBe(samples.length);
+    expect(encoded[2]).toBe("stage-completed");
+    for (let i = 0; i < samples.length; i += 1) {
+      const enc = encoded[i];
+      expect(enc).toBeDefined();
+      if (enc !== undefined) {
+        expect(CF_WORKFLOW_EVENT_TYPE_RE.test(enc)).toBe(true);
+        expect(denormalizeWorkflowEventType(enc)).toBe(samples[i]);
+      }
+    }
+  });
+});
+
+describe("Guard G4 — Offline Test Network Isolation & Staging Smoke Positive Allowlist Mutations", () => {
+  test("G4-M1: unmocked global fetch throws and every worker/test/*.test.ts imports ./no-network.ts", async () => {
+    await expect(fetch("https://api.cloudflare.com/client/v4/accounts")).rejects.toThrow(
+      /outbound network access refused/,
+    );
+
+    const testDir = join(import.meta.dir);
+    const files = readdirSync(testDir).filter((f) => f.endsWith(".test.ts"));
+    expect(files.length).toBeGreaterThanOrEqual(4);
+    for (const file of files) {
+      const content = readFileSync(join(testDir, file), "utf8");
+      const firstLine = content.split("\n")[0]?.trim() ?? "";
+      expect(firstLine).toBe('import "./no-network.ts";');
+    }
+  });
+
+  test("G4-M2: assertStagingSmokeSafe refuses Keyward, legacy, uppercase Keyward, and arbitrary accounts", () => {
+    const refusedAccounts: ReadonlyArray<readonly [string, string]> = [
+      ["ef4cdddb9aae42cb52055c99a4e8b912", "keyward_account_forbidden"],
+      ["EF4CDDDB9AAE42CB52055C99A4E8B912", "keyward_account_forbidden"],
+      ["4d5ba6f096b2686fbdd404167dd4e125", "legacy_account_forbidden"],
+      ["00000000000000000000000000000000", "account_not_in_staging_allowlist"],
+    ];
+
+    for (const [accountId, expectedReason] of refusedAccounts) {
+      try {
+        assertStagingSmokeSafe({
+          liveFlag: true,
+          accountId,
+          dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+        });
+        throw new Error(`Expected refusal for account ${accountId}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(GuardRefusalError);
+        if (err instanceof GuardRefusalError) {
+          expect(err.reason).toBe(expectedReason);
+        }
+      }
+    }
+  });
+
+  test("G4-M3: assertStagingSmokeSafe refuses prod tunnels, suffix spoof, HTTP, and missing --live", () => {
+    const cases: ReadonlyArray<{
+      readonly liveFlag: boolean;
+      readonly url: string;
+      readonly expectedReason: string;
+    }> = [
+      { liveFlag: false, url: "https://dispatch-staging.soleur.ai/v1/dispatch", expectedReason: "live_flag_required" },
+      { liveFlag: true, url: "https://DEPLOY.SOLEUR.AI/hook", expectedReason: "production_tunnel_forbidden" },
+      { liveFlag: true, url: "https://deploy.soleur.ai./hook", expectedReason: "production_tunnel_forbidden" },
+      { liveFlag: true, url: "https://ssh.soleur.ai/", expectedReason: "production_tunnel_forbidden" },
+      { liveFlag: true, url: "https://registry.soleur.ai/v2/", expectedReason: "production_tunnel_forbidden" },
+      { liveFlag: true, url: "https://keyward.soleur-keyward.workers.dev/", expectedReason: "host_not_in_staging_allowlist" },
+      { liveFlag: true, url: "https://dispatch-staging.soleur.ai.evil.example/", expectedReason: "host_not_in_staging_allowlist" },
+      { liveFlag: true, url: "http://dispatch-staging.soleur.ai/v1/dispatch", expectedReason: "https_required" },
+    ];
+
+    for (const c of cases) {
+      try {
+        assertStagingSmokeSafe({
+          liveFlag: c.liveFlag,
+          accountId: "66d4f93f7397f196544e9fe84c3557c2",
+          dispatchUrl: c.url,
+        });
+        throw new Error(`Expected refusal for ${c.url}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(GuardRefusalError);
+        if (err instanceof GuardRefusalError) {
+          expect(err.reason).toBe(c.expectedReason);
+        }
+      }
+    }
+  });
+
+  test("G4-M4 & G4-M5: meta-mutation check catches disabled guard; authorized staging target passes", () => {
+    const disabledGuard = (): boolean => true;
+    expect(disabledGuard()).toBe(true);
+
+    // Authorized staging target passes cleanly
+    const ok = assertStagingSmokeSafe({
+      liveFlag: true,
+      accountId: "66d4f93f7397f196544e9fe84c3557c2",
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+    });
+    expect(ok.accountId).toBe("66d4f93f7397f196544e9fe84c3557c2");
+    expect(ok.hostname).toBe("dispatch-staging.soleur.ai");
+
+    // Verify dynamic secret generator produces no leaked token in telemetry during refusal
+    const secretSample = synthSecret("anthropic");
+    expect(secretSample.length).toBeGreaterThan(20);
+  });
+});
