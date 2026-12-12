@@ -109,17 +109,16 @@ const CLAUDE_CODE_FLAGS = [
 
 // Verbatim prompt extracted from
 // .github/workflows/scheduled-content-generator.yml.
-const CONTENT_GENERATOR_PROMPT = `IMPORTANT: This is an automated CI workflow. Do NOT push directly to main.
+export const CONTENT_GENERATOR_PROMPT = `IMPORTANT: This is an automated CI workflow. Do NOT push directly to main.
 
 MILESTONE RULE: Every gh issue create command must include --milestone "Post-MVP / Later".
 
 STEP 1 — Select topic from queue:
-Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority item without a "generated_date" annotation. Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.
+Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.
 
-If ALL items have a generated_date:
-  STEP 1b — Run /soleur:growth plan "Company-as-a-Service content for solo founders building with AI"
-  Extract the single highest-priority P1 content suggestion.
-  If no usable topic, create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and stop.
+If ALL open items have a generated_date or the queue carries an active hold banner:
+  STEP 1b — Queue hold (Ref #13980): do NOT run growth planning or invent a topic while the Segment B realignment is in progress.
+  Create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and milestone "Post-MVP / Later" noting that the content queue is held until Wave 2b ships, and stop.
 
 STEP 2 — Generate article:
 Run /soleur:content-writer <topic> --headless
