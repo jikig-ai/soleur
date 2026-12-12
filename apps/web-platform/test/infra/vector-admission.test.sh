@@ -251,6 +251,14 @@ run_case "tagged host-kernel-marker PRIORITY 6 (the periodic marker line)" \
 run_case "tagged host-kernel-marker PRIORITY 3 (a stderr fault line single-ships via Source 4, not the {3,4} arm)" \
   '{"_SYSTEMD_UNIT":"host-kernel-marker.service","SYSLOG_IDENTIFIER":"host-kernel-marker","PRIORITY":"3"}' \
   "host_scripts_journald"
+# #13782: periodic SOLEUR_WEBHOOK_TLS_HEALTH (PRIORITY 6) and user.crit SOLEUR_WEBHOOK_TLS_REFUSED (PRIORITY 2)
+# single-ship via Source 4; both exclude mirrors keep Source 1 and Source 2 from double-shipping.
+run_case "tagged webhook-tls-health PRIORITY 6 (periodic SOLEUR_WEBHOOK_TLS_HEALTH row)" \
+  '{"_SYSTEMD_UNIT":"soleur-webhook-tls-health.service","SYSLOG_IDENTIFIER":"webhook-tls-health","PRIORITY":"6"}' \
+  "host_scripts_journald"
+run_case "tagged webhook-tls-health PRIORITY 2 (CRIT SOLEUR_WEBHOOK_TLS_REFUSED single-ships via Source 4, not Source 2)" \
+  '{"_SYSTEMD_UNIT":"soleur-webhook-tls-health.service","SYSLOG_IDENTIFIER":"webhook-tls-health","PRIORITY":"2"}' \
+  "host_scripts_journald"
 
 # Container rows: Docker's journald driver maps fd1 -> PRIORITY 6, fd2 -> 3.
 # Stderr used to double-ship via Source 1's {0..4} arm AND its container source.
@@ -421,6 +429,14 @@ emit("host-kernel-marker (#12007) is in Source 4's include AND in both exclude m
      "S4-incl: %s S1-excl: %s S2-excl: %s" % (HKM_TAG in (s4.get("include", {}).get("SYSLOG_IDENTIFIER") or []),
                                               HKM_TAG in (s1.get("exclude", {}).get("SYSLOG_IDENTIFIER") or []),
                                               HKM_TAG in (s2.get("exclude", {}).get("SYSLOG_IDENTIFIER") or [])))
+WTLS_TAG = "webhook-tls-health"
+emit("webhook-tls-health (#13782) is in Source 4's include AND in both exclude mirrors",
+     WTLS_TAG in (s4.get("include", {}).get("SYSLOG_IDENTIFIER") or [])
+     and WTLS_TAG in (s1.get("exclude", {}).get("SYSLOG_IDENTIFIER") or [])
+     and WTLS_TAG in (s2.get("exclude", {}).get("SYSLOG_IDENTIFIER") or []),
+     "S4-incl: %s S1-excl: %s S2-excl: %s" % (WTLS_TAG in (s4.get("include", {}).get("SYSLOG_IDENTIFIER") or []),
+                                              WTLS_TAG in (s1.get("exclude", {}).get("SYSLOG_IDENTIFIER") or []),
+                                              WTLS_TAG in (s2.get("exclude", {}).get("SYSLOG_IDENTIFIER") or [])))
 
 emit("host_metrics is a non-journald source (metrics records never enter this evaluator)",
      S.get("host_metrics", {}).get("type") == "host_metrics",
@@ -580,12 +596,12 @@ fi
 # its own if, exiting inside the block — a stranded run must never report clean.
 # Ratchet this number in the same commit that adds a case; it is the measured
 # green count, zero headroom (the convention the sibling suites use). ---
-if [[ "$cases" -lt 61 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d verdicts recorded, floor is 61 — fixtures or pins were deleted\n' "$cases" >&2
+if [[ "$cases" -lt 64 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d verdicts recorded, floor is 64 — fixtures or pins were deleted\n' "$cases" >&2
   exit 1
 fi
 
-printf '\n=== %d ok, %d no (%d cases, floor 61) ===\n' "$ok_count" "$no_count" "$cases"
+printf '\n=== %d ok, %d no (%d cases, floor 64) ===\n' "$ok_count" "$no_count" "$cases"
 if (( no_count == 0 && ${#LEDGER[@]} == 0 )); then
   echo "PASSED"
   exit 0

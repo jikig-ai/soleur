@@ -129,6 +129,12 @@ infra/
 !infra/luks-monitor.sh
 !infra/luks-monitor.service
 !infra/luks-monitor.timer
+# (#13782, ADR-346) Deploy webhook TLS 1.3 terminator + health timer (3-way lockstep with Dockerfile + server.tf).
+!infra/webhook-tls.conf.tmpl
+!infra/soleur-webhook-tls.sh
+!infra/soleur-webhook-tls.service
+!infra/soleur-webhook-tls-health.service
+!infra/soleur-webhook-tls-health.timer
 scripts/
 # Allow the post-build dev-signin grep gate (R3 / feat-dev-signin-bypass).
 # The Dockerfile builder stage runs `bash scripts/assert-dev-signin-eliminated.sh`
