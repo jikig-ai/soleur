@@ -1,4 +1,4 @@
-import path from "path";
+import path from "node:path";
 import { isPathInWorkspace } from "./sandbox";
 
 /**
@@ -15,14 +15,16 @@ export const READ_ONLY_PROVIDER_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Returns true iff `toolName` is strictly read-only AND `rawPath` is an absolute
- * path whose canonicalized `realpathSync` target sits inside `providersPath`.
+ * Returns true iff `toolName` is strictly read-only AND `rawPath` is an exact
+ * (unpadded) absolute path whose canonicalized `realpathSync` target sits
+ * inside `providersPath`.
  *
  * Security invariants:
- * - Short-circuits `false` when `providersPath` is empty/unset (prevents
- *   `path.resolve("") === process.cwd()` from opening `/app`).
- * - Requires `path.isAbsolute(rawPath.trim())` so a relative workspace symlink
- *   (`evil -> /etc/passwd`) cannot be anchored against `providersPath`.
+ * - Short-circuits `false` when `providersPath` is empty/unset or non-absolute
+ *   (prevents `path.resolve("") === process.cwd()` from opening `/app`).
+ * - Requires `rawPath === rawPath.trim()` AND `path.isAbsolute(rawPath)` so
+ *   neither leading-whitespace ambiguity (#10455) nor a relative workspace
+ *   symlink (`evil -> /etc/passwd`) can be anchored against `providersPath`.
  * - Intended to be called per-field inside `pathFieldsEscape` so every path
  *   field in a multi-field call is checked independently (#10455).
  *
@@ -35,10 +37,10 @@ export function isReadOnlyProviderPath(
   rawPath: string,
   providersPath: string | undefined,
 ): boolean {
-  if (!providersPath || !providersPath.trim()) return false;
+  if (!providersPath || !path.isAbsolute(providersPath)) return false;
   if (!READ_ONLY_PROVIDER_TOOLS.has(toolName)) return false;
-  if (!rawPath) return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || !path.isAbsolute(trimmed)) return false;
-  return isPathInWorkspace(trimmed, providersPath);
+  if (!rawPath || rawPath !== rawPath.trim() || !path.isAbsolute(rawPath)) {
+    return false;
+  }
+  return isPathInWorkspace(rawPath, providersPath);
 }

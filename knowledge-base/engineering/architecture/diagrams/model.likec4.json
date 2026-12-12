@@ -820,7 +820,7 @@
 },
 "technology": "Markdown SKILL.md",
 "description": {
-"txt": "113 workflow skills — brainstorm, plan, work, review, compound, cohort-status, provider-skills, etc. (ADR-346 ships zero-dep scripts/sync-providers.mjs + providers.lock.json hydrating SHA256-verified markdown-only provider packs into ~/.soleur/providers/ on CLI)"
+"txt": "114 workflow skills — brainstorm, plan, work, review, compound, cohort-status, provider-skills, etc. (ADR-346 ships zero-dep scripts/sync-providers.mjs + providers.lock.json hydrating SHA256-verified markdown-only provider packs into ~/.soleur/providers/ on CLI)"
 },
 "title": "Skills",
 "kind": "container",
@@ -20208,7 +20208,7 @@
 "size": "md"
 },
 "description": {
-"txt": "113 workflow skills — brainstorm, plan, work, review, compound, cohort-status, provider-skills, etc. (ADR-346 ships zero-dep scripts/sync-providers.mjs + providers.lock.json hydrating SHA256-verified markdown-only provider packs into ~/.soleur/providers/ on CLI)"
+"txt": "114 workflow skills — brainstorm, plan, work, review, compound, cohort-status, provider-skills, etc. (ADR-346 ships zero-dep scripts/sync-providers.mjs + providers.lock.json hydrating SHA256-verified markdown-only provider packs into ~/.soleur/providers/ on CLI)"
 },
 "tags": [],
 "notation": "Container",

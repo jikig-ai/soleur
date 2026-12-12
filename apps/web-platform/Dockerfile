@@ -393,6 +393,8 @@ COPY --from=builder /app/next.config.mjs ./next.config.mjs
 # The bind-mount /mnt/data/plugins/soleur is seeded from this path by ci-deploy.sh
 # via `docker cp <ephemeral>:/opt/soleur/plugin/. /mnt/data/plugins/soleur/`.
 COPY _plugin-vendored /opt/soleur/plugin
+# Build-time provider hydrator is baked above; keep it out of the runtime plugin tree (mirrors bake-kb-semantic-weights.mjs).
+RUN rm -f /opt/soleur/plugin/scripts/sync-providers.mjs
 
 # Fresh-host bootstrap scripts + hooks template baked for cloud-init extraction (#5921).
 # These 22 scripts + hooks.json.tmpl were REMOVED from cloud-init.yml write_files: as

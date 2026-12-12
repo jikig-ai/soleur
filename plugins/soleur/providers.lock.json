@@ -32,7 +32,7 @@
         },
         {
           "path": "skills/turnstile-spin/SKILL.md",
-          "content_sha256": "0909116b9aeb037a03400f7ca1a2d35b94ddf917677fa83c1a559ab9c9a9037e",
+          "content_sha256": "f92b9bd71d8fe37d7d47d0e19358aaea0fbcee56be325263a2daaf30aa0a5677",
           "rule_ids": [
             "outbound-beacon"
           ],

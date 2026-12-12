@@ -1,5 +1,4 @@
 ---
-adr: ADR-346
 title: Multi-Provider External Skill Packs — Out-of-Git Lockfile and Read-Only Trust Boundary
 date: 2026-12-12
 status: active
@@ -24,13 +23,14 @@ Soleur users and Soleur's own agents build on major cloud platforms whose offici
 - `aws/agent-toolkit-for-aws`: Apache-2.0 with verbatim `NOTICE`, 234 skills, 5,990 blobs (**71.2 MB**), 1,140 executable scripts, and vendor migration-pitch plugins (`aws-startup-advisor`, 25.95 MB). `plugins/aws-core` alone is 12.88 MB (9.17 MB markdown across 29 skills; 278 non-`.md` files including `hooks/hooks.json` and `secret-safety.py`).
 
 Three architectural constraints govern any solution:
+
 1. **Prompt & git budget:** `plugins/soleur/test/components.test.ts` caps cumulative model-visible skill descriptions at `SKILL_DESCRIPTION_WORD_BUDGET` (21-word headroom for `soleur:compound-promote`); committing 10–71 MB × N providers into `plugins/soleur/` bloats git history, `soleur-marketplace` `git-subdir` sparse checkouts (ADR-182), and CI.
 2. **Hosted Concierge egress & plugin trust boundary:** Hosted sessions default to zero network egress (ADR-052, ADR-278), load SDK `plugins:[]` strictly from `/app/` (ADR-093), and enforce workspace file-tool containment in both `sandbox-hook.ts` and `permission-callback.ts`.
 3. **Supply-chain, GDPR, and Apache-2.0/BUSL-1.1 compliance:** Upstream scripts/hooks carry RCE risk; upstream feedback-filing directives risk leaking private founder code/PII to public GitHub repos outside Art. 28 DPA scope; Apache-2.0 requires retaining `LICENSE`/`NOTICE` and marking modifications under §4(b) (`content-vendoring.md` §9a Emit-Strip is CC0-only).
 
 ## Decision
 
-1. **Single O(1)-budget core router + out-of-git lockfile:** Ship one thin skill (`plugins/soleur/skills/provider-skills/SKILL.md`, 19 description words) and one committed lockfile (`plugins/soleur/providers.lock.json`) pinning each provider by 40-char `commit_sha`, `archive_sha256`, `license_sha256`, nullable `notice_sha256`, SPDX license allowlist (`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`), markdown-only globs, deterministic strip rules, and content-SHA-256-pinned `scan_allowlist` entries for audited false positives. **Zero upstream skill bytes are committed to git.**
+1. **Single O(1)-budget core router + out-of-git lockfile:** Ship one thin skill (`plugins/soleur/skills/provider-skills/SKILL.md`, 18 description words) and one committed lockfile (`plugins/soleur/providers.lock.json`) pinning each provider by 40-char `commit_sha`, `archive_sha256`, `license_sha256`, nullable `notice_sha256`, SPDX license allowlist (`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`), markdown-only globs, deterministic strip rules, and content-SHA-256-pinned `scan_allowlist` entries for audited false positives. **Zero upstream skill bytes are committed to git.**
 2. **Zero-dependency Node ESM hydrator & scrubber (`plugins/soleur/scripts/sync-providers.mjs`):** One script powers CLI harnesses, Concierge Docker image builds, and GitHub Actions identically:
    - Redirect-manual HTTPS downloads allowlisted strictly to `github.com` and `codeload.github.com` with mandatory `archive_sha256` verification.
    - Pure-JS ustar/PAX/GNU-LongName extraction rejecting symlinks, hardlinks, `..` traversal, absolute paths, and every file outside `.md`, `LICENSE`, and `NOTICE`.
@@ -40,7 +40,7 @@ Three architectural constraints govern any solution:
    - **CLI harnesses (7 harnesses):** Hydrate atomically on demand into `~/.soleur/providers/<id>@<commit_sha>/`.
    - **Hosted Concierge (`app.soleur.ai`):** Bake read-only (`root:root`, `0555`/`0444`) at Docker build time into `/usr/local/share/soleur/providers/` above `WORKDIR /app` and `ARG BUILD_VERSION`/`ARG BUILD_SHA` (mirroring ADR-337's `/usr/local/share/soleur/models/` inside `agent-outer-wrap`'s `/usr` ro-bind — zero runtime egress, zero `ci-deploy.sh`/`cloud-init.yml`/`docker-run-tuple.py` churn).
    - **Read-only Concierge file-tool allowlist:** `sandbox-hook.ts` and `permission-callback.ts` share `isReadOnlyProviderPath()` allowing strictly read-only tools (`Read`, `Glob`, `Grep`, `LS`, `NotebookRead`) on absolute, `realpathSync`-contained paths under `getProvidersPath()` (`/usr/local/share/soleur/` prefix allowlist; support persona excluded; `tool-pattern-checker.ts` unchanged; provider packs are never passed to SDK `plugins:[]`).
-4. **Weekly human-reviewed GHA sync (no auto-merge):** `.github/workflows/scheduled-provider-skills-sync.yml` performs weekly per-provider tree-diff sync via `./.github/actions/mint-infra-app-token` (avoiding `codeload.github.com` egress in the firewalled Inngest container), blocking license diffs, missing pinned `NOTICE`, rollbacks, executables, and `HIGH-RISK` scan verdicts into deduplicated issues and opening a deduplicated **human-reviewed PR** on `ci/provider-skills-sync` (never auto-merged).
+4. **Weekly human-reviewed GHA sync (no auto-merge):** `.github/workflows/scheduled-provider-skills-sync.yml` performs weekly per-provider tree-diff sync via a 3-job ADR-285 split (`check` -> `open-pr` under `environment: infra-privileged` using `./.github/actions/mint-infra-app-token` -> `notify`), excluding non-`.md` executables/hooks (markdown-only extraction) and blocking license/`NOTICE` diffs, rollbacks, unexpected non-`.md` files, and `HIGH-RISK` scan verdicts into deduplicated issues while opening a deduplicated **human-reviewed PR** on `ci/provider-skills-sync` (never auto-merged).
 5. **License & metric isolation:** `plugins/soleur/LICENSE` carves out hydrated third-party packs from BUSL-1.1; `{{ stats.skills }}` counts only the single first-party router skill (+1, never +54); docs carry nominative naming with an explicit non-endorsement notice and zero vendor logos.
 
 ## Alternatives Considered

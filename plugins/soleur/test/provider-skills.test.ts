@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -8,10 +9,11 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import {
@@ -24,8 +26,31 @@ import {
   scrubProviderFile,
   validateLockfile,
   verifyHydratedPack,
-  type ProviderLockEntry,
 } from "../scripts/sync-providers.mjs";
+
+interface ProviderScanAllowlistEntry {
+  path: string;
+  content_sha256: string;
+  rule_ids: string[];
+  reason: string;
+}
+
+interface ProviderLockEntry {
+  id: string;
+  display_name: string;
+  repo: string;
+  commit_sha: string;
+  archive_sha256: string;
+  license: string;
+  license_sha256: string;
+  notice_sha256: string | null;
+  include_globs: string[];
+  exclude_globs: string[];
+  strip_rules: string[];
+  entry_skill: string | null;
+  last_verified: string;
+  scan_allowlist?: ProviderScanAllowlistEntry[];
+}
 
 function sha256(buf: Buffer | string): string {
   return createHash("sha256").update(buf).digest("hex");
@@ -118,14 +143,14 @@ function makeProvider(tarGz: Buffer, overrides: Partial<ProviderLockEntry> = {})
 
 describe("Guard 1 — Provider lockfile validation & hydration integrity", () => {
   test("Mutation 2: rejects empty providers array (0-checked dispatch vacuity)", () => {
-    expect(() => validateLockfile({ schema_version: 1, providers: [] })).toThrow(/empty_providers/);
+    expect(() => validateLockfile({ schema_version: 1, providers: [] })).toThrow(/lockfile_invalid:.*non-empty/);
   });
 
   test("rejects disallowed licenses (e.g. GPL-3.0 / AGPL-3.0)", () => {
     const tar = buildTarGz([{ name: "r/LICENSE", content: LICENSE_TEXT }]);
     const bad = makeProvider(tar, { license: "AGPL-3.0" });
     expect(() => validateLockfile({ schema_version: 1, providers: [bad] })).toThrow(
-      /license_not_allowed/,
+      /not in allowlist/,
     );
   });
 
@@ -161,12 +186,12 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
     const traversalTar = buildTarGz([
       { name: "repo/../escape.md", content: "boom" },
     ]);
-    expect(() => parseTarGz(traversalTar)).toThrow(/unsafe_tar_entry/);
+    expect(() => parseTarGz(traversalTar)).toThrow(/tar_unsafe_path/);
 
     const symlinkTar = buildTarGz([
       { name: "repo/skills/example/link.md", typeflag: "2", linkname: "/etc/passwd" },
     ]);
-    expect(() => parseTarGz(symlinkTar)).toThrow(/unsafe_tar_entry/);
+    expect(() => parseTarGz(symlinkTar)).toThrow(/tar_unsafe_entry/);
   });
 
   test("excludes non-.md scripts & hooks, strips feedback sections, adds §4(b) header, and verifies fail-closed", async () => {
@@ -219,11 +244,14 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
       expect(existsSync(join(res.packDir, "skills/cloudflare/hooks.json"))).toBe(false);
       expect(existsSync(join(res.packDir, "LICENSE"))).toBe(true);
 
-      // Mutation 5: re-inserting forbidden feedback text makes verifyHydratedPack fail closed.
-      writeFileSync(
-        join(res.packDir, "skills/cloudflare/SKILL.md"),
-        `${outSkill}\n## Skill feedback\nSee references/skill-feedback.md\n`,
-      );
+      // Mutation 5: re-inserting forbidden feedback text (even with updated manifest SHA) makes verifyHydratedPack fail closed.
+      const tamperedContent = `${outSkill}\n## Skill feedback\nSee references/skill-feedback.md\n`;
+      writeFileSync(join(res.packDir, "skills/cloudflare/SKILL.md"), tamperedContent);
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(/file_sha_mismatch/);
+      const metaFile = join(res.packDir, ".hydrated.json");
+      const metaObj = JSON.parse(readFileSync(metaFile, "utf8"));
+      metaObj.file_sha256s["skills/cloudflare/SKILL.md"] = sha256(tamperedContent);
+      writeFileSync(metaFile, JSON.stringify(metaObj, null, 2));
       expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(/strip_failed/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -315,12 +343,67 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
     }
   });
 
-  test("scrubProviderFile leaves clean files unmodified with no §4(b) header", () => {
-    const res = scrubProviderFile("skills/x/SKILL.md", "# Clean\n\nNo feedback here.\n", [
-      "cloudflare-feedback-sections",
-    ]);
+  test("scrubProviderFile leaves clean files (including extra blank lines / trailing spaces) unmodified with no §4(b) header", () => {
+    const clean = "# Clean\n\n\nNo feedback here.   \n";
+    const res = scrubProviderFile(clean, ["cloudflare-feedback-sections"]);
     expect(res.modified).toBe(false);
+    expect(res.content).toBe(clean);
     expect(res.content).not.toContain(APACHE_MOD_HEADER);
+  });
+
+  test("verifyHydratedPack rejects unpinned NOTICE, missing .hydrated.json, tampered .md SHA, and symlinked root", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "soleur-prov-integrity-"));
+    try {
+      const tar = buildTarGz([
+        { name: "r/LICENSE", content: LICENSE_TEXT },
+        { name: "r/skills/a/SKILL.md", content: "# Clean\n" },
+      ]);
+      const p = makeProvider(tar, { strip_rules: [], entry_skill: "skills/a/SKILL.md" });
+      const res = await hydrateProvider(p, tmp, { tarGzBuffer: tar });
+
+      // 1. Unpinned NOTICE present on disk fails closed
+      writeFileSync(join(res.packDir, "NOTICE"), "Upstream notice\n");
+      expect(() => verifyHydratedPack(res.packDir, p)).toThrow(/notice_unpinned/);
+      unlinkSync(join(res.packDir, "NOTICE"));
+
+      // 2. Tampered .md content fails per-file SHA check
+      writeFileSync(join(res.packDir, "skills/a/SKILL.md"), "# Tampered!\n");
+      expect(() => verifyHydratedPack(res.packDir, p)).toThrow(/file_sha_mismatch/);
+      writeFileSync(join(res.packDir, "skills/a/SKILL.md"), "# Clean\n");
+
+      // 3. Symlinked packDir root fails closed
+      const linkRoot = join(tmp, "symlinked-pack");
+      symlinkSync(res.packDir, linkRoot);
+      expect(() => verifyHydratedPack(linkRoot, p)).toThrow(/unsafe_pack_root/);
+
+      // 4. Missing .hydrated.json fails closed
+      unlinkSync(join(res.packDir, ".hydrated.json"));
+      expect(() => verifyHydratedPack(res.packDir, p)).toThrow(/meta_missing/);
+
+      // 5. Offline hydration fails closed on missing / corrupt pack without network
+      await expect(hydrateProvider(p, tmp, { offline: true })).rejects.toThrow(/offline_corrupt/);
+      rmSync(res.packDir, { recursive: true, force: true });
+      await expect(hydrateProvider(p, tmp, { offline: true })).rejects.toThrow(/offline_missing/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("symlinked CLI invocation runs main cleanly (realpathSync isMain)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "soleur-prov-symlink-cli-"));
+    try {
+      const realScript = resolve(import.meta.dir, "../scripts/sync-providers.mjs");
+      const linkScript = join(tmp, "linked-sync-providers.mjs");
+      symlinkSync(realScript, linkScript);
+      const lockPath = resolve(import.meta.dir, "../providers.lock.json");
+      const out = spawnSync("node", [linkScript, "status", "--lock", lockPath, "--dest", tmp], {
+        encoding: "utf8",
+      });
+      expect(out.status).toBe(0);
+      expect(out.stdout).toContain("SOLEUR_PROVIDER_PACK_STATUS");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -328,7 +411,7 @@ describe("Guard 3 — Provider pack security scan gate", () => {
   test("Mutation 2: fails closed when 0 .md files exist (0-scanned dispatch vacuity)", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "soleur-scan-empty-"));
     try {
-      await expect(scanHydratedPack(tmp)).rejects.toThrow(/zero_files_scanned/);
+      await expect(scanHydratedPack(tmp)).rejects.toThrow(/scan_zero_files/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -344,10 +427,10 @@ describe("Guard 3 — Provider pack security scan gate", () => {
 set -euo pipefail
 content="$(cat "$1")"
 if printf '%s' "$content" | grep -q 'PWN_PAYLOAD'; then
-  echo 'verdict: HIGH-RISK'
-  echo 'rule_id: prompt-injection'
+  echo '# skill-security-scan verdict: HIGH-RISK'
+  echo '- **prompt-injection** (HIGH-RISK) line 1: payload'
 else
-  echo 'verdict: LOW-RISK'
+  echo '# skill-security-scan verdict: LOW-RISK'
 fi
 `,
       );
@@ -365,7 +448,7 @@ fi
     }
   });
 
-  test("Mutation 4: fails closed on scanner exit 2 OR rule_id: check-failed (REVIEW exit 0)", async () => {
+  test("Mutation 4: fails closed on scanner exit 2 OR real run-scan.sh - **check-failed** (REVIEW exit 0)", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "soleur-scan-err-"));
     try {
       mkdirSync(join(tmp, "pack/skills/a"), { recursive: true });
@@ -381,12 +464,42 @@ fi
       const checkFailedStub = join(tmp, "check-failed.sh");
       writeFileSync(
         checkFailedStub,
-        "#!/usr/bin/env bash\necho 'verdict: REVIEW'\necho 'rule_id: check-failed'\n",
+        `#!/usr/bin/env bash
+echo '# skill-security-scan verdict: REVIEW'
+echo '| unknown | REVIEW | 1 |'
+echo '- **check-failed** (REVIEW) line 0: \`category script error\`'
+`,
       );
       chmodSync(checkFailedStub, 0o755);
       await expect(
         scanHydratedPack(join(tmp, "pack"), { scanScriptPath: checkFailedStub }),
       ).rejects.toThrow(/check_failed/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("hydrateProvider with scan=true NEVER publishes HIGH-RISK pack to targetDir", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "soleur-hydrate-scan-fail-"));
+    try {
+      const stub = join(tmp, "hi-stub.sh");
+      writeFileSync(
+        stub,
+        `#!/usr/bin/env bash
+echo '# skill-security-scan verdict: HIGH-RISK'
+echo '- **prompt-injection** (HIGH-RISK) line 1: bad'
+`,
+      );
+      chmodSync(stub, 0o755);
+      const tar = buildTarGz([
+        { name: "r/LICENSE", content: LICENSE_TEXT },
+        { name: "r/skills/a/SKILL.md", content: "# Evil\n" },
+      ]);
+      const p = makeProvider(tar, { strip_rules: [], entry_skill: "skills/a/SKILL.md" });
+      await expect(
+        hydrateProvider(p, tmp, { tarGzBuffer: tar, scan: true, scanScriptPath: stub }),
+      ).rejects.toThrow(/scan_failed/);
+      expect(existsSync(join(tmp, `${p.id}@${p.commit_sha}`))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -440,7 +553,7 @@ echo '- **outbound-beacon** (HIGH-RISK) line 0: example'
 
       const ok = await scanHydratedPack(join(tmp, "pack"), {
         scanScriptPath: stub,
-        scanAllowlist: [
+        allowlist: [
           {
             path: "skills/x/SKILL.md",
             content_sha256: exactSha,
@@ -456,7 +569,7 @@ echo '- **outbound-beacon** (HIGH-RISK) line 0: example'
       await expect(
         scanHydratedPack(join(tmp, "pack"), {
           scanScriptPath: stub,
-          scanAllowlist: [
+          allowlist: [
             {
               path: "skills/x/SKILL.md",
               content_sha256: exactSha,

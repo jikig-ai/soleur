@@ -333,6 +333,6 @@ describe("no file-tool enforcement path bypasses the guard", () => {
   });
 
   test("the sandbox hook is attached to the SDK query through createSandboxHook", () => {
-    expect(read("server/agent-runner-query-options.ts")).toMatch(/createSandboxHook\(args\.workspacePath\)/);
+    expect(read("server/agent-runner-query-options.ts")).toMatch(/createSandboxHook\(args\.workspacePath\b/);
   });
 });

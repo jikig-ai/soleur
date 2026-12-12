@@ -27,8 +27,9 @@ Third-party provider skill documentation packs referenced in `providers.lock.jso
 and hydrated outside this repository at runtime or image-build time (such as
 upstream Apache-2.0 documentation from Cloudflare and Amazon Web Services) are
 NOT relicensed under Business Source License 1.1; each hydrated pack remains
-governed exclusively by its own upstream permissive license (`LICENSE` and
-`NOTICE` preserved verbatim inside each hydrated pack). See `NOTICE`.
+governed exclusively by its own upstream permissive license (`LICENSE` — and
+`NOTICE`, where provided upstream — preserved verbatim inside each hydrated
+pack). See `NOTICE`.
 
 Notice
 

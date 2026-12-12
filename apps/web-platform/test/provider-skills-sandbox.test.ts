@@ -86,8 +86,11 @@ describe("getProvidersPath() trust boundary", () => {
     envMut.SOLEUR_PROVIDERS_PATH = "/usr/local/share/soleur/../etc";
     expect(getProvidersPath()).toBe(SOLEUR_PROVIDERS_PATH_DEFAULT);
 
-    envMut.SOLEUR_PROVIDERS_PATH = "/usr/local/share/soleur/providers-v2";
-    expect(getProvidersPath()).toBe("/usr/local/share/soleur/providers-v2");
+    envMut.SOLEUR_PROVIDERS_PATH = "/usr/local/share/soleur/models";
+    expect(getProvidersPath()).toBe(SOLEUR_PROVIDERS_PATH_DEFAULT);
+
+    envMut.SOLEUR_PROVIDERS_PATH = "/usr/local/share/soleur/providers/custom";
+    expect(getProvidersPath()).toBe("/usr/local/share/soleur/providers/custom");
   });
 });
 
@@ -125,8 +128,12 @@ describe("Guard 2 — Hosted Concierge Read-Only Provider Path Allowlist", () =>
       const hook = createSandboxHook(fx.workspacePath);
       const canUseTool = createCanUseTool(makeCtx("command_center"));
 
-      const runHook = async (toolName: string, toolInput: Record<string, unknown>) => {
-        const res = (await hook(
+      const runHook = async (
+        toolName: string,
+        toolInput: Record<string, unknown>,
+        targetHook = hook,
+      ) => {
+        const res = (await targetHook(
           {
             hook_event_name: "PreToolUse",
             tool_name: toolName,
@@ -138,16 +145,20 @@ describe("Guard 2 — Hosted Concierge Read-Only Provider Path Allowlist", () =>
           undefined,
           { signal: new AbortController().signal },
         )) as { hookSpecificOutput?: { permissionDecision?: string } } | undefined;
-        return res?.hookSpecificOutput?.permissionDecision === "deny" ? "deny" : "allow";
+        return res?.hookSpecificOutput?.permissionDecision;
       };
 
-      const runCanUse = async (toolName: string, toolInput: Record<string, unknown>) => {
-        const res = await canUseTool(toolName, toolInput, {
+      const runCanUse = async (
+        toolName: string,
+        toolInput: Record<string, unknown>,
+        targetCanUse = canUseTool,
+      ) => {
+        const res = await targetCanUse(toolName, toolInput, {
           signal: new AbortController().signal,
           toolUseID: "tu-1",
           requestId: "req-1",
         } as never);
-        return res?.behavior === "deny" ? "deny" : "allow";
+        return res?.behavior;
       };
 
       // Mutation 6 (must-PASS non-canonical): Read, Glob (path + relative pattern), Grep, LS on nested aws-core
@@ -187,14 +198,22 @@ describe("Guard 2 — Hosted Concierge Read-Only Provider Path Allowlist", () =>
       expect(await runHook("Glob", { pattern: `${fx.providersPath}/**/*.md` })).toBe("deny");
       expect(await runCanUse("Glob", { pattern: `${fx.providersPath}/**/*.md` })).toBe("deny");
 
-      // Support persona must NOT be widened to read provider packs
+      // Leading-whitespace path MUST stay denied (#10455 trim/no-trim invariant)
+      expect(await runHook("Read", { file_path: ` ${fx.cfSkill}` })).toBe("deny");
+      expect(await runCanUse("Read", { file_path: ` ${fx.cfSkill}` })).toBe("deny");
+
+      // Support persona must NOT be widened to read provider packs at EITHER Layer 1 OR Layer 2
+      const supportHook = createSandboxHook(fx.workspacePath, { allowProviderReads: false });
       const supportCanUse = createCanUseTool(makeCtx("support"));
-      const supportRes = await supportCanUse(
-        "Read",
-        { file_path: fx.cfSkill },
-        { signal: new AbortController().signal, toolUseID: "tu-sup", requestId: "req-sup" } as never,
-      );
-      expect(supportRes?.behavior).toBe("deny");
+      for (const [tool, input] of [
+        ["Read", { file_path: fx.cfSkill }],
+        ["Glob", { path: fx.providersPath, pattern: "**/*.md" }],
+        ["Grep", { path: fx.providersPath, pattern: "Workers" }],
+        ["LS", { path: fx.providersPath }],
+      ] as const) {
+        expect(await runHook(tool, input, supportHook)).toBe("deny");
+        expect(await runCanUse(tool, input, supportCanUse)).toBe("deny");
+      }
     } finally {
       fx.cleanup();
     }
@@ -214,12 +233,18 @@ describe("Dockerfile & .dockerignore provider-pack bake structure", () => {
       resolve(import.meta.dirname, "../Dockerfile"),
       "utf8",
     );
-    const bakeIdx = dockerfile.indexOf("COPY _plugin-vendored/providers.lock.json");
-    const buildShaIdx = dockerfile.indexOf("ARG BUILD_SHA");
+    const instructionLines = dockerfile
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#"));
+    const bakeIdx = instructionLines.findIndex((l) =>
+      l.startsWith("COPY _plugin-vendored/providers.lock.json "),
+    );
+    const buildShaIdx = instructionLines.findIndex((l) => l.startsWith("ARG BUILD_SHA"));
     expect(bakeIdx).toBeGreaterThan(-1);
     expect(buildShaIdx).toBeGreaterThan(bakeIdx);
-    expect(dockerfile).toContain("COPY _plugin-vendored/scripts/sync-providers.mjs");
-    expect(dockerfile).toContain("/usr/local/share/soleur/providers");
-    expect(dockerfile).toContain("chmod -R a+rX,a-w /usr/local/share/soleur/providers");
+    expect(instructionLines.some((l) => l.startsWith("COPY _plugin-vendored/scripts/sync-providers.mjs "))).toBe(true);
+    expect(instructionLines.some((l) => l.includes("chmod -R a+rX,a-w /usr/local/share/soleur/providers"))).toBe(true);
+    expect(instructionLines.some((l) => l.includes("rm -f /opt/soleur/plugin/scripts/sync-providers.mjs"))).toBe(true);
   });
 });

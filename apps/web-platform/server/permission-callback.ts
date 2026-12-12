@@ -48,7 +48,7 @@ import {
 } from "./tool-path-checker";
 import { patternEscapesWorkspace } from "./tool-pattern-checker";
 import { isPathInWorkspace } from "./sandbox";
-import { isReadOnlyProviderPath } from "./provider-path";
+import { isReadOnlyProviderPath, READ_ONLY_PROVIDER_TOOLS } from "./provider-path";
 import { getProvidersPath } from "./plugin-path";
 import {
   createGitCarrierDenyReporter,
@@ -677,12 +677,13 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         });
       }
       const filePath = extractToolPath(toolInput);
-      const providersPath = ctx.persona === "support" ? undefined : getProvidersPath();
+      const allowProviderReads = ctx.persona !== "support" && READ_ONLY_PROVIDER_TOOLS.has(toolName);
       const pathEscapes = pathFieldsEscape(
         toolInput,
         (p) =>
           isPathInWorkspace(p, ctx.workspacePath) ||
-          isReadOnlyProviderPath(toolName, p, providersPath),
+          (allowProviderReads &&
+            isReadOnlyProviderPath(toolName, p, getProvidersPath())),
       );
       const patternEscapes = !pathEscapes && patternEscapesWorkspace(toolName, toolInput);
       if (pathEscapes || patternEscapes) {

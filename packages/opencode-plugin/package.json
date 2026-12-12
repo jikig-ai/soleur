@@ -16,7 +16,8 @@
     "scripts",
     "hooks",
     "lib",
-    ".claude-plugin"
+    ".claude-plugin",
+    "providers.lock.json"
   ],
   "dependencies": {
     "yaml": "^2.8.3"

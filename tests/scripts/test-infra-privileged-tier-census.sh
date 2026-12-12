@@ -2520,9 +2520,11 @@ for rel, (doc, text) in sorted(docs.items()):
     for _job, body in step_sites(doc):
         if any(True for _l, _m in cmd_sites(body, G7F_APP_READ)):
             g7f_fail("outside-read", "%s reads an App value with doppler secrets get outside the composite" % rel)
+# 2026-12-12 (#14052, ADR-346): 5th caller added — workflows/scheduled-provider-skills-sync.yml::open-pr
+# (narrow soleur-infra-app token in environment: infra-privileged; isolated from unprivileged check job).
 g7f_n = len(g7f_callers)
-if CHECK_GIT and g7f_n != 4:
-    g7f_fail("caller-count", "%d callers, the live tree has exactly 4 (a fifth is a deliberate, dated edit here)" % g7f_n)
+if CHECK_GIT and g7f_n != 5:
+    g7f_fail("caller-count", "%d callers, the live tree has exactly 5 (a sixth is a deliberate, dated edit here)" % g7f_n)
 elif g7f_n < 1:
     g7f_fail("caller-count", "no caller of the composite was scanned")
 check("G7f: every mint-infra-app-token call is the narrow shape (no doppler-project, secrets.%s) or the loader-job broad "

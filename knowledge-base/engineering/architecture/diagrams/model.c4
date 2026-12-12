@@ -256,7 +256,7 @@ model {
 
       skills = container "Skills" {
         technology "Markdown SKILL.md"
-        description "113 workflow skills — brainstorm, plan, work, review, compound, cohort-status, provider-skills, etc. (ADR-346 ships zero-dep scripts/sync-providers.mjs + providers.lock.json hydrating SHA256-verified markdown-only provider packs into ~/.soleur/providers/ on CLI)"
+        description "114 workflow skills — brainstorm, plan, work, review, compound, cohort-status, provider-skills, etc. (ADR-346 ships zero-dep scripts/sync-providers.mjs + providers.lock.json hydrating SHA256-verified markdown-only provider packs into ~/.soleur/providers/ on CLI)"
       }
       agents = container "Agents" {
         technology "Markdown Agent Defs"

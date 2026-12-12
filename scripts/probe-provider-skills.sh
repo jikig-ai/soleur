@@ -5,7 +5,8 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCK_FILE="${REPO_ROOT}/plugins/soleur/providers.lock.json"
 HYDRATOR="${REPO_ROOT}/plugins/soleur/scripts/sync-providers.mjs"
 SKILL_FILE="${REPO_ROOT}/plugins/soleur/skills/provider-skills/SKILL.md"
@@ -34,9 +35,13 @@ if (!ids.includes("cloudflare") || !ids.includes("aws-core")) {
 }
 EOF
 
-grep -q 'isReadOnlyProviderPath' "$SANDBOX_HOOK"
-grep -q 'isReadOnlyProviderPath' "$PERM_CALLBACK"
-grep -q '!_plugin-vendored/scripts/sync-providers.mjs' "$DOCKERIGNORE"
-grep -q '/usr/local/share/soleur/providers' "$DOCKERFILE"
+grep -Fq 'isReadOnlyProviderPath' "$SANDBOX_HOOK" \
+  || { echo "PROVIDER_SKILLS_PROBE_FAIL reason=missing_sandbox_hook_guard path=$SANDBOX_HOOK"; exit 1; }
+grep -Fq 'isReadOnlyProviderPath' "$PERM_CALLBACK" \
+  || { echo "PROVIDER_SKILLS_PROBE_FAIL reason=missing_permission_callback_guard path=$PERM_CALLBACK"; exit 1; }
+grep -Fq '!_plugin-vendored/scripts/sync-providers.mjs' "$DOCKERIGNORE" \
+  || { echo "PROVIDER_SKILLS_PROBE_FAIL reason=missing_dockerignore_bang path=$DOCKERIGNORE"; exit 1; }
+grep -Fq '/usr/local/share/soleur/providers' "$DOCKERFILE" \
+  || { echo "PROVIDER_SKILLS_PROBE_FAIL reason=missing_dockerfile_bake path=$DOCKERFILE"; exit 1; }
 
 echo "PROVIDER_SKILLS_PROBE_OK"

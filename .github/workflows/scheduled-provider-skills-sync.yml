@@ -1,37 +1,190 @@
-name: "Scheduled: Provider Skills Sync"
+# Weekly multi-provider external skill pack sync (#14052, ADR-346).
+# Checks pinned third-party skill repositories in plugins/soleur/providers.lock.json,
+# verifies license/NOTICE immutability, rollback absence, markdown-only extraction,
+# deterministic feedback stripping, and full-corpus skill-security-scan.
+#
+# THREE JOBS (ADR-241 / ADR-285 credential isolation, mirroring weakness-miner.yml):
+#   check    No environment, no Doppler secret; downloads/scans upstream tarballs,
+#            files deduplicated alert issues for blocked providers, and uploads ONLY
+#            providers.lock.json + report JSON when updates pass every gate.
+#   open-pr  environment: infra-privileged (main only); fresh checkout, downloads
+#            artifact, re-validates providers.lock.json, mints soleur-infra App token,
+#            pushes via GIT_CONFIG_COUNT (never argv, ADR-280), opens/updates a
+#            human-reviewed PR (NEVER enables auto-merge), and revokes the token.
+#   notify   Failure email notification via ./.github/actions/notify-ops-email.
 
-# Task design (#11015):
-# - task: scheduled-provider-skills-sync
-# - trigger: weekly cron ('23 10 * * 2') + workflow_dispatch
-# - services: reads plugins/soleur/providers.lock.json, GitHub REST API, github.com/codeload.github.com tarballs, and skill-security-scan/scripts/run-scan.sh; writes human-reviewed PR on ci/provider-skills-sync via soleur-infra App token or deduplicated tracking issue
-# - next: human reviewer audits diff + scan report and merges; next release bakes into Concierge
-# - human_reentry: re-dispatch via workflow_dispatch (optional provider filter), edit/close PR, or update providers.lock.json directly
-# - dedupe: commit-SHA equality no-op + single deterministic branch ci/provider-skills-sync + <!-- provider-sync-alert:<id> --> issue marker
-# - source_dedupe: not a ticket source
+name: "Scheduled: Provider Skills Sync"
 
 on:
   schedule:
-    - cron: '23 10 * * 2'
+    - cron: "23 10 * * 2" # Tuesday 10:23 UTC (staggered off peak cron minutes)
   workflow_dispatch:
     inputs:
       provider:
-        description: 'Optional provider ID filter (e.g. cloudflare, aws-core). Empty = all.'
+        description: "Optional single provider id to check (blank = all)"
         required: false
-        default: ''
-
-permissions:
-  contents: read
-  issues: write
+        default: ""
+        type: string
 
 concurrency:
   group: scheduled-provider-skills-sync
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
-  sync:
-    name: Check and sync external provider skill packs
+  check:
+    name: Check upstream provider packs & scan
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      updated_count: ${{ steps.check.outputs.updated_count }}
+      blocked_count: ${{ steps.check.outputs.blocked_count }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Check upstream provider updates and run security scan
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVIDER_FILTER: ${{ inputs.provider }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/provider-sync-artifact
+          REPORT_FILE="/tmp/provider-sync-artifact/report.json"
+          ARGS=(check-updates --scan --write-lock --jobs 4 --report-json "$REPORT_FILE")
+          if [ -n "${PROVIDER_FILTER:-}" ]; then
+            ARGS+=(--provider "$PROVIDER_FILTER")
+          fi
+
+          rc=0
+          node plugins/soleur/scripts/sync-providers.mjs "${ARGS[@]}" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::sync-providers.mjs check-updates exited with code $rc"
+            exit "$rc"
+          fi
+
+          updated_count="$(jq '.updated | length' "$REPORT_FILE")"
+          blocked_count="$(jq '.blocked | length' "$REPORT_FILE")"
+          cp plugins/soleur/providers.lock.json /tmp/provider-sync-artifact/providers.lock.json
+          {
+            echo "updated_count=${updated_count}"
+            echo "blocked_count=${blocked_count}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: File deduplicated issues for blocked providers
+        if: steps.check.outputs.blocked_count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_FILE: /tmp/provider-sync-artifact/report.json
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          issue_errors=0
+          while IFS= read -r item <&3; do
+            id="$(printf '%s' "$item" | jq -r '.id')"
+            raw_reason="$(printf '%s' "$item" | jq -r '.reason')"
+            reason="$(printf '%s' "$raw_reason" | tr '\r\n`' '   ' | cut -c1-160)"
+            marker="<!-- provider-sync-alert:${id} -->"
+
+            labels="vendor/pin-drift,needs-human-review"
+            legal_note=""
+            case "$reason" in
+              *license*|*notice*)
+                labels="vendor/license-changed,compliance/critical"
+                legal_note="Requires CLO review and lockstep legal-record updates (plugins/soleur/NOTICE, knowledge-base/legal/compliance-posture.md, and LICENSE if license terms changed) alongside plugins/soleur/providers.lock.json."
+                ;;
+              *archived*|*renamed*)
+                labels="vendor/upstream-archived,needs-human-review"
+                ;;
+              *rollback*|*force_push*)
+                labels="vendor/upstream-rollback,needs-human-review"
+                ;;
+            esac
+
+            list_rc=0
+            existing_json="$(gh issue list --state open --search "\"${marker}\" in:body" --json number,body < /dev/null)" || list_rc=$?
+            if [ "$list_rc" -ne 0 ]; then
+              echo "::warning::Failed to search existing issues for provider ${id} (rc=${list_rc})"
+              issue_errors=1
+              continue
+            fi
+            existing="$(printf '%s' "$existing_json" | jq -r --arg m "$marker" '[.[] | select(.body | contains($m))][0].number // empty')"
+
+            if [ -n "$existing" ]; then
+              c_rc=0
+              gh issue comment "$existing" --body "Weekly provider sync still blocked for **${id}** (${reason}). Run: ${RUN_URL}" < /dev/null || c_rc=$?
+              if [ "$c_rc" -ne 0 ]; then
+                echo "::warning::Failed to comment on issue #${existing} for provider ${id} (rc=${c_rc})"
+                issue_errors=1
+              fi
+            else
+              size_line="- **Fix-Size:** 1 file / ~20 lines (\`plugins/soleur/providers.lock.json\`)"
+              if [ -n "$legal_note" ]; then
+                size_line="- **Action required:** ${legal_note}"
+              fi
+              body="$(cat <<EOF
+          ${marker}
+          ## Blocked External Provider Sync: \`${id}\`
+
+          - **Reason:** \`${reason}\`
+          - **Workflow run:** ${RUN_URL}
+          ${size_line}
+
+          Automated weekly sync halted fail-closed for \`${id}\`. Other providers in \`plugins/soleur/providers.lock.json\` remain isolated.
+          EOF
+          )"
+              n_rc=0
+              gh issue create \
+                --title "chore(provider-skills): sync blocked for ${id} (${reason})" \
+                --label "$labels" \
+                --body "$body" < /dev/null || n_rc=$?
+              if [ "$n_rc" -ne 0 ]; then
+                echo "::warning::Failed to create blocked issue for provider ${id} (rc=${n_rc})"
+                issue_errors=1
+              fi
+            fi
+          done 3< <(jq -c '.blocked[]' "$REPORT_FILE")
+
+          if [ "$issue_errors" -ne 0 ]; then
+            echo "::warning::One or more blocked-provider issue operations failed; check warnings above."
+          fi
+
+      - name: Upload verified lockfile and report artifact
+        if: steps.check.outputs.updated_count != '0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: provider-skills-sync-update
+          path: |
+            /tmp/provider-sync-artifact/providers.lock.json
+            /tmp/provider-sync-artifact/report.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  open-pr:
+    name: Open or update human-reviewed sync PR
+    needs: check
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.updated_count != '0'
+    environment: infra-privileged
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -41,86 +194,33 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Download verified lockfile and report artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        timeout-minutes: 2
+        with:
+          name: provider-skills-sync-update
+          path: /tmp/provider-sync-artifact
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        timeout-minutes: 3
         with:
-          node-version: '22'
+          node-version: 24
 
-      - name: Check upstream provider updates and run security scan
-        id: check
-        timeout-minutes: 12
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PROVIDER_FILTER: ${{ inputs.provider }}
+      - name: Re-validate artifact lockfile schema before credential use
         run: |
           set -euo pipefail
-          REPORT_FILE="${RUNNER_TEMP}/provider-sync-report.json"
-          ARGS=(check-updates --scan --write-lock --jobs 8 --report-json "$REPORT_FILE")
-          if [ -n "${PROVIDER_FILTER:-}" ]; then
-            ARGS+=(--provider "$PROVIDER_FILTER")
-          fi
-          sync_rc=0
-          node plugins/soleur/scripts/sync-providers.mjs "${ARGS[@]}" || sync_rc=$?
-          if [ "$sync_rc" -ne 0 ] || [ ! -f "$REPORT_FILE" ]; then
-            echo "::error::sync-providers check-updates failed (rc=$sync_rc)"
-            exit 1
-          fi
-          UPDATED_COUNT="$(jq '.updated | length' "$REPORT_FILE")"
-          BLOCKED_COUNT="$(jq '.blocked | length' "$REPORT_FILE")"
-          echo "updated_count=${UPDATED_COUNT}" >> "$GITHUB_OUTPUT"
-          echo "blocked_count=${BLOCKED_COUNT}" >> "$GITHUB_OUTPUT"
-          echo "report_file=${REPORT_FILE}" >> "$GITHUB_OUTPUT"
-
-      - name: File deduplicated issues for blocked providers
-        if: steps.check.outputs.blocked_count != '0'
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPORT_FILE: ${{ steps.check.outputs.report_file }}
-        run: |
-          set -euo pipefail
-          jq -c '.blocked[]' "$REPORT_FILE" | while IFS= read -r item; do
-            id="$(printf '%s' "$item" | jq -r '.id')"
-            reason="$(printf '%s' "$item" | jq -r '.reason')"
-            marker="<!-- provider-sync-alert:${id} -->"
-            labels="vendor/pin-drift,needs-human-review"
-            case "$reason" in
-              *license*|*notice*|*archived*) labels="vendor/license-changed,compliance/critical" ;;
-              *rollback*|*diverged*) labels="vendor/upstream-rollback,needs-human-review" ;;
-            esac
-            existing="$(gh issue list --state open --limit 50 --search "${marker} in:body" --json number --jq '.[0].number // empty')"
-            body_file="${RUNNER_TEMP}/blocked-${id}.md"
-            cat > "$body_file" <<EOF
-          ${marker}
-          ## Provider Skills Sync Blocked: \`${id}\`
-
-          Automated weekly sync halted for provider \`${id}\` and left its pin in \`plugins/soleur/providers.lock.json\` unchanged.
-
-          - **Reason:** \`${reason}\`
-          - **Workflow run:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-
-          User-Impact: Provider pack \`${id}\` stays on its prior verified commit until a human audits this upstream change (zero auto-merge).
-          Fix-Size: 1 file / ~20 lines (\`plugins/soleur/providers.lock.json\` after audit).
+          node --input-type=module - /tmp/provider-sync-artifact/providers.lock.json <<'EOF'
+          import { readFileSync } from "node:fs";
+          import { validateLockfile } from "./plugins/soleur/scripts/sync-providers.mjs";
+          const lock = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          validateLockfile(lock);
           EOF
-            if [ -n "$existing" ]; then
-              gh issue comment "$existing" --body-file "$body_file"
-            else
-              gh issue create \
-                --title "vendor-sync: provider pack ${id} blocked (${reason%%:*})" \
-                --milestone "Post-MVP / Later" \
-                --label "$labels" \
-                --body-file "$body_file"
-            fi
-          done
 
       - name: Install Doppler CLI
-        if: steps.check.outputs.updated_count != '0'
         timeout-minutes: 2
         uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
 
-      - name: Mint soleur-infra App token (contents+pull_requests write on soleur)
-        if: steps.check.outputs.updated_count != '0'
+      - name: Mint soleur-infra App token (contents + pull_requests write)
         id: app
         timeout-minutes: 2
         uses: ./.github/actions/mint-infra-app-token
@@ -130,49 +230,142 @@ jobs:
           permissions: '{"contents":"write","pull_requests":"write"}'
           repositories: soleur
 
-      - name: Open or update human-reviewed PR (no auto-merge)
-        if: steps.check.outputs.updated_count != '0'
-        timeout-minutes: 5
+      - name: Push branch and open or update human-reviewed PR (no auto-merge)
+        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPORT_FILE: ${{ steps.check.outputs.report_file }}
+          REPORT_FILE: /tmp/provider-sync-artifact/report.json
+          LOCK_ARTIFACT: /tmp/provider-sync-artifact/providers.lock.json
+          PROVIDER_FILTER: ${{ inputs.provider }}
         run: |
           set -euo pipefail
+          unset GIT_TRACE GIT_TRACE_PACKET GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_HTTP_TRACE_AUTH_HEADER
+
           BRANCH="ci/provider-skills-sync"
-          git config user.name "soleur-infra[bot]"
-          git config user.email "soleur-infra[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH"
-          git add plugins/soleur/providers.lock.json
-          if git diff --cached --quiet; then
-            echo "No staged lockfile diff; skipping PR."
+          _b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          echo "::add-mask::${_b64}"
+          _hdr="AUTHORIZATION: basic ${_b64}"
+          git_remote() {
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="$_hdr" \
+              git -c core.hooksPath=/dev/null "$@"
+          }
+
+          pr_list_rc=0
+          EXISTING_PR_JSON="$(gh pr list --head "$BRANCH" --state open --json number < /dev/null)" || pr_list_rc=$?
+          if [ "$pr_list_rc" -ne 0 ]; then
+            echo "::error::Failed to query existing PRs for ${BRANCH} (rc=${pr_list_rc})"
+            exit "$pr_list_rc"
+          fi
+          EXISTING_PR="$(printf '%s' "$EXISTING_PR_JSON" | jq -r '.[0].number // empty')"
+
+          remote_sha="$(git_remote ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print $1}')"
+
+          # Guard against overwriting human audit commits (e.g. scan_allowlist edits) or
+          # clobbering another provider's pending bump during a single-provider dispatch.
+          if [ -n "$remote_sha" ] && [ -n "$EXISTING_PR" ]; then
+            git_remote fetch --no-tags --depth=20 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+            non_bot_commits="$(git log --format='%ae' "origin/main..origin/${BRANCH}" 2>/dev/null | grep -vE '^(41898282\+github-actions\[bot\]@users\.noreply\.github\.com|.*\[bot\]@users\.noreply\.github\.com)$' || true)"
+            if [ -n "$non_bot_commits" ]; then
+              gh pr comment "$EXISTING_PR" --body "Weekly provider sync detected upstream updates, but PR #${EXISTING_PR} contains human commits on \`${BRANCH}\`. Skipping force-push to preserve human edits; please re-run sync after merging or rebasing." < /dev/null
+              exit 0
+            fi
+            if [ -n "${PROVIDER_FILTER:-}" ]; then
+              # Preserve other providers' pending entries from the open sync PR.
+              node --input-type=module - "$LOCK_ARTIFACT" <(git show "origin/${BRANCH}:plugins/soleur/providers.lock.json") <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const nextLock = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const prevLock = JSON.parse(readFileSync(process.argv[3], "utf8"));
+          const filterId = process.env.PROVIDER_FILTER;
+          const merged = {
+            ...prevLock,
+            providers: prevLock.providers.map((p) =>
+              p.id === filterId ? nextLock.providers.find((n) => n.id === filterId) || p : p,
+            ),
+          };
+          writeFileSync(process.argv[2], JSON.stringify(merged, null, 2) + "\n", "utf8");
+          EOF
+            fi
+          fi
+
+          cp "$LOCK_ARTIFACT" plugins/soleur/providers.lock.json
+          if git diff --quiet -- plugins/soleur/providers.lock.json; then
+            echo "providers.lock.json unchanged vs main; nothing to push."
             exit 0
           fi
-          SUMMARY="$(jq -r '.updated[] | "- **\(.id)**: `\(.old_sha[0:7])` -> `\(.new_sha[0:7])` (\(.file_count) files; +\(.added_count) / -\(.removed_count); scan: \(.scan.scanned // 0) scanned, \(.scan.review // 0) review, \(.scan.highRisk // 0) high-risk)"' "$REPORT_FILE")"
-          git commit -m "chore(providers): sync pinned external provider skill packs"
-          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)" \
-            push --force-with-lease origin "HEAD:${BRANCH}"
 
-          PR_BODY="${RUNNER_TEMP}/provider-pr-body.md"
-          cat > "$PR_BODY" <<EOF
-          ## External Provider Skills Sync (Human Review Required)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add plugins/soleur/providers.lock.json
+          git commit -m "chore(provider-skills): bump pinned upstream skill packs"
 
-          Automated weekly tree-diff sync updated \`plugins/soleur/providers.lock.json\`.
-          Auto-merge is **disabled by policy** (ADR-346): review the upstream changes and scan summary below before merging.
+          lease="refs/heads/${BRANCH}:${remote_sha}"
+          git_remote push --force-with-lease="$lease" origin "HEAD:${BRANCH}"
+
+          SUMMARY="$(jq -r '
+            .updated[] |
+            "- **\(.id)** (`\(.repo)`): `\(.from_sha[0:12])` -> `\(.to_sha[0:12])` (\(.file_count) md files; +\(.added_count) / -\(.removed_count); scan: \(.scan.scanned) scanned, \(.scan.low_risk) LOW-RISK, \(.scan.review) REVIEW, \(.scan.allowlisted) allowlisted, \(.scan.high_risk) HIGH-RISK)"
+          ' "$REPORT_FILE")"
+
+          BODY="$(cat <<EOF
+          ## External Provider Skill Pack Update (Human Review Required)
 
           ${SUMMARY}
 
-          - **Workflow run:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          ### Verification
+          - Tarball SHA-256, verbatim \`LICENSE\` / \`NOTICE\` SHA-256, markdown-only extraction, and feedback-directive stripping verified.
+          - Full-corpus \`skill-security-scan\` (\`SKILL_SECURITY_SCAN_OFFLINE=1\`) completed with \`0\` un-allowlisted \`HIGH-RISK\` findings.
+          - **No auto-merge:** per ADR-346, third-party provider pack updates always require human review before merge.
           EOF
+          )"
 
-          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING_PR" ]; then
-            gh pr edit "$EXISTING_PR" --body-file "$PR_BODY"
+            gh pr edit "$EXISTING_PR" --body "$BODY" < /dev/null
           else
             gh pr create \
               --base main \
               --head "$BRANCH" \
-              --title "chore(providers): sync pinned external provider skill packs" \
+              --title "chore(provider-skills): bump pinned upstream skill packs" \
               --label "vendor/pin-drift" \
               --label "needs-human-review" \
-              --body-file "$PR_BODY"
+              --body "$BODY" < /dev/null
           fi
+
+      - name: Revoke minted soleur-infra App token
+        if: always() && steps.app.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -uo pipefail
+          rc=0
+          curl -fsSL -X DELETE \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/installation/token >/dev/null || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::Failed to revoke soleur-infra installation token (rc=$rc)"
+          fi
+
+  notify:
+    needs: [check, open-pr]
+    if: failure() || cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Email notification (failure)
+        uses: ./.github/actions/notify-ops-email
+        with:
+          subject: '[FAIL] Scheduled: Provider Skills Sync failed'
+          body: '<p><strong>Scheduled: Provider Skills Sync</strong> failed.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">View run</a></p>'
+          resend-api-key: ${{ secrets.RESEND_API_KEY }}

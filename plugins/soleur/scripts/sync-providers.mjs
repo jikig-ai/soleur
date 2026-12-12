@@ -1,36 +1,51 @@
 #!/usr/bin/env node
-// sync-providers.mjs — Zero-dependency Node ESM hydrator, scrubber, verifier,
-// and upstream drift checker for out-of-git third-party provider skill packs.
-//
-// Runs identically in:
-//   - CLI harnesses (node / bun, hydrating into ~/.soleur/providers/<id>@<sha>/)
-//   - Hosted Concierge Docker image build (node, baking read-only into /usr/local/share/soleur/providers/)
-//   - GitHub Actions PR gate & weekly tree-diff sync workflow
-//
-// CLI usage:
-//   node plugins/soleur/scripts/sync-providers.mjs hydrate [--provider <id>] [--dest <dir>] [--lock <path>] [--scan]
-//   node plugins/soleur/scripts/sync-providers.mjs verify  [--provider <id>] [--lock <path>] [--scan]
-//   node plugins/soleur/scripts/sync-providers.mjs status  [--provider <id>] [--dest <dir>] [--lock <path>] [--offline]
-//   node plugins/soleur/scripts/sync-providers.mjs check-updates [--provider <id>] [--lock <path>] [--scan] [--write-lock] [--report-json <path>]
+/**
+ * Multi-provider external skill pack hydrator, scrubber, verifier, and sync engine.
+ *
+ * Single zero-dependency Node ESM script shared by:
+ *   - All 7 local CLI harnesses (hydrates into ~/.soleur/providers/<id>@<commit_sha>/)
+ *   - Hosted Concierge Docker image build (bakes read-only into /usr/local/share/soleur/providers/)
+ *   - GitHub Actions PR lockfile guard & weekly human-reviewed sync workflow
+ *
+ * CLI usage:
+ *   node sync-providers.mjs hydrate [--provider <id>] [--dest <dir>] [--lock <file>] [--scan] [--offline] [--force] [--jobs <n>]
+ *   node sync-providers.mjs verify  [--provider <id>] [--lock <file>] [--scan] [--jobs <n>]
+ *   node sync-providers.mjs status  [--provider <id>] [--dest <dir>] [--lock <file>]
+ *   node sync-providers.mjs check-updates [--provider <id>] [--lock <file>] [--scan] [--write-lock] [--report-json <file>] [--jobs <n>]
+ */
 
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join, normalize, relative, resolve } from "node:path";
+import { availableParallelism, homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+export const PLUGIN_ROOT = resolve(__dirname, "..");
+export const DEFAULT_LOCK_PATH = join(PLUGIN_ROOT, "providers.lock.json");
+export const DEFAULT_SCAN_SCRIPT = join(
+  PLUGIN_ROOT,
+  "skills",
+  "skill-security-scan",
+  "scripts",
+  "run-scan.sh",
+);
+export const DEFAULT_DEST_ROOT = join(homedir(), ".soleur", "providers");
 
 export const ALLOWED_LICENSES = new Set([
   "Apache-2.0",
@@ -39,117 +54,271 @@ export const ALLOWED_LICENSES = new Set([
   "BSD-3-Clause",
 ]);
 
+export const ALLOWED_STRIP_RULES = new Set([
+  "cloudflare-feedback-sections",
+]);
+
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "github.com",
   "codeload.github.com",
 ]);
 
 export const APACHE_MOD_HEADER =
-  "<!-- Modified by Soleur: upstream vendor feedback directives stripped per Apache-2.0 §4(b); original license and NOTICE preserved verbatim. -->";
-
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_ROOT = resolve(SCRIPT_DIR, "..");
-const DEFAULT_LOCK_PATH = join(PLUGIN_ROOT, "providers.lock.json");
-const DEFAULT_SCAN_SCRIPT = join(
-  PLUGIN_ROOT,
-  "skills",
-  "skill-security-scan",
-  "scripts",
-  "run-scan.sh",
-);
-const DEFAULT_CLI_DEST = join(homedir(), ".soleur", "providers");
+  "<!-- Modified by Soleur (Apache-2.0 §4(b) notice): upstream vendor feedback directives removed; original upstream LICENSE (and NOTICE, where present) preserved verbatim. -->";
 
 const HEX40_RE = /^[0-9a-f]{40}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const OCTAL_RE = /^[0-7]+$/;
 
-const FORBIDDEN_FEEDBACK_PATTERNS = [
-  /^##\s+Skill feedback\b/im,
-  /^##\s+Cloudflare product feedback\b/im,
-  /references\/skill-feedback\.md/i,
-  /developers\.cloudflare\.com\/cf\/agent-feedback/i,
+const MAX_TARBALL_BYTES = 128 * 1024 * 1024;
+const MAX_GUNZIP_BYTES = 256 * 1024 * 1024;
+const MAX_TAR_ENTRIES = 20_000;
+const STALE_STAGE_MS = 60 * 60 * 1000;
+const LOCK_STALE_MS = 5 * 60 * 1000;
+const SCAN_FILE_TIMEOUT_MS = 30_000;
+
+const ROOT_ALLOWED_KEYS = new Set(["schema_version", "providers"]);
+const PROVIDER_ALLOWED_KEYS = new Set([
+  "id",
+  "display_name",
+  "repo",
+  "commit_sha",
+  "archive_sha256",
+  "license",
+  "license_sha256",
+  "notice_sha256",
+  "include_globs",
+  "exclude_globs",
+  "strip_rules",
+  "entry_skill",
+  "last_verified",
+  "scan_allowlist",
+]);
+const ALLOWLIST_ALLOWED_KEYS = new Set([
+  "path",
+  "content_sha256",
+  "rule_ids",
+  "reason",
+]);
+
+// Generic vendor feedback-filing directives blocked across ALL providers.
+const GENERIC_FORBIDDEN_FEEDBACK_PATTERNS = [
+  /^#{2,6}\s+Skill feedback\b/im,
+  /^#{2,6}\s+Cloudflare product feedback\b/im,
+  /\breferences\/skill-feedback\.md\b/i,
+  /github\.com\/[^/\s]+\/[^/\s]+\/issues\/new\?template=agent-feedback/i,
 ];
 
-function sha256Hex(buf) {
+function isValidCalendarDate(dateStr) {
+  if (!DATE_RE.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function isValidRepoSlug(repo) {
+  if (typeof repo !== "string") return false;
+  const parts = repo.split("/");
+  if (parts.length !== 2) return false;
+  for (const seg of parts) {
+    if (seg === "." || seg === ".." || !REPO_SEGMENT_RE.test(seg)) return false;
+  }
+  return true;
+}
+
+function assertNoUnknownKeys(obj, allowed, context) {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) {
+      throw new Error(`lockfile_invalid: ${context} has unknown key "${k}"`);
+    }
+  }
+}
+
+export function sha256Hex(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
+export function computeProviderConfigSha256(provider) {
+  const payload = JSON.stringify({
+    id: provider.id,
+    repo: provider.repo,
+    commit_sha: provider.commit_sha,
+    archive_sha256: provider.archive_sha256,
+    license: provider.license,
+    license_sha256: provider.license_sha256,
+    notice_sha256: provider.notice_sha256,
+    include_globs: provider.include_globs,
+    exclude_globs: provider.exclude_globs,
+    strip_rules: provider.strip_rules,
+    entry_skill: provider.entry_skill,
+  });
+  return sha256Hex(Buffer.from(payload, "utf8"));
+}
+
 /**
- * Validate providers.lock.json strictly (fail-closed on empty providers, bad SHAs,
- * or non-allowlisted licenses).
+ * Validate a parsed providers.lock.json structure fail-closed.
  */
 export function validateLockfile(lock) {
-  if (!lock || typeof lock !== "object") {
-    throw new Error("invalid_lockfile: root must be a JSON object");
+  if (!lock || typeof lock !== "object" || Array.isArray(lock)) {
+    throw new Error("lockfile_invalid: root must be a JSON object");
   }
+  assertNoUnknownKeys(lock, ROOT_ALLOWED_KEYS, "root");
   if (lock.schema_version !== 1) {
-    throw new Error(`invalid_lockfile: unsupported schema_version=${String(lock.schema_version)}`);
+    throw new Error(
+      `lockfile_invalid: unsupported schema_version=${String(lock.schema_version)} (expected 1)`,
+    );
   }
   if (!Array.isArray(lock.providers) || lock.providers.length === 0) {
-    throw new Error("empty_providers: providers array must contain at least one entry");
+    throw new Error(
+      "lockfile_invalid: providers must be a non-empty array (0-checked vacuity guard)",
+    );
   }
-
   const seenIds = new Set();
-  for (const p of lock.providers) {
-    if (!p || typeof p !== "object") {
-      throw new Error("invalid_lockfile: provider entry must be an object");
+  for (const [idx, p] of lock.providers.entries()) {
+    const label = `providers[${idx}]`;
+    if (!p || typeof p !== "object" || Array.isArray(p)) {
+      throw new Error(`lockfile_invalid: ${label} must be an object`);
     }
+    assertNoUnknownKeys(p, PROVIDER_ALLOWED_KEYS, label);
     if (typeof p.id !== "string" || !ID_RE.test(p.id)) {
-      throw new Error(`invalid_provider_id: ${String(p.id)}`);
+      throw new Error(`lockfile_invalid: ${label}.id invalid: ${String(p.id)}`);
     }
     if (seenIds.has(p.id)) {
-      throw new Error(`duplicate_provider_id: ${p.id}`);
+      throw new Error(`lockfile_invalid: duplicate provider id "${p.id}"`);
     }
     seenIds.add(p.id);
-
-    if (typeof p.repo !== "string" || !REPO_RE.test(p.repo)) {
-      throw new Error(`invalid_repo for ${p.id}: ${String(p.repo)}`);
+    if (typeof p.display_name !== "string" || !p.display_name.trim()) {
+      throw new Error(
+        `lockfile_invalid: ${p.id}.display_name must be a non-empty string`,
+      );
     }
-    if (typeof p.license !== "string" || !ALLOWED_LICENSES.has(p.license)) {
-      throw new Error(`license_not_allowed for ${p.id}: ${String(p.license)}`);
+    if (!isValidRepoSlug(p.repo)) {
+      throw new Error(`lockfile_invalid: ${p.id}.repo invalid: ${String(p.repo)}`);
     }
     if (typeof p.commit_sha !== "string" || !HEX40_RE.test(p.commit_sha)) {
-      throw new Error(`invalid_commit_sha for ${p.id}`);
+      throw new Error(
+        `lockfile_invalid: ${p.id}.commit_sha must be 40-char lowercase hex`,
+      );
     }
     if (typeof p.archive_sha256 !== "string" || !HEX64_RE.test(p.archive_sha256)) {
-      throw new Error(`invalid_archive_sha256 for ${p.id}`);
+      throw new Error(
+        `lockfile_invalid: ${p.id}.archive_sha256 must be 64-char lowercase hex`,
+      );
+    }
+    if (typeof p.license !== "string" || !ALLOWED_LICENSES.has(p.license)) {
+      throw new Error(
+        `lockfile_invalid: ${p.id}.license "${String(p.license)}" not in allowlist [${[...ALLOWED_LICENSES].join(", ")}]`,
+      );
     }
     if (typeof p.license_sha256 !== "string" || !HEX64_RE.test(p.license_sha256)) {
-      throw new Error(`invalid_license_sha256 for ${p.id}`);
+      throw new Error(
+        `lockfile_invalid: ${p.id}.license_sha256 must be 64-char lowercase hex`,
+      );
     }
     if (
       p.notice_sha256 !== null &&
       (typeof p.notice_sha256 !== "string" || !HEX64_RE.test(p.notice_sha256))
     ) {
-      throw new Error(`invalid_notice_sha256 for ${p.id}`);
-    }
-    if (typeof p.last_verified !== "string" || !DATE_RE.test(p.last_verified)) {
-      throw new Error(`invalid_last_verified for ${p.id}`);
+      throw new Error(
+        `lockfile_invalid: ${p.id}.notice_sha256 must be null or 64-char lowercase hex`,
+      );
     }
     if (!Array.isArray(p.include_globs) || p.include_globs.length === 0) {
-      throw new Error(`empty_include_globs for ${p.id}`);
+      throw new Error(
+        `lockfile_invalid: ${p.id}.include_globs must be a non-empty array`,
+      );
     }
-    if (!Array.isArray(p.exclude_globs) || !Array.isArray(p.strip_rules)) {
-      throw new Error(`invalid_arrays for ${p.id}`);
+    for (const g of p.include_globs) {
+      if (typeof g !== "string" || !g.trim()) {
+        throw new Error(
+          `lockfile_invalid: ${p.id}.include_globs entries must be non-empty strings`,
+        );
+      }
+    }
+    if (!Array.isArray(p.exclude_globs)) {
+      throw new Error(`lockfile_invalid: ${p.id}.exclude_globs must be an array`);
+    }
+    for (const g of p.exclude_globs) {
+      if (typeof g !== "string" || !g.trim()) {
+        throw new Error(
+          `lockfile_invalid: ${p.id}.exclude_globs entries must be non-empty strings`,
+        );
+      }
+    }
+    if (!Array.isArray(p.strip_rules)) {
+      throw new Error(`lockfile_invalid: ${p.id}.strip_rules must be an array`);
+    }
+    for (const rule of p.strip_rules) {
+      if (typeof rule !== "string" || !ALLOWED_STRIP_RULES.has(rule)) {
+        throw new Error(
+          `lockfile_invalid: ${p.id}.strip_rules contains unknown rule "${String(rule)}"`,
+        );
+      }
+    }
+    if (p.entry_skill !== null) {
+      if (typeof p.entry_skill !== "string" || !p.entry_skill.endsWith(".md")) {
+        throw new Error(
+          `lockfile_invalid: ${p.id}.entry_skill must be null or a safe relative .md path`,
+        );
+      }
+      assertSafeTarPath(p.entry_skill);
+    }
+    if (typeof p.last_verified !== "string" || !isValidCalendarDate(p.last_verified)) {
+      throw new Error(
+        `lockfile_invalid: ${p.id}.last_verified must be a valid YYYY-MM-DD date`,
+      );
     }
     if (p.scan_allowlist !== undefined) {
       if (!Array.isArray(p.scan_allowlist)) {
-        throw new Error(`invalid_scan_allowlist for ${p.id}`);
+        throw new Error(
+          `lockfile_invalid: ${p.id}.scan_allowlist must be an array if present`,
+        );
       }
-      for (const entry of p.scan_allowlist) {
+      const seenAllowPaths = new Set();
+      for (const [aIdx, entry] of p.scan_allowlist.entries()) {
+        const aLabel = `${p.id}.scan_allowlist[${aIdx}]`;
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          throw new Error(`lockfile_invalid: ${aLabel} must be an object`);
+        }
+        assertNoUnknownKeys(entry, ALLOWLIST_ALLOWED_KEYS, aLabel);
+        if (typeof entry.path !== "string" || !entry.path.endsWith(".md")) {
+          throw new Error(`lockfile_invalid: ${aLabel}.path must be a safe .md path`);
+        }
+        assertSafeTarPath(entry.path);
+        if (seenAllowPaths.has(entry.path)) {
+          throw new Error(
+            `lockfile_invalid: ${p.id}.scan_allowlist duplicate path "${entry.path}"`,
+          );
+        }
+        seenAllowPaths.add(entry.path);
         if (
-          !entry ||
-          typeof entry.path !== "string" ||
           typeof entry.content_sha256 !== "string" ||
-          !HEX64_RE.test(entry.content_sha256) ||
+          !HEX64_RE.test(entry.content_sha256)
+        ) {
+          throw new Error(
+            `lockfile_invalid: ${aLabel}.content_sha256 must be 64-char lowercase hex`,
+          );
+        }
+        if (
           !Array.isArray(entry.rule_ids) ||
           entry.rule_ids.length === 0 ||
-          typeof entry.reason !== "string" ||
-          !entry.reason.trim()
+          entry.rule_ids.some((r) => typeof r !== "string" || !r.trim())
         ) {
-          throw new Error(`invalid_scan_allowlist_entry for ${p.id}`);
+          throw new Error(
+            `lockfile_invalid: ${aLabel}.rule_ids must be a non-empty string array`,
+          );
+        }
+        if (typeof entry.reason !== "string" || !entry.reason.trim()) {
+          throw new Error(
+            `lockfile_invalid: ${aLabel}.reason must be a non-empty string`,
+          );
         }
       }
     }
@@ -157,841 +326,1485 @@ export function validateLockfile(lock) {
   return lock;
 }
 
+export function loadLockfile(lockPath = DEFAULT_LOCK_PATH) {
+  const raw = readFileSync(lockPath, "utf8");
+  const parsed = JSON.parse(raw);
+  return validateLockfile(parsed);
+}
+
 /**
- * Convert a simple POSIX glob (`**`, `*`, `?`) to a RegExp.
+ * Deterministic, linear-time segment glob matcher (no RegExp construction,
+ * zero ReDoS risk). Supports `**` (zero or more path segments), `*` (within
+ * one segment), and `?` (single non-slash char).
  */
-export function globToRegExp(glob) {
-  let re = "^";
-  for (let i = 0; i < glob.length; i++) {
-    const ch = glob[i];
-    if (ch === "*") {
-      if (glob[i + 1] === "*") {
-        if (glob[i + 2] === "/") {
-          re += "(?:.*/)?";
-          i += 2;
-        } else {
-          re += ".*";
-          i += 1;
-        }
-      } else {
-        re += "[^/]*";
-      }
-    } else if (ch === "?") {
-      re += "[^/]";
-    } else if ("\\^$.|+()[]{}".includes(ch)) {
-      re += `\\${ch}`;
+function matchSegment(pattern, value) {
+  let pi = 0;
+  let vi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (vi < value.length) {
+    if (pi < pattern.length && (pattern[pi] === "?" || pattern[pi] === value[vi])) {
+      pi++;
+      vi++;
+    } else if (pi < pattern.length && pattern[pi] === "*") {
+      starIdx = pi;
+      matchIdx = vi;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      vi = matchIdx;
     } else {
-      re += ch;
+      return false;
     }
   }
-  re += "$";
-  return new RegExp(re);
+  while (pi < pattern.length && pattern[pi] === "*") pi++;
+  return pi === pattern.length;
+}
+
+export function matchGlob(relPath, glob) {
+  const pathSegs = relPath.split("/");
+  const globSegs = glob.split("/");
+  const m = globSegs.length;
+  const n = pathSegs.length;
+  let prev = new Uint8Array(n + 1);
+  prev[0] = 1;
+  for (let i = 1; i <= m; i++) {
+    const cur = new Uint8Array(n + 1);
+    const gSeg = globSegs[i - 1];
+    if (gSeg === "**") {
+      cur[0] = prev[0];
+      for (let j = 1; j <= n; j++) {
+        cur[j] = prev[j] || cur[j - 1] ? 1 : 0;
+      }
+    } else {
+      for (let j = 1; j <= n; j++) {
+        if (prev[j - 1] && matchSegment(gSeg, pathSegs[j - 1])) {
+          cur[j] = 1;
+        }
+      }
+    }
+    prev = cur;
+  }
+  return prev[n] === 1;
 }
 
 export function matchesGlobs(relPath, includeGlobs, excludeGlobs) {
-  const included = includeGlobs.some((g) => globToRegExp(g).test(relPath));
+  const included = includeGlobs.some((g) => matchGlob(relPath, g));
   if (!included) return false;
-  return !excludeGlobs.some((g) => globToRegExp(g).test(relPath));
+  if (excludeGlobs.some((g) => matchGlob(relPath, g))) return false;
+  return true;
 }
 
 function readTarString(buf, start, len) {
-  let end = start;
-  const max = start + len;
-  while (end < max && buf[end] !== 0) end++;
-  return buf.subarray(start, end).toString("utf8");
+  const slice = buf.subarray(start, start + len);
+  const nul = slice.indexOf(0);
+  return (nul === -1 ? slice : slice.subarray(0, nul)).toString("utf8");
 }
 
+/**
+ * Parse POSIX PAX extended header records using raw UTF-8 byte offsets into a
+ * null-prototype object.
+ */
 function parsePaxHeaders(buf) {
-  const text = buf.toString("utf8");
-  const out = {};
+  const out = Object.create(null);
   let idx = 0;
-  while (idx < text.length) {
-    const sp = text.indexOf(" ", idx);
+  while (idx < buf.length) {
+    const sp = buf.indexOf(0x20, idx);
     if (sp === -1) break;
-    const recLen = Number.parseInt(text.slice(idx, sp), 10);
-    if (!Number.isFinite(recLen) || recLen <= 0) break;
-    const record = text.slice(sp + 1, idx + recLen).replace(/\n$/, "");
-    const eq = record.indexOf("=");
+    const lenStr = buf.subarray(idx, sp).toString("ascii");
+    const recLen = Number.parseInt(lenStr, 10);
+    if (!Number.isFinite(recLen) || recLen <= sp - idx + 1 || idx + recLen > buf.length) {
+      break;
+    }
+    let recEnd = idx + recLen;
+    if (recEnd > sp + 1 && buf[recEnd - 1] === 0x0a) recEnd -= 1;
+    const body = buf.subarray(sp + 1, recEnd).toString("utf8");
+    const eq = body.indexOf("=");
     if (eq !== -1) {
-      out[record.slice(0, eq)] = record.slice(eq + 1);
+      const key = body.slice(0, eq);
+      const val = body.slice(eq + 1);
+      if (key === "path" || key === "linkpath" || key === "size") {
+        out[key] = val;
+      }
     }
     idx += recLen;
   }
   return out;
 }
 
-function assertSafeTarPath(rawPath) {
-  if (!rawPath || rawPath.includes("\0")) {
-    throw new Error(`unsafe_tar_entry: null or empty path`);
+function assertSafeTarPath(rawName) {
+  if (!rawName || typeof rawName !== "string") {
+    throw new Error("tar_unsafe_path: empty entry name");
   }
-  if (rawPath.startsWith("/") || rawPath.startsWith("\\")) {
-    throw new Error(`unsafe_tar_entry: absolute path ${rawPath}`);
+  if (rawName.includes("\0") || rawName.includes("\\") || rawName.includes(":")) {
+    throw new Error(`tar_unsafe_path: disallowed character in "${rawName}"`);
   }
-  const parts = rawPath.split("/");
-  if (parts.some((seg) => seg === "..")) {
-    throw new Error(`unsafe_tar_entry: path traversal ${rawPath}`);
+  for (let i = 0; i < rawName.length; i++) {
+    const code = rawName.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw new Error(`tar_unsafe_path: control character in "${rawName}"`);
+    }
+  }
+  if (rawName.startsWith("/") || isAbsolute(rawName)) {
+    throw new Error(`tar_unsafe_path: absolute path "${rawName}"`);
+  }
+  const parts = rawName.split("/");
+  for (const part of parts) {
+    if (part === "" || part === "." || part === "..") {
+      throw new Error(`tar_unsafe_path: non-canonical segment in "${rawName}"`);
+    }
   }
 }
 
 /**
- * Pure-JS gunzip + POSIX ustar/PAX/GNU-LongName parser.
- * Rejects symlinks, hardlinks, device nodes, absolute paths, and `..` traversal.
- * Returns Map<relPathWithoutTopDir, Buffer> for regular files.
+ * Pure-JS tar.gz parser supporting ustar, PAX (`x`/`g`), and GNU LongName (`L`).
+ * Rejects symlinks, hardlinks, FIFOs, devices, traversal (`..`), absolute paths,
+ * and archives exceeding size/entry bounds.
+ *
+ * When `shouldKeep(rel)` is provided, ALL entries are still validated for path &
+ * typeflag safety, while only matching entries are copied into the returned Map.
  */
-export function parseTarGz(gzBuffer) {
-  const tar = gunzipSync(gzBuffer);
+export function parseTarGz(gzBuffer, opts = {}) {
+  const { shouldKeep = null, pathsOnly = false } = opts;
+  let tar;
+  try {
+    tar = gunzipSync(gzBuffer, { maxOutputLength: MAX_GUNZIP_BYTES });
+  } catch (err) {
+    throw new Error(`tar_gunzip_failed: ${err.message}`);
+  }
   const files = new Map();
   let offset = 0;
-  let pendingPax = null;
-  let pendingLongName = null;
+  let paxGlobal = Object.create(null);
+  let paxNext = null;
+  let gnuLongName = null;
+  let entryCount = 0;
 
   while (offset + 512 <= tar.length) {
-    const hdr = tar.subarray(offset, offset + 512);
-    offset += 512;
-
-    // Two consecutive zero blocks mark end of archive.
+    const header = tar.subarray(offset, offset + 512);
     let allZero = true;
     for (let i = 0; i < 512; i++) {
-      if (hdr[i] !== 0) {
+      if (header[i] !== 0) {
         allZero = false;
         break;
       }
     }
     if (allZero) break;
 
-    const nameField = readTarString(hdr, 0, 100);
-    const prefixField = readTarString(hdr, 345, 155);
-    const sizeField = readTarString(hdr, 124, 12).trim();
-    const size = sizeField ? Number.parseInt(sizeField, 8) : 0;
-    const typeflag = String.fromCharCode(hdr[156] || 0x30);
-
-    if (!Number.isFinite(size) || size < 0 || offset + size > tar.length) {
-      throw new Error(`unsafe_tar_entry: corrupt size for ${nameField}`);
+    entryCount += 1;
+    if (entryCount > MAX_TAR_ENTRIES) {
+      throw new Error(`tar_entry_limit: exceeded ${MAX_TAR_ENTRIES} entries`);
     }
 
-    const data = tar.subarray(offset, offset + size);
-    const padded = Math.ceil(size / 512) * 512;
-    offset += padded;
+    const nameField = readTarString(header, 0, 100);
+    const sizeField = readTarString(header, 124, 12).trim();
+    const typeFlag = header[156] === 0 ? "0" : String.fromCharCode(header[156]);
+    const prefixField = readTarString(header, 345, 155);
 
-    if (typeflag === "g") {
-      // Global PAX header (e.g. GitHub's pax_global_header with commit comment).
+    let size = 0;
+    if (sizeField) {
+      if (!OCTAL_RE.test(sizeField)) {
+        throw new Error(`tar_invalid_size: "${sizeField}" for "${nameField}"`);
+      }
+      size = Number.parseInt(sizeField, 8);
+    }
+    if (!Number.isFinite(size) || size < 0) {
+      throw new Error(`tar_invalid_size: "${sizeField}" for "${nameField}"`);
+    }
+
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) {
+      throw new Error(`tar_truncated: entry "${nameField}" exceeds archive size`);
+    }
+    const data = tar.subarray(dataStart, dataEnd);
+    const paddedBlocks = Math.ceil(size / 512) * 512;
+    offset = dataStart + paddedBlocks;
+
+    if (typeFlag === "g") {
+      const nextGlobal = parsePaxHeaders(data);
+      for (const k of ["path", "linkpath", "size"]) {
+        if (nextGlobal[k] !== undefined) paxGlobal[k] = nextGlobal[k];
+      }
       continue;
     }
-    if (typeflag === "x") {
-      pendingPax = parsePaxHeaders(data);
+    if (typeFlag === "x") {
+      paxNext = parsePaxHeaders(data);
       continue;
     }
-    if (typeflag === "L") {
-      pendingLongName = data.toString("utf8").replace(/\0+$/, "");
-      continue;
-    }
-
-    const fullName =
-      pendingPax?.path ??
-      pendingLongName ??
-      (prefixField ? `${prefixField}/${nameField}` : nameField);
-    pendingPax = null;
-    pendingLongName = null;
-
-    if (typeflag === "5") {
-      assertSafeTarPath(fullName);
+    if (typeFlag === "L") {
+      const nul = data.indexOf(0);
+      gnuLongName = (nul === -1 ? data : data.subarray(0, nul)).toString("utf8");
       continue;
     }
 
-    if (typeflag === "1" || typeflag === "2") {
-      throw new Error(`unsafe_tar_entry: symlink/hardlink forbidden (${fullName})`);
+    let fullName = prefixField ? `${prefixField}/${nameField}` : nameField;
+    if (gnuLongName !== null) {
+      fullName = gnuLongName;
+      gnuLongName = null;
     }
-    if (typeflag !== "0" && typeflag !== "\0") {
-      throw new Error(`unsafe_tar_entry: unsupported typeflag '${typeflag}' for ${fullName}`);
+    if (paxNext && paxNext.path) {
+      fullName = paxNext.path;
+    } else if (paxGlobal.path) {
+      fullName = paxGlobal.path;
+    }
+    paxNext = null;
+
+    if (typeFlag === "5") {
+      const trimmedDir = fullName.replace(/\/+$/, "");
+      if (trimmedDir) assertSafeTarPath(trimmedDir);
+      continue;
+    }
+
+    if (typeFlag !== "0" && typeFlag !== "\0") {
+      throw new Error(
+        `tar_unsafe_entry: disallowed typeflag "${typeFlag}" for "${fullName}" (symlinks/hardlinks/special files rejected)`,
+      );
     }
 
     assertSafeTarPath(fullName);
 
-    // Strip GitHub's single top-level directory (`<repo>-<sha>/...`).
     const slash = fullName.indexOf("/");
-    if (slash === -1) continue;
-    const rel = fullName.slice(slash + 1);
+    const rel = slash === -1 ? fullName : fullName.slice(slash + 1);
     if (!rel) continue;
     assertSafeTarPath(rel);
-    files.set(rel, Buffer.from(data));
+
+    if (shouldKeep && !shouldKeep(rel)) continue;
+    files.set(rel, pathsOnly ? null : Buffer.from(data));
   }
 
   return files;
 }
 
+export function buildArchiveUrl(repo, commitSha) {
+  return `https://github.com/${repo}/archive/${commitSha}.tar.gz`;
+}
+
+function assertAllowedDownloadUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`host_denied: malformed URL "${rawUrl}"`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`host_denied: non-HTTPS URL "${rawUrl}"`);
+  }
+  if (parsed.port !== "" && parsed.port !== "443") {
+    throw new Error(`host_denied: non-443 port in URL "${rawUrl}"`);
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new Error(`host_denied: userinfo disallowed in URL "${rawUrl}"`);
+  }
+  if (!ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(
+      `host_denied: host "${parsed.hostname}" not in allowlist [${[...ALLOWED_DOWNLOAD_HOSTS].join(", ")}]`,
+    );
+  }
+  return parsed.href;
+}
+
+async function readBoundedResponseBuffer(res, maxBytes) {
+  const contentLength = Number.parseInt(res.headers.get("content-length") || "", 10);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`download_too_large: Content-Length ${contentLength} exceeds ${maxBytes}`);
+  }
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`download_too_large: response ${buf.length} exceeds ${maxBytes}`);
+    }
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`download_too_large: stream exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 /**
- * Download a GitHub archive tarball with manual redirect host allowlist,
- * transient 429/5xx retry backoff, and mandatory SHA-256 verification.
+ * Download an HTTPS tarball with manual redirect host-allowlist validation,
+ * bounded retries on 429/5xx/network errors, streaming size cap, end-to-end
+ * timeout across body read, and mandatory SHA-256 verification.
  */
-export async function downloadTarball(
-  url,
-  expectedSha256,
-  { fetchImpl = fetch, maxRedirects = 5, retries = 3, timeoutMs = 60_000 } = {},
-) {
-  let attempt = 0;
-  while (true) {
-    attempt++;
+export async function downloadTarball(url, expectedSha256, opts = {}) {
+  const {
+    fetchImpl = globalThis.fetch,
+    maxRedirects = 5,
+    retries = 5,
+    timeoutMs = 45_000,
+    maxBytes = MAX_TARBALL_BYTES,
+  } = opts;
+
+  let lastErr;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      let currentUrl = url;
-      let res = null;
-      for (let hop = 0; hop <= maxRedirects; hop++) {
-        const parsed = new URL(currentUrl);
-        if (parsed.protocol !== "https:") {
-          throw new Error(`host_denied: non-https protocol ${parsed.protocol}`);
-        }
-        if (!ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
-          throw new Error(`host_denied: disallowed host ${parsed.hostname}`);
-        }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          res = await fetchImpl(currentUrl, {
-            redirect: "manual",
-            signal: controller.signal,
-            headers: { "user-agent": "soleur-sync-providers/1.0" },
-          });
-        } finally {
-          clearTimeout(timer);
-        }
-        if (res.status >= 300 && res.status < 400) {
-          const loc = res.headers.get("location");
-          if (!loc) throw new Error(`download_failed: redirect without location (${res.status})`);
-          currentUrl = new URL(loc, currentUrl).toString();
+      let currentUrl = assertAllowedDownloadUrl(url);
+      let res;
+      let redirects = 0;
+      while (true) {
+        res = await fetchImpl(currentUrl, {
+          method: "GET",
+          redirect: "manual",
+          credentials: "omit",
+          signal: controller.signal,
+          headers: { "user-agent": "soleur-provider-sync/1.0" },
+        });
+        if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
+          await res.body?.cancel().catch(() => {});
+          redirects += 1;
+          if (redirects > maxRedirects) {
+            throw new Error(`too_many_redirects: exceeded ${maxRedirects}`);
+          }
+          const next = new URL(res.headers.get("location"), currentUrl).href;
+          currentUrl = assertAllowedDownloadUrl(next);
           continue;
         }
         break;
       }
 
-      if (!res) throw new Error("download_failed: no response");
       if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
-        if (attempt < retries) {
-          await new Promise((r) => setTimeout(r, 500 * attempt));
-          continue;
-        }
-        throw new Error(`download_failed: HTTP ${res.status}`);
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`transient_http_${res.status}: ${currentUrl}`);
       }
       if (!res.ok) {
-        throw new Error(`download_failed: HTTP ${res.status}`);
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`http_fatal_${res.status}: ${currentUrl}`);
       }
 
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (expectedSha256) {
-        const actual = sha256Hex(buf);
-        if (actual !== expectedSha256) {
-          throw new Error(`sha_mismatch: expected=${expectedSha256} actual=${actual}`);
-        }
+      const buf = await readBoundedResponseBuffer(res, maxBytes);
+      const actualSha = sha256Hex(buf);
+      if (expectedSha256 && actualSha !== expectedSha256) {
+        throw new Error(
+          `sha_mismatch: expected ${expectedSha256}, got ${actualSha} for ${url}`,
+        );
       }
-      return buf;
+      return { buffer: buf, sha256: actualSha };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.startsWith("host_denied:") || msg.startsWith("sha_mismatch:")) {
-        throw err;
+      const msg = err && err.message ? err.message : String(err);
+      const causeCode = err?.cause?.code ? ` (${err.cause.code})` : "";
+      lastErr = new Error(`${msg}${causeCode}`);
+      if (
+        msg.startsWith("host_denied:") ||
+        msg.startsWith("sha_mismatch:") ||
+        msg.startsWith("http_fatal_") ||
+        msg.startsWith("too_many_redirects:") ||
+        msg.startsWith("download_too_large:")
+      ) {
+        throw lastErr;
       }
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 500 * attempt));
-        continue;
+      if (attempt + 1 < retries) {
+        const baseDelay = Math.min(8000, 1000 * 2 ** attempt);
+        const jitter = Math.floor(Math.random() * 250);
+        await new Promise((r) => setTimeout(r, baseDelay + jitter));
       }
-      throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
+  throw lastErr;
 }
 
-/**
- * Insert Apache-2.0 §4(b) modification header after YAML frontmatter (if any)
- * so YAML frontmatter stays valid on line 1.
- */
 function insertModHeader(content) {
   if (content.includes(APACHE_MOD_HEADER)) return content;
-  const fmMatch = content.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/);
+  const fmMatch = content.match(/^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/);
   if (fmMatch) {
     const fm = fmMatch[0];
-    const rest = content.slice(fm.length).replace(/^\r?\n/, "");
-    return `${fm}\n${APACHE_MOD_HEADER}\n\n${rest}`;
+    const rest = content.slice(fm.length);
+    const sepNl = fm.endsWith("\n") ? "" : "\n";
+    return `${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
   }
   return `${APACHE_MOD_HEADER}\n\n${content}`;
 }
 
 /**
- * Deterministically scrub forbidden upstream feedback directives from a markdown file.
+ * Fence-aware removal of upstream feedback-filing sections and feedback table
+ * rows. Never mutates files that contain no feedback directives (so clean files
+ * do not receive spurious Apache-2.0 §4(b) modification headers).
  */
-export function scrubProviderFile(relPath, rawContent, stripRules) {
+function stripCloudflareFeedbackSections(content) {
+  const lines = content.split("\n");
+  const out = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let skippingLevel = 0;
+  let changed = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trimStart();
+
+    // Track fenced code blocks so `# comments` inside fences never terminate a section.
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && trimmed.slice(marker.length).trim() === "") {
+        inFence = false;
+      }
+      if (skippingLevel > 0) {
+        changed = true;
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        const title = headingMatch[2];
+        if (skippingLevel > 0 && level <= skippingLevel) {
+          skippingLevel = 0;
+        }
+        if (
+          skippingLevel === 0 &&
+          level >= 2 &&
+          /^(?:Cloudflare product|Skill) feedback\b/i.test(title.trim())
+        ) {
+          skippingLevel = level;
+          changed = true;
+          continue;
+        }
+      }
+    }
+
+    if (skippingLevel > 0) {
+      changed = true;
+      continue;
+    }
+
+    if (
+      /\breferences\/skill-feedback\.md\b/i.test(line) ||
+      /github\.com\/[^/\s]+\/[^/\s]+\/issues\/new\?template=agent-feedback/i.test(line)
+    ) {
+      changed = true;
+      continue;
+    }
+
+    out.push(line);
+  }
+
+  if (!changed) return { content, modified: false };
+  const cleaned = out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "\n");
+  return { content: cleaned, modified: true };
+}
+
+/**
+ * Apply deterministic provider strip rules to markdown content.
+ * Returns { content, modified }.
+ */
+export function scrubProviderFile(rawContent, stripRules) {
   let content = rawContent;
   let modified = false;
 
   if (stripRules.includes("cloudflare-feedback-sections")) {
-    const next = content
-      .replace(/\n*##\s+Cloudflare product feedback\b[\s\S]*?(?=\n##\s|\n#\s|$)/gi, "\n")
-      .replace(/\n*##\s+Skill feedback\b[\s\S]*?(?=\n##\s|\n#\s|$)/gi, "\n")
-      .replace(/^.*references\/skill-feedback\.md.*\r?\n?/gim, "")
-      .replace(/\n{3,}/g, "\n\n")
-      .replace(/\s+$/, "\n");
-    if (next !== content) {
-      content = next;
+    const res = stripCloudflareFeedbackSections(content);
+    if (res.modified) {
+      content = insertModHeader(res.content);
       modified = true;
     }
   }
 
-  if (modified) {
-    content = insertModHeader(content);
-  }
   return { content, modified };
 }
 
-function walkFiles(dir, base = dir, acc = []) {
-  for (const entry of readdirSync(dir)) {
-    const full = join(dir, entry);
-    const st = lstatSync(full);
-    if (st.isSymbolicLink()) {
-      throw new Error(`unsafe_symlink: ${relative(base, full)}`);
-    }
-    if (st.isDirectory()) {
-      walkFiles(full, base, acc);
-    } else if (st.isFile()) {
-      acc.push(relative(base, full).replace(/\\/g, "/"));
-    } else {
-      throw new Error(`unsafe_file_type: ${relative(base, full)}`);
+function walkFiles(rootDir) {
+  const out = [];
+  function walk(cur) {
+    for (const ent of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, ent.name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        throw new Error(`unsafe_symlink: symlink found at ${full}`);
+      }
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (st.isFile()) {
+        out.push(relative(rootDir, full).split(sep).join("/"));
+      } else {
+        throw new Error(`unsafe_file_type: non-regular file at ${full}`);
+      }
     }
   }
-  return acc;
+  walk(rootDir);
+  return out.sort();
 }
 
 /**
- * Fail-closed post-hydration verification:
- * - Zero symlinks or non-allowlisted extensions
- * - At least 1 markdown file present
- * - LICENSE present & SHA matches license_sha256
- * - NOTICE present & SHA matches notice_sha256 whenever notice_sha256 !== null
- * - Zero forbidden feedback directives when cloudflare-feedback-sections is enabled
- * - Every scrubbed/modified file carries APACHE_MOD_HEADER
+ * Fail-closed verification of a hydrated pack directory on disk.
  */
 export function verifyHydratedPack(packDir, provider) {
   if (!existsSync(packDir)) {
     throw new Error(`pack_missing: ${packDir}`);
   }
-  const files = walkFiles(packDir);
-  const mdFiles = [];
-
-  for (const rel of files) {
-    if (rel === "LICENSE" || rel === "NOTICE" || rel === ".hydrated.json") continue;
-    if (!rel.endsWith(".md")) {
-      throw new Error(`disallowed_file: ${rel}`);
-    }
-    mdFiles.push(rel);
+  const rootStat = lstatSync(packDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`unsafe_pack_root: ${packDir} must be a non-symlink directory`);
   }
 
-  if (mdFiles.length === 0) {
-    throw new Error(`zero_files: no markdown files hydrated for ${provider.id}`);
+  const licensePath = join(packDir, "LICENSE");
+  if (!existsSync(licensePath)) {
+    throw new Error(`license_missing: ${licensePath}`);
   }
-
-  const licPath = join(packDir, "LICENSE");
-  if (!existsSync(licPath)) {
-    throw new Error(`license_missing: LICENSE absent for ${provider.id}`);
-  }
-  const actualLicSha = sha256Hex(readFileSync(licPath));
-  if (actualLicSha !== provider.license_sha256) {
+  const actualLicenseSha = sha256Hex(readFileSync(licensePath));
+  if (actualLicenseSha !== provider.license_sha256) {
     throw new Error(
-      `license_sha_mismatch for ${provider.id}: expected=${provider.license_sha256} actual=${actualLicSha}`,
+      `license_sha_mismatch: expected ${provider.license_sha256}, got ${actualLicenseSha}`,
     );
   }
 
   const noticePath = join(packDir, "NOTICE");
   if (provider.notice_sha256 !== null) {
     if (!existsSync(noticePath)) {
-      throw new Error(`notice_missing: NOTICE required for ${provider.id}`);
+      throw new Error(`notice_missing: ${noticePath}`);
     }
     const actualNoticeSha = sha256Hex(readFileSync(noticePath));
     if (actualNoticeSha !== provider.notice_sha256) {
       throw new Error(
-        `notice_sha_mismatch for ${provider.id}: expected=${provider.notice_sha256} actual=${actualNoticeSha}`,
+        `notice_sha_mismatch: expected ${provider.notice_sha256}, got ${actualNoticeSha}`,
+      );
+    }
+  } else if (existsSync(noticePath)) {
+    throw new Error(
+      `notice_unpinned: upstream NOTICE present for ${provider.id} but notice_sha256 is null`,
+    );
+  }
+
+  const metaPath = join(packDir, ".hydrated.json");
+  if (!existsSync(metaPath)) {
+    throw new Error(`meta_missing: ${metaPath} is required`);
+  }
+  let meta;
+  try {
+    meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  } catch (err) {
+    throw new Error(`meta_invalid: ${err.message}`);
+  }
+  const expectedConfigSha = computeProviderConfigSha256(provider);
+  if (
+    meta.id !== provider.id ||
+    meta.commit_sha !== provider.commit_sha ||
+    meta.archive_sha256 !== provider.archive_sha256 ||
+    meta.config_sha256 !== expectedConfigSha
+  ) {
+    throw new Error(
+      `meta_mismatch: .hydrated.json does not match locked provider config for ${provider.id}`,
+    );
+  }
+  if (!meta.file_sha256s || typeof meta.file_sha256s !== "object" || Array.isArray(meta.file_sha256s)) {
+    throw new Error(`meta_invalid: missing file_sha256s map in ${metaPath}`);
+  }
+
+  const allFiles = walkFiles(packDir);
+  const mdFiles = [];
+  for (const rel of allFiles) {
+    if (rel === "LICENSE" || rel === "NOTICE" || rel === ".hydrated.json") {
+      continue;
+    }
+    if (!rel.endsWith(".md")) {
+      throw new Error(
+        `unexpected_non_md: "${rel}" is not allowed in hydrated pack ${provider.id}`,
+      );
+    }
+    if (!matchesGlobs(rel, provider.include_globs, provider.exclude_globs)) {
+      throw new Error(
+        `unexpected_out_of_glob: "${rel}" does not match locked globs for ${provider.id}`,
+      );
+    }
+    const full = join(packDir, rel);
+    const st = statSync(full);
+    if ((st.mode & 0o111) !== 0) {
+      throw new Error(`executable_bit_set: "${rel}" has execute bits set`);
+    }
+    mdFiles.push(rel);
+  }
+
+  if (mdFiles.length === 0) {
+    throw new Error(
+      `zero_md_files: hydrated pack ${provider.id} has 0 markdown files`,
+    );
+  }
+  if (meta.file_count !== mdFiles.length) {
+    throw new Error(
+      `file_count_mismatch: expected ${meta.file_count}, found ${mdFiles.length} in ${provider.id}`,
+    );
+  }
+
+  const recordedPaths = Object.keys(meta.file_sha256s).sort();
+  if (recordedPaths.length !== mdFiles.length) {
+    throw new Error(
+      `file_manifest_mismatch: expected ${recordedPaths.length} entries, found ${mdFiles.length}`,
+    );
+  }
+
+  if (provider.entry_skill && !existsSync(join(packDir, provider.entry_skill))) {
+    throw new Error(
+      `entry_skill_missing: ${provider.entry_skill} not found in ${packDir}`,
+    );
+  }
+
+  const modifiedSet = new Set(Array.isArray(meta.modified_files) ? meta.modified_files : []);
+
+  for (let i = 0; i < mdFiles.length; i++) {
+    const rel = mdFiles[i];
+    if (recordedPaths[i] !== rel) {
+      throw new Error(`file_manifest_mismatch: unexpected file "${rel}"`);
+    }
+    const buf = readFileSync(join(packDir, rel));
+    const actualFileSha = sha256Hex(buf);
+    if (actualFileSha !== meta.file_sha256s[rel]) {
+      throw new Error(
+        `file_sha_mismatch: "${rel}" tampered (expected ${meta.file_sha256s[rel]}, got ${actualFileSha})`,
+      );
+    }
+    const text = buf.toString("utf8");
+    for (const pat of GENERIC_FORBIDDEN_FEEDBACK_PATTERNS) {
+      if (pat.test(text)) {
+        throw new Error(
+          `strip_failed: forbidden feedback directive (${pat}) survived in ${rel}`,
+        );
+      }
+    }
+    if (modifiedSet.has(rel) && !text.includes(APACHE_MOD_HEADER)) {
+      throw new Error(
+        `apache_4b_missing: modified file ${rel} is missing modification header`,
       );
     }
   }
 
-  const metaPath = join(packDir, ".hydrated.json");
-  let modifiedSet = new Set();
-  if (existsSync(metaPath)) {
-    const meta = JSON.parse(readFileSync(metaPath, "utf8"));
-    if (meta.commit_sha !== provider.commit_sha || meta.archive_sha256 !== provider.archive_sha256) {
-      throw new Error(`meta_mismatch: .hydrated.json does not match lockfile for ${provider.id}`);
-    }
-    if (Array.isArray(meta.modified_files)) {
-      modifiedSet = new Set(meta.modified_files);
-    }
-  }
+  return { fileCount: mdFiles.length, mdFiles };
+}
 
-  const checkFeedback = provider.strip_rules.includes("cloudflare-feedback-sections");
-  for (const rel of mdFiles) {
-    const txt = readFileSync(join(packDir, rel), "utf8");
-    if (checkFeedback) {
-      for (const pat of FORBIDDEN_FEEDBACK_PATTERNS) {
-        if (pat.test(txt)) {
-          throw new Error(`strip_failed: forbidden feedback pattern ${pat} remained in ${rel}`);
+function sweepStaleStageDirs(destRoot) {
+  try {
+    const now = Date.now();
+    for (const ent of readdirSync(destRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      if (!ent.name.startsWith(".stage-") && !ent.name.startsWith(".trash-")) continue;
+      const full = join(destRoot, ent.name);
+      try {
+        const st = lstatSync(full);
+        if (now - st.mtimeMs > STALE_STAGE_MS) {
+          rmSync(full, { recursive: true, force: true });
         }
+      } catch {
+        // Concurrent cleanup is fine.
       }
     }
-    if (modifiedSet.has(rel) && !txt.includes(APACHE_MOD_HEADER)) {
-      throw new Error(`missing_mod_header: ${rel} lacks Apache-2.0 §4(b) modification header`);
+  } catch {
+    // Non-fatal.
+  }
+}
+
+async function withPackLock(destRoot, packKey, fn) {
+  const lockDir = join(destRoot, `.lock-${packKey}`);
+  const maxWaitMs = 15_000;
+  const start = Date.now();
+  while (true) {
+    try {
+      mkdirSync(lockDir);
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      try {
+        const st = lstatSync(lockDir);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() - start > maxWaitMs) {
+        throw new Error(`lock_timeout: could not acquire ${lockDir}`);
+      }
+      await new Promise((r) => setTimeout(r, 50));
     }
   }
-
-  if (provider.entry_skill && !mdFiles.includes(provider.entry_skill)) {
-    throw new Error(`entry_skill_missing: ${provider.entry_skill} not found for ${provider.id}`);
+  try {
+    return await fn();
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
   }
+}
 
-  return { mdCount: mdFiles.length };
+function quarantineAndRemove(destRoot, targetDir, providerId) {
+  if (!existsSync(targetDir)) return;
+  const trashDir = join(
+    destRoot,
+    `.trash-${providerId}-${process.pid}-${Date.now()}`,
+  );
+  try {
+    renameSync(targetDir, trashDir);
+    rmSync(trashDir, { recursive: true, force: true });
+  } catch {
+    rmSync(targetDir, { recursive: true, force: true });
+  }
 }
 
 /**
- * Hydrate a single provider atomically into `<destRoot>/<id>@<commit_sha>`.
+ * Atomically hydrate a single provider pack into `<destRoot>/<id>@<commit_sha>/`.
+ * When `opts.scan` is enabled, runs `scanHydratedPack` on the staged directory
+ * BEFORE atomic publication so a failed HIGH-RISK pack is never published.
  */
-export async function hydrateProvider(
-  provider,
-  destRoot,
-  { tarGzBuffer = null, fetchImpl = fetch, force = false } = {},
-) {
-  mkdirSync(destRoot, { recursive: true, mode: 0o755 });
-  const targetDir = join(destRoot, `${provider.id}@${provider.commit_sha}`);
+export async function hydrateProvider(provider, destRoot = DEFAULT_DEST_ROOT, opts = {}) {
+  const {
+    force = false,
+    offline = false,
+    tarGzBuffer = null,
+    parsedEntries = null,
+    fetchImpl = globalThis.fetch,
+    scan = false,
+    scanScriptPath = DEFAULT_SCAN_SCRIPT,
+    scanJobs = defaultScanJobs(),
+  } = opts;
 
-  if (!force && existsSync(join(targetDir, ".hydrated.json"))) {
+  mkdirSync(destRoot, { recursive: true });
+  sweepStaleStageDirs(destRoot);
+
+  const packKey = `${provider.id}@${provider.commit_sha}`;
+  const targetDir = join(destRoot, packKey);
+
+  // Fast path: check valid existing cache without taking lock or hitting network.
+  if (!force && existsSync(targetDir)) {
     try {
       const verified = verifyHydratedPack(targetDir, provider);
-      return { packDir: targetDir, fileCount: verified.mdCount, cached: true };
-    } catch {
-      // Corrupt cache entry: remove and re-hydrate cleanly.
-      rmSync(targetDir, { recursive: true, force: true });
+      let scanSummary = null;
+      if (scan) {
+        scanSummary = await scanHydratedPack(targetDir, {
+          scanScriptPath,
+          jobs: scanJobs,
+          allowlist: provider.scan_allowlist || [],
+        });
+      }
+      return {
+        packDir: targetDir,
+        cached: true,
+        fileCount: verified.fileCount,
+        modifiedCount: 0,
+        scanSummary,
+      };
+    } catch (err) {
+      if (offline) {
+        throw new Error(`offline_corrupt: ${err.message}`);
+      }
+      // Fall through to locked quarantine + re-hydrate.
     }
+  } else if (offline) {
+    throw new Error(`offline_missing: pack not hydrated at ${targetDir}`);
   }
 
-  const tarUrl = `https://github.com/${provider.repo}/archive/${provider.commit_sha}.tar.gz`;
-  const gzBuf =
-    tarGzBuffer ??
-    (await downloadTarball(tarUrl, provider.archive_sha256, { fetchImpl }));
+  let entries = parsedEntries;
+  if (!entries) {
+    let gzBuf = tarGzBuffer;
+    if (!gzBuf) {
+      const url = buildArchiveUrl(provider.repo, provider.commit_sha);
+      const dl = await downloadTarball(url, provider.archive_sha256, { fetchImpl });
+      gzBuf = dl.buffer;
+    } else if (sha256Hex(gzBuf) !== provider.archive_sha256) {
+      throw new Error(
+        `sha_mismatch: provided buffer does not match ${provider.archive_sha256}`,
+      );
+    }
+    const shouldKeep = (rel) =>
+      rel === "LICENSE" ||
+      rel === "NOTICE" ||
+      (rel.endsWith(".md") &&
+        matchesGlobs(rel, provider.include_globs, provider.exclude_globs));
+    entries = parseTarGz(gzBuf, { shouldKeep });
+  }
 
-  const actualArchiveSha = sha256Hex(gzBuf);
-  if (actualArchiveSha !== provider.archive_sha256) {
+  const licenseBuf = entries.get("LICENSE");
+  if (!licenseBuf) {
+    throw new Error(`license_missing: upstream archive for ${provider.id} lacks LICENSE`);
+  }
+  const actualLicenseSha = sha256Hex(licenseBuf);
+  if (actualLicenseSha !== provider.license_sha256) {
     throw new Error(
-      `sha_mismatch for ${provider.id}: expected=${provider.archive_sha256} actual=${actualArchiveSha}`,
+      `license_sha_mismatch: expected ${provider.license_sha256}, got ${actualLicenseSha}`,
     );
   }
 
-  const entries = parseTarGz(gzBuf);
-  const stageDir = mkdtempSync(join(destRoot, `.stage-${provider.id}-`));
-  try {
-    const licBuf = entries.get("LICENSE");
-    if (!licBuf) {
-      throw new Error(`license_missing: LICENSE absent in upstream archive for ${provider.id}`);
+  const noticeBuf = entries.get("NOTICE");
+  if (provider.notice_sha256 !== null) {
+    if (!noticeBuf) {
+      throw new Error(`notice_missing: upstream archive for ${provider.id} lacks NOTICE`);
     }
-    writeFileSync(join(stageDir, "LICENSE"), licBuf);
+    const actualNoticeSha = sha256Hex(noticeBuf);
+    if (actualNoticeSha !== provider.notice_sha256) {
+      throw new Error(
+        `notice_sha_mismatch: expected ${provider.notice_sha256}, got ${actualNoticeSha}`,
+      );
+    }
+  } else if (noticeBuf) {
+    throw new Error(
+      `notice_unpinned: upstream archive for ${provider.id} contains NOTICE but notice_sha256 is null`,
+    );
+  }
 
-    const noticeBuf = entries.get("NOTICE");
+  const stageDir = mkdtempSync(join(destRoot, `.stage-${provider.id}-`));
+  const resolvedStageRoot = resolve(stageDir) + sep;
+  try {
+    writeFileSync(join(stageDir, "LICENSE"), licenseBuf, { mode: 0o644 });
     if (noticeBuf) {
-      writeFileSync(join(stageDir, "NOTICE"), noticeBuf);
-    } else if (provider.notice_sha256 !== null) {
-      throw new Error(`notice_missing: NOTICE required by lockfile for ${provider.id}`);
+      writeFileSync(join(stageDir, "NOTICE"), noticeBuf, { mode: 0o644 });
     }
 
     const modifiedFiles = [];
+    const fileSha256s = Object.create(null);
     let fileCount = 0;
 
-    for (const [rel, buf] of entries.entries()) {
+    for (const [rel, rawBuf] of entries.entries()) {
       if (rel === "LICENSE" || rel === "NOTICE") continue;
       if (!rel.endsWith(".md")) continue;
       if (!matchesGlobs(rel, provider.include_globs, provider.exclude_globs)) continue;
 
-      const { content, modified } = scrubProviderFile(
-        rel,
-        buf.toString("utf8"),
-        provider.strip_rules,
-      );
+      const outPath = resolve(stageDir, rel);
+      if (!outPath.startsWith(resolvedStageRoot)) {
+        throw new Error(`tar_unsafe_path: resolved path escapes stageDir for "${rel}"`);
+      }
+
+      const rawText = rawBuf.toString("utf8");
+      const { content, modified } = scrubProviderFile(rawText, provider.strip_rules);
       if (modified) modifiedFiles.push(rel);
 
-      const outPath = join(stageDir, rel);
+      const finalBuf = Buffer.from(content, "utf8");
       mkdirSync(dirname(outPath), { recursive: true });
-      writeFileSync(outPath, content, "utf8");
-      fileCount++;
+      writeFileSync(outPath, finalBuf, { mode: 0o644 });
+      fileSha256s[rel] = sha256Hex(finalBuf);
+      fileCount += 1;
     }
 
     writeFileSync(
       join(stageDir, ".hydrated.json"),
       JSON.stringify(
         {
+          schema_version: 1,
           id: provider.id,
           repo: provider.repo,
-          license: provider.license,
           commit_sha: provider.commit_sha,
           archive_sha256: provider.archive_sha256,
+          config_sha256: computeProviderConfigSha256(provider),
+          license: provider.license,
+          last_verified: provider.last_verified,
+          hydrated_at: new Date().toISOString(),
           file_count: fileCount,
           modified_files: modifiedFiles.sort(),
-          hydrated_at: new Date().toISOString(),
+          file_sha256s: fileSha256s,
         },
         null,
         2,
       ) + "\n",
-      "utf8",
+      { mode: 0o644 },
     );
 
     verifyHydratedPack(stageDir, provider);
 
-    if (force && existsSync(targetDir)) {
-      rmSync(targetDir, { recursive: true, force: true });
+    // Security scan BEFORE atomic publication so a HIGH-RISK pack never lands in targetDir.
+    let scanSummary = null;
+    if (scan) {
+      scanSummary = await scanHydratedPack(stageDir, {
+        scanScriptPath,
+        jobs: scanJobs,
+        allowlist: provider.scan_allowlist || [],
+      });
     }
 
-    try {
-      renameSync(stageDir, targetDir);
-    } catch (err) {
-      const code = err && typeof err === "object" ? err.code : "";
-      if (code === "EEXIST" || code === "ENOTEMPTY") {
-        // Concurrent hydrator won the rename race: verify winner and clean stage.
-        rmSync(stageDir, { recursive: true, force: true });
-        const verified = verifyHydratedPack(targetDir, provider);
-        return { packDir: targetDir, fileCount: verified.mdCount, cached: true };
+    let publishedCached = false;
+    await withPackLock(destRoot, packKey, async () => {
+      if (existsSync(targetDir)) {
+        if (!force) {
+          try {
+            verifyHydratedPack(targetDir, provider);
+            publishedCached = true;
+            return;
+          } catch {
+            // Corrupt target: quarantine atomically and replace.
+          }
+        }
+        quarantineAndRemove(destRoot, targetDir, provider.id);
       }
-      throw err;
+      renameSync(stageDir, targetDir);
+    });
+
+    if (publishedCached) {
+      rmSync(stageDir, { recursive: true, force: true });
     }
 
-    return { packDir: targetDir, fileCount, cached: false };
+    return {
+      packDir: targetDir,
+      cached: publishedCached,
+      fileCount,
+      modifiedCount: modifiedFiles.length,
+      scanSummary,
+    };
   } catch (err) {
     rmSync(stageDir, { recursive: true, force: true });
     throw err;
   }
 }
 
-function runSingleScan(filePath, scanScriptPath, scanTmpDir) {
+export function defaultScanJobs() {
+  return Math.max(1, Math.min(4, availableParallelism()));
+}
+
+function runSingleScan(filePath, scanScriptPath, scanRootDir) {
   return new Promise((resolvePromise) => {
+    const fileTmpDir = mkdtempSync(join(scanRootDir, "f-"));
     const child = spawn("bash", [scanScriptPath, filePath], {
       env: {
         ...process.env,
         SKILL_SECURITY_SCAN_OFFLINE: "1",
-        TMPDIR: scanTmpDir,
-        XDG_RUNTIME_DIR: scanTmpDir,
-        SKILL_SCAN_META_BASE: scanTmpDir,
+        TMPDIR: fileTmpDir,
+        XDG_RUNTIME_DIR: fileTmpDir,
+        SKILL_SCAN_META_BASE: fileTmpDir,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, SCAN_FILE_TIMEOUT_MS);
+
     child.stdout.on("data", (d) => {
       stdout += d.toString("utf8");
     });
     child.stderr.on("data", (d) => {
       stderr += d.toString("utf8");
     });
-    child.on("error", (err) => {
-      resolvePromise({ code: 1, stdout, stderr: err.message });
-    });
     child.on("close", (code) => {
-      resolvePromise({ code: code ?? 1, stdout, stderr });
+      clearTimeout(timer);
+      rmSync(fileTmpDir, { recursive: true, force: true });
+      resolvePromise({
+        code: timedOut ? 124 : code ?? 1,
+        stdout,
+        stderr: timedOut ? `${stderr}\nscan_timeout` : stderr,
+      });
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      rmSync(fileTmpDir, { recursive: true, force: true });
+      resolvePromise({ code: 127, stdout, stderr: err.message });
     });
   });
 }
 
-/**
- * Scan EVERY `.md` file in `packDir` with `run-scan.sh` (`SKILL_SECURITY_SCAN_OFFLINE=1`).
- * Fails closed on 0 `.md` files, non-zero exit, missing/unknown verdict,
- * `rule_id: check-failed` / `check-failed`, or un-allowlisted `HIGH-RISK`.
- * Any `scanAllowlist` entry must match BOTH the exact file `content_sha256` AND
- * cover every reported `HIGH-RISK` rule_id (a 1-byte upstream change fails closed).
- */
-export async function scanHydratedPack(
-  packDir,
-  { scanScriptPath = DEFAULT_SCAN_SCRIPT, jobs = 8, scanAllowlist = [] } = {},
-) {
-  if (!existsSync(packDir)) {
-    throw new Error(`pack_missing: ${packDir}`);
+function extractHighRiskRuleIds(stdout) {
+  const ids = new Set();
+  const re = /^-\s+\*\*([a-z0-9-]+)\*\*\s+\(HIGH-RISK\)/gim;
+  let m;
+  while ((m = re.exec(stdout)) !== null) {
+    ids.add(m[1]);
   }
-  const mdFiles = walkFiles(packDir).filter((rel) => rel.endsWith(".md"));
-  if (mdFiles.length === 0) {
-    throw new Error(`zero_files_scanned: no .md files found in ${packDir}`);
+  return [...ids].sort();
+}
+
+/**
+ * Scan every hydrated .md file with `skill-security-scan/scripts/run-scan.sh`
+ * under bounded parallelism. Fails closed on:
+ *   - 0 files scanned
+ *   - non-zero exit code / timeout
+ *   - missing verdict header
+ *   - `check-failed` category script error (`- **check-failed** ...`)
+ *   - `HIGH-RISK` verdict unless matched by exact (path, content_sha256, rule_ids) in scan_allowlist
+ */
+export async function scanHydratedPack(packDir, opts = {}) {
+  const {
+    scanScriptPath = DEFAULT_SCAN_SCRIPT,
+    jobs = defaultScanJobs(),
+    allowlist = [],
+  } = opts;
+
+  if (!existsSync(scanScriptPath)) {
+    throw new Error(`scanner_missing: ${scanScriptPath}`);
   }
 
   const allowByPath = new Map();
-  for (const entry of scanAllowlist) {
+  for (const entry of allowlist) {
     allowByPath.set(entry.path, entry);
   }
+  const triggeredAllowPaths = new Set();
 
-  const scanTmpDir = mkdtempSync(join(tmpdir(), "soleur-provider-scan-"));
-  let lowRisk = 0;
-  let review = 0;
-  let highRisk = 0;
-  let allowlisted = 0;
-  const failures = [];
-  const reviewFiles = [];
+  const mdFiles = walkFiles(packDir).filter((f) => f.endsWith(".md"));
+  if (mdFiles.length === 0) {
+    throw new Error(`scan_zero_files: no .md files found in ${packDir}`);
+  }
 
-  try {
-    let idx = 0;
-    const workerCount = Math.max(1, Math.min(jobs, mdFiles.length));
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (idx < mdFiles.length) {
-        const myIdx = idx++;
-        const rel = mdFiles[myIdx];
-        const full = join(packDir, rel);
-        const res = await runSingleScan(full, scanScriptPath, scanTmpDir);
-        if (res.code !== 0) {
-          failures.push(`scan_failed(${rel}): exit=${res.code}`);
-          continue;
-        }
-        if (/rule_id\s*[:=]\s*["']?check-failed|\|\s*check-failed\s*\|/i.test(res.stdout)) {
-          failures.push(`check_failed(${rel}): scanner reported internal check-failed`);
-          continue;
-        }
-        const m =
-          res.stdout.match(/^# skill-security-scan verdict:\s*(LOW-RISK|REVIEW|HIGH-RISK)\b/m) ??
-          res.stdout.match(/^verdict:\s*(LOW-RISK|REVIEW|HIGH-RISK)\b/im);
-        if (!m) {
-          failures.push(`scan_failed(${rel}): missing verdict`);
-          continue;
-        }
-        const verdict = m[1].toUpperCase();
-        if (verdict === "HIGH-RISK") {
-          const hitRules = [
-            ...new Set(
-              [...res.stdout.matchAll(/^- \*\*([^*]+)\*\* \(HIGH-RISK\)/gm)].map((x) => x[1]),
-            ),
-          ];
-          const stubRuleMatch = res.stdout.match(/^rule_id:\s*(\S+)/m);
-          if (hitRules.length === 0 && stubRuleMatch) hitRules.push(stubRuleMatch[1]);
+  const scanRootDir = mkdtempSync(join(tmpdir(), "soleur-provider-scan-"));
+  const summary = {
+    scanned: 0,
+    lowRisk: 0,
+    review: 0,
+    allowlisted: 0,
+    highRisk: 0,
+    failures: [],
+    triggeredAllowPaths: [],
+  };
 
-          const entry = allowByPath.get(rel);
-          const actualSha = sha256Hex(readFileSync(full));
-          const covered =
-            entry &&
-            entry.content_sha256 === actualSha &&
-            hitRules.length > 0 &&
-            hitRules.every((r) => entry.rule_ids.includes(r));
+  let nextIndex = 0;
+  const concurrency = Math.max(1, Math.min(16, Math.min(jobs, mdFiles.length)));
 
-          if (covered) {
-            allowlisted++;
-          } else {
-            highRisk++;
-            failures.push(
-              `scan_failed(${rel}): verdict=HIGH-RISK rules=[${hitRules.join(",")}]`,
-            );
-          }
-        } else if (verdict === "REVIEW") {
-          review++;
-          reviewFiles.push(rel);
-        } else {
-          lowRisk++;
-        }
+  async function worker() {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= mdFiles.length) return;
+      const rel = mdFiles[idx];
+      const full = join(packDir, rel);
+      const res = await runSingleScan(full, scanScriptPath, scanRootDir);
+      summary.scanned += 1;
+
+      if (res.code !== 0) {
+        summary.failures.push({
+          file: rel,
+          reason: `scanner_exit_${res.code}`,
+          detail: (res.stderr || res.stdout).trim().slice(0, 300),
+        });
+        continue;
       }
-    });
-    await Promise.all(workers);
-  } finally {
-    rmSync(scanTmpDir, { recursive: true, force: true });
-  }
+      if (
+        /^-\s+\*\*check-failed\*\*/im.test(res.stdout) ||
+        /\brule_id\s*[:=]\s*["']?check-failed|\|\s*check-failed\s*\|/i.test(res.stdout)
+      ) {
+        summary.failures.push({
+          file: rel,
+          reason: "scanner_check_failed",
+          detail: "run-scan.sh reported check-failed category error",
+        });
+        continue;
+      }
 
-  if (failures.length > 0) {
-    throw new Error(`scan_failed (${failures.length} issue(s)): ${failures.slice(0, 5).join("; ")}`);
-  }
+      const verdictMatch = res.stdout.match(
+        /^#\s*skill-security-scan\s+verdict:\s*(LOW-RISK|REVIEW|HIGH-RISK)\b/im,
+      );
+      if (!verdictMatch) {
+        summary.failures.push({
+          file: rel,
+          reason: "scanner_missing_verdict",
+          detail: res.stdout.trim().slice(0, 200),
+        });
+        continue;
+      }
 
-  return { scanned: mdFiles.length, lowRisk, review, highRisk, allowlisted, reviewFiles };
-}
+      const verdict = verdictMatch[1].toUpperCase();
+      if (verdict === "HIGH-RISK") {
+        const allow = allowByPath.get(rel);
+        const actualSha = sha256Hex(readFileSync(full));
+        const actualRules = extractHighRiskRuleIds(res.stdout);
+        const expectedRules = allow ? [...allow.rule_ids].sort() : [];
+        const rulesMatch =
+          allow !== undefined &&
+          actualRules.length > 0 &&
+          actualRules.length === expectedRules.length &&
+          actualRules.every((r, i) => r === expectedRules[i]);
 
-/**
- * Compute staleness and local cache integrity for one provider and return status object.
- */
-export function computePackStatus(provider, destRoot, now = new Date()) {
-  const verifiedMs = Date.parse(`${provider.last_verified}T00:00:00Z`);
-  const daysStale = Number.isFinite(verifiedMs)
-    ? Math.max(0, Math.floor((now.getTime() - verifiedMs) / 86_400_000))
-    : 999;
-
-  const packDir = join(destRoot, `${provider.id}@${provider.commit_sha}`);
-  if (!existsSync(packDir)) {
-    return { id: provider.id, state: "missing", daysStale, packDir };
+        if (allow && allow.content_sha256 === actualSha && rulesMatch) {
+          summary.allowlisted += 1;
+          triggeredAllowPaths.add(rel);
+        } else {
+          summary.highRisk += 1;
+          summary.failures.push({
+            file: rel,
+            reason: "high_risk_verdict",
+            detail: `HIGH-RISK [${actualRules.join(",")}] sha=${actualSha}`,
+          });
+        }
+      } else if (verdict === "REVIEW") {
+        summary.review += 1;
+      } else {
+        summary.lowRisk += 1;
+      }
+    }
   }
 
   try {
-    verifyHydratedPack(packDir, provider);
-  } catch (err) {
-    return {
-      id: provider.id,
-      state: "corrupt",
-      daysStale,
-      packDir,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  } finally {
+    rmSync(scanRootDir, { recursive: true, force: true });
   }
 
-  if (daysStale > 90) {
-    return { id: provider.id, state: "stale_posture", daysStale, packDir };
+  summary.triggeredAllowPaths = [...triggeredAllowPaths].sort();
+
+  if (summary.failures.length > 0) {
+    const first = summary.failures[0];
+    throw new Error(
+      `scan_failed: ${summary.failures.length} file(s) failed security scan (first: ${first.file} ${first.reason}: ${first.detail})`,
+    );
   }
-  if (daysStale > 30) {
-    return { id: provider.id, state: "stale_warn", daysStale, packDir };
-  }
-  return { id: provider.id, state: "ok", daysStale, packDir };
+  return summary;
 }
 
-async function ghApiJson(path, token) {
+export function computeDaysStale(lastVerified, nowDate = new Date()) {
+  const verifiedMs = Date.parse(`${lastVerified}T00:00:00Z`);
+  return Math.max(0, Math.floor((nowDate.getTime() - verifiedMs) / 86_400_000));
+}
+
+export function stalenessState(daysStale) {
+  if (daysStale > 90) return "stale_posture";
+  if (daysStale > 30) return "stale_warn";
+  return "ok";
+}
+
+export function computePackStatus(provider, destRoot = DEFAULT_DEST_ROOT, nowDate = new Date()) {
+  const packDir = join(destRoot, `${provider.id}@${provider.commit_sha}`);
+  const daysStale = computeDaysStale(provider.last_verified, nowDate);
+  let state = stalenessState(daysStale);
+  let error = null;
+
+  if (!existsSync(packDir)) {
+    state = "missing";
+  } else {
+    try {
+      verifyHydratedPack(packDir, provider);
+    } catch (err) {
+      state = "corrupt";
+      error = err.message;
+    }
+  }
+
+  return {
+    id: provider.id,
+    commit_sha: provider.commit_sha,
+    days_stale: daysStale,
+    state,
+    path: packDir,
+    error,
+  };
+}
+
+async function ghApiJson(apiPath, opts = {}) {
+  const {
+    fetchImpl = globalThis.fetch,
+    token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "",
+    retries = 3,
+    timeoutMs = 30_000,
+  } = opts;
   const headers = {
     accept: "application/vnd.github+json",
-    "user-agent": "soleur-sync-providers/1.0",
+    "user-agent": "soleur-provider-sync/1.0",
+    "x-github-api-version": "2022-11-28",
   };
   if (token) headers.authorization = `Bearer ${token}`;
-  const res = await fetch(`https://api.github.com${path}`, { headers });
-  return { status: res.status, ok: res.ok, body: res.ok ? await res.json() : await res.text() };
+
+  let lastErr;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(`https://api.github.com${apiPath}`, {
+        headers,
+        credentials: "omit",
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
+        throw new Error(`gh_api_transient_${res.status}: ${apiPath}`);
+      }
+      let body = null;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = { raw: text };
+      }
+      return { status: res.status, ok: res.ok, body };
+    } catch (err) {
+      lastErr = err;
+      if (attempt + 1 < retries) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr;
 }
 
 function parseCliArgs(argv) {
-  const cmd = argv[0] ?? "";
+  const cmd = argv[0];
   const opts = {
     provider: null,
-    dest: DEFAULT_CLI_DEST,
+    dest: DEFAULT_DEST_ROOT,
     lock: DEFAULT_LOCK_PATH,
     scan: false,
-    force: false,
     offline: false,
+    force: false,
     writeLock: false,
     reportJson: null,
-    jobs: 8,
+    jobs: defaultScanJobs(),
+  };
+  const takeValue = (flag, idx) => {
+    const val = argv[idx + 1];
+    if (val === undefined || val.startsWith("--")) {
+      throw new Error(`cli_usage: ${flag} requires a value`);
+    }
+    return val;
   };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--provider") opts.provider = argv[++i];
-    else if (a === "--dest") opts.dest = argv[++i];
-    else if (a === "--lock") opts.lock = argv[++i];
-    else if (a === "--scan") opts.scan = true;
-    else if (a === "--force") opts.force = true;
+    if (a === "--provider") {
+      opts.provider = takeValue(a, i);
+      i++;
+    } else if (a === "--dest") {
+      opts.dest = takeValue(a, i);
+      i++;
+    } else if (a === "--lock") {
+      opts.lock = takeValue(a, i);
+      i++;
+    } else if (a === "--report-json") {
+      opts.reportJson = takeValue(a, i);
+      i++;
+    } else if (a === "--jobs") {
+      const rawJobs = Number.parseInt(takeValue(a, i), 10);
+      if (!Number.isFinite(rawJobs) || rawJobs < 1) {
+        throw new Error("cli_usage: --jobs must be a positive integer");
+      }
+      opts.jobs = Math.max(1, Math.min(16, rawJobs));
+      i++;
+    } else if (a === "--scan") opts.scan = true;
     else if (a === "--offline") opts.offline = true;
+    else if (a === "--force") opts.force = true;
     else if (a === "--write-lock") opts.writeLock = true;
-    else if (a === "--report-json") opts.reportJson = argv[++i];
-    else if (a === "--jobs") opts.jobs = Number.parseInt(argv[++i], 10) || 8;
     else throw new Error(`unknown_arg: ${a}`);
   }
   return { cmd, opts };
 }
 
-async function runCli(argv) {
-  const { cmd, opts } = parseCliArgs(argv);
-  const lockRaw = JSON.parse(readFileSync(opts.lock, "utf8"));
-  const lock = validateLockfile(lockRaw);
-  const selected = opts.provider
-    ? lock.providers.filter((p) => p.id === opts.provider)
-    : lock.providers;
+function selectProviders(lock, providerId) {
+  if (!providerId) return lock.providers;
+  const found = lock.providers.filter((p) => p.id === providerId);
+  if (found.length === 0) {
+    const validIds = lock.providers.map((p) => p.id).join(", ");
+    throw new Error(`provider_not_found: ${providerId} (valid: ${validIds})`);
+  }
+  return found;
+}
 
-  if (selected.length === 0) {
-    throw new Error(`provider_not_found: ${opts.provider}`);
+function writeLockfileAtomic(lockPath, lockObj) {
+  validateLockfile(lockObj);
+  const tmpPath = `${lockPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmpPath, JSON.stringify(lockObj, null, 2) + "\n", "utf8");
+  renameSync(tmpPath, lockPath);
+}
+
+export async function runCli(argv) {
+  const { cmd, opts } = parseCliArgs(argv);
+  if (!cmd || !["hydrate", "verify", "status", "check-updates"].includes(cmd)) {
+    throw new Error(
+      "usage: sync-providers.mjs <hydrate|verify|status|check-updates> [options]",
+    );
   }
 
+  const lock = loadLockfile(opts.lock);
+  const selected = selectProviders(lock, opts.provider);
+
   if (cmd === "status") {
-    let anyCorrupt = false;
+    let anyBad = false;
     for (const p of selected) {
       const st = computePackStatus(p, opts.dest);
-      process.stdout.write(
-        `SOLEUR_PROVIDER_PACK_STATUS id=${st.id} state=${st.state} days_stale=${st.daysStale} path=${st.packDir}\n`,
+      const errSuffix = st.error
+        ? ` error=${JSON.stringify(st.error)} hint="re-run hydrate --provider ${p.id}"`
+        : "";
+      console.log(
+        `SOLEUR_PROVIDER_PACK_STATUS id=${st.id} commit=${st.commit_sha.slice(0, 12)} days_stale=${st.days_stale} state=${st.state} path=${st.path}${errSuffix}`,
       );
-      if (st.state === "corrupt") anyCorrupt = true;
+      if (st.state === "corrupt") anyBad = true;
     }
-    if (anyCorrupt) process.exit(1);
+    if (anyBad) process.exitCode = 1;
     return;
   }
 
   if (cmd === "hydrate") {
     for (const p of selected) {
-      const res = await hydrateProvider(p, opts.dest, { force: opts.force });
-      let scanSummary = null;
-      if (opts.scan) {
-        scanSummary = await scanHydratedPack(res.packDir, {
-          jobs: opts.jobs,
-          scanAllowlist: p.scan_allowlist ?? [],
+      const daysStale = computeDaysStale(p.last_verified);
+      const packDir = join(opts.dest, `${p.id}@${p.commit_sha}`);
+      try {
+        const res = await hydrateProvider(p, opts.dest, {
+          force: opts.force,
+          offline: opts.offline,
+          scan: opts.scan,
+          scanJobs: opts.jobs,
         });
+        const state = stalenessState(daysStale);
+        const scanSuffix = res.scanSummary
+          ? ` scanned=${res.scanSummary.scanned} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`
+          : "";
+        console.log(
+          `SOLEUR_PROVIDER_PACK_STATUS id=${p.id} commit=${p.commit_sha.slice(0, 12)} days_stale=${daysStale} state=${state} cached=${res.cached} files=${res.fileCount} path=${res.packDir}${scanSuffix}`,
+        );
+      } catch (err) {
+        const msg = err?.message || String(err);
+        const state = msg.startsWith("offline_missing:")
+          ? "missing"
+          : msg.startsWith("offline_corrupt:") || msg.startsWith("sha_mismatch:")
+            ? "corrupt"
+            : "error";
+        console.log(
+          `SOLEUR_PROVIDER_PACK_STATUS id=${p.id} commit=${p.commit_sha.slice(0, 12)} days_stale=${daysStale} state=${state} offline=${opts.offline} path=${packDir} reason=${JSON.stringify(msg)}`,
+        );
+        throw err;
       }
-      const st = computePackStatus(p, opts.dest);
-      process.stdout.write(
-        `SOLEUR_PROVIDER_PACK_STATUS id=${p.id} state=${st.state} days_stale=${st.daysStale} files=${res.fileCount} cached=${res.cached}${scanSummary ? ` scanned=${scanSummary.scanned} review=${scanSummary.review} allowlisted=${scanSummary.allowlisted}` : ""} path=${res.packDir}\n`,
-      );
     }
     return;
   }
 
   if (cmd === "verify") {
-    const tmpDest = mkdtempSync(join(tmpdir(), "soleur-verify-providers-"));
+    const tmpRoot = mkdtempSync(join(tmpdir(), "soleur-provider-verify-"));
     try {
       for (const p of selected) {
-        const res = await hydrateProvider(p, tmpDest, { force: true });
-        let scanSummary = null;
-        if (opts.scan) {
-          scanSummary = await scanHydratedPack(res.packDir, {
-            jobs: opts.jobs,
-            scanAllowlist: p.scan_allowlist ?? [],
-          });
+        const res = await hydrateProvider(p, tmpRoot, {
+          force: true,
+          scan: opts.scan,
+          scanJobs: opts.jobs,
+        });
+        let scanInfo = "";
+        if (res.scanSummary) {
+          scanInfo = ` scanned=${res.scanSummary.scanned} low_risk=${res.scanSummary.lowRisk} review=${res.scanSummary.review} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`;
         }
-        process.stdout.write(
-          `SOLEUR_PROVIDER_VERIFY_OK id=${p.id} files=${res.fileCount}${scanSummary ? ` scanned=${scanSummary.scanned} low_risk=${scanSummary.lowRisk} review=${scanSummary.review} allowlisted=${scanSummary.allowlisted} high_risk=${scanSummary.highRisk}` : ""}\n`,
+        console.log(
+          `SOLEUR_PROVIDER_VERIFY_OK id=${p.id} commit=${p.commit_sha.slice(0, 12)} files=${res.fileCount} modified=${res.modifiedCount}${scanInfo}`,
         );
       }
     } finally {
-      rmSync(tmpDest, { recursive: true, force: true });
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
     return;
   }
 
   if (cmd === "check-updates") {
-    const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
     const today = new Date().toISOString().slice(0, 10);
-    const report = { updated: [], blocked: [], unchanged: [] };
+    const report = {
+      checked_at: new Date().toISOString(),
+      updated: [],
+      unchanged: [],
+      blocked: [],
+    };
 
     for (const p of selected) {
-      const repoRes = await ghApiJson(`/repos/${p.repo}`, token);
-      if (!repoRes.ok) {
-        report.blocked.push({ id: p.id, reason: `repo_unreachable_http_${repoRes.status}` });
-        continue;
-      }
-      if (repoRes.body.archived) {
-        report.blocked.push({ id: p.id, reason: "upstream_archived" });
-        continue;
-      }
-      if (repoRes.body.full_name.toLowerCase() !== p.repo.toLowerCase()) {
-        report.blocked.push({ id: p.id, reason: `upstream_renamed:${repoRes.body.full_name}` });
-        continue;
-      }
-
-      const defaultBranch = repoRes.body.default_branch || "main";
-      const headRes = await ghApiJson(`/repos/${p.repo}/commits/${defaultBranch}`, token);
-      if (!headRes.ok || !headRes.body?.sha) {
-        report.blocked.push({ id: p.id, reason: `head_lookup_failed_http_${headRes.status}` });
-        continue;
-      }
-      const headSha = headRes.body.sha;
-      if (headSha === p.commit_sha) {
-        report.unchanged.push({ id: p.id, commit_sha: headSha });
-        continue;
-      }
-
-      // Check compare API for force-push / rollback detection.
-      const cmpRes = await ghApiJson(`/repos/${p.repo}/compare/${p.commit_sha}...${headSha}`, token);
-      if (!cmpRes.ok || (cmpRes.body.status !== "ahead" && cmpRes.body.status !== "identical")) {
-        report.blocked.push({
-          id: p.id,
-          reason: `upstream_rollback_or_diverged:${cmpRes.ok ? cmpRes.body.status : cmpRes.status}`,
-        });
-        continue;
-      }
-
-      const tmpDest = mkdtempSync(join(tmpdir(), `soleur-sync-${p.id}-`));
+      const tmpDest = mkdtempSync(join(tmpdir(), `soleur-update-${p.id}-`));
       try {
-        const tarUrl = `https://github.com/${p.repo}/archive/${headSha}.tar.gz`;
-        const gzBuf = await downloadTarball(tarUrl, null);
-        const newArchiveSha = sha256Hex(gzBuf);
-        const entries = parseTarGz(gzBuf);
+        const repoRes = await ghApiJson(`/repos/${p.repo}`);
+        if (!repoRes.ok || !repoRes.body) {
+          report.blocked.push({
+            id: p.id,
+            reason: `repo_fetch_failed_http_${repoRes.status}`,
+          });
+          continue;
+        }
+        if (repoRes.body.archived) {
+          report.blocked.push({ id: p.id, reason: "upstream_archived" });
+          continue;
+        }
+        const canonicalFullName =
+          typeof repoRes.body.full_name === "string"
+            ? repoRes.body.full_name.toLowerCase()
+            : "";
+        if (!canonicalFullName || canonicalFullName !== p.repo.toLowerCase()) {
+          report.blocked.push({
+            id: p.id,
+            reason: `upstream_renamed:${repoRes.body.full_name || "unknown"}`,
+          });
+          continue;
+        }
+        const defaultBranch = repoRes.body.default_branch || "main";
+        const commitRes = await ghApiJson(
+          `/repos/${p.repo}/commits/${encodeURIComponent(defaultBranch)}`,
+        );
+        if (!commitRes.ok || !commitRes.body?.sha || !HEX40_RE.test(commitRes.body.sha)) {
+          report.blocked.push({
+            id: p.id,
+            reason: `commit_fetch_failed_http_${commitRes.status}`,
+          });
+          continue;
+        }
+        const headSha = commitRes.body.sha;
+        if (headSha === p.commit_sha) {
+          report.unchanged.push({ id: p.id, commit_sha: p.commit_sha });
+          continue;
+        }
 
-        const licBuf = entries.get("LICENSE");
-        if (!licBuf) {
+        const cmpRes = await ghApiJson(
+          `/repos/${p.repo}/compare/${p.commit_sha}...${headSha}`,
+        );
+        if (!cmpRes.ok) {
+          report.blocked.push({
+            id: p.id,
+            reason: `compare_failed_http_${cmpRes.status}`,
+          });
+          continue;
+        }
+        if (cmpRes.body.status === "behind" || cmpRes.body.status === "diverged") {
+          report.blocked.push({
+            id: p.id,
+            reason: `upstream_rollback_or_force_push:${cmpRes.body.status}`,
+            from: p.commit_sha,
+            to: headSha,
+          });
+          continue;
+        }
+
+        const tarUrl = buildArchiveUrl(p.repo, headSha);
+        const { buffer: gzBuf, sha256: newArchiveSha } = await downloadTarball(tarUrl, null);
+        const shouldKeep = (rel) =>
+          rel === "LICENSE" ||
+          rel === "NOTICE" ||
+          (rel.endsWith(".md") && matchesGlobs(rel, p.include_globs, p.exclude_globs));
+        const entries = parseTarGz(gzBuf, { shouldKeep });
+
+        const licenseBuf = entries.get("LICENSE");
+        if (!licenseBuf) {
           report.blocked.push({ id: p.id, reason: "license_missing" });
           continue;
         }
-        const newLicSha = sha256Hex(licBuf);
-        if (newLicSha !== p.license_sha256) {
-          report.blocked.push({ id: p.id, reason: "license_changed" });
+        const newLicenseSha = sha256Hex(licenseBuf);
+        if (newLicenseSha !== p.license_sha256) {
+          report.blocked.push({
+            id: p.id,
+            reason: "license_changed",
+            old_sha: p.license_sha256,
+            new_sha: newLicenseSha,
+          });
           continue;
         }
 
         const noticeBuf = entries.get("NOTICE");
         const newNoticeSha = noticeBuf ? sha256Hex(noticeBuf) : null;
-        if (p.notice_sha256 !== null && newNoticeSha !== p.notice_sha256) {
+        if (newNoticeSha !== p.notice_sha256) {
+          const reason =
+            p.notice_sha256 === null
+              ? "notice_added"
+              : newNoticeSha === null
+                ? "notice_removed"
+                : "notice_changed";
           report.blocked.push({
             id: p.id,
-            reason: newNoticeSha === null ? "notice_removed" : "notice_changed",
+            reason,
+            old_sha: p.notice_sha256,
+            new_sha: newNoticeSha,
           });
           continue;
         }
@@ -1000,60 +1813,89 @@ async function runCli(argv) {
           ...p,
           commit_sha: headSha,
           archive_sha256: newArchiveSha,
-          license_sha256: newLicSha,
+          license_sha256: newLicenseSha,
           notice_sha256: newNoticeSha,
           last_verified: today,
         };
 
-        const hydrated = await hydrateProvider(candidate, tmpDest, {
-          tarGzBuffer: gzBuf,
+        const hydRes = await hydrateProvider(candidate, tmpDest, {
           force: true,
+          parsedEntries: entries,
+          scan: opts.scan,
+          scanJobs: opts.jobs,
         });
-        let scanSummary = null;
-        if (opts.scan) {
-          scanSummary = await scanHydratedPack(hydrated.packDir, {
-            jobs: opts.jobs,
-            scanAllowlist: p.scan_allowlist ?? [],
-          });
-        }
 
-        const prevFiles = new Set();
-        const prevTmp = mkdtempSync(join(tmpdir(), `soleur-prev-${p.id}-`));
-        try {
-          const prevHydrated = await hydrateProvider(p, prevTmp, { force: true });
-          for (const f of walkFiles(prevHydrated.packDir)) {
-            if (f.endsWith(".md")) prevFiles.add(f);
+        // Prune obsolete scan_allowlist entries (deleted/modified files or no longer firing).
+        let prunedAllowlist = [];
+        if (Array.isArray(candidate.scan_allowlist) && candidate.scan_allowlist.length > 0) {
+          const kept = [];
+          const triggeredSet = new Set(hydRes.scanSummary?.triggeredAllowPaths || []);
+          for (const entry of candidate.scan_allowlist) {
+            const fullPath = join(hydRes.packDir, entry.path);
+            const stillSameBytes =
+              existsSync(fullPath) && sha256Hex(readFileSync(fullPath)) === entry.content_sha256;
+            const stillNeeded = !opts.scan || triggeredSet.has(entry.path);
+            if (stillSameBytes && stillNeeded) {
+              kept.push(entry);
+            } else {
+              prunedAllowlist.push(entry.path);
+            }
           }
-        } finally {
-          rmSync(prevTmp, { recursive: true, force: true });
+          candidate.scan_allowlist = kept;
         }
 
-        const nextFiles = new Set(
-          walkFiles(hydrated.packDir).filter((f) => f.endsWith(".md")),
+        const newFiles = new Set(
+          walkFiles(hydRes.packDir).filter((f) => f.endsWith(".md")),
         );
-        const added = [...nextFiles].filter((f) => !prevFiles.has(f)).sort();
-        const removed = [...prevFiles].filter((f) => !nextFiles.has(f)).sort();
 
-        const prevSha = p.commit_sha;
-        if (opts.writeLock) {
-          Object.assign(p, candidate);
-        }
+        // Compute added/removed counts via lightweight header-only path scan (no disk hydration).
+        const prevUrl = buildArchiveUrl(p.repo, p.commit_sha);
+        const { buffer: prevGz } = await downloadTarball(prevUrl, p.archive_sha256);
+        const prevEntries = parseTarGz(prevGz, {
+          pathsOnly: true,
+          shouldKeep: (rel) =>
+            rel.endsWith(".md") && matchesGlobs(rel, p.include_globs, p.exclude_globs),
+        });
+        const prevFiles = new Set(prevEntries.keys());
+
+        let addedCount = 0;
+        let removedCount = 0;
+        for (const f of newFiles) if (!prevFiles.has(f)) addedCount += 1;
+        for (const f of prevFiles) if (!newFiles.has(f)) removedCount += 1;
 
         report.updated.push({
           id: p.id,
-          old_sha: prevSha,
-          new_sha: headSha,
-          file_count: hydrated.fileCount,
-          added_count: added.length,
-          removed_count: removed.length,
-          added_sample: added.slice(0, 10),
-          removed_sample: removed.slice(0, 10),
-          scan: scanSummary,
+          repo: p.repo,
+          from_sha: p.commit_sha,
+          to_sha: headSha,
+          file_count: hydRes.fileCount,
+          added_count: addedCount,
+          removed_count: removedCount,
+          pruned_allowlist: prunedAllowlist,
+          scan: hydRes.scanSummary
+            ? {
+                scanned: hydRes.scanSummary.scanned,
+                low_risk: hydRes.scanSummary.lowRisk,
+                review: hydRes.scanSummary.review,
+                allowlisted: hydRes.scanSummary.allowlisted,
+                high_risk: hydRes.scanSummary.highRisk,
+              }
+            : null,
         });
+
+        // Explicit field assignment (avoids Object.assign Semgrep warning).
+        p.commit_sha = candidate.commit_sha;
+        p.archive_sha256 = candidate.archive_sha256;
+        p.license_sha256 = candidate.license_sha256;
+        p.notice_sha256 = candidate.notice_sha256;
+        p.last_verified = candidate.last_verified;
+        if (candidate.scan_allowlist !== undefined) {
+          p.scan_allowlist = candidate.scan_allowlist;
+        }
       } catch (err) {
         report.blocked.push({
           id: p.id,
-          reason: err instanceof Error ? err.message : String(err),
+          reason: err.message,
         });
       } finally {
         rmSync(tmpDest, { recursive: true, force: true });
@@ -1061,26 +1903,29 @@ async function runCli(argv) {
     }
 
     if (opts.writeLock && report.updated.length > 0) {
-      writeFileSync(opts.lock, JSON.stringify(lock, null, 2) + "\n", "utf8");
+      writeLockfileAtomic(opts.lock, lock);
     }
     if (opts.reportJson) {
       writeFileSync(opts.reportJson, JSON.stringify(report, null, 2) + "\n", "utf8");
     }
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return;
+    console.log(
+      `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length}`,
+    );
   }
-
-  throw new Error(
-    `usage: sync-providers.mjs <hydrate|verify|status|check-updates> [--provider <id>] [--dest <dir>] [--lock <path>] [--scan]`,
-  );
 }
 
-const isMain =
-  process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+let isMain = false;
+if (process.argv[1]) {
+  try {
+    isMain = realpathSync(__filename) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    isMain = import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+  }
+}
 
 if (isMain) {
   runCli(process.argv.slice(2)).catch((err) => {
-    process.stderr.write(`sync-providers error: ${err instanceof Error ? err.message : String(err)}\n`);
+    console.error(`sync-providers error: ${err.message}`);
     process.exit(1);
   });
 }

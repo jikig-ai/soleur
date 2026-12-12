@@ -428,8 +428,8 @@ cloudflare/skills (external hydrated provider pack — not committed in git)
     (`## Skill feedback`, `## Cloudflare product feedback`,
     `references/skill-feedback.md`) stripped with prominent Apache-2.0 §4(b)
     modification notices on every modified file; upstream `LICENSE` preserved
-    verbatim inside each hydrated pack. Independent of and not endorsed by
-    Cloudflare, Inc.
+    verbatim inside each hydrated pack. Soleur is independent of and not
+    endorsed by Cloudflare, Inc.
   Full licence text: licenses/Apache-2.0.txt
 
 --------------------------------------------------------------------------------
@@ -445,6 +445,6 @@ aws/agent-toolkit-for-aws (external hydrated provider pack — not committed in 
     plugins/soleur/scripts/sync-providers.mjs.
   Modifications: Markdown-only allowlist (excludes non-`.md` hooks, scripts,
     `aws-startup-advisor`, and non-core plugins); upstream `LICENSE` and
-    `NOTICE` preserved verbatim inside each hydrated pack. Independent of and
-    not endorsed by Amazon Web Services, Inc.
+    `NOTICE` preserved verbatim inside each hydrated pack. Soleur is independent
+    of and not endorsed by Amazon Web Services, Inc.
   Full licence text: licenses/Apache-2.0.txt
