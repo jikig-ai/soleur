@@ -22,7 +22,7 @@
 set -uo pipefail
 case "$-" in
   *x*)
-    if [[ -n "${APP_GH_TOKEN:+x}${ISSUE_GH_TOKEN:+x}${GH_TOKEN:+x}" ]]; then
+    if [ -n "${APP_GH_TOKEN:+x}${GH_TOKEN:+x}${ISSUE_GH_TOKEN:+x}${READ_TOKEN:+x}${WRITE_TOKEN:+x}" ]; then
       printf '[FATAL] jump-drain-keeper: refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi

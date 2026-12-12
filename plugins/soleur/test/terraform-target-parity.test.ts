@@ -14841,7 +14841,8 @@ describe("J-b2 Guard 2: J-c tunnel write needs no bastion state and no bridge (#
         .split("\n")
         .filter((l) => !/^\s*#/.test(l))
         .join("\n");
-      if (!new RegExp(`(?:-target(?:=|\\s+))['"]?${TUNNEL_CFG.replace(/\./g, "\\.")}\\b`).test(planCode)) {
+      const escapedTunnelCfg = TUNNEL_CFG.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!new RegExp(`(?:-target(?:=|\\s+))['"]?${escapedTunnelCfg}\\b`).test(planCode)) {
         errs.push("non-SSH plan step does not target tunnel config");
       }
       if (/(?:-target(?:=|\s+))['"]?(?:hcloud|tls)_[a-z0-9_]+\.[a-z0-9_]*bastion[a-z0-9_]*/i.test(planCode)) {
