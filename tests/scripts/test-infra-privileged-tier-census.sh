@@ -350,18 +350,19 @@ def cmd_sites(body, pat, any_pos=False):
             pending = h.group(1)
 
 SEC_REF = re.compile(r"secrets\s*\.\s*(" + "|".join(ENV_SECRETS) + r")(?![A-Za-z0-9_])", re.I)
+ENV_EXPR = re.compile(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+CONT = re.compile(r"\\\n\s*")
+# dynamic-secrets-scanner:start
 # Expression-scoped non-static `secrets` allowlist (#13832): inside every GitHub Actions
 # `${{ ... }}` expression (parsed with GHA single-quote `''` rules -- never `\` escapes --
 # and fail-closed on unterminated `${{`) and every case-insensitive `if:` value, any
 # standalone `secrets` context identifier NOT immediately followed by an ASCII-space-only
-# static `.NAME` dereference reds G1e. Restricting whitespace to ` *` (not `\s*`) closes
+# static `.NAME` dereference reds this row. Restricting whitespace to ` *` (not `\s*`) closes
 # the cross-guard `jdump` newline/tab bypass where `\n`/`\t` becomes `\\n`/`\\t` in JSON.
 DYNAMIC = re.compile(
     r"(?<![A-Za-z0-9_.-])secrets(?![A-Za-z0-9_-])(?! *\. *[A-Za-z_][A-Za-z0-9_]*)",
     re.I,
 )
-ENV_EXPR = re.compile(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
-CONT = re.compile(r"\\\n\s*")
 
 def extract_gha_exprs(s):
     """Every `${{ ... }}` expression body in `s`, respecting GHA single-quoted strings
@@ -416,6 +417,7 @@ def has_dynamic_secrets(node, key=None):
             return bool(DYNAMIC.search(node))
         return any(DYNAMIC.search(e) for e in extract_gha_exprs(node))
     return False
+# dynamic-secrets-scanner:end
 
 def jdump(v):
     return json.dumps(v, default=str)
@@ -425,7 +427,7 @@ files = []
 for sub in ("workflows", "actions"):
     for dp, _dn, fn in os.walk(os.path.join(GHDIR, sub)):
         for f in fn:
-            if f.endswith((".yml", ".yaml")):
+            if f.lower().endswith((".yml", ".yaml")):
                 files.append(os.path.join(dp, f))
 files.sort()
 tracked = []
@@ -501,12 +503,17 @@ _G8StrLoader.yaml_implicit_resolvers = {
 _g8_raw = {}
 def raw_doc(rel, text):
     """The _G8StrLoader parse of one docs entry, parsed ONCE and shared by G1e, raw_steps, G8e and G8h
-    (perf P3: G8e used to re-parse all ~120 docs, ~5.8s CPU per run). Records parse exceptions into
-    parse_err so callers never treat an unparseable file as an empty compliant dict."""
+    (perf P3: G8e used to re-parse all ~120 docs, ~5.8s CPU per run). G1e eagerly warms _g8_raw for
+    every docs entry ahead of G4e/G8e/G8h. Records parse exceptions and non-dict non-None YAML roots
+    into parse_err so callers never treat a malformed or non-mapping file as an empty compliant dict."""
     if rel not in _g8_raw:
         try:
             d = yaml.load(text, Loader=_G8StrLoader)
         except Exception:
+            if rel not in parse_err:
+                parse_err.append(rel)
+            d = None
+        if d is not None and not isinstance(d, dict):
             if rel not in parse_err:
                 parse_err.append(rel)
             d = None
@@ -3151,6 +3158,8 @@ R2T_ALLOW = {"tests/scripts/test-infra-privileged-tier-census.sh", ".github/acti
 def r2t_walk(node, path, sink, pat=R2T_REF):
     if isinstance(node, dict):
         for k, v in node.items():
+            if isinstance(k, str) and pat.search(k):
+                sink.append((path + ["<key:%s>" % k], k))
             r2t_walk(v, path + [str(k)], sink, pat)
     elif isinstance(node, list):
         for i, v in enumerate(node):
@@ -4914,7 +4923,7 @@ if mutate g1-5e-wrapped-tojson-secrets "$MUTDIR/tree/.github/workflows/tierb-map
   g8_cause g1-5e-wrapped-tojson-secrets "$T/mut/g1-5e.tsv" "G1e:" "dynamic=['workflows/tierb-mapping.yml']"
 fi
 MUTDIR="$(fixcopy g1-5f)"; assert_fixture_dir "$MUTDIR"
-if mutate g1-5f-braces-in-quoted-string "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 1 '/^          DOPPLER_TOKEN:/a\          ALL: ${{ format('"'"'{0} }} {1}'"'"', '"'"'a'"'"', join(secrets.*, '"'"' '"'"')) }}'; then
+if mutate g1-5f-braces-in-quoted-string "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 1 '/^          DOPPLER_TOKEN:/a\          ALL: ${{ format('"'"'a\'"'"', '"'"'}}'"'"', join(secrets.*, '"'"' '"'"')) }}'; then
   fixcensus "$MUTDIR" "$T/mut/g1-5f.tsv" ""
   mutant_red g1-5f-braces-in-quoted-string wf_row "$T/mut/g1-5f.tsv" "G1e:"
   g8_cause g1-5f-braces-in-quoted-string "$T/mut/g1-5f.tsv" "G1e:" "dynamic=['workflows/tierb-mapping.yml']"
@@ -4961,12 +4970,13 @@ fi
 mutant_red g1-5j-empty-scan wf_row "$T/empty-gh.tsv" "G1e:"
 g8_cause g1-5j-empty-scan "$T/empty-gh.tsv" "G1e:" "0 files scanned"
 MUTDIR="$(fixcopy g1-5k)"; assert_fixture_dir "$MUTDIR"
-if mutate g1-5k-prose-secrets-star-must-pass "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 2 '$a\          # unlike secrets.*\n          echo "secrets.* not exposed"'; then
+if mutate g1-5k-prose-secrets-star-must-pass "$MUTDIR/tree/.github/workflows/tierb-mapping.yml" 4 '/^          DOPPLER_TOKEN:/a\          OK_IN: ${{ inputs.secrets }}\n          OK_ENV: ${{ env.secrets_ok }}
+$a\          # unlike secrets.*\n          echo "secrets.* not exposed"'; then
   fixcensus "$MUTDIR" "$T/mut/g1-5k.tsv" ""
   if awk -F'\t' 'index($2, "G1e:") == 1 && $1 == "ok" { f = 1 } END { exit !f }' "$T/mut/g1-5k.tsv"; then
-    pass "M-g1-5k-prose-secrets-star-must-pass: prose secrets.* inside run: stays GREEN on G1e"
+    pass "M-g1-5k-prose-secrets-star-must-pass: prose secrets.* and non-context inputs.secrets/env.secrets_ok stay GREEN on G1e"
   else
-    fail "M-g1-5k-prose-secrets-star-must-pass: prose secrets.* false-redded G1e" "$(awk -F'\t' 'index($2, "G1e:") == 1 { print }' "$T/mut/g1-5k.tsv" | cut -c1-200)"
+    fail "M-g1-5k-prose-secrets-star-must-pass: prose or non-context secrets identifier false-redded G1e" "$(awk -F'\t' 'index($2, "G1e:") == 1 { print }' "$T/mut/g1-5k.tsv" | cut -c1-200)"
   fi
 fi
 MUTDIR="$(fixcopy g1-5l)"; assert_fixture_dir "$MUTDIR"
@@ -4999,6 +5009,22 @@ if fixture_written g1-5m-multiline-newline-dot "$MUTDIR/tree/.github/workflows/z
   fixcensus "$MUTDIR" "$T/mut/g1-5m.tsv" ""
   mutant_red g1-5m-multiline-newline-dot wf_row "$T/mut/g1-5m.tsv" "G1e:"
   g8_cause g1-5m-multiline-newline-dot "$T/mut/g1-5m.tsv" "G1e:" "dynamic=['workflows/zz-g1e-nl.yml']"
+fi
+MUTDIR="$(fixcopy g1-5n)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz g1e tab dot\non: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo x\n        env:\n          T: "${{ secrets\t.\tDOPPLER_TOKEN_WRITE }}"\n' > "$MUTDIR/tree/.github/workflows/zz-g1e-tab.yml"
+if fixture_written g1-5n-tab-dot "$MUTDIR/tree/.github/workflows/zz-g1e-tab.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1-5n.tsv" ""
+  mutant_red g1-5n-tab-dot wf_row "$T/mut/g1-5n.tsv" "G1e:"
+  g8_cause g1-5n-tab-dot "$T/mut/g1-5n.tsv" "G1e:" "dynamic=['workflows/zz-g1e-tab.yml']"
+fi
+MUTDIR="$(fixcopy g1-5o)"; assert_fixture_dir "$MUTDIR"
+cat > "$MUTDIR/tree/.github/workflows/zz-g1e-nondict.yml" <<'EOF'
+- "${{ join(secrets.*, ' ') }}"
+EOF
+if fixture_written g1-5o-nondict-root "$MUTDIR/tree/.github/workflows/zz-g1e-nondict.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1-5o.tsv" ""
+  mutant_red g1-5o-nondict-root wf_row "$T/mut/g1-5o.tsv" "G1e:"
+  g8_cause g1-5o-nondict-root "$T/mut/g1-5o.tsv" "G1e:" "unparsed=['workflows/zz-g1e-nondict.yml']"
 fi
 # Row 7 — a `pull_request_target` job in a Tier-B environment that checks out the PR's own head.
 MUTDIR="$(fixcopy g1-7)"; assert_fixture_dir "$MUTDIR"
@@ -6519,6 +6545,13 @@ if mutate g8h-callee-env-description-key "$MUTDIR/tree/.github/workflows/tierb-r
   g8_cause g8h-callee-env-description-key "$T/mut/g8h-m8.tsv" "G8h:" \
     "workflows/tierb-reusable-called.yml::work binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED at jobs.work.steps.1.env.description"
 fi
+MUTDIR="$(fixcopy g8h-m9)"; assert_fixture_dir "$MUTDIR"
+if mutate g8h-step-env-key-binds-broad-token "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml" 1 '/^          PRIV_PRESENT: /a\          "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}": x'; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-m9.tsv" ""
+  mutant_red g8h-step-env-key-binds-broad-token wf_row "$T/mut/g8h-m9.tsv" "G8h:"
+  g8_cause g8h-step-env-key-binds-broad-token "$T/mut/g8h-m9.tsv" "G8h:" \
+    "workflows/tierb-reusable-called.yml::work binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED at jobs.work.steps.1.env.<key:"
+fi
 # G8b (#13626) -- the DTF population: a second loader step in a job opted in to doppler-token-tf ONLY (its R2
 # opt-in removed in the same edit, so the R2 population cannot be what reds), and the new opt-in input passed to
 # a step that is not the loader.
@@ -7398,7 +7431,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=280  # 269 + 11 (#13832: g1-5b-join-secrets-star, g1-5c-tojson-secrets-star, g1-5d-secrets-star-spaced-upper, g1-5e-wrapped-tojson-secrets, g1-5f-braces-in-quoted-string, g1-5g-unterminated-expr, g1-5h-bare-if-secrets-star, g1-5i-yaml-key-secrets-star, g1-5k-prose-secrets-star-must-pass, g1-5l-unparseable-yaml, g1-5m-multiline-newline-dot; g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=283  # 269 + 14 (#13832: g1-5b..i, g1-5k..o, g8h-step-env-key-binds-broad-token (m9); g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -7503,10 +7536,10 @@ _ran=$((passes + fails))
 #   depth 2/past the nesting bound, G8g composite reader and env-expression read, G8h m6/m6w/m8; 2 must-stay-GREEN:
 #   G8d and G8g on m5c) and 10 cause checks (g8_cause, incl. the pre-existing g8d-composite-runs-terraform).
 #   Measured: 663 ran.
-# 663 -> 697 (#13832): 11 landings (g1-5b..i, g1-5k, g1-5l, g1-5m), 12 verdicts (11 RED incl. g1-5j-empty-scan
-#   reusing empty-gh.tsv + 1 must-stay-GREEN g1-5k prose control), and 11 cause checks (g8_cause on g1-5b..j,
-#   g1-5l, g1-5m). Measured: 697 ran.
-FLOOR=697
+# 663 -> 706 (#13832 + review fix round 1): 14 landings (g1-5b..i, g1-5k..o, g8h-m9), 15 verdicts (14 RED incl.
+#   g1-5j-empty-scan reusing empty-gh.tsv + 1 must-stay-GREEN g1-5k prose/lookaround control), and 14 cause checks
+#   (g8_cause on g1-5b..j, g1-5l..o, g8h-m9). Measured: 706 ran.
+FLOOR=706
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
