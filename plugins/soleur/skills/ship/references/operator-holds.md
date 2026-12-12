@@ -31,8 +31,6 @@ Envelope: <path>[#<title>]
   Gate: web-acceptance <key> <64 lowercase hex>
 ```
 
-**A hold binds the PR whose plan carries it, so never record one whose act can only run after that PR merges** (a post-merge dispatch): it stands forever and blocks the merge it depends on. Name the act in the same `Operator-authorizes:` go as the merge, or carry it to the next PR's holds. **Why:** #12867 J-b1 plan review, 2026-12-08.
-
 **A gate says WHEN a hold's condition is true, never WHO the hold is reserved to.** Some holds reserve a decision to the
 operator ("do not release until Dana approves the pricing page copy", brand copy, spend). A gate such as `pr-merged 1`
 can be true while that approval has not been given, so such a hold must not carry a discharging gate at all. Write it as

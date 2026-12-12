@@ -68,7 +68,6 @@ MIN_FILES="${NO_TOFU_MIN_FILES:-4750}"
 ALLOWLIST="$(cat <<'ALLOW'
 apps/web-platform/infra/git-data-ownership.test.sh|2|throwaway local container on 127.0.0.1:2222, never a real host (SHKC=no + UKHF=/dev/null on one line)
 apps/web-platform/infra/infra-config-gate.test.sh|1|detector fixture string inside the infra-config-gate test, never executed
-.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh|1|Guard 1 mutation MV2 (J-b1): a permissive Host * spliced into a sandbox copy of the rehearsal config, only ever read by ssh -G
 tests/scripts/test-no-tofu-ssh.sh|5|this guard's own banned-spellings documentation block
 ALLOW
 )"
@@ -186,7 +185,7 @@ DIAL_ALLOWLIST="$(cat <<'ALLOW'
 .github/actions/cf-tunnel-ssh-bridge/action.yml|5|header and comments describing the generated ProxyJump/ProxyCommand route, and the one cloudflared listener for ssh.; the bridge dials only through the generated config
 apps/web-platform/infra/tunnel.tf|1|comment naming the bridge's cloudflared listener for the ssh. route
 apps/web-platform/infra/git-data-cutover.sh|1|its -W banner read goes through the bridge's generated config (WEB_HOST_SSH = ssh -F <config>)
-apps/web-platform/infra/scripts/jump-dial-probe.sh|2|its two -W banner reads go through a generated config: the holder arm's (ssh -F "$CFG" ... jump) and the via-web-2 rehearsal arm's (ssh -F "$rcfg" ... jump)
+apps/web-platform/infra/scripts/jump-dial-probe.sh|1|its -W banner read goes through the generated config (ssh -F "$CFG" ... jump)
 apps/web-platform/infra/git-data-container-probe.sh|1|runs ON a web host (inside the app container) and dials git-data directly over the private NIC with its own pinned known_hosts; never a CI dial
 apps/web-platform/infra/server.tf|1|comment: Terraform's Go SSH client ignores ssh_config and its proxy directives
 scripts/encryption-posture-ledger.json|1|the git-data ledger row names the generated ProxyJump route (J-a)
@@ -356,26 +355,6 @@ if grep -q '^TEARDOWN ' <<<"$td_out"; then
   grep '^TEARDOWN ' <<<"$td_out" | sed 's/^/    /' >&2
 else
   echo "[ok] guard 7 teardown sweep: ${td_jobs} bridge job(s), each torn down by teardown.sh under if: always() after its last bridge use"
-fi
-
-# ══ GUARD 8 (J-b1, #12867, plan U2): only jump-dial-probe.yml passes --rehearsal-via ═══════════════
-# PROPERTY. The rehearsal config (jump through web-1 then web-2 to the bastion) is emitted only for the probe's
-# via-web-2 arm: outside tests and docs, the flag appears in exactly two files, the generator that defines it and
-# the probe workflow that passes it. The census requires BOTH to be found (an empty match set proves nothing), so
-# deleting the arm or renaming the flag turns it red as surely as a second caller does. Tests are not excluded
-# wholesale: a test file may name the flag only if it is on RH_TESTS, so a helper under tests/ that a workflow
-# could run is a caller like any other. Out of reach for any text guard (#13786): a spelling split across
-# strings, and a branch workflow run directly; those are bounded by who can run a workflow, not by this census.
-RH_ALLOWED=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh\n.github/workflows/jump-dial-probe.yml'
-RH_TESTS=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh\napps/web-platform/infra/scripts/jump-dial-probe.test.sh\ntests/scripts/test-no-tofu-ssh.sh\ntests/scripts/test-no-tofu-ssh-mutation.sh'
-rh_all="$(git -C "$ROOT" grep --untracked -I -l -F -e '--rehearsal-via' -- . ':(exclude)knowledge-base/**' ':(exclude)*.md' \
-  | LC_ALL=C sort || true)"
-rh_hits="$(grep -vxF -f <(printf '%s\n' "$RH_TESTS") <<<"$rh_all" || true)"
-if [[ "$rh_hits" == "$RH_ALLOWED" ]]; then
-  echo "[ok] guard 8 rehearsal census: --rehearsal-via is passed only by jump-dial-probe.yml (and defined by the generator)"
-else
-  _red "guard 8 rehearsal census: --rehearsal-via outside docs and the RH_TESTS suites must appear in exactly the generator and jump-dial-probe.yml; found:"
-  sed 's/^/    /' <<<"${rh_hits:-<none>}" >&2
 fi
 
 if (( fail )); then

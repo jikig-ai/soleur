@@ -38,8 +38,6 @@ Review never spawns fewer seats than the resolved tier's row prescribes. When th
 
 The `deep review` / `full review` override is unchanged and beats every row above.
 
-A brief asking for a small fan-out narrows only the class baseline: the user-impact seat a tier adds runs in the FIRST fan-out, never after a fix round. **Why:** PR #13763 — it ran after the fixes and forced another round; see `2026-12-10-a-preflight-that-reads-tokens-from-logs-must-anchor-them-and-a-scan-receipt-must-come-from-a-fresh-root.md`.
-
 ## Reporting
 
 Three surfaces:

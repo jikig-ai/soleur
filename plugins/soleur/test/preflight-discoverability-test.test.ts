@@ -3229,12 +3229,7 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for WARN-level `SOLEUR_CRON_OPEN_PR_SKIP`
   // markers emitted by `cron-content-generator`. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
   // surface, and `SOLEUR_CRON_OPEN_PR_SKIP` markers are emitted only to container stdout shipped there. Genuine.
-  // 114 -> 115 on 2026-12-11 at the origin/main merge (#12867, PR #13763 J-b/J-c jump-flip plan, first declared 2026-12-09): the new entry is
-  // `2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`. PLACEMENT: a correctly-indented child of its
-  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/bastion-jump-log-read.sh`)
-  // reads the bastion's J-log lines through `scripts/betterstack-query.sh` with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}.
-  // NO SUBSTITUTE: the jump log lives only in the bastion's Better Stack source, which has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 115;
+  const BASELINE_DECLARED_PROBES = 114;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
