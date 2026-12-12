@@ -394,7 +394,7 @@ interface OrchestratorFactory {
 
 | Logical Interface | Cohesive Responsibility | Current / Candidate Implementations |
 |---|---|---|
-| **`OrchestratorFactory` / `OrchestratorProvider`** | Durable workflow execution, timers & event delivery | Current: Self-hosted Inngest (`v1.53.0` / SDK `^4.26.0`); Spike candidates: **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** vs. **Restate (3-node Hetzner EU Raft)** |
+| **`OrchestratorFactory` / `OrchestratorProvider`** | Durable workflow execution, timers & event delivery | Legacy internal crons (`~74` functions): Self-hosted Inngest (`v1.53.0` / SDK `^4.26.0`); **New customer Factory (Strangler target pending 1–2 day spike + DPA gate):** **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`) + Cloudflare Queues** *(drop-in fallback: **Restate** 3-node Hetzner EU Raft)* |
 | **`RunStateRepository`** | Soleur-owned canonical business-level `RunState` & OCC transitions | Supabase Postgres (1 coarse row per outer stage transition, off hot-path WAL) |
 | **`RepositoryCoordinator`** | Main Guard 3-signal health, monotonic fencing tokens, normal vs. `repair_lane` merge authorization | Durable Object (`MainGuardDO`) / Restate Virtual Object / Postgres advisory-fenced lock |
 | **`RuntimeFactory` / `RuntimeProvider`** | Isolated compute lifecycle & workspace mount only (declares `RuntimeCapabilities`; policy enforced above — §2.1) | Host `bwrap` / Task VM (`ADR-075`, `ADR-325`); Candidates: Kubernetes, Cloudflare Sandbox, Daytona, E2B |
@@ -412,13 +412,19 @@ Do **not** attempt transparent live migration of provider-native workflow state 
 3. **Drain** existing in-flight runs to completion on the originating provider.
 4. **Reconcile or explicitly recover** any long-waiting run that cannot drain before cutoff from Soleur-owned `RunStateRepository` at a known outer stage boundary (preserving `projectContextRef`, `approvals`, and `artifactManifest`).
 
-#### 2.3 Substrate Evaluation & Comparative Spike Gate
+#### 2.3 Substrate Evaluation, Strangler Split & Pre-Partner Spike Gate
 
-Before scaling past singleton Inngest, run an identical **failure-injection, cost, and conformance spike** comparing **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`)** and **Restate (`restatedev/restate`, 3-node Hetzner EU Raft)** as **co-equal candidates** (neither pre-declared winner before spike measurements):
+Audit of `apps/web-platform/` confirms **105 operational/hardening files** (`apps/web-platform/infra/*inngest*`) already spent keeping the singleton Inngest + LUKS Redis AOF host safe, alongside **87 Inngest function files** split asymmetrically into **~74 internal Soleur crons/oneshots** and only **~5–6 customer-facing event paths**.
 
-- **Current Self-Hosted Inngest (`v1.53.0` / SDK `^4.26.0`):** Retained temporarily to avoid `#13980` migration churn. Requires a **documented, tested backup, restoration, and state-reconciliation runbook** for `/mnt/data` Redis AOF + Postgres even for Partner #1 (business-hours SLA does not excuse lost workflow state or approvals), plus CLO / IP counsel verification of the **SSPL 1.0 + 3-year Apache-2.0 future license** boundary.
-- **Cloudflare Workflows + Durable Objects (`jurisdiction: "eu"`):** Managed HA/failover, zero-CPU waiting (`waitForEvent`/`sleep` do not consume CPU or concurrency slots), and EU-pinned Workflow instance execution/state. **Required spike verifications (not assumed):** (1) Cloudflare docs note management operations and Workflow settings remain outside the EU jurisdiction and Cloudflare Inc remains a US corporate importer (not full EU sovereignty); (2) contractual DPA/Art. 30 scope verification for adding Workflows + DO; (3) total metered cost (steps + requests + retained storage) vs. Restate; (4) application-level fencing guarantees inside `MainGuardDO` and mTLS/Tunnel (`ADR-331`) dispatch to sandbox runtimes.
-- **Restate (`restatedev/restate`, 3-node Hetzner EU Raft):** Built-in Raft HA in a single Rust binary (no Redis SPOF), Virtual Objects matching `MainGuard` + per-run state, full EU hosting control on Hetzner, and **BSL 1.1 with an explicit SaaS + GUI/DSL Additional Use Grant** (subject to legal confirmation) — trading off cluster operations, upgrades, and DR ownership.
+To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from **Partner #1** *without* burning 3–4 weeks on a risky big-bang migration of internal crons, Soleur adopts a **Strangler Split**:
+
+- **Legacy internal crons (`~74` functions) — Do NOT migrate now:** Remain untouched on existing self-hosted Inngest (`v1.53.0` / SDK `^4.26.0`) until naturally retired. Any customer-facing fallback paths still on Inngest while the spike runs retain a **documented, tested `/mnt/data` + Postgres backup/restore/reconciliation runbook** and CLO verification of the **SSPL 1.0 + 3-year Apache-2.0 future license** boundary.
+- **New customer-facing Factory Loop, `MainGuardDO`, and Async `Compound & Forensics` — Strangler target (`Cloudflare Workflows + Durable Objects (jurisdiction: "eu") + Cloudflare Queues + R2 (EU)`):** Build new customer-critical Factory orchestration directly on Cloudflare's managed durable stack behind `OrchestratorProvider` **subject to passing a mandatory 1–2 day pre-partner technical & DPA spike**:
+  1. **Async Tunnel dispatch (`ADR-331`):** Verify Worker → Hetzner (`bwrap` + `keyward`) dispatch over mTLS/Cloudflare Tunnel releases the HTTP request immediately and suspends via `step.waitForEvent("stage.completed")` (`$0` CPU during long coding runs or multi-day founder approvals).
+  2. **`MainGuardDO` fencing + `Queues` batching:** Verify 1 EU-pinned Durable Object per `repoId` enforces monotonic fencing tokens on the trusted merge path, and Cloudflare Queues cleanly drives `compound_event` + `forensics_batch` into Cloudflare R2 (EU).
+  3. **Metered cost check:** Model total metered cost (Workflows steps + DO requests + Queues ops + R2 storage) under worst-case retry loops against the `<40%` Segment B COGS target.
+  4. **CLO / GDPR & DPA gate (`soleur:gdpr-gate`):** Confirm contractual DPA scope covers **Workflows, Durable Objects, Queues, and R2**, record the Article 30 processing activity, and explicitly accept/document Cloudflare's EU-jurisdiction caveat (execution/state pinned to EU; management/settings metadata remains global; Cloudflare Inc remains a US corporate importer under DPF + SCCs).
+- **Drop-in EU-sovereign fallback — Restate (`restatedev/restate`, 3-node Hetzner EU Raft):** If Cloudflare fails the 1–2 day technical, cost, or DPA spike gate, drop **Restate** directly into `OrchestratorProvider` with zero workflow redesign (built-in Raft HA in a single Rust binary, Virtual Objects for `MainGuard` + per-run state, full EU hosting on Hetzner, and **BSL 1.1 with an explicit SaaS + GUI/DSL Additional Use Grant**, subject to legal confirmation).
 - **Temporal & DBOS:** Deferred based on technical and economic fit (ops overhead / replay-determinism boilerplate for Temporal; dedicated HA Postgres isolation to avoid `Ref #5736` WAL saturation for DBOS), not funding milestones.
 
 ### 2.1 Soleur-Owned Security Policy, Trusted Execution Boundary & Runtime Capability Admission
@@ -503,18 +509,18 @@ function admitsRuntime(
 
 ### 3. Scope Discipline, Override Triggers, Metrics & Baseline Evaluation
 
-#### 3.1 Clear Scope Split (Resolving Immediate vs. Post-Pilot Boundaries)
+#### 3.1 Clear Scope Split (Strangler Split: New Customer Factory vs. Legacy Internal Crons)
 
-Accept the Factory/Provider architecture principle now **without** speculative refactoring of existing internal crons during Epic `#13980`'s soft freeze:
+Accept the Factory/Provider architecture principle now **without** performing a big-bang rewrite of the `~74` legacy internal Inngest crons during Epic `#13980`'s soft freeze:
 
 | Scope | Timing | Rationale |
 |---|---|---|
-| Architecture & provider contracts (`ADR-344`), Wave 3 stage-level cost/retry telemetry, Inngest `/mnt/data` backup/restore/reconciliation verification, existing Wave 3 safety/trust gates, **baseline workflow evaluation** | **Now (Wave 1–3)** | Zero off-ICP drift; closes immediate recovery/safety gaps and establishes a pre-orchestrator baseline |
-| Minimal `OrchestratorFactory` / `OrchestratorProvider` adapter | **Conditional** (at the *first new* customer workflow integration — no speculative rewrite of legacy crons) | Prevents new Inngest lock-in without burning Wave 1–3 runway |
-| Full deterministic Loop Orchestrator, internal `WorkflowDefinition` YAML, substrate spike (**Cloudflare Workflows** vs. **Restate**), multiple production `RuntimeProvider`s | **Triggered Later** (by §3.2 Safety, Reliability, or Economics triggers) | Built on measured pilot failure & unit-economics data |
-| Customizable per-department workflows & community marketplace | **Phase 2+ (`Post-MVP / Later`)** | Unlocks only after `>=10` retained Segment B partners, `>60%` gross margin, and validated 2nd-department pull |
+| Architecture & provider contracts (`ADR-344`), Wave 3 stage-level cost/retry telemetry, Cloudflare R2 (EU) `ArtifactStore`, **1–2 day pre-partner Cloudflare Workflows + DO (EU) + Queues technical & DPA spike** *(with Restate fallback)*, existing Wave 3 safety/trust gates, **baseline workflow evaluation** | **Now (Wave 1–3 / Pre-Partner)** | Eliminates customer SPOF & Redis/LUKS ops before onboarding partners without touching the 74 legacy internal crons; never blocks closing Partner #1 if they sign before spike completion |
+| Thin `OrchestratorProvider` + `MainGuardDO` + Async `Compound & Forensics` on **Cloudflare Workflows + DO (EU) + Queues** *(or Restate if spike fails)* | **Strangler Cutover (First New Customer Factory Flow)** | Avoids building new customer workflows on singleton Inngest only to rewrite them 60–90 days later; legacy internal crons stay untouched on Inngest |
+| Full declarative `WorkflowDefinition` YAML expansion, Stage Evals automation, additional `RuntimeProvider`s (Firecracker / K8s / CF Sandbox) | **Triggered Later** (by §3.2 Safety, Reliability, or Economics triggers, or `>=5` concurrent active tenants for kernel isolation) | Built on measured pilot failure & unit-economics data |
+| Customizable per-department workflows, community marketplace, & optional `BSL 1.1` / Enterprise VPC self-hosting | **Phase 2+ (`Post-MVP / Later`)** | Unlocks only after `>=10` retained Segment B partners, `>60%` gross margin, and validated 2nd-department pull |
 
-**Explicitly skipped:** Custom `uber/submitqueue`, peak traffic-shaping, Devpod fleets, Emulator Grids, Context Graphs, Mastra, Temporal (until technical/economic workload scale justifies multi-service cluster ops), and building an open-source Warp OFS runtime.
+**Explicitly skipped:** Big-bang migration of the `~74` legacy internal Inngest crons ahead of Partner #1, custom `uber/submitqueue`, peak traffic-shaping, Devpod fleets, Emulator Grids, Context Graphs, Mastra, Temporal (until technical/economic workload scale justifies multi-service cluster ops), and building an open-source Warp OFS runtime.
 
 #### 3.2 Three-Tier Implementation Triggers (Safety & Reliability Override Economics)
 
