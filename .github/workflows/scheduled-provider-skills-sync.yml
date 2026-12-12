@@ -117,7 +117,7 @@ jobs:
             esac
 
             list_rc=0
-            existing_json="$(gh issue list --state open --search "\"${marker}\" in:body" --json number,body < /dev/null)" || list_rc=$?
+            existing_json="$(gh issue list --state open --limit 100 --search "\"${marker}\" in:body" --json number,body < /dev/null)" || list_rc=$?
             if [ "$list_rc" -ne 0 ]; then
               echo "::warning::Failed to search existing issues for provider ${id} (rc=${list_rc})"
               issue_errors=1
@@ -253,7 +253,7 @@ jobs:
           }
 
           pr_list_rc=0
-          EXISTING_PR_JSON="$(gh pr list --head "$BRANCH" --state open --json number < /dev/null)" || pr_list_rc=$?
+          EXISTING_PR_JSON="$(gh pr list --head "$BRANCH" --state open --limit 50 --json number < /dev/null)" || pr_list_rc=$?
           if [ "$pr_list_rc" -ne 0 ]; then
             echo "::error::Failed to query existing PRs for ${BRANCH} (rc=${pr_list_rc})"
             exit "$pr_list_rc"
