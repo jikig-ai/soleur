@@ -782,11 +782,11 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     [SD, "sd9", "forces a `Problem found` line"],
     [SD, "sd9", "is never reused as evidence for a go or a tick"],
     [SD, "sd9", "the exact parsed hostnames of items 2 and 3"],
-    // Cloudflare as a Class R vendor (Ref #10479, #12441, #12846): one wrapper, four GET reads and three fixed read-only POST reads.
+    // Cloudflare as a Class R vendor (Ref #10479, #12441, #12846, #13859): one wrapper, five GET reads and three fixed read-only POST reads.
     [SD, "sd9", "plugins/soleur/scripts/cloudflare-readonly.sh"],
     [SD, "sd9", "the exact parsed `api.cloudflare.com`"],
-    [SD, "sd9", "`ssl-mode`, `config-entrypoint`, `pagerules-ssl`, `change-history`, `analytics-health`, `analytics-edge-errors` or `analytics-health-colo`"],
-    [SD, "sd9", "the wrapper sends GET only on its four configuration subcommands"],
+    [SD, "sd9", "`ssl-mode`, `config-entrypoint`, `pagerules-ssl`, `change-history`, `tunnel-connections`, `analytics-health`, `analytics-edge-errors` or `analytics-health-colo`"],
+    [SD, "sd9", "the wrapper sends GET only on its five GET subcommands"],
     [SD, "sd9", "the three analytics subcommands each send one POST of a fixed GraphQL query compiled into the script"],
     [SD, "sd9", "this is the one stated departure from the Boundary paragraph's sentence that none of a read's text is copied into a transcript"],
     [SD, "sd9", "never prints a rule `expression`"],
@@ -894,7 +894,7 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
         "never `--latest-event`",
         "the `--table` and `--grep` flag forms",
         "plugins/soleur/scripts/cloudflare-readonly.sh",
-        "the wrapper sends GET only on its four configuration subcommands",
+        "the wrapper sends GET only on its five GET subcommands",
         "the three analytics subcommands each send one POST",
         "this is the one stated departure from the Boundary paragraph's sentence",
         // the drift guard: a wrapper runs only from a checkout that matches a freshly fetched origin/main
@@ -925,7 +925,7 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
   // is that at least the item-scoped REQUIRED test or one of these goes red.
   const WRAPPER = resolve(PLUGIN_ROOT, "scripts/cloudflare-readonly.sh");
   // The closed set, sorted; every count below is derived from its length (CTO T4: a count in a name goes stale).
-  const CF_SUBCOMMANDS = ["analytics-edge-errors", "analytics-health", "analytics-health-colo", "change-history", "config-entrypoint", "pagerules-ssl", "ssl-mode"];
+  const CF_SUBCOMMANDS = ["analytics-edge-errors", "analytics-health", "analytics-health-colo", "change-history", "config-entrypoint", "pagerules-ssl", "ssl-mode", "tunnel-connections"];
   const CF_COUNT_WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][CF_SUBCOMMANDS.length];
   const sdItems = () => sectionRaw(readRel(SD), "## 9.").split("\n").filter((l) => /^\d+\. /.test(l));
   const sdItem = (n: number) => flatten(sdItems().find((l) => l.startsWith(`${n}. `)) ?? "");
@@ -965,9 +965,11 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     const sd9 = flatten(readRel(SD));
     expect(sd9, "section 9 Credentials qualifier").toContain("as described by the owner and not verified by this pull request");
     expect(sd9, "section 9 Boundary attribution").toContain("a CLO-agent ruling of 2026-11-09 that the POST read stays Class R");
+    expect(sd9, "section 9 Boundary 2026-12-12 attribution").toContain("a CLO-agent ruling of 2026-12-12 that it stays Class R");
     expect(sd9, "section 9 must not assert the token cannot write").not.toContain("cannot write");
     const adr = flatten(readFileSync(resolve(REPO, "knowledge-base/engineering/architecture/decisions/ADR-289-standing-delegation-and-production-envelope.md"), "utf-8"));
     expect(adr, "ADR-289 attribution").toContain("a CLO-agent ruling of 2026-11-09 that the POST read stays Class R");
+    expect(adr, "ADR-289 2026-12-12 attribution").toContain("a CLO-agent ruling of 2026-12-12 that it stays Class R");
     expect(adr, "ADR-289 owner-supplied description").toContain("owner-supplied description");
     expect(adr, "ADR-289 structural fence").toContain("the compiled-in query is the structural fence");
     expect(adr, "ADR-289 must not assert the token cannot write").not.toContain("the token `CF_API_TOKEN_ANALYTICS_READ` (Analytics:Read, zone soleur.ai only, read-only, no fallback) cannot write");
@@ -1007,19 +1009,19 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     expect(adr, "the ADR-289 addendum span bound vs the wrapper MAX_HOURS + MAX_OFFSET").toContain(`with the two numbers together at most ${span}`);
   });
 
-  test("Cloudflare Credentials clause names exactly the five bound token variables, and CF_API_TOKEN is never one of them", () => {
+  test("Cloudflare Credentials clause names exactly the six bound token variables, and CF_API_TOKEN is never one of them", () => {
     const cred = paragraph(sectionRaw(readRel(SD), "## 9."), "Credentials.");
     const clause = slice(cred, "Cloudflare reads use only the token variable bound to the subcommand", "An absent bound token makes the read `unverified`.");
     expect(clause, "the Credentials paragraph lost the Cloudflare clause (or its closing sentence)").not.toBe("");
     const vars = backticked(clause).filter((t) => /^CF_[A-Z_]+$/.test(t));
-    expect([...new Set(vars.filter((v) => v !== "CF_API_TOKEN"))].sort()).toEqual(["CF_API_TOKEN_ANALYTICS_READ", "CF_API_TOKEN_AUDIT", "CF_API_TOKEN_PAGERULES_READ", "CF_API_TOKEN_RULESETS", "CF_API_TOKEN_ZONE_SETTINGS"]);
+    expect([...new Set(vars.filter((v) => v !== "CF_API_TOKEN"))].sort()).toEqual(["CF_API_TOKEN_ANALYTICS_READ", "CF_API_TOKEN_AUDIT", "CF_API_TOKEN_PAGERULES_READ", "CF_API_TOKEN_RULESETS", "CF_API_TOKEN_TUNNEL_READ", "CF_API_TOKEN_ZONE_SETTINGS"]);
     expect(clause.includes("`CF_API_TOKEN` is never used"), "the Credentials clause lost `CF_API_TOKEN` is never used").toBe(true);
-    // The first (binding) sentence lists only the five; the bare CF_API_TOKEN belongs to the prohibition after it.
+    // The first (binding) sentence lists only the six; the bare CF_API_TOKEN belongs to the prohibition after it.
     const binding = slice(clause, "Cloudflare reads use only", ");");
     expect(binding.includes("`CF_API_TOKEN`"), "the binding list names the bare `CF_API_TOKEN`").toBe(false);
     // The doc's names are compared with what the WRAPPER binds (its TOKVAR assignments), not with a literal in this test.
     const bound = [...new Set([...codeOnly(readFileSync(WRAPPER, "utf-8")).matchAll(/\bTOKVAR=(CF_[A-Z_]+)/g)].map((m) => m[1]))].sort();
-    expect(bound.length, "the wrapper must bind five token variables (TOKVAR=CF_...)").toBe(5);
+    expect(bound.length, "the wrapper must bind six token variables (TOKVAR=CF_...)").toBe(6);
     expect([...new Set(vars.filter((v) => v !== "CF_API_TOKEN"))].sort(), "doc token variables vs the wrapper's TOKVAR assignments").toEqual(bound);
     expect(bound.includes("CF_API_TOKEN"), "the wrapper binds the bare CF_API_TOKEN").toBe(false);
   });
@@ -1027,7 +1029,8 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
   const VENDOR_SENTENCE =
     "Class R is read-only on the operator's own vendor accounts (Sentry, Better Stack and Cloudflare, the last added by a CTO-agent ruling of 2026-11-04 that the owner reviews on the draft pull request, " +
     "and widened to two analytics reads by a CTO-agent ruling of 2026-11-09 on the mechanism and a CLO-agent ruling of 2026-11-09 that the POST read stays Class R, both of which the owner reviews on the draft pull request, " +
-    "and to a third analytics read by a CTO-agent ruling of 2026-11-19 on the mechanism and a CLO-agent ruling of 2026-11-19 that it stays Class R, both of which the owner reviews on the draft pull request; any further vendor still needs a CTO ruling and a test row)";
+    "and to a third analytics read by a CTO-agent ruling of 2026-11-19 on the mechanism and a CLO-agent ruling of 2026-11-19 that it stays Class R, both of which the owner reviews on the draft pull request, " +
+    "and to a tunnel-connections GET read by a CTO-agent ruling of 2026-12-12 on the mechanism and a CLO-agent ruling of 2026-12-12 that it stays Class R, both of which the owner reviews on the draft pull request; any further vendor still needs a CTO ruling and a test row)";
 
   test("the Boundary sentence pins the vendor list whole: exactly Sentry, Better Stack, Cloudflare, a CTO-agent ruling the owner reviews, and the further-vendor gate", () => {
     const b = paragraph(sectionRaw(readRel(SD), "## 9."), "Boundary.");
@@ -1090,7 +1093,7 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     const clause = slice(sdItem(2), "Cloudflare through", "are not Class R");
     expect(clause, "item 2 lost the Cloudflare clause (`Cloudflare through` ... `are not Class R`)").not.toBe("");
     expect(/\b(permits?|except|unless|but)\b/.test(clause), "the Cloudflare clause carries a negating word").toBe(false);
-    for (const m of ["sends GET only on its four configuration subcommands", "each send one POST", "never prints a rule `expression`", "never answered by widening a token"]) {
+    for (const m of ["sends GET only on its five GET subcommands", "each send one POST", "never prints a rule `expression`", "never answered by widening a token"]) {
       expect(clause.includes(m), `the Cloudflare clause lost "${m}"`).toBe(true);
     }
   });
