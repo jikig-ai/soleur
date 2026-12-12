@@ -70,6 +70,7 @@ emit_fail() {
   trap - EXIT
   [ -z "${CFPQ_TMP:-}" ] || rm -f "$CFPQ_TMP" 2>/dev/null || true
   [ -z "${WTLS_CA_TMP:-}" ] || rm -f "$WTLS_CA_TMP" 2>/dev/null || true
+  [ -z "${_wtls_err_file:-}" ] || rm -f "$_wtls_err_file" 2>/dev/null || true
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap failed","level":"fatal","tags":{"stage":"%s","failed_file":"%s","host_id":"%s"}}' "$STAGE" "$FAILED_FILE" "$HOST_ID")"
   exit 1
 }
@@ -123,8 +124,8 @@ for f in container-restart-monitor.service container-restart-monitor.timer \
          web-git-data-probe.service web-git-data-probe.timer \
          inngest-consumer-probe.service inngest-consumer-probe.timer \
          workspaces-luks-reopen.service workspaces-luks-reopen.timer workspaces-luks-reopen-failure.service \
-         luks-monitor.service luks-monitor.timer \
-         soleur-webhook-tls.service soleur-webhook-tls-health.service soleur-webhook-tls-health.timer; do
+         soleur-webhook-tls.service soleur-webhook-tls-health.service soleur-webhook-tls-health.timer \
+         luks-monitor.service luks-monitor.timer; do
   FAILED_FILE="$f"; install -D -m 0644 -o root -g root "$SEED/$f" "/etc/systemd/system/$f"
 done
 for f in cron-egress-allowlist.txt cron-egress-allowlist-cidr.txt egress-deny-cidrs.txt; do
@@ -264,6 +265,7 @@ FAILED_FILE=apparmor-loaded; aa-status 2>/dev/null | grep -cE '^[[:space:]]+sole
 
 STAGE=reload
 systemctl daemon-reload
+systemctl disable --now stunnel4.service 2>/dev/null || true
 
 # Make systemd-journald persistent + bounded (moved here from the early runcmd, #5921). Safe
 # ordering: the only --log-driver journald consumer is the terminal app container, which
@@ -875,31 +877,34 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 # PR 1 fails open with a Sentry warning ONLY if WEBHOOK_TLS_CA is confirmed absent (pre-Leg-1
 # birth); malformed or invalid PEM always fails closed. PR 2 flips absent -> fail-closed too.
 STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
-install -d -o root -g root -m 0755 /etc/soleur
 [ ! -L /etc/soleur ]
+install -d -o root -g root -m 0755 /etc/soleur
 [ ! -L /etc/soleur/webhook-tls-ca.pem ]
 WTLS_TOK=$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/webhook-deploy 2>/dev/null | tail -n 1 || true)
+[ -n "$WTLS_TOK" ]
 WTLS_B64=""
 WTLS_ERR=""
-if [ -n "$WTLS_TOK" ]; then
-  : "${HOME:=/root}"; export HOME
-  _wtls_try=0
-  while [ "$_wtls_try" -lt 3 ]; do
-    _wtls_try=$((_wtls_try + 1))
-    _wtls_err_file=$(mktemp)
-    if WTLS_B64=$(DOPPLER_TOKEN="$WTLS_TOK" timeout 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd 2>"$_wtls_err_file") && [ -n "$WTLS_B64" ]; then
-      rm -f "$_wtls_err_file"
-      WTLS_ERR=""
-      break
-    fi
-    WTLS_ERR=$(cat "$_wtls_err_file" 2>/dev/null || true)
+WTLS_ABSENT=0
+: "${HOME:=/root}"; export HOME
+_wtls_try=0
+while [ "$_wtls_try" -lt 3 ]; do
+  _wtls_try=$((_wtls_try + 1))
+  _wtls_err_file=$(mktemp /etc/soleur/.webhook-tls-err.XXXXXX)
+  if WTLS_B64=$(DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd 2>"$_wtls_err_file") && [ -n "$WTLS_B64" ]; then
     rm -f "$_wtls_err_file"
-    case "$WTLS_ERR" in
-      *"Could not find requested secret"*|*"not found"*|*"404"*) break ;;
-    esac
-    sleep 3
-  done
-fi
+    WTLS_ERR=""
+    break
+  fi
+  WTLS_ERR=$(cat "$_wtls_err_file" 2>/dev/null || true)
+  rm -f "$_wtls_err_file"
+  case "$WTLS_ERR" in
+    *"Could not find requested secret"*|*"not found"*|*"404"*)
+      WTLS_ABSENT=1
+      break
+      ;;
+  esac
+  [ "$_wtls_try" -lt 3 ] && sleep 3
+done
 if [ -n "$WTLS_B64" ]; then
   WTLS_CA_TMP=$(mktemp /etc/soleur/.webhook-tls-ca.XXXXXX)
   printf '%s' "$WTLS_B64" | base64 -d > "$WTLS_CA_TMP"
@@ -917,8 +922,10 @@ if [ -n "$WTLS_B64" ]; then
   install -D -m 0644 -o root -g root "$WTLS_CA_TMP" /etc/soleur/webhook-tls-ca.pem
   rm -f "$WTLS_CA_TMP"
   WTLS_CA_TMP=""
-else
+elif [ "$WTLS_ABSENT" -eq 1 ]; then
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap WEBHOOK_TLS_CA absent (PR 1 pre-cutover fail-open)","level":"warning","tags":{"stage":"webhook_tls_ca","host_id":"%s"}}' "$HOST_ID")"
+else
+  exit 1
 fi
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the

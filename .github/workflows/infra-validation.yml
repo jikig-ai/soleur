@@ -367,6 +367,9 @@ on:
       # step maps these paths to the apps/keyward/infra root, so a worker- or CLI-only PR validates it.
       - "apps/keyward/worker/**"
       - "apps/keyward/bin/**"
+      # (#13782, #8385 slice 3) Guard 3 (test-workspaces-luks-recut-gate.sh) and escrow/target-parity
+      # suites inspect this reusable callee extracted from apply-web-platform-infra.yml.
+      - ".github/workflows/workspaces-luks-recut.yml"
   workflow_dispatch:
 
 permissions:

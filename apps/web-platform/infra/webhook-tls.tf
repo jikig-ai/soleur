@@ -16,8 +16,8 @@
 #
 # FOUR INVARIANTS (mirroring inngest-tls.tf / ADR-294):
 #   1. Isolated doppler_project.webhook_tls + doppler_environment.webhook_tls_prd both carry
-#      prevent_destroy = true; Doppler branch configs inherit prd root (#6122 / ADR-164), so only
-#      a separate project provides bidirectional least privilege.
+#      prevent_destroy = true; Doppler branch configs inherit prd root (#6167 / ADR-220 / ADR-294),
+#      so only a separate project provides bidirectional least privilege.
 #   2. NO early_renewal_hours on tls_self_signed_cert.webhook_tls. Inside that window Terraform
 #      plans a replace, prevent_destroy blocks it, and per-merge applies fail. Expiry is watched
 #      by soleur-webhook-tls-health.timer (< 90 days -> SOLEUR_WEBHOOK_TLS_REFUSED).
@@ -91,6 +91,9 @@ resource "tls_self_signed_cert" "webhook_tls" {
 
   lifecycle {
     prevent_destroy = true
+    # (#6964 / #13782) Prevent ForceNew plan failures when var.web_hosts evolves (web-1 retirement
+    # or web-3 addition); re-issuing SANs is a deliberate coordinated rotation, never an apply error.
+    ignore_changes = [ip_addresses]
   }
 }
 

@@ -103,8 +103,8 @@ if [ "${1:-health}" = "fetch" ]; then
   _doppler_get() {
     local key_name="$1" out_file="$2"
     assert_fixture_dir "$out_file"
-    DOPPLER_TOKEN="$_tok" DOPPLER_CONFIG_DIR="$DOPPLER_CONFIG_DIR" \
-      timeout 30 doppler secrets get "$key_name" \
+    DOPPLER_TOKEN="$_tok" \
+      timeout -k 5 30 doppler secrets get "$key_name" \
         --project soleur-webhook-tls --config prd --plain --raw 2>/dev/null > "$out_file"
   }
 
@@ -140,7 +140,9 @@ rc="$(cat "$RUN_DIR/fetch.rc" 2>/dev/null || true)"
 
 b="$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1 || true)"
 l=0
-[ -n "$b" ] && l=1
+if [ -n "$BIND_IP" ] && [ "$b" = "${BIND_IP}:9443" ]; then
+  l=1
+fi
 
 cs="missing"
 nd="-1"
@@ -163,7 +165,7 @@ tls12_refused=0
 if [ "$l" = 1 ] && [ -n "$BIND_IP" ] && [ -r "$CA_FILE" ]; then
   _sclient_out=""
   _sclient_rc=0
-  _sclient_out="$(timeout 8 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
+  _sclient_out="$(timeout -k 3 8 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
     -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" </dev/null 2>/dev/null)" || _sclient_rc=$?
   if [ "$_sclient_rc" -eq 0 ]; then
     sv="$(printf '%s\n' "$_sclient_out" | _fp || true)"
@@ -177,7 +179,7 @@ if [ "$l" = 1 ] && [ -n "$BIND_IP" ] && [ -r "$CA_FILE" ]; then
   # Only grade TLS 1.2 refusal when the listener is live and TLS 1.3 succeeded (avoid false pass on a dead listener).
   if [ "$tls13_ok" = 1 ]; then
     _tls12_rc=0
-    timeout 8 openssl s_client -connect "${BIND_IP}:9443" -tls1_2 \
+    timeout -k 3 8 openssl s_client -connect "${BIND_IP}:9443" -tls1_2 \
       -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" </dev/null >/dev/null 2>&1 || _tls12_rc=$?
     if [ "$_tls12_rc" -ne 0 ]; then
       tls12_refused=1
@@ -191,10 +193,19 @@ r=""
 add_reason() {
   if [ -z "$r" ]; then r="$1"; else r="${r},$1"; fi
 }
+if [ -z "$BIND_IP" ]; then
+  add_reason "bind_ip_missing"
+fi
+if [ ! -r "$CA_FILE" ]; then
+  add_reason "ca_missing"
+fi
 if [ "$l" != 1 ] || [ "$st" != "active" ]; then
   add_reason "listener_down"
 fi
-if [ "$l" = 1 ] && [ "$tls13_ok" != 1 ]; then
+if [ "$rc" != "0" ]; then
+  add_reason "fetch_failed"
+fi
+if [ "$l" = 1 ] && [ -r "$CA_FILE" ] && [ "$tls13_ok" != 1 ]; then
   add_reason "tls13_fail"
 fi
 if [ "$l" = 1 ] && [ "$tls13_ok" = 1 ] && [ "$tls12_refused" != 1 ]; then
@@ -203,7 +214,9 @@ fi
 if [ "$l" = 1 ] && [ "$tls13_ok" = 1 ] && [ "$sv" != "none" ] && [ "$sv" != "$cs" ]; then
   add_reason "cert_mismatch"
 fi
-if ! [[ "$nd" =~ ^-?[0-9]+$ ]] || [ "$nd" -lt 90 ]; then
+if [ ! -r "$RUN_DIR/cert.pem" ] || [ "$cs" = "missing" ] || [ "$cs" = "unreadable" ]; then
+  add_reason "cert_missing"
+elif ! [[ "$nd" =~ ^-?[0-9]+$ ]] || [ "$nd" -lt 90 ]; then
   add_reason "cert_expiring"
 fi
 

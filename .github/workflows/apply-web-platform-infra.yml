@@ -681,12 +681,6 @@ jobs:
               -target=doppler_secret.proxy_hello_hmac_key \
               -target=random_password.inngest_redis_luks \
               -target=doppler_secret.inngest_redis_luks_key \
-              -target=tls_private_key.inngest_link \
-              -target=tls_self_signed_cert.inngest_link \
-              -target=doppler_secret.inngest_tls_key \
-              -target=doppler_secret.inngest_tls_cert \
-              -target=doppler_secret.inngest_tls_ca \
-              -target=supabase_project.prd \
               -target=doppler_project.webhook_tls \
               -target=doppler_environment.webhook_tls_prd \
               -target=doppler_service_token.webhook_tls_web \
@@ -694,7 +688,13 @@ jobs:
               -target=tls_self_signed_cert.webhook_tls \
               -target=doppler_secret.webhook_tls_key \
               -target=doppler_secret.webhook_tls_cert \
-              -target=doppler_secret.webhook_tls_ca 2>&1 | tf_redact_random_ids
+              -target=doppler_secret.webhook_tls_ca \
+              -target=tls_private_key.inngest_link \
+              -target=tls_self_signed_cert.inngest_link \
+              -target=doppler_secret.inngest_tls_key \
+              -target=doppler_secret.inngest_tls_cert \
+              -target=doppler_secret.inngest_tls_ca \
+              -target=supabase_project.prd 2>&1 | tf_redact_random_ids
           rc=${PIPESTATUS[0]}
           if [[ $rc -ne 0 ]]; then
             echo "::error::terraform plan failed (exit $rc)."
@@ -1180,9 +1180,9 @@ jobs:
               -target=terraform_data.nonlocal_bind_sysctl \
               -target=terraform_data.nonlocal_bind_sysctl_web2 \
               -target=terraform_data.disk_monitor_install_web2 \
-              -target=terraform_data.egress_gateway_web2 \
               -target=terraform_data.webhook_tls_install \
-              -target=terraform_data.webhook_tls_ca_web2 2>&1 | tf_redact_random_ids
+              -target=terraform_data.webhook_tls_ca_web2 \
+              -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids
           # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"

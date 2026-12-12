@@ -3497,10 +3497,13 @@ resource "terraform_data" "webhook_tls_install" {
   depends_on = [
     terraform_data.journald_persistent,
     terraform_data.nonlocal_bind_sysctl,
+    doppler_secret.webhook_tls_key,
+    doppler_secret.webhook_tls_cert,
   ]
 
   triggers_replace = {
     server_id    = hcloud_server.web["web-1"].id
+    bind_ip      = var.web_hosts["web-1"].private_ip
     token_sha256 = nonsensitive(sha256(doppler_service_token.webhook_tls_web.key))
     ca_sha256    = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
     files_hash = sha256(join(",", [
@@ -3520,6 +3523,7 @@ resource "terraform_data" "webhook_tls_install" {
     agent       = var.ci_ssh_private_key == null
     host_key    = local.web_1_ssh_host_key
     script_path = "/root/tf-webhook-tls-install-%RAND%.sh"
+    timeout     = "10m"
   }
 
   provisioner "remote-exec" {
@@ -3577,8 +3581,8 @@ resource "terraform_data" "webhook_tls_install" {
   provisioner "remote-exec" {
     inline = [
       "set -e",
-      "export DEBIAN_FRONTEND=noninteractive",
-      "if ! command -v stunnel4 >/dev/null 2>&1; then apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180 && apt-get install -y -o DPkg::Lock::Timeout=180 stunnel4; fi",
+      "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1",
+      "if ! command -v stunnel4 >/dev/null 2>&1; then timeout -k 10 180 apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180 && timeout -k 10 240 apt-get install -y --no-install-recommends -o DPkg::Lock::Timeout=180 stunnel4; fi",
       "systemctl disable --now stunnel4.service 2>/dev/null || true",
       "chown root:root /usr/local/bin/soleur-webhook-tls /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
       "chmod 0755 /usr/local/bin/soleur-webhook-tls",
@@ -3587,11 +3591,12 @@ resource "terraform_data" "webhook_tls_install" {
       "systemctl enable soleur-webhook-tls.service soleur-webhook-tls-health.timer",
       "systemctl restart soleur-webhook-tls.service",
       "systemctl restart soleur-webhook-tls-health.timer",
-      "systemctl is-active --quiet soleur-webhook-tls.service",
-      "ss -ltnH 'sport = :9443' | grep -q ':9443'",
       "WEB1_IP=\"$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\\([^:[:space:]]*\\):9443.*/\\1/p' /etc/soleur/webhook-tls.conf | head -n 1)\"",
-      "openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB1_IP}\" </dev/null >/dev/null",
+      "test -n \"$${WEB1_IP}\"",
+      "READY=0; for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk '{print $4}' | grep -Fxq \"$${WEB1_IP}:9443\"; then READY=1; break; fi; sleep 0.5; done; if [ \"$${READY}\" -ne 1 ]; then echo \"WEBHOOK_TLS_INSTALL_NOT_READY unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown) bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
+      "timeout -k 3 15 openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB1_IP}\" </dev/null >/dev/null",
       "soleur-webhook-tls",
+      "echo \"WEBHOOK_TLS_INSTALL_OK bind=$${WEB1_IP}:9443 fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown)\"",
     ]
   }
 }
@@ -3604,6 +3609,7 @@ resource "terraform_data" "webhook_tls_ca_web2" {
 
   triggers_replace = {
     server_id = hcloud_server.web["web-2"].id
+    web1_ip   = var.web_hosts["web-1"].private_ip
     ca_sha256 = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
   }
 
@@ -3638,13 +3644,14 @@ resource "terraform_data" "webhook_tls_ca_web2" {
       "WEB1_IP='${var.web_hosts["web-1"].private_ip}'",
       "URL=\"https://$${WEB1_IP}:9443/hooks/deploy-status\"",
       "CODE_A=\"$(curl --disable --noproxy '*' --max-time 15 --tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem -s -o /dev/null -w '%%{http_code}' \"$${URL}\")\"",
-      "test \"$${CODE_A}\" = '403'",
+      "test \"$${CODE_A}\" = '403' || { echo \"WEBHOOK_TLS_WEB2_LEGA_FAIL code=$${CODE_A}\" >&2; exit 1; }",
       "RC_B=0; curl --disable --noproxy '*' --max-time 15 --tlsv1.3 -s -o /dev/null \"$${URL}\" || RC_B=$?",
-      "test \"$${RC_B}\" -eq 60",
+      "test \"$${RC_B}\" -eq 60 || { echo \"WEBHOOK_TLS_WEB2_LEGB_FAIL rc=$${RC_B}\" >&2; exit 1; }",
       "RC_C=0; CODE_C=\"$(curl --disable --noproxy '*' --max-time 15 --tls-max 1.2 --cacert /etc/soleur/webhook-tls-ca.pem -s -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_C=$?",
-      "test \"$${CODE_C}\" = '000' && { test \"$${RC_C}\" -eq 35 || test \"$${RC_C}\" -eq 56; }",
-      "RC_O=0; openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_2 </dev/null >/dev/null 2>&1 || RC_O=$?",
-      "test \"$${RC_O}\" -ne 0",
+      "test \"$${CODE_C}\" = '000' && { test \"$${RC_C}\" -eq 35 || test \"$${RC_C}\" -eq 56; } || { echo \"WEBHOOK_TLS_WEB2_LEGC_FAIL rc=$${RC_C} code=$${CODE_C}\" >&2; exit 1; }",
+      "RC_O=0; timeout -k 3 15 openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_2 </dev/null >/dev/null 2>&1 || RC_O=$?",
+      "test \"$${RC_O}\" -ne 0 || { echo \"WEBHOOK_TLS_WEB2_TLS12_OPEN rc=$${RC_O}\" >&2; exit 1; }",
+      "echo \"WEBHOOK_TLS_WEB2_VERIFY_OK target=$${WEB1_IP}:9443 legA=$${CODE_A} legB_rc=$${RC_B} legC_rc=$${RC_C} tls12_rc=$${RC_O}\"",
     ]
   }
 }

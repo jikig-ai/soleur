@@ -615,8 +615,9 @@ include_matches.SYSLOG_IDENTIFIER = [
   # #13782: periodic SOLEUR_WEBHOOK_TLS_HEALTH + user.crit SOLEUR_WEBHOOK_TLS_REFUSED from
   # soleur-webhook-tls-health.timer on web-1 (SyslogIdentifier=webhook-tls-health). Emits 1 row
   # every 5 minutes (~288 rows/day, same cadence and budget as egress-gw-probe). soleur-webhook-tls.service
-  # itself stays OUT of Source 1 include_units so routine stunnel4 LOG5 lines are never shipped; daemon
-  # ERR/WARN/CRIT faults still ship via Sources 1 & 2 PRIORITY arms.
+  # itself stays OUT of Source 1 include_units and sets `syslog = yes` in webhook-tls.conf.tmpl so
+  # routine stunnel4 LOG_NOTICE/LOG_INFO (PRIORITY 5-6) lines drop at source while LOG_WARNING/LOG_ERR/LOG_CRIT
+  # (PRIORITY 2-4) daemon faults ship via Sources 1 & 2 PRIORITY arms.
   "webhook-tls-health",
   # DELIBERATELY ABSENT: `systemd` (#9963). PID-1 rows already ship through the
   # partitioned PRIORITY arms — Failed/CRIT-and-worse via Source 2 at PRIORITY

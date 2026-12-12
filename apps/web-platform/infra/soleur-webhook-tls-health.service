@@ -5,4 +5,10 @@ After=soleur-webhook-tls.service
 [Service]
 Type=oneshot
 SyslogIdentifier=webhook-tls-health
+TimeoutStartSec=45
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
 ExecStart=/usr/local/bin/soleur-webhook-tls
