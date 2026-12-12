@@ -12,7 +12,7 @@ brand_survival_threshold: single-user incident
 
 # ADR-344: Factory Loop Orchestrator, Internal Workflows, and Swappable Provider Factories (`OrchestratorFactory` & `RuntimeFactory`)
 
-Brainstorm: `knowledge-base/project/brainstorms/2026-12-11-factory-loop-orchestrator-and-workflows-brainstorm.md` (`Ref #13980`).
+Brainstorm: `knowledge-base/project/brainstorms/archive/20261212-173529-2026-12-11-factory-loop-orchestrator-and-workflows-brainstorm.md` (`Ref #13980`, `Ref #14038`).
 Excalidraw Architecture & Sequence Diagrams:
 
 - Logical Architecture Stack (5-Layer Authority Model): <https://app.excalidraw.com/s/GsZKtODg2s/7wc0J72drpj>
