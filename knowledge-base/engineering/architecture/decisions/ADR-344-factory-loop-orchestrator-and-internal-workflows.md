@@ -445,6 +445,18 @@ To maximize time-to-market and minimize 4-person ops overhead without introducin
 | **Doppler** | **Keep** *(reject replacing with CF Secrets Store)* | CF Secrets Store only serves Cloudflare Workers/Pages; Doppler remains the single multi-cloud SecretsOps source across Hetzner `cloud-init`, Go `keyward`, GitHub Actions, Terraform, and synced Cloudflare Workers |
 | **Sentry + Better Stack** | **Keep** *(reject replacing with CF Observability)* | CF Observability only sees Workers edge telemetry and lacks full-stack source-mapped APM, Hetzner/browser visibility, status pages, and independent external uptime paging (never place sole `serviceHealth` monitoring inside the same cloud being monitored) |
 
+3. **Existing-stack simplification & opportunistic pruning guardrails (for `#13980` Waves 1–3 — no standalone pre-partner rewrite):**
+   - **Keep core SaaS backbone untouched:** Next.js 16 + React 19 + Tailwind 4 + Zod, Supabase EU, Stripe, Resend, GitHub App (`@octokit/app`), Doppler, Sentry, Better Stack, Terraform, Eleventy on Cloudflare Pages, and Go `apps/keyward`.
+   - **Stop expanding heavy self-hosted / enterprise tooling:** Do **not** add new VM-managed Hetzner services, custom bastion/jump infrastructure, or complex multi-segment Flagsmith setups for Partners 1–5; default all net-new infrastructure to managed Cloudflare primitives + Cloudflare Tunnel (`ADR-331`).
+   - **Opportunistic pruning when `#13980` touches those surfaces:**
+
+| Surface in `apps/web-platform` | Direction When Touched | Rationale |
+|---|---|---|
+| **`@huggingface/transformers` + `onnxruntime-node`** in Next.js server | Move out of the web server (to an embedding API or async worker) when touching `ADR-337` KB search | Removes heavy native ML runtime from the web container (image size, RAM spikes, future serverless/edge portability) |
+| **Dual UI frameworks (`@mantine/core` + `tailwindcss` v4)** | Author all new `#13980` UI in **Tailwind only**; delete `@mantine/core` once legacy screens are retired | Eliminates double CSS/component bundle and AI styling drift |
+| **Pre-pivot developer-IDE / architect widgets** (`codemirror`, `@uiw/react-codemirror`, `@likec4/diagram`, `c4-render-sandbox`, `react-resizable-panels`, `react-pdf`) | Audit and prune as `#13980` Wave 1 ships the 6-destination non-technical founder UI | Removes unused IDE bundle weight and eliminates unnecessary `c4-render-sandbox` attack surface |
+| **Mixed JS tooling (`Node 24` + `Bun` + `tsx` + `esbuild`)** | Keep working as-is; do not introduce additional runtimes | Avoids unproductive tooling churn ahead of Partners 1–5 |
+
 ### 2.1 Soleur-Owned Security Policy, Trusted Execution Boundary & Runtime Capability Admission
 
 **Replacing a runtime provider MUST NOT implicitly replace Soleur's security model.** `bwrap` (shared kernel namespace), hardened containers (gVisor/Kata), dedicated Task VMs/microVMs, and managed sandboxes (`Cloudflare Sandbox`, `Daytona`, `E2B`) provide materially different isolation guarantees and **cannot be treated as interchangeable from a security perspective**.
