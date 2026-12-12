@@ -328,14 +328,10 @@ describe("marketing-content-drift", () => {
     }
   });
 
-  test("Test 5: /pricing/ footnote has >=2 external citations + a YYYY-MM-DD date", () => {
+  test("Test 5: /pricing/ removes old hiring-comparison footnote and public prices (price takedown, Ref #13980)", () => {
     if (!buildOk) throw new Error(`Eleventy build failed:\n${buildStderr}`);
     const html = readFileSync(join(SITE_ROOT, "pricing", "index.html"), "utf8");
-    const footnoteMatch = html.match(/<p\s+class=["']hiring-footnote["'][^>]*>([\s\S]*?)<\/p>/i);
-    expect(footnoteMatch).not.toBeNull();
-    const footnote = footnoteMatch![1];
-    const links = footnote.match(/<a\s+[^>]*href=["']https:\/\//gi) || [];
-    expect(links.length).toBeGreaterThanOrEqual(2);
-    expect(/\b\d{4}-\d{2}-\d{2}\b/.test(footnote)).toBe(true);
+    expect(html).not.toMatch(/\bclass=["'][^"']*\bhiring-footnote\b[^"']*["']/i);
+    expect(html).not.toMatch(/\$\s?\d/);
   });
 });
