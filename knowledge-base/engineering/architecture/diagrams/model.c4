@@ -577,7 +577,7 @@ model {
   }
   resend = system "Resend" {
     #external
-    description "Inbound email ingress (operator-inbox webhook, svix-verified) + transactional outbound (statutory triage notifications). Also the PUSH-FAILURE FALLBACK channel: a statutory push that reaches fewer than all devices falls back to Resend email (ADR-136, #6802). ADR-066."
+    description "Inbound email ingress (operator-inbox webhook, svix-verified) + transactional outbound (statutory triage notifications, fixed-text zero-PII Beta Tester ops notices via server/ops-notice.ts per ADR-345). Also the PUSH-FAILURE FALLBACK channel: a statutory push that reaches fewer than all devices falls back to Resend email (ADR-136, #6802). ADR-066."
   }
   pushService = system "Web Push Services" {
     #external
@@ -778,8 +778,9 @@ model {
   // Beta Tester application intake (ADR-345 / mig 200) and Buttondown opt-in (PA-6).
   betaContact -> webapp "Submits Beta Tester application form via cross-origin POST from soleur.ai/pricing/ to /api/apply (Origin-checked via extraOrigins, honeypot, cf-connecting-ip throttle, 303 redirects only; ADR-345)" { technology "HTTPS POST (HTML form)" }
   webapp -> betaApplicationsStore "Inserts eligible non-regulated Beta Tester applications via service_role (deny-all RLS for anon/authenticated, lower-cased email, 12-month retention; ADR-345)" { technology "Supabase JS (service_role)" }
+  founder -> betaApplicationsStore "Reviews Beta Tester applications and executes periodic manual quarterly 12-month purges and Art. 17 erasures in Supabase Studio (widest path to applicant data; revisit with admin UI at ~20 apps/week or second reviewer; ADR-345)" { technology "Supabase Studio (operator login)" }
   webapp -> buttondown "Subscribes opted-in waitlist and Beta Tester applicants via Buttondown v1 API (double opt-in; /api/apply sends email + tag only, omitting ip_address; EU SCCs Module 2; ADR-345)" { technology "HTTPS REST API" }
-  webapp -> resend "Sends fixed-text zero-PII ops alert ('1 new Beta Tester application') via server/ops-notice.ts (AP-005, ADR-345)" { technology "HTTPS (Resend SDK)" }
+  platform.webapp.api -> resend "Sends fixed-text zero-PII ops alert ('1 new Beta Tester application') via server/ops-notice.ts (AP-005, ADR-345)" { technology "HTTPS (Resend SDK)" }
   betaContact -> buttondown "Submits docs-site newsletter and waitlist forms directly (double opt-in, Art. 6(1)(a); PA-6)" { technology "HTTPS POST" }
 
   // ---- fix-constraints two-stage privileged recovery boundary (ADR-074) ----

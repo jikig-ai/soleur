@@ -82,7 +82,9 @@ describe("middleware path routing", () => {
     });
 
     test("/api/apply is public (cross-origin Beta Tester application intake, route-gated)", () => {
+      expect(PUBLIC_PATHS).toContain("/api/apply");
       expect(isPublicPath("/api/apply")).toBe(true);
+      expect(isPublicPath("/api/apply-admin")).toBe(false);
       expect(isPublicPath("/api")).toBe(false);
     });
 

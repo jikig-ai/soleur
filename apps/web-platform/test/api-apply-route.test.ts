@@ -4,9 +4,10 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 // Every outcome is a 303 redirect — NEVER JSON and NEVER 403.
 
 const {
+  mockAbortSignal,
   mockInsert,
   mockFrom,
-  mockCreateServiceClient,
+  mockGetServiceClient,
   mockSubscribeToWaitlist,
   mockSendBetaApplicationOpsNotice,
   mockWarnSilentFallback,
@@ -16,12 +17,16 @@ const {
   mockLogError,
   mockLogInfo,
 } = vi.hoisted(() => {
-  const mockInsert = vi.fn();
-  const mockFrom = vi.fn(() => ({ insert: mockInsert }));
+  const mockAbortSignal = vi.fn();
+  const mockInsert = vi.fn((_row: Record<string, unknown>) => ({
+    abortSignal: mockAbortSignal,
+  }));
+  const mockFrom = vi.fn((_table: string) => ({ insert: mockInsert }));
   return {
+    mockAbortSignal,
     mockInsert,
     mockFrom,
-    mockCreateServiceClient: vi.fn(() => ({ from: mockFrom })),
+    mockGetServiceClient: vi.fn(() => ({ from: mockFrom })),
     mockSubscribeToWaitlist: vi.fn(),
     mockSendBetaApplicationOpsNotice: vi.fn(),
     mockWarnSilentFallback: vi.fn(),
@@ -34,7 +39,7 @@ const {
 });
 
 vi.mock("@/lib/supabase/service", () => ({
-  createServiceClient: mockCreateServiceClient,
+  getServiceClient: mockGetServiceClient,
 }));
 
 vi.mock("@/app/api/waitlist/waitlist", () => ({
@@ -99,6 +104,7 @@ function validFields(overrides: Record<string, string> = {}): Record<string, str
 function makeFormRequest({
   origin = SOLEUR_ORIGIN,
   cfConnectingIp = "203.0.113.42",
+  forwardedFor,
   fields = validFields(),
   rawBody,
   contentType = "application/x-www-form-urlencoded",
@@ -106,6 +112,7 @@ function makeFormRequest({
 }: {
   origin?: string | null;
   cfConnectingIp?: string | null;
+  forwardedFor?: string;
   fields?: Record<string, string>;
   rawBody?: string;
   contentType?: string;
@@ -115,6 +122,7 @@ function makeFormRequest({
   if (contentType) headers.set("content-type", contentType);
   if (origin !== null) headers.set("origin", origin);
   if (cfConnectingIp !== null) headers.set("cf-connecting-ip", cfConnectingIp);
+  if (forwardedFor) headers.set("x-forwarded-for", forwardedFor);
   if (contentLength !== undefined) headers.set("content-length", contentLength);
 
   const body =
@@ -149,7 +157,7 @@ describe("POST /api/apply", () => {
     vi.clearAllMocks();
     vi.resetModules();
     env.NODE_ENV = "production";
-    mockInsert.mockResolvedValue({ error: null });
+    mockAbortSignal.mockResolvedValue({ error: null });
     mockSubscribeToWaitlist.mockResolvedValue({ ok: true });
     mockSendBetaApplicationOpsNotice.mockResolvedValue({ ok: true });
   });
@@ -158,13 +166,37 @@ describe("POST /api/apply", () => {
     env.NODE_ENV = origNodeEnv;
   });
 
-  test("valid application → 303 received, lower-cased email inserted, ops notice awaited, no Buttondown when opt-in unchecked", async () => {
+  test("route module exports POST only (GET answers 405; cq-nextjs-route-files-http-only-exports)", async () => {
+    const mod = await importRoute();
+    expect(Object.keys(mod)).toEqual(["POST"]);
+  });
+
+  test("valid application → 303 received, lower-cased email inserted with abortSignal, ops notice genuinely awaited, no Buttondown when opt-in unchecked", async () => {
+    let resolveNotice!: (v: { ok: true }) => void;
+    const noticePromise = new Promise<{ ok: true }>((resolve) => {
+      resolveNotice = resolve;
+    });
+    mockSendBetaApplicationOpsNotice.mockReturnValue(noticePromise);
+
     const { POST } = await importRoute();
-    const res = await POST(makeFormRequest());
+    let settled = false;
+    const responsePromise = POST(makeFormRequest()).then((r) => {
+      settled = true;
+      return r;
+    });
+
+    // Wait a macrotask to prove POST does not resolve before ops notice finishes.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockSendBetaApplicationOpsNotice).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    resolveNotice({ ok: true });
+    const res = await responsePromise;
     await assertRedirect(res, RECEIVED_URL);
 
     expect(mockFrom).toHaveBeenCalledWith("beta_applications");
     expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockAbortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
     const inserted = mockInsert.mock.calls[0][0] as Record<string, unknown>;
     expect(inserted.email).toBe("founder@invoicely.example");
     expect(inserted.product_name).toBe("Invoicely");
@@ -174,18 +206,35 @@ describe("POST /api/apply", () => {
     expect(inserted.github_ownership).toBe("yes");
     expect(inserted.hosting).toBe("hetzner");
     expect(inserted.trigger).toBe("freelancer_or_cofounder_left");
-    // Regulated-data column must NEVER be stored.
+    expect(inserted.trigger_other).toBeNull();
     expect(inserted).not.toHaveProperty("regulated_data");
-    // No IP or user agent stored.
     expect(inserted).not.toHaveProperty("ip_address");
     expect(inserted).not.toHaveProperty("user_agent");
 
     expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
-    expect(mockSendBetaApplicationOpsNotice).toHaveBeenCalledTimes(1);
     expect(mockRejectCsrf).not.toHaveBeenCalled();
   });
 
-  test("valid application with opt-in ticked → Buttondown called with lower-cased email, tag beta-applicant, and no ip_address", async () => {
+  test("valid multipart/form-data submission succeeds (positive control for multipart File/duplicate tests)", async () => {
+    const { POST } = await importRoute();
+    const form = new FormData();
+    for (const [k, v] of Object.entries(validFields())) {
+      form.append(k, v);
+    }
+    const req = new Request("https://app.soleur.ai/api/apply", {
+      method: "POST",
+      headers: {
+        origin: SOLEUR_ORIGIN,
+        "cf-connecting-ip": "203.0.113.43",
+      },
+      body: form,
+    });
+    const res = await POST(req);
+    await assertRedirect(res, RECEIVED_URL);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+  });
+
+  test("valid application with opt-in ticked → Buttondown called with lower-cased email, tag beta-applicant, and omitIp: true", async () => {
     const { POST } = await importRoute();
     const res = await POST(
       makeFormRequest({
@@ -199,9 +248,35 @@ describe("POST /api/apply", () => {
     expect(mockSubscribeToWaitlist).toHaveBeenCalledWith(
       "founder@invoicely.example",
       undefined,
-      { tag: "beta-applicant" },
+      { tag: "beta-applicant", omitIp: true },
     );
     expect(mockSendBetaApplicationOpsNotice).toHaveBeenCalledTimes(1);
+  });
+
+  test("Buttondown opt-in failure on eligible application → still 303 received, ops notice runs, PII-free warnSilentFallback", async () => {
+    mockSubscribeToWaitlist.mockRejectedValue(
+      new Error("Buttondown subscribe failed: 400"),
+    );
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: validFields({
+          beta_updates_opt_in: "on",
+          email: "eligible-fail@invoicely.example",
+        }),
+      }),
+    );
+    await assertRedirect(res, RECEIVED_URL);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockSendBetaApplicationOpsNotice).toHaveBeenCalledTimes(1);
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    const meta = mockWarnSilentFallback.mock.calls[0][1] as Record<string, unknown>;
+    expect(meta.feature).toBe("beta-apply");
+    expect(meta.op).toBe("buttondown");
+    expect(meta.extra).toEqual({ code: "buttondown_400" });
+    expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain(
+      "eligible-fail@invoicely.example",
+    );
   });
 
   test("honeypot filled (even with every other field invalid) → 303 received, zero insert, zero Buttondown, zero notice", async () => {
@@ -243,17 +318,52 @@ describe("POST /api/apply", () => {
     expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain("founder@invoicely.example");
   });
 
-  test("rate limit on cf-connecting-ip: 6th request in window → 303 error with no insert", async () => {
+  test("origin-rejection Sentry warnings are throttled per cf-connecting-ip to prevent flood amplification", async () => {
+    const { POST } = await importRoute();
+    for (let i = 0; i < 8; i++) {
+      const res = await POST(
+        makeFormRequest({
+          origin: "https://evil.example",
+          cfConnectingIp: "203.0.113.88",
+        }),
+      );
+      await assertRedirect(res, ERROR_URL);
+    }
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(5);
+  });
+
+  test("rate limit on cf-connecting-ip: 6th request in window → 303 error with zero insert and zero logs; rotating x-forwarded-for cannot bypass", async () => {
     const { POST } = await importRoute();
     for (let i = 0; i < 5; i++) {
-      const okRes = await POST(makeFormRequest({ cfConnectingIp: "203.0.113.99" }));
+      const okRes = await POST(
+        makeFormRequest({
+          cfConnectingIp: "203.0.113.99",
+          forwardedFor: `198.51.100.${i + 1}`,
+        }),
+      );
       await assertRedirect(okRes, RECEIVED_URL);
     }
     mockInsert.mockClear();
-    const throttled = await POST(makeFormRequest({ cfConnectingIp: "203.0.113.99" }));
+    mockWarnSilentFallback.mockClear();
+    mockReportSilentFallback.mockClear();
+    mockLogInfo.mockClear();
+    mockLogWarn.mockClear();
+    mockLogError.mockClear();
+
+    const throttled = await POST(
+      makeFormRequest({
+        cfConnectingIp: "203.0.113.99",
+        forwardedFor: "198.51.100.250",
+      }),
+    );
     await assertRedirect(throttled, ERROR_URL);
     expect(mockInsert).not.toHaveBeenCalled();
     expect(mockRejectCsrf).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    expect(mockLogInfo).not.toHaveBeenCalled();
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    expect(mockLogError).not.toHaveBeenCalled();
   });
 
   test("regulated_data='yes' without opt-in → 303 not-a-fit, zero insert, zero Buttondown, zero notice, zero log/Sentry with email", async () => {
@@ -281,7 +391,7 @@ describe("POST /api/apply", () => {
     expect(allCalls).not.toContain("regulated-founder@health.example");
   });
 
-  test("regulated_data='yes' WITH opt-in ticked → 303 not-a-fit, Buttondown with regulated-waitlist only, zero insert, zero PII logs", async () => {
+  test("regulated_data='yes' WITH opt-in ticked → 303 not-a-fit, Buttondown with regulated-waitlist & omitIp: true, zero insert, zero PII logs", async () => {
     const { POST } = await importRoute();
     const res = await POST(
       makeFormRequest({
@@ -299,7 +409,7 @@ describe("POST /api/apply", () => {
     expect(mockSubscribeToWaitlist).toHaveBeenCalledWith(
       "regulated@fintech.example",
       undefined,
-      { tag: "regulated-waitlist" },
+      { tag: "regulated-waitlist", omitIp: true },
     );
 
     const allCalls = JSON.stringify([
@@ -310,6 +420,28 @@ describe("POST /api/apply", () => {
       mockLogError.mock.calls,
     ]);
     expect(allCalls).not.toContain("regulated@fintech.example");
+  });
+
+  test("regulated_data='yes' WITH opt-in failure → still 303 not-a-fit, zero insert, PII-free warnSilentFallback", async () => {
+    mockSubscribeToWaitlist.mockRejectedValue(
+      new Error("Buttondown subscribe failed: 503"),
+    );
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: validFields({
+          regulated_data: "yes",
+          beta_updates_opt_in: "on",
+          email: "reg-fail@fintech.example",
+        }),
+      }),
+    );
+    await assertRedirect(res, NOT_A_FIT_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    const serialized = JSON.stringify(mockWarnSilentFallback.mock.calls);
+    expect(serialized).toContain("buttondown_503");
+    expect(serialized).not.toContain("reg-fail@fintech.example");
   });
 
   test("body over content-length cap → 303 error without reading the request body", async () => {
@@ -369,34 +501,50 @@ describe("POST /api/apply", () => {
 
     const res = await POST(req);
     await assertRedirect(res, ERROR_URL);
-    // 8 KiB cap is breached on chunk #3 (12 KiB); reader cancels well before chunk 10.
     expect(chunksServed).toBeLessThanOrEqual(4);
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  test("non-string field (File in multipart form) → 303 error with no insert", async () => {
+  test("non-string field (File in multipart form) and repeated multipart key → 303 error with no insert", async () => {
     const { POST } = await importRoute();
-    const form = new FormData();
+
+    const fileForm = new FormData();
     for (const [k, v] of Object.entries(validFields())) {
-      form.append(k, v);
+      fileForm.append(k, v);
     }
-    form.set("product_name", new File(["hello"], "evil.txt", { type: "text/plain" }));
+    fileForm.set("product_name", new File(["hello"], "evil.txt", { type: "text/plain" }));
+    const fileRes = await POST(
+      new Request("https://app.soleur.ai/api/apply", {
+        method: "POST",
+        headers: {
+          origin: SOLEUR_ORIGIN,
+          "cf-connecting-ip": "203.0.113.51",
+        },
+        body: fileForm,
+      }),
+    );
+    await assertRedirect(fileRes, ERROR_URL);
 
-    const req = new Request("https://app.soleur.ai/api/apply", {
-      method: "POST",
-      headers: {
-        origin: SOLEUR_ORIGIN,
-        "cf-connecting-ip": "203.0.113.51",
-      },
-      body: form,
-    });
-
-    const res = await POST(req);
-    await assertRedirect(res, ERROR_URL);
+    const dupForm = new FormData();
+    for (const [k, v] of Object.entries(validFields())) {
+      dupForm.append(k, v);
+    }
+    dupForm.append("stage", "pre_launch");
+    const dupRes = await POST(
+      new Request("https://app.soleur.ai/api/apply", {
+        method: "POST",
+        headers: {
+          origin: SOLEUR_ORIGIN,
+          "cf-connecting-ip": "203.0.113.54",
+        },
+        body: dupForm,
+      }),
+    );
+    await assertRedirect(dupRes, ERROR_URL);
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  test("repeated key in form body → 303 error with no insert", async () => {
+  test("repeated key in urlencoded form body and unsupported content-type → 303 error with no insert", async () => {
     const { POST } = await importRoute();
     const params = new URLSearchParams(validFields());
     params.append("stage", "pre_launch");
@@ -407,15 +555,33 @@ describe("POST /api/apply", () => {
       }),
     );
     await assertRedirect(res, ERROR_URL);
+
+    const jsonRes = await POST(
+      makeFormRequest({
+        contentType: "application/json",
+        rawBody: JSON.stringify(validFields()),
+        cfConnectingIp: "203.0.113.55",
+      }),
+    );
+    await assertRedirect(jsonRes, ERROR_URL);
+
+    const spoofCtRes = await POST(
+      makeFormRequest({
+        contentType: "text/plain; x=application/x-www-form-urlencoded",
+        cfConnectingIp: "203.0.113.56",
+      }),
+    );
+    await assertRedirect(spoofCtRes, ERROR_URL);
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  test("invalid allow-list value or missing required field → 303 error", async () => {
+  test("invalid allow-list value, unknown field, NUL byte, dangerous URL scheme, or over-length field → 303 error", async () => {
     const { POST } = await importRoute();
     const invalidCases: Array<Record<string, string>> = [
       { stage: "not_in_allowlist" },
       { mrr_band: "one_billion" },
       { team_size_band: "999" },
+      { has_developer: "maybe" },
       { github_ownership: "maybe" },
       { hosting: "my_basement" },
       { regulated_data: "unknown" },
@@ -423,7 +589,17 @@ describe("POST /api/apply", () => {
       { trigger: "something_else", trigger_other: "   " },
       { trigger: "something_else", trigger_other: "x".repeat(501) },
       { product_name: "" },
+      { product_name: "x".repeat(121) },
+      { product_url: "https://" + "a".repeat(250) + ".co" },
+      { product_url: "javascript:alert(1)" },
+      { launch_date: "x".repeat(41) },
       { email: "not-an-email" },
+      { email: "a@" + "b".repeat(250) + ".co" },
+      { email: "a@b..c" },
+      { product_name: "Bad\u0000Name" },
+      { trigger: "something_else", trigger_other: "has\u0000nul" },
+      { beta_updates_opt_in: "invalid_checkbox" },
+      { unexpected_extra_field: "foo" },
     ];
     for (const [idx, overrides] of invalidCases.entries()) {
       const res = await POST(
@@ -437,27 +613,46 @@ describe("POST /api/apply", () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  test("trigger='something_else' with valid trigger_other → 303 received and stored", async () => {
+  test("trigger='something_else' normalizes CRLF so 500-char multi-line textarea fits, while trigger_other is nulled for other triggers", async () => {
     const { POST } = await importRoute();
+    // 10 lines of 49 'a's separated by 9 '\r\n' = 499 normalized chars (508 raw chars with \r\n).
+    const crlfPayload = Array.from({ length: 10 }, () => "a".repeat(49)).join("\r\n");
+    expect(crlfPayload.length).toBe(508);
+
     const res = await POST(
       makeFormRequest({
         fields: validFields({
           trigger: "something_else",
-          trigger_other: "Investor asked for technical due diligence before seed round",
+          trigger_other: crlfPayload,
         }),
+        cfConnectingIp: "203.0.113.101",
       }),
     );
     await assertRedirect(res, RECEIVED_URL);
     expect(mockInsert).toHaveBeenCalledTimes(1);
     const inserted = mockInsert.mock.calls[0][0] as Record<string, unknown>;
     expect(inserted.trigger).toBe("something_else");
-    expect(inserted.trigger_other).toBe(
-      "Investor asked for technical due diligence before seed round",
+    expect((inserted.trigger_other as string).length).toBe(499);
+    expect(inserted.trigger_other).not.toContain("\r");
+
+    // Non-something_else trigger nulls out any stray trigger_other text.
+    mockInsert.mockClear();
+    const resOther = await POST(
+      makeFormRequest({
+        fields: validFields({
+          trigger: "launch_date",
+          trigger_other: "should be discarded",
+        }),
+        cfConnectingIp: "203.0.113.102",
+      }),
     );
+    await assertRedirect(resOther, RECEIVED_URL);
+    const insertedOther = mockInsert.mock.calls[0][0] as Record<string, unknown>;
+    expect(insertedOther.trigger_other).toBeNull();
   });
 
-  test("forced Supabase insert error → 303 error and Sentry event carries error code only, never email", async () => {
-    mockInsert.mockResolvedValue({
+  test("forced Supabase insert error → 303 error and reportSilentFallback(null, ...) carries error code only, never email", async () => {
+    mockAbortSignal.mockResolvedValue({
       error: {
         code: "23505",
         message: "duplicate key value violates constraint for founder@invoicely.example",
@@ -470,13 +665,34 @@ describe("POST /api/apply", () => {
 
     expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
     const [errArg, metaArg] = mockReportSilentFallback.mock.calls[0];
-    const serialized = JSON.stringify({
-      errMessage: errArg instanceof Error ? errArg.message : String(errArg),
-      meta: metaArg,
-    });
+    // #8629: must pass `null` so pino mirrorToSentry does not pre-capture and strip tags.
+    expect(errArg).toBeNull();
+    const serialized = JSON.stringify(metaArg);
     expect(serialized).toContain("23505");
+    expect(serialized).toContain("beta-apply");
+    expect(serialized).toContain("insert");
     expect(serialized).not.toContain("founder@invoicely.example");
     expect(mockSendBetaApplicationOpsNotice).not.toHaveBeenCalled();
+  });
+
+  test("Supabase insert throwing an exception → 303 error and reportSilentFallback(null, ...) with code only", async () => {
+    const err = new Error("connection timeout for founder@invoicely.example");
+    err.name = "TimeoutError";
+    mockAbortSignal.mockRejectedValue(err);
+
+    const { POST } = await importRoute();
+    const res = await POST(makeFormRequest());
+    await assertRedirect(res, ERROR_URL);
+
+    expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
+    const [errArg, metaArg] = mockReportSilentFallback.mock.calls[0];
+    expect(errArg).toBeNull();
+    expect(metaArg).toMatchObject({
+      feature: "beta-apply",
+      op: "insert",
+      extra: { code: "TimeoutError" },
+    });
+    expect(JSON.stringify(metaArg)).not.toContain("founder@invoicely.example");
   });
 
   test("ops notice failure still answers 303 received and reports code only via warnSilentFallback", async () => {
@@ -496,25 +712,52 @@ describe("POST /api/apply", () => {
     expect(serialized).not.toContain("founder@invoicely.example");
   });
 
-  test("scrubSentryEvent strips email and trigger_other free text from message, extra, and request body", () => {
+  test("development mode allows http://localhost:8080 origin via DEV_APPLY_EXTRA_ORIGINS", async () => {
+    env.NODE_ENV = "development";
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        origin: "http://localhost:8080",
+        cfConnectingIp: "203.0.113.105",
+      }),
+    );
+    await assertRedirect(res, RECEIVED_URL);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+  });
+
+  test("scrubSentryEvent strips email, trigger_other/triggerOther, query_string, and request.data (non-vacuous)", () => {
     const freeText = "Our freelance CTO vanished before our seed raise";
     const email = "secret-founder@acme-saas.example";
+    const encodedData = `email=${encodeURIComponent(email)}&trigger_other=${encodeURIComponent(freeText)}`;
     const rawEvent = {
       message: `Application error for ${email}`,
       extra: {
         trigger_other: freeText,
+        triggerOther: freeText,
         email,
       },
       request: {
         url: "https://app.soleur.ai/api/apply?foo=bar",
         query_string: "email=secret-founder@acme-saas.example",
-        data: `email=${encodeURIComponent(email)}&trigger_other=${encodeURIComponent(freeText)}`,
+        data: encodedData,
       },
     };
 
-    const scrubbed = scrubSentryEvent(rawEvent);
+    const scrubbed = scrubSentryEvent(rawEvent) as {
+      message: string;
+      extra: Record<string, unknown>;
+      request: { url: string; query_string?: unknown; data?: unknown };
+    };
+    expect(scrubbed.request.data).toBeUndefined();
+    expect(scrubbed.request.query_string).toBeUndefined();
+    expect(scrubbed.extra.trigger_other).toBe("[Redacted]");
+    expect(scrubbed.extra.triggerOther).toBe("[Redacted]");
+    expect(scrubbed.extra.email).toBe("[Redacted]");
+
     const serialized = JSON.stringify(scrubbed);
     expect(serialized).not.toContain(email);
+    expect(serialized).not.toContain("acme-saas");
     expect(serialized).not.toContain(freeText);
+    expect(serialized).not.toContain(encodeURIComponent(freeText));
   });
 });

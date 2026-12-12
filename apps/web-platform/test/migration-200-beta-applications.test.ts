@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import contract from "../app/api/apply/apply-form-contract.json";
 
 const MIGRATION_PATH = path.join(
   __dirname,
@@ -14,10 +15,16 @@ const DOWN_PATH = path.join(
 const sql = readFileSync(MIGRATION_PATH, "utf-8");
 const downSql = readFileSync(DOWN_PATH, "utf-8");
 
-const code = sql
-  .split("\n")
-  .filter((l) => !l.trim().startsWith("--"))
-  .join("\n");
+function stripComments(raw: string): string {
+  return raw
+    .split("\n")
+    .map((l) => l.replace(/--.*$/, ""))
+    .filter((l) => l.trim().length > 0)
+    .join("\n");
+}
+
+const code = stripComments(sql);
+const downCode = stripComments(downSql);
 
 const EXPECTED_COLUMNS = [
   "id",
@@ -37,9 +44,9 @@ const EXPECTED_COLUMNS = [
 ] as const;
 
 describe("migration 200: beta_applications intake table", () => {
-  it("creates public.beta_applications with RLS enabled", () => {
-    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.beta_applications");
-    expect(sql).toContain(
+  it("creates public.beta_applications with RLS enabled (comment-stripped)", () => {
+    expect(code).toContain("CREATE TABLE IF NOT EXISTS public.beta_applications");
+    expect(code).toContain(
       "ALTER TABLE public.beta_applications ENABLE ROW LEVEL SECURITY",
     );
   });
@@ -48,28 +55,81 @@ describe("migration 200: beta_applications intake table", () => {
     expect(code).not.toMatch(/CREATE\s+POLICY/i);
   });
 
-  it("revokes ALL privileges from PUBLIC, anon, and authenticated", () => {
+  it("revokes ALL privileges from PUBLIC, anon, and authenticated and grants to service_role", () => {
     expect(code).toMatch(
       /REVOKE\s+ALL\s+(?:PRIVILEGES\s+)?ON\s+TABLE\s+public\.beta_applications\s+FROM\s+PUBLIC,\s*anon,\s*authenticated/i,
     );
+    expect(code).toMatch(
+      /GRANT\s+ALL\s+(?:PRIVILEGES\s+)?ON\s+TABLE\s+public\.beta_applications\s+TO\s+service_role/i,
+    );
   });
 
-  it("annotates every column with a GDPR -- LAWFUL_BASIS: comment", () => {
+  it("creates indexes on email (Art. 17 erasure) and created_at (12-month purge)", () => {
+    expect(code).toMatch(
+      /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+beta_applications_email_idx\s+ON\s+public\.beta_applications\s*\(\s*email\s*\)/i,
+    );
+    expect(code).toMatch(
+      /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+beta_applications_created_at_idx\s+ON\s+public\.beta_applications\s*\(\s*created_at\s*\)/i,
+    );
+  });
+
+  it("annotates the closed set of table columns with a GDPR -- LAWFUL_BASIS: comment", () => {
     const createTableMatch = sql.match(
-      /CREATE TABLE IF NOT EXISTS public\.beta_applications\s*\(([\s\S]*?)\);/,
+      /CREATE TABLE IF NOT EXISTS public\.beta_applications\s*\(([\s\S]*?)\n\);/,
     );
     expect(createTableMatch, "CREATE TABLE block not found").not.toBeNull();
     const tableBody = createTableMatch![1];
 
-    for (const col of EXPECTED_COLUMNS) {
-      const colLine = tableBody
-        .split("\n")
-        .find((l) => new RegExp(`^\\s*${col}\\b`).test(l));
-      expect(colLine, `missing column ${col}`).toBeDefined();
-      expect(colLine, `column ${col} missing -- LAWFUL_BASIS: annotation`).toMatch(
+    // Identify every column definition line (excluding table-level CONSTRAINT lines and continuation lines).
+    const colLines = tableBody
+      .split("\n")
+      .filter((l) => /^\s+[a-z_]+\s+(?:uuid|text|timestamptz)\b/.test(l));
+
+    const discoveredCols = colLines.map((l) => l.trim().split(/\s+/)[0]);
+    expect(discoveredCols).toEqual([...EXPECTED_COLUMNS]);
+
+    for (const line of colLines) {
+      expect(line, `column line missing -- LAWFUL_BASIS: annotation: ${line}`).toMatch(
         /--\s*LAWFUL_BASIS:\s*Art\.\s*6\(1\)\(b\)/,
       );
     }
+  });
+
+  it("matches apply-form-contract.json enum allow-lists, length caps, and trigger_other cross-column CHECK", () => {
+    const fields = contract.fields as Record<
+      string,
+      { type: string; required: boolean; maxLength?: number; allowedValues?: string[] }
+    >;
+
+    // Enum columns stored in DB (excluding regulated_data and beta_updates_opt_in, which are never stored).
+    for (const col of [
+      "stage",
+      "mrr_band",
+      "team_size_band",
+      "has_developer",
+      "github_ownership",
+      "hosting",
+      "trigger",
+    ]) {
+      const allowed = fields[col]?.allowedValues;
+      expect(allowed, `contract missing allowedValues for ${col}`).toBeDefined();
+      const expectedIn = allowed!.map((v) => `'${v}'`).join(", ");
+      expect(code, `SQL CHECK for ${col} drifted from apply-form-contract.json`).toContain(
+        `${col} IN (${expectedIn})`,
+      );
+    }
+
+    // Length caps match contract maxLength 1:1.
+    for (const col of ["product_name", "product_url", "trigger_other", "launch_date", "email"]) {
+      const maxLen = fields[col]?.maxLength;
+      expect(maxLen, `contract missing maxLength for ${col}`).toBeDefined();
+      expect(code, `SQL maxLength for ${col} drifted from apply-form-contract.json`).toMatch(
+        new RegExp(`char_length\\(${col}\\)\\s+BETWEEN\\s+\\d+\\s+AND\\s+${maxLen}\\b`),
+      );
+    }
+
+    expect(code).toContain("email = lower(email)");
+    expect(code).toContain("CONSTRAINT beta_applications_trigger_other_match");
   });
 
   it("never stores regulated_data, IP address, user agent, or referrer", () => {
@@ -89,7 +149,7 @@ describe("migration 200: beta_applications intake table", () => {
     expect(sql).toContain("created_at");
   });
 
-  it("has a clean down migration dropping public.beta_applications", () => {
-    expect(downSql).toContain("DROP TABLE IF EXISTS public.beta_applications");
+  it("has a clean down migration dropping public.beta_applications (comment-stripped)", () => {
+    expect(downCode).toContain("DROP TABLE IF EXISTS public.beta_applications");
   });
 });

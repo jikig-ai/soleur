@@ -129,9 +129,11 @@ function isAlreadySubscribed(body: string): boolean {
 }
 
 /**
- * Subscribe an email to the marketing waitlist via Buttondown's authenticated
- * v1 REST API (`POST /v1/subscribers`, `Authorization: Token`) with the
- * pricing-waitlist tag. Resolves on success (any 2xx) OR already-subscribed
+ * Subscribe an email to a Buttondown marketing/waitlist tag via Buttondown's
+ * authenticated v1 REST API (`POST /v1/subscribers`, `Authorization: Token`).
+ * Defaults to `WAITLIST_TAG` (`"pricing-waitlist"`); callers may override the
+ * tag via `options.tag` and force `ip_address` omission via `options.omitIp`
+ * (ADR-345 `/api/apply`). Resolves on success (any 2xx) OR already-subscribed
  * (idempotent from the visitor's perspective). Throws on a missing API key, any
  * unexpected upstream status, an upstream timeout, or a network error so the
  * route maps it to 502 + a Sentry mirror — the raw Buttondown body and the API
@@ -143,12 +145,13 @@ function isAlreadySubscribed(body: string): boolean {
  * 6(1)(a) consent step. Sending `type: "regular"` would silently skip both.
  *
  * `clientIp` (the route's cf-connecting-ip throttle key) is forwarded as
- * `ip_address` when it is a plausible public IP so Buttondown firewall-scores
- * the VISITOR's residential IP instead of this server's datacenter IP — the
- * server IP scores ~0.6, which blocks every signup the moment Buttondown's
- * attack mode re-escalates the account to aggressive auditing (the
- * WEB-PLATFORM-2F incident class). Implausible values are omitted (fail-safe
- * = pre-hardening behavior) and the IP+email pair is never logged.
+ * `ip_address` when it is a plausible public IP and `options.omitIp` is not
+ * set, so Buttondown firewall-scores the VISITOR's residential IP instead of
+ * this server's datacenter IP — the server IP scores ~0.6, which blocks every
+ * signup the moment Buttondown's attack mode re-escalates the account to
+ * aggressive auditing (the WEB-PLATFORM-2F incident class). Implausible values
+ * are omitted (fail-safe = pre-hardening behavior) and the IP+email pair is
+ * never logged.
  */
 export async function subscribeToWaitlist(
   email: string,
@@ -180,13 +183,19 @@ export async function subscribeToWaitlist(
     signal: AbortSignal.timeout(WAITLIST_TIMEOUT_MS),
   });
 
-  if (res.ok) return { ok: true };
+  if (res.ok) {
+    // Drain/cancel unread body so undici returns the keep-alive socket immediately.
+    await res.body?.cancel().catch(() => {});
+    return { ok: true };
+  }
 
   // Buttondown returns 400 for an already-subscribed address — honest success
   // for the visitor (they are on the list; a re-submit shouldn't error).
   if (res.status === 400) {
     const text = await res.text().catch(() => "");
     if (isAlreadySubscribed(text)) return { ok: true };
+  } else {
+    await res.body?.cancel().catch(() => {});
   }
 
   // Unexpected upstream status — throw so the route mirrors to Sentry and
