@@ -143,12 +143,12 @@ answer() {
 
 # ── 1. Lexer rows ──────────────────────────────────────────────────────────────────────────────────────────────
 declare -A WANT=(
-  [real]=bastion [default_bastion]=bastion [two_lines]=REFUSED [commented_only]=REFUSED [commented_one]=REFUSED [nested_ignored]=web-2
+  [real]=web-1 [default_bastion]=bastion [two_lines]=REFUSED [commented_only]=REFUSED [commented_one]=REFUSED [nested_ignored]=web-2
   [nested_only]=REFUSED [bad_value]=REFUSED [none]=REFUSED [trailing_comment]=REFUSED [private_ip_only]=REFUSED
   [outside_locals]=web-1
 )
 declare -A WHY=(
-  [real]="the committed tunnel.tf gives bastion (#12867 J-b2)"
+  [real]="the committed tunnel.tf gives web-1 (#12867 J-c drain)"
   [default_bastion]="jump_holder = \"bastion\" beside # and // holder lines and jump_holder_private_ip prints bastion"
   [two_lines]="two holder lines (two locals blocks) refuse"
   [commented_only]="comment-only holder lines refuse"
