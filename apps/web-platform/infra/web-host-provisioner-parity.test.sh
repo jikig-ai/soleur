@@ -204,7 +204,7 @@ ALLOWLIST: dict[str, str] = {
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
     "/etc/default/webhook-tls-doppler":
-        "web-1-only role credential (#13782, ADR-344): carries the isolated "
+        "web-1-only role credential (#13782, ADR-346): carries the isolated "
         "doppler_service_token.webhook_tls_web read token for soleur-webhook-tls.service on "
         "web-1 only; fresh cattle web hosts and web-2 never receive this token.",
 }

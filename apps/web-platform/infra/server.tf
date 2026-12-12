@@ -357,7 +357,7 @@ locals {
     "luks-monitor.sh",
     "luks-monitor.service",
     "luks-monitor.timer",
-    # (#13782, ADR-344) Fresh-boot parity for deploy.soleur.ai private-network webhook TLS 1.3
+    # (#13782, ADR-346) Fresh-boot parity for deploy.soleur.ai private-network webhook TLS 1.3
     # terminator (stunnel4 :9443 -> 127.0.0.1:9000) and its 5-minute health timer. Baked here,
     # installed by soleur-host-bootstrap.sh (units left disabled on fresh hosts; web-1 activates
     # via Leg 2 SSH terraform_data.webhook_tls_install). Three-way lockstep with Dockerfile + .dockerignore.
@@ -3487,7 +3487,7 @@ resource "terraform_data" "egress_gateway_web2" {
   }
 }
 
-# (#13782, ADR-344) Running-host SSH delivery of the deploy.soleur.ai private-network TLS 1.3
+# (#13782, ADR-346) Running-host SSH delivery of the deploy.soleur.ai private-network TLS 1.3
 # terminator (soleur-webhook-tls.service, stunnel4 <web-1 private_ip>:9443 -> 127.0.0.1:9000)
 # and 5-minute health timer on LUKS-pinned web-1. Fresh web hosts receive the same 5 baked files
 # via Dockerfile + .dockerignore + soleur-host-bootstrap.sh (units left disabled on fresh hosts).
@@ -3601,7 +3601,7 @@ resource "terraform_data" "webhook_tls_install" {
   }
 }
 
-# (#13782, ADR-344) Public CA delivery to web-2 (the active Cloudflare Tunnel connector) + live
+# (#13782, ADR-346) Public CA delivery to web-2 (the active Cloudflare Tunnel connector) + live
 # 3-leg TLS 1.3 verification against web-1:9443. Carries ZERO credential material (public cert
 # PEM only; W2_CRED_RE clean and Guard 1 denylist-checked).
 resource "terraform_data" "webhook_tls_ca_web2" {

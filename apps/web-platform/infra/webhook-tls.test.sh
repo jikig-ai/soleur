@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Guard 1: webhook-tls-config-and-parity (#13782, ADR-344).
+# Guard 1: webhook-tls-config-and-parity (#13782, ADR-346).
 #
 # Verifies:
 #   T1: webhook-tls.tf + server.tf + sibling *.tf — isolated doppler_project.webhook_tls & environment

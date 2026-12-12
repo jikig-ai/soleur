@@ -10,7 +10,7 @@ related_adrs: [ADR-140-encryption-posture-as-a-design-time-default, ADR-218-nati
 brand_survival_threshold: single-user incident
 ---
 
-# ADR-344: Private-network TLS 1.3 termination for deploy.soleur.ai -> web-1 webhook via dedicated stunnel4 sidecar
+# ADR-346: Private-network TLS 1.3 termination for deploy.soleur.ai -> web-1 webhook via dedicated stunnel4 sidecar
 
 > **Ordinal note (provisional):** Derived from `origin/main` max (`ADR-343`); re-verified against freshly fetched `origin/main` + `origin/*` at `soleur:ship` before merge. Status is `adopting` in PR 1 (Stage 1: terminator + CA staged and live-verified inert) and flips to `accepted` in PR 2 (`Closes #13782`, Stage 2: `tunnel.tf` HTTPS cutover + bastion parity + ledger flip).
 

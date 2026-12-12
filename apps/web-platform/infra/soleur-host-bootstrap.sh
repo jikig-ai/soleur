@@ -111,7 +111,7 @@ install -D -m 0755 -o root -g root "$SEED/infra-config-install.sh" /usr/local/bi
 # (#9294 PR-B, D-2).
 FAILED_FILE=soleur-doppler-fetch
 install -D -m 0755 -o root -g root "$SEED/soleur-doppler-fetch.sh" /usr/local/bin/soleur-doppler-fetch
-# Deploy webhook TLS 1.3 terminator fetch/health helper (#13782, ADR-344), installed WITHOUT .sh suffix.
+# Deploy webhook TLS 1.3 terminator fetch/health helper (#13782, ADR-346), installed WITHOUT .sh suffix.
 FAILED_FILE=soleur-webhook-tls
 install -D -m 0755 -o root -g root "$SEED/soleur-webhook-tls.sh" /usr/local/bin/soleur-webhook-tls
 for f in container-restart-monitor.service container-restart-monitor.timer \
@@ -137,7 +137,7 @@ done
 # reads the mount source, so deploy-user readability is not required.
 FAILED_FILE=cosign-trusted-root.json
 install -D -m 0644 -o root -g root "$SEED/cosign-trusted-root.json" /etc/soleur/cosign-trusted-root.json
-# Deploy webhook TLS 1.3 stunnel4 config (#13782, ADR-344). Rendered on fresh boots with the
+# Deploy webhook TLS 1.3 stunnel4 config (#13782, ADR-346). Rendered on fresh boots with the
 # host's private IP (units remain disabled on fresh hosts until role-activated).
 FAILED_FILE=webhook-tls.conf
 install -d -o root -g root -m 0755 /etc/soleur
@@ -873,7 +873,7 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 [ "$(find /etc/systemd/system/cloudflared.service.d -maxdepth 1 -type f -name '*.conf' | wc -l)" -eq 1 ]
 [ "$(cat /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = "$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')" ]
 
-# (#13782, ADR-344) Public CA trust anchor for deploy.soleur.ai -> web-1:9443 TLS 1.3.
+# (#13782, ADR-346) Public CA trust anchor for deploy.soleur.ai -> web-1:9443 TLS 1.3.
 # Fetched from soleur/prd (public base64 cert only, never private key) before cloudflared starts.
 # PR 1 fails open with a Sentry warning ONLY if WEBHOOK_TLS_CA is confirmed absent (pre-Leg-1
 # birth); malformed or invalid PEM always fails closed. PR 2 flips absent -> fail-closed too.

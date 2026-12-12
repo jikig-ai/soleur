@@ -5,7 +5,7 @@ category: infrastructure
 tags: [stunnel4, tls, webhook, terraform, vector, cloud-init, expand-contract, guards, review]
 issue: 13782
 related_issues: [13780, 10136, 8385, 9342, 6964]
-related_adrs: [ADR-231, ADR-294, ADR-343, ADR-344]
+related_adrs: [ADR-231, ADR-294, ADR-343, ADR-346]
 ---
 
 # Webhook TLS 1.3 stunnel4 staging, Leg 1/2 target-anchor slots, and PR-1 expand-contract traps

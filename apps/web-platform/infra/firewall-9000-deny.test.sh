@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Drift guard (Guard 2): hcloud_firewall.web MUST NOT open TCP port 9000 (webhook.service)
-# OR TCP port 9443 (soleur-webhook-tls.service, #13782 / ADR-344), any port range straddling
+# OR TCP port 9443 (soleur-webhook-tls.service, #13782 / ADR-346), any port range straddling
 # 9000 or 9443, or port = "any" on the public interface (#5274 Phase 3, ADR-068).
 #
 # String/heredoc/comment-aware HCL structural parser over every hcloud_firewall attached to

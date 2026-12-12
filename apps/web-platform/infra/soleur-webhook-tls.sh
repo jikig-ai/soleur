@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # soleur-webhook-tls — TLS 1.3 keypair fetch (ExecStartPre) and 5-minute health probe
-# for soleur-webhook-tls.service on web-1 (#13782, ADR-344).
+# for soleur-webhook-tls.service on web-1 (#13782, ADR-346).
 #
 # Modes:
 #   fetch   Fetch WEBHOOK_TLS_KEY & WEBHOOK_TLS_CERT from isolated Doppler project

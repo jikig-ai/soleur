@@ -1980,7 +1980,7 @@ describe("Dockerfile <-> server.tf baked-set parity (AC2)", () => {
     // +3 (=70): the SOLEUR_HOST_KERNEL collector (#12007) — host-kernel-marker.{sh,service,timer}, plain (non-template) unit names.
     // +1 (=71): soleur-doppler-fetch.sh (#9294 PR-B, D-2) — the bulk prd env-file fetcher, split out of
     // the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel credential.
-    // +5 (=76): deploy.soleur.ai private-network webhook TLS 1.3 terminator & health timer (#13782, ADR-344) —
+    // +5 (=76): deploy.soleur.ai private-network webhook TLS 1.3 terminator & health timer (#13782, ADR-346) —
     // webhook-tls.conf.tmpl, soleur-webhook-tls.sh, soleur-webhook-tls.service, soleur-webhook-tls-health.{service,timer}.
     expect(serverTfBakedSet().length).toBe(76);
   });

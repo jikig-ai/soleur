@@ -1239,7 +1239,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # an instrument self-test and `PASS + FAIL == CASES` conservation check (ADR-193).
 # THE SINGLE CANONICAL PROMOTED_FILES ASSIGNMENT — every promotion edits THIS line; the
 # `apps/web-platform/infra/webhook-tls.test.sh` and `apps/web-platform/infra/firewall-9000-deny.test.sh`
-# (#13782, ADR-344 — Guards 1 & 2 of the deploy.soleur.ai private-network webhook TLS 1.3 terminator).
+# (#13782, ADR-346 — Guards 1 & 2 of the deploy.soleur.ai private-network webhook TLS 1.3 terminator).
 # PROMOTED as FILES (shrink-only ledger): both carry `-lt "$FLOOR"` over `$cases` via `printf >&2` +
 # `exit 1` (AP-023), an instrument self-test driving pass()/fail() once each, and literal `FLOOR=`
 # directly above the `if` statement.

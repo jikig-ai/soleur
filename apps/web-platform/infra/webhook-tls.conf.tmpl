@@ -1,4 +1,4 @@
-# stunnel4 TLS 1.3 terminator for deploy.soleur.ai -> web-1 webhook.service (#13782, ADR-344).
+# stunnel4 TLS 1.3 terminator for deploy.soleur.ai -> web-1 webhook.service (#13782, ADR-346).
 # Global directives sit above [webhook]; service-level TLS 1.3 directives sit INSIDE [webhook]
 # per stunnel(8) 5.72 (Ubuntu 24.04) where `ciphersuites` is strictly a service-level option.
 # syslog = yes emits native syslog priorities (LOG_ERR/LOG_WARNING/LOG_CRIT -> Vector Sources 1 & 2;

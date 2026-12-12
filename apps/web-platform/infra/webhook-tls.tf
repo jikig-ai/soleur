@@ -5,7 +5,7 @@
 # /hooks/infra-config carries base64-encoded Doppler prd tokens and HMAC secrets, HMAC protects
 # integrity/authenticity only, not confidentiality.
 #
-# Per CTO Rulings T1-T3 (2026-12-12) and ADR-344 (provisional):
+# Per CTO Rulings T1-T3 (2026-12-12) and ADR-346 (provisional):
 #   - A dedicated stunnel4 TLS 1.3 terminator (soleur-webhook-tls.service) listens on
 #     <web-1 private_ip>:9443 and forwards to 127.0.0.1:9000 (webhook.service stays untouched).
 #   - This file owns the ECDSA P-256 leaf-as-trust-anchor keypair and its isolated Doppler project
