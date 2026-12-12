@@ -185,7 +185,8 @@ printf '%s\n' "$*" >> "$JFP_FX/cf_calls"
 for _v in BETTERSTACK_API_TOKEN_READONLY BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD BS_TOKEN CF_API_TOKEN CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ CF_ZONE_ID; do
   [[ -z "${!_v:-}" ]] || printf '%s\n' "$_v" >> "$JFP_FX/cf_leaked_env"
 done
-if [[ "${PS4:-}" != '+ ' ]] || env | grep -q '^PS4='; then
+_cf_env="$(env)"
+if [[ "${PS4:-}" != '+ ' ]] || grep -q '^PS4=' <<< "$_cf_env"; then
   printf 'PS4\n' >> "$JFP_FX/cf_leaked_env"
 fi
 for _v in DOPPLER_PROJECT DOPPLER_CONFIG CF_ACCOUNT_ID CF_TUNNEL_ID CF_API_TOKEN_TUNNEL_READ; do
