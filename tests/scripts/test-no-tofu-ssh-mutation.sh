@@ -24,12 +24,12 @@
 #   7    keyscan appended into "$KH" in a workflow                       RED
 #   8    quoted space form  -o "SHKC accept-new"                         RED
 #   9    GIT_SSH_COMMAND carrying SHKC=no in a script                    RED
-#   10   -o GlobalKnownHostsFile=/dev/null alone                         PASS
+#   10   ssh_config GlobalKnownHostsFile /dev/null alone                 PASS
 #   A*   one NEW file per header arm (each file matches only that arm):  RED
 #        tee -a, pipe on a known-hosts line, `SHKC off`, `=false`, `UKHF none`, YAML
 #        `SHKC: no`, `1>`, `|& tee`, `| sudo -n tee`, `| dd of=`, `| sponge`,
 #        KHC=<command>
-#   A-pass  KHC none                                                     PASS
+#   A-pass  ssh_config KHC none                                          PASS
 #   D-<dir> one hit planted in a new file under plugins/ apps/ scripts/ .github/ tests/  RED
 #   H-a  guard's verdict stubbed to `exit 0`: the row-1 must-RED check must itself fail
 #
@@ -44,6 +44,17 @@
 #         --to-ports 22NN; #20: localhost, -l root / -p 22NN, a second --hostname ssh., -W $VAR)
 #         and per override pattern (-o pin, -J)
 #   G2-ok a proxy directive added INSIDE the generator, and `-j REDIRECT`      PASS
+#   G2-D7-1  `-L 127.0.0.1:2232:10.0.1.11:22` local forward                    RED (dial arm)
+#   G2-D7-2a `-o Port=2222` command-line port override                         RED (override arm)
+#   G2-D7-2b `-o "UKHF /tmp/kh"` space-form override                           RED (override arm)
+#   G2-D7-3a `-W"${HOST}":22` quoted-variable -W                               RED (dial arm)
+#   G2-D7-3b `-W web-2:ssh` named-port -W                                      RED (dial arm)
+#   G2-D7-4  `--hostname=ssh.example.test` equals-form cloudflared listener    RED (dial arm)
+#   G2-D7-5  Terraform `connection {}` `bastion_host =` in a `.tf` file        RED (tf bastion census)
+#   G2-D7-6  raw dial in an un-allowlisted `scripts/zz-helper.test.sh`         RED (no blanket test glob)
+#   G2-D7-6b stale zero-hit entry in `G2_DIAL_TESTS`                           RED (stale allowlist)
+#   G2-D7-ok `curl -L https://example.test`, `curl -L localhost:22`,           PASS
+#            and `bastion_host_ssh` in `.tf`
 #
 #   Guard 7 (J-a, T9: every bridge job tears the bridge down with teardown.sh)
 #   G7-1  a bridge job's teardown step loses `if: always()` (jump-dial-probe)  RED
@@ -56,7 +67,7 @@
 #   G8-1  a third caller (a bridge workflow) passes the flag                    RED
 #   G8-2  the probe workflow no longer passes it                                RED (both must be found)
 #   G8-3  the flag planted in a helper under tests/ (not an RH_TESTS suite)     RED
-#   H-b  SHKC=yes + UKHF=/tmp/kh                                         PASS
+#   H-b  ssh_config SHKC yes + UKHF /tmp/kh                              PASS
 #   K-pass  keyscan into a variable / into ssh-keygen -lf                PASS
 #
 # Every banned literal below is built by concatenation, so this file has zero Guard 1
@@ -242,11 +253,11 @@ _arm 10 "keyscan | dd of="                 "$KS h | dd of=/root/.ssh/kh status=n
 _arm 11 "keyscan | sponge"                 "$KS h | sponge /root/.ssh/kh"
 _arm 12 "${KHC}=<command>"                 "ssh -o ${KHC}=/usr/local/bin/print-keys host true"
 _arm 13 "ssh_config ${KHC} <command>"      "  ${KHC} /usr/local/bin/print-keys %H"
-# The guard-1 PASS rows (A-pass, row 10, H-b) plant into *.test.sh paths: guard 1 scans them, and guard 2's
-# override arm (zero `-o` pin overrides in CI-dial code, J-a) excludes test fixtures, so each row still
-# measures guard 1's verdict on the spelling alone.
-_plant scripts/zz-arm-pass.test.sh "ssh -o ${KHC}=none host true"
-_row_pass "A-pass ${KHC}=none"
+# The guard-1 PASS rows (A-pass, row 10, H-b) use ssh_config directive syntax (CTO Ruling T4): guard 1
+# scans ssh_config spellings identically to `-o`, while guard 2's override arm only targets command-line
+# `-o` overrides, so these PASS rows need no blanket test-file exclusion.
+printf 'Host x\n  %s none\n' "$KHC" > "$COPY/scripts/zz-arm-pass.conf"
+_row_pass "A-pass ${KHC} none (ssh_config)"
 
 # D-<dir>: the enumeration reaches every top-level code directory.
 for d in plugins apps scripts .github tests; do
@@ -255,12 +266,12 @@ for d in plugins apps scripts .github tests; do
 done
 
 # Row 10
-printf 'ssh -o %s=/dev/null host true\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.test.sh"
-_row_pass "row 10 ${GKHF}=/dev/null alone"
+printf 'Host x\n  %s /dev/null\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.conf"
+_row_pass "row 10 ${GKHF} /dev/null alone (ssh_config)"
 
 # H-b
-printf 'ssh -o %s=yes -o %s=/tmp/kh host true\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.test.sh"
-_row_pass "H-b ${SHKC}=yes + ${UKHF}=/tmp/kh"
+printf 'Host x\n  %s yes\n  %s /tmp/kh\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.conf"
+_row_pass "H-b ${SHKC} yes + ${UKHF} /tmp/kh (ssh_config)"
 
 # K-pass: a keyscan captured by command substitution (the capture-script shape) and a
 # keyscan piped into ssh-keygen for a fingerprint write no known-hosts file.
@@ -324,6 +335,32 @@ _g2p 13 "-W to a variable host (#20)" "ssh -""W \"\${HOST}:22\" web"
 printf '# %s jump: a comment inside the generator\n' "$PJ" >> "$BRIDGE"
 _plant scripts/zz-g2-iptables.sh "sudo iptables -t nat -D OUTPUT -d 1.2.3.4 -p tcp --dport 22 -j REDIRECT"
 _row_pass "G2-ok a proxy directive inside the generator, and iptables -j alone"
+
+# Review D7 (#13764) six Guard 2 gaps + controls
+_plant scripts/zz-g2-d7-1.sh "ssh -""L 127.0.0.1:2232:10.0.1.11:22 jump"
+_row_red "G2-D7-1 -L local forward to private :22" "scripts/zz-g2-d7-1.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-d7-2a.sh "ssh -""o Port=2222 web-2 true"
+_row_red "G2-D7-2a -o Port=2222 (override)" "scripts/zz-g2-d7-2a.sh"
+_plant scripts/zz-g2-d7-2b.sh "ssh -""o \"${UKHF} /tmp/kh\" web-2 true"
+_row_red "G2-D7-2b -o \"${UKHF} /tmp/kh\" (space-form override)" "scripts/zz-g2-d7-2b.sh"
+# shellcheck disable=SC2016  # literal ${HOST} written into the planted fixture
+_plant scripts/zz-g2-d7-3a.sh 'ssh -''W"${HOST}":22 jump'
+# shellcheck disable=SC2016  # literal ${HOST} in the row label
+_row_red 'G2-D7-3a -W"${HOST}":22 (quoted var)' "scripts/zz-g2-d7-3a.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-d7-3b.sh "ssh -""W web-2:ssh jump"
+_row_red "G2-D7-3b -W web-2:ssh (named port)" "scripts/zz-g2-d7-3b.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-d7-4.sh "cloudflared access tcp --host""name=ssh.example.test --url 127.0.0.1:2223"
+_row_red "G2-D7-4 --hostname=ssh. (= form)" "scripts/zz-g2-d7-4.sh: 1 raw SSH dial hit(s)"
+_plant apps/web-platform/infra/zz-g2-d7-5.tf 'resource "null_resource" "x" { connection { bastion_''host = "10.0.1.70" } }'
+_row_red "G2-D7-5 Terraform connection bastion_host" "apps/web-platform/infra/zz-g2-d7-5.tf"
+_plant scripts/zz-helper.test.sh "ssh -""W 10.0.1.11:22 jump"
+_row_red "G2-D7-6 raw dial in un-allowlisted *.test.sh" "scripts/zz-helper.test.sh: 1 raw SSH dial hit(s)"
+sed -i '/^G2_DIAL_TESTS=(/a \  "apps/web-platform/package.json|mutation G2-D7-6b (zero hits)"' "$GUARD"
+_row_red "G2-D7-6b stale zero-hit entry in G2_DIAL_TESTS" "guard 2 dial test allow-list entry 'apps/web-platform/package.json' has 0 dial hit(s)"
+_plant scripts/zz-g2-d7-curl-https.sh "curl -""L https://example.test"
+_plant scripts/zz-g2-d7-curl-lo.sh "curl -""L localhost:22"
+_plant apps/web-platform/infra/zz-g2-d7-tf-ok.tf "$(printf 'locals {\n  bastion_host_ssh = "ok"\n}\n')"
+_row_pass "G2-D7-ok curl -L https, curl -L localhost:22, and bastion_host_ssh in .tf"
 
 # ── Guard 7 (J-a) ─────────────────────────────────────────────────────────────────────────────────
 PR="$COPY/.github/workflows/jump-dial-probe.yml"

@@ -25,6 +25,7 @@ SRV="$DIR/server.tf"
 CI_YML="$DIR/cloud-init.yml"
 UPT="$DIR/uptime-alerts.tf"
 BTF="$DIR/bastion.tf"
+GEN="$ROOT/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
 CENSUS="$ROOT/knowledge-base/engineering/operations/web-host-bound-state-census.md"
 SELF_REL="apps/web-platform/infra/web-hosts-generic.test.sh"
 
@@ -67,7 +68,7 @@ fi
 passes="$ST_P"; fails="$ST_F"; cases="$ST_C"
 
 harness() { printf '[HARNESS] %s\n' "$1" >&2; exit 2; }
-for f in "$VARS" "$LB" "$INN" "$TUN" "$SRV" "$CI_YML" "$UPT" "$BTF" "$CENSUS"; do [[ -f "$f" ]] || harness "missing $f"; done
+for f in "$VARS" "$LB" "$INN" "$TUN" "$SRV" "$CI_YML" "$UPT" "$BTF" "$GEN" "$CENSUS"; do [[ -f "$f" ]] || harness "missing $f"; done
 
 WORK="$(mktemp -d "${TMPDIR}/web-hosts-generic.XXXXXXXX")" || harness "mktemp failed"
 trap 'rm -rf "${WORK:?}"' EXIT
@@ -306,16 +307,20 @@ if [[ "$NCOPIES" -lt "$MIN_COPIES" ]]; then
 fi
 eq "parity: every workflow WEB_HOST_PRIVATE_IPS copy equals the list derived from var.web_hosts ($NCOPIES copies)" \
   "$(printf '%s\n' "$COPIES" | sort -u | paste -sd'|' -)" "$DERIVED_IPS"
-# The singular WEB_HOST_PRIVATE_IP copies are the bridge/dial target behind the ssh. jump AND the /mnt/data and git-data
-# operations target. Both roles are web-1 today, so the pin is the jump address; the bastion PR must split the roles.
+# The singular WEB_HOST_PRIVATE_IP copies are the /mnt/data and git-data operations target (web-1), distinct from
+# local.jump_holder once J-b2 flips the jump role to bastion. Pin them to the generator's web-1 row so J-b2 stays a
+# one-line flip (#13764).
+GEN_TARGETS="$(bash "$GEN" --print-web-targets)" || harness "write-ssh-config.sh --print-web-targets failed"
+GEN_WEB1_IP="$(awk -v k=web-1 '$1 == k { print $2; exit }' <<<"$GEN_TARGETS")"
+[[ -n "${GEN_WEB1_IP:-}" ]] || harness "write-ssh-config.sh --print-web-targets did not yield a web-1 private IP"
 JCOPIES="$(cd "$ROOT" && git grep -hE '^[[:space:]]*WEB_HOST_PRIVATE_IP:[[:space:]]*"' -- '.github/workflows/*.yml' | sed -E 's/^[[:space:]]*WEB_HOST_PRIVATE_IP:[[:space:]]*"([^"]*)".*/\1/')"
 NJCOPIES="$(printf '%s\n' "$JCOPIES" | grep -c . || true)"
 if [[ "$NJCOPIES" -lt 3 ]]; then
-  printf 'web-hosts-generic: FAIL (found %d WEB_HOST_PRIVATE_IP workflow copies; floor 3 - the jump parity scan may be blind)\n' "$NJCOPIES" >&2
+  printf 'web-hosts-generic: FAIL (found %d WEB_HOST_PRIVATE_IP workflow copies; floor 3 - the web-1 parity scan may be blind)\n' "$NJCOPIES" >&2
   exit 1
 fi
-eq "parity: every workflow WEB_HOST_PRIVATE_IP copy is the jump host's address, web-1 today ($NJCOPIES copies)" \
-  "$(printf '%s\n' "$JCOPIES" | sort -u | paste -sd'|' -)" "$JUMP_IP"
+eq "parity: every workflow WEB_HOST_PRIVATE_IP copy equals write-ssh-config.sh --print-web-targets web-1 row ($NJCOPIES copies)" \
+  "$(printf '%s\n' "$JCOPIES" | sort -u | paste -sd'|' -)" "$GEN_WEB1_IP"
 
 # ── RATCHET: web-1 literals outside the knowledge base only shrink ────────────────────────────
 # Ceilings are the counts measured when this suite landed (2026-11-10). A later PR that removes a

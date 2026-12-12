@@ -8,16 +8,17 @@
 #     if: always()
 #     run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 #
-# A step that scrubs its environment passes the five variables explicitly (git-data-cutover.yml's W13):
+# A step that scrubs its environment passes the six variables explicitly (git-data-cutover.yml's W13):
 #
 #   env -i PATH="$PATH" HOME="$HOME" BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}" \
 #     JUMP_FORWARD_PID="${JUMP_FORWARD_PID:-}" CLOUDFLARED_PID="${CLOUDFLARED_PID:-}" \
 #     CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}" BRIDGE_SSH_CONFIG="${BRIDGE_SSH_CONFIG:-}" \
+#     BRIDGE_SCRUB_FILES="${BRIDGE_SCRUB_FILES:-}" \
 #     bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 #
-# INPUTS: only these five, each optional (the bridge appends each to $GITHUB_ENV as it creates the thing it
-# names -- a NAT rule BEFORE its `iptables -A`, a PID on the line after `&` -- so a bridge that failed in
-# between is still torn down):
+# INPUTS: only these six, each optional (the bridge appends the first five to $GITHUB_ENV as it creates the
+# thing each names -- a NAT rule BEFORE its `iptables -A`, a PID on the line after `&` -- so a bridge that
+# failed in between is still torn down; callers may pass BRIDGE_SCRUB_FILES via step `env:`):
 #   BRIDGE_NAT_RULES   space-separated `<ipv4>:<22NN>` (Terraform mode only)
 #   JUMP_FORWARD_PID   the Terraform-mode `ssh -N -L` forward
 #   CLOUDFLARED_PID    the `cloudflared access tcp` listener
@@ -25,6 +26,9 @@
 #   BRIDGE_SSH_CONFIG  the generated ssh_config; its `.known_hosts`, `.dial.log`, `.forward.log`,
 #                      `.forward.rc` and `.forward.pid` siblings go with it, and so does the probe's
 #                      rehearsal config `.rehearsal` with its `.known_hosts` and `.dial.log` (J-b1, #12867)
+#   BRIDGE_SCRUB_FILES optional whitespace-separated absolute paths (e.g. saved plans, plan/state JSONs) to
+#                      shred alongside the bridge's own files; split with globbing disabled (`set -f`),
+#                      checked with safe_path and `! -L` (invalid/symlink emits `::warning::scrub_file_path_invalid`)
 # Every value is re-checked against a full-string regex here (the bridge checked it before writing it):
 # a NAT rule ^([0-9]{1,3}\.){3}[0-9]{1,3}:22[0-9]{2}$ with every octet <= 255, a PID ^[0-9]+$, a path
 # ^/[A-Za-z0-9/_.-]+$ with no dot or empty segment and not a symlink.
@@ -63,7 +67,7 @@ if [[ -n "$nat_rules" ]]; then
     ip="${rule%:*}" port="${rule##*:}"
     if ipt -C "$ip" "$port"; then
       if ipt -D "$ip" "$port"; then echo "nat_rule_deleted=$rule"
-      else echo "nat_rule_left=$rule"; fi
+      else echo "::warning::nat_rule_left=$rule"; fi
     else
       echo "nat_rule_absent=$rule"
     fi
@@ -116,7 +120,7 @@ if [[ -n "$fwd_pid" ]]; then
   elif running "$fwd_pid"; then
     echo "forward_pid_not_ssh=$fwd_pid (left alone)"
   elif [[ "$cfg_ok" == 1 && -f "$cfg.forward.rc" ]]; then
-    echo "forward_dropped_during_run forward_exit=$(fwd_rc)"
+    echo "::warning::forward_dropped_during_run forward_exit=$(fwd_rc)"
     # The forward's own stderr names why it died (a keepalive timeout, a reset): print its tail before the shred below
     # (fix round 2), filtered as the bridge's banner check filters it, so remote text cannot start a workflow command.
     tail -n 5 "$cfg.forward.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/forward_log: /' || true
@@ -148,13 +152,25 @@ scrub() { # <path>: a regular, non-symlink file is made writable and shredded
 }
 kf="${CI_SSH_KEYFILE:-}"
 if [[ -n "$kf" ]]; then
-  if safe_path "$kf"; then scrub "$kf"; else echo "keyfile_path_invalid (not shredded)"; fi
+  if safe_path "$kf"; then scrub "$kf"; else echo "::warning::keyfile_path_invalid (not shredded)"; fi
 fi
 if [[ "$cfg_ok" == 1 ]]; then
   for f in "$cfg" "$cfg.known_hosts" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log" "$cfg.forward.rc" "$cfg.forward.pid" \
     "$cfg.rehearsal" "$cfg.rehearsal.known_hosts" "$cfg.rehearsal.dial.log"; do
     scrub "$f"
   done
+fi
+scrub_files="${BRIDGE_SCRUB_FILES:-}"
+if [[ -n "$scrub_files" ]]; then
+  set -f
+  for sf in $scrub_files; do
+    if ! safe_path "$sf" || [[ -L "$sf" ]]; then
+      echo "::warning::scrub_file_path_invalid (not shredded)"
+    else
+      scrub "$sf"
+    fi
+  done
+  set +f
 fi
 
 # 5. The cloudflared log, for diagnosis.

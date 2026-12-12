@@ -892,6 +892,107 @@ cases=$((cases + 1)); verify_rehearsal "$RH_CFG"
 if [[ -z "$VFAIL" ]]; then _report "XV3: control -- the unmutated rehearsal config passes the checker the MV rows use" ok
 else _report "XV3: control" bad "${VFAIL//$'\n'/ | }"; fi
 
+# ── AH: --allowed-hosts per-caller target filtering and fail-closed refusals (CTO Ruling T1) ───
+ah_refuse() { # <label> <reason> <out> <args...>
+  local label="$1" reason="$2" out="$3"; shift 3
+  cases=$((cases + 1))
+  gen "$TGEN" "$out" "$@"
+  if [[ "$RC" -ne 0 && "$ERR" == *"refused ($reason)"* && ! -e "$out" && ! -e "$out.known_hosts" ]]; then
+    _report "$label" ok
+  else
+    _report "$label" bad "rc=$RC err=[$ERR]"
+  fi
+}
+
+# AH1: holder=web-1, --allowed-hosts web-1 -> only jump/web-1 + *, 1 pin; web-2 and git-data fall through to Host *
+out="$SANDBOX/ah1.cfg"
+gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY" --allowed-hosts web-1
+ah1_pat="$(patterns_parsed "$out" | paste -sd' ' -)"
+ah1_want="$(printf '%s\n' '*' "${ADDR[web-1]}" jump web-1 | sort | paste -sd' ' -)"
+ah1_w2="$(resolve "$out" web-2)"
+ah1_gd="$(resolve "$out" git-data)"
+check_host "$out" web-1 jump web-1 "$CI_KEY"
+cases=$((cases + 1))
+if [[ "$RC" -eq 0 && -z "$VERR" && "$ah1_pat" == "$ah1_want" ]] \
+   && ! grep -q '^proxyjump ' <<<"$ah1_w2" && ! grep -q '^proxyjump ' <<<"$ah1_gd" \
+   && [[ "$(grep -c '' "$out.known_hosts")" == 1 ]] && grep -q '^web-1 ' "$out.known_hosts" \
+   && ! grep -qE '^(web-2|git-data) ' "$out.known_hosts"; then
+  _report "AH1: holder web-1 --allowed-hosts web-1 emits only jump/web-1 + * and 1 pin (web-2/git-data absent)" ok
+else _report "AH1: holder web-1 --allowed-hosts web-1" bad "rc=$RC verr=[$VERR] pat=[$ah1_pat] kh=$(wc -l < "$out.known_hosts" 2>/dev/null)"; fi
+
+# AH2: holder=bastion, --allowed-hosts web-1 -> jump/bastion + web-1 + *, 2 pins; web-2 absent
+out="$SANDBOX/ah2.cfg"
+gen "$TGEN" "$out" --holder bastion --ci-key "$CI_KEY" --allowed-hosts web-1
+ah2_pat="$(patterns_parsed "$out" | paste -sd' ' -)"
+ah2_want="$(printf '%s\n' '*' "${ADDR[bastion]}" "${ADDR[web-1]}" bastion jump web-1 | sort | paste -sd' ' -)"
+ah2_w2="$(resolve "$out" web-2)"
+check_host "$out" jump jump bastion "$CI_KEY"; ah2_e1="$VERR"
+check_host "$out" web-1 target web-1 "$CI_KEY"; ah2_e2="$VERR"
+cases=$((cases + 1))
+if [[ "$RC" -eq 0 && -z "$ah2_e1" && -z "$ah2_e2" && "$ah2_pat" == "$ah2_want" ]] \
+   && ! grep -q '^proxyjump ' <<<"$ah2_w2" \
+   && [[ "$(grep -c '' "$out.known_hosts")" == 2 ]] \
+   && grep -q '^bastion ' "$out.known_hosts" && grep -q '^web-1 ' "$out.known_hosts" \
+   && ! grep -q '^web-2 ' "$out.known_hosts"; then
+  _report "AH2: holder bastion --allowed-hosts web-1 emits jump/bastion + web-1 + * and 2 pins (web-2 absent)" ok
+else _report "AH2: holder bastion --allowed-hosts web-1" bad "rc=$RC e1=[$ah2_e1] e2=[$ah2_e2] pat=[$ah2_pat]"; fi
+
+# AH3: holder=web-1, --allowed-hosts web-1,git-data + pin + key -> web-1 + git-data, 2 pins; web-2 absent
+out="$SANDBOX/ah3.cfg"
+gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --git-data-key "$GD_KEY" --allowed-hosts web-1,git-data
+ah3_pat="$(patterns_parsed "$out" | paste -sd' ' -)"
+ah3_want="$(printf '%s\n' '*' "${ADDR[web-1]}" "${ADDR[git-data]}" git-data jump web-1 | sort | paste -sd' ' -)"
+ah3_w2="$(resolve "$out" web-2)"
+check_host "$out" web-1 jump web-1 "$CI_KEY"; ah3_e1="$VERR"
+check_host "$out" git-data target git-data "$GD_KEY"; ah3_e2="$VERR"
+cases=$((cases + 1))
+if [[ "$RC" -eq 0 && -z "$ah3_e1" && -z "$ah3_e2" && "$ah3_pat" == "$ah3_want" ]] \
+   && ! grep -q '^proxyjump ' <<<"$ah3_w2" \
+   && [[ "$(grep -c '' "$out.known_hosts")" == 2 ]] \
+   && grep -q '^web-1 ' "$out.known_hosts" && grep -q '^git-data ' "$out.known_hosts" \
+   && ! grep -q '^web-2 ' "$out.known_hosts"; then
+  _report "AH3: holder web-1 --allowed-hosts web-1,git-data emits jump/web-1 + git-data and 2 pins (web-2 absent)" ok
+else _report "AH3: holder web-1 --allowed-hosts web-1,git-data" bad "rc=$RC e1=[$ah3_e1] e2=[$ah3_e2] pat=[$ah3_pat]"; fi
+
+# AH4: probe allow-list web-1,web-2,git-data with pin-only git-data -> all three targets and 3 pins
+out="$SANDBOX/ah4.cfg"
+gen "$TGEN" "$out" --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --allowed-hosts web-1,web-2,git-data
+verify_config "$out" web-1 pin
+cases=$((cases + 1))
+if [[ "$RC" -eq 0 && -z "$VFAIL" && "$(grep -c '' "$out.known_hosts")" == 3 ]]; then
+  _report "AH4: --allowed-hosts web-1,web-2,git-data with pin-only git-data matches full probe config (3 pins)" ok
+else _report "AH4: --allowed-hosts web-1,web-2,git-data" bad "rc=$RC $VFAIL"; fi
+
+# AH5..AH15: fail-closed refusals (nothing written)
+ah_refuse "AH5: empty --allowed-hosts '' refuses (allowed_hosts_empty)" allowed_hosts_empty "$SANDBOX/ah5.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts ''
+ah_refuse "AH6: duplicate --allowed-hosts flag refuses (allowed_hosts_duplicate)" allowed_hosts_duplicate "$SANDBOX/ah6.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts web-1 --allowed-hosts web-2
+ah_refuse "AH7: --allowed-hosts with --rehearsal-via refuses (allowed_hosts_rehearsal_conflict)" allowed_hosts_rehearsal_conflict "$SANDBOX/ah7.cfg" \
+  --holder bastion --ci-key "$CI_KEY" --rehearsal-via web-2 --allowed-hosts web-1
+ah8_bad=""
+for bad_csv in 'web-1,' ',web-1' 'web-1,,web-2'; do
+  gen "$TGEN" "$SANDBOX/ah8.cfg" --holder web-1 --ci-key "$CI_KEY" --allowed-hosts "$bad_csv"
+  [[ "$RC" -ne 0 && "$ERR" == *"refused (allowed_hosts_empty_token)"* && ! -e "$SANDBOX/ah8.cfg" ]] || ah8_bad+=" [$bad_csv:rc=$RC]"
+done
+cases=$((cases + 1))
+if [[ -z "$ah8_bad" ]]; then _report "AH8: empty CSV tokens (trailing/leading/double comma) refuse (allowed_hosts_empty_token)" ok
+else _report "AH8: empty CSV tokens refuse" bad "$ah8_bad"; fi
+ah_refuse "AH9: duplicate CSV target (web-1,web-1) refuses (allowed_hosts_duplicate_target)" allowed_hosts_duplicate_target "$SANDBOX/ah9.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts web-1,web-1
+ah_refuse "AH10: unknown second target (web-1,bogus) refuses (allowed_hosts_unknown)" allowed_hosts_unknown "$SANDBOX/ah10.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts web-1,bogus
+ah_refuse "AH11: non-target bastion in --allowed-hosts refuses (allowed_hosts_unknown)" allowed_hosts_unknown "$SANDBOX/ah11.cfg" \
+  --holder bastion --ci-key "$CI_KEY" --allowed-hosts bastion
+ah_refuse "AH12: non-target jump in --allowed-hosts refuses (allowed_hosts_unknown)" allowed_hosts_unknown "$SANDBOX/ah12.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts jump
+ah_refuse "AH13: git-data in --allowed-hosts without --git-data-pin refuses (allowed_hosts_git_data_pin_absent)" allowed_hosts_git_data_pin_absent "$SANDBOX/ah13.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --allowed-hosts web-1,git-data
+ah_refuse "AH14: --git-data-pin without git-data in --allowed-hosts refuses (allowed_hosts_git_data_excluded)" allowed_hosts_git_data_excluded "$SANDBOX/ah14.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --allowed-hosts web-1
+ah_refuse "AH15: --git-data-pin + --git-data-key without git-data in --allowed-hosts refuses (allowed_hosts_git_data_excluded)" allowed_hosts_git_data_excluded "$SANDBOX/ah15.cfg" \
+  --holder web-1 --ci-key "$CI_KEY" --git-data-pin "$GD_PIN" --git-data-key "$GD_KEY" --allowed-hosts web-1
+
 # ── C: every constant the generator repeats, cross-checked against its defining source ─────────
 # C1 web_hosts default keys and private IPs (variables.tf) == the expected table == --print-web-targets.
 cases=$((cases + 1))
@@ -953,7 +1054,7 @@ else _report "C7: forward ports" bad "$c7"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=100  # measured 2026-12-11: 67 J-a rows + 29 rehearsal V/MV/XV rows (#12867) + QK1..QK3 (+3) + M10 (+1) (#13771)
+FLOOR=115  # measured 2026-12-12: 100 prior + AH1..AH15 (+15, #13764 T1)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

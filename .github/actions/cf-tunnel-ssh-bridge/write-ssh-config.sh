@@ -2,7 +2,8 @@
 # write-ssh-config.sh -- the cf-tunnel-ssh-bridge's ONLY ssh_config writer (J-a, #12867, ADR-327).
 #
 #   write-ssh-config.sh --holder <web-N|bastion> --ci-key <file> --out <file>
-#                       [--git-data-key <file> --git-data-pin <file>] [--rehearsal-via web-2]
+#                       [--git-data-key <file> --git-data-pin <file>]
+#                       [--allowed-hosts <csv> | --rehearsal-via web-2]
 #   write-ssh-config.sh --print-jump-port
 #   write-ssh-config.sh --print-web-targets     (one "<target> <private-ip> <forward-port>" per web host)
 #
@@ -113,17 +114,23 @@ esac
 
 holder="" ci_key="" out="" gd_key="" gd_pin=""
 rehearsal=""
+allowed_hosts_csv=""
+allowed_hosts_set=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --holder|--ci-key|--out|--git-data-key|--git-data-pin|--rehearsal-via)
+    --holder|--ci-key|--out|--git-data-key|--git-data-pin|--rehearsal-via|--allowed-hosts)
       [[ $# -ge 2 ]] || die usage "$1 needs a value"
       case "$1" in
         --holder) holder="$2" ;; --ci-key) ci_key="$2" ;; --out) out="$2" ;;
         --git-data-key) gd_key="$2" ;; --git-data-pin) gd_pin="$2" ;;
         --rehearsal-via) rehearsal="$2" ;;
+        --allowed-hosts)
+          [[ "$allowed_hosts_set" == 0 ]] || die allowed_hosts_duplicate "--allowed-hosts may be given at most once"
+          allowed_hosts_csv="$2"
+          allowed_hosts_set=1 ;;
       esac
       shift 2 ;;
-    *) die usage "unknown argument (want --holder --ci-key --out [--git-data-key --git-data-pin] [--rehearsal-via web-2])" ;;
+    *) die usage "unknown argument (want --holder --ci-key --out [--git-data-key --git-data-pin] [--allowed-hosts <csv> | --rehearsal-via web-2])" ;;
   esac
 done
 
@@ -166,6 +173,35 @@ if [[ -n "$gd_key" ]]; then
 fi
 if [[ -n "$gd_pin" ]]; then
   safe_path "$gd_pin" || die git_data_pin_path_invalid "--git-data-pin must match $PATH_RE"
+fi
+declare -A ALLOWED_HOSTS=()
+if [[ "$allowed_hosts_set" == 1 ]]; then
+  [[ -z "$rehearsal" ]] || die allowed_hosts_rehearsal_conflict "--allowed-hosts cannot be combined with --rehearsal-via"
+  [[ -n "$allowed_hosts_csv" ]] || die allowed_hosts_empty "--allowed-hosts must be a non-empty comma-separated list of targets"
+  if [[ "$allowed_hosts_csv" == *$'\n'* || "$allowed_hosts_csv" == *$'\r'* ]]; then
+    die allowed_hosts_unknown "--allowed-hosts must be single-line"
+  fi
+  if [[ "$allowed_hosts_csv" == ,* || "$allowed_hosts_csv" == *, || "$allowed_hosts_csv" == *,,* ]]; then
+    die allowed_hosts_empty_token "--allowed-hosts contains an empty entry"
+  fi
+  declare -A KNOWN_TARGETS=()
+  for row in "${TARGETS[@]}"; do
+    IFS='|' read -r _kt _ <<<"$row"
+    KNOWN_TARGETS["$_kt"]=1
+  done
+  IFS=',' read -ra _ah_tokens <<<"$allowed_hosts_csv"
+  for _tok in "${_ah_tokens[@]}"; do
+    [[ -n "$_tok" ]] || die allowed_hosts_empty_token "--allowed-hosts contains an empty entry"
+    [[ -n "${KNOWN_TARGETS[$_tok]:-}" ]] || die allowed_hosts_unknown "--allowed-hosts token '$_tok' is not a known target (bastion/jump are not targets)"
+    [[ -z "${ALLOWED_HOSTS[$_tok]:-}" ]] || die allowed_hosts_duplicate_target "--allowed-hosts repeats target '$_tok'"
+    ALLOWED_HOSTS["$_tok"]=1
+  done
+  if [[ -n "${ALLOWED_HOSTS[git-data]:-}" && -z "$gd_pin" ]]; then
+    die allowed_hosts_git_data_pin_absent "--allowed-hosts includes git-data without --git-data-pin"
+  fi
+  if [[ ( -n "$gd_pin" || -n "$gd_key" ) && -z "${ALLOWED_HOSTS[git-data]:-}" ]]; then
+    die allowed_hosts_git_data_excluded "--git-data-pin/--git-data-key given without git-data in --allowed-hosts"
+  fi
 fi
 [[ ! -L "$out" ]] || die out_symlink "--out is a symlink"
 [[ ! -L "$out.known_hosts" ]] || die out_symlink "--out.known_hosts is a symlink"
@@ -248,6 +284,7 @@ emit_config() {
   for row in "${TARGETS[@]}"; do
     IFS='|' read -r t ip user alg pinf _fwd <<<"$row"
     [[ "$t" == "$holder" ]] && continue
+    [[ "$allowed_hosts_set" == 1 && -z "${ALLOWED_HOSTS[$t]:-}" ]] && continue
     [[ "$pinf" == @git-data-pin && -z "$gd_pin" ]] && continue
     ident="$ci_key"
     [[ "$t" == git-data ]] && ident="${gd_key:-none}"
@@ -274,6 +311,7 @@ pin "$H_ALIAS" "$REPO_ROOT/$H_PIN"
 for row in "${TARGETS[@]}"; do
   IFS='|' read -r t _ip _user _alg pinf _fwd <<<"$row"
   [[ "$t" == "$holder" ]] && continue
+  [[ "$allowed_hosts_set" == 1 && -z "${ALLOWED_HOSTS[$t]:-}" ]] && continue
   if [[ "$pinf" == @git-data-pin ]]; then
     [[ -n "$gd_pin" ]] || continue
     pin "$t" "$gd_pin"

@@ -636,7 +636,8 @@ def grade():
         r"target=(jump|web-[0-9]+|git-data) "
         r"banner=(n/a|ok|absent|skipped) "
         r"hostkey=(ok|mismatch|unreachable|kex_closed|jump_refused|skipped) "
-        r"kex=([A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?)\Z",
+        r"kex=([A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?)"
+        r"(?: cause=[A-Za-z0-9 .:@\x27()=/_+-]{1,160})?\Z",
         re.ASCII,
     )
     summary_re = re.compile(

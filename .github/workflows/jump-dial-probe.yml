@@ -106,6 +106,7 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
           server-ip: ${{ steps.web1.outputs.ip }}
+          allowed-hosts: web-1,web-2,git-data
           # The PIN only: git-data is pinned and offered no key (PreferredAuthentications none).
           git-data-pin: ${{ runner.temp }}/git-data.pin
 

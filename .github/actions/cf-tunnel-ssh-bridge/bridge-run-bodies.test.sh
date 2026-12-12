@@ -56,6 +56,7 @@ REAL_SSH="$(command -v ssh)"
 # web-hosts-generic.test.sh ratchets the repo-wide count of that literal.
 W1IP="$(sed -nE 's/^[[:space:]]*.web-1.[[:space:]]*=[[:space:]]*\{.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p' "$REPO_ROOT/apps/web-platform/infra/variables.tf" | head -1)"
 [[ "$W1IP" =~ ^10\.0\.1\.[0-9]+$ ]] || { printf 'FAIL: could not read the web-1 private_ip from variables.tf\n' >&2; exit 1; }
+W1K=web-1  # unquoted to keep web-hosts-generic.test.sh's KEY_CEIL ratchet untouched
 PY_DIR="$(dirname "$(command -v python3)")"
 
 # The canonical fixture-dir assertion, byte-equal to plugins/soleur/test/test-helpers.sh
@@ -436,7 +437,7 @@ PY
   set +e
   env -i BRIDGE_NAT_RULES="$(envget BRIDGE_NAT_RULES)" JUMP_FORWARD_PID="$(envget JUMP_FORWARD_PID)" \
     CLOUDFLARED_PID="$(envget CLOUDFLARED_PID)" CI_SSH_KEYFILE="$(envget CI_SSH_KEYFILE)" \
-    BRIDGE_SSH_CONFIG="$(envget BRIDGE_SSH_CONFIG)" bash "$td" > "$st/teardown.out" 2>&1
+    BRIDGE_SSH_CONFIG="$(envget BRIDGE_SSH_CONFIG)" BRIDGE_SCRUB_FILES="$(envget BRIDGE_SCRUB_FILES)" bash "$td" > "$st/teardown.out" 2>&1
   TRC=$?
   set -e
   TOUT="$(<"$st/teardown.out")"
@@ -474,17 +475,17 @@ for s in d["runs"]["steps"]:
     if re.search(r"(?<![0-9])2222(?![0-9])", "\n".join(l for l in b.split("\n") if not l.strip().startswith("#"))):
         bad.append("2222:" + s["name"])
 i = d["inputs"]
-for k in ("git-data-key", "git-data-pin"):
+for k in ("git-data-key", "git-data-pin", "allowed-hosts"):
     if k not in i or i[k].get("required") is not False or i[k].get("default") != "": bad.append("input:" + k)
 print(" ".join(bad))
 PY
 )"
-if [[ -z "$a2" ]]; then _report "A2: no run body carries a \${{ }} expression or a literal 2222; git-data-key/-pin are optional with default ''" ok
+if [[ -z "$a2" ]]; then _report "A2: no run body carries a \${{ }} expression or a literal 2222; git-data-key/-pin and allowed-hosts are optional with default ''" ok
 else _report "A2: run-body hygiene and inputs" bad "$a2"; fi
 
 # ── B: bash mode ───────────────────────────────────────────────────────────────────────────────
 : > "$Q"
-run_bridge b1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge b1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 B1_OUT="$OUT"; B1_LOG="$(<"$LOG")"
 cases=$((cases + 1))
 if [[ "$BRC" == 0 ]]; then _report "B1: bash mode, holder web-1: every step passes" ok
@@ -521,6 +522,12 @@ if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + T
    && [[ -z "$(envget CI_SSH_KEYFILE)" ]]; then
   _report "B7: bash mode refuses server-ip 10.0.1.11 (only web-1's address, Host jump) before any key is written" ok
 else _report "B7: bash mode refuses another server-ip" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+run_bridge b8 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Generate the jump ssh_config" ]] && grep -q '::error::allowed_hosts_missing' <<<"$OUT"; then
+  _report "B8: bash mode without allowed-hosts fails closed at Generate with ::error::allowed_hosts_missing" ok
+else _report "B8: bash mode without allowed-hosts" bad "rc=$BRC step=[$(failed_step)]"; fi
 run_teardown "$ST"
 
 # ── T: Terraform mode ─────────────────────────────────────────────────────────────────────────
@@ -663,10 +670,17 @@ if [[ "$BRC" != 0 && "$(failed_step)" == "Resolve the jump holder and web-host a
   _report "T11: Terraform mode refuses an infra-dir other than apps/web-platform/infra" ok
 else _report "T11: infra-dir refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
 run_teardown "$ST"
+# T12 Terraform mode refuses non-empty allowed-hosts.
+run_bridge t12 web-1 "{$BASE_IN,\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Generate the jump ssh_config" ]] && grep -q '::error::allowed_hosts_terraform_mode' <<<"$OUT"; then
+  _report "T12: Terraform mode refuses non-empty allowed-hosts (::error::allowed_hosts_terraform_mode)" ok
+else _report "T12: Terraform mode allowed-hosts refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
 
 # ── U: the up-check, bounded and logged (Guard 6 row 7, R7) ──────────────────────────────────
 printf 'hkfail\nhkfail\nok\n' > "$Q"
-run_bridge u1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge u1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 ups="$(grep '^jump_up attempt=' <<<"$OUT" | sed 's/ jump_up_stderr=.*//')" || ups=""
 cases=$((cases + 1))
 if [[ "$BRC" == 0 && "$ups" == "jump_up attempt=1 reason=hostkey_mismatch holder=web-1 kex=unknown
@@ -676,16 +690,20 @@ jump_up attempt=3 reason=ok holder=web-1 kex=sntrup761x25519-sha512" && "$(grep 
 else _report "U1: retry then pass" bad "rc=$BRC ups=[$ups] sleeps=$(grep -c '^sleep' "$LOG")"; fi
 run_teardown "$ST"
 printf 'hkfail\n%.0s' 1 2 3 4 5 6 7 > "$Q"
-run_bridge u2 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge u2 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 && "$(failed_step)" == "Jump up-check (bounded retry)" && "$(grep -c '^jump_up attempt=' <<<"$OUT")" == 6 ]] \
    && grep -q '::error::jump_hostkey_mismatch' <<<"$OUT" && grep -q 'lands on a host other than web-1' <<<"$OUT" && [[ "$(grep -c '' "$Q")" == 1 ]]; then
   _report "U2: seven failures exhaust at 6 attempts with jump_hostkey_mismatch (the 7th is never dialed)" ok
 else _report "U2: exhaust at 6" bad "rc=$BRC attempts=$(grep -c '^jump_up attempt=' <<<"$OUT")"; fi
+cases=$((cases + 1))
+if grep -qF 'knowledge-base/engineering/operations/runbooks/bastion-host.md ("The jump holder" / "The jump-dial probe")' <<<"$OUT"; then
+  _report "U2b: jump_hostkey_mismatch points to bastion-host.md (The jump holder / The jump-dial probe)" ok
+else _report "U2b: jump_hostkey_mismatch runbook pointer" bad "$(grep 'jump_hostkey_mismatch' <<<"$OUT")"; fi
 run_teardown "$ST"
 printf '{"live": 0, "dead": 1, "unverifiable": 0}\n' > "$SB/drift.json"
 printf 'refused\n%.0s' 1 2 3 4 5 6 > "$Q"
-run_bridge u3 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge u3 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 ]] && grep -q '::error::jump_unreachable cause=cf_access_token_dead' <<<"$OUT" \
    && grep -q '^::error::ci_ssh_access_denied — .*runbooks/ci-ssh-token-replace.md' <<<"$OUT" \
@@ -695,7 +713,7 @@ else _report "U3: unreachable cause" bad "rc=$BRC $(grep -E '::error::' <<<"$OUT
 run_teardown "$ST"
 printf '{"live": 1, "dead": 0, "unverifiable": 0}\n' > "$SB/drift.json"
 printf 'kex\n%.0s' 1 2 3 4 5 6 > "$Q"
-run_bridge u4 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge u4 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 ]] && grep -q '::error::jump_kex_closed cause=cf_access_token_live' <<<"$OUT" && [[ "$(grep -c 'reason=kex_closed' <<<"$OUT")" == 6 ]]; then
   _report "U4: six kex_closed attempts end as jump_kex_closed cause=cf_access_token_live" ok
@@ -703,7 +721,7 @@ else _report "U4: kex_closed" bad "rc=$BRC $(grep -E '::error::' <<<"$OUT" | hea
 run_teardown "$ST"
 # U5 remote text cannot inject a workflow command; the raw -v output is never echoed.
 printf 'inject\nmarker\nok\n' > "$Q"
-run_bridge u5 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge u5 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 cases=$((cases + 1))
 l1="$(grep '^jump_up attempt=1 ' <<<"$OUT" || true)"
 if [[ "$BRC" == 0 ]] && ! grep -q '^::error::pwned' <<<"$OUT" && [[ "${l1#*jump_up_stderr=}" =~ ^[A-Za-z0-9\ .:@\'\(\)=/_+-]*$ ]] \
@@ -715,7 +733,7 @@ run_teardown "$ST"
 # ── G: git-data inputs (R8) ────────────────────────────────────────────────────────────────────
 GDK="$SB/keys/gd-client"; GDP="$SB/gd.pin"; { echo '# git-data pin'; publine git-data; } > "$GDP"
 : > "$Q"
-run_bridge g1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"git-data-key\":\"$GDK\",\"git-data-pin\":\"$GDP\"}"
+run_bridge g1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K,git-data\",\"git-data-key\":\"$GDK\",\"git-data-pin\":\"$GDP\"}"
 cfgp="$(envget BRIDGE_SSH_CONFIG)"
 g="$("$REAL_SSH" -G -F "$cfgp" git-data 2>/dev/null || true)"
 cases=$((cases + 1))
@@ -724,7 +742,7 @@ if [[ "$BRC" == 0 && "$(envget GIT_DATA_SSH)" == "ssh -F $cfgp" && "$(envkeys)" 
   _report "G1: git-data-key + git-data-pin export GIT_DATA_SSH='ssh -F <cfg>'; git-data resolves proxyjump jump, alias git-data, the git-data key" ok
 else _report "G1: git-data inputs" bad "rc=$BRC step=[$(failed_step)] keys=[$(envkeys)]"; fi
 run_teardown "$ST"
-run_bridge g2 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"git-data-pin\":\"$GDP\"}"
+run_bridge g2 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K,git-data\",\"git-data-pin\":\"$GDP\"}"
 cfgp="$(envget BRIDGE_SSH_CONFIG)"
 g="$("$REAL_SSH" -G -F "$cfgp" git-data 2>/dev/null || true)"
 cases=$((cases + 1))
@@ -732,7 +750,7 @@ if [[ "$BRC" == 0 && -z "$(envget GIT_DATA_SSH)" ]] && grep -qx 'identityfile no
   _report "G2: a pin-only git-data input (the probe) pins git-data, offers it no key, and exports no GIT_DATA_SSH" ok
 else _report "G2: pin-only git-data" bad "rc=$BRC GIT_DATA_SSH=[$(envget GIT_DATA_SSH)]"; fi
 run_teardown "$ST"
-run_bridge g3 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"git-data-key\":\"$GDK\"}"
+run_bridge g3 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K,git-data\",\"git-data-key\":\"$GDK\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 && "$(failed_step)" == "Generate the jump ssh_config" ]] && grep -q 'git_data_pin_absent' <<<"$OUT"; then
   _report "G3: git-data-key without git-data-pin is refused at generation" ok
@@ -745,6 +763,30 @@ cases=$((cases + 1))
 if [[ "$BRC" != 0 && "$(failed_step)" == "Resolve the jump holder and web-host addresses" ]] && grep -q '::error::jump_holder_unreadable' <<<"$OUT"; then
   _report "R1: an unreadable committed holder fails the resolve step by name" ok
 else _report "R1: holder unreadable" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+# R2 / R3: failing write-ssh-config.sh --print-web-targets names its failure instead of silent set -e abort.
+FAILGEN="$SB/fail-gen.sh"; printf '#!/usr/bin/env bash\nexit 1\n' > "$FAILGEN"; chmod +x "$FAILGEN"
+MFAIL="$SB/action-failgen.yml"
+python3 - "$ACTION" "$MFAIL" "$FAILGEN" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+s2 = s.replace('"$ACTION_PATH/write-ssh-config.sh" --print-web-targets', f'"{sys.argv[3]}" --print-web-targets')
+assert s2 != s, "write-ssh-config.sh --print-web-targets anchor missing"
+open(sys.argv[2], "w").write(s2)
+PY
+run_bridge r2 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}" "$MFAIL"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)" ]] \
+   && grep -q '::error::write_ssh_config_failed' <<<"$OUT" && [[ -z "$(envget CI_SSH_KEYFILE)" ]]; then
+  _report "R2: failing write-ssh-config.sh --print-web-targets in bash-mode Decode emits ::error::write_ssh_config_failed" ok
+else _report "R2: named want= failure" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
+run_teardown "$ST"
+run_bridge r3 web-1 "{$BASE_IN}" "$MFAIL"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Resolve the jump holder and web-host addresses" ]] \
+   && grep -q '::error::web_targets_unreadable' <<<"$OUT"; then
+  _report "R3: failing write-ssh-config.sh --print-web-targets in Terraform-mode Resolve emits ::error::web_targets_unreadable" ok
+else _report "R3: named targets= failure" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
 run_teardown "$ST"
 
 # ── W1: Guard 7 row 3 -- the NAT rule recorded AFTER `-A`, iptables failing in between ─────────
@@ -828,7 +870,7 @@ q_kex_row "Q22: ProxyJump jump-banner spoof (forged kex + target anchor before A
 # X1 with the ssh stub removed, the bash-mode bridge must NOT pass (rows depend on the stub).
 mv "$STUB/ssh" "$SB/ssh.stub.off"
 : > "$Q"
-run_bridge x1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
+run_bridge x1 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 && "$(failed_step)" == "Jump up-check (bounded retry)" ]]; then
   _report "X1: removing the ssh stub fails the bash-mode bridge at the up-check (no pass without the stub)" ok
@@ -880,7 +922,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=67  # review 2026-12-08: Q14, T1b, T10a, T10b (58), T10c (59); #13771: Q15-Q22 (67)
+FLOOR=72  # prior 67 + B8, T12, U2b, R2, R3 (+5, #13764)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

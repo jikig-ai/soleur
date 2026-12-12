@@ -717,6 +717,8 @@ jobs:
 
       - name: Tear down cloudflared SSH bridge
         if: always()
+        env:
+          BRIDGE_SCRUB_FILES: "${{ github.workspace }}/apps/web-platform/infra/tfplan ${{ github.workspace }}/apps/web-platform/infra/tfplan.json ${{ github.workspace }}/apps/web-platform/infra/tfplan.txt"
         # Remove the NAT redirects + kill the forward and cloudflared as soon as
         # the apply is done (the post-apply verifies below are HTTPS, not SSH):
         # the bridge's own teardown.sh (T9, #12867 J-a). `if: always()` so a failed
@@ -938,7 +940,7 @@ jobs:
           # tfplan-repush.json carries the live prd Doppler token and the webhook HMAC in
           # CLEARTEXT (terraform's JSON serialization ignores `sensitive`). The trap is the
           # only form that survives all of the exits below.
-          trap 'rm -f tfplan-repush.json' EXIT
+          trap 'shred -u tfplan-repush.json 2>/dev/null || rm -f tfplan-repush.json' EXIT
 
           if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
             echo "::error::S3 backend credentials are empty — the re-push plan would run against no state at all."
@@ -1282,7 +1284,9 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         run: |
           set -uo pipefail
-          rm -f tfplan-repush tfplan-repush.json tfplan tfplan.json tfplan.txt
+          for _pf in tfplan-repush tfplan-repush.json tfplan tfplan.json tfplan.txt; do
+            shred -u "$_pf" 2>/dev/null || rm -f "$_pf"
+          done
           exit 0
 
       # THE BACKSTOP. Pass 1's soft-fail is only safe because of this step.
@@ -2556,7 +2560,9 @@ jobs:
             fi
             # drift.tfplan/drift-plan.json hold cleartext secrets (same shape as
             # the targeted tfplan.json above) — they never outlive this step.
-            rm -f drift.tfplan drift-plan.json
+            for _pf in drift.tfplan drift-plan.json; do
+              shred -u "$_pf" 2>/dev/null || rm -f "$_pf"
+            done
           fi
           printf '%s\n' "$PLAN_OUTPUT" | grep -E '^(Plan: [0-9]+ to |Error:)' \
             >> "$GITHUB_STEP_SUMMARY" || true

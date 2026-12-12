@@ -531,6 +531,7 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1,git-data
           # R8 (#12867 J-a): ONE generated, pinned ssh_config serves WEB_HOST_SSH and GIT_DATA_SSH. The root key
           # (fetched above) and the precheck's pin give git-data its own block (its own alias, ED25519 pin and
           # key), reached through `Host jump` (web-1 today, under its own pin). The bridge exports GIT_DATA_SSH.
@@ -1255,6 +1256,7 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1,git-data
           # R8 (#12867 J-a): ONE generated, pinned ssh_config serves WEB_HOST_SSH and GIT_DATA_SSH. The root key
           # (fetched above) and the precheck's pin give git-data its own block (its own alias, ED25519 pin and
           # key), reached through `Host jump` (web-1 today, under its own pin). The bridge exports GIT_DATA_SSH.
@@ -1562,11 +1564,12 @@ jobs:
         # Both commands run under env -i with every variable written NAME="${NAME:-}" and neither can fail the
         # step, so an early refusal (the bridge never ran) cannot add a second red step or turn a green delete
         # into VOLUME_DELETED_TEARDOWN_FAILED. First the bridge's own teardown.sh (T9, #12867 J-a) with the
-        # five variables the bridge recorded, PATH and HOME; then this job's scratch (the root key, the pin,
+        # six variables teardown.sh reads, PATH and HOME; then this job's scratch (the root key, the pin,
         # the wipe record and the boot/W10 reads).
         run: |
           env -i PATH="$PATH" HOME="$HOME" BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}" JUMP_FORWARD_PID="${JUMP_FORWARD_PID:-}" \
             CLOUDFLARED_PID="${CLOUDFLARED_PID:-}" CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}" BRIDGE_SSH_CONFIG="${BRIDGE_SSH_CONFIG:-}" \
+            BRIDGE_SCRUB_FILES="${BRIDGE_SCRUB_FILES:-}" \
             bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh || true
           exec env -i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="${RUNNER_TEMP:-}" \
             bash -c 'set +e

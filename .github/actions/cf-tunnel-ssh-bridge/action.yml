@@ -48,17 +48,19 @@
 #     if: always()
 #     run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 #
-# A step that scrubs its environment passes the five variables, PATH and HOME explicitly:
+# A step that scrubs its environment passes the six variables, PATH and HOME explicitly:
 #
 #   env -i PATH="$PATH" HOME="$HOME" BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}" \
 #     JUMP_FORWARD_PID="${JUMP_FORWARD_PID:-}" CLOUDFLARED_PID="${CLOUDFLARED_PID:-}" \
 #     CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}" BRIDGE_SSH_CONFIG="${BRIDGE_SSH_CONFIG:-}" \
+#     BRIDGE_SCRUB_FILES="${BRIDGE_SCRUB_FILES:-}" \
 #     bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 #
-# teardown.sh reads only BRIDGE_NAT_RULES, JUMP_FORWARD_PID, CLOUDFLARED_PID, CI_SSH_KEYFILE and
-# BRIDGE_SSH_CONFIG, each optional; it removes each recorded NAT rule (`iptables -C` then `-D`), kills the
-# forward and cloudflared (only when /proc/<pid>/comm says so), shreds the keyfile, the generated config
-# and its known_hosts / logs, tails /tmp/cloudflared.log, always exits 0 and is safe to run twice. The
+# teardown.sh reads only BRIDGE_NAT_RULES, JUMP_FORWARD_PID, CLOUDFLARED_PID, CI_SSH_KEYFILE,
+# BRIDGE_SSH_CONFIG and BRIDGE_SCRUB_FILES, each optional; it removes each recorded NAT rule
+# (`iptables -C` then `-D`), kills the forward and cloudflared (only when /proc/<pid>/comm says so),
+# shreds the keyfile, the generated config and its known_hosts / logs, plus any extra absolute paths
+# in BRIDGE_SCRUB_FILES, tails /tmp/cloudflared.log, always exits 0 and is safe to run twice. The
 # bridge appends each value to $GITHUB_ENV as it creates the thing (a NAT rule BEFORE its `iptables -A`,
 # a PID on the line after `&`), so a bridge that failed half-way is still torn down. A left-over NAT rule,
 # forward, cloudflared or keyfile would corrupt or leak into a later job on a persistent runner (moot on
@@ -140,6 +142,13 @@ inputs:
       (the probe), git-data is pinned and offered no key (PreferredAuthentications none).
     required: false
     default: ''
+  allowed-hosts:
+    description: >-
+      Required in bash mode (`server-ip` non-empty); refused if non-empty in Terraform mode (`server-ip` empty).
+      Comma-separated target names from write-ssh-config.sh's target table that this caller may dial
+      (forwarded as `--allowed-hosts` to write-ssh-config.sh, filtering non-holder Host blocks and pins).
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -214,8 +223,14 @@ runs:
         # the generator's own target table (its one literal site); anything else is refused before any
         # key lands (it would resolve to a host the callers never meant).
         if [[ -n "${SERVER_IP_INPUT:-}" ]]; then
-          want="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets | awk -v t=web-1 '$1 == t { print $2 }')"
-          if [[ -z "$want" || "$SERVER_IP_INPUT" != "$want" ]]; then
+          wt_rc=0
+          wt_out="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets)" || wt_rc=$?
+          want="$(awk -v t=web-1 '$1 == t { print $2 }' <<<"$wt_out")" || want=""
+          if [[ "$wt_rc" -ne 0 || -z "$want" ]]; then
+            echo "::error::write_ssh_config_failed — write-ssh-config.sh --print-web-targets failed (rc=${wt_rc}) or returned no web-1 row; refusing before any key is written."
+            exit 1
+          fi
+          if [[ "$SERVER_IP_INPUT" != "$want" ]]; then
             echo "::error::server_ip_refused — server-ip must be empty (Terraform mode) or web-1's private address (bash mode: the callers' WEB_HOST, Host jump while web-1 holds the jump). Refusing before any key is written."
             exit 1
           fi
@@ -281,7 +296,12 @@ runs:
           echo "::error::infra_dir_unsupported — Terraform mode reads the web hosts' public IPs through scripts/lib/doppler-read.sh tf, which serves apps/web-platform/infra only."
           exit 1
         fi
-        targets="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets | awk '{ print $1 }' | sort | paste -sd' ' -)"
+        targets_rc=0
+        targets="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-web-targets | awk '{ print $1 }' | sort | paste -sd' ' -)" || targets_rc=$?
+        if [[ "$targets_rc" -ne 0 || -z "$targets" ]]; then
+          echo "::error::web_targets_unreadable — write-ssh-config.sh --print-web-targets failed (rc=${targets_rc}) or returned no web targets."
+          exit 1
+        fi
         rc=0
         raw="$(bash "$GITHUB_WORKSPACE/scripts/lib/doppler-read.sh" tf console -input=false <<<'jsonencode({for k, s in hcloud_server.web : k => s.ipv4_address})' 2>/dev/null)" || rc=$?
         pairs="$(jq -r 'fromjson | to_entries[] | "\(.key)=\(.value)"' <<<"$raw" 2>/dev/null)" || pairs=""
@@ -353,6 +373,8 @@ runs:
       shell: bash
       env:
         HOLDER: ${{ steps.resolve.outputs.holder }}
+        SERVER_IP_INPUT: ${{ inputs.server-ip }}
+        ALLOWED_HOSTS_INPUT: ${{ inputs.allowed-hosts }}
         GIT_DATA_KEY_INPUT: ${{ inputs.git-data-key }}
         GIT_DATA_PIN_INPUT: ${{ inputs.git-data-pin }}
         ACTION_PATH: ${{ github.action_path }}
@@ -368,11 +390,21 @@ runs:
           exit 1
         fi
         printf 'BRIDGE_SSH_CONFIG=%s\n' "$CFG" >> "$GITHUB_ENV"
+        if [[ -n "${SERVER_IP_INPUT:-}" ]]; then
+          if [[ -z "${ALLOWED_HOSTS_INPUT:-}" ]]; then
+            echo "::error::allowed_hosts_missing — bash mode (server-ip set) requires a non-empty allowed-hosts input naming the targets this caller may dial."
+            exit 1
+          fi
+        elif [[ -n "${ALLOWED_HOSTS_INPUT:-}" ]]; then
+          echo "::error::allowed_hosts_terraform_mode — allowed-hosts is bash-mode only and must be empty in Terraform mode (server-ip empty)."
+          exit 1
+        fi
         if [[ -n "${GIT_DATA_KEY_INPUT:-}" && -z "${GIT_DATA_PIN_INPUT:-}" ]]; then
           echo "::error::git_data_pin_absent — git-data-key was given without git-data-pin; git-data is never dialled unpinned."
           exit 1
         fi
         args=(--holder "$HOLDER" --ci-key "$CI_SSH_KEYFILE" --out "$CFG")
+        if [[ -n "${SERVER_IP_INPUT:-}" ]]; then args+=(--allowed-hosts "$ALLOWED_HOSTS_INPUT"); fi
         if [[ -n "${GIT_DATA_PIN_INPUT:-}" ]]; then args+=(--git-data-pin "$GIT_DATA_PIN_INPUT"); fi
         if [[ -n "${GIT_DATA_KEY_INPUT:-}" ]]; then args+=(--git-data-key "$GIT_DATA_KEY_INPUT"); fi
         bash "$ACTION_PATH/write-ssh-config.sh" "${args[@]}"
@@ -411,7 +443,7 @@ runs:
           exit 0
         fi
         if [[ "$verdict" == hostkey_mismatch ]]; then
-          echo "::error::jump_hostkey_mismatch — ssh. lands on a host other than ${HOLDER}: the jump answered with a key that is not the committed ${HOLDER} pin, ${n} attempts. Never re-enable TOFU: re-capture or breach triage (ADR-237, ADR-327)."
+          echo "::error::jump_hostkey_mismatch — ssh. lands on a host other than ${HOLDER}: the jump answered with a key that is not the committed ${HOLDER} pin, ${n} attempts. Never re-enable TOFU: re-capture or breach triage (ADR-237, ADR-327). See knowledge-base/engineering/operations/runbooks/bastion-host.md (\"The jump holder\" / \"The jump-dial probe\")."
           exit 1
         fi
         cause=unavailable

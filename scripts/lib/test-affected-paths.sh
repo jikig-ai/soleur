@@ -5911,3 +5911,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_PQC_PROVIDER_PROBE_TEST_SH_PATHS=(
   ".github/workflows/scheduled-terraform-drift.yml"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# actions/cf-tunnel-ssh-bridge/bridge-run-bodies (#13764) — parses action.yml, runs write-ssh-config.sh,
+# write-known-hosts.sh, teardown.sh, jump-dial.sh, doppler-read.sh, reads web-1 IP from variables.tf,
+# and pins the bastion-host.md runbook pointer emitted by jump_hostkey_mismatch.
+AFFECTED_ACTIONS_CF_TUNNEL_SSH_BRIDGE_BRIDGE_RUN_BODIES_PATHS=(
+  ".github/actions/cf-tunnel-ssh-bridge/"
+  "apps/web-platform/infra/variables.tf"
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  "scripts/lib/doppler-read.sh"
+  "scripts/lib/jump-dial.sh"
+  "scripts/lib/test-affected-paths.sh"
+)

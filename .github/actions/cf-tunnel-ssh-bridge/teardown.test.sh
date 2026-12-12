@@ -161,9 +161,9 @@ if [[ "$(grep -c '^PATH=/usr/sbin:/usr/bin:/sbin:/bin$' "$TD")" == 1 ]] && grep 
 else _report "S1: teardown.sh sets its own PATH" bad ""; fi
 cases=$((cases + 1))
 vars="$(grep -v '^[[:space:]]*#' "$TD" | grep -oE '\$\{?[A-Z][A-Z0-9_]*' | tr -d '${' | sort -u | paste -sd' ' -)" || vars=""
-if [[ "$vars" == "BRIDGE_NAT_RULES BRIDGE_SSH_CONFIG CI_SSH_KEYFILE CLOUDFLARED_PID JUMP_FORWARD_PID" ]]; then
-  _report "S2: teardown.sh reads exactly the five bridge variables" ok
-else _report "S2: teardown.sh reads exactly the five bridge variables" bad "got [$vars]"; fi
+if [[ "$vars" == "BRIDGE_NAT_RULES BRIDGE_SCRUB_FILES BRIDGE_SSH_CONFIG CI_SSH_KEYFILE CLOUDFLARED_PID JUMP_FORWARD_PID" ]]; then
+  _report "S2: teardown.sh reads exactly the six bridge variables" ok
+else _report "S2: teardown.sh reads exactly the six bridge variables" bad "got [$vars]"; fi
 cases=$((cases + 1))
 td_code="$(grep -v '^[[:space:]]*#' "$TD" || true)"
 if ! grep -qE 'sudo[^|;&]*kill|kill[^|;&]*sudo' <<<"$td_code" && grep -qE '/proc/\$[a-z_0-9]+/comm' "$TD"; then
@@ -175,7 +175,7 @@ run_td "$TDC"
 cases=$((cases + 1))
 if [[ "$RC" == 0 && ! -s "$LOG" ]]; then _report "E1: with no bridge env set, teardown exits 0 and calls nothing" ok
 else _report "E1: with no bridge env set" bad "rc=$RC log=[$(<"$LOG")]"; fi
-run_td "$TDC" BRIDGE_NAT_RULES= JUMP_FORWARD_PID= CLOUDFLARED_PID= CI_SSH_KEYFILE= BRIDGE_SSH_CONFIG=
+run_td "$TDC" BRIDGE_NAT_RULES= JUMP_FORWARD_PID= CLOUDFLARED_PID= CI_SSH_KEYFILE= BRIDGE_SSH_CONFIG= BRIDGE_SCRUB_FILES=
 cases=$((cases + 1))
 if [[ "$RC" == 0 && ! -s "$LOG" ]]; then _report "E2: with every variable present but empty, teardown exits 0 and calls nothing" ok
 else _report "E2: every variable empty" bad "rc=$RC log=[$(<"$LOG")]"; fi
@@ -228,9 +228,9 @@ start_forward "$FAKE/early/ssh" 0 "$CFG2"
 for _ in $(seq 1 50); do [[ -s "$CFG2.forward.rc" ]] && break; sleep 0.1; done
 run_td "$TDC" JUMP_FORWARD_PID="$FWD_PID" BRIDGE_SSH_CONFIG="$CFG2"
 cases=$((cases + 1))
-if [[ "$RC" == 0 ]] && grep -qx 'forward_dropped_during_run forward_exit=3' <<<"$OUT" \
+if [[ "$RC" == 0 ]] && grep -qx '::warning::forward_dropped_during_run forward_exit=3' <<<"$OUT" \
    && grep -qx 'forward_log: Timeout server jump not responding.' <<<"$OUT"; then
-  _report "D1: a forward that exited before teardown logs forward_dropped_during_run forward_exit=<rc> and its log tail" ok
+  _report "D1: a forward that exited before teardown logs ::warning::forward_dropped_during_run forward_exit=<rc> and its log tail" ok
 else _report "D1: dropped forward" bad "out=[$OUT]"; fi
 
 # ── N: a PID whose comm is not ssh / cloudflared is never killed ─────────────────────────────
@@ -292,7 +292,7 @@ v_row "V4: a NAT rule with no port is refused" '^nat_rule_invalid' BRIDGE_NAT_RU
 v_row "V5: a non-numeric forward PID is refused" '^forward_pid_invalid' JUMP_FORWARD_PID='12 34'
 v_row "V6: a non-numeric cloudflared PID is refused" '^cloudflared_pid_invalid' CLOUDFLARED_PID='$(id)'
 victim="$SB/rt/victim"; printf 'keep\n' > "$victim"
-v_row "V7: a keyfile path with a .. segment is refused and nothing is shredded" '^keyfile_path_invalid' \
+v_row "V7: a keyfile path with a .. segment is refused and nothing is shredded" '^::warning::keyfile_path_invalid' \
   CI_SSH_KEYFILE="$SB/rt/sub/../victim"
 cases=$((cases + 1))
 if [[ -f "$victim" ]]; then _report "V8: the file behind the refused .. path still exists" ok
@@ -308,8 +308,8 @@ else _report "V10: a symlinked keyfile path is not followed" bad ""; fi
 printf '198.51.100.12:2232\n' > "$STATE"; printf '198.51.100.12:2232\n' > "$STICKY"
 run_td "$TDC" BRIDGE_NAT_RULES='198.51.100.12:2232'
 cases=$((cases + 1))
-if [[ "$RC" == 0 ]] && grep -qx 'nat_rule_left=198.51.100.12:2232' <<<"$OUT"; then
-  _report "L1: a -D that fails logs nat_rule_left=<rule> and exits 0" ok
+if [[ "$RC" == 0 ]] && grep -qx '::warning::nat_rule_left=198.51.100.12:2232' <<<"$OUT"; then
+  _report "L1: a -D that fails logs ::warning::nat_rule_left=<rule> and exits 0" ok
 else _report "L1: nat_rule_left" bad "rc=$RC out=[$OUT]"; fi
 : > "$STICKY"; : > "$STATE"
 
@@ -324,6 +324,37 @@ cases=$((cases + 1))
 if [[ "$RC" == 0 && ! -s "$STATE" && ! -e "$KF3" && ! -e "$CFG3" ]] && ! alive "$FWD_PID" && ! alive "$CF_PID"; then
   _report "J1: under env -i with only the five variables, teardown removes the rule, both processes and the files" ok
 else _report "J1: env -i" bad "rc=$RC state=[$(<"$STATE")] out=[$OUT]"; fi
+
+# ── B: BRIDGE_SCRUB_FILES extra absolute files (saved plans / plan JSONs, #13764) ─────────────
+SF1="$SB/rt/ssh-stage.tfplan"; SF2="$SB/rt/webplat-tfstate.json"; SF_ABS="$SB/rt/not-created.json"
+printf 'secret-plan\n' > "$SF1"; chmod 600 "$SF1"
+printf '{"secret":1}\n' > "$SF2"; chmod 444 "$SF2"
+run_td "$TDC" BRIDGE_SCRUB_FILES="$SF1 $SF2 $SF_ABS"
+cases=$((cases + 1))
+if [[ "$RC" == 0 && ! -e "$SF1" && ! -e "$SF2" ]] && ! grep -q 'scrub_file_path_invalid' <<<"$OUT"; then
+  _report "B1: BRIDGE_SCRUB_FILES shreds valid regular files (including 0444) and ignores absent ones" ok
+else _report "B1: BRIDGE_SCRUB_FILES valid shred" bad "rc=$RC sf1=$([[ -e "$SF1" ]] && echo left) sf2=$([[ -e "$SF2" ]] && echo left) out=[$OUT]"; fi
+
+SF_GV="$SB/rt/glob-victim"; printf 'keep-glob\n' > "$SF_GV"
+run_td "$TDC" BRIDGE_SCRUB_FILES="$SB/rt/* /tmp/*"
+cases=$((cases + 1))
+if [[ "$RC" == 0 && -f "$SF_GV" && "$(<"$SF_GV")" == keep-glob ]] && [[ "$(grep -c '^::warning::scrub_file_path_invalid' <<<"$OUT")" == 2 ]]; then
+  _report "B2: BRIDGE_SCRUB_FILES glob tokens are not expanded (set -f) and emit ::warning::scrub_file_path_invalid" ok
+else _report "B2: BRIDGE_SCRUB_FILES glob rejection" bad "rc=$RC gv=$([[ -f "$SF_GV" ]] && cat "$SF_GV") out=[$OUT]"; fi
+
+SF_SV="$SB/rt/sym-victim"; printf 'keep-sym\n' > "$SF_SV"
+ln -s "$SF_SV" "$SB/rt/sym-link"
+run_td "$TDC" BRIDGE_SCRUB_FILES="$SB/rt/sym-link"
+cases=$((cases + 1))
+if [[ "$RC" == 0 && -f "$SF_SV" && "$(<"$SF_SV")" == keep-sym && -L "$SB/rt/sym-link" ]] && grep -q '^::warning::scrub_file_path_invalid' <<<"$OUT"; then
+  _report "B3: BRIDGE_SCRUB_FILES refuses symlink with ::warning::scrub_file_path_invalid without touching target" ok
+else _report "B3: BRIDGE_SCRUB_FILES symlink rejection" bad "rc=$RC out=[$OUT]"; fi
+
+run_td "$TDC" BRIDGE_SCRUB_FILES=""
+cases=$((cases + 1))
+if [[ "$RC" == 0 && ! -s "$LOG" ]] && ! grep -q 'scrub_file_path_invalid' <<<"$OUT"; then
+  _report "B4: empty BRIDGE_SCRUB_FILES is a silent no-op" ok
+else _report "B4: empty BRIDGE_SCRUB_FILES" bad "rc=$RC out=[$OUT]"; fi
 
 # ── M4 (Guard 7 row 4): teardown runs -D without -C -> the second-run row goes red ───────────
 MTD="$SB/teardown-m4.sh"
@@ -353,7 +384,7 @@ else _report "M4 control" bad "log=[$(<"$LOG")]"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=27
+FLOOR=31  # prior 27 + B1..B4 (+4, #13764 BRIDGE_SCRUB_FILES)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi
