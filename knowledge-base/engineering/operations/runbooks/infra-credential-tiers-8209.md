@@ -1001,7 +1001,9 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   S5 3-layer pre-loader trust boundary across all 58 loader jobs (27 reviewed pre-loader steps across 13
   jobs, removing/replacing the two unpinned pre-loader `cli-action` steps); census row `G8j` enforces
   `unset TAR_OPTIONS` immediately before every CI Doppler CLI `tar` extract (8 sites); `infra-credentials.test.sh`
-  `S.2` is a closed command allow-list and `S.3` runs local behavioral `S3.exec.*` + 8 deletion mutants.
+  `S.2` is a closed command allow-list and `S.3` runs local behavioral `S3.exec.*` + 8 deletion mutants;
+  replacing `DopplerHQ/cli-action` in the 3 narrow non-loader `mint-infra-app-token` callers is tracked
+  in non-gating follow-up `#14047`.
   Any suspected credential exposure or unexpected `verdict=doppler_cli_env_refused` in production follows
   `soleur:incident` and is logged in `knowledge-base/legal/breach-register.md`.
 

@@ -89,7 +89,9 @@ runs:
           exit 1
         fi
         set_names=""
+        _env_seen=0
         while IFS= read -r -d '' _entry || [[ -n "$_entry" ]]; do
+          _env_seen=1
           [[ "$_entry" == *=* ]] || continue
           _k="${_entry%%=*}"
           _v="${_entry#*=}"
@@ -98,6 +100,7 @@ runs:
             DOPPLER_TOKEN|DOPPLER_SOURCE|DOPPLER_TOKEN_TF) continue ;;
           esac
           _ku="${_k^^}"
+          # Keep this steering-key case list in lockstep with .github/actions/infra-credentials/action.yml.
           case "$_ku" in
             DOPPLER_*|DOPPLER-*|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|LD_*|GODEBUG|SSLKEYLOGFILE|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CURL_CA_BUNDLE|CURL_HOME|OPENSSL_ENGINES)
               _ks="${_k//[^A-Za-z0-9_-]/?}"
@@ -110,6 +113,10 @@ runs:
               ;;
           esac
         done < /proc/self/environ
+        if (( _env_seen == 0 )); then
+          echo "::error::mint-infra-app-token: verdict=doppler_cli_env_refused reason=environ_empty — /proc/self/environ yielded zero entries, so mint-infra-app-token cannot verify its environment is free of steering variables. Refused."
+          exit 1
+        fi
         if [[ -n "$set_names" ]]; then
           echo "::error::mint-infra-app-token: verdict=doppler_cli_env_refused set=${set_names} — all DOPPLER_*/DOPPLER-* (except exact-case DOPPLER_TOKEN, DOPPLER_SOURCE, DOPPLER_TOKEN_TF), HTTP(S)/ALL proxy, SSL_CERT_*, LD_*, GODEBUG, SSLKEYLOGFILE, DNS/curl/OpenSSL steering variables are refused by default. Remove or rename the variable in the calling workflow (see infra-credential-tiers-8209.md). Refused."
           exit 1

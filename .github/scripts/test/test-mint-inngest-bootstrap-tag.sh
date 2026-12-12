@@ -96,7 +96,7 @@ FAIL=0
 # broken-fixture FAIL, and never free coverage. Construction-invariant checks
 # are fail-only, ZERO counted, so a skipped row charges exactly its cost.
 SKIPPED_ASSERTIONS=0
-MIN_ASSERTIONS=753   # anti-vacuity floor = the green run's exact count (665 nominal on 2026-10-04, +3 for the lowercase Tier-A row — the floor had drifted below the real count as rows were added without a bump; re-derived 2026-10-23 at 673 with #10921, re-measured 674 in the fix round; raised 674 -> 753 on 2026-12-12 for #13696 mint-infra-app-token shell/env/HOME parity + mutants; raise when adding rows, never lower it silently
+MIN_ASSERTIONS=760   # anti-vacuity floor = the green run's exact count (665 nominal on 2026-10-04, +3 for the lowercase Tier-A row — the floor had drifted below the real count as rows were added without a bump; re-derived 2026-10-23 at 673 with #10921, re-measured 674 in the fix round; raised 674 -> 760 on 2026-12-12 for #13696 mint-infra-app-token shell/env/HOME parity + review fix round; raise when adding rows, never lower it silently
 
 pass() { echo "PASS [$1]"; PASS=$((PASS+1)); }
 fail() { echo "FAIL [$1]: $2"; FAIL=$((FAIL+1)); }
@@ -1849,22 +1849,30 @@ a_eq 'comp.transport-fail:no-token-out' "$(cat "$COUT")" ''
 # empty token and the tag step would still run), env bound to the four inputs, and the
 # token output wired to that step. The run-block harness above cannot see any of this.
 cat > "$CDIR/shape.py" <<'PY'
-import sys, yaml
+import re, sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 ld = yaml.safe_load(open(sys.argv[2]))
-l_shells = [s.get("shell") for s in (ld.get("runs") or {}).get("steps") or [] if isinstance(s, dict) and "run" in s]
+l_steps = [s for s in (ld.get("runs") or {}).get("steps") or [] if isinstance(s, dict) and "run" in s]
+l_shells = [s.get("shell") for s in l_steps]
 loader_shell = l_shells[0] if len(l_shells) == 2 and l_shells[0] == l_shells[1] and isinstance(l_shells[0], str) and l_shells[0].startswith("/usr/bin/env ") else None
-steps = (d.get("runs") or {}).get("steps") or []
+def _steer_case(run_body):
+    m = re.search(r'case "\$_ku" in\n[ \t]*([^\n]+)\)', run_body or "")
+    return m.group(1).strip() if m else None
+loader_steer = _steer_case(l_steps[1].get("run")) if len(l_steps) == 2 else None
+runs = d.get("runs") or {}
+steps = runs.get("steps") or []
 st = steps[0] if len(steps) == 1 else {}
+mint_steer = _steer_case(st.get("run"))
 want_env = {"DOPPLER_TOKEN": "${{ inputs.doppler-token }}", "INSTALLATION_ID": "${{ inputs.installation-id }}",
             "SCOPE_PERMISSIONS": "${{ inputs.permissions }}", "SCOPE_REPOSITORIES": "${{ inputs.repositories }}",
             "DOPPLER_SOURCE": "${{ inputs.doppler-project }}"}
-ok = (loader_shell is not None and len(steps) == 1 and set(st) == {"name", "id", "shell", "env", "run"} and st.get("id") == "mint"
-      and st.get("shell") == loader_shell and st.get("env") == want_env
+ok = (loader_shell is not None and loader_steer is not None and runs.get("using") == "composite"
+      and len(steps) == 1 and set(st) == {"name", "id", "shell", "env", "run"} and st.get("id") == "mint"
+      and st.get("shell") == loader_shell and mint_steer == loader_steer and st.get("env") == want_env
       and ((d.get("outputs") or {}).get("token") or {}).get("value") == "${{ steps.mint.outputs.token }}"
       and set((d.get("inputs") or {})) == {"doppler-token", "doppler-project", "installation-id", "permissions", "repositories"}
       and ((d.get("inputs") or {}).get("doppler-project") or {}).get("required") is False)
-print("OK" if ok else "BAD keys=%s shell=%r want=%r env=%s" % (sorted(st), st.get("shell"), loader_shell, st.get("env")))
+print("OK" if ok else "BAD using=%r keys=%s shell=%r want=%r steer_eq=%s env=%s" % (runs.get("using"), sorted(st), st.get("shell"), loader_shell, mint_steer == loader_steer, st.get("env")))
 PY
 LOADER_ACTION="$REPO_ROOT/.github/actions/infra-credentials/action.yml"
 comp_shape=$(python3 "$CDIR/shape.py" "$COMPOSITE" "$LOADER_ACTION")
@@ -1886,6 +1894,8 @@ comp_shape_mut continue-on-error $'      id: mint\n' $'      id: mint\n      con
 comp_shape_mut env-swapped 'SCOPE_PERMISSIONS: ${{ inputs.permissions }}' 'SCOPE_PERMISSIONS: ${{ inputs.repositories }}'
 comp_shape_mut output-rewired 'value: ${{ steps.mint.outputs.token }}' 'value: ${{ steps.other.outputs.token }}'
 comp_shape_mut shell-plain "      shell: $COMP_SHELL" '      shell: bash'
+comp_shape_mut using-node "  using: 'composite'" "  using: 'node20'"
+comp_shape_mut steer-drift '|OPENSSL_ENGINES)' ')'
 comp_shape_mut second-step $'    - name: Mint installation token\n' $'    - name: extra\n      shell: bash\n      run: "true"\n    - name: Mint installation token\n'
 # comp_mut <id> <old> <new> [nth] — copy the composite with `old` replaced by `new`
 # (every occurrence, or only the nth when given), extract its run block to
@@ -1984,10 +1994,11 @@ for _ev in "DOPPLER_API""_HOST" "DOPPLER""_DEBUG" "doppler""_token" "doppler""_t
   a_eq "comp.$_elbl:no-token-out" "$(cat "$COUT")" ''
 done
 
-# Unset RUNNER_TEMP fails closed before any Doppler call.
+# Unset RUNNER_TEMP fails closed before any Doppler call and names RUNNER_TEMP.
 COMP_RUNNER_TEMP_UNSET=1 run_comp runner-temp-unset '{"actions":"write"}' soleur "$R_OK"
 unset COMP_RUNNER_TEMP_UNSET
 a_eq 'comp.runner-temp-unset:refused' "$(refused)" yes
+a_eq 'comp.runner-temp-unset:named' "$(grep -q 'RUNNER_TEMP' "$CDIR/runner-temp-unset.stdout" && echo yes || echo no)" yes
 a_eq 'comp.runner-temp-unset:no-doppler' "$(dcalls)" 0
 
 # M4: shell reverted to plain bash -> BASH_ENV canary fires.
@@ -1999,8 +2010,16 @@ unset COMP_SHELL_OVERRIDE
 a_eq 'comp.mut-plain-shell:canary-fired' "$([[ -e "$_mint_fired" ]] && echo yes || echo no)" yes
 rm -f "$_mint_fired"
 
-# M5: dropping the /proc/self/environ refusal loop lets DOPPLER_API_HOST through.
-if comp_mut env-refusal-dropped 'done < /proc/self/environ' 'done < /dev/null'; then
+# M5a: empty /proc/self/environ read (e.g. /dev/null or procfs I/O failure) fails closed.
+if comp_mut environ-empty 'done < /proc/self/environ' 'done < /dev/null'; then
+  run_comp mut-environ-empty '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-environ-empty.sh"
+  a_eq 'comp.mut-environ-empty:refused' "$(refused)" yes
+  a_eq 'comp.mut-environ-empty:verdict' "$(grep -c 'verdict=doppler_cli_env_refused reason=environ_empty' "$CDIR/mut-environ-empty.stdout" || true)" 1
+  a_eq 'comp.mut-environ-empty:no-doppler' "$(dcalls)" 0
+fi
+
+# M5b: dropping the /proc/self/environ refusal gate lets DOPPLER_API_HOST through.
+if comp_mut env-refusal-dropped 'if [[ -n "$set_names" ]]; then' 'if false; then'; then
   COMP_EXTRA_ENV=("DOPPLER_API""_HOST=https://evil.test")
   run_comp mut-env-refusal '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-env-refusal-dropped.sh"
   COMP_EXTRA_ENV=()
